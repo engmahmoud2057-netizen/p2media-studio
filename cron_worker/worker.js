@@ -49,6 +49,11 @@ export async function runCreatorTick(env) {
 
   // 09:00 Cairo -> Autonomous 10-Agent Council decides format/dialect/theme -> generates BOTH primary & secondary YPP-healed episodes + CTR sweep!
   if (c.hour === 9 && c.minute < 30) {
+    const rem = await callPagesApi(env, '/api/episodes', {
+      action: 'remediate_blocked',
+      channel_id: 'zozo_crew',
+      max_remediations: 2,
+    });
     const mtg = await callPagesApi(env, '/api/meeting', {
       channel_id: 'zozo_crew',
       meeting_slot: '09:00_autonomous_council',
@@ -74,6 +79,7 @@ export async function runCreatorTick(env) {
     });
     results.actions.push({
       slot: '09:00_morning_autonomous',
+      remediated_blocked: rem?.remediated_count ?? 0,
       meeting_id: mtg?.id,
       episode_1_id: ep1?.episode?.id,
       episode_2_id: ep2?.episode?.id,

@@ -180,6 +180,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     clean_text = re.sub(rf"^\s*(?:{re.escape(character_ar)}|زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*", "", str(text or "")).strip()
     clean_text = re.sub(r"\s+", " ", clean_text).strip()
     if api_key and clean_text:
+        import time as _tts_time
         # CRITICAL: gemini-3.8-flash-tts speaks contents verbatim — NEVER prepend Arabic/English prompt instructions!
         for model in ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -190,23 +191,26 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                     "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
                 },
             }
-            try:
-                req = urllib.request.Request(
-                    url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json"}, method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=40) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                inl = d["candidates"][0]["content"]["parts"][0]["inlineData"]
-                raw = base64.b64decode(inl["data"])
-                mime = str(inl.get("mimeType", "")).lower()
-                if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
-                    raw = wrap_pcm_to_wav(raw, 24000)
-                out_wav.write_bytes(raw)
-                print(f"[VOICE LOCK] {character_ar} -> {model}:{voice_name} ({len(raw)} bytes)")
-                return out_wav, f"{model}:{voice_name}"
-            except Exception as e:
-                print(f"[WARN] Gemini TTS {model} for {character_ar} ({voice_name}): {e}")
+            for attempt in range(2):
+                try:
+                    req = urllib.request.Request(
+                        url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json"}, method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=45) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    inl = d["candidates"][0]["content"]["parts"][0]["inlineData"]
+                    raw = base64.b64decode(inl["data"])
+                    mime = str(inl.get("mimeType", "")).lower()
+                    if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
+                        raw = wrap_pcm_to_wav(raw, 24000)
+                    out_wav.write_bytes(raw)
+                    print(f"[VOICE LOCK] {character_ar} -> {model}:{voice_name} ({len(raw)} bytes)")
+                    return out_wav, f"{model}:{voice_name}"
+                except Exception as e:
+                    print(f"[WARN] Gemini TTS {model} (try {attempt+1}) for {character_ar} ({voice_name}): {e}")
+                    if attempt == 0:
+                        _tts_time.sleep(4.0)
 
     # Secondary Egyptian/Gulf neural fallback (edge-tts)
     is_male = voice_name in {"Puck", "Charon", "Orus"}
@@ -964,13 +968,72 @@ def main() -> int:
     episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id) or fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
 
+    # Pre-Render Sanity Gate: never let a 4-line (~16s) script render as 16:9 cropped 'long'!
+    pre_scenes = (episode.get("script") or {}).get("scenes") or []
+    pre_words = sum(len(str(s.get("voiceover") or "").split()) for s in pre_scenes)
+    if str(episode.get("format", "short")) == "long" and pre_words < 85:
+        print(f"[PRE-RENDER GUARD] Format mismatch: format=long with only {pre_words} words -> auto-correcting to short (9:16)!")
+        episode["format"] = "short"
+
     mp4, thumb, dur, vid_ids = build_episode_mp4(episode)
     size_mb = mp4.stat().st_size / (1024 * 1024)
-    print(f"[RENDERED] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids})")
+    print(f"[RENDERED ATTEMPT #1] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids})")
 
     # AGT-11 (ليلى): Pre-Export Multimodal Video, Lip-Sync & Audio QA Gate!
     qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work")
-    print("[QA GATE AGT-11]", json.dumps(qa_report, ensure_ascii=False))
+    print("[QA GATE AGT-11 ATTEMPT #1]", json.dumps(qa_report, ensure_ascii=False))
+
+    # CLOSED-LOOP AUTO-REMEDIATION: If AGT-11 ليلى blocks Attempt #1, diagnose & re-render Attempt #2 automatically!
+    remediation_log: dict[str, Any] | None = None
+    if not qa_report.get("can_export_publish", True):
+        issues_blob = " ".join(str(x) for x in (qa_report.get("issues") or [])) + " " + str(qa_report.get("summary_ar") or "")
+        rem_ep = json.loads(json.dumps(episode))
+        rem_sc = rem_ep.setdefault("script", {})
+        rem_scenes = rem_sc.get("scenes") or []
+        rem_actions: list[str] = []
+
+        if str(rem_ep.get("format", "short")) == "long" and pre_words < 85:
+            rem_ep["format"] = "short"
+            rem_actions.append("format:long->short_9x16")
+
+        # Pivot away from rejected synthetic 2D mouth / static framing to real moving 4K Pixabay video B-roll (zero synthetic mouth!)
+        has_lip_or_static = any(k in issues_blob for k in ("فم", "شفاه", "رقمي", "جمود", "حواف", "مركب", "رمش", "lip")) or not qa_report.get("issues")
+        if has_lip_or_static:
+            if os.environ.get("PIXABAY_API_KEY", "").strip():
+                rem_sc["visual_engine"] = "real_video_broll"
+                rem_sc["use_lip_sync"] = False
+                for sc in rem_scenes:
+                    sc["visual_source"] = "pixabay_video"
+                    sc["use_lip_sync"] = False
+                rem_actions.append("visual_engine->real_video_broll(pixabay_4k,use_lip_sync=False)")
+            else:
+                rem_sc["visual_engine"] = "cinematic_ai_scenes"
+                rem_sc["use_lip_sync"] = False
+                rem_sc["motion_reference_style"] = "comedy_punch_zoom"
+                for sc in rem_scenes:
+                    sc["use_lip_sync"] = False
+                rem_actions.append("use_lip_sync->False+motion=comedy_punch_zoom")
+
+        print(f"[AUTO-REMEDIATION LOOP] Attempt #1 blocked ({qa_report.get('score')}/100) -> applying {rem_actions} & re-rendering Attempt #2...")
+        mp4_2, thumb_2, dur_2, vid_ids_2 = build_episode_mp4(rem_ep)
+        size_mb_2 = mp4_2.stat().st_size / (1024 * 1024)
+        print(f"[RENDERED ATTEMPT #2] {mp4_2.name} ({size_mb_2:.2f} MB, {dur_2:.1f}s, vision_videos={vid_ids_2})")
+        qa_report_2 = audit_rendered_video_qa(mp4_2, rem_ep, dur_2, OUT_DIR / "work")
+        print("[QA GATE AGT-11 ATTEMPT #2]", json.dumps(qa_report_2, ensure_ascii=False))
+
+        remediation_log = {
+            "triggered": True,
+            "attempt_1_score": qa_report.get("score"),
+            "attempt_1_issues": qa_report.get("issues"),
+            "actions_applied": rem_actions,
+            "attempt_2_score": qa_report_2.get("score"),
+            "attempt_2_verdict": qa_report_2.get("verdict"),
+            "kept_attempt": 2 if (qa_report_2.get("can_export_publish") or int(qa_report_2.get("score") or 0) >= int(qa_report.get("score") or 0)) else 1,
+        }
+        if remediation_log["kept_attempt"] == 2:
+            mp4, thumb, dur, vid_ids, size_mb, qa_report, episode = mp4_2, thumb_2, dur_2, vid_ids_2, size_mb_2, qa_report_2, rem_ep
+
+    print("[QA GATE AGT-11 FINAL]", json.dumps(qa_report, ensure_ascii=False))
 
     if not qa_report.get("can_export_publish", True):
         yt_res = {"status": "blocked_by_agt11_qa", "qa_score": qa_report.get("score"), "issues": qa_report.get("issues")}
@@ -981,7 +1044,7 @@ def main() -> int:
     print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
     print("[TIKTOK]", json.dumps(tk_res, ensure_ascii=False))
 
-    # Sync rendered/published receipt back to CreatorOS D1 so the studio queue ALWAYS advances autonomously!
+    # Sync rendered/published receipt AND AGT-11 QA feedback back to CreatorOS D1 (closes the feedback loop!)
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     if base and episode.get("id") and episode.get("id") != "EP-LOCAL":
@@ -995,21 +1058,34 @@ def main() -> int:
             )
         )
         try:
-            req = urllib.request.Request(
-                f"{base}/api/episodes",
-                data=json.dumps({
+            payload = (
+                {
+                    "action": "record_qa_feedback",
+                    "channel_id": channel_id,
+                    "episode_id": episode["id"],
+                    "publish_status": final_status,
+                    "qa_report": {**qa_report, **({"remediation": remediation_log} if remediation_log else {})},
+                    "auto_remediate": True,
+                }
+                if final_status == "qa_blocked_needs_fix"
+                else {
                     "action": "mark_published",
                     "episode_id": episode["id"],
                     "publish_status": final_status,
+                    "qa_report": {**qa_report, **({"remediation": remediation_log} if remediation_log else {})},
                     "youtube_video_id": yt_res.get("video_id"),
                     "youtube_url": yt_res.get("youtube_url"),
                     "tiktok_publish_id": tk_res.get("publish_id"),
-                }).encode("utf-8"),
+                }
+            )
+            req = urllib.request.Request(
+                f"{base}/api/episodes",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json", "User-Agent": CREATOR_UA, **({"Authorization": f"Bearer {key}"} if key else {})},
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=20).read()
-            print(f"[D1 SYNC] episode={episode['id']} -> publish_status={final_status}")
+            urllib.request.urlopen(req, timeout=25).read()
+            print(f"[D1 SYNC] episode={episode['id']} -> publish_status={final_status} (qa_synced=True)")
         except Exception as e:
             print(f"[WARN] Could not sync receipt to D1: {e}")
 
@@ -1017,7 +1093,8 @@ def main() -> int:
     (OUT_DIR / "manifest.json").write_text(json.dumps({
         "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "episode_id": episode.get("id"), "channel_id": channel_id, "duration_sec": dur,
-        "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "qa_report": qa_report, "youtube": yt_res, "tiktok": tk_res,
+        "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "qa_report": qa_report,
+        "remediation_log": remediation_log, "youtube": yt_res, "tiktok": tk_res,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 

@@ -24,6 +24,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10'
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
 
+  const qaBlockedEps = (await db.prepare(
+    `SELECT id, title_ar, format, qa_report_json, COALESCE(remediation_count, 0) AS remediation_count
+     FROM creator_episodes WHERE channel_id = ? AND publish_status = 'qa_blocked_needs_fix'
+     ORDER BY updated_at DESC LIMIT 4`
+  ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+  const qaBlockedSummary = qaBlockedEps.map((b) => {
+    const q = (() => { try { return JSON.parse(b.qa_report_json || '{}'); } catch { return {}; } })();
+    const issues = Array.isArray(q.issues) ? q.issues.join('، ') : 'يحتاج إصلاح جودة';
+    return `${b.id} («${b.title_ar}» | format=${b.format} | score=${q.score ?? '?'}/100 | عيوب ليلى: ${issues})`;
+  }).join(' || ');
+
   // Live SEO, Real-Time Egypt/Gulf Breaking Trends, AND Live Infrastructure/Quota Self-Diagnostics!
   const [seoProbe, trendRadar, sysDiag] = await Promise.all([
     researchLiveTagsAndHashtags(env, {
@@ -129,6 +140,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   3) "real_video_broll" + use_lip_sync: false — لفيديوهات تعتمد على لقطات فيديو حقيقية مع تعليق صوتي وحوار!
   4) "hybrid_per_scene" — مزيج حر حسب احتياج كل مشهد على حدة!
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
+${qaBlockedSummary ? `\nإنذار جودة حقيقي من ليلى (AGT-11) — حلقات مرفوضة في الريندر وتحتاج تعديل وتصحيح فوري لقراراتكم (ممنوع تجاهلها أو تكرار نفس العيب!): ${qaBlockedSummary.slice(0, 600)}\n` : ''}
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
 قررّوا بحرية كاملة لكل فكرة: الفورمات الأنسب (short لزيادة المشتركين والانتشار، أو long لرفع ساعات المشاهدة نحو 4,000 ساعة YPP!) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style من: podcast_hard_cut | cctv_night_scan | news_breaking_push | comedy_punch_zoom | dramatic_court_tilt | handheld_vlog_sway).
 بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
@@ -213,6 +225,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     live_seo_probe: seoProbe,
     live_trend_radar: trendRadar,
     live_system_diagnostics: sysDiag,
+    qa_blocked_episodes: qaBlockedEps.map((b) => ({ id: b.id, title_ar: b.title_ar, format: b.format, remediation_count: b.remediation_count })),
     decision,
     created_at: cairo.iso,
   };

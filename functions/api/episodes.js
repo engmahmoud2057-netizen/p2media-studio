@@ -58,9 +58,10 @@ ${failedGates}
     }
   }
 
-  // 2. Deterministic YPP Safety Net — guarantees zero duplicate titles & zero kids-trap/ad-unsafe words
+  // 2. Deterministic YPP Safety Net — guarantees zero duplicate titles, zero speaker prefixes, zero kids-trap/ad-unsafe words
   const stripForbidden = (txt) => String(txt || '')
-    .replace(/أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح/gi, '')
+    .replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '')
+    .replace(/أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح|عيال الكلب|ابن الكلب|ولاد الكلب|يا كلب|قذر|وسخ/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
@@ -73,6 +74,16 @@ ${failedGates}
     }
   }
 
+  // Enforce Format vs Duration invariant: never let a 4-line ~16s script ship as 'long' (16:9)!
+  let resolvedFormat = format;
+  const totalWords = (healed?.script?.scenes || []).reduce(
+    (acc, sc) => acc + String(sc?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0
+  );
+  if (resolvedFormat === 'long' && totalWords < 85) {
+    resolvedFormat = 'short';
+    if (healed.script) healed.script.pacing_target_sec = 24;
+  }
+
   // Ensure title uniqueness against recentTitles
   const titleNorm = (healed.title_ar || '').trim().toLowerCase();
   const isDup = (recentTitles || []).some((t) => String(t || '').trim().toLowerCase() === titleNorm);
@@ -83,14 +94,15 @@ ${failedGates}
 
   const reAudit = runYppMonetizationAudit({
     channel,
-    episode: { ...healed, format, seo },
+    episode: { ...healed, format: resolvedFormat, seo },
     recentTitles,
   });
   return {
     episodeData: healed,
+    resolvedFormat,
     yppReport: reAudit,
     autoHealed: true,
-    healNote: `إصلاح ذاتي تلقائي بواسطة هاجر ونور (${yppReport.score} -> ${reAudit.score}/100): ${failedGates}`,
+    healNote: `إصلاح ذاتي تلقائي بواسطة هاجر ونور (${yppReport.score} -> ${reAudit.score}/100${resolvedFormat !== format ? `, format:${format}->${resolvedFormat}` : ''}): ${failedGates}`,
   };
 }
 
@@ -114,6 +126,7 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
 مهمتك الصارمة (بدون مجاملة!):
 قيّم السكريبت ده من 0 لـ 100 من حيث **هل فعلاً يضحّك مشاهد عمره 25-44 سنة ويخلّيه يعيد الفيديو ويبعته لصاحبه؟**
 - لو فيه سطر ممل أو رسمي أو نكتة قديمة أو قفلة ضعيفة (أو الدرجة أقل من 85): **أعد كتابة السطور الضعيفة فوراً** بنفس اللهجة (${dialectLabel}) وبنفس طول الـ Short السريع (6–10 كلمات لكل مشهد!) بحيث المشهد 3 فيه قفشة تفجّر ضحك والمشهد 4 فيه قفلة ذكية!
+- **قواعد نظافة صارمة:** ممنوع تماماً تبدأ أي سطر باسم الشخصية (زي "زوزو:" أو "بندق:") لأن الصوت بيقراه، وممنوع أي شتايم أو ألفاظ غير لائقة بالمعلنين (زي عيال الكلب/قذر)!
 - العنوان الحالي: «${episodeData.title_ar}»
 - السكريبت الحالي:
 ${scriptLines}
@@ -413,10 +426,18 @@ ${bibleSpec}
   episodeData = comedyEval.episodeData;
   const comedyReport = comedyEval.comedyReport;
 
-  // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization Audit + Autonomous Self-Healing Loop!
+  // Clean speaker name prefixes deterministically after comedy sharpening
+  if (Array.isArray(episodeData?.script?.scenes)) {
+    for (const sc of episodeData.script.scenes) {
+      sc.voiceover = String(sc.voiceover || '').replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '').trim();
+    }
+  }
+
+  // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization & Format-Duration Audit + Autonomous Self-Healing Loop!
+  let finalFormat = chosenFormat;
   let yppReport = runYppMonetizationAudit({
     channel: chRow,
-    episode: { ...episodeData, format: chosenFormat, seo },
+    episode: { ...episodeData, format: finalFormat, seo },
     recentTitles,
   });
   let autoHealed = false;
@@ -425,12 +446,13 @@ ${bibleSpec}
     const healed = await selfHealEpisodeForYpp(env, {
       channel: chRow,
       episodeData,
-      format: chosenFormat,
+      format: finalFormat,
       seo,
       recentTitles,
       yppReport,
     });
     episodeData = healed.episodeData;
+    finalFormat = healed.resolvedFormat || finalFormat;
     yppReport = healed.yppReport;
     autoHealed = healed.autoHealed;
     healNote = healed.healNote;
@@ -445,7 +467,7 @@ ${bibleSpec}
       created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
-    epId, channelId, effectiveMeetingId || '', chosenFormat, chosenDialect,
+    epId, channelId, effectiveMeetingId || '', finalFormat, chosenDialect,
     episodeData.title_ar, episodeData.hook_ar, episodeData.description_ar,
     JSON.stringify({
       ...episodeData.script,
@@ -467,7 +489,7 @@ ${bibleSpec}
     id: epId,
     channel_id: channelId,
     meeting_id: effectiveMeetingId || '',
-    format: chosenFormat,
+    format: finalFormat,
     dialect: chosenDialect,
     ...episodeData,
     seo,
@@ -543,6 +565,114 @@ export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thre
   return { channel_id: channelId, threshold_ctr: thresholdCtr, rescued_count: rescued.length, rescued };
 }
 
+// AGT-11 (ليلى) + AGT-05 (يارا) + AGT-04 (نور): Closed-Loop Autonomous QA Remediation!
+// Never leaves qa_blocked_needs_fix episodes sitting dead in D1 — diagnoses Laila's issues, fixes visual engine/format/captions, and requeues for automatic re-render!
+export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', episodeId = '', maxRemediations = 2 } = {}) {
+  const db = env?.DB;
+  await ensureCreatorTables(db);
+  const now = cairoNow().iso;
+
+  const rows = episodeId
+    ? ((await db.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(episodeId).all().catch(() => ({ results: [] }))).results || [])
+    : ((await db.prepare(
+        `SELECT * FROM creator_episodes
+         WHERE channel_id = ? AND publish_status = 'qa_blocked_needs_fix' AND COALESCE(remediation_count, 0) < 3
+         ORDER BY updated_at DESC LIMIT ?`
+      ).bind(channelId, Math.max(1, Math.min(4, maxRemediations))).all().catch(() => ({ results: [] }))).results || []);
+
+  const remediated = [];
+  for (const row of rows) {
+    const script = (() => { try { return JSON.parse(row.script_json || '{}'); } catch { return {}; } })();
+    const qa = (() => { try { return JSON.parse(row.qa_report_json || '{}'); } catch { return {}; } })();
+    const issues = Array.isArray(qa.issues) ? qa.issues : [];
+    const issueBlob = `${issues.join(' | ')} ${qa.summary_ar || ''}`;
+    const scenes = Array.isArray(script.scenes) ? script.scenes : [];
+    const actionsTaken = [];
+
+    // 1. Clean any speaker prefixes & mild profanity
+    for (const sc of scenes) {
+      const cleaned = String(sc.voiceover || '')
+        .replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '')
+        .replace(/عيال الكلب|ابن الكلب|ولاد الكلب|يا كلب/gi, 'يا شلة')
+        .trim();
+      if (cleaned !== sc.voiceover) {
+        sc.voiceover = cleaned;
+        actionsTaken.push('إزالة بادئة اسم الشخصية أو لفظ غير مناسب من السكريبت');
+      }
+    }
+
+    // 2. Fix Format-Duration mismatch (prevent 16s video being rendered as 16:9 cropped 'long')
+    let newFormat = row.format || 'short';
+    const totalWords = scenes.reduce((a, s) => a + String(s?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0);
+    if (newFormat === 'long' && totalWords < 85) {
+      newFormat = 'short';
+      script.pacing_target_sec = 24;
+      actionsTaken.push(`تحويل الفورمات من long (${totalWords} كلمة فقط) إلى short 9:16 لمنع قص كادر الوجه تحت الترجمة`);
+    }
+
+    // 3. Respond directly to AGT-11 Laila's lip-sync / static / digital mouth critique
+    const lipIssue = /فم|شفاه|رقمي|جمود|حواف|مركب|رمش|lip/i.test(issueBlob) || !issues.length;
+    const isPodcast = /podcast/i.test(String(script.scene_theme || '')) || script.visual_engine === 'podcast_lip_sync';
+    if (lipIssue) {
+      if (!isPodcast) {
+        // Non-podcast scene failed 2D mouth QA -> switch cleanly to real Pixabay 4K video B-Roll / no synthetic 2D lips!
+        script.visual_engine = 'real_video_broll';
+        script.use_lip_sync = false;
+        for (const sc of scenes) {
+          sc.visual_source = 'pixabay_video';
+          sc.use_lip_sync = false;
+        }
+        actionsTaken.push('إيقاف الشفايف 2D للحلقة غير البودكاست والتحويل إلى لقطات فيديو 4K حقيقية (real_video_broll) بدون أي تركيب مصطنع');
+      } else {
+        // Podcast episode -> enforce 9:16 full frame + lively camera cadence so mouth/face sit cleanly above captions
+        newFormat = 'short';
+        script.visual_engine = 'podcast_lip_sync';
+        script.use_lip_sync = true;
+        script.motion_reference_style = 'comedy_punch_zoom';
+        for (const sc of scenes) {
+          sc.visual_source = 'podcast_studio';
+          sc.use_lip_sync = true;
+        }
+        actionsTaken.push('ضبط البودكاست على كادر 9:16 كامل (بدون قص 16:9 على فم توتة) + ترقية حركة الكاميرا إلى comedy_punch_zoom');
+      }
+    }
+
+    const prevCount = Number(row.remediation_count || 0);
+    script.remediation_history = [
+      ...(Array.isArray(script.remediation_history) ? script.remediation_history : []),
+      {
+        attempt: prevCount + 1,
+        at: now,
+        laila_score_before: qa.score ?? null,
+        laila_issues: issues,
+        fixes_applied: actionsTaken,
+      },
+    ];
+
+    await db.prepare(
+      `UPDATE creator_episodes
+       SET format = ?, script_json = ?, remediation_count = COALESCE(remediation_count, 0) + 1,
+           publish_status = 'remediated_ready_to_rerender', updated_at = ?
+       WHERE id = ?`
+    ).bind(newFormat, JSON.stringify(script), now, row.id).run();
+
+    remediated.push({
+      episode_id: row.id,
+      title_ar: row.title_ar,
+      attempt: prevCount + 1,
+      old_format: row.format,
+      new_format: newFormat,
+      new_visual_engine: script.visual_engine,
+      new_use_lip_sync: script.use_lip_sync,
+      laila_score_before: qa.score ?? null,
+      fixes_applied: actionsTaken,
+      new_status: 'remediated_ready_to_rerender',
+    });
+  }
+
+  return { channel_id: channelId, remediated_count: remediated.length, remediated };
+}
+
 export async function onRequest({ request, env }) {
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
@@ -556,7 +686,9 @@ export async function onRequest({ request, env }) {
       let row = requestedId
         ? await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(requestedId).first().catch(() => null)
         : await env.DB.prepare(
-            "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at ASC LIMIT 1"
+            `SELECT * FROM creator_episodes
+             WHERE channel_id = ? AND publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+             ORDER BY CASE WHEN publish_status = 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
           ).bind(channelId).first().catch(() => null);
       if (!row) {
         // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
@@ -655,17 +787,45 @@ export async function onRequest({ request, env }) {
     return jsonResponse(200, { status: 'autonomous_ctr_sweep_done', ...sweep });
   }
 
+  if (action === 'record_qa_feedback') {
+    const epId = String(body.episode_id || '');
+    if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
+    const qaReport = body.qa_report || {};
+    const passed = Boolean(qaReport.can_export_publish);
+    const nextStatus = String(body.publish_status || (passed ? 'qa_passed_ready_to_publish' : 'qa_blocked_needs_fix'));
+    await env.DB.prepare(
+      `UPDATE creator_episodes SET publish_status = ?, qa_report_json = ?, updated_at = ? WHERE id = ?`
+    ).bind(nextStatus, JSON.stringify(qaReport), now, epId).run();
+    let autoRem = null;
+    if (!passed && body.auto_remediate !== false) {
+      autoRem = await remediateBlockedEpisodes(env, { channelId: String(body.channel_id || 'zozo_crew'), episodeId: epId, maxRemediations: 1 });
+    }
+    return jsonResponse(200, { status: 'qa_feedback_recorded', episode_id: epId, publish_status: nextStatus, auto_remediation: autoRem });
+  }
+
+  if (action === 'remediate_blocked') {
+    const res = await remediateBlockedEpisodes(env, {
+      channelId: String(body.channel_id || 'zozo_crew'),
+      episodeId: String(body.episode_id || ''),
+      maxRemediations: Number(body.max_remediations || 2),
+    });
+    return jsonResponse(200, { status: 'remediation_completed', ...res });
+  }
+
   if (action === 'mark_published') {
     const epId = String(body.episode_id || '');
     if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
+    const qaJson = body.qa_report ? JSON.stringify(body.qa_report) : null;
     await env.DB.prepare(
       `UPDATE creator_episodes SET publish_status = ?, youtube_video_id = COALESCE(?, youtube_video_id),
-       youtube_url = COALESCE(?, youtube_url), tiktok_publish_id = COALESCE(?, tiktok_publish_id), updated_at = ? WHERE id = ?`
+       youtube_url = COALESCE(?, youtube_url), tiktok_publish_id = COALESCE(?, tiktok_publish_id),
+       qa_report_json = COALESCE(?, qa_report_json), updated_at = ? WHERE id = ?`
     ).bind(
       String(body.publish_status || 'published_youtube_verified'),
       body.youtube_video_id || null,
       body.youtube_url || null,
       body.tiktok_publish_id || null,
+      qaJson,
       now, epId
     ).run();
     return jsonResponse(200, { status: 'episode_marked_published', episode_id: epId });

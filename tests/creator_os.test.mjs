@@ -9,6 +9,7 @@ import {
   researchLiveTagsAndHashtags,
 } from '../functions/_creator-core.js';
 import {
+  remediateBlockedEpisodes,
   selfHealEpisodeForYpp,
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
@@ -143,4 +144,91 @@ test('AGT-13 Nadia Algorithm Strategist blocks harmful Gulf dialect split below 
   assert.equal(ok.approved_dialect, 'egyptian');
   assert.equal(ok.verdict, 'ALGORITHM_COHESIVE');
   assert.equal(ok.cohesion_score, 100);
+});
+
+test('Pre-render gate blocks 16-second script labeled long and profanity, then self-heals to short + ad-safe', async () => {
+  const channel = { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS', country_code: 'EG', ypp_status: 'active' };
+  const seo = { youtube_hashtags: ['#عائلة_زوزو', '#قطط'], youtube_tags_chars: 180 };
+  const badEp = {
+    title_ar: 'فضيحة الموبايل الساعة ٣ الفجر!',
+    hook_ar: 'بندق وسمبو اتقفشوا قدام الموبايل!',
+    description_ar: 'موقف كوميدي مصري',
+    script: {
+      scenes: [
+        { character: 'سمبو', video_query: 'black cat hallway', voiceover: 'بسرعة افتح الباسوورد!' },
+        { character: 'بندق', video_query: 'orange cat phone', voiceover: 'خمس أصفار يا ذكي!' },
+        { character: 'زوزو', video_query: 'calico cat staring', voiceover: 'بتفتشوا في موبايلي يا عيال الكلب؟' },
+        { character: 'توتة', video_query: 'siamese cat shocked', voiceover: 'اشتركوا قبل ما ننطرد!' },
+      ],
+    },
+  };
+  const audit = runYppMonetizationAudit({ channel, episode: { ...badEp, format: 'long', seo }, recentTitles: [] });
+  assert.equal(audit.can_auto_publish, false);
+  assert.equal(audit.checks.find((c) => c.code === 'FORMAT_DURATION_FIT').passed, false);
+  assert.equal(audit.checks.find((c) => c.code === 'AD_FRIENDLY').passed, false);
+
+  const healed = await selfHealEpisodeForYpp({}, {
+    channel,
+    episodeData: badEp,
+    format: 'long',
+    seo,
+    recentTitles: [],
+    yppReport: audit,
+  });
+  assert.equal(healed.resolvedFormat, 'short');
+  assert.equal(healed.yppReport.can_auto_publish, true);
+  assert.ok(!healed.episodeData.script.scenes[2].voiceover.includes('عيال الكلب'));
+});
+
+test('Closed-loop QA remediation fixes AGT-11 blocked episode and requeues it as remediated_ready_to_rerender', async () => {
+  const updates = [];
+  const fakeDb = {
+    prepare(sql) {
+      return {
+        async run() {
+          return { success: true };
+        },
+        bind(...args) {
+          return {
+            async run() {
+              if (sql.startsWith('UPDATE creator_episodes')) updates.push(args);
+              return { success: true };
+            },
+            async all() {
+              if (sql.includes('qa_blocked_needs_fix')) {
+                return {
+                  results: [{
+                    id: 'EP-TESTQA1',
+                    channel_id: 'zozo_crew',
+                    format: 'long',
+                    title_ar: 'اختبار ليلى',
+                    remediation_count: 0,
+                    qa_report_json: JSON.stringify({ score: 72, issues: ['تأثير الفم المركب يبدو رقمياً بعض الشيء'] }),
+                    script_json: JSON.stringify({
+                      scene_theme: 'cctv_3am',
+                      visual_engine: 'cinematic_ai_scenes',
+                      use_lip_sync: true,
+                      scenes: [
+                        { character: 'سمبو', visual_source: 'ai_scene', use_lip_sync: true, voiceover: 'سمبو: قطعوا النت!' },
+                        { character: 'بندق', visual_source: 'ai_scene', use_lip_sync: true, voiceover: 'الراوتر فصل!' },
+                      ],
+                    }),
+                  }],
+                };
+              }
+              return { results: [] };
+            },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+  const res = await remediateBlockedEpisodes({ DB: fakeDb }, { channelId: 'zozo_crew', maxRemediations: 1 });
+  assert.equal(res.remediated_count, 1);
+  assert.equal(res.remediated[0].new_format, 'short');
+  assert.equal(res.remediated[0].new_visual_engine, 'real_video_broll');
+  assert.equal(res.remediated[0].new_use_lip_sync, false);
+  assert.equal(res.remediated[0].new_status, 'remediated_ready_to_rerender');
+  assert.equal(updates.length, 1);
 });
