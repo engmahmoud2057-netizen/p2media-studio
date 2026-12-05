@@ -11,9 +11,9 @@ export async function probeLiveCapabilities(env) {
     gemini_image_api: { status: 'unknown', model: 'gemini-3.1-flash-image' },
     gemini_omni_video_api: { status: 'unknown', model: 'gemini-omni-1.2-flash' },
     cloudflare_flux_images: {
-      status: env?.AI ? 'ready_100_free_daily' : 'binding_missing',
-      model: '@cf/black-forest-labs/flux-1-schnell',
-      daily_free_limit: '10,000 Neurons/day (~100 images/day free)',
+      status: env?.AI ? 'ready_flux2_ref_and_schnell' : 'binding_missing',
+      model: '@cf/black-forest-labs/flux-2-dev (input_image_0 ref) -> @cf/black-forest-labs/flux-1-schnell',
+      daily_free_limit: '10,000 Neurons/day free bucket (automatic fallback on 4006)',
     },
     pixabay_4k_broll: { status: env?.PIXABAY_API_KEY ? 'ready_free' : 'studio_runner_only' },
     youtube_auto_upload: { status: (env?.YOUTUBE_REFRESH_TOKEN && env?.YOUTUBE_CLIENT_ID) ? 'ready' : 'pending_google_mfa_oauth' },
@@ -59,8 +59,8 @@ export async function probeLiveCapabilities(env) {
   const activeZeroCostStack = [
     'gemini-3.5-flash-lite (فحص أفكار، ترجمة، وتحديد ملامح الفم والعيون بالـ Vision)',
     'gemini-3.8-flash-tts (4 أصوات بشرية ثابتة: Aoede, Puck, Charon, Leda)',
-    probes.cloudflare_flux_images.status === 'ready_100_free_daily'
-      ? 'Cloudflare Workers AI Flux.1 Schnell (~100 صورة AI جديدة مجاناً يومياً لكل عالم)'
+    (probes.cloudflare_flux_images.status || '').startsWith('ready')
+      ? 'Cloudflare Workers AI Flux.2 Dev بالصور المرجعية + Flux.1 Schnell احتياطي مجاناً'
       : 'مكتبة DSLR puppets المحلية',
     'Google Trends RSS (مصر والسعودية لايف) + YouTube Suggest + فحص ليلى الكامل للـ MP4',
   ];

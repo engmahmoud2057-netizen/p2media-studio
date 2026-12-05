@@ -2,7 +2,7 @@
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
 export const CREATOR_OS_VERSION = '1.0.0';
-export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 
 export const CREATOR_AGENTS_10 = [
   { id: 'AGT-01', name_ar: 'كريم', role_ar: 'المدير التنفيذي للقنوات (Channel CEO)', role_en: 'Channel CEO & Showrunner', focus: 'Daily meetings, Character Bible lock, growth priorities' },
@@ -58,12 +58,12 @@ export const ZOZO_CANONICAL_CHARACTER_BIBLE = {
       id: 'bondoq',
       name_ar: 'بندق',
       name_en: 'Bondoq',
-      role_ar: 'نجم البودكاست والفيلسوف الكسلان اللي همه كله في التونة والأكل الغالي',
+      role_ar: 'نجم البودكاست والفيلسوف الكسلان اللي دايماً عايز راحة ودلع ومفاوضات مادية',
       locked_appearance_en: 'Ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, warm orange striped ears, amber-green eyes — exact canonical podcast star from @ZozoAndCrew',
       pixabay_search_hint: 'orange white tabby cat home',
       locked_voice: 'Charon',
-      voice_direction_ar: 'صوت ذكوري هادي وعميق شوية وكسلان وساخر — بيدافع عن حقه في التونة.',
-      catchphrase_ar: 'مفيش تونة؟ يبقى مفيش تفاوض!',
+      voice_direction_ar: 'صوت ذكوري هادي وعميق شوية وكسلان وساخر — بيتفلسف في كل حاجة.',
+      catchphrase_ar: 'هندفع كاش ولا تقسيط يا حاج؟!',
       reference_image_url: '/characters/bondoq.jpg',
     },
     {
@@ -299,7 +299,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey) return null;
   for (const model of GEMINI_MODELS) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const gcfg = { temperature, maxOutputTokens: maxTokens };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
@@ -309,12 +309,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(25000),
+            signal: AbortSignal.timeout(28000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
-        if (resp.status === 429 && attempt === 0) {
-          await new Promise((r) => setTimeout(r, 1500));
+        if ((resp.status === 429 || resp.status === 503) && attempt < 2) {
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 3500 : 7000));
           continue;
         }
         if (!resp.ok) break;

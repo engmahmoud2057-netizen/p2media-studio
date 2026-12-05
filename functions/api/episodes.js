@@ -158,7 +158,7 @@ ${scriptLines}
   };
 }
 
-export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '' } = {}) {
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -188,7 +188,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 
   if (!effectiveTopic) {
     effectiveTopic = councilSlot?.topic_ar || (chRow.id === 'zozo_crew'
-      ? 'بودكاست زوزو: بندق وزوزو بيحاكموا صاحب البيت عشان جاب تونة رخيصة'
+      ? 'كاميرا باب الشقة لقطت سمبو وبندق بيتفاوضوا مع دليفري الساعة ٣ الفجر'
       : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة');
   }
   const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
@@ -222,28 +222,30 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const c3 = characters[2] || c1;
   const c4 = characters[3] || c1;
 
-  // High-retention curated fallback strictly honoring locked character voices & appearances
+  // Clean non-cliché offline fallback strictly honoring locked character voices & appearances
+  let generationModel = 'offline_fallback';
   let episodeData = {
     title_ar: chRow.id === 'zozo_crew'
       ? (chosenDialect === 'gulf'
-          ? 'وش سوّى سمبو بالمطبخ الساعة ٣ الفجر؟! 😱🐱 الخيانة في الثانية الأخيرة!'
-          : 'سمبو وبندق فتحوا التلاجة ٣ الفجر… بس زوزو نصبتلهم كمين! 😂🐱')
+          ? 'جرس الباب رن ٣ الفجر.. وسمبو فتح للدليفري! 🚨😹'
+          : 'كاميرا الباب كشفت سمبو وهو بيستلم أوردر ٣ الفجر! 🚨😹')
       : `${effectiveTopic.slice(0, 65)} ⚡`,
     hook_ar: chRow.id === 'zozo_crew'
-      ? (chosenDialect === 'gulf' ? 'الساعة ٣ الفجر… وسمبو يحسب الكاميرا طافية!' : 'الساعة ٣ الفجر… وسمبو فاكر محدش شايفه!')
+      ? (chosenDialect === 'gulf' ? 'جرس الباب رن ٣ الفجر… وسمبو فتح لحاله!' : 'جرس الباب رن ٣ الفجر… وبندق مضى على الوصل!')
       : 'العميل بيبعت بالليل ولو اتأخرت دقايق بيروح لغيرك!',
     thumbnail_prompt_en: chRow.id === 'zozo_crew'
-      ? `Ultra-expressive cinematic 16:9 YouTube thumbnail featuring ${c1.locked_appearance_en} looking shocked at security monitor while ${c2.locked_appearance_en} is caught sneaking near kitchen fridge at 3 AM, dramatic rim light, high contrast, zero text`
+      ? `Ultra-expressive cinematic 16:9 YouTube thumbnail featuring ${c1.locked_appearance_en} staring wide-eyed at night doorbell monitor while ${c2.locked_appearance_en} hides near front hallway at 3 AM, infrared rim light, high contrast, zero text`
       : 'High-contrast modern Cairo entrepreneur holding glowing smartphone at night, Apple luxury editorial lighting, zero text',
-    thumbnail_text_ar: chRow.id === 'zozo_crew' ? 'قفشتهم ٣ الفجر! 😱' : 'السر في ثانيتين!',
+    thumbnail_text_ar: chRow.id === 'zozo_crew' ? 'الكاميرا كشفتهم! 😱' : 'السر في ثانيتين!',
     pinned_comment_ar: chRow.id === 'zozo_crew'
-      ? 'أنا زوزو 😼 قولولي في التعليقات: أعاقب سمبو وأمنع عنه التونة أسبوع ولا أرحمه المرة دي؟ 😂👇'
+      ? 'أنا زوزو 😼 قولولي في التعليقات: مين في البيت بيطلب أوردرات نص الليل زي سمبو؟ 😂👇'
       : 'اكتب نوع مشروعك في تعليق وهنقولك إزاي ترتب ردودك أوتوماتيك! 👇',
     description_ar: `${effectiveTopic}\n\nاشترك في قناة ${chRow.name} عشان تشوف مغامرات زوزو وسمبو وبندق وتوتة كل يوم!\n\n${seo.youtube_hashtags.join(' ')}`,
     script: {
-      pacing_target_sec: chosenFormat === 'short' ? 32 : 300,
+      pacing_target_sec: chosenFormat === 'short' ? 28 : 300,
       scene_theme: chosenSceneTheme,
-      color_grade: 'warm_cairo_cinema',
+      motion_reference_style: chosenMotionRef,
+      color_grade: chosenSceneTheme === 'cctv_3am' ? 'cctv_night_vision' : 'warm_cairo_cinema',
       transition_style: 'smoothleft',
       accent_hex: '#fde047',
       scenes: [
@@ -252,60 +254,60 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
           character: c2.name_ar,
           locked_voice: c2.locked_voice,
           locked_appearance_en: c2.locked_appearance_en,
-          video_query: c2.pixabay_search_hint || 'black cat night kitchen',
+          video_query: 'night hallway security camera dark cat',
           visual_mode: 'minimal_notif',
-          micro_ui_top: 'كاميرا المطبخ • 3:02 ص',
-          micro_ui_text: 'تم رصد حركة مريبة عند التلاجة!',
+          micro_ui_top: 'كاميرا الباب • 3:08 ص',
+          micro_ui_text: 'حركة ليلية قدام الشقة!',
           accent_word: 'الفجر',
           sfx: 'whoosh',
           voiceover: chosenDialect === 'gulf'
-            ? 'الساعة ثلاث الفجر… افتح الثلاجة قبل تصحى زوزو!'
-            : 'الساعة تلاتة الفجر… افتح التلاجة قبل زوزو ما تصحى!',
+            ? 'الساعة ثلاث الفجر… افتح الباب بشويش قبل تصحى زوزو!'
+            : 'الساعة تلاتة الفجر… افتح الباب بالراحة قبل زوزو ما تصحى!',
         },
         {
           character_id: c3.id,
           character: c3.name_ar,
           locked_voice: c3.locked_voice,
           locked_appearance_en: c3.locked_appearance_en,
-          video_query: c3.pixabay_search_hint || 'orange tabby cat food',
+          video_query: 'orange cat sneaking hallway night',
           visual_mode: 'pure_cinema',
           micro_ui_top: '',
           micro_ui_text: '',
-          accent_word: 'التونة',
+          accent_word: 'الأوردر',
           sfx: 'pop',
           voiceover: chosenDialect === 'gulf'
-            ? 'ريحة التونة تجنن… بس ليش الكاميرا شغالة؟!'
-            : 'ريحة التونة تجنن… بس لمبة الكاميرا منورة ليه؟!',
+            ? 'حط الأوردر هنا… بس ليش لمبة الكاميرا تنور؟!'
+            : 'سيب الأوردر هنا… بس لمبة الكاميرا بتنور ليه؟!',
         },
         {
           character_id: c1.id,
           character: c1.name_ar,
           locked_voice: c1.locked_voice,
           locked_appearance_en: c1.locked_appearance_en,
-          video_query: c1.pixabay_search_hint || 'calico cat staring home',
+          video_query: 'calico cat staring night',
           visual_mode: 'minimal_reply',
-          micro_ui_top: `${c1.name_ar} 😼 • زعيمة البيت`,
-          micro_ui_text: 'ممسوكين صوت وصورة يا حرامية التونة!',
-          accent_word: 'ممسوكين',
+          micro_ui_top: `${c1.name_ar} 😼 • مراقبة 24/7`,
+          micro_ui_text: 'بصمتكم طلعت على الموبايل!',
+          accent_word: 'مباشر',
           sfx: 'record_scratch',
           voiceover: chosenDialect === 'gulf'
-            ? 'قفشتكم صوت وصورة! التونة هذي صارت حقي لحالي!'
-            : 'قفشتكم صوت وصورة! التونة دي بقت بتاعتي لوحدي!',
+            ? 'سجلتكم بث مباشر على الجوال! والخصم من المصروف!'
+            : 'مصوركم بث مباشر على الموبايل! الحساب الشهر ده عليكم!',
         },
         {
           character_id: c4.id,
           character: c4.name_ar,
           locked_voice: c4.locked_voice,
           locked_appearance_en: c4.locked_appearance_en,
-          video_query: c4.pixabay_search_hint || 'siamese cat blue eyes home',
+          video_query: 'siamese cat blue eyes night',
           visual_mode: 'luxury_outro',
           micro_ui_top: `${chRow.name} • ${chRow.handle}`,
-          micro_ui_text: 'اشترك لسه الفضايح كتير!',
-          accent_word: 'فضايح',
+          micro_ui_text: 'اشترك لسه الكاميرا شغالة!',
+          accent_word: 'الكاميرا',
           sfx: 'pop',
           voiceover: chosenDialect === 'gulf'
-            ? 'سمبو خان بندق وهرب! اشتركوا للفضيحة الجاية!'
-            : 'سمبو باع بندق وهرب! اشتركوا للفضيحة الجاية!',
+            ? 'سمبو باع بندق عند الباب وهرب! اشتركوا للحلقة الجاية!'
+            : 'سمبو رماها في وش بندق وهرب! اشتركوا للفضيحة الجاية!',
         },
       ],
     },
@@ -318,6 +320,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
 لديكم تفويض كامل لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون انتظار موافقة.
+${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bibleSpec}
 
@@ -379,6 +382,7 @@ ${bibleSpec}
         parsed.script.motion_reference_style = chosenMotionRef;
       }
       episodeData = parsed;
+      generationModel = g.model || 'gemini';
     }
   }
 
@@ -457,6 +461,7 @@ ${bibleSpec}
     ypp_report: yppReport,
     auto_healed: autoHealed,
     heal_note: healNote,
+    generation_source: generationModel,
     publish_status: publishStatus,
     created_at: cairo.iso,
   };
@@ -589,6 +594,7 @@ export async function onRequest({ request, env }) {
       sceneTheme: String(body.scene_theme || ''),
       slot: String(body.slot || 'primary'),
       meetingId: String(body.meeting_id || ''),
+      directiveAr: String(body.directive_ar || ''),
     });
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
   }

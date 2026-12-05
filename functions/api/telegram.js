@@ -62,12 +62,20 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
     actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
-  } else if (/اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن/.test(lower)) {
+  } else if (/اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن|كاميرا ليلية|كاميرا مراقبة|cctv|توجيه/.test(lower)) {
     const dialect = /خليجي|بساس|السعود/.test(lower) ? 'gulf' : /مصري/.test(lower) ? 'egyptian' : '';
     const format = /طويل|بودكاست/.test(lower) ? 'long' : 'short';
-    const ep = await generateEpisodeWithAgents(env, { channelId, topic: userText, format, dialect });
+    const isNightCam = /كاميرا|ليل|فجر|cctv|مراقبة/.test(lower);
+    const ep = await generateEpisodeWithAgents(env, {
+      channelId,
+      topic: isNightCam ? '' : userText,
+      format,
+      dialect,
+      sceneTheme: isNightCam ? 'cctv_3am' : '',
+      directiveAr: userText,
+    });
     executedAction = `episode:${ep.id}`;
-    actionSummary = `اعتمدنا وجهّزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+    actionSummary = `تم تنفيذ التوجيه فعلياً وإنشاء الحلقة الحقيقية (${ep.id}): "${ep.title_ar}" | مصدر التوليد: ${ep.generation_source || 'gemini'} | الديكور: ${ep.script?.scene_theme || 'auto'} | تقييم كوميديا مازن: ${ep.comedy_report?.comedy_score ?? '-'}/100 | تقييم YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}).`;
   } else if (/كريديت|موارد|باقة|فلوس|بديل مجاني|قدرات/.test(lower)) {
     const diag = await probeLiveCapabilities(env);
     executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
@@ -129,7 +137,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
 شخصيتك في الكلام:
 - عامية مصرية طبيعية ذكية وواثقة كأنك مدير تنفيذي ومخرج شاطر بتكلمه على تليجرام — ممنوع الكلام الرسمي الممل أو نبرة الروبوت! (3 إلى 5 سطور طبيعية بالكتير).
-- ممنوع تختلق أرقام مشاهدات أو مشتركين غير الحقيقية المذكورة هنا، وممنوع تماماً تذكر أدوات خارجية مش موجودة في الاستوديو زي Luma أو Runway أو Kling! الأدوات الحقيقية في استوديو P2Media هي: أصوات Gemini البشرية (Aoede/Puck/Charon/Leda)، محرك التحريك البرمجي بالـ Lip-Sync ورمش العيون، مازن مخرج الكوميديا (AGT-12)، ليلى مفتشة الجودة (AGT-11)، هاجر YPP، ورادار ترندات مصر والسعودية.
+- ممنوع تختلق أرقام مشاهدات أو مشتركين أو تدّعي إنك أنشأت حلقة أو شغّلت رندر أو جبت ترندات إلا لو ظاهر نصياً تحت «إجراء تنفيذي تم بالفعل الآن» بالاسم والـ ID الحقيقي! لو لم يتم إجراء تنفيذي بعد، اذكر الأرقام الحقيقية المتاحة فقط. وممنوع تماماً تذكر أدوات خارجية مش موجودة زي Luma أو Runway أو Kling! الأدوات الحقيقية في P2Media هي: أصوات Gemini البشرية (Aoede/Puck/Charon/Leda)، Cloudflare Flux.2 Dev بالصور المرجعية + Vision Lip-Sync، مازن مخرج الكوميديا (AGT-12)، ليلى مفتشة الجودة (AGT-11)، هاجر YPP، ونادية للخوارزمية (AGT-13).
 
 أرقام القناة الحقيقية الآن:
 - المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}

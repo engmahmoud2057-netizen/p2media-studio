@@ -11,7 +11,7 @@ import {
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
 
-export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false } = {}) {
+export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -238,7 +238,8 @@ export async function onRequest({ request, env }) {
     const channelId = String(body.channel_id || 'zozo_crew');
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
     const notify = Boolean(body.notify_telegram);
-    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify });
+    const directiveAr = String(body.directive_ar || '');
+    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr });
     return jsonResponse(201, res);
   }
 
