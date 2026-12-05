@@ -121,28 +121,30 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
-الصلاحيات: تفويض كامل 100% بدون انتظار موافقات. جميع القرارات بالعامية المصرية الموحدة (قرار نادية AGT-13) + عوالم مختلفة تماماً + 0 جنيه عبر الموارد الحية.
-بيانات القناة: ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}%
-الترندات الحية: ${liveTrendsStr.slice(0, 260)}
-حالة الموارد الحية: ${liveResourcesStr}
-آخر عناوين (ممنوع تكرارها): ${recentTitles.slice(0, 220)}
+مبدأ القيادة الكامل: عندكم حرية 100% لاتخاذ قرارات القناة بدون أي قوالب مسبقة! لا تكرروا نكت التونة ولا ترتبطوا بديكورات قديمة — اخترعوا أفكاراً وعوالم وزوايا درامية/كوميدية/ساخرة جديدة تماماً حسب مصلحة نمو المشتركين وساعات المشاهدة والـ CTR!
+قررّوا بحرية كاملة لكل فكرة: الفورمات الأنسب (short لزيادة المشتركين والانتشار، أو long لرفع ساعات المشاهدة نحو 4,000 ساعة YPP!) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style من: podcast_hard_cut | cctv_night_scan | news_breaking_push | comedy_punch_zoom | dramatic_court_tilt | handheld_vlog_sway).
+بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
+الترندات الحية الآن في مصر والسعودية: ${liveTrendsStr.slice(0, 280)}
+اقتراحات بحث يوتيوب الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
+حالة الموارد والكريديت الحية: ${liveResourcesStr}
+آخر عناوين (ممنوع تكرار فكرتها أو عنوانها): ${recentTitles.slice(0, 240)}
 
-أرجع JSON صالح مختصر وذكي فقط بهذا الشكل الدقيق (احرص أن كل النصوص قصيرة ولا تتجاوز 4 عوالم مختلفة):
+أرجع JSON صالح مختصر فقط يظهر تفكير كل قسم (البيانات، الخوارزمية نادية AGT-13، الكوميديا مازن AGT-12، الكريديت يارا، الأرباح هاجر):
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
-  "meeting_summary_ar": "ملخص 2 جملة بما قرره المجلس",
-  "growth_diagnosis_ar": "تشخيص سريع لرفع الـ CTR والاحتفاظ",
-  "algorithm_cohesion_note_ar": "قرار نادية AGT-13 لتوحيد اللهجة المصرية",
-  "credit_crisis_solution_ar": "الحل العملي الفعلي لمشكلة كريديت الصور/الفيديو بناءً على الفحص الحي",
-  "autonomous_actions": ["قرار 1", "قرار 2"],
+  "meeting_summary_ar": "ملخص تنفيذي حاسم لقرارات اليوم ولماذا تصب في مصلحة نمو القناة الآن",
+  "growth_diagnosis_ar": "تشخيص الأرقام الحقيقية (CTR وساعات المشاهدة والمشتركين)",
+  "algorithm_cohesion_note_ar": "قرار نادية AGT-13 بخصوص اللهجة والجمهور بناءً على توزيع الدول الحقيقي",
+  "credit_crisis_solution_ar": "قرار استغلال الموارد الحية المتاحة بـ 0 جنيه",
+  "autonomous_actions": ["قرار تنفيذي 1", "قرار تنفيذي 2"],
   "autonomous_decisions_4": [
-    {"decision_no": 1, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 2, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "chef_kitchen", "motion_reference_style": "handheld_vlog_sway", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 3, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "job_interview", "motion_reference_style": "dramatic_court_tilt", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 4, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "supermarket_crisis", "motion_reference_style": "news_breaking_push", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."}
+    {"decision_no": 1, "title_ar": "...", "format": "short أو long حسب مصلحة القناة", "dialect": "egyptian أو حسب قرار نادية", "scene_theme": "اسم_عالم_مبتكر_بالإنجليزية", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 2, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."}
   ],
-  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "handheld_vlog_sway", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.58, jsonMode: true });
