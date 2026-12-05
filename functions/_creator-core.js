@@ -291,6 +291,8 @@ export async function ensureCreatorTables(db) {
       ch.auto_pilot_enabled, JSON.stringify(ch.character_bible), now
     ).run().catch(() => {});
   }
+  // Auto-upgrade legacy mixed dialect to unified Egyptian unless manually customized
+  await db.prepare("UPDATE creator_channels SET default_dialect = 'egyptian' WHERE id = 'zozo_crew' AND default_dialect = 'egyptian_gulf_mix'").run().catch(() => {});
 }
 
 export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false } = {}) {
@@ -605,7 +607,7 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
 export function evaluateAlgorithmAudienceFit({ channel, proposedDialect = 'egyptian', format = 'short', topicAr = '' }) {
   const subs = Number(channel?.subscribers || 0);
   const countryCode = String(channel?.country_code || 'EG').toUpperCase();
-  const primaryDialect = String(channel?.default_dialect || 'egyptian').toLowerCase().includes('gulf') ? 'gulf' : 'egyptian';
+  const primaryDialect = String(channel?.default_dialect || 'egyptian').toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
   const reqDialect = String(proposedDialect || primaryDialect).toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
 
   const sameDialect = reqDialect === primaryDialect;
