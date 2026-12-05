@@ -6,6 +6,8 @@ import {
   fetchLiveArabicTrends,
   isAuthorizedRequest,
   jsonResponse,
+  loadAgentMemoryContext,
+  recordAgentMemory,
   researchLiveTagsAndHashtags,
   uid,
 } from '../_creator-core.js';
@@ -21,8 +23,15 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const bible = JSON.parse(chRow.character_bible_json || '{}');
 
   const recentEps = (await db.prepare(
-    'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10'
+    'SELECT title_ar, format, dialect, script_json, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10'
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+
+  const recentDirectingStyles = recentEps.slice(0, 5).map((e) => {
+    const s = (() => { try { return JSON.parse(e.script_json || '{}'); } catch { return {}; } })();
+    return `${s.directing_style_ar || s.scene_theme || 'auto'} (${s.visual_engine || 'auto'}, lip=${Boolean(s.use_lip_sync)})`;
+  }).join(' | ') || 'لا يوجد بعد';
+
+  const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 12 });
 
   const qaBlockedEps = (await db.prepare(
     `SELECT id, title_ar, format, qa_report_json, COALESCE(remediation_count, 0) AS remediation_count
@@ -152,7 +161,9 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   4) hud_badge_ar: شارة إخراجية قصيرة مناسبة للأسلوب (أو اتركوه فارغاً "" لسينما صافية بدون أي شارة فوق الشاشة!).
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
 ${qaBlockedSummary ? `\nإنذار جودة حقيقي من ليلى (AGT-11) — حلقات مرفوضة في الريندر وتحتاج تعديل وتصحيح فوري لقراراتكم (ممنوع تجاهلها أو تكرار نفس العيب!): ${qaBlockedSummary.slice(0, 600)}\n` : ''}
+${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — توجيهات المؤسس ودروس ليلى والجمهور من الأيام السابقة، يجب البناء عليها وعدم نسيانها أبداً!):\n${agentMemory.formatted_ar.slice(0, 1400)}\n` : ''}
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
+آخر أساليب إخراج استُخدمت مؤخراً (ممنوع تكرار نفس الأسلوب حرفياً اليوم — ابتكروا تنويعاً حقيقياً!): ${recentDirectingStyles.slice(0, 420)}
 قرروا بحرية كاملة لكل فكرة: الفورمات الأنسب (short للانتشار السريع أو long فقط إذا كانت الحلقة طويلة فعلاً) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style) + درجة الألوان (color_grade: warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic).
 بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
 ترندات عامة مساعدة (للاستلهام الاجتماعي المصري فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
@@ -177,9 +188,10 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   ],
   "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.58, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 2800, temperature: 0.58, jsonMode: true, thinkingLevel: 'medium' });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length
@@ -227,12 +239,29 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     }
   }
 
+  // Persist new council lesson into long-term agent memory
+  const learnedLesson = String(decision.memory_lesson_to_save_ar || '').trim()
+    || (decision.today_primary_slot?.directing_style_ar
+      ? `تم تنفيذ أسلوب «${decision.today_primary_slot.directing_style_ar}» (${decision.today_primary_slot.visual_engine || 'auto'}) في ${cairo.date} — يجب تنويع أسلوب الإخراج في اليوم التالي.`
+      : '');
+  if (learnedLesson) {
+    await recordAgentMemory(db, {
+      channelId,
+      agentId: 'AGT-01',
+      memoryType: 'directing_lesson',
+      titleAr: `درس اجتماع ${cairo.date} (${decision.today_primary_slot?.scene_theme || 'creative'})`,
+      lessonAr: learnedLesson,
+      importance: 7,
+    });
+  }
+
   return {
     id: mtgId,
     channel_id: channelId,
     meeting_date: cairo.date,
     meeting_slot: meetingSlot,
     model_used: modelUsed,
+    memory_items_loaded: agentMemory.items.length,
     live_seo_probe: seoProbe,
     live_trend_radar: trendRadar,
     live_system_diagnostics: sysDiag,

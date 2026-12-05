@@ -298,18 +298,21 @@ def yara_vision_cast_character_clip(
         )
         vision_parts = [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]
 
-    for m in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+    for m in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+            gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 1200 if "lite" not in m else 200, "responseMimeType": "application/json"}
+            if "lite" not in m:
+                gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
             body = {
                 "contents": [{"role": "user", "parts": vision_parts}],
-                "generationConfig": {"temperature": 0.15, "maxOutputTokens": 200, "responseMimeType": "application/json"},
+                "generationConfig": gcfg,
             }
             req = urllib.request.Request(
                 url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST",
             )
-            with urllib.request.urlopen(req, timeout=18) as r:
+            with urllib.request.urlopen(req, timeout=28) as r:
                 d = json.loads(r.read().decode("utf-8"))
             raw = "\n".join(str(p.get("text", "")) for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(raw)
@@ -970,17 +973,20 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
-    for model in ["gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+    for model in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        gcfg: dict[str, Any] = {"temperature": 0.2, "maxOutputTokens": 2400 if "lite" not in model else 600, "responseMimeType": "application/json"}
+        if "lite" not in model:
+            gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
         body = {
             "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600, "responseMimeType": "application/json"},
+            "generationConfig": gcfg,
         }
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=75) as r:
+            with urllib.request.urlopen(req, timeout=85) as r:
                 d = json.loads(r.read().decode("utf-8"))
-            txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+            txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(txt)
             score = int(parsed.get("score", 85))
             raw_v = str(parsed.get("verdict", "PASS")).upper()
@@ -1004,7 +1010,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
 def main() -> int:
     channel_id = os.environ.get("CREATOR_CHANNEL_ID", "zozo_crew").strip()
     fmt = os.environ.get("EPISODE_FORMAT", "short").strip()
-    dialect = os.environ.get("EPISODE_DIALECT", "gulf").strip()
+    dialect = os.environ.get("EPISODE_DIALECT", "egyptian").strip()
     episode_id = os.environ.get("EPISODE_ID", "").strip()
     publish_yt = os.environ.get("PUBLISH_YOUTUBE", "true").strip().lower() in ("1", "true", "yes")
 
@@ -1054,16 +1060,27 @@ def main() -> int:
                     '"hud_badge_ar":"","motion_reference_style":"comedy_punch_zoom|handheld_vlog_sway|dramatic_court_tilt|news_breaking_push|cctv_night_scan|podcast_hard_cut",'
                     '"scene_sources":["pixabay_video|ai_scene|podcast_studio","...","...","..."],"fix_note":"..."}'
                 )
-                req_rem = urllib.request.Request(
-                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={g_key}",
-                    data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req_rem, timeout=25) as rr:
-                    raw_t = json.loads(rr.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"]
-                plan = json.loads(raw_t)
-                if plan.get("visual_engine") in ("real_video_broll", "cinematic_ai_scenes", "hybrid_per_scene", "podcast_lip_sync"):
+                plan = None
+                for rem_model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+                    try:
+                        rem_gcfg: dict[str, Any] = {"responseMimeType": "application/json", "temperature": 0.4, "maxOutputTokens": 2400 if "lite" not in rem_model else 600}
+                        if "lite" not in rem_model:
+                            rem_gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
+                        req_rem = urllib.request.Request(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/{rem_model}:generateContent?key={g_key}",
+                            data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": rem_gcfg}).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req_rem, timeout=35) as rr:
+                            r_parts = json.loads(rr.read().decode("utf-8"))["candidates"][0]["content"]["parts"]
+                        raw_t = "".join(p.get("text", "") for p in r_parts if not p.get("thought") and p.get("text"))
+                        plan = extract_json_obj(raw_t)
+                        if plan and plan.get("visual_engine"):
+                            break
+                    except Exception:
+                        continue
+                if plan and plan.get("visual_engine") in ("real_video_broll", "cinematic_ai_scenes", "hybrid_per_scene", "podcast_lip_sync"):
                     rem_sc["visual_engine"] = plan["visual_engine"]
                     rem_sc["use_lip_sync"] = bool(plan.get("use_lip_sync", plan["visual_engine"] == "podcast_lip_sync"))
                     if "hud_badge_ar" in plan and isinstance(plan["hud_badge_ar"], str):

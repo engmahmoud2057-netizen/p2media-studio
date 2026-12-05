@@ -6,7 +6,7 @@ import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js
 export async function probeLiveCapabilities(env) {
   const probes = {
     cairo_time: cairoNow().iso,
-    gemini_text_vision: { status: 'missing_key', model: 'gemini-3.5-flash-lite', cost: '0_egp' },
+    gemini_text_vision: { status: 'missing_key', model: 'gemini-4-hydrogen', cost: '0_egp' },
     gemini_tts_voices: { status: env?.GEMINI_API_KEY ? 'ready' : 'missing_key', model: 'gemini-3.8-flash-tts', cost: '0_egp' },
     gemini_image_api: { status: 'unknown', model: 'gemini-3.1-flash-image' },
     gemini_omni_video_api: { status: 'unknown', model: 'gemini-omni-1.2-flash' },
@@ -52,12 +52,12 @@ export async function probeLiveCapabilities(env) {
       ? { status: 'available_tier1', model: 'gemini-omni-1.2-flash' }
       : { status: 'blocked_429_free_tier', model: 'gemini-omni-1.2-flash', workaround: 'Use Cloudflare Flux + IPD Vision Lip-Sync + 6 Camera Motion Refs (0 EGP)' };
 
-    probes.gemini_text_vision = { status: 'ready', model: 'gemini-3.5-flash-lite', cost: '0_egp' };
+    probes.gemini_text_vision = { status: 'ready', model: 'gemini-4-hydrogen', cost: '0_egp' };
   }
 
   // Build autonomous zero-cost strategy summary for the 13 AI Agents
   const activeZeroCostStack = [
-    'gemini-3.5-flash-lite (فحص أفكار، ترجمة، وتحديد ملامح الفم والعيون بالـ Vision)',
+    'gemini-4-hydrogen (العقل التنفيذي والإخراج الحر والذاكرة طويلة المدى + Vision فحص الفريمات)',
     'gemini-3.8-flash-tts (4 أصوات بشرية ثابتة: Aoede, Puck, Charon, Leda)',
     (probes.cloudflare_flux_images.status || '').startsWith('ready')
       ? 'Cloudflare Workers AI Flux.2 Dev بالصور المرجعية + Flux.1 Schnell احتياطي مجاناً'

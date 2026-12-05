@@ -1,8 +1,8 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '1.0.0';
-export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+export const CREATOR_OS_VERSION = '2.0.0-hydrogen-memory';
+export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
 
 export const CREATOR_AGENTS_10 = [
   { id: 'AGT-01', name_ar: 'كريم', role_ar: 'المدير التنفيذي للقنوات (Channel CEO)', role_en: 'Channel CEO & Showrunner', focus: 'Daily meetings, Character Bible lock, growth priorities' },
@@ -275,6 +275,19 @@ export async function ensureCreatorTables(db) {
       action_taken TEXT DEFAULT '',
       created_at TEXT NOT NULL
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_agent_memory (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL DEFAULT 'AGT-01',
+      memory_type TEXT NOT NULL DEFAULT 'directing_lesson',
+      title_ar TEXT NOT NULL,
+      lesson_ar TEXT NOT NULL,
+      importance INTEGER NOT NULL DEFAULT 7,
+      times_applied INTEGER NOT NULL DEFAULT 0,
+      source_episode_id TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
   ]);
 
   // Seed default channels (idempotent — never overwrites user edits!)
@@ -298,23 +311,138 @@ export async function ensureCreatorTables(db) {
   // Safe idempotent schema migrations for closed-loop QA feedback & auto-remediation
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN qa_report_json TEXT DEFAULT ''").run().catch(() => {});
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN remediation_count INTEGER NOT NULL DEFAULT 0").run().catch(() => {});
+
+  // Seed permanent Founder core memories for Zozo Crew (idempotent — never overwrites learned updates)
+  const coreMemories = [
+    {
+      id: 'MEM-ZOZO-EGYPT',
+      channel_id: 'zozo_crew',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'هوية القناة مصرية 100%',
+      lesson_ar: 'كل فيديوهات وعناوين وحوارات عائلة زوزو بالعامية المصرية الكوميدية 100% — ممنوع تماماً عناوين الفصحى الرسمية (مثل كيف تتجنب/تدير) وممنوع الخليجي.',
+      importance: 10,
+    },
+    {
+      id: 'MEM-ZOZO-FREEDIRECT',
+      channel_id: 'zozo_crew',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'حرية إخراج كاملة بدون قوالب ثابتة',
+      lesson_ar: 'للموظفين مطلق الحرية الإخراجية حسب الفكرة (فيلم قصير، تحقيق، محكمة، وثائقي طبخ، كاميرا ليلية، نشرة أخبار، فلوج، أو بودكاست فقط عند الحاجة) — ممنوع تكرار نفس أسلوب الإخراج يومين ورا بعض.',
+      importance: 10,
+    },
+    {
+      id: 'MEM-ZOZO-LIPSYNC',
+      channel_id: 'zozo_crew',
+      agent_id: 'AGT-11',
+      memory_type: 'qa_feedback',
+      title_ar: 'قاعدة ليلى لتحريك الشفايف والكادر',
+      lesson_ar: 'تفعيل use_lip_sync=true فقط للبودكاست أو المواجهة المباشرة في كادر 9:16 كامل غير مقصوص، أما المشاهد الحركية والقصصية فالأفضل real_video_broll أو cinematic_ai_scenes بدون شفايف 2D مصطنعة.',
+      importance: 9,
+    },
+    {
+      id: 'MEM-ZOZO-ADULTS',
+      channel_id: 'zozo_crew',
+      agent_id: 'AGT-07',
+      memory_type: 'audience_preference',
+      title_ar: 'جمهور القناة كبار 25-44 سنة (YPP)',
+      lesson_ar: '95.2% من الجمهور كبار 25-44 سنة (Not Made for Kids) — ممنوع كلمات الأطفال أو الألفاظ غير المناسبة للمعلنين أو تسمية فيديو 16 ثانية بـ long.',
+      importance: 9,
+    },
+  ];
+  for (const m of coreMemories) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO creator_agent_memory (
+        id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)`
+    ).bind(m.id, m.channel_id, m.agent_id, m.memory_type, m.title_ar, m.lesson_ar, m.importance, now, now).run().catch(() => {});
+  }
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false } = {}) {
+// Persistent Long-Term Agent Memory: Write / Upsert high-signal lessons into D1
+export async function recordAgentMemory(db, {
+  channelId = 'zozo_crew',
+  agentId = 'AGT-01',
+  memoryType = 'directing_lesson',
+  titleAr = '',
+  lessonAr = '',
+  importance = 7,
+  sourceEpisodeId = '',
+} = {}) {
+  if (!db || !String(lessonAr || '').trim()) return null;
+  await ensureCreatorTables(db);
+  const now = cairoNow().iso;
+  const cleanTitle = String(titleAr || lessonAr).trim().slice(0, 90);
+  const cleanLesson = String(lessonAr).trim().slice(0, 420);
+  const imp = Math.max(1, Math.min(10, Number(importance) || 7));
+
+  const existing = await db.prepare(
+    'SELECT id, importance FROM creator_agent_memory WHERE channel_id = ? AND title_ar = ? LIMIT 1'
+  ).bind(channelId, cleanTitle).first().catch(() => null);
+
+  if (existing?.id) {
+    await db.prepare(
+      'UPDATE creator_agent_memory SET lesson_ar = ?, importance = ?, agent_id = ?, memory_type = ?, source_episode_id = ?, updated_at = ? WHERE id = ?'
+    ).bind(cleanLesson, Math.max(Number(existing.importance || 1), imp), agentId, memoryType, sourceEpisodeId || '', now, existing.id).run().catch(() => {});
+    return { id: existing.id, updated: true, title_ar: cleanTitle };
+  }
+  const id = uid('MEM');
+  await db.prepare(
+    `INSERT INTO creator_agent_memory (
+      id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+  ).bind(id, channelId, agentId, memoryType, cleanTitle, cleanLesson, imp, sourceEpisodeId || '', now, now).run().catch(() => {});
+  return { id, updated: false, title_ar: cleanTitle };
+}
+
+// Persistent Long-Term Agent Memory: Load top lessons for any agent prompt
+export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limit = 14 } = {}) {
+  if (!db) return { items: [], formatted_ar: '' };
+  await ensureCreatorTables(db);
+  const rows = (await db.prepare(
+    `SELECT id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, updated_at
+     FROM creator_agent_memory
+     WHERE channel_id = ?
+     ORDER BY importance DESC, updated_at DESC
+     LIMIT ?`
+  ).bind(channelId, Math.max(1, Math.min(25, limit))).all().catch(() => ({ results: [] }))).results || [];
+
+  const formatted = rows.map((r) =>
+    `- [${r.agent_id} | ${r.memory_type} | أهمية ${r.importance}/10] ${r.title_ar}: ${r.lesson_ar}`
+  ).join('\n');
+
+  // Lightweight usage counter bump on top 6 memories applied
+  for (const r of rows.slice(0, 6)) {
+    await db.prepare('UPDATE creator_agent_memory SET times_applied = COALESCE(times_applied, 0) + 1 WHERE id = ?')
+      .bind(r.id).run().catch(() => {});
+  }
+  return { items: rows, formatted_ar: formatted };
+}
+
+export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey) return null;
-  for (const model of GEMINI_MODELS) {
+  const modelList = Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS;
+  for (const model of modelList) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const gcfg = { temperature, maxOutputTokens: maxTokens };
+        const isThinkingModel = !model.includes('lite');
+        const effLevel = thinkingLevel || 'low';
+        const minOut = isThinkingModel
+          ? (effLevel === 'high' ? 8192 : effLevel === 'medium' ? 4800 : 2800)
+          : maxTokens;
+        const gcfg = { temperature, maxOutputTokens: Math.max(maxTokens, minOut) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
-        if (!model.includes('lite')) gcfg.thinkingConfig = { thinkingLevel: 'low' };
+        if (isThinkingModel) {
+          gcfg.thinkingConfig = { thinkingLevel: effLevel };
+        }
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(28000),
+            signal: AbortSignal.timeout(45000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );

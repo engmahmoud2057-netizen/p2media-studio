@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CREATOR_AGENTS_10,
+  GEMINI_MODELS,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
   computeYppProgress,
   evaluateAlgorithmAudienceFit,
+  loadAgentMemoryContext,
+  recordAgentMemory,
   runYppMonetizationAudit,
   researchLiveTagsAndHashtags,
 } from '../functions/_creator-core.js';
@@ -272,4 +275,67 @@ test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift o
   assert.ok(!healed.episodeData.script.scenes[0].voiceover.includes('راعي البيت'));
   assert.ok(!healed.episodeData.script.scenes[0].voiceover.includes('بساس'));
   assert.equal(healed.yppReport.can_auto_publish, true);
+});
+
+test('Agent brain uses gemini-4-hydrogen primary model and persistent D1 memory saves, updates & reloads lessons', async () => {
+  assert.equal(GEMINI_MODELS[0], 'gemini-4-hydrogen');
+  assert.ok(!GEMINI_MODELS.includes('gemini-2.5-flash'));
+
+  const store = [];
+  const fakeDb = {
+    prepare(sql) {
+      return {
+        async run() { return { success: true }; },
+        bind(...args) {
+          return {
+            async run() {
+              if (sql.includes('INSERT INTO creator_agent_memory')) {
+                store.push({
+                  id: args[0], channel_id: args[1], agent_id: args[2], memory_type: args[3],
+                  title_ar: args[4], lesson_ar: args[5], importance: args[6], times_applied: 0,
+                  source_episode_id: args[7], created_at: args[8], updated_at: args[9],
+                });
+              } else if (sql.includes('UPDATE creator_agent_memory SET lesson_ar')) {
+                const row = store.find((r) => r.id === args[6]);
+                if (row) { row.lesson_ar = args[0]; row.importance = args[1]; }
+              }
+              return { success: true };
+            },
+            async first() {
+              if (sql.includes('FROM creator_agent_memory WHERE channel_id = ? AND title_ar = ?')) {
+                return store.find((r) => r.channel_id === args[0] && r.title_ar === args[1]) || null;
+              }
+              return null;
+            },
+            async all() {
+              if (sql.includes('FROM creator_agent_memory')) {
+                return { results: store.filter((r) => r.channel_id === args[0]) };
+              }
+              return { results: [] };
+            },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+
+  const saved1 = await recordAgentMemory(fakeDb, {
+    channelId: 'zozo_crew', agentId: 'AGT-11', memoryType: 'qa_feedback',
+    titleAr: 'نجاح إخراج المطبخ', lessonAr: 'لقطات الفيديو الحقيقية نجحت بـ 95/100', importance: 9,
+  });
+  assert.equal(saved1.updated, false);
+
+  // Deduplication/upsert test on same title
+  const saved2 = await recordAgentMemory(fakeDb, {
+    channelId: 'zozo_crew', agentId: 'AGT-11', memoryType: 'winning_pattern',
+    titleAr: 'نجاح إخراج المطبخ', lessonAr: 'تحديث: لقطات الفيديو 4K + بودكاست 9:16 نجحوا بـ 95/100', importance: 10,
+  });
+  assert.equal(saved2.updated, true);
+  assert.equal(store.length, 1);
+
+  const loaded = await loadAgentMemoryContext(fakeDb, { channelId: 'zozo_crew', limit: 10 });
+  assert.equal(loaded.items.length, 1);
+  assert.ok(loaded.formatted_ar.includes('نجاح إخراج المطبخ'));
+  assert.ok(loaded.formatted_ar.includes('أهمية 10/10'));
 });

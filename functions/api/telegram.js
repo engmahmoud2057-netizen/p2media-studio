@@ -8,6 +8,8 @@ import {
   fetchLiveArabicTrends,
   isAuthorizedRequest,
   jsonResponse,
+  loadAgentMemoryContext,
+  recordAgentMemory,
   uid,
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
@@ -37,6 +39,19 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(uid('MSG'), channelId, 'founder', userText.slice(0, 1500), '', cairo.iso).run();
+
+  // Save explicit Founder standing directives into persistent Long-Term Agent Memory!
+  if (/احفظ|تذكر|دايما|دايماً|بلاش|ممنوع|خلي|توجيه|قاعدة|ذاكرة|داكره/.test(userText)) {
+    await recordAgentMemory(db, {
+      channelId,
+      agentId: 'FOUNDER',
+      memoryType: 'founder_directive',
+      titleAr: `توجيه محمود (${cairo.date})`,
+      lessonAr: userText.slice(0, 360),
+      importance: 10,
+    });
+  }
+  const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10 });
 
   const lower = userText.toLowerCase();
   let executedAction = '';
@@ -143,6 +158,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 - المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}
 - CTR الفيديوهات الطويلة: ${ch.ctr_percent}% | متوسط الاحتفاظ للـ Shorts: ${ch.avg_pct_viewed}% | حالة الربح YPP: ${ch.ypp_status}
 - الشخصيات الثابتة وأصواتها المرجعية: ${charsList}
+- ذاكرة الفريق الدائمة (Persistent Memory):\n${agentMemory.formatted_ar || 'مفيش ذكريات إضافية بعد.'}
 - أحدث حلقات في الاستوديو:\n${epsList}
 - آخر قرار تنفيذي للفريق: ${latestMtg ? JSON.parse(latestMtg.decision_json || '{}').meeting_summary_ar : 'جاري جدولة اجتماع الصبح'}
 ${actionSummary ? `- إجراء تنفيذي تم بالفعل الآن: ${actionSummary}` : ''}

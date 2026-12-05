@@ -6,6 +6,8 @@ import {
   extractJsonSafe,
   isAuthorizedRequest,
   jsonResponse,
+  loadAgentMemoryContext,
+  recordAgentMemory,
   researchLiveTagsAndHashtags,
   runYppMonetizationAudit,
   uid,
@@ -198,6 +200,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const lastTheme = (() => {
     try { return JSON.parse(recentRows[0]?.script_json || '{}')?.scene_theme || ''; } catch { return ''; }
   })();
+  const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10 });
 
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
@@ -352,6 +355,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
 لديكم تفويض وحرية إخراجية كاملة لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون أي قوالب مسبقة أو إجبار مبرمج!
 ${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
+${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — يجب الالتزام بها وعدم تكرار أي عيب سابق):\n${agentMemory.formatted_ar.slice(0, 1200)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bibleSpec}
 
@@ -400,7 +404,7 @@ ${bibleSpec}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1850, temperature: 0.65, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 2200, temperature: 0.65, jsonMode: true, thinkingLevel: 'medium' });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length === 4) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
@@ -471,6 +475,16 @@ ${bibleSpec}
     yppReport = healed.yppReport;
     autoHealed = healed.autoHealed;
     healNote = healed.healNote;
+    if (autoHealed && healNote) {
+      await recordAgentMemory(db, {
+        channelId,
+        agentId: 'AGT-07',
+        memoryType: 'avoid_rule',
+        titleAr: `تنبيه هاجر التلقائي (${cairo.date})`,
+        lessonAr: healNote,
+        importance: 8,
+      });
+    }
   }
 
   const epId = uid('EP');
@@ -559,6 +573,15 @@ export async function rescueSingleEpisodeCtr(env, row) {
   }
   await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ?')
     .bind(rescue.recommended_title_ar, now, row.id).run();
+  await recordAgentMemory(env.DB, {
+    channelId: row.channel_id || 'zozo_crew',
+    agentId: 'AGT-03',
+    memoryType: 'winning_pattern',
+    titleAr: `نمط CTR ناجح (${row.id})`,
+    lessonAr: `استبدال «${String(row.title_ar || '').slice(0, 40)}» بعنوان «${rescue.recommended_title_ar}» — ${rescue.reason_ar || 'رفع الفضول بالعامية المصرية'}`,
+    importance: 7,
+    sourceEpisodeId: row.id,
+  });
   return rescue;
 }
 
@@ -631,13 +654,14 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     let aiDirectedFix = false;
 
     if (env?.GEMINI_API_KEY) {
+      const remMemory = await loadAgentMemoryContext(db, { channelId: row.channel_id || channelId, limit: 8 });
       const remPrompt = `أنتِ «يارا» (AGT-05 المخرجة البصرية) مع «ليلى» (AGT-11 مراجعة الجودة) في P2Media لقناة «عائلة زوزو» المصرية.
 الحلقة دي اترفضت بعد الريندر وتقرير ليلى يقول:
 - الدرجة: ${qa.score ?? 'غير معروف'}/100
 - العيوب: ${issues.join(' | ') || 'جودة بصرية غير كافية'}
 - عنوان الحلقة: «${row.title_ar}» | الفورمات الحالي: ${newFormat}
 - الإخراج السابق: visual_engine=${script.visual_engine || 'auto'}, use_lip_sync=${Boolean(script.use_lip_sync)}, scene_theme=${script.scene_theme || 'custom'}
-
+${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${remMemory.formatted_ar.slice(0, 800)}\n` : ''}
 لكِ مطلق الحرية الإخراجية لتصليح الحلقة بالطريقة الأنسب لفكرتها (ممنوع قوالب ثابتة — اختاري بين real_video_broll أو cinematic_ai_scenes أو hybrid_per_scene أو podcast_lip_sync فقط لو القصة بودكاست فعلاً!).
 أرجعي JSON فقط:
 {
@@ -649,7 +673,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
   "scene_sources": ["pixabay_video|ai_scene|podcast_studio", "...", "...", "..."],
   "fix_summary_ar": "سبب اختيار يارا وليلى لأسلوب الإخراج الجديد"
 }`;
-      const g = await callGeminiCreator(env, remPrompt, { maxTokens: 520, temperature: 0.55, jsonMode: true });
+      const g = await callGeminiCreator(env, remPrompt, { maxTokens: 700, temperature: 0.55, jsonMode: true, thinkingLevel: 'medium' });
       const plan = extractJsonSafe(g?.text);
       if (plan && allowedEngines.has(String(plan.visual_engine || ''))) {
         script.visual_engine = plan.visual_engine;
@@ -862,6 +886,21 @@ export async function onRequest({ request, env }) {
     await env.DB.prepare(
       `UPDATE creator_episodes SET publish_status = ?, qa_report_json = ?, updated_at = ? WHERE id = ?`
     ).bind(nextStatus, JSON.stringify(qaReport), now, epId).run();
+    const qaScore = Number(qaReport.score || 0);
+    const qaIssues = Array.isArray(qaReport.issues) ? qaReport.issues.join('، ') : '';
+    if (qaScore > 0) {
+      await recordAgentMemory(env.DB, {
+        channelId: String(body.channel_id || 'zozo_crew'),
+        agentId: 'AGT-11',
+        memoryType: passed ? 'winning_pattern' : 'qa_feedback',
+        titleAr: passed ? `نجاح جودة ليلى (${epId}: ${qaScore}/100)` : `عيب جودة رصدته ليلى (${epId}: ${qaScore}/100)`,
+        lessonAr: passed
+          ? `الحلقة ${epId} نجحت عند ليلى بـ ${qaScore}/100: ${qaReport.summary_ar || 'إخراج سليم وترجمة في منطقة الأمان'}`
+          : `الحلقة ${epId} اترفضت بـ ${qaScore}/100 بسبب: ${qaIssues || qaReport.summary_ar || 'جودة بصرية غير كافية'} — ممنوع تكرار العيب ده.`,
+        importance: 9,
+        sourceEpisodeId: epId,
+      });
+    }
     let autoRem = null;
     if (!passed && body.auto_remediate !== false) {
       autoRem = await remediateBlockedEpisodes(env, { channelId: String(body.channel_id || 'zozo_crew'), episodeId: epId, maxRemediations: 1 });
