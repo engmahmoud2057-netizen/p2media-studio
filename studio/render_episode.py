@@ -23,13 +23,16 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from PIL import Image, ImageDraw
+from animate_zozo_scene import render_animated_zozo_scene
 
 ROOT = Path(__file__).resolve().parents[1]
 CHARACTERS_DIR = ROOT / "studio" / "characters"
@@ -517,38 +520,69 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-ar", "48000", "-ac", "2", str(full_vo)])
     total_dur = round(probe_duration(full_vo) + 0.4, 2)
 
-    # 2. Yara + Hager Gemini Vision Casting for each character's scene!
-    used_ids: set[int] = set()
-    video_ids: list[int] = []
-    scene_media: list[Path | None] = []
-    for idx, sc in enumerate(scenes):
-        mp4 = work / f"broll_{idx}.mp4"
-        got, vid = fetch_scene_video_pixabay(sc, mp4, used_ids, idx)
-        scene_media.append(got)
-        if vid:
-            video_ids.append(vid)
-
-    # 3. Render Safe-Zone overlays (auto-selecting signature CCTV 3AM or ZOZO PODCAST theme!) + Thumbnail
+    # 2. Choose Visual Engine:
+    #    - For fixed-character channels (@ZozoAndCrew): 100% 0-EGP Programmatic 30fps Audio-Reactive Character Animation
+    #      starring ONLY the 4 locked canonical cat portraits inside reusable signature sets (ZERO random Pixabay cats!)
+    #    - For general/B2B channels (e.g. P2TECH): Pixabay 4K + Gemini Vision Casting
     title_blob = f"{episode.get('title_ar', '')} {episode.get('hook_ar', '')}"
     if any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
         v_theme = "cctv_3am"
-    elif (not is_vertical) or any(k in title_blob for k in ("بودكاست", "المايك", "الهوا")):
+    elif any(k in title_blob for k in ("شارك تانك", "محاكمة", "كرسي الاعتراف", "مشروع")):
+        v_theme = "shark_tank"
+    elif (not is_vertical) or any(k in title_blob for k in ("بودكاست", "المايك", "الهوا", "مسيطر")):
         v_theme = "zozo_podcast"
     else:
-        v_theme = "clean_pov"
+        v_theme = "home_pov"
+
+    use_programmatic_cast = str(episode.get("channel_id", "")) == "zozo_crew"
+    used_ids: set[int] = set()
+    video_ids: list[int] = []
+    scene_media: list[Path | None] = []
+    xfade_d = 0.25
+
+    if use_programmatic_cast:
+        print(f"[PROGRAMMATIC ANIMATION ENGINE] Rendering 4x 30fps audio-reactive @ZozoAndCrew scenes (theme={v_theme}, 0 EGP, ZERO Pixabay)")
+        for idx, sc in enumerate(scenes):
+            clip_dur = round(durs[idx] + (xfade_d if idx < len(scenes) - 1 else 0.35), 2)
+            anim_mp4 = work / f"zozo_anim_{idx}.mp4"
+            # Alternate podcast/home/cctv dynamically when helpful while keeping coherent story set!
+            sc_theme = v_theme
+            render_animated_zozo_scene(
+                character_id=str(sc.get("character_id") or "zozo"),
+                theme=sc_theme,
+                wav_path=wavs[idx],
+                duration_sec=clip_dur,
+                out_mp4=anim_mp4,
+                is_vertical=is_vertical,
+                fps=30,
+                scene_idx=idx,
+            )
+            scene_media.append(anim_mp4)
+    else:
+        for idx, sc in enumerate(scenes):
+            mp4 = work / f"broll_{idx}.mp4"
+            got, vid = fetch_scene_video_pixabay(sc, mp4, used_ids, idx)
+            scene_media.append(got)
+            if vid:
+                video_ids.append(vid)
+
+    # 3. Render Safe-Zone overlays + Thumbnail
     overlays, thumb_path = asyncio.run(
         render_overlays_and_thumbnail(scenes, chunks_list, accent_hex, is_vertical, str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]), work, visual_theme=v_theme)
     )
 
-    # 4. Render each scene clip with broadcast quality
-    xfade_d = 0.25
+    # 4. Composite Safe-Zone subtitles & HUD over each animated scene clip
     clips: list[Path] = []
     for idx, sc in enumerate(scenes):
         clip_dur = round(durs[idx] + (xfade_d if idx < len(scenes) - 1 else 0.35), 2)
         media = scene_media[idx]
         if media and media.exists():
-            cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-t", str(clip_dur), "-i", str(media)]
-            base_v = f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,{color_filter},format=rgba[v0]"
+            if use_programmatic_cast:
+                cmd = ["ffmpeg", "-y", "-i", str(media)]
+                base_v = "[0:v]fps=30,setsar=1,format=rgba[v0]"
+            else:
+                cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-t", str(clip_dur), "-i", str(media)]
+                base_v = f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,{color_filter},format=rgba[v0]"
         else:
             cmd = ["ffmpeg", "-y", "-f", "lavfi", "-t", str(clip_dur), "-i", f"color=c=#0f172a:s={w}x{h}:r=30"]
             base_v = "[0:v]format=rgba[v0]"
