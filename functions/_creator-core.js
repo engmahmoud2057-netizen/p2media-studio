@@ -425,13 +425,59 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
   if (!apiKey) return null;
   const modelList = Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS;
   for (const model of modelList) {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const isGemini4 = model.startsWith('gemini-4');
+    const maxAttempts = isGemini4 ? 2 : 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
+        if (isGemini4) {
+          // Official Gemini 4 Interactions API (POST /v1beta/interactions)
+          const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
+          const intBody = {
+            model,
+            input: prompt,
+            generation_config: {
+              temperature,
+              max_output_tokens: Math.max(maxTokens, 4096),
+              thinking_level: effLevel,
+            },
+          };
+          const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-goog-api-key': apiKey,
+              'Api-Revision': '2026-05-20',
+            },
+            signal: AbortSignal.timeout(22000),
+            body: JSON.stringify(intBody),
+          });
+          if ((resp.status === 429 || resp.status === 503) && attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 2500));
+            continue;
+          }
+          if (!resp.ok) break;
+          const data = await resp.json();
+          const stepTexts = [];
+          for (const st of (data?.steps || [])) {
+            if (st?.type === 'model_output') {
+              for (const blk of (st?.content || [])) {
+                if (blk?.type === 'text' && blk?.text) stepTexts.push(blk.text);
+              }
+            }
+          }
+          if (!stepTexts.length && Array.isArray(data?.outputs)) {
+            for (const o of data.outputs) {
+              if (o?.text) stepTexts.push(o.text);
+            }
+          }
+          const text = stepTexts.join('\n').trim();
+          if (text) return { text, model };
+          break;
+        }
+
         const isThinkingModel = !model.includes('lite');
-        const effLevel = thinkingLevel || 'low';
-        const minOut = isThinkingModel
-          ? (effLevel === 'high' ? 8192 : effLevel === 'medium' ? 4800 : 2800)
-          : maxTokens;
+        const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
+        const minOut = isThinkingModel ? 2800 : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.max(maxTokens, minOut) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -442,12 +488,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(45000),
+            signal: AbortSignal.timeout(20000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
-        if ((resp.status === 429 || resp.status === 503) && attempt < 2) {
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 3500 : 7000));
+        if ((resp.status === 429 || resp.status === 503) && attempt < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 2500));
           continue;
         }
         if (!resp.ok) break;
