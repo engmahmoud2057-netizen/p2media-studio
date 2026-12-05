@@ -1,0 +1,149 @@
+// AGT-10 (طارق) — Ultra-Human Egyptian Channel General Manager on Telegram & Web Chat.
+// Reads real D1 stats, remembers recent conversation context, executes Founder commands directly,
+// and talks like a genuine smart Egyptian Creative Producer leading the channel — NEVER robotic!
+import {
+  cairoNow,
+  callGeminiCreator,
+  ensureCreatorTables,
+  isAuthorizedRequest,
+  jsonResponse,
+  uid,
+} from '../_creator-core.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
+import { generateEpisodeWithAgents } from './episodes.js';
+
+async function sendTelegramReply(env, chatId, text) {
+  const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
+  if (!token || !chatId) return { ok: false, reason: 'telegram_not_configured' };
+  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(7000),
+    body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900) }),
+  });
+  return r.json().catch(() => ({ ok: r.ok }));
+}
+
+export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null } = {}) {
+  const db = env?.DB;
+  const cairo = cairoNow();
+  await ensureCreatorTables(db);
+
+  const ch = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
+  if (!ch) throw new Error('Channel not found');
+  const bible = JSON.parse(ch.character_bible_json || '{}');
+
+  await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(uid('MSG'), channelId, 'founder', userText.slice(0, 1500), '', cairo.iso).run();
+
+  const lower = userText.toLowerCase();
+  let executedAction = '';
+  let actionSummary = '';
+
+  // Direct Founder command detection -> execute real backend action BEFORE replying!
+  if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
+    const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
+    executedAction = `meeting:${mtg.id}`;
+    actionSummary = `عقدنا اجتماع الفريق (${mtg.id}) وقررنا الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
+  } else if (/اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن/.test(lower)) {
+    const dialect = /خليجي|بساس|السعود/.test(lower) ? 'gulf' : 'egyptian';
+    const format = /طويل|بودكاست/.test(lower) ? 'long' : 'short';
+    const ep = await generateEpisodeWithAgents(env, { channelId, topic: userText, format, dialect });
+    executedAction = `episode:${ep.id}`;
+    actionSummary = `جهزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+  }
+
+  const [latestMtg, recentEps, history] = await Promise.all([
+    db.prepare('SELECT id, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
+    db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+  ]);
+
+  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'طارق'}: ${m.message_text}`).join('\n');
+  const epsList = (recentEps.results || []).map((e) => `• ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
+  const charsList = (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ');
+
+  let reply = actionSummary
+    ? `تمام يا محمود، على طول! 👌 ${actionSummary}\nتحب أعدّل حاجة في الهوك ولا نرفعها أوتوماتيك على يوتيوب وتيك توك؟`
+    : `أهلاً يا محمود! 👋 أنا متابع قناة «${ch.name}» لحظة بلحظة — حالياً عندنا ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم (CTR ${ch.ctr_percent}%، احتفاظ ${ch.avg_pct_viewed}%). قولّي تحب نعمل حلقة جديدة عن إيه النهاردة ولا أجيبلك خطة الفريق؟`;
+
+  if (env?.GEMINI_API_KEY) {
+    const prompt = `أنت «طارق» (AGT-10)، مدير قناة «${ch.name}» (${ch.handle}) البشري المقرب من محمود (صاحب القناة).
+شخصيتك في الكلام:
+- بتتكلم بالعامية المصرية الطبيعية الدافية جداً كأنك شريك ومخرج شاطر ماسك القناة فعلاً وبتكلمه على واتساب/تليجرام.
+- ممنوع تماماً الكلام الرسمي الممل أو القوائم الطويلة المكررة أو أي نبرة روبوت! خليك ذكي، صريح، عملي، ومختصر (3 إلى 5 سطور طبيعية بالكتير).
+- ممنوع تختلق أرقام مشاهدات أو مشتركين غير الحقيقية المذكورة هنا!
+
+أرقام القناة الحقيقية الآن:
+- المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}
+- CTR الفيديوهات الطويلة: ${ch.ctr_percent}% | متوسط الاحتفاظ للـ Shorts: ${ch.avg_pct_viewed}% | حالة الربح YPP: ${ch.ypp_status}
+- الشخصيات الثابتة وأصواتها المرجعية: ${charsList}
+- أحدث حلقات في الاستوديو:\n${epsList}
+- آخر اجتماع للفريق: ${latestMtg ? JSON.parse(latestMtg.decision_json || '{}').meeting_summary_ar : 'لسه معقدناش اجتماع النهاردة'}
+${actionSummary ? `- إجراء نفذته حالا بناءً على كلام محمود: ${actionSummary}` : ''}
+
+آخر المحادثة بينكم:
+${chatContext}
+
+ردّ على رسالة محمود الأخيرة («${userText}») برد بشري صادق ومفيد وقوله الخطوة الجاية المقترحة.`;
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 550, temperature: 0.72 });
+    if (g?.text) reply = g.text;
+  }
+
+  await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(uid('MSG'), channelId, 'agent_gm', reply, executedAction, cairo.iso).run();
+
+  let tgDelivery = null;
+  if (telegramChatId) {
+    tgDelivery = await sendTelegramReply(env, telegramChatId, reply);
+  }
+
+  return {
+    agent: 'AGT-10 طارق (Human Channel GM)',
+    channel_id: channelId,
+    action_taken: executedAction || null,
+    reply_ar: reply,
+    telegram_delivery: tgDelivery,
+  };
+}
+
+export async function onRequestPost({ request, env }) {
+  const body = await request.json().catch(() => null);
+  if (!body) return jsonResponse(400, { detail: 'JSON required' });
+
+  // 1. Live Telegram Webhook path (secured by X-Telegram-Bot-Api-Secret-Token when set)
+  if (body.message?.chat?.id && body.message?.text) {
+    const secret = env?.CREATOR_TELEGRAM_WEBHOOK_SECRET;
+    if (secret && request.headers.get('x-telegram-bot-api-secret-token') !== secret) {
+      return jsonResponse(401, { detail: 'Invalid Telegram webhook secret' });
+    }
+    const allowedChat = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
+    const chatId = String(body.message.chat.id);
+    if (allowedChat && chatId !== String(allowedChat)) {
+      return jsonResponse(200, { ok: true, ignored: 'non_founder_chat' });
+    }
+    const text = String(body.message.text || '').trim();
+    const channelId = /p2tech/i.test(text) ? 'p2tech_yt' : 'zozo_crew';
+    const res = await handleHumanDirectorMessage(env, { channelId, userText: text, telegramChatId: chatId });
+    return jsonResponse(200, { ok: true, ...res });
+  }
+
+  // 2. Direct Dashboard / Cron invocation (auth-protected)
+  if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
+  const channelId = String(body.channel_id || 'zozo_crew');
+
+  if (body.action === 'daily_briefing') {
+    const mtg = await conveneChannelExecutiveMeeting(env, {
+      channelId,
+      meetingSlot: String(body.slot || '09:00_morning_briefing'),
+      notifyTelegram: true,
+    });
+    return jsonResponse(200, { status: 'daily_briefing_sent', meeting: mtg });
+  }
+
+  const userText = String(body.message || body.text || '').trim();
+  if (!userText) return jsonResponse(400, { detail: 'message is required' });
+  const chatId = body.send_telegram ? (env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID) : null;
+  const res = await handleHumanDirectorMessage(env, { channelId, userText, telegramChatId: chatId });
+  return jsonResponse(200, res);
+}

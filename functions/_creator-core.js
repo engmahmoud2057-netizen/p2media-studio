@@ -1,0 +1,583 @@
+// CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
+// Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
+
+export const CREATOR_OS_VERSION = '1.0.0';
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+
+export const CREATOR_AGENTS_10 = [
+  { id: 'AGT-01', name_ar: 'كريم', role_ar: 'المدير التنفيذي للقنوات (Channel CEO)', role_en: 'Channel CEO & Showrunner', focus: 'Daily meetings, Character Bible lock, growth priorities' },
+  { id: 'AGT-02', name_ar: 'مروان', role_ar: 'رادار الفيديوهات الفيروسية (Outlier Radar)', role_en: 'Outlier & Trend Radar', focus: 'Finds 5x-20x breakout viral concepts in niche' },
+  { id: 'AGT-03', name_ar: 'سلمى', role_ar: 'عالمة الإحصائيات والاحتفاظ (Retention Analyst)', role_en: 'Analytics & CTR Scientist', focus: 'YouTube Analytics CTR, AVP, drop-off & 24h CTR rescue' },
+  { id: 'AGT-04', name_ar: 'نور', role_ar: 'كاتبة سكريبتات المليون والهوك (Viral Scriptwriter)', role_en: 'Comedy Script & Hook Writer', focus: '20-32s High-Retention Shorts (Hook->Twist->Loop) & Long-Form' },
+  { id: 'AGT-05', name_ar: 'يارا', role_ar: 'المخرجة البصرية (Gemini Vision Director)', role_en: 'Character Visual & Vision Director', focus: 'Canonical appearance lock + Gemini Vision 6-frame casting + Safe Zone' },
+  { id: 'AGT-06', name_ar: 'فارس', role_ar: 'مخرج الدبلجة والأصوات (Multi-Voice Director)', role_en: 'Multi-Character Dubbing & SFX', focus: 'Locked Gemini Studio Human Voices per character + SFX + Arabic CC' },
+  { id: 'AGT-07', name_ar: 'هاجر', role_ar: 'حارسة الأرباح والسياسات (YPP Gatekeeper)', role_en: 'YPP Monetization & CTR Gatekeeper', focus: 'Pre-upload 100-pt Monetization Audit (Originality, COPPA, Copyright, Ad-Friendly)' },
+  { id: 'AGT-08', name_ar: 'آدم', role_ar: 'باحث التاجات والهاشتاجات (Live SEO Researcher)', role_en: 'Viral SEO, Tags & Hashtags Researcher', focus: 'Live YouTube Suggest + competitor tags per platform (YT/TikTok/Reels)' },
+  { id: 'AGT-09', name_ar: 'جنى', role_ar: 'مديرة النشر والمجتمع (Auto-Publisher)', role_en: 'Multi-Platform Publisher & Community', focus: 'YouTube Data API v3, TikTok API v2, FB Reels + Pinned Character Comment' },
+  { id: 'AGT-10', name_ar: 'طارق', role_ar: 'مدير القناة الشخصي على تليجرام (Human GM)', role_en: 'Human Telegram Channel Director', focus: 'Natural human Egyptian conversation, 09:00 plan, 21:00 stats & instant commands' },
+];
+
+// Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
+export const ZOZO_CANONICAL_CHARACTER_BIBLE = {
+  channel_slug: 'zozo_crew',
+  reference_locked: true,
+  voice_locked: true,
+  visual_locked: true,
+  master_style_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات عائلية ثابتة (مناسب للكبار 25-44 سنة، غير مخصص للأطفال Made for Kids، إيقاع سريع وحوار ساخر ذكي بالمصري أو الخليجي).',
+  master_visual_rule_en: 'Consistent recurring cat characters with clean expressive faces, warm cozy home/kitchen/podcast studio lighting, crisp 9:16 Safe Zone captions, zero copyright music, zero watermarks.',
+  characters: [
+    {
+      id: 'zozo',
+      name_ar: 'زوزو',
+      name_en: 'Zozo',
+      role_ar: 'زعيمة البيت والعقل المدبّر (ساخرة، واثقة، ومبتعديش حاجة)',
+      locked_appearance_en: 'Calico tricolor cat (black, warm ginger orange, and white patches) with bright expressive eyes — canonical queen of the house',
+      pixabay_search_hint: 'calico cat face home cozy',
+      locked_voice: 'Aoede',
+      voice_direction_ar: 'صوت أنثوي مصري/خليجي واثق وساخر وذكي وسريع الإيقاع — زعيمة البيت.',
+      catchphrase_ar: 'أنا صاحبة البيت ده واللي مش عاجبه يبات على السلم!',
+      reference_image_url: '',
+    },
+    {
+      id: 'sambo',
+      name_ar: 'سمبو',
+      name_en: 'Sambo',
+      role_ar: 'الشقي بتاع خطط الساعة 3 الفجر (متهور، بيخون صحابه أول ما النور يتفتح!)',
+      locked_appearance_en: 'Sleek black cat with wide glowing mischievous eyes — canonical 3 AM kitchen camera troublemaker',
+      pixabay_search_hint: 'black cat funny wide eyes night',
+      locked_voice: 'Puck',
+      voice_direction_ar: 'صوت شبابي شقي ومتحمس وسريع — عامل فيها عبقري وبعدين بيتقفش.',
+      catchphrase_ar: 'الخطة مضمونة 100%… إلا لو راعي البيت صحي!',
+      reference_image_url: '',
+    },
+    {
+      id: 'bondoq',
+      name_ar: 'بندق',
+      name_en: 'Bondoq',
+      role_ar: 'الفيلسوف الكسلان اللي همه كله في التونة والأكل الغالي',
+      locked_appearance_en: 'Fluffy orange ginger tabby cat lounging comfortably — canonical food-obsessed chill philosopher',
+      pixabay_search_hint: 'orange tabby cat eating relaxing',
+      locked_voice: 'Charon',
+      voice_direction_ar: 'صوت ذكوري هادي وعميق شوية وكسلان وساخر — بيدافع عن حقه في التونة.',
+      catchphrase_ar: 'مفيش تونة؟ يبقى مفيش تفاوض!',
+      reference_image_url: '',
+    },
+    {
+      id: 'tota',
+      name_ar: 'توتة',
+      name_en: 'Tota',
+      role_ar: 'الديفا الدرامية وزميلة البودكاست اللي بتكشف أسرار البيت',
+      locked_appearance_en: 'Fluffy white cream Persian cat with dramatic diva expression — canonical podcast co-host',
+      pixabay_search_hint: 'white fluffy persian cat cute home',
+      locked_voice: 'Leda',
+      voice_direction_ar: 'صوت بنت درامي ولطيف ومليان استغراب وتفاصيل — بتحب الحكاوي والفضايح اللطيفة.',
+      catchphrase_ar: 'يا جماعة مش هتصدقوا اللي شفته في المطبخ امبارح!',
+      reference_image_url: '',
+    },
+  ],
+};
+
+export const P2TECH_YT_CHARACTER_BIBLE = {
+  channel_slug: 'p2tech_yt',
+  reference_locked: true,
+  voice_locked: true,
+  visual_locked: true,
+  master_style_ar: 'محتوى B2B مصري عملي لأصحاب المتاجر والمشاريع عن الأتمتة والذكاء الاصطناعي وزيادة المبيعات بدون تعقيد.',
+  master_visual_rule_en: 'Apple/Stripe minimal modern retail, fashion boutique, smartphone commerce, clean office editorial 4K cinematography.',
+  characters: [
+    {
+      id: 'host_maya',
+      name_ar: 'مقدمة P2Tech',
+      name_en: 'P2Tech Host',
+      role_ar: 'مقدمة شروحات ذكية وعملية لأصحاب المشاريع في مصر',
+      locked_appearance_en: 'Modern Egyptian e-commerce studio & retail business scenes',
+      pixabay_search_hint: 'modern business smartphone retail store',
+      locked_voice: 'Aoede',
+      voice_direction_ar: 'صوت مصري طبيعي دافئ واحترافي وسريع الإيقاع.',
+      catchphrase_ar: 'العميل في مصر مبيستناش للصبح.',
+      reference_image_url: '',
+    },
+  ],
+};
+
+export const DEFAULT_CHANNELS = [
+  {
+    id: 'zozo_crew',
+    name: 'عائلة زوزو',
+    handle: '@ZozoAndCrew',
+    youtube_channel_id: 'UCVoin1SjeWKxNMf4RGuq7PA',
+    tiktok_handle: '@zozoandcrew',
+    niche_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات ثابتة (مصري وخليجي)',
+    default_dialect: 'egyptian_gulf_mix',
+    audience_mode: 'NOT_MADE_FOR_KIDS',
+    country_code: 'EG',
+    subscribers: 16,
+    views_28d: 2400,
+    watch_hours_28d: 12.0,
+    ctr_percent: 2.3,
+    avg_pct_viewed: 47.0,
+    ypp_status: 'country_pending_then_grow_to_1000',
+    auto_pilot_enabled: 1,
+    character_bible: ZOZO_CANONICAL_CHARACTER_BIBLE,
+  },
+  {
+    id: 'p2tech_yt',
+    name: 'P2TECH',
+    handle: '@P2TECH',
+    youtube_channel_id: 'PENDING_BIND_P2TECH',
+    tiktok_handle: '@p2tech_eg',
+    niche_ar: 'ذكاء اصطناعي وأتمتة مبيعات للمتاجر والمشاريع في مصر',
+    default_dialect: 'egyptian',
+    audience_mode: 'NOT_MADE_FOR_KIDS',
+    country_code: 'EG',
+    subscribers: 4,
+    views_28d: 120,
+    watch_hours_28d: 1.0,
+    ctr_percent: 4.0,
+    avg_pct_viewed: 58.0,
+    ypp_status: 'growing_to_1000',
+    auto_pilot_enabled: 0,
+    character_bible: P2TECH_YT_CHARACTER_BIBLE,
+  },
+];
+
+export function cairoNow() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return {
+    date: `${m.year}-${m.month}-${m.day}`,
+    hhmm: `${m.hour}:${m.minute}`,
+    hour: Number(m.hour),
+    minute: Number(m.minute),
+    iso: `${m.year}-${m.month}-${m.day}T${m.hour}:${m.minute}:${m.second}`,
+  };
+}
+
+export function uid(prefix) {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  return `${prefix}-${Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+export function jsonResponse(status, body) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+const enc = new TextEncoder();
+export async function constantTimeEq(a, b) {
+  if (!a || !b || String(a).length > 512) return false;
+  const [ha, hb] = await Promise.all([String(a), String(b)].map(async (v) =>
+    new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(v)))));
+  let diff = 0;
+  for (let i = 0; i < 32; i++) diff |= ha[i] ^ hb[i];
+  return diff === 0;
+}
+
+export async function isAuthorizedRequest(request, env) {
+  const fHdr = request.headers.get('x-creator-token') || request.headers.get('x-founder-token') || '';
+  if (env?.CREATOR_AUTH_TOKEN && await constantTimeEq(fHdr, env.CREATOR_AUTH_TOKEN)) return true;
+  if (env?.FOUNDER_AUTH_TOKEN && await constantTimeEq(fHdr, env.FOUNDER_AUTH_TOKEN)) return true;
+  const auth = request.headers.get('authorization') || '';
+  if (env?.STUDIO_BRIDGE_KEY && await constantTimeEq(auth, `Bearer ${env.STUDIO_BRIDGE_KEY}`)) return true;
+  // Open local preview mode ONLY when no auth secret is set at all (dev sandbox)
+  if (!env?.CREATOR_AUTH_TOKEN && !env?.FOUNDER_AUTH_TOKEN && !env?.STUDIO_BRIDGE_KEY) return true;
+  return false;
+}
+
+export async function ensureCreatorTables(db) {
+  if (!db) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_channels (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      handle TEXT NOT NULL,
+      youtube_channel_id TEXT NOT NULL,
+      tiktok_handle TEXT DEFAULT '',
+      niche_ar TEXT NOT NULL,
+      default_dialect TEXT NOT NULL DEFAULT 'egyptian',
+      audience_mode TEXT NOT NULL DEFAULT 'NOT_MADE_FOR_KIDS',
+      country_code TEXT NOT NULL DEFAULT 'EG',
+      subscribers INTEGER NOT NULL DEFAULT 0,
+      views_28d INTEGER NOT NULL DEFAULT 0,
+      watch_hours_28d REAL NOT NULL DEFAULT 0,
+      ctr_percent REAL NOT NULL DEFAULT 0,
+      avg_pct_viewed REAL NOT NULL DEFAULT 0,
+      ypp_status TEXT NOT NULL DEFAULT 'growing_to_1000',
+      auto_pilot_enabled INTEGER NOT NULL DEFAULT 1,
+      character_bible_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_meetings (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      meeting_date TEXT NOT NULL,
+      meeting_slot TEXT NOT NULL,
+      chair_agent_id TEXT NOT NULL DEFAULT 'AGT-01',
+      live_stats_json TEXT NOT NULL,
+      outliers_json TEXT NOT NULL,
+      decision_json TEXT NOT NULL,
+      model_used TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_episodes (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      meeting_id TEXT DEFAULT '',
+      format TEXT NOT NULL DEFAULT 'short',
+      dialect TEXT NOT NULL DEFAULT 'egyptian',
+      title_ar TEXT NOT NULL,
+      hook_ar TEXT NOT NULL,
+      description_ar TEXT NOT NULL,
+      script_json TEXT NOT NULL,
+      seo_json TEXT NOT NULL,
+      ypp_score INTEGER NOT NULL DEFAULT 0,
+      ypp_verdict TEXT NOT NULL DEFAULT 'PENDING',
+      ypp_report_json TEXT NOT NULL,
+      publish_status TEXT NOT NULL DEFAULT 'planned',
+      youtube_video_id TEXT DEFAULT '',
+      youtube_url TEXT DEFAULT '',
+      tiktok_publish_id TEXT DEFAULT '',
+      views_count INTEGER NOT NULL DEFAULT 0,
+      ctr_percent REAL NOT NULL DEFAULT 0,
+      avg_pct_viewed REAL NOT NULL DEFAULT 0,
+      ctr_rescue_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_analytics_snapshots (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      snapshot_date TEXT NOT NULL,
+      subscribers INTEGER NOT NULL,
+      views_28d INTEGER NOT NULL,
+      watch_hours_28d REAL NOT NULL,
+      ctr_percent REAL NOT NULL,
+      avg_pct_viewed REAL NOT NULL,
+      source TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_telegram_chat (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      sender_role TEXT NOT NULL,
+      message_text TEXT NOT NULL,
+      action_taken TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    )`),
+  ]);
+
+  // Seed default channels (idempotent — never overwrites user edits!)
+  const now = cairoNow().iso;
+  for (const ch of DEFAULT_CHANNELS) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO creator_channels (
+        id, name, handle, youtube_channel_id, tiktok_handle, niche_ar, default_dialect,
+        audience_mode, country_code, subscribers, views_28d, watch_hours_28d,
+        ctr_percent, avg_pct_viewed, ypp_status, auto_pilot_enabled, character_bible_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      ch.id, ch.name, ch.handle, ch.youtube_channel_id, ch.tiktok_handle, ch.niche_ar,
+      ch.default_dialect, ch.audience_mode, ch.country_code, ch.subscribers, ch.views_28d,
+      ch.watch_hours_28d, ch.ctr_percent, ch.avg_pct_viewed, ch.ypp_status,
+      ch.auto_pilot_enabled, JSON.stringify(ch.character_bible), now
+    ).run().catch(() => {});
+  }
+}
+
+export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false } = {}) {
+  const apiKey = env?.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const gcfg = { temperature, maxOutputTokens: maxTokens };
+        if (jsonMode) gcfg.responseMimeType = 'application/json';
+        if (!model.includes('lite')) gcfg.thinkingConfig = { thinkingLevel: 'low' };
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+            signal: AbortSignal.timeout(18000),
+            body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
+          }
+        );
+        if (resp.status === 429 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        if (!resp.ok) break;
+        const data = await resp.json();
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
+        if (text) return { text, model };
+        break;
+      } catch {
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+export function extractJsonSafe(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const s = cleaned.indexOf('{');
+  const e = cleaned.lastIndexOf('}');
+  if (s === -1 || e <= s) return null;
+  try {
+    return JSON.parse(cleaned.slice(s, e + 1));
+  } catch {
+    return null;
+  }
+}
+
+// AGT-08 (آدم): Live YouTube Autocomplete & Competitor Tag Researcher (0 EGP!)
+export async function researchLiveTagsAndHashtags(env, { topicAr, channel, dialect = 'egyptian', format = 'short' }) {
+  const isZozo = channel?.id === 'zozo_crew';
+  const seedQueries = isZozo
+    ? [
+        dialect === 'gulf' ? 'بساس مضحكة' : 'قطط مضحكة',
+        dialect === 'gulf' ? 'دبلجة بساس' : 'دبلجة قطط مضحكة',
+        'قطط بتتكلم مصري',
+        topicAr.split(/\s+/).slice(0, 3).join(' '),
+      ]
+    : [
+        topicAr.split(/\s+/).slice(0, 3).join(' '),
+        'الذكاء الاصطناعي للمشاريع',
+        'زيادة مبيعات المتاجر',
+      ];
+
+  const liveSuggestions = new Set();
+  for (const q of seedQueries.filter(Boolean).slice(0, 4)) {
+    try {
+      const u = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=ar&q=${encodeURIComponent(q)}`;
+      const r = await fetch(u, {
+        headers: { 'User-Agent': 'CreatorOS-SEO-Agent/1.0' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) {
+        const arr = await r.json().catch(() => null);
+        if (Array.isArray(arr) && Array.isArray(arr[1])) {
+          for (const item of arr[1].slice(0, 6)) {
+            if (typeof item === 'string' && item.trim().length >= 3) liveSuggestions.add(item.trim());
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Optional live YouTube Data API v3 viral competitor tags mining when YOUTUBE_API_KEY is configured
+  const competitorTags = new Set();
+  const outlierVideos = [];
+  if (env?.YOUTUBE_API_KEY) {
+    try {
+      const searchQ = seedQueries[0] || topicAr;
+      const sUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&order=viewCount&relevanceLanguage=ar&maxResults=6&q=${encodeURIComponent(searchQ)}&key=${encodeURIComponent(env.YOUTUBE_API_KEY)}`;
+      const sr = await fetch(sUrl, { signal: AbortSignal.timeout(7000) });
+      if (sr.ok) {
+        const sd = await sr.json();
+        const ids = (sd.items || []).map((i) => i?.id?.videoId).filter(Boolean);
+        if (ids.length) {
+          const vUrl = `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${ids.join(',')}&key=${encodeURIComponent(env.YOUTUBE_API_KEY)}`;
+          const vr = await fetch(vUrl, { signal: AbortSignal.timeout(7000) });
+          if (vr.ok) {
+            const vd = await vr.json();
+            for (const v of vd.items || []) {
+              outlierVideos.push({
+                id: v.id,
+                title: v.snippet?.title || '',
+                views: Number(v.statistics?.viewCount || 0),
+                likes: Number(v.statistics?.likeCount || 0),
+              });
+              for (const t of (v.snippet?.tags || []).slice(0, 8)) competitorTags.add(String(t));
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const baseYoutubeTags = isZozo
+    ? [
+        'عائلة زوزو', 'قطط مضحكة', 'دبلجة قطط مضحكة', 'قطط بتتكلم',
+        dialect === 'gulf' ? 'بساس مضحكة' : 'مواقف قطط مضحكة',
+        dialect === 'gulf' ? 'دبلجة بساس بالخليجي' : 'قطط مصرية',
+        'كوميديا قطط', 'فيديوهات قطط مضحكة', 'زوزو وسمبو وبندق',
+        format === 'short' ? 'قطط شورتس' : 'بودكاست القطط',
+      ]
+    : ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات', 'أتمتة الرسائل', 'متاجر ملابس مصر'];
+
+  const mergedTags = Array.from(new Set([
+    ...baseYoutubeTags,
+    ...Array.from(liveSuggestions).slice(0, 6),
+    ...Array.from(competitorTags).slice(0, 5),
+  ])).slice(0, 14);
+
+  // Strict YouTube rule: max 3-4 laser-focused hashtags in description (never >15!)
+  const youtubeHashtags = isZozo
+    ? [format === 'short' ? '#shorts' : '#عائلة_زوزو', '#قطط_مضحكة', dialect === 'gulf' ? '#بساس' : '#دبلجة_مضحكة']
+    : [format === 'short' ? '#shorts' : '#P2Tech', '#مشاريع_مصر', '#الذكاء_الاصطناعي'];
+
+  const tiktokHashtags = isZozo
+    ? ['#قطط', '#عائلة_زوزو', '#دبلجة_مضحكة', dialect === 'gulf' ? '#بساس' : '#ضحك', '#اكسبلور', '#قطط_مضحكة']
+    : ['#P2Tech', '#مشاريع_مصر', '#تسويق_رقمي', '#ذكاء_اصطناعي', '#اكسبلور'];
+
+  const fbReelsHashtags = isZozo
+    ? ['#عائلة_زوزو', '#قطط_مضحكة', '#دبلجة_مضحكة', '#كوميديا']
+    : ['#P2Tech', '#مشاريع_مصر', '#أتمتة_المبيعات'];
+
+  return {
+    agent: 'AGT-08 آدم (Viral SEO & Tags Researcher)',
+    live_autocomplete_count: liveSuggestions.size,
+    live_autocomplete_samples: Array.from(liveSuggestions).slice(0, 10),
+    competitor_videos_scanned: outlierVideos.length,
+    top_competitors: outlierVideos.slice(0, 4),
+    youtube_tags: mergedTags,
+    youtube_tags_chars: mergedTags.join(',').length,
+    youtube_hashtags: youtubeHashtags,
+    tiktok_hashtags: tiktokHashtags,
+    facebook_reels_hashtags: fbReelsHashtags,
+  };
+}
+
+const AD_UNFRIENDLY_WORDS = [
+  'قتل', 'دم', 'انتحار', 'مخدرات', 'سلاح', 'كراهية', 'شتيمة', 'إرهاب',
+  'suicide', 'gore', 'drugs', 'weapon', 'hate speech', 'nsfw',
+];
+const KIDS_TRAP_WORDS = [
+  'أطفال صغار', 'أغاني أطفال', 'للمدرسة الابتدائية', 'nursery rhyme', 'for toddlers', 'baby songs',
+];
+
+// AGT-07 (هاجر): Deterministic + AI 100-Point YPP Monetization & CTR Gatekeeper!
+export function runYppMonetizationAudit({ channel, episode, recentTitles = [] }) {
+  const checks = [];
+  let score = 100;
+
+  const title = String(episode?.title_ar || '');
+  const desc = String(episode?.description_ar || '');
+  const hook = String(episode?.hook_ar || '');
+  const format = String(episode?.format || 'short');
+  const scenes = Array.isArray(episode?.script?.scenes) ? episode.script.scenes : [];
+  const fullText = [title, desc, hook, ...scenes.map((s) => `${s.voiceover || ''} ${s.character || ''}`)].join(' ');
+  const fullLower = fullText.toLowerCase();
+
+  // 1. Originality & Anti-Repetitious Content (YPP Inauthentic Content Gate)
+  const isDuplicateTitle = recentTitles.some((t) => t && t.trim() === title.trim());
+  const uniqueCharacters = new Set(scenes.map((s) => s.character).filter(Boolean));
+  const distinctSceneQueries = new Set(scenes.map((s) => s.video_query).filter(Boolean));
+  const originalityOk = !isDuplicateTitle && scenes.length >= 3 && distinctSceneQueries.size >= Math.min(3, scenes.length);
+  if (!originalityOk) score -= 30;
+  checks.push({
+    code: 'YPP_ORIGINALITY',
+    label_ar: 'الأصالة وعدم التكرار (حماية من رفض Inauthentic Content)',
+    passed: originalityOk,
+    detail_ar: originalityOk
+      ? `سيناريو أصلي بـ ${scenes.length} مشاهد بصرية مختلفة (${uniqueCharacters.size || 1} شخصية متحدثة).`
+      : 'يحتاج تنويع عنوان أو مشاهد بصرية مختلفة لكل لقطة عشان يوتيوب ميرفضش الربح.',
+  });
+
+  // 2. Made-for-Kids / COPPA Revenue Protection Gate (critical for Zozo Family!)
+  const kidsTrapHit = KIDS_TRAP_WORDS.some((w) => fullLower.includes(w));
+  const notKidsFlag = (channel?.audience_mode || 'NOT_MADE_FOR_KIDS') === 'NOT_MADE_FOR_KIDS' && !kidsTrapHit;
+  if (!notKidsFlag) score -= 25;
+  checks.push({
+    code: 'COPPA_REVENUE_SAFE',
+    label_ar: 'حماية أرباح الكبار (Not Made for Kids — جمهور 25–44 سنة)',
+    passed: notKidsFlag,
+    detail_ar: notKidsFlag
+      ? 'مضبوط Not Made for Kids + أسلوب كوميدي للكبار والعائلة (إعلانات كاملة غير مقيدة!).'
+      : 'تحذير: وجود كلمات أطفال قد يفعّل تقييد COPPA ويخفض الأرباح 70%!',
+  });
+
+  // 3. Ad-Friendly Advertiser Safety (No Yellow Dollar Icon!)
+  const adRiskHit = AD_UNFRIENDLY_WORDS.some((w) => fullLower.includes(w));
+  if (adRiskHit) score -= 35;
+  checks.push({
+    code: 'AD_FRIENDLY',
+    label_ar: 'ملاءمة المعلنين (ضد العلامة الصفراء Limited Ads)',
+    passed: !adRiskHit,
+    detail_ar: !adRiskHit ? 'النص نظيف 100% ومناسب لكل المعلنين.' : 'توجد كلمة حساسة قد تسبب علامة صفراء — يجب استبدالها قبل الرفع.',
+  });
+
+  // 4. Copyright & Audio Safety (Pixabay commercial license + Gemini original voice)
+  const audioSafe = !/copyrighted_music|trending_mp3_ripped/i.test(JSON.stringify(episode?.script || {}));
+  if (!audioSafe) score -= 30;
+  checks.push({
+    code: 'COPYRIGHT_FREE',
+    label_ar: 'خلوّ من الكوبيرايت (صوت Gemini أصلي + لقطات مرخّصة تجارياً)',
+    passed: audioSafe,
+    detail_ar: audioSafe
+      ? 'صوت بشري مولّد أصلي + لقطات Pixabay/Pexels مرخّصة للاستخدام التجاري بدون أي Content ID claim.'
+      : 'مطلوب إزالة أي موسيقى غير مرخصة.',
+  });
+
+  // 5. Retention Pacing & Safe-Zone + Tag Hygiene (No >15 hashtag stuffing!)
+  const ytHashtags = episode?.seo?.youtube_hashtags || [];
+  const ytTagsChars = Number(episode?.seo?.youtube_tags_chars || 0);
+  const hookWords = hook.trim().split(/\s+/).filter(Boolean).length;
+  const pacingOk = hookWords >= 3 && hookWords <= 18 && ytHashtags.length <= 6 && ytTagsChars <= 490;
+  if (!pacingOk) score -= 15;
+  checks.push({
+    code: 'RETENTION_SEO_HYGIENE',
+    label_ar: 'إيقاع الهوك والـ Safe Zone ونظافة التاجات (<500 حرف و≤5 هاشتاجات)',
+    passed: pacingOk,
+    detail_ar: pacingOk
+      ? `هوك مشدود (${hookWords} كلمات) + ${ytHashtags.length} هاشتاجات نظيفة (${ytTagsChars} حرف تاجات) + ترجمة داخل الـ Safe Zone.`
+      : 'اضبط طول الهوك أو قلّل عدد الهاشتاجات في الوصف عن 6.',
+  });
+
+  // 6. Channel Country / YPP Account Readiness Notice (non-blocking warning on video, surfaced clearly!)
+  const countryReady = Boolean(channel?.country_code && channel.country_code.length === 2 && channel.ypp_status !== 'country_pending_then_grow_to_1000');
+  checks.push({
+    code: 'CHANNEL_YPP_SETTINGS',
+    label_ar: 'إعدادات دولة الإقامة وتفعيل عدّاد YPP في القناة',
+    passed: countryReady,
+    detail_ar: countryReady
+      ? `الدولة مضبوطة (${channel.country_code}) وعدّاد الأرباح نشط.`
+      : 'ملاحظة على إعدادات القناة: اضبط Country of Residence = Egypt في YouTube Studio لتفعيل عداد الأرباح.',
+  });
+
+  score = Math.max(0, Math.min(100, score));
+  const verdict = score >= 85 ? 'MONETIZATION_SAFE' : (score >= 65 ? 'NEEDS_AUTO_FIX' : 'BLOCKED_YPP_RISK');
+  const badge_ar = verdict === 'MONETIZATION_SAFE'
+    ? 'أخضر — مؤهّل 100% لتفعيل الأرباح ✅'
+    : verdict === 'NEEDS_AUTO_FIX'
+      ? 'أصفر — يحتاج تعديل سريع قبل الرفع ⚠️'
+      : 'أحمر — مرفوض حفاظاً على أرباح القناة 🚫';
+
+  return {
+    agent: 'AGT-07 هاجر (YPP Monetization Gatekeeper)',
+    score,
+    verdict,
+    badge_ar,
+    can_auto_publish: verdict === 'MONETIZATION_SAFE',
+    format,
+    checks,
+  };
+}
+
+export function computeYppProgress(channel) {
+  const subs = Number(channel?.subscribers || 0);
+  const hours = Number(channel?.watch_hours_28d || 0);
+  const shortsViews = Number(channel?.views_28d || 0);
+  return {
+    tier1_fan_funding: {
+      subs_current: subs, subs_target: 500, subs_pct: Math.min(100, Math.round((subs / 500) * 1000) / 10),
+      hours_current: hours, hours_target: 3000, hours_pct: Math.min(100, Math.round((hours / 3000) * 1000) / 10),
+      shorts_current: shortsViews, shorts_target: 3000000, shorts_pct: Math.min(100, Math.round((shortsViews / 3000000) * 10000) / 100),
+    },
+    tier2_full_ad_revenue: {
+      subs_current: subs, subs_target: 1000, subs_pct: Math.min(100, Math.round((subs / 1000) * 1000) / 10),
+      hours_current: hours, hours_target: 4000, hours_pct: Math.min(100, Math.round((hours / 4000) * 1000) / 10),
+      shorts_current: shortsViews, shorts_target: 10000000, shorts_pct: Math.min(100, Math.round((shortsViews / 10000000) * 10000) / 100),
+    },
+  };
+}

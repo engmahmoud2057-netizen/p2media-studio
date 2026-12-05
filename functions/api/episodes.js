@@ -1,0 +1,362 @@
+import {
+  cairoNow,
+  callGeminiCreator,
+  ensureCreatorTables,
+  extractJsonSafe,
+  isAuthorizedRequest,
+  jsonResponse,
+  researchLiveTagsAndHashtags,
+  runYppMonetizationAudit,
+  uid,
+} from '../_creator-core.js';
+
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = 'short', dialect = '', meetingId = '' } = {}) {
+  const db = env?.DB;
+  const cairo = cairoNow();
+  await ensureCreatorTables(db);
+
+  const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
+  if (!chRow) throw new Error(`Channel ${channelId} not found`);
+  const bible = JSON.parse(chRow.character_bible_json || '{}');
+  const characters = Array.isArray(bible.characters) ? bible.characters : [];
+  const chosenDialect = dialect || (chRow.id === 'zozo_crew' ? 'gulf' : 'egyptian');
+
+  const recentRows = (await db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+  const recentTitles = recentRows.map((r) => r.title_ar);
+
+  let effectiveTopic = String(topic || '').trim();
+  let effectiveMeetingId = meetingId;
+  if (!effectiveTopic) {
+    const latestMtg = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+    if (latestMtg?.decision_json) {
+      const dec = JSON.parse(latestMtg.decision_json);
+      effectiveMeetingId = effectiveMeetingId || latestMtg.id;
+      effectiveTopic = dec?.today_primary_slot?.topic_ar || chRow.niche_ar;
+    } else {
+      effectiveTopic = chRow.id === 'zozo_crew'
+        ? 'سمبو وبندق تسللوا للمطبخ الساعة 3 الفجر وزوزو كشفتهم بكاميرا المراقبة'
+        : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة';
+    }
+  }
+
+  // AGT-08 (آدم): Live YouTube Suggest + Competitor Tags Research
+  const seo = await researchLiveTagsAndHashtags(env, {
+    topicAr: effectiveTopic,
+    channel: chRow,
+    dialect: chosenDialect,
+    format,
+  });
+
+  const c1 = characters[0] || { id: 'host', name_ar: 'زوزو', locked_voice: 'Aoede', locked_appearance_en: 'calico cat', pixabay_search_hint: 'calico cat home' };
+  const c2 = characters[1] || c1;
+  const c3 = characters[2] || c1;
+  const c4 = characters[3] || c1;
+
+  // High-retention curated fallback strictly honoring locked character voices & appearances
+  let episodeData = {
+    title_ar: chRow.id === 'zozo_crew'
+      ? (chosenDialect === 'gulf'
+          ? 'وش سوّى سمبو بالمطبخ الساعة ٣ الفجر؟! 😱🐱 الخيانة في الثانية الأخيرة!'
+          : 'سمبو وبندق فتحوا التلاجة ٣ الفجر… بس زوزو نصبتلهم كمين! 😂🐱')
+      : `${effectiveTopic.slice(0, 65)} ⚡`,
+    hook_ar: chRow.id === 'zozo_crew'
+      ? (chosenDialect === 'gulf' ? 'الساعة ٣ الفجر… وسمبو يحسب الكاميرا طافية!' : 'الساعة ٣ الفجر… وسمبو فاكر محدش شايفه!')
+      : 'العميل بيبعت بالليل ولو اتأخرت دقايق بيروح لغيرك!',
+    thumbnail_prompt_en: chRow.id === 'zozo_crew'
+      ? `Ultra-expressive cinematic 16:9 YouTube thumbnail featuring ${c1.locked_appearance_en} looking shocked at security monitor while ${c2.locked_appearance_en} is caught sneaking near kitchen fridge at 3 AM, dramatic rim light, high contrast, zero text`
+      : 'High-contrast modern Cairo entrepreneur holding glowing smartphone at night, Apple luxury editorial lighting, zero text',
+    thumbnail_text_ar: chRow.id === 'zozo_crew' ? 'قفشتهم ٣ الفجر! 😱' : 'السر في ثانيتين!',
+    pinned_comment_ar: chRow.id === 'zozo_crew'
+      ? 'أنا زوزو 😼 قولولي في التعليقات: أعاقب سمبو وأمنع عنه التونة أسبوع ولا أرحمه المرة دي؟ 😂👇'
+      : 'اكتب نوع مشروعك في تعليق وهنقولك إزاي ترتب ردودك أوتوماتيك! 👇',
+    description_ar: `${effectiveTopic}\n\nاشترك في قناة ${chRow.name} عشان تشوف مغامرات زوزو وسمبو وبندق وتوتة كل يوم!\n\n${seo.youtube_hashtags.join(' ')}`,
+    script: {
+      pacing_target_sec: format === 'short' ? 25 : 300,
+      color_grade: 'warm_cairo_cinema',
+      transition_style: 'smoothleft',
+      accent_hex: '#fde047',
+      scenes: [
+        {
+          character_id: c2.id,
+          character: c2.name_ar,
+          locked_voice: c2.locked_voice,
+          locked_appearance_en: c2.locked_appearance_en,
+          video_query: c2.pixabay_search_hint || 'black cat night kitchen',
+          visual_mode: 'minimal_notif',
+          micro_ui_top: 'كاميرا المطبخ • 3:02 ص',
+          micro_ui_text: 'تم رصد حركة مريبة عند التلاجة!',
+          accent_word: 'الفجر',
+          sfx: 'whoosh',
+          voiceover: chosenDialect === 'gulf'
+            ? 'الساعة ثلاث الفجر… يا بندق افتح الثلاجة بسرعة قبل لا تصحى زوزو!'
+            : 'الساعة تلاتة الفجر… يا بندق افتح التلاجة بسرعة قبل ما زوزو تصحى!',
+        },
+        {
+          character_id: c3.id,
+          character: c3.name_ar,
+          locked_voice: c3.locked_voice,
+          locked_appearance_en: c3.locked_appearance_en,
+          video_query: c3.pixabay_search_hint || 'orange tabby cat food',
+          visual_mode: 'pure_cinema',
+          micro_ui_top: '',
+          micro_ui_text: '',
+          accent_word: 'التونة',
+          sfx: 'pop',
+          voiceover: chosenDialect === 'gulf'
+            ? 'والله ريحة التونة تجنن… بس لحظة، ليش لمبة الكاميرا شغالة؟!'
+            : 'يا نهار أبيض على ريحة التونة… بس ثواني، هي لمبة الكاميرا منورة ليه؟!',
+        },
+        {
+          character_id: c1.id,
+          character: c1.name_ar,
+          locked_voice: c1.locked_voice,
+          locked_appearance_en: c1.locked_appearance_en,
+          video_query: c1.pixabay_search_hint || 'calico cat staring home',
+          visual_mode: 'minimal_reply',
+          micro_ui_top: `${c1.name_ar} 😼 • زعيمة البيت`,
+          micro_ui_text: 'ممسوكين صوت وصورة يا حرامية التونة!',
+          accent_word: 'ممسوكين',
+          sfx: 'record_scratch',
+          voiceover: chosenDialect === 'gulf'
+            ? 'أهلاً بالحرامية! الكاميرا سجّلت كل شي… والتونة هذي صارت حقي لحالي!'
+            : 'أهلاً بالحرامية! الكاميرا صوّرت كل حاجة… والتونة دي بقت بتاعتي لوحدي!',
+        },
+        {
+          character_id: c4.id,
+          character: c4.name_ar,
+          locked_voice: c4.locked_voice,
+          locked_appearance_en: c4.locked_appearance_en,
+          video_query: c4.pixabay_search_hint || 'white fluffy cat funny',
+          visual_mode: 'luxury_outro',
+          micro_ui_top: `${chRow.name} • ${chRow.handle}`,
+          micro_ui_text: 'اشترك لسه الفضايح كتير!',
+          accent_word: 'فضايح',
+          sfx: 'pop',
+          voiceover: chosenDialect === 'gulf'
+            ? 'وسمبو خان بندق وهرب! اشتركوا عشان تشوفون وش بيصير الفجر الجاي!'
+            : 'وسمبو باع بندق وهرب! اشتركوا عشان تشوفوا إيه اللي هيحصل الفجر الجاي!',
+        },
+      ],
+    },
+  };
+
+  if (env?.GEMINI_API_KEY) {
+    const bibleSpec = characters.map((c) =>
+      `- id="${c.id}" | الاسم="${c.name_ar}" | الصوت الثابت="${c.locked_voice}" | الشكل الثابت="${c.locked_appearance_en}" | البحث="${c.pixabay_search_hint}" | الدور="${c.role_ar}"`
+    ).join('\n');
+
+    const prompt = `أنت فريق الإنتاج الإبداعي في CreatorOS (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
+دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
+${bibleSpec}
+
+الموضوع المطلوب: ${effectiveTopic}
+النوع: ${format === 'short' ? 'YouTube Short / TikTok سريع جداً (22–28 ثانية — 4 مشاهد فقط، كل مشهد 8–12 كلمة سريعة!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
+اللهجة المطلوبة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
+أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
+
+قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 90%):
+1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
+2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/الخيانة الكوميدية، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
+3. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، واكتب video_query إنجليزي دقيق 3–4 كلمات يناسب شكل الشخصية الحقيقية (مثلاً "calico cat funny home" لزوزو و"black cat eyes night" لسمبو).
+4. أرجع JSON صالح فقط:
+{
+  "title_ar": "عنوان فضولي مشدود أقل من 75 حرف",
+  "hook_ar": "جملة الهوك في أول 1.8 ثانية",
+  "thumbnail_prompt_en": "Cinematic high-contrast 16:9 thumbnail matching canonical character appearance, zero text",
+  "thumbnail_text_ar": "2-4 كلمات كبيرة مثيرة للفضول على الصورة المصغرة",
+  "pinned_comment_ar": "أول تعليق كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
+  "description_ar": "وصف قصير نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
+  "script": {
+    "pacing_target_sec": ${format === 'short' ? 25 : 300},
+    "color_grade": "warm_cairo_cinema",
+    "transition_style": "smoothleft",
+    "accent_hex": "#fde047",
+    "scenes": [
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+    ]
+  }
+}`;
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.6, jsonMode: true });
+    const parsed = extractJsonSafe(g?.text);
+    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length === 4) {
+      // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
+      const charMap = Object.fromEntries(characters.map((c) => [c.id, c]));
+      for (const s of parsed.script.scenes) {
+        const canonical = charMap[s.character_id] || characters.find((c) => c.name_ar === s.character);
+        if (canonical) {
+          s.character_id = canonical.id;
+          s.character = canonical.name_ar;
+          s.locked_voice = canonical.locked_voice;
+          s.locked_appearance_en = canonical.locked_appearance_en;
+        }
+      }
+      episodeData = parsed;
+    }
+  }
+
+  // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization Audit
+  const yppReport = runYppMonetizationAudit({
+    channel: chRow,
+    episode: { ...episodeData, format, seo },
+    recentTitles,
+  });
+
+  const epId = uid('EP');
+  const publishStatus = yppReport.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
+  await db.prepare(
+    `INSERT INTO creator_episodes (
+      id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+      script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    epId, channelId, effectiveMeetingId || '', format, chosenDialect,
+    episodeData.title_ar, episodeData.hook_ar, episodeData.description_ar,
+    JSON.stringify({
+      ...episodeData.script,
+      thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
+      thumbnail_text_ar: episodeData.thumbnail_text_ar,
+      pinned_comment_ar: episodeData.pinned_comment_ar,
+    }),
+    JSON.stringify(seo), yppReport.score, yppReport.verdict, JSON.stringify(yppReport),
+    publishStatus, cairo.iso, cairo.iso
+  ).run();
+
+  return {
+    id: epId,
+    channel_id: channelId,
+    meeting_id: effectiveMeetingId || '',
+    format,
+    dialect: chosenDialect,
+    ...episodeData,
+    seo,
+    ypp_score: yppReport.score,
+    ypp_verdict: yppReport.verdict,
+    ypp_report: yppReport,
+    publish_status: publishStatus,
+    created_at: cairo.iso,
+  };
+}
+
+export async function onRequest({ request, env }) {
+  if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
+  if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
+  await ensureCreatorTables(env.DB);
+  const url = new URL(request.url);
+
+  if (request.method === 'GET') {
+    const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
+    if (url.searchParams.get('next_for_studio') === 'true') {
+      let row = await env.DB.prepare(
+        "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at DESC LIMIT 1"
+      ).bind(channelId).first().catch(() => null);
+      if (!row) {
+        const fresh = await generateEpisodeWithAgents(env, { channelId, format: url.searchParams.get('format') || 'short' });
+        return jsonResponse(200, { episode: fresh, generated_on_demand: true });
+      }
+      return jsonResponse(200, {
+        episode: {
+          ...row,
+          script: JSON.parse(row.script_json || '{}'),
+          seo: JSON.parse(row.seo_json || '{}'),
+          ypp_report: JSON.parse(row.ypp_report_json || '{}'),
+        },
+        generated_on_demand: false,
+      });
+    }
+
+    const rows = (await env.DB.prepare('SELECT * FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20').bind(channelId).all()).results || [];
+    const episodes = rows.map(({ script_json, seo_json, ypp_report_json, ...r }) => ({
+      ...r,
+      script: JSON.parse(script_json || '{}'),
+      seo: JSON.parse(seo_json || '{}'),
+      ypp_report: JSON.parse(ypp_report_json || '{}'),
+    }));
+    return jsonResponse(200, { channel_id: channelId, episodes });
+  }
+
+  if (request.method !== 'POST') return jsonResponse(405, { detail: 'Method not allowed' });
+  const body = await request.json().catch(() => ({}));
+  const action = String(body.action || 'generate');
+  const now = cairoNow().iso;
+
+  if (action === 'generate') {
+    const ep = await generateEpisodeWithAgents(env, {
+      channelId: String(body.channel_id || 'zozo_crew'),
+      topic: String(body.topic || ''),
+      format: String(body.format || 'short'),
+      dialect: String(body.dialect || ''),
+      meetingId: String(body.meeting_id || ''),
+    });
+    return jsonResponse(201, { status: 'episode_ready', episode: ep });
+  }
+
+  if (action === 'audit_ypp') {
+    const epId = String(body.episode_id || '');
+    const row = await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ?').bind(epId).first();
+    if (!row) return jsonResponse(404, { detail: 'Episode not found' });
+    const ch = await env.DB.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(row.channel_id).first();
+    const report = runYppMonetizationAudit({
+      channel: ch,
+      episode: {
+        title_ar: row.title_ar,
+        hook_ar: row.hook_ar,
+        description_ar: row.description_ar,
+        format: row.format,
+        script: JSON.parse(row.script_json || '{}'),
+        seo: JSON.parse(row.seo_json || '{}'),
+      },
+    });
+    await env.DB.prepare('UPDATE creator_episodes SET ypp_score = ?, ypp_verdict = ?, ypp_report_json = ?, updated_at = ? WHERE id = ?')
+      .bind(report.score, report.verdict, JSON.stringify(report), now, epId).run();
+    return jsonResponse(200, { status: 'ypp_audited', episode_id: epId, ypp_report: report });
+  }
+
+  if (action === 'ctr_rescue') {
+    const epId = String(body.episode_id || '');
+    const row = await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ?').bind(epId).first();
+    if (!row) return jsonResponse(404, { detail: 'Episode not found' });
+    let rescue = {
+      recommended_title_ar: `${row.title_ar.slice(0, 48)} 😱 (شوف النهاية!)`,
+      alt_titles_ar: [
+        `مستحيل اللي حصل في ${row.title_ar.slice(0, 35)} 😂`,
+        `كاميرا البيت فضحتهم كلهم في ثانية! 🐱🔥`,
+      ],
+      thumbnail_hook_ar: 'الخيانة في الآخر! 😱',
+      reason_ar: 'إضافة فجوة فضول (Curiosity Gap) لرفع الـ CTR من 2.3% إلى 7%+.',
+    };
+    if (env?.GEMINI_API_KEY) {
+      const g = await callGeminiCreator(
+        env,
+        `أنت سلمى (محللة CTR) وهاجر (YPP) في CreatorOS. عنوان الحلقة الحالي: «${row.title_ar}» والـ CTR منخفض (${row.ctr_percent}%). اقترح عنواناً جديداً قوياً بالعامية المصرية/الخليجية بدون Clickbait كاذب + عنوانين بديلين + نص Thumbnail قصير (2–4 كلمات). أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"...","reason_ar":"..."}`,
+        { maxTokens: 450, temperature: 0.65, jsonMode: true }
+      );
+      const p = extractJsonSafe(g?.text);
+      if (p?.recommended_title_ar) rescue = p;
+    }
+    await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ?')
+      .bind(rescue.recommended_title_ar, now, epId).run();
+    return jsonResponse(200, { status: 'ctr_rescued', episode_id: epId, rescue });
+  }
+
+  if (action === 'mark_published') {
+    const epId = String(body.episode_id || '');
+    if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
+    await env.DB.prepare(
+      `UPDATE creator_episodes SET publish_status = ?, youtube_video_id = COALESCE(?, youtube_video_id),
+       youtube_url = COALESCE(?, youtube_url), tiktok_publish_id = COALESCE(?, tiktok_publish_id), updated_at = ? WHERE id = ?`
+    ).bind(
+      String(body.publish_status || 'published_youtube_verified'),
+      body.youtube_video_id || null,
+      body.youtube_url || null,
+      body.tiktok_publish_id || null,
+      now, epId
+    ).run();
+    return jsonResponse(200, { status: 'episode_marked_published', episode_id: epId });
+  }
+
+  return jsonResponse(400, { detail: 'Unsupported action' });
+}

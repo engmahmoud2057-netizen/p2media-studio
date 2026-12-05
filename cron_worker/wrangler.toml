@@ -1,0 +1,6 @@
+name = "creator-os-cron"
+main = "worker.js"
+compatibility_date = "2025-11-01"
+
+[triggers]
+crons = ["0 7 * * *", "0 19 * * *"]
