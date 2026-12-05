@@ -2,3 +2,7 @@ name = "p2media-studio"
 compatibility_date = "2025-11-01"
 pages_build_output_dir = "public"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "p2media-db"
+database_id = "0e420379-3593-4c72-a51c-5c8c70f661e5"
