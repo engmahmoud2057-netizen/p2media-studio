@@ -83,9 +83,9 @@ export async function onRequestPost({ request, env }) {
 
       if (refBlob) {
         const refPrompt = [
-          `Take the exact centered main cat from input image 0 (preserve exact fur pattern, facial markings, whiskers, nose, and eye color; ignore any partial fur at the photo borders) and place ONLY this single cat in a brand-new scene:`,
+          `Take ONLY the centered main cat from input image 0 (${charAppearance}; preserve exact fur pattern, facial markings, whiskers, pink/dark nose, and eye color; completely ignore any partial cats, ears, or circular frame borders at the edges) and place ONLY this single cat in a brand-new full-bleed photograph:`,
           `${creativeDirection}.`,
-          `Framing: photorealistic 35mm DSLR ${isVertical ? 'vertical 9:16 medium close-up portrait with clean dark space at bottom 25%' : 'widescreen medium close-up'}, natural bare cat face (STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO COSTUMES, NO MICROPHONES unless explicitly requested), looking directly into the camera lens, BOTH EYES WIDE OPEN, MOUTH COMPLETELY CLOSED and relaxed for lip-sync.`,
+          `Framing & expression: photorealistic 35mm DSLR ${isVertical ? 'full-bleed edge-to-edge vertical 9:16 photo filling 100% of the canvas from top to bottom (NO black bars, NO solid black cutoff, NO circular vignette)' : 'full-bleed widescreen photo'}, cat seated naturally behind a dimly lit out-of-focus foreground table/surface in the lower third, natural bare cat face (STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO COSTUMES, NO MICROPHONES, NO OTHER CATS), looking directly into the camera lens, BOTH EYES WIDE OPEN, MOUTH COMPLETELY CLOSED and relaxed for lip-sync.`,
           `STRICTLY NO TEXT, NO SIGNS, NO LETTERS, NO LOGOS, NO WATERMARKS.`,
         ].join(' ');
 
