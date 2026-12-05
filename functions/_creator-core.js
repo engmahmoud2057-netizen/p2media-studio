@@ -591,7 +591,24 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
       : `خلل: مختار format=long لكن السكريبت ${totalVoWords} كلمة فقط (~${Math.max(5, Math.round(totalVoWords / 2.5))} ثانية) — يجب تحويله لـ short أو توسعته قبل الريندر!`,
   });
 
-  // 7. Channel Country / YPP Account Readiness Notice (non-blocking warning on video, surfaced clearly!)
+  // 7. Egyptian Comedy Identity Guard for Zozo (Blocks formal Fusha textbook titles & Gulf dialect drift!)
+  const isZozoChannel = channel?.id === 'zozo_crew';
+  const fushaTitleHit = isZozoChannel && /^(?:كيف\s+(?:تتجنب|تدير|تؤثر|توفر|تتعامل|تحافظ)|استراتيجيات|نصائح\s+ل|إدارة\s+الميزانية|دليل\s+شامل)/i.test(title);
+  const gulfDriftHit = isZozoChannel && /(?:وش\s+تسوي|راعي\s+البيت|بساس|بالرياض|وش\s+ذا|ليه\s+كذا|يا\s+ولد\s+العم)/i.test(`${title} ${fullText}`);
+  const egyptianIdentityOk = !fushaTitleHit && !gulfDriftHit;
+  if (!egyptianIdentityOk) score -= 20;
+  checks.push({
+    code: 'EGYPTIAN_IDENTITY',
+    label_ar: 'هوية القناة المصرية الكوميدية (منع عناوين الفصحى الجامدة أو تشتيت اللهجة)',
+    passed: egyptianIdentityOk,
+    detail_ar: egyptianIdentityOk
+      ? 'العنوان والحوار بالعامية المصرية الطبيعية 100%.'
+      : (fushaTitleHit
+          ? 'العنوان بصيغة فصحى/مقالات رسمية («كيف تتجنب/تدير...») — يجب إعادة كتابته بالعامية المصرية الكوميدية فوراً!'
+          : 'رُصدت كلمات بلهجة غير مصرية — يجب الالتزام بالعامية المصرية 100% لقناة عائلة زوزو!'),
+  });
+
+  // 8. Channel Country / YPP Account Readiness Notice (non-blocking warning on video, surfaced clearly!)
   const countryReady = Boolean(channel?.country_code && channel.country_code.length === 2 && channel.ypp_status !== 'country_pending_then_grow_to_1000');
   checks.push({
     code: 'CHANNEL_YPP_SETTINGS',
@@ -622,26 +639,29 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
 }
 
 // AGT-13 (نادية): Algorithm Cohesion, Dialect & Audience Identity Strategist
-// Evaluates real geo/subscriber maturity metrics and blocks harmful dialect splits below 1,000 subs!
+// Locks Egyptian Arabic identity 100% for Zozo Crew while keeping directing & content choices 100% autonomous!
 export function evaluateAlgorithmAudienceFit({ channel, proposedDialect = 'egyptian', format = 'short', topicAr = '' }) {
   const subs = Number(channel?.subscribers || 0);
   const countryCode = String(channel?.country_code || 'EG').toUpperCase();
-  const primaryDialect = String(channel?.default_dialect || 'egyptian').toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
+  const primaryDialect = channel?.id === 'zozo_crew'
+    ? 'egyptian'
+    : (String(channel?.default_dialect || 'egyptian').toLowerCase() === 'gulf' ? 'gulf' : 'egyptian');
   const reqDialect = String(proposedDialect || primaryDialect).toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
 
   const sameDialect = reqDialect === primaryDialect;
-  const microChannelRisk = subs < 1000 && !sameDialect;
+  const enforceEgyptian = channel?.id === 'zozo_crew' && reqDialect !== 'egyptian';
+  const microChannelRisk = enforceEgyptian || (subs < 1000 && !sameDialect);
   const score = sameDialect ? 100 : (microChannelRisk ? 38 : 74);
   let approvedDialect = reqDialect;
   let overridden = false;
   let reasonAr = sameDialect
-    ? `متوافق 100% مع هوية الجمهور الأساسية (${primaryDialect === 'egyptian' ? 'عامية مصرية' : 'خليجي'}) — يحمي تجميع خوارزمية المقترحات.`
-    : `تغيير اللهجة إلى ${reqDialect} مع ${subs} مشترك فقط يشتّت خوارزمية يوتيوب ويضعف الـ Browse والاحتفاظ.`;
+    ? `متوافق 100% مع الهوية المصرية للقناة — مع حرية إخراج كاملة للفريق في الأسلوب والقصة.`
+    : `تغيير اللهجة إلى ${reqDialect} يشتّت هوية القناة المصرية وخوارزمية المقترحات.`;
 
   if (microChannelRisk) {
     approvedDialect = primaryDialect;
     overridden = true;
-    reasonAr = `قرار نادية (AGT-13): تم منع تشتيت الخوارزمية وتوحيد الحلقة تلقائياً للعامية المصرية (${primaryDialect}) لحد الوصول لأول 1,000 مشترك (بناءً على بيانات الجمهور الحقيقية: 24.5% مصر + فهم عربي شامل).`;
+    reasonAr = `قرار نادية (AGT-13): التزام تام بالعامية المصرية 100% لقناة «عائلة زوزو» (منع أي تشتيت للهجة) مع إطلاق الحرية الكاملة للفريق في اختيار الفكرة وأسلوب الإخراج.`;
   }
 
   return {

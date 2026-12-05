@@ -232,3 +232,44 @@ test('Closed-loop QA remediation fixes AGT-11 blocked episode and requeues it as
   assert.equal(res.remediated[0].new_status, 'remediated_ready_to_rerender');
   assert.equal(updates.length, 1);
 });
+
+test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift on Zozo and self-heals to Egyptian comedy', async () => {
+  const ch = { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS', subscribers: 5000, country_code: 'EG', default_dialect: 'egyptian', ypp_status: 'active' };
+  // Even at 5,000 subscribers, Zozo stays strictly Egyptian per Founder mandate
+  const fit = evaluateAlgorithmAudienceFit({ channel: ch, proposedDialect: 'gulf', format: 'short', topicAr: 'موقف قطط' });
+  assert.equal(fit.approved_dialect, 'egyptian');
+  assert.equal(fit.overridden, true);
+
+  const fushaEp = {
+    title_ar: 'كيف تتجنب الإفلاس بسبب أجهزة المنزل الذكية؟',
+    hook_ar: 'سمبو ولّع المطبخ وبندق أغمى عليه من الفاتورة',
+    description_ar: 'فيديو كوميدي مصري للقطط في الشقة',
+    format: 'short',
+    seo: { youtube_hashtags: ['#shorts', '#عائلة_زوزو'], youtube_tags_chars: 180 },
+    script: {
+      scenes: [
+        { character: 'زوزو', video_query: 'calico cat room', voiceover: 'راعي البيت جاب مكنسة روبوت يا بساس!' },
+        { character: 'سمبو', video_query: 'black cat sneaking', voiceover: 'هخربها قبل الفجر!' },
+        { character: 'بندق', video_query: 'orange cat scared', voiceover: 'استنى بس أنا خايف!' },
+        { character: 'توتة', video_query: 'siamese cat laughing', voiceover: 'اشتركوا عشان تشوفوا الكارثة!' },
+      ],
+    },
+  };
+  const audit = runYppMonetizationAudit({ channel: ch, episode: fushaEp, recentTitles: [] });
+  assert.equal(audit.can_auto_publish, false);
+  const idCheck = audit.checks.find((c) => c.code === 'EGYPTIAN_IDENTITY');
+  assert.equal(idCheck?.passed, false);
+
+  const healed = await selfHealEpisodeForYpp({}, {
+    channel: ch,
+    episodeData: fushaEp,
+    format: 'short',
+    seo: fushaEp.seo,
+    recentTitles: [],
+    yppReport: audit,
+  });
+  assert.ok(!healed.episodeData.title_ar.startsWith('كيف تتجنب'));
+  assert.ok(!healed.episodeData.script.scenes[0].voiceover.includes('راعي البيت'));
+  assert.ok(!healed.episodeData.script.scenes[0].voiceover.includes('بساس'));
+  assert.equal(healed.yppReport.can_auto_publish, true);
+});

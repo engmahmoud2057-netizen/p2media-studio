@@ -33,7 +33,7 @@ export async function selfHealEpisodeForYpp(env, { channel, episodeData, format,
   if (yppReport?.can_auto_publish) {
     return { episodeData, yppReport, autoHealed: false, healNote: null };
   }
-  const failedGates = (yppReport?.checks || []).filter((c) => !c.ok).map((c) => `${c.gate}: ${c.note}`).join(' | ');
+  const failedGates = (yppReport?.checks || []).filter((c) => !c.passed).map((c) => `${c.code}: ${c.detail_ar}`).join(' | ');
   let healed = JSON.parse(JSON.stringify(episodeData));
 
   // 1. Live Gemini Expert Self-Healing pass (Nour AGT-04 + Hager AGT-07)
@@ -46,9 +46,11 @@ ${failedGates}
 العنوان الحالي: ${healed.title_ar}
 الهوك الحالي: ${healed.hook_ar}
 
-المطلوب: أصلح العنوان والهوك والوصف ليصبحوا أصليين 100% ومختلفين تماماً عن العناوين السابقة وخاليين من أي كلمات أطفال أو مخالفات معلنين (مناسب للكبار 25-44 سنة).
+المطلوب:
+- أصلح العنوان والهوك والوصف ليصبحوا أصليين 100% ومختلفين تماماً عن العناوين السابقة وخاليين من أي كلمات أطفال أو مخالفات معلنين (مناسب للكبار 25-44 سنة).
+- لقناة عائلة زوزو: العنوان والهوك لازم يكونوا بالعامية المصرية الكوميدية المضحكة 100% (ممنوع تماماً صيغة الفصحى الرسمية زي «كيف تتجنب / كيف تدير» وممنوع الخليجي!).
 أرجع JSON فقط:
-{"title_ar":"عنوان جديد تماماً أقل من 72 حرف","hook_ar":"هوك جديد خاطف","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
+{"title_ar":"عنوان مصري كوميدي جديد تماماً أقل من 72 حرف","hook_ar":"هوك مصري جديد خاطف","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
     const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 500, temperature: 0.6, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar) {
@@ -58,14 +60,24 @@ ${failedGates}
     }
   }
 
-  // 2. Deterministic YPP Safety Net — guarantees zero duplicate titles, zero speaker prefixes, zero kids-trap/ad-unsafe words
+  // 2. Deterministic YPP & Egyptian Identity Safety Net
   const stripForbidden = (txt) => String(txt || '')
     .replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '')
     .replace(/أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح|عيال الكلب|ابن الكلب|ولاد الكلب|يا كلب|قذر|وسخ/gi, '')
+    .replace(/راعي\s+البيت/gi, 'صاحب البيت')
+    .replace(/وش\s+تسوي/gi, 'بتعمل إيه')
+    .replace(/بساس/gi, 'قطط')
+    .replace(/بالرياض/gi, 'في الشقة')
     .replace(/\s{2,}/g, ' ')
     .trim();
 
   healed.title_ar = stripForbidden(healed.title_ar);
+  if (channel?.id === 'zozo_crew' && /^(?:كيف\s+(?:تتجنب|تدير|تؤثر|توفر|تتعامل|تحافظ)|استراتيجيات|نصائح\s+ل|إدارة\s+الميزانية|دليل\s+شامل)/i.test(healed.title_ar)) {
+    const baseHook = stripForbidden(healed.hook_ar || '');
+    healed.title_ar = baseHook.length >= 12
+      ? `${truncateOnWordBoundary(baseHook, 58)} 😹`
+      : `كارثة جديدة في شقة زوزو.. سمبو وبندق بهدلوا الدنيا! 😹`;
+  }
   healed.hook_ar = stripForbidden(healed.hook_ar);
   healed.description_ar = stripForbidden(healed.description_ar);
   if (Array.isArray(healed?.script?.scenes)) {
@@ -338,50 +350,53 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     ).join('\n');
 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
-لديكم تفويض كامل لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون انتظار موافقة.
+لديكم تفويض وحرية إخراجية كاملة لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون أي قوالب مسبقة أو إجبار مبرمج!
 ${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bibleSpec}
 
-الموضوع المعتمد من مجلس الخبراء: ${effectiveTopic}
-العالم/الديكور المختار بحرية كاملة (scene_theme): ${chosenSceneTheme}
-المحرك البصري المختار من المجلس (visual_engine): ${chosenVisualEngine} | تفعيل تحريك الشفايف (use_lip_sync): ${chosenUseLipSync}
-مرجع التحريك والكاميرا المعتمد (motion_reference_style): ${chosenMotionRef}
+الموضوع: ${effectiveTopic}
+اقتراح أولي من المجلس (ولكِ يا يارا مطلق الحرية في تغييره لأسلوب إخراج أقوى يناسب الفكرة!): scene_theme=${chosenSceneTheme} | visual_engine=${chosenVisualEngine} | motion=${chosenMotionRef}
 النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 18–30 ثانية — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 85%!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
-اللهجة المعتمدة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
+الهوية اللغوية الإلزامية الوحيدة: **عامية مصرية كوميدية طبيعية وخفيفة الدم 100%** (ممنوع تماماً الفصحى الرسمية في العنوان مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي!).
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
 
-قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 85% + إخراج احترافي حسب الحاجة بدون إجبار مبرمج):
+قواعد الإخراج الحر والجودة (صفر Hardcoding!):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
-2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/التصعيد الدرامي أو الكوميدي، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
-3. ممنوع العربية الفصحى الإخبارية تماماً! العنوان والحوار بالعامية الطبيعية الجذابة، وابتعد تماماً عن تكرار نكت التونة أو نفس المواقف القديمة أو حشر أخبار السياسة والحروب وأسعار العيش — ابتكر موقفاً كوميدياً يومياً واقعياً يضحّك فعلاً ويشد الجمهور!
-4. أنتم المسؤولون عن الإخراج لكل مشهد: حددوا في كل مشهد visual_source ("podcast_studio" للبودكاست، "ai_scene" لمشهد مرسوم بـ AI بدون شفايف مرسومة إلا لو بودكاست، أو "pixabay_video" لفيديو واقعي متحرك) و use_lip_sync (true فقط لو الحلقة بودكاست أو القطة بتتكلم للكاميرا مباشرة، و false للمشاهد الحركية/السردية عشان تبان طبيعية 100%!).
-5. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف الإخراج الفني الكامل للقطة DSLR 9:16 (المكان، الإضاءة، الخلفية، زاوية الكاميرا، تعبير القطة، بدون أي نص أو لوجو).
-6. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
-7. أرجع JSON صالح فقط:
+2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/التصعيد الكوميدي، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
+3. **حرية الإخراج الكاملة ليارا (AGT-05):** اختاري أسلوب الإخراج اللي يخدم الفكرة بأفضل شكل (مثلاً: فيلم قصير/كوميديا موقف، وثائقي ساخر، تحقيق ومحكمة، فلوج كاميرا مهتزة، نشرة أخبار، كاميرا مراقبة ليلية، تحدي طبخ، كواليس الشقة، أو بودكاست فقط لو الفكرة فعلاً بودكاست!).
+   - اختاري visual_engine بحرية تامة ("real_video_broll" | "cinematic_ai_scenes" | "hybrid_per_scene" | "podcast_lip_sync") و use_lip_sync (true فقط لو الفكرة بودكاست أو مواجهة مباشرة للكاميرا، و false في باقي أساليب الإخراج!).
+   - اختاري لكل مشهد على حدة visual_source ("pixabay_video" لفيديو حقيقي متحرك، "ai_scene" لمشهد سينمائي مرسوم، أو "podcast_studio" فقط للبودكاست) و use_lip_sync بحرية كاملة!
+   - اختاري hud_badge_ar بحرية (شارة قصيرة تليق بأسلوب إخراجك أو اتركيها فارغة "" لسينما صافية بدون شارة أعلى الشاشة — لا تكتبي بودكاست أبداً إلا لو الحلقة بودكاست فعلاً!).
+   - اختاري color_grade (warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic) و transition_style (hard_cut | smoothleft | fade | dissolve | wipeleft).
+4. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف الإخراج الفني الكامل للقطة DSLR 9:16 + video_query بالإنجليزية للقطة فيديو مطابقة لو visual_source="pixabay_video".
+5. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وممنوع تبدأ voiceover باسم الشخصية (زي "زوزو:").
+6. أرجع JSON صالح فقط:
 {
-  "title_ar": "عنوان فضولي مشدود وجديد تماماً أقل من 72 حرف",
-  "hook_ar": "جملة الهوك في أول 1.8 ثانية",
+  "title_ar": "عنوان مصري كوميدي فضولي وجديد تماماً أقل من 72 حرف (ممنوع الفصحى!)",
+  "hook_ar": "جملة الهوك المصرية في أول 1.8 ثانية",
   "thumbnail_prompt_en": "Cinematic high-contrast 16:9 thumbnail matching canonical character appearance, zero text",
-  "thumbnail_text_ar": "2-4 كلمات كبيرة مثيرة للفضول على الصورة المصغرة",
-  "pinned_comment_ar": "أول تعليق كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
-  "description_ar": "وصف قصير نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
+  "thumbnail_text_ar": "2-4 كلمات مصرية كبيرة مثيرة للفضول على الصورة المصغرة",
+  "pinned_comment_ar": "أول تعليق مصري كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
+  "description_ar": "وصف قصير مصري نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
   "script": {
     "pacing_target_sec": ${chosenFormat === 'short' ? 24 : 300},
-    "scene_theme": "${chosenSceneTheme}",
-    "visual_engine": "${chosenVisualEngine}",
-    "use_lip_sync": ${chosenUseLipSync},
-    "visual_decision_rationale_ar": "ليه الفريق اختار المحرك ده وهل تحريك الشفايف مفعل أم لا",
-    "motion_reference_style": "${chosenMotionRef}",
-    "color_grade": "warm_cairo_cinema",
-    "transition_style": "hard_cut",
+    "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الفكرة تحديداً",
+    "hud_badge_ar": "شارة اختيارية مناسبة للإخراج أو فارغ لسينما صافية",
+    "scene_theme": "اسم_إنجليزي_حر_يعبر_عن_ديكور_الحلقة",
+    "visual_engine": "real_video_broll | cinematic_ai_scenes | hybrid_per_scene | podcast_lip_sync",
+    "use_lip_sync": false,
+    "visual_decision_rationale_ar": "ليه يارا والفريق اختاروا أسلوب الإخراج والمحرك ده تحديداً للفكرة دي",
+    "motion_reference_style": "comedy_punch_zoom | handheld_vlog_sway | dramatic_court_tilt | news_breaking_push | cctv_night_scan | podcast_hard_cut",
+    "color_grade": "warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic",
+    "transition_style": "hard_cut | smoothleft | fade | dissolve | wipeleft",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "Photorealistic 9:16 DSLR portrait of the cat in the new scene, mouth closed, zero text", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
@@ -610,30 +625,81 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
       actionsTaken.push(`تحويل الفورمات من long (${totalWords} كلمة فقط) إلى short 9:16 لمنع قص كادر الوجه تحت الترجمة`);
     }
 
-    // 3. Respond directly to AGT-11 Laila's lip-sync / static / digital mouth critique
-    const lipIssue = /فم|شفاه|رقمي|جمود|حواف|مركب|رمش|lip/i.test(issueBlob) || !issues.length;
-    const isPodcast = /podcast/i.test(String(script.scene_theme || '')) || script.visual_engine === 'podcast_lip_sync';
-    if (lipIssue) {
-      if (!isPodcast) {
-        // Non-podcast scene failed 2D mouth QA -> switch cleanly to real Pixabay 4K video B-Roll / no synthetic 2D lips!
-        script.visual_engine = 'real_video_broll';
-        script.use_lip_sync = false;
-        for (const sc of scenes) {
-          sc.visual_source = 'pixabay_video';
-          sc.use_lip_sync = false;
+    // 3. Agent-Driven Directing Remediation: Ask AGT-05 (يارا) + AGT-11 (ليلى) via Gemini to choose the best directing fix freely (NO hardcoded single style!)
+    const allowedEngines = new Set(['real_video_broll', 'cinematic_ai_scenes', 'hybrid_per_scene', 'podcast_lip_sync']);
+    const allowedSources = new Set(['pixabay_video', 'ai_scene', 'podcast_studio']);
+    let aiDirectedFix = false;
+
+    if (env?.GEMINI_API_KEY) {
+      const remPrompt = `أنتِ «يارا» (AGT-05 المخرجة البصرية) مع «ليلى» (AGT-11 مراجعة الجودة) في P2Media لقناة «عائلة زوزو» المصرية.
+الحلقة دي اترفضت بعد الريندر وتقرير ليلى يقول:
+- الدرجة: ${qa.score ?? 'غير معروف'}/100
+- العيوب: ${issues.join(' | ') || 'جودة بصرية غير كافية'}
+- عنوان الحلقة: «${row.title_ar}» | الفورمات الحالي: ${newFormat}
+- الإخراج السابق: visual_engine=${script.visual_engine || 'auto'}, use_lip_sync=${Boolean(script.use_lip_sync)}, scene_theme=${script.scene_theme || 'custom'}
+
+لكِ مطلق الحرية الإخراجية لتصليح الحلقة بالطريقة الأنسب لفكرتها (ممنوع قوالب ثابتة — اختاري بين real_video_broll أو cinematic_ai_scenes أو hybrid_per_scene أو podcast_lip_sync فقط لو القصة بودكاست فعلاً!).
+أرجعي JSON فقط:
+{
+  "visual_engine": "real_video_broll | cinematic_ai_scenes | hybrid_per_scene | podcast_lip_sync",
+  "use_lip_sync": false,
+  "directing_style_ar": "أسلوب الإخراج الجديد المختار بحرية",
+  "hud_badge_ar": "شارة مناسبة أو فارغ لسينما صافية",
+  "motion_reference_style": "comedy_punch_zoom | handheld_vlog_sway | dramatic_court_tilt | news_breaking_push | cctv_night_scan | podcast_hard_cut",
+  "scene_sources": ["pixabay_video|ai_scene|podcast_studio", "...", "...", "..."],
+  "fix_summary_ar": "سبب اختيار يارا وليلى لأسلوب الإخراج الجديد"
+}`;
+      const g = await callGeminiCreator(env, remPrompt, { maxTokens: 520, temperature: 0.55, jsonMode: true });
+      const plan = extractJsonSafe(g?.text);
+      if (plan && allowedEngines.has(String(plan.visual_engine || ''))) {
+        script.visual_engine = plan.visual_engine;
+        script.use_lip_sync = typeof plan.use_lip_sync === 'boolean' ? plan.use_lip_sync : (plan.visual_engine === 'podcast_lip_sync');
+        if (typeof plan.directing_style_ar === 'string' && plan.directing_style_ar.trim()) {
+          script.directing_style_ar = plan.directing_style_ar.trim();
         }
-        actionsTaken.push('إيقاف الشفايف 2D للحلقة غير البودكاست والتحويل إلى لقطات فيديو 4K حقيقية (real_video_broll) بدون أي تركيب مصطنع');
-      } else {
-        // Podcast episode -> enforce 9:16 full frame + lively camera cadence so mouth/face sit cleanly above captions
-        newFormat = 'short';
-        script.visual_engine = 'podcast_lip_sync';
-        script.use_lip_sync = true;
-        script.motion_reference_style = 'comedy_punch_zoom';
-        for (const sc of scenes) {
-          sc.visual_source = 'podcast_studio';
-          sc.use_lip_sync = true;
+        if (typeof plan.hud_badge_ar === 'string') {
+          script.hud_badge_ar = plan.hud_badge_ar.trim();
         }
-        actionsTaken.push('ضبط البودكاست على كادر 9:16 كامل (بدون قص 16:9 على فم توتة) + ترقية حركة الكاميرا إلى comedy_punch_zoom');
+        if (ALLOWED_MOTION_REFS.has(String(plan.motion_reference_style || ''))) {
+          script.motion_reference_style = plan.motion_reference_style;
+        }
+        const sources = Array.isArray(plan.scene_sources) ? plan.scene_sources : [];
+        for (let i = 0; i < scenes.length; i++) {
+          const picked = allowedSources.has(String(sources[i] || ''))
+            ? sources[i]
+            : (script.visual_engine === 'real_video_broll' ? 'pixabay_video' : (script.visual_engine === 'podcast_lip_sync' ? 'podcast_studio' : 'ai_scene'));
+          scenes[i].visual_source = picked;
+          scenes[i].use_lip_sync = picked === 'podcast_studio' ? Boolean(script.use_lip_sync) : false;
+        }
+        actionsTaken.push(`قرار يارا وليلى الحر (${g?.model || 'gemini'}): ${plan.fix_summary_ar || `${script.visual_engine} (lip_sync=${script.use_lip_sync})`}`);
+        aiDirectedFix = true;
+      }
+    }
+
+    // Offline fallback ONLY when Gemini API is unavailable (e.g. local unit tests without API key)
+    if (!aiDirectedFix) {
+      const lipIssue = /فم|شفاه|رقمي|جمود|حواف|مركب|رمش|lip/i.test(issueBlob) || !issues.length;
+      const isPodcast = /podcast/i.test(String(script.scene_theme || '')) || script.visual_engine === 'podcast_lip_sync';
+      if (lipIssue) {
+        if (!isPodcast) {
+          script.visual_engine = 'real_video_broll';
+          script.use_lip_sync = false;
+          for (const sc of scenes) {
+            sc.visual_source = 'pixabay_video';
+            sc.use_lip_sync = false;
+          }
+          actionsTaken.push('إيقاف الشفايف 2D للحلقة غير البودكاست والتحويل إلى لقطات فيديو 4K حقيقية (real_video_broll)');
+        } else {
+          newFormat = 'short';
+          script.visual_engine = 'podcast_lip_sync';
+          script.use_lip_sync = true;
+          script.motion_reference_style = 'comedy_punch_zoom';
+          for (const sc of scenes) {
+            sc.visual_source = 'podcast_studio';
+            sc.use_lip_sync = true;
+          }
+          actionsTaken.push('ضبط البودكاست على كادر 9:16 كامل + ترقية حركة الكاميرا إلى comedy_punch_zoom');
+        }
       }
     }
 

@@ -63,52 +63,60 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     growth_diagnosis_ar: `الفيديوهات الطويلة بتجيب 6,400 ظهور لكن الـ CTR (${chRow.ctr_percent}%) محتاج صور مصغرة وعناوين فضول أعلى، والـ Shorts محتاجة تقصير لـ 25 ثانية عشان متوسط المشاهدة يطلع فوق 90% فيضرب خوارزمية المليون!`,
     outlier_ideas: [
       {
-        title_ar: 'سمبو وبندق فتحوا التلاجة الساعة 3 الفجر… وزوزو كشفتهم بكاميرا المطبخ! 😱🐱',
+        title_ar: 'سمبو وبندق فتحوا التلاجة الساعة 3 الفجر… وزوزو قفشتهم بالكاميرا! 😱🐱',
         format: 'short',
-        dialect: 'gulf',
+        dialect: 'egyptian',
         target_duration_sec: 26,
-        why_viral_ar: 'نسخة «الساعة 3 الفجر بالخليجي» جابت 532 مشاهدة (أعلى 21 مرة!) — نكرر الثيمة بسيناريو أسرع 26 ثانية ومفاجأة في آخر 3 ثواني.',
+        why_viral_ar: 'نسخة «الساعة 3 الفجر» بالمصري بإيقاع سريع 26 ثانية ومفاجأة كوميدية في آخر 3 ثواني.',
       },
       {
-        title_ar: 'لما راعي البيت يجيب أكل رخيص… زوزو أعلنت الإضراب الرسمي! 😂🐾',
+        title_ar: 'لما صاحب البيت يجيب أكل رخيص… زوزو أعلنت الإضراب الرسمي! 😂🐾',
         format: 'short',
         dialect: 'egyptian',
         target_duration_sec: 24,
-        why_viral_ar: 'الدبلجة الكوميدية السريعة جابت 1,179 مشاهدة — حوار سريع بين زوزو وبندق بدون أي ثانية مملة.',
+        why_viral_ar: 'الدبلجة الكوميدية المصرية السريعة جابت أعلى مشاهدات — حوار خفيف ومضحك بدون أي ثانية مملة.',
       },
       {
-        title_ar: 'محاكمة راعي البيت بتهمة التأخير في العشا! ⚖️🐱 | بودكاست عائلة زوزو #2',
-        format: 'long',
+        title_ar: 'محاكمة صاحب البيت بتهمة التأخير في العشا! ⚖️🐱 | محكمة عائلة زوزو',
+        format: 'short',
         dialect: 'egyptian',
-        target_duration_sec: 360,
-        why_viral_ar: 'الفيديوهات الطويلة بتسحب 45% Browse + 44% Suggested — نركز على Thumbnail فضولي ناري لرفع الـ CTR فوق 7%.',
+        target_duration_sec: 28,
+        why_viral_ar: 'تنويع أسلوب الإخراج (محكمة درامية ساخرة) بعيداً عن تكرار البودكاست عشان كل حلقة تبقى مفاجأة بصرية.',
       },
     ],
     today_primary_slot: {
       format: 'short',
       dialect: 'egyptian',
-      scene_theme: chRow.id === 'zozo_crew' ? 'cctv_3am' : 'home_pov',
-      target_duration_sec: 32,
+      scene_theme: chRow.id === 'zozo_crew' ? 'custom_story_world' : 'home_pov',
+      directing_style_ar: 'كوميديا سينمائية حرة بدون قالب ثابت',
+      hud_badge_ar: '',
+      visual_engine: 'real_video_broll',
+      use_lip_sync: false,
+      target_duration_sec: 24,
       topic_ar: chRow.id === 'zozo_crew'
-        ? 'سمبو وبندق خططوا يفتحوا الثلاجة الساعة 3 الفجر بس زوزو نصبتلهم كمين بكاميرا المطبخ'
+        ? 'سمبو قرر يعمل شيف في المطبخ الساعة ٣ الفجر وبندق بيقيّمه كأنه لجنة تحكيم'
         : 'إزاي صاحب متجر الملابس في مصر يضاعف ردوده بالليل أوتوماتيك بدون موظف شفت ليلي',
       hook_ar: chRow.id === 'zozo_crew'
-        ? 'الساعة ٣ الفجر… وسمبو فاكر محدش شايفه!'
+        ? 'الشيف سمبو ولّع المطبخ… وبندق أداله صفر من عشرة!'
         : 'العميل بيبعت الساعة ١ بالليل ولو مردتش بيكلم غيرك!',
-      why_chosen_ar: 'قرّر المجلس تنفيذها فوراً لرفع الاحتفاظ فوق 80% بدون انتظار موافقة.',
+      why_chosen_ar: 'قرّر المجلس تنفيذها فوراً بحرية إخراجية كاملة وبالعامية المصرية 100%.',
     },
     today_secondary_slot: {
       format: 'short',
       dialect: 'egyptian',
-      scene_theme: chRow.id === 'zozo_crew' ? 'zozo_podcast' : 'home_pov',
-      target_duration_sec: 34,
+      scene_theme: chRow.id === 'zozo_crew' ? 'courtroom_drama' : 'home_pov',
+      directing_style_ar: 'محكمة ساخرة بإضاءة درامية',
+      hud_badge_ar: '⚖️ محكمة عائلة زوزو',
+      visual_engine: 'cinematic_ai_scenes',
+      use_lip_sync: false,
+      target_duration_sec: 26,
       topic_ar: chRow.id === 'zozo_crew'
-        ? 'بودكاست زوزو: بندق وزوزو بيحاكموا صاحب البيت عشان جاب تونة رخيصة'
+        ? 'محاكمة عاجلة لصاحب البيت عشان اشترى مكنسة روبوت بتخوف بندق'
         : 'أشهر غلطة بتضيّع نص مبيعات صفحات الملابس في مصر',
       hook_ar: chRow.id === 'zozo_crew'
-        ? 'إيه التونة أم 5 جنيه دي يا حاج؟!'
+        ? 'المتهم دخل البيت بمكنسة روبوت… وبندق أغمى عليه!'
         : 'غلطة واحدة في الرد بتخسّرك نص أوردرات اليوم!',
-      why_chosen_ar: 'تنويع الديكور لبودكاست مصري عشان الجمهور المصري (24.5%) يتفاعل ويعلي الاشتراكات.',
+      why_chosen_ar: 'تنويع الإخراج بين لقطات حقيقية ومشاهد سينمائية بدون الاعتماد على البودكاست.',
     },
     autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
     autonomous_actions: [
@@ -132,40 +140,43 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
-مبدأ القيادة الكامل: أنتم فريق من 13 خبيراً محترفاً ومسؤولون بالكامل مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج! كل قرار تتخذونه محسوب عليكم: الفورمات، اللهجة، القصة، المحرك البصري، واستخدام تحريك الشفايف أم لا — ممنوع أي قوالب مسبقة أو تونة/أخبار سياسية مكررة!
-قاعدة الإخراج البصري الواقعي (بلا أي إجبار مبرمج):
-- قرروا لكل حلقة visual_engine المناسب فعلاً لطبيعة القصة فقط:
-  1) "podcast_lip_sync" + use_lip_sync: true — فقط في حلقات البودكاست أو المواجهة المباشرة أمام الكاميرا التي تحتاج تحريك شفايف واقعي!
-  2) "cinematic_ai_scenes" + use_lip_sync: false — لمشاهد قصصية/سينمائية مع حركة كاميرا ورمش عيون بدون رسم فم مصطنع!
-  3) "real_video_broll" + use_lip_sync: false — لفيديوهات تعتمد على لقطات فيديو حقيقية مع تعليق صوتي وحوار!
-  4) "hybrid_per_scene" — مزيج حر حسب احتياج كل مشهد على حدة!
+مبدأ القيادة والحرية المطلقة:
+- أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!
+- **القيد الوحيد الثابت:** فيديوهات قناة «عائلة زوزو» **بالعامية المصرية الكوميدية 100%** (dialect="egyptian" دائماً — ممنوع تماماً عناوين الفصحى الجامدة مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي أو أي لهجة أخرى!).
+- **حرية الإخراج الكاملة (لا تلزموا أنفسكم بأسلوب البودكاست دائماً!):**
+  ابتكروا لكل فكرة **أسلوب الإخراج الأنسب لطبيعة القصة** (مثلاً: فيلم قصير/سيت كوم، تحقيق بوليسي/محكمة، وثائقي ساخر عن الطبيعة، نشرة أخبار عاجلة، كاميرا مراقبة ليلية، فلوج كاميرا مهتزة، مطبخ/تحدي طبخ، كواليس الشقة، أو بودكاست فقط لو الفكرة فعلاً حوار بودكاست!).
+- اختاروا بحرية لكل حلقة:
+  1) visual_engine المناسب فعلاً للقصة ("real_video_broll" لقطات فيديو حقيقية متحركة، "cinematic_ai_scenes" مشاهد سينمائية مرسومة بحركة كاميرا ورمش، "hybrid_per_scene" مزيج حر بين مشاهد حقيقية وسينمائية وبودكاست، أو "podcast_lip_sync" فقط إذا اخترتم إخراج بودكاست!).
+  2) use_lip_sync: اختاروه بحرية (true فقط عند الحاجة لتحريك فم مباشر مثل البودكاست/المواجهة المباشرة، و false في باقي أساليب الإخراج!).
+  3) directing_style_ar: وصف حر لأسلوب الإخراج الذي ابتكرتموه للحلقة.
+  4) hud_badge_ar: شارة إخراجية قصيرة مناسبة للأسلوب (أو اتركوه فارغاً "" لسينما صافية بدون أي شارة فوق الشاشة!).
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
 ${qaBlockedSummary ? `\nإنذار جودة حقيقي من ليلى (AGT-11) — حلقات مرفوضة في الريندر وتحتاج تعديل وتصحيح فوري لقراراتكم (ممنوع تجاهلها أو تكرار نفس العيب!): ${qaBlockedSummary.slice(0, 600)}\n` : ''}
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
-قررّوا بحرية كاملة لكل فكرة: الفورمات الأنسب (short لزيادة المشتركين والانتشار، أو long لرفع ساعات المشاهدة نحو 4,000 ساعة YPP!) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style من: podcast_hard_cut | cctv_night_scan | news_breaking_push | comedy_punch_zoom | dramatic_court_tilt | handheld_vlog_sway).
+قرروا بحرية كاملة لكل فكرة: الفورمات الأنسب (short للانتشار السريع أو long فقط إذا كانت الحلقة طويلة فعلاً) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style) + درجة الألوان (color_grade: warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic).
 بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
-ترندات عامة مساعدة (للاستلهام الاجتماعي فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
+ترندات عامة مساعدة (للاستلهام الاجتماعي المصري فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
 اقتراحات بحث يوتيوب الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
 حالة الموارد والكريديت الحية: ${liveResourcesStr}
 آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}
 
-أرجع JSON صالح مختصر فقط يظهر تفكير كل قسم (البيانات، الخوارزمية نادية AGT-13، الكوميديا مازن AGT-12، الكريديت يارا، الأرباح هاجر):
+أرجع JSON صالح مختصر فقط يظهر تفكير كل قسم (البيانات، الخوارزمية نادية AGT-13، الكوميديا مازن AGT-12، الإخراج الحر يارا AGT-05، الأرباح هاجر):
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
-  "meeting_summary_ar": "ملخص تنفيذي حاسم لقرارات اليوم ولماذا تصب في مصلحة نمو القناة الآن",
+  "meeting_summary_ar": "ملخص تنفيذي حاسم لقرارات اليوم ولماذا اخترتم أساليب الإخراج دي",
   "growth_diagnosis_ar": "تشخيص الأرقام الحقيقية (CTR وساعات المشاهدة والمشتركين)",
-  "algorithm_cohesion_note_ar": "قرار نادية AGT-13 بخصوص اللهجة والجمهور بناءً على توزيع الدول الحقيقي",
+  "algorithm_cohesion_note_ar": "تأكيد نادية AGT-13 على الهوية المصرية 100% مع تنويع أساليب الإخراج",
   "credit_crisis_solution_ar": "قرار استغلال الموارد الحية المتاحة بـ 0 جنيه",
-  "agent_accountability_ar": "تعهد تنفيذي من كريم ويارا ومازن ونادية وليلى وهاجر بمسؤوليتهم عن نجاح الحلقة وإصلاح أي مشكلة بدون انتظار المؤسس",
+  "agent_accountability_ar": "تعهد تنفيذي من كريم ويارا ومازن ونادية وليلى وهاجر بمسؤوليتهم الكاملة عن الإخراج والجودة",
   "autonomous_actions": ["قرار تنفيذي 1", "قرار تنفيذي 2"],
   "autonomous_decisions_4": [
-    {"decision_no": 1, "title_ar": "...", "format": "short أو long حسب مصلحة القناة", "dialect": "egyptian أو حسب قرار نادية", "scene_theme": "اسم_عالم_مبتكر_بالإنجليزية", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": true, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "ليه ده القرار الأصح للقناة؟"},
-    {"decision_no": 2, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
-    {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
-    {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": true, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."}
+    {"decision_no": 1, "title_ar": "عنوان مصري كوميدي ناري (ممنوع الفصحى!)", "format": "short أو long", "dialect": "egyptian", "scene_theme": "اسم_عالم_مبتكر_بالإنجليزية", "directing_style_ar": "أسلوب إخراج حر مختار خصيصاً للفكرة", "hud_badge_ar": "شارة اختيارية أو فارغ لسينما صافية", "visual_engine": "real_video_broll | cinematic_ai_scenes | hybrid_per_scene | podcast_lip_sync", "use_lip_sync": false, "motion_reference_style": "comedy_punch_zoom | handheld_vlog_sway | dramatic_court_tilt | news_breaking_push | cctv_night_scan | podcast_hard_cut", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "ليه أسلوب الإخراج ده هو الأنسب للفكرة؟"},
+    {"decision_no": 2, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
+    {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
+    {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."}
   ],
-  "today_primary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.58, jsonMode: true });

@@ -63,6 +63,10 @@ COLOR_GRADES = {
     "warm_cairo_cinema": "eq=contrast=1.06:saturation=1.08:brightness=0.01,colorbalance=rs=0.03:gs=0.01:bs=-0.02",
     "apple_midnight_luxury": "eq=contrast=1.08:saturation=0.98:brightness=-0.01,colorbalance=rs=-0.02:gs=0.01:bs=0.04",
     "clean_daylight_editorial": "eq=contrast=1.04:saturation=1.06:brightness=0.02",
+    "cctv_night_vision": "eq=contrast=1.12:saturation=0.72:brightness=-0.03,colorbalance=rs=-0.04:gs=0.05:bs=0.01",
+    "neon_street_night": "eq=contrast=1.10:saturation=1.18:brightness=-0.02,colorbalance=rs=0.02:gs=-0.02:bs=0.06",
+    "documentary_crisp": "eq=contrast=1.05:saturation=0.95:brightness=0.01",
+    "studio_dramatic": "eq=contrast=1.12:saturation=1.04:brightness=-0.02,colorbalance=rs=0.02:gs=0.00:bs=-0.03",
 }
 
 
@@ -385,7 +389,15 @@ def build_caption_chunks(text: str, seg_dur: float) -> list[dict[str, Any]]:
     return chunks
 
 
-def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str, is_vertical: bool, visual_theme: str = "cctv_3am") -> str:
+def render_overlay_html(
+    scene: dict[str, Any],
+    chunk_text: str,
+    accent_hex: str,
+    is_vertical: bool,
+    visual_theme: str = "custom_story_world",
+    hud_badge_ar: str | None = None,
+    visual_engine: str = "",
+) -> str:
     e = html_lib.escape
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     char_name = e(str(scene.get("character") or "زوزو"))
@@ -402,33 +414,40 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
     char_uri = get_image_data_uri(get_character_ref_path(str(scene.get("character_id") or "")))
     avatar_img = f'<img class="sp-img" src="{char_uri}"/>' if char_uri else "🐱"
 
-    # Signature winning @ZozoAndCrew HUD themes (CCTV, Breaking News, Police Interrogation, Shark Tank, Podcast)
+    # Agent-driven HUD: honors the agents' explicit hud_badge_ar (including "" for pure clean cinema) — ZERO hardcoded podcast fallback!
     theme_hud = ""
-    if "cctv" in visual_theme:
-        theme_hud = """
-        <div class="cctv-bar">
-          <span class="rec-dot"></span>
-          <span>REC 03:05 AM • CAM 02 NIGHT CAM</span>
-          <span class="alert-chip">MOTION ALERT</span>
-        </div>
-        <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
-        """
-    elif "news" in visual_theme:
-        theme_hud = """
-        <div class="news-badge"><span class="rec-dot"></span><span>BREAKING NEWS • عاجل زوزو</span></div>
-        """
-    elif "police" in visual_theme or "court" in visual_theme:
-        theme_hud = """
-        <div class="police-badge">🚨 CASE #03 • غرفة التحقيق</div>
-        """
-    elif "shark" in visual_theme:
-        theme_hud = """
-        <div class="pod-badge">🦈 ZOZO SHARK TANK • لايف</div>
-        """
+    if hud_badge_ar is not None:
+        cleaned_badge = str(hud_badge_ar).strip()
+        if cleaned_badge:
+            theme_hud = f'<div class="custom-badge"><span class="rec-dot"></span><span>{e(cleaned_badge)}</span></div>'
+        elif "cctv" in visual_theme:
+            theme_hud = '<div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>'
     else:
-        theme_hud = """
-        <div class="pod-badge">🎙️ ZOZO PODCAST • ON AIR</div>
-        """
+        if "cctv" in visual_theme:
+            theme_hud = """
+            <div class="cctv-bar">
+              <span class="rec-dot"></span>
+              <span>REC 03:05 AM • CAM 02 NIGHT CAM</span>
+              <span class="alert-chip">MOTION ALERT</span>
+            </div>
+            <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+            """
+        elif "news" in visual_theme:
+            theme_hud = """
+            <div class="news-badge"><span class="rec-dot"></span><span>BREAKING NEWS • عاجل زوزو</span></div>
+            """
+        elif "police" in visual_theme or "court" in visual_theme:
+            theme_hud = """
+            <div class="police-badge">🚨 CASE #03 • غرفة التحقيق</div>
+            """
+        elif "shark" in visual_theme:
+            theme_hud = """
+            <div class="pod-badge">🦈 ZOZO SHARK TANK • لايف</div>
+            """
+        elif "podcast" in visual_theme or visual_engine == "podcast_lip_sync":
+            theme_hud = """
+            <div class="pod-badge">🎙️ ZOZO PODCAST • ON AIR</div>
+            """
 
     pill = ""
     if ui_txt:
@@ -441,12 +460,13 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
 html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!important;color:#fff;direction:rtl}}
 .vig{{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,15,.52) 0%,transparent 22%,transparent 58%,rgba(5,8,15,.82) 100%)}}
 .cctv-bar{{position:absolute;top:64px;left:54px;display:flex;align-items:center;gap:12px;background:rgba(4,12,10,.72);border:1.5px solid rgba(52,211,153,.5);border-radius:12px;padding:8px 16px;font-size:20px;font-weight:900;color:#6ee7b7;direction:ltr}}
-.rec-dot{{width:14px;height:14px;border-radius:50%;background:#ef4444;box-shadow:0 0 14px #ef4444}}
+.rec-dot{{width:14px;height:14px;border-radius:50%;background:#ef4444;box-shadow:0 0 14px #ef4444;flex-shrink:0}}
 .alert-chip{{background:#ef4444;color:#fff;padding:2px 10px;border-radius:6px;font-size:16px}}
 .corner{{position:absolute;width:44px;height:44px;border-color:rgba(110,231,183,.55);border-style:solid;border-width:0}}
 .tl{{top:44px;left:36px;border-top-width:4px;border-left-width:4px}}.tr{{top:44px;right:36px;border-top-width:4px;border-right-width:4px}}
 .bl{{bottom:380px;left:36px;border-bottom-width:4px;border-left-width:4px}}.br{{bottom:380px;right:36px;border-bottom-width:4px;border-right-width:4px}}
 .pod-badge{{position:absolute;top:68px;left:58px;background:rgba(180,83,9,.82);border:1.5px solid #fde047;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#fef08a;direction:ltr}}
+.custom-badge{{position:absolute;top:68px;left:58px;display:flex;align-items:center;gap:10px;background:rgba(12,18,32,.82);border:1.5px solid rgba(250,204,21,.72);border-radius:14px;padding:8px 20px;font-size:22px;font-weight:900;color:#fef08a;box-shadow:0 8px 24px rgba(0,0,0,.45)}}
 .news-badge{{position:absolute;top:68px;left:58px;display:flex;align-items:center;gap:10px;background:rgba(185,28,28,.88);border:1.5px solid #fca5a5;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#fff;direction:ltr}}
 .police-badge{{position:absolute;top:68px;left:58px;background:rgba(30,58,138,.88);border:1.5px solid #60a5fa;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#dbeafe;direction:ltr}}
 .speaker{{position:absolute;top:142px;right:64px;background:rgba(12,18,32,.82);border:2px solid rgba(250,204,21,.7);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.5)}}
@@ -460,7 +480,17 @@ html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!impor
 </style></head><body><div class="vig"></div>{theme_hud}<div class="speaker">{avatar_img}<span>{char_name}</span></div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
 
 
-async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_list: list[list[dict[str, Any]]], accent_hex: str, is_vertical: bool, thumb_text: str, work: Path, visual_theme: str = "cctv_3am") -> tuple[list[list[Path]], Path]:
+async def render_overlays_and_thumbnail(
+    scenes: list[dict[str, Any]],
+    chunks_list: list[list[dict[str, Any]]],
+    accent_hex: str,
+    is_vertical: bool,
+    thumb_text: str,
+    work: Path,
+    visual_theme: str = "custom_story_world",
+    hud_badge_ar: str | None = None,
+    visual_engine: str = "",
+) -> tuple[list[list[Path]], Path]:
     from playwright.async_api import async_playwright
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -475,7 +505,13 @@ async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_lis
         for s_i, (sc, chs) in enumerate(zip(scenes, chunks_list)):
             sp = []
             for c_i, ch in enumerate(chs):
-                await pg.set_content(render_overlay_html(sc, ch["text"], accent_hex, is_vertical, visual_theme=visual_theme), wait_until="domcontentloaded")
+                await pg.set_content(
+                    render_overlay_html(
+                        sc, ch["text"], accent_hex, is_vertical,
+                        visual_theme=visual_theme, hud_badge_ar=hud_badge_ar, visual_engine=visual_engine,
+                    ),
+                    wait_until="domcontentloaded",
+                )
                 await pg.evaluate("document.fonts.ready")
                 out = work / f"ov_{s_i}_{c_i}.png"
                 await pg.screenshot(path=str(out), omit_background=True)
@@ -510,7 +546,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     scenes = script.get("scenes") or []
     is_vertical = str(episode.get("format", "short")) == "short"
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
-    dialect = str(episode.get("dialect") or "gulf")
+    dialect = "egyptian" if episode.get("channel_id") == "zozo_crew" else str(episode.get("dialect") or "egyptian")
     color_filter = COLOR_GRADES.get(str(script.get("color_grade")), COLOR_GRADES["warm_cairo_cinema"])
     accent_hex = str(script.get("accent_hex") or "#fde047")
 
@@ -589,12 +625,20 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)
 
-    # Crisp Hard Camera Cuts (0.0s) whenever animated character portraits cut so two faces NEVER double-expose
-    xfade_d = 0.0 if any(scene_is_anim) else 0.25
+    # Honor agents' chosen transition_style (hard_cut always for animated portraits so two faces never double-expose)
+    req_trans = str(script.get("transition_style") or "hard_cut").strip().lower()
+    allowed_xfades = {"smoothleft", "fade", "dissolve", "wipeleft", "slideleft"}
+    chosen_xfade = req_trans if req_trans in allowed_xfades else "smoothleft"
+    xfade_d = 0.0 if (any(scene_is_anim) or req_trans == "hard_cut") else 0.25
 
-    # 3. Render Safe-Zone overlays + Thumbnail
+    # 3. Render Safe-Zone overlays + Thumbnail (honoring agents' explicit hud_badge_ar & directing style!)
+    agent_hud = script.get("hud_badge_ar") if "hud_badge_ar" in script else None
     overlays, thumb_path = asyncio.run(
-        render_overlays_and_thumbnail(scenes, chunks_list, accent_hex, is_vertical, str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]), work, visual_theme=v_theme)
+        render_overlays_and_thumbnail(
+            scenes, chunks_list, accent_hex, is_vertical,
+            str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]),
+            work, visual_theme=v_theme, hud_badge_ar=agent_hud, visual_engine=visual_engine,
+        )
     )
 
     # 4. Composite Safe-Zone subtitles & HUD over each scene clip
@@ -641,9 +685,9 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         off3 = round(off2 + probe_duration(clips[2]) - xfade_d, 3)
         actual_total = round(off3 + probe_duration(clips[3]), 2)
         v_join = (
-            f"[0:v][1:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off1}[x1];"
-            f"[x1][2:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off2}[x2];"
-            f"[x2][3:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off3},format=yuv420p[vfinal];"
+            f"[0:v][1:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off1}[x1];"
+            f"[x1][2:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off2}[x2];"
+            f"[x2][3:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off3},format=yuv420p[vfinal];"
         )
     fc_join = (
         v_join
@@ -983,7 +1027,7 @@ def main() -> int:
     qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work")
     print("[QA GATE AGT-11 ATTEMPT #1]", json.dumps(qa_report, ensure_ascii=False))
 
-    # CLOSED-LOOP AUTO-REMEDIATION: If AGT-11 ليلى blocks Attempt #1, diagnose & re-render Attempt #2 automatically!
+    # CLOSED-LOOP AUTO-REMEDIATION: If AGT-11 ليلى blocks Attempt #1, ask AGT-05 (يارا) + AGT-11 (ليلى) via Gemini to direct Attempt #2 freely!
     remediation_log: dict[str, Any] | None = None
     if not qa_report.get("can_export_publish", True):
         issues_blob = " ".join(str(x) for x in (qa_report.get("issues") or [])) + " " + str(qa_report.get("summary_ar") or "")
@@ -996,23 +1040,65 @@ def main() -> int:
             rem_ep["format"] = "short"
             rem_actions.append("format:long->short_9x16")
 
-        # Pivot away from rejected synthetic 2D mouth / static framing to real moving 4K Pixabay video B-roll (zero synthetic mouth!)
-        has_lip_or_static = any(k in issues_blob for k in ("فم", "شفاه", "رقمي", "جمود", "حواف", "مركب", "رمش", "lip")) or not qa_report.get("issues")
-        if has_lip_or_static:
-            if os.environ.get("PIXABAY_API_KEY", "").strip():
-                rem_sc["visual_engine"] = "real_video_broll"
-                rem_sc["use_lip_sync"] = False
-                for sc in rem_scenes:
-                    sc["visual_source"] = "pixabay_video"
-                    sc["use_lip_sync"] = False
-                rem_actions.append("visual_engine->real_video_broll(pixabay_4k,use_lip_sync=False)")
-            else:
-                rem_sc["visual_engine"] = "cinematic_ai_scenes"
-                rem_sc["use_lip_sync"] = False
-                rem_sc["motion_reference_style"] = "comedy_punch_zoom"
-                for sc in rem_scenes:
-                    sc["use_lip_sync"] = False
-                rem_actions.append("use_lip_sync->False+motion=comedy_punch_zoom")
+        ai_rem_applied = False
+        g_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if g_key:
+            try:
+                rem_prompt = (
+                    f"أنتِ يارا (AGT-05 المخرجة البصرية) مع ليلى (AGT-11 QA) في P2Media. المحاولة الأولى للحلقة «{rem_ep.get('title_ar')}» "
+                    f"أخذت {qa_report.get('score')}/100 بسبب: {issues_blob[:400]}. "
+                    f"الإخراج السابق: visual_engine={rem_sc.get('visual_engine')}, use_lip_sync={rem_sc.get('use_lip_sync')}, theme={rem_sc.get('scene_theme')}. "
+                    f"المتاح: PIXABAY_API_KEY={'YES' if os.environ.get('PIXABAY_API_KEY','').strip() else 'NO'}. "
+                    "لكِ مطلق الحرية الإخراجية لتعديل المحاولة الثانية (بدون قوالب ثابتة!). أرجعي JSON فقط: "
+                    '{"visual_engine":"real_video_broll|cinematic_ai_scenes|hybrid_per_scene|podcast_lip_sync","use_lip_sync":false,'
+                    '"hud_badge_ar":"","motion_reference_style":"comedy_punch_zoom|handheld_vlog_sway|dramatic_court_tilt|news_breaking_push|cctv_night_scan|podcast_hard_cut",'
+                    '"scene_sources":["pixabay_video|ai_scene|podcast_studio","...","...","..."],"fix_note":"..."}'
+                )
+                req_rem = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={g_key}",
+                    data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4}}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_rem, timeout=25) as rr:
+                    raw_t = json.loads(rr.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"]
+                plan = json.loads(raw_t)
+                if plan.get("visual_engine") in ("real_video_broll", "cinematic_ai_scenes", "hybrid_per_scene", "podcast_lip_sync"):
+                    rem_sc["visual_engine"] = plan["visual_engine"]
+                    rem_sc["use_lip_sync"] = bool(plan.get("use_lip_sync", plan["visual_engine"] == "podcast_lip_sync"))
+                    if "hud_badge_ar" in plan and isinstance(plan["hud_badge_ar"], str):
+                        rem_sc["hud_badge_ar"] = plan["hud_badge_ar"].strip()
+                    if plan.get("motion_reference_style"):
+                        rem_sc["motion_reference_style"] = str(plan["motion_reference_style"])
+                    srcs = plan.get("scene_sources") or []
+                    for i, sc in enumerate(rem_scenes):
+                        s_pick = srcs[i] if i < len(srcs) and srcs[i] in ("pixabay_video", "ai_scene", "podcast_studio") else (
+                            "pixabay_video" if rem_sc["visual_engine"] == "real_video_broll" else ("podcast_studio" if rem_sc["visual_engine"] == "podcast_lip_sync" else "ai_scene")
+                        )
+                        sc["visual_source"] = s_pick
+                        sc["use_lip_sync"] = bool(rem_sc["use_lip_sync"]) if s_pick == "podcast_studio" else False
+                    rem_actions.append(f"agent_directed:{rem_sc['visual_engine']}(lip={rem_sc['use_lip_sync']})|{str(plan.get('fix_note',''))[:90]}")
+                    ai_rem_applied = True
+            except Exception as e:
+                print(f"[WARN] Agent remediation planning fallback: {e}")
+
+        if not ai_rem_applied:
+            has_lip_or_static = any(k in issues_blob for k in ("فم", "شفاه", "رقمي", "جمود", "حواف", "مركب", "رمش", "lip")) or not qa_report.get("issues")
+            if has_lip_or_static:
+                if os.environ.get("PIXABAY_API_KEY", "").strip():
+                    rem_sc["visual_engine"] = "real_video_broll"
+                    rem_sc["use_lip_sync"] = False
+                    for sc in rem_scenes:
+                        sc["visual_source"] = "pixabay_video"
+                        sc["use_lip_sync"] = False
+                    rem_actions.append("fallback:real_video_broll(pixabay_4k,use_lip_sync=False)")
+                else:
+                    rem_sc["visual_engine"] = "cinematic_ai_scenes"
+                    rem_sc["use_lip_sync"] = False
+                    rem_sc["motion_reference_style"] = "comedy_punch_zoom"
+                    for sc in rem_scenes:
+                        sc["use_lip_sync"] = False
+                    rem_actions.append("fallback:cinematic_ai_scenes(use_lip_sync=False)")
 
         print(f"[AUTO-REMEDIATION LOOP] Attempt #1 blocked ({qa_report.get('score')}/100) -> applying {rem_actions} & re-rendering Attempt #2...")
         mp4_2, thumb_2, dur_2, vid_ids_2 = build_episode_mp4(rem_ep)
