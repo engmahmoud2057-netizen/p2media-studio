@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import subprocess
 import urllib.error
@@ -654,6 +655,11 @@ def render_animated_zozo_scene(
     # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
     if puppet is None:
         puppet = resolve_puppet_image(theme, character_id)
+        if puppet is not None and theme != "zozo_podcast":
+            lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
+            shutil.copyfile(puppet, lm_tmp)
+            custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
+            puppet = lm_tmp
 
     if puppet is not None:
         return render_fullscreen_cinema_scene(
