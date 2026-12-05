@@ -175,15 +175,13 @@ def fallback_zozo_episode(dialect: str = "gulf") -> dict[str, Any]:
 def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
     """AGT-06 (فارس): Synthesizes EACH scene strictly with that character's LOCKED Gemini Human Voice!"""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    dialect_dir = "باللهجة الخليجية الكوميدية الخفيفة والطبيعية جداً" if dialect == "gulf" else "بالعامية المصرية الكوميدية الطبيعية السريعة"
-    if api_key:
-        tts_prompt = (
-            f"تعليمات الأداء الصوتي لشخصية «{character_ar}»: اقرأ الجملة التالية فقط {dialect_dir} بتعبيرات تمثيلية حيوية ومضحكة بدون أي مقدمات:\n{text}"
-        )
+    clean_text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if api_key and clean_text:
+        # CRITICAL: gemini-3.8-flash-tts speaks contents verbatim — NEVER prepend Arabic/English prompt instructions!
         for model in ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             body = {
-                "contents": [{"role": "user", "parts": [{"text": tts_prompt}]}],
+                "contents": [{"role": "user", "parts": [{"text": clean_text}]}],
                 "generationConfig": {
                     "responseModalities": ["AUDIO"],
                     "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
@@ -384,8 +382,8 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
     e = html_lib.escape
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     char_name = e(str(scene.get("character") or "زوزو"))
-    top_lbl = e(str(scene.get("micro_ui_top") or ""))
-    ui_txt = e(str(scene.get("micro_ui_text") or ""))
+    top_lbl = re.sub(r"(@[A-Za-z0-9_.-]+)", r'<bdi dir="ltr">\1</bdi>', e(str(scene.get("micro_ui_top") or "")))
+    ui_txt = re.sub(r"(@[A-Za-z0-9_.-]+)", r'<bdi dir="ltr">\1</bdi>', e(str(scene.get("micro_ui_text") or "")))
     acc = str(scene.get("accent_word") or "").strip()
     safe_chunk = e(chunk_text)
     if acc and acc in chunk_text:
