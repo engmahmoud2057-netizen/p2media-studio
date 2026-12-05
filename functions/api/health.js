@@ -12,7 +12,9 @@ export async function onRequestGet({ env }) {
   }
   return jsonResponse(200, {
     status: 'healthy',
-    service: 'CreatorOS Autonomous YouTube & TikTok Studio',
+    brand: 'P2Media (by P2Tech Holding)',
+    holding_company: 'P2Tech — Power To Tech Egypt',
+    service: 'P2Media Autonomous YouTube & TikTok Growth Studio',
     version: CREATOR_OS_VERSION,
     cairo_time: cairoNow().iso,
     agents_count: CREATOR_AGENTS_10.length,

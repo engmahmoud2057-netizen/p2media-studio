@@ -377,7 +377,7 @@ def build_caption_chunks(text: str, seg_dur: float) -> list[dict[str, Any]]:
     return chunks
 
 
-def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str, is_vertical: bool) -> str:
+def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str, is_vertical: bool, visual_theme: str = "cctv_3am") -> str:
     e = html_lib.escape
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     char_name = e(str(scene.get("character") or "زوزو"))
@@ -393,6 +393,23 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
 
     char_uri = get_image_data_uri(get_character_ref_path(str(scene.get("character_id") or "")))
     avatar_img = f'<img class="sp-img" src="{char_uri}"/>' if char_uri else "🐱"
+
+    # Signature winning @ZozoAndCrew HUD themes: CCTV 3AM (1,179 & 532 views winner!) vs ZOZO PODCAST!
+    theme_hud = ""
+    if visual_theme == "cctv_3am":
+        theme_hud = """
+        <div class="cctv-bar">
+          <span class="rec-dot"></span>
+          <span>REC 03:05 AM • CAM 02 KITCHEN</span>
+          <span class="alert-chip">MOTION ALERT</span>
+        </div>
+        <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
+        """
+    elif visual_theme == "zozo_podcast":
+        theme_hud = """
+        <div class="pod-badge">🎙️ ZOZO PODCAST • ON AIR</div>
+        """
+
     pill = ""
     if ui_txt:
         pill = f'<div class="pill"><div class="dot"></div><div><div class="ptop">{top_lbl}</div><div class="ptxt">{ui_txt}</div></div></div>'
@@ -402,19 +419,26 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
 <style>
 *{{box-sizing:border-box;margin:0;padding:0;font-family:'Cairo','Noto Sans Arabic',sans-serif}}
 html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!important;color:#fff;direction:rtl}}
-.vig{{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,15,.46) 0%,transparent 22%,transparent 58%,rgba(5,8,15,.78) 100%)}}
-.speaker{{position:absolute;top:88px;right:64px;background:rgba(12,18,32,.78);border:2px solid rgba(250,204,21,.6);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.45)}}
-.sp-img{{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid #fde047}}
-.pill{{position:absolute;top:220px;left:76px;right:76px;background:rgba(12,18,32,.62);border:1.5px solid rgba(255,255,255,.22);border-radius:28px;padding:20px 28px;display:flex;align-items:center;gap:18px}}
+.vig{{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,15,.52) 0%,transparent 22%,transparent 58%,rgba(5,8,15,.82) 100%)}}
+.cctv-bar{{position:absolute;top:64px;left:54px;display:flex;align-items:center;gap:12px;background:rgba(4,12,10,.72);border:1.5px solid rgba(52,211,153,.5);border-radius:12px;padding:8px 16px;font-size:20px;font-weight:900;color:#6ee7b7;direction:ltr}}
+.rec-dot{{width:14px;height:14px;border-radius:50%;background:#ef4444;box-shadow:0 0 14px #ef4444}}
+.alert-chip{{background:#ef4444;color:#fff;padding:2px 10px;border-radius:6px;font-size:16px}}
+.corner{{position:absolute;width:44px;height:44px;border-color:rgba(110,231,183,.55);border-style:solid;border-width:0}}
+.tl{{top:44px;left:36px;border-top-width:4px;border-left-width:4px}}.tr{{top:44px;right:36px;border-top-width:4px;border-right-width:4px}}
+.bl{{bottom:380px;left:36px;border-bottom-width:4px;border-left-width:4px}}.br{{bottom:380px;right:36px;border-bottom-width:4px;border-right-width:4px}}
+.pod-badge{{position:absolute;top:68px;left:58px;background:rgba(180,83,9,.82);border:1.5px solid #fde047;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#fef08a;direction:ltr}}
+.speaker{{position:absolute;top:142px;right:64px;background:rgba(12,18,32,.82);border:2px solid rgba(250,204,21,.7);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.5)}}
+.sp-img{{width:62px;height:62px;border-radius:50%;object-fit:cover;border:2.5px solid #fde047}}
+.pill{{position:absolute;top:248px;left:72px;right:72px;background:rgba(12,18,32,.66);border:1.5px solid rgba(255,255,255,.24);border-radius:28px;padding:18px 26px;display:flex;align-items:center;gap:18px}}
 .dot{{width:16px;height:16px;border-radius:50%;background:#34d399;box-shadow:0 0 18px #34d399;flex-shrink:0}}
-.ptop{{font-size:22px;color:rgba(255,255,255,.72);font-weight:700}}.ptxt{{font-size:30px;font-weight:900}}
+.ptop{{font-size:22px;color:rgba(255,255,255,.74);font-weight:700}}.ptxt{{font-size:30px;font-weight:900}}
 .cap-zone{{position:absolute;left:84px;right:120px;bottom:{bottom_px}px;text-align:center}}
 .cap{{display:inline;font-size:62px;font-weight:900;line-height:1.42;color:#fff;text-shadow:0 4px 16px rgba(0,0,0,.95),0 10px 36px rgba(0,0,0,.8)}}
 .cap .acc{{color:{accent_hex};text-shadow:0 4px 18px rgba(0,0,0,.95)}}
-</style></head><body><div class="vig"></div><div class="speaker">{avatar_img}<span>{char_name}</span></div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
+</style></head><body><div class="vig"></div>{theme_hud}<div class="speaker">{avatar_img}<span>{char_name}</span></div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
 
 
-async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_list: list[list[dict[str, Any]]], accent_hex: str, is_vertical: bool, thumb_text: str, work: Path) -> tuple[list[list[Path]], Path]:
+async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_list: list[list[dict[str, Any]]], accent_hex: str, is_vertical: bool, thumb_text: str, work: Path, visual_theme: str = "cctv_3am") -> tuple[list[list[Path]], Path]:
     from playwright.async_api import async_playwright
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -429,7 +453,7 @@ async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_lis
         for s_i, (sc, chs) in enumerate(zip(scenes, chunks_list)):
             sp = []
             for c_i, ch in enumerate(chs):
-                await pg.set_content(render_overlay_html(sc, ch["text"], accent_hex, is_vertical), wait_until="domcontentloaded")
+                await pg.set_content(render_overlay_html(sc, ch["text"], accent_hex, is_vertical, visual_theme=visual_theme), wait_until="domcontentloaded")
                 await pg.evaluate("document.fonts.ready")
                 out = work / f"ov_{s_i}_{c_i}.png"
                 await pg.screenshot(path=str(out), omit_background=True)
@@ -504,9 +528,16 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         if vid:
             video_ids.append(vid)
 
-    # 3. Render Safe-Zone overlays + Thumbnail
+    # 3. Render Safe-Zone overlays (auto-selecting signature CCTV 3AM or ZOZO PODCAST theme!) + Thumbnail
+    title_blob = f"{episode.get('title_ar', '')} {episode.get('hook_ar', '')}"
+    if any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
+        v_theme = "cctv_3am"
+    elif (not is_vertical) or any(k in title_blob for k in ("بودكاست", "المايك", "الهوا")):
+        v_theme = "zozo_podcast"
+    else:
+        v_theme = "clean_pov"
     overlays, thumb_path = asyncio.run(
-        render_overlays_and_thumbnail(scenes, chunks_list, accent_hex, is_vertical, str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]), work)
+        render_overlays_and_thumbnail(scenes, chunks_list, accent_hex, is_vertical, str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]), work, visual_theme=v_theme)
     )
 
     # 4. Render each scene clip with broadcast quality

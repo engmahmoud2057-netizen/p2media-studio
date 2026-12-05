@@ -1,6 +1,7 @@
-name = "creator-os-cron"
+name = "p2media-cron"
 main = "worker.js"
 compatibility_date = "2025-11-01"
 
 [triggers]
 crons = ["0 7 * * *", "0 19 * * *"]
+
