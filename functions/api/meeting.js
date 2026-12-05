@@ -9,6 +9,7 @@ import {
   researchLiveTagsAndHashtags,
   uid,
 } from '../_creator-core.js';
+import { probeLiveCapabilities } from './resources.js';
 
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false } = {}) {
   const db = env?.DB;
@@ -23,17 +24,25 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 6'
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
 
-  // Live SEO & Real-Time Egypt/Gulf Breaking Trends from AGT-08 (آدم) + AGT-02 (مروان)
-  const [seoProbe, trendRadar] = await Promise.all([
+  // Live SEO, Real-Time Egypt/Gulf Breaking Trends, AND Live Infrastructure/Quota Self-Diagnostics!
+  const [seoProbe, trendRadar, sysDiag] = await Promise.all([
     researchLiveTagsAndHashtags(env, {
       topicAr: chRow.niche_ar,
       channel: chRow,
-      dialect: chRow.default_dialect === 'gulf' ? 'gulf' : 'egyptian',
+      dialect: 'egyptian',
       format: 'short',
     }),
     fetchLiveArabicTrends(),
+    probeLiveCapabilities(env),
   ]);
   const liveTrendsStr = (trendRadar.trends || []).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'غلاء الأسعار، الجو والمصيف، كرة القدم، مقالب البيت';
+  const liveResourcesStr = JSON.stringify({
+    gemini_image_api: sysDiag.probes?.gemini_image_api?.status,
+    gemini_omni_video_api: sysDiag.probes?.gemini_omni_video_api?.status,
+    cloudflare_flux_images: sysDiag.probes?.cloudflare_flux_images?.status,
+    gemini_tts_voices: sysDiag.probes?.gemini_tts_voices?.status,
+    bottlenecks: sysDiag.credit_bottlenecks_detected,
+  });
 
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
   const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
@@ -117,28 +126,37 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 - دستور الشخصيات الثابت (ممنوع تغيير الشكل أو الصوت المرجعي!): ${charsSummary}
 - أحدث اقتراحات بحث يوتيوب الحية من آدم (AGT-08): ${(seoProbe.live_autocomplete_samples || []).join(' | ') || 'قطط مضحكة، دبلجة قطط'}
 - ترندات مصر والسعودية الحية الآن من مروان (AGT-02 — استغل أي ترند مناسب بشكل كوميدي ذكي مع القطط!): ${liveTrendsStr}
+- حالة الموارد والكريديت الحية على السيرفر الآن (مفحوصة لحظياً!): ${liveResourcesStr}
 - حلقات نُشرت أو جُهزت مؤخراً (ممنوع تكرار عناوينها أو أفكارها!): ${recentTitles}
 
-المطلوب من مجلس الـ 12 خبير (كريم CEO + مروان Trend Radar + مازن مخرج الكوميديا + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق + ليلى QA):
-1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة.
-2. اقتراح 3 أفكار Outliers مضحكة جداً (بعد تقييم مازن AGT-12 لقوة الضحك والقفشة!) تناسب الشخصيات الثابتة وتعدّي فحص أرباح YPP 100% (مناسب للكبار 25-44 سنة، غير مخصص للأطفال) — واحدة منها على الأقل تستغل ترند حي من مصر/السعودية أو موقف يومي ساخر جديد تماماً!
-3. اتخاذ قرار تنفيذي حاسم بحلقتي اليوم (primary + secondary) بفكرتين وديكورين مختلفين تماماً (scene_theme حر الإبداع — مثلاً "breaking_news", "police_interrogation", "vet_clinic", "chef_kitchen", "zozo_podcast", "cctv_3am", "shark_tank", "home_pov") مع تحديد motion_reference_style واختيار اللهجة الأنسب لكل حلقة بناءً على مصلحة القناة.
+المطلوب من مجلس الـ 13 خبير (كريم CEO + مروان Trend Radar + مازن الكوميديا + نادية الخوارزمية + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق + ليلى QA):
+1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة + شرح واضح في حقل credit_crisis_solution_ar لكيفية حل أي نقص كريديت (مثلاً استغلال Cloudflare Flux المجاني 100 صورة/يوم + IPD Vision Lip-Sync عند توقف Gemini Image Free Tier!).
+2. اقتراح **4 قرارات إبداعية وتنفيذية مختلفة تماماً** في حقل autonomous_decisions_4 (بـ 4 عوالم و4 مراجع حركة و4 استراتيجيات إنتاج مختلفة تتغلب على أزمة الكريديت بـ 0 جنيه وكلها بالعامية المصرية الموحدة حسب قرار نادية!).
+3. اعتماد حلقتي اليوم (today_primary_slot + today_secondary_slot) من أفضل قرارين من الأربعة!
 أرجع JSON صالح فقط بهذا الشكل:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
   "meeting_summary_ar": "ملخص تنفيذي حاسم من 3 جمل بما قرره ونفذه الفريق اليوم بدون انتظار موافقة",
   "growth_diagnosis_ar": "تشخيص رقمي دقيق للـ CTR والاحتفاظ وكيفية الوصول لأول 1,000 مشترك والمليون مشاهدة",
+  "algorithm_cohesion_note_ar": "قرار نادية بخصوص وحدة اللهجة المصرية والجمهور",
+  "credit_crisis_solution_ar": "كيف تغلب الفريق هندسياً وإبداعياً على قيود الكريديت بـ 0 جنيه بناءً على الفحص الحي",
   "autonomous_actions": ["قرار تنفيذي 1 تم اعتماده", "قرار تنفيذي 2 تم اعتماده"],
+  "autonomous_decisions_4": [
+    {"decision_no": 1, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "credit_workaround_ar": "توليد 4 مشاهد عيادة بيطرية بـ Cloudflare Flux مجاناً + IPD Lip-Sync", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 2, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "chef_kitchen", "motion_reference_style": "handheld_vlog_sway", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 3, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "job_interview", "motion_reference_style": "dramatic_court_tilt", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 4, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "supermarket_crisis", "motion_reference_style": "news_breaking_push", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."}
+  ],
   "outlier_ideas": [
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "breaking_news", "motion_reference_style": "news_breaking_push", "target_duration_sec": 24, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "police_interrogation", "motion_reference_style": "dramatic_court_tilt", "target_duration_sec": 26, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "chef_kitchen", "motion_reference_style": "handheld_vlog_sway", "target_duration_sec": 24, "why_viral_ar": "..."},
     {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "motion_reference_style": "podcast_hard_cut", "target_duration_sec": 300, "why_viral_ar": "..."}
   ],
   "today_primary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "cctv_night_scan", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "handheld_vlog_sway", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1500, temperature: 0.55, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1950, temperature: 0.6, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed };
@@ -181,6 +199,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     model_used: modelUsed,
     live_seo_probe: seoProbe,
     live_trend_radar: trendRadar,
+    live_system_diagnostics: sysDiag,
     decision,
     created_at: cairo.iso,
   };

@@ -12,6 +12,7 @@ import {
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
+import { probeLiveCapabilities } from './resources.js';
 
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
@@ -67,6 +68,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const ep = await generateEpisodeWithAgents(env, { channelId, topic: userText, format, dialect });
     executedAction = `episode:${ep.id}`;
     actionSummary = `اعتمدنا وجهّزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+  } else if (/كريديت|موارد|باقة|فلوس|بديل مجاني|قدرات/.test(lower)) {
+    const diag = await probeLiveCapabilities(env);
+    executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
+    actionSummary = `فحصنا كل الموارد الحية الآن: Gemini Image=${diag.probes?.gemini_image_api?.status}، Cloudflare Flux المجاني=${diag.probes?.cloudflare_flux_images?.status} (100 صورة/يوم مجاناً)، أصوات Gemini TTS=${diag.probes?.gemini_tts_voices?.status}. الحل النشط تلقائياً: ${diag.credit_bottlenecks_detected.join(' | ') || 'كل الموارد جاهزة بـ 0 جنيه!'}`;
   } else if (/ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
     const radar = await fetchLiveArabicTrends();
     executedAction = `trend_radar:${radar.count}`;
