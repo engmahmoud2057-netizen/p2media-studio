@@ -204,7 +204,7 @@ def crop_to_canvas_aspect(img_path: Path, is_vertical: bool = True) -> Image.Ima
 
 
 def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_vertical: bool = True) -> dict[str, Any]:
-    """Uses Gemini Vision (free tier!) AFTER 9:16 crop + IPD proportional scaling for exact Lip-Sync & Blinks."""
+    """Uses Gemini Vision (free tier!) AFTER 9:16 crop to audit character match + extract IPD mouth/eye coordinates."""
     fallback = PODCAST_LANDMARKS.get(fallback_char_id, PODCAST_LANDMARKS["zozo"])
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not (api_key and img_path.exists()):
@@ -213,13 +213,20 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
     # Overwrite img_path with exact target aspect ratio so render_fullscreen_cinema_scene aligns 1:1!
     cropped.save(img_path, format="JPEG", quality=93)
     b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+    expected_map = {
+        "zozo": "calico tricolor cat (black+orange+white patches, yellow-green eyes, NO glasses)",
+        "sambo": "solid jet-black cat (yellow-green eyes, NO glasses)",
+        "bondoq": "ginger-orange & white bicolor tabby cat (amber-green eyes, NO glasses)",
+        "tota": "seal-point Siamese cat (cream body, dark brown face mask, bright icy blue eyes, NO glasses)",
+    }
+    expected_desc = expected_map.get(fallback_char_id, "clean natural cat face")
     prompt = (
-        "Locate the cat's exact mouth center (horizontal seam right under the pink/dark nose pad) and exact left/right pupil centers in normalized image coordinates (0.0 to 1.0). "
-        'Return STRICT JSON ONLY: {"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
+        f"Check if this image matches '{expected_desc}' cleanly without glasses/deformities, and locate the exact mouth center (just under nose pad) and left/right pupil centers (0.0 to 1.0). "
+        'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 200, "responseMimeType": "application/json"},
     }
     for model in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
@@ -231,6 +238,8 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
                 txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
                 s, e = txt.find("{"), txt.rfind("}")
                 parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
+                if parsed.get("match_ok") is False:
+                    return {"match_ok": False, **fallback}
                 if isinstance(parsed.get("mouth"), list) and isinstance(parsed.get("eye_l"), list) and isinstance(parsed.get("eye_r"), list):
                     mx, my = float(parsed["mouth"][0]), float(parsed["mouth"][1])
                     lx, ly = float(parsed["eye_l"][0]), float(parsed["eye_l"][1])
@@ -240,6 +249,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
                         erx = round(ipd * 0.24, 4)
                         ery = round(ipd * 0.115, 4)
                         return {
+                            "match_ok": True,
                             "mouth": (mx, my),
                             "mouth_w": round(max(0.055, min(0.11, ipd * 0.37)), 4),
                             "max_drop": round(max(0.018, min(0.032, ipd * 0.125)), 4),
@@ -626,11 +636,20 @@ def render_animated_zozo_scene(
     if effective_img_prompt:
         gen_path = out_mp4.with_suffix(".gen.jpg")
         got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
-        if not (got and got.exists()):
-            got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
         if got and got.exists():
             puppet = got
             custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
+        else:
+            # Tier 2: Cloudflare Flux with Gemini Vision Character-Consistency Guard (retries once on character drift/glasses!)
+            for cf_try in range(2):
+                cf_got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
+                if cf_got and cf_got.exists():
+                    cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
+                    if cand_lm.get("match_ok", True):
+                        puppet = cf_got
+                        custom_lm = cand_lm
+                        break
+                    print(f"[VISION GUARD] Flux scene mismatch on try {cf_try+1} for {character_id} — regenerating/falling back.")
 
     # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
     if puppet is None:

@@ -27,14 +27,16 @@ export async function onRequestPost({ request, env }) {
     `Photorealistic 35mm DSLR cinema portrait photography (${isVertical ? 'vertical framing, clean dark space at very bottom 25%' : 'widescreen framing'}),`,
     `starring ${charAppearance}.`,
     `Art direction & environment: ${creativeDirection}.`,
-    `Framing & expression for animation: medium close-up chest-up portrait centered cleanly in frame, cat looking directly into the camera lens, BOTH EYES WIDE OPEN, MOUTH COMPLETELY CLOSED and relaxed for lip-sync, sharp natural fur texture, cinematic lighting.`,
-    `STRICTLY NO TEXT, NO LETTERS, NO CAPTIONS, NO LOGOS, NO WATERMARKS, NO SPLIT SCREEN.`,
+    `Framing & expression for animation: medium close-up chest-up portrait centered cleanly in frame, natural bare cat fur face (STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO COSTUMES), cat looking directly into the camera lens, BOTH EYES WIDE OPEN, MOUTH COMPLETELY CLOSED and relaxed for lip-sync, sharp natural fur texture, cinematic lighting.`,
+    `STRICTLY NO TEXT, NO SIGNS, NO LETTERS, NO CAPTIONS, NO LOGOS, NO WATERMARKS, NO SPLIT SCREEN.`,
   ].join(' ');
 
   try {
+    const seed = Math.floor(Math.random() * 999999);
     const out = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
       prompt: prompt.slice(0, 1900),
       steps: 6,
+      seed: Number(body.seed || seed),
     });
 
     let imageB64 = '';
