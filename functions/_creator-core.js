@@ -27,7 +27,8 @@ export const ZOZO_CANONICAL_CHARACTER_BIBLE = {
   voice_locked: true,
   visual_locked: true,
   family_reference_url: '/characters/family_group.jpg',
-  master_style_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات عائلية ثابتة (مناسب للكبار 25-44 سنة، غير مخصص للأطفال Made for Kids، إيقاع سريع وحوار مصري كوميدي ذكي 100%).',
+  master_style_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات عائلية ثابتة عايشين مع صاحب البيت وبيعملوا كل المقالب والكوارث والبودكاست ده من وراه (مناسب للكبار 25-44 سنة، غير مخصص للأطفال Made for Kids، إيقاع سريع وحوار مصري كوميدي ذكي 100%).',
+  world_premise_ar: 'القطط الأربعة (زوزو، سمبو، بندق، توتة) عايشين مع صاحب البيت في نفس الشقة — وكل الكوارث والبودكاست والتحقيقات والمقالب دي بيعملوها من وراه (وهو نايم أو بره الشقة أو مش واخد باله) وأول ما يسمعوا صوته بيعملوا نفسهم قطط بريئة!',
   master_visual_rule_en: 'Consistent recurring cat characters strictly matching their extracted canonical portraits from @ZozoAndCrew (Calico Zozo, Chubby Black Sambo, Orange-White Bondoq, Chic Seal-Point Siamese Tota), warm cozy home/kitchen/podcast lighting, Safe Zone Arabic captions, zero watermarks.',
   characters: [
     {
@@ -348,7 +349,7 @@ export async function ensureCreatorTables(db) {
       agent_id: 'FOUNDER',
       memory_type: 'founder_directive',
       title_ar: 'شخصيات ولزمات القطط الأربعة الثابتة (دستور الشخصيات)',
-      lesson_ar: 'سمبو: جبان بس تخين ومتختخ على الفاضي ولزمته الثابتة «أنا متختخ آه بس قلبي ضعيف» | توتة: القطة الشيك الراقية بتاعة البرستيج | بندق: شخصيته قوية وجامد بس قدام أي موقف ضعيف بيقلب فجأة لشخصية ضعيفة ومضحكة | زوزو: كاليكو بتتعصب بسرعة وشرسة بس بتداري دلعها وحنيتها.',
+      lesson_ar: 'العالم الأساسي: القطط الأربعة عايشين مع صاحب البيت وكل الكوارث والبودكاست والمقالب دي بيعملوها من وراه! | سمبو: جبان بس تخين ومتختخ على الفاضي ولزمته الثابتة «أنا متختخ آه بس قلبي ضعيف» | توتة: القطة الشيك الراقية بتاعة البرستيج | بندق: شخصيته قوية وجامد بس قدام أي موقف ضعيف بيقلب فجأة لشخصية ضعيفة ومضحكة | زوزو: كاليكو بتتعصب بسرعة وشرسة بس بتداري دلعها وحنيتها.',
       importance: 10,
     },
     {
@@ -574,29 +575,33 @@ export async function fetchLiveArabicTrends() {
   };
 }
 
-// AGT-08 (آدم): Live YouTube Autocomplete & Competitor Tag Researcher (0 EGP!)
-export async function researchLiveTagsAndHashtags(env, { topicAr, channel, dialect = 'egyptian', format = 'short' }) {
+// AGT-08 (آدم): Live YouTube Egypt Autocomplete + AI-Decided Tags, Hashtags & SEO (ZERO hardcoded hashtag spam!)
+export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', directingStyleAr = '', channel, dialect = 'egyptian', format = 'short', skipAiSeo = false }) {
   const isZozo = channel?.id === 'zozo_crew';
+  const focusPhrase = String(titleAr || topicAr || '').replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ').trim();
   const seedQueries = isZozo
     ? [
-        dialect === 'gulf' ? 'بساس مضحكة' : 'قطط مضحكة',
-        dialect === 'gulf' ? 'دبلجة بساس' : 'دبلجة قطط مضحكة',
-        'قطط بتتكلم مصري',
-        topicAr.split(/\s+/).slice(0, 3).join(' '),
+        'قطط مضحكة مصري',
+        'دبلجة قطط مضحكة',
+        format === 'long' ? 'بودكاست قطط مضحك' : 'قطط بتتكلم مصري',
+        focusPhrase.split(/\s+/).slice(0, 3).join(' '),
       ]
     : [
-        topicAr.split(/\s+/).slice(0, 3).join(' '),
+        focusPhrase.split(/\s+/).slice(0, 3).join(' '),
         'الذكاء الاصطناعي للمشاريع',
         'زيادة مبيعات المتاجر',
       ];
 
   const liveSuggestions = new Set();
-  for (const q of seedQueries.filter(Boolean).slice(0, 4)) {
+  await Promise.all(seedQueries.filter(Boolean).slice(0, 4).map(async (q) => {
     try {
-      const u = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=ar&q=${encodeURIComponent(q)}`;
+      const u = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=ar&gl=EG&q=${encodeURIComponent(q)}`;
       const r = await fetch(u, {
-        headers: { 'User-Agent': 'CreatorOS-SEO-Agent/1.0' },
-        redirect: 'manual',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'ar-EG,ar;q=0.9',
+        },
+        redirect: 'follow',
         signal: AbortSignal.timeout(5000),
       });
       if (r.ok) {
@@ -608,7 +613,7 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, channel, diale
         }
       }
     } catch (_) {}
-  }
+  }));
 
   // Optional live YouTube Data API v3 viral competitor tags mining when YOUTUBE_API_KEY is configured
   const competitorTags = new Set();
@@ -641,37 +646,79 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, channel, diale
     } catch (_) {}
   }
 
-  const baseYoutubeTags = isZozo
-    ? [
-        'عائلة زوزو', 'قطط مضحكة', 'دبلجة قطط مضحكة', 'قطط بتتكلم',
-        dialect === 'gulf' ? 'بساس مضحكة' : 'مواقف قطط مضحكة',
-        dialect === 'gulf' ? 'دبلجة بساس بالخليجي' : 'قطط مصرية',
-        'كوميديا قطط', 'فيديوهات قطط مضحكة', 'زوزو وسمبو وبندق',
-        format === 'short' ? 'قطط شورتس' : 'بودكاست القطط',
-      ]
-    : ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات', 'أتمتة الرسائل', 'متاجر ملابس مصر'];
-
-  const mergedTags = Array.from(new Set([
-    ...baseYoutubeTags,
-    ...Array.from(liveSuggestions).slice(0, 6),
+  // Fallback baseline ONLY if Gemini API is offline or skipAiSeo=true
+  let mergedTags = Array.from(new Set([
+    ...(isZozo
+      ? ['عائلة زوزو', 'قطط مصرية', 'دبلجة قطط مضحكة', 'زوزو وسمبو وبندق وتوتة', format === 'long' ? 'بودكاست القطط' : 'قطط مضحكة شورتس']
+      : ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات']),
+    ...Array.from(liveSuggestions).slice(0, 8),
     ...Array.from(competitorTags).slice(0, 5),
   ])).slice(0, 14);
 
-  // Strict YouTube rule: max 3-4 laser-focused hashtags in description (never >15!)
-  const youtubeHashtags = isZozo
-    ? [format === 'short' ? '#shorts' : '#عائلة_زوزو', '#قطط_مضحكة', dialect === 'gulf' ? '#بساس' : '#دبلجة_مضحكة']
-    : [format === 'short' ? '#shorts' : '#P2Tech', '#مشاريع_مصر', '#الذكاء_الاصطناعي'];
-
-  const tiktokHashtags = isZozo
-    ? ['#قطط', '#عائلة_زوزو', '#دبلجة_مضحكة', dialect === 'gulf' ? '#بساس' : '#ضحك', '#اكسبلور', '#قطط_مضحكة']
-    : ['#P2Tech', '#مشاريع_مصر', '#تسويق_رقمي', '#ذكاء_اصطناعي', '#اكسبلور'];
-
-  const fbReelsHashtags = isZozo
-    ? ['#عائلة_زوزو', '#قطط_مضحكة', '#دبلجة_مضحكة', '#كوميديا']
+  let youtubeHashtags = isZozo
+    ? (format === 'short' ? ['#shorts', '#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_قطط'] : ['#عائلة_زوزو', '#بودكاست_القطط', '#قطط_مصرية', '#كوميديا_مصرية'])
+    : ['#P2Tech', '#مشاريع_مصر', '#الذكاء_الاصطناعي'];
+  let tiktokHashtags = isZozo
+    ? ['#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_مضحكة', '#كوميديا_مصرية', '#قطط_بتتكلم']
+    : ['#P2Tech', '#مشاريع_مصر', '#تسويق_رقمي', '#ذكاء_اصطناعي'];
+  let fbReelsHashtags = isZozo
+    ? ['#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_مضحكة', '#كوميديا_مصرية']
     : ['#P2Tech', '#مشاريع_مصر', '#أتمتة_المبيعات'];
+  let seoRationaleAr = 'استخدام اقتراحات بحث يوتيوب الحية مع هوية القناة المصرية.';
+  let seoAgentModel = 'live_autocomplete';
+
+  // Agent-Decided Dynamic SEO (AGT-08 آدم): picks episode-specific tags & hashtags per platform with ZERO hardcoded spam!
+  if (!skipAiSeo && env?.GEMINI_API_KEY) {
+    const seoPrompt = `أنت «آدم» (AGT-08 خبير SEO وتاجات وهاشتاجات يوتيوب وتيك توك) لقناة «${channel?.name || 'عائلة زوزو'}» (${channel?.handle || '@ZozoAndCrew'}).
+مهمتك اختيار أفضل التاجات والهاشتاجات **خصيصاً لهذه الحلقة بالذات** بناءً على موضوعها وأسلوب إخراجها وبحث الجمهور المصري الحقيقي (بدون قوالب مكررة وبدون هاشتاجات عشوائية زي #اكسبلور!).
+
+بيانات الحلقة:
+- العنوان/الموضوع: ${titleAr || topicAr}
+- أسلوب الإخراج: ${directingStyleAr || 'إخراج حر'}
+- النوع: ${format} | الجمهور: كبار 25-44 سنة في مصر والعالم العربي (عامية مصرية 100%)
+- اقتراحات بحث يوتيوب الحية الآن في مصر: ${Array.from(liveSuggestions).slice(0, 10).join(' | ') || 'قطط مضحكة مصري، دبلجة قطط'}
+- تاجات منافسين متصدرين: ${Array.from(competitorTags).slice(0, 8).join(' | ') || 'غير متاح'}
+
+قواعد SEO صارمة:
+1. youtube_tags: من 10 إلى 14 تاج عربي دقيق يجمع بين بحث يوتيوب الحي + موضوع الحلقة + أسماء القطط (زوزو، سمبو، بندق، توتة) + أسلوب الإخراج (مثلاً بودكاست/تحقيق/مطبخ) بدون حشو مخالف لـ YPP.
+2. youtube_hashtags: 3 إلى 4 هاشتاجات مركزة جداً فقط (تبدأ بـ # بدون مسافات، استعمل _): منها #عائلة_زوزو + هاشتاجات خاصة بموضوع وأسلوب الحلقة دي${format === 'short' ? ' + #shorts' : ''}.
+3. tiktok_hashtags: 4 إلى 6 هاشتاجات مستهدفة للجمهور المصري الكبار والقطط الكوميدية وموضوع الحلقة (ممنوع #اكسبلور أو #fyp العشوائية!).
+4. facebook_reels_hashtags: 3 إلى 5 هاشتاجات مصرية مناسبة لفيسبوك ريلز.
+
+أرجع JSON صالح فقط:
+{
+  "youtube_tags": ["..."],
+  "youtube_hashtags": ["#..."],
+  "tiktok_hashtags": ["#..."],
+  "facebook_reels_hashtags": ["#..."],
+  "seo_rationale_ar": "ليه آدم اختار التاجات والهاشتاجات دي تحديداً للحلقة دي"
+}`;
+    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 750, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
+    const p = extractJsonSafe(g?.text);
+    const normHash = (arr, max) => Array.from(new Set(
+      (Array.isArray(arr) ? arr : [])
+        .map((x) => String(x || '').trim().replace(/\s+/g, '_'))
+        .map((x) => (x.startsWith('#') ? x : `#${x}`))
+        .filter((x) => x.length >= 3 && x.length <= 36 && !/^#(اكسبلور|explore|fyp|viral|for_?you)$/i.test(x))
+    )).slice(0, max);
+
+    if (p) {
+      if (Array.isArray(p.youtube_tags) && p.youtube_tags.length >= 6) {
+        mergedTags = Array.from(new Set(p.youtube_tags.map((t) => String(t || '').trim()).filter((t) => t.length >= 2))).slice(0, 14);
+      }
+      const ytH = normHash(p.youtube_hashtags, 4);
+      if (ytH.length >= 3) youtubeHashtags = ytH;
+      const tkH = normHash(p.tiktok_hashtags, 6);
+      if (tkH.length >= 4) tiktokHashtags = tkH;
+      const fbH = normHash(p.facebook_reels_hashtags, 5);
+      if (fbH.length >= 3) fbReelsHashtags = fbH;
+      if (p.seo_rationale_ar) seoRationaleAr = String(p.seo_rationale_ar).trim();
+      seoAgentModel = g?.model || 'gemini';
+    }
+  }
 
   return {
-    agent: 'AGT-08 آدم (Viral SEO & Tags Researcher)',
+    agent: `AGT-08 آدم (${seoAgentModel})`,
     live_autocomplete_count: liveSuggestions.size,
     live_autocomplete_samples: Array.from(liveSuggestions).slice(0, 10),
     competitor_videos_scanned: outlierVideos.length,
@@ -681,6 +728,7 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, channel, diale
     youtube_hashtags: youtubeHashtags,
     tiktok_hashtags: tiktokHashtags,
     facebook_reels_hashtags: fbReelsHashtags,
+    seo_rationale_ar: seoRationaleAr,
   };
 }
 

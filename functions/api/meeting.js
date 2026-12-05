@@ -51,6 +51,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       channel: chRow,
       dialect: 'egyptian',
       format: 'short',
+      skipAiSeo: true,
     }),
     fetchLiveArabicTrends(),
     probeLiveCapabilities(env),

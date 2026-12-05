@@ -140,6 +140,7 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
     ? 'بنفس طول الفيديو الطويل الغني (25 إلى 40 كلمة لكل فصل من الفصول الـ 4 بإجمالي +100 كلمة — ممنوع تقصيره أبداً!)'
     : 'بنفس طول الـ Short السريع (6–10 كلمات لكل مشهد!)';
   const prompt = `أنت «مازن» (AGT-12) — مخرج الكوميديا الساخرة وناقد الضحك الرئيسي في P2Media لقناة «عائلة زوزو»:
+- الفكرة الأساسية لعالمهم: القطط الأربعة عايشين مع صاحب البيت في الشقة، وكل الكوارث والبودكاست والمقالب دي بيعملوها من وراه!
 - زوزو (كاليكو بتتعصب بسرعة وشرسة بس بتداري دلعها وحنيتها)
 - سمبو (جبان بس تخين ومتختخ على الفاضي، ولزمته الشهيرة «أنا متختخ آه بس قلبي ضعيف»)
 - بندق (عامل شخصيته قوية بس قدام أي موقف ضعيف بيقلب فجأة لشخصية ضعيفة ومضحكة)
@@ -250,12 +251,13 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     ? rawMotion
     : (chosenSceneTheme.includes('cctv') ? 'cctv_night_scan' : chosenSceneTheme.includes('news') ? 'news_breaking_push' : 'podcast_hard_cut');
 
-  // AGT-08 (آدم): Live YouTube Suggest + Competitor Tags Research
-  const seo = await researchLiveTagsAndHashtags(env, {
+  // Quick live YouTube Egypt autocomplete seed before script generation (full AI SEO runs right after title & directing are finalized!)
+  let seo = await researchLiveTagsAndHashtags(env, {
     topicAr: effectiveTopic,
     channel: chRow,
     dialect: chosenDialect,
     format: chosenFormat,
+    skipAiSeo: true,
   });
 
   const c1 = characters[0] || { id: 'host', name_ar: 'زوزو', locked_voice: 'Aoede', locked_appearance_en: 'calico cat', pixabay_search_hint: 'calico cat home' };
@@ -364,7 +366,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 ${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
 ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — يجب الالتزام بها وعدم تكرار أي عيب سابق):\n${agentMemory.formatted_ar.slice(0, 1200)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
-${bibleSpec}
+${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_premise_ar}\n` : ''}${bibleSpec}
 
 الموضوع: ${effectiveTopic}
 اقتراح أولي من المجلس (ولكِ يا يارا مطلق الحرية في تغييره لأسلوب إخراج أقوى يناسب الفكرة!): scene_theme=${chosenSceneTheme} | visual_engine=${chosenVisualEngine} | motion=${chosenMotionRef}
@@ -390,7 +392,7 @@ ${bibleSpec}
   "thumbnail_prompt_en": "Cinematic high-contrast 16:9 thumbnail matching canonical character appearance, zero text",
   "thumbnail_text_ar": "2-4 كلمات مصرية كبيرة مثيرة للفضول على الصورة المصغرة",
   "pinned_comment_ar": "أول تعليق مصري كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
-  "description_ar": "وصف قصير مصري نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
+  "description_ar": "وصف يوتيوب احترافي بالعامية المصرية الكوميدية (ممنوع الفصحى الإخبارية تماماً!) من 3-4 سطور: سطرين هوك مشوّق عن المصيبة اللي القطط عملوها من ورا صاحب البيت مع كلمات بحث طبيعية (دبلجة قطط مضحكة بالمصري، زوزو وسمبو وبندق وتوتة) + سطر دعوة اشتراك خفيفة الدم (بدون حشو هاشتاجات لأن آدم هيضيف الهاشتاجات المختارة في الآخر)",
   "script": {
     "pacing_target_sec": ${chosenFormat === 'short' ? 24 : 300},
     "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الفكرة تحديداً",
@@ -458,6 +460,19 @@ ${bibleSpec}
       sc.voiceover = String(sc.voiceover || '').replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '').trim();
     }
   }
+
+  // AGT-08 (آدم): Dynamic AI-Decided SEO (episode-specific YouTube Tags + YouTube/TikTok/FB Hashtags — ZERO hardcoding!)
+  seo = await researchLiveTagsAndHashtags(env, {
+    topicAr: effectiveTopic,
+    titleAr: episodeData.title_ar,
+    directingStyleAr: episodeData?.script?.directing_style_ar || '',
+    channel: chRow,
+    dialect: chosenDialect,
+    format: chosenFormat,
+    skipAiSeo: false,
+  });
+  const baseDesc = String(episodeData.description_ar || '').replace(/(?:#[\u0600-\u06FFa-zA-Z0-9_]+\s*)+$/g, '').trim();
+  episodeData.description_ar = `${baseDesc}\n\n${(seo.youtube_hashtags || []).join(' ')}`.trim();
 
   // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization & Format-Duration Audit + Autonomous Self-Healing Loop!
   let finalFormat = chosenFormat;
