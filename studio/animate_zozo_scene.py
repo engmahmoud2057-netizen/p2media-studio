@@ -302,14 +302,16 @@ def resolve_puppet_image(theme: str, char_id: str) -> Path | None:
     if p.exists():
         return p
     tl = theme.lower()
-    if any(k in tl for k in ("cctv", "night", "dark", "espionage", "bedroom", "door")):
-        p_night = PUPPETS_DIR / "cctv_3am" / f"{char_id}.jpg"
-        if p_night.exists():
-            return p_night
+    if "podcast" in tl:
+        p_pod = PUPPETS_DIR / "zozo_podcast" / f"{char_id}.jpg"
+        if p_pod.exists():
+            return p_pod
+    # Never slap a podcast microphone onto non-podcast stories when Cloudflare Flux hits daily cap!
+    p_clean = PUPPETS_DIR / "cctv_3am" / f"{char_id}.jpg"
+    if p_clean.exists():
+        return p_clean
     p2 = PUPPETS_DIR / "zozo_podcast" / f"{char_id}.jpg"
-    if p2.exists():
-        return p2
-    return None
+    return p2 if p2.exists() else None
 
 
 def resolve_set_image(theme: str) -> Path | None:

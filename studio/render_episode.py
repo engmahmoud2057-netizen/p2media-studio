@@ -178,24 +178,69 @@ def fallback_zozo_episode(dialect: str = "gulf") -> dict[str, Any]:
     }
 
 
-def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
-    """AGT-06 (فارس): Synthesizes EACH scene strictly with that character's LOCKED Gemini Human Voice!"""
+def sanitize_arabic_dialogue(text: str, character_ar: str = "") -> str:
+    """Cleans speaker prefixes, broken hyphens inside Arabic words (e.g. تطبخو-ا), and repeated-letter typos."""
+    s = re.sub(rf"^\s*(?:{re.escape(character_ar)}|زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*", "", str(text or "")).strip()
+    # Fix hyphens accidentally inserted inside Arabic words (e.g. تطبخو-ا -> تطبخوها)
+    s = re.sub(r"([\u0600-\u06FF])[-–—]+([\u0600-\u06FF])", r"\1\2", s)
+    # Fix common typos caught in real QA runs
+    s = s.replace("اشتتركوا", "اشتركوا").replace("تطبخو-ا", "تطبخوها").replace("ع الحصيرة", "على الحصيرة")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
+    """AGT-06 (فارس): Adds light, accurate Egyptian Arabic diacritics (تشكيل مصري خفيف) ONLY for TTS pronunciation!
+    Prevents TTS engines from misreading Egyptian slang as broken Fusha (e.g. بقي -> بُقّي, متختخ -> مِتَختَخ, ناي -> نَيّ)."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    clean_text = re.sub(rf"^\s*(?:{re.escape(character_ar)}|زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*", "", str(text or "")).strip()
-    clean_text = re.sub(r"\s+", " ", clean_text).strip()
-    if api_key and clean_text:
+    if not (api_key and clean_text):
+        return clean_text
+    prompt = (
+        "أنت فارس (AGT-06 مخرج نطق مصري خبير في TTS). اضبط التشكيل المصري الخفيف والواضح على الكلمات الملتبسة فقط "
+        "في الجملة التالية عشان الموديل الصوتي ينطقها بالعامية المصرية 100% بدون أي غلط فصحى أو نطق مكسور "
+        "(مثال: بقي=بُقّي، متختخ=مِتَختَخ، ناي في ناي=نَيّ في نَيّ، بيض=بَيْض، حسن=أَحسَن). "
+        "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
+        f"{clean_text}"
+    )
+    for model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400},
+            }
+            req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=16) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text")).strip()
+            out = out.strip('"\'«» \n')
+            # Guard against hallucinations: keep only if length stays close to original
+            if out and 0.65 * len(clean_text) <= len(out) <= 2.4 * len(clean_text) and "\n" not in out:
+                print(f"[EGYPTIAN TTS PREP] {character_ar}: {out[:90]}")
+                return out
+        except Exception:
+            continue
+    return clean_text
+
+
+def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
+    """AGT-06 (فارس): Synthesizes EACH scene strictly with that character's LOCKED Gemini Human Voice + Egyptian Tashkeel!"""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    clean_text = sanitize_arabic_dialogue(text, character_ar)
+    tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if clean_text else ""
+    if api_key and tts_text:
         import time as _tts_time
         # CRITICAL: gemini-3.8-flash-tts speaks contents verbatim — NEVER prepend Arabic/English prompt instructions!
         for model in ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             body = {
-                "contents": [{"role": "user", "parts": [{"text": clean_text}]}],
+                "contents": [{"role": "user", "parts": [{"text": tts_text}]}],
                 "generationConfig": {
                     "responseModalities": ["AUDIO"],
                     "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
                 },
             }
-            for attempt in range(2):
+            for attempt in range(3):
                 try:
                     req = urllib.request.Request(
                         url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -213,17 +258,14 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                     return out_wav, f"{model}:{voice_name}"
                 except Exception as e:
                     print(f"[WARN] Gemini TTS {model} (try {attempt+1}) for {character_ar} ({voice_name}): {e}")
-                    if attempt == 0:
-                        _tts_time.sleep(4.0)
+                    if attempt < 2:
+                        _tts_time.sleep(5.0 * (attempt + 1))
 
-    # Secondary Egyptian/Gulf neural fallback (edge-tts)
+    # Secondary Egyptian neural fallback (edge-tts) — ALWAYS uses sanitized Egyptian tts_text!
     is_male = voice_name in {"Puck", "Charon", "Orus"}
-    if dialect == "gulf":
-        edge_v = "ar-SA-HamedNeural" if is_male else "ar-SA-ZariyahNeural"
-    else:
-        edge_v = "ar-EG-ShakirNeural" if is_male else "ar-EG-SalmaNeural"
+    edge_v = "ar-EG-ShakirNeural" if is_male else "ar-EG-SalmaNeural"
     edge_mp3 = out_wav.with_suffix(".mp3")
-    run_cmd(["edge-tts", "--voice", edge_v, "--rate=+6%", "--text", text, "--write-media", str(edge_mp3)])
+    run_cmd(["edge-tts", "--voice", edge_v, "--rate=+4%", "--text", tts_text or clean_text, "--write-media", str(edge_mp3)])
     run_cmd(["ffmpeg", "-y", "-i", str(edge_mp3), "-ar", "48000", "-ac", "2", str(out_wav)])
     edge_mp3.unlink(missing_ok=True)
     return out_wav, f"edge_tts:{edge_v}"
@@ -455,7 +497,12 @@ def render_overlay_html(
     pill = ""
     if ui_txt:
         pill = f'<div class="pill"><div class="dot"></div><div><div class="ptop">{top_lbl}</div><div class="ptxt">{ui_txt}</div></div></div>'
-    bottom_px = 435 if is_vertical else 110
+    bottom_px = 435 if is_vertical else 95
+    pill_css = (
+        ".pill{position:absolute;top:248px;left:72px;right:72px;background:rgba(12,18,32,.66);border:1.5px solid rgba(255,255,255,.24);border-radius:28px;padding:18px 26px;display:flex;align-items:center;gap:18px}"
+        if is_vertical
+        else ".pill{position:absolute;top:156px;right:64px;max-width:540px;background:rgba(12,18,32,.72);border:1.5px solid rgba(255,255,255,.24);border-radius:22px;padding:12px 20px;display:flex;align-items:center;gap:14px}"
+    )
     return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700;800;900&display=swap" rel="stylesheet"/>
 <style>
@@ -474,7 +521,7 @@ html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!impor
 .police-badge{{position:absolute;top:68px;left:58px;background:rgba(30,58,138,.88);border:1.5px solid #60a5fa;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#dbeafe;direction:ltr}}
 .speaker{{position:absolute;top:142px;right:64px;background:rgba(12,18,32,.82);border:2px solid rgba(250,204,21,.7);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.5)}}
 .sp-img{{width:62px;height:62px;border-radius:50%;object-fit:cover;border:2.5px solid #fde047}}
-.pill{{position:absolute;top:248px;left:72px;right:72px;background:rgba(12,18,32,.66);border:1.5px solid rgba(255,255,255,.24);border-radius:28px;padding:18px 26px;display:flex;align-items:center;gap:18px}}
+{pill_css}
 .dot{{width:16px;height:16px;border-radius:50%;background:#34d399;box-shadow:0 0 18px #34d399;flex-shrink:0}}
 .ptop{{font-size:22px;color:rgba(255,255,255,.74);font-weight:700}}.ptxt{{font-size:30px;font-weight:900}}
 .cap-zone{{position:absolute;left:84px;right:120px;bottom:{bottom_px}px;text-align:center}}
@@ -538,7 +585,7 @@ async def render_overlays_and_thumbnail(
     return all_pngs, thumb_path
 
 
-def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[int]]:
+def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[int], dict[str, Any]]:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     work = OUT_DIR / "work"
     if work.exists():
@@ -553,23 +600,29 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     color_filter = COLOR_GRADES.get(str(script.get("color_grade")), COLOR_GRADES["warm_cairo_cinema"])
     accent_hex = str(script.get("accent_hex") or "#fde047")
 
-    # 1. Per-scene LOCKED character voice synthesis!
+    # 1. Per-scene LOCKED character voice synthesis (spaced 2.5s to stay 100% on human Gemini TTS, zero edge-tts drops!)
+    import time as _vo_time
     wavs: list[Path] = []
     durs: list[float] = []
+    tts_engines: list[str] = []
     chunks_list: list[list[dict[str, Any]]] = []
     for idx, sc in enumerate(scenes):
+        if idx > 0:
+            _vo_time.sleep(2.5)
+        clean_cap = sanitize_arabic_dialogue(str(sc.get("voiceover") or ""), str(sc.get("character") or "زوزو"))
         wv = work / f"vo_{idx}.wav"
-        synthesize_character_voice(
-            str(sc.get("voiceover") or ""),
+        _, tts_used = synthesize_character_voice(
+            clean_cap,
             str(sc.get("locked_voice") or "Aoede"),
             str(sc.get("character") or "زوزو"),
             dialect,
             wv,
         )
+        tts_engines.append(tts_used)
         d = round(probe_duration(wv) + 0.25, 2)
         wavs.append(wv)
         durs.append(d)
-        chunks_list.append(build_caption_chunks(str(sc.get("voiceover") or ""), d))
+        chunks_list.append(build_caption_chunks(clean_cap, d))
 
     # Concatenate character voices into one crisp continuous track
     concat_txt = work / "audio_concat.txt"
@@ -578,24 +631,21 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-ar", "48000", "-ac", "2", str(full_vo)])
     total_dur = round(probe_duration(full_vo) + 0.4, 2)
 
-    # 2. Honor the 13-Agent Council's explicit Visual Engine & per-scene Lip-Sync decisions (ZERO hardcoded overrides!)
-    #    - podcast_lip_sync -> uses photorealistic OpenCV chin-warp lip-sync (only when agents chose podcast/talking-head)
-    #    - cinematic_ai_scenes -> full-screen AI / puppet scenes with camera motion & blinks (NO drawn mouth overlays)
-    #    - real_video_broll -> Pixabay 4K B-roll video clips
-    #    - hybrid_per_scene -> per-scene sc['visual_source'] + sc['use_lip_sync'] control!
+    # 2. Honor the 13-Agent Council's explicit Visual Engine decisions — AND enforce cinema physics:
+    #    - real_video_broll / pixabay_video -> real moving 4K cat footage (NO synthetic 2D lips)
+    #    - ANY talking close-up character portrait (podcast_studio or ai_scene) -> MUST enable realistic OpenCV chin-warp lip-sync (ZERO frozen talking mouths!)
     explicit_theme = str(script.get("scene_theme") or "").strip()
     v_theme = explicit_theme or "custom_story_world"
     visual_engine = str(script.get("visual_engine") or "").strip()
     motion_ref = str(script.get("motion_reference_style") or "").strip() or "podcast_hard_cut"
-    script_lip_sync = script.get("use_lip_sync")
-    default_lip_sync = bool(script_lip_sync) if isinstance(script_lip_sync, bool) else (visual_engine == "podcast_lip_sync" or v_theme == "zozo_podcast")
 
     used_ids: set[int] = set()
     video_ids: list[int] = []
     scene_media: list[Path | None] = []
     scene_is_anim: list[bool] = []
+    scene_lip_sync: list[bool] = []
 
-    print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | default_lip_sync={default_lip_sync} | motion={motion_ref}")
+    print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | motion={motion_ref} | tts={tts_engines}")
     for idx, sc in enumerate(scenes):
         v_src = str(sc.get("visual_source") or "").strip().lower()
         use_broll = (visual_engine == "real_video_broll") or (v_src == "pixabay_video")
@@ -605,10 +655,12 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             if got and got.exists():
                 scene_media.append(got)
                 scene_is_anim.append(False)
+                scene_lip_sync.append(False)
                 if vid:
                     video_ids.append(vid)
                 continue
-        sc_lip_sync = bool(sc["use_lip_sync"]) if isinstance(sc.get("use_lip_sync"), bool) else default_lip_sync
+        # Any close-up talking portrait MUST animate lips realistically (never leave a talking cat portrait frozen shut!)
+        sc_lip_sync = True
         clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
         anim_mp4 = work / f"zozo_anim_{idx}.mp4"
         print(f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | source={v_src or 'ai_scene'}")
@@ -627,6 +679,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         )
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)
+        scene_lip_sync.append(sc_lip_sync)
 
     # Honor agents' chosen transition_style (hard_cut always for animated portraits so two faces never double-expose)
     req_trans = str(script.get("transition_style") or "hard_cut").strip().lower()
@@ -703,7 +756,13 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "3400k", "-bufsize", "6800k", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(final_mp4),
     ])
-    return final_mp4, thumb_path, actual_total, video_ids
+    render_meta = {
+        "tts_engines": tts_engines,
+        "scene_is_anim": scene_is_anim,
+        "scene_lip_sync": scene_lip_sync,
+        "visual_engine": visual_engine or "auto",
+    }
+    return final_mp4, thumb_path, actual_total, video_ids, render_meta
 
 
 def refresh_youtube_access_token() -> str | None:
@@ -868,9 +927,34 @@ def notify_tarek_telegram(mp4_path: Path, episode: dict[str, Any], dur: float, y
     ], check=False)
 
 
-def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path) -> dict[str, Any]:
-    """AGT-11 (ليلى): Multimodal Video, Lip-Sync & Audio QA Gatekeeper — inspects rendered MP4 BEFORE upload!"""
-    # 1. Deterministic Audio & Pacing Gate (checks actual rendered MP4 has real audio stream & healthy Short pacing)
+def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+    """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
+    # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
+    meta = render_meta or {}
+    tts_list = list(meta.get("tts_engines") or [])
+    anim_list = list(meta.get("scene_is_anim") or [])
+    lip_list = list(meta.get("scene_lip_sync") or [])
+    hard_issues: list[str] = []
+    hard_penalty = 0
+
+    frozen_portraits = [i + 1 for i, (is_a, has_l) in enumerate(zip(anim_list, lip_list)) if is_a and not has_l]
+    if frozen_portraits:
+        return {
+            "agent": "AGT-11 ليلى (hard_lipsync_gate)",
+            "score": 45,
+            "verdict": "FAIL",
+            "can_export_publish": False,
+            "lip_sync_ok": False,
+            "captions_ok": True,
+            "issues": [f"المشاهد {frozen_portraits} عبارة عن صور بورتريه ثابتة لقطط بتتكلم بدون أي تحريك شفايف!"],
+            "summary_ar": "مرفوض فوراً: مينفعش بورتريه قطة بتتكلم قدام الكاميرا وفمها مقفول وثابت بدون تحريك شفايف.",
+        }
+
+    edge_scenes = [i + 1 for i, eng in enumerate(tts_list) if str(eng).startswith("edge_tts")]
+    if edge_scenes:
+        hard_penalty += 22
+        hard_issues.append(f"سقوط صوت المشاهد {edge_scenes} إلى edge-tts الآلي بدل صوت Gemini البشري")
+
     is_short = str(episode.get("format", "short")) == "short"
     audio_streams = 0
     try:
@@ -919,17 +1003,18 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "issues": [],
         }
 
-    # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) via Gemini Files API (watches & hears EVERY second!)
+    # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) — RUTHLESS on pronunciation & real lip movement!
     qa_prompt = (
-        f"You are AGT-11 Layla (ليلى), Senior Video, Lip-Sync & Audio Quality Inspector at P2Media for '@ZozoAndCrew'.\n"
-        f"Watch AND listen to this rendered video ({dur:.1f}s, title: '{episode.get('title_ar')}').\n"
+        f"You are AGT-11 Layla (ليلى), RUTHLESS Senior Broadcast Video, Lip-Sync & Egyptian Arabic Pronunciation Inspector at P2Media for '@ZozoAndCrew'.\n"
+        f"Watch AND listen carefully to EVERY SECOND of this rendered video ({dur:.1f}s, title: '{episode.get('title_ar')}').\n"
+        f"DO NOT RUBBER-STAMP! NEVER give 90-100 unless audio pronunciation AND visuals are genuinely clean!\n"
         f"Strictly audit these 5 quality gates:\n"
-        f"1. LIP-SYNC PLACEMENT & REALISM: Is the moving mouth cleanly centered under the cat's nose without whisker distortion or overlapping the microphone?\n"
-        f"2. MOTION, BLINKS & TRANSITIONS: Are cuts clean (zero double-exposure face ghosting) and do eyes blink & heads move naturally?\n"
-        f"3. AUDIO & ACTING: Are Egyptian/Gulf cat voices crisp, natural, synced with speech, with zero leaked prompt instructions?\n"
-        f"4. CAPTIONS & SAFE ZONE: Are Arabic captions legible in the safe zone with zero flipped '@Handle'?\n"
+        f"1. EGYPTIAN ARABIC PRONUNCIATION & ACTING: Listen to EVERY spoken Arabic word. Are there ANY mispronounced words, broken Fusha reading of Egyptian slang, typos read aloud, robotic/monotone TTS, or unnatural pauses? If YES -> score <= 65 and verdict='FAIL'!\n"
+        f"2. REAL VISIBLE LIP-SYNC (FOR PORTRAITS): For every close-up cat portrait speaking on screen (not B-roll video), does the cat's mouth VISIBLY open & close cleanly in sync with the syllables? If a talking portrait's mouth is frozen shut -> score <= 50, lip_sync_ok=false, verdict='FAIL'!\n"
+        f"3. VISUAL FIT & ZERO WRONG PROPS: Does the background match the story (e.g. NO podcast microphone on a balcony/kitchen story)? Are cuts clean with zero face ghosting?\n"
+        f"4. CAPTIONS & SAFE ZONE: Are Arabic captions clean (zero typos/hyphens), unclipped, and NOT covering faces or '@Handle'?\n"
         f"5. YPP AD-SAFETY: Zero watermarks, zero glitches.\n"
-        f'Return STRICT JSON ONLY: {{"score":0-100,"verdict":"PASS"|"NEEDS_POLISH"|"FAIL","lip_sync_ok":true/false,"captions_ok":true/false,"issues_ar":["..."],"summary_ar":"تقييم صريح في سطرين بالعربي"}}'
+        f'Return STRICT JSON ONLY: {{"score":0-100,"verdict":"PASS"|"NEEDS_POLISH"|"FAIL","lip_sync_ok":true/false,"pronunciation_ok":true/false,"captions_ok":true/false,"issues_ar":["..."],"summary_ar":"تقييم صريح وقاسي بالعربي"}}'
     )
     file_uri = None
     try:
@@ -973,11 +1058,10 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
-    for model in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+    # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
+    for model in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        gcfg: dict[str, Any] = {"temperature": 0.2, "maxOutputTokens": 2400 if "lite" not in model else 600, "responseMimeType": "application/json"}
-        if "lite" not in model:
-            gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
+        gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 2400, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
         body = {
             "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
             "generationConfig": gcfg,
@@ -988,23 +1072,40 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 d = json.loads(r.read().decode("utf-8"))
             txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(txt)
-            score = int(parsed.get("score", 85))
-            raw_v = str(parsed.get("verdict", "PASS")).upper()
-            verdict = "PASS" if (score >= 78 and raw_v == "PASS") else ("FAIL" if score < 60 or raw_v == "FAIL" else "NEEDS_POLISH")
+            raw_score = int(parsed.get("score", 70))
+            score = max(0, min(100, raw_score - hard_penalty))
+            lip_ok = bool(parsed.get("lip_sync_ok", True))
+            pron_ok = bool(parsed.get("pronunciation_ok", True))
+            if not lip_ok or not pron_ok:
+                score = min(score, 68)
+            raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
+            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
             return {
                 "agent": f"AGT-11 ليلى ({model} {'full_mp4' if file_uri else 'contact_sheet'})",
                 "score": score,
                 "verdict": verdict,
                 "can_export_publish": verdict == "PASS",
-                "lip_sync_ok": bool(parsed.get("lip_sync_ok", True)),
+                "lip_sync_ok": lip_ok,
+                "pronunciation_ok": pron_ok,
                 "captions_ok": bool(parsed.get("captions_ok", True)),
-                "issues": parsed.get("issues_ar") or [],
+                "issues": hard_issues + list(parsed.get("issues_ar") or []),
                 "summary_ar": str(parsed.get("summary_ar") or ""),
             }
         except Exception as e:
             print(f"[WARN] AGT-11 QA ({model}) failed: {e}")
 
-    return {"agent": "AGT-11 ليلى (deterministic)", "score": 85, "verdict": "PASS", "can_export_publish": True, "issues": [], "summary_ar": "اجتاز فحص الصوت والإطارات بنجاح."}
+    # Conservative fallback if all vision QA models are unavailable: NEVER rubber-stamp when hard_issues exist!
+    fb_score = max(0, 75 - hard_penalty)
+    return {
+        "agent": "AGT-11 ليلى (conservative_fallback)",
+        "score": fb_score,
+        "verdict": "NEEDS_POLISH" if fb_score < 80 else "PASS",
+        "can_export_publish": False,
+        "lip_sync_ok": not bool(frozen_portraits),
+        "pronunciation_ok": not bool(edge_scenes),
+        "issues": hard_issues + ["تعذّر تشغيل فحص Vision QA الكامل — محجوز للمراجعة"],
+        "summary_ar": "لم يتم الاعتماد التلقائي بسبب تعذر فحص الفيديو الكامل.",
+    }
 
 
 def main() -> int:
@@ -1025,12 +1126,12 @@ def main() -> int:
         print(f"[PRE-RENDER GUARD] Format mismatch: format=long with only {pre_words} words -> auto-correcting to short (9:16)!")
         episode["format"] = "short"
 
-    mp4, thumb, dur, vid_ids = build_episode_mp4(episode)
+    mp4, thumb, dur, vid_ids, render_meta = build_episode_mp4(episode)
     size_mb = mp4.stat().st_size / (1024 * 1024)
-    print(f"[RENDERED ATTEMPT #1] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids})")
+    print(f"[RENDERED ATTEMPT #1] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids}, tts={render_meta.get('tts_engines')})")
 
-    # AGT-11 (ليلى): Pre-Export Multimodal Video, Lip-Sync & Audio QA Gate!
-    qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work")
+    # AGT-11 (ليلى): STRICT Pre-Export Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gate!
+    qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work", render_meta=render_meta)
     print("[QA GATE AGT-11 ATTEMPT #1]", json.dumps(qa_report, ensure_ascii=False))
 
     # CLOSED-LOOP AUTO-REMEDIATION: If AGT-11 ليلى blocks Attempt #1, ask AGT-05 (يارا) + AGT-11 (ليلى) via Gemini to direct Attempt #2 freely!
@@ -1118,10 +1219,10 @@ def main() -> int:
                     rem_actions.append("fallback:cinematic_ai_scenes(use_lip_sync=False)")
 
         print(f"[AUTO-REMEDIATION LOOP] Attempt #1 blocked ({qa_report.get('score')}/100) -> applying {rem_actions} & re-rendering Attempt #2...")
-        mp4_2, thumb_2, dur_2, vid_ids_2 = build_episode_mp4(rem_ep)
+        mp4_2, thumb_2, dur_2, vid_ids_2, render_meta_2 = build_episode_mp4(rem_ep)
         size_mb_2 = mp4_2.stat().st_size / (1024 * 1024)
-        print(f"[RENDERED ATTEMPT #2] {mp4_2.name} ({size_mb_2:.2f} MB, {dur_2:.1f}s, vision_videos={vid_ids_2})")
-        qa_report_2 = audit_rendered_video_qa(mp4_2, rem_ep, dur_2, OUT_DIR / "work")
+        print(f"[RENDERED ATTEMPT #2] {mp4_2.name} ({size_mb_2:.2f} MB, {dur_2:.1f}s, vision_videos={vid_ids_2}, tts={render_meta_2.get('tts_engines')})")
+        qa_report_2 = audit_rendered_video_qa(mp4_2, rem_ep, dur_2, OUT_DIR / "work", render_meta=render_meta_2)
         print("[QA GATE AGT-11 ATTEMPT #2]", json.dumps(qa_report_2, ensure_ascii=False))
 
         remediation_log = {
@@ -1134,7 +1235,7 @@ def main() -> int:
             "kept_attempt": 2 if (qa_report_2.get("can_export_publish") or int(qa_report_2.get("score") or 0) >= int(qa_report.get("score") or 0)) else 1,
         }
         if remediation_log["kept_attempt"] == 2:
-            mp4, thumb, dur, vid_ids, size_mb, qa_report, episode = mp4_2, thumb_2, dur_2, vid_ids_2, size_mb_2, qa_report_2, rem_ep
+            mp4, thumb, dur, vid_ids, size_mb, qa_report, episode, render_meta = mp4_2, thumb_2, dur_2, vid_ids_2, size_mb_2, qa_report_2, rem_ep, render_meta_2
 
     print("[QA GATE AGT-11 FINAL]", json.dumps(qa_report, ensure_ascii=False))
 
@@ -1196,8 +1297,8 @@ def main() -> int:
     (OUT_DIR / "manifest.json").write_text(json.dumps({
         "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "episode_id": episode.get("id"), "channel_id": channel_id, "duration_sec": dur,
-        "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "qa_report": qa_report,
-        "remediation_log": remediation_log, "youtube": yt_res, "tiktok": tk_res,
+        "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "render_meta": render_meta,
+        "qa_report": qa_report, "remediation_log": remediation_log, "youtube": yt_res, "tiktok": tk_res,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
