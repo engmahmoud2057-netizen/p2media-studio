@@ -397,9 +397,9 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
     char_uri = get_image_data_uri(get_character_ref_path(str(scene.get("character_id") or "")))
     avatar_img = f'<img class="sp-img" src="{char_uri}"/>' if char_uri else "🐱"
 
-    # Signature winning @ZozoAndCrew HUD themes: CCTV 3AM (1,179 & 532 views winner!) vs ZOZO PODCAST!
+    # Signature winning @ZozoAndCrew HUD themes (CCTV, Breaking News, Police Interrogation, Shark Tank, Podcast)
     theme_hud = ""
-    if visual_theme == "cctv_3am":
+    if "cctv" in visual_theme:
         theme_hud = """
         <div class="cctv-bar">
           <span class="rec-dot"></span>
@@ -408,7 +408,19 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
         </div>
         <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
         """
-    elif visual_theme == "zozo_podcast":
+    elif "news" in visual_theme:
+        theme_hud = """
+        <div class="news-badge"><span class="rec-dot"></span><span>BREAKING NEWS • عاجل زوزو</span></div>
+        """
+    elif "police" in visual_theme or "court" in visual_theme:
+        theme_hud = """
+        <div class="police-badge">🚨 CASE #03 • غرفة التحقيق</div>
+        """
+    elif "shark" in visual_theme:
+        theme_hud = """
+        <div class="pod-badge">🦈 ZOZO SHARK TANK • لايف</div>
+        """
+    else:
         theme_hud = """
         <div class="pod-badge">🎙️ ZOZO PODCAST • ON AIR</div>
         """
@@ -430,6 +442,8 @@ html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!impor
 .tl{{top:44px;left:36px;border-top-width:4px;border-left-width:4px}}.tr{{top:44px;right:36px;border-top-width:4px;border-right-width:4px}}
 .bl{{bottom:380px;left:36px;border-bottom-width:4px;border-left-width:4px}}.br{{bottom:380px;right:36px;border-bottom-width:4px;border-right-width:4px}}
 .pod-badge{{position:absolute;top:68px;left:58px;background:rgba(180,83,9,.82);border:1.5px solid #fde047;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#fef08a;direction:ltr}}
+.news-badge{{position:absolute;top:68px;left:58px;display:flex;align-items:center;gap:10px;background:rgba(185,28,28,.88);border:1.5px solid #fca5a5;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#fff;direction:ltr}}
+.police-badge{{position:absolute;top:68px;left:58px;background:rgba(30,58,138,.88);border:1.5px solid #60a5fa;border-radius:12px;padding:8px 18px;font-size:21px;font-weight:900;color:#dbeafe;direction:ltr}}
 .speaker{{position:absolute;top:142px;right:64px;background:rgba(12,18,32,.82);border:2px solid rgba(250,204,21,.7);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.5)}}
 .sp-img{{width:62px;height:62px;border-radius:50%;object-fit:cover;border:2.5px solid #fde047}}
 .pill{{position:absolute;top:248px;left:72px;right:72px;background:rgba(12,18,32,.66);border:1.5px solid rgba(255,255,255,.24);border-radius:28px;padding:18px 26px;display:flex;align-items:center;gap:18px}}
