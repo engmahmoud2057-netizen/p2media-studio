@@ -2,6 +2,9 @@ name = "p2media-cron"
 main = "worker.js"
 compatibility_date = "2025-11-01"
 
+[vars]
+CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
+
 [triggers]
 crons = ["0 7 * * *", "0 19 * * *"]
 

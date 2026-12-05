@@ -21,7 +21,7 @@ async function callPagesApi(env, path, body) {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(45000),
   });
   return r.json().catch(() => ({ status: r.status }));
 }

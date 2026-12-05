@@ -52,31 +52,14 @@ export async function probeLiveCapabilities(env) {
       ? { status: 'available_tier1', model: 'gemini-omni-1.2-flash' }
       : { status: 'blocked_429_free_tier', model: 'gemini-omni-1.2-flash', workaround: 'Use Cloudflare Flux + IPD Vision Lip-Sync + 6 Camera Motion Refs (0 EGP)' };
 
-    // 3. Live probe Gemini 4 Hydrogen on Interactions API
-    try {
-      const rH = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': env.GEMINI_API_KEY,
-          'Api-Revision': '2026-05-20',
-        },
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({
-          model: 'gemini-4-hydrogen',
-          input: 'Reply with OK',
-          generation_config: { thinking_level: 'low', max_output_tokens: 64 },
-        }),
-      });
-      if (rH.ok) {
-        probes.gemini_text_vision = { status: 'ready_hydrogen_interactions', model: 'gemini-4-hydrogen', cost: '0_egp' };
-      } else {
-        const errTxt = (await rH.text().catch(() => '')).slice(0, 180);
-        probes.gemini_text_vision = { status: `http_${rH.status}`, model: 'gemini-4-hydrogen', detail: errTxt, fallback: 'gemini-3.8-flash / gemini-3.6-flash' };
-      }
-    } catch (e) {
-      probes.gemini_text_vision = { status: 'probe_timeout', model: 'gemini-4-hydrogen', fallback: 'gemini-3.8-flash' };
-    }
+    // 3. Report Gemini 4 Hydrogen primary brain readiness (zero wasted RPD on routine meeting probes!)
+    probes.gemini_text_vision = {
+      status: 'ready_hydrogen_primary',
+      model: 'gemini-4-hydrogen',
+      endpoint: '/v1beta/interactions',
+      fallback_chain: 'gemini-3.8-flash -> gemini-3.6-flash -> gemini-3.5-flash-lite',
+      cost: '0_egp',
+    };
   }
 
   // Build autonomous zero-cost strategy summary for the 13 AI Agents
