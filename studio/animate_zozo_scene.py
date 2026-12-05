@@ -143,6 +143,51 @@ def generate_scene_image_gemini(
     return None
 
 
+def generate_scene_image_cloudflare(
+    character_id: str,
+    theme: str,
+    scene_prompt_en: str,
+    out_jpg: Path,
+    is_vertical: bool = True,
+) -> Path | None:
+    """Tier 2 (FREE 10,000 Neurons/day!): Calls P2Media Cloudflare Workers AI Flux.1 Schnell endpoint."""
+    base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        return None
+    key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    hdrs = {"Content-Type": "application/json", "User-Agent": "CreatorOS-Flux-Bridge/1.0"}
+    if key:
+        hdrs["Authorization"] = f"Bearer {key}"
+    payload = {
+        "character_id": characterId_safe(character_id),
+        "scene_theme": theme,
+        "scene_image_prompt_en": scene_prompt_en,
+        "is_vertical": is_vertical,
+    }
+    try:
+        req = urllib.request.Request(
+            f"{base}/api/scene-image",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=hdrs,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        b64 = str(d.get("image_base64") or "")
+        if d.get("ok") and len(b64) > 1000:
+            raw = base64.b64decode(b64)
+            out_jpg.write_bytes(raw)
+            print(f"[CLOUDFLARE FLUX FREE] {character_id} ({theme}) -> {d.get('model')} ({len(raw)} bytes)")
+            return out_jpg
+    except Exception as e:
+        print(f"[IMAGE GEN] Cloudflare Flux bridge unavailable ({e})")
+    return None
+
+
+def characterId_safe(cid: str) -> str:
+    return re.sub(r"[^a-z0-9_-]", "", str(cid or "zozo").lower()) or "zozo"
+
+
 def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str) -> dict[str, Any]:
     """Uses Gemini Vision (free tier!) to detect exact normalized mouth & eye coordinates on any newly generated cat image."""
     fallback = PODCAST_LANDMARKS.get(fallback_char_id, PODCAST_LANDMARKS["zozo"])
@@ -548,10 +593,16 @@ def render_animated_zozo_scene(
     custom_lm = None
     puppet: Path | None = None
 
-    # Tier 1: If Yara provided a custom scene prompt for a new creative world, try Gemini Pro Image API first!
-    if scene_image_prompt_en:
+    # Tier 1: Gemini Image Gen (when Billing / Tier-1 is enabled on API key)
+    # Tier 2: Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell — FREE 100 images/day!)
+    effective_img_prompt = scene_image_prompt_en or (
+        f"Photorealistic portrait of {character_id} in {theme.replace('_', ' ')} setting" if theme != "zozo_podcast" else ""
+    )
+    if effective_img_prompt:
         gen_path = out_mp4.with_suffix(".gen.jpg")
-        got = generate_scene_image_gemini(character_id, scene_image_prompt_en, gen_path, is_vertical=is_vertical)
+        got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
+        if not (got and got.exists()):
+            got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
         if got and got.exists():
             puppet = got
             custom_lm = detect_cat_face_landmarks_vision(got, character_id)
