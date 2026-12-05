@@ -5,12 +5,13 @@ import {
   cairoNow,
   callGeminiCreator,
   ensureCreatorTables,
+  fetchLiveArabicTrends,
   isAuthorizedRequest,
   jsonResponse,
   uid,
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
-import { generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
+import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
 
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
@@ -66,6 +67,34 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const ep = await generateEpisodeWithAgents(env, { channelId, topic: userText, format, dialect });
     executedAction = `episode:${ep.id}`;
     actionSummary = `اعتمدنا وجهّزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+  } else if (/ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
+    const radar = await fetchLiveArabicTrends();
+    executedAction = `trend_radar:${radar.count}`;
+    const topStr = (radar.trends || []).slice(0, 6).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'ترندات اليوم جاري سحبها';
+    actionSummary = `مروان (AGT-02 رادار الترندات) لقط ${radar.count} ترند حي الآن في مصر والسعودية: ${topStr}`;
+  } else if (/كوميديا|يضحك|قيم الضحك|مازن/.test(lower)) {
+    const latestEp = await db.prepare('SELECT * FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+    if (latestEp) {
+      const epObj = { title_ar: latestEp.title_ar, script: JSON.parse(latestEp.script_json || '{}') };
+      const res = await evaluateAndSharpenComedy(env, { channel: ch, episodeData: epObj, dialect: latestEp.dialect, format: latestEp.format });
+      executedAction = `comedy_audit:${latestEp.id}:${res.comedyReport.comedy_score}`;
+      actionSummary = `مازن (AGT-12 مخرج الكوميديا) قيّم حلقة "${latestEp.title_ar}" بـ ${res.comedyReport.comedy_score}/100 (${res.comedyReport.verdict}): ${res.comedyReport.punchline_note_ar}`;
+    }
+  } else if (/رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
+    const ghToken = env?.GITHUB_DISPATCH_TOKEN;
+    if (ghToken) {
+      const disp = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Telegram-GM/1.0', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ref: 'main', inputs: { channel_id: channelId, format: 'short', dialect: 'egyptian', publish_youtube: 'true' } }),
+      });
+      executedAction = disp.ok ? 'studio_dispatched' : `studio_dispatch_http_${disp.status}`;
+      actionSummary = disp.ok ? 'شغّلنا استوديو GitHub Actions فوراً لإنتاج الفيديو القادم وفحصه بواسطة ليلى AGT-11!' : `تعذّر تشغيل الاستوديو (HTTP ${disp.status}).`;
+    } else {
+      const ep = await generateEpisodeWithAgents(env, { channelId, slot: 'primary' });
+      executedAction = `episode_queued_for_studio:${ep.id}`;
+      actionSummary = `جهّزنا الحلقة (${ep.id}): "${ep.title_ar}" (تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهي أول حلقة في طابور الرندر التلقائي!`;
+    }
   } else if (/حسن العناوين|ctr|انقذ|إنقاذ/.test(lower)) {
     const sweep = await runAutonomousCtrSweep(env, { channelId });
     executedAction = `ctr_sweep:${sweep.rescued_count}`;

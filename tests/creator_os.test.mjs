@@ -12,10 +12,10 @@ import {
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
 
-test('CreatorOS registers all 11 specialized agents including YPP Gatekeeper, Live SEO Tags, Human Telegram GM, and AGT-11 Video/Lip-Sync QA', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 11);
+test('CreatorOS registers all 12 specialized agents including YPP Gatekeeper, Live SEO Tags, Human Telegram GM, AGT-11 Video/Lip-Sync QA, and AGT-12 Comedy Critic', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 12);
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11']);
+  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12']);
 });
 
 test('Zozo Canonical Character Bible locks exact appearance & voices for all 4 recurring characters', () => {

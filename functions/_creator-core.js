@@ -16,6 +16,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-09', name_ar: 'جنى', role_ar: 'مديرة النشر والمجتمع (Auto-Publisher)', role_en: 'Multi-Platform Publisher & Community', focus: 'YouTube Data API v3, TikTok API v2, FB Reels + Pinned Character Comment' },
   { id: 'AGT-10', name_ar: 'طارق', role_ar: 'مدير القناة الشخصي على تليجرام (Human GM)', role_en: 'Human Telegram Channel Director', focus: 'Natural human Egyptian conversation, 09:00 plan, 21:00 stats & instant commands' },
   { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مفتشة الجودة البصرية وحركة الشفايف (Video & Lip-Sync QA)', role_en: 'Multimodal Video, Lip-Sync & Audio QA Gatekeeper', focus: 'Inspects rendered MP4 frames & audio before export/upload: lip-sync position, realism, blinks, voice sync & Safe Zone; blocks upload on FAIL' },
+  { id: 'AGT-12', name_ar: 'مازن', role_ar: 'مخرج الكوميديا وتقييم الضحك (Comedy & Punchline Critic)', role_en: 'Comedy Director & Laugh-Factor Evaluator', focus: 'Scores every idea & script 0-100 on genuine Egyptian/Gulf humor, banter & twist sharpness; rewrites flat jokes automatically before TTS' },
 ];
 
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
@@ -338,6 +339,38 @@ export function extractJsonSafe(raw) {
   } catch {
     return null;
   }
+}
+
+// AGT-02 (مروان): Real-Time Live Egypt & Saudi Arabia Trend Catcher via Google Trends RSS (0 EGP!)
+export async function fetchLiveArabicTrends() {
+  const feeds = [
+    { geo: 'EG', label: 'مصر', url: 'https://trends.google.com/trending/rss?geo=EG' },
+    { geo: 'SA', label: 'السعودية', url: 'https://trends.google.com/trending/rss?geo=SA' },
+  ];
+  const trends = [];
+  await Promise.all(feeds.map(async (f) => {
+    try {
+      const r = await fetch(f.url, {
+        headers: { 'User-Agent': 'P2Media-TrendRadar/1.0' },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!r.ok) return;
+      const xml = await r.text();
+      const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([^<\]]+)(?:\]\]>)?<\/title>/gi)];
+      for (const m of matches.slice(0, 6)) {
+        const title = String(m[1] || '').trim();
+        if (title && title.length >= 2) {
+          trends.push({ geo: f.geo, country_ar: f.label, topic: title });
+        }
+      }
+    } catch (_) {}
+  }));
+  return {
+    agent: 'AGT-02 مروان (Live Egypt/Gulf Trend Radar)',
+    count: trends.length,
+    trends: trends.slice(0, 12),
+    fetched_at: cairoNow().iso,
+  };
 }
 
 // AGT-08 (آدم): Live YouTube Autocomplete & Competitor Tag Researcher (0 EGP!)

@@ -3,6 +3,7 @@ import {
   callGeminiCreator,
   ensureCreatorTables,
   extractJsonSafe,
+  fetchLiveArabicTrends,
   isAuthorizedRequest,
   jsonResponse,
   researchLiveTagsAndHashtags,
@@ -22,13 +23,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 6'
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
 
-  // Live SEO & Outlier signals from AGT-08 (آدم) + AGT-02 (مروان)
-  const seoProbe = await researchLiveTagsAndHashtags(env, {
-    topicAr: chRow.niche_ar,
-    channel: chRow,
-    dialect: chRow.default_dialect === 'gulf' ? 'gulf' : 'egyptian',
-    format: 'short',
-  });
+  // Live SEO & Real-Time Egypt/Gulf Breaking Trends from AGT-08 (آدم) + AGT-02 (مروان)
+  const [seoProbe, trendRadar] = await Promise.all([
+    researchLiveTagsAndHashtags(env, {
+      topicAr: chRow.niche_ar,
+      channel: chRow,
+      dialect: chRow.default_dialect === 'gulf' ? 'gulf' : 'egyptian',
+      format: 'short',
+    }),
+    fetchLiveArabicTrends(),
+  ]);
+  const liveTrendsStr = (trendRadar.trends || []).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'غلاء الأسعار، الجو والمصيف، كرة القدم، مقالب البيت';
 
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
   const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
@@ -109,11 +114,12 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 - نسبة النقر CTR: ${chRow.ctr_percent}% | متوسط الاحتفاظ AVP: ${chRow.avg_pct_viewed}% | حالة الربح YPP: ${chRow.ypp_status}
 - دستور الشخصيات الثابت (ممنوع تغيير الشكل أو الصوت المرجعي!): ${charsSummary}
 - أحدث اقتراحات بحث يوتيوب الحية من آدم (AGT-08): ${(seoProbe.live_autocomplete_samples || []).join(' | ') || 'قطط مضحكة، دبلجة قطط'}
+- ترندات مصر والسعودية الحية الآن من مروان (AGT-02 — استغل أي ترند مناسب بشكل كوميدي ذكي مع القطط!): ${liveTrendsStr}
 - حلقات نُشرت أو جُهزت مؤخراً (ممنوع تكرار عناوينها أو أفكارها!): ${recentTitles}
 
-المطلوب من مجلس الخبراء (كريم CEO + مروان Outliers + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق):
+المطلوب من مجلس الـ 12 خبير (كريم CEO + مروان Trend Radar + مازن مخرج الكوميديا + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق + ليلى QA):
 1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة.
-2. اقتراح 3 أفكار Outliers عالية الانتشار تناسب الشخصيات الثابتة وتعدّي فحص أرباح YPP 100% (مناسب للكبار 25-44 سنة، غير مخصص للأطفال).
+2. اقتراح 3 أفكار Outliers مضحكة جداً (بعد تقييم مازن AGT-12 لقوة الضحك والقفشة!) تناسب الشخصيات الثابتة وتعدّي فحص أرباح YPP 100% (مناسب للكبار 25-44 سنة، غير مخصص للأطفال) — واحدة منها على الأقل تستغل ترند حي من مصر/السعودية أو موقف يومي ساخر جديد تماماً!
 3. اتخاذ قرار تنفيذي حاسم بحلقتي اليوم (primary + secondary) بفكرتين وديكورين مختلفين تماماً (scene_theme حر الإبداع — مثلاً "breaking_news", "police_interrogation", "vet_clinic", "chef_kitchen", "zozo_podcast", "cctv_3am", "shark_tank", "home_pov") مع تحديد motion_reference_style واختيار اللهجة الأنسب لكل حلقة بناءً على مصلحة القناة.
 أرجع JSON صالح فقط بهذا الشكل:
 {
@@ -172,6 +178,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     meeting_slot: meetingSlot,
     model_used: modelUsed,
     live_seo_probe: seoProbe,
+    live_trend_radar: trendRadar,
     decision,
     created_at: cairo.iso,
   };

@@ -96,7 +96,7 @@ def extract_json_obj(raw: str) -> dict[str, Any]:
     return json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
 
 
-def fetch_episode_from_cloud(channel_id: str, fmt: str) -> dict[str, Any] | None:
+def fetch_episode_from_cloud(channel_id: str, fmt: str, episode_id: str = "") -> dict[str, Any] | None:
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     if not base:
@@ -105,6 +105,8 @@ def fetch_episode_from_cloud(channel_id: str, fmt: str) -> dict[str, Any] | None
     if key:
         hdrs["Authorization"] = f"Bearer {key}"
     url = f"{base}/api/episodes?channel_id={urllib.parse.quote(channel_id)}&format={urllib.parse.quote(fmt)}&next_for_studio=true"
+    if episode_id:
+        url += f"&episode_id={urllib.parse.quote(episode_id)}"
     try:
         req = urllib.request.Request(url, headers=hdrs, method="GET")
         with urllib.request.urlopen(req, timeout=25) as r:
@@ -937,10 +939,11 @@ def main() -> int:
     channel_id = os.environ.get("CREATOR_CHANNEL_ID", "zozo_crew").strip()
     fmt = os.environ.get("EPISODE_FORMAT", "short").strip()
     dialect = os.environ.get("EPISODE_DIALECT", "gulf").strip()
+    episode_id = os.environ.get("EPISODE_ID", "").strip()
     publish_yt = os.environ.get("PUBLISH_YOUTUBE", "true").strip().lower() in ("1", "true", "yes")
 
-    print(f"=== CreatorOS 4K Multi-Character Studio (channel={channel_id}, format={fmt}) ===")
-    episode = fetch_episode_from_cloud(channel_id, fmt) or fallback_zozo_episode(dialect)
+    print(f"=== CreatorOS 4K Multi-Character Studio (channel={channel_id}, format={fmt}, episode_id={episode_id or 'auto'}) ===")
+    episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id) or fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
 
     mp4, thumb, dur, vid_ids = build_episode_mp4(episode)

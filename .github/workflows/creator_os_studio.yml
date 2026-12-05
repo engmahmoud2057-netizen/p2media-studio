@@ -28,6 +28,10 @@ on:
         options:
           - gulf
           - egyptian
+      episode_id:
+        description: 'معرف حلقة محددة للرندر المتوازي (اختياري — اتركه فارغ للاختيار التلقائي)'
+        required: false
+        default: ''
       publish_youtube:
         description: 'رفع تلقائي على يوتيوب (YouTube Data API v3)'
         required: false
@@ -77,6 +81,7 @@ jobs:
           CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
           EPISODE_FORMAT: ${{ github.event.inputs.format || 'short' }}
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'gulf' }}
+          EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
           PUBLISH_YOUTUBE: ${{ github.event.inputs.publish_youtube == 'false' && 'false' || 'true' }}
         run: python studio/render_episode.py
 

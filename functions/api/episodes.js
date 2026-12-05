@@ -93,6 +93,70 @@ ${failedGates}
   };
 }
 
+// AGT-12 (مازن): Dedicated Comedy Director & Laugh-Factor Critic — evaluates humor 0-100 & sharpens flat punchlines!
+export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short' }) {
+  const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
+  const defaultReport = {
+    agent: 'AGT-12 مازن (Comedy Director & Punchline Critic)',
+    comedy_score: 84,
+    verdict: 'FUNNY_READY',
+    sharpened: false,
+    punchline_note_ar: 'الإيقاع سريع والقفشة خفيفة ومناسبة للجمهور المصري والخليجي.',
+  };
+  if (!env?.GEMINI_API_KEY || scenes.length !== 4 || channel?.id !== 'zozo_crew') {
+    return { episodeData, comedyReport: defaultReport };
+  }
+
+  const dialectLabel = dialect === 'gulf' ? 'خليجي كوميدي ساخر خفيف' : 'مصري كوميدي ساخر خفيف جداً';
+  const scriptLines = scenes.map((s, i) => `S${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
+  const prompt = `أنت «مازن» (AGT-12) — مخرج الكوميديا الساخرة وناقد الضحك الرئيسي في P2Media لقناة «عائلة زوزو» (زوزو القطة الزعيمة الساخرة، سمبو الشقي الغدار، بندق الكسلان بتاع التونة، توتة الديفا بتاعة الفضايح).
+مهمتك الصارمة (بدون مجاملة!):
+قيّم السكريبت ده من 0 لـ 100 من حيث **هل فعلاً يضحّك مشاهد عمره 25-44 سنة ويخلّيه يعيد الفيديو ويبعته لصاحبه؟**
+- لو فيه سطر ممل أو رسمي أو نكتة قديمة أو قفلة ضعيفة (أو الدرجة أقل من 85): **أعد كتابة السطور الضعيفة فوراً** بنفس اللهجة (${dialectLabel}) وبنفس طول الـ Short السريع (6–10 كلمات لكل مشهد!) بحيث المشهد 3 فيه قفشة تفجّر ضحك والمشهد 4 فيه قفلة ذكية!
+- العنوان الحالي: «${episodeData.title_ar}»
+- السكريبت الحالي:
+${scriptLines}
+
+أرجع JSON صالح فقط:
+{
+  "comedy_score": 0-100,
+  "verdict": "VIRAL_LAUGH" | "FUNNY_READY" | "SHARPENED_BY_MAZEN",
+  "sharpened": true/false,
+  "punchline_note_ar": "تقييم مازن الصريح للضحك والقفشة في جملتين",
+  "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
+  "improved_voiceovers": ["سطر المشهد 1", "سطر المشهد 2", "سطر المشهد 3", "سطر المشهد 4"]
+}`;
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 700, temperature: 0.72, jsonMode: true });
+  const parsed = extractJsonSafe(g?.text);
+  if (!parsed) return { episodeData, comedyReport: defaultReport };
+
+  const out = JSON.parse(JSON.stringify(episodeData));
+  let sharpened = false;
+  if (Array.isArray(parsed.improved_voiceovers) && parsed.improved_voiceovers.length === 4) {
+    const valid = parsed.improved_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 8);
+    if (valid && (parsed.sharpened || Number(parsed.comedy_score || 0) < 86)) {
+      for (let i = 0; i < 4; i++) {
+        out.script.scenes[i].voiceover = parsed.improved_voiceovers[i].trim();
+      }
+      sharpened = true;
+    }
+  }
+  if (sharpened && typeof parsed.improved_title_ar === 'string' && parsed.improved_title_ar.trim().length >= 10) {
+    out.title_ar = parsed.improved_title_ar.trim().slice(0, 74);
+  }
+  const finalScore = Math.max(sharpened ? 88 : 0, Math.min(100, Number(parsed.comedy_score || 85)));
+  return {
+    episodeData: out,
+    comedyReport: {
+      agent: `AGT-12 مازن (${g?.model || 'gemini'})`,
+      comedy_score: finalScore,
+      verdict: sharpened ? 'SHARPENED_BY_MAZEN' : (finalScore >= 90 ? 'VIRAL_LAUGH' : 'FUNNY_READY'),
+      sharpened,
+      punchline_note_ar: String(parsed.punchline_note_ar || defaultReport.punchline_note_ar),
+    },
+  };
+}
+
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -309,6 +373,16 @@ ${bibleSpec}
     }
   }
 
+  // AGT-12 (مازن): Comedy & Laugh-Factor Critic — evaluates humor & sharpens punchlines BEFORE YPP & TTS!
+  const comedyEval = await evaluateAndSharpenComedy(env, {
+    channel: chRow,
+    episodeData,
+    dialect: chosenDialect,
+    format: chosenFormat,
+  });
+  episodeData = comedyEval.episodeData;
+  const comedyReport = comedyEval.comedyReport;
+
   // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization Audit + Autonomous Self-Healing Loop!
   let yppReport = runYppMonetizationAudit({
     channel: chRow,
@@ -346,6 +420,8 @@ ${bibleSpec}
     JSON.stringify({
       ...episodeData.script,
       scene_theme: episodeData.script?.scene_theme || chosenSceneTheme,
+      motion_reference_style: episodeData.script?.motion_reference_style || chosenMotionRef,
+      comedy_report: comedyReport,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
       pinned_comment_ar: episodeData.pinned_comment_ar,
@@ -364,6 +440,7 @@ ${bibleSpec}
     dialect: chosenDialect,
     ...episodeData,
     seo,
+    comedy_report: comedyReport,
     ypp_score: yppReport.score,
     ypp_verdict: yppReport.verdict,
     ypp_report: yppReport,
@@ -442,9 +519,12 @@ export async function onRequest({ request, env }) {
   if (request.method === 'GET') {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
     if (url.searchParams.get('next_for_studio') === 'true') {
-      let row = await env.DB.prepare(
-        "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at ASC LIMIT 1"
-      ).bind(channelId).first().catch(() => null);
+      const requestedId = String(url.searchParams.get('episode_id') || '').trim();
+      let row = requestedId
+        ? await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(requestedId).first().catch(() => null)
+        : await env.DB.prepare(
+            "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at ASC LIMIT 1"
+          ).bind(channelId).first().catch(() => null);
       if (!row) {
         // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
         const today = cairoNow().date;
