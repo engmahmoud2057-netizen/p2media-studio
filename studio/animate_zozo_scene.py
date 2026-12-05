@@ -91,8 +91,8 @@ PODCAST_LANDMARKS: dict[str, dict[str, Any]] = {
 
 # 6 Distinct Motion & Camera Reference Profiles (so videos NEVER share one repetitive rhythm!)
 MOTION_REFERENCE_PROFILES: dict[str, dict[str, float]] = {
-    "podcast_hard_cut": {"zoom_start": 1.01, "zoom_delta": 0.06, "speech_push": 0.018, "sway_amp": 0.09, "sway_freq": 1.1, "nod_px": 10.0, "tilt_deg": 0.9},
-    "cctv_night_scan": {"zoom_start": 1.02, "zoom_delta": 0.04, "speech_push": 0.010, "sway_amp": 0.22, "sway_freq": 0.65, "nod_px": 6.0, "tilt_deg": 0.4},
+    "podcast_hard_cut": {"zoom_start": 1.01, "zoom_delta": 0.06, "speech_push": 0.024, "sway_amp": 0.11, "sway_freq": 1.25, "nod_px": 14.0, "tilt_deg": 1.45},
+    "cctv_night_scan": {"zoom_start": 1.02, "zoom_delta": 0.055, "speech_push": 0.024, "sway_amp": 0.24, "sway_freq": 0.95, "nod_px": 14.0, "tilt_deg": 1.75},
     "news_breaking_push": {"zoom_start": 1.00, "zoom_delta": 0.09, "speech_push": 0.022, "sway_amp": 0.05, "sway_freq": 0.9, "nod_px": 8.0, "tilt_deg": 0.5},
     "comedy_punch_zoom": {"zoom_start": 1.01, "zoom_delta": 0.08, "speech_push": 0.032, "sway_amp": 0.14, "sway_freq": 1.5, "nod_px": 14.0, "tilt_deg": 1.6},
     "dramatic_court_tilt": {"zoom_start": 1.02, "zoom_delta": 0.075, "speech_push": 0.024, "sway_amp": 0.12, "sway_freq": 0.85, "nod_px": 11.0, "tilt_deg": 1.8},
@@ -359,11 +359,11 @@ def apply_facial_lipsync_and_blink(
         my = int(lm["mouth"][1] * h)
         mw = int(lm["mouth_w"] * w)
         max_drop = int(lm["max_drop"] * h)
-        drop = max(2, int(round(mouth_open * max_drop)))
+        drop = max(3, int(round(mouth_open * max_drop * 1.42)))
 
         # A. Capture narrow lower-chin patch strictly BELOW white whisker pads (zero whisker distortion per AGT-11 QA!)
-        chin_w = int(mw * 1.12)
-        chin_h = int(max_drop * 1.75)
+        chin_w = int(mw * 1.18)
+        chin_h = int(max_drop * 2.15)
         cx0 = max(0, mx - chin_w // 2)
         cy0 = max(0, my + 2)
         cx1 = min(w, cx0 + chin_w)
@@ -378,9 +378,9 @@ def apply_facial_lipsync_and_blink(
         # B. Natural feline rounded-triangle / V-shape mouth cavity (wider on top lip, tapering cleanly to chin)
         cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         cd = ImageDraw.Draw(cavity)
-        half_w = int(mw * (0.42 + 0.14 * mouth_open))
+        half_w = int(mw * (0.46 + 0.18 * mouth_open))
         top_y = my + 1
-        bot_y = my + int(drop * 1.18) + 2
+        bot_y = my + int(drop * 1.24) + 2
         mid_y = (top_y + bot_y) // 2
 
         outer_poly = [
@@ -402,14 +402,14 @@ def apply_facial_lipsync_and_blink(
         cd.polygon(outer_poly, fill=(24, 12, 14, int(175 * min(1.0, mouth_open * 1.3))))
         cd.polygon(inner_poly, fill=(32, 12, 16, int(242 * min(1.0, mouth_open * 1.5))))
 
-        # Subtle natural pink cat tongue deep in lower mouth cavity (not overly bright)
-        if mouth_open > 0.30 and (bot_y - top_y) >= 9:
-            tx = int(half_w * 0.48)
-            ty0 = mid_y - 1
+        # Deep shaded natural interior shadow on wide open syllables only (no repetitive pink blep dot)
+        if mouth_open > 0.56 and (bot_y - top_y) >= 14:
+            tx = int(half_w * 0.42)
+            ty0 = mid_y + 1
             ty1 = bot_y - 2
             cd.ellipse(
                 [mx - tx, ty0, mx + tx, ty1],
-                fill=(158, 76, 88, int(185 * min(1.0, (mouth_open - 0.25) * 1.5))),
+                fill=(95, 36, 44, int(145 * min(1.0, (mouth_open - 0.50) * 1.8))),
             )
 
         cavity = cavity.filter(ImageFilter.GaussianBlur(2.2))

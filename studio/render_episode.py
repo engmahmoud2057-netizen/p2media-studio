@@ -403,7 +403,7 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
         theme_hud = """
         <div class="cctv-bar">
           <span class="rec-dot"></span>
-          <span>REC 03:05 AM • CAM 02 KITCHEN</span>
+          <span>REC 03:05 AM • CAM 02 NIGHT CAM</span>
           <span class="alert-chip">MOTION ALERT</span>
         </div>
         <div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>
