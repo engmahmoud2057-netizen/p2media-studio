@@ -101,7 +101,7 @@ function renderAll(d) {
     `).join('');
   } else {
     $('meetingBadge').textContent = 'لم ينعقد بعد';
-    $('meetingSummary').textContent = 'اضغط «1. اجتماع الفريق وخطة النمو» ليبدأ الـ 10 Agents التحليل.';
+    $('meetingSummary').textContent = 'اضغط «1. اجتماع الفريق وخطة النمو» ليبدأ الـ 13 خبيراً التحليل.';
     $('outliersList').innerHTML = '';
   }
 
@@ -112,6 +112,9 @@ function renderAll(d) {
   } else {
     $('episodesList').innerHTML = eps.map((ep) => {
       const seo = ep.seo || {};
+      const sc = ep.script || {};
+      const com = sc.comedy_report || ep.comedy_report;
+      const algo = sc.algorithm_fit || ep.algorithm_fit;
       const ytTags = (seo.youtube_tags || []).slice(0, 6);
       const tkTags = (seo.tiktok_hashtags || []).slice(0, 5);
       return `
@@ -123,6 +126,9 @@ function renderAll(d) {
           <div class="ep-meta">
             <span>النوع: ${ep.format === 'short' ? 'Short / TikTok' : 'فيديو طويل'}</span>
             <span>• اللهجة: ${ep.dialect === 'gulf' ? 'خليجي' : 'مصري'}</span>
+            ${sc.scene_theme ? `<span>• المشهد: ${escapeHtml(sc.scene_theme)}</span>` : ''}
+            ${com ? `<span>• 😂 مازن: ${escapeHtml(com.comedy_score)}/100</span>` : ''}
+            ${algo ? `<span>• 🧭 نادية: ${escapeHtml(algo.verdict)}</span>` : ''}
             <span>• الحالة: ${escapeHtml(ep.publish_status)}</span>
             ${ep.youtube_url ? `• <a href="${escapeHtml(ep.youtube_url)}" target="_blank" style="color:#38bdf8">رابط يوتيوب ↗</a>` : ''}
           </div>
@@ -184,7 +190,7 @@ $('btnAutopilot').addEventListener('click', () => withBusy($('btnAutopilot'), '�
   showToast(!cur ? '✅ تم تفعيل التشغيل الأوتوماتيك 24/7!' : '⏸ تم إيقاف التشغيل التلقائي مؤقتاً.');
 }));
 
-$('btnMeeting').addEventListener('click', () => withBusy($('btnMeeting'), '🧠 الـ 10 Agents مجتمعين الآن لتحليل القناة وصيد الـ Outliers...', async () => {
+$('btnMeeting').addEventListener('click', () => withBusy($('btnMeeting'), '🧠 الـ 13 خبيراً مجتمعين الآن لتحليل القناة وصيد الترندات والـ Outliers...', async () => {
   const r = await api('/api/meeting', { method: 'POST', body: JSON.stringify({ channel_id: state.channelId, notify_telegram: true }) });
   showToast(`✅ انتهى الاجتماع (${r.id}) وطارق بعتلك الملخص على تليجرام!`);
 }));
