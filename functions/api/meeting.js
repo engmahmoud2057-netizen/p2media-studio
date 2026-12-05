@@ -108,58 +108,58 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     ypp_priority_ar: chRow.ypp_status === 'country_pending_then_grow_to_1000'
       ? 'أولوية قصوى: ضبط Country of Residence = Egypt في YouTube Studio + الالتزام الصارم بتصنيف Not Made for Kids وأصالة الحوار.'
       : 'الالتزام الكامل بمعايير YPP (أصالة 100% + صفر كوبيرايت + Not Made for Kids + تنويع الديكورات لمنع التكرار).',
+    credit_crisis_solution_ar: sysDiag.credit_bottlenecks_detected?.join(' | ') || 'الاستوديو يعمل بتكلفة 0 جنيه عبر Cloudflare Flux + Gemini TTS + Vision Lip-Sync.',
+    algorithm_cohesion_note_ar: 'نادية (AGT-13): توحيد القناة بنسبة 100% على العامية المصرية لبناء جمهور متماسك قبل 1,000 مشترك.',
+    autonomous_decisions_4: [
+      { decision_no: 1, title_ar: 'زوزو تكشف سمبو في العيادة البيطرية!', format: 'short', dialect: 'egyptian', scene_theme: 'vet_clinic', motion_reference_style: 'comedy_punch_zoom', credit_workaround_ar: 'Cloudflare Flux صور مجانية + Lip-Sync', topic_ar: 'سمبو خايف من الحقنة وزوزو بتفضحه عند الدكتور البيطري', hook_ar: 'الدكتور طلع الإبرة.. وسمبو عمل نفسه ميت!' },
+      { decision_no: 2, title_ar: 'بندق فاتح مطعم تونة في المطبخ!', format: 'short', dialect: 'egyptian', scene_theme: 'chef_kitchen', motion_reference_style: 'handheld_vlog_sway', credit_workaround_ar: 'توليد مشاهد مطبخ بـ Cloudflare Flux مجاناً + أصوات مقفولة', topic_ar: 'بندق قرر يعمل شيف ويبيع التونة لصحاب البيت بالدولار', hook_ar: 'الشيف بندق أعلن التسعيرة الجديدة.. وبعزق المطبخ!' },
+      { decision_no: 3, title_ar: 'إنترفيو سمبو لشغلانة حارس الثلاجة!', format: 'short', dialect: 'egyptian', scene_theme: 'job_interview', motion_reference_style: 'dramatic_court_tilt', credit_workaround_ar: 'مكتب إنترفيو مجاني بـ Flux + قفشات مازن الكوميدية', topic_ar: 'زوزو بتعمل إنترفيو لسمبو وتوتة على وظيفة مدير أمن الثلاجة', hook_ar: 'خبرتك إيه في حراسة التونة؟ سرقتها قبل كده!' },
+      { decision_no: 4, title_ar: 'زوزو مذيعة أخبار: أزمة نقص الدراي فود!', format: 'short', dialect: 'egyptian', scene_theme: 'breaking_news', motion_reference_style: 'news_breaking_push', credit_workaround_ar: 'استوديو نشرة أخبار بـ Flux + ترندات Google الحية', topic_ar: 'نشرة أخبار عاجلة من زوزو عن اختفاء التونة من البيت', hook_ar: 'عاجل: اختفاء كل علب التونة والمتهم لابس أسود!' },
+    ],
   };
   let modelUsed = 'creator_council_curated';
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (10 Agents) في P2Media (by P2Tech Holding) لإدارة وتنمية قناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date} (${meetingSlot}).
-تفويضك التنفيذي الكامل:
-- لديكم تفويض كامل 100% وحرية إبداعية مطلقة (بدون أي قيود على قوالب ثابتة!) لابتكار **أي فكرة أو عالم جديد تماماً** يناسب «عائلة زوزو» (بودكاست، كاميرا 3 الفجر، شارك تانك، نشرة أخبار عاجلة للقطط، تحقيق بوليسي مين كسر الفازة، عيادة بيطرية، شيف مطبخ، محكمة، إنترفيو شغل، مصيف، أو أي ترند عربي جديد!) لمصلحة نمو القناة وتفعيل الأرباح YPP — بدون طلب أي موافقة من صاحب القناة!
-- لكل حلقة، اختاروا أيضاً مرجع التحريك والكاميرا (motion_reference_style) المناسب من: "podcast_hard_cut" | "cctv_night_scan" | "news_breaking_push" | "comedy_punch_zoom" | "dramatic_court_tilt" | "handheld_vlog_sway"، واضبطوا مدة الـ Shorts على 18–32 ثانية لرفع الاحتفاظ فوق 85%.
-- قاعدة الهوية اللغوية الحاسمة بإشراف نادية (AGT-13 مسؤولة الخوارزمية): التزموا بـ «عامية مصرية كوميدية صافية (egyptian)» في 100% من الحلقات لحماية تجميع الخوارزمية حتى الوصول لـ 1,000 مشترك (ممنوع اقتراح gulf طالما نادية تمنع تشتيت الجمهور!).
-- المطلوب أيضاً تقييم تأثير أي قرار على وحدة الخوارزمية والجمهور في حقل algorithm_cohesion_note_ar.
+    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+الصلاحيات: تفويض كامل 100% بدون انتظار موافقات. جميع القرارات بالعامية المصرية الموحدة (قرار نادية AGT-13) + عوالم مختلفة تماماً + 0 جنيه عبر الموارد الحية.
+بيانات القناة: ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}%
+الترندات الحية: ${liveTrendsStr.slice(0, 260)}
+حالة الموارد الحية: ${liveResourcesStr}
+آخر عناوين (ممنوع تكرارها): ${recentTitles.slice(0, 220)}
 
-بيانات القناة الحقيقية الآن:
-- النيتش: ${chRow.niche_ar}
-- المشتركين: ${chRow.subscribers} | مشاهدات 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d}
-- نسبة النقر CTR: ${chRow.ctr_percent}% | متوسط الاحتفاظ AVP: ${chRow.avg_pct_viewed}% | حالة الربح YPP: ${chRow.ypp_status}
-- دستور الشخصيات الثابت (ممنوع تغيير الشكل أو الصوت المرجعي!): ${charsSummary}
-- أحدث اقتراحات بحث يوتيوب الحية من آدم (AGT-08): ${(seoProbe.live_autocomplete_samples || []).join(' | ') || 'قطط مضحكة، دبلجة قطط'}
-- ترندات مصر والسعودية الحية الآن من مروان (AGT-02 — استغل أي ترند مناسب بشكل كوميدي ذكي مع القطط!): ${liveTrendsStr}
-- حالة الموارد والكريديت الحية على السيرفر الآن (مفحوصة لحظياً!): ${liveResourcesStr}
-- حلقات نُشرت أو جُهزت مؤخراً (ممنوع تكرار عناوينها أو أفكارها!): ${recentTitles}
-
-المطلوب من مجلس الـ 13 خبير (كريم CEO + مروان Trend Radar + مازن الكوميديا + نادية الخوارزمية + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق + ليلى QA):
-1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة + شرح واضح في حقل credit_crisis_solution_ar لكيفية حل أي نقص كريديت (مثلاً استغلال Cloudflare Flux المجاني 100 صورة/يوم + IPD Vision Lip-Sync عند توقف Gemini Image Free Tier!).
-2. اقتراح **4 قرارات إبداعية وتنفيذية مختلفة تماماً** في حقل autonomous_decisions_4 (بـ 4 عوالم و4 مراجع حركة و4 استراتيجيات إنتاج مختلفة تتغلب على أزمة الكريديت بـ 0 جنيه وكلها بالعامية المصرية الموحدة حسب قرار نادية!).
-3. اعتماد حلقتي اليوم (today_primary_slot + today_secondary_slot) من أفضل قرارين من الأربعة!
-أرجع JSON صالح فقط بهذا الشكل:
+أرجع JSON صالح مختصر وذكي فقط بهذا الشكل الدقيق (احرص أن كل النصوص قصيرة ولا تتجاوز 4 عوالم مختلفة):
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
-  "meeting_summary_ar": "ملخص تنفيذي حاسم من 3 جمل بما قرره ونفذه الفريق اليوم بدون انتظار موافقة",
-  "growth_diagnosis_ar": "تشخيص رقمي دقيق للـ CTR والاحتفاظ وكيفية الوصول لأول 1,000 مشترك والمليون مشاهدة",
-  "algorithm_cohesion_note_ar": "قرار نادية بخصوص وحدة اللهجة المصرية والجمهور",
-  "credit_crisis_solution_ar": "كيف تغلب الفريق هندسياً وإبداعياً على قيود الكريديت بـ 0 جنيه بناءً على الفحص الحي",
-  "autonomous_actions": ["قرار تنفيذي 1 تم اعتماده", "قرار تنفيذي 2 تم اعتماده"],
+  "meeting_summary_ar": "ملخص 2 جملة بما قرره المجلس",
+  "growth_diagnosis_ar": "تشخيص سريع لرفع الـ CTR والاحتفاظ",
+  "algorithm_cohesion_note_ar": "قرار نادية AGT-13 لتوحيد اللهجة المصرية",
+  "credit_crisis_solution_ar": "الحل العملي الفعلي لمشكلة كريديت الصور/الفيديو بناءً على الفحص الحي",
+  "autonomous_actions": ["قرار 1", "قرار 2"],
   "autonomous_decisions_4": [
-    {"decision_no": 1, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "credit_workaround_ar": "توليد 4 مشاهد عيادة بيطرية بـ Cloudflare Flux مجاناً + IPD Lip-Sync", "topic_ar": "...", "hook_ar": "..."},
+    {"decision_no": 1, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
     {"decision_no": 2, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "chef_kitchen", "motion_reference_style": "handheld_vlog_sway", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
     {"decision_no": 3, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "job_interview", "motion_reference_style": "dramatic_court_tilt", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
     {"decision_no": 4, "title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "supermarket_crisis", "motion_reference_style": "news_breaking_push", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."}
-  ],
-  "outlier_ideas": [
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "vet_clinic", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "chef_kitchen", "motion_reference_style": "handheld_vlog_sway", "target_duration_sec": 24, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "motion_reference_style": "podcast_hard_cut", "target_duration_sec": 300, "why_viral_ar": "..."}
   ],
   "today_primary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "handheld_vlog_sway", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1950, temperature: 0.6, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.58, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
-      decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed };
+      const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length
+        ? parsed.outlier_ideas
+        : (parsed.autonomous_decisions_4 || []).slice(0, 3).map((d) => ({
+            title_ar: d.title_ar,
+            format: d.format || 'short',
+            dialect: d.dialect || 'egyptian',
+            scene_theme: d.scene_theme || 'zozo_podcast',
+            motion_reference_style: d.motion_reference_style || 'comedy_punch_zoom',
+            target_duration_sec: 24,
+            why_viral_ar: d.credit_workaround_ar || d.topic_ar || '',
+          }));
+      decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed, outlier_ideas: derivedOutliers };
       modelUsed = g.model;
     }
   }
