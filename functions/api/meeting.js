@@ -62,60 +62,78 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     today_primary_slot: {
       format: 'short',
       dialect: chRow.id === 'zozo_crew' ? 'gulf' : 'egyptian',
+      scene_theme: chRow.id === 'zozo_crew' ? 'cctv_3am' : 'home_pov',
+      target_duration_sec: 32,
       topic_ar: chRow.id === 'zozo_crew'
         ? 'سمبو وبندق خططوا يفتحوا الثلاجة الساعة 3 الفجر بس زوزو نصبتلهم كمين بكاميرا المطبخ'
         : 'إزاي صاحب متجر الملابس في مصر يضاعف ردوده بالليل أوتوماتيك بدون موظف شفت ليلي',
       hook_ar: chRow.id === 'zozo_crew'
         ? 'الساعة ٣ الفجر… وسمبو فاكر محدش شايفه!'
         : 'العميل بيبعت الساعة ١ بالليل ولو مردتش بيكلم غيرك!',
+      why_chosen_ar: 'قرّر المجلس تنفيذها فوراً لرفع الاحتفاظ فوق 80% بدون انتظار موافقة.',
     },
     today_secondary_slot: {
       format: 'short',
       dialect: 'egyptian',
+      scene_theme: chRow.id === 'zozo_crew' ? 'zozo_podcast' : 'home_pov',
+      target_duration_sec: 34,
       topic_ar: chRow.id === 'zozo_crew'
-        ? 'لما صاحب البيت يجيب تونة رخيصة وزوزو تعمل اجتماع طوارئ مع بندق وتوتة'
+        ? 'بودكاست زوزو: بندق وزوزو بيحاكموا صاحب البيت عشان جاب تونة رخيصة'
         : 'أشهر غلطة بتضيّع نص مبيعات صفحات الملابس في مصر',
       hook_ar: chRow.id === 'zozo_crew'
         ? 'إيه التونة أم 5 جنيه دي يا حاج؟!'
         : 'غلطة واحدة في الرد بتخسّرك نص أوردرات اليوم!',
+      why_chosen_ar: 'تنويع الديكور لبودكاست مصري عشان الجمهور المصري (24.5%) يتفاعل ويعلي الاشتراكات.',
     },
+    autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
+    autonomous_actions: [
+      'اعتماد الحلقتين أوتوماتيك وتجهيزهم للاستوديو بدون انتظار موافقة',
+      'تفعيل فحص هاجر YPP مع الإصلاح الذاتي التلقائي لأي ملاحظة قبل الرندر',
+      'فحص سلمى التلقائي لأي عنوان CTR أقل من 4.5% وتحسينه فوراً',
+    ],
     ypp_priority_ar: chRow.ypp_status === 'country_pending_then_grow_to_1000'
       ? 'أولوية قصوى: ضبط Country of Residence = Egypt في YouTube Studio + الالتزام الصارم بتصنيف Not Made for Kids وأصالة الحوار.'
-      : 'الالتزام الكامل بمعايير YPP (أصالة 100% + صفر كوبيرايت + Not Made for Kids).',
+      : 'الالتزام الكامل بمعايير YPP (أصالة 100% + صفر كوبيرايت + Not Made for Kids + تنويع الديكورات لمنع التكرار).',
   };
   let modelUsed = 'creator_council_curated';
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الـ 10 Agents التنفيذي في CreatorOS لإدارة قناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date} (${meetingSlot}).
+    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (10 Agents) في P2Media (by P2Tech Holding) لإدارة وتنمية قناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date} (${meetingSlot}).
+تفويضك التنفيذي الكامل:
+- لديكم تفويض كامل 100% لاتخاذ جميع قرارات المحتوى، اللهجة (egyptian أو gulf)، الفورمات (short أو long)، والديكور (scene_theme: zozo_podcast أو cctv_3am أو shark_tank أو home_pov) لمصلحة نمو القناة وتفعيل الأرباح YPP — بدون طلب أي موافقة من صاحب القناة!
+- تصرّفوا كخبراء يوتيوب وتيك توك حقيقيين: نوّعوا بين الديكورات (ممنوع تكرار نفس الديكور والفكرة مرتين ورا بعض عشان سياسة أصالة YPP)، واضبطوا مدة الـ Shorts على 28–38 ثانية لرفع الاحتفاظ فوق 80%.
+
 بيانات القناة الحقيقية الآن:
 - النيتش: ${chRow.niche_ar}
 - المشتركين: ${chRow.subscribers} | مشاهدات 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d}
 - نسبة النقر CTR: ${chRow.ctr_percent}% | متوسط الاحتفاظ AVP: ${chRow.avg_pct_viewed}% | حالة الربح YPP: ${chRow.ypp_status}
 - دستور الشخصيات الثابت (ممنوع تغيير الشكل أو الصوت المرجعي!): ${charsSummary}
 - أحدث اقتراحات بحث يوتيوب الحية من آدم (AGT-08): ${(seoProbe.live_autocomplete_samples || []).join(' | ') || 'قطط مضحكة، دبلجة قطط'}
-- حلقات نُشرت مؤخراً (ممنوع تكرارها): ${recentTitles}
+- حلقات نُشرت أو جُهزت مؤخراً (ممنوع تكرار عناوينها أو أفكارها!): ${recentTitles}
 
-المطلوب من المجلس (كريم + مروان + سلمى + نور + يارا + فارس + هاجر + آدم + جنى + طارق):
+المطلوب من مجلس الخبراء (كريم CEO + مروان Outliers + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق):
 1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة.
 2. اقتراح 3 أفكار Outliers عالية الانتشار تناسب الشخصيات الثابتة وتعدّي فحص أرباح YPP 100% (مناسب للكبار 25-44 سنة، غير مخصص للأطفال).
-3. تحديد حلقتين اليوم (primary + secondary) بمدة Short سريعة (22–30 ثانية) وهوك ناري في أول 1.8 ثانية.
+3. اتخاذ قرار تنفيذي حاسم بحلقتي اليوم (primary + secondary) بديكورين مختلفين من القائمة المسموحة فقط ("zozo_podcast" | "cctv_3am" | "shark_tank" | "home_pov") واختيار اللهجة الأنسب لكل حلقة بناءً على مصلحة القناة.
 أرجع JSON صالح فقط بهذا الشكل:
 {
-  "meeting_summary_ar": "ملخص 3 جمل عملية بلسان فريق القناة",
-  "growth_diagnosis_ar": "تشخيص رقمي دقيق للـ CTR والاحتفاظ وكيفية الوصول للمليون",
+  "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
+  "meeting_summary_ar": "ملخص تنفيذي حاسم من 3 جمل بما قرره ونفذه الفريق اليوم بدون انتظار موافقة",
+  "growth_diagnosis_ar": "تشخيص رقمي دقيق للـ CTR والاحتفاظ وكيفية الوصول لأول 1,000 مشترك والمليون مشاهدة",
+  "autonomous_actions": ["قرار تنفيذي 1 تم اعتماده", "قرار تنفيذي 2 تم اعتماده"],
   "outlier_ideas": [
-    {"title_ar": "...", "format": "short", "dialect": "gulf", "target_duration_sec": 26, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "target_duration_sec": 24, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "long", "dialect": "egyptian", "target_duration_sec": 360, "why_viral_ar": "..."}
+    {"title_ar": "...", "format": "short", "dialect": "gulf", "scene_theme": "cctv_3am", "target_duration_sec": 32, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "zozo_podcast", "target_duration_sec": 34, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "target_duration_sec": 300, "why_viral_ar": "..."}
   ],
-  "today_primary_slot": {"format": "short", "dialect": "gulf", "topic_ar": "...", "hook_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "topic_ar": "...", "hook_ar": "..."},
+  "today_primary_slot": {"format": "short", "dialect": "gulf", "scene_theme": "cctv_3am", "target_duration_sec": 32, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "zozo_podcast", "target_duration_sec": 34, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1300, temperature: 0.5, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1500, temperature: 0.55, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
-      decision = parsed;
+      decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed };
       modelUsed = g.model;
     }
   }
@@ -135,7 +153,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     const botToken = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
     const chatId = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
     if (botToken && chatId) {
-      const humanMsg = `صباح الفل يا محمود! 👋 أنا طارق، لسه طالع حالا من اجتماع فريق «${chRow.name}» (${mtgId}).\n\n📊 وضع القناة النهاردة: ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة آخر 28 يوم | CTR ${chRow.ctr_percent}%.\n\n🎬 اللي اتفقنا ننزّله النهاردة عشان نرفع الاحتفاظ فوق 90%:\n1) الحلقة الأساسية: ${decision.today_primary_slot.topic_ar}\n   الهوك: «${decision.today_primary_slot.hook_ar}»\n2) الحلقة التانية: ${decision.today_secondary_slot?.topic_ar || ''}\n\n💰 ملاحظة هاجر للأرباح (YPP): ${decision.ypp_priority_ar}\n\nلو عاوز نعدّل فكرة أو نركز على شخصية معينة (زوزو/سمبو/بندق/توتة) ابعتلي هنا وهنفذها فوراً! 🚀`;
+      const humanMsg = `صباح الفل يا محمود! 👋 أنا طارق — فريق خبراء «${chRow.name}» خلّص اجتماعه (${mtgId}) واعتمد خطة النهاردة ودخلنا على التنفيذ فوراً (بدون ما نعطّلك بموافقات).\n\n📊 وضع القناة: ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة آخر 28 يوم | CTR ${chRow.ctr_percent}%.\n\n🎬 اللي اعتمدناه وهيتنفذ أوتوماتيك النهاردة:\n1) الحلقة الأولى (${decision.today_primary_slot?.scene_theme || 'auto'} / ${decision.today_primary_slot?.dialect || 'gulf'}): ${decision.today_primary_slot.topic_ar}\n   الهوك: «${decision.today_primary_slot.hook_ar}»\n2) الحلقة التانية (${decision.today_secondary_slot?.scene_theme || 'auto'} / ${decision.today_secondary_slot?.dialect || 'egyptian'}): ${decision.today_secondary_slot?.topic_ar || ''}\n\n💰 حراسة هاجر للأرباح (YPP): ${decision.ypp_priority_ar}\n\nالفريق شغال أوتوماتيك — لو عندك أي توجيه استثنائي بس ابعتلي، غير كده سيبها علينا! 🚀`;
       await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

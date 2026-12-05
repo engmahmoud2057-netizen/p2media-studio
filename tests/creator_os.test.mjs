@@ -7,6 +7,10 @@ import {
   runYppMonetizationAudit,
   researchLiveTagsAndHashtags,
 } from '../functions/_creator-core.js';
+import {
+  selfHealEpisodeForYpp,
+  truncateOnWordBoundary,
+} from '../functions/api/episodes.js';
 
 test('CreatorOS registers all 10 specialized agents including YPP Gatekeeper, Live SEO Tags, and Human Telegram GM', () => {
   assert.equal(CREATOR_AGENTS_10.length, 10);
@@ -74,4 +78,46 @@ test('YPP progress calculator computes accurate Tier 1 (500) and Tier 2 (1,000) 
   const p = computeYppProgress({ subscribers: 16, watch_hours_28d: 12, views_28d: 2400 });
   assert.equal(p.tier1_fan_funding.subs_pct, 3.2);
   assert.equal(p.tier2_full_ad_revenue.subs_pct, 1.6);
+});
+
+test('Full Executive Autonomy: Hager + Nour autonomously self-heal duplicate or kids-trap episodes without Founder approval', async () => {
+  const channel = { audience_mode: 'NOT_MADE_FOR_KIDS', country_code: 'EG', ypp_status: 'active_tracking_egypt_to_1000' };
+  const seo = { youtube_hashtags: ['#shorts', '#قطط_مضحكة', '#عائلة_زوزو'], youtube_tags_chars: 180 };
+  const dupTitle = 'سمبو وبندق فتحوا التلاجة الساعة 3 الفجر!';
+  const episodeData = {
+    title_ar: dupTitle,
+    hook_ar: 'أغاني أطفال وسمبو في المطبخ!',
+    description_ar: 'مغامرة عائلة زوزو #shorts #قطط_مضحكة',
+    script: {
+      scene_theme: 'cctv_3am',
+      scenes: [
+        { character: 'سمبو', video_query: 'black cat night', voiceover: 'افتح التلاجة بسرعة!' },
+        { character: 'بندق', video_query: 'orange cat food', voiceover: 'ريحة التونة تجنن!' },
+        { character: 'زوزو', video_query: 'calico cat staring', voiceover: 'ممسوكين صوت وصورة!' },
+        { character: 'توتة', video_query: 'siamese cat blue eyes', voiceover: 'اشتركوا لسه الفضايح كتير!' },
+      ],
+    },
+  };
+  const initialAudit = runYppMonetizationAudit({ channel, episode: { ...episodeData, format: 'short', seo }, recentTitles: [dupTitle] });
+  assert.equal(initialAudit.can_auto_publish, false);
+
+  const healed = await selfHealEpisodeForYpp({}, {
+    channel,
+    episodeData,
+    format: 'short',
+    seo,
+    recentTitles: [dupTitle],
+    yppReport: initialAudit,
+  });
+  assert.equal(healed.autoHealed, true);
+  assert.equal(healed.yppReport.can_auto_publish, true);
+  assert.ok(healed.yppReport.score >= 85);
+  assert.notEqual(healed.episodeData.title_ar, dupTitle);
+});
+
+test('CTR rescue word-boundary truncation never cuts an Arabic word in half', () => {
+  const res = truncateOnWordBoundary('سمبو وبندق فتحوا التلاجة ٣ الفجر بس زوزو نصبتلهم كمين رهيب جداً', 48);
+  assert.ok(res.length <= 48);
+  assert.ok(!res.endsWith('نصبتله'));
+  assert.equal(res, 'سمبو وبندق فتحوا التلاجة ٣ الفجر بس زوزو');
 });

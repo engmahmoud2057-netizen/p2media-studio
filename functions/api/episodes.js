@@ -9,8 +9,84 @@ import {
   runYppMonetizationAudit,
   uid,
 } from '../_creator-core.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
 
-export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = 'short', dialect = '', meetingId = '' } = {}) {
+const ALLOWED_SCENE_THEMES = new Set(['zozo_podcast', 'cctv_3am', 'shark_tank', 'home_pov']);
+
+export function truncateOnWordBoundary(text, maxLen = 48) {
+  const s = String(text || '').trim();
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  return (lastSpace > Math.floor(maxLen * 0.55) ? cut.slice(0, lastSpace) : cut).trim();
+}
+
+export async function selfHealEpisodeForYpp(env, { channel, episodeData, format, seo, recentTitles, yppReport }) {
+  if (yppReport?.can_auto_publish) {
+    return { episodeData, yppReport, autoHealed: false, healNote: null };
+  }
+  const failedGates = (yppReport?.checks || []).filter((c) => !c.ok).map((c) => `${c.gate}: ${c.note}`).join(' | ');
+  let healed = JSON.parse(JSON.stringify(episodeData));
+
+  // 1. Live Gemini Expert Self-Healing pass (Nour AGT-04 + Hager AGT-07)
+  if (env?.GEMINI_API_KEY) {
+    const fixPrompt = `أنت هاجر (AGT-07 حارسة أرباح YPP) ونور (AGT-04 كاتبة السكريبت) في P2Media.
+لديكم تفويض تنفيذي مستقل لإصلاح هذه الحلقة فوراً بدون الرجوع لصاحب القناة لأنها رُفضت في فحص الأرباح للأسباب التالية:
+${failedGates}
+
+العناوين السابقة الممنوع تكرارها: ${(recentTitles || []).slice(0, 6).join(' | ')}
+العنوان الحالي: ${healed.title_ar}
+الهوك الحالي: ${healed.hook_ar}
+
+المطلوب: أصلح العنوان والهوك والوصف ليصبحوا أصليين 100% ومختلفين تماماً عن العناوين السابقة وخاليين من أي كلمات أطفال أو مخالفات معلنين (مناسب للكبار 25-44 سنة).
+أرجع JSON فقط:
+{"title_ar":"عنوان جديد تماماً أقل من 72 حرف","hook_ar":"هوك جديد خاطف","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
+    const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 500, temperature: 0.6, jsonMode: true });
+    const parsed = extractJsonSafe(g?.text);
+    if (parsed?.title_ar) {
+      healed.title_ar = parsed.title_ar;
+      if (parsed.hook_ar) healed.hook_ar = parsed.hook_ar;
+      if (parsed.description_ar) healed.description_ar = parsed.description_ar;
+    }
+  }
+
+  // 2. Deterministic YPP Safety Net — guarantees zero duplicate titles & zero kids-trap/ad-unsafe words
+  const stripForbidden = (txt) => String(txt || '')
+    .replace(/أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  healed.title_ar = stripForbidden(healed.title_ar);
+  healed.hook_ar = stripForbidden(healed.hook_ar);
+  healed.description_ar = stripForbidden(healed.description_ar);
+  if (Array.isArray(healed?.script?.scenes)) {
+    for (const sc of healed.script.scenes) {
+      sc.voiceover = stripForbidden(sc.voiceover);
+    }
+  }
+
+  // Ensure title uniqueness against recentTitles
+  const titleNorm = (healed.title_ar || '').trim().toLowerCase();
+  const isDup = (recentTitles || []).some((t) => String(t || '').trim().toLowerCase() === titleNorm);
+  if (isDup || !healed.title_ar) {
+    const suffixTag = `#${Math.floor(10 + Math.random() * 89)}`;
+    healed.title_ar = `${truncateOnWordBoundary(healed.title_ar || 'مفاجأة عائلة زوزو الجديدة', 52)} — الجزء ${suffixTag} 🔥`;
+  }
+
+  const reAudit = runYppMonetizationAudit({
+    channel,
+    episode: { ...healed, format, seo },
+    recentTitles,
+  });
+  return {
+    episodeData: healed,
+    yppReport: reAudit,
+    autoHealed: true,
+    healNote: `إصلاح ذاتي تلقائي بواسطة هاجر ونور (${yppReport.score} -> ${reAudit.score}/100): ${failedGates}`,
+  };
+}
+
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -19,32 +95,44 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   if (!chRow) throw new Error(`Channel ${channelId} not found`);
   const bible = JSON.parse(chRow.character_bible_json || '{}');
   const characters = Array.isArray(bible.characters) ? bible.characters : [];
-  const chosenDialect = dialect || (chRow.id === 'zozo_crew' ? 'gulf' : 'egyptian');
 
-  const recentRows = (await db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+  const recentRows = (await db.prepare('SELECT title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] }))).results || [];
   const recentTitles = recentRows.map((r) => r.title_ar);
+  const lastTheme = (() => {
+    try { return JSON.parse(recentRows[0]?.script_json || '{}')?.scene_theme || ''; } catch { return ''; }
+  })();
 
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
-  if (!effectiveTopic) {
-    const latestMtg = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
-    if (latestMtg?.decision_json) {
-      const dec = JSON.parse(latestMtg.decision_json);
-      effectiveMeetingId = effectiveMeetingId || latestMtg.id;
-      effectiveTopic = dec?.today_primary_slot?.topic_ar || chRow.niche_ar;
-    } else {
-      effectiveTopic = chRow.id === 'zozo_crew'
-        ? 'سمبو وبندق تسللوا للمطبخ الساعة 3 الفجر وزوزو كشفتهم بكاميرا المراقبة'
-        : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة';
-    }
+  let councilSlot = null;
+  const latestMtg = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+  if (latestMtg?.decision_json) {
+    const dec = JSON.parse(latestMtg.decision_json);
+    effectiveMeetingId = effectiveMeetingId || latestMtg.id;
+    councilSlot = slot === 'secondary' && dec?.today_secondary_slot?.topic_ar
+      ? dec.today_secondary_slot
+      : dec?.today_primary_slot;
   }
+
+  if (!effectiveTopic) {
+    effectiveTopic = councilSlot?.topic_ar || (chRow.id === 'zozo_crew'
+      ? 'بودكاست زوزو: بندق وزوزو بيحاكموا صاحب البيت عشان جاب تونة رخيصة'
+      : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة');
+  }
+  const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
+  const chosenDialect = String(dialect || councilSlot?.dialect || (chRow.id === 'zozo_crew' ? (slot === 'secondary' ? 'egyptian' : 'gulf') : 'egyptian')).toLowerCase();
+  const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim();
+  const defaultThemes = ['zozo_podcast', 'cctv_3am', 'shark_tank', 'home_pov'];
+  const chosenSceneTheme = ALLOWED_SCENE_THEMES.has(rawTheme)
+    ? rawTheme
+    : (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
 
   // AGT-08 (آدم): Live YouTube Suggest + Competitor Tags Research
   const seo = await researchLiveTagsAndHashtags(env, {
     topicAr: effectiveTopic,
     channel: chRow,
     dialect: chosenDialect,
-    format,
+    format: chosenFormat,
   });
 
   const c1 = characters[0] || { id: 'host', name_ar: 'زوزو', locked_voice: 'Aoede', locked_appearance_en: 'calico cat', pixabay_search_hint: 'calico cat home' };
@@ -71,7 +159,8 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       : 'اكتب نوع مشروعك في تعليق وهنقولك إزاي ترتب ردودك أوتوماتيك! 👇',
     description_ar: `${effectiveTopic}\n\nاشترك في قناة ${chRow.name} عشان تشوف مغامرات زوزو وسمبو وبندق وتوتة كل يوم!\n\n${seo.youtube_hashtags.join(' ')}`,
     script: {
-      pacing_target_sec: format === 'short' ? 25 : 300,
+      pacing_target_sec: chosenFormat === 'short' ? 32 : 300,
+      scene_theme: chosenSceneTheme,
       color_grade: 'warm_cairo_cinema',
       transition_style: 'smoothleft',
       accent_hex: '#fde047',
@@ -88,8 +177,8 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
           accent_word: 'الفجر',
           sfx: 'whoosh',
           voiceover: chosenDialect === 'gulf'
-            ? 'الساعة ثلاث الفجر… يا بندق افتح الثلاجة بسرعة قبل لا تصحى زوزو!'
-            : 'الساعة تلاتة الفجر… يا بندق افتح التلاجة بسرعة قبل ما زوزو تصحى!',
+            ? 'الساعة ثلاث الفجر… افتح الثلاجة قبل تصحى زوزو!'
+            : 'الساعة تلاتة الفجر… افتح التلاجة قبل زوزو ما تصحى!',
         },
         {
           character_id: c3.id,
@@ -103,8 +192,8 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
           accent_word: 'التونة',
           sfx: 'pop',
           voiceover: chosenDialect === 'gulf'
-            ? 'والله ريحة التونة تجنن… بس لحظة، ليش لمبة الكاميرا شغالة؟!'
-            : 'يا نهار أبيض على ريحة التونة… بس ثواني، هي لمبة الكاميرا منورة ليه؟!',
+            ? 'ريحة التونة تجنن… بس ليش الكاميرا شغالة؟!'
+            : 'ريحة التونة تجنن… بس لمبة الكاميرا منورة ليه؟!',
         },
         {
           character_id: c1.id,
@@ -118,23 +207,23 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
           accent_word: 'ممسوكين',
           sfx: 'record_scratch',
           voiceover: chosenDialect === 'gulf'
-            ? 'أهلاً بالحرامية! الكاميرا سجّلت كل شي… والتونة هذي صارت حقي لحالي!'
-            : 'أهلاً بالحرامية! الكاميرا صوّرت كل حاجة… والتونة دي بقت بتاعتي لوحدي!',
+            ? 'قفشتكم صوت وصورة! التونة هذي صارت حقي لحالي!'
+            : 'قفشتكم صوت وصورة! التونة دي بقت بتاعتي لوحدي!',
         },
         {
           character_id: c4.id,
           character: c4.name_ar,
           locked_voice: c4.locked_voice,
           locked_appearance_en: c4.locked_appearance_en,
-          video_query: c4.pixabay_search_hint || 'white fluffy cat funny',
+          video_query: c4.pixabay_search_hint || 'siamese cat blue eyes home',
           visual_mode: 'luxury_outro',
           micro_ui_top: `${chRow.name} • ${chRow.handle}`,
           micro_ui_text: 'اشترك لسه الفضايح كتير!',
           accent_word: 'فضايح',
           sfx: 'pop',
           voiceover: chosenDialect === 'gulf'
-            ? 'وسمبو خان بندق وهرب! اشتركوا عشان تشوفون وش بيصير الفجر الجاي!'
-            : 'وسمبو باع بندق وهرب! اشتركوا عشان تشوفوا إيه اللي هيحصل الفجر الجاي!',
+            ? 'سمبو خان بندق وهرب! اشتركوا للفضيحة الجاية!'
+            : 'سمبو باع بندق وهرب! اشتركوا للفضيحة الجاية!',
         },
       ],
     },
@@ -145,29 +234,33 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       `- id="${c.id}" | الاسم="${c.name_ar}" | الصوت الثابت="${c.locked_voice}" | الشكل الثابت="${c.locked_appearance_en}" | البحث="${c.pixabay_search_hint}" | الدور="${c.role_ar}"`
     ).join('\n');
 
-    const prompt = `أنت فريق الإنتاج الإبداعي في CreatorOS (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
+    const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
+لديكم تفويض كامل لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون انتظار موافقة.
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bibleSpec}
 
-الموضوع المطلوب: ${effectiveTopic}
-النوع: ${format === 'short' ? 'YouTube Short / TikTok سريع جداً (22–28 ثانية — 4 مشاهد فقط، كل مشهد 8–12 كلمة سريعة!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
-اللهجة المطلوبة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
+الموضوع المعتمد من مجلس الخبراء: ${effectiveTopic}
+الديكور المختار للتحريك البرمجي (scene_theme): ${chosenSceneTheme} (واحد فقط من: zozo_podcast | cctv_3am | shark_tank | home_pov)
+النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 28–38 ثانية فقط — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 80%!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
+اللهجة المعتمدة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
+عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
 
-قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 90%):
+قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 80%):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
 2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/الخيانة الكوميدية، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
-3. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، واكتب video_query إنجليزي دقيق 3–4 كلمات يناسب شكل الشخصية الحقيقية (مثلاً "calico cat funny home" لزوزو و"black cat eyes night" لسمبو).
+3. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
 4. أرجع JSON صالح فقط:
 {
-  "title_ar": "عنوان فضولي مشدود أقل من 75 حرف",
+  "title_ar": "عنوان فضولي مشدود وجديد تماماً أقل من 72 حرف",
   "hook_ar": "جملة الهوك في أول 1.8 ثانية",
   "thumbnail_prompt_en": "Cinematic high-contrast 16:9 thumbnail matching canonical character appearance, zero text",
   "thumbnail_text_ar": "2-4 كلمات كبيرة مثيرة للفضول على الصورة المصغرة",
   "pinned_comment_ar": "أول تعليق كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
   "description_ar": "وصف قصير نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
   "script": {
-    "pacing_target_sec": ${format === 'short' ? 25 : 300},
+    "pacing_target_sec": ${chosenFormat === 'short' ? 32 : 300},
+    "scene_theme": "${chosenSceneTheme}",
     "color_grade": "warm_cairo_cinema",
     "transition_style": "smoothleft",
     "accent_hex": "#fde047",
@@ -179,7 +272,7 @@ ${bibleSpec}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.6, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.62, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length === 4) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
@@ -193,16 +286,35 @@ ${bibleSpec}
           s.locked_appearance_en = canonical.locked_appearance_en;
         }
       }
+      if (!ALLOWED_SCENE_THEMES.has(String(parsed.script.scene_theme || ''))) {
+        parsed.script.scene_theme = chosenSceneTheme;
+      }
       episodeData = parsed;
     }
   }
 
-  // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization Audit
-  const yppReport = runYppMonetizationAudit({
+  // AGT-07 (هاجر): Pre-Upload 100-Point YPP Monetization Audit + Autonomous Self-Healing Loop!
+  let yppReport = runYppMonetizationAudit({
     channel: chRow,
-    episode: { ...episodeData, format, seo },
+    episode: { ...episodeData, format: chosenFormat, seo },
     recentTitles,
   });
+  let autoHealed = false;
+  let healNote = null;
+  if (!yppReport.can_auto_publish) {
+    const healed = await selfHealEpisodeForYpp(env, {
+      channel: chRow,
+      episodeData,
+      format: chosenFormat,
+      seo,
+      recentTitles,
+      yppReport,
+    });
+    episodeData = healed.episodeData;
+    yppReport = healed.yppReport;
+    autoHealed = healed.autoHealed;
+    healNote = healed.healNote;
+  }
 
   const epId = uid('EP');
   const publishStatus = yppReport.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
@@ -213,15 +325,18 @@ ${bibleSpec}
       created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
-    epId, channelId, effectiveMeetingId || '', format, chosenDialect,
+    epId, channelId, effectiveMeetingId || '', chosenFormat, chosenDialect,
     episodeData.title_ar, episodeData.hook_ar, episodeData.description_ar,
     JSON.stringify({
       ...episodeData.script,
+      scene_theme: episodeData.script?.scene_theme || chosenSceneTheme,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
       pinned_comment_ar: episodeData.pinned_comment_ar,
+      auto_healed: autoHealed,
+      heal_note: healNote,
     }),
-    JSON.stringify(seo), yppReport.score, yppReport.verdict, JSON.stringify(yppReport),
+    JSON.stringify(seo), yppReport.score, yppReport.verdict, JSON.stringify({ ...yppReport, auto_healed: autoHealed, heal_note: healNote }),
     publishStatus, cairo.iso, cairo.iso
   ).run();
 
@@ -229,16 +344,62 @@ ${bibleSpec}
     id: epId,
     channel_id: channelId,
     meeting_id: effectiveMeetingId || '',
-    format,
+    format: chosenFormat,
     dialect: chosenDialect,
     ...episodeData,
     seo,
     ypp_score: yppReport.score,
     ypp_verdict: yppReport.verdict,
     ypp_report: yppReport,
+    auto_healed: autoHealed,
+    heal_note: healNote,
     publish_status: publishStatus,
     created_at: cairo.iso,
   };
+}
+
+export async function rescueSingleEpisodeCtr(env, row) {
+  const now = cairoNow().iso;
+  let rescue = {
+    recommended_title_ar: `${truncateOnWordBoundary(row.title_ar, 48)} 😱 (شوف النهاية!)`,
+    alt_titles_ar: [
+      `مستحيل اللي حصل في ${truncateOnWordBoundary(row.title_ar, 34)} 😂`,
+      `كاميرا البيت فضحتهم كلهم في ثانية! 🐱🔥`,
+    ],
+    thumbnail_hook_ar: 'الخيانة في الآخر! 😱',
+    reason_ar: 'إضافة فجوة فضول (Curiosity Gap) لرفع الـ CTR من 2.3% إلى 7%+.',
+  };
+  if (env?.GEMINI_API_KEY) {
+    const g = await callGeminiCreator(
+      env,
+      `أنت سلمى (محللة CTR) وهاجر (YPP) في P2Media. عنوان الحلقة الحالي: «${row.title_ar}» والـ CTR منخفض (${row.ctr_percent}%). عندكم تفويض كامل لتحسين العنوان فوراً بدون Clickbait كاذب + عنوانين بديلين + نص Thumbnail قصير (2–4 كلمات). أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"...","reason_ar":"..."}`,
+      { maxTokens: 450, temperature: 0.65, jsonMode: true }
+    );
+    const p = extractJsonSafe(g?.text);
+    if (p?.recommended_title_ar) rescue = p;
+  }
+  await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ?')
+    .bind(rescue.recommended_title_ar, now, row.id).run();
+  return rescue;
+}
+
+export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thresholdCtr = 4.5, maxRescues = 2 } = {}) {
+  const db = env?.DB;
+  await ensureCreatorTables(db);
+  const ch = await db.prepare('SELECT ctr_percent FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  const channelCtrLow = Number(ch?.ctr_percent ?? 0) < thresholdCtr;
+  const rows = (await db.prepare(
+    `SELECT * FROM creator_episodes
+     WHERE channel_id = ? AND ctr_rescue_count < ? AND (ctr_percent < ? OR (? = 1 AND ctr_percent = 0))
+     ORDER BY created_at DESC LIMIT 2`
+  ).bind(channelId, maxRescues, thresholdCtr, channelCtrLow ? 1 : 0).all().catch(() => ({ results: [] }))).results || [];
+
+  const rescued = [];
+  for (const row of rows) {
+    const res = await rescueSingleEpisodeCtr(env, row);
+    rescued.push({ episode_id: row.id, old_title: row.title_ar, new_title: res.recommended_title_ar, reason: res.reason_ar });
+  }
+  return { channel_id: channelId, threshold_ctr: thresholdCtr, rescued_count: rescued.length, rescued };
 }
 
 export async function onRequest({ request, env }) {
@@ -251,11 +412,25 @@ export async function onRequest({ request, env }) {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
     if (url.searchParams.get('next_for_studio') === 'true') {
       let row = await env.DB.prepare(
-        "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at DESC LIMIT 1"
+        "SELECT * FROM creator_episodes WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at ASC LIMIT 1"
       ).bind(channelId).first().catch(() => null);
       if (!row) {
-        const fresh = await generateEpisodeWithAgents(env, { channelId, format: url.searchParams.get('format') || 'short' });
-        return jsonResponse(200, { episode: fresh, generated_on_demand: true });
+        // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
+        const today = cairoNow().date;
+        const todayMtg = await env.DB.prepare(
+          'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1'
+        ).bind(channelId, today).first().catch(() => null);
+        const mtgId = todayMtg?.id || (await conveneChannelExecutiveMeeting(env, {
+          channelId,
+          meetingSlot: 'studio_autonomous_council',
+          notifyTelegram: false,
+        })).id;
+        const fresh = await generateEpisodeWithAgents(env, {
+          channelId,
+          format: url.searchParams.get('format') || '',
+          meetingId: mtgId,
+        });
+        return jsonResponse(200, { episode: fresh, generated_on_demand: true, autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY' });
       }
       return jsonResponse(200, {
         episode: {
@@ -287,8 +462,10 @@ export async function onRequest({ request, env }) {
     const ep = await generateEpisodeWithAgents(env, {
       channelId: String(body.channel_id || 'zozo_crew'),
       topic: String(body.topic || ''),
-      format: String(body.format || 'short'),
+      format: String(body.format || ''),
       dialect: String(body.dialect || ''),
+      sceneTheme: String(body.scene_theme || ''),
+      slot: String(body.slot || 'primary'),
       meetingId: String(body.meeting_id || ''),
     });
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
@@ -319,27 +496,18 @@ export async function onRequest({ request, env }) {
     const epId = String(body.episode_id || '');
     const row = await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ?').bind(epId).first();
     if (!row) return jsonResponse(404, { detail: 'Episode not found' });
-    let rescue = {
-      recommended_title_ar: `${row.title_ar.slice(0, 48)} 😱 (شوف النهاية!)`,
-      alt_titles_ar: [
-        `مستحيل اللي حصل في ${row.title_ar.slice(0, 35)} 😂`,
-        `كاميرا البيت فضحتهم كلهم في ثانية! 🐱🔥`,
-      ],
-      thumbnail_hook_ar: 'الخيانة في الآخر! 😱',
-      reason_ar: 'إضافة فجوة فضول (Curiosity Gap) لرفع الـ CTR من 2.3% إلى 7%+.',
-    };
-    if (env?.GEMINI_API_KEY) {
-      const g = await callGeminiCreator(
-        env,
-        `أنت سلمى (محللة CTR) وهاجر (YPP) في CreatorOS. عنوان الحلقة الحالي: «${row.title_ar}» والـ CTR منخفض (${row.ctr_percent}%). اقترح عنواناً جديداً قوياً بالعامية المصرية/الخليجية بدون Clickbait كاذب + عنوانين بديلين + نص Thumbnail قصير (2–4 كلمات). أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"...","reason_ar":"..."}`,
-        { maxTokens: 450, temperature: 0.65, jsonMode: true }
-      );
-      const p = extractJsonSafe(g?.text);
-      if (p?.recommended_title_ar) rescue = p;
-    }
-    await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ?')
-      .bind(rescue.recommended_title_ar, now, epId).run();
+    const rescue = await rescueSingleEpisodeCtr(env, row);
     return jsonResponse(200, { status: 'ctr_rescued', episode_id: epId, rescue });
+  }
+
+  if (action === 'auto_optimize_ctr') {
+    const channelId = String(body.channel_id || 'zozo_crew');
+    const sweep = await runAutonomousCtrSweep(env, {
+      channelId,
+      thresholdCtr: Number(body.threshold_ctr || 4.5),
+      maxRescues: Number(body.max_rescues || 2),
+    });
+    return jsonResponse(200, { status: 'autonomous_ctr_sweep_done', ...sweep });
   }
 
   if (action === 'mark_published') {

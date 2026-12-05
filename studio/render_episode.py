@@ -523,9 +523,12 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     # 2. Choose Visual Engine:
     #    - For fixed-character channels (@ZozoAndCrew): 100% 0-EGP Programmatic 30fps Audio-Reactive Character Animation
     #      starring ONLY the 4 locked canonical cat portraits inside reusable signature sets (ZERO random Pixabay cats!)
-    #    - For general/B2B channels (e.g. P2TECH): Pixabay 4K + Gemini Vision Casting
+    #    - Honor Yara's (AGT-05) explicit scene_theme decision from the 10-Agent Council first!
+    explicit_theme = str(script.get("scene_theme") or "").strip()
     title_blob = f"{episode.get('title_ar', '')} {episode.get('hook_ar', '')}"
-    if any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
+    if explicit_theme in ("zozo_podcast", "cctv_3am", "shark_tank", "home_pov"):
+        v_theme = explicit_theme
+    elif any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
         v_theme = "cctv_3am"
     elif any(k in title_blob for k in ("شارك تانك", "محاكمة", "كرسي الاعتراف", "مشروع")):
         v_theme = "shark_tank"
@@ -806,17 +809,22 @@ def main() -> int:
     print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
     print("[TIKTOK]", json.dumps(tk_res, ensure_ascii=False))
 
-    # Sync published receipt back to CreatorOS D1
+    # Sync rendered/published receipt back to CreatorOS D1 so the studio queue ALWAYS advances autonomously!
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
-    if base and episode.get("id") and episode.get("id") != "EP-LOCAL" and yt_res.get("video_id"):
+    if base and episode.get("id") and episode.get("id") != "EP-LOCAL":
+        final_status = (
+            yt_res.get("status")
+            if yt_res.get("video_id")
+            else ("published_tiktok_only" if tk_res.get("publish_id") else "rendered_artifact_ready")
+        )
         try:
             req = urllib.request.Request(
                 f"{base}/api/episodes",
                 data=json.dumps({
                     "action": "mark_published",
                     "episode_id": episode["id"],
-                    "publish_status": yt_res.get("status"),
+                    "publish_status": final_status,
                     "youtube_video_id": yt_res.get("video_id"),
                     "youtube_url": yt_res.get("youtube_url"),
                     "tiktok_publish_id": tk_res.get("publish_id"),
@@ -825,6 +833,7 @@ def main() -> int:
                 method="POST",
             )
             urllib.request.urlopen(req, timeout=20).read()
+            print(f"[D1 SYNC] episode={episode['id']} -> publish_status={final_status}")
         except Exception as e:
             print(f"[WARN] Could not sync receipt to D1: {e}")
 

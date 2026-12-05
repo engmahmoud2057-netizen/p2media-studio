@@ -45,34 +45,58 @@ async function syncYouTubeChannelStats(env, channelId, ytChannelId) {
 
 export async function runCreatorTick(env) {
   const c = getCairoNow();
-  const results = { cairo: c, actions: [] };
+  const results = { cairo: c, mode: 'FULL_EXECUTIVE_AUTONOMY', actions: [] };
 
-  // 09:00 Cairo -> Morning 10-Agent Meeting + Generate 2 YPP-audited Shorts + Tarek Morning Plan on Telegram
+  // 09:00 Cairo -> Autonomous 10-Agent Council decides format/dialect/theme -> generates BOTH primary & secondary YPP-healed episodes + CTR sweep!
   if (c.hour === 9 && c.minute < 30) {
     const mtg = await callPagesApi(env, '/api/meeting', {
       channel_id: 'zozo_crew',
-      meeting_slot: '09:00_morning_council',
+      meeting_slot: '09:00_autonomous_council',
       notify_telegram: true,
     });
     const ep1 = await callPagesApi(env, '/api/episodes', {
       action: 'generate',
       channel_id: 'zozo_crew',
-      format: 'short',
-      dialect: 'gulf',
+      slot: 'primary',
       meeting_id: mtg?.id || '',
     });
-    results.actions.push({ slot: '09:00_morning', meeting_id: mtg?.id, episode_id: ep1?.episode?.id });
+    const ep2 = await callPagesApi(env, '/api/episodes', {
+      action: 'generate',
+      channel_id: 'zozo_crew',
+      slot: 'secondary',
+      meeting_id: mtg?.id || '',
+    });
+    const ctrSweep = await callPagesApi(env, '/api/episodes', {
+      action: 'auto_optimize_ctr',
+      channel_id: 'zozo_crew',
+    });
+    results.actions.push({
+      slot: '09:00_morning_autonomous',
+      meeting_id: mtg?.id,
+      episode_1_id: ep1?.episode?.id,
+      episode_2_id: ep2?.episode?.id,
+      ctr_rescued: ctrSweep?.rescued_count ?? 0,
+    });
   }
 
-  // 21:00 Cairo -> Live YouTube Stats Sync + Tarek Nightly Human Report on Telegram
+  // 21:00 Cairo -> Live YouTube Stats Sync + Autonomous CTR Rescue Sweep + Tarek Executive Nightly Report (Zero Approval Needed)
   if (c.hour === 21 && c.minute < 30) {
     const synced = await syncYouTubeChannelStats(env, 'zozo_crew', 'UCVoin1SjeWKxNMf4RGuq7PA');
+    const ctrSweep = await callPagesApi(env, '/api/episodes', {
+      action: 'auto_optimize_ctr',
+      channel_id: 'zozo_crew',
+    });
     const nightly = await callPagesApi(env, '/api/telegram', {
       channel_id: 'zozo_crew',
-      message: 'ابعتلي ملخص إحصائيات النهاردة وإيه اللي محتاجين نركز عليه بكرة عشان نوصل لأول 1,000 مشترك ونفعّل الأرباح',
+      message: 'ابعت التقرير التنفيذي الليلي بالأرقام الحقيقية وقرارات الفريق المستقلة اللي اتنفذت النهاردة وهتتنفذ بكرة بدون انتظار موافقات',
       send_telegram: true,
     });
-    results.actions.push({ slot: '21:00_nightly', synced, tarek_replied: Boolean(nightly?.reply_ar) });
+    results.actions.push({
+      slot: '21:00_nightly_autonomous',
+      synced,
+      ctr_rescued: ctrSweep?.rescued_count ?? 0,
+      tarek_replied: Boolean(nightly?.reply_ar),
+    });
   }
 
   return results;

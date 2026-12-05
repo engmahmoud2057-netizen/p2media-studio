@@ -10,7 +10,7 @@ import {
   uid,
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
-import { generateEpisodeWithAgents } from './episodes.js';
+import { generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
 
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
@@ -41,16 +41,26 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let actionSummary = '';
 
   // Direct Founder command detection -> execute real backend action BEFORE replying!
-  if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
+  if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
+    const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'autonomous_executive_cycle', notifyTelegram: false });
+    const ep1 = await generateEpisodeWithAgents(env, { channelId, slot: 'primary', meetingId: mtg.id });
+    const ctrSweep = await runAutonomousCtrSweep(env, { channelId });
+    executedAction = `autonomous_cycle:${mtg.id}:${ep1.id}`;
+    actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: عقدنا المجلس (${mtg.id})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
+  } else if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
-    actionSummary = `عقدنا اجتماع الفريق (${mtg.id}) وقررنا الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
+    actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
   } else if (/اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن/.test(lower)) {
-    const dialect = /خليجي|بساس|السعود/.test(lower) ? 'gulf' : 'egyptian';
+    const dialect = /خليجي|بساس|السعود/.test(lower) ? 'gulf' : /مصري/.test(lower) ? 'egyptian' : '';
     const format = /طويل|بودكاست/.test(lower) ? 'long' : 'short';
     const ep = await generateEpisodeWithAgents(env, { channelId, topic: userText, format, dialect });
     executedAction = `episode:${ep.id}`;
-    actionSummary = `جهزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+    actionSummary = `اعتمدنا وجهّزنا الحلقة (${ep.id}): "${ep.title_ar}" | تقييم أرباح YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}) | تاجات يوتيوب حية: ${(ep.seo?.youtube_tags || []).slice(0, 5).join('، ')}.`;
+  } else if (/حسن العناوين|ctr|انقذ|إنقاذ/.test(lower)) {
+    const sweep = await runAutonomousCtrSweep(env, { channelId });
+    executedAction = `ctr_sweep:${sweep.rescued_count}`;
+    actionSummary = `سلمى (AGT-03) راجعت العناوين ذات النقر الضعيف وحسّنت ${sweep.rescued_count} عنوان أوتوماتيكياً.`;
   }
 
   const [latestMtg, recentEps, history] = await Promise.all([
@@ -64,14 +74,18 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const charsList = (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ');
 
   let reply = actionSummary
-    ? `تمام يا محمود، على طول! 👌 ${actionSummary}\nتحب أعدّل حاجة في الهوك ولا نرفعها أوتوماتيك على يوتيوب وتيك توك؟`
-    : `أهلاً يا محمود! 👋 أنا متابع قناة «${ch.name}» لحظة بلحظة — حالياً عندنا ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم (CTR ${ch.ctr_percent}%، احتفاظ ${ch.avg_pct_viewed}%). قولّي تحب نعمل حلقة جديدة عن إيه النهاردة ولا أجيبلك خطة الفريق؟`;
+    ? `تمام يا محمود، خلاص اعتمدنا ونفّذنا فوراً! 👌 ${actionSummary} — الفريق مكمل رندر ونشر أوتوماتيك حسب مصلحة القناة.`
+    : `أهلاً يا محمود! 👋 أنا والفريق ماسكين قناة «${ch.name}» بالكامل — حالياً ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم (CTR ${ch.ctr_percent}%، احتفاظ ${ch.avg_pct_viewed}%). قرارنا التنفيذي شغال دلوقتي على تنويع الديكورات وتقصير الـ Shorts لـ 30 ثانية لرفع الاحتفاظ والوصول لأول 1,000 مشترك بدون ما نعطّلك بموافقات.`;
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت «طارق» (AGT-10)، مدير قناة «${ch.name}» (${ch.handle}) البشري المقرب من محمود (صاحب القناة).
+    const prompt = `أنت «طارق» (AGT-10)، المدير التنفيذي البشري لقناة «${ch.name}» (${ch.handle}) ومعاك فريق من 10 خبراء مستقلين في P2Media.
+تفويض محمود الصريح لك وللفريق:
+- أنت وفريقك عندكم **استقلالية تنفيذية كاملة 100%** لاتخاذ قرارات القناة (الفكرة، اللهجة، الديكور، وقت النشر، تحسين الـ CTR، وإصلاح أي مشكلة YPP) بناءً على مصلحة القناة وحدها!
+- **قاعدة ذهبية صارمة:** ممنوع تماماً تسأل محمود «إيه رأيك؟» أو «تحب ننفذ؟» أو «نستنى موافقتك؟»! أنتم الخبراء — خدوا القرار الصح، نفّذوه أو اذكروا إنكم اعتمدتوه فعلاً وقولوله **ليه** بالأرقام، بس كشريك تنفيذي بيطمنه على الشغل!
+- لو محمود أدى أمر استثنائي مباشر نفّذه فوراً، غير كده بلّغه بقرار الفريق الحاسم والنتائج.
+
 شخصيتك في الكلام:
-- بتتكلم بالعامية المصرية الطبيعية الدافية جداً كأنك شريك ومخرج شاطر ماسك القناة فعلاً وبتكلمه على واتساب/تليجرام.
-- ممنوع تماماً الكلام الرسمي الممل أو القوائم الطويلة المكررة أو أي نبرة روبوت! خليك ذكي، صريح، عملي، ومختصر (3 إلى 5 سطور طبيعية بالكتير).
+- عامية مصرية طبيعية ذكية وواثقة كأنك مدير تنفيذي ومخرج شاطر بتكلمه على تليجرام — ممنوع الكلام الرسمي الممل أو نبرة الروبوت! (3 إلى 5 سطور طبيعية بالكتير).
 - ممنوع تختلق أرقام مشاهدات أو مشتركين غير الحقيقية المذكورة هنا!
 
 أرقام القناة الحقيقية الآن:
@@ -79,14 +93,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 - CTR الفيديوهات الطويلة: ${ch.ctr_percent}% | متوسط الاحتفاظ للـ Shorts: ${ch.avg_pct_viewed}% | حالة الربح YPP: ${ch.ypp_status}
 - الشخصيات الثابتة وأصواتها المرجعية: ${charsList}
 - أحدث حلقات في الاستوديو:\n${epsList}
-- آخر اجتماع للفريق: ${latestMtg ? JSON.parse(latestMtg.decision_json || '{}').meeting_summary_ar : 'لسه معقدناش اجتماع النهاردة'}
-${actionSummary ? `- إجراء نفذته حالا بناءً على كلام محمود: ${actionSummary}` : ''}
+- آخر قرار تنفيذي للفريق: ${latestMtg ? JSON.parse(latestMtg.decision_json || '{}').meeting_summary_ar : 'جاري جدولة اجتماع الصبح'}
+${actionSummary ? `- إجراء تنفيذي تم بالفعل الآن: ${actionSummary}` : ''}
 
 آخر المحادثة بينكم:
 ${chatContext}
 
-ردّ على رسالة محمود الأخيرة («${userText}») برد بشري صادق ومفيد وقوله الخطوة الجاية المقترحة.`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 550, temperature: 0.72 });
+ردّ على رسالة محمود الأخيرة («${userText}») كمدير تنفيذي خبير واثق بيطمنه على القرار اللي اتاخد لصالح القناة بدون طلب موافقات.`;
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 550, temperature: 0.68 });
     if (g?.text) reply = g.text;
   }
 
