@@ -177,7 +177,8 @@ def fallback_zozo_episode(dialect: str = "gulf") -> dict[str, Any]:
 def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
     """AGT-06 (فارس): Synthesizes EACH scene strictly with that character's LOCKED Gemini Human Voice!"""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    clean_text = re.sub(r"\s+", " ", str(text or "")).strip()
+    clean_text = re.sub(rf"^\s*(?:{re.escape(character_ar)}|زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*", "", str(text or "")).strip()
+    clean_text = re.sub(r"\s+", " ", clean_text).strip()
     if api_key and clean_text:
         # CRITICAL: gemini-3.8-flash-tts speaks contents verbatim — NEVER prepend Arabic/English prompt instructions!
         for model in ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]:

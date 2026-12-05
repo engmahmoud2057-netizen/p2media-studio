@@ -713,6 +713,8 @@ def render_animated_zozo_scene(
         puppet = resolve_puppet_image(theme, character_id)
         if puppet is not None and puppet.parent.name == "cctv_3am":
             custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
+        elif puppet is not None and puppet.parent.name == "zozo_podcast":
+            custom_lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
         elif puppet is not None and theme != "zozo_podcast":
             lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
             shutil.copyfile(puppet, lm_tmp)
