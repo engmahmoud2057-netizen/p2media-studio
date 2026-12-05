@@ -58,12 +58,14 @@ export async function runCreatorTick(env) {
       action: 'generate',
       channel_id: 'zozo_crew',
       slot: 'primary',
+      dialect: 'egyptian',
       meeting_id: mtg?.id || '',
     });
     const ep2 = await callPagesApi(env, '/api/episodes', {
       action: 'generate',
       channel_id: 'zozo_crew',
       slot: 'secondary',
+      dialect: 'egyptian',
       meeting_id: mtg?.id || '',
     });
     const ctrSweep = await callPagesApi(env, '/api/episodes', {

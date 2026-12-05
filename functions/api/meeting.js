@@ -66,7 +66,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     ],
     today_primary_slot: {
       format: 'short',
-      dialect: chRow.id === 'zozo_crew' ? 'gulf' : 'egyptian',
+      dialect: 'egyptian',
       scene_theme: chRow.id === 'zozo_crew' ? 'cctv_3am' : 'home_pov',
       target_duration_sec: 32,
       topic_ar: chRow.id === 'zozo_crew'
@@ -107,6 +107,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 تفويضك التنفيذي الكامل:
 - لديكم تفويض كامل 100% وحرية إبداعية مطلقة (بدون أي قيود على قوالب ثابتة!) لابتكار **أي فكرة أو عالم جديد تماماً** يناسب «عائلة زوزو» (بودكاست، كاميرا 3 الفجر، شارك تانك، نشرة أخبار عاجلة للقطط، تحقيق بوليسي مين كسر الفازة، عيادة بيطرية، شيف مطبخ، محكمة، إنترفيو شغل، مصيف، أو أي ترند عربي جديد!) لمصلحة نمو القناة وتفعيل الأرباح YPP — بدون طلب أي موافقة من صاحب القناة!
 - لكل حلقة، اختاروا أيضاً مرجع التحريك والكاميرا (motion_reference_style) المناسب من: "podcast_hard_cut" | "cctv_night_scan" | "news_breaking_push" | "comedy_punch_zoom" | "dramatic_court_tilt" | "handheld_vlog_sway"، واضبطوا مدة الـ Shorts على 18–32 ثانية لرفع الاحتفاظ فوق 85%.
+- قاعدة الهوية اللغوية الحاسمة: التزموا بـ «عامية مصرية كوميدية صافية (egyptian)» في 100% من الحلقات عشان نبني جمهور واحد متماسك لخوارزمية يوتيوب بدون تشتيت المشاهدين (ممنوع اختيار gulf إلا لو صاحب القناة طلب ده بالاسم!).
 
 بيانات القناة الحقيقية الآن:
 - النيتش: ${chRow.niche_ar}
@@ -129,11 +130,11 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   "autonomous_actions": ["قرار تنفيذي 1 تم اعتماده", "قرار تنفيذي 2 تم اعتماده"],
   "outlier_ideas": [
     {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "breaking_news", "motion_reference_style": "news_breaking_push", "target_duration_sec": 24, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "short", "dialect": "gulf", "scene_theme": "police_interrogation", "motion_reference_style": "dramatic_court_tilt", "target_duration_sec": 26, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "police_interrogation", "motion_reference_style": "dramatic_court_tilt", "target_duration_sec": 26, "why_viral_ar": "..."},
     {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "motion_reference_style": "podcast_hard_cut", "target_duration_sec": 300, "why_viral_ar": "..."}
   ],
   "today_primary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "gulf", "scene_theme": "...", "motion_reference_style": "cctv_night_scan", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "cctv_night_scan", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 1500, temperature: 0.55, jsonMode: true });

@@ -21,13 +21,13 @@ on:
           - short
           - long
       dialect:
-        description: 'اللهجة (gulf / egyptian)'
+        description: 'اللهجة (egyptian / gulf)'
         required: false
-        default: 'gulf'
+        default: 'egyptian'
         type: choice
         options:
-          - gulf
           - egyptian
+          - gulf
       episode_id:
         description: 'معرف حلقة محددة للرندر المتوازي (اختياري — اتركه فارغ للاختيار التلقائي)'
         required: false
@@ -80,7 +80,7 @@ jobs:
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
           EPISODE_FORMAT: ${{ github.event.inputs.format || 'short' }}
-          EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'gulf' }}
+          EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
           PUBLISH_YOUTUBE: ${{ github.event.inputs.publish_youtube == 'false' && 'false' || 'true' }}
         run: python studio/render_episode.py

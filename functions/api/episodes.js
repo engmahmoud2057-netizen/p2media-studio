@@ -191,7 +191,8 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة');
   }
   const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
-  const chosenDialect = String(dialect || councilSlot?.dialect || (chRow.id === 'zozo_crew' ? (slot === 'secondary' ? 'egyptian' : 'gulf') : 'egyptian')).toLowerCase();
+  // Strictly default to Egyptian Arabic unless caller explicitly requests another dialect (prevents audience clustering damage!)
+  const chosenDialect = String(dialect || 'egyptian').toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
   const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
   const defaultThemes = ['zozo_podcast', 'breaking_news', 'cctv_3am', 'shark_tank', 'police_interrogation', 'home_pov'];
   const chosenSceneTheme = rawTheme || (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
