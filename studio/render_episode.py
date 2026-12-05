@@ -32,8 +32,23 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
+CHARACTERS_DIR = ROOT / "studio" / "characters"
 OUT_DIR = Path(os.environ.get("CREATOR_OUT_DIR", str(ROOT / "studio" / "out")))
 CREATOR_UA = "CreatorOS-Autonomous-Studio/1.0"
+
+
+def get_character_ref_path(character_id: str) -> Path | None:
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "", str(character_id or "")).lower()
+    if not safe:
+        return None
+    p = CHARACTERS_DIR / f"{safe}.jpg"
+    return p if p.exists() else None
+
+
+def get_image_data_uri(path: Path | None) -> str:
+    if path and path.exists():
+        return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    return ""
 
 PIXABAY_BANNED_TAGS = {
     "angry", "scary", "horror", "weapon", "gun", "blood", "skull", "smoke",
@@ -143,8 +158,8 @@ def fallback_zozo_episode(dialect: str = "gulf") -> dict[str, Any]:
                 },
                 {
                     "character_id": "tota", "character": "توتة", "locked_voice": "Leda",
-                    "locked_appearance_en": "Fluffy white Persian cat",
-                    "video_query": "white fluffy cat cute", "visual_mode": "luxury_outro",
+                    "locked_appearance_en": "Seal-point Siamese cat with cream coat, dark brown mask and icy blue eyes",
+                    "video_query": "siamese cat blue eyes home", "visual_mode": "luxury_outro",
                     "micro_ui_top": "عائلة زوزو • @ZozoAndCrew", "micro_ui_text": "اشترك لسه الفضايح كتير!",
                     "accent_word": "فضايح",
                     "voiceover": "وسمبو خان بندق وهرب! اشتركوا عشان تشوفون وش بيصير الفجر الجاي!",
@@ -244,19 +259,38 @@ def yara_vision_cast_character_clip(
     sheet.save(buf, format="JPEG", quality=82)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
-    prompt = (
-        f"أنتِ يارا (المخرجة البصرية) وهاجر (حارسة جودة YPP).\n"
-        f"الشخصية الثابتة المطلوبة في مشهد {scene_idx + 1}: «{scene.get('character')}»\n"
-        f"الشكل المرجعي الثابت (لا يتغير!): {scene.get('locked_appearance_en')}\n"
-        f"حوار المشهد: «{scene.get('voiceover')}»\n"
-        f"قدامك {len(candidates)} لقطات مرقّمة:\n" + "\n".join(tag_lines) +
-        '\nاختاري الرقم الأنسب والأقرب تماماً للشكل المرجعي وحوار المشهد. أرجعي JSON فقط: {"best_index": 1, "reason_ar": "..."}'
-    )
+    ref_path = get_character_ref_path(str(scene.get("character_id") or ""))
+    vision_parts: list[dict[str, Any]] = []
+    if ref_path:
+        ref_b64 = base64.b64encode(ref_path.read_bytes()).decode("ascii")
+        prompt = (
+            f"أنتِ يارا (المخرجة البصرية) وهاجر (حارسة جودة YPP) لقناة «عائلة زوزو».\n"
+            f"الصورة الأولى هي الصورة المرجعية الحقيقية المقفولة لشخصية «{scene.get('character')}» ({scene.get('locked_appearance_en')}).\n"
+            f"الصورة الثانية فيها {len(candidates)} لقطات فيديو مرقّمة من 1 إلى {len(candidates)}:\n" + "\n".join(tag_lines) + "\n"
+            f"حوار المشهد: «{scene.get('voiceover')}»\n"
+            'اختاري الرقم الأقرب شكلاً ولوناً وسلالة للصورة المرجعية الأولى بالظبط وبجودة عالية. أرجعي JSON فقط: {"best_index": 1, "reason_ar": "..."}'
+        )
+        vision_parts = [
+            {"text": prompt},
+            {"inline_data": {"mime_type": "image/jpeg", "data": ref_b64}},
+            {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+        ]
+    else:
+        prompt = (
+            f"أنتِ يارا (المخرجة البصرية) وهاجر (حارسة جودة YPP).\n"
+            f"الشخصية الثابتة المطلوبة في مشهد {scene_idx + 1}: «{scene.get('character')}»\n"
+            f"الشكل المرجعي الثابت (لا يتغير!): {scene.get('locked_appearance_en')}\n"
+            f"حوار المشهد: «{scene.get('voiceover')}»\n"
+            f"قدامك {len(candidates)} لقطات مرقّمة:\n" + "\n".join(tag_lines) +
+            '\nاختاري الرقم الأنسب والأقرب تماماً للشكل المرجعي وحوار المشهد. أرجعي JSON فقط: {"best_index": 1, "reason_ar": "..."}'
+        )
+        vision_parts = [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]
+
     for m in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             body = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
+                "contents": [{"role": "user", "parts": vision_parts}],
                 "generationConfig": {"temperature": 0.15, "maxOutputTokens": 200, "responseMimeType": "application/json"},
             }
             req = urllib.request.Request(
@@ -357,6 +391,8 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
         parts = safe_chunk.split()
         caption_html = (" ".join(parts[:-1]) + f' <span class="acc">{parts[-1]}</span>') if len(parts) >= 2 else safe_chunk
 
+    char_uri = get_image_data_uri(get_character_ref_path(str(scene.get("character_id") or "")))
+    avatar_img = f'<img class="sp-img" src="{char_uri}"/>' if char_uri else "🐱"
     pill = ""
     if ui_txt:
         pill = f'<div class="pill"><div class="dot"></div><div><div class="ptop">{top_lbl}</div><div class="ptxt">{ui_txt}</div></div></div>'
@@ -367,14 +403,15 @@ def render_overlay_html(scene: dict[str, Any], chunk_text: str, accent_hex: str,
 *{{box-sizing:border-box;margin:0;padding:0;font-family:'Cairo','Noto Sans Arabic',sans-serif}}
 html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!important;color:#fff;direction:rtl}}
 .vig{{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,15,.46) 0%,transparent 22%,transparent 58%,rgba(5,8,15,.78) 100%)}}
-.speaker{{position:absolute;top:92px;right:68px;background:rgba(12,18,32,.72);border:1.5px solid rgba(250,204,21,.45);border-radius:999px;padding:10px 24px;font-size:28px;font-weight:900;color:#fde047}}
+.speaker{{position:absolute;top:88px;right:64px;background:rgba(12,18,32,.78);border:2px solid rgba(250,204,21,.6);border-radius:999px;padding:8px 22px 8px 10px;display:flex;align-items:center;gap:14px;font-size:28px;font-weight:900;color:#fde047;box-shadow:0 12px 32px rgba(0,0,0,.45)}}
+.sp-img{{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid #fde047}}
 .pill{{position:absolute;top:220px;left:76px;right:76px;background:rgba(12,18,32,.62);border:1.5px solid rgba(255,255,255,.22);border-radius:28px;padding:20px 28px;display:flex;align-items:center;gap:18px}}
 .dot{{width:16px;height:16px;border-radius:50%;background:#34d399;box-shadow:0 0 18px #34d399;flex-shrink:0}}
 .ptop{{font-size:22px;color:rgba(255,255,255,.72);font-weight:700}}.ptxt{{font-size:30px;font-weight:900}}
 .cap-zone{{position:absolute;left:84px;right:120px;bottom:{bottom_px}px;text-align:center}}
 .cap{{display:inline;font-size:62px;font-weight:900;line-height:1.42;color:#fff;text-shadow:0 4px 16px rgba(0,0,0,.95),0 10px 36px rgba(0,0,0,.8)}}
 .cap .acc{{color:{accent_hex};text-shadow:0 4px 18px rgba(0,0,0,.95)}}
-</style></head><body><div class="vig"></div><div class="speaker">🐱 {char_name}</div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
+</style></head><body><div class="vig"></div><div class="speaker">{avatar_img}<span>{char_name}</span></div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
 
 
 async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_list: list[list[dict[str, Any]]], accent_hex: str, is_vertical: bool, thumb_text: str, work: Path) -> tuple[list[list[Path]], Path]:
@@ -399,14 +436,16 @@ async def render_overlays_and_thumbnail(scenes: list[dict[str, Any]], chunks_lis
                 sp.append(out)
             all_pngs.append(sp)
 
-        # Render high-CTR 1280x720 YouTube Thumbnail
+        # Render high-CTR 1280x720 YouTube Thumbnail featuring real @ZozoAndCrew family portrait!
         tpg = await br.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
+        fam_uri = get_image_data_uri(CHARACTERS_DIR / "family_group.jpg")
+        fam_img = f'<img class="fam" src="{fam_uri}"/>' if fam_uri else ""
         t_html = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@900&display=swap" rel="stylesheet"/>
-<style>body{{width:1280px;height:720px;margin:0;display:grid;place-items:center;background:radial-gradient(circle at 30% 30%,#1e293b,#050810);font-family:'Cairo',sans-serif;color:#fff;text-align:center}}
-.box{{padding:48px 64px;border-radius:36px;border:4px solid #facc15;background:rgba(15,23,42,.88);box-shadow:0 30px 90px rgba(0,0,0,.7)}}
-h1{{font-size:96px;line-height:1.25;color:#fde047;text-shadow:0 8px 28px rgba(0,0,0,.9)}}p{{font-size:38px;margin-top:16px;color:#e2e8f0}}</style>
-</head><body><div class="box"><h1>{html_lib.escape(thumb_text or 'عائلة زوزو! 😱')}</h1><p>عائلة زوزو • @ZozoAndCrew</p></div></body></html>"""
+<style>body{{width:1280px;height:720px;margin:0;padding:42px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:36px;background:radial-gradient(circle at 25% 30%,#1e293b,#050810);font-family:'Cairo',sans-serif;color:#fff}}
+.fam{{width:460px;height:460px;border-radius:42px;object-fit:cover;border:6px solid #facc15;box-shadow:0 26px 80px rgba(0,0,0,.75);flex-shrink:0}}
+.txt{{flex:1;text-align:right}}h1{{font-size:86px;line-height:1.22;color:#fde047;text-shadow:0 8px 28px rgba(0,0,0,.95);margin:0}}p{{font-size:34px;margin-top:20px;color:#e2e8f0;font-weight:900}}</style>
+</head><body>{fam_img}<div class="txt"><h1>{html_lib.escape(thumb_text or 'عائلة زوزو! 😱')}</h1><p>عائلة زوزو • @ZozoAndCrew</p></div></body></html>"""
         await tpg.set_content(t_html, wait_until="domcontentloaded")
         await tpg.evaluate("document.fonts.ready")
         await tpg.screenshot(path=str(thumb_path), type="jpeg", quality=92)

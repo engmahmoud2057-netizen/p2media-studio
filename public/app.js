@@ -66,17 +66,22 @@ function renderAll(d) {
     ? 'اضبط Country = Egypt في YouTube Studio لتفعيل عداد الأرباح'
     : 'كل الحلقات تُفحص تلقائياً بحارس الأرباح هاجر (AGT-07)';
 
-  // Character Bible
+  // Character Bible with REAL extracted canonical portraits!
   const bible = ch.character_bible || {};
   $('bibleStyle').textContent = bible.master_style_ar || '';
   $('charactersList').innerHTML = (bible.characters || []).map((c) => `
     <div class="char-item">
-      <div class="char-head">
-        <strong>🐱 ${escapeHtml(c.name_ar)}</strong>
-        <span class="tag blue">🎙 ${escapeHtml(c.locked_voice)} (ثابت)</span>
+      <div class="char-row">
+        ${c.reference_image_url ? `<img class="char-avatar" src="${escapeHtml(c.reference_image_url)}" alt="${escapeHtml(c.name_ar)}" />` : ''}
+        <div class="char-body">
+          <div class="char-head">
+            <strong>${escapeHtml(c.name_ar)}</strong>
+            <span class="tag blue">🎙 ${escapeHtml(c.locked_voice)} (ثابت)</span>
+          </div>
+          <div class="char-desc">${escapeHtml(c.role_ar)}</div>
+          <div class="char-desc">🎨 مرجع الصورة مقفول: ${escapeHtml(c.locked_appearance_en.slice(0, 95))}</div>
+        </div>
       </div>
-      <div class="char-desc">${escapeHtml(c.role_ar)}</div>
-      <div class="char-desc">🎨 الشكل المرجعي: ${escapeHtml(c.locked_appearance_en)}</div>
     </div>
   `).join('');
 
