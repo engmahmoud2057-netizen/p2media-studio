@@ -116,7 +116,7 @@ export const DEFAULT_CHANNELS = [
     watch_hours_28d: 12.0,
     ctr_percent: 2.3,
     avg_pct_viewed: 47.0,
-    ypp_status: 'country_pending_then_grow_to_1000',
+    ypp_status: 'active_tracking_egypt_to_1000',
     auto_pilot_enabled: 1,
     character_bible: ZOZO_CANONICAL_CHARACTER_BIBLE,
   },
