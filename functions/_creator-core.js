@@ -27,55 +27,55 @@ export const ZOZO_CANONICAL_CHARACTER_BIBLE = {
   voice_locked: true,
   visual_locked: true,
   family_reference_url: '/characters/family_group.jpg',
-  master_style_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات عائلية ثابتة (مناسب للكبار 25-44 سنة، غير مخصص للأطفال Made for Kids، إيقاع سريع وحوار ساخر ذكي بالمصري أو الخليجي).',
-  master_visual_rule_en: 'Consistent recurring cat characters strictly matching their extracted canonical portraits from @ZozoAndCrew (Calico Zozo, Black Sambo, Orange-White Bondoq, Seal-Point Siamese Tota), warm cozy home/kitchen/podcast lighting, Safe Zone Arabic captions, zero watermarks.',
+  master_style_ar: 'كوميديا ودبلجة قطط ناطقة بشخصيات عائلية ثابتة (مناسب للكبار 25-44 سنة، غير مخصص للأطفال Made for Kids، إيقاع سريع وحوار مصري كوميدي ذكي 100%).',
+  master_visual_rule_en: 'Consistent recurring cat characters strictly matching their extracted canonical portraits from @ZozoAndCrew (Calico Zozo, Chubby Black Sambo, Orange-White Bondoq, Chic Seal-Point Siamese Tota), warm cozy home/kitchen/podcast lighting, Safe Zone Arabic captions, zero watermarks.',
   characters: [
     {
       id: 'zozo',
       name_ar: 'زوزو',
       name_en: 'Zozo',
-      role_ar: 'زعيمة البيت والعقل المدبّر (ساخرة، واثقة، ومبتعديش حاجة)',
-      locked_appearance_en: 'Calico tricolor shorthair cat with black patch over left eye/ear, orange tabby right cheek, white muzzle and chest, yellow-green eyes — exact canonical queen from @ZozoAndCrew',
+      role_ar: 'قطة كاليكو بتتعصب بسرعة وشرسة وعصبية، بس جواها دلع وحنية وبتحاول دايماً تداري حنيتها بالعصبية والزعيق',
+      locked_appearance_en: 'Calico tricolor shorthair cat with black patch over left eye/ear, orange tabby right cheek, white muzzle and chest, yellow-green eyes — exact canonical fierce-yet-soft queen from @ZozoAndCrew',
       pixabay_search_hint: 'calico cat face home cozy',
       locked_voice: 'Aoede',
-      voice_direction_ar: 'صوت أنثوي مصري/خليجي واثق وساخر وذكي وسريع الإيقاع — زعيمة البيت.',
-      catchphrase_ar: 'أنا صاحبة البيت ده واللي مش عاجبه يبات على السلم!',
+      voice_direction_ar: 'صوت أنثوي مصري حاد وسريع العصبية وشرس ظاهرياً، لكن بتبان فيه لحظات دلع وحنية بتحاول تداريها بسرعة.',
+      catchphrase_ar: 'إنتوا هتعصبوني ليه؟! (وبعدين بصوت واطي حنين: بس بردو كلتوا ولا لأ؟)',
       reference_image_url: '/characters/zozo.jpg',
     },
     {
       id: 'sambo',
       name_ar: 'سمبو',
       name_en: 'Sambo',
-      role_ar: 'الشقي بتاع خطط الساعة 3 الفجر (متهور، بيخون صحابه أول ما النور يتفتح!)',
-      locked_appearance_en: 'Sleek solid jet-black shorthair cat with wide bright yellow-green eyes — exact canonical 3 AM kitchen troublemaker from @ZozoAndCrew',
-      pixabay_search_hint: 'black cat funny wide eyes night',
+      role_ar: 'شخصية جبانة بس تخين ومتختخ على الفاضي — بيخاف من أقل حاجة ولزمته الثابتة دايماً: «أنا متختخ آه بس قلبي ضعيف»',
+      locked_appearance_en: 'Chubby chunky solid jet-black shorthair cat with wide scared bright yellow-green eyes — exact canonical chubby-coward Sambo from @ZozoAndCrew',
+      pixabay_search_hint: 'chubby black cat funny wide eyes home',
       locked_voice: 'Puck',
-      voice_direction_ar: 'صوت شبابي شقي ومتحمس وسريع — عامل فيها عبقري وبعدين بيتقفش.',
-      catchphrase_ar: 'الخطة مضمونة 100%… إلا لو راعي البيت صحي!',
+      voice_direction_ar: 'صوت مصري شبابي مهزوز وجبان ومرعوب رغم حجمه المتختخ — بيقول لزمته الشهيرة بعفوية مضحكة.',
+      catchphrase_ar: 'أنا متختخ آه… بس قلبي ضعيف!',
       reference_image_url: '/characters/sambo.jpg',
     },
     {
       id: 'bondoq',
       name_ar: 'بندق',
       name_en: 'Bondoq',
-      role_ar: 'نجم البودكاست والفيلسوف الكسلان اللي دايماً عايز راحة ودلع ومفاوضات مادية',
-      locked_appearance_en: 'Ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, warm orange striped ears, amber-green eyes — exact canonical podcast star from @ZozoAndCrew',
+      role_ar: 'عامل شخصيته قوية وجامد ومسيطر، بس قدام أي موقف صعب أو ضعيف بيقلب فجأة لشخصية ضعيفة ومضحكة جداً',
+      locked_appearance_en: 'Ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, warm orange striped ears, amber-green eyes — exact canonical tough-then-weak Bondoq from @ZozoAndCrew',
       pixabay_search_hint: 'orange white tabby cat home',
       locked_voice: 'Charon',
-      voice_direction_ar: 'صوت ذكوري هادي وعميق شوية وكسلان وساخر — بيتفلسف في كل حاجة.',
-      catchphrase_ar: 'هندفع كاش ولا تقسيط يا حاج؟!',
+      voice_direction_ar: 'صوت ذكوري مصري يبدأ عميق وعامل فيها جامد وزعيم، وفجأة ينكسر ويقلب صوت ضعيف وكيوت ومضحك وقت الجد.',
+      catchphrase_ar: 'أنا قد أي حاجة يا ابني… (فجأة بصوت واطي): بس الحقيني يا زوزو والنبي!',
       reference_image_url: '/characters/bondoq.jpg',
     },
     {
       id: 'tota',
       name_ar: 'توتة',
       name_en: 'Tota',
-      role_ar: 'القطة السيامي الديفا بعيونها الزرقاء الساحرة وزميلة كشف أسرار البيت',
-      locked_appearance_en: 'Seal-point Siamese cat with cream-beige coat, dark chocolate-brown face mask and ears, piercing icy blue eyes — exact canonical Siamese star from @ZozoAndCrew',
-      pixabay_search_hint: 'siamese cat blue eyes home',
+      role_ar: 'القطة السيامي الشيك الديفا الراقية بتاعة البرستيج والأناقة والذوق العالي وبتعلّق بشياكة وسخرية ناعمة على فوضى البيت',
+      locked_appearance_en: 'Elegant chic seal-point Siamese cat with cream-beige coat, dark chocolate-brown face mask and ears, piercing icy blue eyes — exact canonical stylish diva Tota from @ZozoAndCrew',
+      pixabay_search_hint: 'siamese cat blue eyes elegant home',
       locked_voice: 'Leda',
-      voice_direction_ar: 'صوت بنت درامي ولطيف ومليان استغراب وتفاصيل — بتحب الحكاوي والفضايح اللطيفة.',
-      catchphrase_ar: 'يا جماعة مش هتصدقوا اللي شفته في المطبخ امبارح!',
+      voice_direction_ar: 'صوت بنت مصري شيك وراقي ودلوع بنبرة ديفا مستغربة من همجية الباقيين.',
+      catchphrase_ar: 'إيه البيئة دي يا جماعة؟! برستيجي مش مستحمل!',
       reference_image_url: '/characters/tota.jpg',
     },
   ],
@@ -306,8 +306,9 @@ export async function ensureCreatorTables(db) {
       ch.auto_pilot_enabled, JSON.stringify(ch.character_bible), now
     ).run().catch(() => {});
   }
-  // Auto-upgrade legacy mixed dialect to unified Egyptian unless manually customized
-  await db.prepare("UPDATE creator_channels SET default_dialect = 'egyptian' WHERE id = 'zozo_crew' AND default_dialect = 'egyptian_gulf_mix'").run().catch(() => {});
+  // Auto-upgrade legacy mixed dialect & sync latest canonical Zozo Character Bible into D1
+  await db.prepare("UPDATE creator_channels SET default_dialect = 'egyptian', character_bible_json = ? WHERE id = 'zozo_crew'")
+    .bind(JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE)).run().catch(() => {});
   // Safe idempotent schema migrations for closed-loop QA feedback & auto-remediation
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN qa_report_json TEXT DEFAULT ''").run().catch(() => {});
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN remediation_count INTEGER NOT NULL DEFAULT 0").run().catch(() => {});
@@ -339,6 +340,15 @@ export async function ensureCreatorTables(db) {
       memory_type: 'founder_directive',
       title_ar: 'أساس الفيديوهات الطويلة هو البودكاست مع ابتكار في النص',
       lesson_ar: 'في الفيديوهات الطويلة (format=long): «بودكاست عائلة زوزو» (podcast_lip_sync + use_lip_sync=true) هو الفكرة والأسلوب الأساسي لبناء ساعات المشاهدة (4,000 ساعة YPP)، وفي النص كل كام حلقة طويلة يبتكر الفريق فكرة وأسلوب إخراج طويل جديد عشان يكسر الروتين — بدون أي إجبار مبرمج.',
+      importance: 10,
+    },
+    {
+      id: 'MEM-ZOZO-PERSONALITIES',
+      channel_id: 'zozo_crew',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'شخصيات ولزمات القطط الأربعة الثابتة (دستور الشخصيات)',
+      lesson_ar: 'سمبو: جبان بس تخين ومتختخ على الفاضي ولزمته الثابتة «أنا متختخ آه بس قلبي ضعيف» | توتة: القطة الشيك الراقية بتاعة البرستيج | بندق: شخصيته قوية وجامد بس قدام أي موقف ضعيف بيقلب فجأة لشخصية ضعيفة ومضحكة | زوزو: كاليكو بتتعصب بسرعة وشرسة بس بتداري دلعها وحنيتها.',
       importance: 10,
     },
     {
