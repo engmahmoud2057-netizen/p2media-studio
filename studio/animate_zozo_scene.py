@@ -217,6 +217,10 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         "Locate the cat's exact mouth center (horizontal seam right under the pink/dark nose pad) and exact left/right pupil centers in normalized image coordinates (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180, "responseMimeType": "application/json"},
+    }
     for model in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         for attempt in range(2):
