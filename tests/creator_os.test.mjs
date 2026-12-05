@@ -4,6 +4,7 @@ import {
   CREATOR_AGENTS_10,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
   computeYppProgress,
+  evaluateAlgorithmAudienceFit,
   runYppMonetizationAudit,
   researchLiveTagsAndHashtags,
 } from '../functions/_creator-core.js';
@@ -12,10 +13,10 @@ import {
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
 
-test('CreatorOS registers all 12 specialized agents including YPP Gatekeeper, Live SEO Tags, Human Telegram GM, AGT-11 Video/Lip-Sync QA, and AGT-12 Comedy Critic', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 12);
+test('CreatorOS registers all 13 specialized agents including YPP Gatekeeper, Live SEO Tags, Human Telegram GM, AGT-11 QA, AGT-12 Comedy, and AGT-13 Algorithm Strategist', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 13);
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12']);
+  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13']);
 });
 
 test('Zozo Canonical Character Bible locks exact appearance & voices for all 4 recurring characters', () => {
@@ -120,4 +121,26 @@ test('CTR rescue word-boundary truncation never cuts an Arabic word in half', ()
   assert.ok(res.length <= 48);
   assert.ok(!res.endsWith('نصبتله'));
   assert.equal(res, 'سمبو وبندق فتحوا التلاجة ٣ الفجر بس زوزو');
+});
+
+test('AGT-13 Nadia Algorithm Strategist blocks harmful Gulf dialect split below 1,000 subscribers and enforces unified Egyptian identity', () => {
+  const res = evaluateAlgorithmAudienceFit({
+    channel: { subscribers: 16, country_code: 'EG', default_dialect: 'egyptian' },
+    proposedDialect: 'gulf',
+    format: 'short',
+    topicAr: 'مقلب سمبو بالثلاجة',
+  });
+  assert.equal(res.overridden, true);
+  assert.equal(res.approved_dialect, 'egyptian');
+  assert.equal(res.verdict, 'PROTECTED_BY_NADIA');
+  assert.equal(res.cohesion_score, 38);
+
+  const ok = evaluateAlgorithmAudienceFit({
+    channel: { subscribers: 16, country_code: 'EG', default_dialect: 'egyptian' },
+    proposedDialect: 'egyptian',
+  });
+  assert.equal(ok.overridden, false);
+  assert.equal(ok.approved_dialect, 'egyptian');
+  assert.equal(ok.verdict, 'ALGORITHM_COHESIVE');
+  assert.equal(ok.cohesion_score, 100);
 });

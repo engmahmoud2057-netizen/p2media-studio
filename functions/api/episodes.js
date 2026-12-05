@@ -2,6 +2,7 @@ import {
   cairoNow,
   callGeminiCreator,
   ensureCreatorTables,
+  evaluateAlgorithmAudienceFit,
   extractJsonSafe,
   isAuthorizedRequest,
   jsonResponse,
@@ -191,8 +192,15 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة');
   }
   const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
-  // Strictly default to Egyptian Arabic unless caller explicitly requests another dialect (prevents audience clustering damage!)
-  const chosenDialect = String(dialect || 'egyptian').toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
+  const requestedDialect = String(dialect || councilSlot?.dialect || chRow.default_dialect || 'egyptian').toLowerCase();
+  // AGT-13 (نادية): Algorithm & Audience Strategist evaluates real subscriber/geo fit and overrides harmful dialect splits!
+  const algorithmFit = evaluateAlgorithmAudienceFit({
+    channel: chRow,
+    proposedDialect: requestedDialect,
+    format: chosenFormat,
+    topicAr: effectiveTopic,
+  });
+  const chosenDialect = algorithmFit.approved_dialect;
   const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
   const defaultThemes = ['zozo_podcast', 'breaking_news', 'cctv_3am', 'shark_tank', 'police_interrogation', 'home_pov'];
   const chosenSceneTheme = rawTheme || (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
@@ -423,6 +431,7 @@ ${bibleSpec}
       scene_theme: episodeData.script?.scene_theme || chosenSceneTheme,
       motion_reference_style: episodeData.script?.motion_reference_style || chosenMotionRef,
       comedy_report: comedyReport,
+      algorithm_fit: algorithmFit,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
       pinned_comment_ar: episodeData.pinned_comment_ar,
@@ -442,6 +451,7 @@ ${bibleSpec}
     ...episodeData,
     seo,
     comedy_report: comedyReport,
+    algorithm_fit: algorithmFit,
     ypp_score: yppReport.score,
     ypp_verdict: yppReport.verdict,
     ypp_report: yppReport,

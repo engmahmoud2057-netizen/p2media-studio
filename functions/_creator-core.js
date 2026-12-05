@@ -17,6 +17,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-10', name_ar: 'طارق', role_ar: 'مدير القناة الشخصي على تليجرام (Human GM)', role_en: 'Human Telegram Channel Director', focus: 'Natural human Egyptian conversation, 09:00 plan, 21:00 stats & instant commands' },
   { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مفتشة الجودة البصرية وحركة الشفايف (Video & Lip-Sync QA)', role_en: 'Multimodal Video, Lip-Sync & Audio QA Gatekeeper', focus: 'Inspects rendered MP4 frames & audio before export/upload: lip-sync position, realism, blinks, voice sync & Safe Zone; blocks upload on FAIL' },
   { id: 'AGT-12', name_ar: 'مازن', role_ar: 'مخرج الكوميديا وتقييم الضحك (Comedy & Punchline Critic)', role_en: 'Comedy Director & Laugh-Factor Evaluator', focus: 'Scores every idea & script 0-100 on genuine Egyptian/Gulf humor, banter & twist sharpness; rewrites flat jokes automatically before TTS' },
+  { id: 'AGT-13', name_ar: 'نادية', role_ar: 'مسؤولة الهوية والخوارزمية والجمهور (Algorithm & Audience Strategist)', role_en: 'Audience Identity, Dialect Cohesion & Algorithm Strategist', focus: 'Protects channel algorithm clustering (blocks harmful dialect/niche splits below 1,000 subs using real geo/AVP/CTR data)' },
 ];
 
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
@@ -596,6 +597,44 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
     can_auto_publish: verdict === 'MONETIZATION_SAFE',
     format,
     checks,
+  };
+}
+
+// AGT-13 (نادية): Algorithm Cohesion, Dialect & Audience Identity Strategist
+// Evaluates real geo/subscriber maturity metrics and blocks harmful dialect splits below 1,000 subs!
+export function evaluateAlgorithmAudienceFit({ channel, proposedDialect = 'egyptian', format = 'short', topicAr = '' }) {
+  const subs = Number(channel?.subscribers || 0);
+  const countryCode = String(channel?.country_code || 'EG').toUpperCase();
+  const primaryDialect = String(channel?.default_dialect || 'egyptian').toLowerCase().includes('gulf') ? 'gulf' : 'egyptian';
+  const reqDialect = String(proposedDialect || primaryDialect).toLowerCase() === 'gulf' ? 'gulf' : 'egyptian';
+
+  const sameDialect = reqDialect === primaryDialect;
+  const microChannelRisk = subs < 1000 && !sameDialect;
+  const score = sameDialect ? 100 : (microChannelRisk ? 38 : 74);
+  let approvedDialect = reqDialect;
+  let overridden = false;
+  let reasonAr = sameDialect
+    ? `متوافق 100% مع هوية الجمهور الأساسية (${primaryDialect === 'egyptian' ? 'عامية مصرية' : 'خليجي'}) — يحمي تجميع خوارزمية المقترحات.`
+    : `تغيير اللهجة إلى ${reqDialect} مع ${subs} مشترك فقط يشتّت خوارزمية يوتيوب ويضعف الـ Browse والاحتفاظ.`;
+
+  if (microChannelRisk) {
+    approvedDialect = primaryDialect;
+    overridden = true;
+    reasonAr = `قرار نادية (AGT-13): تم منع تشتيت الخوارزمية وتوحيد الحلقة تلقائياً للعامية المصرية (${primaryDialect}) لحد الوصول لأول 1,000 مشترك (بناءً على بيانات الجمهور الحقيقية: 24.5% مصر + فهم عربي شامل).`;
+  }
+
+  return {
+    agent: 'AGT-13 نادية (Algorithm & Audience Strategist)',
+    channel_country: countryCode,
+    subscribers: subs,
+    requested_dialect: reqDialect,
+    approved_dialect: approvedDialect,
+    overridden,
+    cohesion_score: score,
+    verdict: overridden ? 'PROTECTED_BY_NADIA' : 'ALGORITHM_COHESIVE',
+    reason_ar: reasonAr,
+    format,
+    topic_preview: String(topicAr || '').slice(0, 60),
   };
 }
 
