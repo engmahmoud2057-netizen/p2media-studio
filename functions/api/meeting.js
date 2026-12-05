@@ -100,8 +100,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (10 Agents) في P2Media (by P2Tech Holding) لإدارة وتنمية قناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date} (${meetingSlot}).
 تفويضك التنفيذي الكامل:
-- لديكم تفويض كامل 100% لاتخاذ جميع قرارات المحتوى، اللهجة (egyptian أو gulf)، الفورمات (short أو long)، والديكور (scene_theme: zozo_podcast أو cctv_3am أو shark_tank أو home_pov) لمصلحة نمو القناة وتفعيل الأرباح YPP — بدون طلب أي موافقة من صاحب القناة!
-- تصرّفوا كخبراء يوتيوب وتيك توك حقيقيين: نوّعوا بين الديكورات (ممنوع تكرار نفس الديكور والفكرة مرتين ورا بعض عشان سياسة أصالة YPP)، واضبطوا مدة الـ Shorts على 28–38 ثانية لرفع الاحتفاظ فوق 80%.
+- لديكم تفويض كامل 100% وحرية إبداعية مطلقة (بدون أي قيود على قوالب ثابتة!) لابتكار **أي فكرة أو عالم جديد تماماً** يناسب «عائلة زوزو» (بودكاست، كاميرا 3 الفجر، شارك تانك، نشرة أخبار عاجلة للقطط، تحقيق بوليسي مين كسر الفازة، عيادة بيطرية، شيف مطبخ، محكمة، إنترفيو شغل، مصيف، أو أي ترند عربي جديد!) لمصلحة نمو القناة وتفعيل الأرباح YPP — بدون طلب أي موافقة من صاحب القناة!
+- لكل حلقة، اختاروا أيضاً مرجع التحريك والكاميرا (motion_reference_style) المناسب من: "podcast_hard_cut" | "cctv_night_scan" | "news_breaking_push" | "comedy_punch_zoom" | "dramatic_court_tilt" | "handheld_vlog_sway"، واضبطوا مدة الـ Shorts على 18–32 ثانية لرفع الاحتفاظ فوق 85%.
 
 بيانات القناة الحقيقية الآن:
 - النيتش: ${chRow.niche_ar}
@@ -114,7 +114,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 المطلوب من مجلس الخبراء (كريم CEO + مروان Outliers + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق):
 1. تشخيص رقمي صادق لنقاط القوة والضعف في القناة.
 2. اقتراح 3 أفكار Outliers عالية الانتشار تناسب الشخصيات الثابتة وتعدّي فحص أرباح YPP 100% (مناسب للكبار 25-44 سنة، غير مخصص للأطفال).
-3. اتخاذ قرار تنفيذي حاسم بحلقتي اليوم (primary + secondary) بديكورين مختلفين من القائمة المسموحة فقط ("zozo_podcast" | "cctv_3am" | "shark_tank" | "home_pov") واختيار اللهجة الأنسب لكل حلقة بناءً على مصلحة القناة.
+3. اتخاذ قرار تنفيذي حاسم بحلقتي اليوم (primary + secondary) بفكرتين وديكورين مختلفين تماماً (scene_theme حر الإبداع — مثلاً "breaking_news", "police_interrogation", "vet_clinic", "chef_kitchen", "zozo_podcast", "cctv_3am", "shark_tank", "home_pov") مع تحديد motion_reference_style واختيار اللهجة الأنسب لكل حلقة بناءً على مصلحة القناة.
 أرجع JSON صالح فقط بهذا الشكل:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
@@ -122,12 +122,12 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   "growth_diagnosis_ar": "تشخيص رقمي دقيق للـ CTR والاحتفاظ وكيفية الوصول لأول 1,000 مشترك والمليون مشاهدة",
   "autonomous_actions": ["قرار تنفيذي 1 تم اعتماده", "قرار تنفيذي 2 تم اعتماده"],
   "outlier_ideas": [
-    {"title_ar": "...", "format": "short", "dialect": "gulf", "scene_theme": "cctv_3am", "target_duration_sec": 32, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "zozo_podcast", "target_duration_sec": 34, "why_viral_ar": "..."},
-    {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "target_duration_sec": 300, "why_viral_ar": "..."}
+    {"title_ar": "...", "format": "short", "dialect": "egyptian", "scene_theme": "breaking_news", "motion_reference_style": "news_breaking_push", "target_duration_sec": 24, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "short", "dialect": "gulf", "scene_theme": "police_interrogation", "motion_reference_style": "dramatic_court_tilt", "target_duration_sec": 26, "why_viral_ar": "..."},
+    {"title_ar": "...", "format": "long", "dialect": "egyptian", "scene_theme": "shark_tank", "motion_reference_style": "podcast_hard_cut", "target_duration_sec": 300, "why_viral_ar": "..."}
   ],
-  "today_primary_slot": {"format": "short", "dialect": "gulf", "scene_theme": "cctv_3am", "target_duration_sec": 32, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "zozo_podcast", "target_duration_sec": 34, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scene_theme": "...", "motion_reference_style": "comedy_punch_zoom", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "gulf", "scene_theme": "...", "motion_reference_style": "cctv_night_scan", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 1500, temperature: 0.55, jsonMode: true });

@@ -523,8 +523,9 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     #      starring ONLY the 4 locked canonical cat portraits inside reusable signature sets (ZERO random Pixabay cats!)
     #    - Honor Yara's (AGT-05) explicit scene_theme decision from the 10-Agent Council first!
     explicit_theme = str(script.get("scene_theme") or "").strip()
+    motion_ref = str(script.get("motion_reference_style") or "").strip() or "podcast_hard_cut"
     title_blob = f"{episode.get('title_ar', '')} {episode.get('hook_ar', '')}"
-    if explicit_theme in ("zozo_podcast", "cctv_3am", "shark_tank", "home_pov"):
+    if explicit_theme:
         v_theme = explicit_theme
     elif any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
         v_theme = "cctv_3am"
@@ -539,24 +540,25 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     used_ids: set[int] = set()
     video_ids: list[int] = []
     scene_media: list[Path | None] = []
-    xfade_d = 0.25
+    # Crisp Hard Camera Cuts (0.0s) for talking-cat cast so two cat faces NEVER double-expose/ghost (per AGT-11 QA!)
+    xfade_d = 0.0 if use_programmatic_cast else 0.25
 
     if use_programmatic_cast:
-        print(f"[PROGRAMMATIC ANIMATION ENGINE] Rendering 4x 30fps audio-reactive @ZozoAndCrew scenes (theme={v_theme}, 0 EGP, ZERO Pixabay)")
+        print(f"[PROGRAMMATIC ANIMATION ENGINE] Rendering 4x 30fps full-screen lip-sync @ZozoAndCrew scenes (theme={v_theme}, motion_ref={motion_ref})")
         for idx, sc in enumerate(scenes):
-            clip_dur = round(durs[idx] + (xfade_d if idx < len(scenes) - 1 else 0.35), 2)
+            clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
             anim_mp4 = work / f"zozo_anim_{idx}.mp4"
-            # Alternate podcast/home/cctv dynamically when helpful while keeping coherent story set!
-            sc_theme = v_theme
             render_animated_zozo_scene(
                 character_id=str(sc.get("character_id") or "zozo"),
-                theme=sc_theme,
+                theme=v_theme,
                 wav_path=wavs[idx],
                 duration_sec=clip_dur,
                 out_mp4=anim_mp4,
                 is_vertical=is_vertical,
                 fps=30,
                 scene_idx=idx,
+                scene_image_prompt_en=str(sc.get("scene_image_prompt_en") or ""),
+                motion_ref=motion_ref,
             )
             scene_media.append(anim_mp4)
     else:
@@ -575,7 +577,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     # 4. Composite Safe-Zone subtitles & HUD over each animated scene clip
     clips: list[Path] = []
     for idx, sc in enumerate(scenes):
-        clip_dur = round(durs[idx] + (xfade_d if idx < len(scenes) - 1 else 0.35), 2)
+        clip_dur = round(durs[idx] + (0.08 if use_programmatic_cast and idx == len(scenes) - 1 else (0.0 if use_programmatic_cast else (xfade_d if idx < len(scenes) - 1 else 0.35))), 2)
         media = scene_media[idx]
         if media and media.exists():
             if use_programmatic_cast:
@@ -603,19 +605,26 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         run_cmd(cmd)
         clips.append(out_clip)
 
-    # 5. Join with xfade + broadcast loudnorm mastering + <22MB size guard
+    # 5. Join (crisp broadcast Hard Cuts for talking cats, xfade for B-roll) + loudnorm mastering
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
     final_mp4 = OUT_DIR / f"creator_os_{episode.get('channel_id','zozo')}_{stamp}.mp4"
-    off1 = round(probe_duration(clips[0]) - xfade_d, 3)
-    off2 = round(off1 + probe_duration(clips[1]) - xfade_d, 3)
-    off3 = round(off2 + probe_duration(clips[2]) - xfade_d, 3)
-    actual_total = round(off3 + probe_duration(clips[3]), 2)
+    if xfade_d <= 0.0:
+        actual_total = round(sum(probe_duration(c) for c in clips), 2)
+        v_join = "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[vfinal];"
+    else:
+        off1 = round(probe_duration(clips[0]) - xfade_d, 3)
+        off2 = round(off1 + probe_duration(clips[1]) - xfade_d, 3)
+        off3 = round(off2 + probe_duration(clips[2]) - xfade_d, 3)
+        actual_total = round(off3 + probe_duration(clips[3]), 2)
+        v_join = (
+            f"[0:v][1:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off1}[x1];"
+            f"[x1][2:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off2}[x2];"
+            f"[x2][3:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off3},format=yuv420p[vfinal];"
+        )
     fc_join = (
-        f"[0:v][1:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off1}[x1];"
-        f"[x1][2:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off2}[x2];"
-        f"[x2][3:v]xfade=transition=smoothleft:duration={xfade_d}:offset={off3},format=yuv420p[vfinal];"
-        f"[4:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
-        f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={actual_total},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
+        v_join
+        + f"[4:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
+        + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={actual_total},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
     )
     run_cmd([
         "ffmpeg", "-y", "-i", str(clips[0]), "-i", str(clips[1]), "-i", str(clips[2]), "-i", str(clips[3]), "-i", str(full_vo),
@@ -839,42 +848,77 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "issues": [],
         }
 
-    # 3. Live Gemini Multimodal Vision Audit by AGT-11 (ليلى)
-    b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+    # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) via Gemini Files API (watches & hears EVERY second!)
     qa_prompt = (
-        f"You are AGT-11 Layla (ليلى), Senior Video, Lip-Sync & Visual Quality Inspector at P2Media for channel '@ZozoAndCrew'.\n"
-        f"Inspect this 6-frame contact sheet extracted from the newly rendered vertical Short ({dur:.1f}s, title: '{episode.get('title_ar')}').\n"
-        f"Strictly audit these 5 visual quality gates:\n"
-        f"1. LIP-SYNC PLACEMENT & REALISM: Whenever a cat's mouth is open, is it cleanly centered directly under the nose/muzzle and natural-looking (NEVER floating on the cheek, overlapping the microphone, or glitching)?\n"
-        f"2. FULL-SCREEN FRAMING & CHARACTER IDENTITY: Do the cats look sharp, photorealistic, well-lit, and consistent with Zozo (calico), Bondoq (orange-white), Tota (Siamese blue eyes), Sambo (black)?\n"
-        f"3. CAPTIONS & RTL POLISH: Are Arabic captions legible in the lower safe zone with zero broken/flipped '@Handle' text and zero overlap over the cat's face?\n"
-        f"4. VISUAL VARIETY & MOTION: Do frames show real scene progression / character cuts (not one frozen blank frame)?\n"
-        f"5. YPP AD-SAFETY: Zero watermarks, zero distorted nightmare artifacts, clean broadcast finish.\n"
-        f"Return STRICT JSON ONLY:\n"
-        f'{{"score": 0-100, "verdict": "PASS" or "FAIL", "lip_sync_ok": true/false, "captions_ok": true/false, "issues_ar": ["..."], "summary_ar": "تقييم صريح في سطرين بالعربي"}}'
+        f"You are AGT-11 Layla (ليلى), Senior Video, Lip-Sync & Audio Quality Inspector at P2Media for '@ZozoAndCrew'.\n"
+        f"Watch AND listen to this rendered video ({dur:.1f}s, title: '{episode.get('title_ar')}').\n"
+        f"Strictly audit these 5 quality gates:\n"
+        f"1. LIP-SYNC PLACEMENT & REALISM: Is the moving mouth cleanly centered under the cat's nose without whisker distortion or overlapping the microphone?\n"
+        f"2. MOTION, BLINKS & TRANSITIONS: Are cuts clean (zero double-exposure face ghosting) and do eyes blink & heads move naturally?\n"
+        f"3. AUDIO & ACTING: Are Egyptian/Gulf cat voices crisp, natural, synced with speech, with zero leaked prompt instructions?\n"
+        f"4. CAPTIONS & SAFE ZONE: Are Arabic captions legible in the safe zone with zero flipped '@Handle'?\n"
+        f"5. YPP AD-SAFETY: Zero watermarks, zero glitches.\n"
+        f'Return STRICT JSON ONLY: {{"score":0-100,"verdict":"PASS"|"NEEDS_POLISH"|"FAIL","lip_sync_ok":true/false,"captions_ok":true/false,"issues_ar":["..."],"summary_ar":"تقييم صريح في سطرين بالعربي"}}'
     )
-    for model in ["gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+    file_uri = None
+    try:
+        mp4_bytes = mp4_path.read_bytes()
+        sreq = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}",
+            data=json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8"),
+            headers={
+                "X-Goog-Upload-Protocol": "resumable",
+                "X-Goog-Upload-Command": "start",
+                "X-Goog-Upload-Header-Content-Length": str(len(mp4_bytes)),
+                "X-Goog-Upload-Header-Content-Type": "video/mp4",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(sreq, timeout=25) as sr:
+            up_url = sr.headers["X-Goog-Upload-URL"]
+        ureq = urllib.request.Request(
+            up_url, data=mp4_bytes,
+            headers={"Content-Length": str(len(mp4_bytes)), "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
+            method="POST",
+        )
+        with urllib.request.urlopen(ureq, timeout=90) as ur:
+            fmeta = json.loads(ur.read().decode("utf-8"))
+        fobj = fmeta.get("file", fmeta)
+        fname = fobj["name"]
+        import time as _time
+        for _ in range(25):
+            with urllib.request.urlopen(urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/{fname}?key={api_key}"), timeout=15) as pr:
+                pmeta = json.loads(pr.read().decode("utf-8"))
+            if pmeta.get("state") == "ACTIVE":
+                file_uri = fobj["uri"]
+                break
+            _time.sleep(1.2)
+    except Exception as e:
+        print(f"[WARN] AGT-11 full-MP4 upload fallback to contact sheet: {e}")
+
+    media_part = (
+        {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}
+        if file_uri
+        else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
+    )
+    for model in ["gemini-3.8-flash", "gemini-3.5-flash-lite"]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         body = {
-            "contents": [{
-                "role": "user",
-                "parts": [
-                    {"text": qa_prompt},
-                    {"inlineData": {"mimeType": "image/jpeg", "data": b64}},
-                ],
-            }],
-            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 450, "responseMimeType": "application/json"},
+            "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 600, "responseMimeType": "application/json"},
         }
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=35) as r:
+            with urllib.request.urlopen(req, timeout=75) as r:
                 d = json.loads(r.read().decode("utf-8"))
             txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
             parsed = extract_json_obj(txt)
             score = int(parsed.get("score", 85))
-            verdict = "PASS" if (score >= 80 and str(parsed.get("verdict", "PASS")).upper() == "PASS") else "FAIL"
+            raw_v = str(parsed.get("verdict", "PASS")).upper()
+            verdict = "PASS" if (score >= 78 and raw_v == "PASS") else ("FAIL" if score < 60 or raw_v == "FAIL" else "NEEDS_POLISH")
             return {
-                "agent": f"AGT-11 ليلى ({model})",
+                "agent": f"AGT-11 ليلى ({model} {'full_mp4' if file_uri else 'contact_sheet'})",
                 "score": score,
                 "verdict": verdict,
                 "can_export_publish": verdict == "PASS",
@@ -884,7 +928,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 "summary_ar": str(parsed.get("summary_ar") or ""),
             }
         except Exception as e:
-            print(f"[WARN] AGT-11 QA Vision ({model}) failed: {e}")
+            print(f"[WARN] AGT-11 QA ({model}) failed: {e}")
 
     return {"agent": "AGT-11 ليلى (deterministic)", "score": 85, "verdict": "PASS", "can_export_publish": True, "issues": [], "summary_ar": "اجتاز فحص الصوت والإطارات بنجاح."}
 

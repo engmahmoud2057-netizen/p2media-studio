@@ -11,7 +11,14 @@ import {
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 
-const ALLOWED_SCENE_THEMES = new Set(['zozo_podcast', 'cctv_3am', 'shark_tank', 'home_pov']);
+const ALLOWED_MOTION_REFS = new Set([
+  'podcast_hard_cut',
+  'cctv_night_scan',
+  'news_breaking_push',
+  'comedy_punch_zoom',
+  'dramatic_court_tilt',
+  'handheld_vlog_sway',
+]);
 
 export function truncateOnWordBoundary(text, maxLen = 48) {
   const s = String(text || '').trim();
@@ -121,11 +128,13 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   }
   const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
   const chosenDialect = String(dialect || councilSlot?.dialect || (chRow.id === 'zozo_crew' ? (slot === 'secondary' ? 'egyptian' : 'gulf') : 'egyptian')).toLowerCase();
-  const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim();
-  const defaultThemes = ['zozo_podcast', 'cctv_3am', 'shark_tank', 'home_pov'];
-  const chosenSceneTheme = ALLOWED_SCENE_THEMES.has(rawTheme)
-    ? rawTheme
-    : (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
+  const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  const defaultThemes = ['zozo_podcast', 'breaking_news', 'cctv_3am', 'shark_tank', 'police_interrogation', 'home_pov'];
+  const chosenSceneTheme = rawTheme || (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
+  const rawMotion = String(councilSlot?.motion_reference_style || '').trim();
+  const chosenMotionRef = ALLOWED_MOTION_REFS.has(rawMotion)
+    ? rawMotion
+    : (chosenSceneTheme.includes('cctv') ? 'cctv_night_scan' : chosenSceneTheme.includes('news') ? 'news_breaking_push' : 'podcast_hard_cut');
 
   // AGT-08 (آدم): Live YouTube Suggest + Competitor Tags Research
   const seo = await researchLiveTagsAndHashtags(env, {
@@ -240,18 +249,20 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 ${bibleSpec}
 
 الموضوع المعتمد من مجلس الخبراء: ${effectiveTopic}
-الديكور المختار للتحريك البرمجي (scene_theme): ${chosenSceneTheme} (واحد فقط من: zozo_podcast | cctv_3am | shark_tank | home_pov)
-النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 28–38 ثانية فقط — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 80%!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
+العالم/الديكور المختار بحرية كاملة (scene_theme): ${chosenSceneTheme}
+مرجع التحريك والكاميرا المعتمد (motion_reference_style): ${chosenMotionRef}
+النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 18–30 ثانية — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 85%!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
 اللهجة المعتمدة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
 
-قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 80%):
+قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 85%):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
 2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/الخيانة الكوميدية، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
-3. **ممنوع العربية الفصحى الإخبارية تماماً** في العنوان أو الهوك أو الحوار! العنوان لازم يكون بالعامية المصرية أو الخليجية المضحكة جداً ويذكر أسماء القطط (زوزو/سمبو/بندق/توتة) بأسلوب يوتيوب كوميدي جذاب (مثال: «زوزو قررت تبيع سمبو عشان تجيب تونة! 😂🐱 | بودكاست عائلة زوزو»).
-4. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
-5. أرجع JSON صالح فقط:
+3. **ممنوع العربية الفصحى الإخبارية تماماً** في العنوان أو الهوك أو الحوار! العنوان لازم يكون بالعامية المصرية أو الخليجية المضحكة جداً ويذكر أسماء القطط (زوزو/سمبو/بندق/توتة) بأسلوب يوتيوب كوميدي جذاب (مثال: «زوزو قررت تبيع سمبو عشان تجيب تونة! 😂🐱»).
+4. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف لقطة DSLR 9:16 كاملة الشاشة للقطة المناسبة في العالم الجديد (مع فم مغلق عشان محرك الـ Lip-Sync يفتحه بالصوت، وبدون أي نص أو لوجو).
+5. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
+6. أرجع JSON صالح فقط:
 {
   "title_ar": "عنوان فضولي مشدود وجديد تماماً أقل من 72 حرف",
   "hook_ar": "جملة الهوك في أول 1.8 ثانية",
@@ -260,20 +271,21 @@ ${bibleSpec}
   "pinned_comment_ar": "أول تعليق كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
   "description_ar": "وصف قصير نظيف ينتهي بـ ${seo.youtube_hashtags.join(' ')}",
   "script": {
-    "pacing_target_sec": ${chosenFormat === 'short' ? 32 : 300},
+    "pacing_target_sec": ${chosenFormat === 'short' ? 24 : 300},
     "scene_theme": "${chosenSceneTheme}",
+    "motion_reference_style": "${chosenMotionRef}",
     "color_grade": "warm_cairo_cinema",
-    "transition_style": "smoothleft",
+    "transition_style": "hard_cut",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "scene_image_prompt_en": "Photorealistic 9:16 DSLR portrait of the cat in the new scene, mouth closed, zero text", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.62, jsonMode: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1850, temperature: 0.65, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length === 4) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
@@ -287,8 +299,11 @@ ${bibleSpec}
           s.locked_appearance_en = canonical.locked_appearance_en;
         }
       }
-      if (!ALLOWED_SCENE_THEMES.has(String(parsed.script.scene_theme || ''))) {
+      if (!String(parsed.script.scene_theme || '').trim()) {
         parsed.script.scene_theme = chosenSceneTheme;
+      }
+      if (!ALLOWED_MOTION_REFS.has(String(parsed.script.motion_reference_style || ''))) {
+        parsed.script.motion_reference_style = chosenMotionRef;
       }
       episodeData = parsed;
     }

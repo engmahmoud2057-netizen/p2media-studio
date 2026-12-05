@@ -14,9 +14,15 @@ Drives full-screen photorealistic 9:16 DSLR studio portraits of @ZozoAndCrew's 4
 
 from __future__ import annotations
 
+import base64
+import json
 import math
+import os
+import re
 import struct
 import subprocess
+import urllib.error
+import urllib.request
 import wave
 from pathlib import Path
 from typing import Any
@@ -82,13 +88,105 @@ PODCAST_LANDMARKS: dict[str, dict[str, Any]] = {
 }
 
 
+# 6 Distinct Motion & Camera Reference Profiles (so videos NEVER share one repetitive rhythm!)
+MOTION_REFERENCE_PROFILES: dict[str, dict[str, float]] = {
+    "podcast_hard_cut": {"zoom_start": 1.01, "zoom_delta": 0.06, "speech_push": 0.018, "sway_amp": 0.09, "sway_freq": 1.1, "nod_px": 10.0, "tilt_deg": 0.9},
+    "cctv_night_scan": {"zoom_start": 1.02, "zoom_delta": 0.04, "speech_push": 0.010, "sway_amp": 0.22, "sway_freq": 0.65, "nod_px": 6.0, "tilt_deg": 0.4},
+    "news_breaking_push": {"zoom_start": 1.00, "zoom_delta": 0.09, "speech_push": 0.022, "sway_amp": 0.05, "sway_freq": 0.9, "nod_px": 8.0, "tilt_deg": 0.5},
+    "comedy_punch_zoom": {"zoom_start": 1.01, "zoom_delta": 0.08, "speech_push": 0.032, "sway_amp": 0.14, "sway_freq": 1.5, "nod_px": 14.0, "tilt_deg": 1.6},
+    "dramatic_court_tilt": {"zoom_start": 1.02, "zoom_delta": 0.075, "speech_push": 0.024, "sway_amp": 0.12, "sway_freq": 0.85, "nod_px": 11.0, "tilt_deg": 1.8},
+    "handheld_vlog_sway": {"zoom_start": 1.02, "zoom_delta": 0.05, "speech_push": 0.020, "sway_amp": 0.19, "sway_freq": 1.75, "nod_px": 12.0, "tilt_deg": 1.5},
+}
+
+
+def generate_scene_image_gemini(
+    character_id: str,
+    scene_prompt_en: str,
+    out_jpg: Path,
+    is_vertical: bool = True,
+) -> Path | None:
+    """Smart Gemini Image Generation (uses Pro/Tier-1 API quota when available) locked to canonical character photo."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not (api_key and scene_prompt_en and len(scene_prompt_en.strip()) >= 12):
+        return None
+    ref_path = resolve_char_image(character_id)
+    parts: list[dict[str, Any]] = []
+    if ref_path and ref_path.exists():
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(ref_path.read_bytes()).decode("ascii")}})
+    ar = "vertical 9:16" if is_vertical else "horizontal 16:9"
+    full_prompt = (
+        f"Generate one ultra-photorealistic {ar} DSLR cinema frame featuring the EXACT cat from the reference image. "
+        f"{scene_prompt_en.strip()}. "
+        "Cat facing camera, MOUTH COMPLETELY CLOSED for downstream lip-sync, sharp focus, clean space at bottom for Arabic subtitles, ZERO text, ZERO watermarks."
+    )
+    parts.append({"text": full_prompt})
+    for model in ("gemini-3.1-flash-image", "gemini-2.5-flash-image"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"responseModalities": ["IMAGE"]}}
+        try:
+            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=45) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            for p in d.get("candidates", [{}])[0].get("content", {}).get("parts", []):
+                if "inlineData" in p and p["inlineData"].get("data"):
+                    raw = base64.b64decode(p["inlineData"]["data"])
+                    out_jpg.write_bytes(raw)
+                    print(f"[GEMINI IMAGE GEN] {character_id} -> {model} ({len(raw)} bytes)")
+                    return out_jpg
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                print(f"[IMAGE GEN] {model} HTTP 429 (API tier has 0 image quota) — using saved full-screen DSLR studio puppet.")
+                return None
+            print(f"[WARN] {model} image gen HTTP {e.code}")
+        except Exception as e:
+            print(f"[WARN] {model} image gen failed: {e}")
+    return None
+
+
+def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str) -> dict[str, Any]:
+    """Uses Gemini Vision (free tier!) to detect exact normalized mouth & eye coordinates on any newly generated cat image."""
+    fallback = PODCAST_LANDMARKS.get(fallback_char_id, PODCAST_LANDMARKS["zozo"])
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not (api_key and img_path.exists()):
+        return fallback
+    b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+    prompt = (
+        "Locate the cat's exact mouth center (just below the nose) and left/right eye centers in normalized image coordinates (0.0 to 1.0). "
+        'Return STRICT JSON ONLY: {"mouth":[mx,my],"mouth_w":0.075,"max_drop":0.025,"eye_l":[lx,ly,0.044,0.021],"eye_r":[rx,ry,0.044,0.021]}'
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 200, "responseMimeType": "application/json"},
+    }
+    try:
+        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+        s, e = txt.find("{"), txt.rfind("}")
+        parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
+        if isinstance(parsed.get("mouth"), list) and len(parsed["mouth"]) == 2 and isinstance(parsed.get("eye_l"), list):
+            mx, my = float(parsed["mouth"][0]), float(parsed["mouth"][1])
+            if 0.15 <= mx <= 0.85 and 0.15 <= my <= 0.85:
+                return {
+                    "mouth": (mx, my),
+                    "mouth_w": max(0.05, min(0.11, float(parsed.get("mouth_w", 0.075)))),
+                    "max_drop": max(0.018, min(0.032, float(parsed.get("max_drop", 0.025)))),
+                    "eye_l": tuple(float(v) for v in parsed["eye_l"][:4]),
+                    "eye_r": tuple(float(v) for v in parsed["eye_r"][:4]),
+                }
+    except Exception as e:
+        print(f"[WARN] Dynamic Vision landmark detection fallback: {e}")
+    return fallback
+
+
 def resolve_puppet_image(theme: str, char_id: str) -> Path | None:
     p = PUPPETS_DIR / theme / f"{char_id}.jpg"
     if p.exists():
         return p
-    # Reuse full-screen podcast DSLR portraits for home_pov / shark_tank too when no dedicated puppet exists yet
     p2 = PUPPETS_DIR / "zozo_podcast" / f"{char_id}.jpg"
-    if theme in ("zozo_podcast", "home_pov", "shark_tank") and p2.exists():
+    if p2.exists():
         return p2
     return None
 
@@ -182,19 +280,19 @@ def apply_facial_lipsync_and_blink(
         max_drop = int(lm["max_drop"] * h)
         drop = max(2, int(round(mouth_open * max_drop)))
 
-        # A. Capture compact real chin fur patch strictly inside the muzzle (never touches studio mic!)
-        chin_w = int(mw * 1.48)
-        chin_h = int(max_drop * 1.95)
+        # A. Capture narrow lower-chin patch strictly BELOW white whisker pads (zero whisker distortion per AGT-11 QA!)
+        chin_w = int(mw * 1.12)
+        chin_h = int(max_drop * 1.75)
         cx0 = max(0, mx - chin_w // 2)
-        cy0 = max(0, my)
+        cy0 = max(0, my + 2)
         cx1 = min(w, cx0 + chin_w)
         cy1 = min(h, cy0 + chin_h)
         chin_patch = base_rgb.crop((cx0, cy0, cx1, cy1))
 
         cw, ch = chin_patch.size
         chin_mask = Image.new("L", (cw, ch), 0)
-        ImageDraw.Draw(chin_mask).ellipse([int(cw * 0.10), 1, int(cw * 0.90), int(ch * 0.85)], fill=230)
-        chin_mask = chin_mask.filter(ImageFilter.GaussianBlur(max(3, cw // 14)))
+        ImageDraw.Draw(chin_mask).ellipse([int(cw * 0.14), 1, int(cw * 0.86), int(ch * 0.82)], fill=225)
+        chin_mask = chin_mask.filter(ImageFilter.GaussianBlur(max(3, cw // 12)))
 
         # B. Natural feline rounded-triangle / V-shape mouth cavity (wider on top lip, tapering cleanly to chin)
         cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -269,12 +367,16 @@ def apply_facial_lipsync_and_blink(
 
 
 def compute_blink_amount(t: float, scene_idx: int) -> float:
-    """Generates natural organic cat blinks (~every 3.1s, 170ms duration)."""
-    period = 3.1 + (scene_idx % 3) * 0.45
-    phase = (t + 0.9 + scene_idx * 0.6) % period
-    blink_dur = 0.17
-    if phase < blink_dur:
-        return math.sin((phase / blink_dur) * math.pi)
+    """Guarantees at least 1 natural expressive blink ~1.1s into every short scene + organic follow-up blinks!"""
+    first_blink_t = 1.05 + (scene_idx % 3) * 0.25
+    blink_dur = 0.18
+    if first_blink_t <= t <= first_blink_t + blink_dur:
+        return math.sin(((t - first_blink_t) / blink_dur) * math.pi)
+    if t > first_blink_t + 1.8:
+        period = 2.6 + (scene_idx % 2) * 0.4
+        phase = (t - first_blink_t) % period
+        if phase < blink_dur:
+            return math.sin((phase / blink_dur) * math.pi)
     return 0.0
 
 
@@ -289,16 +391,19 @@ def render_fullscreen_cinema_scene(
     is_vertical: bool = True,
     fps: int = 30,
     scene_idx: int = 0,
+    motion_ref: str = "podcast_hard_cut",
+    custom_landmarks: dict[str, Any] | None = None,
 ) -> Path:
-    """Renders full-screen 30fps DSLR podcast/studio video with REAL lip-sync, eye-blinks & cinema motion!"""
+    """Renders full-screen 30fps DSLR studio video with REAL lip-sync, eye-blinks & motion-reference camera!"""
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     total_frames = max(45, int(round(duration_sec * fps)))
     env = extract_voice_envelope(wav_path, total_frames, fps=fps)
     accent = CHARACTER_ACCENTS.get(character_id, (250, 204, 21))
-    lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
+    lm = custom_landmarks or PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
+    prof = MOTION_REFERENCE_PROFILES.get(motion_ref, MOTION_REFERENCE_PROFILES["podcast_hard_cut"])
 
-    # Prepare oversized 1.12x base portrait for silky-smooth DSLR handheld push-in & breathing
-    bw, bh = int(w * 1.12), int(h * 1.12)
+    # Prepare oversized 1.14x base portrait for silky-smooth DSLR handheld push-in, tilt & breathing
+    bw, bh = int(w * 1.14), int(h * 1.14)
     src = Image.open(puppet_path).convert("RGB")
     target_r = bw / bh
     src_r = src.width / src.height
@@ -310,7 +415,7 @@ def render_fullscreen_cinema_scene(
         src = src.crop((0, (src.height - nh) // 2, src.width, (src.height + nh) // 2))
     base_over = src.resize((bw, bh), Image.Resampling.LANCZOS)
 
-    if theme == "cctv_3am":
+    if "cctv" in theme:
         r, g, b = base_over.split()
         base_over = Image.merge("RGB", (r.point(lambda p: int(p * 0.72)), g.point(lambda p: min(255, int(p * 1.06))), b.point(lambda p: int(p * 0.80))))
 
@@ -335,20 +440,24 @@ def render_fullscreen_cinema_scene(
             vol = env[f]
             blink = compute_blink_amount(t, scene_idx)
 
-            # 1. Apply REAL jaw-drop lip-sync + eyelid blink directly onto the full-screen DSLR cat!
+            # 1. Apply REAL jaw-drop lip-sync + guaranteed eyelid blink directly onto the full-screen DSLR cat!
             rigged = apply_facial_lipsync_and_blink(base_over, lm, vol, blink)
 
-            # 2. Organic DSLR handheld push-in + subtle speech-driven expressive head-nod/zoom impulse
-            speech_push = 0.018 * vol if vol > 0.35 else 0.0
-            zoom = 1.01 + 0.065 * prog + speech_push
+            # 2. Motion-reference driven DSLR push-in, subtle head micro-tilt & expressive speech nod!
+            speech_push = prof["speech_push"] * vol if vol > 0.30 else 0.0
+            zoom = prof["zoom_start"] + prof["zoom_delta"] * prog + speech_push
             cw = int(w / zoom)
             ch = int(h / zoom)
-            # Gentle handheld breathing sway + subtle nod on loud words
-            sway_x = int(math.sin(t * 1.15 + scene_idx) * (bw - cw) * 0.10)
-            nod_y = int(math.sin(t * 2.2) * 5 - vol * 11)
+            sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * prof["sway_amp"])
+            nod_y = int(math.sin(t * 2.2) * 5 - vol * prof["nod_px"])
+            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * (0.45 + 0.55 * vol)
+            if abs(tilt_angle) > 0.15:
+                rigged_view = rigged.rotate(tilt_angle, resample=Image.Resampling.BILINEAR)
+            else:
+                rigged_view = rigged
             x0 = max(0, min(bw - cw, (bw - cw) // 2 + sway_x))
             y0 = max(0, min(bh - ch, (bh - ch) // 2 + nod_y))
-            frame = rigged.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.BILINEAR)
+            frame = rigged_view.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.BILINEAR)
 
             # 3. Subtle sleek desk-level 15-bar live voice equalizer (resting cleanly on dark desk, ZERO overlap with cat!)
             if is_vertical:
@@ -432,9 +541,25 @@ def render_animated_zozo_scene(
     is_vertical: bool = True,
     fps: int = 30,
     scene_idx: int = 0,
+    scene_image_prompt_en: str = "",
+    motion_ref: str = "podcast_hard_cut",
 ) -> Path:
-    """Dispatches to V2 Full-Screen Lip-Sync Cinema Engine whenever a full-screen DSLR studio puppet exists!"""
-    puppet = resolve_puppet_image(theme, character_id)
+    """Smart 2-Tier Full-Screen Cinema Engine: Gemini Image Gen + Dynamic Vision Landmarks -> Saved DSLR Studio Puppets!"""
+    custom_lm = None
+    puppet: Path | None = None
+
+    # Tier 1: If Yara provided a custom scene prompt for a new creative world, try Gemini Pro Image API first!
+    if scene_image_prompt_en:
+        gen_path = out_mp4.with_suffix(".gen.jpg")
+        got = generate_scene_image_gemini(character_id, scene_image_prompt_en, gen_path, is_vertical=is_vertical)
+        if got and got.exists():
+            puppet = got
+            custom_lm = detect_cat_face_landmarks_vision(got, character_id)
+
+    # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
+    if puppet is None:
+        puppet = resolve_puppet_image(theme, character_id)
+
     if puppet is not None:
         return render_fullscreen_cinema_scene(
             puppet_path=puppet,
@@ -446,6 +571,8 @@ def render_animated_zozo_scene(
             is_vertical=is_vertical,
             fps=fps,
             scene_idx=scene_idx,
+            motion_ref=motion_ref,
+            custom_landmarks=custom_lm,
         )
 
     # Fallback multi-set engine (e.g., CCTV 3AM kitchen until full-screen CCTV puppets are added)
