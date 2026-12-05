@@ -15,6 +15,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-08', name_ar: 'آدم', role_ar: 'باحث التاجات والهاشتاجات (Live SEO Researcher)', role_en: 'Viral SEO, Tags & Hashtags Researcher', focus: 'Live YouTube Suggest + competitor tags per platform (YT/TikTok/Reels)' },
   { id: 'AGT-09', name_ar: 'جنى', role_ar: 'مديرة النشر والمجتمع (Auto-Publisher)', role_en: 'Multi-Platform Publisher & Community', focus: 'YouTube Data API v3, TikTok API v2, FB Reels + Pinned Character Comment' },
   { id: 'AGT-10', name_ar: 'طارق', role_ar: 'مدير القناة الشخصي على تليجرام (Human GM)', role_en: 'Human Telegram Channel Director', focus: 'Natural human Egyptian conversation, 09:00 plan, 21:00 stats & instant commands' },
+  { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مفتشة الجودة البصرية وحركة الشفايف (Video & Lip-Sync QA)', role_en: 'Multimodal Video, Lip-Sync & Audio QA Gatekeeper', focus: 'Inspects rendered MP4 frames & audio before export/upload: lip-sync position, realism, blinks, voice sync & Safe Zone; blocks upload on FAIL' },
 ];
 
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
