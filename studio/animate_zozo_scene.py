@@ -188,21 +188,39 @@ def characterId_safe(cid: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "", str(cid or "zozo").lower()) or "zozo"
 
 
-def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str) -> dict[str, Any]:
-    """Uses Gemini Vision (free tier!) to detect exact normalized mouth & eye coordinates on any newly generated cat image."""
+def crop_to_canvas_aspect(img_path: Path, is_vertical: bool = True) -> Image.Image:
+    """Crops source image cleanly to target 9:16 or 16:9 aspect BEFORE Vision landmark detection."""
+    src = Image.open(img_path).convert("RGB")
+    target_r = (9.0 / 16.0) if is_vertical else (16.0 / 9.0)
+    src_r = src.width / src.height
+    if abs(src_r - target_r) > 0.02:
+        if src_r > target_r:
+            nw = int(src.height * target_r)
+            src = src.crop(((src.width - nw) // 2, 0, (src.width + nw) // 2, src.height))
+        else:
+            nh = int(src.width / target_r)
+            src = src.crop((0, (src.height - nh) // 2, src.width, (src.height + nh) // 2))
+    return src
+
+
+def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_vertical: bool = True) -> dict[str, Any]:
+    """Uses Gemini Vision (free tier!) AFTER 9:16 crop + IPD proportional scaling for exact Lip-Sync & Blinks."""
     fallback = PODCAST_LANDMARKS.get(fallback_char_id, PODCAST_LANDMARKS["zozo"])
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not (api_key and img_path.exists()):
         return fallback
+    cropped = crop_to_canvas_aspect(img_path, is_vertical=is_vertical)
+    # Overwrite img_path with exact target aspect ratio so render_fullscreen_cinema_scene aligns 1:1!
+    cropped.save(img_path, format="JPEG", quality=93)
     b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
     prompt = (
-        "Locate the cat's exact mouth center (just below the nose) and left/right eye centers in normalized image coordinates (0.0 to 1.0). "
-        'Return STRICT JSON ONLY: {"mouth":[mx,my],"mouth_w":0.075,"max_drop":0.025,"eye_l":[lx,ly,0.044,0.021],"eye_r":[rx,ry,0.044,0.021]}'
+        "Locate the cat's exact mouth center (horizontal seam right under the pink/dark nose pad) and exact left/right pupil centers in normalized image coordinates (0.0 to 1.0). "
+        'Return STRICT JSON ONLY: {"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 200, "responseMimeType": "application/json"},
+        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180, "responseMimeType": "application/json"},
     }
     try:
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
@@ -211,15 +229,20 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str) -> d
         txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
         s, e = txt.find("{"), txt.rfind("}")
         parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
-        if isinstance(parsed.get("mouth"), list) and len(parsed["mouth"]) == 2 and isinstance(parsed.get("eye_l"), list):
+        if isinstance(parsed.get("mouth"), list) and isinstance(parsed.get("eye_l"), list) and isinstance(parsed.get("eye_r"), list):
             mx, my = float(parsed["mouth"][0]), float(parsed["mouth"][1])
-            if 0.15 <= mx <= 0.85 and 0.15 <= my <= 0.85:
+            lx, ly = float(parsed["eye_l"][0]), float(parsed["eye_l"][1])
+            rx, ry = float(parsed["eye_r"][0]), float(parsed["eye_r"][1])
+            ipd = math.hypot(rx - lx, ry - ly)
+            if 0.18 <= mx <= 0.82 and 0.18 <= my <= 0.82 and 0.08 <= ipd <= 0.45:
+                erx = round(ipd * 0.24, 4)
+                ery = round(ipd * 0.115, 4)
                 return {
                     "mouth": (mx, my),
-                    "mouth_w": max(0.05, min(0.11, float(parsed.get("mouth_w", 0.075)))),
-                    "max_drop": max(0.018, min(0.032, float(parsed.get("max_drop", 0.025)))),
-                    "eye_l": tuple(float(v) for v in parsed["eye_l"][:4]),
-                    "eye_r": tuple(float(v) for v in parsed["eye_r"][:4]),
+                    "mouth_w": round(max(0.055, min(0.11, ipd * 0.37)), 4),
+                    "max_drop": round(max(0.018, min(0.032, ipd * 0.125)), 4),
+                    "eye_l": (lx, ly, erx, ery),
+                    "eye_r": (rx, ry, erx, ery),
                 }
     except Exception as e:
         print(f"[WARN] Dynamic Vision landmark detection fallback: {e}")
@@ -605,7 +628,7 @@ def render_animated_zozo_scene(
             got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
         if got and got.exists():
             puppet = got
-            custom_lm = detect_cat_face_landmarks_vision(got, character_id)
+            custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
 
     # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
     if puppet is None:
