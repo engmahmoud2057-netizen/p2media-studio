@@ -298,6 +298,11 @@ def resolve_puppet_image(theme: str, char_id: str) -> Path | None:
     p = PUPPETS_DIR / theme / f"{char_id}.jpg"
     if p.exists():
         return p
+    tl = theme.lower()
+    if any(k in tl for k in ("cctv", "night", "dark", "espionage", "bedroom", "door")):
+        p_night = PUPPETS_DIR / "cctv_3am" / f"{char_id}.jpg"
+        if p_night.exists():
+            return p_night
     p2 = PUPPETS_DIR / "zozo_podcast" / f"{char_id}.jpg"
     if p2.exists():
         return p2
