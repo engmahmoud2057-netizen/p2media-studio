@@ -32,11 +32,9 @@ export async function onRequestPost({ request, env }) {
   ].join(' ');
 
   try {
-    const seed = Math.floor(Math.random() * 999999);
     const out = await env.AI.run('@cf/black-forest-labs/flux-1-schnell', {
       prompt: prompt.slice(0, 1900),
       steps: 6,
-      seed: Number(body.seed || seed),
     });
 
     let imageB64 = '';
