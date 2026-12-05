@@ -534,69 +534,72 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-ar", "48000", "-ac", "2", str(full_vo)])
     total_dur = round(probe_duration(full_vo) + 0.4, 2)
 
-    # 2. Choose Visual Engine:
-    #    - For fixed-character channels (@ZozoAndCrew): 100% 0-EGP Programmatic 30fps Audio-Reactive Character Animation
-    #      starring ONLY the 4 locked canonical cat portraits inside reusable signature sets (ZERO random Pixabay cats!)
-    #    - Honor Yara's (AGT-05) explicit scene_theme decision from the 10-Agent Council first!
+    # 2. Honor the 13-Agent Council's explicit Visual Engine & per-scene Lip-Sync decisions (ZERO hardcoded overrides!)
+    #    - podcast_lip_sync -> uses photorealistic OpenCV chin-warp lip-sync (only when agents chose podcast/talking-head)
+    #    - cinematic_ai_scenes -> full-screen AI / puppet scenes with camera motion & blinks (NO drawn mouth overlays)
+    #    - real_video_broll -> Pixabay 4K B-roll video clips
+    #    - hybrid_per_scene -> per-scene sc['visual_source'] + sc['use_lip_sync'] control!
     explicit_theme = str(script.get("scene_theme") or "").strip()
+    v_theme = explicit_theme or "custom_story_world"
+    visual_engine = str(script.get("visual_engine") or "").strip()
     motion_ref = str(script.get("motion_reference_style") or "").strip() or "podcast_hard_cut"
-    title_blob = f"{episode.get('title_ar', '')} {episode.get('hook_ar', '')}"
-    if explicit_theme:
-        v_theme = explicit_theme
-    elif any(k in title_blob for k in ("الفجر", "كاميرا", "المطبخ", "التلاجة", "الثلاجة")):
-        v_theme = "cctv_3am"
-    elif any(k in title_blob for k in ("شارك تانك", "محاكمة", "كرسي الاعتراف", "مشروع")):
-        v_theme = "shark_tank"
-    elif (not is_vertical) or any(k in title_blob for k in ("بودكاست", "المايك", "الهوا", "مسيطر")):
-        v_theme = "zozo_podcast"
-    else:
-        v_theme = "home_pov"
+    script_lip_sync = script.get("use_lip_sync")
+    default_lip_sync = bool(script_lip_sync) if isinstance(script_lip_sync, bool) else (visual_engine == "podcast_lip_sync" or v_theme == "zozo_podcast")
 
-    use_programmatic_cast = str(episode.get("channel_id", "")) == "zozo_crew"
     used_ids: set[int] = set()
     video_ids: list[int] = []
     scene_media: list[Path | None] = []
-    # Crisp Hard Camera Cuts (0.0s) for talking-cat cast so two cat faces NEVER double-expose/ghost (per AGT-11 QA!)
-    xfade_d = 0.0 if use_programmatic_cast else 0.25
+    scene_is_anim: list[bool] = []
 
-    if use_programmatic_cast:
-        print(f"[PROGRAMMATIC ANIMATION ENGINE] Rendering 4x 30fps full-screen lip-sync @ZozoAndCrew scenes (theme={v_theme}, motion_ref={motion_ref})")
-        for idx, sc in enumerate(scenes):
-            clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
-            anim_mp4 = work / f"zozo_anim_{idx}.mp4"
-            render_animated_zozo_scene(
-                character_id=str(sc.get("character_id") or "zozo"),
-                theme=v_theme,
-                wav_path=wavs[idx],
-                duration_sec=clip_dur,
-                out_mp4=anim_mp4,
-                is_vertical=is_vertical,
-                fps=30,
-                scene_idx=idx,
-                scene_image_prompt_en=str(sc.get("scene_image_prompt_en") or ""),
-                motion_ref=motion_ref,
-            )
-            scene_media.append(anim_mp4)
-    else:
-        for idx, sc in enumerate(scenes):
+    print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | default_lip_sync={default_lip_sync} | motion={motion_ref}")
+    for idx, sc in enumerate(scenes):
+        v_src = str(sc.get("visual_source") or "").strip().lower()
+        use_broll = (visual_engine == "real_video_broll") or (v_src == "pixabay_video")
+        if use_broll:
             mp4 = work / f"broll_{idx}.mp4"
             got, vid = fetch_scene_video_pixabay(sc, mp4, used_ids, idx)
-            scene_media.append(got)
-            if vid:
-                video_ids.append(vid)
+            if got and got.exists():
+                scene_media.append(got)
+                scene_is_anim.append(False)
+                if vid:
+                    video_ids.append(vid)
+                continue
+        sc_lip_sync = bool(sc["use_lip_sync"]) if isinstance(sc.get("use_lip_sync"), bool) else default_lip_sync
+        clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
+        anim_mp4 = work / f"zozo_anim_{idx}.mp4"
+        print(f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | source={v_src or 'ai_scene'}")
+        render_animated_zozo_scene(
+            character_id=str(sc.get("character_id") or "zozo"),
+            theme="zozo_podcast" if v_src == "podcast_studio" else v_theme,
+            wav_path=wavs[idx],
+            duration_sec=clip_dur,
+            out_mp4=anim_mp4,
+            is_vertical=is_vertical,
+            fps=30,
+            scene_idx=idx,
+            scene_image_prompt_en=str(sc.get("scene_image_prompt_en") or ""),
+            motion_ref=motion_ref,
+            use_lip_sync=sc_lip_sync,
+        )
+        scene_media.append(anim_mp4)
+        scene_is_anim.append(True)
+
+    # Crisp Hard Camera Cuts (0.0s) whenever animated character portraits cut so two faces NEVER double-expose
+    xfade_d = 0.0 if any(scene_is_anim) else 0.25
 
     # 3. Render Safe-Zone overlays + Thumbnail
     overlays, thumb_path = asyncio.run(
         render_overlays_and_thumbnail(scenes, chunks_list, accent_hex, is_vertical, str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]), work, visual_theme=v_theme)
     )
 
-    # 4. Composite Safe-Zone subtitles & HUD over each animated scene clip
+    # 4. Composite Safe-Zone subtitles & HUD over each scene clip
     clips: list[Path] = []
     for idx, sc in enumerate(scenes):
-        clip_dur = round(durs[idx] + (0.08 if use_programmatic_cast and idx == len(scenes) - 1 else (0.0 if use_programmatic_cast else (xfade_d if idx < len(scenes) - 1 else 0.35))), 2)
+        is_anim = scene_is_anim[idx]
+        clip_dur = round(durs[idx] + (0.08 if is_anim and idx == len(scenes) - 1 else (0.0 if is_anim else (xfade_d if idx < len(scenes) - 1 else 0.35))), 2)
         media = scene_media[idx]
         if media and media.exists():
-            if use_programmatic_cast:
+            if is_anim:
                 cmd = ["ffmpeg", "-y", "-i", str(media)]
                 base_v = "[0:v]fps=30,setsar=1,format=rgba[v0]"
             else:

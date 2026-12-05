@@ -66,9 +66,9 @@ PODCAST_LANDMARKS: dict[str, dict[str, Any]] = {
         "eye_r": (0.602, 0.418, 0.046, 0.022),
     },
     "bondoq": {
-        "mouth": (0.598, 0.480),
-        "mouth_w": 0.072,
-        "max_drop": 0.025,
+        "mouth": (0.576, 0.472),
+        "mouth_w": 0.068,
+        "max_drop": 0.024,
         "eye_l": (0.464, 0.408, 0.048, 0.023),
         "eye_r": (0.662, 0.390, 0.044, 0.022),
     },
@@ -380,62 +380,98 @@ def apply_facial_lipsync_and_blink(
     lm: dict[str, Any],
     mouth_open: float,
     blink_amt: float,
+    use_lip_sync: bool = True,
 ) -> Image.Image:
-    """Applies photorealistic lower-jaw drop, shaded inner mouth + tongue, and sampled-fur eyelid blink."""
+    """Applies photorealistic OpenCV continuous chin-fur warp lip-sync (when enabled) + sampled-fur eyelid blink."""
     w, h = base_rgb.size
     out = base_rgb.copy()
 
-    # 1. REAL PHOTOREALISTIC LOWER-JAW DROP + NATURAL FELINE V-MOUTH (LIP-SYNC)
-    if mouth_open > 0.05:
+    # 1. PHOTOREALISTIC CONTINUOUS CHIN-FUR MESH WARP LIP-SYNC (ONLY when use_lip_sync=True!)
+    if use_lip_sync and mouth_open > 0.05:
         mx = int(lm["mouth"][0] * w)
         my = int(lm["mouth"][1] * h)
         mw = int(lm["mouth_w"] * w)
         max_drop = int(lm["max_drop"] * h)
-        drop = max(3, int(round(mouth_open * max_drop * 1.42)))
+        drop = max(3, int(round(mouth_open * max_drop * 1.48)))
 
-        # A. Capture narrow lower-chin patch strictly BELOW white whisker pads (zero whisker distortion per AGT-11 QA!)
-        chin_w = int(mw * 1.18)
-        chin_h = int(max_drop * 2.15)
-        cx0 = max(0, mx - chin_w // 2)
-        cy0 = max(0, my + 2)
-        cx1 = min(w, cx0 + chin_w)
-        cy1 = min(h, cy0 + chin_h)
-        chin_patch = base_rgb.crop((cx0, cy0, cx1, cy1))
+        used_cv2_warp = False
+        try:
+            import cv2
+            import numpy as np
 
-        cw, ch = chin_patch.size
-        chin_mask = Image.new("L", (cw, ch), 0)
-        ImageDraw.Draw(chin_mask).ellipse([int(cw * 0.14), 1, int(cw * 0.86), int(ch * 0.82)], fill=225)
-        chin_mask = chin_mask.filter(ImageFilter.GaussianBlur(max(3, cw // 12)))
+            roi_hw = max(60, int(mw * 1.75))
+            roi_top = max(48, int(max_drop * 1.8))
+            roi_bot = max(90, int(max_drop * 4.4))
+            rx0 = max(0, mx - roi_hw)
+            rx1 = min(w, mx + roi_hw)
+            ry0 = max(0, my - roi_top)
+            ry1 = min(h, my + roi_bot)
 
-        # B. Soft feathered natural feline mouth shadow & rounded lower-jaw cavity (organic fur blend)
-        cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        cd = ImageDraw.Draw(cavity)
-        half_w = int(mw * (0.40 + 0.16 * mouth_open))
-        top_y = my
-        bot_y = my + int(drop * 1.15) + 2
-        mid_y = (top_y + bot_y) // 2
+            roi_rgb = np.array(out.crop((rx0, ry0, rx1, ry1)), dtype=np.float32)
+            rh, rw = roi_rgb.shape[:2]
+            lmx = float(mx - rx0)
+            lmy = float(my - ry0)
 
-        cd.ellipse(
-            [mx - half_w - 4, top_y - 2, mx + half_w + 4, bot_y + 4],
-            fill=(18, 11, 13, int(135 * min(1.0, mouth_open * 1.25))),
-        )
-        cd.ellipse(
-            [mx - half_w + 1, top_y + 1, mx + half_w - 1, bot_y],
-            fill=(26, 12, 15, int(205 * min(1.0, mouth_open * 1.4))),
-        )
-        if mouth_open > 0.58 and (bot_y - top_y) >= 14:
-            tx = int(half_w * 0.44)
-            cd.ellipse(
-                [mx - tx, mid_y + 1, mx + tx, bot_y - 1],
-                fill=(78, 32, 38, int(120 * min(1.0, (mouth_open - 0.50) * 1.6))),
-            )
+            yy, xx = np.mgrid[0:rh, 0:rw].astype(np.float32)
+            dx = (xx - lmx) / max(12.0, float(mw) * 0.62)
+            dy = yy - lmy
 
-        cavity = cavity.filter(ImageFilter.GaussianBlur(3.8))
+            # Horizontal bell-curve falloff across mouth width (keeps outer whisker pads 100% anchored!)
+            gx = np.exp(-0.5 * (dx ** 2))
 
-        out.paste(chin_patch, (cx0, min(h - ch, cy0 + drop)), chin_mask)
-        out_rgba = out.convert("RGBA")
-        out_rgba.alpha_composite(cavity)
-        out = out_rgba.convert("RGB")
+            # Lower chin pulls continuously downward with smooth cosine/bell decay; upper lip lifts subtly
+            jaw_sig = max(16.0, float(max_drop) * 1.95)
+            lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.55) / jaw_sig) ** 2), 0.0)
+            up_sig = max(8.0, float(max_drop) * 0.72)
+            upper_mask = np.where((dy < 0.0) & (dy > -up_sig * 2.2), np.exp(-0.5 * (dy / up_sig) ** 2), 0.0)
+
+            disp_y = drop * gx * lower_mask - (0.20 * drop) * gx * upper_mask
+            map_x = xx.astype(np.float32)
+            map_y = np.clip(yy - disp_y, 0.0, float(rh - 1)).astype(np.float32)
+
+            warped = cv2.remap(roi_rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+
+            # Soft organic interior depth shadow ONLY inside the parted lip gap (zero sharp polygon stickers!)
+            gap_cy = lmy + drop * 0.34
+            gap_rx = max(10.0, float(mw) * (0.38 + 0.14 * mouth_open))
+            gap_ry = max(3.0, drop * 0.44)
+            ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
+            cav_alpha = np.clip(1.0 - ell, 0.0, 1.0) ** 1.45
+            cav_alpha *= min(0.84, 0.45 + 0.45 * mouth_open)
+
+            # Dark natural mouth depth + faint warm inner highlight at lower lip edge
+            inner_col = np.array([22.0, 12.0, 14.0], dtype=np.float32)
+            blended = warped * (1.0 - cav_alpha[..., None]) + inner_col * cav_alpha[..., None]
+            out.paste(Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8)), (rx0, ry0))
+            used_cv2_warp = True
+        except Exception:
+            used_cv2_warp = False
+
+        if not used_cv2_warp:
+            chin_w = int(mw * 1.18)
+            chin_h = int(max_drop * 2.15)
+            cx0 = max(0, mx - chin_w // 2)
+            cy0 = max(0, my + 2)
+            cx1 = min(w, cx0 + chin_w)
+            cy1 = min(h, cy0 + chin_h)
+            chin_patch = base_rgb.crop((cx0, cy0, cx1, cy1))
+
+            cw, ch = chin_patch.size
+            chin_mask = Image.new("L", (cw, ch), 0)
+            ImageDraw.Draw(chin_mask).ellipse([int(cw * 0.14), 1, int(cw * 0.86), int(ch * 0.82)], fill=225)
+            chin_mask = chin_mask.filter(ImageFilter.GaussianBlur(max(3, cw // 12)))
+
+            cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            cd = ImageDraw.Draw(cavity)
+            half_w = int(mw * (0.40 + 0.16 * mouth_open))
+            top_y = my
+            bot_y = my + int(drop * 1.15) + 2
+            cd.ellipse([mx - half_w, top_y, mx + half_w, bot_y], fill=(24, 12, 14, int(195 * min(1.0, mouth_open * 1.3))))
+            cavity = cavity.filter(ImageFilter.GaussianBlur(3.8))
+            out.paste(chin_patch, (cx0, min(h - ch, cy0 + drop)), chin_mask)
+            out_rgba = out.convert("RGBA")
+            out_rgba.alpha_composite(cavity)
+            out = out_rgba.convert("RGB")
 
     # 2. REAL NATURAL SAMPLED-FUR EYELID BLINK
     if blink_amt > 0.05:
@@ -492,6 +528,7 @@ def render_fullscreen_cinema_scene(
     scene_idx: int = 0,
     motion_ref: str = "podcast_hard_cut",
     custom_landmarks: dict[str, Any] | None = None,
+    use_lip_sync: bool = True,
 ) -> Path:
     """Renders full-screen 30fps DSLR studio video with REAL lip-sync, eye-blinks & motion-reference camera!"""
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
@@ -539,8 +576,8 @@ def render_fullscreen_cinema_scene(
             vol = env[f]
             blink = compute_blink_amount(t, scene_idx)
 
-            # 1. Apply REAL jaw-drop lip-sync + guaranteed eyelid blink directly onto the full-screen DSLR cat!
-            rigged = apply_facial_lipsync_and_blink(base_over, lm, vol, blink)
+            # 1. Apply REAL jaw-drop lip-sync (when enabled by agents) + guaranteed eyelid blink directly onto the DSLR cat!
+            rigged = apply_facial_lipsync_and_blink(base_over, lm, vol, blink, use_lip_sync=use_lip_sync)
 
             # 2. Motion-reference driven DSLR push-in, subtle head micro-tilt & expressive speech nod!
             speech_push = prof["speech_push"] * vol if vol > 0.30 else 0.0
@@ -642,6 +679,7 @@ def render_animated_zozo_scene(
     scene_idx: int = 0,
     scene_image_prompt_en: str = "",
     motion_ref: str = "podcast_hard_cut",
+    use_lip_sync: bool = True,
 ) -> Path:
     """Smart 2-Tier Full-Screen Cinema Engine: Gemini Image Gen + Dynamic Vision Landmarks -> Saved DSLR Studio Puppets!"""
     custom_lm = None
@@ -694,6 +732,7 @@ def render_animated_zozo_scene(
             scene_idx=scene_idx,
             motion_ref=motion_ref,
             custom_landmarks=custom_lm,
+            use_lip_sync=use_lip_sync,
         )
 
     # Fallback multi-set engine (e.g., CCTV 3AM kitchen until full-screen CCTV puppets are added)

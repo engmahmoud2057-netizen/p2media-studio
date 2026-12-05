@@ -11,7 +11,7 @@ import {
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
 
-export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '' } = {}) {
+export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -121,9 +121,15 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
-مبدأ القيادة الكامل: عندكم حرية 100% لاتخاذ قرارات القناة بدون أي قوالب مسبقة! لا تكرروا نكت التونة ولا ترتبطوا بديكورات قديمة — اخترعوا أفكاراً وعوالم وزوايا درامية/كوميدية/ساخرة جديدة تماماً حسب مصلحة نمو المشتركين وساعات المشاهدة والـ CTR!
-فلتر الكوميديا الصارم: ممنوع تماماً حشر أخبار السياسة أو الحروب أو الطائرات الحربية أو أسعار العيش في حلقات القطط! استخدموا الترندات الحية فقط لو كانت ترند اجتماعي/ترفيهي لايق على الكوميديا، وإلا تجاهلوها وابتكروا مواقف يومية قريبة من حياة الناس في مصر والوطن العربي (كاميرا باب الشقة 3 الفجر، سرقة واي فاي، أوردر دليفري نص الليل، خناقة التكييف، مواقف جيران، جيم، موبايلات، إلخ) — وممنوع تكرار أي فكرة من آخر 10 عناوين!
-${directiveAr ? `\nتوجيه خاص من المؤسس / الاختبار الميداني الحالي (أولوية قصوى — التزم بكل تفاصيله وقيود موارده): ${String(directiveAr).slice(0, 700)}\n` : ''}
+مبدأ القيادة الكامل: أنتم فريق من 13 خبيراً محترفاً ومسؤولون بالكامل مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج! كل قرار تتخذونه محسوب عليكم: الفورمات، اللهجة، القصة، المحرك البصري، واستخدام تحريك الشفايف أم لا — ممنوع أي قوالب مسبقة أو تونة/أخبار سياسية مكررة!
+قاعدة الإخراج البصري الواقعي (بلا أي إجبار مبرمج):
+- قرروا لكل حلقة visual_engine المناسب فعلاً لطبيعة القصة فقط:
+  1) "podcast_lip_sync" + use_lip_sync: true — فقط في حلقات البودكاست أو المواجهة المباشرة أمام الكاميرا التي تحتاج تحريك شفايف واقعي!
+  2) "cinematic_ai_scenes" + use_lip_sync: false — لمشاهد قصصية/سينمائية مع حركة كاميرا ورمش عيون بدون رسم فم مصطنع!
+  3) "real_video_broll" + use_lip_sync: false — لفيديوهات تعتمد على لقطات فيديو حقيقية مع تعليق صوتي وحوار!
+  4) "hybrid_per_scene" — مزيج حر حسب احتياج كل مشهد على حدة!
+${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
+${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
 قررّوا بحرية كاملة لكل فكرة: الفورمات الأنسب (short لزيادة المشتركين والانتشار، أو long لرفع ساعات المشاهدة نحو 4,000 ساعة YPP!) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style من: podcast_hard_cut | cctv_night_scan | news_breaking_push | comedy_punch_zoom | dramatic_court_tilt | handheld_vlog_sway).
 بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
 ترندات عامة مساعدة (للاستلهام الاجتماعي فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
@@ -138,15 +144,16 @@ ${directiveAr ? `\nتوجيه خاص من المؤسس / الاختبار الم
   "growth_diagnosis_ar": "تشخيص الأرقام الحقيقية (CTR وساعات المشاهدة والمشتركين)",
   "algorithm_cohesion_note_ar": "قرار نادية AGT-13 بخصوص اللهجة والجمهور بناءً على توزيع الدول الحقيقي",
   "credit_crisis_solution_ar": "قرار استغلال الموارد الحية المتاحة بـ 0 جنيه",
+  "agent_accountability_ar": "تعهد تنفيذي من كريم ويارا ومازن ونادية وليلى وهاجر بمسؤوليتهم عن نجاح الحلقة وإصلاح أي مشكلة بدون انتظار المؤسس",
   "autonomous_actions": ["قرار تنفيذي 1", "قرار تنفيذي 2"],
   "autonomous_decisions_4": [
-    {"decision_no": 1, "title_ar": "...", "format": "short أو long حسب مصلحة القناة", "dialect": "egyptian أو حسب قرار نادية", "scene_theme": "اسم_عالم_مبتكر_بالإنجليزية", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 2, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."},
-    {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "..."}
+    {"decision_no": 1, "title_ar": "...", "format": "short أو long حسب مصلحة القناة", "dialect": "egyptian أو حسب قرار نادية", "scene_theme": "اسم_عالم_مبتكر_بالإنجليزية", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": true, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "ليه ده القرار الأصح للقناة؟"},
+    {"decision_no": 2, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
+    {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
+    {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "podcast_lip_sync | cinematic_ai_scenes | real_video_broll | hybrid_per_scene", "use_lip_sync": true, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."}
   ],
-  "today_primary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "...", "dialect": "...", "scene_theme": "...", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.58, jsonMode: true });
@@ -158,10 +165,12 @@ ${directiveAr ? `\nتوجيه خاص من المؤسس / الاختبار الم
             title_ar: d.title_ar,
             format: d.format || 'short',
             dialect: d.dialect || 'egyptian',
-            scene_theme: d.scene_theme || 'zozo_podcast',
+            scene_theme: d.scene_theme || 'custom_story_world',
+            visual_engine: d.visual_engine || 'cinematic_ai_scenes',
+            use_lip_sync: Boolean(d.use_lip_sync),
             motion_reference_style: d.motion_reference_style || 'comedy_punch_zoom',
             target_duration_sec: 24,
-            why_viral_ar: d.credit_workaround_ar || d.topic_ar || '',
+            why_viral_ar: d.rationale_ar || d.credit_workaround_ar || d.topic_ar || '',
           }));
       decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed, outlier_ideas: derivedOutliers };
       modelUsed = g.model;
@@ -241,7 +250,8 @@ export async function onRequest({ request, env }) {
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
     const notify = Boolean(body.notify_telegram);
     const directiveAr = String(body.directive_ar || '');
-    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr });
+    const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
+    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr });
     return jsonResponse(201, res);
   }
 

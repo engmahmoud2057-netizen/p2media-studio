@@ -61,7 +61,7 @@ jobs:
       - name: Install Python Studio Dependencies
         run: |
           python -m pip install --upgrade pip --quiet
-          pip install --quiet pillow playwright edge-tts
+          pip install --quiet pillow playwright edge-tts opencv-python-headless numpy
           which google-chrome || playwright install chromium
 
       - name: Render Multi-Character Episode, YPP-Safe & Upload to YouTube/TikTok

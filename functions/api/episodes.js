@@ -202,8 +202,14 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   });
   const chosenDialect = algorithmFit.approved_dialect;
   const rawTheme = String(sceneTheme || councilSlot?.scene_theme || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
-  const defaultThemes = ['zozo_podcast', 'breaking_news', 'cctv_3am', 'shark_tank', 'police_interrogation', 'home_pov'];
-  const chosenSceneTheme = rawTheme || (defaultThemes.find((t) => t !== lastTheme) || 'zozo_podcast');
+  const chosenSceneTheme = rawTheme || (chRow.id === 'zozo_crew' ? 'custom_story_world' : 'home_pov');
+  const rawEngine = String(councilSlot?.visual_engine || '').trim();
+  const chosenVisualEngine = ['podcast_lip_sync', 'cinematic_ai_scenes', 'real_video_broll', 'hybrid_per_scene'].includes(rawEngine)
+    ? rawEngine
+    : (chosenSceneTheme.includes('podcast') ? 'podcast_lip_sync' : 'cinematic_ai_scenes');
+  const chosenUseLipSync = typeof councilSlot?.use_lip_sync === 'boolean'
+    ? councilSlot.use_lip_sync
+    : (chosenVisualEngine === 'podcast_lip_sync');
   const rawMotion = String(councilSlot?.motion_reference_style || '').trim();
   const chosenMotionRef = ALLOWED_MOTION_REFS.has(rawMotion)
     ? rawMotion
@@ -326,19 +332,21 @@ ${bibleSpec}
 
 الموضوع المعتمد من مجلس الخبراء: ${effectiveTopic}
 العالم/الديكور المختار بحرية كاملة (scene_theme): ${chosenSceneTheme}
+المحرك البصري المختار من المجلس (visual_engine): ${chosenVisualEngine} | تفعيل تحريك الشفايف (use_lip_sync): ${chosenUseLipSync}
 مرجع التحريك والكاميرا المعتمد (motion_reference_style): ${chosenMotionRef}
 النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 18–30 ثانية — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 85%!)' : 'فيديو يوتيوب طويل (4 فصول شيّقة)'}
 اللهجة المعتمدة: ${chosenDialect === 'gulf' ? 'خليجية كوميدية خفيفة وطبيعية جداً (بساس، وش تسوي، راعي البيت)' : 'عامية مصرية كوميدية طبيعية وخفيفة الدم'}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
 
-قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 85%):
+قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 85% + إخراج احترافي حسب الحاجة بدون إجبار مبرمج):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
 2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/التصعيد الدرامي أو الكوميدي، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
 3. ممنوع العربية الفصحى الإخبارية تماماً! العنوان والحوار بالعامية الطبيعية الجذابة، وابتعد تماماً عن تكرار نكت التونة أو نفس المواقف القديمة أو حشر أخبار السياسة والحروب وأسعار العيش — ابتكر موقفاً كوميدياً يومياً واقعياً يضحّك فعلاً ويشد الجمهور!
-4. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف الإخراج الفني الكامل للقطة DSLR 9:16 (المكان، الإضاءة، الخلفية، زاوية الكاميرا، تعبير القطة وهي بتبص للكاميرا وفمها مغلق عشان محرك الـ Lip-Sync، وبدون أي نص أو لوجو).
-5. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
-6. أرجع JSON صالح فقط:
+4. أنتم المسؤولون عن الإخراج لكل مشهد: حددوا في كل مشهد visual_source ("podcast_studio" للبودكاست، "ai_scene" لمشهد مرسوم بـ AI بدون شفايف مرسومة إلا لو بودكاست، أو "pixabay_video" لفيديو واقعي متحرك) و use_lip_sync (true فقط لو الحلقة بودكاست أو القطة بتتكلم للكاميرا مباشرة، و false للمشاهد الحركية/السردية عشان تبان طبيعية 100%!).
+5. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف الإخراج الفني الكامل للقطة DSLR 9:16 (المكان، الإضاءة، الخلفية، زاوية الكاميرا، تعبير القطة، بدون أي نص أو لوجو).
+6. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
+7. أرجع JSON صالح فقط:
 {
   "title_ar": "عنوان فضولي مشدود وجديد تماماً أقل من 72 حرف",
   "hook_ar": "جملة الهوك في أول 1.8 ثانية",
@@ -349,15 +357,18 @@ ${bibleSpec}
   "script": {
     "pacing_target_sec": ${chosenFormat === 'short' ? 24 : 300},
     "scene_theme": "${chosenSceneTheme}",
+    "visual_engine": "${chosenVisualEngine}",
+    "use_lip_sync": ${chosenUseLipSync},
+    "visual_decision_rationale_ar": "ليه الفريق اختار المحرك ده وهل تحريك الشفايف مفعل أم لا",
     "motion_reference_style": "${chosenMotionRef}",
     "color_grade": "warm_cairo_cinema",
     "transition_style": "hard_cut",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "scene_image_prompt_en": "Photorealistic 9:16 DSLR portrait of the cat in the new scene, mouth closed, zero text", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "Photorealistic 9:16 DSLR portrait of the cat in the new scene, mouth closed, zero text", "video_query": "...", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": ${chosenUseLipSync}, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
@@ -377,6 +388,12 @@ ${bibleSpec}
       }
       if (!String(parsed.script.scene_theme || '').trim()) {
         parsed.script.scene_theme = chosenSceneTheme;
+      }
+      if (!String(parsed.script.visual_engine || '').trim()) {
+        parsed.script.visual_engine = chosenVisualEngine;
+      }
+      if (typeof parsed.script.use_lip_sync !== 'boolean') {
+        parsed.script.use_lip_sync = chosenUseLipSync;
       }
       if (!ALLOWED_MOTION_REFS.has(String(parsed.script.motion_reference_style || ''))) {
         parsed.script.motion_reference_style = chosenMotionRef;
