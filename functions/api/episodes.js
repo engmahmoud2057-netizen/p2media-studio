@@ -383,7 +383,7 @@ export async function rescueSingleEpisodeCtr(env, row) {
   return rescue;
 }
 
-export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thresholdCtr = 4.5, maxRescues = 2 } = {}) {
+export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thresholdCtr = 4.5, maxRescues = 2, limit = 1 } = {}) {
   const db = env?.DB;
   await ensureCreatorTables(db);
   const ch = await db.prepare('SELECT ctr_percent FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
@@ -391,14 +391,13 @@ export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thre
   const rows = (await db.prepare(
     `SELECT * FROM creator_episodes
      WHERE channel_id = ? AND ctr_rescue_count < ? AND (ctr_percent < ? OR (? = 1 AND ctr_percent = 0))
-     ORDER BY created_at DESC LIMIT 2`
-  ).bind(channelId, maxRescues, thresholdCtr, channelCtrLow ? 1 : 0).all().catch(() => ({ results: [] }))).results || [];
+     ORDER BY created_at DESC LIMIT ?`
+  ).bind(channelId, maxRescues, thresholdCtr, channelCtrLow ? 1 : 0, Math.max(1, Math.min(3, limit))).all().catch(() => ({ results: [] }))).results || [];
 
-  const rescued = [];
-  for (const row of rows) {
+  const rescued = await Promise.all(rows.map(async (row) => {
     const res = await rescueSingleEpisodeCtr(env, row);
-    rescued.push({ episode_id: row.id, old_title: row.title_ar, new_title: res.recommended_title_ar, reason: res.reason_ar });
-  }
+    return { episode_id: row.id, old_title: row.title_ar, new_title: res.recommended_title_ar, reason: res.reason_ar };
+  }));
   return { channel_id: channelId, threshold_ctr: thresholdCtr, rescued_count: rescued.length, rescued };
 }
 

@@ -42,11 +42,20 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   // Direct Founder command detection -> execute real backend action BEFORE replying!
   if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
-    const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'autonomous_executive_cycle', notifyTelegram: false });
-    const ep1 = await generateEpisodeWithAgents(env, { channelId, slot: 'primary', meetingId: mtg.id });
-    const ctrSweep = await runAutonomousCtrSweep(env, { channelId });
-    executedAction = `autonomous_cycle:${mtg.id}:${ep1.id}`;
-    actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: عقدنا المجلس (${mtg.id})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
+    const todayMtg = await db.prepare(
+      'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1'
+    ).bind(channelId, cairo.date).first().catch(() => null);
+    const mtgId = todayMtg?.id || (await conveneChannelExecutiveMeeting(env, {
+      channelId,
+      meetingSlot: 'autonomous_executive_cycle',
+      notifyTelegram: false,
+    })).id;
+    const [ep1, ctrSweep] = await Promise.all([
+      generateEpisodeWithAgents(env, { channelId, slot: todayMtg ? 'secondary' : 'primary', meetingId: mtgId }),
+      runAutonomousCtrSweep(env, { channelId, limit: 1 }),
+    ]);
+    executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
+    actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
   } else if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
