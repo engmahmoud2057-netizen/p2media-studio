@@ -249,8 +249,9 @@ ${bibleSpec}
 قواعد حاسمة (لضمان تفعيل أرباح YPP 100% + رفع الاحتفاظ فوق 80%):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
 2. المشهد 1 يبدأ بهوك صادم في أول 1.8 ثانية، المشهد 3 فيه المفاجأة/الخيانة الكوميدية، والمشهد 4 يقفله بـ Loop ذكي + دعوة سريعة للاشتراك.
-3. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
-4. أرجع JSON صالح فقط:
+3. **ممنوع العربية الفصحى الإخبارية تماماً** في العنوان أو الهوك أو الحوار! العنوان لازم يكون بالعامية المصرية أو الخليجية المضحكة جداً ويذكر أسماء القطط (زوزو/سمبو/بندق/توتة) بأسلوب يوتيوب كوميدي جذاب (مثال: «زوزو قررت تبيع سمبو عشان تجيب تونة! 😂🐱 | بودكاست عائلة زوزو»).
+4. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وبعدد الكلمات السريع (6–10 كلمات لكل مشهد في الـ Short).
+5. أرجع JSON صالح فقط:
 {
   "title_ar": "عنوان فضولي مشدود وجديد تماماً أقل من 72 حرف",
   "hook_ar": "جملة الهوك في أول 1.8 ثانية",
@@ -360,6 +361,12 @@ ${bibleSpec}
 
 export async function rescueSingleEpisodeCtr(env, row) {
   const now = cairoNow().iso;
+  const ch = await env?.DB?.prepare('SELECT name, niche_ar FROM creator_channels WHERE id = ?').bind(row.channel_id || 'zozo_crew').first().catch(() => null);
+  const parsedScript = (() => {
+    try { return JSON.parse(row.script_json || '{}'); } catch { return {}; }
+  })();
+  const dialoguePreview = (parsedScript.scenes || []).map((s) => `${s.character}: ${s.voiceover}`).join(' | ').slice(0, 320);
+
   let rescue = {
     recommended_title_ar: `${truncateOnWordBoundary(row.title_ar, 48)} 😱 (شوف النهاية!)`,
     alt_titles_ar: [
@@ -370,10 +377,20 @@ export async function rescueSingleEpisodeCtr(env, row) {
     reason_ar: 'إضافة فجوة فضول (Curiosity Gap) لرفع الـ CTR من 2.3% إلى 7%+.',
   };
   if (env?.GEMINI_API_KEY) {
+    const dialectRule = row.dialect === 'gulf' ? 'باللهجة الخليجية الكوميدية الخفيفة' : 'بالعامية المصرية الكوميدية المضحكة جداً';
     const g = await callGeminiCreator(
       env,
-      `أنت سلمى (محللة CTR) وهاجر (YPP) في P2Media. عنوان الحلقة الحالي: «${row.title_ar}» والـ CTR منخفض (${row.ctr_percent}%). عندكم تفويض كامل لتحسين العنوان فوراً بدون Clickbait كاذب + عنوانين بديلين + نص Thumbnail قصير (2–4 كلمات). أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"...","reason_ar":"..."}`,
-      { maxTokens: 450, temperature: 0.65, jsonMode: true }
+      `أنت سلمى (محللة CTR خبيرة يوتيوب) وهاجر (YPP) لقناة «${ch?.name || 'عائلة زوزو'}» (${ch?.niche_ar || 'كوميديا قطط ناطقة'}).
+تفاصيل الحلقة الفعلية:
+- العنوان الحالي: «${row.title_ar}» (CTR منخفض: ${row.ctr_percent}%)
+- الهوك: «${row.hook_ar || ''}»
+- ملخص حوار القطط داخل الحلقة: ${dialoguePreview || row.title_ar}
+
+قواعد إلزامية:
+1. **ممنوع تماماً العربية الفصحى أو أسلوب الأخبار الممل!** اكتب عنوان يوتيوب فيرال ومضحك ${dialectRule} يذكر أسماء القطط (زوزو، سمبو، بندق، توتة) ويكشف الطرفة بدون حرق النهاية.
+2. الحد الأقصى للعنوان 65 حرف مع 1-2 إيموجي مناسب، وصالح 100% لأرباح YPP (مناسب للكبار، بدون Clickbait كاذب).
+أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"2-4 كلمات نارية للثامبنيل","reason_ar":"سبب قصير بالعربي"}`,
+      { maxTokens: 480, temperature: 0.72, jsonMode: true }
     );
     const p = extractJsonSafe(g?.text);
     if (p?.recommended_title_ar) rescue = p;
