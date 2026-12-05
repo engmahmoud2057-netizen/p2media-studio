@@ -541,14 +541,35 @@ def render_fullscreen_cinema_scene(
     # Prepare oversized 1.14x base portrait for silky-smooth DSLR handheld push-in, tilt & breathing
     bw, bh = int(w * 1.14), int(h * 1.14)
     src = Image.open(puppet_path).convert("RGB")
+    orig_w, orig_h = src.size
     target_r = bw / bh
-    src_r = src.width / src.height
+    src_r = orig_w / orig_h
     if src_r > target_r:
-        nw = int(src.height * target_r)
-        src = src.crop(((src.width - nw) // 2, 0, (src.width + nw) // 2, src.height))
+        nw = int(orig_h * target_r)
+        cx0 = (orig_w - nw) // 2
+        src = src.crop((cx0, 0, cx0 + nw, orig_h))
+        if abs(src_r - target_r) > 0.15:
+            scale_x = orig_w / nw
+            lm = {
+                **lm,
+                "mouth": ((lm["mouth"][0] * orig_w - cx0) / nw, lm["mouth"][1]),
+                "mouth_w": lm["mouth_w"] * scale_x,
+                "eye_l": ((lm["eye_l"][0] * orig_w - cx0) / nw, lm["eye_l"][1], lm["eye_l"][2] * scale_x, lm["eye_l"][3]),
+                "eye_r": ((lm["eye_r"][0] * orig_w - cx0) / nw, lm["eye_r"][1], lm["eye_r"][2] * scale_x, lm["eye_r"][3]),
+            }
     else:
-        nh = int(src.width / target_r)
-        src = src.crop((0, (src.height - nh) // 2, src.width, (src.height + nh) // 2))
+        nh = int(orig_w / target_r)
+        cy0 = max(0, min(orig_h - nh, int((orig_h - nh) * 0.36)))
+        src = src.crop((0, cy0, orig_w, cy0 + nh))
+        if abs(src_r - target_r) > 0.15:
+            scale_y = orig_h / nh
+            lm = {
+                **lm,
+                "mouth": (lm["mouth"][0], (lm["mouth"][1] * orig_h - cy0) / nh),
+                "max_drop": lm["max_drop"] * scale_y,
+                "eye_l": (lm["eye_l"][0], (lm["eye_l"][1] * orig_h - cy0) / nh, lm["eye_l"][2], lm["eye_l"][3] * scale_y),
+                "eye_r": (lm["eye_r"][0], (lm["eye_r"][1] * orig_h - cy0) / nh, lm["eye_r"][2], lm["eye_r"][3] * scale_y),
+            }
     base_over = src.resize((bw, bh), Image.Resampling.LANCZOS)
 
     if "cctv" in theme:
