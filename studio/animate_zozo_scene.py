@@ -88,6 +88,38 @@ PODCAST_LANDMARKS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Exact pixel-verified landmarks for studio/puppets/cctv_3am/*.jpg (9:16 Night-Vision Hallway)
+CCTV_3AM_LANDMARKS: dict[str, dict[str, Any]] = {
+    "zozo": {
+        "mouth": (0.515, 0.556),
+        "mouth_w": 0.088,
+        "max_drop": 0.026,
+        "eye_l": (0.398, 0.448, 0.053, 0.025),
+        "eye_r": (0.618, 0.445, 0.053, 0.025),
+    },
+    "bondoq": {
+        "mouth": (0.518, 0.478),
+        "mouth_w": 0.084,
+        "max_drop": 0.025,
+        "eye_l": (0.405, 0.390, 0.051, 0.024),
+        "eye_r": (0.618, 0.390, 0.051, 0.024),
+    },
+    "sambo": {
+        "mouth": (0.510, 0.506),
+        "mouth_w": 0.082,
+        "max_drop": 0.024,
+        "eye_l": (0.408, 0.422, 0.048, 0.023),
+        "eye_r": (0.608, 0.422, 0.048, 0.023),
+    },
+    "tota": {
+        "mouth": (0.495, 0.502),
+        "mouth_w": 0.084,
+        "max_drop": 0.024,
+        "eye_l": (0.392, 0.392, 0.048, 0.023),
+        "eye_r": (0.592, 0.392, 0.048, 0.023),
+    },
+}
+
 
 # 6 Distinct Motion & Camera Reference Profiles (so videos NEVER share one repetitive rhythm!)
 MOTION_REFERENCE_PROFILES: dict[str, dict[str, float]] = {
@@ -375,44 +407,30 @@ def apply_facial_lipsync_and_blink(
         ImageDraw.Draw(chin_mask).ellipse([int(cw * 0.14), 1, int(cw * 0.86), int(ch * 0.82)], fill=225)
         chin_mask = chin_mask.filter(ImageFilter.GaussianBlur(max(3, cw // 12)))
 
-        # B. Natural feline rounded-triangle / V-shape mouth cavity (wider on top lip, tapering cleanly to chin)
+        # B. Soft feathered natural feline mouth shadow & rounded lower-jaw cavity (organic fur blend)
         cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         cd = ImageDraw.Draw(cavity)
-        half_w = int(mw * (0.46 + 0.18 * mouth_open))
-        top_y = my + 1
-        bot_y = my + int(drop * 1.24) + 2
+        half_w = int(mw * (0.40 + 0.16 * mouth_open))
+        top_y = my
+        bot_y = my + int(drop * 1.15) + 2
         mid_y = (top_y + bot_y) // 2
 
-        outer_poly = [
-            (mx - half_w - 3, top_y + 2),
-            (mx, top_y - 2),
-            (mx + half_w + 3, top_y + 2),
-            (mx + int(half_w * 0.62), mid_y + 2),
-            (mx, bot_y + 3),
-            (mx - int(half_w * 0.62), mid_y + 2),
-        ]
-        inner_poly = [
-            (mx - half_w, top_y + 2),
-            (mx, top_y),
-            (mx + half_w, top_y + 2),
-            (mx + int(half_w * 0.56), mid_y + 1),
-            (mx, bot_y),
-            (mx - int(half_w * 0.56), mid_y + 1),
-        ]
-        cd.polygon(outer_poly, fill=(24, 12, 14, int(175 * min(1.0, mouth_open * 1.3))))
-        cd.polygon(inner_poly, fill=(32, 12, 16, int(242 * min(1.0, mouth_open * 1.5))))
-
-        # Deep shaded natural interior shadow on wide open syllables only (no repetitive pink blep dot)
-        if mouth_open > 0.56 and (bot_y - top_y) >= 14:
-            tx = int(half_w * 0.42)
-            ty0 = mid_y + 1
-            ty1 = bot_y - 2
+        cd.ellipse(
+            [mx - half_w - 4, top_y - 2, mx + half_w + 4, bot_y + 4],
+            fill=(18, 11, 13, int(135 * min(1.0, mouth_open * 1.25))),
+        )
+        cd.ellipse(
+            [mx - half_w + 1, top_y + 1, mx + half_w - 1, bot_y],
+            fill=(26, 12, 15, int(205 * min(1.0, mouth_open * 1.4))),
+        )
+        if mouth_open > 0.58 and (bot_y - top_y) >= 14:
+            tx = int(half_w * 0.44)
             cd.ellipse(
-                [mx - tx, ty0, mx + tx, ty1],
-                fill=(95, 36, 44, int(145 * min(1.0, (mouth_open - 0.50) * 1.8))),
+                [mx - tx, mid_y + 1, mx + tx, bot_y - 1],
+                fill=(78, 32, 38, int(120 * min(1.0, (mouth_open - 0.50) * 1.6))),
             )
 
-        cavity = cavity.filter(ImageFilter.GaussianBlur(2.2))
+        cavity = cavity.filter(ImageFilter.GaussianBlur(3.8))
 
         out.paste(chin_patch, (cx0, min(h - ch, cy0 + drop)), chin_mask)
         out_rgba = out.convert("RGBA")
@@ -655,7 +673,9 @@ def render_animated_zozo_scene(
     # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
     if puppet is None:
         puppet = resolve_puppet_image(theme, character_id)
-        if puppet is not None and theme != "zozo_podcast":
+        if puppet is not None and puppet.parent.name == "cctv_3am":
+            custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
+        elif puppet is not None and theme != "zozo_podcast":
             lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
             shutil.copyfile(puppet, lm_tmp)
             custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
