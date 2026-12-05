@@ -21,7 +21,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const bible = JSON.parse(chRow.character_bible_json || '{}');
 
   const recentEps = (await db.prepare(
-    'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 6'
+    'SELECT title_ar, format, dialect, ypp_score, publish_status, views_count, ctr_percent, avg_pct_viewed FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10'
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
 
   // Live SEO, Real-Time Egypt/Gulf Breaking Trends, AND Live Infrastructure/Quota Self-Diagnostics!
@@ -122,12 +122,14 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 مبدأ القيادة الكامل: عندكم حرية 100% لاتخاذ قرارات القناة بدون أي قوالب مسبقة! لا تكرروا نكت التونة ولا ترتبطوا بديكورات قديمة — اخترعوا أفكاراً وعوالم وزوايا درامية/كوميدية/ساخرة جديدة تماماً حسب مصلحة نمو المشتركين وساعات المشاهدة والـ CTR!
+فلتر الكوميديا الصارم: ممنوع تماماً حشر أخبار السياسة أو الحروب أو الطائرات الحربية أو أسعار العيش في حلقات القطط! استخدموا الترندات الحية فقط لو كانت ترند اجتماعي/ترفيهي لايق على الكوميديا، وإلا تجاهلوها وابتكروا مواقف يومية قريبة من حياة الناس في مصر والوطن العربي (كاميرا باب الشقة 3 الفجر، سرقة واي فاي، أوردر دليفري نص الليل، خناقة التكييف، مواقف جيران، جيم، موبايلات، إلخ) — وممنوع تكرار أي فكرة من آخر 10 عناوين!
+${directiveAr ? `\nتوجيه خاص من المؤسس / الاختبار الميداني الحالي (أولوية قصوى — التزم بكل تفاصيله وقيود موارده): ${String(directiveAr).slice(0, 700)}\n` : ''}
 قررّوا بحرية كاملة لكل فكرة: الفورمات الأنسب (short لزيادة المشتركين والانتشار، أو long لرفع ساعات المشاهدة نحو 4,000 ساعة YPP!) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style من: podcast_hard_cut | cctv_night_scan | news_breaking_push | comedy_punch_zoom | dramatic_court_tilt | handheld_vlog_sway).
 بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
-الترندات الحية الآن في مصر والسعودية: ${liveTrendsStr.slice(0, 280)}
+ترندات عامة مساعدة (للاستلهام الاجتماعي فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
 اقتراحات بحث يوتيوب الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
 حالة الموارد والكريديت الحية: ${liveResourcesStr}
-آخر عناوين (ممنوع تكرار فكرتها أو عنوانها): ${recentTitles.slice(0, 240)}
+آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}
 
 أرجع JSON صالح مختصر فقط يظهر تفكير كل قسم (البيانات، الخوارزمية نادية AGT-13، الكوميديا مازن AGT-12، الكريديت يارا، الأرباح هاجر):
 {
