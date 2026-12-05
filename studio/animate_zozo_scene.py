@@ -217,35 +217,33 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         "Locate the cat's exact mouth center (horizontal seam right under the pink/dark nose pad) and exact left/right pupil centers in normalized image coordinates (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
-    body = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
-        "generationConfig": {"temperature": 0.1, "maxOutputTokens": 180, "responseMimeType": "application/json"},
-    }
-    try:
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=20) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
-        s, e = txt.find("{"), txt.rfind("}")
-        parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
-        if isinstance(parsed.get("mouth"), list) and isinstance(parsed.get("eye_l"), list) and isinstance(parsed.get("eye_r"), list):
-            mx, my = float(parsed["mouth"][0]), float(parsed["mouth"][1])
-            lx, ly = float(parsed["eye_l"][0]), float(parsed["eye_l"][1])
-            rx, ry = float(parsed["eye_r"][0]), float(parsed["eye_r"][1])
-            ipd = math.hypot(rx - lx, ry - ly)
-            if 0.18 <= mx <= 0.82 and 0.18 <= my <= 0.82 and 0.08 <= ipd <= 0.45:
-                erx = round(ipd * 0.24, 4)
-                ery = round(ipd * 0.115, 4)
-                return {
-                    "mouth": (mx, my),
-                    "mouth_w": round(max(0.055, min(0.11, ipd * 0.37)), 4),
-                    "max_drop": round(max(0.018, min(0.032, ipd * 0.125)), 4),
-                    "eye_l": (lx, ly, erx, ery),
-                    "eye_r": (rx, ry, erx, ery),
-                }
-    except Exception as e:
-        print(f"[WARN] Dynamic Vision landmark detection fallback: {e}")
+    for model in ("gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=22) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+                s, e = txt.find("{"), txt.rfind("}")
+                parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
+                if isinstance(parsed.get("mouth"), list) and isinstance(parsed.get("eye_l"), list) and isinstance(parsed.get("eye_r"), list):
+                    mx, my = float(parsed["mouth"][0]), float(parsed["mouth"][1])
+                    lx, ly = float(parsed["eye_l"][0]), float(parsed["eye_l"][1])
+                    rx, ry = float(parsed["eye_r"][0]), float(parsed["eye_r"][1])
+                    ipd = math.hypot(rx - lx, ry - ly)
+                    if 0.18 <= mx <= 0.82 and 0.18 <= my <= 0.82 and 0.08 <= ipd <= 0.45:
+                        erx = round(ipd * 0.24, 4)
+                        ery = round(ipd * 0.115, 4)
+                        return {
+                            "mouth": (mx, my),
+                            "mouth_w": round(max(0.055, min(0.11, ipd * 0.37)), 4),
+                            "max_drop": round(max(0.018, min(0.032, ipd * 0.125)), 4),
+                            "eye_l": (lx, ly, erx, ery),
+                            "eye_r": (rx, ry, erx, ery),
+                        }
+            except Exception as e:
+                print(f"[WARN] Vision landmarks ({model} try {attempt+1}): {e}")
     return fallback
 
 
