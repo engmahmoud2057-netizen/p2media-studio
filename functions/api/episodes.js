@@ -127,7 +127,7 @@ ${failedGates}
 
 // AGT-14 (خالد): Hostile Egyptian Street Comedy Critic & AI-Cliché Killer — REAL SEPARATE API CALL!
 // Compares Draft A vs Draft B, runs the Character Swap Test, bans AI clichés, and rewrites flat lines from scratch!
-export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short' }) {
+export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-14 خالد (Hostile Cairo Street Critic)',
@@ -193,7 +193,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.85, jsonMode: true, preferredModels: CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.85, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
     return { episodeData, khaledReport: { ...defaultReport, cliches_caught: detectedCliches } };
@@ -223,7 +223,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
 }
 
 // AGT-12 (مازن): Stage 3 Comedy Director & Loop-Timing Finisher — sharpens punchline rhythm & TTS flow across all 4-8 beats!
-export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short' }) {
+export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short', preferredModels = null }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-12 مازن (Comedy Director & Punchline Critic)',
@@ -266,7 +266,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.72, jsonMode: true, preferredModels: CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
@@ -563,6 +563,11 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     }
   }
 
+  // Reuse the live healthy model resolved in Stage 1 first so Stages 2/3 never re-hit 503/429 models!
+  const stickyModels = (generationModel && generationModel !== 'offline_fallback' && generationModel !== 'gemini')
+    ? [generationModel, ...CREATIVE_WRITER_MODELS.filter((m) => m !== generationModel)]
+    : CREATIVE_WRITER_MODELS;
+
   // Stage 2 — AGT-14 (خالد): Hostile Egyptian Street Critic compares Draft A vs Draft B & kills AI clichés (SEPARATE API CALL!)
   const altDraftLines = Array.isArray(episodeData?.alt_dialogue_draft) ? episodeData.alt_dialogue_draft : [];
   const khaledEval = await roastAndSelectWithKhaled(env, {
@@ -571,20 +576,34 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     altDraftLines,
     topicAr: effectiveTopic,
     format: chosenFormat,
+    preferredModels: stickyModels,
   });
   episodeData = khaledEval.episodeData;
   const khaledReport = khaledEval.khaledReport;
   delete episodeData.alt_dialogue_draft;
 
-  // Stage 3 — AGT-12 (مازن): Comedy Director & Loop-Timing Finisher (SEPARATE API CALL!)
-  const comedyEval = await evaluateAndSharpenComedy(env, {
-    channel: chRow,
-    episodeData,
-    dialect: chosenDialect,
-    format: chosenFormat,
-  });
+  // Stage 3 (AGT-12 مازن) + AGT-08 (آدم SEO) run IN PARALLEL so total generation stays under ~25s!
+  const [comedyEval, seoRes] = await Promise.all([
+    evaluateAndSharpenComedy(env, {
+      channel: chRow,
+      episodeData,
+      dialect: chosenDialect,
+      format: chosenFormat,
+      preferredModels: stickyModels,
+    }),
+    researchLiveTagsAndHashtags(env, {
+      topicAr: effectiveTopic,
+      titleAr: episodeData.title_ar,
+      directingStyleAr: episodeData?.script?.directing_style_ar || '',
+      channel: chRow,
+      dialect: chosenDialect,
+      format: chosenFormat,
+      skipAiSeo: false,
+    }),
+  ]);
   episodeData = comedyEval.episodeData;
   const comedyReport = comedyEval.comedyReport;
+  seo = seoRes;
 
   // Clean speaker name prefixes deterministically after comedy sharpening
   if (Array.isArray(episodeData?.script?.scenes)) {
@@ -592,17 +611,6 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       sc.voiceover = String(sc.voiceover || '').replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '').trim();
     }
   }
-
-  // AGT-08 (آدم): Dynamic AI-Decided SEO (episode-specific YouTube Tags + YouTube/TikTok/FB Hashtags — ZERO hardcoding!)
-  seo = await researchLiveTagsAndHashtags(env, {
-    topicAr: effectiveTopic,
-    titleAr: episodeData.title_ar,
-    directingStyleAr: episodeData?.script?.directing_style_ar || '',
-    channel: chRow,
-    dialect: chosenDialect,
-    format: chosenFormat,
-    skipAiSeo: false,
-  });
   const baseDesc = String(episodeData.description_ar || '').replace(/(?:#[\u0600-\u06FFa-zA-Z0-9_]+\s*)+$/g, '').trim();
   episodeData.description_ar = `${baseDesc}\n\n${(seo.youtube_hashtags || []).join(' ')}`.trim();
 

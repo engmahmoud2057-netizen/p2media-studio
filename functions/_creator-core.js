@@ -534,9 +534,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
     : strictHydrogen
       ? ['gemini-4-hydrogen']
       : (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS);
-  for (const model of modelList) {
+  for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
+    const model = modelList[mIdx];
+    const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    const maxAttempts = isGemini4 ? 2 : 2;
+    // Fast-failover across models: retry only on the final fallback model (never stall 20s on 503/429 spikes!)
+    const maxAttempts = isLastModel ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
@@ -558,12 +561,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(26000),
+            signal: AbortSignal.timeout(22000),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
             const errBody = await resp.text().catch(() => '');
-            // Fast-fail immediately if model has limit: 0 (not enabled on current tier) — never sleep!
             if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing/i.test(errBody)) {
               break;
             }
@@ -594,7 +596,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
 
         const isThinkingModel = !model.includes('lite');
         const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
-        const minOut = isThinkingModel ? 2800 : maxTokens;
+        const minOut = isThinkingModel ? 2400 : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.max(maxTokens, minOut) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -605,7 +607,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(26000),
+            signal: AbortSignal.timeout(22000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
