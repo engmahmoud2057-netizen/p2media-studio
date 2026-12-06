@@ -1111,7 +1111,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         is_podcast_locked = (
             str(d_plan.get("episode_mode") or "") == "podcast_locked"
             or v_src == "podcast_studio"
-            or str(ep.get("format") or "").lower() == "long"
+            or str(episode.get("format") or "").lower() == "long"
         )
         print(
             f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | "
