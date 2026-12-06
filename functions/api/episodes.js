@@ -396,10 +396,12 @@ ${scriptLines}
 1. لو الحلقة PODCAST: اجعل episode_mode = "podcast_locked" ولا تغيّر المكان (ثبّت استوديو البودكاست الدافئ في كل المشاهد، وركز على تنويع expression و gaze_direction و framing و zoom_beat).
 2. لو الحلقة غير بودكاست (dynamic_story_world):
    - صمّم في episode_locations من 1 إلى 2 مكان رئيسي ديناميكي باللغة الإنجليزية مطابقين تماماً لموقف الحلقة (مثلاً بلكونة شقة قاهرية فيها قفص فراخ خشب، أو سلم عمارة بالليل عليه كيس زبالة فاخر، أو مطبخ الساعة 3 الفجر، إلخ — وصف معماري/مكاني فارغ تماماً بدون أي قطط أو أشخاص أو نصوص).
-   - لكل مشهد من الـ ${n} مشاهد:
+   - لكل مشهد من الـ ${n} مشاهد (إلزامي 100% — ممنوع استخدام الصور المرجعية كمشهد نهائي أو ديكور مكتب ثابت!):
      * حدد location_id من episode_locations.
-     * اكتب character_scene_prompt_en (برومبت إنجليزي سينمائي لتوليد صورة جديدة للقط المتكلم بوضعيته وتعبيراته داخل مكان القصة مع احترام ألوانه المقفولة ووشه واضح ومواجه للكاميرا بوضوح عشان الـ Lip-Sync، ممنوع نظارات أو نصوص).
-     * حدد needs_new_character_image (true للمشاهد البطولية/المحورية التي تستحق توليد صورة Flux جديدة خاصة بالحلقة، وfalse للمشاهد السريعة الممكن تركيبها على نفس الخلفية الديناميكية بتعبير مختلف لتوفير الكوتا وسرعة الرندر).
+     * اكتب character_scene_prompt_en (برومبت إنجليزي سينمائي فريد ومستقل تماماً لكل مشهد يصف: المكان، الحدث الجاري، الشخصية/الشخصيات الموجودة، الملابس/الإكسسوارات إن وجدت بدون نظارات، الوضعية الجسدية، التعبير، زاوية الكاميرا، والإضاءة — ووجه القط واضح لمزامنة الشفايف).
+     * اجعل needs_new_character_image = true في **كل مشهد** في القصص الديناميكية (ولا يُسمح بتكرار نفس اللقطة إلا بقرار إخراجي مبرر صراحةً في reuse_justification_ar!).
+     * حدد wardrobe_and_props (مثلاً: "tiny golden stage scarf and sparkling spotlight microphone" أو "none - natural fur holding wooden spoon")
+     * حدد pose و physical_action و camera_angle (مثلاً: "low_angle_heroic", "eye_level_tight", "over_shoulder_three_quarter", "high_angle_reaction")
      * حدد expression من: angry | scared | smug | shocked | excited | sneaky | playful
      * حدد gaze_direction من: left | right | camera (نوّع يمين/شمال كأن القطط بتبص لبعض أثناء الحوار!)
      * حدد framing من: closeup | medium | wide
@@ -414,7 +416,7 @@ ${scriptLines}
     {"id": "loc_1", "name_ar": "اسم المكان بالعربي", "empty_bg_prompt_en": "Empty unoccupied architectural interior/exterior background matching the story, soft 85mm bokeh, warm Cairo lighting, strictly zero animals, zero people, zero text"}
   ],
   "scene_directions": [
-    ${scenes.map((_, i) => `{"scene_index": ${i}, "location_id": "loc_1", "character_scene_prompt_en": "...", "needs_new_character_image": ${i < 3 ? 'true' : 'false'}, "expression": "playful", "gaze_direction": "${i % 2 === 0 ? 'right' : 'left'}", "framing": "medium", "lighting_tint": "${isPodcastEpisode ? 'podcast_amber' : 'golden_indoor'}", "zoom_beat": "slow_push"}`).join(',\n    ')}
+    ${scenes.map((_, i) => `{"scene_index": ${i}, "location_id": "loc_1", "character_scene_prompt_en": "...", "needs_new_character_image": ${isPodcastEpisode ? 'false' : 'true'}, "reuse_justification_ar": "", "wardrobe_and_props": "...", "pose": "...", "physical_action": "...", "camera_angle": "eye_level_tight", "expression": "playful", "gaze_direction": "${i % 2 === 0 ? 'right' : 'left'}", "framing": "medium", "lighting_tint": "${isPodcastEpisode ? 'podcast_amber' : 'golden_indoor'}", "zoom_beat": "slow_push"}`).join(',\n    ')}
   ]
 }`;
 
@@ -484,11 +486,24 @@ ${scriptLines}
     const motionIntensity = Math.max(0.25, Math.min(1.0, Number(d.motion_intensity ?? (expr === 'angry' || expr === 'shocked' ? 0.92 : 0.72))));
     const narrativePurpose = String(d.narrative_purpose || (i === 0 ? 'hook_inciting_beat' : i === n - 1 ? 'comedic_punchline_payoff' : `escalation_beat_${i + 1}`));
     const cameraAngle = String(d.camera_angle || (framing === 'closeup' ? 'eye_level_tight' : framing === 'wide' ? 'slightly_high_establishing' : 'over_shoulder_three_quarter'));
+    const wardrobeAndProps = String(d.wardrobe_and_props || '').trim();
+    const reuseJustification = String(d.reuse_justification_ar || '').trim();
     const poseDesc = String(d.pose || (resolvedMode === 'podcast_locked' ? 'seated_at_podcast_mic_leaning_in' : `${emotionV4}_dynamic_feline_stance`));
     const physicalAction = String(d.physical_action || `${sc.character || primaryCharId} reacts with ${emotionV4} while speaking`);
     const reactionBeats = Array.isArray(d.reaction_beats) && d.reaction_beats.length
       ? d.reaction_beats
       : [{ beat_sec: 0.4, type: emotionV4, intensity: motionIntensity }];
+    const synthesizedPrompt = resolvedMode === 'podcast_locked'
+      ? ''
+      : [
+          charPrompt || `${sc.character || primaryCharId} in ${locObj?.name_ar || 'Cairo story location'}`,
+          bgPrompt ? `Setting: ${bgPrompt}` : '',
+          wardrobeAndProps ? `Wardrobe/Props: ${wardrobeAndProps}` : '',
+          `Pose: ${poseDesc}`,
+          `Action: ${physicalAction}`,
+          `Expression: ${expr} (${emotionV4}), gaze ${gaze}`,
+          `Shot: ${framing}, ${cameraAngle}, lighting ${String(d.lighting_tint || 'golden_indoor')}`,
+        ].filter(Boolean).join('. ');
 
     sc.director_plan = {
       // Backwards-compatible V3 fields
@@ -497,15 +512,18 @@ ${scriptLines}
       location_id: resolvedMode === 'podcast_locked' ? 'podcast_studio_locked' : String(locObj?.id || 'loc_1'),
       location_name_ar: resolvedMode === 'podcast_locked' ? 'استوديو البودكاست المعتمد' : String(locObj?.name_ar || 'موقع القصة الديناميكي'),
       location_prompt_en: bgPrompt,
-      character_scene_prompt_en: charPrompt,
-      needs_new_character_image: resolvedMode === 'podcast_locked' ? false : (d.needs_new_character_image !== false),
+      character_scene_prompt_en: charPrompt || synthesizedPrompt,
+      // Strict dynamic shot invariant: EVERY non-podcast scene requires a freshly generated FLUX scene unless explicitly justified!
+      needs_new_character_image: resolvedMode === 'podcast_locked' ? false : (reuseJustification ? (d.needs_new_character_image !== false) : true),
+      reuse_justification_ar: reuseJustification,
+      wardrobe_and_props: wardrobeAndProps,
       expression: expr,
       gaze_direction: gaze,
       framing,
       lighting_tint: resolvedMode === 'podcast_locked' ? 'podcast_amber' : String(d.lighting_tint || 'golden_indoor'),
       zoom_beat: zoomBeat,
 
-      // P2Media V4 — Full 21-field structured scene direction contract
+      // P2Media V4 — Full structured scene direction contract
       scene_id: `${resolvedMode === 'podcast_locked' ? 'POD' : 'SCN'}_${String(i + 1).padStart(2, '0')}`,
       narrative_purpose: narrativePurpose,
       duration: Number(estDuration.toFixed(2)),
@@ -523,9 +541,11 @@ ${scriptLines}
       pose: poseDesc,
       physical_action: physicalAction,
       reaction_beats: reactionBeats,
-      image_prompt: charPrompt || bgPrompt || String(sc.scene_image_prompt_en || ''),
+      image_prompt: synthesizedPrompt || charPrompt || bgPrompt || String(sc.scene_image_prompt_en || ''),
       reference_selection: {
         canonical_ids: charIds,
+        reference_role: 'identity_conditioning_only',
+        forbid_reference_as_final_scene: resolvedMode !== 'podcast_locked',
         angle_hint: gaze === 'camera' ? 'front' : (gaze === 'left' ? 'left_three_quarter' : 'right_three_quarter'),
         allow_generated_as_reference: false,
       },
@@ -567,8 +587,9 @@ ${scriptLines}
         target_fps: 30,
       },
       fallback_strategy: {
-        on_visual_budget_block: 'defer_episode_budget_blocked_zero_paid_fallback',
-        on_visual_defect: 'retry_flux2_klein_once_then_canonical_plate',
+        on_visual_budget_block: 'halt_and_pause_episode_for_quota_resume',
+        on_visual_defect: 'retry_flux2_klein_once_then_pause_no_static_ref_fallback',
+        forbid_reference_portrait_as_final_scene: resolvedMode !== 'podcast_locked',
         on_motion_failure: 'cpu_p2motion_v2_safe_tier_a',
       },
     };
@@ -1514,12 +1535,18 @@ export async function onRequest({ request, env }) {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
     if (url.searchParams.get('next_for_studio') === 'true') {
       const requestedId = String(url.searchParams.get('episode_id') || '').trim();
+      const budgetNow = await getDailyBudgetSummary(env.DB).catch(() => null);
+      const canResumePaused = (url.searchParams.get('resume_paused') === 'true') || Number(budgetNow?.remaining_neurons ?? 0) >= 150;
       let row = requestedId
         ? await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(requestedId).first().catch(() => null)
         : await env.DB.prepare(
-            `SELECT * FROM creator_episodes
-             WHERE channel_id = ? AND publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
-             ORDER BY CASE WHEN publish_status = 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
+            canResumePaused
+              ? `SELECT * FROM creator_episodes
+                 WHERE channel_id = ? AND publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                 ORDER BY CASE publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, created_at ASC LIMIT 1`
+              : `SELECT * FROM creator_episodes
+                 WHERE channel_id = ? AND publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                 ORDER BY CASE WHEN publish_status = 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
           ).bind(channelId).first().catch(() => null);
       if (!row) {
         // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
@@ -1680,6 +1707,42 @@ export async function onRequest({ request, env }) {
       maxRemediations: Number(body.max_remediations || 2),
     });
     return jsonResponse(200, { status: 'remediation_completed', ...res });
+  }
+
+  if (action === 'pause_for_quota') {
+    const epId = String(body.episode_id || '');
+    if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
+    const pausedScene = Number.isInteger(body.paused_at_scene_index) ? body.paused_at_scene_index : 0;
+    const completedScenes = Array.isArray(body.completed_scene_indices) ? body.completed_scene_indices : [];
+    const pauseReason = String(body.reason || 'Daily image generation quota exhausted — halted without static reference fallback').slice(0, 260);
+    const checkpointPayload = {
+      paused_at_scene_index: pausedScene,
+      completed_scene_indices: completedScenes,
+      provider: String(body.provider || 'cloudflare_workers_ai'),
+      reason: pauseReason,
+      resume_policy: 'resume_when_daily_neurons_reset_utc_00_00',
+    };
+    const stRes = await transitionEpisodeState(env.DB, {
+      episodeId: epId,
+      channelId: String(body.channel_id || 'zozo_crew'),
+      nextState: 'PAUSED_QUOTA',
+      checkpointKey: 'paused_quota',
+      checkpointData: checkpointPayload,
+      errorMsg: pauseReason,
+    });
+    await env.DB.prepare(
+      `UPDATE creator_episodes SET publish_status = 'paused_quota_resume_pending', updated_at = ? WHERE id = ?`
+    ).bind(now, epId).run().catch(() => {});
+    const budget = await getDailyBudgetSummary(env.DB).catch(() => null);
+    return jsonResponse(200, {
+      status: 'paused_quota_saved_for_resume',
+      episode_id: epId,
+      production_state: 'PAUSED_QUOTA',
+      publish_status: 'paused_quota_resume_pending',
+      checkpoint: checkpointPayload,
+      state_result: stRes,
+      daily_budget: budget,
+    });
   }
 
   if (action === 'transition_state') {

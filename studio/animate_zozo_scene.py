@@ -219,8 +219,39 @@ def generate_scene_image_gemini(
 
 
 _CF_FLUX_EXHAUSTED: bool = False
+_CF_FLUX_LAST_REASON: str = ""
 _LAST_POLLINATIONS_TS: float = 0.0
 _EPISODE_LAST_DYNAMIC_BG: Path | None = None
+
+
+class QuotaExhaustedPauseError(RuntimeError):
+    """Raised when daily image/generation quota is exhausted so the pipeline HALTS & SAVES resume state
+    instead of ever falling back to static reference portraits or fixed office/studio images!"""
+    def __init__(
+        self,
+        message: str,
+        *,
+        episode_id: str = "",
+        scene_idx: int = 0,
+        provider: str = "cloudflare_workers_ai",
+        state: str = "PAUSED_QUOTA",
+        reason: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.episode_id = episode_id
+        self.scene_idx = scene_idx
+        self.provider = provider
+        self.state = state
+        self.reason = reason or message
+
+
+class SceneGenerationRequiredError(RuntimeError):
+    """Raised when a dynamic story scene fails to produce a fresh generated image and static reference fallback is forbidden."""
+    def __init__(self, message: str, *, episode_id: str = "", scene_idx: int = 0, reason: str = "") -> None:
+        super().__init__(message)
+        self.episode_id = episode_id
+        self.scene_idx = scene_idx
+        self.reason = reason or message
 
 
 def generate_scene_image_cloudflare(
@@ -232,14 +263,20 @@ def generate_scene_image_cloudflare(
     character_ids: list[str] | None = None,
     episode_id: str = "",
     scene_index: int = -1,
+    director_shot: dict[str, Any] | None = None,
+    status_out: dict[str, Any] | None = None,
 ) -> Path | None:
     """V4 Primary ($0 — <=90% daily free ceiling = 9,000 Neurons/day!):
     Calls P2Media Cloudflare Workers AI @cf/black-forest-labs/flux-2-klein-4b (Apache-2.0, multi-reference input_image_0..3)."""
-    global _CF_FLUX_EXHAUSTED
+    global _CF_FLUX_EXHAUSTED, _CF_FLUX_LAST_REASON
     if _CF_FLUX_EXHAUSTED:
+        if isinstance(status_out, dict):
+            status_out.update({"state": "QUOTA_EXHAUSTED", "provider": "cloudflare_workers_ai", "reason": _CF_FLUX_LAST_REASON or "Cloudflare daily neuron quota already exhausted"})
         return None
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     if not base:
+        if isinstance(status_out, dict):
+            status_out.update({"state": "CONFIG_MISSING", "provider": "cloudflare_workers_ai", "reason": "CREATOR_OS_BASE_URL is not configured"})
         return None
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     hdrs = {"Content-Type": "application/json", "User-Agent": "CreatorOS-Flux2-Klein-Bridge/4.0"}
@@ -248,7 +285,7 @@ def generate_scene_image_cloudflare(
     cids = [characterId_safe(c) for c in (character_ids or [character_id]) if str(c).strip()][:4]
     if not cids:
         cids = [characterId_safe(character_id)]
-    payload = {
+    payload: dict[str, Any] = {
         "character_id": cids[0],
         "character_ids": cids,
         "scene_theme": theme,
@@ -259,6 +296,8 @@ def generate_scene_image_cloudflare(
         "episode_id": episode_id,
         "scene_index": scene_index,
     }
+    if isinstance(director_shot, dict) and director_shot:
+        payload["director_shot"] = director_shot
     try:
         req = urllib.request.Request(
             f"{base}/api/scene-image",
@@ -272,9 +311,22 @@ def generate_scene_image_cloudflare(
         if d.get("ok") and len(b64) > 1000:
             raw = base64.b64decode(b64)
             out_jpg.write_bytes(raw)
+            if isinstance(status_out, dict):
+                status_out.update({
+                    "state": "OK",
+                    "provider": "cloudflare_workers_ai",
+                    "model": d.get("model") or "@cf/black-forest-labs/flux-2-klein-4b",
+                    "reference_role": d.get("reference_role") or "identity_conditioning_only",
+                    "reference_ids": d.get("character_manifest") or cids,
+                    "prompt_sha256": d.get("prompt_sha256") or "",
+                    "prompt_sent_preview": d.get("prompt_sent_preview") or scene_prompt_en[:240],
+                    "director_shot_applied": d.get("director_shot_applied") or {},
+                    "neurons_estimated": d.get("neurons_estimated"),
+                    "budget_remaining_90pct": d.get("budget_remaining_90pct"),
+                })
             print(
                 f"[CLOUDFLARE FLUX.2 KLEIN 4B] {cids} ({theme}) -> {d.get('model')} "
-                f"({len(raw)} bytes, est={d.get('estimated_neurons')} neurons, rem={d.get('remaining_neurons')})"
+                f"({len(raw)} bytes, sha={d.get('prompt_sha256')}, est={d.get('neurons_estimated')} neurons, rem={d.get('budget_remaining_90pct')})"
             )
             return out_jpg
     except urllib.error.HTTPError as he:
@@ -283,12 +335,19 @@ def generate_scene_image_cloudflare(
             err_txt = he.read().decode("utf-8", errors="ignore")[:260]
         except Exception:
             pass
-        if "BUDGET_BLOCKED" in err_txt or "4006" in err_txt or he.code in (402, 429, 502):
+        if "BUDGET_BLOCKED" in err_txt or "4006" in err_txt or "allocation" in err_txt.lower() or he.code in (402, 429):
             _CF_FLUX_EXHAUSTED = True
-            print(f"[BUDGET/QUOTA GUARD] Cloudflare FLUX.2 Klein 4B halted safely ({he.code}: {err_txt[:140]}) — ZERO paid fallback!")
+            _CF_FLUX_LAST_REASON = f"HTTP {he.code}: {err_txt[:180]}"
+            if isinstance(status_out, dict):
+                status_out.update({"state": "QUOTA_EXHAUSTED", "http_code": he.code, "provider": "cloudflare_workers_ai", "reason": _CF_FLUX_LAST_REASON})
+            print(f"[BUDGET/QUOTA GUARD] Cloudflare FLUX.2 Klein 4B halted safely ({he.code}: {err_txt[:140]}) — ZERO static-reference fallback!")
         else:
+            if isinstance(status_out, dict):
+                status_out.update({"state": "ERROR", "http_code": he.code, "provider": "cloudflare_workers_ai", "reason": f"HTTP {he.code}: {err_txt[:180]}"})
             print(f"[IMAGE GEN] Cloudflare FLUX.2 Klein bridge HTTP {he.code}: {err_txt}")
     except Exception as e:
+        if isinstance(status_out, dict):
+            status_out.update({"state": "ERROR", "provider": "cloudflare_workers_ai", "reason": str(e)[:180]})
         print(f"[IMAGE GEN] Cloudflare FLUX.2 Klein bridge unavailable ({e})")
     return None
 
@@ -1059,19 +1118,26 @@ def render_fullscreen_cinema_scene(
         r, g, b = base_over.split()
         base_over = Image.merge("RGB", (r.point(lambda p: int(p * 0.72)), g.point(lambda p: min(255, int(p * 1.06))), b.point(lambda p: int(p * 0.80))))
 
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-y", "-v", "error",
-            "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
-            "-i", "-",
-            "-t", f"{duration_sec:.3f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-            str(out_mp4),
-        ],
-        stdin=subprocess.PIPE,
-    )
-    assert proc.stdin is not None
+    ffmpeg_bin = shutil.which("ffmpeg")
+    proc = None
+    cv_writer = None
+    if ffmpeg_bin:
+        proc = subprocess.Popen(
+            [
+                ffmpeg_bin, "-y", "-v", "error",
+                "-f", "rawvideo", "-vcodec", "rawvideo",
+                "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
+                "-i", "-",
+                "-t", f"{duration_sec:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                str(out_mp4),
+            ],
+            stdin=subprocess.PIPE,
+        )
+        assert proc.stdin is not None
+    else:
+        import cv2 as _cv2_out
+        cv_writer = _cv2_out.VideoWriter(str(out_mp4), _cv2_out.VideoWriter_fourcc(*"avc1"), float(fps), (w, h))
 
     # Light & Fast AGT-15 Malek Camera Framing, Gaze Offset & Zoom Beat (zero CPU bloat!)
     frame_base_zoom = {"closeup": 1.12, "medium": 1.04, "wide": 1.00}.get(framing, 1.04)
@@ -1202,12 +1268,20 @@ def render_fullscreen_cinema_scene(
                     )
                 frame = Image.alpha_composite(frame.convert("RGBA"), overlay).convert("RGB")
 
-            proc.stdin.write(frame.tobytes())
+            if proc is not None and proc.stdin is not None:
+                proc.stdin.write(frame.tobytes())
+            elif cv_writer is not None:
+                import cv2 as _cv2_w
+                import numpy as _np_w
+                cv_writer.write(_cv2_w.cvtColor(_np_w.array(frame, dtype=_np_w.uint8), _cv2_w.COLOR_RGB2BGR))
     finally:
-        proc.stdin.close()
-        ret = proc.wait()
-        if ret != 0:
-            raise RuntimeError(f"FFmpeg full-screen lip-sync animation failed with code {ret}")
+        if proc is not None and proc.stdin is not None:
+            proc.stdin.close()
+            ret = proc.wait()
+            if ret != 0:
+                raise RuntimeError(f"FFmpeg full-screen lip-sync animation failed with code {ret}")
+        elif cv_writer is not None:
+            cv_writer.release()
     return out_mp4
 
 
@@ -1270,80 +1344,179 @@ def render_animated_zozo_scene(
     director_plan: dict[str, Any] | None = None,
     episode_id: str = "",
     meta_out: dict[str, Any] | None = None,
+    checkpoint_dir: Path | None = None,
 ) -> Path:
-    """P2Media V4 AGT-15 Malek Dynamic Cinema Waterfall ($0 CPU-first, Apache-2.0):
-    - If podcast_locked: STRICTLY locks canonical warm Podcast Studio set!
+    """P2Media V4.5 AGT-15 Malek Strict Dynamic Cinema Engine (ZERO silent reference-photo fallbacks!):
+    - If podcast_locked (explicitly justified podcast mode): uses canonical Podcast Studio set.
     - If dynamic_story_world:
-        * Primary ($0): Cloudflare Workers AI @cf/black-forest-labs/flux-2-klein-4b (multi-reference input_image_0..3, <=90% free ceiling)
-        * Owner-authorized paid option ONLY when ALLOW_PAID_GEMINI_IMAGE=1: Gemini Image
-        * Safe Canonical Fallback: Expression Pose Bank / Canonical Studio Portraits (ZERO crude GrabCut cutouts!)"""
+        * Checks episode checkpoint cache first (so resumed paused episodes never waste duplicate FLUX quota).
+        * Primary ($0): Cloudflare Workers AI @cf/black-forest-labs/flux-2-klein-4b (multi-reference identity conditioning ONLY).
+        * Optional owner-authorized fallback if explicitly enabled (ALLOW_PAID_GEMINI_IMAGE=1 or HF_TOKEN).
+        * STRICT FAIL-CLOSED ON QUOTA / FAILURE: Raises QuotaExhaustedPauseError / SceneGenerationRequiredError
+          so production HALTS & SAVES resume state — NEVER silently falls back to static reference/office portraits!"""
+    import hashlib as _sha
+
     dp = director_plan or {}
     is_podcast_locked = str(dp.get("episode_mode") or "") == "podcast_locked" or theme == "zozo_podcast"
     custom_lm = None
     puppet: Path | None = None
     is_flux_generated = False
-    visual_provider = "canonical_portrait"
+    visual_provider = "canonical_podcast_studio" if is_podcast_locked else "unassigned"
     char_ids_manifest = dp.get("character_ids") if isinstance(dp.get("character_ids"), list) and dp.get("character_ids") else [character_id]
+    flux_receipt: dict[str, Any] = {}
+    resumed_from_checkpoint = False
 
-    # Dynamic Story World ONLY (Podcast episodes strictly keep their canonical fixed studio set!)
-    wants_new_char_img = (not is_podcast_locked) and (dp.get("needs_new_character_image", True) is not False)
+    loc_obj = dp.get("location") if isinstance(dp.get("location"), dict) else {}
+    director_shot: dict[str, Any] = {
+        "location_name_ar": str(dp.get("location_name_ar") or loc_obj.get("name_ar") or "").strip(),
+        "location_prompt_en": str(dp.get("location_prompt_en") or loc_obj.get("prompt_en") or bg_prompt_en or "").strip(),
+        "wardrobe_and_props": str(dp.get("wardrobe_and_props") or "").strip(),
+        "pose": str(dp.get("pose") or "").strip(),
+        "physical_action": str(dp.get("physical_action") or "").strip(),
+        "expression": str(dp.get("expression") or dp.get("emotion") or "").strip(),
+        "gaze_direction": str(dp.get("gaze_direction") or "camera").strip(),
+        "camera_angle": str(dp.get("camera_angle") or "").strip(),
+        "shot_type": str(dp.get("shot_type") or dp.get("framing") or "medium").strip(),
+        "lighting_tint": str(dp.get("lighting_tint") or "golden_indoor").strip(),
+    }
+
     effective_img_prompt = str(dp.get("image_prompt") or dp.get("character_scene_prompt_en") or scene_image_prompt_en or "").strip()
-    if wants_new_char_img and effective_img_prompt:
-        gen_path = out_mp4.with_suffix(".gen.jpg")
-        # 1) PRIMARY ($0): Cloudflare FLUX.2 Klein 4B (Apache-2.0, multi-reference lock, transactional 90% D1 ceiling)
-        cf_got = generate_scene_image_cloudflare(
-            character_id,
-            theme,
-            effective_img_prompt,
-            gen_path,
-            is_vertical=is_vertical,
-            character_ids=char_ids_manifest,
-            episode_id=episode_id,
-            scene_index=scene_idx,
-        )
-        if cf_got and cf_got.exists():
-            cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
-            if cand_lm.get("match_ok", True):
-                puppet = cf_got
-                is_flux_generated = True
-                visual_provider = "cloudflare_flux2_klein_4b"
-                custom_lm = cand_lm
-            else:
-                print(f"[VISION CRITIC] FLUX.2 Klein identity mismatch for {character_id} — rejecting generated candidate!")
-        elif os.environ.get("ALLOW_PAID_GEMINI_IMAGE", "").strip() == "1":
-            # Explicitly owner-authorized Gemini Image (never called under $0 default!)
-            got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
-            if got and got.exists():
-                puppet = got
-                is_flux_generated = True
-                visual_provider = "gemini_image_owner_authorized"
-                custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
+    if not effective_img_prompt and not is_podcast_locked:
+        # Compose deterministic prompt strictly from AGT-15's structured shot fields so nothing is ever lost in JSON!
+        effective_img_prompt = ". ".join(
+            p for p in [
+                f"{character_id} cat in {director_shot['location_prompt_en'] or director_shot['location_name_ar'] or theme}",
+                f"Pose: {director_shot['pose']}" if director_shot["pose"] else "",
+                f"Action: {director_shot['physical_action']}" if director_shot["physical_action"] else "",
+                f"Wardrobe/Props: {director_shot['wardrobe_and_props']}" if director_shot["wardrobe_and_props"] else "",
+                f"Expression: {director_shot['expression']}" if director_shot["expression"] else "",
+                f"Camera: {director_shot['shot_type']} {director_shot['camera_angle']}".strip(),
+            ] if p
+        ).strip()
 
-    # Tier 2: Expression Pose Bank (studio/characters/expressions/{cid}/{expr}.jpg) OR Canonical Studio Portraits
-    if puppet is None:
-        expr_name = str(dp.get("expression") or "").strip().lower()
-        expr_cand = ROOT / "studio" / "characters" / "expressions" / character_id / f"{expr_name}.jpg" if expr_name and not is_podcast_locked else None
-        if expr_cand and expr_cand.exists():
-            puppet = expr_cand
-            visual_provider = f"canonical_expression_{expr_name}"
-            custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
+    # Dynamic Story World ONLY (Podcast episodes explicitly justify their fixed podcast studio set)
+    if not is_podcast_locked:
+        ckpt_img = (checkpoint_dir / f"scene_{scene_idx}.gen.jpg") if checkpoint_dir else None
+        ckpt_meta = (checkpoint_dir / f"scene_{scene_idx}.meta.json") if checkpoint_dir else None
+        if ckpt_img and ckpt_img.exists() and ckpt_img.stat().st_size > 5000:
+            gen_path = out_mp4.with_suffix(".gen.jpg")
+            shutil.copy2(ckpt_img, gen_path)
+            puppet = gen_path
+            is_flux_generated = True
+            resumed_from_checkpoint = True
+            visual_provider = "resumed_flux_checkpoint"
+            if ckpt_meta and ckpt_meta.exists():
+                try:
+                    saved_m = json.loads(ckpt_meta.read_text(encoding="utf-8"))
+                    flux_receipt = saved_m.get("flux_receipt") or {}
+                    custom_lm = saved_m.get("landmarks") or None
+                except Exception:
+                    pass
+            if not custom_lm:
+                custom_lm = detect_cat_face_landmarks_vision(gen_path, character_id, is_vertical=is_vertical)
+            print(f"[CHECKPOINT RESUME] Scene {scene_idx+1} ({character_id}) restored from saved generated scene {ckpt_img.name}")
         else:
-            puppet = resolve_puppet_image("zozo_podcast" if is_podcast_locked else theme, character_id)
-            visual_provider = "canonical_podcast_studio" if is_podcast_locked else "canonical_studio_portrait"
-            if puppet is not None and puppet.parent.name == "cctv_3am":
-                custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
-            elif puppet is not None and puppet.parent.name == "zozo_podcast":
-                custom_lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
-            elif puppet is not None and not is_podcast_locked:
-                lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
-                shutil.copyfile(puppet, lm_tmp)
-                custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
-                puppet = lm_tmp
+            if not effective_img_prompt or len(effective_img_prompt) < 12:
+                raise SceneGenerationRequiredError(
+                    f"Scene {scene_idx+1} ({character_id}) has no AGT-15 image_prompt — refusing static reference fallback!",
+                    episode_id=episode_id,
+                    scene_idx=scene_idx,
+                    reason="missing_director_image_prompt",
+                )
+            gen_path = out_mp4.with_suffix(".gen.jpg")
+            cf_status: dict[str, Any] = {}
+            # 1) PRIMARY ($0): Cloudflare FLUX.2 Klein 4B (Apache-2.0, multi-reference identity conditioning ONLY)
+            cf_got = generate_scene_image_cloudflare(
+                character_id,
+                theme,
+                effective_img_prompt,
+                gen_path,
+                is_vertical=is_vertical,
+                character_ids=char_ids_manifest,
+                episode_id=episode_id,
+                scene_index=scene_idx,
+                director_shot=director_shot,
+                status_out=cf_status,
+            )
+            if cf_got and cf_got.exists():
+                cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
+                if cand_lm.get("match_ok", True):
+                    puppet = cf_got
+                    is_flux_generated = True
+                    visual_provider = "cloudflare_flux2_klein_4b"
+                    custom_lm = cand_lm
+                    flux_receipt = cf_status
+                else:
+                    print(f"[VISION CRITIC] FLUX.2 Klein identity mismatch for {character_id} — rejecting generated candidate (no static fallback)!")
+                    cf_status["state"] = "IDENTITY_MISMATCH"
+                    cf_status["reason"] = f"Vision critic rejected identity mismatch for {character_id}"
+            elif os.environ.get("ALLOW_PAID_GEMINI_IMAGE", "").strip() == "1":
+                got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
+                if got and got.exists():
+                    puppet = got
+                    is_flux_generated = True
+                    visual_provider = "gemini_image_owner_authorized"
+                    custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
+                    flux_receipt = {"state": "OK", "provider": "gemini_image", "reference_role": "identity_conditioning_only"}
+
+            # Persist newly generated scene immediately into episode checkpoint dir for crash/quota resume!
+            if puppet is not None and checkpoint_dir is not None:
+                checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(puppet, checkpoint_dir / f"scene_{scene_idx}.gen.jpg")
+                (checkpoint_dir / f"scene_{scene_idx}.meta.json").write_text(
+                    json.dumps({
+                        "scene_idx": scene_idx,
+                        "character_id": character_id,
+                        "visual_provider": visual_provider,
+                        "flux_receipt": flux_receipt,
+                        "director_shot": director_shot,
+                        "landmarks": custom_lm,
+                    }, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+            # HARD FAIL-CLOSED INVARIANT: NEVER silently substitute static character reference or office/podcast portraits!
+            if puppet is None:
+                st_code = str(cf_status.get("state") or "GENERATION_FAILED")
+                reason = str(cf_status.get("reason") or "Dynamic scene generation failed — static reference fallback is forbidden")
+                if st_code in ("QUOTA_EXHAUSTED", "BUDGET_BLOCKED"):
+                    raise QuotaExhaustedPauseError(
+                        f"HALTED AT SCENE {scene_idx+1} ({character_id}): {reason}. Episode paused & saved for resume (ZERO static reference fallback!).",
+                        episode_id=episode_id,
+                        scene_idx=scene_idx,
+                        provider=str(cf_status.get("provider") or "cloudflare_workers_ai"),
+                        state="PAUSED_QUOTA",
+                        reason=reason,
+                    )
+                raise SceneGenerationRequiredError(
+                    f"HALTED AT SCENE {scene_idx+1} ({character_id}): {reason}. Refusing to substitute static reference/studio photo.",
+                    episode_id=episode_id,
+                    scene_idx=scene_idx,
+                    reason=reason,
+                )
+    else:
+        # Explicitly justified podcast_locked mode ONLY: fixed warm Podcast Studio set
+        puppet = resolve_puppet_image("zozo_podcast", character_id)
+        visual_provider = "canonical_podcast_studio"
+        custom_lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
+
+    img_sha256 = ""
+    is_ref_as_final = False
+    if puppet is not None and puppet.exists():
+        img_sha256 = _sha.sha256(puppet.read_bytes()).hexdigest()[:16]
+        p_str = str(puppet.resolve()).replace("\\", "/")
+        is_ref_as_final = ("/studio/characters/" in p_str) or ("/studio/puppets/" in p_str)
 
     if isinstance(meta_out, dict):
         meta_out["scene_image_path"] = str(puppet) if puppet else ""
+        meta_out["scene_image_sha256"] = img_sha256
         meta_out["visual_provider"] = visual_provider
-        meta_out["motion_engine"] = "p2motion_v2_delaunay_cpu" if HAS_P2MOTION_V2 else "legacy_opencv_warp"
+        meta_out["is_reference_photo_used_as_final"] = is_ref_as_final
+        meta_out["resumed_from_checkpoint"] = resumed_from_checkpoint
+        meta_out["flux_receipt"] = flux_receipt
+        meta_out["director_shot_executed"] = director_shot
+        meta_out["effective_image_prompt"] = effective_img_prompt
+        meta_out["motion_engine"] = "p2motion_v3_hybrid_cpu" if HAS_P2MOTION_V3 else ("p2motion_v2_delaunay_cpu" if HAS_P2MOTION_V2 else "legacy_opencv_warp")
         meta_out["tier_c_status"] = get_tier_c_status() if HAS_P2MOTION_V2 else {"tier_c_enabled": False}
 
     if puppet is not None:

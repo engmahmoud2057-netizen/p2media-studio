@@ -63,12 +63,25 @@ export async function onRequestPost({ request, env }) {
 
   const sceneTheme = String(body.scene_theme || '').trim();
   const customPrompt = String(body.scene_image_prompt_en || '').trim();
+  const directorShot = body.director_shot && typeof body.director_shot === 'object' ? body.director_shot : {};
   const isVertical = body.is_vertical !== false;
   const outW = Number(body.width) || (isVertical ? 576 : 1024);
   const outH = Number(body.height) || (isVertical ? 1024 : 576);
   const episodeId = String(body.episode_id || '');
   const sceneIndex = Number.isInteger(body.scene_index) ? body.scene_index : -1;
   const isRetry = Boolean(body.is_retry);
+
+  // Guard: NEVER generate a generic/empty prompt scene that ignores AGT-15's direction!
+  const hasDirectorPrompt = customPrompt.length >= 12
+    || String(directorShot.location_prompt_en || '').trim().length >= 12
+    || String(directorShot.physical_action || '').trim().length >= 8;
+  if (!hasDirectorPrompt) {
+    return jsonResponse(400, {
+      ok: false,
+      state: 'MISSING_DIRECTOR_PROMPT',
+      reason: 'Every dynamic scene requires an explicit AGT-15 director prompt (location, action, pose, expression, camera angle). Static/generic fallback is forbidden.',
+    });
+  }
 
   // 1) Load immutable canonical reference blobs (NEVER use previously generated images as references!)
   const refBlobs = [];
@@ -115,17 +128,33 @@ export async function onRequestPost({ request, env }) {
   const charManifestDesc = requestedIds
     .map((cid, idx) => `input_image_${idx} is ${cid.toUpperCase()} (${CHAR_DESC_MAP[cid] || ''})`)
     .join('; ');
-  const creativeDirection = customPrompt || (sceneTheme ? `Cinematic setting matching '${sceneTheme.replace(/_/g, ' ')}'` : 'Expressive cinematic Egyptian home scene');
+  const shotDirectives = [
+    directorShot.location_prompt_en ? `Location/Setting: ${String(directorShot.location_prompt_en).trim()}` : '',
+    directorShot.wardrobe_and_props ? `Wardrobe & Props: ${String(directorShot.wardrobe_and_props).trim()}` : '',
+    directorShot.pose ? `Body Pose: ${String(directorShot.pose).trim()}` : '',
+    directorShot.physical_action ? `Action/Event: ${String(directorShot.physical_action).trim()}` : '',
+    directorShot.expression ? `Facial Expression: ${String(directorShot.expression).trim()}` : '',
+    directorShot.gaze_direction ? `Gaze Direction: ${String(directorShot.gaze_direction).trim()}` : '',
+    directorShot.camera_angle || directorShot.shot_type
+      ? `Camera Angle & Shot Type: ${[directorShot.shot_type, directorShot.camera_angle].filter(Boolean).join(', ')}`
+      : '',
+    directorShot.lighting_tint ? `Lighting Mood: ${String(directorShot.lighting_tint).trim()}` : '',
+  ].filter(Boolean).join(' | ');
+  const creativeDirection = [customPrompt, shotDirectives].filter(Boolean).join(' | ')
+    || (sceneTheme ? `Cinematic setting matching '${sceneTheme.replace(/_/g, ' ')}'` : 'Expressive cinematic Egyptian story scene');
 
   const unifiedPrompt = [
-    `Generate ONE single integrated full-bleed photorealistic 35mm DSLR ${isVertical ? 'vertical 9:16' : 'widescreen 16:9'} cinema photograph`,
-    `featuring ONLY the exact cat(s) from the reference input(s): ${charManifestDesc}.`,
+    `Generate ONE brand-new integrated full-bleed photorealistic 35mm DSLR ${isVertical ? 'vertical 9:16' : 'widescreen 16:9'} cinema photograph`,
+    `using the reference input(s) STRICTLY for character facial/fur identity conditioning (IGNORE any studio/desk/microphone background in the reference photos!): ${charManifestDesc}.`,
     `Strictly preserve exact fur colors, markings, whiskers, ear shape, nose and eye color from the reference image(s).`,
-    `Scene direction, location, pose, lighting & expression: ${creativeDirection}.`,
-    `Unified perspective, natural shadows and matching ambient scene lighting on fur (ZERO cut-and-paste look, ZERO black bars, ZERO circular borders).`,
+    `AGT-15 Director Shot Specification (MUST render this exact new location, action, wardrobe/props, pose, expression & camera angle): ${creativeDirection}.`,
+    `Unified perspective, natural shadows and matching ambient scene lighting on fur (ZERO static studio desk unless explicitly requested, ZERO cut-and-paste look, ZERO black bars).`,
     `Clear unobstructed cat face(s) ready for animation: BOTH EYES OPEN, MOUTH RELAXED CLOSED for downstream lip-sync, clean space at lower 22% for Arabic subtitles.`,
-    `STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO EXTRA RANDOM CATS, NO TEXT, NO LOGOS, NO WATERMARKS.`,
+    `STRICTLY NO GLASSES, NO SUNGLASSES, NO EXTRA RANDOM CATS, NO TEXT, NO LOGOS, NO WATERMARKS.`,
   ].join(' ');
+  const promptTrimmed = unifiedPrompt.slice(0, 1900);
+  const promptDigestBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(promptTrimmed));
+  const promptSha256 = [...new Uint8Array(promptDigestBuf)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 
   let kleinError = '';
   try {
@@ -135,7 +164,7 @@ export async function onRequestPost({ request, env }) {
     for (let i = 0; i < refBlobs.length; i++) {
       form.append(`input_image_${i}`, refBlobs[i].blob, `${refBlobs[i].cid}.jpg`);
     }
-    form.append('prompt', unifiedPrompt.slice(0, 1900));
+    form.append('prompt', promptTrimmed);
     form.append('width', String(outW));
     form.append('height', String(outH));
 
@@ -153,17 +182,28 @@ export async function onRequestPost({ request, env }) {
         reservationId: budgetRes.reservation_id,
         actualNeurons: costEst.estimated_neurons,
         succeeded: true,
-        note: `flux-2-klein-4b ${outW}x${outH} refs=${refBlobs.length}`,
+        note: `flux-2-klein-4b ${outW}x${outH} refs=${refBlobs.length} sha=${promptSha256}`,
       });
       return jsonResponse(200, {
         ok: true,
         model: '@cf/black-forest-labs/flux-2-klein-4b',
         license: 'Apache-2.0',
         reference_used: refBlobs.length > 0,
+        reference_role: 'identity_conditioning_only',
         character_manifest: requestedIds,
         character_id: primaryChar,
         scene_theme: sceneTheme || 'custom_ai_direction',
         dimensions: { width: outW, height: outH },
+        prompt_sha256: promptSha256,
+        prompt_sent_preview: promptTrimmed.slice(0, 320),
+        director_shot_applied: {
+          has_location: Boolean(directorShot.location_prompt_en),
+          has_wardrobe_props: Boolean(directorShot.wardrobe_and_props),
+          has_pose: Boolean(directorShot.pose),
+          has_action: Boolean(directorShot.physical_action),
+          has_camera_angle: Boolean(directorShot.camera_angle || directorShot.shot_type),
+          has_expression: Boolean(directorShot.expression),
+        },
         neurons_estimated: costEst.estimated_neurons,
         budget_remaining_90pct: budgetRes.budget?.remaining_neurons,
         mime_type: mime,

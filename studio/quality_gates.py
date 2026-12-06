@@ -259,9 +259,18 @@ def evaluate_audio_gate(
     }
 
 
-def evaluate_character_identity_gate(scene_images: list[tuple[str, Path]] | None = None) -> dict[str, Any]:
-    """Gate 1: Per-character identity audit using calibrated fur/color DNA + optional ONNX pet-recognition-small.
-    Distinguishes detector_unavailable from actual character_identity_mismatch!"""
+def evaluate_character_identity_gate(
+    scene_images: list[tuple[str, Path]] | None = None,
+    *,
+    episode: dict[str, Any] | None = None,
+    visual_providers: list[str] | None = None,
+) -> dict[str, Any]:
+    """Gate 1: Per-character identity audit + Dynamic Visual Authenticity Guard:
+    1) Verifies calibrated fur/color DNA (+ optional ONNX pet-recognition-small).
+    2) In dynamic_story_world mode: HARD FAILS if any scene used a raw reference/office/podcast portrait as final image
+       OR duplicated an identical image across scenes without an explicit AGT-15 reuse_justification_ar!"""
+    import hashlib as _hl
+
     hard_failures: list[str] = []
     checks: list[dict[str, Any]] = []
     onnx_session = None
@@ -273,10 +282,43 @@ def evaluate_character_identity_gate(scene_images: list[tuple[str, Path]] | None
     except Exception:
         onnx_session = None
 
-    for char_id, img_path in (scene_images or []):
+    script = (episode or {}).get("script") or {}
+    scenes_meta = script.get("scenes") or []
+    ep_mode = str(
+        (script.get("director_storyboard") or {}).get("episode_mode")
+        or (scenes_meta[0].get("director_plan") or {}).get("episode_mode")
+        if scenes_meta and isinstance(scenes_meta[0], dict)
+        else "dynamic_story_world"
+    )
+    is_dynamic_story = (ep_mode != "podcast_locked")
+    seen_hashes: dict[str, int] = {}
+
+    for idx, (char_id, img_path) in enumerate(scene_images or []):
         if not img_path.exists():
             hard_failures.append(f"Missing scene image for {char_id}")
             continue
+        p_norm = str(img_path.resolve()).replace("\\", "/")
+        prov = str((visual_providers or [])[idx]) if visual_providers and idx < len(visual_providers) else ""
+        dp = (scenes_meta[idx].get("director_plan") or {}) if idx < len(scenes_meta) and isinstance(scenes_meta[idx], dict) else {}
+        reuse_ok = bool(str(dp.get("reuse_justification_ar") or "").strip())
+
+        if is_dynamic_story:
+            is_static_ref_path = ("/studio/characters/" in p_norm) or ("/studio/puppets/" in p_norm)
+            is_static_ref_prov = prov in ("canonical_studio_portrait", "canonical_podcast_studio", "canonical_portrait") or prov.startswith("canonical_expression_")
+            if is_static_ref_path or is_static_ref_prov:
+                hard_failures.append(
+                    f"Scene {idx + 1} ({char_id}) used static reference/studio photo as final scene ({prov or img_path.name}) in dynamic_story_world!"
+                )
+            img_hash = _hl.sha256(img_path.read_bytes()).hexdigest()[:16]
+            if img_hash in seen_hashes and not reuse_ok:
+                hard_failures.append(
+                    f"Scene {idx + 1} ({char_id}) duplicated exact image from Scene {seen_hashes[img_hash] + 1} without AGT-15 reuse_justification_ar!"
+                )
+            else:
+                seen_hashes[img_hash] = idx
+        else:
+            img_hash = _hl.sha256(img_path.read_bytes()).hexdigest()[:16]
+
         bgr = cv2.imread(str(img_path))
         if bgr is None or bgr.size < 1000:
             hard_failures.append(f"Corrupt scene image for {char_id}")
@@ -303,20 +345,25 @@ def evaluate_character_identity_gate(scene_images: list[tuple[str, Path]] | None
         if mismatch:
             hard_failures.append(note)
         checks.append({
+            "scene": idx + 1,
             "character_id": char_id,
+            "visual_provider": prov or "unknown",
+            "image_sha256": img_hash,
             "onnx_active": onnx_session is not None,
             "mean_v": round(mean_v, 1),
             "orange_ratio": round(orange_ratio, 3),
             "dark_ratio": round(dark_ratio, 3),
-            "passed": not mismatch,
+            "passed": (not mismatch) and (not any(f"Scene {idx + 1} " in hf for hf in hard_failures)),
             "note": note,
         })
 
     return {
         "gate": "character_identity",
+        "episode_mode": ep_mode,
         "passed": len(hard_failures) == 0,
         "hard_failures": hard_failures,
         "onnx_detector_available": onnx_session is not None,
+        "unique_scene_images": len(seen_hashes) if is_dynamic_story else len(checks),
         "checks": checks,
     }
 
@@ -327,6 +374,7 @@ def run_all_six_hard_gates(
     mp4_path: Path,
     wav_paths: list[Path] | None = None,
     scene_images: list[tuple[str, Path]] | None = None,
+    visual_providers: list[str] | None = None,
     used_models: list[str] | None = None,
     expected_vertical: bool = True,
 ) -> dict[str, Any]:
@@ -334,7 +382,7 @@ def run_all_six_hard_gates(
     scenes_list = (episode.get("script") or {}).get("scenes") or []
     exp_speakers = [str(s.get("character_id") or "") for s in scenes_list]
     exp_texts = [str(s.get("voiceover") or "") for s in scenes_list]
-    g_id = evaluate_character_identity_gate(scene_images)
+    g_id = evaluate_character_identity_gate(scene_images, episode=episode, visual_providers=visual_providers)
     g_mot, g_tech = evaluate_technical_and_motion_gates(mp4_path, expected_vertical=expected_vertical)
     g_aud = evaluate_audio_gate(wav_paths, expected_speakers=exp_speakers, expected_texts=exp_texts)
     g_cre = evaluate_creative_gate(episode)

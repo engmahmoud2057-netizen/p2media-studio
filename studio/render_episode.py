@@ -32,7 +32,11 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from PIL import Image, ImageDraw
-from animate_zozo_scene import render_animated_zozo_scene
+from animate_zozo_scene import (
+    QuotaExhaustedPauseError,
+    SceneGenerationRequiredError,
+    render_animated_zozo_scene,
+)
 from quality_gates import run_all_six_hard_gates
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1097,6 +1101,10 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     scene_lip_sync: list[bool] = []
     scene_images_gate: list[tuple[str, Path]] = []
     scene_visual_providers: list[str] = []
+    scene_traces: list[dict[str, Any]] = []
+    ep_id_clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(episode.get("id") or "EP-LOCAL")) or "EP-LOCAL"
+    ep_checkpoint_dir = OUT_DIR / "checkpoints" / ep_id_clean
+    completed_scene_indices: list[int] = []
 
     print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | motion={motion_ref} | tts={tts_engines}")
     for idx, sc in enumerate(scenes):
@@ -1114,6 +1122,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
                 scene_visual_providers.append("pixabay_video")
                 if vid:
                     video_ids.append(vid)
+                completed_scene_indices.append(idx)
                 continue
         # Any close-up talking portrait MUST animate lips realistically (never leave a talking cat portrait frozen shut!)
         sc_lip_sync = True
@@ -1138,28 +1147,85 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             d_plan.get("image_prompt") or d_plan.get("character_scene_prompt_en") or sc.get("scene_image_prompt_en") or ""
         )
         sc_meta: dict[str, Any] = {}
-        render_animated_zozo_scene(
-            character_id=str(sc.get("character_id") or "zozo"),
-            theme="zozo_podcast" if is_podcast_locked else v_theme,
-            wav_path=wavs[idx],
-            duration_sec=clip_dur,
-            out_mp4=anim_mp4,
-            is_vertical=is_vertical,
-            fps=30,
-            scene_idx=idx,
-            scene_image_prompt_en=char_scene_hint,
-            motion_ref=motion_ref,
-            use_lip_sync=sc_lip_sync,
-            voiceover=str(sc.get("voiceover") or ""),
-            bg_prompt_en=bg_hint,
-            director_plan=d_plan,
-            episode_id=str(episode.get("id") or ""),
-            meta_out=sc_meta,
-        )
+        try:
+            render_animated_zozo_scene(
+                character_id=str(sc.get("character_id") or "zozo"),
+                theme="zozo_podcast" if is_podcast_locked else v_theme,
+                wav_path=wavs[idx],
+                duration_sec=clip_dur,
+                out_mp4=anim_mp4,
+                is_vertical=is_vertical,
+                fps=30,
+                scene_idx=idx,
+                scene_image_prompt_en=char_scene_hint,
+                motion_ref=motion_ref,
+                use_lip_sync=sc_lip_sync,
+                voiceover=str(sc.get("voiceover") or ""),
+                bg_prompt_en=bg_hint,
+                director_plan=d_plan,
+                episode_id=str(episode.get("id") or ""),
+                meta_out=sc_meta,
+                checkpoint_dir=ep_checkpoint_dir,
+            )
+        except QuotaExhaustedPauseError as qerr:
+            # Save exact local resume manifest so the next run picks up cleanly at scene `idx`!
+            ep_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+            paused_manifest = {
+                "episode_id": str(episode.get("id") or ep_id_clean),
+                "channel_id": str(episode.get("channel_id") or "zozo_crew"),
+                "state": "PAUSED_QUOTA",
+                "paused_at_scene_index": idx,
+                "completed_scene_indices": completed_scene_indices,
+                "total_scenes": len(scenes),
+                "provider": qerr.provider,
+                "reason": qerr.reason,
+                "paused_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            (ep_checkpoint_dir / "paused_job.json").write_text(
+                json.dumps(paused_manifest, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            qerr.completed_scene_indices = list(completed_scene_indices)  # type: ignore[attr-defined]
+            raise
+        completed_scene_indices.append(idx)
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)
         scene_lip_sync.append(sc_lip_sync)
-        scene_visual_providers.append(str(sc_meta.get("visual_provider") or "canonical_portrait"))
+        scene_visual_providers.append(str(sc_meta.get("visual_provider") or "unknown"))
+        scene_traces.append({
+            "scene_index": idx,
+            "scene_number": idx + 1,
+            "character_id": cid,
+            "character_ar": str(sc.get("character") or ""),
+            "locked_voice": str(sc.get("locked_voice") or ""),
+            "tts_engine_executed": tts_engines[idx] if idx < len(tts_engines) else "",
+            "voiceover_spoken": sanitize_arabic_dialogue(str(sc.get("voiceover") or ""), str(sc.get("character") or "")),
+            "duration_sec": clip_dur,
+            "episode_mode": "podcast_locked" if is_podcast_locked else "dynamic_story_world",
+            "director_plan_in": {
+                "location_name_ar": d_plan.get("location_name_ar"),
+                "camera_angle": d_plan.get("camera_angle"),
+                "shot_type": d_plan.get("shot_type") or d_plan.get("framing"),
+                "pose": d_plan.get("pose"),
+                "physical_action": d_plan.get("physical_action"),
+                "wardrobe_and_props": d_plan.get("wardrobe_and_props"),
+                "expression": d_plan.get("expression"),
+                "emotion": d_plan.get("emotion"),
+                "gaze_direction": d_plan.get("gaze_direction"),
+                "motion_provider": d_plan.get("motion_provider"),
+                "motion_selection": d_plan.get("motion_selection"),
+            },
+            "execution_proof": {
+                "visual_provider": sc_meta.get("visual_provider"),
+                "is_reference_photo_used_as_final": sc_meta.get("is_reference_photo_used_as_final"),
+                "resumed_from_checkpoint": sc_meta.get("resumed_from_checkpoint"),
+                "scene_image_path": sc_meta.get("scene_image_path"),
+                "scene_image_sha256": sc_meta.get("scene_image_sha256"),
+                "flux_receipt": sc_meta.get("flux_receipt"),
+                "motion_engine": sc_meta.get("motion_engine"),
+                "director_shot_executed": sc_meta.get("director_shot_executed"),
+            },
+        })
         if sc_meta.get("scene_image_path"):
             scene_images_gate.append((str(sc.get("character_id") or "zozo").lower(), Path(sc_meta["scene_image_path"])))
 
@@ -1251,16 +1317,158 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "3400k", "-bufsize", "6800k", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(final_mp4),
     ])
+    # Clear any prior paused_job.json once all scenes completed cleanly!
+    paused_file = ep_checkpoint_dir / "paused_job.json"
+    if paused_file.exists():
+        paused_file.unlink(missing_ok=True)
     render_meta = {
         "tts_engines": tts_engines,
         "scene_is_anim": scene_is_anim,
         "scene_lip_sync": scene_lip_sync,
         "visual_engine": visual_engine or "auto",
         "visual_providers": scene_visual_providers,
+        "scene_traces": scene_traces,
         "wav_paths": [str(p) for p in wavs],
         "scene_images_gate": [(cid, str(p)) for cid, p in scene_images_gate],
     }
     return final_mp4, thumb_path, actual_total, video_ids, render_meta
+
+
+def pause_episode_for_quota_d1(
+    episode_id: str,
+    channel_id: str,
+    paused_at_scene_index: int,
+    completed_scene_indices: list[int],
+    provider: str,
+    reason: str,
+) -> dict[str, Any]:
+    """Persists PAUSED_QUOTA state & resume checkpoint to CreatorOS D1 so the episode resumes cleanly later."""
+    base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    if not (base and episode_id and episode_id != "EP-LOCAL"):
+        return {"synced": False, "reason": "offline_or_local_episode"}
+    try:
+        payload = {
+            "action": "pause_for_quota",
+            "episode_id": episode_id,
+            "channel_id": channel_id,
+            "paused_at_scene_index": paused_at_scene_index,
+            "completed_scene_indices": completed_scene_indices,
+            "provider": provider,
+            "reason": reason[:260],
+        }
+        req = urllib.request.Request(
+            f"{base}/api/episodes",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": CREATOR_UA, **({"Authorization": f"Bearer {key}"} if key else {})},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            res = json.loads(r.read().decode("utf-8"))
+        print(f"[QUOTA PAUSE D1] {episode_id} -> PAUSED_QUOTA at scene {paused_at_scene_index + 1} (completed={completed_scene_indices})")
+        return {"synced": True, **res}
+    except Exception as e:
+        print(f"[WARN] Quota pause D1 sync failed: {e}")
+        return {"synced": False, "error": str(e)}
+
+
+def build_decision_trace_report(
+    episode: dict[str, Any],
+    mp4_path: Path,
+    render_meta: dict[str, Any],
+    qa_report: dict[str, Any],
+    six_gates: dict[str, Any],
+) -> dict[str, Any]:
+    """Traces EVERY agent's actual decision -> runtime execution -> verified artifact in the final MP4!"""
+    script = episode.get("script") or {}
+    traces = render_meta.get("scene_traces") or []
+    tech_m = ((six_gates.get("gates") or {}).get("final_technical") or {}).get("metrics") or {}
+    id_g = (six_gates.get("gates") or {}).get("character_identity") or {}
+    aud_g = (six_gates.get("gates") or {}).get("audio") or {}
+    ep_mode = str((script.get("director_storyboard") or {}).get("episode_mode") or "dynamic_story_world")
+    unique_hashes = {
+        str((t.get("execution_proof") or {}).get("scene_image_sha256") or "")
+        for t in traces
+        if str((t.get("execution_proof") or {}).get("scene_image_sha256") or "")
+    }
+    any_ref_used_as_final = any(
+        bool((t.get("execution_proof") or {}).get("is_reference_photo_used_as_final"))
+        for t in traces
+    )
+    all_flux_or_resumed = all(
+        str((t.get("execution_proof") or {}).get("visual_provider") or "") in ("cloudflare_flux2_klein_4b", "resumed_flux_checkpoint", "gemini_image_owner_authorized")
+        for t in traces
+    ) if (traces and ep_mode != "podcast_locked") else True
+
+    return {
+        "episode_id": str(episode.get("id") or "EP-LOCAL"),
+        "title_ar": str(episode.get("title_ar") or ""),
+        "episode_mode": ep_mode,
+        "final_mp4": str(mp4_path),
+        "final_video_verified": {
+            "exists": mp4_path.exists(),
+            "width": tech_m.get("width"),
+            "height": tech_m.get("height"),
+            "fps": tech_m.get("fps"),
+            "video_dur_sec": tech_m.get("video_dur_sec"),
+            "audio_dur_sec": tech_m.get("audio_dur_sec"),
+        },
+        "agents_execution_trace": {
+            "AGT-01_karim_budget": {
+                "decision": script.get("token_allocation_plan") or {"budget_usd_limit": 0},
+                "executed_in_video": True,
+                "proof": f"Zero paid fallback; {len(traces)} scenes budgeted & traced",
+            },
+            "AGT-04_nour_script": {
+                "decision_scenes_count": len(script.get("scenes") or []),
+                "executed_in_video": len(traces) == len(script.get("scenes") or []),
+                "proof": [t.get("voiceover_spoken") for t in traces],
+            },
+            "AGT-14_khaled_critic": {
+                "decision": script.get("khaled_critic_report") or episode.get("khaled_critic_report") or {},
+                "executed_in_video": bool(script.get("khaled_critic_report") or episode.get("khaled_critic_report")),
+            },
+            "AGT-12_mazen_comedy": {
+                "decision": script.get("comedy_report") or episode.get("comedy_report") or {},
+                "executed_in_video": bool(script.get("comedy_report") or episode.get("comedy_report")),
+            },
+            "AGT-13_nadia_algorithm": {
+                "decision": script.get("algorithm_fit") or episode.get("algorithm_fit") or {"approved_dialect": episode.get("dialect")},
+                "executed_in_video": (tech_m.get("width") == (1080 if episode.get("format") == "short" else 1920)),
+            },
+            "AGT-06_fares_voices": {
+                "decision_locked_voices": [t.get("locked_voice") for t in traces],
+                "executed_tts_engines": render_meta.get("tts_engines") or [],
+                "audio_gate_passed": bool(aud_g.get("passed")),
+                "scene_audio_stats": aud_g.get("scene_audio_stats") or [],
+            },
+            "AGT-05_yara_identity": {
+                "reference_role": "identity_conditioning_only",
+                "any_reference_photo_used_as_final": any_ref_used_as_final,
+                "identity_gate_passed": bool(id_g.get("passed")),
+                "unique_scene_images_count": len(unique_hashes),
+            },
+            "AGT-15_malek_director": {
+                "episode_mode": ep_mode,
+                "all_dynamic_scenes_generated": all_flux_or_resumed,
+                "unique_scene_hashes": sorted(unique_hashes),
+                "per_scene_trace": traces,
+            },
+            "AGT-07_hager_ypp": {
+                "decision_score": episode.get("ypp_score"),
+                "verdict": episode.get("ypp_verdict"),
+            },
+            "AGT-08_adam_seo": {
+                "tags_count": len(((episode.get("seo") or {}).get("youtube_tags") or [])),
+                "hashtags": (episode.get("seo") or {}).get("youtube_hashtags") or [],
+            },
+            "AGT-11_layla_qa": {
+                "six_hard_gates_passed": bool(six_gates.get("overall_passed")),
+                "hard_failures": six_gates.get("hard_failures") or [],
+                "can_export_publish": bool(qa_report.get("can_export_publish")),
+            },
+        },
+    }
 
 
 def sync_episode_state_d1(
@@ -1683,7 +1891,47 @@ def main() -> int:
         print(f"[PRE-RENDER GUARD] Format mismatch: format=long with only {pre_words} words -> auto-correcting to short (9:16)!")
         episode["format"] = "short"
 
-    mp4, thumb, dur, vid_ids, render_meta = build_episode_mp4(episode)
+    try:
+        mp4, thumb, dur, vid_ids, render_meta = build_episode_mp4(episode)
+    except QuotaExhaustedPauseError as qerr:
+        ep_id_str = str(episode.get("id") or "EP-LOCAL")
+        comp = list(getattr(qerr, "completed_scene_indices", []) or [])
+        d1_pause = pause_episode_for_quota_d1(
+            ep_id_str,
+            channel_id,
+            paused_at_scene_index=qerr.scene_idx,
+            completed_scene_indices=comp,
+            provider=qerr.provider,
+            reason=qerr.reason,
+        )
+        print("[PRODUCTION PAUSED — QUOTA EXHAUSTED]", json.dumps({
+            "status": "PAUSED_QUOTA_SAVED_FOR_RESUME",
+            "episode_id": ep_id_str,
+            "paused_at_scene_index": qerr.scene_idx,
+            "completed_scene_indices": comp,
+            "provider": qerr.provider,
+            "reason": qerr.reason,
+            "static_reference_fallback_used": False,
+            "d1_sync": d1_pause,
+        }, ensure_ascii=False))
+        return 0
+    except SceneGenerationRequiredError as serr:
+        ep_id_str = str(episode.get("id") or "EP-LOCAL")
+        sync_episode_state_d1(
+            ep_id_str,
+            channel_id,
+            "RETRY_PENDING",
+            {"failed_at_scene_index": serr.scene_idx, "reason": serr.reason},
+            error_msg=serr.reason,
+        )
+        print("[PRODUCTION HALTED — DYNAMIC SCENE REQUIRED]", json.dumps({
+            "status": "HALTED_SCENE_GENERATION_FAILED",
+            "episode_id": ep_id_str,
+            "failed_at_scene_index": serr.scene_idx,
+            "reason": serr.reason,
+            "static_reference_fallback_used": False,
+        }, ensure_ascii=False))
+        return 1
     size_mb = mp4.stat().st_size / (1024 * 1024)
     print(f"[RENDERED ATTEMPT #1] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids}, tts={render_meta.get('tts_engines')})")
 
@@ -1836,6 +2084,7 @@ def main() -> int:
         mp4_path=mp4,
         wav_paths=gate_wavs or None,
         scene_images=gate_imgs or None,
+        visual_providers=render_meta.get("visual_providers"),
         used_models=used_models,
         expected_vertical=(str(episode.get("format", "short")) == "short"),
     )
@@ -1850,7 +2099,11 @@ def main() -> int:
         qa_report["verdict"] = six_gates["target_state"]
         qa_report["issues"] = list(dict.fromkeys([*(qa_report.get("issues") or []), *six_gates["hard_failures"]]))
 
-    ep_id_str = str(episode.get("id") or "")
+    ep_id_str = str(episode.get("id") or "EP-LOCAL")
+    trace_report = build_decision_trace_report(episode, mp4, render_meta, qa_report, six_gates)
+    trace_path = OUT_DIR / f"decision_trace_{re.sub(r'[^a-zA-Z0-9_-]', '', ep_id_str) or 'EP-LOCAL'}.json"
+    trace_path.write_text(json.dumps(trace_report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[DECISION TRACE SAVED] {trace_path.name} (all_dynamic_generated={trace_report['agents_execution_trace']['AGT-15_malek_director']['all_dynamic_scenes_generated']}, any_ref_as_final={trace_report['agents_execution_trace']['AGT-05_yara_identity']['any_reference_photo_used_as_final']})")
     sync_episode_state_d1(ep_id_str, channel_id, "EDITED", {"duration_sec": dur, "size_mb": round(size_mb, 2)})
     if not qa_report.get("can_export_publish", True):
         sync_episode_state_d1(

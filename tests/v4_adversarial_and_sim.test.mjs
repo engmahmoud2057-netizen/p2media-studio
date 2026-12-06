@@ -688,3 +688,119 @@ test('ADV-26: AGT-15 Malek routes complex full-body dancing/phone scenes to Clou
   });
   assert.equal(podRes.episodeData.script.scenes[0].director_plan.motion_provider, 'cpu_p2motion_v3');
 });
+
+// =========================================================================
+// DYNAMIC SCENE AUTHENTICITY, QUOTA-PAUSE & TRACEABILITY TESTS (ADV-27..ADV-29)
+// =========================================================================
+
+test('ADV-27: AGT-15 forces needs_new_character_image=true & forbids static reference fallback on EVERY dynamic scene', async () => {
+  const res = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'سمبو وبندق فتحوا محل كشري على السطوح',
+      script: {
+        scene_theme: 'cairo_rooftop_koshari',
+        scenes: [
+          { character_id: 'bondoq', character: 'بندق', voiceover: 'النهاردة هنكسب ملايين من الكشري!' },
+          { character_id: 'sambo', character: 'سمبو', voiceover: 'بس أنا أكلت نص الدقة يا بندق!' },
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'إيه الريحة اللي طالعة من السطوح دي؟!' },
+          { character_id: 'tota', character: 'توتة', voiceover: 'منظركم بيئة أوي قدام الجيران!' },
+          { character_id: 'bondoq', character: 'بندق', voiceover: 'الحق يا سمبو صاحب البيت طالع السلم!' },
+          { character_id: 'sambo', character: 'سمبو', voiceover: 'أنا ماليش دعوة أنا كنت بدوق بس!' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'محل كشري على سطح العمارة في القاهرة',
+  });
+  const scenes = res.episodeData.script.scenes;
+  assert.equal(scenes.length, 6);
+  for (let i = 0; i < scenes.length; i++) {
+    const dp = scenes[i].director_plan;
+    assert.equal(dp.needs_new_character_image, true, `Scene ${i + 1} must require fresh FLUX image`);
+    assert.equal(dp.reference_selection.reference_role, 'identity_conditioning_only');
+    assert.equal(dp.reference_selection.forbid_reference_as_final_scene, true);
+    assert.equal(dp.fallback_strategy.on_visual_budget_block, 'halt_and_pause_episode_for_quota_resume');
+    assert.equal(dp.fallback_strategy.forbid_reference_portrait_as_final_scene, true);
+    assert.ok(dp.image_prompt && dp.image_prompt.length > 25, `Scene ${i + 1} must have non-empty composed image_prompt`);
+    assert.ok(dp.camera_angle && dp.pose && dp.physical_action);
+  }
+});
+
+test('ADV-28: /api/scene-image rejects missing director prompt & injects full director_shot into FLUX prompt', async () => {
+  const { onRequestPost } = await import('../functions/api/scene-image.js');
+  let capturedPrompt = '';
+  const fakeEnv = {
+    STUDIO_BRIDGE_KEY: 'test-key-28',
+    AI: {
+      async run(model, opts) {
+        assert.equal(model, '@cf/black-forest-labs/flux-2-klein-4b');
+        const txt = await new Response(opts.multipart.body, { headers: { 'content-type': opts.multipart.contentType } }).text();
+        capturedPrompt = txt;
+        return { image: 'iVBOR' + 'A'.repeat(1500) };
+      },
+    },
+  };
+
+  // 1) Missing prompt -> HTTP 400 MISSING_DIRECTOR_PROMPT (refuses generic static fallback!)
+  const badReq = new Request('https://p2media-studio.pages.dev/api/scene-image', {
+    method: 'POST',
+    headers: { authorization: 'Bearer test-key-28', 'content-type': 'application/json' },
+    body: JSON.stringify({ character_id: 'zozo', scene_image_prompt_en: '' }),
+  });
+  const badRes = await onRequestPost({ request: badReq, env: fakeEnv });
+  assert.equal(badRes.status, 400);
+  const badJson = await badRes.json();
+  assert.equal(badJson.state, 'MISSING_DIRECTOR_PROMPT');
+
+  // 2) Full director_shot -> injected into FLUX multipart prompt & returns reference_role='identity_conditioning_only'!
+  const goodReq = new Request('https://p2media-studio.pages.dev/api/scene-image', {
+    method: 'POST',
+    headers: { authorization: 'Bearer test-key-28', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      character_id: 'zozo',
+      scene_image_prompt_en: 'Calico cat Zozo dancing energetically on a neon Cairo rooftop concert stage',
+      director_shot: {
+        location_prompt_en: 'Neon Cairo rooftop concert stage at night with Nile skyline',
+        wardrobe_and_props: 'tiny sparkling golden stage scarf',
+        pose: 'rearing_up_dancing_paws_raised',
+        physical_action: 'Zozo dances to Egyptian tabla beat',
+        expression: 'excited',
+        camera_angle: 'low_angle_heroic',
+        shot_type: 'medium',
+        lighting_tint: 'neon_stage',
+      },
+      reference_image_base64: Buffer.from('x'.repeat(260)).toString('base64'),
+    }),
+  });
+  const goodRes = await onRequestPost({ request: goodReq, env: fakeEnv });
+  assert.equal(goodRes.status, 200);
+  const goodJson = await goodRes.json();
+  assert.equal(goodJson.reference_role, 'identity_conditioning_only');
+  assert.ok(goodJson.prompt_sha256 && goodJson.prompt_sha256.length === 16);
+  assert.equal(goodJson.director_shot_applied.has_location, true);
+  assert.equal(goodJson.director_shot_applied.has_wardrobe_props, true);
+  assert.equal(goodJson.director_shot_applied.has_camera_angle, true);
+  assert.match(capturedPrompt, /Neon Cairo rooftop concert stage/);
+  assert.match(capturedPrompt, /tiny sparkling golden stage scarf/);
+  assert.match(capturedPrompt, /low_angle_heroic/);
+});
+
+test('ADV-29: PAUSED_QUOTA state is valid and preserves episode checkpoint cleanly in production state machine', async () => {
+  const db = createTransactionalMockD1();
+  const r = await transitionEpisodeState(db, {
+    episodeId: 'EP-QUOTA-PAUSE-1',
+    channelId: 'zozo_crew',
+    nextState: 'PAUSED_QUOTA',
+    checkpointKey: 'paused_quota',
+    checkpointData: { paused_at_scene_index: 2, completed_scene_indices: [0, 1], provider: 'cloudflare_workers_ai' },
+    errorMsg: 'Daily 90% neuron ceiling reached',
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.state, 'PAUSED_QUOTA');
+  const saved = await db.prepare('SELECT * FROM creator_production_state WHERE episode_id = ?').bind('EP-QUOTA-PAUSE-1').first();
+  assert.equal(saved.state, 'PAUSED_QUOTA');
+  const ckpt = JSON.parse(saved.checkpoints_json);
+  assert.equal(ckpt.paused_quota.paused_at_scene_index, 2);
+  assert.deepEqual(ckpt.paused_quota.completed_scene_indices, [0, 1]);
+});
