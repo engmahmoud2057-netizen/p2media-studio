@@ -1092,22 +1092,39 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         sc_lip_sync = True
         clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
         anim_mp4 = work / f"zozo_anim_{idx}.mp4"
-        print(f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | source={v_src or 'ai_scene'}")
-        bg_hint = str(sc.get("bg_prompt_en") or sc.get("scene_image_prompt_en") or ("" if v_src == "podcast_studio" else f"Cairo apartment {v_theme.replace('_', ' ')} interior at night"))
+        d_plan = sc.get("director_plan") if isinstance(sc.get("director_plan"), dict) else {}
+        is_podcast_locked = (
+            str(d_plan.get("episode_mode") or "") == "podcast_locked"
+            or v_src == "podcast_studio"
+            or str(ep.get("format") or "").lower() == "long"
+        )
+        print(
+            f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | "
+            f"mode={'podcast_locked' if is_podcast_locked else 'dynamic_story_world'} | "
+            f"expr={d_plan.get('expression', 'auto')} | gaze={d_plan.get('gaze_direction', 'camera')} | "
+            f"loc={d_plan.get('location_name_ar', v_theme)}"
+        )
+        bg_hint = "" if is_podcast_locked else str(
+            d_plan.get("location_prompt_en") or sc.get("bg_prompt_en") or sc.get("scene_image_prompt_en") or ""
+        )
+        char_scene_hint = "" if is_podcast_locked else str(
+            d_plan.get("character_scene_prompt_en") or sc.get("scene_image_prompt_en") or ""
+        )
         render_animated_zozo_scene(
             character_id=str(sc.get("character_id") or "zozo"),
-            theme="zozo_podcast" if v_src == "podcast_studio" else v_theme,
+            theme="zozo_podcast" if is_podcast_locked else v_theme,
             wav_path=wavs[idx],
             duration_sec=clip_dur,
             out_mp4=anim_mp4,
             is_vertical=is_vertical,
             fps=30,
             scene_idx=idx,
-            scene_image_prompt_en=str(sc.get("scene_image_prompt_en") or ""),
+            scene_image_prompt_en=char_scene_hint,
             motion_ref=motion_ref,
             use_lip_sync=sc_lip_sync,
             voiceover=str(sc.get("voiceover") or ""),
             bg_prompt_en=bg_hint,
+            director_plan=d_plan,
         )
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)

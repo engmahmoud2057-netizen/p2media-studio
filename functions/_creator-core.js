@@ -1,7 +1,7 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '3.0.0-rhubarb-synctoon-pollinations-bm25';
+export const CREATOR_OS_VERSION = '4.0.0-agt15-dynamic-director-voicetut';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
@@ -97,6 +97,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-12', name_ar: 'مازن', role_ar: 'مخرج الكوميديا وتقييم الضحك (Comedy & Punchline Critic)', role_en: 'Comedy Director & Laugh-Factor Evaluator', focus: 'Scores every idea & script 0-100 on genuine Egyptian/Gulf humor, banter & twist sharpness; rewrites flat jokes automatically before TTS' },
   { id: 'AGT-13', name_ar: 'نادية', role_ar: 'مسؤولة الهوية والخوارزمية والجمهور (Algorithm & Audience Strategist)', role_en: 'Audience Identity, Dialect Cohesion & Algorithm Strategist', focus: 'Protects channel algorithm clustering (blocks harmful dialect/niche splits below 1,000 subs using real geo/AVP/CTR data)' },
   { id: 'AGT-14', name_ar: 'خالد', role_ar: 'ناقد الضحك والشارع المصري وكاشف كلام الـ AI (Hostile Comedy Critic)', role_en: 'Hostile Egyptian Street Comedy Critic & AI-Cliché Killer', focus: 'Independently roasts competing drafts, enforces the Character Swap Test, bans robotic AI clichés, and rejects unfunny scripts before Mazen final polish' },
+  { id: 'AGT-15', name_ar: 'مالك', role_ar: 'المخرج السينمائي ومصمم الأماكن واللقطات والتحريك (Dynamic Scene & Animation Director)', role_en: 'Autonomous Dynamic Location, Storyboard & Animation Director', focus: 'Reads every episode script and dynamically directs custom story locations (zero hardcoded sets), new character-in-scene image prompts, locked podcast studio continuity, expressions, gaze, framing & light fast animation' },
 ];
 
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!

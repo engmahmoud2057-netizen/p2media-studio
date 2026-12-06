@@ -17,16 +17,17 @@ import {
 } from '../functions/_creator-core.js';
 import {
   clipLongEpisodeToShorts,
+  directEpisodeVisualStoryboard,
   learnFromEpisodeAnalytics,
   remediateBlockedEpisodes,
   selfHealEpisodeForYpp,
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
 
-test('CreatorOS registers all 14 specialized agents including AGT-14 Khaled Hostile Cairo Street Comedy Critic', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 14);
+test('CreatorOS registers all 15 specialized agents including AGT-14 Khaled & AGT-15 Malek Dynamic Film Director', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 15);
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14']);
+  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14', 'AGT-15']);
   assert.ok(AI_COMEDY_CLICHE_BANLIST.includes('يا عباقرة'));
   assert.ok(GOLD_CAIRO_SITCOM_EXAMPLES.includes('بندق'));
 });
@@ -453,4 +454,37 @@ test('V3.0 Long-Form Podcast auto-clips into 3 YPP-approved Shorts and 24h Analy
   assert.equal(learned.verdict, 'RETENTION_FIX_LEARNED');
   assert.ok(learned.lesson_ar.includes('المشهد #3'));
   assert.ok(savedMems.length >= 2);
+});
+
+test('V4.0 AGT-15 Malek Dynamic Director locks Podcast Studio set for podcasts and directs dynamic story worlds for non-podcast Shorts', async () => {
+  const ch = { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) };
+  const podcastEp = {
+    title_ar: 'بودكاست عائلة زوزو: المرتب طار قبل يوم 5!',
+    script: {
+      scenes: [
+        { character_id: 'sambo', character: 'سمبو', voiceover: 'يا جماعة الفلوس راحت فين؟' },
+        { character_id: 'zozo', character: 'زوزو', voiceover: 'إنت اللي جبت تونة بـ 500 جنيه!' },
+      ],
+    },
+  };
+  const podRes = await directEpisodeVisualStoryboard({}, { channel: ch, episodeData: podcastEp, format: 'long', topicAr: 'بودكاست مصروف البيت' });
+  assert.equal(podRes.directorReport.episode_mode, 'podcast_locked');
+  assert.equal(podRes.directorReport.podcast_set_locked, true);
+  assert.equal(podRes.episodeData.script.scenes[0].visual_source, 'podcast_studio');
+  assert.equal(podRes.episodeData.script.scenes[0].director_plan.needs_new_character_image, false);
+
+  const storyEp = {
+    title_ar: 'سمبو فتح محل كشري في البلكونة!',
+    script: {
+      scenes: [
+        { character_id: 'sambo', character: 'سمبو', voiceover: 'أحلى علبة كشري من البلكونة!' },
+        { character_id: 'tota', character: 'توتة', voiceover: 'إيه ريحة التقلية دي؟ برستيجي!' },
+      ],
+    },
+  };
+  const storyRes = await directEpisodeVisualStoryboard({}, { channel: ch, episodeData: storyEp, format: 'short', topicAr: 'كشري في البلكونة' });
+  assert.equal(storyRes.directorReport.episode_mode, 'dynamic_story_world');
+  assert.equal(storyRes.directorReport.podcast_set_locked, false);
+  assert.equal(storyRes.episodeData.script.scenes[0].director_plan.director, 'AGT-15 مالك');
+  assert.equal(storyRes.episodeData.script.scenes[0].director_plan.needs_new_character_image, true);
 });

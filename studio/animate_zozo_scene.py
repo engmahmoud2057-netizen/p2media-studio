@@ -178,6 +178,10 @@ def generate_scene_image_gemini(
     return None
 
 
+_CF_FLUX_EXHAUSTED: bool = False
+_LAST_POLLINATIONS_TS: float = 0.0
+
+
 def generate_scene_image_cloudflare(
     character_id: str,
     theme: str,
@@ -185,7 +189,10 @@ def generate_scene_image_cloudflare(
     out_jpg: Path,
     is_vertical: bool = True,
 ) -> Path | None:
-    """Tier 2 (FREE 10,000 Neurons/day!): Calls P2Media Cloudflare Workers AI Flux.1 Schnell endpoint."""
+    """Tier 1 (FREE 10,000 Neurons/day!): Calls P2Media Cloudflare Workers AI Flux.2 Dev (input_image_0 character lock)."""
+    global _CF_FLUX_EXHAUSTED
+    if _CF_FLUX_EXHAUSTED:
+        return None
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     if not base:
         return None
@@ -214,6 +221,17 @@ def generate_scene_image_cloudflare(
             out_jpg.write_bytes(raw)
             print(f"[CLOUDFLARE FLUX FREE] {character_id} ({theme}) -> {d.get('model')} ({len(raw)} bytes)")
             return out_jpg
+    except urllib.error.HTTPError as he:
+        err_txt = ""
+        try:
+            err_txt = he.read().decode("utf-8", errors="ignore")[:220]
+        except Exception:
+            pass
+        if "4006" in err_txt or he.code in (402, 429, 502):
+            _CF_FLUX_EXHAUSTED = True
+            print(f"[IMAGE GEN] Cloudflare Flux daily neurons reached ({he.code}) -> switching smoothly to Dynamic Location + Expression Engine!")
+        else:
+            print(f"[IMAGE GEN] Cloudflare Flux bridge HTTP {he.code}: {err_txt}")
     except Exception as e:
         print(f"[IMAGE GEN] Cloudflare Flux bridge unavailable ({e})")
     return None
@@ -261,7 +279,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         "and (2) left/right pupil centers (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
-    for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
+    for model in ("gemini-3-flash-preview", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
         for attempt in range(2):
             try:
                 if model.startswith("gemini-4"):
@@ -507,69 +525,70 @@ def extract_rhubarb_visemes(wav_path: Path, total_frames: int, fps: int, env: li
 
 
 def _sanitize_bg_prompt_no_animals(raw_prompt: str) -> str:
-    """Strips cat/character/animal/portrait nouns from scene prompts so Pollinations NEVER draws ghost cats behind ears!"""
+    """Strips stray cat/character/animal nouns from AGT-15 Malek's dynamic location prompt WITHOUT hardcoding rooms!"""
     banned = (
         r"\b(cat|cats|kitten|kittens|feline|pet|pets|animal|animals|zozo|sambo|bondoq|tota|"
         r"calico|tabby|siamese|chubby|ginger|tricolor|fur|whiskers|paws|ears|eyes|muzzle|"
         r"portrait|close-up|closeup|headshot|face|talking|speaking|shouting|screaming|arguing|"
-        r"laughing|staring|looking|sitting|standing|holding|running|chasing|chicken|chickens|rooster|chicks)\b"
+        r"laughing|staring|looking|sitting|standing|holding|running|chasing)\b"
     )
     cleaned = re.sub(banned, " ", str(raw_prompt or ""), flags=re.IGNORECASE)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
-    # Map common Cairo story rooms cleanly when stripped prompt gets short
-    low = str(raw_prompt or "").lower()
-    if "balcony" in low or "بلكون" in low or "rooftop" in low:
-        return "Empty sunlit Cairo apartment balcony with wrought iron railing, potted plants and warm sunset sky"
-    if "kitchen" in low or "مطبخ" in low or "fridge" in low:
-        return "Empty cozy modern Cairo apartment kitchen interior at night with warm under-cabinet lights"
-    if "podcast" in low or "studio" in low or "mic" in low:
-        return "Empty warm dark acoustic podcast studio room with amber neon glow and wood slat wall"
-    if "living" in low or "sofa" in low or "salon" in low:
-        return "Empty cozy modern Cairo living room interior with warm floor lamp and soft bokeh sofa"
-    if len(cleaned) < 18:
-        return "Empty cozy modern Cairo apartment interior room with warm ambient lighting"
-    return f"Empty unoccupied interior room setting: {cleaned[:120]}"
+    if len(cleaned) < 12:
+        return "Empty atmospheric architectural environment background matching Cairo daily life"
+    return f"Empty unoccupied environment background: {cleaned[:180]}"
 
 
 def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertical: bool = True, seed: int = 42) -> Path | None:
-    """Fetches a rich, unique cinematic story background from Pollinations AI ($0, CPU/API) and strips bottom 9% watermark."""
+    """Fetches AGT-15 Malek's exact dynamic story location ($0) with deduplicated cache + polite spacing (anti-402!) + HF fallback."""
+    global _LAST_POLLINATIONS_TS
     if not bg_prompt_en or not bg_prompt_en.strip():
         return None
     import hashlib
+    import time as _ptime
     import urllib.parse
     w_req, h_req = (576, 1024) if is_vertical else (1024, 576)
     env_only = _sanitize_bg_prompt_no_animals(bg_prompt_en)
     cache_dir = out_jpg.parent / "pollinations_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    ck = hashlib.sha1(f"v32|{env_only}|{w_req}x{h_req}|{seed % 3}".encode("utf-8")).hexdigest()[:14]
+    # Deduplicate by exact dynamic location prompt so scenes in the same room share 1 master location (ZERO HTTP 402!)
+    ck = hashlib.sha1(f"v40|{env_only}|{w_req}x{h_req}".encode("utf-8")).hexdigest()[:16]
     cached_bg = cache_dir / f"{ck}.jpg"
     if cached_bg.exists() and cached_bg.stat().st_size > 6000:
         shutil.copy2(cached_bg, out_jpg)
         return out_jpg
     clean_p = (
-        f"{env_only}, empty architectural interior background only, soft shallow depth of field 85mm bokeh, "
-        "cinematic warm Cairo lighting, photorealistic, strictly uninhabited, empty background, zero text"
+        f"{env_only}, empty architectural background only, soft shallow depth of field 85mm bokeh, "
+        "cinematic realistic lighting, strictly uninhabited, zero creatures, zero people, zero text"
     )
     url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(clean_p)}?width={w_req}&height={h_req}&model=flux&nologo=true&seed={seed}"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "P2Media-Studio/3.0"})
-        with urllib.request.urlopen(req, timeout=22) as r:
-            raw = r.read()
-        if len(raw) < 6000 or "image" not in str(r.headers.get("Content-Type", "")).lower():
-            return None
-        tmp = out_jpg.with_suffix(".poll_raw.jpg")
-        tmp.write_bytes(raw)
-        im = Image.open(tmp).convert("RGB")
-        # Crop bottom 9% cleanly so zero pollinations.ai corner badge ever appears!
-        im = im.crop((0, 0, im.width, int(im.height * 0.91)))
-        im.save(out_jpg, format="JPEG", quality=92)
-        shutil.copy2(out_jpg, cached_bg)
-        tmp.unlink(missing_ok=True)
-        print(f"[POLLINATIONS BG FREE] Generated story background ({im.width}x{im.height}, {len(raw)} bytes)")
-        return out_jpg
-    except Exception as e:
-        print(f"[WARN] Pollinations BG skipped ({e})")
-        return None
+    for attempt in range(2):
+        # Polite 3.5s spacing between fresh Pollinations requests prevents burst HTTP 402 rate-limiting!
+        gap = _ptime.time() - _LAST_POLLINATIONS_TS
+        if _LAST_POLLINATIONS_TS > 0 and gap < 3.6:
+            _ptime.sleep(3.6 - gap)
+        _LAST_POLLINATIONS_TS = _ptime.time()
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "P2Media-Director-V4/1.0"})
+            with urllib.request.urlopen(req, timeout=25) as r:
+                raw = r.read()
+            if len(raw) < 6000 or "image" not in str(r.headers.get("Content-Type", "")).lower():
+                continue
+            tmp = out_jpg.with_suffix(".poll_raw.jpg")
+            tmp.write_bytes(raw)
+            im = Image.open(tmp).convert("RGB")
+            # Crop bottom 9% cleanly so zero pollinations.ai corner badge ever appears!
+            im = im.crop((0, 0, im.width, int(im.height * 0.91)))
+            im.save(out_jpg, format="JPEG", quality=92)
+            shutil.copy2(out_jpg, cached_bg)
+            tmp.unlink(missing_ok=True)
+            print(f"[AGT-15 DYNAMIC BG] Generated location ({im.width}x{im.height}, {len(raw)} bytes): {env_only[:75]}")
+            return out_jpg
+        except Exception as e:
+            print(f"[WARN] Dynamic BG try {attempt+1} ({e})")
+            if attempt == 0:
+                _ptime.sleep(5.0)
+    return None
 
 
 def composite_cat_onto_story_bg(cat_rgb: Image.Image, bg_path: Path, lm: dict[str, Any]) -> Image.Image:
@@ -819,20 +838,28 @@ def render_fullscreen_cinema_scene(
     use_lip_sync: bool = True,
     voiceover: str = "",
     bg_prompt_en: str = "",
+    director_plan: dict[str, Any] | None = None,
+    is_flux_generated: bool = False,
 ) -> Path:
-    """Renders full-screen 30fps DSLR studio video with Rhubarb Phonetic Visemes, SyncToon Emotion,
-    Pollinations Story Backgrounds ($0), eye-blinks & motion-reference camera!"""
+    """Renders light & fast 30fps DSLR studio video directed by AGT-15 Malek (Dynamic Locations + Locked Podcast Set +
+    Rhubarb Phonetic Visemes + Expression/Framing/Gaze/Lighting Tint — ZERO hardcoded rooms!)."""
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
+    dp = director_plan or {}
+    is_podcast_locked = str(dp.get("episode_mode") or "") == "podcast_locked" or "podcast" in theme.lower()
     total_frames = max(45, int(round(duration_sec * fps)))
     env = extract_voice_envelope(wav_path, total_frames, fps=fps)
     visemes = extract_rhubarb_visemes(wav_path, total_frames, fps=fps, env=env)
-    emotion = infer_scene_emotion(voiceover, character_id)
+    emotion = str(dp.get("expression") or "").strip().lower() or infer_scene_emotion(voiceover, character_id)
+    gaze = str(dp.get("gaze_direction") or "camera").strip().lower()
+    framing = str(dp.get("framing") or "medium").strip().lower()
+    zoom_beat = str(dp.get("zoom_beat") or "slow_push").strip().lower()
+    lighting_tint = str(dp.get("lighting_tint") or "neutral").strip().lower()
     accent = CHARACTER_ACCENTS.get(character_id, (250, 204, 21))
     lm = custom_landmarks or PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
     prof = MOTION_REFERENCE_PROFILES.get(motion_ref, MOTION_REFERENCE_PROFILES["podcast_hard_cut"])
 
-    # Prepare oversized 1.14x base portrait for silky-smooth DSLR handheld push-in, tilt & breathing
-    bw, bh = int(w * 1.14), int(h * 1.14)
+    # Prepare oversized 1.18x base portrait for light & fast framing (closeup/medium/wide) + gaze offset + zoom
+    bw, bh = int(w * 1.18), int(h * 1.18)
     src = Image.open(puppet_path).convert("RGB")
     orig_w, orig_h = src.size
     target_r = bw / bh
@@ -865,15 +892,26 @@ def render_fullscreen_cinema_scene(
             }
     base_over = src.resize((bw, bh), Image.Resampling.LANCZOS)
 
-    # Pollinations AI Dynamic Story Background Compositing ($0): swap dark studio wall for real story room
-    # while keeping our EXACT pixel-calibrated canonical cat portrait 100% locked!
-    if bg_prompt_en and "podcast" not in theme.lower():
+    # AGT-15 Malek Dynamic Location Compositing ($0):
+    # - SKIP completely when podcast_locked (strictly preserves fixed warm podcast studio set!)
+    # - SKIP completely when is_flux_generated=True (Flux.2 Dev already painted the cat seamlessly inside the dynamic room!)
+    if bg_prompt_en and not is_podcast_locked and not is_flux_generated:
         bg_jpg = out_mp4.with_suffix(".poll_bg.jpg")
-        got_bg = generate_pollinations_background(bg_prompt_en, bg_jpg, is_vertical=is_vertical, seed=101 + scene_idx * 17)
+        got_bg = generate_pollinations_background(bg_prompt_en, bg_jpg, is_vertical=is_vertical, seed=101 + (scene_idx % 2) * 17)
         if got_bg and got_bg.exists():
             base_over = composite_cat_onto_story_bg(base_over, got_bg, lm)
 
-    if "cctv" in theme and not bg_prompt_en:
+    # Subtle color-grade matching AGT-15 Malek's lighting_tint (fast single-pass on base_over before frame loop!)
+    if not is_podcast_locked and not is_flux_generated and lighting_tint in ("warm_sunset", "golden_indoor", "cool_night"):
+        r, g, b = base_over.split()
+        if lighting_tint == "warm_sunset":
+            base_over = Image.merge("RGB", (r.point(lambda p: min(255, int(p * 1.07))), g, b.point(lambda p: int(p * 0.92))))
+        elif lighting_tint == "golden_indoor":
+            base_over = Image.merge("RGB", (r.point(lambda p: min(255, int(p * 1.04))), g.point(lambda p: min(255, int(p * 1.01))), b.point(lambda p: int(p * 0.94))))
+        elif lighting_tint == "cool_night":
+            base_over = Image.merge("RGB", (r.point(lambda p: int(p * 0.90)), g.point(lambda p: min(255, int(p * 1.02))), b.point(lambda p: min(255, int(p * 1.08)))))
+
+    if "cctv" in theme and not bg_prompt_en and not is_podcast_locked:
         r, g, b = base_over.split()
         base_over = Image.merge("RGB", (r.point(lambda p: int(p * 0.72)), g.point(lambda p: min(255, int(p * 1.06))), b.point(lambda p: int(p * 0.80))))
 
@@ -891,9 +929,12 @@ def render_fullscreen_cinema_scene(
     )
     assert proc.stdin is not None
 
-    # SyncToon emotion-driven camera & acting energy multipliers
-    emo_tilt = {"angry": 1.35, "scared": 1.65, "shocked": 1.5, "smug": 0.75}.get(emotion, 1.0)
-    emo_zoom = {"angry": 0.032, "shocked": 0.036, "scared": 0.028, "smug": 0.015}.get(emotion, prof["speech_push"])
+    # Light & Fast AGT-15 Malek Camera Framing, Gaze Offset & Zoom Beat (zero CPU bloat!)
+    frame_base_zoom = {"closeup": 1.12, "medium": 1.04, "wide": 1.00}.get(framing, 1.04)
+    gaze_bias_x = {"left": -int(w * 0.028), "right": int(w * 0.028), "camera": 0}.get(gaze, 0)
+    beat_delta = {"steady": 0.015, "slow_push": 0.045, "snap_punch": 0.075}.get(zoom_beat, 0.04)
+    emo_tilt = {"angry": 1.25, "scared": 1.45, "shocked": 1.35, "smug": 0.75}.get(emotion, 1.0)
+    emo_zoom = {"angry": 0.026, "shocked": 0.032, "scared": 0.024, "smug": 0.014}.get(emotion, prof["speech_push"])
 
     try:
         for f in range(total_frames):
@@ -908,16 +949,16 @@ def render_fullscreen_cinema_scene(
                 base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
             )
 
-            # 2. SyncToon emotion-driven DSLR push-in, head tilt & expressive speech nod!
+            # 2. Light & fast framing + gaze shift + punchline zoom!
             speech_push = emo_zoom * vol if vol > 0.28 else 0.0
-            zoom = prof["zoom_start"] + prof["zoom_delta"] * prog + speech_push
+            zoom = min(1.17, frame_base_zoom + beat_delta * prog + speech_push)
             cw = int(w / zoom)
             ch = int(h / zoom)
-            sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * prof["sway_amp"])
-            jitter_x = int(math.sin(t * 28.0) * 4 * vol) if emotion == "scared" else 0
-            nod_y = int(math.sin(t * 2.2) * 5 - vol * prof["nod_px"] * emo_tilt)
-            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * emo_tilt * (0.45 + 0.55 * vol)
-            if abs(tilt_angle) > 0.15:
+            sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * (prof["sway_amp"] * 0.75)) + gaze_bias_x
+            jitter_x = int(math.sin(t * 28.0) * 3 * vol) if emotion == "scared" else 0
+            nod_y = int(math.sin(t * 2.2) * 4 - vol * prof["nod_px"] * emo_tilt)
+            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * emo_tilt * (0.40 + 0.50 * vol)
+            if abs(tilt_angle) > 0.25:
                 rigged_view = rigged.rotate(tilt_angle, resample=Image.Resampling.BILINEAR)
             else:
                 rigged_view = rigged
@@ -1012,52 +1053,65 @@ def render_animated_zozo_scene(
     use_lip_sync: bool = True,
     voiceover: str = "",
     bg_prompt_en: str = "",
+    director_plan: dict[str, Any] | None = None,
 ) -> Path:
-    """Smart 2-Tier Full-Screen Cinema Engine: Gemini Image Gen + Dynamic Vision Landmarks -> Saved DSLR Studio Puppets!"""
+    """V4.0 AGT-15 Malek Dynamic Cinema Waterfall ($0):
+    - If podcast_locked: STRICTLY locks canonical warm Podcast Studio set!
+    - If dynamic_story_world:
+        * Tier 1: Cloudflare Workers AI Flux.2 Dev (input_image_0 canonical cat lock) when Malek requests new character scene image
+        * Tier 2: Dynamic Story Location (Pollinations deduplicated anti-402) + Expression Pose / Canonical Studio Cat + Light & Fast Animation!"""
+    dp = director_plan or {}
+    is_podcast_locked = str(dp.get("episode_mode") or "") == "podcast_locked" or theme == "zozo_podcast"
     custom_lm = None
     puppet: Path | None = None
+    is_flux_generated = False
 
-    # Tier 1: Gemini Image Gen (when Billing / Tier-1 is enabled on API key)
-    # Tier 2: Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell — FREE 100 images/day!)
-    effective_img_prompt = scene_image_prompt_en or (
-        f"Photorealistic portrait of {character_id} in {theme.replace('_', ' ')} setting" if theme not in ("zozo_podcast", "cctv_3am") else ""
-    )
-    if effective_img_prompt:
+    # Dynamic Story World ONLY (Podcast episodes strictly keep their canonical fixed studio set!)
+    wants_new_char_img = (not is_podcast_locked) and (dp.get("needs_new_character_image", True) is not False)
+    effective_img_prompt = str(dp.get("character_scene_prompt_en") or scene_image_prompt_en or "").strip()
+    if wants_new_char_img and effective_img_prompt:
         gen_path = out_mp4.with_suffix(".gen.jpg")
         got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
         if got and got.exists():
             puppet = got
+            is_flux_generated = True
             custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
         else:
-            # Tier 2: Cloudflare Flux with Gemini Vision Character-Consistency Guard (retries once on character drift/glasses!)
-            for cf_try in range(2):
-                cf_got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
-                if cf_got and cf_got.exists():
-                    cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
-                    if cand_lm.get("match_ok", True):
-                        puppet = cf_got
-                        custom_lm = cand_lm
-                        break
-                    print(f"[VISION GUARD] Flux scene mismatch on try {cf_try+1} for {character_id} — regenerating/falling back.")
+            # Tier 1B: Cloudflare Flux.2 Dev (input_image_0 canonical cat lock — ~100 free/day!)
+            cf_got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
+            if cf_got and cf_got.exists():
+                cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
+                if cand_lm.get("match_ok", True):
+                    puppet = cf_got
+                    is_flux_generated = True
+                    custom_lm = cand_lm
+                else:
+                    print(f"[VISION GUARD] Flux scene mismatch for {character_id} — falling back to Dynamic Location + Expression Composite.")
 
-    # Tier 2: Full-Screen saved DSLR studio puppets (0 EGP forever!)
+    # Tier 2: Expression Pose Bank (studio/characters/expressions/{cid}/{expr}.jpg) OR Canonical Studio Portraits
     if puppet is None:
-        puppet = resolve_puppet_image(theme, character_id)
-        if puppet is not None and puppet.parent.name == "cctv_3am":
+        expr_name = str(dp.get("expression") or "").strip().lower()
+        expr_cand = ROOT / "studio" / "characters" / "expressions" / character_id / f"{expr_name}.jpg" if expr_name and not is_podcast_locked else None
+        if expr_cand and expr_cand.exists():
+            puppet = expr_cand
             custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
-        elif puppet is not None and puppet.parent.name == "zozo_podcast":
-            custom_lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
-        elif puppet is not None and theme != "zozo_podcast":
-            lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
-            shutil.copyfile(puppet, lm_tmp)
-            custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
-            puppet = lm_tmp
+        else:
+            puppet = resolve_puppet_image("zozo_podcast" if is_podcast_locked else theme, character_id)
+            if puppet is not None and puppet.parent.name == "cctv_3am":
+                custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
+            elif puppet is not None and puppet.parent.name == "zozo_podcast":
+                custom_lm = PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
+            elif puppet is not None and not is_podcast_locked:
+                lm_tmp = out_mp4.with_suffix(".puppet_lm.jpg")
+                shutil.copyfile(puppet, lm_tmp)
+                custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
+                puppet = lm_tmp
 
     if puppet is not None:
         return render_fullscreen_cinema_scene(
             puppet_path=puppet,
             character_id=character_id,
-            theme=theme,
+            theme="zozo_podcast" if is_podcast_locked else theme,
             wav_path=wav_path,
             duration_sec=duration_sec,
             out_mp4=out_mp4,
@@ -1068,7 +1122,9 @@ def render_animated_zozo_scene(
             custom_landmarks=custom_lm,
             use_lip_sync=use_lip_sync,
             voiceover=voiceover,
-            bg_prompt_en=bg_prompt_en,
+            bg_prompt_en="" if is_podcast_locked else bg_prompt_en,
+            director_plan=dp,
+            is_flux_generated=is_flux_generated,
         )
 
     # Fallback multi-set engine (e.g., CCTV 3AM kitchen until full-screen CCTV puppets are added)

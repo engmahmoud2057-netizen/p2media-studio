@@ -348,6 +348,146 @@ ${scriptLines}
   };
 }
 
+// AGT-15 (مالك): Autonomous Dynamic Location, Character Scene Image & Light-Animation Director (ZERO hardcoded sets!)
+export async function directEpisodeVisualStoryboard(env, { channel, episodeData, format = 'short', topicAr = '', preferredModels = null }) {
+  const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
+  const n = scenes.length;
+  const titleAndTopic = `${episodeData?.title_ar || ''} ${topicAr || ''} ${episodeData?.script?.scene_theme || ''}`.toLowerCase();
+  const isPodcastEpisode = format === 'long'
+    || /بودكاست|podcast|ستوديو البودكاست|مايك|استضافة/i.test(titleAndTopic)
+    || scenes.every((s) => String(s?.visual_source || '') === 'podcast_studio');
+
+  const defaultPlan = {
+    agent: 'AGT-15 مالك (Dynamic Film Director)',
+    episode_mode: isPodcastEpisode ? 'podcast_locked' : 'dynamic_story_world',
+    podcast_set_locked: isPodcastEpisode,
+    director_vision_ar: isPodcastEpisode
+      ? 'حلقة بودكاست: تثبيت استوديو البودكاست الدافئ المعتمد مع تنويع زوايا اللقطات وتعبيرات القطط الأربعة.'
+      : 'حلقة قصة ديناميكية: توليد أماكن وصور جديدة مخصصة لموقف الحلقة مع الحفاظ على ثبات شكل الشخصيات الأربعة.',
+    episode_locations: [],
+  };
+
+  if (!n) return { episodeData, directorReport: defaultPlan };
+
+  const bibleChars = (() => {
+    try {
+      const b = JSON.parse(channel?.character_bible_json || '{}');
+      return Array.isArray(b.characters) ? b.characters : [];
+    } catch { return []; }
+  })();
+  const charLockSummary = bibleChars.map((c) => `- ${c.id} (${c.name_ar}): ${c.locked_appearance_en}`).join('\n');
+  const scriptLines = scenes.map((s, i) => `${i + 1}. [${s.character_id || s.character}]: "${s.voiceover}"`).join('\n');
+
+  const prompt = `أنت «مالك» (AGT-15) — المخرج السينمائي ومدير التصوير والأماكن والتحريك في استوديو «عائلة زوزو» (تعمل مع يارا AGT-05 حارسة ثبات الشخصيات).
+مهمتك: اقرأ سكريبت الحلقة دي واخرج **Storyboard ديناميكي كامل لكل مشهد بدون أي أماكن ثابتة مسبقة (ZERO hardcoding)**!
+
+عنوان الحلقة: ${episodeData.title_ar}
+الموضوع: ${topicAr}
+نوع الحلقة: ${isPodcastEpisode ? 'PODCAST (بودكاست — إجباري تثبيت استوديو البودكاست الدافئ المعتمد podcast_locked في كل المشاهد!)' : 'DYNAMIC STORY EPISODE (قصة/سيت كوم — صمّم أماكن وخلفيات وصور شخصيات جديدة 100% مطابقة لأحداث القصة وموقف كل سطر!)'}
+
+دستور ثبات الشخصيات الأربعة (إلزامي عدم تغيير ألوانهم أو شكلهم أبداً في أي برومبت صورة جديدة):
+${charLockSummary}
+
+السكريبت (${n} مشاهد):
+${scriptLines}
+
+قواعد الإخراج الذكية (التزم بها 100%):
+1. لو الحلقة PODCAST: اجعل episode_mode = "podcast_locked" ولا تغيّر المكان (ثبّت استوديو البودكاست الدافئ في كل المشاهد، وركز على تنويع expression و gaze_direction و framing و zoom_beat).
+2. لو الحلقة غير بودكاست (dynamic_story_world):
+   - صمّم في episode_locations من 1 إلى 2 مكان رئيسي ديناميكي باللغة الإنجليزية مطابقين تماماً لموقف الحلقة (مثلاً بلكونة شقة قاهرية فيها قفص فراخ خشب، أو سلم عمارة بالليل عليه كيس زبالة فاخر، أو مطبخ الساعة 3 الفجر، إلخ — وصف معماري/مكاني فارغ تماماً بدون أي قطط أو أشخاص أو نصوص).
+   - لكل مشهد من الـ ${n} مشاهد:
+     * حدد location_id من episode_locations.
+     * اكتب character_scene_prompt_en (برومبت إنجليزي سينمائي لتوليد صورة جديدة للقط المتكلم بوضعيته وتعبيراته داخل مكان القصة مع احترام ألوانه المقفولة ووشه واضح ومواجه للكاميرا بوضوح عشان الـ Lip-Sync، ممنوع نظارات أو نصوص).
+     * حدد needs_new_character_image (true للمشاهد البطولية/المحورية التي تستحق توليد صورة Flux جديدة خاصة بالحلقة، وfalse للمشاهد السريعة الممكن تركيبها على نفس الخلفية الديناميكية بتعبير مختلف لتوفير الكوتا وسرعة الرندر).
+     * حدد expression من: angry | scared | smug | shocked | excited | sneaky | playful
+     * حدد gaze_direction من: left | right | camera (نوّع يمين/شمال كأن القطط بتبص لبعض أثناء الحوار!)
+     * حدد framing من: closeup | medium | wide
+     * حدد lighting_tint من: warm_sunset | cool_night | golden_indoor | harsh_bulb | podcast_amber | neutral
+     * حدد zoom_beat من: steady | slow_push | snap_punch
+
+أعد JSON صارم فقط بهذا الشكل (مصفوفة scene_directions طولها بالظبط ${n}):
+{
+  "episode_mode": "${isPodcastEpisode ? 'podcast_locked' : 'dynamic_story_world'}",
+  "director_vision_ar": "رؤية مالك الإخراجية للمكان واللقطات في جملتين بالعربي",
+  "episode_locations": [
+    {"id": "loc_1", "name_ar": "اسم المكان بالعربي", "empty_bg_prompt_en": "Empty unoccupied architectural interior/exterior background matching the story, soft 85mm bokeh, warm Cairo lighting, strictly zero animals, zero people, zero text"}
+  ],
+  "scene_directions": [
+    ${scenes.map((_, i) => `{"scene_index": ${i}, "location_id": "loc_1", "character_scene_prompt_en": "...", "needs_new_character_image": ${i < 3 ? 'true' : 'false'}, "expression": "playful", "gaze_direction": "${i % 2 === 0 ? 'right' : 'left'}", "framing": "medium", "lighting_tint": "${isPodcastEpisode ? 'podcast_amber' : 'golden_indoor'}", "zoom_beat": "slow_push"}`).join(',\n    ')}
+  ]
+}`;
+
+  const g = await callGeminiCreator(env, prompt, {
+    maxTokens: 2000,
+    temperature: 0.65,
+    jsonMode: true,
+    preferredModels: preferredModels || CREATIVE_WRITER_MODELS,
+  });
+  const parsed = extractJsonSafe(g?.text);
+  const out = JSON.parse(JSON.stringify(episodeData));
+
+  const locations = Array.isArray(parsed?.episode_locations) ? parsed.episode_locations : [];
+  const locMap = new Map(locations.map((l) => [String(l?.id || ''), l]));
+  const dirs = Array.isArray(parsed?.scene_directions) ? parsed.scene_directions : [];
+  const resolvedMode = isPodcastEpisode ? 'podcast_locked' : 'dynamic_story_world';
+
+  const allowedExpr = new Set(['angry', 'scared', 'smug', 'shocked', 'excited', 'sneaky', 'playful']);
+  const allowedGaze = new Set(['left', 'right', 'camera']);
+  const allowedFrame = new Set(['closeup', 'medium', 'wide']);
+  const allowedZoom = new Set(['steady', 'slow_push', 'snap_punch']);
+
+  for (let i = 0; i < n; i++) {
+    const sc = out.script.scenes[i];
+    const d = dirs[i] || {};
+    const locObj = locMap.get(String(d.location_id || '')) || locations[0] || null;
+    const expr = allowedExpr.has(String(d.expression || '').toLowerCase()) ? String(d.expression).toLowerCase() : 'playful';
+    const gaze = allowedGaze.has(String(d.gaze_direction || '').toLowerCase()) ? String(d.gaze_direction).toLowerCase() : (i % 2 === 0 ? 'right' : 'left');
+    const framing = allowedFrame.has(String(d.framing || '').toLowerCase()) ? String(d.framing).toLowerCase() : (i === 0 || i === n - 1 ? 'closeup' : 'medium');
+    const zoomBeat = allowedZoom.has(String(d.zoom_beat || '').toLowerCase()) ? String(d.zoom_beat).toLowerCase() : (i === n - 1 ? 'snap_punch' : 'slow_push');
+    const bgPrompt = resolvedMode === 'podcast_locked'
+      ? ''
+      : String(locObj?.empty_bg_prompt_en || sc.bg_prompt_en || '').trim();
+    const charPrompt = resolvedMode === 'podcast_locked'
+      ? ''
+      : String(d.character_scene_prompt_en || sc.scene_image_prompt_en || '').trim();
+
+    sc.director_plan = {
+      director: 'AGT-15 مالك',
+      episode_mode: resolvedMode,
+      location_id: resolvedMode === 'podcast_locked' ? 'podcast_studio_locked' : String(locObj?.id || 'loc_1'),
+      location_name_ar: resolvedMode === 'podcast_locked' ? 'استوديو البودكاست المعتمد' : String(locObj?.name_ar || 'موقع القصة الديناميكي'),
+      location_prompt_en: bgPrompt,
+      character_scene_prompt_en: charPrompt,
+      needs_new_character_image: resolvedMode === 'podcast_locked' ? false : (d.needs_new_character_image !== false),
+      expression: expr,
+      gaze_direction: gaze,
+      framing,
+      lighting_tint: resolvedMode === 'podcast_locked' ? 'podcast_amber' : String(d.lighting_tint || 'golden_indoor'),
+      zoom_beat: zoomBeat,
+    };
+    if (resolvedMode === 'podcast_locked') {
+      sc.visual_source = 'podcast_studio';
+      sc.bg_prompt_en = '';
+    } else {
+      if (bgPrompt) sc.bg_prompt_en = bgPrompt;
+      if (charPrompt) sc.scene_image_prompt_en = charPrompt;
+    }
+  }
+
+  out.script.director_storyboard = {
+    agent: `AGT-15 مالك (${g?.model || 'dynamic_fallback'})`,
+    episode_mode: resolvedMode,
+    podcast_set_locked: resolvedMode === 'podcast_locked',
+    director_vision_ar: String(parsed?.director_vision_ar || defaultPlan.director_vision_ar),
+    episode_locations: resolvedMode === 'podcast_locked' ? [] : locations,
+  };
+
+  return {
+    episodeData: out,
+    directorReport: out.script.director_storyboard,
+  };
+}
+
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -636,8 +776,8 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   const khaledReport = khaledEval.khaledReport;
   delete episodeData.alt_dialogue_draft;
 
-  // Stage 3 (AGT-12 مازن) + AGT-08 (آدم SEO) run IN PARALLEL so total generation stays under ~25s!
-  const [comedyEval, seoRes] = await Promise.all([
+  // Stage 3 (AGT-12 مازن) + AGT-08 (آدم SEO) + AGT-15 (مالك Dynamic Director) run IN PARALLEL!
+  const [comedyEval, seoRes, directorEval] = await Promise.all([
     evaluateAndSharpenComedy(env, {
       channel: chRow,
       episodeData,
@@ -654,10 +794,35 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       format: chosenFormat,
       skipAiSeo: false,
     }),
+    directEpisodeVisualStoryboard(env, {
+      channel: chRow,
+      episodeData,
+      format: chosenFormat,
+      topicAr: effectiveTopic,
+      preferredModels: stickyModels,
+    }),
   ]);
   episodeData = comedyEval.episodeData;
   const comedyReport = comedyEval.comedyReport;
   seo = seoRes;
+  // Merge AGT-15 مالك's dynamic storyboard onto Mazen-sharpened scenes without overwriting sharpened voiceovers!
+  const directedScenes = directorEval?.episodeData?.script?.scenes || [];
+  if (Array.isArray(episodeData?.script?.scenes)) {
+    episodeData.script.director_storyboard = directorEval?.directorReport || null;
+    for (let i = 0; i < episodeData.script.scenes.length; i++) {
+      const ds = directedScenes[i];
+      if (!ds?.director_plan) continue;
+      episodeData.script.scenes[i].director_plan = ds.director_plan;
+      if (ds.director_plan.episode_mode === 'podcast_locked') {
+        episodeData.script.scenes[i].visual_source = 'podcast_studio';
+        episodeData.script.scenes[i].bg_prompt_en = '';
+      } else {
+        if (ds.bg_prompt_en) episodeData.script.scenes[i].bg_prompt_en = ds.bg_prompt_en;
+        if (ds.scene_image_prompt_en) episodeData.script.scenes[i].scene_image_prompt_en = ds.scene_image_prompt_en;
+      }
+    }
+  }
+  const directorReport = directorEval?.directorReport || null;
 
   // Clean speaker name prefixes deterministically after comedy sharpening
   if (Array.isArray(episodeData?.script?.scenes)) {
@@ -723,6 +888,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       motion_reference_style: episodeData.script?.motion_reference_style || chosenMotionRef,
       comedy_report: comedyReport,
       khaled_critic_report: khaledReport,
+      director_report: directorReport,
       algorithm_fit: algorithmFit,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
@@ -744,6 +910,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     seo,
     khaled_critic_report: khaledReport,
     comedy_report: comedyReport,
+    director_report: directorReport,
     algorithm_fit: algorithmFit,
     ypp_score: yppReport.score,
     ypp_verdict: yppReport.verdict,
