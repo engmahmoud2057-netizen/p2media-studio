@@ -141,38 +141,53 @@ def generate_scene_image_gemini(
     out_jpg: Path,
     is_vertical: bool = True,
 ) -> Path | None:
-    """Smart Gemini Image Generation (uses Pro/Tier-1 API quota when available) locked to canonical character photo."""
+    """Priority #1 Official Gemini Image Generation (Nano Banana 2 / gemini-3.1-flash-image -> preview -> lite -> 2.5)
+    strictly locked to the canonical @ZozoAndCrew reference portrait — ZERO cutouts, ZERO GrabCut!"""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not (api_key and scene_prompt_en and len(scene_prompt_en.strip()) >= 12):
         return None
-    ref_path = resolve_char_image(character_id)
+    ref_path = resolve_puppet_image("cctv_3am", character_id) or resolve_char_image(character_id)
     parts: list[dict[str, Any]] = []
     if ref_path and ref_path.exists():
         parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(ref_path.read_bytes()).decode("ascii")}})
-    ar = "vertical 9:16" if is_vertical else "horizontal 16:9"
+    ar = "9:16" if is_vertical else "16:9"
     full_prompt = (
-        f"Generate one ultra-photorealistic {ar} DSLR cinema frame featuring the EXACT cat from the reference image. "
-        f"{scene_prompt_en.strip()}. "
-        "Cat facing camera, MOUTH COMPLETELY CLOSED for downstream lip-sync, sharp focus, clean space at bottom for Arabic subtitles, ZERO text, ZERO watermarks."
+        f"Generate one ultra-photorealistic {ar} full-bleed DSLR cinema photograph starring ONLY the EXACT cat from the reference image "
+        "(strictly preserve exact fur pattern, facial markings, whiskers, ear shape and eye color; ignore dark studio background). "
+        f"Dynamic scene & pose directed by film director: {scene_prompt_en.strip()}. "
+        "Natural matching scene lighting on the cat's fur, expressive natural pose facing toward camera, BOTH EYES WIDE OPEN, "
+        "MOUTH RELAXED CLOSED ready for lip-sync, sharp focus, clean space at bottom for Arabic subtitles, "
+        "STRICTLY NO glasses, NO hats, NO second cat, NO text, NO watermarks."
     )
     parts.append({"text": full_prompt})
-    for model in ("gemini-3.1-flash-image", "gemini-2.5-flash-image"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"responseModalities": ["IMAGE"]}}
+    for model in ("gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {"aspectRatio": ar},
+            },
+        }
         try:
-            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=45) as r:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=55) as r:
                 d = json.loads(r.read().decode("utf-8"))
             for p in d.get("candidates", [{}])[0].get("content", {}).get("parts", []):
                 if "inlineData" in p and p["inlineData"].get("data"):
                     raw = base64.b64decode(p["inlineData"]["data"])
                     out_jpg.write_bytes(raw)
-                    print(f"[GEMINI IMAGE GEN] {character_id} -> {model} ({len(raw)} bytes)")
+                    print(f"[GEMINI IMAGE #1] {character_id} -> {model} ({len(raw)} bytes, ZERO cutout!)")
                     return out_jpg
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                print(f"[IMAGE GEN] {model} HTTP 429 (API tier has 0 image quota) — using saved full-screen DSLR studio puppet.")
-                return None
+                print(f"[IMAGE GEN] {model} HTTP 429 (API project on Free Tier 0/day image quota)")
+                continue
             print(f"[WARN] {model} image gen HTTP {e.code}")
         except Exception as e:
             print(f"[WARN] {model} image gen failed: {e}")
