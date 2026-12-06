@@ -68,10 +68,10 @@ ${failedGates}
     }
   }
 
-  // 2. Deterministic YPP & Egyptian Identity Safety Net
+  // 2. Deterministic YPP & Egyptian Identity Safety Net (word-bounded so 'دم' NEVER corrupts 'دماغكم'!)
   const stripForbidden = (txt) => String(txt || '')
     .replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '')
-    .replace(/أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح|عيال الكلب|ابن الكلب|ولاد الكلب|يا كلب|قذر|وسخ/gi, '')
+    .replace(/(?:^|\s)(?:أغاني أطفال|أناشيد أطفال|كرتون أطفال|للأطفال فقط|kids\s*nursery|دم|قتل|عنف|انتحار|مخدرات|سلاح|عيال الكلب|ابن الكلب|ولاد الكلب|يا كلب|قذر|وسخ)(?=\s|[.,!؟،]|$)/gi, ' ')
     .replace(/راعي\s+البيت/gi, 'صاحب البيت')
     .replace(/وش\s+تسوي/gi, 'بتعمل إيه')
     .replace(/بساس/gi, 'قطط')
