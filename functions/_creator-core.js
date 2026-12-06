@@ -5,8 +5,8 @@ export const CREATOR_OS_VERSION = '3.0.0-rhubarb-synctoon-pollinations-bm25';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
-// Verified live 2026 Groq Free-Tier models (1,000 RPD free, <1s latency, strong Egyptian Arabic & JSON)
-export const GROQ_MODELS = ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
+// Verified live 2026 Groq Free-Tier models (1,000 RPD free, clean Arabic JSON, zero Qwen hallucination)
+export const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [
