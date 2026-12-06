@@ -257,9 +257,9 @@ def evaluate_character_identity_gate(scene_images: list[tuple[str, Path]] | None
         if bgr is None or bgr.size < 1000:
             hard_failures.append(f"Corrupt scene image for {char_id}")
             continue
-        # Crop central character face/torso region (avoid background pixels biasing identity!)
+        # Crop tight central character face/head region (prevents golden-hour sky/fire backgrounds biasing fur identity!)
         h, w = bgr.shape[:2]
-        roi = bgr[int(h * 0.15):int(h * 0.72), int(w * 0.18):int(w * 0.82)]
+        roi = bgr[int(h * 0.28):int(h * 0.62), int(w * 0.30):int(w * 0.70)]
         hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
         mean_v = float(hsv[..., 2].mean())
         orange_ratio = float(np.mean((hsv[..., 0] >= 5) & (hsv[..., 0] <= 26) & (hsv[..., 1] > 55) & (hsv[..., 2] > 55)))
@@ -267,9 +267,11 @@ def evaluate_character_identity_gate(scene_images: list[tuple[str, Path]] | None
 
         mismatch = False
         note = "ok"
-        if char_id == "sambo" and orange_ratio > 0.35:
+        # Jet-black Sambo in warm sunset/fire scenes still has strong dark_ratio (>=0.28) on his face;
+        # an orange cat masquerading as Sambo has high orange_ratio AND very low dark_ratio!
+        if char_id == "sambo" and orange_ratio > 0.35 and dark_ratio < 0.28:
             mismatch = True
-            note = f"Identity mismatch: Sambo (jet-black) image has {orange_ratio*100:.0f}% orange fur!"
+            note = f"Identity mismatch: Sambo (jet-black) image has {orange_ratio*100:.0f}% orange fur (dark={dark_ratio*100:.0f}%)!"
         elif char_id == "bondoq" and dark_ratio > 0.78 and orange_ratio < 0.04:
             mismatch = True
             note = f"Identity mismatch: Bondoq (ginger-white) image has almost zero orange fur!"

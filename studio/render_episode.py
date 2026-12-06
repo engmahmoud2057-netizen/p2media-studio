@@ -241,8 +241,8 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
                     d = json.loads(r.read().decode("utf-8"))
                 out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text")).strip()
             out = out.strip('"\'«» \n')
-            # Guard against hallucinations: keep only if length stays close to original
-            if out and 0.65 * len(clean_text) <= len(out) <= 2.4 * len(clean_text) and "\n" not in out:
+            # Guard against hallucinations / leaked English thinking notes: reject any Latin letters or markdown!
+            if out and not re.search(r"[A-Za-z`*_#]", out) and 0.65 * len(clean_text) <= len(out) <= 2.4 * len(clean_text) and "\n" not in out:
                 print(f"[EGYPTIAN TTS PREP] {character_ar}: {out[:90]}")
                 return out
         except Exception:
