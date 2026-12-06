@@ -202,7 +202,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
         "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
         f"{clean_text}"
     )
-    for model in ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+    for model in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"):
         try:
             if model.startswith("gemini-4"):
                 req = urllib.request.Request(
@@ -436,23 +436,50 @@ def yara_vision_cast_character_clip(
         )
         vision_parts = [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]
 
-    for m in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+    for m in ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
-            gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 1200 if "lite" not in m else 200, "responseMimeType": "application/json"}
-            if "lite" not in m:
-                gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
-            body = {
-                "contents": [{"role": "user", "parts": vision_parts}],
-                "generationConfig": gcfg,
-            }
-            req = urllib.request.Request(
-                url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=28) as r:
-                d = json.loads(r.read().decode("utf-8"))
-            raw = "\n".join(str(p.get("text", "")) for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+            if m.startswith("gemini-4"):
+                int_input: list[dict[str, Any]] = []
+                for p in vision_parts:
+                    if "text" in p:
+                        int_input.append({"type": "text", "text": p["text"]})
+                    elif "inline_data" in p:
+                        int_input.append({
+                            "type": "image",
+                            "data": p["inline_data"]["data"],
+                            "mime_type": p["inline_data"].get("mime_type", "image/jpeg"),
+                        })
+                req = urllib.request.Request(
+                    "https://generativelanguage.googleapis.com/v1beta/interactions",
+                    data=json.dumps({
+                        "model": m,
+                        "input": int_input,
+                        "generation_config": {"temperature": 0.15, "max_output_tokens": 1600, "thinking_level": "low"},
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=35) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                raw = "\n".join(
+                    str(b.get("text", ""))
+                    for st in (d.get("steps") or []) if st.get("type") == "model_output"
+                    for b in (st.get("content") or []) if b.get("type") == "text"
+                ) or "\n".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 1200, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                body = {
+                    "contents": [{"role": "user", "parts": vision_parts}],
+                    "generationConfig": gcfg,
+                }
+                req = urllib.request.Request(
+                    url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=28) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                raw = "\n".join(str(p.get("text", "")) for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(raw)
             idx = int(parsed.get("best_index", 1)) - 1
             if 0 <= idx < len(candidates):
@@ -1155,18 +1182,43 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
     # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
-    for model in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 2400, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
-        body = {
-            "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
-            "generationConfig": gcfg,
-        }
+    # Primary QA brain: gemini-4-neon (via official Interactions API) -> gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
+    for model in ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]:
         try:
-            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=85) as r:
-                d = json.loads(r.read().decode("utf-8"))
-            txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+            if model.startswith("gemini-4"):
+                int_media = (
+                    {"type": "video", "uri": file_uri, "mime_type": "video/mp4"}
+                    if file_uri
+                    else {"type": "image", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii"), "mime_type": "image/jpeg"}
+                )
+                req = urllib.request.Request(
+                    "https://generativelanguage.googleapis.com/v1beta/interactions",
+                    data=json.dumps({
+                        "model": model,
+                        "input": [int_media, {"type": "text", "text": qa_prompt}],
+                        "generation_config": {"temperature": 0.15, "max_output_tokens": 2800, "thinking_level": "low"},
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                txt = "".join(
+                    str(b.get("text", ""))
+                    for st in (d.get("steps") or []) if st.get("type") == "model_output"
+                    for b in (st.get("content") or []) if b.get("type") == "text"
+                ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 2400, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                body = {
+                    "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
+                    "generationConfig": gcfg,
+                }
+                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=85) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(txt)
             raw_score = int(parsed.get("score", 70))
             score = max(0, min(100, raw_score - hard_penalty))
@@ -1258,20 +1310,37 @@ def main() -> int:
                     '"scene_sources":["pixabay_video|ai_scene|podcast_studio","...","...","..."],"fix_note":"..."}'
                 )
                 plan = None
-                for rem_model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+                for rem_model in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"):
                     try:
-                        rem_gcfg: dict[str, Any] = {"responseMimeType": "application/json", "temperature": 0.4, "maxOutputTokens": 2400 if "lite" not in rem_model else 600}
-                        if "lite" not in rem_model:
-                            rem_gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
-                        req_rem = urllib.request.Request(
-                            f"https://generativelanguage.googleapis.com/v1beta/models/{rem_model}:generateContent?key={g_key}",
-                            data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": rem_gcfg}).encode("utf-8"),
-                            headers={"Content-Type": "application/json"},
-                            method="POST",
-                        )
-                        with urllib.request.urlopen(req_rem, timeout=35) as rr:
-                            r_parts = json.loads(rr.read().decode("utf-8"))["candidates"][0]["content"]["parts"]
-                        raw_t = "".join(p.get("text", "") for p in r_parts if not p.get("thought") and p.get("text"))
+                        if rem_model.startswith("gemini-4"):
+                            req_rem = urllib.request.Request(
+                                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                                data=json.dumps({
+                                    "model": rem_model,
+                                    "input": rem_prompt,
+                                    "generation_config": {"temperature": 0.4, "max_output_tokens": 2800, "thinking_level": "low"},
+                                }, ensure_ascii=False).encode("utf-8"),
+                                headers={"Content-Type": "application/json", "x-goog-api-key": g_key, "Api-Revision": "2026-05-20"},
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(req_rem, timeout=40) as rr:
+                                r_data = json.loads(rr.read().decode("utf-8"))
+                            raw_t = "".join(
+                                str(b.get("text", ""))
+                                for st in (r_data.get("steps") or []) if st.get("type") == "model_output"
+                                for b in (st.get("content") or []) if b.get("type") == "text"
+                            ) or "".join(str(o.get("text", "")) for o in (r_data.get("outputs") or []) if o.get("text"))
+                        else:
+                            rem_gcfg: dict[str, Any] = {"responseMimeType": "application/json", "temperature": 0.4, "maxOutputTokens": 2400, "thinkingConfig": {"thinkingLevel": "low"}}
+                            req_rem = urllib.request.Request(
+                                f"https://generativelanguage.googleapis.com/v1beta/models/{rem_model}:generateContent?key={g_key}",
+                                data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": rem_gcfg}).encode("utf-8"),
+                                headers={"Content-Type": "application/json"},
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(req_rem, timeout=35) as rr:
+                                r_parts = json.loads(rr.read().decode("utf-8"))["candidates"][0]["content"]["parts"]
+                            raw_t = "".join(p.get("text", "") for p in r_parts if not p.get("thought") and p.get("text"))
                         plan = extract_json_obj(raw_t)
                         if plan and plan.get("visual_engine"):
                             break

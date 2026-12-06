@@ -151,7 +151,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   let modelUsed = 'creator_council_curated';
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-neon) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 ${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!
@@ -267,6 +267,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     meeting_date: cairo.date,
     meeting_slot: meetingSlot,
     model_used: modelUsed,
+    neon_used: modelUsed === 'gemini-4-neon',
+    gemini4_used: modelUsed.startsWith('gemini-4'),
     hydrogen_used: modelUsed === 'gemini-4-hydrogen',
     helper_pod: TASK_HELPER_PODS.strategy_meeting.map((h) => `${h.name_ar} (${h.id} — ${h.role_ar})`),
     memory_items_loaded: agentMemory.items.length,

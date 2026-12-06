@@ -279,9 +279,11 @@ test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift o
   assert.equal(healed.yppReport.can_auto_publish, true);
 });
 
-test('Agent brain uses gemini-4-hydrogen primary model and persistent D1 memory saves, updates & reloads lessons', async () => {
-  assert.equal(GEMINI_MODELS[0], 'gemini-4-hydrogen');
+test('Agent brain uses gemini-4-neon primary model and persistent D1 memory saves, updates & reloads lessons', async () => {
+  assert.equal(GEMINI_MODELS[0], 'gemini-4-neon');
+  assert.equal(GEMINI_MODELS[1], 'gemini-4-hydrogen');
   assert.ok(!GEMINI_MODELS.includes('gemini-2.5-flash'));
+  assert.ok(!GEMINI_MODELS.includes('gemini-3.5-flash-lite'));
 
   const store = [];
   const fakeDb = {
@@ -342,18 +344,18 @@ test('Agent brain uses gemini-4-hydrogen primary model and persistent D1 memory 
   assert.ok(loaded.formatted_ar.includes('أهمية 10/10'));
 });
 
-test('Every core task has exactly 3 specialist Hydrogen helper agents (15 helpers total)', () => {
+test('Every core task has exactly 3 specialist Gemini 4 Neon helper agents (15 helpers total)', () => {
   const keys = Object.keys(TASK_HELPER_PODS);
   assert.equal(keys.length, 5);
   let totalHelpers = 0;
   for (const k of keys) {
     assert.equal(TASK_HELPER_PODS[k].length, 3, `Task ${k} must have 3 helpers`);
     for (const h of TASK_HELPER_PODS[k]) {
-      assert.equal(h.model, 'gemini-4-hydrogen');
+      assert.equal(h.model, 'gemini-4-neon');
       totalHelpers++;
     }
     const brief = formatHelperPodBrief(k);
-    assert.ok(brief.includes('gemini-4-hydrogen'));
+    assert.ok(brief.includes('gemini-4-neon'));
     assert.ok(brief.includes(TASK_HELPER_PODS[k][0].name_ar));
   }
   assert.equal(totalHelpers, 15);

@@ -257,21 +257,41 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         f"Check if this image matches '{expected_desc}' cleanly without glasses/deformities, and locate the exact mouth center (just under nose pad) and left/right pupil centers (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
-    for model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
-        gcfg = {"temperature": 0.1, "maxOutputTokens": 1200 if "lite" not in model else 200, "responseMimeType": "application/json"}
-        if "lite" not in model:
-            gcfg["thinkingConfig"] = {"thinkingLevel": "low"}
-        body = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
-            "generationConfig": gcfg,
-        }
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    for model in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"):
         for attempt in range(2):
             try:
-                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=28) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+                if model.startswith("gemini-4"):
+                    req = urllib.request.Request(
+                        "https://generativelanguage.googleapis.com/v1beta/interactions",
+                        data=json.dumps({
+                            "model": model,
+                            "input": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image", "data": b64, "mime_type": "image/jpeg"},
+                            ],
+                            "generation_config": {"temperature": 0.1, "max_output_tokens": 1400, "thinking_level": "low"},
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=32) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    txt = "".join(
+                        str(b.get("text", ""))
+                        for st in (d.get("steps") or []) if st.get("type") == "model_output"
+                        for b in (st.get("content") or []) if b.get("type") == "text"
+                    ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
+                else:
+                    gcfg = {"temperature": 0.1, "maxOutputTokens": 1200, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                    body = {
+                        "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
+                        "generationConfig": gcfg,
+                    }
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=28) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
                 s, e = txt.find("{"), txt.rfind("}")
                 parsed = json.loads(txt[s : e + 1]) if (s != -1 and e > s) else {}
                 if parsed.get("match_ok") is False:

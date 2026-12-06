@@ -193,7 +193,7 @@ ${scriptLines}
   return {
     episodeData: out,
     comedyReport: {
-      agent: `AGT-12 مازن (${g?.model || 'gemini-4-hydrogen'})`,
+      agent: `AGT-12 مازن (${g?.model || 'gemini-4-neon'})`,
       helper_pod: TASK_HELPER_PODS.comedy_sharpening.map((h) => `${h.name_ar} (${h.id})`),
       comedy_score: finalScore,
       verdict: sharpened ? 'SHARPENED_BY_MAZEN' : (finalScore >= 90 ? 'VIRAL_LAUGH' : 'FUNNY_READY'),
