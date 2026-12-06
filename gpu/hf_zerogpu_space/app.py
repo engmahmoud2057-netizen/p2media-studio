@@ -11,8 +11,8 @@ from diffusers import AutoencoderKLWan, WanImageToVideoPipeline
 from diffusers.utils import export_to_video
 from PIL import Image
 
-MODEL_REPO = "Wan-AI/Wan2.2-TI2V-5B"
-MODEL_SHA = "921dbaf3f1674a56f47e83fb80a34bac8a8f203e"
+MODEL_REPO = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+MODEL_SHA = "b8fff7315c768468a5333511427288870b2e9635"
 
 _PIPE = None
 

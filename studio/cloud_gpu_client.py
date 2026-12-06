@@ -109,6 +109,7 @@ def generate_cloud_gpu_clip(
                 "steps": 24,
                 "width": 480,
                 "height": 832,
+                "_auth": f"Bearer {key}" if key else "",
             }
             req = urllib.request.Request(modal_url, data=json.dumps(body).encode("utf-8"), headers=hdrs, method="POST")
             with urllib.request.urlopen(req, timeout=240) as r:
