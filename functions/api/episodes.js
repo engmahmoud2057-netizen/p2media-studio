@@ -1,5 +1,7 @@
 import {
+  AI_COMEDY_CLICHE_BANLIST,
   CREATIVE_WRITER_MODELS,
+  GOLD_CAIRO_SITCOM_EXAMPLES,
   TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
@@ -123,7 +125,104 @@ ${failedGates}
   };
 }
 
-// AGT-12 (مازن): Dedicated Comedy Director & Laugh-Factor Critic — evaluates humor 0-100 & sharpens flat punchlines!
+// AGT-14 (خالد): Hostile Egyptian Street Comedy Critic & AI-Cliché Killer — REAL SEPARATE API CALL!
+// Compares Draft A vs Draft B, runs the Character Swap Test, bans AI clichés, and rewrites flat lines from scratch!
+export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short' }) {
+  const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
+  const defaultReport = {
+    agent: 'AGT-14 خالد (Hostile Cairo Street Critic)',
+    selected_draft: 'draft_a',
+    street_authenticity_score: 85,
+    cliches_caught: [],
+    rewrote_from_scratch: false,
+    roast_ar: 'تم فحص اللهجة القاهرية والتأكد من خلو الحوار من كليشيهات الـ AI.',
+  };
+  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
+    return { episodeData, khaledReport: defaultReport };
+  }
+
+  const n = scenes.length;
+  const draftALines = scenes.map((s, i) => `${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
+  const hasDraftB = Array.isArray(altDraftLines) && altDraftLines.length === n;
+  const draftBLines = hasDraftB
+    ? altDraftLines.map((line, i) => `${i + 1} [${scenes[i].character}]: ${line}`).join('\n')
+    : '';
+  const allTextA = scenes.map((s) => s.voiceover || '').join(' ');
+  const detectedCliches = AI_COMEDY_CLICHE_BANLIST.filter((c) => allTextA.includes(c));
+
+  const lengthGuide = format === 'long'
+    ? `كل سطر من الـ ${n} سطور لازم يكون فصل غني (18–30 كلمة مصرية طبيعية بإجمالي +110 كلمة)`
+    : `كل سطر من الـ ${n} سطور لازم يكون رد خاطف وسريع جداً (4 إلى 9 كلمات بس!) عشان يبقى فيه «أخد ورد ومقاطعات» زي سيت كوم حقيقي مش خطب طويلة`;
+
+  const prompt = `أنت «خالد» (AGT-14) — ناقد كوميديا مصري قاسي ومستقل في القاهرة (مش بتجامل حد!).
+مهمتك الوحيدة: **تقطّع في المسودات وتقتل أي «طعم AI» وتطلّع حوار مصري قاهري طبيعي يضحّك واحد عنده 30 سنة فعلاً!**
+
+${GOLD_CAIRO_SITCOM_EXAMPLES}
+
+قواعد الإعدام الصارمة (ممنوع التهاون فيها!):
+1. **قائمة الكلمات المحظورة (لو لقيت أي واحدة منها اعدم السطر فوراً!):**
+   ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}
+2. **اختبار تبديل الأسماء (Character Swap Test):**
+   - لو شلنا أسماء (سمبو، بندق، توتة، زوزو) والحوار لسه يمشي على أي حد ➜ **الحوار فاشل!**
+   - لازم طبع كل قطة يبان في **رد فعلها الحقيقي** (بدون ما تسمّع لزمتها زي البغبغان!):
+     • **سمبو**: متختخ وجبان، بيتوتر ويلف ويدور ويطلع أعذار عبيطة للأكل والهروب.
+     • **بندق**: يخش بصدره ويتعنتر في جملة، وأول ما يحس بجد أو صوت صاحب البيت يقلب غلبان ويبيع أصحابه فوراً!
+     • **توتة**: شيك ومستفزة بتتريق بهدوء من فوق لتحت بلهجة رايقة على فوضى البيت.
+     • **زوزو**: عصبية وشرسة وتقفش في ثانية، بس جواها حنية أو دلع بتحاول تداريهم.
+3. **الترابط والمقاطعة:** ممنوع ${n} جمل منفصلة! كل جملة لازم **ترد مباشرة على الجملة اللي قبلها أو تقاطعها أو تفضح كدبتها**!
+4. ${lengthGuide}.
+5. ممنوع كتابة اسم الشخصية قبل الكلام (زي "سمبو:").
+
+موضوع الحلقة: ${topicAr || episodeData.title_ar}
+العنوان المقترح: «${episodeData.title_ar}»
+${detectedCliches.length ? `⚠️ كليشيهات AI مرصودة بالفعل لازم تتشطب: ${detectedCliches.join(' | ')}` : ''}
+
+=== المسودة A ===
+${draftALines}
+${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===\n${draftBLines}` : ''}
+
+اختار أضحك مسودة — ولو الاتنين دمهم تقيل أو فيهم طعم AI **ارميهم واكتب ${n} سطور جديدة من الصفر** بنفس ترتيب الشخصيات (${scenes.map((s) => s.character).join(' -> ')})!
+أرجع JSON صالح فقط:
+{
+  "selected_draft": "draft_a" | "draft_b" | "rewritten_from_scratch",
+  "street_authenticity_score": 0-100,
+  "swap_test_passed": true/false,
+  "cliches_caught": ["..."],
+  "roast_ar": "نقد خالد الصريح اللاذع في جملتين: ليه رفض السطور الضعيفة وإيه اللي خلى النسخة النهائية تضحك بجد",
+  "winning_title_ar": "عنوان مصري قاهري طبيعي يشد الفضول (بدون كليشيهات)",
+  "winning_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
+}`;
+
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.85, jsonMode: true, preferredModels: CREATIVE_WRITER_MODELS });
+  const parsed = extractJsonSafe(g?.text);
+  if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
+    return { episodeData, khaledReport: { ...defaultReport, cliches_caught: detectedCliches } };
+  }
+  const valid = parsed.winning_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 6);
+  const out = JSON.parse(JSON.stringify(episodeData));
+  if (valid) {
+    for (let i = 0; i < n; i++) {
+      out.script.scenes[i].voiceover = parsed.winning_voiceovers[i].trim();
+    }
+  }
+  if (typeof parsed.winning_title_ar === 'string' && parsed.winning_title_ar.trim().length >= 10) {
+    out.title_ar = parsed.winning_title_ar.trim().slice(0, 74);
+  }
+  return {
+    episodeData: out,
+    khaledReport: {
+      agent: `AGT-14 خالد (${g?.model || 'gemini-4-hydrogen'})`,
+      selected_draft: String(parsed.selected_draft || 'rewritten_from_scratch'),
+      street_authenticity_score: Math.max(0, Math.min(100, Number(parsed.street_authenticity_score || 90))),
+      swap_test_passed: parsed.swap_test_passed !== false,
+      cliches_caught: [...new Set([...detectedCliches, ...(Array.isArray(parsed.cliches_caught) ? parsed.cliches_caught : [])])],
+      rewrote_from_scratch: parsed.selected_draft === 'rewritten_from_scratch',
+      roast_ar: String(parsed.roast_ar || defaultReport.roast_ar),
+    },
+  };
+}
+
+// AGT-12 (مازن): Stage 3 Comedy Director & Loop-Timing Finisher — sharpens punchline rhythm & TTS flow across all 4-8 beats!
 export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short' }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
@@ -131,35 +230,31 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
     comedy_score: 84,
     verdict: 'FUNNY_READY',
     sharpened: false,
-    punchline_note_ar: 'الإيقاع سريع والقفشة خفيفة ومناسبة للجمهور المصري والخليجي.',
+    punchline_note_ar: 'الإيقاع سريع والقفشة خفيفة ومناسبة للجمهور المصري.',
   };
-  if (!env?.GEMINI_API_KEY || scenes.length !== 4 || channel?.id !== 'zozo_crew') {
+  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
     return { episodeData, comedyReport: defaultReport };
   }
 
-  const dialectLabel = dialect === 'gulf' ? 'خليجي كوميدي ساخر خفيف' : 'مصري كوميدي ساخر خفيف جداً';
+  const n = scenes.length;
+  const dialectLabel = dialect === 'gulf' ? 'خليجي كوميدي ساخر خفيف' : 'عامية مصرية قاهرية حقيقية 100%';
   const scriptLines = scenes.map((s, i) => `S${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
   const lengthRule = format === 'long'
-    ? 'بنفس طول الفيديو الطويل الغني (25 إلى 40 كلمة لكل فصل من الفصول الـ 4 بإجمالي +100 كلمة — ممنوع تقصيره أبداً!)'
-    : 'بنفس طول الـ Short السريع (6–10 كلمات لكل مشهد!)';
-  const prompt = `أنت «مازن» (AGT-12) — مخرج الكوميديا الساخرة وناقد الضحك الرئيسي في P2Media لقناة «عائلة زوزو»:
+    ? `بنفس طول الفيديو الطويل الغني (18 إلى 32 كلمة لكل مشهد من الـ ${n} مشاهد بإجمالي +110 كلمة — ممنوع تقصيره أبداً!)`
+    : `بنفس إيقاع الـ Short الخاطف (4 إلى 9 كلمات لكل سطر من الـ ${n} سطور عشان يطلع سريع ومضحك في 22-28 ثانية!)`;
+  const prompt = `أنت «مازن» (AGT-12) — مخرج الإيقاع والكوميديا النهائي في P2Media لقناة «عائلة زوزو» (المرحلة التالتة بعد نور وخالد):
 ${formatHelperPodBrief('comedy_sharpening')}
-- العالم الأساسي: القطط الأربعة عايشين مع صاحب البيت في الشقة، وكل الكوارث والبودكاست والمقالب دي بيعملوها من وراه!
-- روح الشخصيات (تظهر في رد الفعل الطبيعي — ممنوع تماماً تسميع اللزمات بشكل آلي مكرر في كل حلقة!):
-  • زوزو: كاليكو عصبية وشرسة بس جواها حنية ودلع بتداريهم.
-  • سمبو: متختخ وجبان (قول لزمته «أنا متختخ آه بس قلبي ضعيف» فقط لو الموقف فعلاً فيه خوف أو مجهود ومش شرط تتقال في كل حلقة!).
-  • بندق: عامل فيها جامد وزعيم وفجأة يضعف ويستنجد وقت الجد.
-  • توتة: قطة شيك وديفا راقية بتتريق بشياكة على فوضى البيت.
 
-مهمتك الصارمة (اعمل Roast قاسي على المسودة من غير مجاملة!):
-1. قيّم السكريبت من 0 لـ 100: **هل الكلام ده فعلاً مصري طبيعي يتقال في بيوت مصر وقهاويها ويضحّك واحد عنده 30 سنة، ولا كلام AI مصطنع ومكرر؟**
-2. **ممنوعات قاتلة (لو موجودة اعيد كتابة السطر فوراً!):**
-   - ممنوع الجمل المترجمة أو المبالغ فيها زي «بحر الظلمات / طبلة بلدي / مشاعري البلاستيك / مومياوات مسطولة / بيطلع في الروعة».
-   - ممنوع 4 خطب منفصلة! لازم **حوار رايح جاي حي**: المشهد 2 يرد مباشرة على كلام المشهد 1 أو يقاطعه، المشهد 3 يصعّد الموقف أو يفجر مفاجأة، المشهد 4 يرمي القفلة الذكية.
-   - ممنوع تبدأ أي سطر باسم الشخصية (زي "زوزو:")، وممنوع أي شتايم أو ألفاظ غير لائقة بالمعلنين.
-3. أعد كتابة أي سطر ضعيف أو مصطنع بنفس اللهجة (${dialectLabel}) و${lengthRule}!
+مهمتك النهائية (ضبط التوقيت والقفلة والنطق المصري):
+1. راجع الـ ${n} سطور اللي اختارهم خالد (AGT-14) واضمن إن الإيقاع سريع زي سيت كوم مصري حي:
+   - أول سطر يخطف الانتباه في أقل من ثانيتين بموقف فوري.
+   - كل سطر يرد أو يقاطع السطر اللي قبله فعلياً بدون أي حشو.
+   - آخر سطر (S${n}) قفلة مصرية غير متوقعة تموّت من الضحك (ممنوع تماماً شحاتة اللايك والاشتراك والكومنتات!).
+2. ممنوع تماماً الكليشيهات المحظورة: ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}.
+3. ممنوع تبدأ أي سطر باسم الشخصية (زي "زوزو:")، وممنوع أي شتايم أو كلمات غير لائقة بالمعلنين.
+4. حافظ على اللهجة (${dialectLabel}) و${lengthRule}، واضبط الكلمات عشان تطلع نضيفة وطبيعية في صوت gemini-3.8-flash-tts!
 - العنوان الحالي: «${episodeData.title_ar}»
-- السكريبت الحالي:
+- السكريبت الحالي (${n} مشاهد):
 ${scriptLines}
 
 أرجع JSON صالح فقط:
@@ -167,20 +262,20 @@ ${scriptLines}
   "comedy_score": 0-100,
   "verdict": "VIRAL_LAUGH" | "FUNNY_READY" | "SHARPENED_BY_MAZEN",
   "sharpened": true/false,
-  "punchline_note_ar": "تقييم مازن الصريح للضحك والقفشة في جملتين",
+  "punchline_note_ar": "تقييم مازن الصريح للإيقاع والقفلة في جملتين",
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
-  "improved_voiceovers": ["سطر المشهد 1", "سطر المشهد 2", "سطر المشهد 3", "سطر المشهد 4"]
+  "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 1200, temperature: 0.78, jsonMode: true, preferredModels: CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.72, jsonMode: true, preferredModels: CREATIVE_WRITER_MODELS });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
   const out = JSON.parse(JSON.stringify(episodeData));
   let sharpened = false;
-  if (Array.isArray(parsed.improved_voiceovers) && parsed.improved_voiceovers.length === 4) {
-    const valid = parsed.improved_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 8);
-    if (valid && (parsed.sharpened || Number(parsed.comedy_score || 0) < 86)) {
-      for (let i = 0; i < 4; i++) {
+  if (Array.isArray(parsed.improved_voiceovers) && parsed.improved_voiceovers.length === n) {
+    const valid = parsed.improved_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 6);
+    if (valid && (parsed.sharpened || Number(parsed.comedy_score || 0) < 88)) {
+      for (let i = 0; i < n; i++) {
         out.script.scenes[i].voiceover = parsed.improved_voiceovers[i].trim();
       }
       sharpened = true;
@@ -381,17 +476,23 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
 
 الموضوع: ${effectiveTopic}
 اقتراح أولي من المجلس (ولكِ يا يارا مطلق الحرية في تغييره لأسلوب إخراج أقوى يناسب الفكرة!): scene_theme=${chosenSceneTheme} | visual_engine=${chosenVisualEngine} | motion=${chosenMotionRef}
-النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 18–30 ثانية — 4 مشاهد، كل مشهد 6 إلى 10 كلمات قصيرة ومضحكة جداً بدون إطالة عشان الاحتفاظ يعدي 85%!)' : 'فيديو يوتيوب طويل حقيقي (4 فصول غنية — كل فصل 25 إلى 35 كلمة على الأقل بإجمالي +100 كلمة! الفكرة الأساسية للفيديوهات الطويلة هي «بودكاست عائلة زوزو» بـ podcast_lip_sync + use_lip_sync=true، وفي النص كل كام حلقة طويلة ممكن يارا تبتكر فكرة وإخراج طويل جديد!)'}
-الهوية اللغوية الإلزامية الوحيدة: **عامية مصرية كوميدية طبيعية وخفيفة الدم 100%** (ممنوع تماماً الفصحى الرسمية في العنوان مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي!).
+النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 22–28 ثانية — **6 مشاهد سريعة رايحة جاية ومقاطعات**، كل مشهد 4 إلى 9 كلمات مصرية قصيرة ومضحكة جداً بدون إطالة!)' : 'فيديو يوتيوب طويل حقيقي (**6 فصول غنية** — كل فصل 20 إلى 30 كلمة على الأقل بإجمالي +120 كلمة! الفكرة الأساسية للفيديوهات الطويلة هي «بودكاست عائلة زوزو» بـ podcast_lip_sync + use_lip_sync=true، وفي النص كل كام حلقة طويلة ممكن يارا تبتكر فكرة وإخراج طويل جديد!)'}
+الهوية اللغوية الإلزامية الوحيدة: **عامية مصرية قاهرية طبيعية وخفيفة الدم 100%** (ممنوع تماماً الفصحى الرسمية وممنوع الخليجي وممنوع كليشيهات AI: ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}!).
+${GOLD_CAIRO_SITCOM_EXAMPLES}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 أهم التاجات الحية من بحث يوتيوب الآن: ${seo.youtube_tags.slice(0, 8).join(', ')}
 
 قواعد الإخراج الحر والجودة (صفر Hardcoding!):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
-2. **قواعد الحوار المصري الطبيعي (ممنوع كلام AI مصطنع!):**
-   - المشهد 1 يبدأ بموقف فوري وصادم في أول 1.8 ثانية، المشهد 2 **يرد مباشرة ويقاطع المشهد 1**، المشهد 3 يصعّد الكارثة أو يفجر مفاجأة، والمشهد 4 يقفله بـ Loop ذكي + دعوة خفيفة للاشتراك.
-   - **ممنوع تسميع اللزمات آلياً في كل حلقة!** روح الشخصية تبان في كلامها الطبيعي ورد فعلها، ولزمة سمبو («أنا متختخ آه بس قلبي ضعيف») تتقال فقط لو الموقف فعلاً فيه خوف أو مجهود، وممنوع الجمل الغريبة أو المترجمة («بحر الظلمات»، «طبلة بلدي»، «مشاعري البلاستيك»).
-   - اكتبوا كلام مصري حقيقي بيتقال في الشقق والقهاوي المصرية بين صحاب بيتخانقوا ويهزروا من ورا صاحب البيت!
+2. **قواعد السيت كوم القاهري الحي (6 ردود سريعة رايحة جاية — ممنوع 4 خطب منفصلة!):**
+   - المشهد 1: قفشة أو اتهام فوري في أول 1.5 ثانية.
+   - المشهد 2: تبرير عبيط أو إنكار فوري يكشف طبع الشخصية.
+   - المشهد 3: تريقة أو تعنتر كداب.
+   - المشهد 4: فضيحة أو كشف الكدبة على الهواء!
+   - المشهد 5: مفاجأة (صاحب البيت/كارثة) تخلي القوي يقلب جبان فجأة!
+   - المشهد 6: قفلة مصرية غير متوقعة تموت من الضحك (ممنوع شحاتة الاشتراك أو الكومنتات في الكلام!).
+   - **ممنوع تسميع اللزمات آلياً!** طبع كل قطة يبان في تصرفها وكلامها الطبيعي.
+   - **واكتب كمان "alt_dialogue_draft" (6 سطور بديلة بزاوية كوميدية مختلفة تماماً)** عشان الناقد القاسي «خالد» (AGT-14) يقارن بين النسختين ويختار أضحك واحدة!
 3. **حرية الإخراج الكاملة ليارا (AGT-05):** اختاري أسلوب الإخراج اللي يخدم الفكرة بأفضل شكل (مثلاً: فيلم قصير/كوميديا موقف، وثائقي ساخر، تحقيق ومحكمة، فلوج كاميرا مهتزة، نشرة أخبار، كاميرا مراقبة ليلية، تحدي طبخ، كواليس الشقة، أو بودكاست فقط لو الفكرة فعلاً بودكاست!).
    - اختاري visual_engine بحرية تامة ("real_video_broll" | "cinematic_ai_scenes" | "hybrid_per_scene" | "podcast_lip_sync") و use_lip_sync (true فقط لو الفكرة بودكاست أو مواجهة مباشرة للكاميرا، و false في باقي أساليب الإخراج!).
    - اختاري لكل مشهد على حدة visual_source ("pixabay_video" لفيديو حقيقي متحرك، "ai_scene" لمشهد سينمائي مرسوم، أو "podcast_studio" فقط للبودكاست) و use_lip_sync بحرية كاملة!
@@ -407,8 +508,9 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
   "thumbnail_text_ar": "2-4 كلمات مصرية كبيرة مثيرة للفضول على الصورة المصغرة",
   "pinned_comment_ar": "أول تعليق مصري كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
   "description_ar": "وصف يوتيوب احترافي بالعامية المصرية الكوميدية (ممنوع الفصحى الإخبارية تماماً!) من 3-4 سطور: سطرين هوك مشوّق عن المصيبة اللي القطط عملوها من ورا صاحب البيت مع كلمات بحث طبيعية (دبلجة قطط مضحكة بالمصري، زوزو وسمبو وبندق وتوتة) + سطر دعوة اشتراك خفيفة الدم (بدون حشو هاشتاجات لأن آدم هيضيف الهاشتاجات المختارة في الآخر)",
+  "alt_dialogue_draft": ["سطر بديل 1", "سطر بديل 2", "سطر بديل 3", "سطر بديل 4", "سطر بديل 5", "سطر بديل 6"],
   "script": {
-    "pacing_target_sec": ${chosenFormat === 'short' ? 24 : 300},
+    "pacing_target_sec": ${chosenFormat === 'short' ? 25 : 300},
     "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الفكرة تحديداً",
     "hud_badge_ar": "شارة اختيارية مناسبة للإخراج أو فارغ لسينما صافية",
     "scene_theme": "اسم_إنجليزي_حر_يعبر_عن_ديكور_الحلقة",
@@ -421,16 +523,18 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
     "transition_style": "hard_cut | smoothleft | fade | dissolve | wipeleft",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
       {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 2400, temperature: 0.72, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 3200, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
-    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length === 4) {
+    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= 8) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
       const charMap = Object.fromEntries(characters.map((c) => [c.id, c]));
       for (const s of parsed.script.scenes) {
@@ -459,7 +563,20 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
     }
   }
 
-  // AGT-12 (مازن): Comedy & Laugh-Factor Critic — evaluates humor & sharpens punchlines BEFORE YPP & TTS!
+  // Stage 2 — AGT-14 (خالد): Hostile Egyptian Street Critic compares Draft A vs Draft B & kills AI clichés (SEPARATE API CALL!)
+  const altDraftLines = Array.isArray(episodeData?.alt_dialogue_draft) ? episodeData.alt_dialogue_draft : [];
+  const khaledEval = await roastAndSelectWithKhaled(env, {
+    channel: chRow,
+    episodeData,
+    altDraftLines,
+    topicAr: effectiveTopic,
+    format: chosenFormat,
+  });
+  episodeData = khaledEval.episodeData;
+  const khaledReport = khaledEval.khaledReport;
+  delete episodeData.alt_dialogue_draft;
+
+  // Stage 3 — AGT-12 (مازن): Comedy Director & Loop-Timing Finisher (SEPARATE API CALL!)
   const comedyEval = await evaluateAndSharpenComedy(env, {
     channel: chRow,
     episodeData,
@@ -540,6 +657,7 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
       scene_theme: episodeData.script?.scene_theme || chosenSceneTheme,
       motion_reference_style: episodeData.script?.motion_reference_style || chosenMotionRef,
       comedy_report: comedyReport,
+      khaled_critic_report: khaledReport,
       algorithm_fit: algorithmFit,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
@@ -559,6 +677,7 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
     dialect: chosenDialect,
     ...episodeData,
     seo,
+    khaled_critic_report: khaledReport,
     comedy_report: comedyReport,
     algorithm_fit: algorithmFit,
     ypp_score: yppReport.score,

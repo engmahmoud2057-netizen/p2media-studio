@@ -1,10 +1,48 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.7.1-gemini-4-hydrogen-fast-failover';
+export const CREATOR_OS_VERSION = '2.8.0-cairo-sitcom-writers-room-3stage';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen primary -> Neon -> Carbon -> 3.8-flash; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'];
+
+// Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
+export const AI_COMEDY_CLICHE_BANLIST = [
+  'يا عباقرة',
+  'بالشبشب',
+  'دراي فود سوتيه',
+  'شربات أسود',
+  'مبيد حشري',
+  'بحر الظلمات',
+  'طبلة بلدي',
+  'مشاعري البلاستيك',
+  'مومياوات مسطولة',
+  'بيطلع في الروعة',
+  'دوق وادعيلي يا شيف',
+  'اشتركوا في القناة',
+  'اكتبوا في الكومنتات',
+  'قولولي في التعليقات',
+  'لا تنسوا اللايك',
+];
+
+// Authentic Cairo sitcom gold examples (Few-Shot) showing real back-and-forth banter, interruptions, & character contrast
+export const GOLD_CAIRO_SITCOM_EXAMPLES = `أمثلة ذهبية للحوار المصري القاهري الحقيقي (اكتب بنفس الروح دي بالظبط — ردود قصيرة سريعة رايحة جاية ومقاطعات وطبع كل شخصية باين في كلامها، وممنوع تنسخهم حرفياً!):
+
+مثال 1 (فضيحة الأكل من ورا صاحب البيت — 6 ردود سريعة):
+1 [بندق]: إنت بتفتح التلاجة تاني يا سمبو؟ طب أقسم بالله هبلّغ!
+2 [سمبو]: يا عم ده أنا بطمن على الجبنة بس، فيها حاجة؟
+3 [توتة]: بتطمن عليها جوه بطنك؟ يا لهوي على الشياكة!
+4 [زوزو]: اسكتوا خالص… ده نزل يجيب عيش وراجع في الأسانسير!
+5 [بندق]: أنا رايح أستخبى تحت السرير، متعرفونيش يا جماعة!
+6 [سمبو]: طب خد طبق الجبنة معاك عشان لو متّ أموت شبعان!
+
+مثال 2 (أوردر أونلاين من موبايل صاحب البيت — 6 ردود سريعة):
+1 [زوزو]: مين اللي طلب تلاتة كيلو سلمون من موبايل صاحب البيت؟
+2 [بندق]: لو راجل فيكم ينطق! أنا اللي هحقق في الموضوع ده!
+3 [توتة]: يا روحي ما الكود وصل على إيدك وإنت نايم على الشاشة.
+4 [بندق]: ده… ده كان بالغلط وأنا بمسحله النوتيفيكيشنز والله!
+5 [سمبو]: طب الدليفري واقف على الباب وعايز ألفين جنيه كاش!
+6 [زوزو]: قوله صاحب البيت مات… وهات الكيس بسرعة قبل ما يصحى!`;
 
 // 3 Specialist Helper Agents per Core Task (15 Helpers + 13 Core Agents = 28 Coordinated Gemini 4 Hydrogen Experts!)
 export const TASK_HELPER_PODS = {
@@ -56,6 +94,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مفتشة الجودة البصرية وحركة الشفايف (Video & Lip-Sync QA)', role_en: 'Multimodal Video, Lip-Sync & Audio QA Gatekeeper', focus: 'Inspects rendered MP4 frames & audio before export/upload: lip-sync position, realism, blinks, voice sync & Safe Zone; blocks upload on FAIL' },
   { id: 'AGT-12', name_ar: 'مازن', role_ar: 'مخرج الكوميديا وتقييم الضحك (Comedy & Punchline Critic)', role_en: 'Comedy Director & Laugh-Factor Evaluator', focus: 'Scores every idea & script 0-100 on genuine Egyptian/Gulf humor, banter & twist sharpness; rewrites flat jokes automatically before TTS' },
   { id: 'AGT-13', name_ar: 'نادية', role_ar: 'مسؤولة الهوية والخوارزمية والجمهور (Algorithm & Audience Strategist)', role_en: 'Audience Identity, Dialect Cohesion & Algorithm Strategist', focus: 'Protects channel algorithm clustering (blocks harmful dialect/niche splits below 1,000 subs using real geo/AVP/CTR data)' },
+  { id: 'AGT-14', name_ar: 'خالد', role_ar: 'ناقد الضحك والشارع المصري وكاشف كلام الـ AI (Hostile Comedy Critic)', role_en: 'Hostile Egyptian Street Comedy Critic & AI-Cliché Killer', focus: 'Independently roasts competing drafts, enforces the Character Swap Test, bans robotic AI clichés, and rejects unfunny scripts before Mazen final polish' },
 ];
 
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
@@ -497,7 +536,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
       : (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS);
   for (const model of modelList) {
     const isGemini4 = model.startsWith('gemini-4');
-    const maxAttempts = isGemini4 ? 3 : 2;
+    const maxAttempts = isGemini4 ? 2 : 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
@@ -519,17 +558,17 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(26000),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
             const errBody = await resp.text().catch(() => '');
-            // Fast-fail immediately if model has limit: 0 (not enabled on current tier) — never sleep 9s!
+            // Fast-fail immediately if model has limit: 0 (not enabled on current tier) — never sleep!
             if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing/i.test(errBody)) {
               break;
             }
             if (attempt < maxAttempts - 1) {
-              await new Promise((r) => setTimeout(r, attempt === 0 ? 1800 : 3500));
+              await new Promise((r) => setTimeout(r, 1200));
               continue;
             }
           }
@@ -566,7 +605,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(20000),
+            signal: AbortSignal.timeout(26000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );

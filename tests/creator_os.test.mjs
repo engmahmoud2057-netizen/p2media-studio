@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AI_COMEDY_CLICHE_BANLIST,
   CREATOR_AGENTS_10,
   GEMINI_MODELS,
+  GOLD_CAIRO_SITCOM_EXAMPLES,
   TASK_HELPER_PODS,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
   computeYppProgress,
@@ -19,10 +21,12 @@ import {
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
 
-test('CreatorOS registers all 13 specialized agents including YPP Gatekeeper, Live SEO Tags, Human Telegram GM, AGT-11 QA, AGT-12 Comedy, and AGT-13 Algorithm Strategist', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 13);
+test('CreatorOS registers all 14 specialized agents including AGT-14 Khaled Hostile Cairo Street Comedy Critic', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 14);
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13']);
+  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14']);
+  assert.ok(AI_COMEDY_CLICHE_BANLIST.includes('يا عباقرة'));
+  assert.ok(GOLD_CAIRO_SITCOM_EXAMPLES.includes('بندق'));
 });
 
 test('Zozo Canonical Character Bible locks exact appearance & voices for all 4 recurring characters', () => {
