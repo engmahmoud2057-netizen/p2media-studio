@@ -650,7 +650,10 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   }
 
   const epId = uid('EP');
-  const publishStatus = yppReport.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
+  // NEVER queue an offline_fallback script for render/publish when Gemini API quota is exhausted!
+  const publishStatus = generationModel === 'offline_fallback'
+    ? 'quota_wait_retry'
+    : (yppReport.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix');
   await db.prepare(
     `INSERT INTO creator_episodes (
       id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
