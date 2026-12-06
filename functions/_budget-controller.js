@@ -42,6 +42,54 @@ export function utcDayKey(date = new Date()) {
   return date.toISOString().slice(0, 10);
 }
 
+// AGT-01 (كريم): Dynamic Per-Episode & Per-Employee Token Budget Allocator
+// Scales output token headroom dynamically based on format (short / mini_podcast / podcast_5min),
+// target duration (20s..360s), scene count (4..16), and task complexity so NO employee is ever truncated!
+export function allocateDynamicTokenBudget({
+  format = 'short',
+  targetDurationSec = 0,
+  scenesCount = 0,
+  episodeMode = 'dynamic_story_world',
+} = {}) {
+  const isLong = /^long|podcast/i.test(String(format || '').trim());
+  const dur = Number(targetDurationSec) > 0 ? Number(targetDurationSec) : (isLong ? 300 : 25);
+  const targetScenes = Number(scenesCount) > 0
+    ? Math.max(4, Math.min(16, Math.round(Number(scenesCount))))
+    : (isLong ? (dur >= 240 ? 12 : 8) : 6);
+
+  // Scale factor: 1.0x for 25s Short (6 scenes), ~1.6x for 2-3m mini-podcast (8 scenes), ~2.4x for 5-min podcast (12-16 scenes)
+  const scale = isLong
+    ? Math.min(2.6, Math.max(1.4, (dur / 180) * (targetScenes / 8)))
+    : Math.min(1.4, Math.max(1.0, targetScenes / 6));
+
+  const round256 = (n, minV, maxV) => Math.max(minV, Math.min(maxV, Math.ceil(n / 256) * 256));
+  const tier = !isLong ? 'short_25s' : (dur >= 240 ? 'podcast_5min' : 'podcast_mini');
+
+  const budgets = {
+    council_AGT01: round256(6144 * Math.min(1.5, scale), 6144, 10240),
+    writer_AGT04: round256(6144 * scale, 6144, 16384),
+    critic_AGT14: round256(4096 * scale, 4096, 10240),
+    comedy_AGT12: round256(4096 * scale, 4096, 10240),
+    director_AGT15: round256((episodeMode === 'podcast_locked' ? 4608 : 6144) * scale, 4608, 12288),
+    seo_AGT08: round256(3072 * Math.min(1.35, scale), 3072, 4096),
+    ypp_heal_AGT07: round256(3072 * Math.min(1.5, scale), 3072, 6144),
+    tts_prep_AGT06: 2048,
+    qa_AGT11: round256(4096 * Math.min(1.5, scale), 4096, 6144),
+  };
+
+  return {
+    allocator: 'AGT-01 كريم (Dynamic Token & Compute Orchestrator)',
+    tier,
+    format: isLong ? 'long' : 'short',
+    target_duration_sec: dur,
+    target_scenes: targetScenes,
+    scale_factor: Number(scale.toFixed(2)),
+    estimated_tts_lines: targetScenes,
+    estimated_cf_neurons: episodeMode === 'podcast_locked' ? 0 : Number((targetScenes * 109.57).toFixed(2)),
+    budgets,
+  };
+}
+
 export function calc512Tiles(width, height) {
   const w = Math.max(64, Number(width) || 512);
   const h = Math.max(64, Number(height) || 512);

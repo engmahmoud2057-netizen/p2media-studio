@@ -6,6 +6,7 @@ import {
   CLOUDFLARE_DAILY_CEILING_NEURONS,
   CLOUDFLARE_DAILY_FREE_NEURONS,
   PRODUCTION_STATES,
+  allocateDynamicTokenBudget,
   calc512Tiles,
   estimateFluxKleinNeurons,
   getDailyBudgetSummary,
@@ -455,4 +456,20 @@ test('ADV-20: FULL PRODUCTION-DAY SIMULATION (2 Shorts + Cloudflare 502 retry + 
   assert.equal(ep3State.state, 'BUDGET_BLOCKED');
   simLog.push(`2 Shorts consumed ${after2.used_neurons}/9000 neurons (${((after2.used_neurons / 9000) * 100).toFixed(1)}%), EP-SIM-03 halted safely at BUDGET_BLOCKED`);
   assert.equal(simLog.length, 2);
+});
+
+test('ADV-21: AGT-01 Dynamic Token Budget Allocator scales per-employee tokens for Shorts vs 5-minute 12-chapter Podcasts', () => {
+  const shortPlan = allocateDynamicTokenBudget({ format: 'short', targetDurationSec: 25, episodeMode: 'dynamic_story_world' });
+  assert.equal(shortPlan.tier, 'short_25s');
+  assert.equal(shortPlan.target_scenes, 6);
+  assert.equal(shortPlan.budgets.writer_AGT04, 6144);
+  assert.equal(shortPlan.estimated_cf_neurons, Number((6 * 109.57).toFixed(2)));
+
+  const pod5m = allocateDynamicTokenBudget({ format: 'long', targetDurationSec: 300, episodeMode: 'podcast_locked' });
+  assert.equal(pod5m.tier, 'podcast_5min');
+  assert.equal(pod5m.target_scenes, 12);
+  assert.ok(pod5m.budgets.writer_AGT04 >= 14000, `5-min podcast writer should get >=14k tokens, got ${pod5m.budgets.writer_AGT04}`);
+  assert.ok(pod5m.budgets.critic_AGT14 >= 8192);
+  assert.ok(pod5m.budgets.director_AGT15 >= 10000);
+  assert.equal(pod5m.estimated_cf_neurons, 0);
 });

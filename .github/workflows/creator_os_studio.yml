@@ -52,7 +52,7 @@ jobs:
   render-and-publish-episode:
     name: Render 4K Multi-Voice Episode & Auto-Upload (0 EGP)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 

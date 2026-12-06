@@ -615,7 +615,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             input: prompt,
             generation_config: {
               temperature,
-              max_output_tokens: Math.max(maxTokens, 6144),
+              max_output_tokens: Math.min(16384, Math.max(maxTokens, 6144)),
               thinking_level: effLevel,
             },
           };
@@ -662,7 +662,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const isThinkingModel = !model.includes('lite');
         const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
         const minOut = isThinkingModel ? 4096 : maxTokens;
-        const gcfg = { temperature, maxOutputTokens: Math.max(maxTokens, minOut) };
+        const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
           gcfg.thinkingConfig = { thinkingLevel: effLevel };
@@ -703,7 +703,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           messages: [{ role: 'user', content: prompt }],
           temperature,
           reasoning_effort: 'low',
-          max_tokens: Math.min(Math.max(maxTokens, 3072), 6144),
+          max_tokens: Math.min(Math.max(maxTokens, 3072), 8192),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -730,7 +730,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         model: 'meta-llama/llama-3.3-70b-instruct:free',
         messages: [{ role: 'user', content: prompt }],
         temperature,
-        max_tokens: Math.min(Math.max(maxTokens, 3072), 6144),
+        max_tokens: Math.min(Math.max(maxTokens, 3072), 8192),
       };
       const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',

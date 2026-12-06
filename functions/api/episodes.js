@@ -18,7 +18,7 @@ import {
   uid,
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
-import { getDailyBudgetSummary, transitionEpisodeState } from '../_budget-controller.js';
+import { allocateDynamicTokenBudget, getDailyBudgetSummary, transitionEpisodeState } from '../_budget-controller.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -128,7 +128,7 @@ ${failedGates}
 
 // AGT-14 (خالد): TRUE Iterative Critic Loop (< 8.0/10 -> Rejects back to Nour for Round 2 Rewrite!)
 // Evaluates Hook (0-10), Pacing (0-10), Curiosity (0-10), Swap Test, and AI-Cliché Ban across up to 2 real rounds!
-export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null }) {
+export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null, maxTokens = 4096 }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-14 خالد (Iterative Critic Loop)',
@@ -143,7 +143,7 @@ export async function roastAndSelectWithKhaled(env, { channel, episodeData, altD
     rewrote_from_scratch: false,
     roast_ar: 'تم فحص اللهجة القاهرية والتأكد من خلو الحوار من كليشيهات الـ AI.',
   };
-  if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
+  if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
     return { episodeData, khaledReport: defaultReport };
   }
 
@@ -211,7 +211,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 4096, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
@@ -273,8 +273,8 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   };
 }
 
-// AGT-12 (مازن): Stage 3 Comedy Director & Loop-Timing Finisher — sharpens punchline rhythm & TTS flow across all 4-8 beats!
-export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short', preferredModels = null }) {
+// AGT-12 (مازن): Stage 3 Comedy Director & Loop-Timing Finisher — sharpens punchline rhythm & TTS flow across all 4-16 beats!
+export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short', preferredModels = null, maxTokens = 4096 }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-12 مازن (Comedy Director & Punchline Critic)',
@@ -283,7 +283,7 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
     sharpened: false,
     punchline_note_ar: 'الإيقاع سريع والقفشة خفيفة ومناسبة للجمهور المصري.',
   };
-  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
+  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
     return { episodeData, comedyReport: defaultReport };
   }
 
@@ -317,7 +317,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 4096, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
@@ -350,7 +350,7 @@ ${scriptLines}
 }
 
 // AGT-15 (مالك): Autonomous Dynamic Location, Character Scene Image & Light-Animation Director (ZERO hardcoded sets!)
-export async function directEpisodeVisualStoryboard(env, { channel, episodeData, format = 'short', topicAr = '', preferredModels = null }) {
+export async function directEpisodeVisualStoryboard(env, { channel, episodeData, format = 'short', topicAr = '', preferredModels = null, maxTokens = 6144 }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const n = scenes.length;
   const titleAndTopic = `${episodeData?.title_ar || ''} ${topicAr || ''} ${episodeData?.script?.scene_theme || ''}`.toLowerCase();
@@ -419,7 +419,7 @@ ${scriptLines}
 }`;
 
   const g = await callGeminiCreator(env, prompt, {
-    maxTokens: 6144,
+    maxTokens,
     temperature: 0.65,
     jsonMode: true,
     preferredModels: preferredModels || CREATIVE_WRITER_MODELS,
@@ -570,7 +570,7 @@ ${scriptLines}
   };
 }
 
-export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '' } = {}) {
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0 } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -631,6 +631,15 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const chosenMotionRef = ALLOWED_MOTION_REFS.has(rawMotion)
     ? rawMotion
     : (chosenSceneTheme.includes('cctv') ? 'cctv_night_scan' : chosenSceneTheme.includes('news') ? 'news_breaking_push' : 'podcast_hard_cut');
+
+  // AGT-01 (كريم): Dynamic Token & Compute Budget Allocator scales EVERY employee's tokens to match episode duration & complexity!
+  const requestedDurSec = Number(targetDurationSec || councilSlot?.target_duration_sec || (chosenFormat === 'long' ? 300 : 25));
+  const isPodcastPlan = chosenFormat === 'long' || chosenSceneTheme.includes('podcast') || /بودكاست|podcast/i.test(effectiveTopic);
+  const tokenPlan = allocateDynamicTokenBudget({
+    format: chosenFormat,
+    targetDurationSec: requestedDurSec,
+    episodeMode: isPodcastPlan ? 'podcast_locked' : 'dynamic_story_world',
+  });
 
   // Quick live YouTube Egypt autocomplete seed before script generation (full AI SEO runs right after title & directing are finalized!)
   let seo = await researchLiveTagsAndHashtags(env, {
@@ -752,7 +761,7 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
 
 الموضوع: ${effectiveTopic}
 اقتراح أولي من المجلس (ولكِ يا يارا مطلق الحرية في تغييره لأسلوب إخراج أقوى يناسب الفكرة!): scene_theme=${chosenSceneTheme} | visual_engine=${chosenVisualEngine} | motion=${chosenMotionRef}
-النوع: ${chosenFormat === 'short' ? 'YouTube Short / TikTok سريع وخاطف (إجمالي 22–28 ثانية — **6 مشاهد سريعة رايحة جاية ومقاطعات**، كل مشهد 4 إلى 9 كلمات مصرية قصيرة ومضحكة جداً بدون إطالة!)' : 'فيديو يوتيوب طويل حقيقي (**6 فصول غنية** — كل فصل 20 إلى 30 كلمة على الأقل بإجمالي +120 كلمة! الفكرة الأساسية للفيديوهات الطويلة هي «بودكاست عائلة زوزو» بـ podcast_lip_sync + use_lip_sync=true، وفي النص كل كام حلقة طويلة ممكن يارا تبتكر فكرة وإخراج طويل جديد!)'}
+النوع: ${chosenFormat === 'short' ? `YouTube Short / TikTok سريع وخاطف (إجمالي 22–28 ثانية — **${tokenPlan.target_scenes} مشاهد سريعة رايحة جاية ومقاطعات**، كل مشهد 4 إلى 9 كلمات مصرية قصيرة ومضحكة جداً بدون إطالة!)` : `فيديو يوتيوب بودكاست/طويل حقيقي (مدة مستهدفة **${tokenPlan.target_duration_sec} ثانية** — **${tokenPlan.target_scenes} فصول/مشاهد حوارية غنية ومترابطة**، كل مشهد 28 إلى 48 كلمة مصرية طبيعية فيها شد وجذب ومقاطعات كوميدية! الفكرة الأساسية للفيديوهات الطويلة هي «بودكاست عائلة زوزو» بـ podcast_lip_sync + use_lip_sync=true!)`}
 الهوية اللغوية الإلزامية الوحيدة: **عامية مصرية قاهرية طبيعية وخفيفة الدم 100%** (ممنوع تماماً الفصحى الرسمية وممنوع الخليجي وممنوع كليشيهات AI: ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}!).
 ${GOLD_CAIRO_SITCOM_EXAMPLES}
 عناوين سابقة ممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
@@ -808,9 +817,10 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: tokenPlan.budgets.writer_AGT04, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
-    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= 8) {
+    const maxAllowedScenes = chosenFormat === 'long' ? 16 : 8;
+    if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= maxAllowedScenes) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
       const charMap = Object.fromEntries(characters.map((c) => [c.id, c]));
       for (const s of parsed.script.scenes) {
@@ -844,6 +854,14 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     ? [generationModel, ...CREATIVE_WRITER_MODELS.filter((m) => m !== generationModel)]
     : CREATIVE_WRITER_MODELS;
 
+  // Re-calibrate dynamic token plan against ACTUAL generated scene count so Stages 2-3 get exact headroom!
+  const actualTokenPlan = allocateDynamicTokenBudget({
+    format: chosenFormat,
+    targetDurationSec: requestedDurSec,
+    scenesCount: episodeData?.script?.scenes?.length || tokenPlan.target_scenes,
+    episodeMode: isPodcastPlan ? 'podcast_locked' : 'dynamic_story_world',
+  });
+
   // Stage 2 — AGT-14 (خالد): Hostile Egyptian Street Critic compares Draft A vs Draft B & kills AI clichés (SEPARATE API CALL!)
   const altDraftLines = Array.isArray(episodeData?.alt_dialogue_draft) ? episodeData.alt_dialogue_draft : [];
   const khaledEval = await roastAndSelectWithKhaled(env, {
@@ -853,6 +871,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     topicAr: effectiveTopic,
     format: chosenFormat,
     preferredModels: stickyModels,
+    maxTokens: actualTokenPlan.budgets.critic_AGT14,
   });
   episodeData = khaledEval.episodeData;
   const khaledReport = khaledEval.khaledReport;
@@ -866,6 +885,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       dialect: chosenDialect,
       format: chosenFormat,
       preferredModels: stickyModels,
+      maxTokens: actualTokenPlan.budgets.comedy_AGT12,
     }),
     researchLiveTagsAndHashtags(env, {
       topicAr: effectiveTopic,
@@ -882,6 +902,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       format: chosenFormat,
       topicAr: effectiveTopic,
       preferredModels: stickyModels,
+      maxTokens: actualTokenPlan.budgets.director_AGT15,
     }),
   ]);
   // Protect Khaled's >=9.0/10 Gemini script from ever being downgraded by a backup Groq model in Mazen!
@@ -985,6 +1006,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       khaled_critic_report: khaledReport,
       director_report: directorReport,
       algorithm_fit: algorithmFit,
+      token_allocation_plan: actualTokenPlan,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
       pinned_comment_ar: episodeData.pinned_comment_ar,
@@ -1051,6 +1073,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     generation_source: generationModel,
     publish_status: publishStatus,
     production_state: productionState,
+    token_allocation_plan: actualTokenPlan,
     created_at: cairo.iso,
   };
 }
@@ -1522,6 +1545,7 @@ export async function onRequest({ request, env }) {
       slot: String(body.slot || 'primary'),
       meetingId: String(body.meeting_id || ''),
       directiveAr: String(body.directive_ar || ''),
+      targetDurationSec: Number(body.target_duration_sec || 0),
     });
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
   }
