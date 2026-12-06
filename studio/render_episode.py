@@ -202,17 +202,36 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
         "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
         f"{clean_text}"
     )
-    for model in ("gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+    for model in ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"):
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            body = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400},
-            }
-            req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=16) as r:
-                d = json.loads(r.read().decode("utf-8"))
-            out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text")).strip()
+            if model.startswith("gemini-4"):
+                req = urllib.request.Request(
+                    "https://generativelanguage.googleapis.com/v1beta/interactions",
+                    data=json.dumps({
+                        "model": model,
+                        "input": prompt,
+                        "generation_config": {"temperature": 0.1, "max_output_tokens": 1200, "thinking_level": "low"},
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=22) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                out = "".join(
+                    b.get("text", "")
+                    for st in (d.get("steps") or []) if st.get("type") == "model_output"
+                    for b in (st.get("content") or []) if b.get("type") == "text"
+                ).strip()
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                body = {
+                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400},
+                }
+                req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=16) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text")).strip()
             out = out.strip('"\'«» \n')
             # Guard against hallucinations: keep only if length stays close to original
             if out and 0.65 * len(clean_text) <= len(out) <= 2.4 * len(clean_text) and "\n" not in out:
@@ -1080,9 +1099,9 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "issues": [],
         }
 
-    # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) — RUTHLESS on pronunciation & real lip movement!
+    # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) + 3 QA Helpers (شريف نطق 3.8 + ندى شفايف وكادر + أسر إنقاذ)
     qa_prompt = (
-        f"You are AGT-11 Layla (ليلى), RUTHLESS Senior Broadcast Video, Lip-Sync & Egyptian Arabic Pronunciation Inspector at P2Media for '@ZozoAndCrew'.\n"
+        f"You are AGT-11 Layla (ليلى) leading 3 specialist Hydrogen QA helpers: Sherif (HLP-QA-1 Egyptian TTS pronunciation inspector), Nada (HLP-QA-2 lip-sync & framing inspector), and Asser (HLP-QA-3 remediation director) at P2Media for '@ZozoAndCrew'.\n"
         f"Watch AND listen carefully to EVERY SECOND of this rendered video ({dur:.1f}s, title: '{episode.get('title_ar')}').\n"
         f"DO NOT RUBBER-STAMP! NEVER give 90-100 unless audio pronunciation AND visuals are genuinely clean!\n"
         f"Strictly audit these 5 quality gates:\n"

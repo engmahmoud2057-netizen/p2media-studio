@@ -1,9 +1,11 @@
 import {
+  TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
   ensureCreatorTables,
   extractJsonSafe,
   fetchLiveArabicTrends,
+  formatHelperPodBrief,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -149,7 +151,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   let modelUsed = 'creator_council_curated';
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!
 - **القيد الوحيد الثابت:** فيديوهات قناة «عائلة زوزو» **بالعامية المصرية الكوميدية 100%** (dialect="egyptian" دائماً — ممنوع تماماً عناوين الفصحى الجامدة مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي أو أي لهجة أخرى!).
@@ -190,6 +193,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   ],
   "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "helper_pod_contributions": ["د. سيف: ...", "رنا: ...", "طه: ..."],
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
@@ -263,6 +267,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     meeting_date: cairo.date,
     meeting_slot: meetingSlot,
     model_used: modelUsed,
+    hydrogen_used: modelUsed === 'gemini-4-hydrogen',
+    helper_pod: TASK_HELPER_PODS.strategy_meeting.map((h) => `${h.name_ar} (${h.id} — ${h.role_ar})`),
     memory_items_loaded: agentMemory.items.length,
     live_seo_probe: seoProbe,
     live_trend_radar: trendRadar,

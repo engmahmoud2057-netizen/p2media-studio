@@ -1,8 +1,44 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.0.0-hydrogen-memory';
+export const CREATOR_OS_VERSION = '2.5.0-hydrogen-3helper-pods';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+
+// 3 Specialist Helper Agents per Core Task (15 Helpers + 13 Core Agents = 28 Coordinated Hydrogen Experts!)
+export const TASK_HELPER_PODS = {
+  strategy_meeting: [
+    { id: 'HLP-STRAT-1', name_ar: 'د. سيف', role_ar: 'محلل سيكولوجية الجمهور المصري (25-44 سنة)', focus_ar: 'يربط فكرة الحلقة بموقف واقعي يلمس حياة الكبار اليومية (شقة، مصاريف، أكل، شغل)', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-STRAT-2', name_ar: 'رنا', role_ar: 'خبيرة كسر التكرار والابتكار الإخراجي', focus_ar: 'تراجع آخر 10 عناوين و5 أساليب إخراج وتمنع أي تكرار وتقترح نقلة بصرية جريئة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-STRAT-3', name_ar: 'طه', role_ar: 'مهندس توازن المشتركين وساعات المشاهدة (YPP)', focus_ar: 'يحدد هل اليوم يحتاج Short خاطف للمشتركين أم فيديو طويل بودكاست/ابتكار لـ 4,000 ساعة', model: 'gemini-4-hydrogen' },
+  ],
+  production_directing: [
+    { id: 'HLP-PROD-1', name_ar: 'يمنى', role_ar: 'حارسة دستور الشخصيات وعالم «من ورا صاحب البيت»', focus_ar: 'تضمن ظهور سمبو المتختخ الجبان (أنا متختخ آه بس قلبي ضعيف)، توتة الشيك، بندق القوي→الضعيف، زوزو الشرسة→الحنينة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-PROD-2', name_ar: 'زياد', role_ar: 'مهندس الهوك البصري (أول 1.8 ثانية) والكاميرا والـ HUD', focus_ar: 'يضبط أسلوب الإخراج الحر وحركة الكاميرا والـ HUD النظيف بدون مايك بودكاست غلط أو قص وش', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-PROD-3', name_ar: 'سارة', role_ar: 'مدققة النطق المصري الصوتي قبل gemini-3.8-flash-tts', focus_ar: 'تمنع الأخطاء الإملائية والشرط والكلمات الملتبسة عشان الموديل الصوتي ينطق عامية قاهرية صافية 100%', model: 'gemini-4-hydrogen' },
+  ],
+  comedy_sharpening: [
+    { id: 'HLP-COM-1', name_ar: 'بلال', role_ar: 'كاتب إفيهات الشارع القاهري وسرعة الرد', focus_ar: 'يحوّل أي جملة عادية أو مملة لإفيه مصري خفيف الدم يضحّك فوراً', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-COM-2', name_ar: 'مي', role_ar: 'مراجعة ذروة المشهد التالت وقفلة الـ Loop', focus_ar: 'تضمن إن المشهد 3 فيه المفاجأة والمشهد 4 يقفل بـ Loop يخلي المشاهد يعيد الفيديو ويبعته لصاحبه', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-COM-3', name_ar: 'حسام', role_ar: 'مراقب الكوميديا النظيفة (YPP Ad-Friendly)', focus_ar: 'يمنع أي شتايم أو كلمات أطفال أو بادئات متحدثين مع الحفاظ على السخرية الذكية للكبار', model: 'gemini-4-hydrogen' },
+  ],
+  seo_packaging: [
+    { id: 'HLP-SEO-1', name_ar: 'داليا', role_ar: 'محللة نية البحث المصري في يوتيوب', focus_ar: 'تدمج اقتراحات بحث يوتيوب مصر الحية مع كلمات قصة الحلقة الفعلية', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-SEO-2', name_ar: 'عمر', role_ar: 'مهندس أول سطرين في الـ Description والـ CTR', focus_ar: 'يضمن إن الوصف والعنوان بالعامية المصرية الجذابة بدون أي صيغة فصحى إخبارية مملة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-SEO-3', name_ar: 'نيرة', role_ar: 'منقية الهاشتاجات المتخصصة لكل منصة', focus_ar: 'تختار 3-4 هاشتاجات مركزة ليوتيوب و4-6 لتيك توك خاصة بالحلقة وتمنع #اكسبلور الوهمي', model: 'gemini-4-hydrogen' },
+  ],
+  qa_remediation: [
+    { id: 'HLP-QA-1', name_ar: 'شريف', role_ar: 'مفتش النطق المصري وصوت gemini-3.8-flash-tts', focus_ar: 'يرصد أي كلمة مكسورة أو نطق فصحى غريب ويرفض أي صوت آلي فوراً', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-QA-2', name_ar: 'ندى', role_ar: 'مفتشة الشفايف والعيون والكادر', focus_ar: 'ترفض أي بورتريه متكلم بفم مقفول وثابت أو تداخل شريط مع الوش', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-QA-3', name_ar: 'أسر', role_ar: 'مخرج خطة الإنقاذ السريع (Attempt #2)', focus_ar: 'يقترح تعديل إخراجي حر فوري بدون قوالب ثابتة لرفع الجودة فوق 85/100', model: 'gemini-4-hydrogen' },
+  ],
+};
+
+export function formatHelperPodBrief(taskKey) {
+  const pod = TASK_HELPER_PODS[taskKey] || [];
+  if (!pod.length) return '';
+  return `فريق الـ 3 إيجنتس المساعدين المتخصصين لهذه المهمة (كلهم بعقل gemini-4-hydrogen لإخراج أعلى جودة ممكنة):\n` +
+    pod.map((h, i) => `${i + 1}) ${h.name_ar} [${h.id} — ${h.role_ar}]: ${h.focus_ar}`).join('\n');
+}
 
 export const CREATOR_AGENTS_10 = [
   { id: 'AGT-01', name_ar: 'كريم', role_ar: 'المدير التنفيذي للقنوات (Channel CEO)', role_en: 'Channel CEO & Showrunner', focus: 'Daily meetings, Character Bible lock, growth priorities' },
@@ -449,17 +485,19 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
   return { items: rows, formatted_ar: formatted };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey) return null;
-  const modelList = Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS;
+  const modelList = strictHydrogen
+    ? ['gemini-4-hydrogen']
+    : (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS);
   for (const model of modelList) {
     const isGemini4 = model.startsWith('gemini-4');
-    const maxAttempts = isGemini4 ? 2 : 2;
+    const maxAttempts = isGemini4 ? 3 : 2;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
-          // Official Gemini 4 Interactions API (POST /v1beta/interactions)
+          // Official Gemini 4 Hydrogen Interactions API (POST /v1beta/interactions)
           const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
           const intBody = {
             model,
@@ -477,11 +515,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(22000),
+            signal: AbortSignal.timeout(28000),
             body: JSON.stringify(intBody),
           });
           if ((resp.status === 429 || resp.status === 503) && attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, 2500));
+            await new Promise((r) => setTimeout(r, attempt === 0 ? 3000 : 6000));
             continue;
           }
           if (!resp.ok) break;
@@ -500,7 +538,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
             }
           }
           const text = stepTexts.join('\n').trim();
-          if (text) return { text, model };
+          if (text) return { text, model, hydrogen_used: true };
           break;
         }
 
@@ -529,7 +567,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
         const data = await resp.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
-        if (text) return { text, model };
+        if (text) return { text, model, hydrogen_used: false };
         break;
       } catch {
         break;
@@ -676,10 +714,13 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
   let seoRationaleAr = 'استخدام اقتراحات بحث يوتيوب الحية مع هوية القناة المصرية.';
   let seoAgentModel = 'live_autocomplete';
 
-  // Agent-Decided Dynamic SEO (AGT-08 آدم): picks episode-specific tags & hashtags per platform with ZERO hardcoded spam!
+  let helperNotesAr = [];
+  // Agent-Decided Dynamic SEO (AGT-08 آدم + 3 Specialist Hydrogen Helpers: داليا + عمر + نيرة!)
   if (!skipAiSeo && env?.GEMINI_API_KEY) {
     const seoPrompt = `أنت «آدم» (AGT-08 خبير SEO وتاجات وهاشتاجات يوتيوب وتيك توك) لقناة «${channel?.name || 'عائلة زوزو'}» (${channel?.handle || '@ZozoAndCrew'}).
-مهمتك اختيار أفضل التاجات والهاشتاجات **خصيصاً لهذه الحلقة بالذات** بناءً على موضوعها وأسلوب إخراجها وبحث الجمهور المصري الحقيقي (بدون قوالب مكررة وبدون هاشتاجات عشوائية زي #اكسبلور!).
+${formatHelperPodBrief('seo_packaging')}
+
+مهمتكم المشتركة اختيار أفضل التاجات والهاشتاجات **خصيصاً لهذه الحلقة بالذات** بناءً على موضوعها وأسلوب إخراجها وبحث الجمهور المصري الحقيقي (بدون قوالب مكررة وبدون هاشتاجات عشوائية زي #اكسبلور!).
 
 بيانات الحلقة:
 - العنوان/الموضوع: ${titleAr || topicAr}
@@ -700,9 +741,10 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
   "youtube_hashtags": ["#..."],
   "tiktok_hashtags": ["#..."],
   "facebook_reels_hashtags": ["#..."],
-  "seo_rationale_ar": "ليه آدم اختار التاجات والهاشتاجات دي تحديداً للحلقة دي"
+  "helper_pod_notes": ["داليا: ...", "عمر: ...", "نيرة: ..."],
+  "seo_rationale_ar": "ليه آدم وفريقه الـ 3 اختاروا التاجات والهاشتاجات دي تحديداً للحلقة دي"
 }`;
-    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 750, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
+    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 900, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
     const p = extractJsonSafe(g?.text);
     const normHash = (arr, max) => Array.from(new Set(
       (Array.isArray(arr) ? arr : [])
@@ -722,12 +764,15 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
       const fbH = normHash(p.facebook_reels_hashtags, 5);
       if (fbH.length >= 3) fbReelsHashtags = fbH;
       if (p.seo_rationale_ar) seoRationaleAr = String(p.seo_rationale_ar).trim();
-      seoAgentModel = g?.model || 'gemini';
+      if (Array.isArray(p.helper_pod_notes)) helperNotesAr = p.helper_pod_notes.slice(0, 3);
+      seoAgentModel = g?.model || 'gemini-4-hydrogen';
     }
   }
 
   return {
     agent: `AGT-08 آدم (${seoAgentModel})`,
+    helper_pod: TASK_HELPER_PODS.seo_packaging.map((h) => `${h.name_ar} (${h.id})`),
+    helper_pod_notes: helperNotesAr,
     live_autocomplete_count: liveSuggestions.size,
     live_autocomplete_samples: Array.from(liveSuggestions).slice(0, 10),
     competitor_videos_scanned: outlierVideos.length,

@@ -1,9 +1,11 @@
 import {
+  TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
   extractJsonSafe,
+  formatHelperPodBrief,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -140,6 +142,7 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
     ? 'بنفس طول الفيديو الطويل الغني (25 إلى 40 كلمة لكل فصل من الفصول الـ 4 بإجمالي +100 كلمة — ممنوع تقصيره أبداً!)'
     : 'بنفس طول الـ Short السريع (6–10 كلمات لكل مشهد!)';
   const prompt = `أنت «مازن» (AGT-12) — مخرج الكوميديا الساخرة وناقد الضحك الرئيسي في P2Media لقناة «عائلة زوزو»:
+${formatHelperPodBrief('comedy_sharpening')}
 - الفكرة الأساسية لعالمهم: القطط الأربعة عايشين مع صاحب البيت في الشقة، وكل الكوارث والبودكاست والمقالب دي بيعملوها من وراه!
 - زوزو (كاليكو بتتعصب بسرعة وشرسة بس بتداري دلعها وحنيتها)
 - سمبو (جبان بس تخين ومتختخ على الفاضي، ولزمته الشهيرة «أنا متختخ آه بس قلبي ضعيف»)
@@ -184,7 +187,8 @@ ${scriptLines}
   return {
     episodeData: out,
     comedyReport: {
-      agent: `AGT-12 مازن (${g?.model || 'gemini'})`,
+      agent: `AGT-12 مازن (${g?.model || 'gemini-4-hydrogen'})`,
+      helper_pod: TASK_HELPER_PODS.comedy_sharpening.map((h) => `${h.name_ar} (${h.id})`),
       comedy_score: finalScore,
       verdict: sharpened ? 'SHARPENED_BY_MAZEN' : (finalScore >= 90 ? 'VIRAL_LAUGH' : 'FUNNY_READY'),
       sharpened,
@@ -362,6 +366,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     ).join('\n');
 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
+${formatHelperPodBrief('production_directing')}
 لديكم تفويض وحرية إخراجية كاملة لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون أي قوالب مسبقة أو إجبار مبرمج!
 ${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
 ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — يجب الالتزام بها وعدم تكرار أي عيب سابق):\n${agentMemory.formatted_ar.slice(0, 1200)}\n` : ''}
@@ -401,6 +406,7 @@ ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_
     "visual_engine": "real_video_broll | cinematic_ai_scenes | hybrid_per_scene | podcast_lip_sync",
     "use_lip_sync": false,
     "visual_decision_rationale_ar": "ليه يارا والفريق اختاروا أسلوب الإخراج والمحرك ده تحديداً للفكرة دي",
+    "helper_pod_contributions": ["يمنى: ...", "زياد: ...", "سارة: ..."],
     "motion_reference_style": "comedy_punch_zoom | handheld_vlog_sway | dramatic_court_tilt | news_breaking_push | cctv_night_scan | podcast_hard_cut",
     "color_grade": "warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic",
     "transition_style": "hard_cut | smoothleft | fade | dissolve | wipeleft",
@@ -678,6 +684,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     if (env?.GEMINI_API_KEY) {
       const remMemory = await loadAgentMemoryContext(db, { channelId: row.channel_id || channelId, limit: 8 });
       const remPrompt = `أنتِ «يارا» (AGT-05 المخرجة البصرية) مع «ليلى» (AGT-11 مراجعة الجودة) في P2Media لقناة «عائلة زوزو» المصرية.
+${formatHelperPodBrief('qa_remediation')}
 الحلقة دي اترفضت بعد الريندر وتقرير ليلى يقول:
 - الدرجة: ${qa.score ?? 'غير معروف'}/100
 - العيوب: ${issues.join(' | ') || 'جودة بصرية غير كافية'}
