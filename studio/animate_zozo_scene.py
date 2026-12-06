@@ -33,14 +33,27 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 try:
     from p2motion_v2 import (
+        SpringDamper1D,
+        apply_depth_parallax_and_camera,
+        apply_full_body_motion_frame,
         apply_p2motion_v2_frame,
+        apply_selective_environment_fx,
         build_feline_delaunay_mesh,
+        build_full_body_feline_cage,
         get_tier_c_status,
         smooth_motion_trajectory,
     )
+    from p2motion_v3 import (
+        apply_depth_aware_environment_fx,
+        apply_neural_depth_parallax_and_camera,
+        estimate_neural_depth_map,
+        route_scene_motion_backend,
+    )
     HAS_P2MOTION_V2 = True
+    HAS_P2MOTION_V3 = True
 except Exception:
     HAS_P2MOTION_V2 = False
+    HAS_P2MOTION_V3 = False
 
 ROOT = Path(__file__).resolve().parents[1]
 CHARS_DIR = ROOT / "studio" / "characters"
@@ -1069,14 +1082,30 @@ def render_fullscreen_cinema_scene(
     emo_tilt = {"angry": 1.25, "anger": 1.25, "scared": 1.45, "fear": 1.45, "shocked": 1.35, "surprise": 1.35, "smug": 0.75, "sarcasm": 0.75}.get(emotion_v4, 1.0)
     emo_zoom = {"angry": 0.026, "anger": 0.026, "shocked": 0.032, "surprise": 0.032, "scared": 0.024, "fear": 0.024, "smug": 0.014, "sarcasm": 0.014}.get(emotion_v4, prof["speech_push"])
 
-    # P2Motion Engine V2 Tier A: Build 28-point feline Delaunay triangulation mesh ONCE per scene!
-    mesh_pts, tri_indices = (None, None)
+    # P2Motion Engine V2.5: Read AGT-15 Malek's selective per-scene motion_selection!
+    m_sel = dp.get("motion_selection") if isinstance(dp.get("motion_selection"), dict) else {}
+    body_rig_mode = str(m_sel.get("body_rig_mode") or ("idle_breathe" if is_podcast_locked else "weight_shift"))
+    cam_move = str(m_sel.get("camera_move") or ("dolly_in" if zoom_beat == "slow_push" else ("punch_zoom" if zoom_beat == "snap_punch" else "steady")))
+    use_parallax = bool(m_sel.get("parallax_depth", not is_podcast_locked))
+    use_mblur = bool(m_sel.get("motion_blur", False))
+    use_physics = bool(m_sel.get("secondary_physics", True))
+    env_fx = [str(x) for x in (m_sel.get("environment_fx") or []) if str(x).strip()]
+    bpm_val = float(m_sel.get("bpm") or 0.0)
+
+    # Build articulated full-body Delaunay cage + Neural Depth-Anything-V2 map ONCE per scene!
+    mesh_pts, tri_indices, char_maps = (None, None, None)
+    depth_over = None
+    spring_state: dict[str, Any] = {}
     if HAS_P2MOTION_V2:
         try:
-            mesh_pts, tri_indices = build_feline_delaunay_mesh(bw, bh, lm)
+            mesh_pts, tri_indices, char_maps = build_full_body_feline_cage(bw, bh, [lm])
         except Exception as mesh_err:
-            print(f"[WARN] P2Motion V2 Delaunay mesh build fallback to legacy warp: {mesh_err}")
-            mesh_pts, tri_indices = (None, None)
+            print(f"[WARN] P2Motion V3 full-body cage build fallback: {mesh_err}")
+            mesh_pts, tri_indices, char_maps = (None, None, None)
+    if HAS_P2MOTION_V3 and use_parallax:
+        depth_over, depth_meta = estimate_neural_depth_map(base_over, auto_download=False)
+        if depth_meta.get("executed"):
+            print(f"[P2MOTION V3 DEPTH] Depth-Anything-V2-Small ONNX ran in {depth_meta.get('inference_ms')}ms")
 
     try:
         for f in range(total_frames):
@@ -1086,44 +1115,70 @@ def render_fullscreen_cinema_scene(
             v_shape = visemes[f]
             blink = compute_blink_amount(t, scene_idx)
 
-            # 1. P2Motion V2 (Delaunay mesh + 11-emotion procedural acting + ear/brow/breathing/gaze + feline mouth!)
-            if HAS_P2MOTION_V2 and mesh_pts is not None and tri_indices:
-                rigged = apply_p2motion_v2_frame(
+            # 1. P2Motion V2.5 Full-Body Cage + 2nd-Order Spring Physics + 11 Emotions + Eye Contact + Feline Lip-Sync!
+            if HAS_P2MOTION_V2 and mesh_pts is not None and tri_indices and char_maps:
+                rigged = apply_full_body_motion_frame(
                     base_over,
-                    lm,
+                    [{
+                        "character_id": character_id,
+                        "landmarks": lm,
+                        "emotion": emotion_v4,
+                        "is_active_speaker": use_lip_sync,
+                        "mouth_open": vol,
+                        "viseme_shape": v_shape,
+                        "blink_amt": blink,
+                        "gaze_direction": gaze,
+                        "motion_intensity": motion_intensity,
+                    }],
                     mesh_pts,
                     tri_indices,
-                    character_id=character_id,
+                    char_maps,
                     t=t,
-                    mouth_open=vol,
-                    viseme_shape=v_shape,
-                    blink_amt=blink,
-                    emotion=emotion_v4,
-                    gaze_direction=gaze,
-                    is_active_speaker=use_lip_sync,
-                    motion_intensity=motion_intensity,
+                    body_rig_mode=body_rig_mode,
+                    bpm=bpm_val,
+                    secondary_physics=use_physics,
+                    spring_state=spring_state,
                 )
             else:
                 rigged = apply_facial_lipsync_and_blink(
                     base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
                 )
 
-            # 2. Light & fast framing + gaze shift + punchline zoom!
-            speech_push = emo_zoom * vol if vol > 0.28 else 0.0
-            zoom = min(1.17, frame_base_zoom + beat_delta * prog + speech_push)
-            cw = int(w / zoom)
-            ch = int(h / zoom)
-            sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * (prof["sway_amp"] * 0.75)) + gaze_bias_x
-            jitter_x = int(math.sin(t * 28.0) * 3 * vol) if emotion == "scared" else 0
-            nod_y = int(math.sin(t * 2.2) * 4 - vol * prof["nod_px"] * emo_tilt)
-            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * emo_tilt * (0.40 + 0.50 * vol)
-            if abs(tilt_angle) > 0.25:
-                rigged_view = rigged.rotate(tilt_angle, resample=Image.Resampling.BILINEAR)
+            # 2. P2Motion V3 Neural Depth-Anything-V2 2.5D Parallax + Cinematic Camera Move + Depth-Aware FX!
+            if HAS_P2MOTION_V3 and depth_over is not None:
+                frame, d_crop = apply_neural_depth_parallax_and_camera(
+                    rigged, depth_over, w, h,
+                    t=t, prog=prog, vol=vol,
+                    camera_move=cam_move,
+                    motion_blur=use_mblur,
+                    bpm=bpm_val,
+                )
+                if env_fx:
+                    frame = apply_depth_aware_environment_fx(frame, d_crop, t=t, fx_list=env_fx, bpm=bpm_val or 116.0)
+            elif HAS_P2MOTION_V2 and (use_parallax or use_mblur or cam_move in ("dance_orbit", "track_pan", "punch_zoom", "dolly_in")):
+                frame = apply_depth_parallax_and_camera(
+                    rigged, w, h,
+                    t=t, prog=prog, vol=vol,
+                    camera_move=cam_move,
+                    parallax_depth=use_parallax,
+                    motion_blur=use_mblur,
+                    bpm=bpm_val,
+                )
+                if env_fx:
+                    frame = apply_selective_environment_fx(frame, t=t, fx_list=env_fx, bpm=bpm_val or 116.0)
             else:
-                rigged_view = rigged
-            x0 = max(0, min(bw - cw, (bw - cw) // 2 + sway_x + jitter_x))
-            y0 = max(0, min(bh - ch, (bh - ch) // 2 + nod_y))
-            frame = rigged_view.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.BILINEAR)
+                speech_push = emo_zoom * vol if vol > 0.28 else 0.0
+                zoom = min(1.17, frame_base_zoom + beat_delta * prog + speech_push)
+                cw = int(w / zoom)
+                ch = int(h / zoom)
+                sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * (prof["sway_amp"] * 0.75)) + gaze_bias_x
+                jitter_x = int(math.sin(t * 28.0) * 3 * vol) if emotion == "scared" else 0
+                nod_y = int(math.sin(t * 2.2) * 4 - vol * prof["nod_px"] * emo_tilt)
+                tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * emo_tilt * (0.40 + 0.50 * vol)
+                rigged_view = rigged.rotate(tilt_angle, resample=Image.Resampling.BILINEAR) if abs(tilt_angle) > 0.25 else rigged
+                x0 = max(0, min(bw - cw, (bw - cw) // 2 + sway_x + jitter_x))
+                y0 = max(0, min(bh - ch, (bh - ch) // 2 + nod_y))
+                frame = rigged_view.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.BILINEAR)
 
             # 3. Subtle sleek desk-level 15-bar live voice equalizer (resting cleanly on dark desk, ZERO overlap with cat!)
             if is_vertical:

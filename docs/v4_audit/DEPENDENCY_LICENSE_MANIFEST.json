@@ -193,6 +193,42 @@
       "os_hardware": "Requires NVIDIA GPU",
       "enabled_in_production": false,
       "disable_reason": "REMOTE_GPU_DISABLED under V4 Infrastructure Correction ($0 GitHub Actions ubuntu-latest CPU)."
+    },
+    {
+      "name": "DepthAnything/Depth-Anything-V2 (onnx-community/depth-anything-v2-small)",
+      "repo": "https://github.com/DepthAnything/Depth-Anything-V2",
+      "pinned_sha": "a561b849ebae10a6f5ef49e26c83cbbcd36c71bf",
+      "hf_weights_sha": "4472b7362082ad9968fee890ca0f1e5aca36b93d",
+      "role": "P2Motion V3 neural monocular depth estimation (FP32 ONNX 94.5MB) for true 2.5D parallax & depth-aware lighting/smoke on CPU",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "macOS Apple Silicon & GitHub Actions Ubuntu x64 CPU via onnxruntime (~933ms once/scene, ~445MB RAM)",
+      "enabled_in_production": true
+    },
+    {
+      "name": "hzwer/ECCV2022-RIFE",
+      "repo": "https://github.com/hzwer/ECCV2022-RIFE",
+      "pinned_sha": "5d8adbdd40e12c2c8f91930eff838aebe561c086",
+      "role": "Optical-flow neural frame interpolation (evaluated; requires PyTorch + CUDA for real-time speed)",
+      "code_license": "MIT",
+      "weight_license": "MIT",
+      "commercial_use": true,
+      "os_hardware": "PyTorch/CUDA GPU required; replaced on CPU by OpenCV Farneback Dense Optical Flow (Apache-2.0)",
+      "enabled_in_production": false,
+      "disable_reason": "CPU_PYTORCH_OVERHEAD: Replaced by lightweight CPU-native OpenCV Farneback optical flow in p2motion_v3.py."
+    },
+    {
+      "name": "blender/blender",
+      "repo": "https://github.com/blender/blender",
+      "pinned_sha": "2c94f41737bf3ff16f6394531acf0f08b454b936",
+      "role": "Optional headless 3D rigged character animation engine (GPL-3.0 binary; rendered outputs are commercially unrestricted)",
+      "code_license": "GPL-3.0",
+      "weight_license": "N/A",
+      "commercial_use": true,
+      "os_hardware": "Not installed on current macOS host or default ubuntu-latest image (requires ~350MB install + 3D rigged cat .blend asset)",
+      "enabled_in_production": false,
+      "disable_reason": "NOT_INSTALLED_AND_NO_3D_CAT_RIG_ASSET: P2Media characters are canonical 2D photorealistic cats; kept optional until 3D canonical cat rigs are modeled."
     }
   ]
 }

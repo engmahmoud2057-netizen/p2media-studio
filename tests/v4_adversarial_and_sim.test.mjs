@@ -473,3 +473,46 @@ test('ADV-21: AGT-01 Dynamic Token Budget Allocator scales per-employee tokens f
   assert.ok(pod5m.budgets.director_AGT15 >= 10000);
   assert.equal(pod5m.estimated_cf_neurons, 0);
 });
+
+test('ADV-22: AGT-15 selective motion_selection routes dance/stage vs podcast scenes without enabling all FX blindly', async () => {
+  const danceRes = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'الفنانة زوزو وحفلة المسرح',
+      script: {
+        scene_theme: 'cairo_stage_concert',
+        scenes: [
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'شغّل الإيقاع والمزيكا يا عبده هنولّع المسرح رقص!' },
+          { character_id: 'bondoq', character: 'بندق', voiceover: 'الكشافات والجمهور جاهزين!' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'حفلة رقص على المسرح',
+  });
+  const msDance = danceRes.episodeData.script.scenes[0].director_plan.motion_selection;
+  assert.equal(msDance.body_rig_mode, 'dance_groove');
+  assert.equal(msDance.camera_move, 'dance_orbit');
+  assert.ok(msDance.environment_fx.includes('stage_lights'));
+  assert.equal(msDance.bpm, 116);
+
+  const podRes = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'بودكاست عائلة زوزو الأسبوعي',
+      script: {
+        scene_theme: 'zozo_podcast',
+        scenes: [
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'أهلاً بيكم في حلقة البودكاست.' },
+          { character_id: 'sambo', character: 'سمبو', voiceover: 'النهاردة هنتكلم بهدوء.' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'بودكاست عائلة زوزو',
+  });
+  const msPod = podRes.episodeData.script.scenes[0].director_plan.motion_selection;
+  assert.equal(msPod.body_rig_mode, 'idle_breathe');
+  assert.equal(msPod.parallax_depth, false);
+  assert.deepEqual(msPod.environment_fx, []);
+});

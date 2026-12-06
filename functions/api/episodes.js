@@ -532,6 +532,25 @@ ${scriptLines}
       animation_tier: animTier,
       motion_provider: 'cpu_p2motion_v2', // Dynamic provider choice (remote GPU stays disabled under $0 CPU-first policy)
       motion_intensity: Number(motionIntensity.toFixed(2)),
+      // Selective per-scene motion director choices (NEVER enables every FX indiscriminately!)
+      motion_selection: (() => {
+        const txtAll = `${sc.voiceover || ''} ${physicalAction} ${charPrompt}`.toLowerCase();
+        const isDance = /رقص|إيقاع|مزيكا|حفلة|أغنية|dance|stage|music|groove|beat|concert/i.test(txtAll);
+        const isSmokeFire = /شواية|دخان|حريقة|فحم|نار|smoke|grill|fire|ember/i.test(txtAll);
+        const isStage = /مسرح|حفلة|فنان|كشاف|stage|concert|spotlight|music/i.test(txtAll);
+        const isDual = charIds.length > 1;
+        return {
+          director_owner: 'AGT-15 مالك',
+          body_rig_mode: isDance ? 'dance_groove' : (emotionV4 === 'surprise' || emotionV4 === 'anger' ? 'lean_react' : (resolvedMode === 'podcast_locked' ? 'idle_breathe' : 'weight_shift')),
+          camera_move: isDance ? 'dance_orbit' : (zoomBeat === 'snap_punch' ? 'punch_zoom' : (framing === 'wide' ? 'track_pan' : 'dolly_in')),
+          parallax_depth: resolvedMode !== 'podcast_locked',
+          motion_blur: isDance || zoomBeat === 'snap_punch',
+          secondary_physics: isDance || emotionV4 === 'fear' || emotionV4 === 'surprise',
+          environment_fx: isStage ? ['stage_lights', 'sparkles'] : (isSmokeFire ? ['smoke', 'fire_embers'] : []),
+          interaction_mode: isDual ? 'dual_character_sync' : 'solo',
+          bpm: isDance ? 116 : 0,
+        };
+      })(),
       transition: transitionV4,
       sound_effects: Array.isArray(d.sound_effects) && d.sound_effects.length ? d.sound_effects : [String(sc.sfx || 'pop')],
       quality_requirements: {

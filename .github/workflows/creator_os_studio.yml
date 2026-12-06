@@ -103,7 +103,11 @@ jobs:
             curl -sSL "https://huggingface.co/open-noodle/pet-recognition-small/resolve/9dd4c915be29a81b116b3e30eb996c59d0e7ede0/recognition/model.onnx" -o "$HOME/.cache/p2media_onnx/pet_recognition_small.onnx"
           fi
           ln -sf "$HOME/.cache/p2media_onnx/pet_recognition_small.onnx" studio/models/pet_recognition_small.onnx
-          ls -lh studio/models/pet_recognition_small.onnx
+          if [ ! -s "$HOME/.cache/p2media_onnx/depth_anything_v2_small.onnx" ]; then
+            curl -sSL "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx" -o "$HOME/.cache/p2media_onnx/depth_anything_v2_small.onnx"
+          fi
+          ln -sf "$HOME/.cache/p2media_onnx/depth_anything_v2_small.onnx" studio/models/depth_anything_v2_small.onnx
+          ls -lh studio/models/
 
       - uses: actions/setup-python@v5
         with:
