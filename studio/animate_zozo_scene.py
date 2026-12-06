@@ -31,6 +31,16 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
+try:
+    from p2motion_v2 import (
+        apply_p2motion_v2_frame,
+        build_feline_delaunay_mesh,
+        get_tier_c_status,
+    )
+    HAS_P2MOTION_V2 = True
+except Exception:
+    HAS_P2MOTION_V2 = False
+
 ROOT = Path(__file__).resolve().parents[1]
 CHARS_DIR = ROOT / "studio" / "characters"
 SETS_DIR = ROOT / "studio" / "sets"
@@ -205,8 +215,12 @@ def generate_scene_image_cloudflare(
     scene_prompt_en: str,
     out_jpg: Path,
     is_vertical: bool = True,
+    character_ids: list[str] | None = None,
+    episode_id: str = "",
+    scene_index: int = -1,
 ) -> Path | None:
-    """Tier 1 (FREE 10,000 Neurons/day!): Calls P2Media Cloudflare Workers AI Flux.2 Dev (input_image_0 character lock)."""
+    """V4 Primary ($0 — <=90% daily free ceiling = 9,000 Neurons/day!):
+    Calls P2Media Cloudflare Workers AI @cf/black-forest-labs/flux-2-klein-4b (Apache-2.0, multi-reference input_image_0..3)."""
     global _CF_FLUX_EXHAUSTED
     if _CF_FLUX_EXHAUSTED:
         return None
@@ -214,14 +228,22 @@ def generate_scene_image_cloudflare(
     if not base:
         return None
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
-    hdrs = {"Content-Type": "application/json", "User-Agent": "CreatorOS-Flux-Bridge/1.0"}
+    hdrs = {"Content-Type": "application/json", "User-Agent": "CreatorOS-Flux2-Klein-Bridge/4.0"}
     if key:
         hdrs["Authorization"] = f"Bearer {key}"
+    cids = [characterId_safe(c) for c in (character_ids or [character_id]) if str(c).strip()][:4]
+    if not cids:
+        cids = [characterId_safe(character_id)]
     payload = {
-        "character_id": characterId_safe(character_id),
+        "character_id": cids[0],
+        "character_ids": cids,
         "scene_theme": theme,
         "scene_image_prompt_en": scene_prompt_en,
         "is_vertical": is_vertical,
+        "width": 576 if is_vertical else 1024,
+        "height": 1024 if is_vertical else 576,
+        "episode_id": episode_id,
+        "scene_index": scene_index,
     }
     try:
         req = urllib.request.Request(
@@ -230,27 +252,30 @@ def generate_scene_image_cloudflare(
             headers=hdrs,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=45) as r:
+        with urllib.request.urlopen(req, timeout=50) as r:
             d = json.loads(r.read().decode("utf-8"))
         b64 = str(d.get("image_base64") or "")
         if d.get("ok") and len(b64) > 1000:
             raw = base64.b64decode(b64)
             out_jpg.write_bytes(raw)
-            print(f"[CLOUDFLARE FLUX FREE] {character_id} ({theme}) -> {d.get('model')} ({len(raw)} bytes)")
+            print(
+                f"[CLOUDFLARE FLUX.2 KLEIN 4B] {cids} ({theme}) -> {d.get('model')} "
+                f"({len(raw)} bytes, est={d.get('estimated_neurons')} neurons, rem={d.get('remaining_neurons')})"
+            )
             return out_jpg
     except urllib.error.HTTPError as he:
         err_txt = ""
         try:
-            err_txt = he.read().decode("utf-8", errors="ignore")[:220]
+            err_txt = he.read().decode("utf-8", errors="ignore")[:260]
         except Exception:
             pass
-        if "4006" in err_txt or he.code in (402, 429, 502):
+        if "BUDGET_BLOCKED" in err_txt or "4006" in err_txt or he.code in (402, 429, 502):
             _CF_FLUX_EXHAUSTED = True
-            print(f"[IMAGE GEN] Cloudflare Flux daily neurons reached ({he.code}) -> switching smoothly to Dynamic Location + Expression Engine!")
+            print(f"[BUDGET/QUOTA GUARD] Cloudflare FLUX.2 Klein 4B halted safely ({he.code}: {err_txt[:140]}) — ZERO paid fallback!")
         else:
-            print(f"[IMAGE GEN] Cloudflare Flux bridge HTTP {he.code}: {err_txt}")
+            print(f"[IMAGE GEN] Cloudflare FLUX.2 Klein bridge HTTP {he.code}: {err_txt}")
     except Exception as e:
-        print(f"[IMAGE GEN] Cloudflare Flux bridge unavailable ({e})")
+        print(f"[IMAGE GEN] Cloudflare FLUX.2 Klein bridge unavailable ({e})")
     return None
 
 
@@ -1034,8 +1059,19 @@ def render_fullscreen_cinema_scene(
     frame_base_zoom = {"closeup": 1.12, "medium": 1.04, "wide": 1.00}.get(framing, 1.04)
     gaze_bias_x = {"left": -int(w * 0.028), "right": int(w * 0.028), "camera": 0}.get(gaze, 0)
     beat_delta = {"steady": 0.015, "slow_push": 0.045, "snap_punch": 0.075}.get(zoom_beat, 0.04)
-    emo_tilt = {"angry": 1.25, "scared": 1.45, "shocked": 1.35, "smug": 0.75}.get(emotion, 1.0)
-    emo_zoom = {"angry": 0.026, "shocked": 0.032, "scared": 0.024, "smug": 0.014}.get(emotion, prof["speech_push"])
+    emotion_v4 = str(dp.get("emotion") or emotion or "curiosity").strip().lower()
+    motion_intensity = float(dp.get("motion_intensity") or 0.85)
+    emo_tilt = {"angry": 1.25, "anger": 1.25, "scared": 1.45, "fear": 1.45, "shocked": 1.35, "surprise": 1.35, "smug": 0.75, "sarcasm": 0.75}.get(emotion_v4, 1.0)
+    emo_zoom = {"angry": 0.026, "anger": 0.026, "shocked": 0.032, "surprise": 0.032, "scared": 0.024, "fear": 0.024, "smug": 0.014, "sarcasm": 0.014}.get(emotion_v4, prof["speech_push"])
+
+    # P2Motion Engine V2 Tier A: Build 28-point feline Delaunay triangulation mesh ONCE per scene!
+    mesh_pts, tri_indices = (None, None)
+    if HAS_P2MOTION_V2:
+        try:
+            mesh_pts, tri_indices = build_feline_delaunay_mesh(bw, bh, lm)
+        except Exception as mesh_err:
+            print(f"[WARN] P2Motion V2 Delaunay mesh build fallback to legacy warp: {mesh_err}")
+            mesh_pts, tri_indices = (None, None)
 
     try:
         for f in range(total_frames):
@@ -1045,10 +1081,27 @@ def render_fullscreen_cinema_scene(
             v_shape = visemes[f]
             blink = compute_blink_amount(t, scene_idx)
 
-            # 1. Apply Rhubarb Viseme lip-sync + SyncToon emotion eyes + guaranteed eyelid blink directly onto DSLR cat!
-            rigged = apply_facial_lipsync_and_blink(
-                base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
-            )
+            # 1. P2Motion V2 (Delaunay mesh + 11-emotion procedural acting + ear/brow/breathing/gaze + feline mouth!)
+            if HAS_P2MOTION_V2 and mesh_pts is not None and tri_indices:
+                rigged = apply_p2motion_v2_frame(
+                    base_over,
+                    lm,
+                    mesh_pts,
+                    tri_indices,
+                    character_id=character_id,
+                    t=t,
+                    mouth_open=vol,
+                    viseme_shape=v_shape,
+                    blink_amt=blink,
+                    emotion=emotion_v4,
+                    gaze_direction=gaze,
+                    is_active_speaker=use_lip_sync,
+                    motion_intensity=motion_intensity,
+                )
+            else:
+                rigged = apply_facial_lipsync_and_blink(
+                    base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
+                )
 
             # 2. Light & fast framing + gaze shift + punchline zoom!
             speech_push = emo_zoom * vol if vol > 0.28 else 0.0
@@ -1155,42 +1208,56 @@ def render_animated_zozo_scene(
     voiceover: str = "",
     bg_prompt_en: str = "",
     director_plan: dict[str, Any] | None = None,
+    episode_id: str = "",
+    meta_out: dict[str, Any] | None = None,
 ) -> Path:
-    """V4.0 AGT-15 Malek Dynamic Cinema Waterfall ($0):
+    """P2Media V4 AGT-15 Malek Dynamic Cinema Waterfall ($0 CPU-first, Apache-2.0):
     - If podcast_locked: STRICTLY locks canonical warm Podcast Studio set!
     - If dynamic_story_world:
-        * Tier 1: Cloudflare Workers AI Flux.2 Dev (input_image_0 canonical cat lock) when Malek requests new character scene image
-        * Tier 2: Dynamic Story Location (Pollinations deduplicated anti-402) + Expression Pose / Canonical Studio Cat + Light & Fast Animation!"""
+        * Primary ($0): Cloudflare Workers AI @cf/black-forest-labs/flux-2-klein-4b (multi-reference input_image_0..3, <=90% free ceiling)
+        * Owner-authorized paid option ONLY when ALLOW_PAID_GEMINI_IMAGE=1: Gemini Image
+        * Safe Canonical Fallback: Expression Pose Bank / Canonical Studio Portraits (ZERO crude GrabCut cutouts!)"""
     dp = director_plan or {}
     is_podcast_locked = str(dp.get("episode_mode") or "") == "podcast_locked" or theme == "zozo_podcast"
     custom_lm = None
     puppet: Path | None = None
     is_flux_generated = False
+    visual_provider = "canonical_portrait"
+    char_ids_manifest = dp.get("character_ids") if isinstance(dp.get("character_ids"), list) and dp.get("character_ids") else [character_id]
 
     # Dynamic Story World ONLY (Podcast episodes strictly keep their canonical fixed studio set!)
     wants_new_char_img = (not is_podcast_locked) and (dp.get("needs_new_character_image", True) is not False)
-    effective_img_prompt = str(dp.get("character_scene_prompt_en") or scene_image_prompt_en or "").strip()
+    effective_img_prompt = str(dp.get("image_prompt") or dp.get("character_scene_prompt_en") or scene_image_prompt_en or "").strip()
     if wants_new_char_img and effective_img_prompt:
         gen_path = out_mp4.with_suffix(".gen.jpg")
-        got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
-        if got and got.exists():
-            puppet = got
-            is_flux_generated = True
-            custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
-        else:
-            # Tier 1B: Cloudflare Flux.2 Dev (input_image_0 canonical cat lock — optimized 3x neurons = ~24-30 free scenes/day!)
-            cf_got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
-            if not (cf_got and cf_got.exists()):
-                # Tier 1C: Optional free HuggingFace FLUX.1-schnell (when HF_TOKEN secret is set)
-                cf_got = generate_scene_image_huggingface(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
-            if cf_got and cf_got.exists():
-                cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
-                if cand_lm.get("match_ok", True):
-                    puppet = cf_got
-                    is_flux_generated = True
-                    custom_lm = cand_lm
-                else:
-                    print(f"[VISION GUARD] Generated scene mismatch for {character_id} — falling back to Dynamic Location + Expression Composite.")
+        # 1) PRIMARY ($0): Cloudflare FLUX.2 Klein 4B (Apache-2.0, multi-reference lock, transactional 90% D1 ceiling)
+        cf_got = generate_scene_image_cloudflare(
+            character_id,
+            theme,
+            effective_img_prompt,
+            gen_path,
+            is_vertical=is_vertical,
+            character_ids=char_ids_manifest,
+            episode_id=episode_id,
+            scene_index=scene_idx,
+        )
+        if cf_got and cf_got.exists():
+            cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
+            if cand_lm.get("match_ok", True):
+                puppet = cf_got
+                is_flux_generated = True
+                visual_provider = "cloudflare_flux2_klein_4b"
+                custom_lm = cand_lm
+            else:
+                print(f"[VISION CRITIC] FLUX.2 Klein identity mismatch for {character_id} — rejecting generated candidate!")
+        elif os.environ.get("ALLOW_PAID_GEMINI_IMAGE", "").strip() == "1":
+            # Explicitly owner-authorized Gemini Image (never called under $0 default!)
+            got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
+            if got and got.exists():
+                puppet = got
+                is_flux_generated = True
+                visual_provider = "gemini_image_owner_authorized"
+                custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
 
     # Tier 2: Expression Pose Bank (studio/characters/expressions/{cid}/{expr}.jpg) OR Canonical Studio Portraits
     if puppet is None:
@@ -1198,9 +1265,11 @@ def render_animated_zozo_scene(
         expr_cand = ROOT / "studio" / "characters" / "expressions" / character_id / f"{expr_name}.jpg" if expr_name and not is_podcast_locked else None
         if expr_cand and expr_cand.exists():
             puppet = expr_cand
+            visual_provider = f"canonical_expression_{expr_name}"
             custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
         else:
             puppet = resolve_puppet_image("zozo_podcast" if is_podcast_locked else theme, character_id)
+            visual_provider = "canonical_podcast_studio" if is_podcast_locked else "canonical_studio_portrait"
             if puppet is not None and puppet.parent.name == "cctv_3am":
                 custom_lm = CCTV_3AM_LANDMARKS.get(character_id, CCTV_3AM_LANDMARKS["zozo"])
             elif puppet is not None and puppet.parent.name == "zozo_podcast":
@@ -1210,6 +1279,12 @@ def render_animated_zozo_scene(
                 shutil.copyfile(puppet, lm_tmp)
                 custom_lm = detect_cat_face_landmarks_vision(lm_tmp, character_id, is_vertical=is_vertical)
                 puppet = lm_tmp
+
+    if isinstance(meta_out, dict):
+        meta_out["scene_image_path"] = str(puppet) if puppet else ""
+        meta_out["visual_provider"] = visual_provider
+        meta_out["motion_engine"] = "p2motion_v2_delaunay_cpu" if HAS_P2MOTION_V2 else "legacy_opencv_warp"
+        meta_out["tier_c_status"] = get_tier_c_status() if HAS_P2MOTION_V2 else {"tier_c_enabled": False}
 
     if puppet is not None:
         return render_fullscreen_cinema_scene(

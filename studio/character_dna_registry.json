@@ -1,0 +1,189 @@
+{
+  "registry_version": "4.0.0",
+  "channel": "@ZozoAndCrew",
+  "policy": {
+    "canonical_references_immutable": true,
+    "auto_promote_generated_frames": false,
+    "canonical_storage_root": "studio/puppets",
+    "episode_asset_storage_root": "studio/out",
+    "identity_drift_guard": "ALWAYS pass canonical references from this registry to FLUX.2 Klein 4B input_image_0..3 — NEVER pass a previously generated episode image as the next reference."
+  },
+  "characters": {
+    "zozo": {
+      "id": "zozo",
+      "name_ar": "زوزو",
+      "name_en": "Zozo",
+      "dna": {
+        "fur_colors": ["black", "warm_ginger_orange", "pure_white"],
+        "fur_pattern": "Calico tricolor shorthair: distinct black patch covering left eye and left ear, orange-tabby right cheek and right ear, clean white muzzle, chin, and chest",
+        "eye_color": "bright_yellow_green",
+        "nose_shape": "small_pink_with_dark_nostril_edges",
+        "ear_shape": "upright_pointed_shorthair_asymmetric_color",
+        "body_proportions": "slender_expressive_adult_female_cat",
+        "personality_ar": "شرسة وعصبية وزعيمة البيت ظاهرياً لكن جواها حنية ودلع بتحاول تداريهم بالزعيق",
+        "speaking_style_ar": "عامية مصرية قاهرية سريعة وحادة ومقاطعة مع لمسة حنية مفاجئة",
+        "typical_expressions": ["angry", "suspicion", "sarcasm", "surprise", "listening"]
+      },
+      "voice_identity": {
+        "gemini_locked_voice": "Aoede",
+        "voicetut_locked_speaker": "Mariam",
+        "base_speed": 1.08
+      },
+      "motion_profile": {
+        "head_nod_gain": 1.15,
+        "ear_twitch_sensitivity": 1.35,
+        "blink_period_sec": 2.9,
+        "breathing_hz": 0.42,
+        "jaw_energy_scale": 1.10
+      },
+      "canonical_references": {
+        "approved_front": "studio/puppets/cctv_3am/zozo.jpg",
+        "approved_podcast": "studio/puppets/zozo_podcast/zozo.jpg",
+        "approved_profile_portrait": "studio/characters/zozo.jpg",
+        "multi_angle_bank": {
+          "front": "studio/puppets/cctv_3am/zozo.jpg",
+          "left_three_quarter": null,
+          "right_three_quarter": null,
+          "side": null,
+          "full_body": null
+        }
+      },
+      "calibrated_identity_signature": {
+        "expected_dominant_hue_bands": ["black", "orange", "white"],
+        "min_embedding_cosine": 0.52
+      }
+    },
+    "sambo": {
+      "id": "sambo",
+      "name_ar": "سمبو",
+      "name_en": "Sambo",
+      "dna": {
+        "fur_colors": ["solid_jet_black"],
+        "fur_pattern": "Chubby chunky solid jet-black shorthair coat with sleek sheen and zero white patches",
+        "eye_color": "wide_bright_yellow_green",
+        "nose_shape": "black_leather_nose",
+        "ear_shape": "medium_upright_black_ears",
+        "body_proportions": "chubby_round_cheeks_stocky_male_cat",
+        "personality_ar": "متختخ على الفاضي وجبان وقلبه ضعيف بس دايماً بيدخل في سبوبات ومصايب الأكل",
+        "speaking_style_ar": "عامية مصرية شبابية متوترة أو متحمسة للسبوبة مع انكسار كوميدي",
+        "typical_expressions": ["fear", "surprise", "embarrassment", "happiness", "curiosity"]
+      },
+      "voice_identity": {
+        "gemini_locked_voice": "Puck",
+        "voicetut_locked_speaker": "Yehia",
+        "base_speed": 1.10
+      },
+      "motion_profile": {
+        "head_nod_gain": 1.25,
+        "ear_twitch_sensitivity": 1.50,
+        "blink_period_sec": 2.4,
+        "breathing_hz": 0.52,
+        "jaw_energy_scale": 1.20
+      },
+      "canonical_references": {
+        "approved_front": "studio/puppets/cctv_3am/sambo.jpg",
+        "approved_podcast": "studio/puppets/zozo_podcast/sambo.jpg",
+        "approved_profile_portrait": "studio/characters/sambo.jpg",
+        "multi_angle_bank": {
+          "front": "studio/puppets/cctv_3am/sambo.jpg",
+          "left_three_quarter": null,
+          "right_three_quarter": null,
+          "side": null,
+          "full_body": null
+        }
+      },
+      "calibrated_identity_signature": {
+        "expected_dominant_hue_bands": ["black"],
+        "min_embedding_cosine": 0.52
+      }
+    },
+    "bondoq": {
+      "id": "bondoq",
+      "name_ar": "بندق",
+      "name_en": "Bondoq",
+      "dna": {
+        "fur_colors": ["ginger_orange_tabby", "pure_white"],
+        "fur_pattern": "Ginger-orange and white bicolor tabby: warm orange striped forehead and ears, clean inverted-V white blaze across nose bridge, white muzzle and full white chest",
+        "eye_color": "amber_green",
+        "nose_shape": "soft_pink_nose",
+        "ear_shape": "tall_orange_striped_ears",
+        "body_proportions": "sturdy_broad_chest_male_cat",
+        "personality_ar": "عامل فيها جامد وزعيم في الأول، بس أول ما الدنيا تسخن يقلب ضعيف ويجري يستخبى",
+        "speaking_style_ar": "يبدأ بصوت ذكوري تقيل واثق وفجأة يتهز ويدافع عن نفسه بخوف مضحك",
+        "typical_expressions": ["anger", "fear", "comedic_anticipation", "embarrassment", "surprise"]
+      },
+      "voice_identity": {
+        "gemini_locked_voice": "Charon",
+        "voicetut_locked_speaker": "Tareq",
+        "base_speed": 1.05
+      },
+      "motion_profile": {
+        "head_nod_gain": 1.05,
+        "ear_twitch_sensitivity": 1.20,
+        "blink_period_sec": 3.2,
+        "breathing_hz": 0.38,
+        "jaw_energy_scale": 1.15
+      },
+      "canonical_references": {
+        "approved_front": "studio/puppets/cctv_3am/bondoq.jpg",
+        "approved_podcast": "studio/puppets/zozo_podcast/bondoq.jpg",
+        "approved_profile_portrait": "studio/characters/bondoq.jpg",
+        "multi_angle_bank": {
+          "front": "studio/puppets/cctv_3am/bondoq.jpg",
+          "left_three_quarter": null,
+          "right_three_quarter": null,
+          "side": null,
+          "full_body": null
+        }
+      },
+      "calibrated_identity_signature": {
+        "expected_dominant_hue_bands": ["orange", "white"],
+        "min_embedding_cosine": 0.52
+      }
+    },
+    "tota": {
+      "id": "tota",
+      "name_ar": "توتة",
+      "name_en": "Tota",
+      "dna": {
+        "fur_colors": ["cream_beige", "dark_chocolate_seal_point"],
+        "fur_pattern": "Chic seal-point Siamese: creamy beige silky coat, dark chocolate-brown facial mask and dark brown pointed ears",
+        "eye_color": "piercing_icy_blue",
+        "nose_shape": "sleek_dark_brown_nose",
+        "ear_shape": "large_sleek_siamese_pointed_ears",
+        "body_proportions": "slim_aristocratic_female_siamese",
+        "personality_ar": "ديفا راقية وشيك بتاعة البرستيج وتقرف بشياكة من فوضى البيت وتعلّق بسخرية ناعمة",
+        "speaking_style_ar": "صوت بنت مصرية شيك مستغربة ومشمئزة بسخرية راقية",
+        "typical_expressions": ["sarcasm", "boredom", "suspicion", "surprise", "listening"]
+      },
+      "voice_identity": {
+        "gemini_locked_voice": "Leda",
+        "voicetut_locked_speaker": "Yasmin",
+        "base_speed": 1.02
+      },
+      "motion_profile": {
+        "head_nod_gain": 0.85,
+        "ear_twitch_sensitivity": 0.90,
+        "blink_period_sec": 3.6,
+        "breathing_hz": 0.34,
+        "jaw_energy_scale": 1.02
+      },
+      "canonical_references": {
+        "approved_front": "studio/puppets/cctv_3am/tota.jpg",
+        "approved_podcast": "studio/puppets/zozo_podcast/tota.jpg",
+        "approved_profile_portrait": "studio/characters/tota.jpg",
+        "multi_angle_bank": {
+          "front": "studio/puppets/cctv_3am/tota.jpg",
+          "left_three_quarter": null,
+          "right_three_quarter": null,
+          "side": null,
+          "full_body": null
+        }
+      },
+      "calibrated_identity_signature": {
+        "expected_dominant_hue_bands": ["cream", "brown"],
+        "min_embedding_cosine": 0.52
+      }
+    }
+  }
+}

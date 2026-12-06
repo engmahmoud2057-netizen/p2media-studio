@@ -1,0 +1,198 @@
+{
+  "manifest_version": "4.1.0",
+  "verified_at_utc": "2026-12-06T15:18:00Z",
+  "infrastructure_correction": "GitHub Actions ubuntu-latest CPU ONLY + Cloudflare Workers AI + Gemini/Groq + D1 + $0 budget. Zero CUDA, zero Apple Silicon, zero self-hosted runners, zero paid servers, zero remote GPU production dependencies.",
+  "policy": "Zero restricted/non-commercial weights in commercial production; zero blind third-party installs.",
+  "dependencies": [
+    {
+      "name": "@cf/black-forest-labs/flux-2-klein-4b",
+      "repo": "https://github.com/black-forest-labs/flux2",
+      "docs": "https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/",
+      "role": "Primary full-scene multi-reference image generation (up to 4 input_image_0..3)",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0 (Cloudflare Partner Managed API)",
+      "commercial_use": true,
+      "os_hardware": "Cloudflare Workers AI Serverless (0 local GPU required)",
+      "pricing_verified": {
+        "input_512_tile_neurons": 5.37,
+        "output_512_tile_neurons": 26.05,
+        "steps": "fixed_4_distilled_non_overridable"
+      },
+      "enabled_in_production": true
+    },
+    {
+      "name": "@cf/black-forest-labs/flux-2-dev",
+      "repo": "https://github.com/black-forest-labs/flux2",
+      "role": "Optional secondary fallback (gated by budget & terms)",
+      "code_license": "Apache-2.0",
+      "weight_license": "FLUX.2-dev Non-Commercial / Partner Managed API Terms",
+      "commercial_use": "partner_terms_required",
+      "os_hardware": "Cloudflare Workers AI Serverless",
+      "enabled_in_production": false,
+      "disable_reason": "Higher neuron cost (~10x) & non-commercial base weight terms; keep disabled unless explicitly authorized."
+    },
+    {
+      "name": "open-noodle/pet-recognition-small",
+      "repo": "https://huggingface.co/open-noodle/pet-recognition-small",
+      "pinned_sha": "9dd4c915be29a81b116b3e30eb996c59d0e7ede0",
+      "role": "Character identity verification (DINOv2 pet re-identification ONNX, 89MB)",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "Linux/macOS/Windows CPU via onnxruntime",
+      "enabled_in_production": true
+    },
+    {
+      "name": "microsoft/onnxruntime",
+      "repo": "https://github.com/microsoft/onnxruntime",
+      "role": "CPU ONNX inference runtime for pet-recognition-small",
+      "code_license": "MIT",
+      "weight_license": "N/A",
+      "commercial_use": true,
+      "os_hardware": "CPU (x64, arm64)",
+      "enabled_in_production": true
+    },
+    {
+      "name": "opencv/opencv",
+      "repo": "https://github.com/opencv/opencv",
+      "role": "P2Motion V2 Tier A Delaunay triangular mesh warping & image processing",
+      "code_license": "Apache-2.0",
+      "weight_license": "N/A",
+      "commercial_use": true,
+      "os_hardware": "CPU (Linux/macOS/Windows)",
+      "enabled_in_production": true
+    },
+    {
+      "name": "DanielSWolf/rhubarb-lip-sync",
+      "repo": "https://github.com/DanielSWolf/rhubarb-lip-sync",
+      "pinned_release": "v1.14.0",
+      "role": "Phonetic viseme extraction (--recognizer phonetic for Arabic WAV)",
+      "code_license": "MIT",
+      "weight_license": "MIT/BSD (PocketSphinx acoustic data)",
+      "commercial_use": true,
+      "os_hardware": "Linux x64 CPU",
+      "enabled_in_production": true
+    },
+    {
+      "name": "SYSTRAN/faster-whisper",
+      "repo": "https://github.com/SYSTRAN/faster-whisper",
+      "role": "Word-level Arabic speech alignment for karaoke captions & Audio Gate",
+      "code_license": "MIT",
+      "weight_license": "MIT (OpenAI Whisper weights via CTranslate2)",
+      "commercial_use": true,
+      "os_hardware": "CPU int8 (Linux/macOS)",
+      "enabled_in_production": true
+    },
+    {
+      "name": "MohammedAly22/VoiceTut-TTS-GGUF",
+      "repo": "https://huggingface.co/mohammedaly22/VoiceTut-TTS-GGUF",
+      "role": "Unlimited $0 Egyptian Arabic (arz) acting TTS fallback via audio.cpp v0.9.7",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "Linux x64 CPU / macOS arm64 Metal",
+      "enabled_in_production": true
+    },
+    {
+      "name": "FFmpeg/FFmpeg",
+      "repo": "https://github.com/FFmpeg/FFmpeg",
+      "role": "Cinematic editing, audio ducking, loudnorm & 1080x1920@30fps export",
+      "code_license": "LGPL/GPL (system binary invocation)",
+      "weight_license": "N/A",
+      "commercial_use": true,
+      "os_hardware": "CPU",
+      "enabled_in_production": true
+    },
+    {
+      "name": "hugocornellier/cat-face-landmarks-training (CatFLW)",
+      "repo": "https://github.com/hugocornellier/cat-face-landmarks-training",
+      "role": "Cat facial landmark research",
+      "code_license": "MIT",
+      "weight_license": "RESTRICTED (CatFLW dataset non-commercial academic restriction)",
+      "commercial_use": false,
+      "os_hardware": "CPU/GPU",
+      "enabled_in_production": false,
+      "disable_reason": "LICENSE_BLOCKED: CatFLW dataset weights restricted from commercial production; replaced with calibrated anatomical anchors."
+    },
+    {
+      "name": "KlingAIResearch/LivePortrait",
+      "repo": "https://github.com/KlingAIResearch/LivePortrait",
+      "role": "Tier C experimental animal portrait video generation",
+      "code_license": "MIT/Custom (NOASSERTION)",
+      "weight_license": "RESTRICTED (X-Pose / Animal weights non-commercial restriction)",
+      "commercial_use": false,
+      "os_hardware": "NVIDIA CUDA GPU (incompatible with GitHub CPU runner)",
+      "enabled_in_production": false,
+      "disable_reason": "LICENSE_BLOCKED & HARDWARE_BLOCKED on GitHub Actions CPU."
+    },
+    {
+      "name": "jdh-algo/JoyVASA",
+      "repo": "https://github.com/jdh-algo/JoyVASA",
+      "role": "Tier C experimental audio-driven portrait video",
+      "code_license": "MIT",
+      "weight_license": "Depends on LivePortrait renderer & restricted weights",
+      "commercial_use": false,
+      "os_hardware": "NVIDIA CUDA GPU (incompatible with GitHub CPU runner)",
+      "enabled_in_production": false,
+      "disable_reason": "TRANSITIVE_LICENSE_BLOCKED & HARDWARE_BLOCKED on GitHub Actions CPU."
+    },
+    {
+      "name": "Lightricks/LTX-2 & Blaizzy/mlx-video & mflux-community/mflux",
+      "repo": "https://github.com/Lightricks/LTX-2",
+      "role": "Tier C local GPU / Apple Silicon video & image generation",
+      "code_license": "Apache-2.0 / MIT",
+      "weight_license": "LTX Community / MLX",
+      "commercial_use": true,
+      "os_hardware": "Requires NVIDIA 24GB+ GPU or Apple Silicon unified memory (not present on GitHub ubuntu-latest CPU)",
+      "enabled_in_production": false,
+      "disable_reason": "HARDWARE_BLOCKED on GitHub-hosted CPU runners; REMOVED from mandatory production per V4 Infrastructure Correction."
+    },
+    {
+      "name": "scipy/scipy",
+      "repo": "https://github.com/scipy/scipy",
+      "role": "Signal smoothing & motion curve interpolation on CPU",
+      "code_license": "BSD-3-Clause",
+      "weight_license": "N/A",
+      "commercial_use": true,
+      "os_hardware": "GitHub Actions ubuntu-latest CPU",
+      "enabled_in_production": true
+    },
+    {
+      "name": "xinntao/Real-ESRGAN",
+      "repo": "https://github.com/xinntao/Real-ESRGAN",
+      "role": "Optional upscaler (DISABLED on CPU — Lanczos + FFmpeg CAS is ~100x faster on ubuntu-latest 2-4 core CPU)",
+      "code_license": "BSD-3-Clause",
+      "weight_license": "BSD-3-Clause",
+      "commercial_use": true,
+      "os_hardware": "CPU very slow (15-40s per frame on 2-core CPU -> 100+ minutes for 1 Short); GPU required for practical runtime",
+      "enabled_in_production": false,
+      "disable_reason": "CPU_BENCHMARK_REJECTED: Exceeds 25-minute GitHub Actions job timeout for 750 frames at 1080x1920."
+    },
+    {
+      "name": "Wan-Video/Wan2.2 (Wan2.2-TI2V-5B / Wan2.2-I2V-A14B)",
+      "repo": "https://github.com/Wan-Video/Wan2.2",
+      "pinned_sha": "1ea34ff48f87168174e12956e200b1d908b1c5ff",
+      "hf_weights_sha": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e",
+      "role": "Researched remote GPU candidate (NOT a production dependency)",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "Requires 24GB+ NVIDIA GPU (L4/A10G/A100)",
+      "enabled_in_production": false,
+      "disable_reason": "REMOTE_GPU_DISABLED: Modal Starter requires Stripe credit card on file & unverified spending cap; kept strictly disabled under $0 policy."
+    },
+    {
+      "name": "Lightricks/LTX-Video",
+      "repo": "https://github.com/Lightricks/LTX-Video",
+      "pinned_sha": "50f0aef1297574a4b29acbdb874e3a363a6d5f2e",
+      "hf_weights_sha": "8984fa25007f376c1a299016d0957a37a2f797bb",
+      "role": "Researched remote GPU candidate (NOT a production dependency)",
+      "code_license": "Apache-2.0",
+      "weight_license": "LTXV Open Weights License 0.X / Open RAIL-M",
+      "commercial_use": "custom_open_weights_terms",
+      "os_hardware": "Requires NVIDIA GPU",
+      "enabled_in_production": false,
+      "disable_reason": "REMOTE_GPU_DISABLED under V4 Infrastructure Correction ($0 GitHub Actions ubuntu-latest CPU)."
+    }
+  ]
+}

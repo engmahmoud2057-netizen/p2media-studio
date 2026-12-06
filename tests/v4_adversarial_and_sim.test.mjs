@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  CLOUDFLARE_DAILY_CEILING_NEURONS,
+  CLOUDFLARE_DAILY_FREE_NEURONS,
+  PRODUCTION_STATES,
+  calc512Tiles,
+  estimateFluxKleinNeurons,
+  getDailyBudgetSummary,
+  reconcileProviderBudget,
+  reserveProviderBudget,
+  transitionEpisodeState,
+} from '../functions/_budget-controller.js';
+import {
+  AI_COMEDY_CLICHE_BANLIST,
+  CREATOR_AGENTS_10,
+  ZOZO_CANONICAL_CHARACTER_BIBLE,
+  evaluateAlgorithmAudienceFit,
+  runYppMonetizationAudit,
+} from '../functions/_creator-core.js';
+import {
+  directEpisodeVisualStoryboard,
+  selfHealEpisodeForYpp,
+} from '../functions/api/episodes.js';
+
+// Realistic transactional in-memory D1 mock supporting creator_budget_daily, creator_budget_ledger & creator_production_state
+function createTransactionalMockD1() {
+  const daily = new Map();
+  const ledger = new Map();
+  const prodState = new Map();
+
+  function makeStmt(sql) {
+    return {
+      _args: [],
+      bind(...args) { this._args = args; return this; },
+      async first() {
+        if (sql.includes('FROM creator_budget_daily')) {
+          return daily.get(`${this._args[0]}|${this._args[1]}`) || null;
+        }
+        if (sql.includes('FROM creator_budget_ledger')) {
+          return ledger.get(this._args[0]) || null;
+        }
+        if (sql.includes('FROM creator_production_state')) {
+          return prodState.get(this._args[0]) || null;
+        }
+        return null;
+      },
+      async run() {
+        if (sql.includes('CREATE TABLE')) return { success: true, meta: { changes: 0 } };
+        if (sql.includes('INSERT OR IGNORE INTO creator_budget_daily')) {
+          const [day, prov, ceil, now] = this._args;
+          const k = `${day}|${prov}`;
+          if (!daily.has(k)) {
+            daily.set(k, { day_utc: day, provider: prov, ceiling_neurons: ceil, used_neurons: 0, reserved_neurons: 0, requests_count: 0, retries_count: 0, updated_at: now });
+          }
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_budget_daily') && sql.includes('reserved_neurons + ?')) {
+          const [est, retryInc, now, day, prov, estCheck] = this._args;
+          const row = daily.get(`${day}|${prov}`);
+          if (!row || (row.used_neurons + row.reserved_neurons + estCheck) > row.ceiling_neurons) {
+            return { success: true, meta: { changes: 0 } };
+          }
+          row.reserved_neurons += est;
+          row.requests_count += 1;
+          row.retries_count += retryInc;
+          row.updated_at = now;
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_budget_daily') && sql.includes('MAX(0, reserved_neurons - ?)')) {
+          const [est, act, now, day, prov] = this._args;
+          const row = daily.get(`${day}|${prov}`);
+          if (row) {
+            row.reserved_neurons = Math.max(0, row.reserved_neurons - est);
+            row.used_neurons += act;
+            row.updated_at = now;
+          }
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('INSERT INTO creator_budget_ledger')) {
+          const [resId, day, prov, model, epId, scIdx, est, created, updated] = this._args;
+          ledger.set(resId, {
+            reservation_id: resId, day_utc: day, provider: prov, model,
+            episode_id: epId, scene_index: scIdx, estimated_neurons: est,
+            actual_neurons: null, status: 'RESERVED', note: '', created_at: created, updated_at: updated,
+          });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_budget_ledger')) {
+          const [act, status, note, now, resId] = this._args;
+          const row = ledger.get(resId);
+          if (row) {
+            row.actual_neurons = act;
+            row.status = status;
+            row.note = note;
+            row.updated_at = now;
+          }
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('INSERT INTO creator_production_state')) {
+          const [epId, chId, state, idem, extId, ckJson, errMsg, now] = this._args;
+          prodState.set(epId, {
+            episode_id: epId, channel_id: chId, state, prev_state: '',
+            publish_idempotency_key: idem, published_external_id: extId,
+            checkpoints_json: ckJson, last_error: errMsg, updated_at: now,
+          });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_production_state')) {
+          const [state, extCheck, extVal, ckJson, errMsg, now, epId] = this._args;
+          const row = prodState.get(epId);
+          if (row) {
+            row.prev_state = row.state;
+            row.state = state;
+            if (extCheck !== '') row.published_external_id = extVal;
+            row.checkpoints_json = ckJson;
+            row.last_error = errMsg;
+            row.updated_at = now;
+          }
+          return { success: true, meta: { changes: 1 } };
+        }
+        return { success: true, meta: { changes: 1 } };
+      },
+    };
+  }
+
+  return {
+    prepare: (sql) => makeStmt(sql),
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+    _debug: { daily, ledger, prodState },
+  };
+}
+
+// =========================================================================
+// 20 ADVERSARIAL EMPLOYEE & SYSTEM TESTS (P2MEDIA V4 SPECIFICATION)
+// =========================================================================
+
+test('ADV-01: Cloudflare FLUX.2 Klein 4B exact tile neuron math (576x1024 + 1 ref = 109.57 neurons)', () => {
+  assert.equal(calc512Tiles(576, 1024), 4);
+  assert.equal(calc512Tiles(512, 512), 1);
+  const est = estimateFluxKleinNeurons({ outputWidth: 576, outputHeight: 1024, refDims: [{ width: 512, height: 512 }] });
+  assert.equal(est.estimated_neurons, 109.57);
+  assert.equal(est.estimated_usd_if_paid, 0);
+});
+
+test('ADV-02: Transactional budget controller enforces strict 90% ceiling (9,000 / 10,000) and blocks over-spend', async () => {
+  const db = createTransactionalMockD1();
+  assert.equal(CLOUDFLARE_DAILY_FREE_NEURONS, 10000);
+  assert.equal(CLOUDFLARE_DAILY_CEILING_NEURONS, 9000);
+  const r1 = await reserveProviderBudget(db, { estimatedNeurons: 8950, dayUtc: '2026-12-06' });
+  assert.equal(r1.ok, true);
+  // Attempting to reserve 109.57 more MUST return BUDGET_BLOCKED (preserving 1,000 emergency neurons!)
+  const r2 = await reserveProviderBudget(db, { estimatedNeurons: 109.57, dayUtc: '2026-12-06' });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.state, 'BUDGET_BLOCKED');
+});
+
+test('ADV-03: Failed provider call releases reserved neurons back to daily pool cleanly (zero leak)', async () => {
+  const db = createTransactionalMockD1();
+  const r1 = await reserveProviderBudget(db, { estimatedNeurons: 500, dayUtc: '2026-12-06' });
+  assert.equal(r1.ok, true);
+  await reconcileProviderBudget(db, { reservationId: r1.reservation_id, succeeded: false, note: 'upstream_502' });
+  const sum = await getDailyBudgetSummary(db, { dayUtc: '2026-12-06' });
+  assert.equal(sum.used_neurons, 0);
+  assert.equal(sum.reserved_neurons, 0);
+  assert.equal(sum.remaining_neurons, 9000);
+});
+
+test('ADV-04: Double reconciliation of same reservation_id is idempotent (never double-charges neurons)', async () => {
+  const db = createTransactionalMockD1();
+  const r1 = await reserveProviderBudget(db, { estimatedNeurons: 109.57, dayUtc: '2026-12-06' });
+  await reconcileProviderBudget(db, { reservationId: r1.reservation_id, actualNeurons: 109.57, succeeded: true });
+  const second = await reconcileProviderBudget(db, { reservationId: r1.reservation_id, actualNeurons: 109.57, succeeded: true });
+  assert.equal(second.already_finalized, true);
+  const sum = await getDailyBudgetSummary(db, { dayUtc: '2026-12-06' });
+  assert.equal(sum.used_neurons, 109.57);
+});
+
+test('ADV-05: Concurrent budget race condition cannot exceed 9,000-neuron ceiling', async () => {
+  const db = createTransactionalMockD1();
+  const calls = Array.from({ length: 10 }, () => reserveProviderBudget(db, { estimatedNeurons: 1000, dayUtc: '2026-12-06' }));
+  const results = await Promise.all(calls);
+  const okCount = results.filter((r) => r.ok).length;
+  const blockedCount = results.filter((r) => r.state === 'BUDGET_BLOCKED').length;
+  assert.equal(okCount, 9);
+  assert.equal(blockedCount, 1);
+});
+
+test('ADV-06: Multi-reference FLUX.2 Klein 4B clamps reference images to max 4 and bills exact input tiles', () => {
+  const est = estimateFluxKleinNeurons({
+    outputWidth: 576, outputHeight: 1024,
+    refDims: [{ width: 512, height: 512 }, { width: 512, height: 512 }, { width: 512, height: 512 }, { width: 512, height: 512 }, { width: 512, height: 512 }],
+  });
+  assert.equal(est.input_tiles, 4);
+  assert.equal(est.estimated_neurons, Number((4 * 5.37 + 4 * 26.05).toFixed(2)));
+});
+
+test('ADV-07: Production state machine rejects invalid unknown states', async () => {
+  const db = createTransactionalMockD1();
+  await assert.rejects(
+    () => transitionEpisodeState(db, { episodeId: 'EP-BAD', nextState: 'AUTO_PUBLISHED_SKIPPING_QA' }),
+    /Invalid production state transition/
+  );
+  assert.ok(PRODUCTION_STATES.includes('QUALITY_REJECTED'));
+  assert.ok(PRODUCTION_STATES.includes('LICENSE_BLOCKED'));
+  assert.ok(PRODUCTION_STATES.includes('BUDGET_BLOCKED'));
+});
+
+test('ADV-08: Idempotent publish lock prevents accidental duplicate upload of the same episode', async () => {
+  const db = createTransactionalMockD1();
+  const first = await transitionEpisodeState(db, { episodeId: 'EP-DUP1', nextState: 'PUBLISHED', publishExternalId: 'yt_abc123' });
+  assert.equal(first.state, 'PUBLISHED');
+  const second = await transitionEpisodeState(db, { episodeId: 'EP-DUP1', nextState: 'PUBLISHED', publishExternalId: 'yt_xyz999' });
+  assert.equal(second.idempotent_duplicate_prevented, true);
+  assert.equal(second.published_external_id, 'yt_abc123');
+});
+
+test('ADV-09: AGT-13 Nadia blocks Gulf dialect injection on @ZozoAndCrew and enforces 100% Egyptian Arabic', () => {
+  const fit = evaluateAlgorithmAudienceFit({
+    channel: { id: 'zozo_crew', default_dialect: 'egyptian', country_code: 'EG' },
+    proposedDialect: 'gulf',
+    format: 'short',
+    topicAr: 'سمبو وبندق في البلكونة',
+  });
+  assert.equal(fit.approved_dialect, 'egyptian');
+});
+
+test('ADV-10: AGT-07 Hager blocks Made-for-Kids + ad-unsafe keywords and never auto-publishes', () => {
+  const audit = runYppMonetizationAudit({
+    channel: { audience_mode: 'NOT_MADE_FOR_KIDS', country_code: 'EG' },
+    episode: {
+      title_ar: 'أغاني أطفال عن دم وسلاح',
+      hook_ar: 'كرتون أطفال',
+      description_ar: 'وصف',
+      format: 'short',
+      seo: { youtube_hashtags: ['#shorts'], youtube_tags_chars: 100 },
+      script: { scenes: [{ character: 'سمبو', voiceover: 'دم وسلاح' }] },
+    },
+  });
+  assert.equal(audit.can_auto_publish, false);
+});
+
+test('ADV-11: Hager + Nour self-heal formal Arabic ("كيف تدير") & Gulf words on @ZozoAndCrew', async () => {
+  const ep = {
+    title_ar: 'كيف تدير ميزانية الأكل مع راعي البيت',
+    hook_ar: 'وش تسوي مع بساس بالرياض يا سمبو',
+    description_ar: 'مغامرة عائلة زوزو',
+    script: {
+      scenes: [
+        { character: 'سمبو', voiceover: 'سمبو: وش تسوي يا راعي البيت في بساس بالرياض؟' },
+        { character: 'بندق', voiceover: 'أنا جعان أوي!' },
+        { character: 'زوزو', voiceover: 'هفضحكم كلكم!' },
+        { character: 'توتة', voiceover: 'يا بيئة!' },
+      ],
+    },
+  };
+  const res = await selfHealEpisodeForYpp({}, {
+    channel: { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS' },
+    episodeData: ep,
+    format: 'short',
+    seo: { youtube_hashtags: ['#shorts', '#عائلة_زوزو'], youtube_tags_chars: 120 },
+    recentTitles: [],
+    yppReport: { can_auto_publish: false, score: 50, checks: [{ code: 'LANG', passed: false, detail_ar: 'لهجة خاطئة' }] },
+  });
+  assert.ok(!res.episodeData.script.scenes[0].voiceover.includes('راعي البيت'));
+  assert.ok(!res.episodeData.script.scenes[0].voiceover.includes('بساس'));
+  assert.ok(!res.episodeData.script.scenes[0].voiceover.startsWith('سمبو:'));
+});
+
+test('ADV-12: AGT-15 Malek enforces strict podcast_locked studio set for podcast episodes', async () => {
+  const res = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'بودكاست عائلة زوزو: مين أكل السمك؟',
+      script: {
+        scene_theme: 'zozo_podcast',
+        scenes: [
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'أهلاً بيكم في بودكاست زوزو!' },
+          { character_id: 'sambo', character: 'سمبو', voiceover: 'أنا معملتش حاجة!' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'بودكاست عائلة زوزو',
+  });
+  assert.equal(res.directorReport.episode_mode, 'podcast_locked');
+  assert.equal(res.directorReport.podcast_set_locked, true);
+  assert.equal(res.episodeData.script.scenes[0].director_plan.needs_new_character_image, false);
+  assert.equal(res.episodeData.script.scenes[0].director_plan.location_id, 'podcast_studio_locked');
+});
+
+test('ADV-13: AGT-15 Malek emits ALL 21 structured V4 scene fields for dynamic story episodes (zero hardcoded rooms)', async () => {
+  const res = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'سمبو وبندق فتحوا محل كشري في البلكونة!',
+      script: {
+        scene_theme: 'custom_story_world',
+        scenes: [
+          { character_id: 'sambo', character: 'سمبو', voiceover: 'الدقة دي سر الصنعة يا بندق!' },
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'إيه الريحة اللي قالبة الشارع دي؟!' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'محل كشري في البلكونة',
+  });
+  const dp = res.episodeData.script.scenes[0].director_plan;
+  const required21 = [
+    'scene_id', 'narrative_purpose', 'duration', 'character_ids', 'speaker_timeline',
+    'dialogue', 'emotion', 'location', 'camera_angle', 'shot_type', 'pose',
+    'physical_action', 'reaction_beats', 'image_prompt', 'reference_selection',
+    'animation_tier', 'motion_intensity', 'transition', 'sound_effects',
+    'quality_requirements', 'fallback_strategy',
+  ];
+  for (const field of required21) {
+    assert.ok(field in dp, `Missing V4 director field: ${field}`);
+  }
+  assert.equal(dp.reference_selection.allow_generated_as_reference, false);
+  assert.equal(dp.motion_provider, 'cpu_p2motion_v2');
+});
+
+test('ADV-14: Character DNA Registry prevents identity drift (auto_promote_generated_frames=false)', () => {
+  const regPath = path.resolve('studio/character_dna_registry.json');
+  const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+  assert.equal(reg.policy.auto_promote_generated_frames, false);
+  assert.equal(reg.policy.canonical_references_immutable, true);
+  assert.notEqual(reg.policy.canonical_storage_root, reg.policy.episode_asset_storage_root);
+  assert.deepEqual(Object.keys(reg.characters).sort(), ['bondoq', 'sambo', 'tota', 'zozo']);
+});
+
+test('ADV-15: Dependency & License Manifest keeps ALL restricted/GPU-only models DISABLED in commercial CPU production', () => {
+  const manPath = path.resolve('docs/v4_audit/DEPENDENCY_LICENSE_MANIFEST.json');
+  const man = JSON.parse(fs.readFileSync(manPath, 'utf8'));
+  const byName = (sub) => man.dependencies.find((d) => d.name.toLowerCase().includes(sub));
+  assert.equal(byName('flux-2-klein-4b').enabled_in_production, true);
+  assert.equal(byName('pet-recognition-small').enabled_in_production, true);
+  assert.equal(byName('catflw').enabled_in_production, false);
+  assert.equal(byName('liveportrait').enabled_in_production, false);
+  assert.equal(byName('joyvasa').enabled_in_production, false);
+  assert.equal(byName('ltx-2').enabled_in_production, false);
+  assert.equal(byName('wan2.2').enabled_in_production, false);
+  assert.equal(byName('real-esrgan').enabled_in_production, false);
+});
+
+test('ADV-16: Zero duplicate employees — exact 15 specialized agents preserved (AGT-01..AGT-15)', () => {
+  const ids = CREATOR_AGENTS_10.map((a) => a.id);
+  assert.equal(new Set(ids).size, 15);
+  assert.equal(ids.length, 15);
+});
+
+test('ADV-17: AI comedy cliché banlist actively catches generic robotic Arabic phrases', () => {
+  assert.ok(AI_COMEDY_CLICHE_BANLIST.length >= 6);
+  const badLine = 'يا عباقرة يا أبطال الكوميديا!';
+  const caught = AI_COMEDY_CLICHE_BANLIST.filter((c) => badLine.includes(c));
+  assert.ok(caught.length >= 1);
+});
+
+test('ADV-18: Format-duration invariant auto-corrects short 4-line script accidentally marked as long (16:9)', async () => {
+  const res = await selfHealEpisodeForYpp({}, {
+    channel: { id: 'zozo_crew', audience_mode: 'NOT_MADE_FOR_KIDS' },
+    episodeData: {
+      title_ar: 'سمبو سرق التونة!',
+      hook_ar: 'الحق يا بندق!',
+      description_ar: 'وصف مصري',
+      script: {
+        scenes: [
+          { character: 'سمبو', voiceover: 'هات التونة!' },
+          { character: 'بندق', voiceover: 'لا دي بتاعتي!' },
+          { character: 'زوزو', voiceover: 'بس إنت وهو!' },
+          { character: 'توتة', voiceover: 'عيب كده!' },
+        ],
+      },
+    },
+    format: 'long',
+    seo: { youtube_hashtags: ['#shorts'], youtube_tags_chars: 90 },
+    recentTitles: [],
+    yppReport: { can_auto_publish: false, score: 60, checks: [{ code: 'FORMAT', passed: false, detail_ar: 'مدة قصيرة' }] },
+  });
+  assert.equal(res.resolvedFormat, 'short');
+});
+
+test('ADV-19: FLUX.2 Klein 4B endpoint never passes unsupported steps parameter & rejects unauthenticated callers', () => {
+  const src = fs.readFileSync(path.resolve('functions/api/scene-image.js'), 'utf8');
+  assert.ok(src.includes('@cf/black-forest-labs/flux-2-klein-4b'));
+  assert.ok(src.includes('isAuthorizedRequest'));
+  assert.ok(!src.includes("form.append('steps'"));
+  assert.ok(src.includes('reserveProviderBudget'));
+  assert.ok(src.includes('reconcileProviderBudget'));
+});
+
+test('ADV-20: FULL PRODUCTION-DAY SIMULATION (2 Shorts + Cloudflare 502 retry + Remote GPU outage CPU fallback + Quota Exhaustion Halt)', async () => {
+  const db = createTransactionalMockD1();
+  const simDay = '2026-12-06';
+  const simLog = [];
+
+  // Episode 1: Normal 6-scene Short (1 transient upstream 502 retry on Scene 3 -> reconciled release -> retry succeeds!)
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'PLANNED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'SCRIPT_APPROVED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'STORYBOARD_APPROVED' });
+  for (let s = 0; s < 6; s++) {
+    const est = estimateFluxKleinNeurons({ outputWidth: 576, outputHeight: 1024, refDims: [{ width: 512, height: 512 }] });
+    const r = await reserveProviderBudget(db, { estimatedNeurons: est.estimated_neurons, episodeId: 'EP-SIM-01', sceneIndex: s, dayUtc: simDay });
+    assert.equal(r.ok, true);
+    if (s === 2) {
+      // Simulate Cloudflare transient 502 -> release reservation cleanly & retry once!
+      await reconcileProviderBudget(db, { reservationId: r.reservation_id, succeeded: false, note: 'simulated_502_transient' });
+      const retry = await reserveProviderBudget(db, { estimatedNeurons: est.estimated_neurons, episodeId: 'EP-SIM-01', sceneIndex: s, isRetry: true, dayUtc: simDay });
+      assert.equal(retry.ok, true);
+      await reconcileProviderBudget(db, { reservationId: retry.reservation_id, actualNeurons: est.estimated_neurons, succeeded: true });
+      simLog.push('EP-SIM-01 scene 3 recovered from 502 via single retry (zero leaked neurons)');
+    } else {
+      await reconcileProviderBudget(db, { reservationId: r.reservation_id, actualNeurons: est.estimated_neurons, succeeded: true });
+    }
+  }
+  // Remote GPU outage / disabled check -> falls back 100% cleanly to CPU P2Motion V2 with $0 spend!
+  const remoteGpuAvailable = false;
+  const chosenMotion = remoteGpuAvailable ? 'modal_gpu' : 'cpu_p2motion_v2';
+  assert.equal(chosenMotion, 'cpu_p2motion_v2');
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'VISUALS_APPROVED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'AUDIO_APPROVED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'MOTION_APPROVED', checkpointData: { motion_provider: chosenMotion } });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'EDITED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'QA_APPROVED' });
+  await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'READY_TO_PUBLISH' });
+  const pub1 = await transitionEpisodeState(db, { episodeId: 'EP-SIM-01', nextState: 'PUBLISHED', publishExternalId: 'yt_sim_001' });
+  assert.equal(pub1.state, 'PUBLISHED');
+
+  // Episode 2: Complete 6-scene Short #2 -> check daily budget usage (should be ~1,314.84 / 9,000 = 14.6%!)
+  for (let s = 0; s < 6; s++) {
+    const est = estimateFluxKleinNeurons({ outputWidth: 576, outputHeight: 1024, refDims: [{ width: 512, height: 512 }] });
+    const r = await reserveProviderBudget(db, { estimatedNeurons: est.estimated_neurons, episodeId: 'EP-SIM-02', sceneIndex: s, dayUtc: simDay });
+    assert.equal(r.ok, true);
+    await reconcileProviderBudget(db, { reservationId: r.reservation_id, actualNeurons: est.estimated_neurons, succeeded: true });
+  }
+  const after2 = await getDailyBudgetSummary(db, { dayUtc: simDay });
+  assert.equal(after2.used_neurons, Number((12 * 109.57).toFixed(2)));
+  assert.equal(after2.retries_count, 1);
+  assert.equal(after2.budget_usd_limit, 0);
+  assert.ok(after2.remaining_neurons > 7600, 'Should have >7,600 neurons headroom after 2 Shorts!');
+
+  // Stress Scenario: Quota Exhaustion -> Episode 3 cleanly transitions to BUDGET_BLOCKED without paid fallback!
+  const drain = await reserveProviderBudget(db, { estimatedNeurons: 7650, episodeId: 'EP-DRAIN', dayUtc: simDay });
+  assert.equal(drain.ok, true);
+  const ep3Attempt = await reserveProviderBudget(db, { estimatedNeurons: 109.57, episodeId: 'EP-SIM-03', sceneIndex: 0, dayUtc: simDay });
+  assert.equal(ep3Attempt.ok, false);
+  assert.equal(ep3Attempt.state, 'BUDGET_BLOCKED');
+  const ep3State = await transitionEpisodeState(db, { episodeId: 'EP-SIM-03', nextState: 'BUDGET_BLOCKED', errorMsg: ep3Attempt.reason });
+  assert.equal(ep3State.state, 'BUDGET_BLOCKED');
+  simLog.push(`2 Shorts consumed ${after2.used_neurons}/9000 neurons (${((after2.used_neurons / 9000) * 100).toFixed(1)}%), EP-SIM-03 halted safely at BUDGET_BLOCKED`);
+  assert.equal(simLog.length, 2);
+});

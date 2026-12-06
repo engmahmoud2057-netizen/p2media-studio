@@ -33,6 +33,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from PIL import Image, ImageDraw
 from animate_zozo_scene import render_animated_zozo_scene
+from quality_gates import run_all_six_hard_gates
 
 ROOT = Path(__file__).resolve().parents[1]
 CHARACTERS_DIR = ROOT / "studio" / "characters"
@@ -1086,6 +1087,8 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     scene_media: list[Path | None] = []
     scene_is_anim: list[bool] = []
     scene_lip_sync: list[bool] = []
+    scene_images_gate: list[tuple[str, Path]] = []
+    scene_visual_providers: list[str] = []
 
     print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | motion={motion_ref} | tts={tts_engines}")
     for idx, sc in enumerate(scenes):
@@ -1100,6 +1103,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
                 scene_media.append(got)
                 scene_is_anim.append(False)
                 scene_lip_sync.append(False)
+                scene_visual_providers.append("pixabay_video")
                 if vid:
                     video_ids.append(vid)
                 continue
@@ -1116,15 +1120,16 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         print(
             f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | "
             f"mode={'podcast_locked' if is_podcast_locked else 'dynamic_story_world'} | "
-            f"expr={d_plan.get('expression', 'auto')} | gaze={d_plan.get('gaze_direction', 'camera')} | "
+            f"expr={d_plan.get('emotion') or d_plan.get('expression', 'auto')} | gaze={d_plan.get('gaze_direction', 'camera')} | "
             f"loc={d_plan.get('location_name_ar', v_theme)}"
         )
         bg_hint = "" if is_podcast_locked else str(
             d_plan.get("location_prompt_en") or sc.get("bg_prompt_en") or sc.get("scene_image_prompt_en") or ""
         )
         char_scene_hint = "" if is_podcast_locked else str(
-            d_plan.get("character_scene_prompt_en") or sc.get("scene_image_prompt_en") or ""
+            d_plan.get("image_prompt") or d_plan.get("character_scene_prompt_en") or sc.get("scene_image_prompt_en") or ""
         )
+        sc_meta: dict[str, Any] = {}
         render_animated_zozo_scene(
             character_id=str(sc.get("character_id") or "zozo"),
             theme="zozo_podcast" if is_podcast_locked else v_theme,
@@ -1140,10 +1145,15 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             voiceover=str(sc.get("voiceover") or ""),
             bg_prompt_en=bg_hint,
             director_plan=d_plan,
+            episode_id=str(episode.get("id") or ""),
+            meta_out=sc_meta,
         )
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)
         scene_lip_sync.append(sc_lip_sync)
+        scene_visual_providers.append(str(sc_meta.get("visual_provider") or "canonical_portrait"))
+        if sc_meta.get("scene_image_path"):
+            scene_images_gate.append((str(sc.get("character_id") or "zozo").lower(), Path(sc_meta["scene_image_path"])))
 
     # Honor agents' chosen transition_style (hard_cut always for animated portraits so two faces never double-expose)
     req_trans = str(script.get("transition_style") or "hard_cut").strip().lower()
@@ -1238,8 +1248,45 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         "scene_is_anim": scene_is_anim,
         "scene_lip_sync": scene_lip_sync,
         "visual_engine": visual_engine or "auto",
+        "visual_providers": scene_visual_providers,
+        "wav_paths": [str(p) for p in wavs],
+        "scene_images_gate": [(cid, str(p)) for cid, p in scene_images_gate],
     }
     return final_mp4, thumb_path, actual_total, video_ids, render_meta
+
+
+def sync_episode_state_d1(
+    episode_id: str,
+    channel_id: str,
+    next_state: str,
+    checkpoint_data: dict[str, Any] | None = None,
+    error_msg: str = "",
+) -> None:
+    """Persists V4 production state transitions cleanly to CreatorOS D1 (non-fatal if offline)."""
+    base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    if not (base and episode_id and episode_id != "EP-LOCAL"):
+        return
+    try:
+        payload = {
+            "action": "transition_state",
+            "episode_id": episode_id,
+            "channel_id": channel_id,
+            "next_state": next_state,
+            "checkpoint_key": next_state.lower(),
+            "checkpoint_data": checkpoint_data or {},
+            "error_msg": error_msg[:260],
+        }
+        req = urllib.request.Request(
+            f"{base}/api/episodes",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": CREATOR_UA, **({"Authorization": f"Bearer {key}"} if key else {})},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=20).read()
+        print(f"[STATE MACHINE] {episode_id} -> {next_state}")
+    except Exception as e:
+        print(f"[WARN] State transition {next_state} sync skipped: {e}")
 
 
 def refresh_youtube_access_token() -> str | None:
@@ -1766,10 +1813,49 @@ def main() -> int:
 
     print("[QA GATE AGT-11 FINAL]", json.dumps(qa_report, ensure_ascii=False))
 
+    # P2MEDIA V4 — 6 INDEPENDENT HARD QUALITY GATES (HARD FAILURE NEVER OVERRIDDEN BY AVERAGE SCORE!)
+    gate_wavs = [Path(p) for p in (render_meta.get("wav_paths") or []) if p and Path(p).exists()]
+    gate_imgs = [(cid, Path(p)) for cid, p in (render_meta.get("scene_images_gate") or []) if p and Path(p).exists()]
+    used_models = [
+        "@cf/black-forest-labs/flux-2-klein-4b",
+        "opencv-p2motion-v2",
+        "rhubarb-lip-sync",
+        "faster-whisper",
+        *(render_meta.get("tts_engines") or []),
+    ]
+    six_gates = run_all_six_hard_gates(
+        episode=episode,
+        mp4_path=mp4,
+        wav_paths=gate_wavs or None,
+        scene_images=gate_imgs or None,
+        used_models=used_models,
+        expected_vertical=(str(episode.get("format", "short")) == "short"),
+    )
+    print("[V4 SIX HARD QUALITY GATES]", json.dumps({
+        "overall_passed": six_gates["overall_passed"],
+        "target_state": six_gates["target_state"],
+        "hard_failures": six_gates["hard_failures"],
+    }, ensure_ascii=False))
+    qa_report["v4_six_gates"] = six_gates
+    if not six_gates["overall_passed"]:
+        qa_report["can_export_publish"] = False
+        qa_report["verdict"] = six_gates["target_state"]
+        qa_report["issues"] = list(dict.fromkeys([*(qa_report.get("issues") or []), *six_gates["hard_failures"]]))
+
+    ep_id_str = str(episode.get("id") or "")
+    sync_episode_state_d1(ep_id_str, channel_id, "EDITED", {"duration_sec": dur, "size_mb": round(size_mb, 2)})
     if not qa_report.get("can_export_publish", True):
-        yt_res = {"status": "blocked_by_agt11_qa", "qa_score": qa_report.get("score"), "issues": qa_report.get("issues")}
-        tk_res = {"status": "blocked_by_agt11_qa"}
+        sync_episode_state_d1(
+            ep_id_str, channel_id,
+            "LICENSE_BLOCKED" if not six_gates["gates"]["commercial_compliance"]["passed"] else "QUALITY_REJECTED",
+            {"qa_score": qa_report.get("score"), "hard_failures": six_gates["hard_failures"]},
+            error_msg="; ".join(six_gates["hard_failures"][:3]),
+        )
+        yt_res = {"status": "blocked_by_v4_hard_quality_gates", "qa_score": qa_report.get("score"), "issues": qa_report.get("issues")}
+        tk_res = {"status": "blocked_by_v4_hard_quality_gates"}
     else:
+        sync_episode_state_d1(ep_id_str, channel_id, "QA_APPROVED", {"qa_score": qa_report.get("score")})
+        sync_episode_state_d1(ep_id_str, channel_id, "READY_TO_PUBLISH", {"publish_yt": publish_yt})
         yt_res = upload_to_youtube_resumable(mp4, thumb, episode) if publish_yt else {"status": "publish_disabled"}
         tk_res = upload_to_tiktok_v2(mp4, episode)
     print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))

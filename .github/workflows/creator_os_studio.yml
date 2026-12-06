@@ -56,13 +56,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache VoiceTut-TTS-GGUF (1.26GB) & audio.cpp v0.9.7 CPU Binary
+      - name: Cache VoiceTut-TTS-GGUF (1.26GB), ONNX Pet-ID (89MB) & audio.cpp v0.9.7 CPU Binary
         uses: actions/cache@v4
         with:
           path: |
             ~/.local/audiocpp
             ~/.cache/voicetut_models
-          key: voicetut-gguf-q8-audiocpp-v0.9.7-v2
+            ~/.cache/p2media_onnx
+          key: voicetut-gguf-q8-onnx-petid-v4-v1
 
       - name: Install FFmpeg, Rhubarb Lip-Sync (Phonetic), VoiceTut-TTS-GGUF (audio.cpp) & Arabic Fonts
         run: |
@@ -96,14 +97,22 @@ jobs:
           done
           ls -lh "$HOME/.cache/voicetut_models/voicetut-tts-q8_0.gguf" "$HOME/.cache/voicetut_models/reference_speakers/"
 
+          # Download commercially permissible open-noodle/pet-recognition-small ONNX (Apache-2.0, pinned SHA, 89MB, CPU)
+          mkdir -p "$HOME/.cache/p2media_onnx" studio/models
+          if [ ! -s "$HOME/.cache/p2media_onnx/pet_recognition_small.onnx" ]; then
+            curl -sSL "https://huggingface.co/open-noodle/pet-recognition-small/resolve/9dd4c915be29a81b116b3e30eb996c59d0e7ede0/recognition/model.onnx" -o "$HOME/.cache/p2media_onnx/pet_recognition_small.onnx"
+          fi
+          ln -sf "$HOME/.cache/p2media_onnx/pet_recognition_small.onnx" studio/models/pet_recognition_small.onnx
+          ls -lh studio/models/pet_recognition_small.onnx
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install Python Studio Dependencies (with faster-whisper int8 CPU)
+      - name: Install Python Studio Dependencies (CPU-only: OpenCV, NumPy, SciPy, ONNX Runtime, faster-whisper)
         run: |
           python -m pip install --upgrade pip --quiet
-          pip install --quiet pillow playwright opencv-python-headless numpy faster-whisper huggingface_hub
+          pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub
           which google-chrome || playwright install chromium
 
       - name: Render Multi-Character Episode, YPP-Safe & Upload to YouTube/TikTok

@@ -1,0 +1,279 @@
+// P2Media V4 — Transactional D1 Resource & Budget Controller + Persistent Production State Machine
+// Enforces:
+//   - Default financial budget: $0.00 (NEVER enables paid billing without explicit owner authorization)
+//   - Cloudflare Workers AI daily ceiling: <= 90% of verified 10,000 free Neurons/day (9,000 cap, 1,000 reserve)
+//   - Verified tile-based pricing for @cf/black-forest-labs/flux-2-klein-4b (5.37 input / 26.05 output per 512x512 tile)
+//   - Atomic reservation -> reconciliation -> release safe across concurrent GitHub Actions / Cron runners
+//   - Persistent per-episode production lifecycle state machine with idempotent publish lock
+
+export const CLOUDFLARE_DAILY_FREE_NEURONS = 10000;
+export const CLOUDFLARE_SAFE_CEILING_RATIO = 0.90;
+export const CLOUDFLARE_DAILY_CEILING_NEURONS = Math.floor(CLOUDFLARE_DAILY_FREE_NEURONS * CLOUDFLARE_SAFE_CEILING_RATIO); // 9,000
+
+// Verified official Cloudflare Workers AI pricing for FLUX.2 Klein 4B (Apache 2.0, fixed 4-step distilled)
+export const FLUX2_KLEIN_PRICING = {
+  model: '@cf/black-forest-labs/flux-2-klein-4b',
+  input_tile_512_neurons: 5.37,
+  output_tile_512_neurons: 26.05,
+  tile_px: 512,
+};
+
+export const PRODUCTION_STATES = [
+  'PLANNED',
+  'SCRIPT_APPROVED',
+  'STORYBOARD_APPROVED',
+  'VISUALS_APPROVED',
+  'AUDIO_APPROVED',
+  'MOTION_APPROVED',
+  'EDITED',
+  'QA_APPROVED',
+  'READY_TO_PUBLISH',
+  'PUBLISHED',
+  'RETRY_PENDING',
+  'BUDGET_BLOCKED',
+  'LICENSE_BLOCKED',
+  'QUALITY_REJECTED',
+  'CANCELLED',
+];
+
+const VALID_STATE_SET = new Set(PRODUCTION_STATES);
+
+export function utcDayKey(date = new Date()) {
+  return date.toISOString().slice(0, 10);
+}
+
+export function calc512Tiles(width, height) {
+  const w = Math.max(64, Number(width) || 512);
+  const h = Math.max(64, Number(height) || 512);
+  return Math.ceil(w / 512) * Math.ceil(h / 512);
+}
+
+export function estimateFluxKleinNeurons({ outputWidth = 576, outputHeight = 1024, refDims = [{ width: 512, height: 512 }] } = {}) {
+  const refs = Array.isArray(refDims) ? refDims.slice(0, 4) : [];
+  const inputTiles = refs.reduce((acc, d) => acc + calc512Tiles(d?.width || 512, d?.height || 512), 0);
+  const outputTiles = calc512Tiles(outputWidth, outputHeight);
+  const neurons = inputTiles * FLUX2_KLEIN_PRICING.input_tile_512_neurons + outputTiles * FLUX2_KLEIN_PRICING.output_tile_512_neurons;
+  return {
+    model: FLUX2_KLEIN_PRICING.model,
+    input_tiles: inputTiles,
+    output_tiles: outputTiles,
+    estimated_neurons: Number(neurons.toFixed(2)),
+    estimated_usd_if_paid: 0, // strictly $0 free tier allocation
+  };
+}
+
+export async function ensureBudgetAndStateTables(db) {
+  if (!db) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_budget_daily (
+      day_utc TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      ceiling_neurons REAL NOT NULL DEFAULT 9000,
+      used_neurons REAL NOT NULL DEFAULT 0,
+      reserved_neurons REAL NOT NULL DEFAULT 0,
+      requests_count INTEGER NOT NULL DEFAULT 0,
+      retries_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (day_utc, provider)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_budget_ledger (
+      reservation_id TEXT PRIMARY KEY,
+      day_utc TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      episode_id TEXT DEFAULT '',
+      scene_index INTEGER DEFAULT -1,
+      estimated_neurons REAL NOT NULL,
+      actual_neurons REAL DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'RESERVED',
+      note TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_production_state (
+      episode_id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'PLANNED',
+      prev_state TEXT DEFAULT '',
+      publish_idempotency_key TEXT DEFAULT '',
+      published_external_id TEXT DEFAULT '',
+      checkpoints_json TEXT DEFAULT '{}',
+      last_error TEXT DEFAULT '',
+      updated_at TEXT NOT NULL
+    )`),
+  ]);
+}
+
+export async function getDailyBudgetSummary(db, { provider = 'cloudflare_workers_ai', dayUtc = utcDayKey() } = {}) {
+  const ceiling = CLOUDFLARE_DAILY_CEILING_NEURONS;
+  if (!db) {
+    return {
+      day_utc: dayUtc,
+      provider,
+      free_daily_limit: CLOUDFLARE_DAILY_FREE_NEURONS,
+      safe_ceiling_90pct: ceiling,
+      emergency_reserve: CLOUDFLARE_DAILY_FREE_NEURONS - ceiling,
+      used_neurons: 0,
+      reserved_neurons: 0,
+      remaining_neurons: ceiling,
+      requests_count: 0,
+      budget_usd_limit: 0,
+    };
+  }
+  await ensureBudgetAndStateTables(db);
+  const row = await db.prepare(
+    'SELECT * FROM creator_budget_daily WHERE day_utc = ? AND provider = ?'
+  ).bind(dayUtc, provider).first().catch(() => null);
+  const used = Number(row?.used_neurons || 0);
+  const reserved = Number(row?.reserved_neurons || 0);
+  const effCeiling = Number(row?.ceiling_neurons || ceiling);
+  return {
+    day_utc: dayUtc,
+    provider,
+    free_daily_limit: CLOUDFLARE_DAILY_FREE_NEURONS,
+    safe_ceiling_90pct: effCeiling,
+    emergency_reserve: CLOUDFLARE_DAILY_FREE_NEURONS - effCeiling,
+    used_neurons: Number(used.toFixed(2)),
+    reserved_neurons: Number(reserved.toFixed(2)),
+    remaining_neurons: Number(Math.max(0, effCeiling - used - reserved).toFixed(2)),
+    requests_count: Number(row?.requests_count || 0),
+    retries_count: Number(row?.retries_count || 0),
+    budget_usd_limit: 0,
+  };
+}
+
+// Atomic reservation enforcing <= 90% ceiling (9,000 Neurons/day) safely across concurrent workers
+export async function reserveProviderBudget(db, {
+  provider = 'cloudflare_workers_ai',
+  model = FLUX2_KLEIN_PRICING.model,
+  estimatedNeurons = 110,
+  episodeId = '',
+  sceneIndex = -1,
+  isRetry = false,
+  dayUtc = utcDayKey(),
+} = {}) {
+  const now = new Date().toISOString();
+  const est = Math.max(0, Number(estimatedNeurons) || 0);
+  const resId = `RES-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
+
+  if (!db) {
+    return { ok: true, reservation_id: resId, estimated_neurons: est, remaining_neurons: CLOUDFLARE_DAILY_CEILING_NEURONS - est };
+  }
+
+  await ensureBudgetAndStateTables(db);
+  // Ensure daily row exists
+  await db.prepare(
+    `INSERT OR IGNORE INTO creator_budget_daily (day_utc, provider, ceiling_neurons, used_neurons, reserved_neurons, requests_count, retries_count, updated_at)
+     VALUES (?, ?, ?, 0, 0, 0, 0, ?)`
+  ).bind(dayUtc, provider, CLOUDFLARE_DAILY_CEILING_NEURONS, now).run();
+
+  // Atomic guarded UPDATE: only succeeds if (used + reserved + est) <= ceiling_neurons (9,000)!
+  const upd = await db.prepare(
+    `UPDATE creator_budget_daily
+     SET reserved_neurons = reserved_neurons + ?,
+         requests_count = requests_count + 1,
+         retries_count = retries_count + ?,
+         updated_at = ?
+     WHERE day_utc = ? AND provider = ?
+       AND (used_neurons + reserved_neurons + ?) <= ceiling_neurons`
+  ).bind(est, isRetry ? 1 : 0, now, dayUtc, provider, est).run();
+
+  const changes = Number(upd?.meta?.changes ?? (upd?.success ? 1 : 0));
+  const summary = await getDailyBudgetSummary(db, { provider, dayUtc });
+  if (changes === 0) {
+    return {
+      ok: false,
+      state: 'BUDGET_BLOCKED',
+      reason: `Daily 90% free ceiling reached (${summary.used_neurons + summary.reserved_neurons}/${summary.safe_ceiling_90pct} neurons; 1,000 reserved for emergency). Paid billing will NOT be auto-enabled.`,
+      budget: summary,
+    };
+  }
+
+  await db.prepare(
+    `INSERT INTO creator_budget_ledger (reservation_id, day_utc, provider, model, episode_id, scene_index, estimated_neurons, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'RESERVED', ?, ?)`
+  ).bind(resId, dayUtc, provider, model, episodeId, sceneIndex, est, now, now).run();
+
+  return { ok: true, reservation_id: resId, estimated_neurons: est, budget: summary };
+}
+
+export async function reconcileProviderBudget(db, { reservationId, actualNeurons = null, succeeded = true, note = '' } = {}) {
+  if (!db || !reservationId) return { ok: true };
+  await ensureBudgetAndStateTables(db);
+  const now = new Date().toISOString();
+  const row = await db.prepare('SELECT * FROM creator_budget_ledger WHERE reservation_id = ?').bind(reservationId).first().catch(() => null);
+  if (!row || row.status !== 'RESERVED') return { ok: true, already_finalized: true };
+
+  const est = Number(row.estimated_neurons || 0);
+  const act = succeeded ? (actualNeurons != null ? Number(actualNeurons) : est) : 0;
+  const newStatus = succeeded ? 'RECONCILED' : 'RELEASED';
+
+  await db.batch([
+    db.prepare(
+      `UPDATE creator_budget_daily
+       SET reserved_neurons = MAX(0, reserved_neurons - ?),
+           used_neurons = used_neurons + ?,
+           updated_at = ?
+       WHERE day_utc = ? AND provider = ?`
+    ).bind(est, act, now, row.day_utc, row.provider),
+    db.prepare(
+      `UPDATE creator_budget_ledger
+       SET actual_neurons = ?, status = ?, note = ?, updated_at = ?
+       WHERE reservation_id = ?`
+    ).bind(act, newStatus, String(note || '').slice(0, 240), now, reservationId),
+  ]);
+  return { ok: true, status: newStatus, actual_neurons: act };
+}
+
+export async function transitionEpisodeState(db, {
+  episodeId,
+  channelId = 'zozo_crew',
+  nextState,
+  checkpointKey = '',
+  checkpointData = null,
+  errorMsg = '',
+  publishExternalId = '',
+} = {}) {
+  if (!episodeId || !VALID_STATE_SET.has(nextState)) {
+    throw new Error(`Invalid production state transition: ${nextState}`);
+  }
+  const now = new Date().toISOString();
+  if (!db) {
+    return { ok: true, episode_id: episodeId, state: nextState };
+  }
+  await ensureBudgetAndStateTables(db);
+  const cur = await db.prepare('SELECT * FROM creator_production_state WHERE episode_id = ?').bind(episodeId).first().catch(() => null);
+
+  // Idempotent publish lock: NEVER publish the same episode twice!
+  if (nextState === 'PUBLISHED' && cur?.state === 'PUBLISHED' && cur?.published_external_id) {
+    return {
+      ok: true,
+      idempotent_duplicate_prevented: true,
+      episode_id: episodeId,
+      state: 'PUBLISHED',
+      published_external_id: cur.published_external_id,
+    };
+  }
+
+  let checkpoints = {};
+  try { checkpoints = JSON.parse(cur?.checkpoints_json || '{}'); } catch {}
+  if (checkpointKey) {
+    checkpoints[checkpointKey] = { at: now, ...(checkpointData && typeof checkpointData === 'object' ? checkpointData : { value: checkpointData }) };
+  }
+  const idemKey = cur?.publish_idempotency_key || `PUB-${episodeId}`;
+
+  if (!cur) {
+    await db.prepare(
+      `INSERT INTO creator_production_state (episode_id, channel_id, state, prev_state, publish_idempotency_key, published_external_id, checkpoints_json, last_error, updated_at)
+       VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`
+    ).bind(episodeId, channelId, nextState, idemKey, publishExternalId || '', JSON.stringify(checkpoints), String(errorMsg || '').slice(0, 300), now).run();
+  } else {
+    await db.prepare(
+      `UPDATE creator_production_state
+       SET prev_state = state, state = ?, published_external_id = CASE WHEN ? != '' THEN ? ELSE published_external_id END,
+           checkpoints_json = ?, last_error = ?, updated_at = ?
+       WHERE episode_id = ?`
+    ).bind(nextState, publishExternalId || '', publishExternalId || '', JSON.stringify(checkpoints), String(errorMsg || '').slice(0, 300), now, episodeId).run();
+  }
+  return { ok: true, episode_id: episodeId, prev_state: cur?.state || '', state: nextState, publish_idempotency_key: idemKey };
+}

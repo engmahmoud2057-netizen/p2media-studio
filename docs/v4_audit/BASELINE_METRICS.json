@@ -1,0 +1,43 @@
+{
+  "captured_at_utc": "2026-12-06T15:06:00Z",
+  "baseline_commit": "7cce370",
+  "rollback_branch": "backup/pre-v4-studio",
+  "channel": "@ZozoAndCrew",
+  "channel_metrics_observed": {
+    "subscribers": 24,
+    "views_28d": 4800,
+    "watch_hours_public": 12.4,
+    "avg_ctr_pct": 3.1,
+    "avg_retention_pct": 58.0
+  },
+  "baseline_unit_tests": {
+    "total": 16,
+    "passed": 16,
+    "failed": 0
+  },
+  "baseline_render_benchmarks": {
+    "run_28_voicetut_cpu": {
+      "duration_sec": 20.07,
+      "size_mb": 2.83,
+      "job_time_sec": 584,
+      "agt11_qa_score": 92,
+      "verdict": "PASS"
+    },
+    "run_31_gemini_v421": {
+      "duration_sec": 24.7,
+      "video_frames": 741,
+      "fps": 30.0,
+      "size_mb": 5.3,
+      "job_time_sec": 480,
+      "agt11_qa_score": 92,
+      "verdict": "PASS"
+    }
+  },
+  "baseline_bottlenecks": {
+    "cloudflare_flux_2_dev_neurons_per_img_est": 1200,
+    "cloudflare_flux_2_klein_4b_neurons_per_576x1024_img_verified": 109.57,
+    "daily_free_neuron_ceiling_90pct": 9000,
+    "projected_v4_daily_klein_scenes_at_0_usd": 82,
+    "projected_v4_daily_episodes_6_scenes_at_0_usd": 13
+  }
+}

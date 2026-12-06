@@ -2,6 +2,7 @@
 // Gives all 13 AI Agents real-time visibility into available APIs, quotas, Free-Tier 429 limits,
 // Cloudflare Workers AI Flux capacity, D1 queue state, and AGT-11 QA blocks so they can solve bottlenecks autonomously!
 import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { getDailyBudgetSummary } from '../_budget-controller.js';
 
 export async function probeLiveCapabilities(env) {
   const probes = {
@@ -11,9 +12,10 @@ export async function probeLiveCapabilities(env) {
     gemini_image_api: { status: 'unknown', model: 'gemini-3.1-flash-image' },
     gemini_omni_video_api: { status: 'unknown', model: 'gemini-omni-1.2-flash' },
     cloudflare_flux_images: {
-      status: env?.AI ? 'ready_flux2_ref_and_schnell' : 'binding_missing',
-      model: '@cf/black-forest-labs/flux-2-dev (input_image_0 ref) -> @cf/black-forest-labs/flux-1-schnell',
-      daily_free_limit: '10,000 Neurons/day free bucket (automatic fallback on 4006)',
+      status: env?.AI ? 'ready_flux2_klein_4b_apache2' : 'binding_missing',
+      model: '@cf/black-forest-labs/flux-2-klein-4b (input_image_0..3, fixed 4-step, ~109.6 Neurons/scene = ~82 scenes/day at 90% cap)',
+      daily_free_limit: '9,000 Neurons/day safe ceiling (90% of 10,000 free; 1,000 emergency reserve)',
+      budget: await getDailyBudgetSummary(env?.DB),
     },
     pixabay_4k_broll: { status: env?.PIXABAY_API_KEY ? 'ready_free' : 'studio_runner_only' },
     groq_free_api: { status: env?.GROQ_API_KEY ? 'ready_1000_rpd_free' : 'optional_not_set', model: 'openai/gpt-oss-120b + whisper-large-v3-turbo', cost: '0_egp' },
