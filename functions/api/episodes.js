@@ -530,7 +530,13 @@ ${scriptLines}
         allow_generated_as_reference: false,
       },
       animation_tier: animTier,
-      motion_provider: 'cpu_p2motion_v2', // Dynamic provider choice (remote GPU stays disabled under $0 CPU-first policy)
+      motion_provider: (() => {
+        if (resolvedMode === 'podcast_locked') return 'cpu_p2motion_v3';
+        const txtComplex = `${sc.voiceover || ''} ${physicalAction} ${charPrompt}`.toLowerCase();
+        const needsGpuFullBody = /رقص|مشي|قفز|جري|مسك|موبايل|شواية|حريقة|حفلة|dance|walk|jump|run|phone|hold|stage|concert|chase|fight/i.test(txtComplex);
+        return needsGpuFullBody ? 'cloud_gpu_wan22_i2v' : 'cpu_p2motion_v3';
+      })(),
+      motion_fallback_provider: 'cpu_p2motion_v3',
       motion_intensity: Number(motionIntensity.toFixed(2)),
       // Selective per-scene motion director choices (NEVER enables every FX indiscriminately!)
       motion_selection: (() => {
@@ -881,17 +887,19 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     episodeMode: isPodcastPlan ? 'podcast_locked' : 'dynamic_story_world',
   });
 
-  // Stage 2 — AGT-14 (خالد): Hostile Egyptian Street Critic compares Draft A vs Draft B & kills AI clichés (SEPARATE API CALL!)
+  // Stage 2 — AGT-14 (خالد): Skip critic rewrite if Stage 1 hit offline_fallback (preserve clean quota_wait_retry!)
   const altDraftLines = Array.isArray(episodeData?.alt_dialogue_draft) ? episodeData.alt_dialogue_draft : [];
-  const khaledEval = await roastAndSelectWithKhaled(env, {
-    channel: chRow,
-    episodeData,
-    altDraftLines,
-    topicAr: effectiveTopic,
-    format: chosenFormat,
-    preferredModels: stickyModels,
-    maxTokens: actualTokenPlan.budgets.critic_AGT14,
-  });
+  const khaledEval = generationModel === 'offline_fallback'
+    ? { episodeData, khaledReport: { agent: 'AGT-14 خالد (skipped_offline_fallback)', critic_score_10: 0, roast_ar: 'تم إيقاف المراجعة لأن السكريبت بانتظار تجديد الكوتا.' } }
+    : await roastAndSelectWithKhaled(env, {
+        channel: chRow,
+        episodeData,
+        altDraftLines,
+        topicAr: effectiveTopic,
+        format: chosenFormat,
+        preferredModels: stickyModels,
+        maxTokens: actualTokenPlan.budgets.critic_AGT14,
+      });
   episodeData = khaledEval.episodeData;
   const khaledReport = khaledEval.khaledReport;
   delete episodeData.alt_dialogue_draft;
@@ -959,10 +967,13 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   }
   const directorReport = directorEval?.directorReport || null;
 
-  // Clean speaker name prefixes deterministically after comedy sharpening
+  // Clean speaker name prefixes & numbered draft tags deterministically after comedy sharpening
   if (Array.isArray(episodeData?.script?.scenes)) {
     for (const sc of episodeData.script.scenes) {
-      sc.voiceover = String(sc.voiceover || '').replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '').trim();
+      sc.voiceover = String(sc.voiceover || '')
+        .replace(/^\s*\d+\s*\[[^\]]+\]\s*[:：]?\s*/gi, '')
+        .replace(/^\s*(?:زوزو|بندق|سمبو|توتة|توتا)\s*[:：]\s*/gi, '')
+        .trim();
     }
   }
   const baseDesc = String(episodeData.description_ar || '').replace(/(?:#[\u0600-\u06FFa-zA-Z0-9_]+\s*)+$/g, '').trim();

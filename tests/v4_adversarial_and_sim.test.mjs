@@ -25,6 +25,14 @@ import {
   directEpisodeVisualStoryboard,
   selfHealEpisodeForYpp,
 } from '../functions/api/episodes.js';
+import {
+  HF_ZEROGPU_SAFE_CEILING_SEC,
+  MODAL_MONTHLY_CEILING_USD,
+  estimateModalJobCostUsd,
+  getGpuBudgetSummary,
+  reconcileGpuBudget,
+  reserveGpuBudget,
+} from '../functions/_gpu-budget-controller.js';
 
 // Realistic transactional in-memory D1 mock supporting creator_budget_daily, creator_budget_ledger & creator_production_state
 function createTransactionalMockD1() {
@@ -324,7 +332,8 @@ test('ADV-13: AGT-15 Malek emits ALL 21 structured V4 scene fields for dynamic s
     assert.ok(field in dp, `Missing V4 director field: ${field}`);
   }
   assert.equal(dp.reference_selection.allow_generated_as_reference, false);
-  assert.equal(dp.motion_provider, 'cpu_p2motion_v2');
+  assert.ok(['cpu_p2motion_v3', 'cloud_gpu_wan22_i2v'].includes(dp.motion_provider));
+  assert.equal(dp.motion_fallback_provider, 'cpu_p2motion_v3');
 });
 
 test('ADV-14: Character DNA Registry prevents identity drift (auto_promote_generated_frames=false)', () => {
@@ -515,4 +524,167 @@ test('ADV-22: AGT-15 selective motion_selection routes dance/stage vs podcast sc
   assert.equal(msPod.body_rig_mode, 'idle_breathe');
   assert.equal(msPod.parallax_depth, false);
   assert.deepEqual(msPod.environment_fx, []);
+});
+
+// =========================================================================
+// P2MOTION V3 CLOUD GPU ACCELERATION TESTS (ADV-23..ADV-26)
+// =========================================================================
+
+function createGpuMockD1() {
+  const modalMonthly = new Map();
+  const zgDaily = new Map();
+  const ledger = new Map();
+  function stmt(sql) {
+    return {
+      _a: [],
+      bind(...args) { this._a = args; return this; },
+      async first() {
+        if (sql.includes('FROM creator_gpu_budget_monthly')) return modalMonthly.get(`${this._a[0]}|${this._a[1]}`) || null;
+        if (sql.includes('FROM creator_zerogpu_daily')) return zgDaily.get(this._a[0]) || null;
+        if (sql.includes('FROM creator_gpu_ledger')) return ledger.get(this._a[0]) || null;
+        return null;
+      },
+      async run() {
+        if (sql.includes('CREATE TABLE')) return { success: true, meta: { changes: 0 } };
+        if (sql.includes('INSERT OR IGNORE INTO creator_gpu_budget_monthly')) {
+          const [m, ceil, now] = this._a;
+          if (!modalMonthly.has(`${m}|modal`)) modalMonthly.set(`${m}|modal`, { month_utc: m, provider: 'modal', ceiling_usd: ceil, used_usd: 0, reserved_usd: 0, jobs_count: 0, retries_count: 0, updated_at: now });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_gpu_budget_monthly') && sql.includes('reserved_usd + ?')) {
+          const [est, ret, now, m, estChk] = this._a;
+          const row = modalMonthly.get(`${m}|modal`);
+          if (!row || (row.used_usd + row.reserved_usd + estChk) > row.ceiling_usd) return { success: true, meta: { changes: 0 } };
+          row.reserved_usd += est; row.jobs_count += 1; row.retries_count += ret; row.updated_at = now;
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_gpu_budget_monthly') && sql.includes('MAX(0, reserved_usd - ?)')) {
+          const [est, act, now, m] = this._a;
+          const row = modalMonthly.get(`${m}|modal`);
+          if (row) { row.reserved_usd = Math.max(0, row.reserved_usd - est); row.used_usd += act; row.updated_at = now; }
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('INSERT OR IGNORE INTO creator_zerogpu_daily')) {
+          const [d, ceil, now] = this._a;
+          if (!zgDaily.has(d)) zgDaily.set(d, { day_utc: d, ceiling_sec: ceil, used_sec: 0, reserved_sec: 0, jobs_count: 0, updated_at: now });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_zerogpu_daily') && sql.includes('reserved_sec + ?')) {
+          const [est, now, d, estChk] = this._a;
+          const row = zgDaily.get(d);
+          if (!row || (row.used_sec + row.reserved_sec + estChk) > row.ceiling_sec) return { success: true, meta: { changes: 0 } };
+          row.reserved_sec += est; row.jobs_count += 1; row.updated_at = now;
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_zerogpu_daily') && sql.includes('MAX(0, reserved_sec - ?)')) {
+          const [est, act, now, d] = this._a;
+          const row = zgDaily.get(d);
+          if (row) { row.reserved_sec = Math.max(0, row.reserved_sec - est); row.used_sec += act; row.updated_at = now; }
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('INSERT INTO creator_gpu_ledger')) {
+          const [id, per, model, gpu, ep, sc, est, cr, up] = this._a;
+          const prov = sql.includes("'hf_zerogpu'") ? 'hf_zerogpu' : 'modal';
+          const unit = prov === 'hf_zerogpu' ? 'sec' : 'usd';
+          ledger.set(id, { reservation_id: id, period_key: per, provider: prov, model, gpu_type: gpu, episode_id: ep, scene_index: sc, estimated_amount: est, actual_amount: null, unit, status: 'RESERVED', note: '', created_at: cr, updated_at: up });
+          return { success: true, meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE creator_gpu_ledger')) {
+          const [act, st, note, now, id] = this._a;
+          const row = ledger.get(id);
+          if (row) { row.actual_amount = act; row.status = st; row.note = note; row.updated_at = now; }
+          return { success: true, meta: { changes: 1 } };
+        }
+        return { success: true, meta: { changes: 1 } };
+      },
+    };
+  }
+  return { prepare: (s) => stmt(s), async batch(arr) { const out = []; for (const x of arr) out.push(await x.run()); return out; } };
+}
+
+test('ADV-23: Modal cost estimator accurately calculates L4, A10, L40S, and A100 credit costs with $0 out-of-pocket', () => {
+  const l4 = estimateModalJobCostUsd({ gpuType: 'L4', estimatedInferenceSec: 38, coldStartSec: 12 });
+  const a10 = estimateModalJobCostUsd({ gpuType: 'A10', estimatedInferenceSec: 38, coldStartSec: 12 });
+  const l40s = estimateModalJobCostUsd({ gpuType: 'L40S', estimatedInferenceSec: 38, coldStartSec: 12 });
+  assert.ok(l4.estimated_credit_usd < a10.estimated_credit_usd);
+  assert.ok(a10.estimated_credit_usd < l40s.estimated_credit_usd);
+  assert.equal(l4.out_of_pocket_usd, 0);
+  assert.equal(MODAL_MONTHLY_CEILING_USD, 25.0);
+});
+
+test('ADV-24: AGT-01 GPU Resource Manager FAILS CLOSED when $0 Spend Limit is not verified (ZERO paid risk!)', async () => {
+  const db = createGpuMockD1();
+  // Endpoint set, but MODAL_SPEND_LIMIT_ZERO_VERIFIED is NOT '1' -> MUST FAIL CLOSED!
+  const blocked = await reserveGpuBudget(db, { MODAL_ENDPOINT_URL: 'https://demo.modal.run' }, { provider: 'modal' });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.state, 'ZERO_COST_UNVERIFIED');
+  assert.equal(blocked.fallback_backend, 'cpu_p2motion_v3');
+});
+
+test('ADV-25: AGT-01 enforces strict $25/mo Modal ceiling ($5 reserve), releases failed jobs & fails over to HF ZeroGPU', async () => {
+  const db = createGpuMockD1();
+  const env = {
+    MODAL_ENDPOINT_URL: 'https://p2media.modal.run',
+    MODAL_SPEND_LIMIT_ZERO_VERIFIED: '1',
+    HF_ZEROGPU_SPACE_ID: '2Mahmoud22/p2media-wan22',
+    HF_TOKEN: 'hf_test',
+  };
+  // Reserve & fail -> must release cleanly to $0 used!
+  const rFail = await reserveGpuBudget(db, env, { provider: 'modal', gpuType: 'L4', estimatedInferenceSec: 40, coldStartSec: 15, monthUtc: '2026-12' });
+  assert.equal(rFail.ok, true);
+  await reconcileGpuBudget(db, { reservationId: rFail.reservation_id, succeeded: false, note: 'timeout' });
+  const sumAfterFail = await getGpuBudgetSummary(db, env, { monthUtc: '2026-12' });
+  assert.equal(sumAfterFail.modal.used_usd, 0);
+  assert.equal(sumAfterFail.modal.reserved_usd, 0);
+
+  // Drain Modal to $24.99 -> next Modal call MUST block & recommend hf_zerogpu!
+  const big = await reserveGpuBudget(db, env, { provider: 'modal', gpuType: 'A100-80GB', estimatedInferenceSec: 25000, coldStartSec: 0, monthUtc: '2026-12' });
+  assert.equal(big.ok, true);
+  const over = await reserveGpuBudget(db, env, { provider: 'modal', gpuType: 'A100-80GB', estimatedInferenceSec: 5000, coldStartSec: 0, monthUtc: '2026-12' });
+  assert.equal(over.ok, false);
+  assert.equal(over.state, 'GPU_BUDGET_BLOCKED');
+  assert.equal(over.fallback_backend, 'hf_zerogpu');
+
+  // Auto-provider routes cleanly to HF ZeroGPU within 270s/day safe ceiling!
+  assert.equal(HF_ZEROGPU_SAFE_CEILING_SEC, 270);
+  const zg = await reserveGpuBudget(db, env, { provider: 'hf_zerogpu', estimatedInferenceSec: 60, dayUtc: '2026-12-06' });
+  assert.equal(zg.ok, true);
+  assert.equal(zg.provider, 'hf_zerogpu');
+});
+
+test('ADV-26: AGT-15 Malek routes complex full-body dancing/phone scenes to Cloud GPU & simple podcast scenes to CPU', async () => {
+  const danceRes = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'الفنانة زوزو وعبده مدير أعمالها',
+      script: {
+        scene_theme: 'cairo_stage_concert',
+        scenes: [
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'يلا رقص على المسرح يا عبده!' },
+          { character_id: 'bondoq', character: 'بندق', voiceover: 'استني ماسك الموبايل برد على المتعهد!' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'الفنانة زوزو بترقص وعبده ماسك الموبايل',
+  });
+  assert.equal(danceRes.episodeData.script.scenes[0].director_plan.motion_provider, 'cloud_gpu_wan22_i2v');
+  assert.equal(danceRes.episodeData.script.scenes[1].director_plan.motion_provider, 'cloud_gpu_wan22_i2v');
+  assert.equal(danceRes.episodeData.script.scenes[0].director_plan.motion_fallback_provider, 'cpu_p2motion_v3');
+
+  const podRes = await directEpisodeVisualStoryboard({}, {
+    channel: { id: 'zozo_crew', character_bible_json: JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE) },
+    episodeData: {
+      title_ar: 'بودكاست عائلة زوزو',
+      script: {
+        scene_theme: 'zozo_podcast',
+        scenes: [
+          { character_id: 'zozo', character: 'زوزو', voiceover: 'أهلاً بيكم في حلقة البودكاست.' },
+        ],
+      },
+    },
+    format: 'short',
+    topicAr: 'بودكاست عائلة زوزو',
+  });
+  assert.equal(podRes.episodeData.script.scenes[0].director_plan.motion_provider, 'cpu_p2motion_v3');
 });

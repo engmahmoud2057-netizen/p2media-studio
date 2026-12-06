@@ -1347,6 +1347,39 @@ def render_animated_zozo_scene(
         meta_out["tier_c_status"] = get_tier_c_status() if HAS_P2MOTION_V2 else {"tier_c_enabled": False}
 
     if puppet is not None:
+        # P2Motion V3 Cloud GPU Acceleration (Modal Wan2.2 / HF ZeroGPU) — STRICT FAIL-CLOSED $0 GUARD!
+        # Only invoked for complex scenes routed by AGT-15 to cloud_gpu_wan22_i2v; fails closed to CPU P2Motion V3!
+        if str(dp.get("motion_provider") or "") == "cloud_gpu_wan22_i2v" and not is_podcast_locked:
+            try:
+                from cloud_gpu_client import generate_cloud_gpu_clip
+                gpu_mp4 = out_mp4.with_suffix(".gpu_raw.mp4")
+                gpu_prompt = str(dp.get("physical_action") or dp.get("image_prompt") or scene_image_prompt_en or "natural expressive cat motion")
+                g_res = generate_cloud_gpu_clip(
+                    ref_image_path=puppet,
+                    motion_prompt=gpu_prompt,
+                    out_mp4=gpu_mp4,
+                    episode_id=episode_id,
+                    scene_index=scene_idx,
+                )
+                if g_res.get("ok") and gpu_mp4.exists():
+                    # Scale/conform GPU clip to exact 1080x1920 @ 30fps and target duration via FFmpeg
+                    w_t, h_t = (1080, 1920) if is_vertical else (1920, 1080)
+                    subprocess.run([
+                        "ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", str(gpu_mp4),
+                        "-t", f"{duration_sec:.3f}",
+                        "-vf", f"scale={w_t}:{h_t}:force_original_aspect_ratio=increase,crop={w_t}:{h_t},fps={fps}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", str(out_mp4),
+                    ], check=True)
+                    if isinstance(meta_out, dict):
+                        meta_out["motion_engine"] = f"cloud_gpu_{g_res.get('provider')}_{g_res.get('gpu_type', 'gpu')}"
+                        meta_out["gpu_telemetry"] = g_res
+                    print(f"[P2MOTION V3 CLOUD GPU OK] Scene {scene_idx+1} -> {g_res.get('provider')} ({g_res.get('gpu_type')})")
+                    return out_mp4
+                else:
+                    print(f"[P2MOTION V3 CLOUD GPU FAIL-CLOSED -> CPU] Scene {scene_idx+1}: {g_res.get('state')} ({g_res.get('reason','')[:100]})")
+            except Exception as gpu_err:
+                print(f"[P2MOTION V3 CLOUD GPU FALLBACK -> CPU] Scene {scene_idx+1}: {gpu_err}")
+
         return render_fullscreen_cinema_scene(
             puppet_path=puppet,
             character_id=character_id,

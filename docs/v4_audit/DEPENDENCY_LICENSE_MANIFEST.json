@@ -229,6 +229,30 @@
       "os_hardware": "Not installed on current macOS host or default ubuntu-latest image (requires ~350MB install + 3D rigged cat .blend asset)",
       "enabled_in_production": false,
       "disable_reason": "NOT_INSTALLED_AND_NO_3D_CAT_RIG_ASSET: P2Media characters are canonical 2D photorealistic cats; kept optional until 3D canonical cat rigs are modeled."
+    },
+    {
+      "name": "Wan-AI/Wan2.2-Animate-14B (Modal Serverless L40S/A100)",
+      "repo": "https://github.com/Wan-Video/Wan2.2",
+      "pinned_sha": "1ea34ff48f87168174e12956e200b1d908b1c5ff",
+      "hf_weights_sha": "cb93a225fbaf1ca100f54e79da8f994995b689b3",
+      "role": "Cloud GPU full-body character animation model (48GB+ VRAM on Modal L40S/A100-80GB)",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "Modal Serverless NVIDIA L40S ($0.000553/s) or A100-80GB ($0.000747/s), scale-to-zero",
+      "enabled_in_production": false,
+      "disable_reason": "FAIL_CLOSED_PENDING_MODAL_CREDENTIALS_AND_ZERO_SPEND_LIMIT: Ready in gpu/modal_wan22_service.py; activates automatically once owner sets MODAL_ENDPOINT_URL + MODAL_SPEND_LIMIT_ZERO_VERIFIED=1 ($25/mo ceiling)."
+    },
+    {
+      "name": "Hugging Face ZeroGPU Spaces (Wan2.2-TI2V-5B)",
+      "repo": "https://huggingface.co/docs/hub/spaces-zerogpu",
+      "role": "Secondary free Cloud GPU fallback (~300s/day free tier; 270s/day safe ceiling)",
+      "code_license": "Apache-2.0",
+      "weight_license": "Apache-2.0",
+      "commercial_use": true,
+      "os_hardware": "HF ZeroGPU dynamic GPU Space (requires verified account >30 days old or PRO)",
+      "enabled_in_production": false,
+      "disable_reason": "FAIL_CLOSED_PENDING_SPACE_DEPLOY: Ready in gpu/hf_zerogpu_space/; activates once owner deploys Space & sets HF_ZEROGPU_SPACE_ID + HF_TOKEN."
     }
   ]
 }
