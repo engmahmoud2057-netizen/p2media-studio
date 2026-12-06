@@ -5,8 +5,8 @@ export const CREATOR_OS_VERSION = '4.0.0-agt15-dynamic-director-voicetut';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
-// Verified live 2026 Groq Free-Tier models (1,000 RPD free, clean Arabic JSON, zero Qwen hallucination)
-export const GROQ_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
+// Verified live 2026 Groq Free-Tier model (1,000 RPD free, clean Arabic JSON — bans hallucinating qwen3.8 & gpt-oss-20b!)
+export const GROQ_MODELS = ['openai/gpt-oss-120b'];
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [

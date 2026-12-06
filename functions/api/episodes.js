@@ -187,7 +187,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
 3. كل سطر لازم يرد أو يقاطع السطر اللي قبله فعلياً. ${lengthGuide}.
 4. ممنوع كتابة اسم الشخصية قبل الكلام (زي "سمبو:").
 
-موضوع الحلقة: ${topicAr || currentOut.title_ar}
+موضوع ومكان الحلقة الإلزامي (ممنوع تغيّر المكان اللي قرره المجلس وترجّع القصة للشقة أو المطبخ لو المجلس اختار مكان جديد!): ${topicAr || currentOut.title_ar}
 العنوان المقترح: «${currentOut.title_ar}»
 ${detectedCliches.length ? `⚠️ كليشيهات AI مرصودة لازم تتشطب: ${detectedCliches.join(' | ')}` : ''}
 
@@ -802,8 +802,21 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       preferredModels: stickyModels,
     }),
   ]);
-  episodeData = comedyEval.episodeData;
-  const comedyReport = comedyEval.comedyReport;
+  // Protect Khaled's >=9.0/10 Gemini script from ever being downgraded by a backup Groq model in Mazen!
+  const khaledWasHighGemini = Number(khaledReport?.critic_score_10 || 0) >= 9.0
+    && !String(khaledReport?.agent || '').includes('groq');
+  const mazenUsedBackup = String(comedyEval?.comedyReport?.agent || '').includes('groq');
+  const comedyReport = (khaledWasHighGemini && mazenUsedBackup)
+    ? {
+        ...comedyEval.comedyReport,
+        verdict: 'PRESERVED_KHALED_GOLD_SCRIPT',
+        sharpened: false,
+        punchline_note_ar: 'حُفظ سكريبت خالد الذهبي (9+/10 على Gemini) بدون تعديل من الموديل الاحتياطي.',
+      }
+    : comedyEval.comedyReport;
+  if (!(khaledWasHighGemini && mazenUsedBackup)) {
+    episodeData = comedyEval.episodeData;
+  }
   seo = seoRes;
   // Merge AGT-15 مالك's dynamic storyboard onto Mazen-sharpened scenes without overwriting sharpened voiceovers!
   const directedScenes = directorEval?.episodeData?.script?.scenes || [];
@@ -1168,6 +1181,15 @@ export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', ep
         `SELECT * FROM creator_episodes WHERE channel_id = ? AND format = 'long' ORDER BY created_at DESC LIMIT 1`
       ).bind(channelId).first();
   if (!longRow) return { channel_id: channelId, source_episode_id: episodeId || null, clipped_count: 0, shorts: [] };
+  if (String(longRow.publish_status || '') === 'quota_wait_retry') {
+    return {
+      channel_id: channelId,
+      source_episode_id: longRow.id,
+      clipped_count: 0,
+      skipped_reason: 'source_episode_quota_wait_retry',
+      shorts: [],
+    };
+  }
 
   const longScript = JSON.parse(longRow.script_json || '{}');
   const scenes = Array.isArray(longScript.scenes) ? longScript.scenes : [];

@@ -374,11 +374,12 @@ def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path
 
 
 def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
-    """AGT-06 (فارس): V3.2 Unlimited $0 Egyptian Acting Voice Stack!
-    - Primary (when TTS_ENGINE=voicetut [default] & audio.cpp GGUF installed):
-      MohammedAly22/VoiceTut-TTS-GGUF (--language arz, 4 locked Egyptian studio actors + native [laughter]/[sigh]/[surprise-ah] tags, ZERO QUOTA!).
-    - Automatic Failover / Optional Primary (TTS_ENGINE=gemini):
-      3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview).
+    """AGT-06 (فارس): V4.1 Theatrical Cairo Acting Voice Stack (0 EGP):
+    - PRIMARY ALWAYS (TTS_ENGINE=gemini [default]):
+      3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview)
+      with dynamic per-line dramatic acting styles + native inline tags (<gasp>/<sigh>/<short pause>).
+    - AUTOMATIC UNLIMITED $0 BACKUP (or explicit TTS_ENGINE=voicetut):
+      MohammedAly22/VoiceTut-TTS-GGUF (--language arz, audio.cpp v0.9.7 CPU, 4 locked Egyptian studio actors, ZERO quota!).
     - STRICTLY bans robotic edge-tts!"""
     clean_text = sanitize_arabic_dialogue(text, character_ar)
     if not clean_text:
@@ -386,20 +387,26 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
 
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
-    tts_engine = os.environ.get("TTS_ENGINE", "voicetut").strip().lower()
+    tts_engine = os.environ.get("TTS_ENGINE", "gemini").strip().lower()
 
-    # Tier 0 (PRIMARY UNLIMITED $0 EGYPTIAN ACTING): MohammedAly22/VoiceTut-TTS-GGUF via audio.cpp!
-    if tts_engine in ("voicetut", "auto", ""):
+    # Optional explicit VoiceTut-only override (when user manually picks tts_engine=voicetut)
+    if tts_engine == "voicetut":
         try:
             import voicetut_engine as _vt  # type: ignore
             if _vt.is_voicetut_ready():
                 return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
         except Exception as _vte:
-            print(f"[WARN] VoiceTut-TTS-GGUF primary failed for {character_ar}, failing over to Gemini 3-pool Acting TTS: {_vte}")
+            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3-pool Acting TTS: {_vte}")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("STRICT VOICE LOCK: Neither VoiceTut-TTS-GGUF nor GEMINI_API_KEY is available!")
+        try:
+            import voicetut_engine as _vt  # type: ignore
+            if _vt.is_voicetut_ready():
+                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+        except Exception:
+            pass
+        raise RuntimeError("STRICT VOICE LOCK: Neither GEMINI_API_KEY nor VoiceTut-TTS-GGUF is available!")
 
     # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate TTS RPD!
     import hashlib as _hl
@@ -547,12 +554,20 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             if attempt == 0:
                 _tts_time.sleep(3.5)
 
-    # Tier-4: Unlimited $0 Open-Source Acting TTS Backup (VoiceTut-TTS / Audar-TTS-V1 / Chatterbox Multilingual)
+    # Tier-4: Automatic Unlimited $0 Backup -> VoiceTut-TTS-GGUF (Egyptian Arabic CPU) -> OPENSOURCE_TTS_URL -> Chatterbox
+    try:
+        import voicetut_engine as _vt  # type: ignore
+        if _vt.is_voicetut_ready():
+            print(f"[VOICE AUTO-BACKUP] All 3 Gemini TTS pools exhausted -> seamlessly switching {character_ar} to VoiceTut-TTS-GGUF (arz, $0)!")
+            return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+    except Exception as _vt_fb_err:
+        print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
+
     os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
     if os_backup:
         return os_backup
 
-    raise RuntimeError(f"STRICT VOICE LOCK FAILED: All 3 Gemini TTS pools exhausted for {character_ar} ({voice_name}): {last_err}")
+    raise RuntimeError(f"STRICT VOICE LOCK FAILED: All 3 Gemini TTS pools & VoiceTut backup failed for {character_ar} ({voice_name}): {last_err}")
 
 
 def yara_vision_cast_character_clip(
