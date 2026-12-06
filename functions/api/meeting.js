@@ -151,7 +151,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   let modelUsed = 'creator_council_curated';
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-neon) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 ${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!

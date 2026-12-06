@@ -257,7 +257,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         f"Check if this image matches '{expected_desc}' cleanly without glasses/deformities, and locate the exact mouth center (just under nose pad) and left/right pupil centers (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
-    for model in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"):
+    for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
         for attempt in range(2):
             try:
                 if model.startswith("gemini-4"):

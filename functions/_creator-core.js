@@ -1,44 +1,44 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.7.0-gemini-4-neon-all-agents';
-export const GEMINI_MODELS = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
-// High-craft Creative Writers' Room models (Gemini 4 Neon primary + Carbon/Hydrogen — BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
+export const CREATOR_OS_VERSION = '2.7.1-gemini-4-hydrogen-fast-failover';
+export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+// High-craft Creative Writers' Room models (Gemini 4 Hydrogen primary -> Neon -> Carbon -> 3.8-flash; BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'];
 
-// 3 Specialist Helper Agents per Core Task (15 Helpers + 13 Core Agents = 28 Coordinated Gemini 4 Neon Experts!)
+// 3 Specialist Helper Agents per Core Task (15 Helpers + 13 Core Agents = 28 Coordinated Gemini 4 Hydrogen Experts!)
 export const TASK_HELPER_PODS = {
   strategy_meeting: [
-    { id: 'HLP-STRAT-1', name_ar: 'د. سيف', role_ar: 'محلل سيكولوجية الجمهور المصري (25-44 سنة)', focus_ar: 'يربط فكرة الحلقة بموقف واقعي يلمس حياة الكبار اليومية (شقة، مصاريف، أكل، شغل)', model: 'gemini-4-neon' },
-    { id: 'HLP-STRAT-2', name_ar: 'رنا', role_ar: 'خبيرة كسر التكرار والابتكار الإخراجي', focus_ar: 'تراجع آخر 10 عناوين و5 أساليب إخراج وتمنع أي تكرار وتقترح نقلة بصرية جريئة', model: 'gemini-4-neon' },
-    { id: 'HLP-STRAT-3', name_ar: 'طه', role_ar: 'مهندس توازن المشتركين وساعات المشاهدة (YPP)', focus_ar: 'يحدد هل اليوم يحتاج Short خاطف للمشتركين أم فيديو طويل بودكاست/ابتكار لـ 4,000 ساعة', model: 'gemini-4-neon' },
+    { id: 'HLP-STRAT-1', name_ar: 'د. سيف', role_ar: 'محلل سيكولوجية الجمهور المصري (25-44 سنة)', focus_ar: 'يربط فكرة الحلقة بموقف واقعي يلمس حياة الكبار اليومية (شقة، مصاريف، أكل، شغل)', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-STRAT-2', name_ar: 'رنا', role_ar: 'خبيرة كسر التكرار والابتكار الإخراجي', focus_ar: 'تراجع آخر 10 عناوين و5 أساليب إخراج وتمنع أي تكرار وتقترح نقلة بصرية جريئة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-STRAT-3', name_ar: 'طه', role_ar: 'مهندس توازن المشتركين وساعات المشاهدة (YPP)', focus_ar: 'يحدد هل اليوم يحتاج Short خاطف للمشتركين أم فيديو طويل بودكاست/ابتكار لـ 4,000 ساعة', model: 'gemini-4-hydrogen' },
   ],
   production_directing: [
-    { id: 'HLP-PROD-1', name_ar: 'يمنى', role_ar: 'حارسة دستور الشخصيات وعالم «من ورا صاحب البيت»', focus_ar: 'تضمن ظهور سمبو المتختخ الجبان (أنا متختخ آه بس قلبي ضعيف)، توتة الشيك، بندق القوي→الضعيف، زوزو الشرسة→الحنينة', model: 'gemini-4-neon' },
-    { id: 'HLP-PROD-2', name_ar: 'زياد', role_ar: 'مهندس الهوك البصري (أول 1.8 ثانية) والكاميرا والـ HUD', focus_ar: 'يضبط أسلوب الإخراج الحر وحركة الكاميرا والـ HUD النظيف بدون مايك بودكاست غلط أو قص وش', model: 'gemini-4-neon' },
-    { id: 'HLP-PROD-3', name_ar: 'سارة', role_ar: 'مدققة النطق المصري الصوتي قبل gemini-3.8-flash-tts', focus_ar: 'تمنع الأخطاء الإملائية والشرط والكلمات الملتبسة عشان الموديل الصوتي ينطق عامية قاهرية صافية 100%', model: 'gemini-4-neon' },
+    { id: 'HLP-PROD-1', name_ar: 'يمنى', role_ar: 'حارسة دستور الشخصيات وعالم «من ورا صاحب البيت»', focus_ar: 'تضمن ظهور سمبو المتختخ الجبان (أنا متختخ آه بس قلبي ضعيف)، توتة الشيك، بندق القوي→الضعيف، زوزو الشرسة→الحنينة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-PROD-2', name_ar: 'زياد', role_ar: 'مهندس الهوك البصري (أول 1.8 ثانية) والكاميرا والـ HUD', focus_ar: 'يضبط أسلوب الإخراج الحر وحركة الكاميرا والـ HUD النظيف بدون مايك بودكاست غلط أو قص وش', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-PROD-3', name_ar: 'سارة', role_ar: 'مدققة النطق المصري الصوتي قبل gemini-3.8-flash-tts', focus_ar: 'تمنع الأخطاء الإملائية والشرط والكلمات الملتبسة عشان الموديل الصوتي ينطق عامية قاهرية صافية 100%', model: 'gemini-4-hydrogen' },
   ],
   comedy_sharpening: [
-    { id: 'HLP-COM-1', name_ar: 'بلال', role_ar: 'كاتب إفيهات الشارع القاهري وسرعة الرد', focus_ar: 'يحوّل أي جملة عادية أو مملة لإفيه مصري خفيف الدم يضحّك فوراً', model: 'gemini-4-neon' },
-    { id: 'HLP-COM-2', name_ar: 'مي', role_ar: 'مراجعة ذروة المشهد التالت وقفلة الـ Loop', focus_ar: 'تضمن إن المشهد 3 فيه المفاجأة والمشهد 4 يقفل بـ Loop يخلي المشاهد يعيد الفيديو ويبعته لصاحبه', model: 'gemini-4-neon' },
-    { id: 'HLP-COM-3', name_ar: 'حسام', role_ar: 'مراقب الكوميديا النظيفة (YPP Ad-Friendly)', focus_ar: 'يمنع أي شتايم أو كلمات أطفال أو بادئات متحدثين مع الحفاظ على السخرية الذكية للكبار', model: 'gemini-4-neon' },
+    { id: 'HLP-COM-1', name_ar: 'بلال', role_ar: 'كاتب إفيهات الشارع القاهري وسرعة الرد', focus_ar: 'يحوّل أي جملة عادية أو مملة لإفيه مصري خفيف الدم يضحّك فوراً', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-COM-2', name_ar: 'مي', role_ar: 'مراجعة ذروة المشهد التالت وقفلة الـ Loop', focus_ar: 'تضمن إن المشهد 3 فيه المفاجأة والمشهد 4 يقفل بـ Loop يخلي المشاهد يعيد الفيديو ويبعته لصاحبه', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-COM-3', name_ar: 'حسام', role_ar: 'مراقب الكوميديا النظيفة (YPP Ad-Friendly)', focus_ar: 'يمنع أي شتايم أو كلمات أطفال أو بادئات متحدثين مع الحفاظ على السخرية الذكية للكبار', model: 'gemini-4-hydrogen' },
   ],
   seo_packaging: [
-    { id: 'HLP-SEO-1', name_ar: 'داليا', role_ar: 'محللة نية البحث المصري في يوتيوب', focus_ar: 'تدمج اقتراحات بحث يوتيوب مصر الحية مع كلمات قصة الحلقة الفعلية', model: 'gemini-4-neon' },
-    { id: 'HLP-SEO-2', name_ar: 'عمر', role_ar: 'مهندس أول سطرين في الـ Description والـ CTR', focus_ar: 'يضمن إن الوصف والعنوان بالعامية المصرية الجذابة بدون أي صيغة فصحى إخبارية مملة', model: 'gemini-4-neon' },
-    { id: 'HLP-SEO-3', name_ar: 'نيرة', role_ar: 'منقية الهاشتاجات المتخصصة لكل منصة', focus_ar: 'تختار 3-4 هاشتاجات مركزة ليوتيوب و4-6 لتيك توك خاصة بالحلقة وتمنع #اكسبلور الوهمي', model: 'gemini-4-neon' },
+    { id: 'HLP-SEO-1', name_ar: 'داليا', role_ar: 'محللة نية البحث المصري في يوتيوب', focus_ar: 'تدمج اقتراحات بحث يوتيوب مصر الحية مع كلمات قصة الحلقة الفعلية', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-SEO-2', name_ar: 'عمر', role_ar: 'مهندس أول سطرين في الـ Description والـ CTR', focus_ar: 'يضمن إن الوصف والعنوان بالعامية المصرية الجذابة بدون أي صيغة فصحى إخبارية مملة', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-SEO-3', name_ar: 'نيرة', role_ar: 'منقية الهاشتاجات المتخصصة لكل منصة', focus_ar: 'تختار 3-4 هاشتاجات مركزة ليوتيوب و4-6 لتيك توك خاصة بالحلقة وتمنع #اكسبلور الوهمي', model: 'gemini-4-hydrogen' },
   ],
   qa_remediation: [
-    { id: 'HLP-QA-1', name_ar: 'شريف', role_ar: 'مفتش النطق المصري وصوت gemini-3.8-flash-tts', focus_ar: 'يرصد أي كلمة مكسورة أو نطق فصحى غريب ويرفض أي صوت آلي فوراً', model: 'gemini-4-neon' },
-    { id: 'HLP-QA-2', name_ar: 'ندى', role_ar: 'مفتشة الشفايف والعيون والكادر', focus_ar: 'ترفض أي بورتريه متكلم بفم مقفول وثابت أو تداخل شريط مع الوش', model: 'gemini-4-neon' },
-    { id: 'HLP-QA-3', name_ar: 'أسر', role_ar: 'مخرج خطة الإنقاذ السريع (Attempt #2)', focus_ar: 'يقترح تعديل إخراجي حر فوري بدون قوالب ثابتة لرفع الجودة فوق 85/100', model: 'gemini-4-neon' },
+    { id: 'HLP-QA-1', name_ar: 'شريف', role_ar: 'مفتش النطق المصري وصوت gemini-3.8-flash-tts', focus_ar: 'يرصد أي كلمة مكسورة أو نطق فصحى غريب ويرفض أي صوت آلي فوراً', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-QA-2', name_ar: 'ندى', role_ar: 'مفتشة الشفايف والعيون والكادر', focus_ar: 'ترفض أي بورتريه متكلم بفم مقفول وثابت أو تداخل شريط مع الوش', model: 'gemini-4-hydrogen' },
+    { id: 'HLP-QA-3', name_ar: 'أسر', role_ar: 'مخرج خطة الإنقاذ السريع (Attempt #2)', focus_ar: 'يقترح تعديل إخراجي حر فوري بدون قوالب ثابتة لرفع الجودة فوق 85/100', model: 'gemini-4-hydrogen' },
   ],
 };
 
 export function formatHelperPodBrief(taskKey) {
   const pod = TASK_HELPER_PODS[taskKey] || [];
   if (!pod.length) return '';
-  return `فريق الـ 3 إيجنتس المساعدين المتخصصين لهذه المهمة (كلهم بعقل gemini-4-neon لإخراج أعلى جودة ممكنة):\n` +
+  return `فريق الـ 3 إيجنتس المساعدين المتخصصين لهذه المهمة (كلهم بعقل gemini-4-hydrogen لإخراج أعلى جودة ممكنة):\n` +
     pod.map((h, i) => `${i + 1}) ${h.name_ar} [${h.id} — ${h.role_ar}]: ${h.focus_ar}`).join('\n');
 }
 
@@ -522,9 +522,16 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
             signal: AbortSignal.timeout(35000),
             body: JSON.stringify(intBody),
           });
-          if ((resp.status === 429 || resp.status === 503) && attempt < maxAttempts - 1) {
-            await new Promise((r) => setTimeout(r, attempt === 0 ? 3000 : 6000));
-            continue;
+          if (resp.status === 429 || resp.status === 503) {
+            const errBody = await resp.text().catch(() => '');
+            // Fast-fail immediately if model has limit: 0 (not enabled on current tier) — never sleep 9s!
+            if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing/i.test(errBody)) {
+              break;
+            }
+            if (attempt < maxAttempts - 1) {
+              await new Promise((r) => setTimeout(r, attempt === 0 ? 1800 : 3500));
+              continue;
+            }
           }
           if (!resp.ok) break;
           const data = await resp.json();
@@ -769,7 +776,7 @@ ${formatHelperPodBrief('seo_packaging')}
       if (fbH.length >= 3) fbReelsHashtags = fbH;
       if (p.seo_rationale_ar) seoRationaleAr = String(p.seo_rationale_ar).trim();
       if (Array.isArray(p.helper_pod_notes)) helperNotesAr = p.helper_pod_notes.slice(0, 3);
-      seoAgentModel = g?.model || 'gemini-4-neon';
+      seoAgentModel = g?.model || 'gemini-4-hydrogen';
     }
   }
 

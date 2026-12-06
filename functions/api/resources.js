@@ -6,7 +6,7 @@ import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js
 export async function probeLiveCapabilities(env) {
   const probes = {
     cairo_time: cairoNow().iso,
-    gemini_text_vision: { status: 'missing_key', model: 'gemini-4-neon', cost: 'paid_credits' },
+    gemini_text_vision: { status: 'missing_key', model: 'gemini-4-hydrogen', cost: '0_egp' },
     gemini_tts_voices: { status: env?.GEMINI_API_KEY ? 'ready' : 'missing_key', model: 'gemini-3.8-flash-tts', cost: '0_egp' },
     gemini_image_api: { status: 'unknown', model: 'gemini-3.1-flash-image' },
     gemini_omni_video_api: { status: 'unknown', model: 'gemini-omni-1.2-flash' },
@@ -52,19 +52,19 @@ export async function probeLiveCapabilities(env) {
       ? { status: 'available_tier1', model: 'gemini-omni-1.2-flash' }
       : { status: 'blocked_429_free_tier', model: 'gemini-omni-1.2-flash', workaround: 'Use Cloudflare Flux + IPD Vision Lip-Sync + 6 Camera Motion Refs (0 EGP)' };
 
-    // 3. Report Gemini 4 Neon primary brain readiness (zero wasted RPD on routine meeting probes!)
+    // 3. Report Gemini 4 Hydrogen primary brain readiness (zero wasted RPD on routine meeting probes!)
     probes.gemini_text_vision = {
-      status: 'ready_neon_primary',
-      model: 'gemini-4-neon',
+      status: 'ready_hydrogen_primary',
+      model: 'gemini-4-hydrogen',
       endpoint: '/v1beta/interactions',
-      fallback_chain: 'gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash',
-      cost: 'paid_credits',
+      fallback_chain: 'gemini-4-neon -> gemini-3.8-flash -> gemini-3.6-flash',
+      cost: '0_egp',
     };
   }
 
   // Build autonomous zero-cost strategy summary for the 13 AI Agents
   const activeZeroCostStack = [
-    'gemini-4-neon (العقل التنفيذي الرئيسي + الكتابة الكوميدية + الإخراج الحر والذاكرة طويلة المدى + Vision فحص الفريمات)',
+    'gemini-4-hydrogen (العقل التنفيذي الرئيسي + الكتابة الكوميدية + الإخراج الحر والذاكرة طويلة المدى + Vision فحص الفريمات)',
     'gemini-3.8-flash-tts (4 أصوات بشرية ثابتة: Aoede, Puck, Charon, Leda)',
     (probes.cloudflare_flux_images.status || '').startsWith('ready')
       ? 'Cloudflare Workers AI Flux.2 Dev بالصور المرجعية + Flux.1 Schnell احتياطي مجاناً'
@@ -85,7 +85,24 @@ export async function probeLiveCapabilities(env) {
 
 export async function onRequestGet({ request, env }) {
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
+  const url = new URL(request.url);
   const diag = await probeLiveCapabilities(env);
+  let liveHydrogenCheck = null;
+  if (url.searchParams.get('probe_live') === '1' && env?.GEMINI_API_KEY) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY, 'Api-Revision': '2026-05-20' },
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({ model: 'gemini-4-hydrogen', input: 'رد بكلمة واحدة: جاهز', generation_config: { temperature: 0.1, max_output_tokens: 128, thinking_level: 'low' } }),
+      });
+      const txt = await r.text().catch(() => '');
+      liveHydrogenCheck = { model: 'gemini-4-hydrogen', status: r.status, ok: r.ok, ms: Date.now() - t0, preview: txt.slice(0, 260) };
+    } catch (e) {
+      liveHydrogenCheck = { model: 'gemini-4-hydrogen', ok: false, error: String(e?.message || e) };
+    }
+  }
   let dbStats = null;
   if (env?.DB) {
     const counts = await env.DB.prepare(
@@ -98,5 +115,5 @@ export async function onRequestGet({ request, env }) {
     ).first().catch(() => null);
     dbStats = counts;
   }
-  return jsonResponse(200, { ok: true, ...diag, db_queue: dbStats });
+  return jsonResponse(200, { ok: true, ...diag, ...(liveHydrogenCheck ? { live_hydrogen_check: liveHydrogenCheck } : {}), db_queue: dbStats });
 }
