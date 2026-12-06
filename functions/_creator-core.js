@@ -702,7 +702,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           model: gModel,
           messages: [{ role: 'user', content: prompt }],
           temperature,
-          max_tokens: Math.min(Math.max(maxTokens, 3600), 8192),
+          reasoning_effort: 'low',
+          max_tokens: Math.min(Math.max(maxTokens, 1500), 2500),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {

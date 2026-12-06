@@ -505,7 +505,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   })();
   const agentMemory = await loadAgentMemoryContext(db, {
     channelId,
-    limit: 12,
+    limit: 6,
     queryAr: `${topic || ''} ${sceneTheme || ''} ${directiveAr || ''}`.trim(),
   });
 
