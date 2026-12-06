@@ -83,18 +83,18 @@ export async function onRequestPost({ request, env }) {
 
       if (refBlob) {
         const refPrompt = [
-          `Take ONLY the centered main cat from input image 0 (${charAppearance}; preserve exact fur pattern, facial markings, whiskers, pink/dark nose, and eye color; completely ignore any partial cats, ears, or circular frame borders at the edges) and place ONLY this single cat in a brand-new full-bleed photograph:`,
+          `Take ONLY the main cat from input image 0 (${charAppearance}; strictly preserve exact fur pattern, facial markings, whiskers, nose color, and eye color; ignore any borders) and place ONLY this single cat in a brand-new dynamic scene photograph:`,
           `${creativeDirection}.`,
-          `Framing & expression: photorealistic 35mm DSLR ${isVertical ? 'full-bleed edge-to-edge vertical 9:16 photo filling 100% of the canvas from top to bottom (NO black bars, NO solid black cutoff, NO circular vignette)' : 'full-bleed widescreen photo'}, cat seated naturally behind a dimly lit out-of-focus foreground table/surface in the lower third, natural bare cat face (STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO COSTUMES, NO MICROPHONES, NO OTHER CATS), looking directly into the camera lens, BOTH EYES WIDE OPEN, MOUTH COMPLETELY CLOSED and relaxed for lip-sync.`,
-          `STRICTLY NO TEXT, NO SIGNS, NO LETTERS, NO LOGOS, NO WATERMARKS.`,
+          `Style & animation safety: photorealistic 35mm DSLR ${isVertical ? 'full-bleed edge-to-edge vertical 9:16 photo (NO black bars, NO circular vignette)' : 'full-bleed widescreen photo'}, dynamic natural pose & expression matching the story scene, natural bare cat face (STRICTLY NO GLASSES, NO SUNGLASSES, NO HATS, NO TEXT, NO LOGOS, NO WATERMARKS, NO OTHER CATS), clear unobstructed face with BOTH EYES OPEN and MOUTH RELAXED CLOSED ready for lip-sync.`,
         ].join(' ');
 
         const form = new FormData();
         form.append('input_image_0', refBlob, `${characterId}.jpg`);
         form.append('prompt', refPrompt.slice(0, 1900));
-        form.append('width', isVertical ? '768' : '1024');
-        form.append('height', isVertical ? '1344' : '576');
-        form.append('steps', String(Math.min(28, Math.max(8, Number(body.steps) || 20))));
+        // Optimized 576x1024 @ 12 steps = 3x more FREE daily episodes inside Cloudflare's 10,000 Neurons/day bucket!
+        form.append('width', isVertical ? '576' : '1024');
+        form.append('height', isVertical ? '1024' : '576');
+        form.append('steps', String(Math.min(20, Math.max(8, Number(body.steps) || 12))));
 
         const formRes = new Response(form);
         const flux2Out = await env.AI.run('@cf/black-forest-labs/flux-2-dev', {

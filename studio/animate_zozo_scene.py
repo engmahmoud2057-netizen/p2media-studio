@@ -15,6 +15,7 @@ Drives full-screen photorealistic 9:16 DSLR studio portraits of @ZozoAndCrew's 4
 from __future__ import annotations
 
 import base64
+import io
 import json
 import math
 import os
@@ -235,6 +236,49 @@ def generate_scene_image_cloudflare(
             print(f"[IMAGE GEN] Cloudflare Flux bridge HTTP {he.code}: {err_txt}")
     except Exception as e:
         print(f"[IMAGE GEN] Cloudflare Flux bridge unavailable ({e})")
+    return None
+
+
+def generate_scene_image_huggingface(
+    character_id: str,
+    scene_prompt_en: str,
+    out_jpg: Path,
+    is_vertical: bool = True,
+) -> Path | None:
+    """Tier 1C (Optional FREE no-card backup via HF_TOKEN): Generates new per-scene character image via FLUX.1-schnell."""
+    hf_token = os.environ.get("HF_TOKEN", "").strip()
+    if not hf_token or not scene_prompt_en.strip():
+        return None
+    char_descs = {
+        "zozo": "Calico tricolor shorthair cat with black patch over left eye/ear, orange tabby right cheek, white muzzle and chest, yellow-green eyes",
+        "sambo": "Chubby chunky solid jet-black shorthair cat with wide bright yellow-green eyes",
+        "bondoq": "Ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, amber-green eyes",
+        "tota": "Elegant chic seal-point Siamese cat with cream coat, dark chocolate-brown face mask and ears, icy blue eyes",
+    }
+    full_p = (
+        f"Photorealistic 35mm DSLR {'vertical 9:16' if is_vertical else 'widescreen 16:9'} cinematic photo of "
+        f"{char_descs.get(character_id, 'expressive Egyptian house cat')}, {scene_prompt_en.strip()}, "
+        "clear unobstructed cat face with closed mouth ready for lip-sync, NO glasses, NO hats, NO text, NO watermark"
+    )
+    try:
+        req = urllib.request.Request(
+            "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+            data=json.dumps({
+                "inputs": full_p[:900],
+                "parameters": {"width": 576 if is_vertical else 1024, "height": 1024 if is_vertical else 576},
+            }).encode("utf-8"),
+            headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=45) as r:
+            raw = r.read()
+        if len(raw) > 8000:
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            im.save(out_jpg, format="JPEG", quality=92)
+            print(f"[HF FLUX FREE] Generated new character scene for {character_id} ({len(raw)} bytes)")
+            return out_jpg
+    except Exception as e:
+        print(f"[WARN] HF FLUX fallback unavailable ({e})")
     return None
 
 
@@ -1093,8 +1137,11 @@ def render_animated_zozo_scene(
             is_flux_generated = True
             custom_lm = detect_cat_face_landmarks_vision(got, character_id, is_vertical=is_vertical)
         else:
-            # Tier 1B: Cloudflare Flux.2 Dev (input_image_0 canonical cat lock — ~100 free/day!)
+            # Tier 1B: Cloudflare Flux.2 Dev (input_image_0 canonical cat lock — optimized 3x neurons = ~24-30 free scenes/day!)
             cf_got = generate_scene_image_cloudflare(character_id, theme, effective_img_prompt, gen_path, is_vertical=is_vertical)
+            if not (cf_got and cf_got.exists()):
+                # Tier 1C: Optional free HuggingFace FLUX.1-schnell (when HF_TOKEN secret is set)
+                cf_got = generate_scene_image_huggingface(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
             if cf_got and cf_got.exists():
                 cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
                 if cand_lm.get("match_ok", True):
@@ -1102,7 +1149,7 @@ def render_animated_zozo_scene(
                     is_flux_generated = True
                     custom_lm = cand_lm
                 else:
-                    print(f"[VISION GUARD] Flux scene mismatch for {character_id} — falling back to Dynamic Location + Expression Composite.")
+                    print(f"[VISION GUARD] Generated scene mismatch for {character_id} — falling back to Dynamic Location + Expression Composite.")
 
     # Tier 2: Expression Pose Bank (studio/characters/expressions/{cid}/{expr}.jpg) OR Canonical Studio Portraits
     if puppet is None:
