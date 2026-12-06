@@ -353,6 +353,15 @@ export async function ensureCreatorTables(db) {
       importance: 10,
     },
     {
+      id: 'MEM-ZOZO-VOICE38',
+      channel_id: 'zozo_crew',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'الصوت دائماً من gemini-3.8-flash-tts فقط',
+      lesson_ar: 'أصوات القطط الأربعة (Aoede/Puck/Charon/Leda) تُولَّد دائماً وبشكل حصري من gemini-3.8-flash-tts بأسلوب التمثيل المصري الطبيعي (Interactions API speech_metadata) وممنوع تماماً النزول لصوت edge-tts الآلي أو 2.5-flash.',
+      importance: 10,
+    },
+    {
       id: 'MEM-ZOZO-LIPSYNC',
       channel_id: 'zozo_crew',
       agent_id: 'AGT-11',
