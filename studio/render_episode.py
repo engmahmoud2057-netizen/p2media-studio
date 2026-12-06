@@ -256,11 +256,11 @@ CHARACTER_TTS_STYLES: dict[str, str] = {
     "توتة": "theatrical Cairo Egyptian sitcom voice acting, posh chic dramatic Egyptian diva female voice, amused eye-roll sarcasm and theatrical disgust at household chaos",
 }
 
-# 3 independent Free-Tier Gemini TTS quota pools supporting the EXACT same 4 locked voices (Aoede, Puck, Charon, Leda)
+# 2 high-fidelity verbatim Free-Tier Gemini 3.8 TTS pools (10 RPD each = 20 lines/day -> 3 full episodes/day!)
+# Strictly BANS gemini-3.1-flash-tts-preview (hallucinates English/nonsense on Arabic lines); fails over straight to VoiceTut-TTS-GGUF ($0 unlimited)!
 GEMINI_TTS_MODELS: list[str] = [
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",
-    "gemini-3.1-flash-tts-preview",
 ]
 _EXHAUSTED_TTS_MODELS: set[str] = set()
 
@@ -1193,29 +1193,42 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         run_cmd(cmd)
         clips.append(out_clip)
 
-    # 5. Join (crisp broadcast Hard Cuts for talking cats, xfade for B-roll) + loudnorm mastering
+    # 5. Dynamic N-scene join (supports ANY scene count 1..N — ZERO hardcoded 4-clip truncation or frozen tail frames!)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
     final_mp4 = OUT_DIR / f"creator_os_{episode.get('channel_id','zozo')}_{stamp}.mp4"
-    if xfade_d <= 0.0:
-        actual_total = round(sum(probe_duration(c) for c in clips), 2)
-        v_join = "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[vfinal];"
+    n_clips = len(clips)
+    clip_durs = [probe_duration(c) for c in clips]
+    if xfade_d <= 0.0 or n_clips == 1:
+        actual_total = round(sum(clip_durs), 2)
+        inputs_v = "".join(f"[{i}:v]" for i in range(n_clips))
+        v_join = f"{inputs_v}concat=n={n_clips}:v=1:a=0,format=yuv420p[vfinal];"
     else:
-        off1 = round(probe_duration(clips[0]) - xfade_d, 3)
-        off2 = round(off1 + probe_duration(clips[1]) - xfade_d, 3)
-        off3 = round(off2 + probe_duration(clips[2]) - xfade_d, 3)
-        actual_total = round(off3 + probe_duration(clips[3]), 2)
-        v_join = (
-            f"[0:v][1:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off1}[x1];"
-            f"[x1][2:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off2}[x2];"
-            f"[x2][3:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off3},format=yuv420p[vfinal];"
-        )
+        xf_parts: list[str] = []
+        acc = clip_durs[0]
+        prev_lbl = "[0:v]"
+        for i in range(1, n_clips):
+            off = round(max(0.05, acc - xfade_d), 3)
+            out_lbl = "[vfinal]" if i == n_clips - 1 else f"[x{i}]"
+            fmt_tail = ",format=yuv420p" if i == n_clips - 1 else ""
+            xf_parts.append(f"{prev_lbl}[{i}:v]xfade=transition={chosen_xfade}:duration={xfade_d}:offset={off}{fmt_tail}{out_lbl}")
+            prev_lbl = out_lbl
+            acc = off + clip_durs[i]
+        actual_total = round(acc, 2)
+        v_join = ";".join(xf_parts) + ";"
+
+    vo_total = round(probe_duration(full_vo), 2)
+    final_dur = round(max(actual_total, vo_total), 2)
     fc_join = (
         v_join
-        + f"[4:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
-        + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={actual_total},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
+        + f"[{n_clips}:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
+        + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={final_dur},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
     )
+    ff_inputs: list[str] = []
+    for c in clips:
+        ff_inputs += ["-i", str(c)]
+    ff_inputs += ["-i", str(full_vo)]
     run_cmd([
-        "ffmpeg", "-y", "-i", str(clips[0]), "-i", str(clips[1]), "-i", str(clips[2]), "-i", str(clips[3]), "-i", str(full_vo),
+        "ffmpeg", "-y", *ff_inputs,
         "-filter_complex", fc_join, "-map", "[vfinal]", "-map", "[afinal]", "-t", str(actual_total),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "3400k", "-bufsize", "6800k", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(final_mp4),

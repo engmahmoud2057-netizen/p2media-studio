@@ -180,6 +180,7 @@ def generate_scene_image_gemini(
 
 _CF_FLUX_EXHAUSTED: bool = False
 _LAST_POLLINATIONS_TS: float = 0.0
+_EPISODE_LAST_DYNAMIC_BG: Path | None = None
 
 
 def generate_scene_image_cloudflare(
@@ -540,8 +541,9 @@ def _sanitize_bg_prompt_no_animals(raw_prompt: str) -> str:
 
 
 def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertical: bool = True, seed: int = 42) -> Path | None:
-    """Fetches AGT-15 Malek's exact dynamic story location ($0) with deduplicated cache + polite spacing (anti-402!) + HF fallback."""
-    global _LAST_POLLINATIONS_TS
+    """Fetches AGT-15 Malek's exact dynamic story location ($0) with deduplicated cache + polite spacing (anti-402!) +
+    episode-location angle-variant fallback so scenes NEVER drop back to the dark cctv_3am router wall!"""
+    global _LAST_POLLINATIONS_TS, _EPISODE_LAST_DYNAMIC_BG
     if not bg_prompt_en or not bg_prompt_en.strip():
         return None
     import hashlib
@@ -556,6 +558,7 @@ def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertic
     cached_bg = cache_dir / f"{ck}.jpg"
     if cached_bg.exists() and cached_bg.stat().st_size > 6000:
         shutil.copy2(cached_bg, out_jpg)
+        _EPISODE_LAST_DYNAMIC_BG = cached_bg
         return out_jpg
     clean_p = (
         f"{env_only}, empty architectural background only, soft shallow depth of field 85mm bokeh, "
@@ -581,6 +584,7 @@ def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertic
             im = im.crop((0, 0, im.width, int(im.height * 0.91)))
             im.save(out_jpg, format="JPEG", quality=92)
             shutil.copy2(out_jpg, cached_bg)
+            _EPISODE_LAST_DYNAMIC_BG = cached_bg
             tmp.unlink(missing_ok=True)
             print(f"[AGT-15 DYNAMIC BG] Generated location ({im.width}x{im.height}, {len(raw)} bytes): {env_only[:75]}")
             return out_jpg
@@ -588,6 +592,18 @@ def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertic
             print(f"[WARN] Dynamic BG try {attempt+1} ({e})")
             if attempt == 0:
                 _ptime.sleep(5.0)
+    # Anti-Dark-Room Fallback: if location #2 hit Pollinations 402, synthesize a reverse-angle / cropped variant of
+    # this episode's own dynamic location #1 so ALL 6 scenes stay inside the episode's dynamic story world!
+    if _EPISODE_LAST_DYNAMIC_BG and _EPISODE_LAST_DYNAMIC_BG.exists():
+        try:
+            base_bg = Image.open(_EPISODE_LAST_DYNAMIC_BG).convert("RGB").transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            bw2, bh2 = base_bg.size
+            crop_bg = base_bg.crop((int(bw2 * 0.08), int(bh2 * 0.06), int(bw2 * 0.92), int(bh2 * 0.94))).resize((bw2, bh2), Image.Resampling.LANCZOS)
+            crop_bg.save(out_jpg, format="JPEG", quality=92)
+            print(f"[AGT-15 DYNAMIC BG] Reused episode dynamic location (reverse-angle variant) to avoid dark fallback!")
+            return out_jpg
+        except Exception:
+            pass
     return None
 
 
