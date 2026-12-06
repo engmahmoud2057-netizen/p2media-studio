@@ -3,8 +3,8 @@
 
 export const CREATOR_OS_VERSION = '2.8.0-cairo-sitcom-writers-room-3stage';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.8-flash', 'gemini-3.6-flash'];
-// High-craft Creative Writers' Room models (Gemini 4 Hydrogen primary -> Neon -> Carbon -> 3.8-flash; BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'];
+// High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.8-flash -> 3.6-flash; BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.6-flash'];
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [
@@ -538,8 +538,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Fast-failover across models: retry only on the final fallback model (never stall 20s on 503/429 spikes!)
-    const maxAttempts = isLastModel ? 2 : 1;
+    // Fast-failover across models: 1 clean attempt per model (never stall 44s on a slow/spiking model!)
+    const maxAttempts = 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {

@@ -498,7 +498,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
    - اختاري لكل مشهد على حدة visual_source ("pixabay_video" لفيديو حقيقي متحرك، "ai_scene" لمشهد سينمائي مرسوم، أو "podcast_studio" فقط للبودكاست) و use_lip_sync بحرية كاملة!
    - اختاري hud_badge_ar بحرية (شارة قصيرة تليق بأسلوب إخراجك أو اتركيها فارغة "" لسينما صافية بدون شارة أعلى الشاشة — لا تكتبي بودكاست أبداً إلا لو الحلقة بودكاست فعلاً!).
    - اختاري color_grade (warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic) و transition_style (hard_cut | smoothleft | fade | dissolve | wipeleft).
-4. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en بالإنجليزية يصف الإخراج الفني الكامل للقطة DSLR 9:16 + video_query بالإنجليزية للقطة فيديو مطابقة لو visual_source="pixabay_video".
+4. لكل مشهد، تكتب يارا (AGT-05) حقل scene_image_prompt_en مختصر بالإنجليزية (جملة واحدة دقيقة ~14 كلمة لوصف اللقطة DSLR بدون نص) + video_query قصيرة (3-5 كلمات) مطابقة.
 5. التزم 100% بـ character_id و locked_voice و locked_appearance_en من دستور الشخصيات فوق، وممنوع تبدأ voiceover باسم الشخصية (زي "زوزو:").
 6. أرجع JSON صالح فقط:
 {
