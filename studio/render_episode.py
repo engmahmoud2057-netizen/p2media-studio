@@ -128,7 +128,7 @@ def fetch_episode_from_cloud(channel_id: str, fmt: str, episode_id: str = "") ->
         return None
 
 
-def fallback_zozo_episode(dialect: str = "gulf") -> dict[str, Any]:
+def fallback_zozo_episode(dialect: str = "egyptian") -> dict[str, Any]:
     return {
         "id": "EP-LOCAL",
         "channel_id": "zozo_crew",

@@ -2,9 +2,9 @@ name: CreatorOS — 2x Daily Autonomous YouTube & TikTok Studio (0 EGP)
 
 on:
   schedule:
-    # 12:00 PM Africa/Cairo (10:00 UTC) — Daily Gulf/Egyptian Short #1
+    # 12:00 PM Africa/Cairo (10:00 UTC) — Daily Egyptian Cairo Short #1
     - cron: '0 10 * * *'
-    # 08:00 PM Africa/Cairo (18:00 UTC) — Daily Peak-Time Short #2
+    # 08:00 PM Africa/Cairo (18:00 UTC) — Daily Peak-Time Egyptian Short #2
     - cron: '0 18 * * *'
   workflow_dispatch:
     inputs:
@@ -21,13 +21,12 @@ on:
           - short
           - long
       dialect:
-        description: 'اللهجة (egyptian / gulf)'
+        description: 'اللهجة (مصرية قاهرية 100%)'
         required: false
         default: 'egyptian'
         type: choice
         options:
           - egyptian
-          - gulf
       episode_id:
         description: 'معرف حلقة محددة للرندر المتوازي (اختياري — اتركه فارغ للاختيار التلقائي)'
         required: false
