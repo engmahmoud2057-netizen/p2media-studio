@@ -750,7 +750,7 @@ def render_animated_zozo_scene(
     # Tier 1: Gemini Image Gen (when Billing / Tier-1 is enabled on API key)
     # Tier 2: Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell — FREE 100 images/day!)
     effective_img_prompt = scene_image_prompt_en or (
-        f"Photorealistic portrait of {character_id} in {theme.replace('_', ' ')} setting" if theme != "zozo_podcast" else ""
+        f"Photorealistic portrait of {character_id} in {theme.replace('_', ' ')} setting" if theme not in ("zozo_podcast", "cctv_3am") else ""
     )
     if effective_img_prompt:
         gen_path = out_mp4.with_suffix(".gen.jpg")

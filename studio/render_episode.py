@@ -101,6 +101,13 @@ def extract_json_obj(raw: str) -> dict[str, Any]:
 
 
 def fetch_episode_from_cloud(channel_id: str, fmt: str, episode_id: str = "") -> dict[str, Any] | None:
+    if episode_id and episode_id.startswith("SIM-DAY-"):
+        sim_file = ROOT / "studio" / "sim_4days_episodes.json"
+        if sim_file.exists():
+            sim_map = json.loads(sim_file.read_text(encoding="utf-8"))
+            if episode_id in sim_map:
+                print(f"[SIM STUDIO] Loaded verified simulation episode {episode_id} from {sim_file.name}")
+                return sim_map[episode_id]
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     if not base:
@@ -202,7 +209,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
         "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
         f"{clean_text}"
     )
-    for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
+    for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.8-flash"):
         try:
             if model.startswith("gemini-4"):
                 req = urllib.request.Request(
@@ -1205,8 +1212,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
     # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
-    # Primary QA brain: gemini-4-hydrogen (via official Interactions API) -> gemini-4-neon -> gemini-3.8-flash -> gemini-3.6-flash
-    for model in ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"]:
+    # Primary QA brain: gemini-4-hydrogen -> gemini-4-neon -> gemini-3.6-flash -> gemini-3-flash-preview -> gemini-3.8-flash
+    for model in ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.8-flash"]:
         try:
             if model.startswith("gemini-4"):
                 int_media = (
