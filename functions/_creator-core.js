@@ -1,8 +1,10 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.5.0-hydrogen-3helper-pods';
+export const CREATOR_OS_VERSION = '2.6.0-carbon-writers-room';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+// High-craft Creative Writers' Room models (BANS gemini-3.5-flash-lite from comedy & dialogue writing!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash'];
 
 // 3 Specialist Helper Agents per Core Task (15 Helpers + 13 Core Agents = 28 Coordinated Hydrogen Experts!)
 export const TASK_HELPER_PODS = {
