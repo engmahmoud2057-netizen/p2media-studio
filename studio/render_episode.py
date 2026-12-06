@@ -257,9 +257,21 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     if not api_key:
         raise RuntimeError("STRICT VOICE LOCK: GEMINI_API_KEY is required for gemini-3.8-flash-tts!")
     clean_text = sanitize_arabic_dialogue(text, character_ar)
-    tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if clean_text else ""
-    if not tts_text:
+    if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
+
+    # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate gemini-3.8-flash-tts RPD!
+    import hashlib as _hl
+    import shutil as _sh
+    tts_cache_dir = OUT_DIR / "tts_cache"
+    tts_cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_key = _hl.sha1(f"{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
+    cached_wav = tts_cache_dir / f"{cache_key}.wav"
+    if cached_wav.exists() and cached_wav.stat().st_size > 4000:
+        _sh.copy2(cached_wav, out_wav)
+        return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
+
+    tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
 
     import time as _tts_time
     style_desc = CHARACTER_TTS_STYLES.get(
@@ -333,6 +345,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                 if "pcm" in audio_mime or "l16" in audio_mime or not raw.startswith(b"RIFF"):
                     raw = wrap_pcm_to_wav(raw, 24000)
                 out_wav.write_bytes(raw)
+                cached_wav.write_bytes(raw)
                 print(f"[VOICE LOCK 3.8] {character_ar} -> gemini-3.8-flash-tts(interactions):{voice_name} ({len(raw)} bytes)")
                 return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
         except Exception as e:
@@ -355,6 +368,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
                 raw = wrap_pcm_to_wav(raw, 24000)
             out_wav.write_bytes(raw)
+            cached_wav.write_bytes(raw)
             print(f"[VOICE LOCK 3.8] {character_ar} -> gemini-3.8-flash-tts(gc):{voice_name} ({len(raw)} bytes)")
             return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
         except Exception as e2:
@@ -742,25 +756,32 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             wv,
         )
         tts_engines.append(tts_used)
-        d = round(probe_duration(wv) + 0.25, 2)
-        wavs.append(wv)
+        # Pad each scene's WAV with 0.25s clean breath silence so audio & video durations match 1:1 (ZERO mid-word clipping!)
+        raw_d = probe_duration(wv)
+        wv_pad = work / f"vo_{idx}_pad.wav"
+        run_cmd(["ffmpeg", "-y", "-i", str(wv), "-af", "apad=pad_dur=0.25", "-ar", "48000", "-ac", "2", str(wv_pad)])
+        d = round(probe_duration(wv_pad), 2)
+        if d < raw_d:
+            d = round(raw_d + 0.25, 2)
+        wavs.append(wv_pad)
         durs.append(d)
         chunks_list.append(build_caption_chunks(clean_cap, d))
 
-    # Concatenate character voices into one crisp continuous track
+    # Concatenate padded character voices into one crisp continuous track (exact 1:1 sync with scene durations!)
     concat_txt = work / "audio_concat.txt"
     concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in wavs), encoding="utf-8")
     full_vo = work / "full_vo.wav"
     run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-ar", "48000", "-ac", "2", str(full_vo)])
-    total_dur = round(probe_duration(full_vo) + 0.4, 2)
+    total_dur = round(probe_duration(full_vo) + 0.15, 2)
 
-    # 2. Honor the 13-Agent Council's explicit Visual Engine decisions — AND enforce cinema physics:
-    #    - real_video_broll / pixabay_video -> real moving 4K cat footage (NO synthetic 2D lips)
-    #    - ANY talking close-up character portrait (podcast_studio or ai_scene) -> MUST enable realistic OpenCV chin-warp lip-sync (ZERO frozen talking mouths!)
+    # 2. Enforce Canonical Character Visual Identity for Zozo Family:
+    #    - For zozo/sambo/bondoq/tota talking scenes -> ALWAYS use Canonical Flux Reference AI + OpenCV IPD Lip-Sync
+    #      (NEVER random mismatched outdoor Pixabay stock cats for our 4 locked stars!)
     explicit_theme = str(script.get("scene_theme") or "").strip()
     v_theme = explicit_theme or "custom_story_world"
     visual_engine = str(script.get("visual_engine") or "").strip()
-    motion_ref = str(script.get("motion_reference_style") or "").strip() or "podcast_hard_cut"
+    motion_ref = str(script.get("motion_reference_style") or "").strip() or "comedy_punch_zoom"
+    canonical_zozo_ids = {"zozo", "sambo", "bondoq", "tota"}
 
     used_ids: set[int] = set()
     video_ids: list[int] = []
@@ -771,7 +792,9 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     print(f"[AGENT VISUAL PLAN] theme={v_theme} | engine={visual_engine or 'auto'} | motion={motion_ref} | tts={tts_engines}")
     for idx, sc in enumerate(scenes):
         v_src = str(sc.get("visual_source") or "").strip().lower()
-        use_broll = (visual_engine == "real_video_broll") or (v_src == "pixabay_video")
+        cid = str(sc.get("character_id") or "").strip().lower()
+        is_zozo_star = (str(episode.get("channel_id") or "zozo_crew") == "zozo_crew" and cid in canonical_zozo_ids)
+        use_broll = (not is_zozo_star) and ((visual_engine == "real_video_broll") or (v_src == "pixabay_video"))
         if use_broll:
             mp4 = work / f"broll_{idx}.mp4"
             got, vid = fetch_scene_video_pixabay(sc, mp4, used_ids, idx)
@@ -1282,9 +1305,10 @@ def main() -> int:
     qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work", render_meta=render_meta)
     print("[QA GATE AGT-11 ATTEMPT #1]", json.dumps(qa_report, ensure_ascii=False))
 
-    # CLOSED-LOOP AUTO-REMEDIATION: If AGT-11 ليلى blocks Attempt #1, ask AGT-05 (يارا) + AGT-11 (ليلى) via Gemini to direct Attempt #2 freely!
+    # CLOSED-LOOP AUTO-REMEDIATION: Only trigger Attempt #2 if AGT-11 found REAL fixable issues (NOT pure 429 Vision QA outage!)
     remediation_log: dict[str, Any] | None = None
-    if not qa_report.get("can_export_publish", True):
+    is_pure_qa_outage = "conservative_fallback" in str(qa_report.get("agent") or "") and qa_report.get("lip_sync_ok") and qa_report.get("pronunciation_ok")
+    if not qa_report.get("can_export_publish", True) and not is_pure_qa_outage:
         issues_blob = " ".join(str(x) for x in (qa_report.get("issues") or [])) + " " + str(qa_report.get("summary_ar") or "")
         rem_ep = json.loads(json.dumps(episode))
         rem_sc = rem_ep.setdefault("script", {})
@@ -1383,24 +1407,31 @@ def main() -> int:
                         sc["use_lip_sync"] = False
                     rem_actions.append("fallback:cinematic_ai_scenes(use_lip_sync=False)")
 
-        print(f"[AUTO-REMEDIATION LOOP] Attempt #1 blocked ({qa_report.get('score')}/100) -> applying {rem_actions} & re-rendering Attempt #2...")
-        mp4_2, thumb_2, dur_2, vid_ids_2, render_meta_2 = build_episode_mp4(rem_ep)
-        size_mb_2 = mp4_2.stat().st_size / (1024 * 1024)
-        print(f"[RENDERED ATTEMPT #2] {mp4_2.name} ({size_mb_2:.2f} MB, {dur_2:.1f}s, vision_videos={vid_ids_2}, tts={render_meta_2.get('tts_engines')})")
-        qa_report_2 = audit_rendered_video_qa(mp4_2, rem_ep, dur_2, OUT_DIR / "work", render_meta=render_meta_2)
-        print("[QA GATE AGT-11 ATTEMPT #2]", json.dumps(qa_report_2, ensure_ascii=False))
+        if rem_actions:
+            print(f"[AUTO-REMEDIATION LOOP] Attempt #1 blocked ({qa_report.get('score')}/100) -> applying {rem_actions} & re-rendering Attempt #2...")
+            try:
+                mp4_2, thumb_2, dur_2, vid_ids_2, render_meta_2 = build_episode_mp4(rem_ep)
+                size_mb_2 = mp4_2.stat().st_size / (1024 * 1024)
+                print(f"[RENDERED ATTEMPT #2] {mp4_2.name} ({size_mb_2:.2f} MB, {dur_2:.1f}s, vision_videos={vid_ids_2}, tts={render_meta_2.get('tts_engines')})")
+                qa_report_2 = audit_rendered_video_qa(mp4_2, rem_ep, dur_2, OUT_DIR / "work", render_meta=render_meta_2)
+                print("[QA GATE AGT-11 ATTEMPT #2]", json.dumps(qa_report_2, ensure_ascii=False))
 
-        remediation_log = {
-            "triggered": True,
-            "attempt_1_score": qa_report.get("score"),
-            "attempt_1_issues": qa_report.get("issues"),
-            "actions_applied": rem_actions,
-            "attempt_2_score": qa_report_2.get("score"),
-            "attempt_2_verdict": qa_report_2.get("verdict"),
-            "kept_attempt": 2 if (qa_report_2.get("can_export_publish") or int(qa_report_2.get("score") or 0) >= int(qa_report.get("score") or 0)) else 1,
-        }
-        if remediation_log["kept_attempt"] == 2:
-            mp4, thumb, dur, vid_ids, size_mb, qa_report, episode, render_meta = mp4_2, thumb_2, dur_2, vid_ids_2, size_mb_2, qa_report_2, rem_ep, render_meta_2
+                remediation_log = {
+                    "triggered": True,
+                    "attempt_1_score": qa_report.get("score"),
+                    "attempt_1_issues": qa_report.get("issues"),
+                    "actions_applied": rem_actions,
+                    "attempt_2_score": qa_report_2.get("score"),
+                    "attempt_2_verdict": qa_report_2.get("verdict"),
+                    "kept_attempt": 2 if (qa_report_2.get("can_export_publish") or int(qa_report_2.get("score") or 0) >= int(qa_report.get("score") or 0)) else 1,
+                }
+                if remediation_log["kept_attempt"] == 2:
+                    mp4, thumb, dur, vid_ids, size_mb, qa_report, episode, render_meta = mp4_2, thumb_2, dur_2, vid_ids_2, size_mb_2, qa_report_2, rem_ep, render_meta_2
+            except Exception as rem_err:
+                print(f"[WARN] Attempt #2 failed ({rem_err}) — preserving Attempt #1 finished MP4!")
+                remediation_log = {"triggered": True, "actions_applied": rem_actions, "attempt_2_error": str(rem_err)[:200], "kept_attempt": 1}
+        else:
+            print("[AUTO-REMEDIATION LOOP] No concrete visual/audio actions needed — preserving Attempt #1 finished MP4.")
 
     print("[QA GATE AGT-11 FINAL]", json.dumps(qa_report, ensure_ascii=False))
 
