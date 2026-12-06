@@ -234,16 +234,24 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 body = {
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 400},
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1600, "thinkingConfig": {"thinkingLevel": "low"}},
                 }
                 req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
                 with urllib.request.urlopen(req, timeout=16) as r:
                     d = json.loads(r.read().decode("utf-8"))
-                out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text")).strip()
+                cand = (d.get("candidates") or [{}])[0]
+                if str(cand.get("finishReason") or "STOP").upper() == "MAX_TOKENS":
+                    continue
+                out = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought") and p.get("text")).strip()
             out = out.strip('"\'«» \n')
-            # Guard against hallucinations / leaked English thinking notes: reject any Latin letters or markdown!
-            if out and not re.search(r"[A-Za-z`*_#]", out) and 0.65 * len(clean_text) <= len(out) <= 2.4 * len(clean_text) and "\n" not in out:
-                print(f"[EGYPTIAN TTS PREP] {character_ar}: {out[:90]}")
+            # Strip Arabic diacritics before verifying ZERO truncated words or missing endings!
+            base_out = re.sub(r"[\u064B-\u065F\u0670]", "", out).strip()
+            base_clean = re.sub(r"[\u064B-\u065F\u0670]", "", clean_text).strip()
+            words_ok = len(base_out.split()) == len(base_clean.split())
+            len_ok = len(base_out) >= int(len(base_clean) * 0.90) and len(base_out) <= int(len(base_clean) * 1.25)
+            # Guard against hallucinations / leaked English thinking notes / mid-word truncation!
+            if out and words_ok and len_ok and not re.search(r"[A-Za-z`*_#]", out) and "\n" not in out:
+                print(f"[EGYPTIAN TTS PREP] {character_ar}: {out}")
                 return out
         except Exception:
             continue

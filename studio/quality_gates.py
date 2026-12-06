@@ -199,10 +199,16 @@ def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool 
     return motion_gate, tech_gate
 
 
-def evaluate_audio_gate(wav_paths: list[Path] | None = None, expected_speakers: list[str] | None = None) -> dict[str, Any]:
-    """Gate 3: Validates WAV clarity, absence of clipping, non-silence & distinct voice assignment."""
+def evaluate_audio_gate(
+    wav_paths: list[Path] | None = None,
+    expected_speakers: list[str] | None = None,
+    expected_texts: list[str] | None = None,
+) -> dict[str, Any]:
+    """Gate 3 (AGT-06 فارس + AGT-11 ليلى): Validates WAV clarity, broadcast loudness, absence of clipping,
+    AND spoken-word completeness against expected Arabic script lines (catches truncated TTS automatically!)."""
     hard_failures: list[str] = []
     stats: list[dict[str, Any]] = []
+    import math as _math
     import wave as _wave
     for i, wp in enumerate(wav_paths or []):
         if not wp.exists() or wp.stat().st_size < 4000:
@@ -218,12 +224,30 @@ def evaluate_audio_gate(wav_paths: list[Path] | None = None, expected_speakers: 
                 samples = samples.reshape(-1, nch).mean(axis=1)
             dur = len(samples) / max(1, sr)
             rms = float(np.sqrt(np.mean(samples ** 2))) if len(samples) else 0.0
+            active = samples[np.abs(samples) > 0.008]
+            active_rms = float(np.sqrt(np.mean(active ** 2))) if len(active) else 1e-6
+            active_dbfs = round(20.0 * _math.log10(max(1e-6, active_rms)), 1)
+            active_sec = len(active) / max(1, sr)
             clip_ratio = float(np.mean(np.abs(samples) >= 0.995)) if len(samples) else 0.0
             if rms < 0.008:
                 hard_failures.append(f"Scene {i + 1} audio nearly silent (rms={rms:.4f})")
+            elif active_dbfs < -21.0:
+                hard_failures.append(f"Scene {i + 1} audio too quiet for Shorts ({active_dbfs} dBFS < -21 dBFS)")
             if clip_ratio > 0.03:
                 hard_failures.append(f"Scene {i + 1} audio clipping detected ({clip_ratio*100:.1f}%)")
-            stats.append({"scene": i + 1, "dur_s": round(dur, 2), "rms": round(rms, 4), "clip_pct": round(clip_ratio * 100, 2)})
+            exp_words = 0
+            if expected_texts and i < len(expected_texts):
+                exp_words = len([w for w in str(expected_texts[i] or "").strip().split() if w])
+                # A natural Cairo Arabic sentence of >=6 words cannot be fully spoken in < 0.22s/word!
+                if exp_words >= 6 and (dur - 0.25) < exp_words * 0.22:
+                    hard_failures.append(
+                        f"Scene {i + 1} speech appears truncated ({dur:.2f}s for {exp_words} Arabic words; expected >= {exp_words*0.22 + 0.25:.2f}s)"
+                    )
+            stats.append({
+                "scene": i + 1, "dur_s": round(dur, 2), "active_s": round(active_sec, 2),
+                "active_dbfs": active_dbfs, "rms": round(rms, 4),
+                "clip_pct": round(clip_ratio * 100, 2), "expected_words": exp_words,
+            })
         except Exception as e:
             hard_failures.append(f"Scene {i + 1} unreadable WAV: {e}")
     return {
@@ -307,9 +331,12 @@ def run_all_six_hard_gates(
     expected_vertical: bool = True,
 ) -> dict[str, Any]:
     """Executes all 6 independent gates; ANY hard failure blocks export/publish immediately!"""
+    scenes_list = (episode.get("script") or {}).get("scenes") or []
+    exp_speakers = [str(s.get("character_id") or "") for s in scenes_list]
+    exp_texts = [str(s.get("voiceover") or "") for s in scenes_list]
     g_id = evaluate_character_identity_gate(scene_images)
     g_mot, g_tech = evaluate_technical_and_motion_gates(mp4_path, expected_vertical=expected_vertical)
-    g_aud = evaluate_audio_gate(wav_paths)
+    g_aud = evaluate_audio_gate(wav_paths, expected_speakers=exp_speakers, expected_texts=exp_texts)
     g_cre = evaluate_creative_gate(episode)
     g_lic = evaluate_commercial_compliance_gate(used_models)
 
