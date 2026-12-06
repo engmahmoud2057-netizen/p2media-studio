@@ -123,18 +123,12 @@ def format_voicetut_acting_text(clean_text: str, character_ar: str) -> tuple[str
     t = re.sub(r"<[^>]+>", " ", clean_text or "").strip()
     t = re.sub(r"\s+", " ", t)
 
-    # Dynamic acting tags & speed modulation based on Cairo comedy beats
+    # Dynamic pacing & clean punctuation-driven Cairo acting (avoids [surprise-ah] speaker-bleed on word 1!)
     if any(k in t for k in ["يا مامي", "يا لهوي", "يا نهار", "الحقيني", "هيفترسني", "شاورما"]):
-        if not t.startswith("["):
-            t = f"[surprise-ah] {t}"
         speed = min(1.16, speed + 0.06)
     elif any(k in t for k in ["بيئة", "زفارة", "برستيجي", "شوارعية", "جربوع", "قرف"]):
-        if not t.startswith("["):
-            t = f"[dissatisfaction-hnn] {t}"
         speed = max(0.98, speed - 0.03)
     elif any(k in t for k in ["خلاص", "لغيت", "بتبعني", "ماليش دعوة", "قلبي ضعيف", "قلبي رهيف"]):
-        if not t.startswith("["):
-            t = f"[sigh] {t}"
         speed = max(0.96, speed - 0.04)
     elif any(k in t for k in ["مضحك", "سبوبة", "جمعية", "فراخ", "كمين", "يا جدعان"]):
         speed = min(1.14, speed + 0.04)
