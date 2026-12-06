@@ -57,63 +57,65 @@ COHOST_PAIR = {
 }
 
 # Calibrated normalized facial landmarks (x, y in 0..1) on the 4 full-screen 9:16 podcast portraits
+# Pixel-verified directly on the horizontal lip split ABOVE the lower chin (never on the nose/philtrum!)
 PODCAST_LANDMARKS: dict[str, dict[str, Any]] = {
     "zozo": {
-        "mouth": (0.514, 0.507),
-        "mouth_w": 0.076,
-        "max_drop": 0.026,
+        "mouth": (0.514, 0.528),
+        "mouth_w": 0.088,
+        "max_drop": 0.025,
         "eye_l": (0.412, 0.422, 0.046, 0.022),
         "eye_r": (0.602, 0.418, 0.046, 0.022),
     },
     "bondoq": {
-        "mouth": (0.576, 0.472),
-        "mouth_w": 0.068,
-        "max_drop": 0.024,
+        "mouth": (0.608, 0.491),
+        "mouth_w": 0.076,
+        "max_drop": 0.023,
         "eye_l": (0.464, 0.408, 0.048, 0.023),
         "eye_r": (0.662, 0.390, 0.044, 0.022),
     },
     "tota": {
-        "mouth": (0.494, 0.551),
-        "mouth_w": 0.076,
-        "max_drop": 0.025,
+        "mouth": (0.495, 0.573),
+        "mouth_w": 0.088,
+        "max_drop": 0.024,
         "eye_l": (0.386, 0.472, 0.046, 0.022),
         "eye_r": (0.598, 0.470, 0.046, 0.022),
     },
     "sambo": {
-        "mouth": (0.502, 0.448),
-        "mouth_w": 0.072,
-        "max_drop": 0.024,
+        "mouth": (0.500, 0.461),
+        "mouth_w": 0.082,
+        "max_drop": 0.023,
         "eye_l": (0.428, 0.364, 0.038, 0.019),
         "eye_r": (0.592, 0.364, 0.038, 0.019),
     },
 }
 
 # Exact pixel-verified landmarks for studio/puppets/cctv_3am/*.jpg (9:16 Night-Vision Hallway)
+# Placed strictly on the actual horizontal lip split between whisker pads and lower chin!
 CCTV_3AM_LANDMARKS: dict[str, dict[str, Any]] = {
     "zozo": {
-        "mouth": (0.515, 0.556),
-        "mouth_w": 0.088,
-        "max_drop": 0.026,
+        "mouth": (0.516, 0.575),
+        "mouth_w": 0.096,
+        "max_drop": 0.025,
         "eye_l": (0.398, 0.448, 0.053, 0.025),
         "eye_r": (0.618, 0.445, 0.053, 0.025),
     },
     "bondoq": {
-        "mouth": (0.518, 0.478),
-        "mouth_w": 0.084,
+        "mouth": (0.516, 0.501),
+        "mouth_w": 0.094,
         "max_drop": 0.025,
         "eye_l": (0.405, 0.390, 0.051, 0.024),
         "eye_r": (0.618, 0.390, 0.051, 0.024),
     },
     "sambo": {
-        "mouth": (0.510, 0.506),
-        "mouth_w": 0.082,
+        "mouth": (0.508, 0.525),
+        "mouth_w": 0.090,
         "max_drop": 0.024,
         "eye_l": (0.408, 0.422, 0.048, 0.023),
         "eye_r": (0.608, 0.422, 0.048, 0.023),
     },
     "tota": {
-        "mouth": (0.495, 0.502),
-        "mouth_w": 0.084,
+        "mouth": (0.495, 0.529),
+        "mouth_w": 0.092,
         "max_drop": 0.024,
         "eye_l": (0.392, 0.392, 0.048, 0.023),
         "eye_r": (0.592, 0.392, 0.048, 0.023),
@@ -254,7 +256,9 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
     }
     expected_desc = expected_map.get(fallback_char_id, "clean natural cat face")
     prompt = (
-        f"Check if this image matches '{expected_desc}' cleanly without glasses/deformities, and locate the exact mouth center (just under nose pad) and left/right pupil centers (0.0 to 1.0). "
+        f"Check if this image matches '{expected_desc}' cleanly without glasses/deformities, and locate: "
+        "(1) the EXACT horizontal mouth lip-split center where the lower jaw separates from the upper whisker pads (BELOW the philtrum/whisker pads, right ABOVE the lower chin — NEVER on the nose!), "
+        "and (2) left/right pupil centers (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
     for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
@@ -449,28 +453,35 @@ def apply_facial_lipsync_and_blink(
             # Horizontal bell-curve falloff across mouth width (keeps outer whisker pads 100% anchored!)
             gx = np.exp(-0.5 * (dx ** 2))
 
-            # Lower chin pulls continuously downward with smooth cosine/bell decay; upper lip lifts subtly
-            jaw_sig = max(16.0, float(max_drop) * 1.95)
-            lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.55) / jaw_sig) ** 2), 0.0)
-            up_sig = max(8.0, float(max_drop) * 0.72)
-            upper_mask = np.where((dy < 0.0) & (dy > -up_sig * 2.2), np.exp(-0.5 * (dy / up_sig) ** 2), 0.0)
+            # Anchor the nose & upper whisker pads 100% STILL (zero upward nose distortion!);
+            # ONLY pull the lower lip & chin smoothly downward along the natural horizontal mouth split!
+            jaw_sig = max(18.0, float(max_drop) * 2.15)
+            lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.45) / jaw_sig) ** 2), 0.0)
 
-            disp_y = drop * gx * lower_mask - (0.20 * drop) * gx * upper_mask
+            disp_y = drop * gx * lower_mask
             map_x = xx.astype(np.float32)
             map_y = np.clip(yy - disp_y, 0.0, float(rh - 1)).astype(np.float32)
 
             warped = cv2.remap(roi_rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
 
-            # Soft organic interior depth shadow ONLY inside the parted lip gap (zero sharp polygon stickers!)
-            gap_cy = lmy + drop * 0.34
-            gap_rx = max(10.0, float(mw) * (0.38 + 0.14 * mouth_open))
-            gap_ry = max(3.0, drop * 0.44)
+            # Natural horizontal feline mouth opening strictly BELOW the upper lip line (dy >= 0):
+            # Wide horizontal mouth slit with dark inner cavity + subtle warm tongue hint at lower edge!
+            gap_cy = lmy + drop * 0.46
+            gap_rx = max(14.0, float(mw) * (0.58 + 0.14 * mouth_open))
+            gap_ry = max(3.5, drop * 0.40)
             ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
-            cav_alpha = np.clip(1.0 - ell, 0.0, 1.0) ** 1.45
-            cav_alpha *= min(0.84, 0.45 + 0.45 * mouth_open)
+            # Clip cleanly above the lip line (lmy - 1) so dark mouth cavity NEVER bleeds onto nose/whisker pads!
+            upper_clip = np.clip((yy - (lmy - 1.0)) / 3.5, 0.0, 1.0)
+            cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.15) * upper_clip
+            cav_alpha *= min(0.92, 0.58 + 0.38 * mouth_open)
 
-            # Dark natural mouth depth + faint warm inner highlight at lower lip edge
-            inner_col = np.array([22.0, 12.0, 14.0], dtype=np.float32)
+            # Dark inner mouth + realistic subtle pink tongue near lower lip
+            tongue_ell = ((xx - lmx) / max(8.0, gap_rx * 0.54)) ** 2 + ((yy - (gap_cy + gap_ry * 0.45)) / max(3.0, gap_ry * 0.42)) ** 2
+            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * 0.38 * mouth_open
+            inner_col = (
+                np.array([18.0, 9.0, 11.0], dtype=np.float32) * (1.0 - tongue_w[..., None])
+                + np.array([162.0, 76.0, 88.0], dtype=np.float32) * tongue_w[..., None]
+            )
             blended = warped * (1.0 - cav_alpha[..., None]) + inner_col * cav_alpha[..., None]
             out.paste(Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8)), (rx0, ry0))
             used_cv2_warp = True
