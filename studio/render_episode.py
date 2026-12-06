@@ -250,142 +250,295 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
 
 
 CHARACTER_TTS_STYLES: dict[str, str] = {
-    "زوزو": "natural colloquial Cairo Egyptian Arabic, fierce hot-tempered sarcastic female boss secretly hiding warmth, expressive fast comedy delivery",
-    "سمبو": "natural colloquial Cairo Egyptian Arabic, nervous cowardly chubby young male voice, scared and dramatic with hilarious comedic timing",
-    "بندق": "natural colloquial Cairo Egyptian Arabic, starts bold deep tough male voice then suddenly softens into hilarious nervous pleading",
-    "توتة": "natural colloquial Cairo Egyptian Arabic, chic classy posh Egyptian diva female voice, amused and disgusted by household chaos",
+    "زوزو": "theatrical Cairo Egyptian sitcom voice acting, fierce hot-tempered sarcastic Egyptian female boss snapping sharply yet secretly hiding warmth, punchy expressive comedy delivery",
+    "سمبو": "theatrical Cairo Egyptian sitcom voice acting, dramatic chubby cowardly young Egyptian male voice, expressive comedic timing, animated reactions and funny panic",
+    "بندق": "theatrical Cairo Egyptian sitcom voice acting, bold deep tough Cairo guy voice who suddenly cracks into hilarious nervous pleading when scared",
+    "توتة": "theatrical Cairo Egyptian sitcom voice acting, posh chic dramatic Egyptian diva female voice, amused eye-roll sarcasm and theatrical disgust at household chaos",
 }
+
+# 3 independent Free-Tier Gemini TTS quota pools supporting the EXACT same 4 locked voices (Aoede, Puck, Charon, Leda)
+GEMINI_TTS_MODELS: list[str] = [
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+]
+_EXHAUSTED_TTS_MODELS: set[str] = set()
+
+
+def build_acting_performance(tts_text: str, clean_text: str, character_ar: str) -> tuple[str, str]:
+    """AGT-06 (فارس): Builds dynamic per-line theatrical Cairo voice-acting direction + official Gemini 3.8 inline tags
+    (<gasp>, <sigh>, <laugh>, <short pause>) so the voice ACTS dramatically instead of reading flatly!"""
+    base_style = CHARACTER_TTS_STYLES.get(
+        character_ar,
+        "theatrical Cairo Egyptian sitcom voice acting, lively expressive comedic conversational delivery",
+    )
+    t = clean_text or tts_text
+    mood_add = ""
+    tagged = tts_text
+
+    # 1. Dynamic per-line emotional modulation (Cairo comedy acting beats)
+    if any(k in t for k in ["يا مامي", "يا لهوي", "يا نهار", "الحقيني", "هيفترسني", "شاورما", "كارثة", "مصيبة"]):
+        mood_add = ", shocked panicked dramatic outburst, wide-eyed breathless energy"
+        if "<gasp>" not in tagged:
+            tagged = f"<gasp> {tagged}"
+    elif any(k in t for k in ["بيئة", "زفارة", "برستيجي", "شوارعية", "جربوع", "قرف"]):
+        mood_add = ", horrified posh disgust, dramatic diva scoff and sarcastic drawl"
+        if "<sigh>" not in tagged:
+            tagged = f"<sigh> {tagged}"
+    elif any(k in t for k in ["بطل", "اسكت", "يا منيل", "يا واطي", "مش هسيب", "وريه", "وسع", "ممسوكين", "يا حرامية"]):
+        mood_add = ", heated irritated yelling, sharp comedic confrontation and fast snappy cadence"
+    elif any(k in t for k in ["خلاص", "ماليش دعوة", "لغيت", "قلبي ضعيف", "قلبي رهيف", "خربوش", "بتخاف"]):
+        mood_add = ", deflated comical whining, cowardly pleading tone with funny defeat"
+        if "<sigh>" not in tagged and any(k in t for k in ["خلاص", "لغيت", "بتبعني"]):
+            tagged = f"<sigh> {tagged}"
+    elif any(k in t for k in ["بالراحة", "اسكتوا", "صاحب البيت", "نايم", "اجروا", "استخبى"]):
+        mood_add = ", urgent hushed conspiratorial whisper-panic, sneaking behind the owner's back"
+    elif any(k in t for k in ["سبوبة", "مشروع", "جمعية", "أفكار", "ملايين", "شيف", "يا جدعان"]):
+        mood_add = ", overly enthusiastic excited hustler energy, hyped-up comedic scheme pitch"
+    elif "؟" in t or "!" in t:
+        mood_add = ", animated punchy comedic reaction with crisp rhetorical emphasis"
+
+    # 2. Comedic beat pause on ellipsis (".." or "…") — never more than one pause tag per line
+    if "<short pause>" not in tagged:
+        if "…" in tagged:
+            tagged = tagged.replace("…", " <short pause> ", 1)
+        elif ".." in tagged:
+            tagged = tagged.replace("..", " <short pause> ", 1)
+    tagged = re.sub(r"\s+", " ", tagged).strip()
+
+    full_style = f"{base_style}{mood_add}"
+    return tagged, full_style
+
+
+def _save_voice_reference_clip(character_ar: str, raw_wav: bytes) -> None:
+    """Saves a clean reference WAV per canonical character for Zero-Shot Voice Cloning backups (VoiceTut/Audar/Chatterbox)."""
+    char_map = {"زوزو": "zozo", "سمبو": "sambo", "بندق": "bondoq", "توتة": "tota"}
+    slug = char_map.get(character_ar)
+    if not slug or len(raw_wav) < 24000:
+        return
+    try:
+        ref_dir = OUT_DIR / "voice_refs"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        ref_path = ref_dir / f"{slug}.wav"
+        if not ref_path.exists() or len(raw_wav) > ref_path.stat().st_size:
+            ref_path.write_bytes(raw_wav)
+    except Exception:
+        pass
+
+
+def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path) -> tuple[Path, str] | None:
+    """Tier-4 Unlimited $0 Expressive Open-Source Backup (ONLY if ALL 3 Gemini TTS quota buckets are exhausted):
+    1) Optional free VoiceTut-TTS / Audar-TTS-V1-Flash HTTP endpoint (HF Space / Colab / GGUF server) via OPENSOURCE_TTS_URL.
+    2) Local Chatterbox Multilingual CPU zero-shot voice cloning using our saved canonical cat reference WAVs.
+    Strictly NEVER uses robotic edge-tts!"""
+    char_map = {"زوزو": "zozo", "سمبو": "sambo", "بندق": "bondoq", "توتة": "tota"}
+    slug = char_map.get(character_ar, "zozo")
+    ref_wav = OUT_DIR / "voice_refs" / f"{slug}.wav"
+
+    # 1) Optional VoiceTut-TTS / Audar-TTS-V1 external free endpoint
+    os_url = os.environ.get("OPENSOURCE_TTS_URL", "").strip()
+    if os_url:
+        try:
+            payload = {"text": clean_text, "character": slug, "language": "ar-EG", "dialect": "egyptian", "expressive": True}
+            req = urllib.request.Request(
+                os_url,
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=45) as r:
+                raw = r.read()
+            if len(raw) > 4000 and raw.startswith(b"RIFF"):
+                out_wav.write_bytes(raw)
+                print(f"[VOICE BACKUP OPENSOURCE] {character_ar} -> OPENSOURCE_TTS_URL ({len(raw)} bytes)")
+                return out_wav, f"opensource-acting-tts:{slug}"
+        except Exception as e:
+            print(f"[WARN] OPENSOURCE_TTS_URL fallback failed: {e}")
+
+    # 2) Optional installed Chatterbox Multilingual / Nano CPU zero-shot voice clone
+    try:
+        import torchaudio  # type: ignore
+        from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # type: ignore
+        model = ChatterboxMultilingualTTS.from_pretrained(device="cpu")
+        kwargs: dict[str, Any] = {"language_id": "ar", "exaggeration": 0.78, "cfg_weight": 0.45}
+        if ref_wav.exists() and ref_wav.stat().st_size > 16000:
+            kwargs["audio_prompt_path"] = str(ref_wav)
+        wav_tensor = model.generate(clean_text, **kwargs)
+        torchaudio.save(str(out_wav), wav_tensor, model.sr)
+        if out_wav.exists() and out_wav.stat().st_size > 4000:
+            print(f"[VOICE BACKUP CHATTERBOX] {character_ar} -> chatterbox-ar-cloned ({out_wav.stat().st_size} bytes)")
+            return out_wav, f"chatterbox-ar:{slug}"
+    except Exception:
+        pass
+    return None
 
 
 def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
-    """AGT-06 (فارس): STRICT 100% LOCK on gemini-3.8-flash-tts ONLY (Interactions API with Egyptian acting style -> generateContent fallback).
-    NEVER downgrades to gemini-2.5-flash-preview-tts or robotic edge-tts!"""
+    """AGT-06 (فارس): V3.1 Expressive Cairo Acting TTS across 3 independent Free-Tier Gemini TTS quota pools
+    (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview) with per-line dramatic acting
+    direction + inline tags (<gasp>/<sigh>/<short pause>), plus Tier-4 open-source VoiceTut/Audar/Chatterbox backup.
+    STRICTLY bans robotic edge-tts!"""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("STRICT VOICE LOCK: GEMINI_API_KEY is required for gemini-3.8-flash-tts!")
+        raise RuntimeError("STRICT VOICE LOCK: GEMINI_API_KEY is required for Gemini Studio TTS!")
     clean_text = sanitize_arabic_dialogue(text, character_ar)
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
 
-    # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate gemini-3.8-flash-tts RPD!
+    # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate TTS RPD!
     import hashlib as _hl
     import shutil as _sh
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_key = _hl.sha1(f"{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
+    cache_key = _hl.sha1(f"v31|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
     if cached_wav.exists() and cached_wav.stat().st_size > 4000:
         _sh.copy2(cached_wav, out_wav)
-        return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
+        return out_wav, f"gemini-acting-tts-cache:{voice_name}"
 
     tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
+    tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar)
+    plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
+    plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
 
     import time as _tts_time
-    style_desc = CHARACTER_TTS_STYLES.get(
-        character_ar,
-        "natural colloquial Cairo Egyptian Arabic, expressive comedic conversational acting",
-    )
-
-    # Tier 1: Official gemini-3.8-flash-tts via modern /v1beta/interactions (supports speech_metadata.style without speaking instructions!)
     int_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
-    int_body = {
-        "model": "gemini-3.8-flash-tts",
-        "input": [{
-            "type": "user_input",
-            "content": [{
-                "type": "text",
-                "text": tts_text,
-                "annotations": [{
-                    "type": "speech_metadata",
-                    "style": style_desc,
-                }],
-            }],
-        }],
-        "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
-        "generation_config": {"speech_config": [{"voice": voice_name}]},
-    }
-    # Tier 2: Same locked gemini-3.8-flash-tts via classic :generateContent transport (still strictly gemini-3.8-flash-tts!)
-    gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent?key={api_key}"
-    gc_body = {
-        "contents": [{"role": "user", "parts": [{"text": tts_text}]}],
-        "generationConfig": {
-            "responseModalities": ["AUDIO"],
-            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
-        },
-    }
 
     last_err: Exception | None = None
-    backoffs = [5.0, 10.0, 15.0, 22.0, 30.0, 35.0]
-    for attempt in range(6):
-        # 1) Try /v1beta/interactions on gemini-3.8-flash-tts
-        try:
-            req = urllib.request.Request(
-                int_url,
-                data=json.dumps(int_body, ensure_ascii=False).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "x-goog-api-key": api_key,
-                    "Api-Revision": "2026-05-20",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=55) as r:
-                d = json.loads(r.read().decode("utf-8"))
-            audio_b64, audio_mime = "", "audio/wav"
-            for st in (d.get("steps") or []):
-                if st.get("type") == "model_output":
-                    for blk in (st.get("content") or []):
-                        if blk.get("type") == "audio" and blk.get("data"):
-                            audio_b64 = blk["data"]
-                            audio_mime = str(blk.get("mime_type") or "audio/wav").lower()
+    # Try each non-exhausted Gemini TTS model (3 separate Free-Tier RPD pools!)
+    candidate_models = [m for m in GEMINI_TTS_MODELS if m not in _EXHAUSTED_TTS_MODELS] or list(GEMINI_TTS_MODELS)
+
+    for tts_model in candidate_models:
+        is_38_model = tts_model.startswith("gemini-3.8-")
+        for attempt in range(2):
+            # 1) Modern /v1beta/interactions (supports speech_metadata.style + inline <gasp>/<sigh>/<short pause>!)
+            if is_38_model:
+                int_body = {
+                    "model": tts_model,
+                    "input": [{
+                        "type": "user_input",
+                        "content": [{
+                            "type": "text",
+                            "text": tagged_text,
+                            "annotations": [{
+                                "type": "speech_metadata",
+                                "style": style_desc,
+                            }],
+                        }],
+                    }],
+                    "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
+                    "generation_config": {"speech_config": [{"voice": voice_name}]},
+                }
+                try:
+                    req = urllib.request.Request(
+                        int_url,
+                        data=json.dumps(int_body, ensure_ascii=False).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-goog-api-key": api_key,
+                            "Api-Revision": "2026-05-20",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=55) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    audio_b64, audio_mime = "", "audio/wav"
+                    for st in (d.get("steps") or []):
+                        if st.get("type") == "model_output":
+                            for blk in (st.get("content") or []):
+                                if blk.get("type") == "audio" and blk.get("data"):
+                                    audio_b64 = blk["data"]
+                                    audio_mime = str(blk.get("mime_type") or "audio/wav").lower()
+                                    break
+                        if audio_b64:
                             break
-                if audio_b64:
-                    break
-            if not audio_b64:
-                for out_item in (d.get("outputs") or []):
-                    if out_item.get("type") == "audio" and out_item.get("data"):
-                        audio_b64 = out_item["data"]
-                        audio_mime = str(out_item.get("mime_type") or "audio/wav").lower()
+                    if not audio_b64:
+                        for out_item in (d.get("outputs") or []):
+                            if out_item.get("type") == "audio" and out_item.get("data"):
+                                audio_b64 = out_item["data"]
+                                audio_mime = str(out_item.get("mime_type") or "audio/wav").lower()
+                                break
+                    if audio_b64:
+                        raw = base64.b64decode(audio_b64)
+                        if "pcm" in audio_mime or "l16" in audio_mime or not raw.startswith(b"RIFF"):
+                            raw = wrap_pcm_to_wav(raw, 24000)
+                        out_wav.write_bytes(raw)
+                        cached_wav.write_bytes(raw)
+                        _save_voice_reference_clip(character_ar, raw)
+                        print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(interactions):{voice_name} ({len(raw)} bytes) | style={style_desc[:70]}")
+                        return out_wav, f"{tts_model}:{voice_name}"
+                except urllib.error.HTTPError as he:
+                    last_err = he
+                    err_body = ""
+                    try:
+                        err_body = he.read().decode("utf-8", errors="ignore")[:180]
+                    except Exception:
+                        pass
+                    print(f"[WARN] {tts_model} interactions HTTP {he.code} (try {attempt+1}) for {character_ar}: {err_body}")
+                    if he.code == 429:
+                        # Daily RPD bucket exhausted -> immediately rotate to next Gemini TTS model pool!
+                        _EXHAUSTED_TTS_MODELS.add(tts_model)
                         break
-            if audio_b64:
-                raw = base64.b64decode(audio_b64)
-                if "pcm" in audio_mime or "l16" in audio_mime or not raw.startswith(b"RIFF"):
+                    if he.code == 404:
+                        _EXHAUSTED_TTS_MODELS.add(tts_model)
+                        break
+                except Exception as e:
+                    last_err = e
+                    print(f"[WARN] {tts_model} interactions (try {attempt+1}) for {character_ar}: {e}")
+
+            # 2) Classic :generateContent transport (used directly for gemini-3.1-flash-tts-preview, or transport fallback on 3.8)
+            gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
+            gc_text = plain_tts_text if is_38_model else f"Say with {style_desc}:\n{plain_tts_text}"
+            gc_body = {
+                "contents": [{"role": "user", "parts": [{"text": gc_text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+                },
+            }
+            try:
+                req2 = urllib.request.Request(
+                    gc_url,
+                    data=json.dumps(gc_body, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req2, timeout=55) as r2:
+                    d2 = json.loads(r2.read().decode("utf-8"))
+                inl = d2["candidates"][0]["content"]["parts"][0]["inlineData"]
+                raw = base64.b64decode(inl["data"])
+                mime = str(inl.get("mimeType", "")).lower()
+                if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
                     raw = wrap_pcm_to_wav(raw, 24000)
                 out_wav.write_bytes(raw)
                 cached_wav.write_bytes(raw)
-                print(f"[VOICE LOCK 3.8] {character_ar} -> gemini-3.8-flash-tts(interactions):{voice_name} ({len(raw)} bytes)")
-                return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
-        except Exception as e:
-            last_err = e
-            print(f"[WARN] gemini-3.8-flash-tts interactions (try {attempt+1}) for {character_ar}: {e}")
+                _save_voice_reference_clip(character_ar, raw)
+                print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(gc):{voice_name} ({len(raw)} bytes)")
+                return out_wav, f"{tts_model}:{voice_name}"
+            except urllib.error.HTTPError as he2:
+                last_err = he2
+                err_body2 = ""
+                try:
+                    err_body2 = he2.read().decode("utf-8", errors="ignore")[:180]
+                except Exception:
+                    pass
+                print(f"[WARN] {tts_model} gc HTTP {he2.code} (try {attempt+1}) for {character_ar}: {err_body2}")
+                if he2.code in (429, 404):
+                    _EXHAUSTED_TTS_MODELS.add(tts_model)
+                    break
+            except Exception as e2:
+                last_err = e2
+                print(f"[WARN] {tts_model} gc (try {attempt+1}) for {character_ar}: {e2}")
 
-        # 2) Same model gemini-3.8-flash-tts via :generateContent transport
-        try:
-            req2 = urllib.request.Request(
-                gc_url,
-                data=json.dumps(gc_body, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req2, timeout=55) as r2:
-                d2 = json.loads(r2.read().decode("utf-8"))
-            inl = d2["candidates"][0]["content"]["parts"][0]["inlineData"]
-            raw = base64.b64decode(inl["data"])
-            mime = str(inl.get("mimeType", "")).lower()
-            if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
-                raw = wrap_pcm_to_wav(raw, 24000)
-            out_wav.write_bytes(raw)
-            cached_wav.write_bytes(raw)
-            print(f"[VOICE LOCK 3.8] {character_ar} -> gemini-3.8-flash-tts(gc):{voice_name} ({len(raw)} bytes)")
-            return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
-        except Exception as e2:
-            last_err = e2
-            print(f"[WARN] gemini-3.8-flash-tts gc (try {attempt+1}) for {character_ar}: {e2}")
+            if attempt == 0:
+                _tts_time.sleep(3.5)
 
-        if attempt < 5:
-            _tts_time.sleep(backoffs[attempt])
+    # Tier-4: Unlimited $0 Open-Source Acting TTS Backup (VoiceTut-TTS / Audar-TTS-V1 / Chatterbox Multilingual)
+    os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
+    if os_backup:
+        return os_backup
 
-    raise RuntimeError(f"STRICT VOICE LOCK FAILED: gemini-3.8-flash-tts failed after 6 retries for {character_ar} ({voice_name}): {last_err}")
+    raise RuntimeError(f"STRICT VOICE LOCK FAILED: All 3 Gemini TTS pools exhausted for {character_ar} ({voice_name}): {last_err}")
 
 
 def yara_vision_cast_character_clip(

@@ -73,6 +73,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENSOURCE_TTS_URL: ${{ secrets.OPENSOURCE_TTS_URL }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
