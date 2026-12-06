@@ -245,40 +245,69 @@ def generate_scene_image_huggingface(
     out_jpg: Path,
     is_vertical: bool = True,
 ) -> Path | None:
-    """Tier 1C (Optional FREE no-card backup via HF_TOKEN): Generates new per-scene character image via FLUX.1-schnell."""
+    """Tier 1C (FREE via HF_TOKEN + Inference Providers):
+    Uses TRUE image-to-image editing (Qwen/Qwen-Image-Edit [ungated] -> FLUX.1-Kontext-dev) with our canonical cat photo
+    so the EXACT same cat is rendered seamlessly inside AGT-15 Malek's dynamic location with ZERO ugly cutouts!"""
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if not hf_token or not scene_prompt_en.strip():
         return None
     char_descs = {
-        "zozo": "Calico tricolor shorthair cat with black patch over left eye/ear, orange tabby right cheek, white muzzle and chest, yellow-green eyes",
-        "sambo": "Chubby chunky solid jet-black shorthair cat with wide bright yellow-green eyes",
-        "bondoq": "Ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, amber-green eyes",
-        "tota": "Elegant chic seal-point Siamese cat with cream coat, dark chocolate-brown face mask and ears, icy blue eyes",
+        "zozo": "calico tricolor shorthair cat (black patch over left eye/ear, orange tabby right cheek, white muzzle and chest, yellow-green eyes)",
+        "sambo": "chubby chunky solid jet-black shorthair cat with wide bright yellow-green eyes",
+        "bondoq": "ginger-orange and white bicolor tabby cat with white blaze on nose, white chest, amber-green eyes",
+        "tota": "elegant chic seal-point Siamese cat with cream coat, dark chocolate-brown face mask and ears, icy blue eyes",
     }
-    full_p = (
-        f"Photorealistic 35mm DSLR {'vertical 9:16' if is_vertical else 'widescreen 16:9'} cinematic photo of "
-        f"{char_descs.get(character_id, 'expressive Egyptian house cat')}, {scene_prompt_en.strip()}, "
-        "clear unobstructed cat face with closed mouth ready for lip-sync, NO glasses, NO hats, NO text, NO watermark"
+    desc = char_descs.get(character_id, "expressive Egyptian house cat")
+    ref_img_path = resolve_puppet_image("cctv_3am", character_id) or resolve_puppet_image("zozo_podcast", character_id)
+
+    edit_prompt = (
+        f"Keep ONLY this exact same {desc} from the input photo (exact fur pattern, facial markings, whiskers, ear shape and eye color), "
+        f"and place this single cat naturally inside a brand-new full-bleed photorealistic 35mm DSLR vertical 9:16 scene: {scene_prompt_en.strip()}. "
+        "Natural matching scene lighting on the cat's fur, expressive natural pose, clear unobstructed face looking toward camera, "
+        "BOTH EYES OPEN, MOUTH RELAXED CLOSED ready for lip-sync, STRICTLY NO glasses, NO hats, NO text, NO watermark, NO second cat."
     )
+    t2i_prompt = (
+        f"Photorealistic 35mm DSLR {'vertical 9:16' if is_vertical else 'widescreen 16:9'} cinema photograph of a single {desc}, "
+        f"{scene_prompt_en.strip()}, natural scene lighting on fur, clear unobstructed face with closed mouth ready for lip-sync, "
+        "NO glasses, NO hats, NO text, NO watermark, NO second cat."
+    )
+
     try:
-        req = urllib.request.Request(
-            "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-            data=json.dumps({
-                "inputs": full_p[:900],
-                "parameters": {"width": 576 if is_vertical else 1024, "height": 1024 if is_vertical else 576},
-            }).encode("utf-8"),
-            headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=45) as r:
-            raw = r.read()
-        if len(raw) > 8000:
-            im = Image.open(io.BytesIO(raw)).convert("RGB")
-            im.save(out_jpg, format="JPEG", quality=92)
-            print(f"[HF FLUX FREE] Generated new character scene for {character_id} ({len(raw)} bytes)")
-            return out_jpg
+        from huggingface_hub import InferenceClient  # type: ignore
+        client = InferenceClient(provider="auto", api_key=hf_token, timeout=75)
+
+        # 1) Best quality & 100% character identity lock: Image-to-Image (Qwen-Image-Edit [ungated] -> FLUX.1-Kontext-dev)
+        if ref_img_path and ref_img_path.exists():
+            ref_bytes = ref_img_path.read_bytes()
+            for i2i_model in ("Qwen/Qwen-Image-Edit", "black-forest-labs/FLUX.1-Kontext-dev"):
+                try:
+                    img = client.image_to_image(ref_bytes, prompt=edit_prompt[:950], model=i2i_model)
+                    if img is not None:
+                        img.convert("RGB").save(out_jpg, format="JPEG", quality=93)
+                        if out_jpg.exists() and out_jpg.stat().st_size > 10000:
+                            print(f"[HF I2I FREE] {character_id} -> {i2i_model} ({out_jpg.stat().st_size} bytes, ZERO cutout!)")
+                            return out_jpg
+                except Exception as ie:
+                    print(f"[WARN] HF I2I {i2i_model} failed for {character_id}: {ie}")
+
+        # 2) Text-to-Image fallback on ungated live HF Router models (Qwen/Qwen-Image -> FLUX.1-schnell)
+        for t2i_model in ("Qwen/Qwen-Image", "black-forest-labs/FLUX.1-schnell"):
+            try:
+                img = client.text_to_image(
+                    t2i_prompt[:950],
+                    model=t2i_model,
+                    width=576 if is_vertical else 1024,
+                    height=1024 if is_vertical else 576,
+                )
+                if img is not None:
+                    img.convert("RGB").save(out_jpg, format="JPEG", quality=93)
+                    if out_jpg.exists() and out_jpg.stat().st_size > 10000:
+                        print(f"[HF T2I FREE] {character_id} -> {t2i_model} ({out_jpg.stat().st_size} bytes, ZERO cutout!)")
+                        return out_jpg
+            except Exception as te:
+                print(f"[WARN] HF T2I {t2i_model} failed for {character_id}: {te}")
     except Exception as e:
-        print(f"[WARN] HF FLUX fallback unavailable ({e})")
+        print(f"[WARN] HF InferenceClient unavailable ({e})")
     return None
 
 
@@ -952,14 +981,11 @@ def render_fullscreen_cinema_scene(
             }
     base_over = src.resize((bw, bh), Image.Resampling.LANCZOS)
 
-    # AGT-15 Malek Dynamic Location Compositing ($0):
-    # - SKIP completely when podcast_locked (strictly preserves fixed warm podcast studio set!)
-    # - SKIP completely when is_flux_generated=True (Flux.2 Dev already painted the cat seamlessly inside the dynamic room!)
-    if bg_prompt_en and not is_podcast_locked and not is_flux_generated:
-        bg_jpg = out_mp4.with_suffix(".poll_bg.jpg")
-        got_bg = generate_pollinations_background(bg_prompt_en, bg_jpg, is_vertical=is_vertical, seed=101 + (scene_idx % 2) * 17)
-        if got_bg and got_bg.exists():
-            base_over = composite_cat_onto_story_bg(base_over, got_bg, lm)
+    # V4.3 ZERO-CUTOUT POLICY:
+    # NEVER paste jagged OpenCV GrabCut cat stickers onto mismatched backgrounds!
+    # New story scenes are generated seamlessly in ONE photograph via Cloudflare Flux.2 Dev (input_image_0) or
+    # HuggingFace Qwen-Image-Edit / FLUX.1-Kontext-dev (image_to_image). When falling back to studio portraits,
+    # keep the clean, intact, natural full-frame photograph with zero cutout halos!
 
     # Subtle color-grade matching AGT-15 Malek's lighting_tint (fast single-pass on base_over before frame loop!)
     if not is_podcast_locked and not is_flux_generated and lighting_tint in ("warm_sunset", "golden_indoor", "cool_night"):
