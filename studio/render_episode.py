@@ -600,17 +600,68 @@ def _detect_speech_span(wav_path: Path | None, seg_dur: float) -> tuple[float, f
         return 0.0, max(0.2, seg_dur - 0.22)
 
 
+_WHISPER_MODEL_CACHE: Any = None
+
+
+def _align_words_faster_whisper(wav_path: Path | None, script_words: list[str], seg_dur: float) -> list[tuple[float, float]] | None:
+    """Uses SYSTRAN/faster-whisper (CPU int8 tiny) for true word-level Arabic timestamps mapped cleanly onto script words."""
+    global _WHISPER_MODEL_CACHE
+    if not wav_path or not wav_path.exists() or not script_words:
+        return None
+    try:
+        from faster_whisper import WhisperModel
+        if _WHISPER_MODEL_CACHE is None:
+            _WHISPER_MODEL_CACHE = WhisperModel("tiny", device="cpu", compute_type="int8")
+        segments, _ = _WHISPER_MODEL_CACHE.transcribe(str(wav_path), language="ar", word_timestamps=True, beam_size=1)
+        w_spans: list[tuple[float, float]] = []
+        for seg in segments:
+            for w_obj in (seg.words or []):
+                s_t = max(0.0, float(w_obj.start))
+                e_t = min(seg_dur, max(s_t + 0.06, float(w_obj.end)))
+                w_spans.append((s_t, e_t))
+        if not w_spans:
+            return None
+        # Proportional mapping preserves 100% pure Arabic script spelling while honoring Whisper's real speech timings!
+        n_sc = len(script_words)
+        n_wh = len(w_spans)
+        if n_wh == n_sc:
+            return w_spans
+        mapped: list[tuple[float, float]] = []
+        for i in range(n_sc):
+            j0 = min(n_wh - 1, int(i * n_wh / n_sc))
+            j1 = min(n_wh - 1, max(j0, int((i + 1) * n_wh / n_sc) - 1))
+            mapped.append((w_spans[j0][0], w_spans[j1][1]))
+        return mapped
+    except Exception:
+        return None
+
+
 def build_caption_chunks(text: str, seg_dur: float, wav_path: Path | None = None) -> list[dict[str, Any]]:
-    """Word-by-word karaoke highlighted subtitles aligned to actual speech span in WAV (boosts Shorts retention!)."""
+    """Word-by-word karaoke highlighted subtitles: faster-whisper int8 word timestamps -> WAV speech-span fallback!"""
     words = text.strip().split()
     if not words:
         return [{"text": text, "active_idx": -1, "start": 0.0, "end": round(seg_dur, 3)}]
+
+    whisper_spans = _align_words_faster_whisper(wav_path, words, seg_dur)
+    chunks: list[dict[str, Any]] = []
+    if whisper_spans and len(whisper_spans) == len(words):
+        print(f"[FASTER-WHISPER WORD SYNC] Aligned {len(words)} Arabic words from {wav_path.name if wav_path else 'wav'}")
+        for gi in range(0, len(words), 3):
+            grp = words[gi : gi + 3]
+            grp_text = " ".join(grp)
+            for wi in range(len(grp)):
+                g_idx = gi + wi
+                s_t = 0.0 if g_idx == 0 else whisper_spans[g_idx][0]
+                e_t = seg_dur if g_idx == len(words) - 1 else (whisper_spans[g_idx + 1][0] if g_idx + 1 < len(words) else whisper_spans[g_idx][1])
+                e_t = max(s_t + 0.05, min(seg_dur, e_t))
+                chunks.append({"text": grp_text, "active_idx": wi, "start": round(s_t, 3), "end": round(e_t, 3)})
+        return chunks
+
     t_start, t_end = _detect_speech_span(wav_path, seg_dur)
     speech_dur = max(0.35, t_end - t_start)
     total_weight = sum(max(2, len(re.sub(r"[^\u0600-\u06FFa-zA-Z0-9]", "", w))) for w in words)
 
     # Group words into stable 3-word lines, but emit a highlight slice for EACH spoken word!
-    chunks: list[dict[str, Any]] = []
     cur = t_start
     for gi in range(0, len(words), 3):
         grp = words[gi : gi + 3]
@@ -875,6 +926,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
         anim_mp4 = work / f"zozo_anim_{idx}.mp4"
         print(f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | source={v_src or 'ai_scene'}")
+        bg_hint = str(sc.get("bg_prompt_en") or sc.get("scene_image_prompt_en") or ("" if v_src == "podcast_studio" else f"Cairo apartment {v_theme.replace('_', ' ')} interior at night"))
         render_animated_zozo_scene(
             character_id=str(sc.get("character_id") or "zozo"),
             theme="zozo_podcast" if v_src == "podcast_studio" else v_theme,
@@ -887,6 +939,8 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             scene_image_prompt_en=str(sc.get("scene_image_prompt_en") or ""),
             motion_ref=motion_ref,
             use_lip_sync=sc_lip_sync,
+            voiceover=str(sc.get("voiceover") or ""),
+            bg_prompt_en=bg_hint,
         )
         scene_media.append(anim_mp4)
         scene_is_anim.append(True)

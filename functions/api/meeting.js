@@ -33,7 +33,11 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     return `${s.directing_style_ar || s.scene_theme || 'auto'} (${s.visual_engine || 'auto'}, lip=${Boolean(s.use_lip_sync)})`;
   }).join(' | ') || 'لا يوجد بعد';
 
-  const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 12 });
+  const agentMemory = await loadAgentMemoryContext(db, {
+    channelId,
+    limit: 12,
+    queryAr: `${directiveAr || ''} ${previousDayOutcomeAr || ''}`.trim(),
+  });
 
   const qaBlockedEps = (await db.prepare(
     `SELECT id, title_ar, format, qa_report_json, COALESCE(remediation_count, 0) AS remediation_count

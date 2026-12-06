@@ -16,6 +16,8 @@ import {
   researchLiveTagsAndHashtags,
 } from '../functions/_creator-core.js';
 import {
+  clipLongEpisodeToShorts,
+  learnFromEpisodeAnalytics,
   remediateBlockedEpisodes,
   selfHealEpisodeForYpp,
   truncateOnWordBoundary,
@@ -363,4 +365,92 @@ test('Every core task has exactly 3 specialist Gemini 4 Hydrogen helper agents (
     assert.ok(brief.includes(TASK_HELPER_PODS[k][0].name_ar));
   }
   assert.equal(totalHelpers, 15);
+});
+
+test('V3.0 2-Layer Institutional Memory pins Direction Layer and BM25-ranks Episodic Ledger by Arabic relevance', async () => {
+  const rows = [
+    { id: 'M1', channel_id: 'zozo_crew', agent_id: 'AGT-01', memory_type: 'founder_directive', title_ar: 'دستور الشخصيات', lesson_ar: 'سمبو متختخ وجبان وتوتة شيك', importance: 10, times_applied: 5, updated_at: '2026-12-05T10:00:00Z' },
+    { id: 'M2', channel_id: 'zozo_crew', agent_id: 'AGT-03', memory_type: 'analytics_lesson', title_ar: 'تحليل أزمة المكنسة', lesson_ar: 'المكنسة الروبوت جابت احتفاظ عالي', importance: 7, times_applied: 1, updated_at: '2026-12-06T08:00:00Z' },
+    { id: 'M3', channel_id: 'zozo_crew', agent_id: 'AGT-03', memory_type: 'analytics_lesson', title_ar: 'تحليل الجمعية والمرتب', lesson_ar: 'نكت الجمعية وفواتير المرتب بترفع CTR في القاهرة', importance: 7, times_applied: 1, updated_at: '2026-12-06T07:00:00Z' },
+  ];
+  const mockDb = {
+    prepare() {
+      return {
+        async run() { return { success: true }; },
+        bind() {
+          return {
+            async run() { return { success: true }; },
+            async all() { return { results: rows }; },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+  const ctx = await loadAgentMemoryContext(mockDb, { channelId: 'zozo_crew', limit: 6, queryAr: 'خناقة الجمعية والمرتب في القاهرة' });
+  assert.equal(ctx.direction_layer.length, 1);
+  assert.equal(ctx.direction_layer[0].id, 'M1');
+  assert.equal(ctx.episodic_ledger[0].id, 'M3');
+  assert.ok(ctx.formatted_ar.includes('Direction Layer'));
+  assert.ok(ctx.formatted_ar.includes('Episodic Ledger (BM25)'));
+});
+
+test('V3.0 Long-Form Podcast auto-clips into 3 YPP-approved Shorts and 24h Analytics Learning Loop saves drop-off lesson', async () => {
+  const insertedEps = [];
+  const savedMems = [];
+  const longEp = {
+    id: 'EP-LONG-TEST',
+    channel_id: 'zozo_crew',
+    meeting_id: 'CMTG-1',
+    format: 'long',
+    title_ar: 'مجزرة المرتب الضايع.. وسمبو باعنا عشان صباع كفتة!',
+    script_json: JSON.stringify({
+      visual_engine: 'podcast_lip_sync',
+      scenes: [
+        { character_id: 'bondoq', character: 'بندق', locked_voice: 'Charon', video_query: 'ginger cat podcast', voiceover: 'يا جدعان المرتب طار فين بالظبط؟' },
+        { character_id: 'sambo', character: 'سمبو', locked_voice: 'Puck', video_query: 'black cat scared', voiceover: 'ده أنا بشم ريحة تقلية الجيران عشان أشبع!' },
+        { character_id: 'tota', character: 'توتة', locked_voice: 'Leda', video_query: 'siamese cat diva', voiceover: 'بطل تمثيل الكريديت كارد لزق في إيدك!' },
+        { character_id: 'zozo', character: 'زوزو', locked_voice: 'Aoede', video_query: 'calico cat angry', voiceover: 'انطق يا سمبو بدل ما أعملك حواوشي!' },
+        { character_id: 'bondoq', character: 'بندق', locked_voice: 'Charon', video_query: 'ginger cat pointing', voiceover: 'إيه علبة الكفتة اللي ورا الستارة دي؟' },
+        { character_id: 'sambo', character: 'سمبو', locked_voice: 'Puck', video_query: 'black cat eating', voiceover: 'دي عينة مجانية خايف على صحة صاحب البيت!' },
+      ],
+    }),
+  };
+  const mockDb = {
+    prepare(sql) {
+      return {
+        async run() { return { success: true }; },
+        bind(...args) {
+          return {
+            async run() {
+              if (sql.includes('INSERT INTO creator_episodes')) insertedEps.push({ id: args[0], title: args[3] });
+              if (sql.includes('INSERT INTO creator_agent_memory')) savedMems.push({ id: args[0], title: args[4], lesson: args[5] });
+              return { success: true };
+            },
+            async first() {
+              if (sql.includes('FROM creator_channels')) return { id: 'zozo_crew', name: 'عائلة زوزو', handle: '@ZozoAndCrew', audience_mode: 'NOT_MADE_FOR_KIDS', country_code: 'EG', ypp_status: 'growing_to_1000' };
+              if (sql.includes('FROM creator_episodes')) return longEp;
+              return null;
+            },
+            async all() { return { results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+
+  const clipped = await clipLongEpisodeToShorts({ DB: mockDb }, { channelId: 'zozo_crew', episodeId: 'EP-LONG-TEST', maxClips: 3 });
+  assert.equal(clipped.clipped_count, 3);
+  assert.equal(insertedEps.length, 3);
+
+  const learned = await learnFromEpisodeAnalytics({ DB: mockDb }, {
+    channelId: 'zozo_crew', episodeId: 'EP-LONG-TEST', windowLabel: '24h',
+    views: 4200, ctrPercent: 2.4, avgPctViewed: 51, dropOffSceneIdx: 3,
+    topCommentAr: 'عايزين حلقة عن صاحب البيت!',
+  });
+  assert.equal(learned.ok, true);
+  assert.equal(learned.verdict, 'RETENTION_FIX_LEARNED');
+  assert.ok(learned.lesson_ar.includes('المشهد #3'));
+  assert.ok(savedMems.length >= 2);
 });

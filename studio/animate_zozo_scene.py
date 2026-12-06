@@ -409,31 +409,243 @@ def extract_voice_envelope(wav_path: Path, total_frames: int, fps: int = 30) -> 
     return smoothed
 
 
+# 9 Rhubarb Phonetic Viseme Mouth Geometries (open_amt, width_scale, roundness, tongue_amt)
+RHUBARB_VISEME_SHAPES: dict[str, tuple[float, float, float, float]] = {
+    "X": (0.00, 0.90, 0.0, 0.00),  # Silence / closed
+    "A": (0.06, 0.92, 0.0, 0.00),  # M / B / P pressed lips
+    "B": (0.30, 0.88, 0.0, 0.08),  # Tight consonants (S / T / K / ر / س)
+    "C": (0.60, 1.06, 0.0, 0.20),  # E / I / ع medium horizontal open
+    "D": (0.98, 1.14, 0.0, 0.45),  # AA / آ / أ wide open jaw + tongue
+    "E": (0.68, 0.72, 0.85, 0.18), # O / أو rounded open
+    "F": (0.36, 0.56, 1.00, 0.06), # U / F / V / وُ puckered narrow
+    "G": (0.44, 0.98, 0.0, 0.15),  # F / V upper lip bite
+    "H": (0.56, 0.96, 0.0, 0.52),  # L / N / ل visible tongue
+}
+
+
+def infer_scene_emotion(voiceover: str, character_id: str) -> str:
+    """SyncToon-style emotion director: infers facial expression & camera energy from Arabic dialogue + cat persona."""
+    txt = str(voiceover or "")
+    if any(k in txt for k in ("الحق", "أغمى", "خايف", "ميت", "شفطت", "يستخبى", "الراجل", "المفتاح", "الكالون", "كبسة", "والله ما")):
+        return "scared"
+    if any(k in txt for k in ("انطق", "اكتموا", "هفضح", "حواوشي", "غدّار", "أرميك", "جريمة", "فوراً", "تصفية", "اثبت")):
+        return "angry"
+    if any(k in txt for k in ("بيئة", "شياكة", "يا لهوي", "يا نهار", "كومباوند", "بؤبؤ", "ورشة", "يا روحي")):
+        return "smug"
+    if "!" in txt or "؟!" in txt:
+        return "shocked"
+    return {"zozo": "angry", "sambo": "scared", "tota": "smug", "bondoq": "shocked"}.get(character_id, "playful")
+
+
+def extract_rhubarb_visemes(wav_path: Path, total_frames: int, fps: int, env: list[float]) -> list[tuple[float, float, float, float]]:
+    """Extracts true frame-by-frame phonetic mouth visemes via DanielSWolf/rhubarb-lip-sync (--recognizer phonetic),
+    falling back smoothly to RMS-driven dynamic viseme cycling when rhubarb binary is absent."""
+    rhubarb_bin = shutil.which("rhubarb")
+    raw_shapes: list[tuple[float, float, float, float]] = []
+    if rhubarb_bin and wav_path.exists():
+        tmp_wav = wav_path.with_suffix(".rhub.wav")
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(wav_path), "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", str(tmp_wav)],
+                check=True,
+                timeout=20,
+            )
+            res = subprocess.run(
+                [rhubarb_bin, "-r", "phonetic", "-f", "json", str(tmp_wav)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=35,
+            )
+            data = json.loads(res.stdout or "{}")
+            cues = data.get("mouthCues") or []
+            if cues:
+                print(f"[RHUBARB PHONETIC] Extracted {len(cues)} Arabic viseme cues from {wav_path.name}")
+                ci = 0
+                for f in range(total_frames):
+                    t = f / fps
+                    while ci + 1 < len(cues) and float(cues[ci + 1].get("start", 0.0)) <= t:
+                        ci += 1
+                    code = str(cues[ci].get("value", "X")).upper()
+                    o, w_s, rnd, tng = RHUBARB_VISEME_SHAPES.get(code, RHUBARB_VISEME_SHAPES["X"])
+                    # Blend gently with real voice loudness so breath pauses always stay cleanly closed
+                    v = env[f] if f < len(env) else 0.0
+                    if v < 0.06 and code == "X":
+                        raw_shapes.append((0.0, 0.90, 0.0, 0.0))
+                    else:
+                        raw_shapes.append((min(1.0, o * (0.68 + 0.42 * v)), w_s, rnd, tng))
+        except Exception as e:
+            print(f"[WARN] Rhubarb phonetic fallback to RMS visemes: {e}")
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+
+    if not raw_shapes:
+        # Smooth spectral-style fallback cycling C/D/E/B shapes cleanly with voice amplitude (zero harsh flicker)
+        cycle = ["B", "C", "D", "E", "C", "F", "D", "H"]
+        for f in range(total_frames):
+            v = env[f] if f < len(env) else 0.0
+            if v < 0.07:
+                raw_shapes.append((0.0, 0.90, 0.0, 0.0))
+            else:
+                code = cycle[(f // 3) % len(cycle)]
+                o, w_s, rnd, tng = RHUBARB_VISEME_SHAPES[code]
+                raw_shapes.append((min(1.0, v * (0.60 + 0.45 * o)), w_s, rnd, tng * v))
+
+    # Temporal smoothing across frames so mouth transitions glide organically like real animation (zero jitter!)
+    smoothed: list[tuple[float, float, float, float]] = []
+    co, cw, cr, ct = 0.0, 0.92, 0.0, 0.0
+    for o, w_s, rnd, tng in raw_shapes:
+        a = 0.58 if o > co else 0.44
+        co = co + a * (o - co)
+        cw = cw + 0.45 * (w_s - cw)
+        cr = cr + 0.45 * (rnd - cr)
+        ct = ct + 0.45 * (tng - ct)
+        smoothed.append((co, cw, cr, ct))
+    return smoothed
+
+
+def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertical: bool = True, seed: int = 42) -> Path | None:
+    """Fetches a rich, unique cinematic story background from Pollinations AI ($0, CPU/API) and strips bottom 9% watermark."""
+    if not bg_prompt_en or not bg_prompt_en.strip():
+        return None
+    import hashlib
+    import urllib.parse
+    w_req, h_req = (576, 1024) if is_vertical else (1024, 576)
+    cache_dir = out_jpg.parent / "pollinations_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    ck = hashlib.sha1(f"{bg_prompt_en.strip()}|{w_req}x{h_req}|{seed % 3}".encode("utf-8")).hexdigest()[:14]
+    cached_bg = cache_dir / f"{ck}.jpg"
+    if cached_bg.exists() and cached_bg.stat().st_size > 6000:
+        shutil.copy2(cached_bg, out_jpg)
+        return out_jpg
+    clean_p = (
+        f"{bg_prompt_en.strip()}, empty room interior background only, atmospheric shallow depth of field bokeh, "
+        "cinematic warm Cairo lighting, photorealistic, NO animals, NO cats, NO people, NO text, NO watermark"
+    )
+    url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(clean_p)}?width={w_req}&height={h_req}&model=flux&nologo=true&seed={seed}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "P2Media-Studio/3.0"})
+        with urllib.request.urlopen(req, timeout=22) as r:
+            raw = r.read()
+        if len(raw) < 6000 or "image" not in str(r.headers.get("Content-Type", "")).lower():
+            return None
+        tmp = out_jpg.with_suffix(".poll_raw.jpg")
+        tmp.write_bytes(raw)
+        im = Image.open(tmp).convert("RGB")
+        # Crop bottom 9% cleanly so zero pollinations.ai corner badge ever appears!
+        im = im.crop((0, 0, im.width, int(im.height * 0.91)))
+        im.save(out_jpg, format="JPEG", quality=92)
+        shutil.copy2(out_jpg, cached_bg)
+        tmp.unlink(missing_ok=True)
+        print(f"[POLLINATIONS BG FREE] Generated story background ({im.width}x{im.height}, {len(raw)} bytes)")
+        return out_jpg
+    except Exception as e:
+        print(f"[WARN] Pollinations BG skipped ({e})")
+        return None
+
+
+def composite_cat_onto_story_bg(cat_rgb: Image.Image, bg_path: Path, lm: dict[str, Any]) -> Image.Image:
+    """Segments canonical dark-studio cat cleanly via OpenCV GrabCut (protecting head, ears, whiskers & chest)
+    and composites onto the Pollinations story background while preserving 100.0% exact mouth/eye pixel coordinates!"""
+    try:
+        import cv2
+        import numpy as np
+
+        w, h = cat_rgb.size
+        bg = Image.open(bg_path).convert("RGB")
+        # Cover-crop & softly defocus background for true DSLR 85mm f/1.8 portrait separation
+        tr = w / h
+        sr = bg.width / bg.height
+        if sr > tr:
+            nw = int(bg.height * tr)
+            bg = bg.crop(((bg.width - nw) // 2, 0, (bg.width - nw) // 2 + nw, bg.height))
+        else:
+            nh = int(bg.width / tr)
+            bg = bg.crop((0, (bg.height - nh) // 2, bg.width, (bg.height - nh) // 2 + nh))
+        bg = bg.resize((w, h), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=3.5))
+        bg = ImageEnhance.Brightness(bg).enhance(0.76)
+
+        # Downscale for ultra-fast CPU GrabCut (~0.45s) with ANATOMICAL CAT SILHOUETTE (ZERO rectangular halo behind ears!)
+        sw, sh = 270, max(152, int(270 * h / w))
+        small_bgr = cv2.cvtColor(np.array(cat_rgb.resize((sw, sh), Image.Resampling.BILINEAR)), cv2.COLOR_RGB2BGR)
+        mask = np.full((sh, sw), cv2.GC_BGD, dtype=np.uint8)
+
+        mx, my = float(lm["mouth"][0]), float(lm["mouth"][1])
+        ey = (float(lm["eye_l"][1]) + float(lm["eye_r"][1])) * 0.5
+        cx, cy_head = int(mx * sw), int(((ey + my) * 0.5) * sh)
+        # Generous probable-foreground covering tall ears (up to ey - 0.28) AND grounded shoulders down to bottom!
+        cv2.ellipse(mask, (cx, int((ey - 0.07) * sh)), (int(sw * 0.42), int(sh * 0.24)), 0, 0, 360, int(cv2.GC_PR_FGD), -1)
+        cv2.ellipse(mask, (cx, int((my + 0.26) * sh)), (int(sw * 0.44), int(sh * 0.30)), 0, 0, 360, int(cv2.GC_PR_FGD), -1)
+        # Definite foreground strictly inside face, ear bases & chest core
+        cv2.ellipse(mask, (cx, cy_head), (int(sw * 0.21), int(sh * 0.11)), 0, 0, 360, int(cv2.GC_FGD), -1)
+        cv2.ellipse(mask, (cx, int((my + 0.20) * sh)), (int(sw * 0.24), int(sh * 0.16)), 0, 0, 360, int(cv2.GC_FGD), -1)
+        # Definite background only along the top ceiling strip & narrow outer left/right wall edges
+        mask[0 : int(max(0.08, ey - 0.28) * sh), :] = cv2.GC_BGD
+        mask[:, 0 : int(sw * 0.05)] = cv2.GC_BGD
+        mask[:, int(sw * 0.95) : sw] = cv2.GC_BGD
+
+        bgd_m = np.zeros((1, 65), np.float64)
+        fgd_m = np.zeros((1, 65), np.float64)
+        cv2.grabCut(small_bgr, mask, None, bgd_m, fgd_m, 5, cv2.GC_INIT_WITH_MASK)
+        fg_bin = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+
+        # Keep largest connected component (the cat) & clean small stray islands
+        num_l, labels, stats, _ = cv2.connectedComponentsWithStats(fg_bin)
+        if num_l > 1:
+            largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+            fg_bin = np.where(labels == largest, 255, 0).astype(np.uint8)
+        fg_ratio = float(np.mean(fg_bin > 127))
+        if fg_ratio < 0.16 or fg_ratio > 0.80:
+            return cat_rgb
+
+        # Smooth morphological close + light feather so fur & ears blend naturally with ZERO clipped ears!
+        kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+        fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, kern)
+        fg_mask = cv2.resize(fg_bin, (w, h), interpolation=cv2.INTER_LINEAR)
+        fg_mask = cv2.GaussianBlur(fg_mask, (15, 15), 0).astype(np.float32) / 255.0
+
+        yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
+        cat_arr = np.array(cat_rgb, dtype=np.float32)
+        bg_arr = np.array(bg, dtype=np.float32)
+        comp = cat_arr * fg_mask[..., None] + bg_arr * (1.0 - fg_mask[..., None])
+        # Subtle bottom dark gradient so captions & equalizer sit with ultra-clean readability
+        bot_dark = np.clip((yy - 0.68) / 0.32, 0.0, 1.0) * 0.82
+        comp = comp * (1.0 - bot_dark[..., None])
+        return Image.fromarray(np.clip(comp, 0, 255).astype(np.uint8))
+    except Exception as e:
+        print(f"[WARN] Cat background compositing fallback to original portrait ({e})")
+        return cat_rgb
+
+
 def apply_facial_lipsync_and_blink(
     base_rgb: Image.Image,
     lm: dict[str, Any],
     mouth_open: float,
     blink_amt: float,
     use_lip_sync: bool = True,
+    viseme_shape: tuple[float, float, float, float] | None = None,
+    emotion: str = "playful",
 ) -> Image.Image:
-    """Applies photorealistic OpenCV continuous chin-fur warp lip-sync (when enabled) + sampled-fur eyelid blink."""
+    """Applies Rhubarb viseme-driven OpenCV jaw-drop lip-sync + SyncToon emotion brows + sampled-fur eyelid blink."""
     w, h = base_rgb.size
     out = base_rgb.copy()
 
-    # 1. PHOTOREALISTIC CONTINUOUS CHIN-FUR MESH WARP LIP-SYNC (ONLY when use_lip_sync=True!)
-    if use_lip_sync and mouth_open > 0.05:
+    v_open, v_wscale, v_round, v_tongue = viseme_shape if viseme_shape is not None else (mouth_open, 1.0, 0.0, 0.35 * mouth_open)
+
+    # 1. VISEME-DRIVEN HORIZONTAL FELINE JAW-DROP LIP-SYNC (ONLY when use_lip_sync=True!)
+    if use_lip_sync and v_open > 0.05:
         mx = int(lm["mouth"][0] * w)
         my = int(lm["mouth"][1] * h)
-        mw = int(lm["mouth_w"] * w)
+        mw = int(lm["mouth_w"] * w * v_wscale)
         max_drop = int(lm["max_drop"] * h)
-        drop = max(3, int(round(mouth_open * max_drop * 1.48)))
+        drop = max(3, int(round(v_open * max_drop * (1.35 + 0.25 * v_round))))
 
         used_cv2_warp = False
         try:
             import cv2
             import numpy as np
 
-            roi_hw = max(60, int(mw * 1.75))
+            roi_hw = max(60, int(max(mw, int(lm["mouth_w"] * w)) * 1.75))
             roi_top = max(48, int(max_drop * 1.8))
             roi_bot = max(90, int(max_drop * 4.4))
             rx0 = max(0, mx - roi_hw)
@@ -450,11 +662,8 @@ def apply_facial_lipsync_and_blink(
             dx = (xx - lmx) / max(12.0, float(mw) * 0.62)
             dy = yy - lmy
 
-            # Horizontal bell-curve falloff across mouth width (keeps outer whisker pads 100% anchored!)
+            # Horizontal bell-curve falloff across viseme mouth width (keeps nose & outer whisker pads 100% anchored!)
             gx = np.exp(-0.5 * (dx ** 2))
-
-            # Anchor the nose & upper whisker pads 100% STILL (zero upward nose distortion!);
-            # ONLY pull the lower lip & chin smoothly downward along the natural horizontal mouth split!
             jaw_sig = max(18.0, float(max_drop) * 2.15)
             lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.45) / jaw_sig) ** 2), 0.0)
 
@@ -464,20 +673,18 @@ def apply_facial_lipsync_and_blink(
 
             warped = cv2.remap(roi_rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
 
-            # Natural horizontal feline mouth opening strictly BELOW the upper lip line (dy >= 0):
-            # Wide horizontal mouth slit with dark inner cavity + subtle warm tongue hint at lower edge!
-            gap_cy = lmy + drop * 0.46
-            gap_rx = max(14.0, float(mw) * (0.58 + 0.14 * mouth_open))
-            gap_ry = max(3.5, drop * 0.40)
+            # Viseme-shaped feline mouth cavity strictly BELOW the upper lip line (dy >= 0):
+            # Rounded O/U (E/F) narrows gap_rx & deepens gap_ry; wide A/AA (D) widens horizontally + reveals tongue!
+            gap_cy = lmy + drop * (0.44 + 0.08 * v_round)
+            gap_rx = max(11.0, float(mw) * (0.56 + 0.14 * v_open) * (1.0 - 0.24 * v_round))
+            gap_ry = max(3.5, drop * (0.38 + 0.14 * v_round))
             ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
-            # Clip cleanly above the lip line (lmy - 1) so dark mouth cavity NEVER bleeds onto nose/whisker pads!
             upper_clip = np.clip((yy - (lmy - 1.0)) / 3.5, 0.0, 1.0)
             cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.15) * upper_clip
-            cav_alpha *= min(0.92, 0.58 + 0.38 * mouth_open)
+            cav_alpha *= min(0.92, 0.56 + 0.38 * v_open)
 
-            # Dark inner mouth + realistic subtle pink tongue near lower lip
-            tongue_ell = ((xx - lmx) / max(8.0, gap_rx * 0.54)) ** 2 + ((yy - (gap_cy + gap_ry * 0.45)) / max(3.0, gap_ry * 0.42)) ** 2
-            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * 0.38 * mouth_open
+            tongue_ell = ((xx - lmx) / max(7.0, gap_rx * 0.54)) ** 2 + ((yy - (gap_cy + gap_ry * 0.44)) / max(3.0, gap_ry * 0.42)) ** 2
+            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * min(0.50, v_tongue)
             inner_col = (
                 np.array([18.0, 9.0, 11.0], dtype=np.float32) * (1.0 - tongue_w[..., None])
                 + np.array([162.0, 76.0, 88.0], dtype=np.float32) * tongue_w[..., None]
@@ -504,24 +711,28 @@ def apply_facial_lipsync_and_blink(
 
             cavity = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             cd = ImageDraw.Draw(cavity)
-            half_w = int(mw * (0.40 + 0.16 * mouth_open))
+            half_w = int(mw * (0.40 + 0.16 * v_open))
             top_y = my
             bot_y = my + int(drop * 1.15) + 2
-            cd.ellipse([mx - half_w, top_y, mx + half_w, bot_y], fill=(24, 12, 14, int(195 * min(1.0, mouth_open * 1.3))))
+            cd.ellipse([mx - half_w, top_y, mx + half_w, bot_y], fill=(24, 12, 14, int(195 * min(1.0, v_open * 1.3))))
             cavity = cavity.filter(ImageFilter.GaussianBlur(3.8))
             out.paste(chin_patch, (cx0, min(h - ch, cy0 + drop)), chin_mask)
             out_rgba = out.convert("RGBA")
             out_rgba.alpha_composite(cavity)
             out = out_rgba.convert("RGB")
 
-    # 2. REAL NATURAL SAMPLED-FUR EYELID BLINK
-    if blink_amt > 0.05:
+    # 2. SYNCTOON EMOTION EYE EXPRESSION + REAL SAMPLED-FUR EYELID BLINK
+    eff_blink = blink_amt
+    if emotion == "smug":
+        eff_blink = max(eff_blink, 0.24)  # Cool chic half-lid sarcastic look
+    elif emotion == "angry":
+        eff_blink = max(eff_blink, 0.16)  # Fierce focused glare
+    if eff_blink > 0.05:
         for key in ("eye_l", "eye_r"):
             ex_f, ey_f, rx_f, ry_f = lm[key]
             ex, ey = int(ex_f * w), int(ey_f * h)
             rx, ry = int(rx_f * w), int(ry_f * h)
-            lid_h = max(4, int(ry * 2.15 * blink_amt))
-            # Sample upper-eyelid fur right above the eye for exact fur texture & color match!
+            lid_h = max(4, int(ry * 2.15 * eff_blink))
             src_y0 = max(0, ey - ry - lid_h - 4)
             src_y1 = max(src_y0 + 4, ey - ry + 2)
             fur_patch = base_rgb.crop((max(0, ex - rx - 4), src_y0, min(w, ex + rx + 4), src_y1))
@@ -533,8 +744,7 @@ def apply_facial_lipsync_and_blink(
             lmask = lmask.filter(ImageFilter.GaussianBlur(3.0))
             out.paste(fur_patch, (ex - rx - 4, ey - ry - 2), lmask)
 
-            # Subtle dark lash crease along bottom of closing eyelid
-            if blink_amt > 0.35:
+            if eff_blink > 0.35:
                 dr = ImageDraw.Draw(out)
                 crease_y = ey - ry + lid_h - 1
                 dr.arc([ex - rx + 2, crease_y - 6, ex + rx - 2, crease_y + 4], 15, 165, fill=(24, 18, 16), width=3)
@@ -570,11 +780,16 @@ def render_fullscreen_cinema_scene(
     motion_ref: str = "podcast_hard_cut",
     custom_landmarks: dict[str, Any] | None = None,
     use_lip_sync: bool = True,
+    voiceover: str = "",
+    bg_prompt_en: str = "",
 ) -> Path:
-    """Renders full-screen 30fps DSLR studio video with REAL lip-sync, eye-blinks & motion-reference camera!"""
+    """Renders full-screen 30fps DSLR studio video with Rhubarb Phonetic Visemes, SyncToon Emotion,
+    Pollinations Story Backgrounds ($0), eye-blinks & motion-reference camera!"""
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     total_frames = max(45, int(round(duration_sec * fps)))
     env = extract_voice_envelope(wav_path, total_frames, fps=fps)
+    visemes = extract_rhubarb_visemes(wav_path, total_frames, fps=fps, env=env)
+    emotion = infer_scene_emotion(voiceover, character_id)
     accent = CHARACTER_ACCENTS.get(character_id, (250, 204, 21))
     lm = custom_landmarks or PODCAST_LANDMARKS.get(character_id, PODCAST_LANDMARKS["zozo"])
     prof = MOTION_REFERENCE_PROFILES.get(motion_ref, MOTION_REFERENCE_PROFILES["podcast_hard_cut"])
@@ -613,7 +828,15 @@ def render_fullscreen_cinema_scene(
             }
     base_over = src.resize((bw, bh), Image.Resampling.LANCZOS)
 
-    if "cctv" in theme:
+    # Pollinations AI Dynamic Story Background Compositing ($0): swap dark studio wall for real story room
+    # while keeping our EXACT pixel-calibrated canonical cat portrait 100% locked!
+    if bg_prompt_en and "podcast" not in theme.lower():
+        bg_jpg = out_mp4.with_suffix(".poll_bg.jpg")
+        got_bg = generate_pollinations_background(bg_prompt_en, bg_jpg, is_vertical=is_vertical, seed=101 + scene_idx * 17)
+        if got_bg and got_bg.exists():
+            base_over = composite_cat_onto_story_bg(base_over, got_bg, lm)
+
+    if "cctv" in theme and not bg_prompt_en:
         r, g, b = base_over.split()
         base_over = Image.merge("RGB", (r.point(lambda p: int(p * 0.72)), g.point(lambda p: min(255, int(p * 1.06))), b.point(lambda p: int(p * 0.80))))
 
@@ -631,29 +854,37 @@ def render_fullscreen_cinema_scene(
     )
     assert proc.stdin is not None
 
+    # SyncToon emotion-driven camera & acting energy multipliers
+    emo_tilt = {"angry": 1.35, "scared": 1.65, "shocked": 1.5, "smug": 0.75}.get(emotion, 1.0)
+    emo_zoom = {"angry": 0.032, "shocked": 0.036, "scared": 0.028, "smug": 0.015}.get(emotion, prof["speech_push"])
+
     try:
         for f in range(total_frames):
             t = f / fps
             prog = f / max(1, total_frames - 1)
             vol = env[f]
+            v_shape = visemes[f]
             blink = compute_blink_amount(t, scene_idx)
 
-            # 1. Apply REAL jaw-drop lip-sync (when enabled by agents) + guaranteed eyelid blink directly onto the DSLR cat!
-            rigged = apply_facial_lipsync_and_blink(base_over, lm, vol, blink, use_lip_sync=use_lip_sync)
+            # 1. Apply Rhubarb Viseme lip-sync + SyncToon emotion eyes + guaranteed eyelid blink directly onto DSLR cat!
+            rigged = apply_facial_lipsync_and_blink(
+                base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
+            )
 
-            # 2. Motion-reference driven DSLR push-in, subtle head micro-tilt & expressive speech nod!
-            speech_push = prof["speech_push"] * vol if vol > 0.30 else 0.0
+            # 2. SyncToon emotion-driven DSLR push-in, head tilt & expressive speech nod!
+            speech_push = emo_zoom * vol if vol > 0.28 else 0.0
             zoom = prof["zoom_start"] + prof["zoom_delta"] * prog + speech_push
             cw = int(w / zoom)
             ch = int(h / zoom)
             sway_x = int(math.sin(t * prof["sway_freq"] + scene_idx) * (bw - cw) * prof["sway_amp"])
-            nod_y = int(math.sin(t * 2.2) * 5 - vol * prof["nod_px"])
-            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * (0.45 + 0.55 * vol)
+            jitter_x = int(math.sin(t * 28.0) * 4 * vol) if emotion == "scared" else 0
+            nod_y = int(math.sin(t * 2.2) * 5 - vol * prof["nod_px"] * emo_tilt)
+            tilt_angle = math.sin(t * 1.9 + scene_idx) * prof["tilt_deg"] * emo_tilt * (0.45 + 0.55 * vol)
             if abs(tilt_angle) > 0.15:
                 rigged_view = rigged.rotate(tilt_angle, resample=Image.Resampling.BILINEAR)
             else:
                 rigged_view = rigged
-            x0 = max(0, min(bw - cw, (bw - cw) // 2 + sway_x))
+            x0 = max(0, min(bw - cw, (bw - cw) // 2 + sway_x + jitter_x))
             y0 = max(0, min(bh - ch, (bh - ch) // 2 + nod_y))
             frame = rigged_view.crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.BILINEAR)
 
@@ -742,6 +973,8 @@ def render_animated_zozo_scene(
     scene_image_prompt_en: str = "",
     motion_ref: str = "podcast_hard_cut",
     use_lip_sync: bool = True,
+    voiceover: str = "",
+    bg_prompt_en: str = "",
 ) -> Path:
     """Smart 2-Tier Full-Screen Cinema Engine: Gemini Image Gen + Dynamic Vision Landmarks -> Saved DSLR Studio Puppets!"""
     custom_lm = None
@@ -797,6 +1030,8 @@ def render_animated_zozo_scene(
             motion_ref=motion_ref,
             custom_landmarks=custom_lm,
             use_lip_sync=use_lip_sync,
+            voiceover=voiceover,
+            bg_prompt_en=bg_prompt_en,
         )
 
     # Fallback multi-set engine (e.g., CCTV 3AM kitchen until full-screen CCTV puppets are added)

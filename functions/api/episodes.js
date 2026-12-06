@@ -363,7 +363,11 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const lastTheme = (() => {
     try { return JSON.parse(recentRows[0]?.script_json || '{}')?.scene_theme || ''; } catch { return ''; }
   })();
-  const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10 });
+  const agentMemory = await loadAgentMemoryContext(db, {
+    channelId,
+    limit: 12,
+    queryAr: `${topic || ''} ${sceneTheme || ''} ${directiveAr || ''}`.trim(),
+  });
 
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
@@ -981,6 +985,164 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
   return { channel_id: channelId, remediated_count: remediated.length, remediated };
 }
 
+// Long-Form Podcast -> Auto-Clip up to 3 Viral 9:16 Shorts (inspired by darkzOGx/youtube-automation-agent)
+export async function clipLongEpisodeToShorts(env, { channelId = 'zozo_crew', episodeId = '', maxClips = 3 } = {}) {
+  const db = env?.DB;
+  if (!db) throw new Error('DB required');
+  await ensureCreatorTables(db);
+  const cairo = cairoNow();
+
+  const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
+  if (!chRow) throw new Error(`Channel ${channelId} not found`);
+
+  const longRow = episodeId
+    ? await db.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(episodeId).first()
+    : await db.prepare(
+        `SELECT * FROM creator_episodes WHERE channel_id = ? AND format = 'long' ORDER BY created_at DESC LIMIT 1`
+      ).bind(channelId).first();
+  if (!longRow) return { channel_id: channelId, source_episode_id: episodeId || null, clipped_count: 0, shorts: [] };
+
+  const longScript = JSON.parse(longRow.script_json || '{}');
+  const scenes = Array.isArray(longScript.scenes) ? longScript.scenes : [];
+  if (scenes.length < 3) return { channel_id: channelId, source_episode_id: longRow.id, clipped_count: 0, shorts: [] };
+
+  const clipCount = Math.max(1, Math.min(3, Number(maxClips) || 3));
+  const windows = [];
+  for (let c = 0; c < clipCount; c++) {
+    const startIdx = Math.min(Math.max(0, scenes.length - 3), c * Math.max(1, Math.floor((scenes.length - 2) / clipCount)));
+    const slice = scenes.slice(startIdx, startIdx + 3).map((s) => ({ ...s, use_lip_sync: true }));
+    if (slice.length >= 2) windows.push({ clip_no: c + 1, startIdx, slice });
+  }
+
+  const createdShorts = [];
+  for (const win of windows) {
+    const firstLine = String(win.slice[0]?.voiceover || '').trim();
+    const shortTitle = `${truncateOnWordBoundary(longRow.title_ar, 44)} (مقطع ${win.clip_no}) 🎙️😹`;
+    const shortScript = {
+      ...longScript,
+      pacing_target_sec: 22,
+      directing_style_ar: `مقطع فيروسي سريع من بودكاست «${longRow.title_ar}»`,
+      visual_engine: longScript.visual_engine === 'podcast_lip_sync' ? 'podcast_lip_sync' : 'cinematic_ai_scenes',
+      use_lip_sync: true,
+      clipped_from_episode_id: longRow.id,
+      scenes: win.slice,
+    };
+    const seo = await researchLiveTagsAndHashtags(env, {
+      topicAr: longRow.title_ar,
+      titleAr: shortTitle,
+      directingStyleAr: shortScript.directing_style_ar,
+      channel: chRow,
+      dialect: 'egyptian',
+      format: 'short',
+      skipAiSeo: true,
+    });
+    const ypp = runYppMonetizationAudit({
+      channel: chRow,
+      episode: { title_ar: shortTitle, hook_ar: firstLine, description_ar: `${shortTitle}\n\n${seo.youtube_hashtags.join(' ')}`, format: 'short', seo, script: shortScript },
+      recentTitles: [],
+    });
+    const shortId = uid('EP');
+    const pubStatus = ypp.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
+    await db.prepare(
+      `INSERT INTO creator_episodes (
+        id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+        script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      shortId, channelId, longRow.meeting_id || '', shortTitle, firstLine,
+      `${shortTitle}\n\n${seo.youtube_hashtags.join(' ')}`,
+      JSON.stringify(shortScript), JSON.stringify(seo), ypp.score, ypp.verdict,
+      JSON.stringify(ypp), pubStatus, cairo.iso, cairo.iso
+    ).run();
+    createdShorts.push({ id: shortId, title_ar: shortTitle, scenes_count: win.slice.length, ypp_score: ypp.score, publish_status: pubStatus });
+  }
+
+  await recordAgentMemory(db, {
+    channelId,
+    agentId: 'AGT-09',
+    memoryType: 'winning_pattern',
+    titleAr: `قص بودكاست ${longRow.id} إلى ${createdShorts.length} Shorts`,
+    lessonAr: `تم تحويل الحلقة الطويلة «${longRow.title_ar}» تلقائياً إلى ${createdShorts.length} Shorts لمضاعفة المشتركين وساعات المشاهدة معاً.`,
+    importance: 7,
+    sourceEpisodeId: longRow.id,
+  });
+
+  return { channel_id: channelId, source_episode_id: longRow.id, clipped_count: createdShorts.length, shorts: createdShorts };
+}
+
+// 24h & 7-Day YouTube Analytics Retention Learning Loop (inspired by darkzOGx/youtube-automation-agent)
+export async function learnFromEpisodeAnalytics(env, {
+  channelId = 'zozo_crew',
+  episodeId = '',
+  windowLabel = '24h',
+  views = 0,
+  ctrPercent = 0,
+  avgPctViewed = 0,
+  dropOffSceneIdx = 0,
+  topCommentAr = '',
+} = {}) {
+  const db = env?.DB;
+  if (!db) throw new Error('DB required');
+  await ensureCreatorTables(db);
+  const cairo = cairoNow();
+
+  const epRow = episodeId
+    ? await db.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(episodeId).first().catch(() => null)
+    : null;
+  const title = epRow?.title_ar || episodeId || 'حلقة القناة';
+  const sc = (() => { try { return JSON.parse(epRow?.script_json || '{}'); } catch { return {}; } })();
+  const dropScene = dropOffSceneIdx >= 1 && Array.isArray(sc.scenes) ? sc.scenes[dropOffSceneIdx - 1] : null;
+
+  const isWinner = Number(ctrPercent) >= 5.0 && Number(avgPctViewed) >= 75;
+  const memoryType = isWinner ? 'winning_pattern' : 'analytics_lesson';
+  const importance = isWinner ? 9 : 8;
+
+  const diagnosisParts = [];
+  if (Number(ctrPercent) < 3.5) {
+    diagnosisParts.push(`CTR منخفض (${ctrPercent}%) -> العنوان والصورة المصغرة محتاجين صدمة وفضول مصري أقوى.`);
+  } else if (Number(ctrPercent) >= 5.5) {
+    diagnosisParts.push(`CTR قوي (${ctrPercent}%) -> كرروا نفس نمط العنوان الفضولي ده!`);
+  }
+  if (Number(avgPctViewed) < 60 && dropOffSceneIdx >= 1) {
+    diagnosisParts.push(`تسرب جمهور عند المشهد #${dropOffSceneIdx}${dropScene ? ` (${dropScene.character}: «${String(dropScene.voiceover || '').slice(0, 40)}»)` : ''} -> سرّعوا المقاطعة والإفيه في المشهد ده!`);
+  } else if (Number(avgPctViewed) >= 75) {
+    diagnosisParts.push(`احتفاظ ممتاز (${avgPctViewed}%) بأسلوب «${sc.directing_style_ar || sc.visual_engine || 'السيت كوم'}» -> اعتمدوه كنموذج ناجح.`);
+  }
+  if (topCommentAr) {
+    diagnosisParts.push(`طلب الجمهور الأعلى في التعليقات: «${String(topCommentAr).slice(0, 110)}».`);
+  }
+  const lessonAr = `[فحص ${windowLabel} | ${views} مشاهدة | CTR ${ctrPercent}% | احتفاظ ${avgPctViewed}%] ${diagnosisParts.join(' ')}`;
+
+  const savedMem = await recordAgentMemory(db, {
+    channelId,
+    agentId: 'AGT-03',
+    memoryType,
+    titleAr: `تحليل ${windowLabel}: ${String(title).slice(0, 52)}`,
+    lessonAr,
+    importance,
+    sourceEpisodeId: episodeId || '',
+  });
+
+  // Update channel's rolling CTR/AVP snapshot so the next council meeting reacts immediately!
+  if (Number(ctrPercent) > 0 || Number(avgPctViewed) > 0) {
+    await db.prepare(
+      `UPDATE creator_channels SET ctr_percent = CASE WHEN ? > 0 THEN ? ELSE ctr_percent END,
+       avg_pct_viewed = CASE WHEN ? > 0 THEN ? ELSE avg_pct_viewed END, updated_at = ? WHERE id = ?`
+    ).bind(Number(ctrPercent), Number(ctrPercent), Number(avgPctViewed), Number(avgPctViewed), cairo.iso, channelId).run().catch(() => {});
+  }
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    episode_id: episodeId || null,
+    window: windowLabel,
+    verdict: isWinner ? 'WINNING_PATTERN_LOCKED' : 'RETENTION_FIX_LEARNED',
+    memory_saved: savedMem,
+    lesson_ar: lessonAr,
+  };
+}
+
 export async function onRequest({ request, env }) {
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
@@ -1054,6 +1216,29 @@ export async function onRequest({ request, env }) {
       directiveAr: String(body.directive_ar || ''),
     });
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
+  }
+
+  if (action === 'clip_long_to_shorts') {
+    const res = await clipLongEpisodeToShorts(env, {
+      channelId: String(body.channel_id || 'zozo_crew'),
+      episodeId: String(body.episode_id || ''),
+      maxClips: Number(body.max_clips || 3),
+    });
+    return jsonResponse(201, { status: 'shorts_clipped', ...res });
+  }
+
+  if (action === 'learn_from_analytics') {
+    const res = await learnFromEpisodeAnalytics(env, {
+      channelId: String(body.channel_id || 'zozo_crew'),
+      episodeId: String(body.episode_id || ''),
+      windowLabel: String(body.window || '24h'),
+      views: Number(body.views || 0),
+      ctrPercent: Number(body.ctr_percent || 0),
+      avgPctViewed: Number(body.avg_pct_viewed || 0),
+      dropOffSceneIdx: Number(body.drop_off_scene_idx || 0),
+      topCommentAr: String(body.top_comment_ar || ''),
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'audit_ypp') {

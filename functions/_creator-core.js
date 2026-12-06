@@ -1,7 +1,7 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.9.0-iterative-critic-loop-groq-word-sync';
+export const CREATOR_OS_VERSION = '3.0.0-rhubarb-synctoon-pollinations-bm25';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
@@ -502,28 +502,89 @@ export async function recordAgentMemory(db, {
   return { id, updated: false, title_ar: cleanTitle };
 }
 
-// Persistent Long-Term Agent Memory: Load top lessons for any agent prompt
-export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limit = 14 } = {}) {
-  if (!db) return { items: [], formatted_ar: '' };
+function tokenizeArabicBm25(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+}
+
+// 2-Layer Institutional Memory (CronusL-1141/AI-company architecture):
+// Layer 1 (Direction Layer): High-authority founder/character/identity rules (ALWAYS loaded verbatim).
+// Layer 2 (Episodic Ledger): QA, Analytics & Directing lessons ranked via BM25 relevance against today's query + importance!
+export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limit = 14, queryAr = '' } = {}) {
+  if (!db) return { items: [], direction_layer: [], episodic_ledger: [], formatted_ar: '' };
   await ensureCreatorTables(db);
-  const rows = (await db.prepare(
+  const allRows = (await db.prepare(
     `SELECT id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, updated_at
      FROM creator_agent_memory
      WHERE channel_id = ?
      ORDER BY importance DESC, updated_at DESC
      LIMIT ?`
-  ).bind(channelId, Math.max(1, Math.min(25, limit))).all().catch(() => ({ results: [] }))).results || [];
+  ).bind(channelId, Math.max(25, Math.min(60, limit * 3))).all().catch(() => ({ results: [] }))).results || [];
 
-  const formatted = rows.map((r) =>
-    `- [${r.agent_id} | ${r.memory_type} | أهمية ${r.importance}/10] ${r.title_ar}: ${r.lesson_ar}`
-  ).join('\n');
+  const directionLayer = allRows.filter(
+    (r) => Number(r.importance || 0) >= 9 || r.memory_type === 'founder_directive' || r.memory_type === 'character_rule'
+  ).slice(0, Math.min(6, limit));
+  const dirIds = new Set(directionLayer.map((r) => r.id));
+  const episodicPool = allRows.filter((r) => !dirIds.has(r.id));
+
+  // BM25 ranking over Episodic Ledger when queryAr is provided
+  const qTokens = tokenizeArabicBm25(queryAr);
+  let episodicSelected = episodicPool;
+  if (qTokens.length && episodicPool.length > 1) {
+    const docs = episodicPool.map((r) => tokenizeArabicBm25(`${r.title_ar} ${r.lesson_ar} ${r.memory_type}`));
+    const avgdl = docs.reduce((a, d) => a + d.length, 0) / Math.max(1, docs.length);
+    const df = {};
+    for (const qt of new Set(qTokens)) {
+      df[qt] = docs.filter((d) => d.includes(qt)).length;
+    }
+    const N = docs.length;
+    const k1 = 1.5;
+    const b = 0.75;
+    episodicSelected = episodicPool
+      .map((r, idx) => {
+        const dTokens = docs[idx];
+        const dl = dTokens.length || 1;
+        let bm25 = 0;
+        for (const qt of qTokens) {
+          const tf = dTokens.filter((t) => t === qt).length;
+          if (!tf) continue;
+          const idf = Math.log(1 + (N - (df[qt] || 0) + 0.5) / ((df[qt] || 0) + 0.5));
+          bm25 += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (dl / Math.max(1, avgdl)))));
+        }
+        const score = bm25 * 3.0 + Number(r.importance || 5) * 0.45;
+        return { ...r, _bm25: Number(bm25.toFixed(3)), _rank: score };
+      })
+      .sort((a, b) => b._rank - a._rank);
+  }
+  const remaining = Math.max(0, limit - directionLayer.length);
+  const episodicLedger = episodicSelected.slice(0, remaining);
+  const rows = [...directionLayer, ...episodicLedger];
+
+  const dirTxt = directionLayer.length
+    ? '【طبقة التوجيهات الثابتة — Direction Layer】\n' + directionLayer.map((r) =>
+        `- [${r.agent_id} | ${r.memory_type} | أهمية ${r.importance}/10] ${r.title_ar}: ${r.lesson_ar}`
+      ).join('\n')
+    : '';
+  const epTxt = episodicLedger.length
+    ? '【سجل الدروس والتجارب الحية — Episodic Ledger (BM25)】\n' + episodicLedger.map((r) =>
+        `- [${r.agent_id} | ${r.memory_type} | أهمية ${r.importance}/10] ${r.title_ar}: ${r.lesson_ar}`
+      ).join('\n')
+    : '';
+  const formatted = [dirTxt, epTxt].filter(Boolean).join('\n\n');
 
   // Lightweight usage counter bump on top 6 memories applied
   for (const r of rows.slice(0, 6)) {
     await db.prepare('UPDATE creator_agent_memory SET times_applied = COALESCE(times_applied, 0) + 1 WHERE id = ?')
       .bind(r.id).run().catch(() => {});
   }
-  return { items: rows, formatted_ar: formatted };
+  return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 
 export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false } = {}) {
