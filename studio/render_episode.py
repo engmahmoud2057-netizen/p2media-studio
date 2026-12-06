@@ -374,22 +374,36 @@ def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path
 
 
 def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
-    """AGT-06 (فارس): V3.1 Expressive Cairo Acting TTS across 3 independent Free-Tier Gemini TTS quota pools
-    (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview) with per-line dramatic acting
-    direction + inline tags (<gasp>/<sigh>/<short pause>), plus Tier-4 open-source VoiceTut/Audar/Chatterbox backup.
-    STRICTLY bans robotic edge-tts!"""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("STRICT VOICE LOCK: GEMINI_API_KEY is required for Gemini Studio TTS!")
+    """AGT-06 (فارس): V3.2 Unlimited $0 Egyptian Acting Voice Stack!
+    - Primary (when TTS_ENGINE=voicetut [default] & audio.cpp GGUF installed):
+      MohammedAly22/VoiceTut-TTS-GGUF (--language arz, 4 locked Egyptian studio actors + native [laughter]/[sigh]/[surprise-ah] tags, ZERO QUOTA!).
+    - Automatic Failover / Optional Primary (TTS_ENGINE=gemini):
+      3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview).
+    - STRICTLY bans robotic edge-tts!"""
     clean_text = sanitize_arabic_dialogue(text, character_ar)
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
 
+    tts_cache_dir = OUT_DIR / "tts_cache"
+    tts_cache_dir.mkdir(parents=True, exist_ok=True)
+    tts_engine = os.environ.get("TTS_ENGINE", "voicetut").strip().lower()
+
+    # Tier 0 (PRIMARY UNLIMITED $0 EGYPTIAN ACTING): MohammedAly22/VoiceTut-TTS-GGUF via audio.cpp!
+    if tts_engine in ("voicetut", "auto", ""):
+        try:
+            import voicetut_engine as _vt  # type: ignore
+            if _vt.is_voicetut_ready():
+                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+        except Exception as _vte:
+            print(f"[WARN] VoiceTut-TTS-GGUF primary failed for {character_ar}, failing over to Gemini 3-pool Acting TTS: {_vte}")
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("STRICT VOICE LOCK: Neither VoiceTut-TTS-GGUF nor GEMINI_API_KEY is available!")
+
     # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate TTS RPD!
     import hashlib as _hl
     import shutil as _sh
-    tts_cache_dir = OUT_DIR / "tts_cache"
-    tts_cache_dir.mkdir(parents=True, exist_ok=True)
     cache_key = _hl.sha1(f"v31|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
     if cached_wav.exists() and cached_wav.stat().st_size > 4000:

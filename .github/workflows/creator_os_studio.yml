@@ -32,6 +32,14 @@ on:
         description: 'معرف حلقة محددة للرندر المتوازي (اختياري — اتركه فارغ للاختيار التلقائي)'
         required: false
         default: ''
+      tts_engine:
+        description: 'محرك التمثيل الصوتي (voicetut مجاني مطلق بلا كوتا / gemini)'
+        required: false
+        default: 'voicetut'
+        type: choice
+        options:
+          - voicetut
+          - gemini
       publish_youtube:
         description: 'رفع تلقائي على يوتيوب (YouTube Data API v3)'
         required: false
@@ -45,11 +53,19 @@ jobs:
   render-and-publish-episode:
     name: Render 4K Multi-Voice Episode & Auto-Upload (0 EGP)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install FFmpeg, Rhubarb Lip-Sync (Phonetic) & Arabic Fonts
+      - name: Cache VoiceTut-TTS-GGUF (1.26GB) & audio.cpp v0.9.7 CPU Binary
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/audiocpp
+            ~/.cache/voicetut_models
+          key: voicetut-gguf-q8-audiocpp-v0.9.7-v2
+
+      - name: Install FFmpeg, Rhubarb Lip-Sync (Phonetic), VoiceTut-TTS-GGUF (audio.cpp) & Arabic Fonts
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri unzip curl
@@ -58,6 +74,28 @@ jobs:
           sudo cp -r /tmp/rhubarb_bin/Rhubarb-Lip-Sync-1.14.0-Linux /opt/rhubarb
           sudo ln -sf /opt/rhubarb/rhubarb /usr/local/bin/rhubarb
           rhubarb --version || true
+
+          # Install prebuilt audio.cpp v0.9.7 Linux x64 CPU portable binary (cached in $HOME!)
+          mkdir -p "$HOME/.local/audiocpp" "$HOME/.cache/voicetut_models/reference_speakers"
+          if [ -z "$(find "$HOME/.local/audiocpp" -name audiocpp_cli -type f 2>/dev/null)" ]; then
+            curl -sSL "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.7/audio-v0.9.7-bin-ubuntu-x64-cpu-portable.tar.gz" -o /tmp/audiocpp.tar.gz
+            tar -xzf /tmp/audiocpp.tar.gz -C "$HOME/.local/audiocpp"
+            rm -f /tmp/audiocpp.tar.gz
+          fi
+          AUDIOCPP_BIN=$(find "$HOME/.local/audiocpp" -name audiocpp_cli -type f | head -n 1)
+          chmod +x "$AUDIOCPP_BIN"
+          echo "AUDIOCPP_CLI=$AUDIOCPP_BIN" >> $GITHUB_ENV
+
+          # Download standalone VoiceTut-TTS Q8_0 GGUF (1.26GB, Apache 2.0, Egyptian Arabic!) + 4 canonical Egyptian studio speakers (cached!)
+          if [ ! -s "$HOME/.cache/voicetut_models/voicetut-tts-q8_0.gguf" ]; then
+            curl -sSL "https://huggingface.co/mohammedaly22/VoiceTut-TTS-GGUF/resolve/main/voicetut-tts-q8_0.gguf" -o "$HOME/.cache/voicetut_models/voicetut-tts-q8_0.gguf"
+          fi
+          for spk in mariam yasmin yehia tarek; do
+            if [ ! -s "$HOME/.cache/voicetut_models/reference_speakers/${spk}.wav" ]; then
+              curl -sSL "https://huggingface.co/mohammedaly22/VoiceTut-TTS/resolve/main/reference_speakers/${spk}.wav" -o "$HOME/.cache/voicetut_models/reference_speakers/${spk}.wav"
+            fi
+          done
+          ls -lh "$HOME/.cache/voicetut_models/voicetut-tts-q8_0.gguf" "$HOME/.cache/voicetut_models/reference_speakers/"
 
       - uses: actions/setup-python@v5
         with:
@@ -89,6 +127,10 @@ jobs:
           EPISODE_FORMAT: ${{ github.event.inputs.format || 'short' }}
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
+          TTS_ENGINE: ${{ github.event.inputs.tts_engine || 'voicetut' }}
+          VOICETUT_GGUF_PATH: /home/runner/.cache/voicetut_models/voicetut-tts-q8_0.gguf
+          VOICETUT_STEPS: '16'
+          VOICETUT_BACKEND: cpu
           PUBLISH_YOUTUBE: ${{ github.event.inputs.publish_youtube == 'false' && 'false' || 'true' }}
         run: python studio/render_episode.py
 
