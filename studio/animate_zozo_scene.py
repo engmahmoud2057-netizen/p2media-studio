@@ -473,7 +473,9 @@ def extract_rhubarb_visemes(wav_path: Path, total_frames: int, fps: int, env: li
                     if v < 0.06 and code == "X":
                         raw_shapes.append((0.0, 0.90, 0.0, 0.0))
                     else:
-                        raw_shapes.append((min(1.0, o * (0.68 + 0.42 * v)), w_s, rnd, tng))
+                        # Hybrid Rhubarb phonetic viseme + real Arabic vocal energy so mouths open visibly on every syllable!
+                        eff_open = min(1.0, max(o * (0.85 + 0.30 * v), v * 0.88))
+                        raw_shapes.append((eff_open, w_s, rnd, max(tng, eff_open * 0.42)))
         except Exception as e:
             print(f"[WARN] Rhubarb phonetic fallback to RMS visemes: {e}")
         finally:
@@ -504,6 +506,31 @@ def extract_rhubarb_visemes(wav_path: Path, total_frames: int, fps: int, env: li
     return smoothed
 
 
+def _sanitize_bg_prompt_no_animals(raw_prompt: str) -> str:
+    """Strips cat/character/animal/portrait nouns from scene prompts so Pollinations NEVER draws ghost cats behind ears!"""
+    banned = (
+        r"\b(cat|cats|kitten|kittens|feline|pet|pets|animal|animals|zozo|sambo|bondoq|tota|"
+        r"calico|tabby|siamese|chubby|ginger|tricolor|fur|whiskers|paws|ears|eyes|muzzle|"
+        r"portrait|close-up|closeup|headshot|face|talking|speaking|shouting|screaming|arguing|"
+        r"laughing|staring|looking|sitting|standing|holding|running|chasing|chicken|chickens|rooster|chicks)\b"
+    )
+    cleaned = re.sub(banned, " ", str(raw_prompt or ""), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-")
+    # Map common Cairo story rooms cleanly when stripped prompt gets short
+    low = str(raw_prompt or "").lower()
+    if "balcony" in low or "بلكون" in low or "rooftop" in low:
+        return "Empty sunlit Cairo apartment balcony with wrought iron railing, potted plants and warm sunset sky"
+    if "kitchen" in low or "مطبخ" in low or "fridge" in low:
+        return "Empty cozy modern Cairo apartment kitchen interior at night with warm under-cabinet lights"
+    if "podcast" in low or "studio" in low or "mic" in low:
+        return "Empty warm dark acoustic podcast studio room with amber neon glow and wood slat wall"
+    if "living" in low or "sofa" in low or "salon" in low:
+        return "Empty cozy modern Cairo living room interior with warm floor lamp and soft bokeh sofa"
+    if len(cleaned) < 18:
+        return "Empty cozy modern Cairo apartment interior room with warm ambient lighting"
+    return f"Empty unoccupied interior room setting: {cleaned[:120]}"
+
+
 def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertical: bool = True, seed: int = 42) -> Path | None:
     """Fetches a rich, unique cinematic story background from Pollinations AI ($0, CPU/API) and strips bottom 9% watermark."""
     if not bg_prompt_en or not bg_prompt_en.strip():
@@ -511,16 +538,17 @@ def generate_pollinations_background(bg_prompt_en: str, out_jpg: Path, is_vertic
     import hashlib
     import urllib.parse
     w_req, h_req = (576, 1024) if is_vertical else (1024, 576)
+    env_only = _sanitize_bg_prompt_no_animals(bg_prompt_en)
     cache_dir = out_jpg.parent / "pollinations_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    ck = hashlib.sha1(f"{bg_prompt_en.strip()}|{w_req}x{h_req}|{seed % 3}".encode("utf-8")).hexdigest()[:14]
+    ck = hashlib.sha1(f"v32|{env_only}|{w_req}x{h_req}|{seed % 3}".encode("utf-8")).hexdigest()[:14]
     cached_bg = cache_dir / f"{ck}.jpg"
     if cached_bg.exists() and cached_bg.stat().st_size > 6000:
         shutil.copy2(cached_bg, out_jpg)
         return out_jpg
     clean_p = (
-        f"{bg_prompt_en.strip()}, empty room interior background only, atmospheric shallow depth of field bokeh, "
-        "cinematic warm Cairo lighting, photorealistic, NO animals, NO cats, NO people, NO text, NO watermark"
+        f"{env_only}, empty architectural interior background only, soft shallow depth of field 85mm bokeh, "
+        "cinematic warm Cairo lighting, photorealistic, strictly uninhabited, empty background, zero text"
     )
     url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(clean_p)}?width={w_req}&height={h_req}&model=flux&nologo=true&seed={seed}"
     try:
@@ -598,14 +626,23 @@ def composite_cat_onto_story_bg(cat_rgb: Image.Image, bg_path: Path, lm: dict[st
         if fg_ratio < 0.16 or fg_ratio > 0.80:
             return cat_rgb
 
-        # Smooth morphological close + light feather so fur & ears blend naturally with ZERO clipped ears!
+        # Smooth morphological close + light 3x3 inward trim + feather so fur blends cleanly with ZERO cyan rim halo!
         kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
         fg_bin = cv2.morphologyEx(fg_bin, cv2.MORPH_CLOSE, kern)
+        fg_bin = cv2.erode(fg_bin, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
         fg_mask = cv2.resize(fg_bin, (w, h), interpolation=cv2.INTER_LINEAR)
-        fg_mask = cv2.GaussianBlur(fg_mask, (15, 15), 0).astype(np.float32) / 255.0
+        fg_mask = cv2.GaussianBlur(fg_mask, (13, 13), 0).astype(np.float32) / 255.0
 
         yy = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
         cat_arr = np.array(cat_rgb, dtype=np.float32)
+        # De-spill cool cyan night-cam rim light on outer silhouette edge (especially black Sambo fur!)
+        edge_ring = ((fg_mask > 0.04) & (fg_mask < 0.94))
+        if np.any(edge_ring):
+            r_c, g_c, b_c = cat_arr[..., 0], cat_arr[..., 1], cat_arr[..., 2]
+            cyan_spill = edge_ring & ((b_c - r_c) > 16.0)
+            if np.any(cyan_spill):
+                cat_arr[..., 2] = np.where(cyan_spill, r_c + 6.0, b_c)
+                cat_arr[..., 1] = np.where(cyan_spill, np.minimum(g_c, r_c + 8.0), g_c)
         bg_arr = np.array(bg, dtype=np.float32)
         comp = cat_arr * fg_mask[..., None] + bg_arr * (1.0 - fg_mask[..., None])
         # Subtle bottom dark gradient so captions & equalizer sit with ultra-clean readability
@@ -638,7 +675,7 @@ def apply_facial_lipsync_and_blink(
         my = int(lm["mouth"][1] * h)
         mw = int(lm["mouth_w"] * w * v_wscale)
         max_drop = int(lm["max_drop"] * h)
-        drop = max(3, int(round(v_open * max_drop * (1.35 + 0.25 * v_round))))
+        drop = max(5, int(round(v_open * max_drop * (1.80 + 0.35 * v_round))))
 
         used_cv2_warp = False
         try:
@@ -676,18 +713,18 @@ def apply_facial_lipsync_and_blink(
             # Viseme-shaped feline mouth cavity strictly BELOW the upper lip line (dy >= 0):
             # Rounded O/U (E/F) narrows gap_rx & deepens gap_ry; wide A/AA (D) widens horizontally + reveals tongue!
             gap_cy = lmy + drop * (0.44 + 0.08 * v_round)
-            gap_rx = max(11.0, float(mw) * (0.56 + 0.14 * v_open) * (1.0 - 0.24 * v_round))
-            gap_ry = max(3.5, drop * (0.38 + 0.14 * v_round))
+            gap_rx = max(12.0, float(mw) * (0.60 + 0.16 * v_open) * (1.0 - 0.22 * v_round))
+            gap_ry = max(4.5, drop * (0.45 + 0.16 * v_round))
             ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
             upper_clip = np.clip((yy - (lmy - 1.0)) / 3.5, 0.0, 1.0)
-            cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.15) * upper_clip
-            cav_alpha *= min(0.92, 0.56 + 0.38 * v_open)
+            cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.05) * upper_clip
+            cav_alpha *= min(0.95, 0.68 + 0.30 * v_open)
 
-            tongue_ell = ((xx - lmx) / max(7.0, gap_rx * 0.54)) ** 2 + ((yy - (gap_cy + gap_ry * 0.44)) / max(3.0, gap_ry * 0.42)) ** 2
-            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * min(0.50, v_tongue)
+            tongue_ell = ((xx - lmx) / max(8.0, gap_rx * 0.58)) ** 2 + ((yy - (gap_cy + gap_ry * 0.40)) / max(3.5, gap_ry * 0.46)) ** 2
+            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * min(0.65, max(v_tongue, v_open * 0.45))
             inner_col = (
-                np.array([18.0, 9.0, 11.0], dtype=np.float32) * (1.0 - tongue_w[..., None])
-                + np.array([162.0, 76.0, 88.0], dtype=np.float32) * tongue_w[..., None]
+                np.array([14.0, 7.0, 9.0], dtype=np.float32) * (1.0 - tongue_w[..., None])
+                + np.array([196.0, 92.0, 108.0], dtype=np.float32) * tongue_w[..., None]
             )
             blended = warped * (1.0 - cav_alpha[..., None]) + inner_col * cav_alpha[..., None]
             out.paste(Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8)), (rx0, ry0))
