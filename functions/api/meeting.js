@@ -160,8 +160,8 @@ ${formatHelperPodBrief('strategy_meeting')}
   • في **الـ Shorts**: ابتكروا بحرية مطلقة أسلوب الإخراج الأنسب لطبيعة القصة (فيلم قصير/سيت كوم، تحقيق بوليسي/محكمة، وثائقي ساخر، تغطية رياضية، نشرة أخبار عاجلة، كاميرا مراقبة ليلية، فلوج، مطبخ/تحدي طبخ...) ولا تلتزموا بالبودكاست!
   • في **الفيديوهات الطويلة (format="long")**: **البودكاست («بودكاست عائلة زوزو» مع podcast_lip_sync و use_lip_sync: true) هو الفكرة والأسلوب الأساسي** لبناء ساعات المشاهدة، وفي النص (كل كام حلقة طويلة) ابتكروا فكرة وإخراج طويل مختلف وجديد لكسر الروتين!
 - اختاروا بحرية لكل حلقة:
-  1) visual_engine المناسب فعلاً للقصة ("real_video_broll" لقطات فيديو حقيقية متحركة، "cinematic_ai_scenes" مشاهد سينمائية مرسومة بحركة كاميرا ورمش، "hybrid_per_scene" مزيج حر بين مشاهد حقيقية وسينمائية وبودكاست، أو "podcast_lip_sync" فقط إذا اخترتم إخراج بودكاست!).
-  2) use_lip_sync: اختاروه بحرية (true فقط عند الحاجة لتحريك فم مباشر مثل البودكاست/المواجهة المباشرة، و false في باقي أساليب الإخراج!).
+  1) visual_engine المناسب فعلاً للقصة ("cinematic_ai_scenes" مشاهد سينمائية بالصور المرجعية الحقيقية للأربع قطط جوه ديكور القصة + حركة شفايف ورمش، أو "podcast_lip_sync" فقط إذا اخترتم إخراج بودكاست! ممنوع تماماً "real_video_broll" لأن Pixabay بيجيب قطط غريبة مش أبطال عائلة زوزو!).
+  2) use_lip_sync: true دائماً لأبطال عائلة زوزو عشان شفايفهم تتحرك مع الصوت.
   3) directing_style_ar: وصف حر لأسلوب الإخراج الذي ابتكرتموه للحلقة.
   4) hud_badge_ar: شارة إخراجية قصيرة مناسبة للأسلوب (أو اتركوه فارغاً "" لسينما صافية بدون أي شارة فوق الشاشة!).
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
@@ -197,7 +197,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 2800, temperature: 0.58, jsonMode: true, thinkingLevel: 'medium' });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 5200, temperature: 0.58, jsonMode: true, thinkingLevel: 'low' });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length
