@@ -125,99 +125,149 @@ ${failedGates}
   };
 }
 
-// AGT-14 (خالد): Hostile Egyptian Street Comedy Critic & AI-Cliché Killer — REAL SEPARATE API CALL!
-// Compares Draft A vs Draft B, runs the Character Swap Test, bans AI clichés, and rewrites flat lines from scratch!
+// AGT-14 (خالد): TRUE Iterative Critic Loop (< 8.0/10 -> Rejects back to Nour for Round 2 Rewrite!)
+// Evaluates Hook (0-10), Pacing (0-10), Curiosity (0-10), Swap Test, and AI-Cliché Ban across up to 2 real rounds!
 export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
-    agent: 'AGT-14 خالد (Hostile Cairo Street Critic)',
+    agent: 'AGT-14 خالد (Iterative Critic Loop)',
     selected_draft: 'draft_a',
+    critic_score_10: 8.5,
+    hook_score_10: 8.5,
+    pacing_score_10: 8.5,
+    curiosity_score_10: 8.5,
+    critic_loop_rounds: 1,
     street_authenticity_score: 85,
     cliches_caught: [],
     rewrote_from_scratch: false,
     roast_ar: 'تم فحص اللهجة القاهرية والتأكد من خلو الحوار من كليشيهات الـ AI.',
   };
-  if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
+  if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || scenes.length < 4 || scenes.length > 8 || channel?.id !== 'zozo_crew') {
     return { episodeData, khaledReport: defaultReport };
   }
 
   const n = scenes.length;
-  const draftALines = scenes.map((s, i) => `${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
-  const hasDraftB = Array.isArray(altDraftLines) && altDraftLines.length === n;
-  const draftBLines = hasDraftB
-    ? altDraftLines.map((line, i) => `${i + 1} [${scenes[i].character}]: ${line}`).join('\n')
-    : '';
-  const allTextA = scenes.map((s) => s.voiceover || '').join(' ');
-  const detectedCliches = AI_COMEDY_CLICHE_BANLIST.filter((c) => allTextA.includes(c));
-
   const lengthGuide = format === 'long'
     ? `كل سطر من الـ ${n} سطور لازم يكون فصل غني (18–30 كلمة مصرية طبيعية بإجمالي +110 كلمة)`
     : `كل سطر من الـ ${n} سطور لازم يكون رد خاطف وسريع جداً (4 إلى 9 كلمات بس!) عشان يبقى فيه «أخد ورد ومقاطعات» زي سيت كوم حقيقي مش خطب طويلة`;
 
-  const prompt = `أنت «خالد» (AGT-14) — ناقد كوميديا مصري قاسي ومستقل في القاهرة (مش بتجامل حد!).
-مهمتك الوحيدة: **تقطّع في المسودات وتقتل أي «طعم AI» وتطلّع حوار مصري قاهري طبيعي يضحّك واحد عنده 30 سنة فعلاً!**
+  let currentOut = JSON.parse(JSON.stringify(episodeData));
+  let rejectedRound1 = null;
+  let lastParsed = null;
+  let lastModel = 'gemini-4-hydrogen';
+  let allCliches = [];
+  let roundsRun = 0;
+
+  for (let round = 1; round <= 2; round++) {
+    roundsRun = round;
+    const curScenes = currentOut.script.scenes;
+    const draftALines = curScenes.map((s, i) => `${i + 1} [${s.character}]: ${s.voiceover}`).join('\n');
+    const hasDraftB = round === 1 && Array.isArray(altDraftLines) && altDraftLines.length === n;
+    const draftBLines = hasDraftB
+      ? altDraftLines.map((line, i) => `${i + 1} [${curScenes[i].character}]: ${line}`).join('\n')
+      : '';
+    const allTextA = curScenes.map((s) => s.voiceover || '').join(' ');
+    const detectedCliches = AI_COMEDY_CLICHE_BANLIST.filter((c) => allTextA.includes(c));
+    allCliches = [...new Set([...allCliches, ...detectedCliches])];
+
+    const prompt = `أنت «خالد» (AGT-14) — ناقد كوميديا مصري صارم في حلقة تقييم تكرارية (Critic Loop — الجولة ${round}/2).
+مهمتك الصارمة: قيّم المسودة من 10 على 3 محاور (**قوة الـ Hook في أول 1.8 ثانية**، **سرعة الإيقاع والمقاطعات**، **الفضول والضحك القاهري الحقيقي**).
+- **قاعدة الرفض الذهبية:** لو متوسط الدرجة أقل من **8.0/10** أو فيه أي كليشيه AI أو فشل في اختبار تبديل الشخصيات ➜ **ارفضها فوراً وأعد كتابتها بلهجة قاهرية نارية أقوى!**
+${rejectedRound1 ? `\n⚠️ الجولة 1 اترفضت بدرجة ${rejectedRound1.score}/10 بسبب: ${rejectedRound1.notes} — لازم الجولة 2 تعالج كل الملاحظات دي وتعدّي 9.0/10!\n` : ''}
 
 ${GOLD_CAIRO_SITCOM_EXAMPLES}
 
-قواعد الإعدام الصارمة (ممنوع التهاون فيها!):
-1. **قائمة الكلمات المحظورة (لو لقيت أي واحدة منها اعدم السطر فوراً!):**
-   ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}
+قواعد الإعدام الصارمة:
+1. **قائمة الكلمات المحظورة:** ${AI_COMEDY_CLICHE_BANLIST.join(' ، ')}
 2. **اختبار تبديل الأسماء (Character Swap Test):**
-   - لو شلنا أسماء (سمبو، بندق، توتة، زوزو) والحوار لسه يمشي على أي حد ➜ **الحوار فاشل!**
-   - لازم طبع كل قطة يبان في **رد فعلها الحقيقي** (بدون ما تسمّع لزمتها زي البغبغان!):
-     • **سمبو**: متختخ وجبان، بيتوتر ويلف ويدور ويطلع أعذار عبيطة للأكل والهروب.
-     • **بندق**: يخش بصدره ويتعنتر في جملة، وأول ما يحس بجد أو صوت صاحب البيت يقلب غلبان ويبيع أصحابه فوراً!
-     • **توتة**: شيك ومستفزة بتتريق بهدوء من فوق لتحت بلهجة رايقة على فوضى البيت.
-     • **زوزو**: عصبية وشرسة وتقفش في ثانية، بس جواها حنية أو دلع بتحاول تداريهم.
-3. **الترابط والمقاطعة:** ممنوع ${n} جمل منفصلة! كل جملة لازم **ترد مباشرة على الجملة اللي قبلها أو تقاطعها أو تفضح كدبتها**!
-4. ${lengthGuide}.
-5. ممنوع كتابة اسم الشخصية قبل الكلام (زي "سمبو:").
+   • سمبو: متختخ وجبان وبيطلع أعذار عبيطة للأكل والهروب.
+   • بندق: يتعنتر في جملة ويقلب غلبان ويبيع أصحابه وقت الجد.
+   • توتة: شيك ومستفزة بتتريق بهدوء من فوق لتحت.
+   • زوزو: عصبية وشرسة وتقفش في ثانية بس بتداري حنيتها.
+3. كل سطر لازم يرد أو يقاطع السطر اللي قبله فعلياً. ${lengthGuide}.
+4. ممنوع كتابة اسم الشخصية قبل الكلام (زي "سمبو:").
 
-موضوع الحلقة: ${topicAr || episodeData.title_ar}
-العنوان المقترح: «${episodeData.title_ar}»
-${detectedCliches.length ? `⚠️ كليشيهات AI مرصودة بالفعل لازم تتشطب: ${detectedCliches.join(' | ')}` : ''}
+موضوع الحلقة: ${topicAr || currentOut.title_ar}
+العنوان المقترح: «${currentOut.title_ar}»
+${detectedCliches.length ? `⚠️ كليشيهات AI مرصودة لازم تتشطب: ${detectedCliches.join(' | ')}` : ''}
 
 === المسودة A ===
 ${draftALines}
 ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===\n${draftBLines}` : ''}
 
-اختار أضحك مسودة — ولو الاتنين دمهم تقيل أو فيهم طعم AI **ارميهم واكتب ${n} سطور جديدة من الصفر** بنفس ترتيب الشخصيات (${scenes.map((s) => s.character).join(' -> ')})!
 أرجع JSON صالح فقط:
 {
   "selected_draft": "draft_a" | "draft_b" | "rewritten_from_scratch",
+  "hook_score_10": 0-10,
+  "pacing_score_10": 0-10,
+  "curiosity_score_10": 0-10,
+  "critic_score_10": 0-10,
   "street_authenticity_score": 0-100,
   "swap_test_passed": true/false,
   "cliches_caught": ["..."],
-  "roast_ar": "نقد خالد الصريح اللاذع في جملتين: ليه رفض السطور الضعيفة وإيه اللي خلى النسخة النهائية تضحك بجد",
-  "winning_title_ar": "عنوان مصري قاهري طبيعي يشد الفضول (بدون كليشيهات)",
-  "winning_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
+  "roast_ar": "نقد خالد الصريح في جملتين",
+  "winning_title_ar": "عنوان مصري قاهري طبيعي يشد الفضول",
+  "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: 0.85, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
-  const parsed = extractJsonSafe(g?.text);
-  if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
-    return { episodeData, khaledReport: { ...defaultReport, cliches_caught: detectedCliches } };
-  }
-  const valid = parsed.winning_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 6);
-  const out = JSON.parse(JSON.stringify(episodeData));
-  if (valid) {
-    for (let i = 0; i < n; i++) {
-      out.script.scenes[i].voiceover = parsed.winning_voiceovers[i].trim();
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+    const parsed = extractJsonSafe(g?.text);
+    if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
+      break;
     }
+    lastModel = g?.model || lastModel;
+    lastParsed = parsed;
+    const valid = parsed.winning_voiceovers.every((v) => typeof v === 'string' && v.trim().length >= 6);
+    if (valid) {
+      for (let i = 0; i < n; i++) {
+        currentOut.script.scenes[i].voiceover = parsed.winning_voiceovers[i].trim();
+      }
+    }
+    if (typeof parsed.winning_title_ar === 'string' && parsed.winning_title_ar.trim().length >= 10) {
+      currentOut.title_ar = parsed.winning_title_ar.trim().slice(0, 74);
+    }
+    if (Array.isArray(parsed.cliches_caught)) {
+      allCliches = [...new Set([...allCliches, ...parsed.cliches_caught])];
+    }
+
+    const hookS = Math.max(0, Math.min(10, Number(parsed.hook_score_10 ?? 8.5)));
+    const paceS = Math.max(0, Math.min(10, Number(parsed.pacing_score_10 ?? 8.5)));
+    const curS = Math.max(0, Math.min(10, Number(parsed.curiosity_score_10 ?? 8.5)));
+    const avg10 = Number(((hookS + paceS + curS) / 3).toFixed(1));
+    const score10 = Number(parsed.critic_score_10 ?? avg10);
+
+    // True Iterative Critic Loop Gate: if < 8.0/10 on Round 1 (or failed Swap Test), loop back for Round 2!
+    if (round === 1 && (score10 < 8.0 || parsed.swap_test_passed === false)) {
+      rejectedRound1 = { score: score10, notes: String(parsed.roast_ar || 'الـ Hook أو الإيقاع أقل من 8/10') };
+      continue;
+    }
+    break;
   }
-  if (typeof parsed.winning_title_ar === 'string' && parsed.winning_title_ar.trim().length >= 10) {
-    out.title_ar = parsed.winning_title_ar.trim().slice(0, 74);
+
+  if (!lastParsed) {
+    return { episodeData: currentOut, khaledReport: { ...defaultReport, cliches_caught: allCliches } };
   }
+  const hookS = Math.max(0, Math.min(10, Number(lastParsed.hook_score_10 ?? 8.8)));
+  const paceS = Math.max(0, Math.min(10, Number(lastParsed.pacing_score_10 ?? 8.8)));
+  const curS = Math.max(0, Math.min(10, Number(lastParsed.curiosity_score_10 ?? 8.8)));
+  const final10 = Number(Math.max(0, Math.min(10, Number(lastParsed.critic_score_10 ?? ((hookS + paceS + curS) / 3)))).toFixed(1));
+
   return {
-    episodeData: out,
+    episodeData: currentOut,
     khaledReport: {
-      agent: `AGT-14 خالد (${g?.model || 'gemini-4-hydrogen'})`,
-      selected_draft: String(parsed.selected_draft || 'rewritten_from_scratch'),
-      street_authenticity_score: Math.max(0, Math.min(100, Number(parsed.street_authenticity_score || 90))),
-      swap_test_passed: parsed.swap_test_passed !== false,
-      cliches_caught: [...new Set([...detectedCliches, ...(Array.isArray(parsed.cliches_caught) ? parsed.cliches_caught : [])])],
-      rewrote_from_scratch: parsed.selected_draft === 'rewritten_from_scratch',
-      roast_ar: String(parsed.roast_ar || defaultReport.roast_ar),
+      agent: `AGT-14 خالد (${lastModel})`,
+      selected_draft: String(lastParsed.selected_draft || 'rewritten_from_scratch'),
+      critic_score_10: final10,
+      hook_score_10: hookS,
+      pacing_score_10: paceS,
+      curiosity_score_10: curS,
+      critic_loop_rounds: roundsRun,
+      ...(rejectedRound1 ? { round_1_rejected: rejectedRound1 } : {}),
+      street_authenticity_score: Math.max(0, Math.min(100, Number(lastParsed.street_authenticity_score || Math.round(final10 * 10)))),
+      swap_test_passed: lastParsed.swap_test_passed !== false,
+      cliches_caught: allCliches,
+      rewrote_from_scratch: lastParsed.selected_draft === 'rewritten_from_scratch',
+      roast_ar: String(lastParsed.roast_ar || defaultReport.roast_ar),
     },
   };
 }

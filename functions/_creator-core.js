@@ -1,7 +1,7 @@
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
-export const CREATOR_OS_VERSION = '2.8.2-cairo-sitcom-resilient-503';
+export const CREATOR_OS_VERSION = '2.9.0-iterative-critic-loop-groq-word-sync';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
@@ -626,6 +626,62 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
       }
     }
   }
+
+  // Zero-Cost Multi-Provider Resilience Fallback (only if all Gemini models fail/429/503!):
+  // 1) Groq Free Tier (1,000 RPD free, no card required, <1s latency on llama-3.3-70b-versatile)
+  const groqKey = env?.GROQ_API_KEY;
+  if (groqKey && !strictHydrogen && !strictNeon) {
+    try {
+      const gBody = {
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: prompt }],
+        temperature,
+        max_tokens: Math.min(maxTokens, 4096),
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      };
+      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${groqKey}` },
+        signal: AbortSignal.timeout(18000),
+        body: JSON.stringify(gBody),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (text) return { text, model: 'groq:llama-3.3-70b-versatile', neon_used: false, gemini4_used: false, hydrogen_used: false };
+      }
+    } catch (_) {}
+  }
+
+  // 2) OpenRouter :free fallback (when configured)
+  const orKey = env?.OPENROUTER_API_KEY;
+  if (orKey && !strictHydrogen && !strictNeon) {
+    try {
+      const oBody = {
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        messages: [{ role: 'user', content: prompt }],
+        temperature,
+        max_tokens: Math.min(maxTokens, 3600),
+      };
+      const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${orKey}`,
+          'HTTP-Referer': 'https://p2media-studio.pages.dev',
+          'X-Title': 'P2Media Studio',
+        },
+        signal: AbortSignal.timeout(22000),
+        body: JSON.stringify(oBody),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const text = String(data?.choices?.[0]?.message?.content || '').trim();
+        if (text) return { text, model: 'openrouter:llama-3.3-70b:free', neon_used: false, gemini4_used: false, hydrogen_used: false };
+      }
+    } catch (_) {}
+  }
+
   return null;
 }
 

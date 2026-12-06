@@ -565,16 +565,65 @@ def fetch_scene_video_pixabay(scene: dict[str, Any], out_mp4: Path, used_ids: se
     return None, None
 
 
-def build_caption_chunks(text: str, seg_dur: float) -> list[dict[str, Any]]:
+def _detect_speech_span(wav_path: Path | None, seg_dur: float) -> tuple[float, float]:
+    """Finds actual speech start/end inside the padded WAV so word highlights snap tightly to spoken voice!"""
+    if not wav_path or not wav_path.exists():
+        return 0.0, max(0.2, seg_dur - 0.22)
+    try:
+        import wave as _w
+        import struct as _st
+        with _w.open(str(wav_path), "rb") as wf:
+            rate = wf.getframerate()
+            nch = wf.getnchannels()
+            raw = wf.readframes(wf.getnframes())
+        if len(raw) < 400:
+            return 0.0, max(0.2, seg_dur - 0.22)
+        samples = _st.unpack(f"<{len(raw)//2}h", raw)
+        if nch > 1:
+            samples = samples[::nch]
+        step = max(1, int(rate * 0.02))
+        rms_bins = []
+        for i in range(0, len(samples), step):
+            chunk = samples[i : i + step]
+            if chunk:
+                rms_bins.append((sum(v * v for v in chunk) / len(chunk)) ** 0.5)
+        if not rms_bins:
+            return 0.0, max(0.2, seg_dur - 0.22)
+        thr = max(180.0, max(rms_bins) * 0.09)
+        active = [idx for idx, r in enumerate(rms_bins) if r >= thr]
+        if not active:
+            return 0.0, max(0.2, seg_dur - 0.22)
+        t0 = max(0.0, active[0] * 0.02 - 0.04)
+        t1 = min(seg_dur, (active[-1] + 1) * 0.02 + 0.06)
+        return (t0, t1) if t1 - t0 >= 0.35 else (0.0, max(0.2, seg_dur - 0.22))
+    except Exception:
+        return 0.0, max(0.2, seg_dur - 0.22)
+
+
+def build_caption_chunks(text: str, seg_dur: float, wav_path: Path | None = None) -> list[dict[str, Any]]:
+    """Word-by-word karaoke highlighted subtitles aligned to actual speech span in WAV (boosts Shorts retention!)."""
     words = text.strip().split()
-    groups = [" ".join(words[i : i + 3]) for i in range(0, len(words), 3)] or [text]
-    total_chars = sum(max(2, len(g)) for g in groups)
-    chunks, cur = [], 0.0
-    for i, g in enumerate(groups):
-        dur = seg_dur * (max(2, len(g)) / total_chars)
-        end = seg_dur if i == len(groups) - 1 else cur + dur
-        chunks.append({"text": g, "start": round(cur, 3), "end": round(end, 3)})
-        cur = end
+    if not words:
+        return [{"text": text, "active_idx": -1, "start": 0.0, "end": round(seg_dur, 3)}]
+    t_start, t_end = _detect_speech_span(wav_path, seg_dur)
+    speech_dur = max(0.35, t_end - t_start)
+    total_weight = sum(max(2, len(re.sub(r"[^\u0600-\u06FFa-zA-Z0-9]", "", w))) for w in words)
+
+    # Group words into stable 3-word lines, but emit a highlight slice for EACH spoken word!
+    chunks: list[dict[str, Any]] = []
+    cur = t_start
+    for gi in range(0, len(words), 3):
+        grp = words[gi : gi + 3]
+        grp_text = " ".join(grp)
+        for wi, w_tok in enumerate(grp):
+            w_len = max(2, len(re.sub(r"[^\u0600-\u06FFa-zA-Z0-9]", "", w_tok)))
+            w_dur = speech_dur * (w_len / total_weight)
+            is_first = (gi == 0 and wi == 0)
+            is_last = (gi + wi == len(words) - 1)
+            s_t = 0.0 if is_first else cur
+            e_t = seg_dur if is_last else min(seg_dur, cur + w_dur)
+            chunks.append({"text": grp_text, "active_idx": wi, "start": round(s_t, 3), "end": round(e_t, 3)})
+            cur += w_dur
     return chunks
 
 
@@ -586,19 +635,27 @@ def render_overlay_html(
     visual_theme: str = "custom_story_world",
     hud_badge_ar: str | None = None,
     visual_engine: str = "",
+    active_word_idx: int = -1,
 ) -> str:
     e = html_lib.escape
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
     char_name = e(str(scene.get("character") or "زوزو"))
     top_lbl = re.sub(r"(@[A-Za-z0-9_.-]+)", r'<bdi dir="ltr">\1</bdi>', e(str(scene.get("micro_ui_top") or "")))
     ui_txt = re.sub(r"(@[A-Za-z0-9_.-]+)", r'<bdi dir="ltr">\1</bdi>', e(str(scene.get("micro_ui_text") or "")))
-    acc = str(scene.get("accent_word") or "").strip()
-    safe_chunk = e(chunk_text)
-    if acc and acc in chunk_text:
-        caption_html = safe_chunk.replace(e(acc), f'<span class="acc">{e(acc)}</span>', 1)
+    raw_words = chunk_text.strip().split()
+    if 0 <= active_word_idx < len(raw_words):
+        caption_html = " ".join(
+            f'<span class="acc">{e(tok)}</span>' if idx == active_word_idx else e(tok)
+            for idx, tok in enumerate(raw_words)
+        )
     else:
-        parts = safe_chunk.split()
-        caption_html = (" ".join(parts[:-1]) + f' <span class="acc">{parts[-1]}</span>') if len(parts) >= 2 else safe_chunk
+        acc = str(scene.get("accent_word") or "").strip()
+        safe_chunk = e(chunk_text)
+        if acc and acc in chunk_text:
+            caption_html = safe_chunk.replace(e(acc), f'<span class="acc">{e(acc)}</span>', 1)
+        else:
+            parts = safe_chunk.split()
+            caption_html = (" ".join(parts[:-1]) + f' <span class="acc">{parts[-1]}</span>') if len(parts) >= 2 else safe_chunk
 
     char_uri = get_image_data_uri(get_character_ref_path(str(scene.get("character_id") or "")))
     avatar_img = f'<img class="sp-img" src="{char_uri}"/>' if char_uri else "🐱"
@@ -703,6 +760,7 @@ async def render_overlays_and_thumbnail(
                     render_overlay_html(
                         sc, ch["text"], accent_hex, is_vertical,
                         visual_theme=visual_theme, hud_badge_ar=hud_badge_ar, visual_engine=visual_engine,
+                        active_word_idx=int(ch.get("active_idx", -1)),
                     ),
                     wait_until="domcontentloaded",
                 )
@@ -772,7 +830,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             d = round(raw_d + 0.25, 2)
         wavs.append(wv_pad)
         durs.append(d)
-        chunks_list.append(build_caption_chunks(clean_cap, d))
+        chunks_list.append(build_caption_chunks(clean_cap, d, wav_path=wv_pad))
 
     # Concatenate padded character voices into one crisp continuous track (exact 1:1 sync with scene durations!)
     concat_txt = work / "audio_concat.txt"
