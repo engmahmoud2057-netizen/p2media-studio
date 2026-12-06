@@ -590,7 +590,7 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
   return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
@@ -615,7 +615,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
             input: prompt,
             generation_config: {
               temperature,
-              max_output_tokens: Math.max(maxTokens, 4096),
+              max_output_tokens: Math.max(maxTokens, 6144),
               thinking_level: effLevel,
             },
           };
@@ -661,7 +661,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
 
         const isThinkingModel = !model.includes('lite');
         const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
-        const minOut = isThinkingModel ? 2400 : maxTokens;
+        const minOut = isThinkingModel ? 4096 : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.max(maxTokens, minOut) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -703,7 +703,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           messages: [{ role: 'user', content: prompt }],
           temperature,
           reasoning_effort: 'low',
-          max_tokens: Math.min(Math.max(maxTokens, 1500), 2500),
+          max_tokens: Math.min(Math.max(maxTokens, 3072), 6144),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -730,7 +730,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
         model: 'meta-llama/llama-3.3-70b-instruct:free',
         messages: [{ role: 'user', content: prompt }],
         temperature,
-        max_tokens: Math.min(maxTokens, 3600),
+        max_tokens: Math.min(Math.max(maxTokens, 3072), 6144),
       };
       const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -921,7 +921,7 @@ ${formatHelperPodBrief('seo_packaging')}
   "helper_pod_notes": ["داليا: ...", "عمر: ...", "نيرة: ..."],
   "seo_rationale_ar": "ليه آدم وفريقه الـ 3 اختاروا التاجات والهاشتاجات دي تحديداً للحلقة دي"
 }`;
-    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 900, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
+    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 3072, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
     const p = extractJsonSafe(g?.text);
     const normHash = (arr, max) => Array.from(new Set(
       (Array.isArray(arr) ? arr : [])

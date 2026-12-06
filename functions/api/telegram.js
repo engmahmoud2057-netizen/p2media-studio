@@ -167,7 +167,7 @@ ${actionSummary ? `- إجراء تنفيذي تم بالفعل الآن: ${actio
 ${chatContext}
 
 ردّ على رسالة محمود الأخيرة («${userText}») كمدير تنفيذي خبير واثق بيطمنه على القرار اللي اتاخد لصالح القناة بدون طلب موافقات.`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 550, temperature: 0.68 });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 2048, temperature: 0.68 });
     if (g?.text) reply = g.text;
   }
 

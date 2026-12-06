@@ -36,6 +36,7 @@ try:
         apply_p2motion_v2_frame,
         build_feline_delaunay_mesh,
         get_tier_c_status,
+        smooth_motion_trajectory,
     )
     HAS_P2MOTION_V2 = True
 except Exception:
@@ -405,7 +406,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
                                 {"type": "text", "text": prompt},
                                 {"type": "image", "data": b64, "mime_type": "image/jpeg"},
                             ],
-                            "generation_config": {"temperature": 0.1, "max_output_tokens": 1400, "thinking_level": "low"},
+                            "generation_config": {"temperature": 0.1, "max_output_tokens": 2048, "thinking_level": "low"},
                         }).encode("utf-8"),
                         headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
                         method="POST",
@@ -418,7 +419,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
                         for b in (st.get("content") or []) if b.get("type") == "text"
                     ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
                 else:
-                    gcfg = {"temperature": 0.1, "maxOutputTokens": 1200, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                    gcfg = {"temperature": 0.1, "maxOutputTokens": 2048, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
                     body = {
                         "contents": [{"role": "user", "parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
                         "generationConfig": gcfg,
@@ -978,6 +979,10 @@ def render_fullscreen_cinema_scene(
     total_frames = max(45, int(round(duration_sec * fps)))
     env = extract_voice_envelope(wav_path, total_frames, fps=fps)
     visemes = extract_rhubarb_visemes(wav_path, total_frames, fps=fps, env=env)
+    if HAS_P2MOTION_V2:
+        env = smooth_motion_trajectory(env, window=7, polyorder=2)
+        vo_sm = smooth_motion_trajectory([v[0] for v in visemes], window=5, polyorder=2)
+        visemes = [(vo_sm[i], visemes[i][1], visemes[i][2], visemes[i][3]) for i in range(len(visemes))]
     emotion = str(dp.get("expression") or "").strip().lower() or infer_scene_emotion(voiceover, character_id)
     gaze = str(dp.get("gaze_direction") or "camera").strip().lower()
     framing = str(dp.get("framing") or "medium").strip().lower()

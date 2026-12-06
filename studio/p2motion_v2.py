@@ -95,6 +95,28 @@ def resolve_acting_profile(emotion: str) -> dict[str, float]:
     return ACTING_PROFILES.get(key, ACTING_PROFILES["curiosity"])
 
 
+def smooth_motion_trajectory(values: list[float], window: int = 7, polyorder: int = 2) -> list[float]:
+    """SciPy Savitzky-Golay temporal motion curve smoother (with pure-NumPy Hanning fallback)
+    so jaw, viseme, ear & head curves glide organically with ease-in/ease-out and zero frame jitter."""
+    n = len(values)
+    if n < 5:
+        return list(values)
+    arr = np.asarray(values, dtype=np.float32)
+    w = min(window, n if n % 2 == 1 else n - 1)
+    if w >= 5:
+        try:
+            from scipy.signal import savgol_filter  # type: ignore
+            sm = savgol_filter(arr, window_length=w, polyorder=min(polyorder, w - 2))
+            return [float(np.clip(v, 0.0, 1.0)) for v in sm]
+        except Exception:
+            pass
+    kern = np.hanning(w + 2)[1:-1].astype(np.float32)
+    kern /= max(1e-6, float(kern.sum()))
+    pad = w // 2
+    sm = np.convolve(np.pad(arr, (pad, pad), mode="edge"), kern, mode="valid")
+    return [float(np.clip(v, 0.0, 1.0)) for v in sm]
+
+
 def _warp_triangle(src: np.ndarray, dst: np.ndarray, t_src: np.ndarray, t_dst: np.ndarray) -> None:
     """Affine-warps a single Delaunay triangle cleanly inside its bounding box (zero seams, zero tearing)."""
     r1 = cv2.boundingRect(np.float32([t_src]))

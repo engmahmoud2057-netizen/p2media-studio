@@ -59,7 +59,7 @@ ${failedGates}
 - لقناة عائلة زوزو: العنوان والهوك لازم يكونوا بالعامية المصرية الكوميدية المضحكة 100% (ممنوع تماماً صيغة الفصحى الرسمية زي «كيف تتجنب / كيف تدير» وممنوع الخليجي!).
 أرجع JSON فقط:
 {"title_ar":"عنوان مصري كوميدي جديد تماماً أقل من 72 حرف","hook_ar":"هوك مصري جديد خاطف","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
-    const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 500, temperature: 0.6, jsonMode: true });
+    const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 3072, temperature: 0.6, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar) {
       healed.title_ar = parsed.title_ar;
@@ -211,7 +211,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1600, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 4096, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
@@ -317,7 +317,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens: 4096, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
@@ -419,7 +419,7 @@ ${scriptLines}
 }`;
 
   const g = await callGeminiCreator(env, prompt, {
-    maxTokens: 2000,
+    maxTokens: 6144,
     temperature: 0.65,
     jsonMode: true,
     preferredModels: preferredModels || CREATIVE_WRITER_MODELS,
@@ -808,7 +808,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 3200, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= 8) {
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
@@ -1086,7 +1086,7 @@ export async function rescueSingleEpisodeCtr(env, row) {
 1. **ممنوع تماماً العربية الفصحى أو أسلوب الأخبار الممل!** اكتب عنوان يوتيوب فيرال ومضحك ${dialectRule} يذكر أسماء القطط (زوزو، سمبو، بندق، توتة) ويكشف الطرفة بدون حرق النهاية.
 2. الحد الأقصى للعنوان 65 حرف مع 1-2 إيموجي مناسب، وصالح 100% لأرباح YPP (مناسب للكبار، بدون Clickbait كاذب).
 أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"2-4 كلمات نارية للثامبنيل","reason_ar":"سبب قصير بالعربي"}`,
-      { maxTokens: 480, temperature: 0.72, jsonMode: true }
+      { maxTokens: 2048, temperature: 0.72, jsonMode: true }
     );
     const p = extractJsonSafe(g?.text);
     if (p?.recommended_title_ar) rescue = p;
@@ -1194,7 +1194,7 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
   "scene_sources": ["pixabay_video|ai_scene|podcast_studio", "...", "...", "..."],
   "fix_summary_ar": "سبب اختيار يارا وليلى لأسلوب الإخراج الجديد"
 }`;
-      const g = await callGeminiCreator(env, remPrompt, { maxTokens: 700, temperature: 0.55, jsonMode: true, thinkingLevel: 'medium' });
+      const g = await callGeminiCreator(env, remPrompt, { maxTokens: 3072, temperature: 0.55, jsonMode: true, thinkingLevel: 'medium' });
       const plan = extractJsonSafe(g?.text);
       if (plan && allowedEngines.has(String(plan.visual_engine || ''))) {
         script.visual_engine = plan.visual_engine;

@@ -218,7 +218,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
                     data=json.dumps({
                         "model": model,
                         "input": prompt,
-                        "generation_config": {"temperature": 0.1, "max_output_tokens": 1200, "thinking_level": "low"},
+                        "generation_config": {"temperature": 0.1, "max_output_tokens": 2048, "thinking_level": "low"},
                     }, ensure_ascii=False).encode("utf-8"),
                     headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
                     method="POST",
@@ -234,7 +234,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
                 body = {
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1600, "thinkingConfig": {"thinkingLevel": "low"}},
+                    "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "low"}},
                 }
                 req = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
                 with urllib.request.urlopen(req, timeout=16) as r:
@@ -666,7 +666,7 @@ def yara_vision_cast_character_clip(
                     data=json.dumps({
                         "model": m,
                         "input": int_input,
-                        "generation_config": {"temperature": 0.15, "max_output_tokens": 1600, "thinking_level": "low"},
+                        "generation_config": {"temperature": 0.15, "max_output_tokens": 3072, "thinking_level": "low"},
                     }, ensure_ascii=False).encode("utf-8"),
                     headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
                     method="POST",
@@ -680,7 +680,7 @@ def yara_vision_cast_character_clip(
                 ) or "\n".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
             else:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
-                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 1200, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 3072, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
                 body = {
                     "contents": [{"role": "user", "parts": vision_parts}],
                     "generationConfig": gcfg,
@@ -1605,7 +1605,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     data=json.dumps({
                         "model": model,
                         "input": [int_media, {"type": "text", "text": qa_prompt}],
-                        "generation_config": {"temperature": 0.15, "max_output_tokens": 2800, "thinking_level": "low"},
+                        "generation_config": {"temperature": 0.15, "max_output_tokens": 4096, "thinking_level": "low"},
                     }, ensure_ascii=False).encode("utf-8"),
                     headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
                     method="POST",
@@ -1619,7 +1619,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
             else:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 2400, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 4096, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
                 body = {
                     "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
                     "generationConfig": gcfg,
@@ -1728,7 +1728,7 @@ def main() -> int:
                                 data=json.dumps({
                                     "model": rem_model,
                                     "input": rem_prompt,
-                                    "generation_config": {"temperature": 0.4, "max_output_tokens": 2800, "thinking_level": "low"},
+                                    "generation_config": {"temperature": 0.4, "max_output_tokens": 4096, "thinking_level": "low"},
                                 }, ensure_ascii=False).encode("utf-8"),
                                 headers={"Content-Type": "application/json", "x-goog-api-key": g_key, "Api-Revision": "2026-05-20"},
                                 method="POST",
@@ -1741,7 +1741,7 @@ def main() -> int:
                                 for b in (st.get("content") or []) if b.get("type") == "text"
                             ) or "".join(str(o.get("text", "")) for o in (r_data.get("outputs") or []) if o.get("text"))
                         else:
-                            rem_gcfg: dict[str, Any] = {"responseMimeType": "application/json", "temperature": 0.4, "maxOutputTokens": 2400, "thinkingConfig": {"thinkingLevel": "low"}}
+                            rem_gcfg: dict[str, Any] = {"responseMimeType": "application/json", "temperature": 0.4, "maxOutputTokens": 4096, "thinkingConfig": {"thinkingLevel": "low"}}
                             req_rem = urllib.request.Request(
                                 f"https://generativelanguage.googleapis.com/v1beta/models/{rem_model}:generateContent?key={g_key}",
                                 data=json.dumps({"contents": [{"parts": [{"text": rem_prompt}]}], "generationConfig": rem_gcfg}).encode("utf-8"),
