@@ -5,6 +5,8 @@ export const CREATOR_OS_VERSION = '3.0.0-rhubarb-synctoon-pollinations-bm25';
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 // High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
 export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
+// Verified live 2026 Groq Free-Tier models (1,000 RPD free, <1s latency, strong Egyptian Arabic & JSON)
+export const GROQ_MODELS = ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'];
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [
@@ -589,13 +591,14 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
 
 export async function callGeminiCreator(env, prompt, { maxTokens = 1400, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
-  if (!apiKey) return null;
+  if (!apiKey && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) return null;
+  const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
   const modelList = strictNeon
     ? ['gemini-4-neon']
     : strictHydrogen
       ? ['gemini-4-hydrogen']
       : (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS);
-  for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
+  for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
@@ -622,7 +625,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(22000),
+            signal: AbortSignal.timeout(isLastModel ? 18000 : 10000),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
@@ -668,7 +671,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(isLastModel ? 26000 : 12000),
+            signal: AbortSignal.timeout(isLastModel ? 18000 : 9000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
@@ -689,29 +692,32 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 1400, tempera
   }
 
   // Zero-Cost Multi-Provider Resilience Fallback (only if all Gemini models fail/429/503!):
-  // 1) Groq Free Tier (1,000 RPD free, no card required, <1s latency on llama-3.3-70b-versatile)
+  // 1) Groq Free Tier (1,000 RPD free, no card required, <1s latency on qwen/qwen3.8-27b -> openai/gpt-oss-120b)
   const groqKey = env?.GROQ_API_KEY;
   if (groqKey && !strictHydrogen && !strictNeon) {
-    try {
-      const gBody = {
-        model: 'llama-3.3-70b-versatile',
-        messages: [{ role: 'user', content: prompt }],
-        temperature,
-        max_tokens: Math.min(maxTokens, 4096),
-        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      };
-      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${groqKey}` },
-        signal: AbortSignal.timeout(18000),
-        body: JSON.stringify(gBody),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        const text = String(data?.choices?.[0]?.message?.content || '').trim();
-        if (text) return { text, model: 'groq:llama-3.3-70b-versatile', neon_used: false, gemini4_used: false, hydrogen_used: false };
-      }
-    } catch (_) {}
+    for (const gModel of GROQ_MODELS) {
+      try {
+        const gBody = {
+          model: gModel,
+          messages: [{ role: 'user', content: prompt }],
+          temperature,
+          max_tokens: Math.min(Math.max(maxTokens, 3600), 8192),
+          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        };
+        const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${groqKey}` },
+          signal: AbortSignal.timeout(18000),
+          body: JSON.stringify(gBody),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          const rawText = String(data?.choices?.[0]?.message?.content || '').trim();
+          const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+          if (text) return { text, model: `groq:${gModel}`, neon_used: false, gemini4_used: false, hydrogen_used: false };
+        }
+      } catch (_) {}
+    }
   }
 
   // 2) OpenRouter :free fallback (when configured)

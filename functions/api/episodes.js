@@ -386,7 +386,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       ? 'كاميرا باب الشقة لقطت سمبو وبندق بيتفاوضوا مع دليفري الساعة ٣ الفجر'
       : 'إزاي تنظم رسايل متجرك في مصر أوتوماتيك 24 ساعة');
   }
-  const chosenFormat = String(format || councilSlot?.format || 'short').toLowerCase() === 'long' ? 'long' : 'short';
+  const chosenFormat = /^long/i.test(String(format || councilSlot?.format || 'short').trim()) ? 'long' : 'short';
   const requestedDialect = String(dialect || councilSlot?.dialect || chRow.default_dialect || 'egyptian').toLowerCase();
   // AGT-13 (نادية): Algorithm & Audience Strategist evaluates real subscriber/geo fit and overrides harmful dialect splits!
   const algorithmFit = evaluateAlgorithmAudienceFit({

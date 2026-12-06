@@ -16,7 +16,7 @@ export async function probeLiveCapabilities(env) {
       daily_free_limit: '10,000 Neurons/day free bucket (automatic fallback on 4006)',
     },
     pixabay_4k_broll: { status: env?.PIXABAY_API_KEY ? 'ready_free' : 'studio_runner_only' },
-    groq_free_api: { status: env?.GROQ_API_KEY ? 'ready_1000_rpd_free' : 'optional_not_set', model: 'llama-3.3-70b-versatile + whisper-large-v3-turbo', cost: '0_egp' },
+    groq_free_api: { status: env?.GROQ_API_KEY ? 'ready_1000_rpd_free' : 'optional_not_set', model: 'qwen/qwen3.8-27b -> openai/gpt-oss-120b + whisper-large-v3-turbo', cost: '0_egp' },
     openrouter_free_api: { status: env?.OPENROUTER_API_KEY ? 'ready_free' : 'optional_not_set', model: 'meta-llama/llama-3.3-70b-instruct:free', cost: '0_egp' },
     youtube_auto_upload: { status: (env?.YOUTUBE_REFRESH_TOKEN && env?.YOUTUBE_CLIENT_ID) ? 'ready' : 'pending_google_mfa_oauth' },
     tiktok_auto_upload: { status: env?.TIKTOK_ACCESS_TOKEN ? 'ready' : 'pending_tiktok_token' },
