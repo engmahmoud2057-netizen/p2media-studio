@@ -1,0 +1,46 @@
+{
+  "captured_at_utc": "2026-12-07T10:47:00Z",
+  "actual_git_head": "a949b80",
+  "v4_reference_commit": "76827e0",
+  "rollback_branch": "backup/pre-v4-studio",
+  "rollback_commit": "7cce370",
+  "v5_feature_branch": "feature/v5-adk-intelligence",
+  "google_adk_python_pinned": "2.16.0",
+  "google_adk_license": "Apache-2.0",
+  "google_adk_requires_python": ">=3.11",
+  "existing_tests": {
+    "node_v4_suite_passed": 45,
+    "node_v4_suite_failed": 0,
+    "python_traceability_suite_passed": 4,
+    "python_traceability_suite_failed": 0
+  },
+  "live_cloudflare_state": {
+    "endpoint": "https://p2media-studio.pages.dev",
+    "version": "4.0.0-agt15-dynamic-director-voicetut",
+    "agents_registered": 15,
+    "channels_count": 2,
+    "episodes_count_d1": 90,
+    "daily_cf_neuron_ceiling_90pct": 9000,
+    "flux2_klein_4b_neurons_per_scene": 109.57,
+    "hf_zerogpu_free_daily_sec": 300,
+    "hf_zerogpu_safe_ceiling_sec": 270
+  },
+  "baseline_v4_llm_calls_per_short": {
+    "council_meeting": 1,
+    "stage1_script_writer": 1,
+    "stage2_khaled_critic": 2,
+    "stage3_mazen_comedy": 1,
+    "stage3_adam_seo": 1,
+    "stage3_malek_director": 1,
+    "ypp_self_heal_if_triggered": 1,
+    "tts_diacritics_prep_6_scenes": 6,
+    "vision_landmarks_6_scenes": 6,
+    "agt11_qa_audit": 1,
+    "total_estimated_v4_calls": 21
+  },
+  "v5_adk_projected_additional_calls_per_short": {
+    "target_total_calls_per_short": "25-35",
+    "additional_intelligence_overhead": "4-14",
+    "hard_additional_spend_usd": 0.0
+  }
+}

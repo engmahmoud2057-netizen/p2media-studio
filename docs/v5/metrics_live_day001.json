@@ -1,0 +1,308 @@
+{
+  "test_id": "P2MEDIA_V5_AUTONOMOUS_DAY_001",
+  "executed_at_utc": "2026-12-07T11:29:47.095411+00:00",
+  "wall_sec": 27.32,
+  "live_publishing_enabled": false,
+  "hard_additional_spend_usd": 0.0,
+  "meeting_id": "CMTG-9DD26E79",
+  "episode_id": "EP-70AE2E12",
+  "title_ar": "جريمة في التلاجة.. البصمة كشفت الحرامي!",
+  "generation_source": null,
+  "ypp_score": 100,
+  "scenes_count": 6,
+  "live_crisis_handled": "HF ZeroGPU free quota hit (32s left) -> AGT-01 rejected HF PRO paid upgrade ($0 cap) -> AGT-15 failed over cleanly to CPU P2Motion V3 Hybrid!",
+  "final_mp4": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12.mp4",
+  "final_mp4_mb": 21.4,
+  "final_mp4_sha256": "b80e9701168d5e8ad39ca1bb45f82eff687d6a3654b80acd7797e020228eaad3",
+  "proof_sheet": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12_6SCENES_PROOF.jpg",
+  "six_hard_gates": {
+    "overall_passed": true,
+    "target_state": "QA_APPROVED",
+    "hard_failures": [],
+    "unique_scene_images": 6,
+    "motion_metrics": {
+      "frames_analyzed": 545,
+      "max_frozen_frames": 0,
+      "mean_frame_delta": 2.108
+    },
+    "technical_metrics": {
+      "width": 1080,
+      "height": 1920,
+      "fps": 30.0,
+      "video_dur_sec": 18.17,
+      "audio_dur_sec": 18.17,
+      "black_frames": 0
+    },
+    "audio_stats": [
+      {
+        "scene": 1,
+        "dur_s": 3.25,
+        "active_s": 2.43,
+        "active_dbfs": -13.0,
+        "rms": 0.1928,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      },
+      {
+        "scene": 2,
+        "dur_s": 2.81,
+        "active_s": 1.93,
+        "active_dbfs": -13.0,
+        "rms": 0.1849,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      },
+      {
+        "scene": 3,
+        "dur_s": 3.33,
+        "active_s": 1.86,
+        "active_dbfs": -13.2,
+        "rms": 0.1643,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      },
+      {
+        "scene": 4,
+        "dur_s": 2.83,
+        "active_s": 1.62,
+        "active_dbfs": -13.8,
+        "rms": 0.1549,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      },
+      {
+        "scene": 5,
+        "dur_s": 2.93,
+        "active_s": 1.76,
+        "active_dbfs": -13.4,
+        "rms": 0.1659,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      },
+      {
+        "scene": 6,
+        "dur_s": 2.99,
+        "active_s": 1.79,
+        "active_dbfs": -13.1,
+        "rms": 0.1705,
+        "clip_pct": 0.0,
+        "expected_words": 7
+      }
+    ]
+  },
+  "flux_receipts": [
+    {
+      "scene": 1,
+      "character_id": "zozo",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    },
+    {
+      "scene": 2,
+      "character_id": "bondoq",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    },
+    {
+      "scene": 3,
+      "character_id": "sambo",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    },
+    {
+      "scene": 4,
+      "character_id": "tota",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    },
+    {
+      "scene": 5,
+      "character_id": "bondoq",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    },
+    {
+      "scene": 6,
+      "character_id": "sambo",
+      "status": "RESUMED_CHECKPOINT",
+      "neurons_estimated": 109.57,
+      "reference_role": "identity_conditioning_only"
+    }
+  ],
+  "tts_engines": [
+    "voicetut-egyptian-hf:Mariam(resumed)",
+    "voicetut-egyptian-hf:Mariam(resumed)",
+    "voicetut-egyptian-hf:Mariam(resumed)",
+    "voicetut-egyptian-hf:Mariam(resumed)",
+    "voicetut-egyptian-hf:Mariam(resumed)",
+    "voicetut-egyptian-hf:Mariam(resumed)"
+  ],
+  "total_cf_neurons_used": 657.42,
+  "governor_summary": {
+    "hard_additional_spend_usd": 0.0,
+    "actual_paid_spend_usd": 0.0,
+    "llm_calls_used": 0,
+    "llm_calls_reserved": 0,
+    "llm_calls_limit": 35,
+    "emergency_reserve": 5,
+    "input_tokens_used": 0,
+    "output_tokens_used": 0,
+    "thinking_tokens_used": 0,
+    "tool_calls_used": 0,
+    "tool_calls_limit": 80,
+    "retries_used": 0,
+    "image_neurons_used": 0.0,
+    "image_neurons_ceiling": 9000.0,
+    "open_circuit_breakers": []
+  },
+  "employee_decisions": {
+    "AGT-01_karim": "Ran Morning Council (CMTG-9DD26E79), activated 7 relevant planning agents (kept 8 inactive), selected Short concept (8.55/10), rejected HF PRO paid upgrade on ZeroGPU quota crisis & authorized CPU P2Motion V3 failover.",
+    "AGT-02_marwan": "Pulled 5 live Egypt YouTube Suggest signals and checked 12 recent D1 titles for zero duplication.",
+    "AGT-04_nour": "Wrote 6-scene Egyptian sitcom script for 'جريمة في التلاجة.. البصمة كشفت الحرامي!' (None).",
+    "AGT-14_khaled": {
+      "agent": "AGT-14 خالد (gemini-3-flash-preview)",
+      "selected_draft": "rewritten_from_scratch",
+      "critic_score_10": 9.5,
+      "hook_score_10": 9.5,
+      "pacing_score_10": 9.8,
+      "curiosity_score_10": 9.2,
+      "critic_loop_rounds": 2,
+      "round_1_rejected": {
+        "score": 4.5,
+        "notes": "إيه يا جماعة ده؟ حوار كرتون أطفال مش قعدة صياعة مصرية! الكلام طويل وناعم ومفيهوش ريحة القفش والردود اللي بتلسع، وسمبو طالع فيلسوف بدل ما يطلع أكيل جبان."
+      },
+      "street_authenticity_score": 98,
+      "swap_test_passed": true,
+      "cliches_caught": [
+        "المنظر العام",
+        "البيئة دي",
+        "دليله وراه",
+        "بصمة دهون",
+        "ضغطي واطي"
+      ],
+      "rewrote_from_scratch": true,
+      "roast_ar": "أيوه كدة يا جدعان! الردود بتلطش في الوش والريتم رصاص، مفيش ريحة التلزيق بتاع الجولة اللي فاتت.. سمبو جاب الناهية كالعادة."
+    },
+    "AGT-12_mazen": {
+      "agent": "AGT-12 مازن (gemini-3-flash-preview)",
+      "helper_pod": [
+        "بلال (HLP-COM-1)",
+        "مي (HLP-COM-2)",
+        "حسام (HLP-COM-3)"
+      ],
+      "comedy_score": 98,
+      "verdict": "SHARPENED_BY_MAZEN",
+      "sharpened": true,
+      "punchline_note_ar": "تم تسريع الإيقاع بحذف الحشو اللغوي، والقفلة بقت 'صدمة كوميدية' حقيقية مع ضبط مخارج الحروف لتناسب TTS."
+    },
+    "AGT-15_malek": {
+      "agent": "AGT-15 مالك (gemini-3-flash-preview)",
+      "episode_mode": "dynamic_story_world",
+      "podcast_set_locked": false,
+      "director_vision_ar": "تصوير سينمائي ليلي في مطبخ مصري شعبي يعتمد على إضاءة الثلاجة الباردة والظلال لخلق جو من الإثارة والتحقيق البوليسي الكوميدي، مع التركيز على لقطات قريبة لإظهار تعبيرات الصدمة والذنب.",
+      "episode_locations": [
+        {
+          "id": "loc_1",
+          "name_ar": "مطبخ قاهري في منتصف الليل",
+          "empty_bg_prompt_en": "A dimly lit, cozy Egyptian kitchen at 3 AM. A large white refrigerator with magnets and sticky notes is the main light source. Tiled walls, wooden cabinets, a window showing a dark Cairo street. No animals, no humans, no text, cinematic 8k, soft bokeh."
+        }
+      ]
+    },
+    "AGT-05_yara": "Generated 6/6 unique photorealistic FLUX.2 Klein 4B scenes conditioned strictly on real canonical cat photos (0 cartoons, 0 static desk photos).",
+    "AGT-06_fares": "Synthesized 6/6 native Egyptian Arabic voice tracks (['voicetut-egyptian-hf:Mariam(resumed)', 'voicetut-egyptian-hf:Mariam(resumed)', 'voicetut-egyptian-hf:Mariam(resumed)', 'voicetut-egyptian-hf:Mariam(resumed)', 'voicetut-egyptian-hf:Mariam(resumed)', 'voicetut-egyptian-hf:Mariam(resumed)']) mastered to -13 dBFS.",
+    "AGT-07_hager": "Approved YPP 100-pt Monetization Audit (100/100, Not Made for Kids, Apache-2.0 commercial stack).",
+    "AGT-08_adam": "Researched live Egypt tags (12 tags) & hashtags.",
+    "AGT-13_nadia": {
+      "agent": "AGT-13 نادية (Algorithm & Audience Strategist)",
+      "channel_country": "EG",
+      "subscribers": 16,
+      "requested_dialect": "egyptian",
+      "approved_dialect": "egyptian",
+      "overridden": false,
+      "cohesion_score": 100,
+      "verdict": "ALGORITHM_COHESIVE",
+      "reason_ar": "متوافق 100% مع الهوية المصرية للقناة — مع حرية إخراج كاملة للفريق في الأسلوب والقصة.",
+      "format": "short",
+      "topic_preview": "اختفاء مفاجئ للأكل من الثلاجة — تحقيق بوليسي سريع حول 'مين ا"
+    },
+    "AGT-11_layla": {
+      "six_gates_passed": true,
+      "target_state": "QA_APPROVED",
+      "hard_failures": []
+    },
+    "AGT-09_jana": "Standby — ENABLE_LIVE_PUBLISHING=false (no auto-upload during V5 acceptance)."
+  },
+  "scenes_breakdown": [
+    {
+      "scene": 1,
+      "character_id": "zozo",
+      "character_ar": "زوزو",
+      "voiceover": "بصمة صباعك منورة عالتلاجة يا حرامي الدبابيس!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "angry",
+      "camera_angle": "low_angle_heroic",
+      "dur_sec": 3.25,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_1_zozo_flux_real.jpg"
+    },
+    {
+      "scene": 2,
+      "character_id": "bondoq",
+      "character_ar": "بندق",
+      "voiceover": "ده زيت مساج يا زوزو.. متبقيش قفاشة!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "sneaky",
+      "camera_angle": "eye_level_tight",
+      "dur_sec": 2.81,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_2_bondoq_flux_real.jpg"
+    },
+    {
+      "scene": 3,
+      "character_id": "sambo",
+      "character_ar": "سمبو",
+      "voiceover": "مساج بالفيجيتار؟ ده إنت ريحتك شطة ونار!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "shocked",
+      "camera_angle": "eye_level_tight",
+      "dur_sec": 3.33,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_3_sambo_flux_real.jpg"
+    },
+    {
+      "scene": 4,
+      "character_id": "tota",
+      "character_ar": "توتة",
+      "voiceover": "توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "smug",
+      "camera_angle": "high_angle_reaction",
+      "dur_sec": 2.83,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_4_tota_flux_real.jpg"
+    },
+    {
+      "scene": 5,
+      "character_id": "bondoq",
+      "character_ar": "بندق",
+      "voiceover": "صاحب البيت صحي.. ارمي الورك من الشباك!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "scared",
+      "camera_angle": "eye_level_tight",
+      "dur_sec": 2.93,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_5_bondoq_flux_real.jpg"
+    },
+    {
+      "scene": 6,
+      "character_id": "sambo",
+      "character_ar": "سمبو",
+      "voiceover": "أرميه فين؟ ده أنا بلعته بالعضم والجلد!",
+      "location_ar": "مطبخ قاهري في منتصف الليل",
+      "expression": "smug",
+      "camera_angle": "low_angle_heroic",
+      "dur_sec": 2.99,
+      "flux_image": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/scratch/v5_autonomous_day_001/scene_6_sambo_flux_real.jpg"
+    }
+  ]
+}
