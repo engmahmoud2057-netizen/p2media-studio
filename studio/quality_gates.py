@@ -31,6 +31,7 @@ LICENSE_MANIFEST_PATH = ROOT / "docs" / "v4_audit" / "DEPENDENCY_LICENSE_MANIFES
 AI_CLICHE_BANLIST = (
     "يا عباقرة", "دراي فود سوتيه", "شربات أسود", "بحر الظلمات",
     "مشاعري البلاستيك", "مومياوات مسطولة", "اشتركوا في القناة", "لا تنسوا اللايك",
+    "سمبوا", "يخلّب",
 )
 
 
@@ -91,6 +92,14 @@ def evaluate_creative_gate(episode: dict[str, Any]) -> dict[str, Any]:
     for i, sc in enumerate(scenes):
         if len(str(sc.get("voiceover") or "").strip()) < 4:
             hard_failures.append(f"Empty dialogue in scene {i + 1}")
+    kh_rep = episode.get("khaled_critic_report") or script.get("khaled_critic_report") or {}
+    if isinstance(kh_rep, dict) and kh_rep:
+        c_score = kh_rep.get("critic_score_10")
+        s_score = kh_rep.get("street_authenticity_score")
+        if isinstance(c_score, (int, float)) and 0 < float(c_score) < 6.5:
+            hard_failures.append(f"AGT-14 Khaled critic_score_10={c_score} < 6.5 minimum bar — script needs rewrite!")
+        if isinstance(s_score, (int, float)) and 0 < float(s_score) < 65:
+            hard_failures.append(f"AGT-14 Khaled street_authenticity_score={s_score} < 65 minimum bar — dialogue sounds unnatural!")
     if not script.get("director_storyboard"):
         warnings.append("No AGT-15 Malek director_storyboard attached (legacy episode)")
     return {
@@ -521,10 +530,14 @@ def evaluate_visual_artifact_integrity_gate(
             abs_diff = np.mean(np.abs(af - asrc), axis=2)
 
             # Synthetic mouth-cavity / misplaced landmark oval detector:
-            # 1) Unnatural magenta/purple/pink tint shift absent in clean FLUX photograph
+            # 1) Paint must darken the region (mouth cavity gap) AND introduce unnatural pink/magenta cavity tint
+            # 2) Exclude neighborhoods within 12px of pre-existing purple objects in source (e.g. Tota's purple silk scarf moving in parallax!)
             rg_shift = (af[..., 2] - af[..., 1]) - (asrc[..., 2] - asrc[..., 1])
             bg_shift = (af[..., 0] - af[..., 1]) - (asrc[..., 0] - asrc[..., 1])
-            purple_blob = (rg_shift > 10.0) & (bg_shift > 7.0) & (abs_diff > 18.0)
+            dark_drop = asrc.mean(axis=2) - af.mean(axis=2)
+            src_purple = (((asrc[..., 0] - asrc[..., 1]) > 10.0) | ((asrc[..., 2] - asrc[..., 1]) > 18.0)).astype(np.uint8)
+            near_src_purple = cv2.dilate(src_purple, np.ones((21, 21), np.uint8)) > 0
+            purple_blob = (rg_shift > 10.0) & (bg_shift > 7.0) & (dark_drop > 20.0) & (abs_diff > 24.0) & (~near_src_purple)
 
             blob_mask = purple_blob.astype(np.uint8)
             kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))

@@ -174,6 +174,22 @@ def run_core_adk_unit_and_persistence_tests(tmp: Path) -> dict[str, Any]:
     assert enforce_canonical_voice_lock("bondoq", "gemini-3.8-flash-tts", "Aoede")[0] is False
     results.append({"test": "strict_gemini_38_flash_tts_voice_lock", "passed": True})
 
+    # 8. Gate 4 Khaled minimum critic bar blocks low-quality Groq fallback scripts BEFORE burning FLUX quota
+    from studio.quality_gates import evaluate_creative_gate
+
+    bad_critic_ep = {
+        "title_ar": "حلقة تجريبية طويلة كفاية",
+        "khaled_critic_report": {"critic_score_10": 3, "street_authenticity_score": 55},
+        "script": {"scenes": [
+            {"character_id": "zozo", "voiceover": "النت قطع في الشقة"},
+            {"character_id": "bondoq", "voiceover": "بص مين قطع السلك"},
+            {"character_id": "sambo", "voiceover": "أنا افتكرته دبانة والله"},
+        ]},
+    }
+    g4_bad = evaluate_creative_gate(bad_critic_ep)
+    assert g4_bad["passed"] is False and any("critic_score_10=3" in f for f in g4_bad["hard_failures"])
+    results.append({"test": "gate4_khaled_min_score_blocks_weak_scripts", "passed": True})
+
     return {"passed": all(r["passed"] for r in results), "count": len(results), "checks": results}
 
 

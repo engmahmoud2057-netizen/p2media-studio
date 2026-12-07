@@ -1595,7 +1595,7 @@ export async function onRequest({ request, env }) {
   if (action === 'generate') {
     const ep = await generateEpisodeWithAgents(env, {
       channelId: String(body.channel_id || 'zozo_crew'),
-      topic: String(body.topic || ''),
+      topic: String(body.topic || body.topic_ar || ''),
       format: String(body.format || ''),
       dialect: String(body.dialect || ''),
       sceneTheme: String(body.scene_theme || ''),

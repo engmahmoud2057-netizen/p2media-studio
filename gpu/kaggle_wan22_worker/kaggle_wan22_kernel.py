@@ -43,17 +43,28 @@ def main() -> int:
     if not torch.cuda.is_available():
         raise RuntimeError("Kaggle GPU accelerator not attached — refusing slow CPU fallback!")
 
-    model_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
-    model_sha = "b8fff7315c768468a5333511427288870b2e9635"
-
+    # Support fast T4-friendly Apache-2.0 models:
+    # - Lightricks/LTX-Video (~4.5 GB, ~30-45s/clip on Kaggle T4) when model_family == "ltx_video"
+    # - Wan-AI/Wan2.2-TI2V-5B-Diffusers (default cinematic fidelity)
+    model_family = str(JOB.get("model_family") or "wan22").strip().lower()
     t_load = time.perf_counter()
-    vae = AutoencoderKLWan.from_pretrained(model_repo, subfolder="vae", revision=model_sha, torch_dtype=torch.float32)
-    pipe = WanImageToVideoPipeline.from_pretrained(model_repo, vae=vae, revision=model_sha, torch_dtype=torch.float16)
-    pipe.enable_model_cpu_offload()
-    if hasattr(pipe.vae, "enable_tiling"):
-        pipe.vae.enable_tiling()
+    if model_family == "ltx_video":
+        from diffusers import LTXImageToVideoPipeline
+        model_repo = "Lightricks/LTX-Video"
+        pipe = LTXImageToVideoPipeline.from_pretrained(model_repo, torch_dtype=torch.bfloat16)
+        pipe.enable_model_cpu_offload()
+        if hasattr(pipe.vae, "enable_tiling"):
+            pipe.vae.enable_tiling()
+    else:
+        model_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
+        model_sha = "b8fff7315c768468a5333511427288870b2e9635"
+        vae = AutoencoderKLWan.from_pretrained(model_repo, subfolder="vae", revision=model_sha, torch_dtype=torch.float32)
+        pipe = WanImageToVideoPipeline.from_pretrained(model_repo, vae=vae, revision=model_sha, torch_dtype=torch.float16)
+        pipe.enable_model_cpu_offload()
+        if hasattr(pipe.vae, "enable_tiling"):
+            pipe.vae.enable_tiling()
     load_sec = round(time.perf_counter() - t_load, 2)
-    print(f"[KAGGLE WAN2.2 LOADED] {model_repo} in {load_sec}s", flush=True)
+    print(f"[KAGGLE {model_family.upper()} LOADED] {model_repo} in {load_sec}s", flush=True)
 
     # Support BOTH batch mode (`scenes: [...]`) and single-scene mode (`image_base64: ...`)
     scene_jobs = JOB.get("scenes") if isinstance(JOB.get("scenes"), list) else [JOB]
