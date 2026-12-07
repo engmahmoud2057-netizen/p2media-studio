@@ -446,7 +446,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                 }, ensure_ascii=False).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
-                    "X-Studio-Bridge-Key": bridge_key,
+                    "Authorization": f"Bearer {bridge_key}",
                     "User-Agent": "P2Media-Studio-V5/1.0",
                 },
                 method="POST",

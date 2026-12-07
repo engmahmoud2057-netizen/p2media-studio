@@ -44,6 +44,13 @@ export async function onRequestGet({ request, env }) {
       hard_additional_spend_usd: 0,
       cloudflare_flux_budget: cfBudget,
       cloud_gpu_budget: gpuBudget,
+      canonical_voice_lock: {
+        model: 'gemini-3.8-flash-tts',
+        allow_silent_fallback: false,
+        voices: { zozo: 'Aoede', sambo: 'Puck', bondoq: 'Charon', tota: 'Leda' },
+      },
+      cloud_gpu_providers: ['hf_zerogpu_5m_day', 'kaggle_t4x2_30h_week'],
+      qa_gates_count: 8,
     },
     recent_episodes: recentEps?.results || [],
     recorded_company_memory_events: recentMem?.results || [],

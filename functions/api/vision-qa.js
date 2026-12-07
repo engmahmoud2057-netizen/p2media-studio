@@ -4,32 +4,29 @@
  * to inspect a rendered episode's 6-frame contact sheet with real visual eyes and REJECT any warped faces,
  * misplaced mouth blobs, cartoon drift, broken Arabic captions, or static reference fallbacks.
  */
-import { isAuthorizedBridgeRequest } from '../_lib/auth.js';
+import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 
 export async function onRequestPost(context) {
   const { request, env } = context;
-  if (!isAuthorizedBridgeRequest(request, env)) {
-    return Response.json({ status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' }, { status: 401 });
+  if (!(await isAuthorizedRequest(request, env))) {
+    return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
-  const apiKey = (env.GEMINI_API_KEY || '').trim();
+  const apiKey = (env?.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    return Response.json(
-      { status: 'UNAVAILABLE', passed: false, reason: 'GEMINI_API_KEY not configured on Cloudflare Pages' },
-      { status: 503 },
-    );
+    return jsonResponse(503, { status: 'UNAVAILABLE', passed: false, reason: 'GEMINI_API_KEY not configured on Cloudflare Pages' });
   }
   let body = {};
   try {
     body = await request.json();
   } catch {
-    return Response.json({ status: 'FAILURE', error: 'Invalid JSON body' }, { status: 400 });
+    return jsonResponse(400, { status: 'FAILURE', error: 'Invalid JSON body' });
   }
   const imageBase64 = String(body.contact_sheet_base64 || '').trim();
   const mimeType = String(body.mime_type || 'image/jpeg').trim();
   const episodeId = String(body.episode_id || 'UNKNOWN');
   const expectedCast = Array.isArray(body.expected_cast) ? body.expected_cast : [];
   if (!imageBase64 || imageBase64.length < 1000) {
-    return Response.json({ status: 'FAILURE', error: 'Missing contact_sheet_base64' }, { status: 400 });
+    return jsonResponse(400, { status: 'FAILURE', error: 'Missing contact_sheet_base64' });
   }
 
   const prompt = [

@@ -6,7 +6,7 @@
  *   - bondoq (بندق) -> Charon
  *   - tota   (توتة) -> Leda
  */
-import { isAuthorizedBridgeRequest } from '../_lib/auth.js';
+import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 
 const CANONICAL_VOICES = {
   zozo: 'Aoede',
@@ -23,18 +23,18 @@ const LOCKED_MODEL = 'gemini-3.8-flash-tts';
 
 export async function onRequestPost(context) {
   const { request, env } = context;
-  if (!isAuthorizedBridgeRequest(request, env)) {
-    return Response.json({ status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' }, { status: 401 });
+  if (!(await isAuthorizedRequest(request, env))) {
+    return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
-  const apiKey = (env.GEMINI_API_KEY || '').trim();
+  const apiKey = (env?.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    return Response.json({ status: 'UNAVAILABLE', error: 'GEMINI_API_KEY not configured' }, { status: 503 });
+    return jsonResponse(503, { status: 'UNAVAILABLE', error: 'GEMINI_API_KEY not configured' });
   }
   let body = {};
   try {
     body = await request.json();
   } catch {
-    return Response.json({ status: 'FAILURE', error: 'Invalid JSON body' }, { status: 400 });
+    return jsonResponse(400, { status: 'FAILURE', error: 'Invalid JSON body' });
   }
 
   const charKey = String(body.character_id || body.character_ar || 'zozo').trim().toLowerCase();
@@ -45,7 +45,7 @@ export async function onRequestPost(context) {
   ).trim();
 
   if (!text) {
-    return Response.json({ status: 'FAILURE', error: 'Missing text' }, { status: 400 });
+    return jsonResponse(400, { status: 'FAILURE', error: 'Missing text' });
   }
 
   // 1) Primary: Modern /v1beta/interactions on LOCKED gemini-3.8-flash-tts

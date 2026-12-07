@@ -147,6 +147,11 @@ jobs:
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
           TTS_ENGINE: ${{ github.event.inputs.tts_engine || 'gemini' }}
+          ALLOW_VOICE_FALLBACK: '0'
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_WAN22_KERNEL_SLUG: 'p2media-wan22-worker'
           VOICETUT_GGUF_PATH: /home/runner/.cache/voicetut_models/voicetut-tts-q8_0.gguf
           VOICETUT_STEPS: '16'
           VOICETUT_BACKEND: cpu
