@@ -315,7 +315,7 @@ def run_all_30_adversarial_scenarios(tmp: Path) -> dict[str, Any]:
 
     # 9. Severe facial deformation / frozen video rejected by Motion Gate
     frozen_mp4 = tmp / "frozen.mp4"
-    vw = cv2.VideoWriter(str(frozen_mp4), cv2.VideoWriter_fourcc(*"avc1"), 30.0, (1080, 1920))
+    vw = cv2.VideoWriter(str(frozen_mp4), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (1080, 1920))
     fr = np.full((1920, 1080, 3), (40, 50, 60), dtype=np.uint8)
     for _ in range(40):
         vw.write(fr)

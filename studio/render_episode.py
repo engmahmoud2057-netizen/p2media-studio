@@ -125,7 +125,7 @@ def fetch_episode_from_cloud(channel_id: str, fmt: str, episode_id: str = "") ->
         url += f"&episode_id={urllib.parse.quote(episode_id)}"
     try:
         req = urllib.request.Request(url, headers=hdrs, method="GET")
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with urllib.request.urlopen(req, timeout=95) as r:
             d = json.loads(r.read().decode("utf-8"))
         return d.get("episode")
     except Exception as e:

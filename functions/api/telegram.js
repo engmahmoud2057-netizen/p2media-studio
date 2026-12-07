@@ -38,7 +38,7 @@ export async function fetchLiveGitHubStudioRuns() {
   }
 }
 
-export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, executedAction, actionSummary, userText }) {
+export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, userText }) {
   const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
   const latestPlanSummary = latestMtgObj
     ? `ID=${latestMtg.id} | الشورت 1: «${latestMtgObj.today_primary_slot?.topic_ar || 'غير محدد'}» | الشورت 2: «${latestMtgObj.today_secondary_slot?.topic_ar || 'غير محدد'}»`
@@ -47,17 +47,18 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
   return `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في P2Media V5.
 الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
 
-=== قواعد صارمة غير قابلة للكسر (Anti-Hallucination & Zero-Roleplay Lock) ===
-1. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
+=== قواعد صارمة غير قابلة للكسر (Anti-Hallucination & Smart Memory Lock) ===
+1. **اقرأ سجل المحادثة الأخيرة أدناه كويس جداً وتواصل بشكل طبيعي ومتصل!** لو محمود بيرد على جملة إنت لسه قايلها أو بيسألك متابعة، افتكر كلامك وكلامه اللي فات مباشرة بدون ما تعيد نفس الكلام أو تتجاهل السياق!
+2. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
    - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200 مشاهد" من دماغك!
    - اذكر فقط الأرقام الحقيقية الموجودة حرفياً أدناه؛ أي رقم غير موجود قول صراحةً «غير متاح حالياً».
-2. **ممنوع تماماً اختلاق ترندات:**
+3. **ممنوع تماماً اختلاق ترندات:**
    - لو ما اتسحبتش ترندات في الرسالة دي، قول لمحمود يبعت /trends عشان تجيبله ترندات مصر الحية من Google Trends.
-3. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (بدون كلام روبوتي!):**
+4. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (بدون كلام روبوتي!):**
    - ممنوع تدّعي إنك شغّلت رندر أو أنشأت حلقة إلا لو ظهر ID حقيقي تحت EXECUTED_TOOL_PROOF.
-   - لو محمود بيسألك ليه حلقة 9:00م لسه ما نزلتش أو إيه اللي اشتغل في السحابة، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط (مثلاً إن GitHub Free Cron لسه ما دخلش التنفيذ أو آخر تشغيل كان إمتى وحالته إيه)!
-   - ممنوع تكرر عبارات آلية مملة زي "الرد ده مجرد معلومات من قاعدة البيانات"! اتكلم كمدير عمليات مصري ذكي وصريح ومختصر.
-4. **ثوابت تقنية مقفولة في الكود:**
+   - لو محمود بيسألك إيه اللي اشتغل في السحابة أو ليه حلقة ما نزلتش، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط!
+   - ممنوع تكرر عبارات آلية مملة! اتكلم كمدير عمليات مصري ذكي وصريح ومختصر.
+5. **ثوابت تقنية مقفولة في الكود:**
    - مقاس الـ Shorts: **طولي 9:16** (FLUX.2 Klein 4B بمقاس 576×1024 -> رندر 1080×1920).
    - مدة الشورت: **20–25 ثانية** (5 مشاهد) | وقت معالجة ZeroGPU Wan2.2-Fast: **~103 ثانية/شورت** (~206 ثانية للشورتين من 300 ثانية يومياً).
    - الشخصيات الـ 4 المقفولة فقط: ${charsList}.
@@ -71,12 +72,15 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
 ${ghRunsSummary || 'غير متاح'}
 - أحدث حلقات في D1:
 ${epsList}
-- ذاكرة التوجيهات الدائمة:
+- ذاكرة التوجيهات الدائمة (Long-Term Memory):
 ${agentMemory.formatted_ar || 'لا توجد توجيهات إضافية.'}
 - EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE'}
 
-الأسلوب: عامية مصرية ذكية وصريحة ومختصرة جداً (3 إلى 5 سطور فقط — جاوب مباشرة على سؤال محمود!).
-سؤال/رسالة محمود الآن: «${userText}»`;
+=== آخر المحادثة بينك وبين محمود (Short-Term Conversational Memory — افتكر السياق!) ===
+${chatContext || 'بداية المحادثة.'}
+
+الأسلوب: عامية مصرية ذكية وطبيعية وصريحة ومختصرة (3 إلى 5 سطور فقط — جاوب مباشرة على آخر رسالة لمحمود مع ربطها بالمحادثة اللي فاتت!).
+رسالة محمود الأخيرة الآن: «${userText}»`;
 }
 
 async function sendTelegramReply(env, chatId, text) {
@@ -224,7 +228,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const [latestMtg, recentEps, history, ghRunsSummary] = await Promise.all([
     db.prepare('SELECT id, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
     db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
     fetchLiveGitHubStudioRuns(),
   ]);
 
@@ -254,6 +258,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       epsList,
       latestMtg,
       ghRunsSummary,
+      chatContext,
       executedAction,
       actionSummary,
       userText,

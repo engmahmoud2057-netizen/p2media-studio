@@ -116,6 +116,7 @@ test('V5 Telegram anti-hallucination guard matches تراندات spelling and e
     agentMemory: { formatted_ar: '' },
     epsList: 'لا يوجد',
     latestMtg: null,
+    chatContext: 'محمود: فين حلقة النهاردة؟\nطارق: شغالة رندر دلوقتي.',
     executedAction: '',
     actionSummary: '',
     userText: 'اخبار القناة ايه',
@@ -123,4 +124,5 @@ test('V5 Telegram anti-hallucination guard matches تراندات spelling and e
   assert.match(prompt, /9:16/);
   assert.match(prompt, /EXECUTED_TOOL_PROOF: NONE/);
   assert.match(prompt, /ممنوع تماماً اختلاق أي أرقام/);
+  assert.match(prompt, /فين حلقة النهاردة/);
 });
