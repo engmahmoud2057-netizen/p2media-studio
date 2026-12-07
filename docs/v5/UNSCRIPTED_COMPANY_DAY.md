@@ -1,0 +1,21 @@
+# P2Media V5 — Unscripted Company Day Trace (`P2MEDIA_V5_AUTONOMOUS_DAY_001`)
+
+Complete employee-by-employee decision audit for the live unscripted production day (**`CMTG-9DD26E79`** → **`EP-70AE2E12`** — *«جريمة في التلاجة.. البصمة كشفت الحرامي!»*), verified with zero human script authoring and `ENABLE_LIVE_PUBLISHING=false`.
+
+| Employee | Role | Status Today | Actual Observed Decision & Evidence |
+|---|---|---|---|
+| **AGT-01 كريم** | CEO & Budget Governor | **ACTIVE** | Convened Morning Council (`CMTG-9DD26E79`); selectively activated `7` planning agents (leaving `8` idle); approved top Creative Committee concept (`8.55/10`, `657.42` Neurons); during live HF ZeroGPU exhaustion, **vetoed HF PRO paid subscription** (`\$0.00` cap) and authorized zero-cost failover to CPU `P2Motion V3` + `VoiceTut-TTS-GGUF`. |
+| **AGT-02 مروان** | Trend Researcher | **ACTIVE** | Pulled `5` live Egypt YouTube autocomplete signals (`youtube_autocomplete_eg_official`) and cross-checked `12` recent D1 episode titles to prevent topic duplication. |
+| **AGT-03 سلمى** | Analytics & Insights | **INACTIVE (Selective)** | Kept idle during planning because YouTube Analytics OAuth is unconfigured (`UNAVAILABLE`, not fabricated); zero wasted LLM calls. |
+| **AGT-04 نور** | Scriptwriter | **ACTIVE** | Drafted 6-scene Egyptian sitcom script for `EP-70AE2E12` (`جريمة في التلاجة.. البصمة كشفت الحرامي!`). Round 1 was rejected by `AGT-14` (`4.5/10`) and rewritten cleanly from scratch to `9.5/10`. |
+| **AGT-05 يارا** | Visual Designer | **ACTIVE** | Generated `6/6` unique photorealistic **FLUX.2 Klein 4B** scenes (`333–429 KB`) conditioned strictly on canonical real cat photos (`zozo.jpg`, `bondoq.jpg`, `sambo.jpg`, `tota.jpg` as `identity_conditioning_only`). `0` cartoons, `0` static desk photos. |
+| **AGT-06 فارس** | Voice & Audio Director | **ACTIVE** | Synthesized `6/6` native Egyptian Arabic voices (`Mariam`, `Tareq`, `Yehia`, `Yasmin`) recovering seamlessly from HF ZeroGPU quota exhaustion via unlimited Apache-2.0 `VoiceTut-TTS-GGUF`; mastered all tracks to `-13.0..-13.8 dBFS` (`0.0%` clipping). |
+| **AGT-07 هاجر** | YPP & Policy Gatekeeper | **ACTIVE** | Executed 100-pt monetization & policy audit: **APPROVED (`100/100`)**, Not Made for Kids (`Adults 25-44`), 100% Apache-2.0 commercial asset stack. |
+| **AGT-08 آدم** | SEO & Packaging | **ACTIVE** | Packaged live Egypt metadata (`12` YouTube tags + hashtags + non-clickbait title aligned with kitchen fridge reveal). |
+| **AGT-09 جنى** | Publisher | **STANDBY (Locked)** | Hard-locked by `ENABLE_LIVE_PUBLISHING=false`; verified zero unauthorized upload or draft mutation occurred. |
+| **AGT-10 عمر** | Ops & Reliability | **INACTIVE (Selective)** | Telemetry logged passively via `/api/health` (`90` episodes) and checkpoint files (`0` duplicate neurons across resume). |
+| **AGT-11 ليلى** | Independent QA Gate | **ACTIVE** | Independently audited final MP4 + 6 WAVs + 6 FLUX images across **6 Hard Quality Gates**: **`QA_APPROVED` (`6/6 PASS`, `hard_failures: []`, `545` frames, `0` frozen, `0` black)**. |
+| **AGT-12 مازن** | Comedy Editor | **ACTIVE** | Convened comedy helper pod (`بلال`, `مي`, `حسام`); sharpened dialogue rhythm and punchline delivery (`comedy_score: 98/100`, verdict: `SHARPENED_BY_MAZEN`), trimming filler for TTS cadence. |
+| **AGT-13 نادية** | Algorithm & Audience | **ACTIVE** | Verified channel cohesion (`EG`, `16` subs, `egyptian` dialect, `cohesion_score: 100/100`, verdict: `ALGORITHM_COHESIVE`) without overriding directorial freedom. |
+| **AGT-14 خالد** | Independent Creative Critic | **ACTIVE** | **Real multi-round creative disagreement observed LIVE**: rejected Round 1 draft at **`4.5/10`** (*"حوار كرتون أطفال مش قعدة صياعة مصرية!"*), caught `5` clichés (`المنظر العام`, `البيئة دي`, `دليله وراه`, `بصمة دهون`, `ضغطي واطي`), triggered full rewrite (`critic_loop_rounds: 2`), and approved Round 2 at **`9.5/10`** (`street_authenticity_score: 98`). |
+| **AGT-15 مالك** | Director & Motion | **ACTIVE** | Set `episode_mode: dynamic_story_world` (`podcast_set_locked: false`), designed dark 3 AM Cairo kitchen lighting & per-scene camera angles (`low_angle_heroic`, `eye_level_tight`, `high_angle_reaction`), and executed CPU `P2Motion V3 Hybrid` failover across all 6 scenes (`mean_frame_delta: 2.108`). |

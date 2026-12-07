@@ -1,0 +1,10 @@
+# P2Media V5 — Google ADK Intelligence Layer (Pinned Tested Releases, Apache-2.0, Python >=3.11)
+google-adk==2.16.0
+google-genai==3.7.0
+pydantic==2.14.4
+aiosqlite==0.22.1
+pillow==13.0.0
+numpy==2.4.6
+opencv-python-headless==5.1.0.95
+scipy==1.17.1
+huggingface-hub==2.6.0

@@ -2,3 +2,9 @@ studio/out/
 node_modules/
 .DS_Store
 .env
+
+.venv_adk/
+intelligence/__pycache__/
+
+**/__pycache__/
+*.pyc

@@ -1,0 +1,211 @@
+{
+  "status": "QA_APPROVED",
+  "rounds_executed": 2,
+  "auto_remediated": true,
+  "round_1_auto_rejected": true,
+  "round_1_failures": [
+    "[visual_artifact_integrity] Scene 1 (zozo): synthetic face/mouth warp artifact detected (solid_blob_area=65px, mean_delta=92.9, pos=(0.54, 0.88)) — misaligned fixed landmarks on dynamic FLUX framing!",
+    "[visual_artifact_integrity] Scene 3 (sambo): synthetic face/mouth warp artifact detected (solid_blob_area=259px, mean_delta=89.9, pos=(0.55, 0.55)) — misaligned fixed landmarks on dynamic FLUX framing!",
+    "[speaker_attribution] Scene 4 (tota): speaker addresses own name 'توتة' in 2nd person ('توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!') — wrong speaker attribution or needs 1st-person rewrite!"
+  ],
+  "round_2_auto_approved": true,
+  "round_2_failures": [],
+  "clean_mp4": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12_AUTO_REMEDIATED_CLEAN.mp4",
+  "clean_mp4_mb": 21.94,
+  "clean_mp4_sha256": "2bbe7f7f25a32c80be620716c29f5d7c6995ce08fad6cc59ff6e0b6d47d49629",
+  "clean_proof_sheet": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12_CLEAN_6SCENES_PROOF.jpg",
+  "extra_cf_neurons_spent": 0.0,
+  "extra_usd_spent": 0.0,
+  "wall_sec": 40.3,
+  "history": [
+    {
+      "round": 1,
+      "mp4_path": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12.mp4",
+      "overall_passed": false,
+      "target_state": "QUALITY_REJECTED",
+      "hard_failures": [
+        "[visual_artifact_integrity] Scene 1 (zozo): synthetic face/mouth warp artifact detected (solid_blob_area=65px, mean_delta=92.9, pos=(0.54, 0.88)) — misaligned fixed landmarks on dynamic FLUX framing!",
+        "[visual_artifact_integrity] Scene 3 (sambo): synthetic face/mouth warp artifact detected (solid_blob_area=259px, mean_delta=89.9, pos=(0.55, 0.55)) — misaligned fixed landmarks on dynamic FLUX framing!",
+        "[speaker_attribution] Scene 4 (tota): speaker addresses own name 'توتة' in 2nd person ('توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!') — wrong speaker attribution or needs 1st-person rewrite!"
+      ],
+      "remediation_tickets": [
+        {
+          "ticket_type": "FIX_DYNAMIC_MOTION_LANDMARK_DISTORTION",
+          "assigned_to": [
+            "AGT-15"
+          ],
+          "reason": [
+            "Scene 1 (zozo): synthetic face/mouth warp artifact detected (solid_blob_area=65px, mean_delta=92.9, pos=(0.54, 0.88)) — misaligned fixed landmarks on dynamic FLUX framing!",
+            "Scene 3 (sambo): synthetic face/mouth warp artifact detected (solid_blob_area=259px, mean_delta=89.9, pos=(0.55, 0.55)) — misaligned fixed landmarks on dynamic FLUX framing!"
+          ],
+          "action": "Disable fixed PODCAST_LANDMARKS mouth/eyelid warp on dynamic FLUX shots; use clean Depth-Anything-V2 parallax + camera motion or Cloud GPU Wan2.2."
+        },
+        {
+          "ticket_type": "FIX_SPEAKER_SELF_ADDRESS_ATTRIBUTION",
+          "assigned_to": [
+            "AGT-14",
+            "AGT-04",
+            "AGT-06"
+          ],
+          "reason": [
+            "Scene 4 (tota): speaker addresses own name 'توتة' in 2nd person ('توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!') — wrong speaker attribution or needs 1st-person rewrite!"
+          ],
+          "flagged_scenes": [
+            {
+              "scene": 4,
+              "character_id": "tota",
+              "voiceover": "توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!",
+              "matched_name": "توتة",
+              "owner_to_fix": [
+                "AGT-14",
+                "AGT-04",
+                "AGT-06"
+              ]
+            }
+          ],
+          "action": "Rewrite flagged scene line into 1st-person perspective matching the on-screen cat and re-synthesize ONLY that scene's TTS."
+        }
+      ],
+      "visual_gate_scenes": [
+        {
+          "scene": 1,
+          "character_id": "zozo",
+          "min_alignment_corr": 0.908,
+          "max_solid_blob_area_px": 65,
+          "max_blob_delta": 92.9,
+          "worst_centroid_norm": [
+            0.54,
+            0.88
+          ],
+          "passed": false
+        },
+        {
+          "scene": 2,
+          "character_id": "bondoq",
+          "min_alignment_corr": 0.909,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 3,
+          "character_id": "sambo",
+          "min_alignment_corr": 0.794,
+          "max_solid_blob_area_px": 259,
+          "max_blob_delta": 89.9,
+          "worst_centroid_norm": [
+            0.55,
+            0.55
+          ],
+          "passed": false
+        },
+        {
+          "scene": 4,
+          "character_id": "tota",
+          "min_alignment_corr": 0.934,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 5,
+          "character_id": "bondoq",
+          "min_alignment_corr": 0.926,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 6,
+          "character_id": "sambo",
+          "min_alignment_corr": 0.932,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        }
+      ],
+      "speaker_gate_flagged": [
+        {
+          "scene": 4,
+          "character_id": "tota",
+          "voiceover": "توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!",
+          "matched_name": "توتة",
+          "owner_to_fix": [
+            "AGT-14",
+            "AGT-04",
+            "AGT-06"
+          ]
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "mp4_path": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_ADK_LIVE_DAY001_EP-70AE2E12_AUTO_REMEDIATED_CLEAN.mp4",
+      "overall_passed": true,
+      "target_state": "QA_APPROVED",
+      "hard_failures": [],
+      "remediation_tickets": [],
+      "visual_gate_scenes": [
+        {
+          "scene": 1,
+          "character_id": "zozo",
+          "min_alignment_corr": 0.93,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 2,
+          "character_id": "bondoq",
+          "min_alignment_corr": 0.926,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 3,
+          "character_id": "sambo",
+          "min_alignment_corr": 0.866,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 4,
+          "character_id": "tota",
+          "min_alignment_corr": 0.971,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 5,
+          "character_id": "bondoq",
+          "min_alignment_corr": 0.96,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        },
+        {
+          "scene": 6,
+          "character_id": "sambo",
+          "min_alignment_corr": 0.94,
+          "max_solid_blob_area_px": 0,
+          "max_blob_delta": 0.0,
+          "worst_centroid_norm": null,
+          "passed": true
+        }
+      ],
+      "speaker_gate_flagged": []
+    }
+  ]
+}

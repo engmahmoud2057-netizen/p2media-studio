@@ -170,6 +170,139 @@ def call_hf_zerogpu_wan22_direct(
     }
 
 
+def _resolve_kaggle_cli() -> str:
+    """Finds the kaggle CLI in the active venv or system PATH."""
+    import shutil
+    import sys
+    venv_k = Path(sys.executable).parent / "kaggle"
+    if venv_k.is_file():
+        return str(venv_k)
+    return shutil.which("kaggle") or "kaggle"
+
+
+def _kaggle_auth_env() -> tuple[str, dict[str, str]] | None:
+    """Supports BOTH modern KAGGLE_API_TOKEN (KGAT_...) and legacy KAGGLE_KEY auth."""
+    k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+    k_tok = os.environ.get("KAGGLE_API_TOKEN", "").strip()
+    k_key = os.environ.get("KAGGLE_KEY", "").strip()
+    if not k_user or not (k_tok or k_key):
+        return None
+    env = {**os.environ, "KAGGLE_USERNAME": k_user}
+    if k_tok:
+        env["KAGGLE_API_TOKEN"] = k_tok
+    if k_key:
+        env["KAGGLE_KEY"] = k_key
+    return k_user, env
+
+
+def call_kaggle_t4_batch_worker(
+    *,
+    scenes_jobs: list[dict[str, Any]],
+    out_dir: Path,
+    episode_id: str = "",
+    poll_timeout_sec: int = 1200,
+) -> dict[str, Any]:
+    """Batch Cloud GPU Worker (30 GPU hrs/week = ~120 hrs/mo of NVIDIA T4, $0, NO CARD!):
+    Loads Wan-AI/Wan2.2-TI2V-5B-Diffusers ONCE on Kaggle GPU and renders ALL scenes in ONE push."""
+    auth = _kaggle_auth_env()
+    k_slug = os.environ.get("KAGGLE_WAN22_KERNEL_SLUG", "p2media-wan22-worker").strip() or "p2media-wan22-worker"
+    if not auth:
+        return {"ok": False, "state": "KAGGLE_NOT_CONFIGURED", "reason": "KAGGLE_USERNAME + KAGGLE_API_TOKEN (or KAGGLE_KEY) not set"}
+    k_user, env = auth
+    kaggle_bin = _resolve_kaggle_cli()
+    worker_src = Path(__file__).resolve().parents[1] / "gpu" / "kaggle_wan22_worker" / "kaggle_wan22_kernel.py"
+    if not worker_src.exists():
+        return {"ok": False, "state": "KAGGLE_WORKER_MISSING", "reason": str(worker_src)}
+
+    t0 = time.perf_counter()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    encoded_scenes: list[dict[str, Any]] = []
+    for idx, sj in enumerate(scenes_jobs):
+        im = Image.open(Path(sj["ref_image_path"])).convert("RGB")
+        im.thumbnail((480, 832), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88)
+        encoded_scenes.append({
+            "scene_index": int(sj.get("scene_index", idx)),
+            "character_id": str(sj.get("character_id") or "zozo"),
+            "prompt": str(sj.get("motion_prompt") or "natural photorealistic cat movement, smooth cinema camera"),
+            "duration_sec": float(sj.get("duration_sec") or 3.0),
+            "fps": int(sj.get("fps") or 16),
+            "steps": int(sj.get("steps") or 18),
+            "width": int(sj.get("width") or 480),
+            "height": int(sj.get("height") or 832),
+            "image_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+        })
+
+    with tempfile.TemporaryDirectory(prefix="p2media_kaggle_batch_") as td:
+        tdir = Path(td)
+        job_cfg = {"episode_id": episode_id, "scenes": encoded_scenes}
+        code_txt = worker_src.read_text(encoding="utf-8").replace(
+            "__P2MEDIA_JOB_JSON__",
+            json.dumps(job_cfg, ensure_ascii=False),
+        )
+        (tdir / "kaggle_wan22_kernel.py").write_text(code_txt, encoding="utf-8")
+        meta = {
+            "id": f"{k_user}/{k_slug}",
+            "title": k_slug,
+            "code_file": "kaggle_wan22_kernel.py",
+            "language": "python",
+            "kernel_type": "script",
+            "is_private": "true",
+            "enable_gpu": "true",
+            "enable_tpu": "false",
+            "enable_internet": "true",
+            "dataset_sources": [],
+            "competition_sources": [],
+            "kernel_sources": [],
+            "model_sources": [],
+        }
+        (tdir / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        subprocess.run([kaggle_bin, "kernels", "push", "-p", str(tdir)], env=env, check=True, timeout=90)
+
+        deadline = time.perf_counter() + poll_timeout_sec
+        last_status = "queued"
+        while time.perf_counter() < deadline:
+            time.sleep(12)
+            st_out = subprocess.check_output(
+                [kaggle_bin, "kernels", "status", f"{k_user}/{k_slug}"],
+                env=env,
+                text=True,
+                timeout=30,
+            ).strip()
+            last_status = st_out
+            low = st_out.lower()
+            if "complete" in low:
+                break
+            if "error" in low or "cancel" in low:
+                raise RuntimeError(f"Kaggle GPU batch kernel failed: {st_out}")
+        else:
+            raise TimeoutError(f"Kaggle GPU batch timed out after {poll_timeout_sec}s (last status: {last_status})")
+
+        dl_dir = tdir / "out"
+        dl_dir.mkdir(exist_ok=True)
+        subprocess.run([kaggle_bin, "kernels", "output", f"{k_user}/{k_slug}", "-p", str(dl_dir)], env=env, check=True, timeout=180)
+        clips: list[str] = []
+        for idx in range(len(encoded_scenes)):
+            src_clip = dl_dir / f"scene_{idx + 1}_wan22.mp4"
+            if not src_clip.exists() or src_clip.stat().st_size < 5000:
+                raise RuntimeError(f"Kaggle GPU batch missing output clip: {src_clip.name}")
+            dst_clip = out_dir / src_clip.name
+            dst_clip.write_bytes(src_clip.read_bytes())
+            clips.append(str(dst_clip))
+        meta_path = dl_dir / "p2media_batch_meta.json"
+        batch_meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        return {
+            "ok": True,
+            "provider": "kaggle_t4x2",
+            "gpu_type": batch_meta.get("gpu_name") or "2xT4-32GB",
+            "inference_sec": round(time.perf_counter() - t0, 2),
+            "actual_credit_usd": 0.0,
+            "clips": clips,
+            "batch_meta": batch_meta,
+        }
+
+
 def call_kaggle_t4_worker(
     *,
     ref_image_path: Path,
@@ -181,11 +314,12 @@ def call_kaggle_t4_worker(
 ) -> dict[str, Any]:
     """Tier-2 Unlimited-Style Free Cloud GPU Worker (30 GPU hrs/week = ~120 hrs/mo of 2x T4 32GB VRAM, NO CARD!):
     Pushes a parameterized job to the user's Kaggle GPU kernel via official `kaggle` CLI and downloads output MP4."""
-    k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
-    k_key = os.environ.get("KAGGLE_KEY", "").strip()
-    k_slug = os.environ.get("KAGGLE_WAN22_KERNEL_SLUG", "").strip()
-    if not (k_user and k_key and k_slug):
-        return {"ok": False, "state": "KAGGLE_NOT_CONFIGURED", "reason": "KAGGLE_USERNAME/KAGGLE_KEY/KAGGLE_WAN22_KERNEL_SLUG not set"}
+    auth = _kaggle_auth_env()
+    k_slug = os.environ.get("KAGGLE_WAN22_KERNEL_SLUG", "p2media-wan22-worker").strip() or "p2media-wan22-worker"
+    if not auth:
+        return {"ok": False, "state": "KAGGLE_NOT_CONFIGURED", "reason": "KAGGLE_USERNAME + KAGGLE_API_TOKEN (or KAGGLE_KEY) not set"}
+    k_user, env = auth
+    kaggle_bin = _resolve_kaggle_cli()
 
     worker_src = Path(__file__).resolve().parents[1] / "gpu" / "kaggle_wan22_worker" / "kaggle_wan22_kernel.py"
     if not worker_src.exists():
@@ -212,7 +346,7 @@ def call_kaggle_t4_worker(
         (tdir / "kaggle_wan22_kernel.py").write_text(code_txt, encoding="utf-8")
         meta = {
             "id": f"{k_user}/{k_slug}",
-            "title": k_slug.replace("-", " ").title(),
+            "title": k_slug,
             "code_file": "kaggle_wan22_kernel.py",
             "language": "python",
             "kernel_type": "script",
@@ -223,16 +357,16 @@ def call_kaggle_t4_worker(
             "dataset_sources": [],
             "competition_sources": [],
             "kernel_sources": [],
+            "model_sources": [],
         }
         (tdir / "kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        env = {**os.environ, "KAGGLE_USERNAME": k_user, "KAGGLE_KEY": k_key}
-        subprocess.run(["kaggle", "kernels", "push", "-p", str(tdir)], env=env, check=True, timeout=60)
+        subprocess.run([kaggle_bin, "kernels", "push", "-p", str(tdir)], env=env, check=True, timeout=60)
 
         # Poll official Kaggle kernel status cleanly until complete (max 10 min)
         for _ in range(40):
             time.sleep(15)
             st_out = subprocess.check_output(
-                ["kaggle", "kernels", "status", f"{k_user}/{k_slug}"],
+                [kaggle_bin, "kernels", "status", f"{k_user}/{k_slug}"],
                 env=env,
                 text=True,
                 timeout=30,
@@ -244,7 +378,7 @@ def call_kaggle_t4_worker(
 
         out_dir = tdir / "out"
         out_dir.mkdir(exist_ok=True)
-        subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{k_slug}", "-p", str(out_dir)], env=env, check=True, timeout=90)
+        subprocess.run([kaggle_bin, "kernels", "output", f"{k_user}/{k_slug}", "-p", str(out_dir)], env=env, check=True, timeout=90)
         cand = next(out_dir.glob("*.mp4"), None)
         if not cand or cand.stat().st_size < 5000:
             raise RuntimeError("Kaggle GPU kernel completed without output MP4")
@@ -275,7 +409,7 @@ def generate_cloud_gpu_clip(
     modal_zero_ok = os.environ.get("MODAL_SPEND_LIMIT_ZERO_VERIFIED", "").strip() == "1"
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     hf_space = os.environ.get("HF_ZEROGPU_SPACE_ID", "").strip() or (DEFAULT_ZEROGPU_SPACE if hf_token else "")
-    has_kaggle = bool(os.environ.get("KAGGLE_USERNAME", "").strip() and os.environ.get("KAGGLE_KEY", "").strip() and os.environ.get("KAGGLE_WAN22_KERNEL_SLUG", "").strip())
+    has_kaggle = bool(_kaggle_auth_env())
 
     if not ((modal_url and modal_zero_ok) or (hf_space and hf_token) or has_kaggle):
         return {

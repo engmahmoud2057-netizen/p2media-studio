@@ -269,8 +269,15 @@ CHARACTER_TTS_STYLES: dict[str, str] = {
     "توتة": "theatrical Cairo Egyptian sitcom voice acting, posh chic dramatic Egyptian diva female voice, amused eye-roll sarcasm and theatrical disgust at household chaos",
 }
 
-# 2 high-fidelity verbatim Free-Tier Gemini 3.8 TTS pools (10 RPD each = 20 lines/day -> 3 full episodes/day!)
-# Strictly BANS gemini-3.1-flash-tts-preview (hallucinates English/nonsense on Arabic lines); fails over straight to VoiceTut-TTS-GGUF ($0 unlimited)!
+# FOUNDER STRICT VOICE LOCK: ALL 4 canonical characters are LOCKED to Gemini 3.8 Flash TTS family!
+# (gemini-3.8-flash-tts 10 RPD + gemini-3.8-flash-lite-tts 10 RPD = 20 acting lines/day with IDENTICAL Aoede/Puck/Charon/Leda voices!)
+# Never silently swap voice timbre to flat VoiceTut unless ALLOW_VOICE_FALLBACK=1 is explicitly set.
+CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
+    "زوزو": "Aoede",
+    "سمبو": "Puck",
+    "بندق": "Charon",
+    "توتة": "Leda",
+}
 GEMINI_TTS_MODELS: list[str] = [
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",
@@ -398,37 +405,81 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
 
+    # Enforce canonical character -> Gemini 3.8 Flash voice mapping (Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda)
+    voice_name = CANONICAL_GEMINI_38_VOICES.get(character_ar, voice_name)
+    allow_fallback = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
     tts_engine = os.environ.get("TTS_ENGINE", "gemini").strip().lower()
 
-    # Optional explicit VoiceTut-only override (when user manually picks tts_engine=voicetut)
-    if tts_engine == "voicetut":
+    # Optional explicit VoiceTut-only override ONLY when founder explicitly sets TTS_ENGINE=voicetut & ALLOW_VOICE_FALLBACK=1
+    if tts_engine == "voicetut" and allow_fallback:
         try:
             import voicetut_engine as _vt  # type: ignore
             if _vt.is_voicetut_ready():
                 return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
         except Exception as _vte:
-            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3-pool Acting TTS: {_vte}")
+            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3.8 Flash TTS: {_vte}")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        try:
-            import voicetut_engine as _vt  # type: ignore
-            if _vt.is_voicetut_ready():
-                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-        except Exception:
-            pass
-        raise RuntimeError("STRICT VOICE LOCK: Neither GEMINI_API_KEY nor VoiceTut-TTS-GGUF is available!")
+    bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
-    # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate TTS RPD!
+    # Disk cache per (gemini-3.8-flash-tts, voice, character, clean_text) so retries NEVER waste duplicate TTS RPD!
     import hashlib as _hl
     import shutil as _sh
-    cache_key = _hl.sha1(f"v31|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
+    cache_key = _hl.sha1(f"g38_strict|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
     if cached_wav.exists() and cached_wav.stat().st_size > 4000:
         _sh.copy2(cached_wav, out_wav)
-        return out_wav, f"gemini-acting-tts-cache:{voice_name}"
+        return out_wav, f"gemini-3.8-flash-tts-cache:{voice_name}"
+
+    if not api_key and bridge_url and bridge_key:
+        # Authenticated Cloudflare Pages /api/tts bridge locked to gemini-3.8-flash-tts ($0 Free Tier)
+        try:
+            b_req = urllib.request.Request(
+                f"{bridge_url}/api/tts",
+                data=json.dumps({
+                    "character_ar": character_ar,
+                    "voice_name": voice_name,
+                    "text": clean_text,
+                    "model": "gemini-3.8-flash-tts",
+                }, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {bridge_key}",
+                    "User-Agent": "P2Media-Studio-V5/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(b_req, timeout=60) as br:
+                bd = json.loads(br.read().decode("utf-8"))
+            b_audio = str(bd.get("audio_base64") or "")
+            if b_audio:
+                raw_b = base64.b64decode(b_audio)
+                if not raw_b.startswith(b"RIFF"):
+                    raw_b = wrap_pcm_to_wav(raw_b, 24000)
+                out_wav.write_bytes(raw_b)
+                cached_wav.write_bytes(raw_b)
+                _save_voice_reference_clip(character_ar, raw_b)
+                print(f"[VOICE LOCK 3.8 BRIDGE] {character_ar} -> gemini-3.8-flash-tts:{voice_name} ({len(raw_b)} bytes)")
+                return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
+        except Exception as _be:
+            print(f"[WARN] Cloudflare /api/tts bridge unavailable for {character_ar}: {_be}")
+
+    if not api_key:
+        if allow_fallback:
+            try:
+                import voicetut_engine as _vt  # type: ignore
+                if _vt.is_voicetut_ready():
+                    return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+            except Exception:
+                pass
+        raise RuntimeError(
+            f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK: GEMINI_API_KEY (or live /api/tts bridge) is required for {character_ar} ({voice_name}); "
+            "silent fallback to other voice engines is disabled to preserve canonical character voices!"
+        )
 
     tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
     tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar)
@@ -567,20 +618,22 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             if attempt == 0:
                 _tts_time.sleep(3.5)
 
-    # Tier-4: Automatic Unlimited $0 Backup -> VoiceTut-TTS-GGUF (Egyptian Arabic CPU) -> OPENSOURCE_TTS_URL -> Chatterbox
-    try:
-        import voicetut_engine as _vt  # type: ignore
-        if _vt.is_voicetut_ready():
-            print(f"[VOICE AUTO-BACKUP] All 3 Gemini TTS pools exhausted -> seamlessly switching {character_ar} to VoiceTut-TTS-GGUF (arz, $0)!")
-            return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-    except Exception as _vt_fb_err:
-        print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
+    # STRICT VOICE LOCK: Only fail over to VoiceTut if founder explicitly enables ALLOW_VOICE_FALLBACK=1;
+    # otherwise fail closed (PAUSED_QUOTA) so canonical Gemini 3.8 Flash character voices never change!
+    if allow_fallback:
+        try:
+            import voicetut_engine as _vt  # type: ignore
+            if _vt.is_voicetut_ready():
+                print(f"[VOICE EXPLICIT-FALLBACK] gemini-3.8-flash-tts exhausted & ALLOW_VOICE_FALLBACK=1 -> switching {character_ar} to VoiceTut-TTS-GGUF ($0).")
+                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+        except Exception as _vt_fb_err:
+            print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
 
-    os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
-    if os_backup:
-        return os_backup
+        os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
+        if os_backup:
+            return os_backup
 
-    raise RuntimeError(f"STRICT VOICE LOCK FAILED: All 3 Gemini TTS pools & VoiceTut backup failed for {character_ar} ({voice_name}): {last_err}")
+    raise RuntimeError(f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK FAILED (PAUSED_QUOTA): {character_ar} ({voice_name}): {last_err}")
 
 
 def yara_vision_cast_character_clip(
@@ -977,6 +1030,201 @@ html,body{{width:{w}px;height:{h}px;overflow:hidden;background:transparent!impor
 </style></head><body><div class="vig"></div>{theme_hud}<div class="speaker">{avatar_img}<span>{char_name}</span></div>{pill}<div class="cap-zone"><div class="cap">{caption_html}</div></div></body></html>"""
 
 
+def _clean_viral_thumb_words(raw_text: str, max_words: int = 4) -> str:
+    """Keeps thumbnail Arabic copy razor-sharp (2–4 punchy words max for mobile CTR readability)."""
+    txt = re.sub(r"\s+", " ", str(raw_text or "").strip())
+    if not txt:
+        return "قفشة لايف! 😱"
+    words = txt.split(" ")
+    if len(words) <= max_words:
+        return txt
+    return " ".join(words[:max_words]).rstrip("،,.:;") + "!"
+
+
+def select_viral_hero_frame(
+    scenes: list[dict[str, Any]],
+    scene_images_gate: list[tuple[str, Path]] | None,
+    script: dict[str, Any] | None = None,
+) -> tuple[Path | None, str, int]:
+    """AGT-08 (آدم) + AGT-05 (يارا): Selects the strongest real FLUX 1:1 scene image from THIS episode
+    as the viral thumbnail hero frame (NEVER static family_group.jpg when real scene frames exist!)."""
+    imgs = [(cid, Path(p)) for cid, p in (scene_images_gate or []) if Path(p).exists()]
+    if not imgs:
+        return None, "zozo", 0
+
+    brief = (script or {}).get("thumbnail_brief") or {}
+    req_idx = brief.get("hero_scene_index")
+    if req_idx is not None:
+        try:
+            idx = int(req_idx)
+            if 0 <= idx < len(imgs):
+                return imgs[idx][1], imgs[idx][0], idx
+        except Exception:
+            pass
+
+    # Auto-score scenes by comedic/shock hook intensity (exclamation, surprise words, climax position)
+    best_idx = 0
+    best_score = -1.0
+    shock_words = ("يا لهوي", "قفشت", "اتدلق", "فضيحة", "عاجل", "السر", "كارثة", "خيانة", "مصيبة", "إيه ده", "بص")
+    for idx, sc in enumerate(scenes[: len(imgs)]):
+        vo = str(sc.get("voiceover") or "")
+        score = 0.0
+        if "!" in vo or "؟" in vo:
+            score += 2.0
+        score += sum(1.5 for w in shock_words if w in vo)
+        if idx == 0:
+            score += 1.2  # Opening hook face is naturally high-CTR
+        elif idx == len(imgs) - 2:
+            score += 0.8  # Peak twist before outro
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+    return imgs[best_idx][1], imgs[best_idx][0], best_idx
+
+
+def build_viral_thumbnail_html(
+    hero_uri: str,
+    thumb_text_ar: str,
+    *,
+    is_vertical: bool = True,
+    badge_ar: str = "",
+    accent_hex: str = "#fde047",
+    channel_handle: str = "@ZozoAndCrew",
+) -> str:
+    """AGT-08 (آدم) + AGT-05 (يارا) Viral High-Contrast Thumbnail Layout:
+    Full-bleed real 1:1 cat hero photograph (unobstructed eyes/face!) + razor-sharp 2–4 word Arabic hook."""
+    clean_text = _clean_viral_thumb_words(thumb_text_ar, max_words=4)
+    clean_badge = _clean_viral_thumb_words(badge_ar, max_words=3) if str(badge_ar or "").strip() else ""
+    safe_accent = accent_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(accent_hex or "")) else "#fde047"
+    badge_html = f'<div class="badge">{html_lib.escape(clean_badge)}</div>' if clean_badge else ""
+
+    if is_vertical:
+        return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@800;900&display=swap" rel="stylesheet"/>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{width:1080px;height:1920px;overflow:hidden;position:relative;font-family:'Cairo',sans-serif;background:#070a12}}
+.bg{{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 28%;filter:contrast(1.12) saturate(1.16) brightness(1.03)}}
+.vignette{{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,16,.52) 0%,rgba(5,8,16,0) 24%,rgba(5,8,16,0) 56%,rgba(5,8,16,.88) 84%,rgba(5,8,16,.97) 100%)}}
+.rim{{position:absolute;inset:18px;border-radius:36px;border:5px solid rgba(250,204,21,.45);pointer-events:none}}
+.top{{position:absolute;top:76px;right:56px;left:56px;display:flex;justify-content:space-between;align-items:center}}
+.badge{{background:linear-gradient(135deg,#ef4444,#dc2626);color:#fff;font-size:40px;font-weight:900;padding:12px 30px;border-radius:999px;border:3px solid rgba(255,255,255,.85);box-shadow:0 12px 32px rgba(220,38,38,.55)}}
+.handle{{background:rgba(9,13,24,.78);color:#f8fafc;font-size:30px;font-weight:800;padding:10px 24px;border-radius:999px;border:2px solid rgba(255,255,255,.25);direction:ltr}}
+.bottom{{position:absolute;bottom:145px;right:54px;left:54px;text-align:center}}
+h1{{font-size:112px;line-height:1.12;font-weight:900;color:{safe_accent};-webkit-text-stroke:4px #060911;paint-order:stroke fill;text-shadow:0 12px 34px rgba(0,0,0,.95),0 0 42px rgba(250,204,21,.35);letter-spacing:-0.5px}}
+.sub{{margin-top:24px;display:inline-block;background:rgba(15,23,42,.86);color:#fff;font-size:34px;font-weight:800;padding:10px 30px;border-radius:18px;border:2px solid rgba(250,204,21,.55)}}
+</style></head><body>
+<img class="bg" src="{hero_uri}"/>
+<div class="vignette"></div><div class="rim"></div>
+<div class="top">{badge_html}<div class="handle">{html_lib.escape(channel_handle)}</div></div>
+<div class="bottom"><h1>{html_lib.escape(clean_text)}</h1><div class="sub">عائلة زوزو • كوميديا قطط بالمصري</div></div>
+</body></html>"""
+
+    # 1280x720 Horizontal YouTube Viral Thumbnail (Rule-of-thirds hero cat left + bold Arabic hook right!)
+    return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@800;900&display=swap" rel="stylesheet"/>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{width:1280px;height:720px;overflow:hidden;position:relative;font-family:'Cairo',sans-serif;background:#070a12}}
+.bg-blur{{position:absolute;inset:-24px;width:calc(100% + 48px);height:calc(100% + 48px);object-fit:cover;filter:blur(22px) brightness(.42) saturate(1.2)}}
+.hero-wrap{{position:absolute;left:34px;top:28px;width:540px;height:664px;border-radius:36px;overflow:hidden;border:6px solid {safe_accent};box-shadow:0 24px 72px rgba(0,0,0,.85)}}
+.hero{{width:100%;height:100%;object-fit:cover;object-position:center 22%;filter:contrast(1.12) saturate(1.15)}}
+.shade{{position:absolute;inset:0;background:linear-gradient(90deg,rgba(5,8,16,.05) 0%,rgba(5,8,16,.25) 45%,rgba(5,8,16,.88) 72%,rgba(5,8,16,.96) 100%)}}
+.copy{{position:absolute;right:54px;top:52px;bottom:52px;width:610px;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;text-align:right;gap:24px}}
+.badge{{background:linear-gradient(135deg,#ef4444,#dc2626);color:#fff;font-size:32px;font-weight:900;padding:10px 26px;border-radius:999px;border:3px solid rgba(255,255,255,.85);box-shadow:0 10px 28px rgba(220,38,38,.55)}}
+h1{{font-size:94px;line-height:1.14;font-weight:900;color:{safe_accent};-webkit-text-stroke:4px #060911;paint-order:stroke fill;text-shadow:0 10px 28px rgba(0,0,0,.95)}}
+.brand{{background:rgba(15,23,42,.88);color:#e2e8f0;font-size:28px;font-weight:800;padding:10px 24px;border-radius:16px;border:2px solid rgba(250,204,21,.5);display:inline-flex;align-items:center;gap:10px}}
+</style></head><body>
+<img class="bg-blur" src="{hero_uri}"/>
+<div class="shade"></div>
+<div class="hero-wrap"><img class="hero" src="{hero_uri}"/></div>
+<div class="copy">{badge_html}<h1>{html_lib.escape(clean_text)}</h1><div class="brand"><span>عائلة زوزو</span><span>•</span><span dir="ltr">{html_lib.escape(channel_handle)}</span></div></div>
+</body></html>"""
+
+
+async def render_viral_thumbnails_async(
+    br: Any,
+    hero_image_path: Path | None,
+    thumb_text_ar: str,
+    out_cover_9x16: Path,
+    out_thumb_16x9: Path,
+    *,
+    badge_ar: str = "",
+    accent_hex: str = "#fde047",
+    channel_handle: str = "@ZozoAndCrew",
+) -> dict[str, str]:
+    """Renders BOTH 1080x1920 Shorts/TikTok viral cover and 1280x720 YouTube viral thumbnail using the real episode hero shot."""
+    hero_path = hero_image_path if (hero_image_path and Path(hero_image_path).exists()) else (CHARACTERS_DIR / "zozo.jpg")
+    hero_uri = get_image_data_uri(hero_path)
+
+    # 1) 1080x1920 Vertical Viral Shorts/TikTok Cover
+    pg_v = await br.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)
+    await pg_v.set_content(
+        build_viral_thumbnail_html(hero_uri, thumb_text_ar, is_vertical=True, badge_ar=badge_ar, accent_hex=accent_hex, channel_handle=channel_handle),
+        wait_until="domcontentloaded",
+    )
+    await pg_v.evaluate("document.fonts.ready")
+    await pg_v.screenshot(path=str(out_cover_9x16), type="jpeg", quality=93)
+    await pg_v.close()
+
+    # 2) 1280x720 Horizontal YouTube Viral Thumbnail
+    pg_h = await br.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
+    await pg_h.set_content(
+        build_viral_thumbnail_html(hero_uri, thumb_text_ar, is_vertical=False, badge_ar=badge_ar, accent_hex=accent_hex, channel_handle=channel_handle),
+        wait_until="domcontentloaded",
+    )
+    await pg_h.evaluate("document.fonts.ready")
+    await pg_h.screenshot(path=str(out_thumb_16x9), type="jpeg", quality=93)
+    await pg_h.close()
+
+    return {
+        "viral_cover_9x16": str(out_cover_9x16),
+        "viral_thumb_16x9": str(out_thumb_16x9),
+        "hero_image_used": str(hero_path),
+        "text_rendered_ar": _clean_viral_thumb_words(thumb_text_ar, max_words=4),
+    }
+
+
+def _find_chromium_executable() -> str | None:
+    for cand in ("google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(cand)
+        if found:
+            return found
+    mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    if mac_chrome.exists():
+        return str(mac_chrome)
+    return None
+
+
+def render_viral_thumbnails_sync(
+    hero_image_path: Path | None,
+    thumb_text_ar: str,
+    out_cover_9x16: Path,
+    out_thumb_16x9: Path,
+    *,
+    badge_ar: str = "",
+    accent_hex: str = "#fde047",
+    channel_handle: str = "@ZozoAndCrew",
+) -> dict[str, str]:
+    """Standalone synchronous wrapper for generating viral 9:16 + 16:9 thumbnails outside full video render."""
+    async def _run() -> dict[str, str]:
+        from playwright.async_api import async_playwright
+        chrome = _find_chromium_executable()
+        async with async_playwright() as p:
+            kw: dict[str, Any] = {"headless": True, "args": ["--no-sandbox", "--disable-gpu"]}
+            if chrome:
+                kw["executable_path"] = chrome
+            br = await p.chromium.launch(**kw)
+            try:
+                return await render_viral_thumbnails_async(
+                    br, hero_image_path, thumb_text_ar, out_cover_9x16, out_thumb_16x9,
+                    badge_ar=badge_ar, accent_hex=accent_hex, channel_handle=channel_handle,
+                )
+            finally:
+                await br.close()
+    return asyncio.run(_run())
+
+
 async def render_overlays_and_thumbnail(
     scenes: list[dict[str, Any]],
     chunks_list: list[list[dict[str, Any]]],
@@ -987,12 +1235,15 @@ async def render_overlays_and_thumbnail(
     visual_theme: str = "custom_story_world",
     hud_badge_ar: str | None = None,
     visual_engine: str = "",
+    hero_image_path: Path | None = None,
+    thumb_badge_ar: str = "",
 ) -> tuple[list[list[Path]], Path]:
     from playwright.async_api import async_playwright
     w, h = (1080, 1920) if is_vertical else (1920, 1080)
-    chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    chrome = _find_chromium_executable()
     all_pngs: list[list[Path]] = []
     thumb_path = work / "thumbnail.jpg"
+    cover_9x16_path = work / "viral_cover_9x16.jpg"
     async with async_playwright() as p:
         kw: dict[str, Any] = {"headless": True, "args": ["--no-sandbox", "--disable-gpu"]}
         if chrome:
@@ -1016,19 +1267,16 @@ async def render_overlays_and_thumbnail(
                 sp.append(out)
             all_pngs.append(sp)
 
-        # Render high-CTR 1280x720 YouTube Thumbnail featuring real @ZozoAndCrew family portrait!
-        tpg = await br.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
-        fam_uri = get_image_data_uri(CHARACTERS_DIR / "family_group.jpg")
-        fam_img = f'<img class="fam" src="{fam_uri}"/>' if fam_uri else ""
-        t_html = f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@900&display=swap" rel="stylesheet"/>
-<style>body{{width:1280px;height:720px;margin:0;padding:42px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:36px;background:radial-gradient(circle at 25% 30%,#1e293b,#050810);font-family:'Cairo',sans-serif;color:#fff}}
-.fam{{width:460px;height:460px;border-radius:42px;object-fit:cover;border:6px solid #facc15;box-shadow:0 26px 80px rgba(0,0,0,.75);flex-shrink:0}}
-.txt{{flex:1;text-align:right}}h1{{font-size:86px;line-height:1.22;color:#fde047;text-shadow:0 8px 28px rgba(0,0,0,.95);margin:0}}p{{font-size:34px;margin-top:20px;color:#e2e8f0;font-weight:900}}</style>
-</head><body>{fam_img}<div class="txt"><h1>{html_lib.escape(thumb_text or 'عائلة زوزو! 😱')}</h1><p>عائلة زوزو • @ZozoAndCrew</p></div></body></html>"""
-        await tpg.set_content(t_html, wait_until="domcontentloaded")
-        await tpg.evaluate("document.fonts.ready")
-        await tpg.screenshot(path=str(thumb_path), type="jpeg", quality=92)
+        # AGT-08 (آدم) + AGT-05 (يارا): Render Viral 9:16 Shorts Cover + 16:9 YouTube Thumbnail from REAL episode hero FLUX frame!
+        await render_viral_thumbnails_async(
+            br,
+            hero_image_path,
+            thumb_text,
+            cover_9x16_path,
+            thumb_path,
+            badge_ar=thumb_badge_ar,
+            accent_hex=accent_hex,
+        )
         await br.close()
     return all_pngs, thumb_path
 
@@ -1235,13 +1483,24 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     chosen_xfade = req_trans if req_trans in allowed_xfades else "smoothleft"
     xfade_d = 0.0 if (any(scene_is_anim) or req_trans == "hard_cut") else 0.25
 
-    # 3. Render Safe-Zone overlays + Thumbnail (honoring agents' explicit hud_badge_ar & directing style!)
+    # 3. Render Safe-Zone overlays + Viral Thumbnails (AGT-08 Adam Brief + AGT-05 Yara real 1:1 FLUX hero frame!)
     agent_hud = script.get("hud_badge_ar") if "hud_badge_ar" in script else None
+    thumb_brief = script.get("thumbnail_brief") or episode.get("thumbnail_brief") or {}
+    hero_img_path, hero_cid, hero_scene_idx = select_viral_hero_frame(scenes, scene_images_gate, script)
+    thumb_headline = str(
+        thumb_brief.get("thumbnail_text_ar")
+        or script.get("thumbnail_text_ar")
+        or episode.get("thumbnail_text_ar")
+        or episode.get("title_ar", "")[:24]
+    )
+    thumb_badge = str(thumb_brief.get("badge_ar") or "").strip()
+    thumb_accent = str(thumb_brief.get("accent_hex") or accent_hex or "#fde047")
     overlays, thumb_path = asyncio.run(
         render_overlays_and_thumbnail(
-            scenes, chunks_list, accent_hex, is_vertical,
-            str(script.get("thumbnail_text_ar") or episode.get("title_ar", "")[:24]),
+            scenes, chunks_list, thumb_accent, is_vertical,
+            thumb_headline,
             work, visual_theme=v_theme, hud_badge_ar=agent_hud, visual_engine=visual_engine,
+            hero_image_path=hero_img_path, thumb_badge_ar=thumb_badge,
         )
     )
 
@@ -1321,6 +1580,14 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     paused_file = ep_checkpoint_dir / "paused_job.json"
     if paused_file.exists():
         paused_file.unlink(missing_ok=True)
+    # Export both Viral Covers alongside final MP4 for Telegram delivery, TikTok cover, & archive!
+    out_cover_9x16 = OUT_DIR / f"{final_mp4.stem}_viral_cover_9x16.jpg"
+    out_thumb_16x9 = OUT_DIR / f"{final_mp4.stem}_viral_thumb_16x9.jpg"
+    src_cover_9x16 = work / "viral_cover_9x16.jpg"
+    if src_cover_9x16.exists():
+        shutil.copy2(src_cover_9x16, out_cover_9x16)
+    if thumb_path.exists():
+        shutil.copy2(thumb_path, out_thumb_16x9)
     render_meta = {
         "tts_engines": tts_engines,
         "scene_is_anim": scene_is_anim,
@@ -1330,6 +1597,15 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         "scene_traces": scene_traces,
         "wav_paths": [str(p) for p in wavs],
         "scene_images_gate": [(cid, str(p)) for cid, p in scene_images_gate],
+        "viral_thumbnail": {
+            "hero_scene_index": hero_scene_idx,
+            "hero_character_id": hero_cid,
+            "hero_image_used": str(hero_img_path) if hero_img_path else "",
+            "headline_ar": _clean_viral_thumb_words(thumb_headline, max_words=4),
+            "badge_ar": thumb_badge,
+            "cover_9x16_path": str(out_cover_9x16) if out_cover_9x16.exists() else "",
+            "thumb_16x9_path": str(out_thumb_16x9) if out_thumb_16x9.exists() else "",
+        },
     }
     return final_mp4, thumb_path, actual_total, video_ids, render_meta
 
@@ -1647,17 +1923,25 @@ def upload_to_tiktok_v2(mp4_path: Path, episode: dict[str, Any]) -> dict[str, An
         return {"status": "tiktok_upload_error", "detail": str(e)[:200]}
 
 
-def notify_tarek_telegram(mp4_path: Path, episode: dict[str, Any], dur: float, yt_res: dict[str, Any], tk_res: dict[str, Any]) -> None:
+def notify_tarek_telegram(
+    mp4_path: Path,
+    episode: dict[str, Any],
+    dur: float,
+    yt_res: dict[str, Any],
+    tk_res: dict[str, Any],
+    render_meta: dict[str, Any] | None = None,
+) -> None:
     token = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     chat_id = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_FOUNDER_CHAT_ID") or "").strip()
     if not (token and chat_id):
         return
     yt_line = f"▶️ نزل لايف على يوتيوب: {yt_res['youtube_url']}\n" if yt_res.get("youtube_url") else f"⏳ يوتيوب: {yt_res.get('status')}\n"
+    vt = (render_meta or {}).get("viral_thumbnail") or {}
     caption = (
-        f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الحلقة الجديدة لقناة «عائلة زوزو»!\n\n"
+        f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الشورت الجديد لقناة «عائلة زوزو»!\n\n"
         f"🎬 {episode.get('title_ar')}\n"
-        f"⏱ المدة: {dur:.1f} ثانية • أصوات الشخصيات الثابتة + رؤية يارا البصرية\n"
-        f"💰 فحص هاجر للأرباح: {episode.get('ypp_score', 100)}/100 ({episode.get('ypp_verdict', 'MONETIZATION_SAFE')})\n"
+        f"⏱ المدة: {dur:.1f} ثانية • قطط 1:1 طبيعية + تمثيل Gemini 3.8 + تحريك GPU\n"
+        f"💰 فحص هاجر (YPP): {episode.get('ypp_score', 100)}/100 ({episode.get('ypp_verdict', 'MONETIZATION_SAFE')})\n"
         f"{yt_line}"
         f"🎵 تيك توك: {tk_res.get('status')}"
     )[:1000]
@@ -1665,6 +1949,18 @@ def notify_tarek_telegram(mp4_path: Path, episode: dict[str, Any], dur: float, y
         "curl", "-sS", "-X", "POST", f"https://api.telegram.org/bot{token}/sendVideo",
         "-F", f"chat_id={chat_id}", "-F", f"caption={caption}", "-F", "supports_streaming=true", "-F", f"video=@{mp4_path}",
     ], check=False)
+    cover_p = Path(str(vt.get("cover_9x16_path") or vt.get("thumb_16x9_path") or ""))
+    if cover_p.exists() and cover_p.is_file():
+        seo_tags = " ".join(((episode.get("seo") or {}).get("youtube_hashtags") or [])[:5])
+        thumb_cap = (
+            f"🖼️ غلاف الـ Viral Thumbnail (تصميم آدم AGT-08 + يارا AGT-05)\n"
+            f"✍️ النص: «{vt.get('headline_ar') or ''}» (من المشهد #{int(vt.get('hero_scene_index', 0)) + 1})\n"
+            f"🏷️ {seo_tags}"
+        )[:900]
+        subprocess.run([
+            "curl", "-sS", "-X", "POST", f"https://api.telegram.org/bot{token}/sendPhoto",
+            "-F", f"chat_id={chat_id}", "-F", f"caption={thumb_cap}", "-F", f"photo=@{cover_p}",
+        ], check=False)
 
 
 def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2167,7 +2463,7 @@ def main() -> int:
         except Exception as e:
             print(f"[WARN] Could not sync receipt to D1: {e}")
 
-    notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res)
+    notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
     (OUT_DIR / "manifest.json").write_text(json.dumps({
         "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "episode_id": episode.get("id"), "channel_id": channel_id, "duration_sec": dur,

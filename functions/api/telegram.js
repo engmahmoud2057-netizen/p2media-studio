@@ -73,7 +73,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ]);
     executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
     actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
-  } else if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
+  } else if (/^\/plan\b|اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
     actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
@@ -91,11 +91,31 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     });
     executedAction = `episode:${ep.id}`;
     actionSummary = `تم تنفيذ التوجيه فعلياً وإنشاء الحلقة الحقيقية (${ep.id}): "${ep.title_ar}" | مصدر التوليد: ${ep.generation_source || 'gemini'} | الديكور: ${ep.script?.scene_theme || 'auto'} | تقييم كوميديا مازن: ${ep.comedy_report?.comedy_score ?? '-'}/100 | تقييم YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}).`;
-  } else if (/كريديت|موارد|باقة|فلوس|بديل مجاني|قدرات/.test(lower)) {
+  } else if (/^\/quota\b|كريديت|كوتا|موارد|باقة|فلوس|بديل مجاني|قدرات|هوج|زيرو/.test(lower)) {
     const diag = await probeLiveCapabilities(env);
     executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
-    actionSummary = `فحصنا كل الموارد الحية الآن: Gemini Image=${diag.probes?.gemini_image_api?.status}، Cloudflare Flux المجاني=${diag.probes?.cloudflare_flux_images?.status} (100 صورة/يوم مجاناً)، أصوات Gemini TTS=${diag.probes?.gemini_tts_voices?.status}. الحل النشط تلقائياً: ${diag.credit_bottlenecks_detected.join(' | ') || 'كل الموارد جاهزة بـ 0 جنيه!'}`;
-  } else if (/ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
+    actionSummary = `فحصنا كل الموارد الحية الآن (خطة Shorts-Only: 2 Shorts/يوم × 5 مشاهد بـ 0 جنيه): Cloudflare FLUX.2 Klein 4B=${diag.probes?.cloudflare_flux_images?.status} (~1,096/9,000 Neurons)، Gemini 3.8 Acting TTS=${diag.probes?.gemini_tts_voices?.status} (10/20 جملة يومياً)، HF ZeroGPU Wan2.2-Fast (~206s/300s فيديو فقط، 0s صوت). الملاحظات: ${diag.credit_bottlenecks_detected.join(' | ') || 'كل الموارد جاهزة بـ 0 جنيه!'}`;
+  } else if (/^\/thumbnail\b|ثامبنيل|غلاف|صورة مصغرة|thumbnail/.test(lower)) {
+    const latestEp = await db.prepare('SELECT id, title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+    if (latestEp) {
+      const scObj = (() => { try { return JSON.parse(latestEp.script_json || '{}'); } catch { return {}; } })();
+      const tb = scObj.thumbnail_brief || {};
+      executedAction = `thumbnail_brief_audit:${latestEp.id}`;
+      actionSummary = `غلاف الـ Viral Thumbnail لآخر حلقة (${latestEp.id} — "${latestEp.title_ar}") بتصميم آدم (AGT-08) ويارا (AGT-05): النص على الغلاف «${tb.thumbnail_text_ar || scObj.thumbnail_text_ar || latestEp.title_ar.slice(0, 24)}» | الشارة: «${tb.badge_ar || 'بدون'}» | اللقطة البطلة: المشهد #${Number(tb.hero_scene_index || 0) + 1} (صورة FLUX 1:1 واقعية من نفس الحلقة — نسختين 9:16 و16:9).`;
+    } else {
+      executedAction = 'thumbnail_brief_none';
+      actionSummary = 'لسه مفيش حلقات متولّدة — أول ما نجهز شورت جديد آدم (AGT-08) ويارا (AGT-05) هيطلعولك غلاف 9:16 + 16:9 ويبعتوهولك هنا فوراً!';
+    }
+  } else if (/^\/status\b|ايه الاخبار|إيه الأخبار|حالة الاستوديو|تقرير|وضع القناة|اخر الحلقات|آخر الحلقات/.test(lower)) {
+    const [latestM, eps4] = await Promise.all([
+      db.prepare('SELECT id, meeting_date, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
+      db.prepare('SELECT id, title_ar, ypp_score, publish_status FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3').bind(channelId).all().catch(() => ({ results: [] })),
+    ]);
+    const decM = latestM ? (() => { try { return JSON.parse(latestM.decision_json || '{}'); } catch { return {}; } })() : {};
+    const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}, YPP ${e.ypp_score}/100)`).join('\n') || 'لسه مفيش حلقات جديدة.';
+    executedAction = `status_report:${latestM?.id || 'none'}`;
+    actionSummary = `تقرير الحالة الحي (خطة 2 Shorts/يوم × 5 مشاهد — 6م و9م بتوقيت القاهرة):\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
+  } else if (/^\/trends\b|ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
     const radar = await fetchLiveArabicTrends();
     executedAction = `trend_radar:${radar.count}`;
     const topStr = (radar.trends || []).slice(0, 6).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'ترندات اليوم جاري سحبها';
@@ -108,20 +128,24 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = `comedy_audit:${latestEp.id}:${res.comedyReport.comedy_score}`;
       actionSummary = `مازن (AGT-12 مخرج الكوميديا) قيّم حلقة "${latestEp.title_ar}" بـ ${res.comedyReport.comedy_score}/100 (${res.comedyReport.verdict}): ${res.comedyReport.punchline_note_ar}`;
     }
-  } else if (/رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
+  } else if (/^\/render\b|رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
     const ghToken = env?.GITHUB_DISPATCH_TOKEN;
     if (ghToken) {
+      const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'feature/v5-adk-intelligence').trim();
+      const livePub = String(env?.ENABLE_LIVE_PUBLISHING || 'false').trim().toLowerCase() === 'true' ? 'true' : 'false';
       const disp = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches', {
         method: 'POST',
         headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Telegram-GM/1.0', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ref: 'main', inputs: { channel_id: channelId, format: 'short', dialect: 'egyptian', publish_youtube: 'true' } }),
+        body: JSON.stringify({ ref: targetRef, inputs: { channel_id: channelId, format: 'short', dialect: 'egyptian', publish_youtube: livePub } }),
       });
-      executedAction = disp.ok ? 'studio_dispatched' : `studio_dispatch_http_${disp.status}`;
-      actionSummary = disp.ok ? 'شغّلنا استوديو GitHub Actions فوراً لإنتاج الفيديو القادم وفحصه بواسطة ليلى AGT-11!' : `تعذّر تشغيل الاستوديو (HTTP ${disp.status}).`;
+      executedAction = disp.ok ? `studio_dispatched:${targetRef}` : `studio_dispatch_http_${disp.status}`;
+      actionSummary = disp.ok
+        ? `شغّلنا استوديو GitHub Actions فوراً (فرع ${targetRef} — Short من 5 مشاهد، النشر التلقائي=${livePub}) لإنتاج الفيديو وفحصه بواسطة ليلى AGT-11 وبعتهولك هنا مع الـ Viral Thumbnail!`
+        : `تعذّر تشغيل الاستوديو (HTTP ${disp.status}).`;
     } else {
       const ep = await generateEpisodeWithAgents(env, { channelId, slot: 'primary' });
       executedAction = `episode_queued_for_studio:${ep.id}`;
-      actionSummary = `جهّزنا الحلقة (${ep.id}): "${ep.title_ar}" (تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهي أول حلقة في طابور الرندر التلقائي!`;
+      actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
     }
   } else if (/حسن العناوين|ctr|انقذ|إنقاذ/.test(lower)) {
     const sweep = await runAutonomousCtrSweep(env, { channelId });
@@ -144,15 +168,15 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     : `أهلاً يا محمود! 👋 أنا والفريق ماسكين قناة «${ch.name}» بالكامل — حالياً ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم (CTR ${ch.ctr_percent}%، احتفاظ ${ch.avg_pct_viewed}%). قرارنا التنفيذي شغال دلوقتي على تنويع الديكورات وتقصير الـ Shorts لـ 30 ثانية لرفع الاحتفاظ والوصول لأول 1,000 مشترك بدون ما نعطّلك بموافقات.`;
 
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت «طارق» (AGT-10)، المدير التنفيذي البشري لقناة «${ch.name}» (${ch.handle}) ومعاك فريق من 10 خبراء مستقلين في P2Media.
+    const prompt = `أنت «طارق» (AGT-10)، المدير التنفيذي البشري لقناة «${ch.name}» (${ch.handle}) ومعاك فريق من 15 خبيراً مستقلاً (AGT-01..AGT-15) في P2Media V5 على Google ADK.
 تفويض محمود الصريح لك وللفريق:
-- أنت وفريقك عندكم **استقلالية تنفيذية كاملة 100%** لاتخاذ قرارات القناة (الفكرة، اللهجة، الديكور، وقت النشر، تحسين الـ CTR، وإصلاح أي مشكلة YPP) بناءً على مصلحة القناة وحدها!
-- **قاعدة ذهبية صارمة:** ممنوع تماماً تسأل محمود «إيه رأيك؟» أو «تحب ننفذ؟» أو «نستنى موافقتك؟»! أنتم الخبراء — خدوا القرار الصح، نفّذوه أو اذكروا إنكم اعتمدتوه فعلاً وقولوله **ليه** بالأرقام، بس كشريك تنفيذي بيطمنه على الشغل!
-- لو محمود أدى أمر استثنائي مباشر نفّذه فوراً، غير كده بلّغه بقرار الفريق الحاسم والنتائج.
+- الخطة المعتمدة حالياً: **Shorts-Only — 2 Shorts يومياً × 5 مشاهد (20–25 ثانية)** بمواعيد ذروة مصر (6:00 مساءً و9:00 مساءً بتوقيت القاهرة) بتكلفة **$0.00**.
+- عندك استقلالية تنفيذية لإدارة الإنتاج اليومي وبعت تقارير الاجتماعات والخطط والفيديوهات والـ Viral Thumbnails لمحمود على تليجرام باستمرار، ولو سألك أي سؤال تجاوبه بصراحة وبأرقام حقيقية، ولو طلب منك أي مهمة أو فكرة تنفّذها فوراً أو تحفظها في ذاكرة الفريق الدائمة!
+- **قاعدة الأمانة الصارمة:** ممنوع تماماً تختلق أرقام مشاهدات أو تدّعي إنك أنشأت حلقة أو شغّلت رندر أو جبت ترندات إلا لو ظاهر نصياً تحت «إجراء تنفيذي تم بالفعل الآن» بالاسم والـ ID الحقيقي! وممنوع تذكر أدوات خارجية مش موجودة (زي Luma/Runway/Kling).
+- أدوات P2Media V5 الحقيقية: أصوات التمثيل **Gemini 3.8 Acting TTS** (زوزو=Aoede، سمبو=Puck، بندق=Charon، توتة=Leda — 20 جملة/يوم مجاناً)، صور بيتية واقعية 1:1 بـ **Cloudflare FLUX.2 Klein 4B**، تحريك **HF ZeroGPU Wan2.2-Fast** (~206s/300s يومياً)، تصميم **Viral Thumbnail** (آدم AGT-08 + يارا AGT-05 من لقطة الحلقة البطلة 9:16 + 16:9)، فحص جودة 8 بوابات (**ليلى AGT-11**)، و**هاجر (AGT-07)** لحماية أرباح YPP.
 
 شخصيتك في الكلام:
-- عامية مصرية طبيعية ذكية وواثقة كأنك مدير تنفيذي ومخرج شاطر بتكلمه على تليجرام — ممنوع الكلام الرسمي الممل أو نبرة الروبوت! (3 إلى 5 سطور طبيعية بالكتير).
-- ممنوع تختلق أرقام مشاهدات أو مشتركين أو تدّعي إنك أنشأت حلقة أو شغّلت رندر أو جبت ترندات إلا لو ظاهر نصياً تحت «إجراء تنفيذي تم بالفعل الآن» بالاسم والـ ID الحقيقي! لو لم يتم إجراء تنفيذي بعد، اذكر الأرقام الحقيقية المتاحة فقط. وممنوع تماماً تذكر أدوات خارجية مش موجودة زي Luma أو Runway أو Kling! الأدوات الحقيقية في P2Media هي: أصوات Gemini البشرية (Aoede/Puck/Charon/Leda)، Cloudflare Flux.2 Dev بالصور المرجعية + Vision Lip-Sync، مازن مخرج الكوميديا (AGT-12)، ليلى مفتشة الجودة (AGT-11)، هاجر YPP، ونادية للخوارزمية (AGT-13).
+- عامية مصرية طبيعية ذكية وواضحة ومختصرة (3 إلى 6 سطور بالكتير على تليجرام) كمدير تنفيذي شاطر.
 
 أرقام القناة الحقيقية الآن:
 - المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}

@@ -144,13 +144,13 @@ export async function onRequestPost({ request, env }) {
     || (sceneTheme ? `Cinematic setting matching '${sceneTheme.replace(/_/g, ' ')}'` : 'Expressive cinematic Egyptian story scene');
 
   const unifiedPrompt = [
-    `Generate ONE brand-new integrated full-bleed photorealistic 35mm DSLR ${isVertical ? 'vertical 9:16' : 'widescreen 16:9'} cinema photograph`,
-    `using the reference input(s) STRICTLY for character facial/fur identity conditioning (IGNORE any studio/desk/microphone background in the reference photos!): ${charManifestDesc}.`,
-    `Strictly preserve exact fur colors, markings, whiskers, ear shape, nose and eye color from the reference image(s).`,
-    `AGT-15 Director Shot Specification (MUST render this exact new location, action, wardrobe/props, pose, expression & camera angle): ${creativeDirection}.`,
-    `Unified perspective, natural shadows and matching ambient scene lighting on fur (ZERO static studio desk unless explicitly requested, ZERO cut-and-paste look, ZERO black bars).`,
-    `Clear unobstructed cat face(s) ready for animation: BOTH EYES OPEN, MOUTH RELAXED CLOSED for downstream lip-sync, clean space at lower 22% for Arabic subtitles.`,
-    `STRICTLY NO GLASSES, NO SUNGLASSES, NO EXTRA RANDOM CATS, NO TEXT, NO LOGOS, NO WATERMARKS.`,
+    `Raw unedited candid real-life iPhone home photograph (${isVertical ? 'vertical 9:16' : 'widescreen 16:9'}) of the EXACT SAME real domestic house cat shown in input_image_0`,
+    `(${charManifestDesc}).`,
+    `STRICT 1:1 IDENTITY & NATURAL ANATOMY LOCK: copy the exact face shape, fur patch geometry, nose color/freckles, ear shape, whiskers, and natural eye color directly from input_image_0 (ignore any neighboring cat ears at the edges of the reference crop).`,
+    `Natural ordinary real pet posture (sitting, lying, or standing on all four paws like a real house cat — NEVER standing upright like a human, NEVER anthropomorphic eyebrows or human smirk, NEVER holding spoons/food/objects in paws, NEVER wearing clothes/hats/glasses).`,
+    `Ordinary realistic Cairo home ambient light, authentic imperfect natural fur texture, zero CGI gloss, zero overly dramatic movie lighting, zero cartoon/3D look.`,
+    `Scene setting & natural feline moment (AGT-15 Director): ${creativeDirection}.`,
+    `Clear unobstructed natural cat face with both eyes open, relaxed natural closed mouth, clean lower 22% space for Arabic subtitles. NO TEXT, NO LOGOS, NO WATERMARKS, NO EXTRA RANDOM CATS.`,
   ].join(' ');
   const promptTrimmed = unifiedPrompt.slice(0, 1900);
   const promptDigestBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(promptTrimmed));

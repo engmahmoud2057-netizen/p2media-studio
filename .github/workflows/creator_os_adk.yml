@@ -1,0 +1,85 @@
+name: P2Media V5 — Google ADK Intelligence, Autonomous QA & Cloud GPU Runner ($0)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode (shadow | acceptance_suite)'
+        required: true
+        default: 'shadow'
+        type: choice
+        options:
+          - shadow
+          - acceptance_suite
+  push:
+    branches:
+      - feature/v5-adk-intelligence
+
+permissions:
+  contents: read
+
+jobs:
+  adk_intelligence_cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ENABLE_ADK_INTELLIGENCE: 'true'
+      ENABLE_ADK_SHADOW_MODE: 'true'
+      ENABLE_DYNAMIC_DELEGATION: 'true'
+      ENABLE_AGENT_EVALUATION: 'true'
+      ENABLE_AUTONOMOUS_CREATIVE_SELECTION: 'true'
+      ENABLE_ORGANIZATIONAL_LEARNING: 'true'
+      ENABLE_LIVE_PUBLISHING: 'false'
+      ALLOW_VOICE_FALLBACK: '0'
+      KAGGLE_WAN22_KERNEL_SLUG: 'p2media-wan22-worker'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Pinned Google ADK 2.16.0, Kaggle CLI & Studio Dependencies (CPU-Only)
+        run: |
+          python -m pip install --upgrade pip --quiet
+          pip install --quiet -r requirements-adk.txt kaggle==2.2.5 six==1.17.0
+
+      - name: Run Existing V4 + V5 Cloudflare Endpoint Tests (Node)
+        run: |
+          node --test tests/*.test.mjs
+
+      - name: Run P2Media V5 ADK Unit (7), Adversarial (30), Counterfactual (8), Ablation & 3-Way Benchmark Suite
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          python tests/adk/test_adk_suite.py
+
+      - name: Run ADK Shadow Mode Probe (Zero Publishing, Zero Paid Spend)
+        if: inputs.mode == 'shadow' || github.event_name == 'push'
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          python intelligence/runner.py --mode shadow --out studio/out/adk_shadow_report.json
+
+      - name: Upload ADK Evaluation & Shadow Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2media-v5-adk-reports-${{ github.run_number }}
+          path: |
+            studio/out/adk_shadow_report.json
+            docs/v5/metrics_*.json
+          if-no-files-found: ignore
