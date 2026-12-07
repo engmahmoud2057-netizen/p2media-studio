@@ -144,6 +144,7 @@ jobs:
           SHORTS_STRATEGY_MODE: 'shorts_only_2_per_day'
           DAILY_SHORTS_TARGET: '2'
           TARGET_SCENES_PER_SHORT: '5'
+          SHORTS_ALL_SCENES_CLOUD_GPU: '1'
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
           TTS_ENGINE: 'gemini'

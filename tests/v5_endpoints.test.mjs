@@ -4,7 +4,11 @@ import assert from 'node:assert/strict';
 import { onRequestPost as ttsPost } from '../functions/api/tts.js';
 import { onRequestPost as visionQaPost } from '../functions/api/vision-qa.js';
 import { onRequestGet as adkStatusGet } from '../functions/api/adk-status.js';
-import { onRequestPost as telegramPost } from '../functions/api/telegram.js';
+import {
+  buildGroundedTelegramSystemPrompt,
+  onRequestPost as telegramPost,
+  TELEGRAM_TREND_QUERY_REGEX,
+} from '../functions/api/telegram.js';
 import { enforceShortsOnly2PerDayPolicy, SHORTS_ONLY_POLICY } from '../functions/api/meeting.js';
 
 test('V5 /api/tts strictly rejects unauthorized bridge callers (401)', async () => {
@@ -100,4 +104,23 @@ test('V5 /api/telegram enforces webhook secret token and rejects unauthorized br
     env: { STUDIO_BRIDGE_KEY: 'secret-key-test' },
   });
   assert.equal(unauthRes.status, 401);
+});
+
+test('V5 Telegram anti-hallucination guard matches تراندات spelling and enforces 9:16 + EXECUTED_TOOL_PROOF', () => {
+  assert.equal(TELEGRAM_TREND_QUERY_REGEX.test('قولي تراندات الحاليه في مصر'), true);
+  assert.equal(TELEGRAM_TREND_QUERY_REGEX.test('/trends'), true);
+  assert.equal(TELEGRAM_TREND_QUERY_REGEX.test('إيه التريند اليوم'), true);
+  const prompt = buildGroundedTelegramSystemPrompt({
+    ch: { name: 'عائلة زوزو', handle: '@ZozoAndCrew', subscribers: 24, views_28d: 3100, watch_hours_28d: 18, ctr_percent: 4.2, avg_pct_viewed: 68, ypp_status: 'growing' },
+    charsList: 'زوزو (Aoede)، سمبو (Puck)، بندق (Charon)، توتة (Leda)',
+    agentMemory: { formatted_ar: '' },
+    epsList: 'لا يوجد',
+    latestMtg: null,
+    executedAction: '',
+    actionSummary: '',
+    userText: 'اخبار القناة ايه',
+  });
+  assert.match(prompt, /9:16/);
+  assert.match(prompt, /EXECUTED_TOOL_PROOF: NONE/);
+  assert.match(prompt, /ممنوع تماماً اختلاق أي أرقام/);
 });

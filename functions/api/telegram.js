@@ -16,6 +16,48 @@ import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
 import { probeLiveCapabilities } from './resources.js';
 
+export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
+
+export function buildGroundedTelegramSystemPrompt({ ch, charsList, agentMemory, epsList, latestMtg, executedAction, actionSummary, userText }) {
+  const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
+  const latestPlanSummary = latestMtgObj
+    ? `ID=${latestMtg.id} | الشورت 1: «${latestMtgObj.today_primary_slot?.topic_ar || 'غير محدد'}» | الشورت 2: «${latestMtgObj.today_secondary_slot?.topic_ar || 'غير محدد'}»`
+    : 'لا يوجد اجتماع مسجّل بعد';
+
+  return `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في P2Media V5.
+
+=== قواعد صارمة غير قابلة للكسر (Anti-Hallucination & Zero-Roleplay Lock) ===
+1. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
+   - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200–1,500 مشاهد" من دماغك!
+   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً تحت «البيانات الحقيقية من الداتابيز والأدوات»؛ أي رقم غير موجود قول صراحةً «غير متاح حالياً».
+2. **ممنوع تماماً اختلاق ترندات:**
+   - انقل فقط الترندات الحقيقية اللي راجعة من Google Trends تحت «EXECUTED_TOOL_PROOF» حرفياً كما هي (مع مصدرها).
+   - لو «EXECUTED_TOOL_PROOF» مش فيه نتيجة ترندات، قول صراحةً «لم يتم سحب ترندات حية في هذا الرد — ابعت /trends عشان أسحبلك ترندات مصر الحية من Google Trends الآن».
+3. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (ممنوع الـ Roleplay):**
+   - لو «EXECUTED_TOOL_PROOF = NONE»: ممنوع تماماً تقول «الفريق بدأ التحضير/التنفيذ فوراً» أو «شغّلنا الرندر» أو «جهّزنا الحلقة»! قول بوضوح إن ده رد/معلومة بس وما فيش Task اتبعتت للـ Queue في الرسالة دي.
+   - لو «EXECUTED_TOOL_PROOF» فيه إجراء حقيقي اتنفّذ فعلاً، اطبع الـ ID أو النتيجة الحقيقية بتاعته بالظبط في ردّك.
+4. **ثوابت تقنية مقفولة في الكود (ممنوع تحريفها):**
+   - مقاس فيديو وصور الـ Shorts: **طولي 9:16** (توليد FLUX.2 Klein 4B بمقاس 576×1024 -> رندر نهائي 1080×1920). الصور المرجعية لتطابق شكل القطط الحقيقي، وليست مقاساً مربعاً 1:1!
+   - مدة الشورت الواحد: **20–25 ثانية** (5 مشاهد).
+   - وقت رندر التحريك على HF ZeroGPU (Wan2.2-Fast): **~103 ثانية للشورت الواحد** (~206 ثانية للشورتين معاً من أصل 300 ثانية يومياً — ده وقت معالجة السيرفر، مش مدة الفيديو!).
+   - الشخصيات الـ 4 المقفولة في القناة فقط: ${charsList} (ممنوع اختراع أي شخصية خامسة!).
+   - أصوات التمثيل الحقيقية في الكود: gemini-3.8-flash-tts + gemini-3.8-flash-lite-tts (20 جملة/يوم مجاناً).
+   - تكلفة التشغيل: $0.00.
+
+=== البيانات الحقيقية من الداتابيز والأدوات الآن ===
+- المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}
+- CTR المسجّل: ${ch.ctr_percent}% | متوسط الاحتفاظ المسجّل: ${ch.avg_pct_viewed}% | حالة YPP: ${ch.ypp_status}
+- آخر اجتماع مسجّل في D1: ${latestPlanSummary}
+- أحدث حلقات في D1:
+${epsList}
+- ذاكرة التوجيهات الدائمة:
+${agentMemory.formatted_ar || 'لا توجد توجيهات إضافية.'}
+- EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE (لم يتم استدعاء أي أداة تنفيذية أو إرسال Task للـ Queue في هذه الرسالة)'}
+
+الأسلوب: عامية مصرية واضحة ومباشرة ومختصرة (4 إلى 7 سطور بالكتير، بدون جداول وهمية أو مبالغة).
+جاوب على رسالة محمود («${userText}») بأمانة تقنية 100% بناءً على البيانات الحقيقية أعلاه فقط.`;
+}
+
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
   if (!token || !chatId) return { ok: false, reason: 'telegram_not_configured' };
@@ -115,11 +157,16 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}, YPP ${e.ypp_score}/100)`).join('\n') || 'لسه مفيش حلقات جديدة.';
     executedAction = `status_report:${latestM?.id || 'none'}`;
     actionSummary = `تقرير الحالة الحي (خطة 2 Shorts/يوم × 5 مشاهد — 6م و9م بتوقيت القاهرة):\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
-  } else if (/^\/trends\b|ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
+  } else if (TELEGRAM_TREND_QUERY_REGEX.test(lower)) {
     const radar = await fetchLiveArabicTrends();
-    executedAction = `trend_radar:${radar.count}`;
-    const topStr = (radar.trends || []).slice(0, 6).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'ترندات اليوم جاري سحبها';
-    actionSummary = `مروان (AGT-02 رادار الترندات) لقط ${radar.count} ترند حي الآن في مصر والسعودية: ${topStr}`;
+    executedAction = `trend_radar_live:${radar.count}`;
+    if (radar.count > 0) {
+      const egTrends = (radar.trends || []).filter((t) => t.geo === 'EG').slice(0, 6).map((t) => `• ${t.topic}`).join('\n');
+      const saTrends = (radar.trends || []).filter((t) => t.geo === 'SA').slice(0, 4).map((t) => `• ${t.topic}`).join('\n');
+      actionSummary = `نتائج Google Trends RSS الحية الآن (المصدر: trends.google.com/trending/rss — إجمالي ${radar.count} ترند حقيقي):\n🇪🇬 ترندات مصر الآن:\n${egTrends || '• غير متاح حالياً'}\n🇸🇦 ترندات السعودية الآن:\n${saTrends || '• غير متاح حالياً'}`;
+    } else {
+      actionSummary = 'UNAVAILABLE: فشل سحب ترندات Google Trends RSS الآن (count=0) — ممنوع اختلاق أي ترند بديل.';
+    }
   } else if (/كوميديا|يضحك|قيم الضحك|مازن/.test(lower)) {
     const latestEp = await db.prepare('SELECT * FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
     if (latestEp) {
@@ -164,34 +211,30 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const charsList = (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ');
 
   let reply = actionSummary
-    ? `تمام يا محمود، خلاص اعتمدنا ونفّذنا فوراً! 👌 ${actionSummary} — الفريق مكمل رندر ونشر أوتوماتيك حسب مصلحة القناة.`
-    : `أهلاً يا محمود! 👋 أنا والفريق ماسكين قناة «${ch.name}» بالكامل — حالياً ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم (CTR ${ch.ctr_percent}%، احتفاظ ${ch.avg_pct_viewed}%). قرارنا التنفيذي شغال دلوقتي على تنويع الديكورات وتقصير الـ Shorts لـ 30 ثانية لرفع الاحتفاظ والوصول لأول 1,000 مشترك بدون ما نعطّلك بموافقات.`;
+    ? `✅ نتيجة التنفيذ الحقيقية (${executedAction}):\n${actionSummary}`
+    : `أهلاً يا محمود! 👋 أنا طارق (AGT-10). أرقام «${ch.name}» المسجّلة حالياً: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | CTR ${ch.ctr_percent}% | احتفاظ ${ch.avg_pct_viewed}%.\n(ملاحظة: لم يتم إرسال أي مهمة تنفيذية في هذا الرد — ابعت /trends أو /status أو /plan أو /quota أو /render لتنفيذ أداة حقيقية).`;
 
-  if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت «طارق» (AGT-10)، المدير التنفيذي البشري لقناة «${ch.name}» (${ch.handle}) ومعاك فريق من 15 خبيراً مستقلاً (AGT-01..AGT-15) في P2Media V5 على Google ADK.
-تفويض محمود الصريح لك وللفريق:
-- الخطة المعتمدة حالياً: **Shorts-Only — 2 Shorts يومياً × 5 مشاهد (20–25 ثانية)** بمواعيد ذروة مصر (6:00 مساءً و9:00 مساءً بتوقيت القاهرة) بتكلفة **$0.00**.
-- عندك استقلالية تنفيذية لإدارة الإنتاج اليومي وبعت تقارير الاجتماعات والخطط والفيديوهات والـ Viral Thumbnails لمحمود على تليجرام باستمرار، ولو سألك أي سؤال تجاوبه بصراحة وبأرقام حقيقية، ولو طلب منك أي مهمة أو فكرة تنفّذها فوراً أو تحفظها في ذاكرة الفريق الدائمة!
-- **قاعدة الأمانة الصارمة:** ممنوع تماماً تختلق أرقام مشاهدات أو تدّعي إنك أنشأت حلقة أو شغّلت رندر أو جبت ترندات إلا لو ظاهر نصياً تحت «إجراء تنفيذي تم بالفعل الآن» بالاسم والـ ID الحقيقي! وممنوع تذكر أدوات خارجية مش موجودة (زي Luma/Runway/Kling).
-- أدوات P2Media V5 الحقيقية: أصوات التمثيل **Gemini 3.8 Acting TTS** (زوزو=Aoede، سمبو=Puck، بندق=Charon، توتة=Leda — 20 جملة/يوم مجاناً)، صور بيتية واقعية 1:1 بـ **Cloudflare FLUX.2 Klein 4B**، تحريك **HF ZeroGPU Wan2.2-Fast** (~206s/300s يومياً)، تصميم **Viral Thumbnail** (آدم AGT-08 + يارا AGT-05 من لقطة الحلقة البطلة 9:16 + 16:9)، فحص جودة 8 بوابات (**ليلى AGT-11**)، و**هاجر (AGT-07)** لحماية أرباح YPP.
+  // For pure live-data lookup commands (/trends, /quota, /status, /thumbnail), return grounded verified output directly without LLM embellishment/hallucination!
+  const isPureGroundedToolReply =
+    executedAction.startsWith('trend_radar_live:')
+    || executedAction.startsWith('resource_probe:')
+    || executedAction.startsWith('status_report:')
+    || executedAction.startsWith('thumbnail_brief_');
 
-شخصيتك في الكلام:
-- عامية مصرية طبيعية ذكية وواضحة ومختصرة (3 إلى 6 سطور بالكتير على تليجرام) كمدير تنفيذي شاطر.
-
-أرقام القناة الحقيقية الآن:
-- المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}
-- CTR الفيديوهات الطويلة: ${ch.ctr_percent}% | متوسط الاحتفاظ للـ Shorts: ${ch.avg_pct_viewed}% | حالة الربح YPP: ${ch.ypp_status}
-- الشخصيات الثابتة وأصواتها المرجعية: ${charsList}
-- ذاكرة الفريق الدائمة (Persistent Memory):\n${agentMemory.formatted_ar || 'مفيش ذكريات إضافية بعد.'}
-- أحدث حلقات في الاستوديو:\n${epsList}
-- آخر قرار تنفيذي للفريق: ${latestMtg ? JSON.parse(latestMtg.decision_json || '{}').meeting_summary_ar : 'جاري جدولة اجتماع الصبح'}
-${actionSummary ? `- إجراء تنفيذي تم بالفعل الآن: ${actionSummary}` : ''}
-
-آخر المحادثة بينكم:
-${chatContext}
-
-ردّ على رسالة محمود الأخيرة («${userText}») كمدير تنفيذي خبير واثق بيطمنه على القرار اللي اتاخد لصالح القناة بدون طلب موافقات.`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 2048, temperature: 0.68 });
+  if (isPureGroundedToolReply && actionSummary) {
+    reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}`;
+  } else if (env?.GEMINI_API_KEY) {
+    const prompt = buildGroundedTelegramSystemPrompt({
+      ch,
+      charsList,
+      agentMemory,
+      epsList,
+      latestMtg,
+      executedAction,
+      actionSummary,
+      userText,
+    });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.22 });
     if (g?.text) reply = g.text;
   }
 

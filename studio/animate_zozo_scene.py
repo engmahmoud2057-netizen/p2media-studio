@@ -1567,9 +1567,18 @@ def render_animated_zozo_scene(
         meta_out["tier_c_status"] = get_tier_c_status() if HAS_P2MOTION_V2 else {"tier_c_enabled": False}
 
     if puppet is not None:
-        # P2Motion V3 Cloud GPU Acceleration (Modal Wan2.2 / HF ZeroGPU) — STRICT FAIL-CLOSED $0 GUARD!
-        # Only invoked for complex scenes routed by AGT-15 to cloud_gpu_wan22_i2v; fails closed to CPU P2Motion V3!
-        if str(dp.get("motion_provider") or "") == "cloud_gpu_wan22_i2v" and not is_podcast_locked:
+        # P2Motion V3 Cloud GPU Acceleration (HF ZeroGPU Wan2.2-Fast -> Kaggle T4 -> Modal) — STRICT FAIL-CLOSED $0 GUARD!
+        # Under Shorts-Only (2 Shorts/day x 5 scenes), route ALL dynamic Short scenes to Cloud GPU when HF_TOKEN/KAGGLE_API_TOKEN is set;
+        # automatically fails closed to CPU P2Motion V3 if free GPU quota is exhausted.
+        prefer_all_dynamic_gpu = (
+            os.environ.get("SHORTS_ALL_SCENES_CLOUD_GPU", "1").strip() == "1"
+            and bool(os.environ.get("HF_TOKEN", "").strip() or os.environ.get("KAGGLE_API_TOKEN", "").strip())
+        )
+        use_cloud_gpu = (not is_podcast_locked) and (
+            str(dp.get("motion_provider") or "") == "cloud_gpu_wan22_i2v"
+            or prefer_all_dynamic_gpu
+        )
+        if use_cloud_gpu:
             try:
                 from cloud_gpu_client import generate_cloud_gpu_clip
                 gpu_mp4 = out_mp4.with_suffix(".gpu_raw.mp4")

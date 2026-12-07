@@ -777,8 +777,8 @@ export async function fetchLiveArabicTrends() {
   await Promise.all(feeds.map(async (f) => {
     try {
       const r = await fetch(f.url, {
-        headers: { 'User-Agent': 'P2Media-TrendRadar/1.0' },
-        signal: AbortSignal.timeout(4500),
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; P2Media-TrendRadar/1.0)' },
+        signal: AbortSignal.timeout(6000),
       });
       if (!r.ok) return;
       const xml = await r.text();
