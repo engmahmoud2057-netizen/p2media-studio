@@ -590,7 +590,7 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
   return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
@@ -603,21 +603,23 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Prioritize gemini-4-hydrogen across transient 503 demand spikes (3 attempts with short backoff), fast-failover on 429/404!
-    const maxAttempts = (model === 'gemini-4-hydrogen') ? 3 : 1;
+    // Interactive Telegram chat uses fast 1-attempt failover (<5s!) so webhooks NEVER time out; background studio gets 3x Hydrogen retries!
+    const maxAttempts = (!fastInteractive && model === 'gemini-4-hydrogen') ? 3 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
           // Official Gemini 4 (Hydrogen / Neon / Carbon) Interactions API (POST /v1beta/interactions)
-          const effLevel = (model === 'gemini-4-hydrogen' || model === 'gemini-4-neon')
-            ? (thinkingLevel || 'medium')
-            : (thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low'));
+          const effLevel = fastInteractive
+            ? 'low'
+            : ((model === 'gemini-4-hydrogen' || model === 'gemini-4-neon')
+                ? (thinkingLevel || 'medium')
+                : (thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low')));
           const intBody = {
             model,
             input: prompt,
             generation_config: {
               temperature,
-              max_output_tokens: Math.min(16384, Math.max(maxTokens, 6144)),
+              max_output_tokens: Math.min(16384, Math.max(maxTokens, fastInteractive ? 1500 : 6144)),
               thinking_level: effLevel,
             },
           };
@@ -628,7 +630,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(model === 'gemini-4-hydrogen' ? 14000 : (isLastModel ? 18000 : 10000)),
+            signal: AbortSignal.timeout(fastInteractive ? 5000 : (model === 'gemini-4-hydrogen' ? 14000 : (isLastModel ? 18000 : 10000))),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
@@ -674,7 +676,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(isLastModel ? 18000 : 9000),
+            signal: AbortSignal.timeout(fastInteractive ? 4000 : (isLastModel ? 18000 : 9000)),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );

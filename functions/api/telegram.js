@@ -18,44 +18,65 @@ import { probeLiveCapabilities } from './resources.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
-export function buildGroundedTelegramSystemPrompt({ ch, charsList, agentMemory, epsList, latestMtg, executedAction, actionSummary, userText }) {
+export async function fetchLiveGitHubStudioRuns() {
+  try {
+    const r = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/runs?per_page=5', {
+      headers: { 'User-Agent': 'P2Media-Telegram-GM/1.0', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!r.ok) return 'تعذر قراءة سجل GitHub Actions حالياً.';
+    const d = await r.json();
+    const runs = (d.workflow_runs || []).slice(0, 4);
+    if (!runs.length) return 'لا توجد تشغيلات مسجلة على GitHub Actions بعد.';
+    return runs.map((run) => {
+      const st = run.conclusion || run.status || 'unknown';
+      const ts = String(run.created_at || '').replace('T', ' ').replace('Z', ' UTC');
+      return `• [${st}] ${String(run.name || '').slice(0, 42)} (${run.event}, ${ts})`;
+    }).join('\n');
+  } catch {
+    return 'سجل GitHub Actions غير متاح مؤقتاً.';
+  }
+}
+
+export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, executedAction, actionSummary, userText }) {
   const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
   const latestPlanSummary = latestMtgObj
     ? `ID=${latestMtg.id} | الشورت 1: «${latestMtgObj.today_primary_slot?.topic_ar || 'غير محدد'}» | الشورت 2: «${latestMtgObj.today_secondary_slot?.topic_ar || 'غير محدد'}»`
     : 'لا يوجد اجتماع مسجّل بعد';
 
   return `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في P2Media V5.
+الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
 
 === قواعد صارمة غير قابلة للكسر (Anti-Hallucination & Zero-Roleplay Lock) ===
 1. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
-   - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200–1,500 مشاهد" من دماغك!
-   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً تحت «البيانات الحقيقية من الداتابيز والأدوات»؛ أي رقم غير موجود قول صراحةً «غير متاح حالياً».
+   - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200 مشاهد" من دماغك!
+   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً أدناه؛ أي رقم غير موجود قول صراحةً «غير متاح حالياً».
 2. **ممنوع تماماً اختلاق ترندات:**
-   - انقل فقط الترندات الحقيقية اللي راجعة من Google Trends تحت «EXECUTED_TOOL_PROOF» حرفياً كما هي (مع مصدرها).
-   - لو «EXECUTED_TOOL_PROOF» مش فيه نتيجة ترندات، قول صراحةً «لم يتم سحب ترندات حية في هذا الرد — ابعت /trends عشان أسحبلك ترندات مصر الحية من Google Trends الآن».
-3. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (ممنوع الـ Roleplay):**
-   - لو «EXECUTED_TOOL_PROOF = NONE»: ممنوع تماماً تقول «الفريق بدأ التحضير/التنفيذ فوراً» أو «شغّلنا الرندر» أو «جهّزنا الحلقة»! قول بوضوح إن ده رد/معلومة بس وما فيش Task اتبعتت للـ Queue في الرسالة دي.
-   - لو «EXECUTED_TOOL_PROOF» فيه إجراء حقيقي اتنفّذ فعلاً، اطبع الـ ID أو النتيجة الحقيقية بتاعته بالظبط في ردّك.
-4. **ثوابت تقنية مقفولة في الكود (ممنوع تحريفها):**
-   - مقاس فيديو وصور الـ Shorts: **طولي 9:16** (توليد FLUX.2 Klein 4B بمقاس 576×1024 -> رندر نهائي 1080×1920). الصور المرجعية لتطابق شكل القطط الحقيقي، وليست مقاساً مربعاً 1:1!
-   - مدة الشورت الواحد: **20–25 ثانية** (5 مشاهد).
-   - وقت رندر التحريك على HF ZeroGPU (Wan2.2-Fast): **~103 ثانية للشورت الواحد** (~206 ثانية للشورتين معاً من أصل 300 ثانية يومياً — ده وقت معالجة السيرفر، مش مدة الفيديو!).
-   - الشخصيات الـ 4 المقفولة في القناة فقط: ${charsList} (ممنوع اختراع أي شخصية خامسة!).
-   - أصوات التمثيل الحقيقية في الكود: gemini-3.8-flash-tts + gemini-3.8-flash-lite-tts (20 جملة/يوم مجاناً).
-   - تكلفة التشغيل: $0.00.
+   - لو ما اتسحبتش ترندات في الرسالة دي، قول لمحمود يبعت /trends عشان تجيبله ترندات مصر الحية من Google Trends.
+3. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (بدون كلام روبوتي!):**
+   - ممنوع تدّعي إنك شغّلت رندر أو أنشأت حلقة إلا لو ظهر ID حقيقي تحت EXECUTED_TOOL_PROOF.
+   - لو محمود بيسألك ليه حلقة 9:00م لسه ما نزلتش أو إيه اللي اشتغل في السحابة، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط (مثلاً إن GitHub Free Cron لسه ما دخلش التنفيذ أو آخر تشغيل كان إمتى وحالته إيه)!
+   - ممنوع تكرر عبارات آلية مملة زي "الرد ده مجرد معلومات من قاعدة البيانات"! اتكلم كمدير عمليات مصري ذكي وصريح ومختصر.
+4. **ثوابت تقنية مقفولة في الكود:**
+   - مقاس الـ Shorts: **طولي 9:16** (FLUX.2 Klein 4B بمقاس 576×1024 -> رندر 1080×1920).
+   - مدة الشورت: **20–25 ثانية** (5 مشاهد) | وقت معالجة ZeroGPU Wan2.2-Fast: **~103 ثانية/شورت** (~206 ثانية للشورتين من 300 ثانية يومياً).
+   - الشخصيات الـ 4 المقفولة فقط: ${charsList}.
+   - الأصوات الحقيقية: gemini-3.8-flash-tts + gemini-3.8-flash-lite-tts (20 جملة/يوم مجاناً) | التكلفة: $0.00.
 
-=== البيانات الحقيقية من الداتابيز والأدوات الآن ===
-- المشتركين: ${ch.subscribers} | مشاهدات 28 يوم: ${ch.views_28d} | ساعات المشاهدة: ${ch.watch_hours_28d}
-- CTR المسجّل: ${ch.ctr_percent}% | متوسط الاحتفاظ المسجّل: ${ch.avg_pct_viewed}% | حالة YPP: ${ch.ypp_status}
-- آخر اجتماع مسجّل في D1: ${latestPlanSummary}
+=== البيانات الحقيقية الحية الآن ===
+- الوقت في القاهرة: ${cairo?.date || ''} ${cairo?.time || ''}
+- أرقام القناة في D1: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة (28 يوم) | CTR ${ch.ctr_percent}% | احتفاظ ${ch.avg_pct_viewed}%
+- آخر اجتماع مسجّل: ${latestPlanSummary}
+- سجل GitHub Actions الحي الآن:
+${ghRunsSummary || 'غير متاح'}
 - أحدث حلقات في D1:
 ${epsList}
 - ذاكرة التوجيهات الدائمة:
 ${agentMemory.formatted_ar || 'لا توجد توجيهات إضافية.'}
-- EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE (لم يتم استدعاء أي أداة تنفيذية أو إرسال Task للـ Queue في هذه الرسالة)'}
+- EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE'}
 
-الأسلوب: عامية مصرية واضحة ومباشرة ومختصرة (4 إلى 7 سطور بالكتير، بدون جداول وهمية أو مبالغة).
-جاوب على رسالة محمود («${userText}») بأمانة تقنية 100% بناءً على البيانات الحقيقية أعلاه فقط.`;
+الأسلوب: عامية مصرية ذكية وصريحة ومختصرة جداً (3 إلى 5 سطور فقط — جاوب مباشرة على سؤال محمود!).
+سؤال/رسالة محمود الآن: «${userText}»`;
 }
 
 async function sendTelegramReply(env, chatId, text) {
@@ -200,10 +221,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     actionSummary = `سلمى (AGT-03) راجعت العناوين ذات النقر الضعيف وحسّنت ${sweep.rescued_count} عنوان أوتوماتيكياً.`;
   }
 
-  const [latestMtg, recentEps, history] = await Promise.all([
+  const [latestMtg, recentEps, history, ghRunsSummary] = await Promise.all([
     db.prepare('SELECT id, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
     db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+    fetchLiveGitHubStudioRuns(),
   ]);
 
   const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'طارق'}: ${m.message_text}`).join('\n');
@@ -222,19 +244,21 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     || executedAction.startsWith('thumbnail_brief_');
 
   if (isPureGroundedToolReply && actionSummary) {
-    reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}`;
-  } else if (env?.GEMINI_API_KEY) {
+    reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل GitHub Actions الحي:\n${ghRunsSummary}` : ''}`;
+  } else if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
     const prompt = buildGroundedTelegramSystemPrompt({
       ch,
+      cairo,
       charsList,
       agentMemory,
       epsList,
       latestMtg,
+      ghRunsSummary,
       executedAction,
       actionSummary,
       userText,
     });
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 1400, temperature: 0.22 });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.25, fastInteractive: true });
     if (g?.text) reply = g.text;
   }
 
