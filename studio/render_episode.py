@@ -269,8 +269,9 @@ CHARACTER_TTS_STYLES: dict[str, str] = {
     "توتة": "theatrical Cairo Egyptian sitcom voice acting, posh chic dramatic Egyptian diva female voice, amused eye-roll sarcasm and theatrical disgust at household chaos",
 }
 
-# FOUNDER STRICT VOICE LOCK: ALL 4 canonical characters are LOCKED to gemini-3.8-flash-tts!
-# Never silently swap voice timbre mid-episode or across episodes unless ALLOW_VOICE_FALLBACK=1 is explicitly set.
+# FOUNDER STRICT VOICE LOCK: ALL 4 canonical characters are LOCKED to Gemini 3.8 Flash TTS family!
+# (gemini-3.8-flash-tts 10 RPD + gemini-3.8-flash-lite-tts 10 RPD = 20 acting lines/day with IDENTICAL Aoede/Puck/Charon/Leda voices!)
+# Never silently swap voice timbre to flat VoiceTut unless ALLOW_VOICE_FALLBACK=1 is explicitly set.
 CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
     "زوزو": "Aoede",
     "سمبو": "Puck",
@@ -279,6 +280,7 @@ CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
 }
 GEMINI_TTS_MODELS: list[str] = [
     "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
 ]
 _EXHAUSTED_TTS_MODELS: set[str] = set()
 

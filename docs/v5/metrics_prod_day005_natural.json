@@ -1,0 +1,31 @@
+{
+  "day_id": "PROD_DAY_005",
+  "episode_id": "EP-DAY005-TEA",
+  "title_ar": "كوباية الشاي اتدلقت على الكنبة الجديدة.. والنعناع كشف بندق! ☕😱",
+  "engines_used": [
+    "gemini-3.8-flash-tts-cache:Aoede",
+    "gemini-3.8-flash-tts-cache:Charon",
+    "gemini-3.8-flash-lite-tts:Puck",
+    "gemini-3.8-flash-lite-tts:Leda",
+    "gemini-3.8-flash-lite-tts:Charon",
+    "gemini-3.8-flash-lite-tts:Aoede"
+  ],
+  "cf_neurons_spent": 328.71,
+  "eight_gates_passed": true,
+  "target_state": "QA_APPROVED",
+  "hard_failures": [],
+  "visual_blobs": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "final_mp4": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_PROD_DAY005_NATURAL_REF_GEMINI38.mp4",
+  "final_mp4_mb": 41.41,
+  "sha256": "959c353c22cc26f6861104e833efcecafcfac94565a4442ac93830d9ca689fe2",
+  "proof_sheet": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_PROD_DAY005_NATURAL_REF_6SCENES_PROOF.jpg",
+  "ref_vs_gen_sheet": "/Users/mac/.gemini/antigravity/brain/11633ad7-b6a6-495c-95b1-ec904c8eea2b/V5_DAY005_REFERENCE_vs_GENERATED.jpg",
+  "wall_sec": 212.04
+}
