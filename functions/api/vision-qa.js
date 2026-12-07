@@ -42,43 +42,57 @@ export async function onRequestPost(context) {
   ].join('\n');
 
   try {
-    const model = env.GEMINI_VISION_MODEL || 'gemini-3-flash-preview';
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: mimeType, data: imageBase64 } },
-              ],
-            },
-          ],
-          generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
-        }),
-      },
-    );
-    if (!resp.ok) {
-      const txt = await resp.text();
-      return Response.json({ status: 'UNAVAILABLE', passed: false, http_status: resp.status, error: txt.slice(0, 300) }, { status: 502 });
+    const visionModels = [
+      env.GEMINI_VISION_MODEL || 'gemini-4-hydrogen',
+      'gemini-3.6-flash',
+      'gemini-3-flash-preview',
+    ];
+    let lastStatus = 502;
+    let lastErr = '';
+    for (const model of visionModels) {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mimeType, data: imageBase64 } },
+                ],
+              },
+            ],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+          }),
+        },
+      );
+      if (resp.status === 503 || resp.status === 429) {
+        lastStatus = resp.status;
+        lastErr = (await resp.text().catch(() => '')).slice(0, 300);
+        continue;
+      }
+      if (!resp.ok) {
+        const txt = await resp.text();
+        return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, http_status: resp.status, error: txt.slice(0, 300) });
+      }
+      const data = await resp.json();
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const verdict = JSON.parse(raw);
+      return jsonResponse(200, {
+        status: 'SUCCESS',
+        agent: 'AGT-11 ليلى (Gemini Vision QA)',
+        model,
+        episode_id: episodeId,
+        passed: Boolean(verdict.passed) && (!Array.isArray(verdict.panel_issues) || verdict.panel_issues.length === 0),
+        severity: verdict.severity || 'unknown',
+        panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
+        summary: verdict.summary || '',
+      });
     }
-    const data = await resp.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const verdict = JSON.parse(raw);
-    return Response.json({
-      status: 'SUCCESS',
-      agent: 'AGT-11 ليلى (Gemini Vision QA)',
-      model,
-      episode_id: episodeId,
-      passed: Boolean(verdict.passed) && (!Array.isArray(verdict.panel_issues) || verdict.panel_issues.length === 0),
-      severity: verdict.severity || 'unknown',
-      panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
-      summary: verdict.summary || '',
-    });
+    return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, http_status: lastStatus, error: lastErr || 'All Gemini vision models busy' });
   } catch (err) {
-    return Response.json({ status: 'FAILURE', passed: false, error: String(err) }, { status: 500 });
+    return jsonResponse(500, { status: 'FAILURE', passed: false, error: String(err) });
   }
 }

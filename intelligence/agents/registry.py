@@ -16,8 +16,8 @@ from google.adk.agents import LlmAgent
 from ..policies.security import EMPLOYEE_TOOL_PERMISSIONS
 from ..tools.production_tools import P2MediaRealToolSuite
 
-# Verified live Gemini model hierarchy from functions/_creator-core.js (never guess marketing names!)
-VERIFIED_GEMINI_PRIMARY = "gemini-3-flash-preview"
+# Verified live Gemini model hierarchy from functions/_creator-core.js (ALL 15 agents default to gemini-4-hydrogen!)
+VERIFIED_GEMINI_PRIMARY = "gemini-4-hydrogen"
 VERIFIED_GEMINI_HYDROGEN_CHAIN = (
     "gemini-4-hydrogen",
     "gemini-4-neon",

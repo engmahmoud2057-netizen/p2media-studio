@@ -603,13 +603,15 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Fast-failover across models: 1 clean attempt per model (never stall 44s on a slow/spiking model!)
-    const maxAttempts = 1;
+    // Prioritize gemini-4-hydrogen across transient 503 demand spikes (3 attempts with short backoff), fast-failover on 429/404!
+    const maxAttempts = (model === 'gemini-4-hydrogen') ? 3 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
-          // Official Gemini 4 (Neon / Carbon / Hydrogen) Interactions API (POST /v1beta/interactions)
-          const effLevel = (model === 'gemini-4-neon' && thinkingLevel === 'medium') ? 'medium' : (thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low'));
+          // Official Gemini 4 (Hydrogen / Neon / Carbon) Interactions API (POST /v1beta/interactions)
+          const effLevel = (model === 'gemini-4-hydrogen' || model === 'gemini-4-neon')
+            ? (thinkingLevel || 'medium')
+            : (thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low'));
           const intBody = {
             model,
             input: prompt,
@@ -626,7 +628,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(isLastModel ? 18000 : 10000),
+            signal: AbortSignal.timeout(model === 'gemini-4-hydrogen' ? 14000 : (isLastModel ? 18000 : 10000)),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
@@ -635,7 +637,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               break;
             }
             if (attempt < maxAttempts - 1) {
-              await new Promise((r) => setTimeout(r, 1200));
+              await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
               continue;
             }
           }
