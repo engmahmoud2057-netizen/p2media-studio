@@ -1567,9 +1567,11 @@ export async function onRequest({ request, env }) {
             canResumePaused
               ? `SELECT * FROM creator_episodes
                  WHERE channel_id = ? AND publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   AND COALESCE(production_state, '') != 'CANCELLED'
                  ORDER BY CASE publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, created_at ASC LIMIT 1`
               : `SELECT * FROM creator_episodes
                  WHERE channel_id = ? AND publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   AND COALESCE(production_state, '') != 'CANCELLED'
                  ORDER BY CASE WHEN publish_status = 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
           ).bind(channelId).first().catch(() => null);
       if (!row) {
@@ -1783,6 +1785,10 @@ export async function onRequest({ request, env }) {
         errorMsg: String(body.error_msg || ''),
         publishExternalId: String(body.publish_external_id || ''),
       });
+      if (nextState.toUpperCase() === 'CANCELLED') {
+        await env.DB.prepare("UPDATE creator_episodes SET publish_status = 'cancelled', updated_at = ? WHERE id = ?")
+          .bind(cairoNow().iso, epId).run().catch(() => {});
+      }
       const budget = await getDailyBudgetSummary(env.DB).catch(() => null);
       return jsonResponse(200, { status: 'state_transitioned', ...res, daily_budget: budget });
     } catch (err) {
