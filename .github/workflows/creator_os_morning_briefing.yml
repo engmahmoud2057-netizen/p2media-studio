@@ -2,8 +2,8 @@ name: CreatorOS — 09:00 AM Daily Morning Council & Telegram Briefing (0 EGP)
 
 on:
   schedule:
-    # 09:00 AM Africa/Cairo (07:00 UTC) — Daily Morning Council + 2 Shorts Plan sent to Mahmoud on Telegram!
-    - cron: '0 7 * * *'
+    # 09:13 AM Africa/Cairo (07:13 UTC — off-minute avoids GitHub :00 global cron congestion!)
+    - cron: '13 7 * * *'
   workflow_dispatch:
     inputs:
       channel_id:

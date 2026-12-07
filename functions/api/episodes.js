@@ -355,7 +355,7 @@ export async function directEpisodeVisualStoryboard(env, { channel, episodeData,
   const n = scenes.length;
   const titleAndTopic = `${episodeData?.title_ar || ''} ${topicAr || ''} ${episodeData?.script?.scene_theme || ''}`.toLowerCase();
   const isPodcastEpisode = format === 'long'
-    || /بودكاست|podcast|ستوديو البودكاست|مايك|استضافة/i.test(titleAndTopic)
+    || /بودكاست|podcast|ستوديو البودكاست|مايكروفون|ميكروفون/i.test(titleAndTopic)
     || scenes.every((s) => String(s?.visual_source || '') === 'podcast_studio');
 
   const defaultPlan = {

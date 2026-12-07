@@ -2,10 +2,10 @@ name: CreatorOS — 2x Daily Shorts-Only Autonomous Studio (5 Scenes/Short, 0 EG
 
 on:
   schedule:
-    # 06:00 PM Africa/Cairo (16:00 UTC) — Daily Peak-Time Egyptian Short #1 (5 scenes, ~103s ZeroGPU + 5 Gemini 3.8 lines)
-    - cron: '0 16 * * *'
-    # 09:00 PM Africa/Cairo (19:00 UTC) — Daily Peak-Time Egyptian Short #2 (5 scenes, ~103s ZeroGPU + 5 Gemini 3.8 lines)
-    - cron: '0 19 * * *'
+    # 06:17 PM Africa/Cairo (16:17 UTC — off-minute avoids GitHub :00 global cron congestion!)
+    - cron: '17 16 * * *'
+    # 09:23 PM Africa/Cairo (19:23 UTC — off-minute avoids GitHub :00 global cron congestion!)
+    - cron: '23 19 * * *'
   workflow_dispatch:
     inputs:
       channel_id:
@@ -114,7 +114,7 @@ jobs:
       - name: Install Python Studio Dependencies (CPU-only + Cloud GPU Gradio Client)
         run: |
           python -m pip install --upgrade pip --quiet
-          pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle
+          pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle six
           which google-chrome || playwright install chromium
 
       - name: Render Multi-Character Episode, YPP-Safe & Upload to YouTube/TikTok
