@@ -1,0 +1,43 @@
+name: CreatorOS — 09:00 AM Daily Morning Council & Telegram Briefing (0 EGP)
+
+on:
+  schedule:
+    # 09:00 AM Africa/Cairo (07:00 UTC) — Daily Morning Council + 2 Shorts Plan sent to Mahmoud on Telegram!
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      channel_id:
+        description: 'القناة (zozo_crew / p2tech_yt)'
+        required: false
+        default: 'zozo_crew'
+      slot:
+        description: 'نوع التقرير'
+        required: false
+        default: '09:00_morning_briefing'
+
+permissions:
+  contents: read
+
+jobs:
+  morning_council_telegram:
+    name: Convene Morning Council & Send Plan to Telegram (AGT-01 + AGT-10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger CreatorOS Daily Morning Council & Telegram Executive Briefing
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
+          SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
+        run: |
+          if [ -z "$CREATOR_OS_BASE_URL" ] || [ -z "$STUDIO_BRIDGE_KEY" ]; then
+            echo "CREATOR_OS_BASE_URL or STUDIO_BRIDGE_KEY secret not set — skipping cleanly."
+            exit 0
+          fi
+          curl -sS --fail-with-body -X POST "${CREATOR_OS_BASE_URL%/}/api/telegram" \
+            -H "Authorization: Bearer ${STUDIO_BRIDGE_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"daily_briefing\",\"channel_id\":\"${CHANNEL_ID}\",\"slot\":\"${SLOT}\"}" \
+            | head -c 800
+          echo ""

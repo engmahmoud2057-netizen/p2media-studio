@@ -719,6 +719,13 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       ? `Ultra-expressive cinematic 16:9 YouTube thumbnail featuring ${c1.locked_appearance_en} staring wide-eyed at night doorbell monitor while ${c2.locked_appearance_en} hides near front hallway at 3 AM, infrared rim light, high contrast, zero text`
       : 'High-contrast modern Cairo entrepreneur holding glowing smartphone at night, Apple luxury editorial lighting, zero text',
     thumbnail_text_ar: chRow.id === 'zozo_crew' ? 'الكاميرا كشفتهم! 😱' : 'السر في ثانيتين!',
+    thumbnail_brief: {
+      thumbnail_text_ar: chRow.id === 'zozo_crew' ? 'الكاميرا كشفتهم! 😱' : 'السر في ثانيتين!',
+      hero_scene_index: 0,
+      badge_ar: chRow.id === 'zozo_crew' ? 'الساعة ٣ الفجر' : 'سر المبيعات',
+      emotion_focus_ar: chRow.id === 'zozo_crew' ? 'ذهول وفضيحة لايف على وش القط البطل' : 'تركيز وحماس',
+      accent_hex: '#fde047',
+    },
     pinned_comment_ar: chRow.id === 'zozo_crew'
       ? 'أنا زوزو 😼 قولولي في التعليقات: مين في البيت بيطلب أوردرات نص الليل زي سمبو؟ 😂👇'
       : 'اكتب نوع مشروعك في تعليق وهنقولك إزاي ترتب ردودك أوتوماتيك! 👇',
@@ -838,8 +845,15 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
 {
   "title_ar": "عنوان مصري كوميدي فضولي وجديد تماماً أقل من 72 حرف (ممنوع الفصحى!)",
   "hook_ar": "جملة الهوك المصرية في أول 1.8 ثانية",
-  "thumbnail_prompt_en": "Cinematic high-contrast 16:9 thumbnail matching canonical character appearance, zero text",
-  "thumbnail_text_ar": "2-4 كلمات مصرية كبيرة مثيرة للفضول على الصورة المصغرة",
+  "thumbnail_prompt_en": "Cinematic high-contrast thumbnail matching canonical character appearance, zero text",
+  "thumbnail_text_ar": "2-4 كلمات مصرية كبيرة مثيرة للفضول على الغلاف (قصيرة ومقروءة على الموبايل)",
+  "thumbnail_brief": {
+    "thumbnail_text_ar": "2-4 كلمات مصرية صدمة/فضول مطابقة لأحداث الحلقة الحقيقية (صفر كليك بيت مضلل!)",
+    "hero_scene_index": 0,
+    "badge_ar": "كلمة أو كلمتين شارة تفاعل قصيرة جداً (مثلاً: قفشة لايف / فضيحة المطبخ)",
+    "emotion_focus_ar": "تعبير القط البطل في أقوى مشهد في القصة",
+    "accent_hex": "#fde047"
+  },
   "pinned_comment_ar": "أول تعليق مصري كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
   "description_ar": "وصف يوتيوب احترافي بالعامية المصرية الكوميدية (ممنوع الفصحى الإخبارية تماماً!) من 3-4 سطور: سطرين هوك مشوّق عن المصيبة اللي القطط عملوها من ورا صاحب البيت مع كلمات بحث طبيعية (دبلجة قطط مضحكة بالمصري، زوزو وسمبو وبندق وتوتة) + سطر دعوة اشتراك خفيفة الدم (بدون حشو هاشتاجات لأن آدم هيضيف الهاشتاجات المختارة في الآخر)",
   "alt_dialogue_draft": ["سطر بديل 1", "سطر بديل 2", "سطر بديل 3", "سطر بديل 4", "سطر بديل 5", "سطر بديل 6"],
@@ -1063,6 +1077,13 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       token_allocation_plan: actualTokenPlan,
       thumbnail_prompt_en: episodeData.thumbnail_prompt_en,
       thumbnail_text_ar: episodeData.thumbnail_text_ar,
+      thumbnail_brief: episodeData.thumbnail_brief || {
+        thumbnail_text_ar: episodeData.thumbnail_text_ar || episodeData.title_ar?.slice(0, 24) || '',
+        hero_scene_index: 0,
+        badge_ar: '',
+        emotion_focus_ar: '',
+        accent_hex: episodeData.script?.accent_hex || '#fde047',
+      },
       pinned_comment_ar: episodeData.pinned_comment_ar,
       auto_healed: autoHealed,
       heal_note: healNote,

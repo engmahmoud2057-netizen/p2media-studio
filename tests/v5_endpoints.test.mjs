@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { onRequestPost as ttsPost } from '../functions/api/tts.js';
 import { onRequestPost as visionQaPost } from '../functions/api/vision-qa.js';
 import { onRequestGet as adkStatusGet } from '../functions/api/adk-status.js';
+import { onRequestPost as telegramPost } from '../functions/api/telegram.js';
 import { enforceShortsOnly2PerDayPolicy, SHORTS_ONLY_POLICY } from '../functions/api/meeting.js';
 
 test('V5 /api/tts strictly rejects unauthorized bridge callers (401)', async () => {
@@ -75,4 +76,28 @@ test('V5 Morning Council enforces Shorts-Only 2 Shorts/day x 5 scenes policy by 
   // Explicit founder override still respected when explicitly passed
   const overridden = enforceShortsOnly2PerDayPolicy(rawDecision, { allowLongOverride: true });
   assert.equal(overridden.today_primary_slot.format, 'long');
+});
+
+test('V5 /api/telegram enforces webhook secret token and rejects unauthorized briefing triggers', async () => {
+  const badWebhookReq = new Request('https://p2media-studio.pages.dev/api/telegram', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'wrong-secret' },
+    body: JSON.stringify({ message: { chat: { id: 12345 }, text: 'إيه الأخبار؟' } }),
+  });
+  const badRes = await telegramPost({
+    request: badWebhookReq,
+    env: { CREATOR_TELEGRAM_WEBHOOK_SECRET: 'real-secret-token' },
+  });
+  assert.equal(badRes.status, 401);
+
+  const unauthBriefingReq = new Request('https://p2media-studio.pages.dev/api/telegram', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'daily_briefing', channel_id: 'zozo_crew' }),
+  });
+  const unauthRes = await telegramPost({
+    request: unauthBriefingReq,
+    env: { STUDIO_BRIDGE_KEY: 'secret-key-test' },
+  });
+  assert.equal(unauthRes.status, 401);
 });

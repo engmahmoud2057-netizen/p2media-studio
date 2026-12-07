@@ -226,6 +226,30 @@ def run_core_adk_unit_and_persistence_tests(tmp: Path) -> dict[str, Any]:
         assert im_dec.size == (512, 512)
     results.append({"test": "solo_face_clean_reference_crop_read_only", "passed": True})
 
+    # 11. Viral Thumbnail Engine (AGT-08 Brief + AGT-05 real scene hero frame, NEVER static family_group.jpg)
+    from studio.render_episode import _clean_viral_thumb_words, build_viral_thumbnail_html, select_viral_hero_frame
+
+    s0_img = tmp / "flux_scene_0.jpg"
+    s2_img = tmp / "flux_scene_2.jpg"
+    _PILImage.new("RGB", (576, 1024), (210, 170, 110)).save(s0_img, "JPEG")
+    _PILImage.new("RGB", (576, 1024), (90, 130, 180)).save(s2_img, "JPEG")
+    dummy_scenes = [
+        {"character_id": "zozo", "voiceover": "البيت هادي النهاردة"},
+        {"character_id": "bondoq", "voiceover": "يا لهوي! الشاي اتدلق على الكنبة الجديدة!"},
+    ]
+    hero_p, hero_cid, hero_idx = select_viral_hero_frame(dummy_scenes, [("zozo", s0_img), ("bondoq", s2_img)], {})
+    assert hero_p == s2_img and hero_cid == "bondoq" and hero_idx == 1
+    hero_p_override, _, hero_idx_ov = select_viral_hero_frame(
+        dummy_scenes, [("zozo", s0_img), ("bondoq", s2_img)], {"thumbnail_brief": {"hero_scene_index": 0}}
+    )
+    assert hero_p_override == s0_img and hero_idx_ov == 0
+    assert len(_clean_viral_thumb_words("الشاي اتدلق على الكنبة الجديدة النهاردة", max_words=4).split()) == 4
+    html_v = build_viral_thumbnail_html("data:image/jpeg;base64,AAA", "الشاي اتدلق! 😱", is_vertical=True, badge_ar="قفشة لايف")
+    html_h = build_viral_thumbnail_html("data:image/jpeg;base64,AAA", "الشاي اتدلق! 😱", is_vertical=False, badge_ar="قفشة لايف")
+    assert "1080px" in html_v and "1920px" in html_v and "قفشة لايف" in html_v
+    assert "1280px" in html_h and "720px" in html_h and "family_group.jpg" not in html_h
+    results.append({"test": "viral_thumbnail_engine_agt08_agt05_real_hero_frame", "passed": True})
+
     return {"passed": all(r["passed"] for r in results), "count": len(results), "checks": results}
 
 

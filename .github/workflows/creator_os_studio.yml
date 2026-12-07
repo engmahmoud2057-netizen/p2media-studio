@@ -155,11 +155,12 @@ jobs:
           PUBLISH_YOUTUBE: ${{ (github.event.inputs.publish_youtube == 'true' || vars.ENABLE_LIVE_PUBLISHING == 'true') && 'true' || 'false' }}
         run: python studio/render_episode.py
 
-      - name: Upload Rendered MP4 & Manifest Artifact
+      - name: Upload Rendered MP4, Viral Thumbnails & Manifest Artifact
         uses: actions/upload-artifact@v4
         with:
           name: creator-os-${{ github.event.inputs.channel_id || 'zozo_crew' }}-${{ github.run_number }}
           path: |
             studio/out/*.mp4
+            studio/out/*_viral_*.jpg
             studio/out/manifest.json
           retention-days: 14
