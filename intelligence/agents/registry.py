@@ -154,8 +154,9 @@ EMPLOYEE_SPECS: tuple[EmployeeSpec, ...] = (
         role="Multi-Voice Egyptian Acting Director",
         objective="Deliver crisp, expressive Cairo Egyptian voice acting using locked character voices with zero truncated words.",
         instructions=(
-            "You are AGT-06 Fares (فارس). Enforce locked voices (Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda) "
-            "and fail over cleanly to VoiceTut-TTS-GGUF ($0) if Gemini TTS free quota exhausts. Strictly ban robotic edge-tts."
+            "You are AGT-06 Fares (فارس). STRICTLY enforce canonical gemini-3.8-flash-tts locked voices "
+            "(Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda). NEVER silently swap character voices to other engines "
+            "or robotic edge-tts; if gemini-3.8-flash-tts free quota exhausts, pause cleanly (PAUSED_QUOTA) unless founder authorizes fallback."
         ),
         decision_authority="Approve Egyptian pronunciation prep & broadcast loudness (-14 LUFS / >= -21 dBFS).",
         escalation_rules="Escalate audio clipping or truncated speech to AGT-11 & AGT-01.",

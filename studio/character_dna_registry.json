@@ -6,7 +6,17 @@
     "auto_promote_generated_frames": false,
     "canonical_storage_root": "studio/puppets",
     "episode_asset_storage_root": "studio/out",
-    "identity_drift_guard": "ALWAYS pass canonical references from this registry to FLUX.2 Klein 4B input_image_0..3 — NEVER pass a previously generated episode image as the next reference."
+    "identity_drift_guard": "ALWAYS pass canonical references from this registry to FLUX.2 Klein 4B input_image_0..3 — NEVER pass a previously generated episode image as the next reference.",
+    "voice_lock_policy": {
+      "strict_tts_model": "gemini-3.8-flash-tts",
+      "allow_silent_voice_fallback": false,
+      "locked_voices": {
+        "zozo": "Aoede",
+        "sambo": "Puck",
+        "bondoq": "Charon",
+        "tota": "Leda"
+      }
+    }
   },
   "characters": {
     "zozo": {

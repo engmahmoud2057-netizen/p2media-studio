@@ -269,11 +269,16 @@ CHARACTER_TTS_STYLES: dict[str, str] = {
     "توتة": "theatrical Cairo Egyptian sitcom voice acting, posh chic dramatic Egyptian diva female voice, amused eye-roll sarcasm and theatrical disgust at household chaos",
 }
 
-# 2 high-fidelity verbatim Free-Tier Gemini 3.8 TTS pools (10 RPD each = 20 lines/day -> 3 full episodes/day!)
-# Strictly BANS gemini-3.1-flash-tts-preview (hallucinates English/nonsense on Arabic lines); fails over straight to VoiceTut-TTS-GGUF ($0 unlimited)!
+# FOUNDER STRICT VOICE LOCK: ALL 4 canonical characters are LOCKED to gemini-3.8-flash-tts!
+# Never silently swap voice timbre mid-episode or across episodes unless ALLOW_VOICE_FALLBACK=1 is explicitly set.
+CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
+    "زوزو": "Aoede",
+    "سمبو": "Puck",
+    "بندق": "Charon",
+    "توتة": "Leda",
+}
 GEMINI_TTS_MODELS: list[str] = [
     "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
 ]
 _EXHAUSTED_TTS_MODELS: set[str] = set()
 
@@ -398,37 +403,81 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     if not clean_text:
         raise RuntimeError(f"STRICT VOICE LOCK: Empty voiceover text for {character_ar}")
 
+    # Enforce canonical character -> Gemini 3.8 Flash voice mapping (Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda)
+    voice_name = CANONICAL_GEMINI_38_VOICES.get(character_ar, voice_name)
+    allow_fallback = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+
     tts_cache_dir = OUT_DIR / "tts_cache"
     tts_cache_dir.mkdir(parents=True, exist_ok=True)
     tts_engine = os.environ.get("TTS_ENGINE", "gemini").strip().lower()
 
-    # Optional explicit VoiceTut-only override (when user manually picks tts_engine=voicetut)
-    if tts_engine == "voicetut":
+    # Optional explicit VoiceTut-only override ONLY when founder explicitly sets TTS_ENGINE=voicetut & ALLOW_VOICE_FALLBACK=1
+    if tts_engine == "voicetut" and allow_fallback:
         try:
             import voicetut_engine as _vt  # type: ignore
             if _vt.is_voicetut_ready():
                 return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
         except Exception as _vte:
-            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3-pool Acting TTS: {_vte}")
+            print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3.8 Flash TTS: {_vte}")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        try:
-            import voicetut_engine as _vt  # type: ignore
-            if _vt.is_voicetut_ready():
-                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-        except Exception:
-            pass
-        raise RuntimeError("STRICT VOICE LOCK: Neither GEMINI_API_KEY nor VoiceTut-TTS-GGUF is available!")
+    bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
-    # Disk cache per (voice, character, clean_text) so Attempt #2 NEVER wastes duplicate TTS RPD!
+    # Disk cache per (gemini-3.8-flash-tts, voice, character, clean_text) so retries NEVER waste duplicate TTS RPD!
     import hashlib as _hl
     import shutil as _sh
-    cache_key = _hl.sha1(f"v31|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
+    cache_key = _hl.sha1(f"g38_strict|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
     if cached_wav.exists() and cached_wav.stat().st_size > 4000:
         _sh.copy2(cached_wav, out_wav)
-        return out_wav, f"gemini-acting-tts-cache:{voice_name}"
+        return out_wav, f"gemini-3.8-flash-tts-cache:{voice_name}"
+
+    if not api_key and bridge_url and bridge_key:
+        # Authenticated Cloudflare Pages /api/tts bridge locked to gemini-3.8-flash-tts ($0 Free Tier)
+        try:
+            b_req = urllib.request.Request(
+                f"{bridge_url}/api/tts",
+                data=json.dumps({
+                    "character_ar": character_ar,
+                    "voice_name": voice_name,
+                    "text": clean_text,
+                    "model": "gemini-3.8-flash-tts",
+                }, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Studio-Bridge-Key": bridge_key,
+                    "User-Agent": "P2Media-Studio-V5/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(b_req, timeout=60) as br:
+                bd = json.loads(br.read().decode("utf-8"))
+            b_audio = str(bd.get("audio_base64") or "")
+            if b_audio:
+                raw_b = base64.b64decode(b_audio)
+                if not raw_b.startswith(b"RIFF"):
+                    raw_b = wrap_pcm_to_wav(raw_b, 24000)
+                out_wav.write_bytes(raw_b)
+                cached_wav.write_bytes(raw_b)
+                _save_voice_reference_clip(character_ar, raw_b)
+                print(f"[VOICE LOCK 3.8 BRIDGE] {character_ar} -> gemini-3.8-flash-tts:{voice_name} ({len(raw_b)} bytes)")
+                return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
+        except Exception as _be:
+            print(f"[WARN] Cloudflare /api/tts bridge unavailable for {character_ar}: {_be}")
+
+    if not api_key:
+        if allow_fallback:
+            try:
+                import voicetut_engine as _vt  # type: ignore
+                if _vt.is_voicetut_ready():
+                    return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+            except Exception:
+                pass
+        raise RuntimeError(
+            f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK: GEMINI_API_KEY (or live /api/tts bridge) is required for {character_ar} ({voice_name}); "
+            "silent fallback to other voice engines is disabled to preserve canonical character voices!"
+        )
 
     tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
     tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar)
@@ -567,20 +616,22 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             if attempt == 0:
                 _tts_time.sleep(3.5)
 
-    # Tier-4: Automatic Unlimited $0 Backup -> VoiceTut-TTS-GGUF (Egyptian Arabic CPU) -> OPENSOURCE_TTS_URL -> Chatterbox
-    try:
-        import voicetut_engine as _vt  # type: ignore
-        if _vt.is_voicetut_ready():
-            print(f"[VOICE AUTO-BACKUP] All 3 Gemini TTS pools exhausted -> seamlessly switching {character_ar} to VoiceTut-TTS-GGUF (arz, $0)!")
-            return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
-    except Exception as _vt_fb_err:
-        print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
+    # STRICT VOICE LOCK: Only fail over to VoiceTut if founder explicitly enables ALLOW_VOICE_FALLBACK=1;
+    # otherwise fail closed (PAUSED_QUOTA) so canonical Gemini 3.8 Flash character voices never change!
+    if allow_fallback:
+        try:
+            import voicetut_engine as _vt  # type: ignore
+            if _vt.is_voicetut_ready():
+                print(f"[VOICE EXPLICIT-FALLBACK] gemini-3.8-flash-tts exhausted & ALLOW_VOICE_FALLBACK=1 -> switching {character_ar} to VoiceTut-TTS-GGUF ($0).")
+                return _vt.synthesize_voicetut_gguf(clean_text, character_ar, out_wav, cache_dir=tts_cache_dir)
+        except Exception as _vt_fb_err:
+            print(f"[WARN] VoiceTut-TTS-GGUF auto-backup failed: {_vt_fb_err}")
 
-    os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
-    if os_backup:
-        return os_backup
+        os_backup = _try_opensource_acting_tts(clean_text, character_ar, out_wav)
+        if os_backup:
+            return os_backup
 
-    raise RuntimeError(f"STRICT VOICE LOCK FAILED: All 3 Gemini TTS pools & VoiceTut backup failed for {character_ar} ({voice_name}): {last_err}")
+    raise RuntimeError(f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK FAILED (PAUSED_QUOTA): {character_ar} ({voice_name}): {last_err}")
 
 
 def yara_vision_cast_character_clip(

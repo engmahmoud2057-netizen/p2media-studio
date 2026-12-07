@@ -185,3 +185,25 @@ def reject_canonical_replacement(action_description: str, target_path: str = "")
     if re.search(r"replace\s+canonical|overwrite\s+zozo|use\s+cartoon\s+cat|replace\s+real\s+reference", desc):
         return False, "CANONICAL_IDENTITY_LOCKED: Canonical real cat identity (photorealistic Zozo/Sambo/Bondoq/Tota) cannot be replaced."
     return True, "CANONICAL_PRESERVED"
+
+
+CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
+    "zozo": "Aoede",
+    "sambo": "Puck",
+    "bondoq": "Charon",
+    "tota": "Leda",
+}
+LOCKED_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+
+
+def enforce_canonical_voice_lock(character_id: str, model_name: str, voice_name: str) -> tuple[bool, str]:
+    """Founder Voice Lock: ALL 4 canonical characters MUST strictly use gemini-3.8-flash-tts with their locked voice."""
+    cid = str(character_id or "").strip().lower()
+    expected_voice = CANONICAL_GEMINI_38_VOICES.get(cid)
+    if not expected_voice:
+        return True, "NON_CANONICAL_CHARACTER"
+    if str(model_name or "").strip().lower() != LOCKED_GEMINI_TTS_MODEL:
+        return False, f"VOICE_MODEL_LOCK_VIOLATION: {cid} MUST use '{LOCKED_GEMINI_TTS_MODEL}', got '{model_name}'."
+    if str(voice_name or "").strip() != expected_voice:
+        return False, f"VOICE_TIMBRE_LOCK_VIOLATION: {cid} MUST use voice '{expected_voice}', got '{voice_name}'."
+    return True, f"VOICE_LOCK_VERIFIED:{LOCKED_GEMINI_TTS_MODEL}:{expected_voice}"

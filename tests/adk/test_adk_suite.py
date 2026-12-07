@@ -163,6 +163,17 @@ def run_core_adk_unit_and_persistence_tests(tmp: Path) -> dict[str, Any]:
     assert g8_good["passed"] is True
     results.append({"test": "autonomous_qa_gate8_speaker_lint_and_self_heal", "passed": True})
 
+    # 7. Strict Gemini 3.8 Flash TTS Canonical Voice Lock (Zozo=Aoede, Sambo=Puck, Bondoq=Charon, Tota=Leda)
+    from intelligence.policies.security import enforce_canonical_voice_lock
+
+    assert enforce_canonical_voice_lock("zozo", "gemini-3.8-flash-tts", "Aoede")[0] is True
+    assert enforce_canonical_voice_lock("sambo", "gemini-3.8-flash-tts", "Puck")[0] is True
+    assert enforce_canonical_voice_lock("bondoq", "gemini-3.8-flash-tts", "Charon")[0] is True
+    assert enforce_canonical_voice_lock("tota", "gemini-3.8-flash-tts", "Leda")[0] is True
+    assert enforce_canonical_voice_lock("zozo", "voicetut-tts-gguf", "Mariam")[0] is False
+    assert enforce_canonical_voice_lock("bondoq", "gemini-3.8-flash-tts", "Aoede")[0] is False
+    results.append({"test": "strict_gemini_38_flash_tts_voice_lock", "passed": True})
+
     return {"passed": all(r["passed"] for r in results), "count": len(results), "checks": results}
 
 
