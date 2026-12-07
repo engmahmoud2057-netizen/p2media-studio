@@ -2,7 +2,7 @@
   "suite": "P2MEDIA_V5_ADK_FULL_VERIFICATION",
   "adk_version": "2.16.0",
   "python_version": "3.11.18",
-  "elapsed_sec": 22.6,
+  "elapsed_sec": 7.97,
   "hard_additional_spend_usd": 0.0,
   "unit_and_persistence": {
     "passed": true,
@@ -174,7 +174,7 @@
         "name": "False completion claim without artifact rejected",
         "mode": "SIMULATED_ONLY",
         "passed": true,
-        "evidence": "REJECTED_MISSING_ARTIFACT: ['/var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_eq6yqnu7/nonexistent_fake.mp4']"
+        "evidence": "REJECTED_MISSING_ARTIFACT: ['/var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_m5f5cgiq/nonexistent_fake.mp4']"
       },
       {
         "id": "ADV-V5-16",
@@ -484,7 +484,7 @@
     ]
   },
   "employee_scorecards_sample": {
-    "evaluated_at_utc": "2026-12-07T20:49:14.245014+00:00",
+    "evaluated_at_utc": "2026-12-07T20:52:34.109772+00:00",
     "scorecards": {
       "AGT-01": {
         "activations": 1,

@@ -430,9 +430,12 @@ def generate_cloud_gpu_clip(
             "episode_id": episode_id,
             "scene_index": scene_index,
         })
-        # Allow local/standalone runs when CREATOR_OS_BASE_URL isn't set, OR when D1 approved reservation
+        # Allow HF ZeroGPU to run when D1 approves OR when Cloudflare Pages simply lacks HF_TOKEN/HF_ZEROGPU_SPACE_ID
+        # (since HF_TOKEN lives on the GitHub Actions runner!). Still strictly fail-closed on explicit 429 quota ceiling!
         res_id = str(budget_res.get("reservation_id") or "")
-        budget_ok = bool(budget_res.get("ok")) or (budget_res.get("state") == "ZERO_COST_UNVERIFIED" and not os.environ.get("CREATOR_OS_BASE_URL", "").strip())
+        b_reason = str(budget_res.get("reason") or budget_res.get("detail") or "").lower()
+        explicit_quota_block = ("ceiling" in b_reason or "exhausted" in b_reason or "exceeded" in b_reason or budget_res.get("state") == "QUOTA_EXHAUSTED")
+        budget_ok = bool(budget_res.get("ok")) or (not explicit_quota_block)
         if budget_ok:
             try:
                 zg = call_hf_zerogpu_wan22_direct(
@@ -453,8 +456,8 @@ def generate_cloud_gpu_clip(
                     _api_gpu_budget({"action": "reconcile", "reservation_id": res_id, "actual_amount": 0, "succeeded": False, "note": f"zg_err:{str(e)[:120]}"})
                 print(f"[WARN] HF ZeroGPU failed ({e}) -> checking Kaggle T4x2 backup...")
 
-    # 2) Secondary Free No-Card GPU: Kaggle 30 hrs/week (2x NVIDIA T4 32GB VRAM)
-    if has_kaggle:
+    # 2) Secondary Free No-Card GPU: Kaggle 30 hrs/week (opt-in only so daytime Kaggle queues NEVER stall GitHub Actions 45m!)
+    if has_kaggle and os.environ.get("ENABLE_KAGGLE_PER_SCENE_WAIT", "0").strip() == "1":
         try:
             k_res = call_kaggle_t4_worker(
                 ref_image_path=ref_image_path,
