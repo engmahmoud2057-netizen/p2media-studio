@@ -1158,17 +1158,25 @@ def render_fullscreen_cinema_scene(
     env_fx = [str(x) for x in (m_sel.get("environment_fx") or []) if str(x).strip()]
     bpm_val = float(m_sel.get("bpm") or 0.0)
 
+    # CRITICAL VISUAL INTEGRITY INVARIANT (AGT-15 + AGT-11 Gate 7):
+    # NEVER stamp fixed PODCAST_LANDMARKS mouth/eyelid ovals onto dynamic FLUX scenes where the cat's head position,
+    # scale, and camera angle differ from the fixed podcast portrait! Doing so paints fake mouths onto necks/noses/eyes.
+    has_verified_dynamic_landmarks = (
+        isinstance(custom_landmarks, dict) and bool(custom_landmarks.get("detected_dynamically"))
+    )
+    allow_landmark_facial_warp = (not is_flux_generated) or has_verified_dynamic_landmarks
+
     # Build articulated full-body Delaunay cage + Neural Depth-Anything-V2 map ONCE per scene!
     mesh_pts, tri_indices, char_maps = (None, None, None)
     depth_over = None
     spring_state: dict[str, Any] = {}
-    if HAS_P2MOTION_V2:
+    if HAS_P2MOTION_V2 and allow_landmark_facial_warp:
         try:
             mesh_pts, tri_indices, char_maps = build_full_body_feline_cage(bw, bh, [lm])
         except Exception as mesh_err:
             print(f"[WARN] P2Motion V3 full-body cage build fallback: {mesh_err}")
             mesh_pts, tri_indices, char_maps = (None, None, None)
-    if HAS_P2MOTION_V3 and use_parallax:
+    if HAS_P2MOTION_V3 and (use_parallax or is_flux_generated):
         depth_over, depth_meta = estimate_neural_depth_map(base_over, auto_download=False)
         if depth_meta.get("executed"):
             print(f"[P2MOTION V3 DEPTH] Depth-Anything-V2-Small ONNX ran in {depth_meta.get('inference_ms')}ms")
@@ -1179,10 +1187,10 @@ def render_fullscreen_cinema_scene(
             prog = f / max(1, total_frames - 1)
             vol = env[f]
             v_shape = visemes[f]
-            blink = compute_blink_amount(t, scene_idx)
+            blink = compute_blink_amount(t, scene_idx) if allow_landmark_facial_warp else 0.0
 
-            # 1. P2Motion V2.5 Full-Body Cage + 2nd-Order Spring Physics + 11 Emotions + Eye Contact + Feline Lip-Sync!
-            if HAS_P2MOTION_V2 and mesh_pts is not None and tri_indices and char_maps:
+            # 1. P2Motion V2.5 Full-Body Cage + Feline Lip-Sync ONLY when landmarks match the portrait!
+            if allow_landmark_facial_warp and HAS_P2MOTION_V2 and mesh_pts is not None and tri_indices and char_maps:
                 rigged = apply_full_body_motion_frame(
                     base_over,
                     [{
@@ -1205,10 +1213,13 @@ def render_fullscreen_cinema_scene(
                     secondary_physics=use_physics,
                     spring_state=spring_state,
                 )
-            else:
+            elif allow_landmark_facial_warp:
                 rigged = apply_facial_lipsync_and_blink(
                     base_over, lm, vol, blink, use_lip_sync=use_lip_sync, viseme_shape=v_shape, emotion=emotion,
                 )
+            else:
+                # Clean distortion-free dynamic FLUX photograph — animated strictly via Neural Depth 2.5D Parallax + Camera Move!
+                rigged = base_over
 
             # 2. P2Motion V3 Neural Depth-Anything-V2 2.5D Parallax + Cinematic Camera Move + Depth-Aware FX!
             if HAS_P2MOTION_V3 and depth_over is not None:

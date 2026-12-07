@@ -368,6 +368,207 @@ def evaluate_character_identity_gate(
     }
 
 
+def evaluate_speaker_attribution_gate(episode: dict[str, Any]) -> dict[str, Any]:
+    """Gate 8 (AGT-11 / AGT-14): Catches speaker-addressee mismatches (e.g., Tota assigned a line addressing Tota in 2nd person)."""
+    import re
+
+    hard_failures: list[str] = []
+    flagged_scenes: list[dict[str, Any]] = []
+    own_name_tokens: dict[str, tuple[str, ...]] = {
+        "zozo": ("زوزو",),
+        "bondoq": ("بندق",),
+        "sambo": ("سمبو", "سمبوسة"),
+        "tota": ("توتة", "توتا"),
+    }
+    second_person_markers = (
+        "يا ", "اطلع", "اطلعي", "اسكت", "اسكتي", "إنت", "إنتي", "انت ", "انتي",
+        "ملكش", "ملكيش", "عليك", "عليكي", "منها", "منه", "خليك", "خليكي", "هات", "هاتي",
+    )
+    scenes = ((episode or {}).get("script") or {}).get("scenes") or []
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            continue
+        cid = str(sc.get("character_id") or "").strip().lower()
+        vo = str(sc.get("voiceover") or "").strip()
+        if not cid or not vo:
+            continue
+        names = own_name_tokens.get(cid, ())
+        for nm in names:
+            if nm not in vo:
+                continue
+            # Vocative "يا <own_name>" OR "<own_name>" at start/near 2nd-person imperative/pronoun
+            vocative = bool(re.search(rf"يا\s+{re.escape(nm)}", vo))
+            leading_address = vo.startswith(nm) and any(m in vo for m in second_person_markers)
+            if vocative or leading_address:
+                msg = (
+                    f"Scene {idx + 1} ({cid}): speaker addresses own name '{nm}' in 2nd person ('{vo[:60]}') — "
+                    f"wrong speaker attribution or needs 1st-person rewrite!"
+                )
+                hard_failures.append(msg)
+                flagged_scenes.append({
+                    "scene": idx + 1,
+                    "character_id": cid,
+                    "voiceover": vo,
+                    "matched_name": nm,
+                    "owner_to_fix": ["AGT-14", "AGT-04", "AGT-06"],
+                })
+                break
+
+    return {
+        "gate": "speaker_attribution",
+        "passed": len(hard_failures) == 0,
+        "hard_failures": hard_failures,
+        "flagged_scenes": flagged_scenes,
+    }
+
+
+def evaluate_visual_artifact_integrity_gate(
+    mp4_path: Path,
+    scene_images: list[tuple[str, Path]] | None = None,
+    episode: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Gate 7 (AGT-11 Visual Forensics): Compares rendered MP4 scene frames directly against clean source FLUX images
+    to catch synthetic misplaced mouth/eyelid warp blobs (e.g. PODCAST_LANDMARKS stamped on neck/nose/eye)."""
+    hard_failures: list[str] = []
+    scene_reports: list[dict[str, Any]] = []
+    if not scene_images or not mp4_path.exists() or mp4_path.stat().st_size < 50_000:
+        return {
+            "gate": "visual_artifact_integrity",
+            "passed": True,
+            "hard_failures": [],
+            "scene_reports": [],
+            "note": "Skipped (no source scene images or missing MP4 handled by Gate 2/5).",
+        }
+
+    cap = cv2.VideoCapture(str(mp4_path))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    n_scenes = len(scene_images)
+    if total_frames < n_scenes or n_scenes == 0:
+        cap.release()
+        return {
+            "gate": "visual_artifact_integrity",
+            "passed": True,
+            "hard_failures": [],
+            "scene_reports": [],
+        }
+
+    for idx, (char_id, src_path) in enumerate(scene_images):
+        if not src_path.exists():
+            continue
+        src_bgr = cv2.imread(str(src_path))
+        if src_bgr is None:
+            continue
+        # Sample 5 active mid-speech frames inside this scene's slice of the final MP4
+        f_start = int(total_frames * (idx / n_scenes))
+        f_end = int(total_frames * ((idx + 1) / n_scenes))
+        span = max(1, f_end - f_start)
+        sample_idxs = [f_start + int(span * r) for r in (0.20, 0.35, 0.50, 0.65, 0.80)]
+        max_blob_area = 0
+        max_blob_delta = 0.0
+        worst_centroid: tuple[float, float] | None = None
+        best_corr_min = 1.0
+
+        for fi in sample_idxs:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, min(total_frames - 1, max(0, fi)))
+            ok, fr_bgr = cap.read()
+            if not ok or fr_bgr is None:
+                continue
+            fh, fw = fr_bgr.shape[:2]
+            sh, sw = src_bgr.shape[:2]
+            target_r = fw / max(1, fh)
+            src_r = sw / max(1, sh)
+            if src_r > target_r:
+                nw = int(sh * target_r)
+                x0 = (sw - nw) // 2
+                crop = src_bgr[:, x0:x0 + nw]
+            else:
+                nh = int(sw / target_r)
+                y0 = max(0, min(sh - nh, int((sh - nh) * 0.36)))
+                crop = src_bgr[y0:y0 + nh, :]
+            src_full = cv2.resize(crop, (fw, fh), interpolation=cv2.INTER_AREA)
+
+            # Inspect the character head/torso zone (avoid top HUD y<0.25 & bottom subtitles y>0.65)
+            y1, y2 = int(fh * 0.25), int(fh * 0.65)
+            x1, x2 = int(fw * 0.15), int(fw * 0.85)
+            fr_roi = cv2.resize(fr_bgr[y1:y2, x1:x2], (240, 240))
+
+            # Multi-scale alignment cancels legitimate clean camera zoom (1.06x..1.30x) and depth parallax pan
+            best_mv = -1.0
+            af = None
+            asrc = None
+            for sc in (1.06, 1.12, 1.18, 1.24, 1.30):
+                nw2, nh2 = int(fw * sc), int(fh * sc)
+                rs = cv2.resize(src_full, (nw2, nh2), interpolation=cv2.INTER_AREA)
+                cx, cy = (nw2 - fw) // 2, (nh2 - fh) // 2
+                s_crop = rs[cy:cy + fh, cx:cx + fw]
+                s_roi = cv2.resize(s_crop[y1:y2, x1:x2], (240, 240))
+                tpl = s_roi[20:220, 20:220]
+                res = cv2.matchTemplate(fr_roi, tpl, cv2.TM_CCOEFF_NORMED)
+                _, mv, _, ml = cv2.minMaxLoc(res)
+                if mv > best_mv:
+                    best_mv = mv
+                    ox, oy = ml
+                    af = fr_roi[oy:oy + 200, ox:ox + 200].astype(np.float32)
+                    asrc = tpl.astype(np.float32)
+
+            if af is None or asrc is None:
+                continue
+            best_corr_min = min(best_corr_min, float(best_mv))
+
+            # Trim 12px border edge to ignore parallax edge shifts; inspect interior strictly
+            af = af[12:-12, 12:-12]
+            asrc = asrc[12:-12, 12:-12]
+            abs_diff = np.mean(np.abs(af - asrc), axis=2)
+
+            # Synthetic mouth-cavity / misplaced landmark oval detector:
+            # 1) Unnatural magenta/purple/pink tint shift absent in clean FLUX photograph
+            rg_shift = (af[..., 2] - af[..., 1]) - (asrc[..., 2] - asrc[..., 1])
+            bg_shift = (af[..., 0] - af[..., 1]) - (asrc[..., 0] - asrc[..., 1])
+            purple_blob = (rg_shift > 10.0) & (bg_shift > 7.0) & (abs_diff > 18.0)
+
+            blob_mask = purple_blob.astype(np.uint8)
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+            solid_blobs = cv2.morphologyEx(blob_mask, cv2.MORPH_OPEN, kernel)
+            num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(solid_blobs)
+            for lbl in range(1, num_labels):
+                area = int(stats[lbl, cv2.CC_STAT_AREA])
+                if 20 <= area <= 2500:
+                    mean_d = float(abs_diff[labels == lbl].mean())
+                    if area > max_blob_area or (area == max_blob_area and mean_d > max_blob_delta):
+                        max_blob_area = area
+                        max_blob_delta = mean_d
+                        worst_centroid = (
+                            round(float(centroids[lbl][0]) / 176.0, 2),
+                            round(float(centroids[lbl][1]) / 176.0, 2),
+                        )
+
+        scene_failed = (max_blob_area >= 24)
+        if scene_failed:
+            hard_failures.append(
+                f"Scene {idx + 1} ({char_id}): synthetic face/mouth warp artifact detected "
+                f"(solid_blob_area={max_blob_area}px, mean_delta={max_blob_delta:.1f}, pos={worst_centroid}) — "
+                f"misaligned fixed landmarks on dynamic FLUX framing!"
+            )
+        scene_reports.append({
+            "scene": idx + 1,
+            "character_id": char_id,
+            "min_alignment_corr": round(best_corr_min, 3),
+            "max_solid_blob_area_px": max_blob_area,
+            "max_blob_delta": round(max_blob_delta, 1),
+            "worst_centroid_norm": worst_centroid,
+            "passed": not scene_failed,
+        })
+
+    cap.release()
+    return {
+        "gate": "visual_artifact_integrity",
+        "passed": len(hard_failures) == 0,
+        "hard_failures": hard_failures,
+        "scene_reports": scene_reports,
+        "owner_to_fix": ["AGT-15"] if hard_failures else [],
+    }
+
+
 def run_all_six_hard_gates(
     *,
     episode: dict[str, Any],
@@ -378,7 +579,8 @@ def run_all_six_hard_gates(
     used_models: list[str] | None = None,
     expected_vertical: bool = True,
 ) -> dict[str, Any]:
-    """Executes all 6 independent gates; ANY hard failure blocks export/publish immediately!"""
+    """Executes all 8 independent hard quality gates (6 core V4 + Gate 7 visual warp forensics + Gate 8 speaker attribution);
+    ANY hard failure blocks export/publish immediately and emits structured remediation tickets!"""
     scenes_list = (episode.get("script") or {}).get("scenes") or []
     exp_speakers = [str(s.get("character_id") or "") for s in scenes_list]
     exp_texts = [str(s.get("voiceover") or "") for s in scenes_list]
@@ -387,14 +589,36 @@ def run_all_six_hard_gates(
     g_aud = evaluate_audio_gate(wav_paths, expected_speakers=exp_speakers, expected_texts=exp_texts)
     g_cre = evaluate_creative_gate(episode)
     g_lic = evaluate_commercial_compliance_gate(used_models)
+    g_vis = evaluate_visual_artifact_integrity_gate(mp4_path, scene_images=scene_images, episode=episode)
+    g_spk = evaluate_speaker_attribution_gate(episode)
 
-    gates = [g_id, g_mot, g_aud, g_cre, g_tech, g_lic]
+    gates = [g_id, g_mot, g_aud, g_cre, g_tech, g_lic, g_vis, g_spk]
     all_hard_failures = [f"[{g['gate']}] {msg}" for g in gates for msg in g.get("hard_failures", [])]
     overall_passed = len(all_hard_failures) == 0
+
+    remediation_tickets: list[dict[str, Any]] = []
+    if not g_vis["passed"]:
+        remediation_tickets.append({
+            "ticket_type": "FIX_DYNAMIC_MOTION_LANDMARK_DISTORTION",
+            "assigned_to": ["AGT-15"],
+            "reason": g_vis["hard_failures"],
+            "action": "Disable fixed PODCAST_LANDMARKS mouth/eyelid warp on dynamic FLUX shots; use clean Depth-Anything-V2 parallax + camera motion or Cloud GPU Wan2.2.",
+        })
+    if not g_spk["passed"]:
+        remediation_tickets.append({
+            "ticket_type": "FIX_SPEAKER_SELF_ADDRESS_ATTRIBUTION",
+            "assigned_to": ["AGT-14", "AGT-04", "AGT-06"],
+            "reason": g_spk["hard_failures"],
+            "flagged_scenes": g_spk.get("flagged_scenes") or [],
+            "action": "Rewrite flagged scene line into 1st-person perspective matching the on-screen cat and re-synthesize ONLY that scene's TTS.",
+        })
+
     return {
         "overall_passed": overall_passed,
+        "gates_count": len(gates),
         "target_state": "QA_APPROVED" if overall_passed else ("LICENSE_BLOCKED" if not g_lic["passed"] else "QUALITY_REJECTED"),
         "hard_failures_count": len(all_hard_failures),
         "hard_failures": all_hard_failures,
+        "remediation_tickets": remediation_tickets,
         "gates": {g["gate"]: g for g in gates},
     }

@@ -151,6 +151,18 @@ def run_core_adk_unit_and_persistence_tests(tmp: Path) -> dict[str, Any]:
     assert sb["scenes"][0]["director_plan"]["reference_selection"]["forbid_reference_as_final_scene"] is True
     results.append({"test": "malek_adk_21field_canonical_photorealistic_lock", "passed": True})
 
+    # 6. Autonomous AGT-11 Gate 8 catches speaker self-addressing & AGT-14 repairs cleanly
+    from studio.quality_gates import evaluate_speaker_attribution_gate
+    from intelligence.workflows.autonomous_remediation import auto_rewrite_self_addressed_line
+
+    bad_ep = {"script": {"scenes": [{"character_id": "tota", "voiceover": "توتة اطلعي منها.. إنتي اللي فتحتي الشنطة!"}]}}
+    g8_bad = evaluate_speaker_attribution_gate(bad_ep)
+    assert g8_bad["passed"] is False and len(g8_bad["flagged_scenes"]) == 1
+    fixed_line = auto_rewrite_self_addressed_line("tota", bad_ep["script"]["scenes"][0]["voiceover"])
+    g8_good = evaluate_speaker_attribution_gate({"script": {"scenes": [{"character_id": "tota", "voiceover": fixed_line}]}})
+    assert g8_good["passed"] is True
+    results.append({"test": "autonomous_qa_gate8_speaker_lint_and_self_heal", "passed": True})
+
     return {"passed": all(r["passed"] for r in results), "count": len(results), "checks": results}
 
 
