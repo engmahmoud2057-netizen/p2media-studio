@@ -73,7 +73,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ]);
     executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
     actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
-  } else if (/اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
+  } else if (/^\/plan\b|اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
     actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
@@ -91,11 +91,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     });
     executedAction = `episode:${ep.id}`;
     actionSummary = `تم تنفيذ التوجيه فعلياً وإنشاء الحلقة الحقيقية (${ep.id}): "${ep.title_ar}" | مصدر التوليد: ${ep.generation_source || 'gemini'} | الديكور: ${ep.script?.scene_theme || 'auto'} | تقييم كوميديا مازن: ${ep.comedy_report?.comedy_score ?? '-'}/100 | تقييم YPP: ${ep.ypp_score}/100 (${ep.ypp_verdict}).`;
-  } else if (/كريديت|كوتا|موارد|باقة|فلوس|بديل مجاني|قدرات|هوج|زيرو/.test(lower)) {
+  } else if (/^\/quota\b|كريديت|كوتا|موارد|باقة|فلوس|بديل مجاني|قدرات|هوج|زيرو/.test(lower)) {
     const diag = await probeLiveCapabilities(env);
     executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
     actionSummary = `فحصنا كل الموارد الحية الآن (خطة Shorts-Only: 2 Shorts/يوم × 5 مشاهد بـ 0 جنيه): Cloudflare FLUX.2 Klein 4B=${diag.probes?.cloudflare_flux_images?.status} (~1,096/9,000 Neurons)، Gemini 3.8 Acting TTS=${diag.probes?.gemini_tts_voices?.status} (10/20 جملة يومياً)، HF ZeroGPU Wan2.2-Fast (~206s/300s فيديو فقط، 0s صوت). الملاحظات: ${diag.credit_bottlenecks_detected.join(' | ') || 'كل الموارد جاهزة بـ 0 جنيه!'}`;
-  } else if (/ثامبنيل|غلاف|صورة مصغرة|thumbnail/.test(lower)) {
+  } else if (/^\/thumbnail\b|ثامبنيل|غلاف|صورة مصغرة|thumbnail/.test(lower)) {
     const latestEp = await db.prepare('SELECT id, title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
     if (latestEp) {
       const scObj = (() => { try { return JSON.parse(latestEp.script_json || '{}'); } catch { return {}; } })();
@@ -106,7 +106,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = 'thumbnail_brief_none';
       actionSummary = 'لسه مفيش حلقات متولّدة — أول ما نجهز شورت جديد آدم (AGT-08) ويارا (AGT-05) هيطلعولك غلاف 9:16 + 16:9 ويبعتوهولك هنا فوراً!';
     }
-  } else if (/ايه الاخبار|إيه الأخبار|حالة الاستوديو|تقرير|وضع القناة|اخر الحلقات|آخر الحلقات/.test(lower)) {
+  } else if (/^\/status\b|ايه الاخبار|إيه الأخبار|حالة الاستوديو|تقرير|وضع القناة|اخر الحلقات|آخر الحلقات/.test(lower)) {
     const [latestM, eps4] = await Promise.all([
       db.prepare('SELECT id, meeting_date, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
       db.prepare('SELECT id, title_ar, ypp_score, publish_status FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3').bind(channelId).all().catch(() => ({ results: [] })),
@@ -115,7 +115,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}, YPP ${e.ypp_score}/100)`).join('\n') || 'لسه مفيش حلقات جديدة.';
     executedAction = `status_report:${latestM?.id || 'none'}`;
     actionSummary = `تقرير الحالة الحي (خطة 2 Shorts/يوم × 5 مشاهد — 6م و9م بتوقيت القاهرة):\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
-  } else if (/ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
+  } else if (/^\/trends\b|ترند|ترندات|ايه الجديد|إيه الجديد/.test(lower)) {
     const radar = await fetchLiveArabicTrends();
     executedAction = `trend_radar:${radar.count}`;
     const topStr = (radar.trends || []).slice(0, 6).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'ترندات اليوم جاري سحبها';
@@ -128,7 +128,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = `comedy_audit:${latestEp.id}:${res.comedyReport.comedy_score}`;
       actionSummary = `مازن (AGT-12 مخرج الكوميديا) قيّم حلقة "${latestEp.title_ar}" بـ ${res.comedyReport.comedy_score}/100 (${res.comedyReport.verdict}): ${res.comedyReport.punchline_note_ar}`;
     }
-  } else if (/رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
+  } else if (/^\/render\b|رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
     const ghToken = env?.GITHUB_DISPATCH_TOKEN;
     if (ghToken) {
       const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'feature/v5-adk-intelligence').trim();
