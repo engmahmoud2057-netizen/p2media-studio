@@ -1,11 +1,11 @@
-name: CreatorOS — 2x Daily Autonomous YouTube & TikTok Studio (0 EGP)
+name: CreatorOS — 2x Daily Shorts-Only Autonomous Studio (5 Scenes/Short, 0 EGP)
 
 on:
   schedule:
-    # 12:00 PM Africa/Cairo (10:00 UTC) — Daily Egyptian Cairo Short #1
-    - cron: '0 10 * * *'
-    # 08:00 PM Africa/Cairo (18:00 UTC) — Daily Peak-Time Egyptian Short #2
-    - cron: '0 18 * * *'
+    # 06:00 PM Africa/Cairo (16:00 UTC) — Daily Peak-Time Egyptian Short #1 (5 scenes, ~103s ZeroGPU + 5 Gemini 3.8 lines)
+    - cron: '0 16 * * *'
+    # 09:00 PM Africa/Cairo (19:00 UTC) — Daily Peak-Time Egyptian Short #2 (5 scenes, ~103s ZeroGPU + 5 Gemini 3.8 lines)
+    - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
       channel_id:
@@ -13,13 +13,12 @@ on:
         required: false
         default: 'zozo_crew'
       format:
-        description: 'نوع الحلقة (short / long)'
+        description: 'نوع الحلقة (Shorts-Only افتراضياً لكوتا ZeroGPU + Gemini 3.8 المجانية)'
         required: false
         default: 'short'
         type: choice
         options:
           - short
-          - long
       dialect:
         description: 'اللهجة (مصرية قاهرية 100%)'
         required: false
@@ -32,17 +31,16 @@ on:
         required: false
         default: ''
       tts_engine:
-        description: 'محرك التمثيل الصوتي (gemini مسرحي أساسي + احتياطي voicetut تلقائي / voicetut فقط)'
+        description: 'محرك التمثيل الصوتي المعتمد (Gemini 3.8 Acting TTS — ممنوع التبديل الصامت)'
         required: false
         default: 'gemini'
         type: choice
         options:
           - gemini
-          - voicetut
       publish_youtube:
-        description: 'رفع تلقائي على يوتيوب (YouTube Data API v3)'
+        description: 'رفع تلقائي على يوتيوب (مغلق افتراضياً على فرع V5 حتى موافقة المؤسس)'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -124,12 +122,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
-          MODAL_SPEND_LIMIT_ZERO_VERIFIED: ${{ secrets.MODAL_SPEND_LIMIT_ZERO_VERIFIED }}
           HF_ZEROGPU_SPACE_ID: ${{ secrets.HF_ZEROGPU_SPACE_ID }}
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-          KAGGLE_WAN22_KERNEL_SLUG: ${{ secrets.KAGGLE_WAN22_KERNEL_SLUG }}
+          KAGGLE_WAN22_KERNEL_SLUG: ${{ secrets.KAGGLE_WAN22_KERNEL_SLUG || 'p2media-wan22-worker' }}
           OPENSOURCE_TTS_URL: ${{ secrets.OPENSOURCE_TTS_URL }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
@@ -143,19 +140,19 @@ jobs:
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
-          EPISODE_FORMAT: ${{ github.event.inputs.format || 'short' }}
+          EPISODE_FORMAT: 'short'
+          SHORTS_STRATEGY_MODE: 'shorts_only_2_per_day'
+          DAILY_SHORTS_TARGET: '2'
+          TARGET_SCENES_PER_SHORT: '5'
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
-          TTS_ENGINE: ${{ github.event.inputs.tts_engine || 'gemini' }}
+          TTS_ENGINE: 'gemini'
           ALLOW_VOICE_FALLBACK: '0'
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
-          KAGGLE_WAN22_KERNEL_SLUG: 'p2media-wan22-worker'
           VOICETUT_GGUF_PATH: /home/runner/.cache/voicetut_models/voicetut-tts-q8_0.gguf
           VOICETUT_STEPS: '16'
           VOICETUT_BACKEND: cpu
-          PUBLISH_YOUTUBE: ${{ github.event.inputs.publish_youtube == 'false' && 'false' || 'true' }}
+          ENABLE_LIVE_PUBLISHING: ${{ vars.ENABLE_LIVE_PUBLISHING || 'false' }}
+          PUBLISH_YOUTUBE: ${{ (github.event.inputs.publish_youtube == 'true' || vars.ENABLE_LIVE_PUBLISHING == 'true') && 'true' || 'false' }}
         run: python studio/render_episode.py
 
       - name: Upload Rendered MP4 & Manifest Artifact

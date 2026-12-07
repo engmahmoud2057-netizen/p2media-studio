@@ -679,11 +679,14 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     : (chosenSceneTheme.includes('cctv') ? 'cctv_night_scan' : chosenSceneTheme.includes('news') ? 'news_breaking_push' : 'podcast_hard_cut');
 
   // AGT-01 (كريم): Dynamic Token & Compute Budget Allocator scales EVERY employee's tokens to match episode duration & complexity!
-  const requestedDurSec = Number(targetDurationSec || councilSlot?.target_duration_sec || (chosenFormat === 'long' ? 300 : 25));
+  // Shorts-Only default: 5 scenes (~22s) so 2 Shorts/day comfortably fit inside free HF ZeroGPU (~206s/300s) + Gemini 3.8 TTS (10/20 lines)!
+  const requestedDurSec = Number(targetDurationSec || councilSlot?.target_duration_sec || (chosenFormat === 'long' ? 300 : 22));
+  const requestedScenesCount = Number(councilSlot?.scenes_count || (chosenFormat === 'short' ? 5 : 0));
   const isPodcastPlan = chosenFormat === 'long' || chosenSceneTheme.includes('podcast') || /بودكاست|podcast/i.test(effectiveTopic);
   const tokenPlan = allocateDynamicTokenBudget({
     format: chosenFormat,
     targetDurationSec: requestedDurSec,
+    scenesCount: requestedScenesCount,
     episodeMode: isPodcastPlan ? 'podcast_locked' : 'dynamic_story_world',
   });
 

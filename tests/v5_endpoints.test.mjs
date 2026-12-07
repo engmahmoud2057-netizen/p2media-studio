@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { onRequestPost as ttsPost } from '../functions/api/tts.js';
 import { onRequestPost as visionQaPost } from '../functions/api/vision-qa.js';
 import { onRequestGet as adkStatusGet } from '../functions/api/adk-status.js';
+import { enforceShortsOnly2PerDayPolicy, SHORTS_ONLY_POLICY } from '../functions/api/meeting.js';
 
 test('V5 /api/tts strictly rejects unauthorized bridge callers (401)', async () => {
   const req = new Request('https://p2media-studio.pages.dev/api/tts', {
@@ -52,4 +53,26 @@ test('V5 /api/adk-status strictly rejects unauthorized callers (401)', async () 
   const req = new Request('https://p2media-studio.pages.dev/api/adk-status', { method: 'GET' });
   const res = await adkStatusGet({ request: req, env: { STUDIO_BRIDGE_KEY: 'secret-key-test' } });
   assert.equal(res.status, 401);
+});
+
+test('V5 Morning Council enforces Shorts-Only 2 Shorts/day x 5 scenes policy by default', () => {
+  const rawDecision = {
+    today_primary_slot: { format: 'long', target_duration_sec: 480, visual_engine: 'real_video_broll', topic_ar: 'بودكاست طويل' },
+    today_secondary_slot: { format: 'long', target_duration_sec: 300, visual_engine: 'cinematic_ai_scenes', topic_ar: 'حلقة تانية' },
+    autonomous_decisions_4: [{ decision_no: 1, format: 'long', title_ar: 'فكرة 1' }],
+  };
+  const enforced = enforceShortsOnly2PerDayPolicy(rawDecision);
+  assert.equal(enforced.strategy_mode, SHORTS_ONLY_POLICY.strategy_mode);
+  assert.equal(enforced.daily_target_shorts, 2);
+  assert.equal(enforced.scenes_per_short, 5);
+  assert.equal(enforced.today_primary_slot.format, 'short');
+  assert.equal(enforced.today_primary_slot.scenes_count, 5);
+  assert.equal(enforced.today_primary_slot.visual_engine, 'cinematic_ai_scenes');
+  assert.equal(enforced.today_secondary_slot.format, 'short');
+  assert.equal(enforced.today_secondary_slot.scenes_count, 5);
+  assert.equal(enforced.autonomous_decisions_4[0].format, 'short');
+
+  // Explicit founder override still respected when explicitly passed
+  const overridden = enforceShortsOnly2PerDayPolicy(rawDecision, { allowLongOverride: true });
+  assert.equal(overridden.today_primary_slot.format, 'long');
 });

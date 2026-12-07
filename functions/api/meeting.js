@@ -15,6 +15,66 @@ import {
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
 
+export const SHORTS_ONLY_POLICY = Object.freeze({
+  strategy_mode: 'shorts_only_2_per_day',
+  daily_target_shorts: 2,
+  scenes_per_short: 5,
+  target_duration_sec: 22,
+  publish_slots_cairo: ['18:00', '21:00'],
+  free_quota_envelope: {
+    hf_zerogpu_video_sec_per_day: 206,
+    hf_zerogpu_daily_free_sec: 300,
+    hf_zerogpu_audio_sec: 0,
+    gemini_38_tts_lines_per_day: 10,
+    gemini_38_tts_daily_free_lines: 20,
+    cf_flux_neurons_per_day: 1096,
+    cf_flux_daily_safe_ceiling: 9000,
+    paid_usd: 0.0,
+  },
+});
+
+export function enforceShortsOnly2PerDayPolicy(decision = {}, { allowLongOverride = false } = {}) {
+  const out = { ...(decision || {}) };
+  out.strategy_mode = allowLongOverride ? (out.strategy_mode || 'mixed_override') : SHORTS_ONLY_POLICY.strategy_mode;
+  out.daily_target_shorts = SHORTS_ONLY_POLICY.daily_target_shorts;
+  out.scenes_per_short = SHORTS_ONLY_POLICY.scenes_per_short;
+  out.publish_slots_cairo = [...SHORTS_ONLY_POLICY.publish_slots_cairo];
+
+  const normalizeSlot = (slot, fallbackDuration = 22) => {
+    if (!slot || typeof slot !== 'object') return slot;
+    const normalized = { ...slot };
+    if (!allowLongOverride) {
+      normalized.format = 'short';
+      normalized.scenes_count = SHORTS_ONLY_POLICY.scenes_per_short;
+      const dur = Number(normalized.target_duration_sec || fallbackDuration);
+      normalized.target_duration_sec = Math.max(18, Math.min(26, Number.isFinite(dur) ? dur : fallbackDuration));
+    }
+    if (normalized.visual_engine === 'real_video_broll') {
+      normalized.visual_engine = 'cinematic_ai_scenes';
+    }
+    if (!normalized.dialect) normalized.dialect = 'egyptian';
+    return normalized;
+  };
+
+  if (out.today_primary_slot) out.today_primary_slot = normalizeSlot(out.today_primary_slot, 22);
+  if (out.today_secondary_slot) out.today_secondary_slot = normalizeSlot(out.today_secondary_slot, 24);
+  if (Array.isArray(out.autonomous_decisions_4) && !allowLongOverride) {
+    out.autonomous_decisions_4 = out.autonomous_decisions_4.map((d) => ({
+      ...d,
+      format: 'short',
+      scenes_count: SHORTS_ONLY_POLICY.scenes_per_short,
+    }));
+  }
+  if (Array.isArray(out.outlier_ideas) && !allowLongOverride) {
+    out.outlier_ideas = out.outlier_ideas.map((o) => ({
+      ...o,
+      format: 'short',
+      target_duration_sec: Math.max(18, Math.min(26, Number(o.target_duration_sec || 22))),
+    }));
+  }
+  return out;
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '' } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -103,36 +163,38 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     today_primary_slot: {
       format: 'short',
       dialect: 'egyptian',
+      scenes_count: 5,
       scene_theme: chRow.id === 'zozo_crew' ? 'custom_story_world' : 'home_pov',
-      directing_style_ar: 'كوميديا سينمائية حرة بدون قالب ثابت',
+      directing_style_ar: 'كوميديا بيتية واقعية حرة (5 مشاهد سريعة)',
       hud_badge_ar: '',
-      visual_engine: 'real_video_broll',
-      use_lip_sync: false,
-      target_duration_sec: 24,
+      visual_engine: 'cinematic_ai_scenes',
+      use_lip_sync: true,
+      target_duration_sec: 22,
       topic_ar: chRow.id === 'zozo_crew'
         ? 'سمبو قرر يعمل شيف في المطبخ الساعة ٣ الفجر وبندق بيقيّمه كأنه لجنة تحكيم'
         : 'إزاي صاحب متجر الملابس في مصر يضاعف ردوده بالليل أوتوماتيك بدون موظف شفت ليلي',
       hook_ar: chRow.id === 'zozo_crew'
         ? 'الشيف سمبو ولّع المطبخ… وبندق أداله صفر من عشرة!'
         : 'العميل بيبعت الساعة ١ بالليل ولو مردتش بيكلم غيرك!',
-      why_chosen_ar: 'قرّر المجلس تنفيذها فوراً بحرية إخراجية كاملة وبالعامية المصرية 100%.',
+      why_chosen_ar: 'شورت أول (5 مشاهد / 22 ثانية) مناسب 100% لكوتا ZeroGPU + Gemini 3.8 المجانية وبالعامية المصرية.',
     },
     today_secondary_slot: {
       format: 'short',
       dialect: 'egyptian',
+      scenes_count: 5,
       scene_theme: chRow.id === 'zozo_crew' ? 'courtroom_drama' : 'home_pov',
-      directing_style_ar: 'محكمة ساخرة بإضاءة درامية',
-      hud_badge_ar: '⚖️ محكمة عائلة زوزو',
+      directing_style_ar: 'تحقيق بيتي ساخر بإضاءة طبيعية (5 مشاهد سريعة)',
+      hud_badge_ar: '',
       visual_engine: 'cinematic_ai_scenes',
-      use_lip_sync: false,
-      target_duration_sec: 26,
+      use_lip_sync: true,
+      target_duration_sec: 24,
       topic_ar: chRow.id === 'zozo_crew'
         ? 'محاكمة عاجلة لصاحب البيت عشان اشترى مكنسة روبوت بتخوف بندق'
         : 'أشهر غلطة بتضيّع نص مبيعات صفحات الملابس في مصر',
       hook_ar: chRow.id === 'zozo_crew'
         ? 'المتهم دخل البيت بمكنسة روبوت… وبندق أغمى عليه!'
         : 'غلطة واحدة في الرد بتخسّرك نص أوردرات اليوم!',
-      why_chosen_ar: 'تنويع الإخراج بين لقطات حقيقية ومشاهد سينمائية بدون الاعتماد على البودكاست.',
+      why_chosen_ar: 'شورت تاني (5 مشاهد / 24 ثانية) لإتمام خطة 2 Shorts يومياً بكوتا ZeroGPU المجانية (~206s/300s) بدون أي تكلفة.',
     },
     autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
     autonomous_actions: [
@@ -160,14 +222,15 @@ ${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!
 - **القيد الوحيد الثابت:** فيديوهات قناة «عائلة زوزو» **بالعامية المصرية الكوميدية 100%** (dialect="egyptian" دائماً — ممنوع تماماً عناوين الفصحى الجامدة مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي أو أي لهجة أخرى!).
-- **حرية الإخراج واستراتيجية الفيديوهات القصيرة والطويلة (بلا أي إجبار مبرمج):**
-  • في **الـ Shorts**: ابتكروا بحرية مطلقة أسلوب الإخراج الأنسب لطبيعة القصة (فيلم قصير/سيت كوم، تحقيق بوليسي/محكمة، وثائقي ساخر، تغطية رياضية، نشرة أخبار عاجلة، كاميرا مراقبة ليلية، فلوج، مطبخ/تحدي طبخ...) ولا تلتزموا بالبودكاست!
-  • في **الفيديوهات الطويلة (format="long")**: **البودكاست («بودكاست عائلة زوزو» مع podcast_lip_sync و use_lip_sync: true) هو الفكرة والأسلوب الأساسي** لبناء ساعات المشاهدة، وفي النص (كل كام حلقة طويلة) ابتكروا فكرة وإخراج طويل مختلف وجديد لكسر الروتين!
-- اختاروا بحرية لكل حلقة:
-  1) visual_engine المناسب فعلاً للقصة ("cinematic_ai_scenes" مشاهد سينمائية بالصور المرجعية الحقيقية للأربع قطط جوه ديكور القصة + حركة شفايف ورمش، أو "podcast_lip_sync" فقط إذا اخترتم إخراج بودكاست! ممنوع تماماً "real_video_broll" لأن Pixabay بيجيب قطط غريبة مش أبطال عائلة زوزو!).
-  2) use_lip_sync: true دائماً لأبطال عائلة زوزو عشان شفايفهم تتحرك مع الصوت.
-  3) directing_style_ar: وصف حر لأسلوب الإخراج الذي ابتكرتموه للحلقة.
-  4) hud_badge_ar: شارة إخراجية قصيرة مناسبة للأسلوب (أو اتركوه فارغاً "" لسينما صافية بدون أي شارة فوق الشاشة!).
+- **سياسة المؤسس المعتمدة (Shorts-Only — 2 Shorts يومياً × 5 مشاهد بـ 0 جنيه):**
+  • **التركيز الكامل على Shorts فقط (format="short"، scenes_count=5، مدة 20–25 ثانية)** لكل من today_primary_slot (الساعة 6 مساءً بتوقيت القاهرة) و today_secondary_slot (الساعة 9 مساءً بتوقيت القاهرة).
+  • **ممنوع اقتراح فيديوهات طويلة (format="long") حالياً** لأن كوتا **HF ZeroGPU (~300s/day)** و **Gemini 3.8 Acting TTS (20 جملة/يوم)** مصممة بدقة لـ **2 Shorts × 5 مشاهد = 10 مشاهد يومياً (~206s GPU + 10 جمل تمثيل + 1,096 Neurons = $0.00)** مع هامش أمان للـ retries!
+  • ابتكروا بحرية مطلقة في كل Short أسلوباً وموقفاً بيتياً واقعياً جديداً للقطط الحقيقية (مطبخ الفجر، كاميرا المراقبة، مقلب الصندوق، التكييف، الشاي على الكنبة، قفشة التونة...) بدون تكرار!
+- اختاروا لكل حلقة:
+  1) visual_engine: "cinematic_ai_scenes" دائماً (صور بيتية واقعية 1:1 بالصور المرجعية الحقيقية للأربع قطط + تحريك Wan2.2-Fast على ZeroGPU؛ ممنوع تماماً "real_video_broll").
+  2) use_lip_sync: true دائماً لأبطال عائلة زوزو.
+  3) directing_style_ar: وصف حر لأسلوب الإخراج الواقعي للحلقة (5 مشاهد سريعة بإيقاع Shorts).
+  4) hud_badge_ar: اتركوه فارغاً "" لسينما بيتية صافية بدون شارات فوق الشاشة إلا عند الضرورة القصوى.
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
 ${qaBlockedSummary ? `\nإنذار جودة حقيقي من ليلى (AGT-11) — حلقات مرفوضة في الريندر وتحتاج تعديل وتصحيح فوري لقراراتكم (ممنوع تجاهلها أو تكرار نفس العيب!): ${qaBlockedSummary.slice(0, 600)}\n` : ''}
 ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — توجيهات المؤسس ودروس ليلى والجمهور من الأيام السابقة، يجب البناء عليها وعدم نسيانها أبداً!):\n${agentMemory.formatted_ar.slice(0, 1400)}\n` : ''}
@@ -221,6 +284,9 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       modelUsed = g.model;
     }
   }
+
+  const allowLongOverride = /\ballow_long_form\b|فيديو طويل إجباري/i.test(String(directiveAr || ''));
+  decision = enforceShortsOnly2PerDayPolicy(decision, { allowLongOverride });
 
   const mtgId = uid('CMTG');
   await db.prepare(

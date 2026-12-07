@@ -190,6 +190,42 @@ def run_core_adk_unit_and_persistence_tests(tmp: Path) -> dict[str, Any]:
     assert g4_bad["passed"] is False and any("critic_score_10=3" in f for f in g4_bad["hard_failures"])
     results.append({"test": "gate4_khaled_min_score_blocks_weak_scripts", "passed": True})
 
+    # 9. Shorts-Only 2 Shorts/day x 5 scenes Free-Quota Envelope & Auto-Scaling (ZeroGPU + Gemini 3.8 + FLUX)
+    q_full = gov.recommend_daily_shorts_target(
+        available_image_neurons=9000.0,
+        available_zerogpu_sec=300.0,
+        available_gemini_tts_lines=20,
+        scenes_per_short=5,
+        require_gpu=True,
+    )
+    assert q_full["target_shorts"] == 2 and q_full["status"] == "OK_2_SHORTS"
+    assert q_full["scenes_per_short"] == 5 and q_full["zerogpu_audio_sec_budget"] == 0.0
+    assert q_full["daily_total_estimate"]["hf_zerogpu_sec"] <= 220.0
+    assert q_full["daily_total_estimate"]["gemini_38_tts_lines"] == 10
+    assert q_full["daily_total_estimate"]["paid_usd"] == 0.0
+
+    q_half_gpu = gov.recommend_daily_shorts_target(available_zerogpu_sec=140.0, available_gemini_tts_lines=20, require_gpu=True)
+    assert q_half_gpu["target_shorts"] == 1 and q_half_gpu["status"] == "SCALED_TO_1_SHORT"
+
+    q_empty_gpu = gov.recommend_daily_shorts_target(available_zerogpu_sec=70.0, available_gemini_tts_lines=20, require_gpu=True)
+    assert q_empty_gpu["target_shorts"] == 0 and q_empty_gpu["status"] == "PAUSED_QUOTA"
+
+    q_low_tts = gov.recommend_daily_shorts_target(available_zerogpu_sec=300.0, available_gemini_tts_lines=4, require_gpu=True)
+    assert q_low_tts["target_shorts"] == 0 and "gemini_38_tts_lines" in q_low_tts["limiting_resources"]
+    results.append({"test": "shorts_only_2_per_day_quota_math_and_auto_scaling", "passed": True, "full_plan": q_full["daily_total_estimate"]})
+
+    # 10. Read-only 1:1 clean solo-face reference cropper for all 4 canonical real cats
+    import base64 as _b64, io as _io
+    from PIL import Image as _PILImage
+    from studio.animate_zozo_scene import prepare_clean_solo_face_ref_b64
+
+    for cid in ("zozo", "bondoq", "sambo", "tota"):
+        b64_ref = prepare_clean_solo_face_ref_b64(cid)
+        assert len(b64_ref) > 1000, f"Missing solo-face crop for {cid}"
+        im_dec = _PILImage.open(_io.BytesIO(_b64.b64decode(b64_ref)))
+        assert im_dec.size == (512, 512)
+    results.append({"test": "solo_face_clean_reference_crop_read_only", "passed": True})
+
     return {"passed": all(r["passed"] for r in results), "count": len(results), "checks": results}
 
 

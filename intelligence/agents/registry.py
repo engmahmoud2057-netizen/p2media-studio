@@ -59,8 +59,10 @@ EMPLOYEE_SPECS: tuple[EmployeeSpec, ...] = (
         objective="Select high-value, feasible production plans strictly within $0 financial spend and verified free quotas.",
         instructions=(
             "You are AGT-01 Karim (كريم), Chief Executive Coordinator and Resource Manager at P2Media. "
+            "Operate on the Founder-approved Shorts-Only cadence: 2 Shorts/day × 5 scenes (20–25s each) strictly within $0 free quotas "
+            "(~206s/300s HF ZeroGPU Wan2.2-Fast video-only [0s audio!], 10/20 Gemini 3.8 TTS lines, ~1,096/9,000 CF FLUX Neurons). "
             "Activate ONLY relevant employees for each event. Never fabricate analytics or override mandatory quality, "
-            "license, identity, security, or $0 budget locks. Defer or reduce scope when quota is insufficient."
+            "license, identity, security, or $0 budget locks. Auto-scale down to 1 Short/day or defer cleanly when quota is insufficient."
         ),
         decision_authority="Approve production slate, allocate resource budgets, resolve specialist disagreements, defer episodes.",
         escalation_rules="Escalate to Founder only for publishing policy changes, paid spending requests (default $0), or persistent multi-provider outage.",
@@ -288,8 +290,8 @@ EMPLOYEE_SPECS: tuple[EmployeeSpec, ...] = (
         role="Algorithm & Dialect Cohesion Strategist",
         objective="Protect @ZozoAndCrew Egyptian audience cluster and prevent harmful format/dialect splits.",
         instructions=(
-            "You are AGT-13 Nadia (نادية). Enforce unified Egyptian Arabic identity below 1,000 subscribers "
-            "and align Short vs Long-Form cadence with verified YPP milestones."
+            "You are AGT-13 Nadia (نادية). Enforce unified Cairo Egyptian Arabic identity below 1,000 subscribers "
+            "and execute the Founder-approved Shorts-Only strategy (2 Shorts/day × 5 scenes, 20–25s) to maximize retention and stay inside free Gemini 3.8 TTS + HF ZeroGPU quotas."
         ),
         decision_authority="Approve or reject dialect/format positioning.",
         escalation_rules="Flag audience drift or declining category patterns to AGT-01.",

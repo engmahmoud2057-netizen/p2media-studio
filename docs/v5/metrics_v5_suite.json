@@ -2,11 +2,11 @@
   "suite": "P2MEDIA_V5_ADK_FULL_VERIFICATION",
   "adk_version": "2.16.0",
   "python_version": "3.11.18",
-  "elapsed_sec": 3.84,
+  "elapsed_sec": 4.67,
   "hard_additional_spend_usd": 0.0,
   "unit_and_persistence": {
     "passed": true,
-    "count": 8,
+    "count": 10,
     "checks": [
       {
         "test": "adk_2_16_0_agents_and_workflows",
@@ -44,6 +44,20 @@
       },
       {
         "test": "gate4_khaled_min_score_blocks_weak_scripts",
+        "passed": true
+      },
+      {
+        "test": "shorts_only_2_per_day_quota_math_and_auto_scaling",
+        "passed": true,
+        "full_plan": {
+          "cf_neurons": 1095.7,
+          "gemini_38_tts_lines": 10,
+          "hf_zerogpu_sec": 210.0,
+          "paid_usd": 0.0
+        }
+      },
+      {
+        "test": "solo_face_clean_reference_crop_read_only",
         "passed": true
       }
     ]
@@ -114,7 +128,7 @@
         "name": "Frozen/deformed video rejected by Hard Gate",
         "mode": "SIMULATED_ONLY",
         "passed": true,
-        "evidence": "['[motion] Missing or corrupt MP4: /var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_x3g559zp/frozen.mp4', '[creative] Empty dialogue in scene 1']"
+        "evidence": "['[motion] Missing or corrupt MP4: /var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_fvw0cwou/frozen.mp4', '[creative] Empty dialogue in scene 1']"
       },
       {
         "id": "ADV-V5-10",
@@ -156,7 +170,7 @@
         "name": "False completion claim without artifact rejected",
         "mode": "SIMULATED_ONLY",
         "passed": true,
-        "evidence": "REJECTED_MISSING_ARTIFACT: ['/var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_x3g559zp/nonexistent_fake.mp4']"
+        "evidence": "REJECTED_MISSING_ARTIFACT: ['/var/folders/2s/3ht54s0j7mq00n2fvbfvnxzm0000gn/T/p2media_v5_suite_fvw0cwou/nonexistent_fake.mp4']"
       },
       {
         "id": "ADV-V5-16",
@@ -466,7 +480,7 @@
     ]
   },
   "employee_scorecards_sample": {
-    "evaluated_at_utc": "2026-12-07T14:42:20.979664+00:00",
+    "evaluated_at_utc": "2026-12-07T15:08:22.441168+00:00",
     "scorecards": {
       "AGT-01": {
         "activations": 1,

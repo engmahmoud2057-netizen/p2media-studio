@@ -18,6 +18,23 @@ from typing import Any
 
 from .security import FORBIDDEN_PAID_UPGRADE_PATTERNS
 
+# Verified Free-Tier Daily Production Envelope for Shorts-Only Cadence ($0.00 hard spend):
+# Measured live on P2Media Studio (EP_ARTIST_ZOZO_ABDO_WAN22_CLOUD_GPU + DAY005):
+#   - 5 scenes per Short (~20–25s vertical video — optimal Shorts retention & quota safety!)
+#   - Cloudflare FLUX.2 Klein 4B: ~109.57 Neurons/scene -> ~547.85/Short, ~1,095.70 for 2 Shorts (12.2% of 9,000 safe cap)
+#   - Gemini 3.8 Acting TTS (flash-tts 10 RPD + flash-lite-tts 10 RPD = 20 RPD): 5 lines/Short -> 10/20 for 2 Shorts (50%)
+#   - HF ZeroGPU (prithivMLmods/Wan2.2-Fast): ~20.63s/scene -> ~103.15s/Short, ~206.30s for 2 Shorts (69% of 300s free pool; 0s audio!)
+SHORTS_STRATEGY_MODE = "shorts_only_2_per_day"
+SHORTS_DAILY_TARGET = 2
+SHORTS_SCENES_PER_EPISODE = 5
+EST_FLUX_NEURONS_PER_SCENE = 109.57
+EST_ZEROGPU_SEC_PER_SCENE = 20.63
+EST_ZEROGPU_MIN_SAFE_SEC_PER_SHORT = 105.0  # ~103.15s live measured for 5 scenes
+EST_GEMINI_TTS_LINES_PER_SHORT = 5
+DAILY_GEMINI_38_FREE_TTS_LINES = 20
+DAILY_HF_ZEROGPU_FREE_SEC = 300.0
+DAILY_HF_ZEROGPU_SAFE_CEILING_SEC = 270.0
+
 
 @dataclass
 class ProviderCircuitBreaker:
@@ -218,6 +235,58 @@ class ZeroCostIntelligenceGovernor:
         with self._lock:
             cap = self.max_llm_calls if include_reserve else max(1, self.max_llm_calls - self.emergency_llm_reserve)
             return max(0, cap - self.llm_calls_used - self.llm_calls_reserved)
+
+    def recommend_daily_shorts_target(
+        self,
+        *,
+        available_image_neurons: float = 9000.0,
+        available_zerogpu_sec: float = DAILY_HF_ZEROGPU_FREE_SEC,
+        available_gemini_tts_lines: int = DAILY_GEMINI_38_FREE_TTS_LINES,
+        scenes_per_short: int = SHORTS_SCENES_PER_EPISODE,
+        require_gpu: bool = True,
+    ) -> dict[str, Any]:
+        """Computes sustainable daily Short count (0, 1, or 2 Shorts/day) strictly inside $0 free quotas.
+        ZeroGPU quota is reserved 100% for Wan2.2-Fast video animation (0s spent on audio!)."""
+        scenes = max(4, min(6, int(scenes_per_short)))
+        neurons_per_short = round(scenes * EST_FLUX_NEURONS_PER_SCENE, 2)
+        zerogpu_per_short = round(max(EST_ZEROGPU_MIN_SAFE_SEC_PER_SHORT, scenes * EST_ZEROGPU_SEC_PER_SCENE), 2)
+        tts_per_short = scenes
+
+        by_neurons = int(max(0.0, float(available_image_neurons)) // neurons_per_short)
+        by_tts = int(max(0, int(available_gemini_tts_lines)) // tts_per_short)
+        by_llm = 2 if self.remaining_llm_calls() >= 20 else (1 if self.remaining_llm_calls() >= 4 else 0)
+        by_gpu = int(max(0.0, float(available_zerogpu_sec)) // zerogpu_per_short) if require_gpu else SHORTS_DAILY_TARGET
+
+        limits = {
+            "cloudflare_flux_neurons": by_neurons,
+            "gemini_38_tts_lines": by_tts,
+            "llm_calls": by_llm,
+            "hf_zerogpu_video_sec": by_gpu,
+        }
+        target_shorts = max(0, min(SHORTS_DAILY_TARGET, *limits.values()))
+        limiting = [k for k, v in limits.items() if v == min(limits.values())]
+
+        return {
+            "strategy_mode": SHORTS_STRATEGY_MODE,
+            "format": "short",
+            "scenes_per_short": scenes,
+            "target_shorts": target_shorts,
+            "zerogpu_audio_sec_budget": 0.0,
+            "limiting_resources": limiting if target_shorts < SHORTS_DAILY_TARGET else [],
+            "per_short_estimate": {
+                "cf_neurons": neurons_per_short,
+                "gemini_38_tts_lines": tts_per_short,
+                "hf_zerogpu_sec": zerogpu_per_short if require_gpu else 0.0,
+                "paid_usd": 0.0,
+            },
+            "daily_total_estimate": {
+                "cf_neurons": round(target_shorts * neurons_per_short, 2),
+                "gemini_38_tts_lines": target_shorts * tts_per_short,
+                "hf_zerogpu_sec": round(target_shorts * zerogpu_per_short, 2) if require_gpu else 0.0,
+                "paid_usd": 0.0,
+            },
+            "status": "OK_2_SHORTS" if target_shorts == 2 else ("SCALED_TO_1_SHORT" if target_shorts == 1 else "PAUSED_QUOTA"),
+        }
 
     def summary(self) -> dict[str, Any]:
         with self._lock:

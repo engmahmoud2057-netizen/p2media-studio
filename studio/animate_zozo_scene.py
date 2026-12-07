@@ -254,6 +254,39 @@ class SceneGenerationRequiredError(RuntimeError):
         self.reason = reason or message
 
 
+# Verified conservative solo-face crop boxes (read-only from immutable studio/characters/{cid}.jpg)
+# Trims ONLY outer edges where neighboring cats' ears appear so FLUX.2 Klein 4B gets 100% pure solo identity!
+_CANONICAL_SOLO_FACE_CROP_BOXES: dict[str, tuple[float, float, float, float]] = {
+    "zozo": (0.14, 0.02, 0.94, 0.96),
+    "bondoq": (0.14, 0.00, 0.90, 0.88),
+    "sambo": (0.12, 0.02, 0.92, 0.78),
+    "tota": (0.08, 0.02, 0.92, 0.96),
+}
+
+
+def prepare_clean_solo_face_ref_b64(character_id: str) -> str:
+    """Reads immutable studio/characters/{cid}.jpg (read-only) and returns a 512x512 solo-face JPEG base64
+    for 1:1 natural identity conditioning without ever modifying the canonical file on disk."""
+    cid = characterId_safe(character_id)
+    ref_p = Path(__file__).resolve().parent / "characters" / f"{cid}.jpg"
+    if not ref_p.exists():
+        return ""
+    try:
+        import io
+        im = Image.open(ref_p).convert("RGB")
+        w, h = im.size
+        box_f = _CANONICAL_SOLO_FACE_CROP_BOXES.get(cid)
+        if box_f:
+            crop_box = (int(w * box_f[0]), int(h * box_f[1]), int(w * box_f[2]), int(h * box_f[3]))
+            im = im.crop(crop_box)
+        im = im.resize((512, 512), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=94)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
+
+
 def generate_scene_image_cloudflare(
     character_id: str,
     theme: str,
@@ -296,6 +329,9 @@ def generate_scene_image_cloudflare(
         "episode_id": episode_id,
         "scene_index": scene_index,
     }
+    solo_ref_b64 = prepare_clean_solo_face_ref_b64(cids[0])
+    if solo_ref_b64:
+        payload["reference_image_base64"] = solo_ref_b64
     if isinstance(director_shot, dict) and director_shot:
         payload["director_shot"] = director_shot
     try:

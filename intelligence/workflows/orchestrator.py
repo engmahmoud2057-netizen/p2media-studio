@@ -19,7 +19,12 @@ from google.adk.agents.run_config import RunConfig
 from ..agents.registry import EMPLOYEE_SPEC_MAP, build_adk_employee_agents
 from ..memory.d1_session_service import D1CompanyMemoryStore
 from ..memory.decision_audit import DecisionAuditLedger
-from ..policies.budget_governor import ZeroCostIntelligenceGovernor
+from ..policies.budget_governor import (
+    DAILY_GEMINI_38_FREE_TTS_LINES,
+    DAILY_HF_ZEROGPU_FREE_SEC,
+    SHORTS_SCENES_PER_EPISODE,
+    ZeroCostIntelligenceGovernor,
+)
 from ..policies.feature_flags import V5FeatureFlags
 from ..policies.security import enforce_non_override_hard_gates, reject_self_approval
 from ..tools.production_tools import P2MediaRealToolSuite
@@ -170,20 +175,28 @@ class P2MediaADKOrchestrator:
         episode_id: str,
         concepts: list[CreativeConcept],
         available_image_neurons: float = 9000.0,
+        available_zerogpu_sec: float = DAILY_HF_ZEROGPU_FREE_SEC,
+        available_gemini_tts_lines: int = DAILY_GEMINI_38_FREE_TTS_LINES,
+        scenes_per_short: int = SHORTS_SCENES_PER_EPISODE,
         gpu_available: bool = False,
         recent_titles: list[str] | None = None,
         external_trends_enabled: bool = True,
         shadow_mode: bool | None = None,
         enabled_roles: set[str] | None = None,
     ) -> dict[str, Any]:
-        """Executes an event-driven ADK planning cycle with audit logging, budget checks & shadow-mode isolation."""
+        """Executes an event-driven ADK planning cycle (Shorts-Only 2 Shorts/day × 5 scenes default) with audit logging, budget checks & shadow-mode isolation."""
         is_shadow = self.flags.ENABLE_ADK_SHADOW_MODE if shadow_mode is None else shadow_mode
         inv_id = f"INV-{uuid.uuid4().hex[:8].upper()}"
 
         if not self.flags.ENABLE_ADK_INTELLIGENCE:
             return {"status": "FALLBACK_V4", "reason": "ENABLE_ADK_INTELLIGENCE is false — routed cleanly to V4."}
 
-        low_budget = (available_image_neurons < 2000.0) or (self.governor.remaining_llm_calls() <= 10)
+        low_budget = (
+            (available_image_neurons < 2000.0)
+            or (self.governor.remaining_llm_calls() <= 10)
+            or (gpu_available and available_zerogpu_sec < 210.0)
+            or (available_gemini_tts_lines < 10)
+        )
         activated = self.select_employees_for_event("DAILY_PLANNING", low_budget=low_budget)
 
         # Zero-cost governor check before running planning
@@ -206,14 +219,16 @@ class P2MediaADKOrchestrator:
         )
         self.governor.reconcile_llm_call(res["reservation_id"], succeeded=True, input_tokens=950, output_tokens=620)
 
-        # Determine sustainable target episode count based on actual available image neurons & LLM calls!
-        est_per_ep = 6 * 109.57  # ~657.42 neurons per 6-scene Short
-        if available_image_neurons < est_per_ep or committee_res["selected_concept"] is None:
-            target_eps = 0
-        elif available_image_neurons >= est_per_ep * 2.5 and self.governor.remaining_llm_calls() >= 20:
-            target_eps = 2
-        else:
-            target_eps = 1
+        # Compute sustainable daily Shorts-Only cadence (0, 1, or 2 Shorts/day × 5 scenes) inside $0 free quotas!
+        quota_plan = self.governor.recommend_daily_shorts_target(
+            available_image_neurons=available_image_neurons,
+            available_zerogpu_sec=available_zerogpu_sec,
+            available_gemini_tts_lines=available_gemini_tts_lines,
+            scenes_per_short=scenes_per_short,
+            require_gpu=gpu_available,
+        )
+        target_eps = 0 if committee_res["selected_concept"] is None else int(quota_plan["target_shorts"])
+        est_per_ep = float(quota_plan["per_short_estimate"]["cf_neurons"])
 
         # Persist winning & rejected concepts to D1/SQLite memory (never mutates live V4 publishing in shadow mode!)
         for c in concepts:
@@ -230,16 +245,28 @@ class P2MediaADKOrchestrator:
             employee_id="AGT-01",
             invocation_id=inv_id,
             episode_id=episode_id,
-            objective="Autonomous daily video concept selection & resource allocation",
-            relevant_evidence={"research_limitations": research["limitations"], "available_neurons": available_image_neurons, "gpu_available": gpu_available},
+            objective="Autonomous daily Shorts-Only (2 Shorts/day × 5 scenes) concept selection & $0 quota allocation",
+            relevant_evidence={
+                "research_limitations": research["limitations"],
+                "available_neurons": available_image_neurons,
+                "available_zerogpu_sec": available_zerogpu_sec,
+                "available_gemini_tts_lines": available_gemini_tts_lines,
+                "gpu_available": gpu_available,
+                "quota_plan": quota_plan,
+            },
             available_alternatives=[c.title_ar for c in concepts],
             selected_action=(
-                f"SELECT_CONCEPT:{committee_res['selected_concept']['concept_id']} (target_episodes={target_eps})"
+                f"SELECT_SHORT_CONCEPT:{committee_res['selected_concept']['concept_id']} (target_shorts={target_eps}, scenes={quota_plan['scenes_per_short']})"
                 if committee_res["selected_concept"]
                 else "DEFER_PRODUCTION_NO_ELIGIBLE_CONCEPT"
             ),
             concise_justification=committee_res["concise_justification"],
-            estimated_cost={"cf_neurons": round(target_eps * est_per_ep, 2), "paid_usd": 0.0},
+            estimated_cost={
+                "cf_neurons": round(target_eps * est_per_ep, 2),
+                "hf_zerogpu_sec": round(target_eps * float(quota_plan["per_short_estimate"]["hf_zerogpu_sec"]), 2),
+                "gemini_38_tts_lines": target_eps * int(quota_plan["per_short_estimate"]["gemini_38_tts_lines"]),
+                "paid_usd": 0.0,
+            },
             actual_cost={"llm_calls": 1, "paid_usd": 0.0},
             delegated_tasks=activated,
             tool_results=[{"tool": "creative_investment_committee", "status": committee_res["decision_status"]}],
@@ -251,10 +278,14 @@ class P2MediaADKOrchestrator:
         return {
             "status": "SUCCESS",
             "mode": "SHADOW_MODE" if is_shadow else "STAGING_CONTROL",
+            "strategy_mode": quota_plan["strategy_mode"],
+            "format": "short",
+            "scenes_per_short": quota_plan["scenes_per_short"],
             "live_publishing_enabled": self.flags.ENABLE_LIVE_PUBLISHING,
             "activated_employees": activated,
             "inactive_employees": sorted(set(EMPLOYEE_SPEC_MAP.keys()) - set(activated)),
             "target_episodes_recommended": target_eps,
+            "daily_quota_plan": quota_plan,
             "research": research,
             "committee": committee_res,
             "decision_record": dec,
