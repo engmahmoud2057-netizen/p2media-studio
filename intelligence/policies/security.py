@@ -78,6 +78,8 @@ EMPLOYEE_TOOL_PERMISSIONS: dict[str, set[str]] = {
 SECRET_PATTERNS = [
     re.compile(r"hf_[A-Za-z0-9]{16,}"),
     re.compile(r"AIza[0-9A-Za-z\-_]{24,}"),
+    re.compile(r"AQ\.[0-9A-Za-z\-_\.]{24,}"),
+    re.compile(r"KGAT_[0-9A-Za-z]{20,}"),
     re.compile(r"gsk_[A-Za-z0-9]{20,}"),
     re.compile(r"sk-[A-Za-z0-9\-_]{20,}"),
     re.compile(r"Bearer\s+[A-Za-z0-9\-_\.=]{12,}", re.IGNORECASE),
