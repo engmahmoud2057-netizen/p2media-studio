@@ -1845,10 +1845,96 @@ export async function onRequest({ request, env }) {
       }
     }
     let autoRem = null;
+    let autoRerender = { dispatched: false, reason: 'not_applicable' };
+    const targetChannelId = String(body.channel_id || 'zozo_crew');
     if (!passed && body.auto_remediate !== false) {
-      autoRem = await remediateBlockedEpisodes(env, { channelId: String(body.channel_id || 'zozo_crew'), episodeId: epId, maxRemediations: 1 });
+      autoRem = await remediateBlockedEpisodes(env, { channelId: targetChannelId, episodeId: epId, maxRemediations: 1 });
+      const remItem = Array.isArray(autoRem?.remediated)
+        ? autoRem.remediated.find((r) => r.episode_id === epId)
+        : null;
+      if (remItem && body.auto_dispatch_rerender !== false) {
+        if (Number(remItem.attempt || 0) === 1) {
+          const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+          const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'main').trim();
+          const livePub = String(env?.ENABLE_LIVE_PUBLISHING || 'true').trim().toLowerCase() === 'false' ? 'false' : 'true';
+          if (ghToken) {
+            try {
+              const disp = await fetch(
+                'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches',
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${ghToken}`,
+                    Accept: 'application/vnd.github+json',
+                    'User-Agent': 'P2Media-QA-AutoRerender/1.0',
+                    'Content-Type': 'application/json',
+                  },
+                  signal: AbortSignal.timeout(12000),
+                  body: JSON.stringify({
+                    ref: targetRef,
+                    inputs: {
+                      channel_id: targetChannelId,
+                      episode_id: epId,
+                      format: String(remItem.new_format || 'short'),
+                      dialect: 'egyptian',
+                      publish_youtube: livePub,
+                    },
+                  }),
+                }
+              );
+              autoRerender = {
+                dispatched: disp.ok,
+                http_status: disp.status,
+                attempt: 1,
+                max_attempts: 1,
+                episode_id: epId,
+                ref: targetRef,
+                reason: disp.ok ? 'dispatched_immediately' : `github_http_${disp.status}`,
+              };
+            } catch (dErr) {
+              autoRerender = { dispatched: false, attempt: 1, max_attempts: 1, reason: `dispatch_error:${String(dErr?.message || dErr).slice(0, 120)}` };
+            }
+          } else {
+            autoRerender = { dispatched: false, attempt: 1, max_attempts: 1, reason: 'github_dispatch_token_missing' };
+          }
+          // Send immediate Founder Telegram report about auto-remediation + auto-rerender
+          try {
+            const tgToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+            const tgChatId = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
+            if (tgToken && tgChatId && env?.DISABLE_STAGE_TELEGRAM !== 'true') {
+              const fixesTxt = Array.isArray(remItem.fixes_applied) && remItem.fixes_applied.length
+                ? remItem.fixes_applied.slice(0, 2).join(' + ')
+                : `visual_engine=${remItem.new_visual_engine}, use_lip_sync=${remItem.new_use_lip_sync}`;
+              const statusLine = autoRerender.dispatched
+                ? '✅ تم تشغيل إعادة الرندر والنشر فوراً على GitHub Actions الآن (محاولة تلقائية 1/1).'
+                : `⚠️ تعذّر تشغيل إعادة الرندر التلقائي (${autoRerender.reason}) — الحلقة جاهزة في أول الطابور.`;
+              await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                signal: AbortSignal.timeout(8000),
+                body: JSON.stringify({
+                  chat_id: tgChatId,
+                  text:
+                    `🔁 [إعادة رندر تلقائية فورية — محاولة 1/1]\n` +
+                    `• الحلقة: ${epId} — «${remItem.title_ar || ''}»\n` +
+                    `• سبب رفض ليلى: ${(qaIssues || qaReport.summary_ar || 'عيب جودة').slice(0, 200)}\n` +
+                    `• الإصلاح المطبّق: ${fixesTxt.slice(0, 200)}\n` +
+                    `• ${statusLine}`,
+                }),
+              }).catch(() => {});
+            }
+          } catch (_) {}
+        } else {
+          autoRerender = {
+            dispatched: false,
+            attempt: Number(remItem.attempt || 0),
+            max_attempts: 1,
+            reason: 'max_1_auto_rerender_reached',
+          };
+        }
+      }
     }
-    return jsonResponse(200, { status: 'qa_feedback_recorded', episode_id: epId, publish_status: nextStatus, auto_remediation: autoRem });
+    return jsonResponse(200, { status: 'qa_feedback_recorded', episode_id: epId, publish_status: nextStatus, auto_remediation: autoRem, auto_rerender: autoRerender });
   }
 
   if (action === 'remediate_blocked') {

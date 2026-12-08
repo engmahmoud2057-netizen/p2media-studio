@@ -19,6 +19,7 @@ import {
   clipLongEpisodeToShorts,
   directEpisodeVisualStoryboard,
   learnFromEpisodeAnalytics,
+  onRequest as episodesOnRequest,
   remediateBlockedEpisodes,
   selfHealEpisodeForYpp,
   truncateOnWordBoundary,
@@ -243,6 +244,101 @@ test('Closed-loop QA remediation fixes AGT-11 blocked episode and requeues it as
   assert.equal(res.remediated[0].new_use_lip_sync, false);
   assert.equal(res.remediated[0].new_status, 'remediated_ready_to_rerender');
   assert.equal(updates.length, 1);
+});
+
+test('QA Auto-Rerender dispatches immediately on 1st remediation (max 1 cap) and strictly blocks 2nd auto-rerender', async () => {
+  const origFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+    return new Response(null, { status: 204 });
+  };
+  try {
+    let remCount = 0;
+    const fakeDb = {
+      prepare(sql) {
+        return {
+          async run() { return { success: true }; },
+          async first() { return null; },
+          async all() { return { results: [] }; },
+          bind(...args) {
+            return {
+              async run() {
+                if (sql.includes('remediation_count = COALESCE(remediation_count, 0) + 1')) remCount += 1;
+                return { success: true };
+              },
+              async first() { return null; },
+              async all() {
+                if (sql.includes('FROM creator_episodes')) {
+                  return {
+                    results: [{
+                      id: 'EP-AUTORERENDER1',
+                      channel_id: 'zozo_crew',
+                      format: 'short',
+                      title_ar: 'حلقة اختبار إعادة الرندر التلقائي',
+                      remediation_count: remCount,
+                      qa_report_json: JSON.stringify({ score: 86, issues: ['synthetic face/mouth warp artifact'] }),
+                      script_json: JSON.stringify({
+                        visual_engine: 'hybrid_per_scene',
+                        use_lip_sync: true,
+                        scenes: [{ character: 'توتة', visual_source: 'ai_scene', use_lip_sync: true, voiceover: 'اختبار' }],
+                      }),
+                    }],
+                  };
+                }
+                return { results: [] };
+              },
+            };
+          },
+        };
+      },
+      async batch() { return []; },
+    };
+
+    const env = {
+      DB: fakeDb,
+      STUDIO_BRIDGE_KEY: 'test-bridge-key',
+      GITHUB_DISPATCH_TOKEN: 'ghp_test_token',
+      CREATOR_TELEGRAM_BOT_TOKEN: 'tg_test_token',
+      CREATOR_TELEGRAM_CHAT_ID: '6065493331',
+    };
+
+    const makeReq = () => new Request('https://p2media-studio.pages.dev/api/episodes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer test-bridge-key' },
+      body: JSON.stringify({
+        action: 'record_qa_feedback',
+        channel_id: 'zozo_crew',
+        episode_id: 'EP-AUTORERENDER1',
+        publish_status: 'qa_blocked_needs_fix',
+        qa_report: { score: 86, can_export_publish: false, issues: ['synthetic face/mouth warp artifact'] },
+      }),
+    });
+
+    // Attempt 1: MUST dispatch 1 immediate GitHub workflow_dispatch + Telegram report
+    const r1 = await episodesOnRequest({ request: makeReq(), env });
+    const j1 = await r1.json();
+    assert.equal(r1.status, 200);
+    assert.equal(j1.auto_rerender.dispatched, true);
+    assert.equal(j1.auto_rerender.attempt, 1);
+    assert.equal(j1.auto_rerender.max_attempts, 1);
+    const ghDispatches1 = fetchCalls.filter((c) => c.url.includes('/actions/workflows/creator_os_studio.yml/dispatches'));
+    assert.equal(ghDispatches1.length, 1);
+    assert.equal(ghDispatches1[0].body.inputs.episode_id, 'EP-AUTORERENDER1');
+    const tgCalls1 = fetchCalls.filter((c) => c.url.includes('/sendMessage'));
+    assert.equal(tgCalls1.length, 1);
+
+    // Attempt 2: MUST NOT dispatch a 2nd automatic re-render (hard max-1 cap!)
+    const r2 = await episodesOnRequest({ request: makeReq(), env });
+    const j2 = await r2.json();
+    assert.equal(r2.status, 200);
+    assert.equal(j2.auto_rerender.dispatched, false);
+    assert.equal(j2.auto_rerender.reason, 'max_1_auto_rerender_reached');
+    const ghDispatches2 = fetchCalls.filter((c) => c.url.includes('/actions/workflows/creator_os_studio.yml/dispatches'));
+    assert.equal(ghDispatches2.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift on Zozo and self-heals to Egyptian comedy', async () => {
