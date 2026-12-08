@@ -384,7 +384,52 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     const botToken = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
     const chatId = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
     if (botToken && chatId) {
-      const humanMsg = `صباح الفل يا محمود! 👋 أنا طارق — مجلس خبراء «${chRow.name}» (15 خبير) خلّص اجتماعه الصباحي (${mtgId}) واعتمد خطة النهاردة (**Shorts-Only: 2 Shorts × 5 مشاهد بـ $0**).\n\n📊 وضع القناة: ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة آخر 28 يوم | CTR ${chRow.ctr_percent}%.\n\n🎬 خطة اليوم (6:00م و9:00م بتوقيت القاهرة):\n1️⃣ الشورت الأول (6:00م — 5 مشاهد): ${decision.today_primary_slot.topic_ar}\n   • الهوك: «${decision.today_primary_slot.hook_ar}»\n2️⃣ الشورت التاني (9:00م — 5 مشاهد): ${decision.today_secondary_slot?.topic_ar || ''}\n   • الهوك: «${decision.today_secondary_slot?.hook_ar || ''}»\n\n⚡ الكوتا المجانية المتوقعة: ~206s/300s ZeroGPU (فيديو فقط) | 10/20 Gemini 3.8 TTS | ~1,096/9,000 FLUX.\n💰 حراسة هاجر (YPP): ${decision.ypp_priority_ar}\n\nابعتلي هنا لو عايز تغيّر فكرة، تسأل عن أي حاجة، أو تطلب شورت مخصوص! 🚀`;
+      const p1 = decision.today_primary_slot || {};
+      const p2 = decision.today_secondary_slot || {};
+      const pPort = decision.portfolio_allocation || { proven_pct: 60, variation_pct: 30, experimental_pct: 10 };
+      const ctrVal = reportingSync?.impression_weighted_summary?.impression_weighted_ctr_pct;
+      const ctrStr = ctrVal !== null && ctrVal !== undefined
+        ? `${ctrVal}% (${reportingSync.impression_weighted_summary.total_impressions} انطباع)`
+        : 'PENDING_DATA (مهام Reporting API نشطة)';
+      const egTopTrends = (trendRadar.trends || []).slice(0, 4).map((t) => t.topic).join(' • ') || 'غير متاح';
+      const ytTopTrends = (trendRadar.youtube_trending_eg || []).slice(0, 2).map((v) => v.title.slice(0, 38)).join(' • ') || 'غير متاح';
+      const salmaTopBullets = (salmaFeedbackList || [])
+        .filter((f) => ['AGT-01', 'AGT-04', 'AGT-08', 'AGT-15'].includes(f.target_agent_id))
+        .slice(0, 3)
+        .map((f) => `• [${f.target_agent_id} | n=${f.sample_size}]: ${String(f.actionable_recommendation_ar || '').slice(0, 110)}`)
+        .join('\n') || '• جاري جمع العينات الكافية (نوافذ 24h/72h/7d/30d).';
+      const learnedToday = String(decision.memory_lesson_to_save_ar || decision.growth_diagnosis_ar || '').slice(0, 220);
+
+      const humanMsg = [
+        `📋 التقرير اليومي التنفيذي والتعلم الذاتي — «${chRow.name}» (${cairo.date})`,
+        `الاجتماع: ${mtgId} | العقل: ${modelUsed} | التكلفة: $0.00`,
+        ``,
+        `📊 أرقام القناة الحية الآن (YouTube Data v3 + Analytics v2):`,
+        `• المشتركون: ${chRow.subscribers} | مشاهدات 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d}h`,
+        `• الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | الـ CTR الرسمي: ${ctrStr}`,
+        ``,
+        `🧠 إيه اللي الفريق اتعلمه (سلمى AGT-03 — 24h/72h/7d/30d):`,
+        `${salmaTopBullets}`,
+        `• خلاصة التعلم اليوم: ${learnedToday}`,
+        ``,
+        `🇪🇬 ترندات مصر المستغلة اليوم (مروان AGT-02):`,
+        `• Google Trends EG: ${egTopTrends}`,
+        `• YouTube Trending EG: ${ytTopTrends}`,
+        ``,
+        `🎬 خطة النشر اليوم (مواعيد ذكية عبر YouTube publishAt):`,
+        `1️⃣ الشورت #1 (نشر ${p1.recommended_publish_time_cairo || '18:30'} القاهرة — 5 مشاهد): ${p1.topic_ar || ''}`,
+        `   • الهوك: «${p1.hook_ar || ''}»`,
+        `2️⃣ الشورت #2 (نشر ${p2.recommended_publish_time_cairo || '21:30'} القاهرة — 5 مشاهد): ${p2.topic_ar || ''}`,
+        `   • الهوك: «${p2.hook_ar || ''}»`,
+        ``,
+        `🎯 استراتيجية الفترة الجاية (المحفظة التكيفية):`,
+        `• ${pPort.proven_pct}% قوالب ناجحة مثبتة | ${pPort.variation_pct}% تنويعات ذكية | ${pPort.experimental_pct}% تجارب جديدة`,
+        `• مُحسّن المواعيد: ${publishOptimizer.mode} (${publishOptimizer.recommended_primary_cairo} و${publishOptimizer.recommended_secondary_cairo} القاهرة)`,
+        ``,
+        `⚡ الكوتا: ~206s/300s ZeroGPU | 10/20 Gemini 3.8 TTS | ~1,096/9,000 FLUX`,
+        `ابعت /report في أي وقت للتقرير، أو /status للأرقام، أو /trends لترندات مصر! 🚀`,
+      ].join('\n');
+
       await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

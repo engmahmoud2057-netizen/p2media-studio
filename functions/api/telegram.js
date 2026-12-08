@@ -141,6 +141,16 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ]);
     executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
     actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
+  } else if (/^\/report\b|تقرير اليوم|التقرير اليومي|اتعلموا|اتعلمو|تعلمهم|خطة الفترة/.test(lower)) {
+    const mtg = await conveneChannelExecutiveMeeting(env, {
+      channelId,
+      meetingSlot: 'on_demand_learning_report',
+      notifyTelegram: Boolean(telegramChatId),
+    });
+    executedAction = `daily_learning_report:${mtg.id}`;
+    const p1 = mtg.decision?.today_primary_slot || {};
+    const p2 = mtg.decision?.today_secondary_slot || {};
+    actionSummary = `تم تجهيز وإرسال التقرير اليومي التنفيذي والتعلم الذاتي (${mtg.id}) شاملاً أرقام القناة الحية، توصيات سلمى (AGT-03)، ترندات مصر المستغلة، وخطة النشر المجدولة (${p1.recommended_publish_time_cairo || '18:30'} و${p2.recommended_publish_time_cairo || '21:30'} القاهرة).`;
   } else if (/^\/plan\b|اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
@@ -255,10 +265,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   // For pure live-data lookup commands (/trends, /quota, /status, /thumbnail), return grounded verified output directly without LLM embellishment/hallucination!
   const isPureGroundedToolReply =
-    executedAction.startsWith('trend_radar_live:')
+    executedAction.startsWith('trend_radar_')
     || executedAction.startsWith('resource_probe:')
     || executedAction.startsWith('status_report:')
-    || executedAction.startsWith('thumbnail_brief_');
+    || executedAction.startsWith('thumbnail_brief_')
+    || executedAction.startsWith('daily_learning_report:');
 
   if (isPureGroundedToolReply && actionSummary) {
     reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل GitHub Actions الحي:\n${ghRunsSummary}` : ''}`;
