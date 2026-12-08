@@ -17,6 +17,10 @@ import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSw
 import { probeLiveCapabilities } from './resources.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import { runEndOfDayCompanyReview } from '../_autonomous-company.js';
+import {
+  generateMultiChannelDailyFounderReport,
+  resolveChannelFromFounderMessage,
+} from '../_multichannel-intelligence.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -142,6 +146,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ]);
     executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
     actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
+  } else if (/^\/channels_report\b|تقرير\s*كل\s*القنوات|تقرير\s*القنوات|حالة\s*كل\s*القنوات/i.test(lower)) {
+    const mc = await generateMultiChannelDailyFounderReport(env, { sendTelegram: false });
+    executedAction = `multi_channel_daily_report:${mc.date_cairo || cairo.date}`;
+    actionSummary = mc.report_text_ar || 'تعذر تجهيز تقرير القنوات.';
   } else if (/^\/eod\b|تقرير\s*11|تقرير\s*الساع[ةه]\s*11|مراجع[ةه]\s*اليوم|مبادرات|ماذا فعل الموظفون|عملوا\s*ايه\s*النهارد[ةه]|عملو\s*ايه\s*النهارد[ةه]|اكتشفوا\s*ايه/i.test(lower)) {
     const eod = await runEndOfDayCompanyReview(env, { channelId, sendTelegram: false });
     executedAction = `eod_founder_report:${eod.date_cairo || cairo.date}`;
@@ -275,7 +283,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     || executedAction.startsWith('status_report:')
     || executedAction.startsWith('thumbnail_brief_')
     || executedAction.startsWith('daily_learning_report:')
-    || executedAction.startsWith('eod_founder_report:');
+    || executedAction.startsWith('eod_founder_report:')
+    || executedAction.startsWith('multi_channel_daily_report:');
 
   if (isPureGroundedToolReply && actionSummary) {
     reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل GitHub Actions الحي:\n${ghRunsSummary}` : ''}`;
@@ -330,7 +339,7 @@ export async function onRequestPost({ request, env }) {
       return jsonResponse(200, { ok: true, ignored: 'non_founder_chat' });
     }
     const text = String(body.message.text || '').trim();
-    const channelId = /p2tech/i.test(text) ? 'p2tech_yt' : 'zozo_crew';
+    const channelId = await resolveChannelFromFounderMessage(env?.DB, text);
     const res = await handleHumanDirectorMessage(env, { channelId, userText: text, telegramChatId: chatId });
     return jsonResponse(200, { ok: true, ...res });
   }
