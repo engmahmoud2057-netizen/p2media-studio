@@ -51,13 +51,16 @@ function renderAll(d) {
   ap.textContent = on ? '⚡ التشغيل التلقائي 24/7: مفعّل' : '⏸ التشغيل التلقائي: متوقف';
   ap.className = `btn pill ${on ? 'on' : 'off'}`;
 
-  // KPIs
+  // KPIs — NEVER show missing CTR as 0% (show PENDING_DATA honestly until Reporting API CSV arrives!)
   $('kpiSubs').textContent = Number(ch.subscribers || 0).toLocaleString('ar-EG');
   $('kpiSubsTarget').textContent = `التقدم نحو 1,000 مشترك: ${ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0}%`;
   $('kpiViews').textContent = Number(ch.views_28d || 0).toLocaleString('ar-EG');
   $('kpiHours').textContent = `ساعات المشاهدة: ${ch.watch_hours_28d || 0} ساعة`;
-  $('kpiCtr').textContent = `CTR ${ch.ctr_percent || 0}%`;
-  $('kpiAvp').textContent = `متوسط مشاهدة Shorts: ${ch.avg_pct_viewed || 0}%`;
+  const aiCtr = state.audienceIntel?.impression_weighted_ctr?.impression_weighted_ctr_pct;
+  $('kpiCtr').textContent = aiCtr !== null && aiCtr !== undefined
+    ? `CTR ${aiCtr}% (رسمي)`
+    : 'CTR: PENDING_DATA';
+  $('kpiAvp').textContent = `متوسط الاحتفاظ (AVP): ${ch.avg_pct_viewed ?? '—'}%`;
 
   const yppPct = Math.max(ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0, 2);
   $('yppFill').style.width = `${Math.min(100, yppPct)}%`;
@@ -159,9 +162,50 @@ function renderAll(d) {
   ).join('');
 }
 
+function renderAudienceIntel(ai) {
+  state.audienceIntel = ai;
+  const badge = $('audCtrStatusBadge');
+  const sum = $('audIntelSummary');
+  const portBox = $('audPortfolioBox');
+  const salmaBox = $('audSalmaFindings');
+  if (!badge || !sum) return;
+  if (!ai || !ai.ok) {
+    badge.textContent = 'UNAVAILABLE';
+    badge.className = 'tag red';
+    sum.textContent = 'تعذر تحميل بيانات Audience Intelligence.';
+    return;
+  }
+  const status = ai.ctr_ingestion_status || 'PENDING_DATA';
+  badge.textContent = status;
+  badge.className = `tag ${status === 'INGESTED_LIVE' ? 'green' : 'yellow'}`;
+  const jobs = (ai.reporting_jobs || []).map((j) => `${j.report_type_id} (${String(j.job_id || '').slice(0, 8)}…)`).join(' • ') || 'لم تُنشأ مهام بعد';
+  const wCtr = ai.impression_weighted_ctr?.impression_weighted_ctr_pct;
+  const wImp = ai.impression_weighted_ctr?.total_impressions;
+  sum.innerHTML = `
+    <div><strong>المهام الرسمية:</strong> ${escapeHtml(jobs)}</div>
+    <div><strong>الـ CTR المرجّح بالانطباعات:</strong> ${wCtr !== null && wCtr !== undefined ? `${escapeHtml(wCtr)}% (${escapeHtml(wImp)} انطباع)` : '<code>PENDING_DATA</code> (بانتظار أول ملف CSV من Google — ممنوع عرضه كـ 0%)'}</div>
+    <div><strong>Shorts UI Metrics (Stayed to Watch / Shown in Feed / Swiped Away):</strong> غير متاحة في Official API (يدعم استيراد YouTube Studio CSV بدون اختلاق أرقام بديلة).</div>
+  `;
+  const p = ai.portfolio_allocation || { proven_pct: 60, variation_pct: 30, experimental_pct: 10 };
+  if (portBox) {
+    portBox.innerHTML = `<span class="tag blue">🎯 محفظة المحتوى التكيفية: ${escapeHtml(p.proven_pct)}% ناجح مثبت • ${escapeHtml(p.variation_pct)}% تنويعات • ${escapeHtml(p.experimental_pct)}% تجارب</span>`;
+  }
+  if (salmaBox) {
+    const finds = ai.salma_agent_feedback || [];
+    salmaBox.innerHTML = finds.length
+      ? finds.map((f) => `<div style="font-size:12px;margin-top:6px;padding:6px 8px;background:rgba(255,255,255,.04);border-radius:8px;"><strong>${escapeHtml(f.target_agent_id)}</strong> (${escapeHtml(f.confidence_level)} | n=${escapeHtml(f.sample_size)}): ${escapeHtml(f.actionable_recommendation_ar)}</div>`).join('')
+      : '<div class="muted">سلمى (AGT-03) بانتظار أول دورة تحليل.</div>';
+  }
+}
+
 async function refresh() {
-  const d = await api(`/api/channels?channel_id=${encodeURIComponent(state.channelId)}`);
+  const [d, ai] = await Promise.all([
+    api(`/api/channels?channel_id=${encodeURIComponent(state.channelId)}`),
+    api(`/api/audience-intelligence?channel_id=${encodeURIComponent(state.channelId)}`).catch(() => null),
+  ]);
+  state.audienceIntel = ai;
   renderAll(d);
+  renderAudienceIntel(ai);
 }
 
 async function withBusy(btn, label, fn) {

@@ -15,6 +15,13 @@ import {
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
+import {
+  collectOfficialShortsIntelligence,
+  getOrUpdatePortfolioStrategy,
+  loadLatestSalmaFeedbackForAgents,
+  runSalmaAudienceLearningEngine,
+  syncYouTubeReportingJobsAndReports,
+} from '../_audience-intelligence.js';
 
 export const SHORTS_ONLY_POLICY = Object.freeze({
   strategy_mode: 'shorts_only_2_per_day',
@@ -80,8 +87,19 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
-  // Refresh real-time YouTube Data API v3 + Analytics API v2 stats, top countries, top videos & comments!
-  const liveSync = await syncLiveYouTubeChannelStats(env, channelId).catch(() => null);
+  // Refresh real-time YouTube Data API v3 + Analytics API v2 + Reporting API CTR + Salma Learning Engine!
+  const [liveSync, reportingSync, shortsIntel] = await Promise.all([
+    syncLiveYouTubeChannelStats(env, channelId).catch(() => null),
+    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 6 }).catch(() => null),
+    collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 }).catch(() => null),
+  ]);
+  const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
+  const portfolioStrategy = await getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 }));
+  const salmaFeedbackList = await loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []);
+  const salmaFeedbackStr = salmaFeedbackList.map((f) => `[${f.target_agent_id}] ${f.actionable_recommendation_ar}`).join(' | ') || 'قيد جمع العينات';
+  const liveCtrDisplay = reportingSync?.impression_weighted_summary?.impression_weighted_ctr_pct !== null && reportingSync?.impression_weighted_summary?.impression_weighted_ctr_pct !== undefined
+    ? `${reportingSync.impression_weighted_summary.impression_weighted_ctr_pct}% (مرجّح عبر ${reportingSync.impression_weighted_summary.total_impressions} انطباع من YouTube Reporting API)`
+    : 'PENDING_DATA (تم إنشاء مهام channel_reach_basic_a1 و channel_reach_combined_a1 — بانتظار أول تقرير CSV رسمي من Google بدون افتراض صفر!)';
   const liveCountriesStr = (liveSync?.top_countries || []).length
     ? liveSync.top_countries.slice(0, 5).map((g) => `${g.country} ${g.share_pct}%`).join('، ')
     : 'غير متاح حالياً من API';
@@ -250,8 +268,10 @@ ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (P
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
 آخر أساليب إخراج استُخدمت مؤخراً (ممنوع تكرار نفس الأسلوب حرفياً اليوم — ابتكروا تنويعاً حقيقياً!): ${recentDirectingStyles.slice(0, 420)}
 قرروا بحرية كاملة لكل فكرة: الفورمات الأنسب (short للانتشار السريع أو long فقط إذا كانت الحلقة طويلة فعلاً) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style) + درجة الألوان (color_grade: warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic).
-بيانات القناة الحية الآن من YouTube Data v3 + Analytics v2 (صفر أرقام ثابتة!):
-- المشتركون: ${chRow.subscribers} من 1,000 | مشاهدات آخر 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} من 4,000 | الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | ملاحظة: CTR متاح فقط في YouTube Studio (غير متاح في API).
+بيانات القناة الحية الآن من YouTube Data v3 + Analytics v2 + Reporting API v1 (صفر أرقام ثابتة!):
+- المشتركون: ${chRow.subscribers} من 1,000 | مشاهدات آخر 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} من 4,000 | الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | CTR الرسمي المرجّح بالانطباعات: ${liveCtrDisplay}
+- استراتيجية محفظة المحتوى التكيفية الحالية (توزيع مرن قابل لتعديل المجلس حسب الأداء بدون تقييد إبداع الموظفين!): **${portfolioStrategy.proven_pct}% قوالب ناجحة مثبتة بالبيانات / ${portfolioStrategy.variation_pct}% تنويعات على القوالب الناجحة / ${portfolioStrategy.experimental_pct}% أفكار تجريبية جديدة** (يمكن للمجلس اقتراح تعديل النسب في حقل portfolio_allocation_adjustment إذا أثبتت البيانات ضرورة ذلك).
+- توصيات سلمى (AGT-03) الموجهة للموظفين (AGT-01/04/05/08/12/15 — بناءً على عينات حقيقية وفصل الارتباط عن السببية): ${salmaFeedbackStr.slice(0, 650)}
 - أعلى الدول الحية (28 يوم): ${liveCountriesStr}
 - أنجح فيديوهات القناة حالياً (ابنوا على نفس الروح بدون تكرار!): ${liveTopVideosStr}
 - آخر تعليقات الجمهور الحية: ${liveCommentsStr}
@@ -305,6 +325,23 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 
   const allowLongOverride = /\ballow_long_form\b|فيديو طويل إجباري/i.test(String(directiveAr || ''));
   decision = enforceShortsOnly2PerDayPolicy(decision, { allowLongOverride });
+  decision.portfolio_allocation = portfolioStrategy;
+  decision.audience_intelligence_snapshot = {
+    ctr_ingestion_status: reportingSync?.ctr_ingestion_status || 'PENDING_DATA',
+    impression_weighted_ctr: reportingSync?.impression_weighted_summary || null,
+    shorts_videos_analyzed: shortsIntel?.videos_collected || 0,
+    salma_findings_count: salmaLearning?.findings_delivered_count || salmaFeedbackList.length,
+  };
+  if (decision?.portfolio_allocation_adjustment && Number(decision.portfolio_allocation_adjustment.proven_pct) + Number(decision.portfolio_allocation_adjustment.variation_pct) + Number(decision.portfolio_allocation_adjustment.experimental_pct) === 100) {
+    decision.portfolio_allocation = await getOrUpdatePortfolioStrategy(db, {
+      channelId,
+      provenPct: decision.portfolio_allocation_adjustment.proven_pct,
+      variationPct: decision.portfolio_allocation_adjustment.variation_pct,
+      experimentalPct: decision.portfolio_allocation_adjustment.experimental_pct,
+      rationaleAr: decision.portfolio_allocation_adjustment.rationale_ar || 'تحديث تكيفي بواسطة المجلس التنفيذي',
+      updatedBy: 'AGT-01+AGT-03',
+    }).catch(() => portfolioStrategy);
+  }
 
   const mtgId = uid('CMTG');
   await db.prepare(

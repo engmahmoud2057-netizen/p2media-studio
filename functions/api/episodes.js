@@ -19,6 +19,7 @@ import {
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { allocateDynamicTokenBudget, getDailyBudgetSummary, transitionEpisodeState } from '../_budget-controller.js';
+import { loadLatestSalmaFeedbackForAgents } from '../_audience-intelligence.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -636,6 +637,13 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     limit: 6,
     queryAr: `${topic || ''} ${sceneTheme || ''} ${directiveAr || ''}`.trim(),
   });
+  const salmaProductionFeedback = await loadLatestSalmaFeedbackForAgents(db, {
+    channelId,
+    agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15'],
+  }).catch(() => []);
+  const salmaProdBrief = salmaProductionFeedback.length
+    ? `\nتوصيات سلمى (AGT-03) الموجهة لفريق الإنتاج من بيانات الجمهور الحقيقية:\n${salmaProductionFeedback.map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}\n`
+    : '';
 
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
@@ -810,7 +818,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
 ${formatHelperPodBrief('production_directing')}
 لديكم تفويض وحرية إخراجية كاملة لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون أي قوالب مسبقة أو إجبار مبرمج!
-${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}
+${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}${salmaProdBrief}
 ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — يجب الالتزام بها وعدم تكرار أي عيب سابق):\n${agentMemory.formatted_ar.slice(0, 1200)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_premise_ar}\n` : ''}${bibleSpec}

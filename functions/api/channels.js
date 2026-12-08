@@ -334,7 +334,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
         const createdMs = Date.parse(String(ep.created_at || '').includes('Z') ? ep.created_at : `${ep.created_at}+02:00`);
         if (!Number.isFinite(createdMs)) continue;
         const ageHours = (nowMs - createdMs) / 3600000;
-        for (const winH of [24, 72, 168]) {
+        for (const winH of [24, 72, 168, 720]) {
           if (ageHours < winH) continue;
           const exists = await db.prepare(
             'SELECT id FROM creator_learning_windows WHERE episode_id = ? AND window_hours = ? LIMIT 1'
