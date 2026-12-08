@@ -1583,7 +1583,8 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         v_stage = (
             v_join
             + f"[{cover_idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p[vcover];"
-            + "[vcover][vfinal]concat=n=2:v=1:a=0,format=yuv420p[vout_final];"
+            + "[vfinal]fps=30,setsar=1,format=yuv420p[vmain];"
+            + "[vcover][vmain]concat=n=2:v=1:a=0,format=yuv420p[vout_final];"
         )
         v_map = "[vout_final]"
     else:
