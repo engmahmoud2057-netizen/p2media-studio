@@ -780,34 +780,119 @@ export function extractJsonSafe(raw) {
   }
 }
 
-// AGT-02 (مروان): Real-Time Live Egypt & Saudi Arabia Trend Catcher via Google Trends RSS (0 EGP!)
-export async function fetchLiveArabicTrends() {
-  const feeds = [
-    { geo: 'EG', label: 'مصر', url: 'https://trends.google.com/trending/rss?geo=EG' },
-    { geo: 'SA', label: 'السعودية', url: 'https://trends.google.com/trending/rss?geo=SA' },
-  ];
+// AGT-02 (مروان): 100% Egypt-Focused Live Trend Catcher (Google Trends EG RSS + YouTube Egypt MostPopular API v3 — 0 EGP!)
+const NON_COMEDY_NEWS_RE = /(?:سي إن إن|الجزيرة|العربية نت|سكاي نيوز|بي بي سي|حرب|قصف|قتلى|انتحار|اغتيال|مجزرة|غزة|إسرائيل|سياسة|برلمان|وزير|cnn|bbc|al\s*jazeera)/i;
+
+export async function fetchLiveArabicTrends(env = null) {
   const trends = [];
-  await Promise.all(feeds.map(async (f) => {
-    try {
-      const r = await fetch(f.url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; P2Media-TrendRadar/1.0)' },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!r.ok) return;
-      const xml = await r.text();
-      const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([^<\]]+)(?:\]\]>)?<\/title>/gi)];
-      for (const m of matches.slice(0, 6)) {
-        const title = String(m[1] || '').trim();
-        if (title && title.length >= 2) {
-          trends.push({ geo: f.geo, country_ar: f.label, topic: title });
+  const youtubeTrendingEg = [];
+  const sourcesStatus = { google_trends_eg: 'pending', youtube_trending_eg: 'skipped_no_oauth' };
+
+  const tasks = [
+    // 1. Google Trends Egypt RSS (100% Egypt — up to 10 live breaking Egyptian searches)
+    (async () => {
+      try {
+        const r = await fetch('https://trends.google.com/trending/rss?geo=EG', {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; P2Media-TrendRadar/1.0)' },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) {
+          sourcesStatus.google_trends_eg = `http_${r.status}`;
+          return;
         }
+        const xml = await r.text();
+        const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([^<\]]+)(?:\]\]>)?<\/title>/gi)];
+        for (const m of matches.slice(0, 12)) {
+          const title = String(m[1] || '').trim();
+          if (title && title.length >= 2) {
+            trends.push({
+              geo: 'EG',
+              country_ar: 'مصر',
+              source: 'google_trends_eg',
+              comedy_safe: !NON_COMEDY_NEWS_RE.test(title),
+              topic: title,
+            });
+          }
+        }
+        sourcesStatus.google_trends_eg = `ok_${trends.length}`;
+      } catch (e) {
+        sourcesStatus.google_trends_eg = `err:${String(e).slice(0, 40)}`;
       }
-    } catch (_) {}
-  }));
+    })(),
+  ];
+
+  // 2. YouTube Egypt Most Popular / Trending Videos LIVE via permanent OAuth token (`youtube.readonly`)!
+  const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
+  const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
+  const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+  if (cid && csec && rtok) {
+    tasks.push((async () => {
+      try {
+        const tokResp = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          signal: AbortSignal.timeout(7000),
+          body: new URLSearchParams({
+            client_id: cid,
+            client_secret: csec,
+            refresh_token: rtok,
+            grant_type: 'refresh_token',
+          }).toString(),
+        });
+        if (!tokResp.ok) {
+          sourcesStatus.youtube_trending_eg = `oauth_http_${tokResp.status}`;
+          return;
+        }
+        const tokJson = await tokResp.json();
+        const accessToken = String(tokJson?.access_token || '').trim();
+        if (!accessToken) {
+          sourcesStatus.youtube_trending_eg = 'missing_access_token';
+          return;
+        }
+        const ytUrl = 'https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&chart=mostPopular&regionCode=EG&maxResults=8';
+        const yr = await fetch(ytUrl, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!yr.ok) {
+          sourcesStatus.youtube_trending_eg = `yt_http_${yr.status}`;
+          return;
+        }
+        const yj = await yr.json();
+        for (const v of (yj?.items || [])) {
+          const title = String(v?.snippet?.title || '').trim();
+          if (!title) continue;
+          const views = Number(v?.statistics?.viewCount || 0);
+          const item = {
+            video_id: String(v.id || ''),
+            title: title.slice(0, 90),
+            channel: String(v?.snippet?.channelTitle || '').slice(0, 40),
+            views,
+            comedy_safe: !NON_COMEDY_NEWS_RE.test(title),
+          };
+          youtubeTrendingEg.push(item);
+        }
+        sourcesStatus.youtube_trending_eg = `ok_${youtubeTrendingEg.length}`;
+      } catch (e) {
+        sourcesStatus.youtube_trending_eg = `err:${String(e).slice(0, 40)}`;
+      }
+    })());
+  }
+
+  await Promise.all(tasks);
+  const safeGoogleEg = trends.filter((t) => t.comedy_safe);
+  const safeYtEg = youtubeTrendingEg.filter((v) => v.comedy_safe);
+
   return {
-    agent: 'AGT-02 مروان (Live Egypt/Gulf Trend Radar)',
-    count: trends.length,
-    trends: trends.slice(0, 12),
+    agent: 'AGT-02 مروان (100% Egypt Live Trend Radar — Google Trends EG + YouTube Trending EG)',
+    region: 'EG',
+    count: trends.length + youtubeTrendingEg.length,
+    google_trends_count: trends.length,
+    youtube_trending_count: youtubeTrendingEg.length,
+    trends: (safeGoogleEg.length ? safeGoogleEg : trends).slice(0, 10),
+    all_google_trends_eg: trends.slice(0, 10),
+    youtube_trending_eg: (safeYtEg.length ? safeYtEg : youtubeTrendingEg).slice(0, 8),
+    sources_status: sourcesStatus,
     fetched_at: cairoNow().iso,
   };
 }

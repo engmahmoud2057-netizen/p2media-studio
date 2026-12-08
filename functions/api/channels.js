@@ -3,6 +3,7 @@ import {
   cairoNow,
   computeYppProgress,
   ensureCreatorTables,
+  fetchLiveArabicTrends,
   isAuthorizedRequest,
   jsonResponse,
   recordAgentMemory,
@@ -464,6 +465,11 @@ export async function onRequest({ request, env }) {
     await db.prepare('UPDATE creator_channels SET auto_pilot_enabled = ?, updated_at = ? WHERE id = ?')
       .bind(enabled, now, chId).run();
     return jsonResponse(200, { status: 'autopilot_updated', channel_id: chId, auto_pilot_enabled: Boolean(enabled) });
+  }
+
+  if (body.action === 'egypt_trends') {
+    const radar = await fetchLiveArabicTrends(env);
+    return jsonResponse(200, radar);
   }
 
   if (body.action === 'sync_youtube_stats') {

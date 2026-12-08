@@ -196,14 +196,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       : `📊 أرقام D1 المخزنة (آخر تحديث ${liveCh.updated_at}): ${liveCh.subscribers} مشترك | ${liveCh.views_28d} مشاهدة.`;
     actionSummary = `${statsLine}\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
   } else if (TELEGRAM_TREND_QUERY_REGEX.test(lower)) {
-    const radar = await fetchLiveArabicTrends();
-    executedAction = `trend_radar_live:${radar.count}`;
+    const radar = await fetchLiveArabicTrends(env);
+    executedAction = `trend_radar_eg_live:${radar.count}`;
     if (radar.count > 0) {
-      const egTrends = (radar.trends || []).filter((t) => t.geo === 'EG').slice(0, 6).map((t) => `• ${t.topic}`).join('\n');
-      const saTrends = (radar.trends || []).filter((t) => t.geo === 'SA').slice(0, 4).map((t) => `• ${t.topic}`).join('\n');
-      actionSummary = `نتائج Google Trends RSS الحية الآن (المصدر: trends.google.com/trending/rss — إجمالي ${radar.count} ترند حقيقي):\n🇪🇬 ترندات مصر الآن:\n${egTrends || '• غير متاح حالياً'}\n🇸🇦 ترندات السعودية الآن:\n${saTrends || '• غير متاح حالياً'}`;
+      const egGoogle = (radar.trends || []).slice(0, 8).map((t) => `• ${t.topic}`).join('\n');
+      const egYt = (radar.youtube_trending_eg || []).slice(0, 5).map((v) => `• ${v.title} (${Number(v.views || 0).toLocaleString('en-US')} مشاهدة)`).join('\n');
+      actionSummary = `🇪🇬 رادار ترندات مصر الحية الآن (AGT-02 مروان — Google Trends EG + YouTube Trending EG):\n\n🔍 ترندات بحث جوجل في مصر:\n${egGoogle || '• غير متاح حالياً'}\n\n📺 ترندات يوتيوب مصر الآن:\n${egYt || '• غير متاح حالياً'}`;
     } else {
-      actionSummary = 'UNAVAILABLE: فشل سحب ترندات Google Trends RSS الآن (count=0) — ممنوع اختلاق أي ترند بديل.';
+      actionSummary = 'UNAVAILABLE: فشل سحب ترندات مصر الحية الآن (count=0) — ممنوع اختلاق أي ترند بديل.';
     }
   } else if (/كوميديا|يضحك|قيم الضحك|مازن/.test(lower)) {
     const latestEp = await db.prepare('SELECT * FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);

@@ -131,10 +131,11 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       format: 'short',
       skipAiSeo: true,
     }),
-    fetchLiveArabicTrends(),
+    fetchLiveArabicTrends(env),
     probeLiveCapabilities(env),
   ]);
-  const liveTrendsStr = (trendRadar.trends || []).map((t) => `[${t.country_ar}] ${t.topic}`).join(' | ') || 'غلاء الأسعار، الجو والمصيف، كرة القدم، مقالب البيت';
+  const liveTrendsStr = (trendRadar.trends || []).map((t) => `[مصر] ${t.topic}`).join(' | ') || 'مواقف يومية مصرية في البيت';
+  const liveYtTrendEgStr = (trendRadar.youtube_trending_eg || []).slice(0, 5).map((v) => `«${v.title.slice(0, 55)}» (${v.views.toLocaleString('en-US')} مشاهدة)`).join(' | ') || 'غير متاح حالياً';
   const liveResourcesStr = JSON.stringify({
     gemini_image_api: sysDiag.probes?.gemini_image_api?.status,
     gemini_omni_video_api: sysDiag.probes?.gemini_omni_video_api?.status,
@@ -254,7 +255,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 - أعلى الدول الحية (28 يوم): ${liveCountriesStr}
 - أنجح فيديوهات القناة حالياً (ابنوا على نفس الروح بدون تكرار!): ${liveTopVideosStr}
 - آخر تعليقات الجمهور الحية: ${liveCommentsStr}
-- ترندات مصر والسعودية الحية الآن (للاستلهام الاجتماعي المصري فقط — تجاهل أي أخبار سياسية/عسكرية): ${liveTrendsStr.slice(0, 260)}
+- ترندات جوجل مصر الحية الآن (تركيز 100% على الشارع المصري — تجاهل أي أخبار سياسية/عسكرية): ${liveTrendsStr.slice(0, 280)}
+- ترندات يوتيوب مصر الحية الآن (YouTube Most Popular EG): ${liveYtTrendEgStr.slice(0, 320)}
 - اقتراحات بحث يوتيوب مصر الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
 حالة الموارد والكريديت الحية: ${liveResourcesStr}
 آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}
