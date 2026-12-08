@@ -20,10 +20,9 @@ from ..tools.production_tools import P2MediaRealToolSuite
 VERIFIED_GEMINI_PRIMARY = "gemini-4-hydrogen"
 VERIFIED_GEMINI_HYDROGEN_CHAIN = (
     "gemini-4-hydrogen",
-    "gemini-4-neon",
+    "gemini-3-flash-preview",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
-    "gemini-3-flash-preview",
 )
 
 

@@ -214,7 +214,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
         "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
         f"{clean_text}"
     )
-    for model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.8-flash"):
+    for model in ("gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"):
         try:
             if model.startswith("gemini-4"):
                 req = urllib.request.Request(
@@ -705,7 +705,7 @@ def yara_vision_cast_character_clip(
         )
         vision_parts = [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]
 
-    for m in ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"]:
+    for m in ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]:
         try:
             if m.startswith("gemini-4"):
                 int_input: list[dict[str, Any]] = []
@@ -2098,8 +2098,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
     # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
-    # Primary QA brain: gemini-4-hydrogen -> gemini-4-neon -> gemini-3.6-flash -> gemini-3-flash-preview -> gemini-3.8-flash
-    for model in ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.8-flash"]:
+    # Primary QA brain: gemini-4-hydrogen -> gemini-3-flash-preview -> gemini-3.6-flash -> gemini-3.8-flash
+    for model in ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]:
         try:
             if model.startswith("gemini-4"):
                 int_media = (
@@ -2280,7 +2280,7 @@ def main() -> int:
                     '"scene_sources":["pixabay_video|ai_scene|podcast_studio","...","...","..."],"fix_note":"..."}'
                 )
                 plan = None
-                for rem_model in ("gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
+                for rem_model in ("gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"):
                     try:
                         if rem_model.startswith("gemini-4"):
                             req_rem = urllib.request.Request(

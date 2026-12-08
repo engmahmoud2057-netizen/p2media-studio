@@ -2,11 +2,13 @@
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
 export const CREATOR_OS_VERSION = '4.0.0-agt15-dynamic-director-voicetut';
-export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
-// High-craft Creative Writers' Room models (Gemini 4 Hydrogen -> Neon -> Carbon -> 3.6/3.8/3-flash-preview; BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
-// Verified live 2026 Groq Free-Tier model (1,000 RPD free, clean Arabic JSON — bans hallucinating qwen3.8 & gpt-oss-20b!)
-export const GROQ_MODELS = ['openai/gpt-oss-120b'];
+// Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
+// then gemini-3-flash-preview (1.8s live HTTP 200), then gemini-3.6-flash (14.5s live HTTP 200, 22s timeout), then 3.8-flash.
+export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+// High-craft Creative Writers' Room models (Hydrogen -> 3-flash-preview -> 3.6-flash -> 3.8-flash; BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+// Verified live 2026 Groq Free-Tier models (1,000 RPD free — llama-3.3-70b-versatile first for stronger Arabic prose!)
+export const GROQ_MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'];
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [
@@ -25,6 +27,11 @@ export const AI_COMEDY_CLICHE_BANLIST = [
   'اكتبوا في الكومنتات',
   'قولولي في التعليقات',
   'لا تنسوا اللايك',
+  'مايكروويف',
+  'ميكروويف',
+  'يوغا',
+  'الضحك مضمون',
+  'ضحك متواصل',
 ];
 
 // Authentic Cairo sitcom gold examples (Few-Shot) showing real back-and-forth banter, interruptions, & character contrast
@@ -598,13 +605,15 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     ? ['gemini-4-neon']
     : strictHydrogen
       ? ['gemini-4-hydrogen']
-      : (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : GEMINI_MODELS);
+      : (Array.isArray(preferredModels) && preferredModels.length
+          ? preferredModels
+          : (fastInteractive ? ['gemini-3-flash-preview', 'gemini-3.6-flash'] : GEMINI_MODELS));
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Interactive Telegram chat uses fast 1-attempt failover (<5s!) so webhooks NEVER time out; background studio gets 3x Hydrogen retries!
-    const maxAttempts = (!fastInteractive && model === 'gemini-4-hydrogen') ? 3 : 1;
+    // Fail-fast 1-attempt on Hydrogen unless strictHydrogen=true so 503 high-demand exits in ~0.4s -> gemini-3-flash-preview (1.8s)!
+    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen') ? 3 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
@@ -630,7 +639,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(fastInteractive ? 5000 : (model === 'gemini-4-hydrogen' ? 14000 : (isLastModel ? 18000 : 10000))),
+            signal: AbortSignal.timeout(fastInteractive ? 5000 : (model === 'gemini-4-hydrogen' ? 8500 : (isLastModel ? 22000 : 12000))),
             body: JSON.stringify(intBody),
           });
           if (resp.status === 429 || resp.status === 503) {
@@ -676,7 +685,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(fastInteractive ? 4000 : (isLastModel ? 18000 : 9000)),
+            signal: AbortSignal.timeout(fastInteractive ? 7500 : 22000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
@@ -697,7 +706,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
   }
 
   // Zero-Cost Multi-Provider Resilience Fallback (only if all Gemini models fail/429/503!):
-  // 1) Groq Free Tier (1,000 RPD free, no card required, <1s latency on qwen/qwen3.8-27b -> openai/gpt-oss-120b)
+  // 1) Groq Free Tier (1,000 RPD free, no card required — llama-3.3-70b-versatile first, then openai/gpt-oss-120b)
   const groqKey = env?.GROQ_API_KEY;
   if (groqKey && !strictHydrogen && !strictNeon) {
     for (const gModel of GROQ_MODELS) {
@@ -706,7 +715,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           model: gModel,
           messages: [{ role: 'user', content: prompt }],
           temperature,
-          reasoning_effort: 'low',
+          ...(gModel.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
           max_tokens: Math.min(Math.max(maxTokens, 3072), 8192),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };

@@ -44,8 +44,8 @@ export async function onRequestPost(context) {
   try {
     const visionModels = [
       env.GEMINI_VISION_MODEL || 'gemini-4-hydrogen',
-      'gemini-3.6-flash',
       'gemini-3-flash-preview',
+      'gemini-3.6-flash',
     ];
     let lastStatus = 502;
     let lastErr = '';
@@ -55,6 +55,7 @@ export async function onRequestPost(context) {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(22000),
           body: JSON.stringify({
             contents: [
               {

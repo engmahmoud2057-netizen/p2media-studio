@@ -825,15 +825,14 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
 
 قواعد الإخراج الحر والجودة (صفر Hardcoding!):
 1. المحتوى موجه للكبار والعائلة (25–44 سنة — Not Made for Kids) بدون أي كلمات أطفال أو مخالفات معلنين.
-2. **قواعد السيت كوم القاهري الحي (6 ردود سريعة رايحة جاية — ممنوع 4 خطب منفصلة!):**
+2. **قواعد السيت كوم القاهري الحي (${chosenFormat === 'short' ? '5 ردود سريعة رايحة جاية بالضبط — التزم بـ 5 مشاهد فقط بدون زيادة!' : `${tokenPlan.target_scenes} مشاهد حوارية مترابطة`}):**
    - المشهد 1: قفشة أو اتهام فوري في أول 1.5 ثانية.
    - المشهد 2: تبرير عبيط أو إنكار فوري يكشف طبع الشخصية.
-   - المشهد 3: تريقة أو تعنتر كداب.
-   - المشهد 4: فضيحة أو كشف الكدبة على الهواء!
-   - المشهد 5: مفاجأة (صاحب البيت/كارثة) تخلي القوي يقلب جبان فجأة!
-   - المشهد 6: قفلة مصرية غير متوقعة تموت من الضحك (ممنوع شحاتة الاشتراك أو الكومنتات في الكلام!).
+   - المشهد 3: تريقة أو تعنتر كداب + فضيحة على الهواء!
+   - المشهد 4: مفاجأة (صاحب البيت/كارثة) تخلي القوي يقلب جبان فجأة!
+   - المشهد 5: قفلة مصرية غير متوقعة تموت من الضحك (ممنوع شحاتة الاشتراك أو الكومنتات في الكلام!).
    - **ممنوع تسميع اللزمات آلياً!** طبع كل قطة يبان في تصرفها وكلامها الطبيعي.
-   - **واكتب كمان "alt_dialogue_draft" (6 سطور بديلة بزاوية كوميدية مختلفة تماماً)** عشان الناقد القاسي «خالد» (AGT-14) يقارن بين النسختين ويختار أضحك واحدة!
+   - **واكتب كمان "alt_dialogue_draft" (${chosenFormat === 'short' ? '5 سطور بديلة' : `${tokenPlan.target_scenes} سطور بديلة`} بزاوية كوميدية مختلفة تماماً)** عشان الناقد القاسي «خالد» (AGT-14) يقارن بين النسختين ويختار أضحك واحدة!
 3. **حرية الإخراج الكاملة ليارا (AGT-05):** اختاري أسلوب الإخراج اللي يخدم الفكرة بأفضل شكل (مثلاً: فيلم قصير/كوميديا موقف، وثائقي ساخر، تحقيق ومحكمة، فلوج كاميرا مهتزة، نشرة أخبار، كاميرا مراقبة ليلية، تحدي طبخ، كواليس الشقة، أو بودكاست فقط لو الفكرة فعلاً بودكاست!).
    - اختاري visual_engine بحرية تامة ("real_video_broll" | "cinematic_ai_scenes" | "hybrid_per_scene" | "podcast_lip_sync") و use_lip_sync (true فقط لو الفكرة بودكاست أو مواجهة مباشرة للكاميرا، و false في باقي أساليب الإخراج!).
    - اختاري لكل مشهد على حدة visual_source ("pixabay_video" لفيديو حقيقي متحرك، "ai_scene" لمشهد سينمائي مرسوم، أو "podcast_studio" فقط للبودكاست) و use_lip_sync بحرية كاملة!
@@ -856,9 +855,9 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   },
   "pinned_comment_ar": "أول تعليق مصري كوميدي بلسان زوزو يطرح سؤال يضاعف التعليقات",
   "description_ar": "وصف يوتيوب احترافي بالعامية المصرية الكوميدية (ممنوع الفصحى الإخبارية تماماً!) من 3-4 سطور: سطرين هوك مشوّق عن المصيبة اللي القطط عملوها من ورا صاحب البيت مع كلمات بحث طبيعية (دبلجة قطط مضحكة بالمصري، زوزو وسمبو وبندق وتوتة) + سطر دعوة اشتراك خفيفة الدم (بدون حشو هاشتاجات لأن آدم هيضيف الهاشتاجات المختارة في الآخر)",
-  "alt_dialogue_draft": ["سطر بديل 1", "سطر بديل 2", "سطر بديل 3", "سطر بديل 4", "سطر بديل 5", "سطر بديل 6"],
+  "alt_dialogue_draft": ["سطر بديل 1", "سطر بديل 2", "سطر بديل 3", "سطر بديل 4", "سطر بديل 5"],
   "script": {
-    "pacing_target_sec": ${chosenFormat === 'short' ? 25 : 300},
+    "pacing_target_sec": ${chosenFormat === 'short' ? 22 : 300},
     "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الفكرة تحديداً",
     "hud_badge_ar": "شارة اختيارية مناسبة للإخراج أو فارغ لسينما صافية",
     "scene_theme": "اسم_إنجليزي_حر_يعبر_عن_ديكور_الحلقة",
@@ -871,12 +870,11 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     "transition_style": "hard_cut | smoothleft | fade | dissolve | wipeleft",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "pixabay_video | ai_scene | podcast_studio", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
@@ -884,6 +882,14 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     const parsed = extractJsonSafe(g?.text);
     const maxAllowedScenes = chosenFormat === 'long' ? 16 : 8;
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= maxAllowedScenes) {
+      // Hard 5-scene cap for Shorts so 2 Shorts/day strictly fit inside free HF ZeroGPU (~206s/300s) + Gemini 3.8 TTS (10/20)!
+      if (chosenFormat === 'short' && parsed.script.scenes.length > 5) {
+        const sc = parsed.script.scenes;
+        parsed.script.scenes = [...sc.slice(0, 4), sc[sc.length - 1]];
+        if (Array.isArray(parsed.alt_dialogue_draft) && parsed.alt_dialogue_draft.length > 5) {
+          parsed.alt_dialogue_draft = [...parsed.alt_dialogue_draft.slice(0, 4), parsed.alt_dialogue_draft[parsed.alt_dialogue_draft.length - 1]];
+        }
+      }
       // Enforce immutable character voices & appearances from Character Bible (hard invariant!)
       const charMap = Object.fromEntries(characters.map((c) => [c.id, c]));
       for (const s of parsed.script.scenes) {

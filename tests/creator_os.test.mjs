@@ -288,7 +288,8 @@ test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift o
 
 test('Agent brain uses gemini-4-hydrogen primary model and persistent D1 memory saves, updates & reloads lessons', async () => {
   assert.equal(GEMINI_MODELS[0], 'gemini-4-hydrogen');
-  assert.equal(GEMINI_MODELS[1], 'gemini-4-neon');
+  assert.equal(GEMINI_MODELS[1], 'gemini-3-flash-preview');
+  assert.ok(GEMINI_MODELS.includes('gemini-3.6-flash'));
   assert.ok(!GEMINI_MODELS.includes('gemini-2.5-flash'));
   assert.ok(!GEMINI_MODELS.includes('gemini-3.5-flash-lite'));
 
