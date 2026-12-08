@@ -8,8 +8,16 @@
  *   2) Relay:  `STUDIO_BRIDGE_KEY` secret calling `https://p2media-studio.pages.dev/api/cron-dispatch`
  */
 
-export function resolveCronJob(cronExpr) {
-  switch (String(cronExpr || '').trim()) {
+export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
+  const expr = String(cronExpr || '').trim();
+  if (expr === '0 7,16,19 * * *') {
+    const utcHour = new Date(scheduledTimeMs ?? Date.now()).getUTCHours();
+    if (utcHour === 7) return resolveCronJob('0 7 * * *');
+    if (utcHour === 16) return resolveCronJob('0 16 * * *');
+    if (utcHour === 19) return resolveCronJob('0 19 * * *');
+    return null;
+  }
+  switch (expr) {
     case '0 7 * * *':
       return {
         label: '09:00_AM_CAIRO_MORNING_COUNCIL',
@@ -86,16 +94,16 @@ export default {
         token_configured: hasGh || hasBridge,
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
-        crons: ['0 7 * * * (09:00 Cairo)', '0 16 * * * (18:00 Cairo)', '0 19 * * * (21:00 Cairo)'],
+        crons: ['0 7,16,19 * * * -> 09:00 / 18:00 / 21:00 Cairo'],
       });
     }
     return new Response('Not Found', { status: 404 });
   },
 
   async scheduled(controller, env, ctx) {
-    const job = resolveCronJob(controller.cron);
+    const job = resolveCronJob(controller.cron, controller.scheduledTime);
     if (!job) {
-      console.log(`[P2MEDIA-CRON] Unknown cron expression: ${controller.cron}`);
+      console.log(`[P2MEDIA-CRON] Unknown cron expression/hour: ${controller.cron} @ ${controller.scheduledTime}`);
       return;
     }
     const res = await dispatchJob(env, controller.cron, job);

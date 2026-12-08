@@ -500,6 +500,9 @@ test('V5 Cloudflare Cron Dispatcher maps exact 09:00/18:00/21:00 Cairo UTC slots
   assert.equal(s1.inputs.publish_youtube, 'true');
   const s2 = resolveCronJob('0 19 * * *');
   assert.equal(s2.workflow, 'creator_os_studio.yml');
+  assert.equal(resolveCronJob('0 7,16,19 * * *', Date.UTC(2026, 11, 8, 7, 0, 0)).workflow, 'creator_os_morning_briefing.yml');
+  assert.equal(resolveCronJob('0 7,16,19 * * *', Date.UTC(2026, 11, 8, 16, 0, 0)).workflow, 'creator_os_studio.yml');
+  assert.equal(resolveCronJob('0 7,16,19 * * *', Date.UTC(2026, 11, 8, 19, 0, 0)).workflow, 'creator_os_studio.yml');
   assert.equal(resolveCronJob('*/5 * * * *'), null);
 });
 
