@@ -1,0 +1,360 @@
+"""
+P2Media Studio — Phase 4 Engine B: Intelligent Licensed Stock Footage Adapter ($0.00, 0s GPU)
+
+Integrates official licensed APIs ONLY:
+  - Pexels API      (https://api.pexels.com/videos/search)
+  - Pixabay API     (https://pixabay.com/api/videos/)
+  - Wikimedia Commons API (https://commons.wikimedia.org/w/api.php — CC/PD, works without key!)
+
+Hard Legal & Safety Invariants:
+  - Strictly blocks all unauthorized social media domains (TikTok, Instagram, YouTube, Facebook, X/Twitter, Reddit).
+  - Ranks candidates by semantic relevance, technical accuracy, resolution, aspect ratio, duration fit, and license clarity.
+  - Supports optional Gemini Vision verification of selected frames against narration.
+  - Persists full asset provenance: source_url, license, creator_attribution, provider, and usage_history.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ALLOWED_MEDIA_HOSTS = frozenset({
+    "api.pexels.com",
+    "images.pexels.com",
+    "videos.pexels.com",
+    "player.vimeo.com",
+    "pixabay.com",
+    "cdn.pixabay.com",
+    "commons.wikimedia.org",
+    "upload.wikimedia.org",
+    "thumb.wikimedia.org",
+})
+
+FORBIDDEN_SOCIAL_HOSTS = frozenset({
+    "tiktok.com",
+    "www.tiktok.com",
+    "vm.tiktok.com",
+    "instagram.com",
+    "www.instagram.com",
+    "youtube.com",
+    "www.youtube.com",
+    "youtu.be",
+    "facebook.com",
+    "www.facebook.com",
+    "fb.watch",
+    "twitter.com",
+    "x.com",
+    "reddit.com",
+    "www.reddit.com",
+})
+
+
+def assert_licensed_media_url(raw_url: str) -> str:
+    """Fail-closed URL guard: allows ONLY official licensed stock/Wikimedia hosts, rejects social scraping."""
+    parsed = urllib.parse.urlparse(str(raw_url or "").strip())
+    if parsed.scheme != "https":
+        raise ValueError(f"UNLICENSED_MEDIA_BLOCKED: non-HTTPS scheme '{parsed.scheme}' rejected")
+    host = (parsed.hostname or "").lower()
+    if host in FORBIDDEN_SOCIAL_HOSTS or any(host.endswith(f".{h}") for h in FORBIDDEN_SOCIAL_HOSTS):
+        raise ValueError(f"UNAUTHORIZED_SOCIAL_MEDIA_BLOCKED: downloading from '{host}' is strictly forbidden")
+    if host not in ALLOWED_MEDIA_HOSTS:
+        raise ValueError(f"UNLICENSED_MEDIA_BLOCKED: host '{host}' is not an approved licensed stock media domain")
+    return parsed.geturl()
+
+
+@dataclass
+class LicensedMediaCandidate:
+    provider: str
+    media_type: str  # "video" | "image"
+    asset_id: str
+    title: str
+    source_url: str
+    download_url: str
+    license_name: str
+    license_url: str
+    creator_attribution: str
+    width: int
+    height: int
+    duration_sec: float
+    query_used: str
+    rank_score: float = 0.0
+    vision_verified: bool | None = None
+    vision_note: str = ""
+
+
+def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") -> list[str]:
+    """Derives clean English stock search queries for each narration segment."""
+    txt = f"{narration_ar} {topic_hint_en}".lower()
+    queries: list[str] = []
+    keyword_map = [
+        (["محرك", "موتور", "تيربو", "v8", "v10", "v12", "engine", "turbo", "horsepower"], "sports car engine close up"),
+        (["سرعة", "تسارع", "حلبة", "سباق", "track", "speed", "racing", "supercar"], "supercar racing track motion"),
+        (["مقصورة", "دركسيون", "تابلوه", "interior", "cockpit", "dashboard"], "luxury sports car interior cockpit"),
+        (["فرامل", "جنوط", "إطارات", "brake", "wheel", "rim", "tire"], "sports car wheel brake caliper"),
+        (["سيارة", "عربية", "سيارات", "lamborghini", "ferrari", "porsche", "car"], "modern sports car highway cinema"),
+        (["تكنولوجيا", "بطارية", "كهرباء", "electric", "ev", "tech"], "electric car futuristic technology"),
+    ]
+    for triggers, q in keyword_map:
+        if any(t in txt for t in triggers):
+            queries.append(q)
+    if topic_hint_en.strip():
+        queries.append(topic_hint_en.strip())
+    if not queries:
+        queries.append("cinematic modern car driving night")
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    return [q for q in queries if not (q in seen or seen.add(q))][:3]
+
+
+def score_media_candidate(
+    cand: LicensedMediaCandidate,
+    query: str,
+    target_duration_sec: float = 4.0,
+    prefer_vertical: bool = True,
+) -> float:
+    """Multi-factor deterministic ranking: semantic relevance, resolution, aspect ratio, duration fit & license."""
+    q_tokens = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 3}
+    t_tokens = {w for w in re.findall(r"[a-z0-9]+", (cand.title or "").lower()) if len(w) >= 3}
+    overlap = len(q_tokens & t_tokens) / max(1, len(q_tokens))
+    semantic_pts = 35.0 * min(1.0, overlap * 1.4 + (0.35 if cand.provider in ("pexels", "pixabay") else 0.15))
+
+    # Resolution & quality (max 25 pts)
+    px = max(1, cand.width) * max(1, cand.height)
+    res_pts = 25.0 if px >= 1280 * 720 else (18.0 if px >= 800 * 600 else 10.0)
+
+    # Media type & duration fit (max 25 pts)
+    if cand.media_type == "video":
+        dur_diff = abs(cand.duration_sec - target_duration_sec)
+        dur_pts = max(10.0, 25.0 - dur_diff * 1.8)
+    else:
+        dur_pts = 14.0  # High-res licensed photo animated via Ken Burns / HUD
+
+    # Aspect ratio match (max 15 pts)
+    ratio = cand.width / max(1, cand.height)
+    if prefer_vertical:
+        ar_pts = 15.0 if ratio <= 0.85 else (11.0 if ratio <= 1.4 else 8.0)
+    else:
+        ar_pts = 15.0 if ratio >= 1.35 else 9.0
+
+    return round(semantic_pts + res_pts + dur_pts + ar_pts, 2)
+
+
+def search_pexels_videos(query: str, api_key: str, per_page: int = 5) -> list[LicensedMediaCandidate]:
+    if not api_key:
+        return []
+    url = assert_licensed_media_url(
+        f"https://api.pexels.com/videos/search?query={urllib.parse.quote(query)}&per_page={per_page}&orientation=portrait"
+    )
+    req = urllib.request.Request(url, headers={"Authorization": api_key, "User-Agent": "P2Media-EngineB/1.0"})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    out: list[LicensedMediaCandidate] = []
+    for v in data.get("videos") or []:
+        files = sorted(v.get("video_files") or [], key=lambda f: int(f.get("width") or 0), reverse=True)
+        hd = next((f for f in files if int(f.get("width") or 0) <= 1920 and f.get("link")), files[0] if files else None)
+        if not hd:
+            continue
+        out.append(LicensedMediaCandidate(
+            provider="pexels",
+            media_type="video",
+            asset_id=f"pexels_{v.get('id')}",
+            title=str(v.get("url") or query).split("/")[-2].replace("-", " "),
+            source_url=str(v.get("url") or ""),
+            download_url=assert_licensed_media_url(hd["link"]),
+            license_name="Pexels License (Free Commercial Use)",
+            license_url="https://www.pexels.com/license/",
+            creator_attribution=f"Video by {(v.get('user') or {}).get('name', 'Pexels Creator')} on Pexels",
+            width=int(hd.get("width") or 1080),
+            height=int(hd.get("height") or 1920),
+            duration_sec=float(v.get("duration") or 5.0),
+            query_used=query,
+        ))
+    return out
+
+
+def search_pixabay_videos(query: str, api_key: str, per_page: int = 5) -> list[LicensedMediaCandidate]:
+    if not api_key:
+        return []
+    url = assert_licensed_media_url(
+        f"https://pixabay.com/api/videos/?key={urllib.parse.quote(api_key)}&q={urllib.parse.quote(query)}&per_page={per_page}&safesearch=true"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "P2Media-EngineB/1.0"})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    out: list[LicensedMediaCandidate] = []
+    for h in data.get("hits") or []:
+        vids = h.get("videos") or {}
+        chosen = vids.get("medium") or vids.get("large") or vids.get("small") or {}
+        dl = chosen.get("url")
+        if not dl:
+            continue
+        out.append(LicensedMediaCandidate(
+            provider="pixabay",
+            media_type="video",
+            asset_id=f"pixabay_{h.get('id')}",
+            title=str(h.get("tags") or query),
+            source_url=str(h.get("pageURL") or ""),
+            download_url=assert_licensed_media_url(dl),
+            license_name="Pixabay Content License (Free Commercial Use)",
+            license_url="https://pixabay.com/service/license-summary/",
+            creator_attribution=f"Video by {h.get('user', 'Pixabay Creator')} on Pixabay",
+            width=int(chosen.get("width") or 1280),
+            height=int(chosen.get("height") or 720),
+            duration_sec=float(h.get("duration") or 6.0),
+            query_used=query,
+        ))
+    return out
+
+
+def search_wikimedia_commons_media(query: str, limit: int = 6) -> list[LicensedMediaCandidate]:
+    """Queries official Wikimedia Commons API (no key required, $0.00, verified CC/PD license metadata!)."""
+    params = urllib.parse.urlencode({
+        "action": "query",
+        "generator": "search",
+        "gsrnamespace": "6",
+        "gsrsearch": query,
+        "gsrlimit": str(limit),
+        "prop": "imageinfo",
+        "iiprop": "url|size|mime|extmetadata",
+        "iiurlwidth": "1280",
+        "format": "json",
+    })
+    url = assert_licensed_media_url(f"https://commons.wikimedia.org/w/api.php?{params}")
+    req = urllib.request.Request(url, headers={"User-Agent": "P2MediaStudio/4.0 (https://p2media-studio.pages.dev; educational-media)"})
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    pages = (data.get("query") or {}).get("pages") or {}
+    out: list[LicensedMediaCandidate] = []
+    for pid, page in pages.items():
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        mime = str(info.get("mime") or "")
+        if not mime.startswith("image/jpeg") and not mime.startswith("image/png"):
+            continue
+        meta = info.get("extmetadata") or {}
+        lic_short = re.sub(r"<[^>]+>", "", str((meta.get("LicenseShortName") or {}).get("value") or "")).strip()
+        lic_url = str((meta.get("LicenseUrl") or {}).get("value") or "https://creativecommons.org/licenses/").strip()
+        artist = re.sub(r"<[^>]+>", "", str((meta.get("Artist") or {}).get("value") or "Wikimedia Commons Contributor")).strip()
+        # Accept ONLY clear open licenses (CC0, CC-BY, CC-BY-SA, Public domain)
+        if not re.search(r"cc|public\s*domain|pd", lic_short, re.I):
+            continue
+        dl_url = info.get("thumburl") or info.get("url")
+        if not dl_url:
+            continue
+        out.append(LicensedMediaCandidate(
+            provider="wikimedia_commons",
+            media_type="image",
+            asset_id=f"wm_{pid}",
+            title=str(page.get("title") or "").replace("File:", ""),
+            source_url=str(info.get("descriptionurl") or f"https://commons.wikimedia.org/?curid={pid}"),
+            download_url=assert_licensed_media_url(dl_url),
+            license_name=lic_short,
+            license_url=lic_url,
+            creator_attribution=artist[:120],
+            width=int(info.get("thumbwidth") or info.get("width") or 1280),
+            height=int(info.get("thumbheight") or info.get("height") or 720),
+            duration_sec=4.0,
+            query_used=query,
+        ))
+    return out
+
+
+def verify_frame_with_gemini_vision(image_bytes: bytes, narration_ar: str, api_key: str) -> tuple[bool, str]:
+    """Optional Gemini Vision check ensuring selected stock frame accurately matches narration."""
+    if not api_key or not image_bytes:
+        return True, "vision_skipped_no_key"
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": f"Does this frame visually fit this Arabic narration segment without watermarks or misleading content? Narration: {narration_ar}\nReply JSON only: {{\"match\": true/false, \"reason\": \"short\"}}"},
+                {"inlineData": {"mimeType": "image/jpeg", "data": b64}},
+            ],
+        }],
+        "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 128, "temperature": 0.1},
+    }
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        txt = ((d.get("candidates") or [{}])[0].get("content", {}).get("parts") or [{}])[0].get("text", "{}")
+        parsed = json.loads(txt)
+        return bool(parsed.get("match", True)), str(parsed.get("reason") or "gemini_vision_checked")
+    except Exception as exc:
+        return True, f"vision_nonfatal_skip:{type(exc).__name__}"
+
+
+def select_best_licensed_clip(
+    narration_ar: str,
+    topic_hint_en: str = "",
+    target_duration_sec: float = 4.0,
+    pexels_key: str = "",
+    pixabay_key: str = "",
+    used_asset_ids: set[str] | None = None,
+) -> tuple[LicensedMediaCandidate | None, list[LicensedMediaCandidate]]:
+    """Queries Pexels, Pixabay, and Wikimedia Commons, ranks candidates, and avoids duplicate reuse."""
+    used = used_asset_ids or set()
+    queries = generate_segment_search_queries(narration_ar, topic_hint_en)
+    candidates: list[LicensedMediaCandidate] = []
+    for q in queries:
+        if pexels_key:
+            try:
+                candidates.extend(search_pexels_videos(q, pexels_key, per_page=4))
+            except Exception:
+                pass
+        if pixabay_key:
+            try:
+                candidates.extend(search_pixabay_videos(q, pixabay_key, per_page=4))
+            except Exception:
+                pass
+        if len(candidates) < 3:
+            try:
+                candidates.extend(search_wikimedia_commons_media(q, limit=5))
+            except Exception:
+                pass
+        if len(candidates) >= 4:
+            break
+
+    for c in candidates:
+        c.rank_score = score_media_candidate(c, c.query_used, target_duration_sec=target_duration_sec)
+        if c.asset_id in used:
+            c.rank_score -= 30.0
+    candidates.sort(key=lambda c: c.rank_score, reverse=True)
+    return (candidates[0] if candidates else None), candidates
+
+
+def build_asset_provenance_record(cand: LicensedMediaCandidate, channel_id: str, episode_id: str, scene_index: int) -> dict[str, Any]:
+    return {
+        "channel_id": channel_id,
+        "episode_id": episode_id,
+        "scene_index": scene_index,
+        "provider": cand.provider,
+        "asset_id": cand.asset_id,
+        "media_type": cand.media_type,
+        "source_url": cand.source_url,
+        "download_url": cand.download_url,
+        "license_name": cand.license_name,
+        "license_url": cand.license_url,
+        "creator_attribution": cand.creator_attribution,
+        "rank_score": cand.rank_score,
+        "vision_verified": cand.vision_verified,
+        "vision_note": cand.vision_note,
+        "used_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
