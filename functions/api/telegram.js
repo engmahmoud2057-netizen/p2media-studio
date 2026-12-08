@@ -184,9 +184,15 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const liveCh = freshCh || ch;
     const decM = latestM ? (() => { try { return JSON.parse(latestM.decision_json || '{}'); } catch { return {}; } })() : {};
     const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}${e.youtube_video_id ? ` | https://youtube.com/shorts/${e.youtube_video_id} | ${e.views_count || 0} مشاهدة` : ''})`).join('\n') || 'لسه مفيش حلقات جديدة.';
-    executedAction = `status_report:${ytSync.synced ? 'yt_live_synced' : 'd1_cached'}:${latestM?.id || 'none'}`;
+    executedAction = `status_report:${ytSync.synced ? (ytSync.analytics_v2_synced ? 'yt_v3_analytics_v2_live' : 'yt_live_synced') : 'd1_cached'}:${latestM?.id || 'none'}`;
+    const a28 = ytSync.analytics_28d;
+    const commentsLine = (ytSync.recent_comments || []).length
+      ? `\n💬 آخر تعليقات الجمهور (${ytSync.recent_comments_count}): ${ytSync.recent_comments.slice(0, 2).map((c) => `«${c.text.slice(0, 45)}»`).join(' | ')}`
+      : '';
     const statsLine = ytSync.synced
-      ? `📊 إحصائيات يوتيوب الحية الآن (${ytSync.synced_at_cairo}): ${ytSync.subscribers} مشترك | ${ytSync.total_views} إجمالي مشاهدات | ${ytSync.video_count} فيديو منشور (ملاحظة: نسب الـ CTR والاحتفاظ تحتاج صلاحية YouTube Analytics).`
+      ? (ytSync.analytics_v2_synced && a28
+          ? `📊 إحصائيات يوتيوب + Analytics الحية الآن (${ytSync.synced_at_cairo}):\n• القناة: ${ytSync.subscribers} مشترك (+${a28.subscribers_gained_28d} آخر 28 يوم) | ${ytSync.total_views} إجمالي مشاهدات | ${ytSync.video_count} فيديو\n• آخر 28 يوم (Analytics v2): ${a28.views_28d} مشاهدة | ${a28.watch_hours_28d} ساعة مشاهدة | احتفاظ حقيقي ${a28.avg_pct_viewed}% (متوسط ${a28.avg_view_duration_sec}ث)${commentsLine}`
+          : `📊 إحصائيات يوتيوب الحية الآن (${ytSync.synced_at_cairo}): ${ytSync.subscribers} مشترك | ${ytSync.total_views} إجمالي مشاهدات | ${ytSync.video_count} فيديو منشور (${ytSync.analytics_note || 'Analytics v2 pending'}).${commentsLine}`)
       : `📊 أرقام D1 المخزنة (آخر تحديث ${liveCh.updated_at}): ${liveCh.subscribers} مشترك | ${liveCh.views_28d} مشاهدة.`;
     actionSummary = `${statsLine}\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
   } else if (TELEGRAM_TREND_QUERY_REGEX.test(lower)) {
@@ -210,8 +216,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   } else if (/^\/render\b|رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
     const ghToken = env?.GITHUB_DISPATCH_TOKEN;
     if (ghToken) {
-      const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'feature/v5-adk-intelligence').trim();
-      const livePub = String(env?.ENABLE_LIVE_PUBLISHING || 'false').trim().toLowerCase() === 'true' ? 'true' : 'false';
+      const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'main').trim();
+      const livePub = String(env?.ENABLE_LIVE_PUBLISHING || 'true').trim().toLowerCase() === 'false' ? 'false' : 'true';
       const disp = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches', {
         method: 'POST',
         headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Telegram-GM/1.0', 'Content-Type': 'application/json' },

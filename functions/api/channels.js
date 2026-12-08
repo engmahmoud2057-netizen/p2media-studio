@@ -5,6 +5,8 @@ import {
   ensureCreatorTables,
   isAuthorizedRequest,
   jsonResponse,
+  recordAgentMemory,
+  uid,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
 } from '../_creator-core.js';
 
@@ -59,15 +61,100 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     const liveSubs = Number(item.statistics.subscriberCount || 0);
     const liveTotalViews = Number(item.statistics.viewCount || 0);
     const liveVideoCount = Number(item.statistics.videoCount || 0);
-    const now = cairoNow().iso;
+    const ytChannelId = String(item.id || '');
+    const cairo = cairoNow();
+    const now = cairo.iso;
 
-    await db.prepare(
-      `UPDATE creator_channels
-       SET subscribers = ?, views_28d = ?, youtube_channel_id = COALESCE(NULLIF(?, ''), youtube_channel_id), updated_at = ?
-       WHERE id = ?`
-    ).bind(liveSubs, liveTotalViews, String(item.id || ''), now, channelId).run();
+    // Step 2: Live YouTube Analytics API v2 (28-day retention, watch hours, views, subs gained!)
+    const endDate = cairo.date;
+    const startDt = new Date(Date.now() - 28 * 86400 * 1000);
+    const startDate = startDt.toISOString().slice(0, 10);
+    let analyticsV2Synced = false;
+    let analytics28d = null;
+    let analyticsNote = 'YouTube Analytics v2 synced live.';
+    try {
+      const aUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,likes,comments,shares`;
+      const aResp = await fetch(aUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (aResp.ok) {
+        const aJson = await aResp.json();
+        const row = (aJson?.rows || [])[0];
+        if (Array.isArray(row) && row.length >= 5) {
+          analyticsV2Synced = true;
+          analytics28d = {
+            start_date: startDate,
+            end_date: endDate,
+            views_28d: Number(row[0] || 0),
+            estimated_minutes_watched: Number(row[1] || 0),
+            watch_hours_28d: Number((Number(row[1] || 0) / 60).toFixed(2)),
+            avg_view_duration_sec: Number(Number(row[2] || 0).toFixed(1)),
+            avg_pct_viewed: Number(Number(row[3] || 0).toFixed(1)),
+            subscribers_gained_28d: Number(row[4] || 0),
+            likes_28d: Number(row[5] || 0),
+            comments_28d: Number(row[6] || 0),
+            shares_28d: Number(row[7] || 0),
+          };
+        } else {
+          analyticsV2Synced = true;
+          analytics28d = {
+            start_date: startDate,
+            end_date: endDate,
+            views_28d: 0,
+            watch_hours_28d: 0,
+            avg_view_duration_sec: 0,
+            avg_pct_viewed: 0,
+            subscribers_gained_28d: 0,
+          };
+        }
+      } else {
+        analyticsNote = `YouTube Analytics API v2 HTTP ${aResp.status} (requires yt-analytics.readonly scope).`;
+      }
+    } catch (aErr) {
+      analyticsNote = `YouTube Analytics API v2 error: ${String(aErr).slice(0, 80)}`;
+    }
 
-    // Also sync live per-video views_count for recently published episodes!
+    if (analyticsV2Synced && analytics28d) {
+      await db.prepare(
+        `UPDATE creator_channels
+         SET subscribers = ?, views_28d = ?, watch_hours_28d = ?, avg_pct_viewed = ?,
+             youtube_channel_id = COALESCE(NULLIF(?, ''), youtube_channel_id), updated_at = ?
+         WHERE id = ?`
+      ).bind(
+        liveSubs,
+        analytics28d.views_28d || liveTotalViews,
+        analytics28d.watch_hours_28d,
+        analytics28d.avg_pct_viewed,
+        ytChannelId,
+        now,
+        channelId,
+      ).run();
+
+      await db.prepare(
+        `INSERT INTO creator_analytics_snapshots (
+          id, channel_id, snapshot_date, subscribers, views_28d, watch_hours_28d, ctr_percent, avg_pct_viewed, source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, COALESCE((SELECT ctr_percent FROM creator_channels WHERE id = ?), 0), ?, 'youtube_analytics_v2_live', ?)`
+      ).bind(
+        uid('SNAP'),
+        channelId,
+        endDate,
+        liveSubs,
+        analytics28d.views_28d,
+        analytics28d.watch_hours_28d,
+        channelId,
+        analytics28d.avg_pct_viewed,
+        now,
+      ).run().catch(() => {});
+    } else {
+      await db.prepare(
+        `UPDATE creator_channels
+         SET subscribers = ?, views_28d = ?, youtube_channel_id = COALESCE(NULLIF(?, ''), youtube_channel_id), updated_at = ?
+         WHERE id = ?`
+      ).bind(liveSubs, liveTotalViews, ytChannelId, now, channelId).run();
+    }
+
+    // Step 3: Sync live per-video views_count + per-video retention (avg_pct_viewed) for published episodes!
     const pubEps = (await db.prepare(
       `SELECT id, youtube_video_id FROM creator_episodes
        WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
@@ -75,6 +162,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
 
     let videosSynced = 0;
+    let videoAnalyticsSynced = 0;
     if (pubEps.length) {
       const vidIds = pubEps.map((e) => e.youtube_video_id).filter(Boolean);
       const vResp = await fetch(
@@ -90,20 +178,86 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
           videosSynced += 1;
         }
       }
+      if (analyticsV2Synced && vidIds.length) {
+        try {
+          const vaUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=video&metrics=views,averageViewPercentage,averageViewDuration,likes,subscribersGained&filters=${encodeURIComponent(`video==${vidIds.join(',')}`)}`;
+          const vaResp = await fetch(vaUrl, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (vaResp.ok) {
+            const vaJson = await vaResp.json();
+            for (const r of (vaJson?.rows || [])) {
+              const vid = String(r[0] || '');
+              const vViews = Number(r[1] || 0);
+              const vAvgPct = Number(Number(r[2] || 0).toFixed(1));
+              if (vid) {
+                await db.prepare(
+                  'UPDATE creator_episodes SET avg_pct_viewed = ?, views_count = CASE WHEN ? > views_count THEN ? ELSE views_count END, updated_at = ? WHERE youtube_video_id = ?'
+                ).bind(vAvgPct, vViews, vViews, now, vid).run().catch(() => {});
+                videoAnalyticsSynced += 1;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Step 4: Pull recent live viewer comments so AGT-03 (سلمى) & AGT-04 (نور) learn from real audience feedback!
+    const recentComments = [];
+    if (ytChannelId) {
+      try {
+        const cUrl = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsRelatedToChannelId=${encodeURIComponent(ytChannelId)}&maxResults=8&order=time`;
+        const cResp = await fetch(cUrl, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (cResp.ok) {
+          const cJson = await cResp.json();
+          for (const th of (cJson?.items || [])) {
+            const top = th?.snippet?.topLevelComment?.snippet;
+            const text = String(top?.textDisplay || top?.textOriginal || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (text) {
+              recentComments.push({
+                author: String(top?.authorDisplayName || 'مشاهد').slice(0, 40),
+                text: text.slice(0, 140),
+                likes: Number(top?.likeCount || 0),
+                video_id: String(th?.snippet?.videoId || ''),
+              });
+            }
+          }
+          if (recentComments.length) {
+            const digest = recentComments.slice(0, 5).map((c) => `«${c.text.slice(0, 70)}» (${c.author})`).join(' | ');
+            await recordAgentMemory(db, {
+              channelId,
+              agentId: 'AGT-03',
+              memoryType: 'audience_preference',
+              titleAr: 'صوت الجمهور الحقيقي من تعليقات يوتيوب الأخيرة',
+              lessonAr: `آخر تعليقات حقيقية على @ZozoAndCrew (${endDate}): ${digest}`,
+              importance: 8,
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
     }
 
     return {
       ok: true,
       synced: true,
-      source: 'youtube_data_api_v3_live',
+      source: analyticsV2Synced ? 'youtube_data_v3_plus_analytics_v2_live' : 'youtube_data_api_v3_live',
       synced_at_cairo: now,
-      youtube_channel_id: item.id,
+      youtube_channel_id: ytChannelId,
       channel_title: item.snippet?.title || '',
       subscribers: liveSubs,
       total_views: liveTotalViews,
       video_count: liveVideoCount,
       videos_synced: videosSynced,
-      analytics_note: 'CTR% and Retention% require yt-analytics.readonly scope (not yet added).',
+      analytics_v2_synced: analyticsV2Synced,
+      analytics_28d: analytics28d,
+      video_analytics_synced: videoAnalyticsSynced,
+      recent_comments_count: recentComments.length,
+      recent_comments: recentComments.slice(0, 5),
+      analytics_note: analyticsNote,
     };
   } catch (err) {
     return { ok: false, synced: false, reason: String(err).slice(0, 140) };

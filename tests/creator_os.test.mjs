@@ -489,3 +489,76 @@ test('V4.0 AGT-15 Malek Dynamic Director locks Podcast Studio set for podcasts a
   assert.equal(storyRes.episodeData.script.scenes[0].director_plan.director, 'AGT-15 مالك');
   assert.equal(storyRes.episodeData.script.scenes[0].director_plan.needs_new_character_image, true);
 });
+
+test('V5 Cloudflare Cron Dispatcher maps exact 09:00/18:00/21:00 Cairo UTC slots to GitHub workflows', async () => {
+  const { resolveCronJob } = await import('../cron_dispatcher/src/index.js');
+  const m = resolveCronJob('0 7 * * *');
+  assert.equal(m.workflow, 'creator_os_morning_briefing.yml');
+  assert.equal(m.inputs.channel_id, 'zozo_crew');
+  const s1 = resolveCronJob('0 16 * * *');
+  assert.equal(s1.workflow, 'creator_os_studio.yml');
+  assert.equal(s1.inputs.publish_youtube, 'true');
+  const s2 = resolveCronJob('0 19 * * *');
+  assert.equal(s2.workflow, 'creator_os_studio.yml');
+  assert.equal(resolveCronJob('*/5 * * * *'), null);
+});
+
+test('V5 syncLiveYouTubeChannelStats ingests YouTube Data v3, Analytics v2 (retention/watch_hours), and viewer comments', async () => {
+  const { syncLiveYouTubeChannelStats } = await import('../functions/api/channels.js');
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-tok' }), { status: 200 });
+    }
+    if (u.includes('youtube/v3/channels')) {
+      return new Response(JSON.stringify({ items: [{ id: 'UC_TEST', snippet: { title: 'Zozo' }, statistics: { subscriberCount: '25', viewCount: '4200', videoCount: '18' } }] }), { status: 200 });
+    }
+    if (u.includes('youtubeanalytics.googleapis.com/v2/reports') && !u.includes('dimensions=video')) {
+      return new Response(JSON.stringify({ rows: [[3100, 960, 21.4, 84.6, 7, 120, 14, 9]] }), { status: 200 });
+    }
+    if (u.includes('youtube/v3/videos')) {
+      return new Response(JSON.stringify({ items: [{ id: 'vid123', statistics: { viewCount: '890' } }] }), { status: 200 });
+    }
+    if (u.includes('youtubeanalytics.googleapis.com/v2/reports') && u.includes('dimensions=video')) {
+      return new Response(JSON.stringify({ rows: [['vid123', 890, 91.2, 22.1, 40, 3]] }), { status: 200 });
+    }
+    if (u.includes('youtube/v3/commentThreads')) {
+      return new Response(JSON.stringify({ items: [{ snippet: { videoId: 'vid123', topLevelComment: { snippet: { authorDisplayName: 'أحمد', textDisplay: 'سمبو موتني ضحك 😂', likeCount: 5 } } } }] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  try {
+    const updates = [];
+    const mockDb = {
+      batch: async () => [],
+      prepare: (sql) => ({
+        run: async () => ({ success: true }),
+        bind: (...args) => ({
+          run: async () => { updates.push({ sql, args }); return { success: true }; },
+          all: async () => ({ results: sql.includes('creator_episodes') ? [{ id: 'EP-1', youtube_video_id: 'vid123' }] : [] }),
+          first: async () => null,
+        }),
+      }),
+    };
+    const res = await syncLiveYouTubeChannelStats({
+      DB: mockDb,
+      YOUTUBE_CLIENT_ID: 'cid',
+      YOUTUBE_CLIENT_SECRET: 'csec',
+      YOUTUBE_REFRESH_TOKEN: 'rtok',
+    }, 'zozo_crew');
+    assert.equal(res.ok, true);
+    assert.equal(res.analytics_v2_synced, true);
+    assert.equal(res.subscribers, 25);
+    assert.equal(res.analytics_28d.watch_hours_28d, 16);
+    assert.equal(res.analytics_28d.avg_pct_viewed, 84.6);
+    assert.equal(res.video_analytics_synced, 1);
+    assert.equal(res.recent_comments_count, 1);
+    assert.ok(updates.some((u) => u.sql.includes('creator_analytics_snapshots')));
+    assert.ok(updates.some((u) => u.sql.includes('creator_agent_memory')));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

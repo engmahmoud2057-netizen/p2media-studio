@@ -1,0 +1,19 @@
+name = "p2media-cron-dispatcher"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_OWNER = "engmahmoud2057-netizen"
+GITHUB_REPO = "p2media-studio"
+GITHUB_REF = "main"
+
+[triggers]
+# Exact UTC schedules (Egypt Standard Time UTC+2):
+# 07:00 UTC = 09:00 AM Cairo -> Morning Executive Council & Telegram Briefing
+# 16:00 UTC = 06:00 PM Cairo -> Short #1 Production + Live YouTube Upload
+# 19:00 UTC = 09:00 PM Cairo -> Short #2 Production + Live YouTube Upload
+crons = [
+  "0 7 * * *",
+  "0 16 * * *",
+  "0 19 * * *"
+]
