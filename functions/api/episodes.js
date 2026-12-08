@@ -1127,6 +1127,29 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     publishStatus, cairo.iso, cairo.iso
   ).run();
 
+  // Real-time Step 2/6 Telegram Stage Report (whenever Founder Telegram credentials exist in live env)
+  try {
+    const tgToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+    const tgChatId = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
+    if (tgToken && tgChatId && env?.DISABLE_STAGE_TELEGRAM !== 'true') {
+      const statusBadge = publishStatus === 'ypp_approved_ready_to_render'
+        ? '✅ جاهزة في الطابور للرندر'
+        : (publishStatus === 'quota_wait_retry' ? '⏸️ بانتظار تجديد الكوتا (quota_wait_retry)' : `⚠️ ${publishStatus}`);
+      const stageMsg =
+        `✍️ [خطوة 2/6 — السكريبت والمراجعة]\n` +
+        `• القناة: ${channelId}\n` +
+        `• الحلقة: ${epId} — «${episodeData.title_ar || 'بدون عنوان'}»\n` +
+        `• الموديل: ${generationModel} | خالد (AGT-14): ${khaledReport?.critic_score_10 ?? '-'}/10 | YPP (هاجر): ${yppReport.score}/100\n` +
+        `• الحالة: ${statusBadge}`;
+      await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ chat_id: tgChatId, text: stageMsg }),
+      }).catch(() => {});
+    }
+  } catch (_) {}
+
   // P2Media V4 Persistent Production State Machine checkpointing (non-fatal if mock DB in legacy unit tests)
   let productionState = generationModel === 'offline_fallback' ? 'RETRY_PENDING' : 'STORYBOARD_APPROVED';
   try {

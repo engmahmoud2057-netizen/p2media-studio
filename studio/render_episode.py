@@ -2446,7 +2446,7 @@ def main() -> int:
         sched_hint = str((episode.get("script") or {}).get("recommended_publish_time_cairo") or "").strip()
         sched_line = f"\n⏰ موعد النشر المجدول: {sched_hint} القاهرة" if sched_hint else ""
         _send_telegram_alert(
-            f"🎬 تم إدخال حلقة في الرندر الآن:\n"
+            f"🎬 [خطوة 3/6 — بدء الإنتاج] تم إدخال حلقة في الرندر الآن:\n"
             f"• القناة: {channel_id}\n"
             f"• الحلقة: {episode.get('id')} — «{episode.get('title_ar') or 'بدون عنوان'}»\n"
             f"• عدد المشاهد: {len(pre_scenes)}{sched_line}{run_link}"
@@ -2501,6 +2501,14 @@ def main() -> int:
         return 1
     size_mb = mp4.stat().st_size / (1024 * 1024)
     print(f"[RENDERED ATTEMPT #1] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, vision_videos={vid_ids}, tts={render_meta.get('tts_engines')})")
+    if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
+        _send_telegram_alert(
+            f"🎞️ [خطوة 4/6 — اكتمال الرندر]\n"
+            f"• الحلقة: {episode.get('id')} — «{episode.get('title_ar') or ''}»\n"
+            f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f} ثانية\n"
+            f"• الأصوات: {', '.join(render_meta.get('tts_engines') or []) or 'gemini'}\n"
+            f"• جاري الآن الفحص عند ليلى (AGT-11 QA Gate)..."
+        )
 
     # AGT-11 (ليلى): STRICT Pre-Export Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gate!
     qa_report = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work", render_meta=render_meta)
@@ -2679,11 +2687,26 @@ def main() -> int:
             {"qa_score": qa_report.get("score"), "hard_failures": six_gates["hard_failures"]},
             error_msg="; ".join(six_gates["hard_failures"][:3]),
         )
+        if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
+            top_issues = " | ".join(str(x) for x in (qa_report.get("issues") or six_gates["hard_failures"])[:3]) or "عيوب جودة"
+            _send_telegram_alert(
+                f"🛡️ [خطوة 5/6 — فحص جودة ليلى AGT-11]\n"
+                f"• الحلقة: {ep_id_str} — النتيجة: {qa_report.get('score')}/100 ({qa_report.get('verdict')})\n"
+                f"• القرار: 🚫 تم إيقاف النشر لحماية الجودة\n"
+                f"• السبب: {top_issues[:300]}"
+            )
         yt_res = {"status": "blocked_by_v4_hard_quality_gates", "qa_score": qa_report.get("score"), "issues": qa_report.get("issues")}
         tk_res = {"status": "blocked_by_v4_hard_quality_gates"}
     else:
         sync_episode_state_d1(ep_id_str, channel_id, "QA_APPROVED", {"qa_score": qa_report.get("score")})
         sync_episode_state_d1(ep_id_str, channel_id, "READY_TO_PUBLISH", {"publish_yt": publish_yt})
+        if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
+            _send_telegram_alert(
+                f"🛡️ [خطوة 5/6 — فحص جودة ليلى AGT-11]\n"
+                f"• الحلقة: {ep_id_str} — النتيجة: {qa_report.get('score')}/100 ({qa_report.get('verdict')})\n"
+                f"• بوابات الجودة الـ6: ✅ ناجحة\n"
+                f"• القرار: ✅ معتمدة — جاري الرفع والنشر على يوتيوب الآن..."
+            )
         yt_res = upload_to_youtube_resumable(mp4, thumb, episode) if publish_yt else {"status": "publish_disabled"}
         tk_res = upload_to_tiktok_v2(mp4, episode)
     print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
