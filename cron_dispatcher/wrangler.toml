@@ -13,6 +13,7 @@ CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 # 07:00 UTC = 09:00 AM Cairo -> Morning Executive Council & Autonomous Publish-Time Selection
 # 14:00 UTC = 04:00 PM Cairo -> Short #1 Render & YouTube Native publishAt Scheduling (16:30..23:30 Cairo)
 # 17:00 UTC = 07:00 PM Cairo -> Short #2 Render & YouTube Native publishAt Scheduling (19:30..23:30 Cairo)
+# 21:00 UTC = 11:00 PM Cairo -> Tarek (AGT-10) End-of-Day Autonomous Company Founder Report on Telegram
 crons = [
-  "0 7,14,17 * * *"
+  "0 7,14,17,21 * * *"
 ]

@@ -16,6 +16,7 @@ import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
 import { probeLiveCapabilities } from './resources.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
+import { runEndOfDayCompanyReview } from '../_autonomous-company.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -141,6 +142,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ]);
     executedAction = `autonomous_cycle:${mtgId}:${ep1.id}`;
     actionSummary = `أخدنا القرار ونفّذنا فوراً بدون انتظار موافقة: اعتمدنا خطة المجلس (${mtgId})، وجهّزنا الحلقة (${ep1.id}): "${ep1.title_ar}" بديكور ${ep1.script?.scene_theme || 'auto'} وتقييم YPP ${ep1.ypp_score}/100${ep1.auto_healed ? ' (تم إصلاحها ذاتياً تلقائياً)' : ''}، وسلمى فحصت العناوين (تحسينات CTR: ${ctrSweep.rescued_count}).`;
+  } else if (/^\/eod\b|تقرير\s*11|تقرير\s*الساع[ةه]\s*11|مراجع[ةه]\s*اليوم|مبادرات|ماذا فعل الموظفون|عملوا\s*ايه\s*النهارد[ةه]|عملو\s*ايه\s*النهارد[ةه]|اكتشفوا\s*ايه/i.test(lower)) {
+    const eod = await runEndOfDayCompanyReview(env, { channelId, sendTelegram: false });
+    executedAction = `eod_founder_report:${eod.date_cairo || cairo.date}`;
+    actionSummary = eod.report_preview_ar || 'تعذر تجهيز تقرير المراجعة المسائية.';
   } else if (/^\/report\b|تقرير اليوم|التقرير اليومي|اتعلموا|اتعلمو|تعلمهم|خطة الفترة/.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, {
       channelId,
@@ -269,7 +274,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     || executedAction.startsWith('resource_probe:')
     || executedAction.startsWith('status_report:')
     || executedAction.startsWith('thumbnail_brief_')
-    || executedAction.startsWith('daily_learning_report:');
+    || executedAction.startsWith('daily_learning_report:')
+    || executedAction.startsWith('eod_founder_report:');
 
   if (isPureGroundedToolReply && actionSummary) {
     reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل GitHub Actions الحي:\n${ghRunsSummary}` : ''}`;
@@ -340,6 +346,14 @@ export async function onRequestPost({ request, env }) {
       notifyTelegram: true,
     });
     return jsonResponse(200, { status: 'daily_briefing_sent', meeting: mtg });
+  }
+
+  if (body.action === 'evening_founder_report') {
+    const eod = await runEndOfDayCompanyReview(env, {
+      channelId,
+      sendTelegram: body.send_telegram !== false,
+    });
+    return jsonResponse(200, { status: 'evening_founder_report_sent', ...eod });
   }
 
   const userText = String(body.message || body.text || '').trim();

@@ -1,0 +1,103 @@
+/**
+ * P2Media Studio V5 — Autonomous Company Operations, Governance & 11:00 PM Cairo Founder Report Endpoint
+ * GET  /api/company-ops?channel_id=zozo_crew
+ * POST /api/company-ops { action: "evening_founder_report" | "proactive_watchdog" | "propose_initiative" | "record_decision" | "record_employee_memory" }
+ */
+import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import {
+  ensureAutonomousCompanyTables,
+  loadIndividualEmployeeMemories,
+  proposeAutonomousInitiative,
+  recordEmployeeDecision,
+  recordIndividualEmployeeMemory,
+  runEndOfDayCompanyReview,
+  runProactiveProblemDetection,
+} from '../_autonomous-company.js';
+
+export async function onRequest({ request, env }) {
+  if (!(await isAuthorizedRequest(request, env))) {
+    return jsonResponse(401, { ok: false, detail: 'Unauthorized' });
+  }
+  const db = env?.DB;
+  if (!db) return jsonResponse(503, { ok: false, detail: 'D1 database binding missing' });
+  await ensureAutonomousCompanyTables(db);
+
+  const url = new URL(request.url);
+  if (request.method === 'GET') {
+    const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
+    const [decs, inits, incs, mems] = await Promise.all([
+      db.prepare('SELECT * FROM company_decision_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20').bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare('SELECT * FROM company_initiatives WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare('SELECT * FROM company_incidents_and_accountability WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
+      loadIndividualEmployeeMemories(db, { channelId, limit: 20 }),
+    ]);
+    return jsonResponse(200, {
+      ok: true,
+      channel_id: channelId,
+      decisions: decs.results || [],
+      initiatives: inits.results || [],
+      incidents_and_accountability: incs.results || [],
+      individual_employee_memories: mems,
+    });
+  }
+
+  if (request.method !== 'POST') return jsonResponse(405, { ok: false, detail: 'Method not allowed' });
+  const body = await request.json().catch(() => ({}));
+  const channelId = String(body?.channel_id || 'zozo_crew');
+  const action = String(body?.action || 'evening_founder_report');
+
+  if (action === 'evening_founder_report') {
+    const res = await runEndOfDayCompanyReview(env, {
+      channelId,
+      sendTelegram: body?.send_telegram !== false,
+    });
+    return jsonResponse(res.ok ? 200 : 500, res);
+  }
+
+  if (action === 'proactive_watchdog') {
+    const res = await runProactiveProblemDetection(env, { channelId });
+    return jsonResponse(200, res);
+  }
+
+  if (action === 'propose_initiative') {
+    try {
+      const res = await proposeAutonomousInitiative(db, {
+        channelId,
+        proposedByAgentId: body?.proposed_by_agent_id || 'AGT-03',
+        titleAr: body?.title_ar || '',
+        rationaleAr: body?.rationale_ar || '',
+        evidenceBasisAr: body?.evidence_basis_ar || '',
+        scopeCategory: body?.scope_category || '',
+      });
+      return jsonResponse(201, { ok: true, initiative: res });
+    } catch (err) {
+      return jsonResponse(403, { ok: false, error: String(err.message || err) });
+    }
+  }
+
+  if (action === 'record_decision') {
+    const res = await recordEmployeeDecision(db, {
+      channelId,
+      employeeId: body?.employee_id || 'AGT-01',
+      decisionType: body?.decision_type || 'operational_decision',
+      decisionSummaryAr: body?.decision_summary_ar || '',
+      rationaleAr: body?.rationale_ar || '',
+      evidenceCited: body?.evidence_cited || {},
+      memoryIdsApplied: body?.memory_ids_applied || [],
+      outcomeStatus: body?.outcome_status || 'EXECUTED',
+    });
+    return jsonResponse(201, { ok: true, decision: res });
+  }
+
+  if (action === 'record_employee_memory') {
+    const res = await recordIndividualEmployeeMemory(db, {
+      channelId,
+      employeeId: body?.employee_id || 'AGT-03',
+      lessonAr: body?.lesson_ar || '',
+      evidenceSource: body?.evidence_source || '',
+    });
+    return jsonResponse(201, { ok: true, memory: res });
+  }
+
+  return jsonResponse(400, { ok: false, detail: `Unsupported action: ${action}` });
+}

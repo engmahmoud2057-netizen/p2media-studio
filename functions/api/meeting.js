@@ -24,6 +24,12 @@ import {
   runSalmaAudienceLearningEngine,
   syncYouTubeReportingJobsAndReports,
 } from '../_audience-intelligence.js';
+import {
+  loadIndividualEmployeeMemories,
+  proposeAutonomousInitiative,
+  recordEmployeeDecision,
+  recordIndividualEmployeeMemory,
+} from '../_autonomous-company.js';
 
 export const SHORTS_ONLY_POLICY = Object.freeze({
   strategy_mode: 'shorts_only_2_per_day',
@@ -139,6 +145,14 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     limit: 12,
     queryAr: `${directiveAr || ''} ${previousDayOutcomeAr || ''}`.trim(),
   });
+  const individualMemories = await loadIndividualEmployeeMemories(db, {
+    channelId,
+    employeeIds: ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
+    limit: 6,
+  }).catch(() => []);
+  const individualMemoryBrief = individualMemories.length
+    ? `\nذاكرة الموظفين الفردية (Individual Employee Memory — أضف دليل تطبيقها في قرارات اليوم):\n${individualMemories.map((m) => `- [${m.id} | ${m.employee_id} | طُبّق ${m.times_applied}×]: ${m.lesson_ar}`).join('\n')}\n`
+    : '';
 
   const qaBlockedEps = (await db.prepare(
     `SELECT id, title_ar, format, qa_report_json, COALESCE(remediation_count, 0) AS remediation_count
@@ -275,7 +289,7 @@ ${formatHelperPodBrief('strategy_meeting')}
   4) hud_badge_ar: اتركوه فارغاً "" لسينما بيتية صافية بدون شارات فوق الشاشة إلا عند الضرورة القصوى.
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}
 ${qaBlockedSummary ? `\nإنذار جودة حقيقي من ليلى (AGT-11) — حلقات مرفوضة في الريندر وتحتاج تعديل وتصحيح فوري لقراراتكم (ممنوع تجاهلها أو تكرار نفس العيب!): ${qaBlockedSummary.slice(0, 600)}\n` : ''}
-${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — توجيهات المؤسس ودروس ليلى والجمهور من الأيام السابقة، يجب البناء عليها وعدم نسيانها أبداً!):\n${agentMemory.formatted_ar.slice(0, 1400)}\n` : ''}
+${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — توجيهات المؤسس ودروس ليلى والجمهور من الأيام السابقة، يجب البناء عليها وعدم نسيانها أبداً!):\n${agentMemory.formatted_ar.slice(0, 1400)}\n` : ''}${individualMemoryBrief}
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
 آخر أساليب إخراج استُخدمت مؤخراً (ممنوع تكرار نفس الأسلوب حرفياً اليوم — ابتكروا تنويعاً حقيقياً!): ${recentDirectingStyles.slice(0, 420)}
 قرروا بحرية كاملة لكل فكرة: الفورمات الأنسب (short للانتشار السريع أو long فقط إذا كانت الحلقة طويلة فعلاً) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style) + درجة الألوان (color_grade: warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic).
@@ -311,6 +325,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "helper_pod_contributions": ["د. سيف: ...", "رنا: ...", "طه: ..."],
+  "autonomous_initiative": {"proposed_by_agent_id": "AGT-03 أو AGT-04 أو AGT-15", "scope_category": "hook_technique | pacing_style | comedy_craft | visual_direction | thumbnail_experiment | seo_packaging | publish_time_experiment | portfolio_rebalance | creative_method", "title_ar": "مبادرة ذاتية ضمن الصلاحيات المسموحة بدون مساس بالميزانية ($0) أو الجودة أو السياسات", "rationale_ar": "سبب اقتراحها بناءً على أرقام اليوم", "evidence_basis_ar": "المصدر أو الدليل الفعلي من القناة"},
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
@@ -455,6 +470,57 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       lessonAr: learnedLesson,
       importance: 7,
     });
+    await recordIndividualEmployeeMemory(db, {
+      channelId,
+      employeeId: 'AGT-01',
+      lessonAr: learnedLesson,
+      evidenceSource: mtgId,
+    }).catch(() => {});
+  }
+
+  // Record Decision-to-Execution Traceability + Causal Memory Application + Safe-Scope Initiatives
+  await Promise.all([
+    recordEmployeeDecision(db, {
+      channelId,
+      employeeId: 'AGT-01',
+      decisionType: 'daily_council_production_plan',
+      decisionSummaryAr: `اعتماد موضوعي اليوم (${mtgId}): #1 «${decision.today_primary_slot?.topic_ar || ''}» و#2 «${decision.today_secondary_slot?.topic_ar || ''}»`,
+      rationaleAr: decision.growth_diagnosis_ar || decision.meeting_summary_ar || 'خطة المجلس التنفيذي اليومية.',
+      evidenceCited: {
+        meeting_id: mtgId,
+        subscribers: chRow.subscribers,
+        views_28d: chRow.views_28d,
+        avg_pct_viewed: chRow.avg_pct_viewed,
+        portfolio: decision.portfolio_allocation,
+      },
+      memoryIdsApplied: individualMemories.filter((m) => m.employee_id === 'AGT-01' || m.employee_id === 'AGT-03').map((m) => m.id),
+      outcomeStatus: 'APPROVED_FOR_STUDIO',
+    }).catch(() => {}),
+    recordEmployeeDecision(db, {
+      channelId,
+      employeeId: 'AGT-13',
+      decisionType: 'algorithm_publish_timing',
+      decisionSummaryAr: `تحديد مواعيد النشر التلقائية ${decision.today_primary_slot?.recommended_publish_time_cairo || '18:30'} و${decision.today_secondary_slot?.recommended_publish_time_cairo || '21:30'} القاهرة + العامية المصرية 100%`,
+      rationaleAr: publishOptimizer.rationale_ar || decision.algorithm_cohesion_note_ar || 'تحسين وقت النشر بالبيانات.',
+      evidenceCited: {
+        publish_mode: publishOptimizer.mode,
+        primary_cairo: decision.today_primary_slot?.recommended_publish_time_cairo,
+        secondary_cairo: decision.today_secondary_slot?.recommended_publish_time_cairo,
+      },
+      memoryIdsApplied: individualMemories.filter((m) => m.employee_id === 'AGT-13').map((m) => m.id),
+      outcomeStatus: 'SCHEDULED_PUBLISH_AT',
+    }).catch(() => {}),
+  ]);
+
+  if (decision.autonomous_initiative?.title_ar && decision.autonomous_initiative?.scope_category) {
+    await proposeAutonomousInitiative(db, {
+      channelId,
+      proposedByAgentId: decision.autonomous_initiative.proposed_by_agent_id || 'AGT-03',
+      titleAr: decision.autonomous_initiative.title_ar,
+      rationaleAr: decision.autonomous_initiative.rationale_ar || 'تحسين ذاتي ضمن الصلاحيات المعتمدة.',
+      evidenceBasisAr: decision.autonomous_initiative.evidence_basis_ar || mtgId,
+      scopeCategory: decision.autonomous_initiative.scope_category,
+    }).catch(() => {});
   }
 
   return {

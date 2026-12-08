@@ -10,17 +10,19 @@
 
 export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
   const expr = String(cronExpr || '').trim();
-  if (expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
+  if (expr === '0 7,14,17,21 * * *' || expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
     const utcHour = new Date(scheduledTimeMs ?? Date.now()).getUTCHours();
     if (utcHour === 7) return resolveCronJob('0 7 * * *');
     if (utcHour === 14 || utcHour === 16) return resolveCronJob('0 14 * * *');
     if (utcHour === 17 || utcHour === 19) return resolveCronJob('0 17 * * *');
+    if (utcHour === 21) return resolveCronJob('0 21 * * *');
     return null;
   }
   switch (expr) {
     case '0 7 * * *':
       return {
         label: '09:00_AM_CAIRO_MORNING_COUNCIL',
+        type: 'github_workflow',
         workflow: 'creator_os_morning_briefing.yml',
         inputs: { channel_id: 'zozo_crew', slot: '09:00_morning_briefing' },
       };
@@ -28,6 +30,7 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 16 * * *':
       return {
         label: '04:00_PM_CAIRO_SHORT_1_RENDER_FOR_PUBLISH_AT',
+        type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
@@ -35,8 +38,16 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 19 * * *':
       return {
         label: '07:00_PM_CAIRO_SHORT_2_RENDER_FOR_PUBLISH_AT',
+        type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
+      };
+    case '0 21 * * *':
+      return {
+        label: '11:00_PM_CAIRO_EOD_FOUNDER_REPORT',
+        type: 'pages_api',
+        path: '/api/company-ops',
+        body: { action: 'evening_founder_report', channel_id: 'zozo_crew', send_telegram: true },
       };
     default:
       return null;
@@ -44,6 +55,25 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
 }
 
 async function dispatchJob(env, cronExpr, job) {
+  if (job?.type === 'pages_api') {
+    const bridgeKey = String(env?.STUDIO_BRIDGE_KEY || '').trim();
+    if (!bridgeKey) {
+      return { mode: 'unconfigured', ok: false, status: 500, error: 'STUDIO_BRIDGE_KEY required for /api/company-ops EOD Founder Report' };
+    }
+    const baseUrl = String(env?.CREATOR_OS_BASE_URL || 'https://p2media-studio.pages.dev').replace(/\/+$/, '');
+    const resp = await fetch(`${baseUrl}${job.path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bridgeKey}`,
+        'User-Agent': 'P2Media-Cloudflare-Cron-Dispatcher/1.0',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(job.body || {}),
+    });
+    const body = resp.ok ? '' : (await resp.text().catch(() => '')).slice(0, 300);
+    return { mode: 'pages_company_ops', ok: resp.ok, status: resp.status, path: job.path, error: body || undefined };
+  }
+
   const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
   if (ghToken) {
     const owner = String(env?.GITHUB_OWNER || 'engmahmoud2057-netizen').trim();
@@ -96,7 +126,7 @@ export default {
         token_configured: hasGh || hasBridge,
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
-        crons: ['0 7,14,17 * * * -> 09:00 Council / 16:00 & 19:00 Cairo Render (YouTube publishAt 16:30..23:30)'],
+        crons: ['0 7,14,17,21 * * * -> 09:00 Council / 16:00 & 19:00 Render (publishAt) / 23:00 Cairo Tarek EOD Founder Report'],
       });
     }
     return new Response('Not Found', { status: 404 });
@@ -109,6 +139,6 @@ export default {
       return;
     }
     const res = await dispatchJob(env, controller.cron, job);
-    console.log(`[P2MEDIA-CRON] ${job.label} mode=${res.mode} -> ${job.workflow} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
+    console.log(`[P2MEDIA-CRON] ${job.label} mode=${res.mode} -> ${job.workflow || job.path} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
   },
 };

@@ -20,6 +20,11 @@ import {
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { allocateDynamicTokenBudget, getDailyBudgetSummary, transitionEpisodeState } from '../_budget-controller.js';
 import { buildScheduledPublishAtIso, loadLatestSalmaFeedbackForAgents } from '../_audience-intelligence.js';
+import {
+  loadIndividualEmployeeMemories,
+  recordEmployeeDecision,
+  recordIndividualEmployeeMemory,
+} from '../_autonomous-company.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -641,9 +646,17 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     channelId,
     agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15'],
   }).catch(() => []);
-  const salmaProdBrief = salmaProductionFeedback.length
-    ? `\nتوصيات سلمى (AGT-03) الموجهة لفريق الإنتاج من بيانات الجمهور الحقيقية:\n${salmaProductionFeedback.map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}\n`
+  const individualProductionMemories = await loadIndividualEmployeeMemories(db, {
+    channelId,
+    employeeIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-14', 'AGT-15'],
+    limit: 8,
+  }).catch(() => []);
+  const empProdMemBrief = individualProductionMemories.length
+    ? `\nذاكرة الإنتاج الفردية لكل موظف (دروس مستفادة من حلقات حقيقية سابقة):\n${individualProductionMemories.map((m) => `- [${m.employee_id} | طُبّق ${m.times_applied}×]: ${m.lesson_ar}`).join('\n')}\n`
     : '';
+  const salmaProdBrief = (salmaProductionFeedback.length
+    ? `\nتوصيات سلمى (AGT-03) الموجهة لفريق الإنتاج من بيانات الجمهور الحقيقية:\n${salmaProductionFeedback.map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}\n`
+    : '') + empProdMemBrief;
 
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
@@ -1150,6 +1163,42 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     }
   } catch { /* preserve compatibility with minimal mock D1 in older tests */ }
 
+  // Record Decision-to-Execution Traceability + Causal Individual Memory Application (AGT-04, AGT-14, AGT-15)
+  try {
+    await Promise.all([
+      recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-04',
+        decisionType: 'episode_script_creation',
+        decisionSummaryAr: `كتابة سكريبت ${epId} (${finalFormat}): «${episodeData.title_ar}»`,
+        rationaleAr: `اختيار موضوع «${effectiveTopic.slice(0, 70)}» وهوك «${String(episodeData.hook_ar || '').slice(0, 70)}» بالعامية المصرية.`,
+        evidenceCited: { episode_id: epId, model: generationModel, format: finalFormat, scenes_count: episodeData?.script?.scenes?.length || 0 },
+        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-04' || m.employee_id === 'AGT-12').map((m) => m.id),
+        outcomeStatus: publishStatus,
+      }).catch(() => {}),
+      recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-14',
+        decisionType: 'critic_loop_verdict',
+        decisionSummaryAr: `تقييم خالد للحلقة ${epId}: ${khaledReport?.critic_score_10 ?? '-'}/10 (${khaledReport?.critic_loop_rounds || 1} جولة)`,
+        rationaleAr: khaledReport?.roast_ar || 'فحص الإيقاع واللهجة القاهرية.',
+        evidenceCited: { episode_id: epId, hook_score_10: khaledReport?.hook_score_10, pacing_score_10: khaledReport?.pacing_score_10 },
+        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-14').map((m) => m.id),
+        outcomeStatus: generationModel === 'offline_fallback' ? 'SKIPPED_QUOTA' : 'CRITIC_APPROVED',
+      }).catch(() => {}),
+      recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-15',
+        decisionType: 'dynamic_visual_direction',
+        decisionSummaryAr: `إخراج مالك ${epId}: وضع ${directorReport?.episode_mode || 'dynamic_story_world'} (${chosenVisualEngine})`,
+        rationaleAr: directorReport?.director_vision_ar || 'تصميم مشاهد ديناميكية مطابقة لأحداث القصة.',
+        evidenceCited: { episode_id: epId, episode_mode: directorReport?.episode_mode, scene_theme: episodeData?.script?.scene_theme },
+        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-15' || m.employee_id === 'AGT-05').map((m) => m.id),
+        outcomeStatus: publishStatus,
+      }).catch(() => {}),
+    ]);
+  } catch { /* non-fatal on minimal mock D1 */ }
+
   return {
     id: epId,
     channel_id: channelId,
@@ -1551,6 +1600,12 @@ export async function learnFromEpisodeAnalytics(env, {
     importance,
     sourceEpisodeId: episodeId || '',
   });
+  await recordIndividualEmployeeMemory(db, {
+    channelId,
+    employeeId: 'AGT-03',
+    lessonAr,
+    evidenceSource: `${episodeId || 'channel'}:${windowLabel}`,
+  }).catch(() => {});
 
   // Update channel's rolling CTR/AVP snapshot so the next council meeting reacts immediately!
   if (Number(ctrPercent) > 0 || Number(avgPctViewed) > 0) {
@@ -1740,6 +1795,23 @@ export async function onRequest({ request, env }) {
         importance: 9,
         sourceEpisodeId: epId,
       });
+      await recordEmployeeDecision(env.DB, {
+        channelId: String(body.channel_id || 'zozo_crew'),
+        employeeId: 'AGT-11',
+        decisionType: 'qa_gate_verdict',
+        decisionSummaryAr: `فحص جودة ليلى للحلقة ${epId}: ${passed ? 'PASS' : 'BLOCKED'} (${qaScore}/100)`,
+        rationaleAr: qaIssues || qaReport.summary_ar || 'قرار بوابة الجودة الحتمية.',
+        evidenceCited: { episode_id: epId, qa_score: qaScore, passed },
+        outcomeStatus: nextStatus,
+      }).catch(() => {});
+      if (!passed) {
+        await recordIndividualEmployeeMemory(env.DB, {
+          channelId: String(body.channel_id || 'zozo_crew'),
+          employeeId: 'AGT-15',
+          lessonAr: `تجنب عيب الإخراج المرفوض في ${epId}: ${qaIssues || qaReport.summary_ar || 'جودة بصرية غير كافية'}`,
+          evidenceSource: `QA_${epId}`,
+        }).catch(() => {});
+      }
     }
     let autoRem = null;
     if (!passed && body.auto_remediate !== false) {
