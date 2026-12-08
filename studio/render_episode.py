@@ -1562,52 +1562,51 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         actual_total = round(acc, 2)
         v_join = ";".join(xf_parts) + ";"
 
-    # Shorts Mobile Cover Trick (0.12s = 4 frames @ 30fps on Frame 0):
-    # YouTube Shorts mobile feed grabs Frame 0 automatically -> puts our Viral 9:16 Cover directly on mobile Shorts!
-    src_cover_9x16 = work / "viral_cover_9x16.jpg"
-    use_cover_intro = bool(is_vertical and src_cover_9x16.exists())
-    cover_dur_sec = 0.12 if use_cover_intro else 0.0
-    actual_total_out = round(actual_total + cover_dur_sec, 2)
+    # Per-scene Independent Character-Body Motion Audit (Audit #5 & #6: camera-compensated, subtitle-excluded, non-mouth body flow!)
+    scene_body_motion: list[dict[str, Any]] = []
+    try:
+        from studio.motion_audit import measure_character_body_motion, scene_requires_physical_motion
+        for s_i, (c_path, sc_obj) in enumerate(zip(clips, scenes)):
+            req_phys = scene_requires_physical_motion(sc_obj)
+            m_res = measure_character_body_motion(c_path, requires_physical_action=req_phys)
+            m_res["scene_index"] = s_i + 1
+            m_res["character"] = str(sc_obj.get("character") or "")
+            scene_body_motion.append(m_res)
+            print(
+                f"[BODY MOTION AUDIT] Scene {s_i + 1} ({m_res['character']}) "
+                f"phys={req_phys} body_flow={m_res.get('body_non_mouth_flow_px')}px "
+                f"area={m_res.get('moving_body_area_ratio')} cam={m_res.get('camera_motion_compensated_px')}px "
+                f"-> {m_res.get('verdict')}"
+            )
+    except Exception as bm_err:
+        print(f"[WARN] Character body motion audit unavailable: {bm_err}")
 
+    # Clean MP4 encode (Audit #10: NO static cover image injected on Frame 0; custom cover uploaded via thumbnails.set after processing!)
+    src_cover_9x16 = work / "viral_cover_9x16.jpg"
     vo_total = round(probe_duration(full_vo), 2)
-    final_dur = round(max(actual_total_out, vo_total + cover_dur_sec), 2)
-    audio_delay_filter = f"adelay={int(round(cover_dur_sec * 1000))}|{int(round(cover_dur_sec * 1000))}," if use_cover_intro else ""
+    final_dur = round(max(actual_total, vo_total), 2)
 
     ff_inputs: list[str] = []
     for c in clips:
         ff_inputs += ["-i", str(c)]
     ff_inputs += ["-i", str(full_vo)]
-    if use_cover_intro:
-        ff_inputs += ["-loop", "1", "-t", f"{cover_dur_sec:.2f}", "-framerate", "30", "-i", str(src_cover_9x16)]
-        cover_idx = n_clips + 1
-        v_stage = (
-            v_join
-            + f"[{cover_idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p[vcover];"
-            + "[vfinal]fps=30,setsar=1,format=yuv420p[vmain];"
-            + "[vcover][vmain]concat=n=2:v=1:a=0,format=yuv420p[vout_final];"
-        )
-        v_map = "[vout_final]"
-    else:
-        v_stage = v_join
-        v_map = "[vfinal]"
 
     fc_join = (
-        v_stage
-        + f"[{n_clips}:a]aresample=48000,aformat=channel_layouts=stereo,{audio_delay_filter}highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
+        v_join
+        + f"[{n_clips}:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
         + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={final_dur},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
     )
     run_cmd([
         "ffmpeg", "-y", *ff_inputs,
-        "-filter_complex", fc_join, "-map", v_map, "-map", "[afinal]", "-t", str(actual_total_out),
+        "-filter_complex", fc_join, "-map", "[vfinal]", "-map", "[afinal]", "-t", str(actual_total),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "3400k", "-bufsize", "6800k", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(final_mp4),
     ])
-    actual_total = actual_total_out
     # Clear any prior paused_job.json once all scenes completed cleanly!
     paused_file = ep_checkpoint_dir / "paused_job.json"
     if paused_file.exists():
         paused_file.unlink(missing_ok=True)
-    # Export both Viral Covers alongside final MP4 for Telegram delivery, TikTok cover, & archive!
+    # Export both Viral Covers alongside final MP4 for Telegram delivery, TikTok cover, & post-processing thumbnails.set!
     out_cover_9x16 = OUT_DIR / f"{final_mp4.stem}_viral_cover_9x16.jpg"
     out_thumb_16x9 = OUT_DIR / f"{final_mp4.stem}_viral_thumb_16x9.jpg"
     if src_cover_9x16.exists():
@@ -1621,6 +1620,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         "visual_engine": visual_engine or "auto",
         "visual_providers": scene_visual_providers,
         "scene_traces": scene_traces,
+        "character_body_motion_per_scene": scene_body_motion,
         "wav_paths": [str(p) for p in wavs],
         "scene_images_gate": [(cid, str(p)) for cid, p in scene_images_gate],
         "viral_thumbnail": {
@@ -1631,7 +1631,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             "badge_ar": thumb_badge,
             "cover_9x16_path": str(out_cover_9x16) if out_cover_9x16.exists() else "",
             "thumb_16x9_path": str(out_thumb_16x9) if out_thumb_16x9.exists() else "",
-            "mobile_frame0_cover_sec": cover_dur_sec,
+            "static_frame0_injected": False,
         },
     }
     return final_mp4, thumb_path, actual_total, video_ids, render_meta
@@ -1877,7 +1877,27 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
     vid_id = str(res.get("id") or "")
     yt_url = f"https://youtube.com/shorts/{vid_id}" if episode.get("format") == "short" else f"https://www.youtube.com/watch?v={vid_id}"
 
-    # Set custom Thumbnail for BOTH Shorts & Long videos (best-effort; requires phone-verified YouTube channel / Intermediate Features)
+    # Wait for YouTube video processing to complete BEFORE calling thumbnails.set (Audit #10!)
+    proc_status = "unknown"
+    if vid_id and thumb_path.exists():
+        for _poll in range(15):
+            try:
+                p_req = urllib.request.Request(
+                    f"https://www.googleapis.com/youtube/v3/videos?part=processingDetails,status&id={vid_id}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(p_req, timeout=15) as pr:
+                    p_json = json.loads(pr.read().decode("utf-8"))
+                p_item = (p_json.get("items") or [{}])[0]
+                proc_status = str((p_item.get("processingDetails") or {}).get("processingStatus") or "unknown")
+                if proc_status in ("succeeded", "failed", "terminated"):
+                    break
+            except Exception:
+                pass
+            time.sleep(6)
+
+    # Set custom Thumbnail AFTER video processing completes (best-effort; requires phone-verified YouTube channel)
     thumb_status = "skipped_missing_file"
     if vid_id and thumb_path.exists():
         try:
@@ -1890,10 +1910,10 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
             )
             urllib.request.urlopen(t_req, timeout=30).read()
             thumb_status = "uploaded_custom_thumbnail"
-            print(f"[YT THUMB OK] Custom thumbnail set for video {vid_id} ({len(t_bytes)} bytes)")
+            print(f"[YT THUMB OK] Custom thumbnail set for video {vid_id} after processing={proc_status} ({len(t_bytes)} bytes)")
         except Exception as e:
             thumb_status = f"skipped_api_error:{str(e)[:120]}"
-            print(f"[WARN] Thumbnail set skipped: {e}")
+            print(f"[WARN] Thumbnail set skipped (processing={proc_status}): {e}")
 
     # Post Zozo's first engagement comment automatically!
     pinned_comment = str((episode.get("script") or {}).get("pinned_comment_ar") or "").strip()
@@ -1910,7 +1930,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         except Exception as e:
             print(f"[WARN] First comment skipped: {e}")
 
-    return {"status": "published_youtube_verified", "video_id": vid_id, "youtube_url": yt_url, "privacy": privacy, "tags_count": len(tags), "thumbnail_status": thumb_status}
+    return {"status": "published_youtube_verified", "video_id": vid_id, "youtube_url": yt_url, "privacy": privacy, "tags_count": len(tags), "processing_status_before_thumb": proc_status, "thumbnail_status": thumb_status}
 
 
 def upload_to_tiktok_v2(mp4_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
@@ -2022,6 +2042,19 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         hard_penalty += 22
         hard_issues.append(f"سقوط صوت المشاهد {edge_scenes} إلى edge-tts الآلي بدل صوت Gemini البشري")
 
+    # Audit #5 & #6 & #14: Immutable Character-Body Motion Gate (rejects semi-static scenes when physical action is required!)
+    body_motion_list = list(meta.get("character_body_motion_per_scene") or [])
+    failed_phys_scenes = [
+        m.get("scene_index")
+        for m in body_motion_list
+        if m.get("requires_physical_action") and not m.get("passed")
+    ]
+    if failed_phys_scenes:
+        hard_penalty += 30
+        hard_issues.append(
+            f"رفض حتمي (Audit #5/#6): المشاهد {failed_phys_scenes} تتطلب حركة جسم فعلية لكنها شبه ثابتة بعد استبعاد الكاميرا والترجمة والفم!"
+        )
+
     is_short = str(episode.get("format", "short")) == "short"
     audio_streams = 0
     try:
@@ -2037,6 +2070,15 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         return {"agent": "AGT-11 ليلى", "score": 0, "verdict": "FAIL", "can_export_publish": False, "issues": ["Rendered MP4 has no audio track!"]}
     if is_short and (dur < 8.0 or dur > 65.0):
         return {"agent": "AGT-11 ليلى", "score": 45, "verdict": "FAIL", "can_export_publish": False, "issues": [f"Short duration {dur:.1f}s outside viral range (8-65s)"]}
+    if failed_phys_scenes:
+        return {
+            "agent": "AGT-11 ليلى (immutable_character_body_motion_gate)",
+            "score": max(0, 55 - 10 * len(failed_phys_scenes)),
+            "verdict": "FAIL",
+            "can_export_publish": False,
+            "issues": hard_issues,
+            "summary_ar": f"مرفوض حتمياً: المشاهد {failed_phys_scenes} شبه ثابتة بينما السيناريو يطلب حركة جسم/تفاعل حقيقي (لا يجوز إضعاف معيار الجودة لتمريرها).",
+        }
 
     # 2. Extract 6-frame visual QA contact sheet across all scenes (capturing peak talking moments)
     qa_frames: list[Path] = []
@@ -2061,13 +2103,14 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not (api_key and sheet_path.exists()):
+        # Audit #14: NEVER rubber-stamp 88/100 PASS when Vision QA cannot run!
         return {
-            "agent": "AGT-11 ليلى",
-            "score": 88,
-            "verdict": "PASS",
-            "can_export_publish": True,
-            "summary_ar": "اجتاز فحص الصوت والمدة والإطارات بنجاح (بدون مفتاح Vision).",
-            "issues": [],
+            "agent": "AGT-11 ليلى (fail_closed_missing_vision_qa)",
+            "score": 0,
+            "verdict": "FAIL",
+            "can_export_publish": False,
+            "summary_ar": "رفض احترازي (Fail-Closed): تعذّر تشغيل فحص Vision QA بسبب غياب مفتاح GEMINI_API_KEY أو فشل استخراج فريمات الفحص.",
+            "issues": [*hard_issues, "Vision QA unavailable (missing GEMINI_API_KEY or contact sheet) — fail-closed enforced."],
         }
 
     # 3. Live FULL-MP4 Multimodal Video+Audio Audit by AGT-11 (ليلى) + 3 QA Helpers (شريف نطق 3.8 + ندى شفايف وكادر + أسر إنقاذ)

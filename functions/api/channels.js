@@ -320,6 +320,86 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       }
     }
 
+    // Step 6 (Audit #11): Continuous Learning Loop at 24h, 72h, and 7d (168h) maturity windows!
+    const learningWindowsEvaluated = [];
+    if (analyticsV2Synced && pubEps.length) {
+      const pubDetailRows = (await db.prepare(
+        `SELECT id, title_ar, youtube_video_id, created_at FROM creator_episodes
+         WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
+         ORDER BY created_at DESC LIMIT 20`
+      ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+
+      const nowMs = Date.now();
+      for (const ep of pubDetailRows) {
+        const createdMs = Date.parse(String(ep.created_at || '').includes('Z') ? ep.created_at : `${ep.created_at}+02:00`);
+        if (!Number.isFinite(createdMs)) continue;
+        const ageHours = (nowMs - createdMs) / 3600000;
+        for (const winH of [24, 72, 168]) {
+          if (ageHours < winH) continue;
+          const exists = await db.prepare(
+            'SELECT id FROM creator_learning_windows WHERE episode_id = ? AND window_hours = ? LIMIT 1'
+          ).bind(ep.id, winH).first().catch(() => null);
+          if (exists?.id) continue;
+
+          try {
+            const wUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&metrics=views,averageViewPercentage,averageViewDuration,likes,subscribersGained&filters=${encodeURIComponent(`video==${ep.youtube_video_id}`)}`;
+            const wr = await fetch(wUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
+            if (!wr.ok) continue;
+            const wj = await wr.json();
+            const row = (wj?.rows || [])[0];
+            if (!Array.isArray(row)) continue;
+            const wViews = Number(row[0] || 0);
+            const wAvp = Number(Number(row[1] || 0).toFixed(1));
+            const wDur = Number(Number(row[2] || 0).toFixed(1));
+            const wLikes = Number(row[3] || 0);
+            const wSubs = Number(row[4] || 0);
+            const verdictAr = wAvp >= 70
+              ? `أداء قوي في نافذة ${winH} ساعة (احتفاظ ${wAvp}%، ${wViews} مشاهدة، +${wSubs} مشترك) — كرر نفس الإيقاع والهوك.`
+              : (wAvp >= 45
+                  ? `أداء متوسط في نافذة ${winH} ساعة (احتفاظ ${wAvp}%، ${wViews} مشاهدة) — شدّد أول 1.8 ثانية.`
+                  : `احتفاظ ضعيف في نافذة ${winH} ساعة (${wAvp}%، ${wViews} مشاهدة) — غيّر زاوية الهوك واختصر الجمل.`);
+            await db.prepare(
+              `INSERT OR IGNORE INTO creator_learning_windows (
+                id, channel_id, episode_id, youtube_video_id, window_hours, views, avg_pct_viewed, avg_view_duration_sec, likes, subs_gained, verdict_ar, evaluated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(uid('LRN'), channelId, ep.id, ep.youtube_video_id, winH, wViews, wAvp, wDur, wLikes, wSubs, verdictAr, now).run().catch(() => {});
+
+            await recordAgentMemory(db, {
+              channelId,
+              agentId: 'AGT-03',
+              memoryType: `learning_window_${winH}h`,
+              titleAr: `درس نافذة ${winH} ساعة: ${String(ep.title_ar || ep.id).slice(0, 50)}`,
+              lessonAr: verdictAr,
+              importance: winH >= 72 ? 9 : 8,
+              sourceEpisodeId: ep.id,
+            }).catch(() => {});
+
+            learningWindowsEvaluated.push({ episode_id: ep.id, video_id: ep.youtube_video_id, window_hours: winH, views: wViews, avg_pct_viewed: wAvp, subs_gained: wSubs });
+          } catch (_) {}
+        }
+      }
+    }
+
+    // Step 7 (Audit #12): TikTok Analytics Readiness (live when TIKTOK_ACCESS_TOKEN is authorized; honest UNAVAILABLE otherwise)
+    let tiktokStatus = { ok: false, status: 'UNAVAILABLE_MISSING_TIKTOK_OAUTH_TOKEN', note: 'Set TIKTOK_ACCESS_TOKEN with user.info.stats + video.list scopes to enable live TikTok analytics.' };
+    const tkTok = String(env?.TIKTOK_ACCESS_TOKEN || '').trim();
+    if (tkTok) {
+      try {
+        const tkResp = await fetch('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,follower_count,likes_count,video_count', {
+          headers: { Authorization: `Bearer ${tkTok}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (tkResp.ok) {
+          const tkJson = await tkResp.json();
+          tiktokStatus = { ok: true, status: 'LIVE_SYNCED', user: tkJson?.data?.user || null };
+        } else {
+          tiktokStatus = { ok: false, status: `HTTP_${tkResp.status}`, note: 'TikTok OAuth token rejected or missing scopes.' };
+        }
+      } catch (tkErr) {
+        tiktokStatus = { ok: false, status: 'NETWORK_ERROR', note: String(tkErr).slice(0, 100) };
+      }
+    }
+
     return {
       ok: true,
       synced: true,
@@ -336,6 +416,8 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       video_analytics_synced: videoAnalyticsSynced,
       top_countries: topCountries,
       top_videos: topVideos,
+      learning_windows_evaluated: learningWindowsEvaluated,
+      tiktok_analytics: tiktokStatus,
       recent_comments_count: recentComments.length,
       recent_comments: recentComments.slice(0, 5),
       analytics_note: analyticsNote,
@@ -470,6 +552,135 @@ export async function onRequest({ request, env }) {
   if (body.action === 'egypt_trends') {
     const radar = await fetchLiveArabicTrends(env);
     return jsonResponse(200, radar);
+  }
+
+  // Audit #9: Empirical live probe of YouTube Reporting API for video_thumbnail_impressions & video_thumbnail_impressions_ctr
+  if (body.action === 'probe_reporting_api') {
+    const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
+    const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
+    const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: 'youtube_oauth_not_configured' });
+    const tokResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({ client_id: cid, client_secret: csec, refresh_token: rtok, grant_type: 'refresh_token' }).toString(),
+    });
+    if (!tokResp.ok) return jsonResponse(502, { ok: false, reason: `oauth_http_${tokResp.status}` });
+    const accessToken = String((await tokResp.json())?.access_token || '');
+    const repResp = await fetch('https://youtubereporting.googleapis.com/v1/reportTypes?includeSystemManaged=true', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const rawText = await repResp.text().catch(() => '');
+    let parsed = null;
+    try { parsed = JSON.parse(rawText); } catch (_) {}
+    const types = Array.isArray(parsed?.reportTypes) ? parsed.reportTypes : [];
+    const reachTypes = types.filter((t) => /reach|thumbnail|impression/i.test(`${t.id} ${t.name}`));
+    return jsonResponse(200, {
+      ok: repResp.ok,
+      http_status: repResp.status,
+      total_report_types: types.length,
+      reach_report_types: reachTypes,
+      supports_thumbnail_impressions_ctr: reachTypes.some((t) => String(t.id || '').includes('channel_reach_basic')),
+      error_detail: repResp.ok ? null : (parsed?.error?.message || rawText.slice(0, 300)),
+    });
+  }
+
+  // Audit #10: Live post-processing verification + optional thumbnails.set test on an already-processed Short
+  if (body.action === 'test_shorts_thumbnail_set') {
+    const videoId = String(body.video_id || '').trim();
+    if (!videoId) return jsonResponse(400, { ok: false, reason: 'video_id required' });
+    const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
+    const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
+    const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: 'youtube_oauth_not_configured' });
+    const tokResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({ client_id: cid, client_secret: csec, refresh_token: rtok, grant_type: 'refresh_token' }).toString(),
+    });
+    if (!tokResp.ok) return jsonResponse(502, { ok: false, reason: `oauth_http_${tokResp.status}` });
+    const accessToken = String((await tokResp.json())?.access_token || '');
+    const vResp = await fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=processingDetails,status,snippet&id=${encodeURIComponent(videoId)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) },
+    );
+    const vJson = await vResp.json().catch(() => ({}));
+    const item = (vJson?.items || [])[0] || null;
+    const procStatus = item?.processingDetails?.processingStatus || 'unknown';
+    let thumbResult = { attempted: false, reason: 'no_image_base64_supplied' };
+    if (body.image_base64) {
+      const binStr = atob(String(body.image_base64).trim());
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      const tResp = await fetch(
+        `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'image/jpeg' },
+          signal: AbortSignal.timeout(20000),
+          body: bytes,
+        },
+      );
+      const tText = await tResp.text().catch(() => '');
+      let tParsed = null;
+      try { tParsed = JSON.parse(tText); } catch (_) {}
+      thumbResult = {
+        attempted: true,
+        ok: tResp.ok,
+        http_status: tResp.status,
+        items: tParsed?.items || null,
+        error: tResp.ok ? null : (tParsed?.error?.message || tText.slice(0, 300)),
+      };
+    }
+    return jsonResponse(200, {
+      ok: true,
+      video_id: videoId,
+      processing_status: procStatus,
+      privacy_status: item?.status?.privacyStatus || 'unknown',
+      title: item?.snippet?.title || '',
+      thumbnails_set_result: thumbResult,
+    });
+  }
+
+  // Audit #1: Real 7-Day Production Audit Ledger (ONLY real D1 records — zero mock days!)
+  if (body.action === 'audit_ledger') {
+    const chId = String(body.channel_id || 'zozo_crew');
+    const eps = (await db.prepare(
+      `SELECT id, title_ar, format, publish_status, youtube_video_id, youtube_url, views_count, avg_pct_viewed, ypp_score, qa_report_json, created_at
+       FROM creator_episodes WHERE channel_id = ? AND publish_status != 'cancelled'
+       ORDER BY created_at DESC LIMIT 30`
+    ).bind(chId).all().catch(() => ({ results: [] }))).results || [];
+    const windows = (await db.prepare(
+      `SELECT episode_id, youtube_video_id, window_hours, views, avg_pct_viewed, likes, subs_gained, verdict_ar, evaluated_at
+       FROM creator_learning_windows WHERE channel_id = ? ORDER BY evaluated_at DESC LIMIT 30`
+    ).bind(chId).all().catch(() => ({ results: [] }))).results || [];
+    const published = eps.filter((e) => e.publish_status === 'published_youtube_verified' && e.youtube_url);
+    const byDay = {};
+    for (const p of published) {
+      const day = String(p.created_at || '').slice(0, 10) || 'unknown';
+      byDay[day] = byDay[day] || [];
+      byDay[day].push({
+        episode_id: p.id,
+        title_ar: p.title_ar,
+        youtube_url: p.youtube_url,
+        views_count: p.views_count,
+        avg_pct_viewed: p.avg_pct_viewed,
+        ypp_score: p.ypp_score,
+      });
+    }
+    return jsonResponse(200, {
+      ok: true,
+      channel_id: chId,
+      target_consecutive_days: 7,
+      verified_live_days_completed: Object.keys(byDay).length,
+      days_remaining: Math.max(0, 7 - Object.keys(byDay).length),
+      published_episodes_by_day: byDay,
+      learning_windows_recorded: windows,
+      note: 'Real D1 production ledger only — future days are never simulated or mocked.',
+    });
   }
 
   if (body.action === 'sync_youtube_stats') {

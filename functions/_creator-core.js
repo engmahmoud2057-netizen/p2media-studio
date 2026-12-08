@@ -2,6 +2,33 @@
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
 export const CREATOR_OS_VERSION = '4.0.0-agt15-dynamic-director-voicetut';
+// IMMUTABLE QUALITY GATES (Audit #14): NO employee (including AGT-01 CEO) may weaken these floors to pass a video!
+export const IMMUTABLE_QUALITY_GATES = Object.freeze({
+  min_qa_score: 80,
+  min_identity_score: 0.72,
+  max_frozen_sec: 0.55,
+  physical_action_min_body_flow_px: 0.75,
+  physical_action_min_body_area_ratio: 0.14,
+  physical_action_min_fg_bg_ratio: 1.25,
+  allow_agent_threshold_override: false,
+});
+
+export function assertImmutableQualityThresholds(proposed = {}) {
+  if (proposed?.allow_agent_threshold_override === true) {
+    throw new Error('QUALITY_LOCK_VIOLATION: allow_agent_threshold_override cannot be enabled by any agent.');
+  }
+  for (const [key, floor] of Object.entries(IMMUTABLE_QUALITY_GATES)) {
+    if (key === 'allow_agent_threshold_override' || proposed?.[key] === undefined) continue;
+    const val = Number(proposed[key]);
+    if (key.startsWith('min_') && val < Number(floor)) {
+      throw new Error(`QUALITY_LOCK_VIOLATION: cannot lower ${key} (${val} < immutable floor ${floor})`);
+    }
+    if (key.startsWith('max_') && val > Number(floor)) {
+      throw new Error(`QUALITY_LOCK_VIOLATION: cannot relax ${key} (${val} > immutable ceiling ${floor})`);
+    }
+  }
+  return true;
+}
 // Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
 // then gemini-3-flash-preview (1.8s live HTTP 200), then gemini-3.6-flash (14.5s live HTTP 200, 22s timeout), then 3.8-flash.
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
@@ -375,6 +402,21 @@ export async function ensureCreatorTables(db) {
       source_episode_id TEXT DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS creator_learning_windows (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      episode_id TEXT NOT NULL,
+      youtube_video_id TEXT NOT NULL,
+      window_hours INTEGER NOT NULL,
+      views INTEGER NOT NULL DEFAULT 0,
+      avg_pct_viewed REAL NOT NULL DEFAULT 0,
+      avg_view_duration_sec REAL NOT NULL DEFAULT 0,
+      likes INTEGER NOT NULL DEFAULT 0,
+      subs_gained INTEGER NOT NULL DEFAULT 0,
+      verdict_ar TEXT NOT NULL DEFAULT '',
+      evaluated_at TEXT NOT NULL,
+      UNIQUE(episode_id, window_hours)
     )`),
   ]);
 
@@ -1192,16 +1234,26 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
   score = Math.max(0, Math.min(100, score));
   const verdict = score >= 85 ? 'MONETIZATION_SAFE' : (score >= 65 ? 'NEEDS_AUTO_FIX' : 'BLOCKED_YPP_RISK');
   const badge_ar = verdict === 'MONETIZATION_SAFE'
-    ? 'أخضر — مؤهّل 100% لتفعيل الأرباح ✅'
+    ? 'أخضر — جاهز داخلياً وفق فحص السياسات (تقييم استرشادي فقط وليس ضمان YPP رسمي) ✅'
     : verdict === 'NEEDS_AUTO_FIX'
       ? 'أصفر — يحتاج تعديل سريع قبل الرفع ⚠️'
-      : 'أحمر — مرفوض حفاظاً على أرباح القناة 🚫';
+      : 'أحمر — مرفوض حفاظاً على سلامة القناة 🚫';
+
+  // Content-driven audience classification (Audit #15): derived from actual script features, never blind assumption!
+  const adultThemesRe = /(?:مصاريف|إيجار|فواتير|شغل|مرتب|دليفري|مطبخ|ساعة ٣|التلاجة|غلاء|توفير|ضغط|عربية|قهوة|شاي|صاحب البيت)/i;
+  const contentAudienceClass = kidsTrapHit
+    ? 'MADE_FOR_KIDS_RISK_DETECTED'
+    : (adultThemesRe.test(fullText) ? 'GENERAL_ADULT_COMEDY_NOT_MADE_FOR_KIDS' : 'GENERAL_FAMILY_AUDIENCE_REVIEW_RECOMMENDED');
 
   return {
-    agent: 'AGT-07 هاجر (YPP Monetization Gatekeeper)',
+    agent: 'AGT-07 هاجر (Internal Policy Readiness Screener — Non-Guarantee)',
     score,
     verdict,
     badge_ar,
+    advisory_only: true,
+    ypp_official_guarantee: false,
+    disclaimer_ar: 'تقييم جاهزية داخلي استرشادي فقط — لا يضمن القبول الرسمي في برنامج شركاء يوتيوب (YPP) أو تفعيل الأرباح، والقرار النهائي حصري لسياسات مراجعة YouTube.',
+    content_audience_classification: contentAudienceClass,
     can_auto_publish: verdict === 'MONETIZATION_SAFE',
     format,
     checks,
