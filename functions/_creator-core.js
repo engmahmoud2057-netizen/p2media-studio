@@ -308,6 +308,16 @@ export async function isAuthorizedRequest(request, env) {
   return false;
 }
 
+/**
+ * Strict Fail-Closed Founder Auth (NEVER fails open even if env secrets are unset!).
+ * Mandatory for credential management, Channel Factory, and multi-channel control endpoints.
+ */
+export async function isStrictFounderAuthorized(request, env) {
+  const hasAnySecret = Boolean(env?.CREATOR_AUTH_TOKEN || env?.FOUNDER_AUTH_TOKEN || env?.STUDIO_BRIDGE_KEY);
+  if (!hasAnySecret) return false;
+  return isAuthorizedRequest(request, env);
+}
+
 export async function ensureCreatorTables(db) {
   if (!db) return;
   await db.batch([

@@ -3,7 +3,7 @@
  * GET  /api/multichannel-ops?channel_id=zozo_crew
  * POST /api/multichannel-ops { action: "reserve_resource" | "reconcile_resource" | "release_resource" | "checkpoint_job" | "recover_paused_jobs" | "multi_channel_daily_report" }
  */
-import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import {
   CENTRAL_PROVIDER_POOLS,
   enqueueOrCheckpointProductionJob,
@@ -18,8 +18,8 @@ import {
 import { redactSecretsFromObject } from '../_resource-manager.js';
 
 export async function onRequest({ request, env }) {
-  if (!(await isAuthorizedRequest(request, env))) {
-    return jsonResponse(401, { ok: false, detail: 'Unauthorized: founder authentication required' });
+  if (!(await isStrictFounderAuthorized(request, env))) {
+    return jsonResponse(401, { ok: false, detail: 'Unauthorized: strict founder authentication required (configure STUDIO_BRIDGE_KEY or FOUNDER_AUTH_TOKEN on Pages)' });
   }
   const db = env?.DB;
   if (!db) return jsonResponse(503, { ok: false, detail: 'D1 database binding missing' });

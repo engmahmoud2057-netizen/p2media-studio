@@ -454,7 +454,7 @@ export async function generateMultiChannelDailyFounderReport(env, { sendTelegram
   await ensureMultiChannelTables(db);
   const cairo = cairoNow();
 
-  const channels = (await db.prepare('SELECT id, name, handle, auto_pilot_enabled, subscribers, views_28d FROM creator_channels ORDER BY CASE WHEN id = \'zozo_crew\' THEN 0 ELSE 1 END, created_at ASC').all().catch(() => ({ results: [] }))).results || [];
+  const channels = (await db.prepare("SELECT id, name, handle, auto_pilot_enabled, subscribers, views_28d FROM creator_channels ORDER BY CASE WHEN id = 'zozo_crew' THEN 0 ELSE 1 END, id ASC").all().catch(() => ({ results: [] }))).results || [];
   const channelSummaries = [];
 
   for (const ch of channels) {

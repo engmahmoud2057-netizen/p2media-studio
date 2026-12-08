@@ -158,12 +158,17 @@ test('Phase 3 Security: Anti-SSRF guard blocks metadata IPs, localhost, HTTP, em
   assert.throws(() => assertSafeProviderEndpoint('groq', 'https://user:pass@api.groq.com/openai/v1/models'), /SSRF_BLOCKED/);
 });
 
-test('Phase 3 Security: Resource Manager & Channel Factory endpoints strictly enforce founder auth (401)', async () => {
+test('Phase 3 Security: Resource Manager & Channel Factory endpoints strictly enforce founder auth (401) even when env secrets unset (fail-closed)', async () => {
   const env = { DB: createPhase3MockDb(), STUDIO_BRIDGE_KEY: 'super-secret-founder-token' };
   const unauthRes = await resourceManagerHandler({ request: new Request('https://p2media.test/api/resource-manager'), env });
   assert.equal(unauthRes.status, 401);
   const unauthCf = await channelFactoryHandler({ request: new Request('https://p2media.test/api/channel-factory'), env });
   assert.equal(unauthCf.status, 401);
+
+  // Even if env secrets are missing, MUST fail closed (401) and NEVER fail open!
+  const unsetEnv = { DB: createPhase3MockDb() };
+  assert.equal((await resourceManagerHandler({ request: new Request('https://p2media.test/api/resource-manager'), env: unsetEnv })).status, 401);
+  assert.equal((await channelFactoryHandler({ request: new Request('https://p2media.test/api/channel-factory'), env: unsetEnv })).status, 401);
 });
 
 test('Phase 3 Universal Resource Manager: all 8 providers, add/test/edit/assign/disable/rotate, zero secret leaks & Zozo quota protection', async () => {
