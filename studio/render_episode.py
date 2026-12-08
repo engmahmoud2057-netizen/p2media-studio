@@ -1853,8 +1853,9 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
     vid_id = str(res.get("id") or "")
     yt_url = f"https://youtube.com/shorts/{vid_id}" if episode.get("format") == "short" else f"https://www.youtube.com/watch?v={vid_id}"
 
-    # Set custom Thumbnail (best-effort; requires verified YouTube channel)
-    if vid_id and thumb_path.exists() and episode.get("format") != "short":
+    # Set custom Thumbnail for BOTH Shorts & Long videos (best-effort; requires phone-verified YouTube channel / Intermediate Features)
+    thumb_status = "skipped_missing_file"
+    if vid_id and thumb_path.exists():
         try:
             t_bytes = thumb_path.read_bytes()
             t_req = urllib.request.Request(
@@ -1864,7 +1865,10 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
                 method="POST",
             )
             urllib.request.urlopen(t_req, timeout=30).read()
+            thumb_status = "uploaded_custom_thumbnail"
+            print(f"[YT THUMB OK] Custom thumbnail set for video {vid_id} ({len(t_bytes)} bytes)")
         except Exception as e:
+            thumb_status = f"skipped_api_error:{str(e)[:120]}"
             print(f"[WARN] Thumbnail set skipped: {e}")
 
     # Post Zozo's first engagement comment automatically!
@@ -1882,7 +1886,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         except Exception as e:
             print(f"[WARN] First comment skipped: {e}")
 
-    return {"status": "published_youtube_verified", "video_id": vid_id, "youtube_url": yt_url, "privacy": privacy, "tags_count": len(tags)}
+    return {"status": "published_youtube_verified", "video_id": vid_id, "youtube_url": yt_url, "privacy": privacy, "tags_count": len(tags), "thumbnail_status": thumb_status}
 
 
 def upload_to_tiktok_v2(mp4_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
