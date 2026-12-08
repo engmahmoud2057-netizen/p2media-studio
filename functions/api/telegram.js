@@ -381,6 +381,19 @@ export async function onRequestPost({ request, env }) {
             prequeued.push({ slot, error: String(qErr?.message || qErr) });
           }
         }
+        const founderChatId = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
+        if (founderChatId && prequeued.length > 0) {
+          const lines = prequeued.map((p, i) => (
+            p.error
+              ? `${i + 1}. ❌ (${p.slot}) تعذّر التجهيز: ${p.error.slice(0, 120)}`
+              : `${i + 1}. ${p.publish_status === 'ypp_approved_ready_to_render' ? '✅' : '⏸️'} ${p.id} — «${p.title_ar || 'بدون عنوان'}» [${p.publish_status}]`
+          ));
+          await sendTelegramReply(
+            env,
+            founderChatId,
+            `📋 تقرير تجهيز طابور الحلقات (${channelId}):\nالموظفون جهّزوا ${prequeued.filter((p) => p.publish_status === 'ypp_approved_ready_to_render').length}/${prequeued.length} حلقة في D1 جاهزة لمواعيد الرندر:\n${lines.join('\n')}`
+          ).catch(() => {});
+        }
       } catch (_) {}
     }
     return jsonResponse(200, { status: 'daily_briefing_sent', meeting: mtg, prequeued_episodes: prequeued });

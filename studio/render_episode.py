@@ -2437,6 +2437,21 @@ def main() -> int:
         print(f"[PRE-RENDER GUARD] Format mismatch: format=long with only {pre_words} words -> auto-correcting to short (9:16)!")
         episode["format"] = "short"
 
+    # Immediately notify the Founder on Telegram that an episode entered the active Render Run
+    if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
+        gh_server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").strip().rstrip("/")
+        gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        gh_run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+        run_link = f"\n🔗 رابط التشغيل: {gh_server}/{gh_repo}/actions/runs/{gh_run_id}" if (gh_repo and gh_run_id) else ""
+        sched_hint = str((episode.get("script") or {}).get("recommended_publish_time_cairo") or "").strip()
+        sched_line = f"\n⏰ موعد النشر المجدول: {sched_hint} القاهرة" if sched_hint else ""
+        _send_telegram_alert(
+            f"🎬 تم إدخال حلقة في الرندر الآن:\n"
+            f"• القناة: {channel_id}\n"
+            f"• الحلقة: {episode.get('id')} — «{episode.get('title_ar') or 'بدون عنوان'}»\n"
+            f"• عدد المشاهد: {len(pre_scenes)}{sched_line}{run_link}"
+        )
+
     try:
         mp4, thumb, dur, vid_ids, render_meta = build_episode_mp4(episode)
     except QuotaExhaustedPauseError as qerr:
