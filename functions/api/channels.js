@@ -109,7 +109,8 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
           };
         }
       } else {
-        analyticsNote = `YouTube Analytics API v2 HTTP ${aResp.status} (requires yt-analytics.readonly scope).`;
+        const aErrBody = (await aResp.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+        analyticsNote = `YouTube Analytics API v2 HTTP ${aResp.status}: ${aErrBody || 'requires yt-analytics.readonly scope'}`;
       }
     } catch (aErr) {
       analyticsNote = `YouTube Analytics API v2 error: ${String(aErr).slice(0, 80)}`;

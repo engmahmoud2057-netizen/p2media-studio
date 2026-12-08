@@ -6,6 +6,7 @@ compatibility_date = "2026-01-01"
 GITHUB_OWNER = "engmahmoud2057-netizen"
 GITHUB_REPO = "p2media-studio"
 GITHUB_REF = "main"
+CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 
 [triggers]
 # Exact UTC schedules (Egypt Standard Time UTC+2):
