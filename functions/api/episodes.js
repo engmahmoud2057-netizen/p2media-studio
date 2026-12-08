@@ -19,7 +19,7 @@ import {
 } from '../_creator-core.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { allocateDynamicTokenBudget, getDailyBudgetSummary, transitionEpisodeState } from '../_budget-controller.js';
-import { loadLatestSalmaFeedbackForAgents } from '../_audience-intelligence.js';
+import { buildScheduledPublishAtIso, loadLatestSalmaFeedbackForAgents } from '../_audience-intelligence.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -920,6 +920,14 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       }
       if (!ALLOWED_MOTION_REFS.has(String(parsed.script.motion_reference_style || ''))) {
         parsed.script.motion_reference_style = chosenMotionRef;
+      }
+      // Attach autonomous agent-selected YouTube `publishAt` schedule from Council (if valid & future!)
+      const recPublishHhmm = String(councilSlot?.recommended_publish_time_cairo || '').trim();
+      if (recPublishHhmm) {
+        const sched = buildScheduledPublishAtIso(recPublishHhmm, { baseDateCairo: cairo.date });
+        parsed.script.recommended_publish_time_cairo = recPublishHhmm;
+        parsed.script.scheduled_publish_at = sched.scheduled_publish_at_utc;
+        parsed.script.publish_schedule_mode = sched.mode;
       }
       episodeData = parsed;
       generationModel = g.model || 'gemini';

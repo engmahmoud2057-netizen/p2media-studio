@@ -1822,8 +1822,80 @@ def refresh_youtube_access_token() -> str | None:
         return str(json.loads(r.read().decode("utf-8")).get("access_token") or "")
 
 
+def resolve_youtube_publish_schedule(
+    episode: dict[str, Any],
+    *,
+    now_utc: datetime.datetime | None = None,
+    default_privacy: str = "public",
+    min_lead_minutes: int = 10,
+    max_horizon_hours: int = 48,
+) -> dict[str, Any]:
+    """Resolves autonomous agent-decided `publishAt` scheduling safely for YouTube Data API v3.
+
+    YouTube API invariant:
+      - When `status.publishAt` is set, `status.privacyStatus` MUST be `"private"` (YouTube flips to public automatically).
+      - `publishAt` MUST be strictly in the future (+10m..+48h safety cap). Otherwise falls back cleanly to immediate `public`.
+    """
+    now = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    script = episode.get("script") or {}
+    raw_iso = str(
+        episode.get("scheduled_publish_at")
+        or script.get("scheduled_publish_at")
+        or ""
+    ).strip()
+    rec_cairo = str(script.get("recommended_publish_time_cairo") or "").strip()
+
+    if not raw_iso and rec_cairo and re.match(r"^(?:[01]?\d|2[0-3]):[0-5]\d$", rec_cairo):
+        cairo_tz = datetime.timezone(datetime.timedelta(hours=2))
+        cairo_now = now.astimezone(cairo_tz)
+        hh, mm = [int(x) for x in rec_cairo.split(":")]
+        cand = cairo_now.replace(hour=hh, minute=mm, second=0, microsecond=0).astimezone(datetime.timezone.utc)
+        raw_iso = cand.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if raw_iso:
+        try:
+            iso_norm = raw_iso.replace("Z", "+00:00")
+            target_dt = datetime.datetime.fromisoformat(iso_norm)
+            if target_dt.tzinfo is None:
+                target_dt = target_dt.replace(tzinfo=datetime.timezone.utc)
+            target_utc = target_dt.astimezone(datetime.timezone.utc)
+            delta_min = (target_utc - now).total_seconds() / 60.0
+            if min_lead_minutes <= delta_min <= (max_horizon_hours * 60):
+                publish_at_z = target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+                cairo_dt = target_utc.astimezone(datetime.timezone(datetime.timedelta(hours=2)))
+                return {
+                    "publish_mode": "scheduled_publishAt",
+                    "privacy_status": "private",
+                    "publish_at_utc": publish_at_z,
+                    "publish_at_cairo": cairo_dt.strftime("%Y-%m-%d %H:%M EET"),
+                    "recommended_publish_time_cairo": rec_cairo or cairo_dt.strftime("%H:%M"),
+                    "reason": "agent_selected_future_slot",
+                }
+            return {
+                "publish_mode": "immediate_public",
+                "privacy_status": default_privacy,
+                "publish_at_utc": None,
+                "publish_at_cairo": None,
+                "recommended_publish_time_cairo": rec_cairo or None,
+                "reason": "slot_outside_safe_future_window_publishing_now",
+            }
+        except Exception:
+            pass
+
+    return {
+        "publish_mode": "immediate_public",
+        "privacy_status": default_privacy,
+        "publish_at_utc": None,
+        "publish_at_cairo": None,
+        "recommended_publish_time_cairo": rec_cairo or None,
+        "reason": "no_future_schedule_specified",
+    }
+
+
 def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
-    """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
+    """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Autonomous publishAt Scheduling + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
     token = refresh_youtube_access_token()
     if not token:
         return {"status": "skipped_missing_youtube_oauth_secrets"}
@@ -1834,6 +1906,15 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
     if privacy not in ("public", "unlisted", "private"):
         privacy = "public"
 
+    sched = resolve_youtube_publish_schedule(episode, default_privacy=privacy)
+    status_block: dict[str, Any] = {
+        "privacyStatus": sched["privacy_status"],
+        "selfDeclaredMadeForKids": False,  # Protects 25-44 adult ad revenue & comments!
+    }
+    if sched["publish_at_utc"]:
+        status_block["publishAt"] = sched["publish_at_utc"]
+        print(f"[YT SCHEDULE] Autonomous publishAt enabled: {sched['publish_at_cairo']} ({sched['publish_at_utc']}) [privacyStatus=private -> auto-public]")
+
     metadata = {
         "snippet": {
             "title": str(episode.get("title_ar") or "عائلة زوزو")[:98],
@@ -1843,10 +1924,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
             "defaultLanguage": "ar",
             "defaultAudioLanguage": "ar",
         },
-        "status": {
-            "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": False,  # Protects 25-44 adult ad revenue & comments!
-        },
+        "status": status_block,
     }
 
     mp4_bytes = mp4_path.read_bytes()
@@ -1930,7 +2008,18 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         except Exception as e:
             print(f"[WARN] First comment skipped: {e}")
 
-    return {"status": "published_youtube_verified", "video_id": vid_id, "youtube_url": yt_url, "privacy": privacy, "tags_count": len(tags), "processing_status_before_thumb": proc_status, "thumbnail_status": thumb_status}
+    return {
+        "status": "published_youtube_verified",
+        "video_id": vid_id,
+        "youtube_url": yt_url,
+        "privacy": sched["privacy_status"],
+        "publish_mode": sched["publish_mode"],
+        "scheduled_publish_at_utc": sched["publish_at_utc"],
+        "scheduled_publish_at_cairo": sched["publish_at_cairo"],
+        "tags_count": len(tags),
+        "processing_status_before_thumb": proc_status,
+        "thumbnail_status": thumb_status,
+    }
 
 
 def upload_to_tiktok_v2(mp4_path: Path, episode: dict[str, Any]) -> dict[str, Any]:

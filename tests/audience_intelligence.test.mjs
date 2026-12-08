@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   LEARNING_WINDOWS_HOURS,
   SALMA_COMPARISON_DIMENSIONS,
+  buildScheduledPublishAtIso,
   computeImpressionWeightedCtr,
+  computeOptimalPublishSchedule,
   getOrUpdatePortfolioStrategy,
   importYouTubeStudioCsv,
   normalizeCtrPercent,
@@ -237,4 +239,36 @@ test('Audience Intel #4: Salma learning engine covers 24h/72h/7d/30d, 11 dimensi
   const adj = await getOrUpdatePortfolioStrategy(db, { channelId: 'zozo_crew', provenPct: 50, variationPct: 35, experimentalPct: 15, rationaleAr: 'توسيع التنويعات' });
   assert.equal(adj.proven_pct, 50);
   await assert.rejects(() => getOrUpdatePortfolioStrategy(db, { channelId: 'zozo_crew', provenPct: 70, variationPct: 30, experimentalPct: 10 }), /sum to 100/);
+});
+
+test('Audience Intel #5: Autonomous publishAt scheduler validates safe future window and Salma optimizes slots once sample >= 3', async () => {
+  // Base time: 2026-12-08 16:00 Cairo (14:00 UTC)
+  const nowMs = Date.UTC(2026, 11, 8, 14, 0, 0);
+
+  // Future slot 19:30 Cairo -> 17:30 UTC (valid scheduled_publishAt!)
+  const okFuture = buildScheduledPublishAtIso('19:30', { baseDateCairo: '2026-12-08', nowMs });
+  assert.equal(okFuture.valid, true);
+  assert.equal(okFuture.mode, 'scheduled_publishAt');
+  assert.equal(okFuture.scheduled_publish_at_utc, '2026-12-08T17:30:00Z');
+
+  // Past or <10m slot 16:05 Cairo -> immediate_public (never crashes YouTube API!)
+  const tooSoon = buildScheduledPublishAtIso('16:05', { baseDateCairo: '2026-12-08', nowMs });
+  assert.equal(tooSoon.valid, false);
+  assert.equal(tooSoon.mode, 'immediate_public');
+  assert.equal(tooSoon.scheduled_publish_at_utc, null);
+
+  // Salma optimizer: with >= 3 videos in 19:00 & 22:00, picks empirical winners!
+  const db = createMockD1();
+  db._state.episodes = [
+    { id: 'e1', created_at: '2026-12-01T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 900, avg_pct_viewed: 82 },
+    { id: 'e2', created_at: '2026-12-02T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 1100, avg_pct_viewed: 85 },
+    { id: 'e3', created_at: '2026-12-03T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 950, avg_pct_viewed: 80 },
+    { id: 'e4', created_at: '2026-12-01T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 600, avg_pct_viewed: 74 },
+    { id: 'e5', created_at: '2026-12-02T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 650, avg_pct_viewed: 76 },
+    { id: 'e6', created_at: '2026-12-03T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 700, avg_pct_viewed: 75 },
+  ];
+  const opt = await computeOptimalPublishSchedule(db, { channelId: 'zozo_crew' });
+  assert.equal(opt.mode, 'evidence_driven');
+  assert.equal(opt.recommended_primary_cairo, '19:00');
+  assert.equal(opt.recommended_secondary_cairo, '22:00');
 });

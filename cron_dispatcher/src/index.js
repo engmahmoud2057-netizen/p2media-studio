@@ -10,11 +10,11 @@
 
 export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
   const expr = String(cronExpr || '').trim();
-  if (expr === '0 7,16,19 * * *') {
+  if (expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
     const utcHour = new Date(scheduledTimeMs ?? Date.now()).getUTCHours();
     if (utcHour === 7) return resolveCronJob('0 7 * * *');
-    if (utcHour === 16) return resolveCronJob('0 16 * * *');
-    if (utcHour === 19) return resolveCronJob('0 19 * * *');
+    if (utcHour === 14 || utcHour === 16) return resolveCronJob('0 14 * * *');
+    if (utcHour === 17 || utcHour === 19) return resolveCronJob('0 17 * * *');
     return null;
   }
   switch (expr) {
@@ -24,15 +24,17 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
         workflow: 'creator_os_morning_briefing.yml',
         inputs: { channel_id: 'zozo_crew', slot: '09:00_morning_briefing' },
       };
+    case '0 14 * * *':
     case '0 16 * * *':
       return {
-        label: '06:00_PM_CAIRO_SHORT_1',
+        label: '04:00_PM_CAIRO_SHORT_1_RENDER_FOR_PUBLISH_AT',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
+    case '0 17 * * *':
     case '0 19 * * *':
       return {
-        label: '09:00_PM_CAIRO_SHORT_2',
+        label: '07:00_PM_CAIRO_SHORT_2_RENDER_FOR_PUBLISH_AT',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
@@ -94,7 +96,7 @@ export default {
         token_configured: hasGh || hasBridge,
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
-        crons: ['0 7,16,19 * * * -> 09:00 / 18:00 / 21:00 Cairo'],
+        crons: ['0 7,14,17 * * * -> 09:00 Council / 16:00 & 19:00 Cairo Render (YouTube publishAt 16:30..23:30)'],
       });
     }
     return new Response('Not Found', { status: 404 });

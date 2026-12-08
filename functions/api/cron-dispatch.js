@@ -18,15 +18,17 @@ export function resolveScheduledWorkflow(cronExpr) {
         workflow: 'creator_os_morning_briefing.yml',
         inputs: { channel_id: 'zozo_crew', slot: '09:00_morning_briefing' },
       };
+    case '0 14 * * *':
     case '0 16 * * *':
       return {
-        label: '06:00_PM_CAIRO_SHORT_1',
+        label: '04:00_PM_CAIRO_SHORT_1_RENDER_FOR_PUBLISH_AT',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
+    case '0 17 * * *':
     case '0 19 * * *':
       return {
-        label: '09:00_PM_CAIRO_SHORT_2',
+        label: '07:00_PM_CAIRO_SHORT_2_RENDER_FOR_PUBLISH_AT',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };

@@ -40,6 +40,130 @@ export const DEFAULT_PORTFOLIO_ALLOCATION = Object.freeze({
   experimental_pct: 10,
 });
 
+export const DEFAULT_PUBLISH_WINDOWS_CAIRO = Object.freeze({
+  primary_hhmm: '18:30',
+  secondary_hhmm: '21:30',
+  allowed_min_hour_cairo: 16,
+  allowed_max_hour_cairo: 23,
+  candidate_slots_cairo: ['17:30', '18:30', '19:30', '20:30', '21:30', '22:30'],
+});
+
+/**
+ * Resolves an agent-chosen Cairo HH:MM time (e.g. "19:30") into a safe RFC-3339 timestamp
+ * for YouTube Data API v3 `status.publishAt` (always future +10m..+48h, or null for immediate publish).
+ */
+export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowMs = Date.now(), minLeadMinutes = 10, maxHorizonHours = 48 } = {}) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmmCairo || '').trim());
+  if (!m) return { valid: false, scheduled_publish_at_utc: null, scheduled_cairo: null, mode: 'immediate_public', reason: 'invalid_hhmm' };
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return { valid: false, scheduled_publish_at_utc: null, scheduled_cairo: null, mode: 'immediate_public', reason: 'out_of_range' };
+  }
+  const cairoDate = /^\d{4}-\d{2}-\d{2}$/.test(String(baseDateCairo || '')) ? baseDateCairo : cairoNow().date;
+  const hhPad = String(hh).padStart(2, '0');
+  const mmPad = String(mm).padStart(2, '0');
+  const cairoIso = `${cairoDate}T${hhPad}:${mmPad}:00+02:00`;
+  const targetMs = Date.parse(cairoIso);
+  if (!Number.isFinite(targetMs)) {
+    return { valid: false, scheduled_publish_at_utc: null, scheduled_cairo: null, mode: 'immediate_public', reason: 'parse_failed' };
+  }
+  const deltaMin = (targetMs - nowMs) / 60000;
+  if (deltaMin < minLeadMinutes) {
+    return {
+      valid: false,
+      scheduled_publish_at_utc: null,
+      scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad}`,
+      mode: 'immediate_public',
+      reason: `slot_already_passed_or_under_${minLeadMinutes}m`,
+    };
+  }
+  if (deltaMin > maxHorizonHours * 60) {
+    return {
+      valid: false,
+      scheduled_publish_at_utc: null,
+      scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad}`,
+      mode: 'immediate_public',
+      reason: `exceeds_${maxHorizonHours}h_safety_cap`,
+    };
+  }
+  return {
+    valid: true,
+    scheduled_publish_at_utc: new Date(targetMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad} EET`,
+    mode: 'scheduled_publishAt',
+    reason: 'scheduled_within_safe_window',
+  };
+}
+
+/**
+ * Salma (AGT-03) Publish-Time Optimizer:
+ * Aggregates historical published episodes by Cairo publish hour and recommends data-driven
+ * primary/secondary publish slots (using controlled exploration when sample size < 3 per slot).
+ */
+export async function computeOptimalPublishSchedule(db, { channelId = 'zozo_crew' } = {}) {
+  const fallback = {
+    agent: 'AGT-03 سلمى (Autonomous Publish-Time Optimizer)',
+    mode: 'controlled_exploration',
+    sample_size: 0,
+    min_sample_per_slot: MIN_SAMPLE_PER_COHORT,
+    recommended_primary_cairo: DEFAULT_PUBLISH_WINDOWS_CAIRO.primary_hhmm,
+    recommended_secondary_cairo: DEFAULT_PUBLISH_WINDOWS_CAIRO.secondary_hhmm,
+    slot_performance: [],
+    rationale_ar: 'عينة أوقات النشر لسه صغيرة (< 3 حلقات لكل ميعاد) — سلمى بتختبر ذروة المساء المصرية (18:30 و21:30 القاهرة) بجدولة YouTube publishAt وتقارن الأداء بعد 24 و72 ساعة.',
+  };
+  if (!db) return fallback;
+  await ensureAudienceIntelligenceTables(db);
+  const rows = (await db.prepare(
+    `SELECT id, created_at, script_json, views_count, avg_pct_viewed
+     FROM creator_episodes
+     WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
+     ORDER BY created_at DESC LIMIT 40`
+  ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+
+  const buckets = new Map();
+  for (const r of rows) {
+    let sc = {};
+    try { sc = JSON.parse(r.script_json || '{}'); } catch (_) {}
+    const slotStr = String(sc.recommended_publish_time_cairo || String(r.created_at || '').slice(11, 16) || '');
+    const hourMatch = /^(\d{2}):/.exec(slotStr);
+    if (!hourMatch) continue;
+    const hourKey = `${hourMatch[1]}:00`;
+    const cur = buckets.get(hourKey) || { slot_cairo: hourKey, count: 0, total_views: 0, total_avp: 0 };
+    cur.count += 1;
+    cur.total_views += Number(r.views_count || 0);
+    cur.total_avp += Number(r.avg_pct_viewed || 0);
+    buckets.set(hourKey, cur);
+  }
+
+  const slotPerf = [...buckets.values()].map((b) => ({
+    slot_cairo: b.slot_cairo,
+    videos: b.count,
+    avg_views: Number((b.total_views / b.count).toFixed(1)),
+    avg_pct_viewed: Number((b.total_avp / b.count).toFixed(1)),
+    sample_adequate: b.count >= MIN_SAMPLE_PER_COHORT,
+  })).sort((a, b) => (b.avg_pct_viewed * 0.6 + Math.min(100, b.avg_views / 20) * 0.4) - (a.avg_pct_viewed * 0.6 + Math.min(100, a.avg_views / 20) * 0.4));
+
+  const provenSlots = slotPerf.filter((s) => s.sample_adequate);
+  if (provenSlots.length >= 2) {
+    return {
+      agent: 'AGT-03 سلمى (Autonomous Publish-Time Optimizer)',
+      mode: 'evidence_driven',
+      sample_size: rows.length,
+      min_sample_per_slot: MIN_SAMPLE_PER_COHORT,
+      recommended_primary_cairo: provenSlots[0].slot_cairo,
+      recommended_secondary_cairo: provenSlots[1].slot_cairo,
+      slot_performance: slotPerf,
+      rationale_ar: `بناءً على بيانات ${rows.length} حلقة مكتملة، أفضل ميعادين للجمهور المصري هما ${provenSlots[0].slot_cairo} (احتفاظ ${provenSlots[0].avg_pct_viewed}%) و${provenSlots[1].slot_cairo} (احتفاظ ${provenSlots[1].avg_pct_viewed}%).`,
+    };
+  }
+  return {
+    ...fallback,
+    sample_size: rows.length,
+    slot_performance: slotPerf,
+  };
+}
+
 export const MIN_SAMPLE_PER_COHORT = 3;
 export const MIN_IMPRESSIONS_FOR_CTR_CONCLUSION = 100;
 

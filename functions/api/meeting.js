@@ -16,7 +16,9 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import {
+  buildScheduledPublishAtIso,
   collectOfficialShortsIntelligence,
+  computeOptimalPublishSchedule,
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
   runSalmaAudienceLearningEngine,
@@ -94,6 +96,12 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 }).catch(() => null),
   ]);
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
+  const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => ({
+    recommended_primary_cairo: '18:30',
+    recommended_secondary_cairo: '21:30',
+    mode: 'controlled_exploration',
+    rationale_ar: 'الجدولة الذكية عبر YouTube publishAt.',
+  }));
   const portfolioStrategy = await getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 }));
   const salmaFeedbackList = await loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []);
   const salmaFeedbackStr = salmaFeedbackList.map((f) => `[${f.target_agent_id}] ${f.actionable_recommendation_ar}`).join(' | ') || 'قيد جمع العينات';
@@ -271,6 +279,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 بيانات القناة الحية الآن من YouTube Data v3 + Analytics v2 + Reporting API v1 (صفر أرقام ثابتة!):
 - المشتركون: ${chRow.subscribers} من 1,000 | مشاهدات آخر 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} من 4,000 | الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | CTR الرسمي المرجّح بالانطباعات: ${liveCtrDisplay}
 - استراتيجية محفظة المحتوى التكيفية الحالية (توزيع مرن قابل لتعديل المجلس حسب الأداء بدون تقييد إبداع الموظفين!): **${portfolioStrategy.proven_pct}% قوالب ناجحة مثبتة بالبيانات / ${portfolioStrategy.variation_pct}% تنويعات على القوالب الناجحة / ${portfolioStrategy.experimental_pct}% أفكار تجريبية جديدة** (يمكن للمجلس اقتراح تعديل النسب في حقل portfolio_allocation_adjustment إذا أثبتت البيانات ضرورة ذلك).
+- ميزة تغيير مواعيد النشر التلقائي (YouTube Native publishAt): للمجلس الحرية الكاملة في اختيار أفضل ساعتي نشر للجمهور المصري اليوم بين `16:30` و`23:30` القاهرة عبر حقل `recommended_publish_time_cairo` (بصيغة HH:MM) داخل `today_primary_slot` و`today_secondary_slot`! توصية سلمى الحالية (${publishOptimizer.mode}): الأساسي **${publishOptimizer.recommended_primary_cairo}** والثانوي **${publishOptimizer.recommended_secondary_cairo}** (${publishOptimizer.rationale_ar}).
 - توصيات سلمى (AGT-03) الموجهة للموظفين (AGT-01/04/05/08/12/15 — بناءً على عينات حقيقية وفصل الارتباط عن السببية): ${salmaFeedbackStr.slice(0, 650)}
 - أعلى الدول الحية (28 يوم): ${liveCountriesStr}
 - أنجح فيديوهات القناة حالياً (ابنوا على نفس الروح بدون تكرار!): ${liveTopVideosStr}
@@ -296,8 +305,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
     {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."}
   ],
-  "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "helper_pod_contributions": ["د. سيف: ...", "رنا: ...", "طه: ..."],
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
@@ -325,6 +334,20 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 
   const allowLongOverride = /\ballow_long_form\b|فيديو طويل إجباري/i.test(String(directiveAr || ''));
   decision = enforceShortsOnly2PerDayPolicy(decision, { allowLongOverride });
+  // Resolve agent-chosen Cairo publish times into safe YouTube Data API v3 `publishAt` timestamps!
+  const attachSlotSchedule = (slotObj, fallbackHhmm) => {
+    if (!slotObj || typeof slotObj !== 'object') return;
+    const rawTime = String(slotObj.recommended_publish_time_cairo || fallbackHhmm || '18:30').trim();
+    const validHhmm = /^(?:1[6-9]|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : fallbackHhmm;
+    slotObj.recommended_publish_time_cairo = validHhmm;
+    const sched = buildScheduledPublishAtIso(validHhmm, { baseDateCairo: cairo.date });
+    slotObj.scheduled_publish_at = sched.scheduled_publish_at_utc;
+    slotObj.publish_schedule_mode = sched.mode;
+    slotObj.scheduled_cairo = sched.scheduled_cairo;
+  };
+  attachSlotSchedule(decision.today_primary_slot, publishOptimizer.recommended_primary_cairo || '18:30');
+  attachSlotSchedule(decision.today_secondary_slot, publishOptimizer.recommended_secondary_cairo || '21:30');
+  decision.publish_time_optimizer = publishOptimizer;
   decision.portfolio_allocation = portfolioStrategy;
   decision.audience_intelligence_snapshot = {
     ctr_ingestion_status: reportingSync?.ctr_ingestion_status || 'PENDING_DATA',
