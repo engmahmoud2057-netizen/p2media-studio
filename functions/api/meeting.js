@@ -80,8 +80,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
-  // Refresh real-time YouTube Data API v3 subscriber/view stats before convening council!
-  await syncLiveYouTubeChannelStats(env, channelId).catch(() => {});
+  // Refresh real-time YouTube Data API v3 + Analytics API v2 stats, top countries, top videos & comments!
+  const liveSync = await syncLiveYouTubeChannelStats(env, channelId).catch(() => null);
+  const liveCountriesStr = (liveSync?.top_countries || []).length
+    ? liveSync.top_countries.slice(0, 5).map((g) => `${g.country} ${g.share_pct}%`).join('، ')
+    : 'غير متاح حالياً من API';
+  const liveTopVideosStr = (liveSync?.top_videos || []).length
+    ? liveSync.top_videos.slice(0, 4).map((v) => `«${v.title}» (${v.views} مشاهدة، احتفاظ ${v.avg_pct_viewed}%، ${v.likes} لايك)`).join(' | ')
+    : 'غير متاح حالياً من API';
+  const liveCommentsStr = (liveSync?.recent_comments || []).length
+    ? liveSync.recent_comments.slice(0, 4).map((c) => `«${c.text.slice(0, 60)}» (${c.author})`).join(' | ')
+    : 'لا توجد تعليقات جديدة';
 
   const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
   if (!chRow) throw new Error(`Channel ${channelId} not found`);
@@ -138,8 +147,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
 
   let decision = {
-    meeting_summary_ar: `اجتمع فريق ${chRow.name} بالكامل (كريم CEO + مروان Outliers + سلمى Analytics + نور + يارا + فارس + هاجر YPP + آدم SEO + جنى + طارق + مالك الإخراج) بناءً على الإحصائيات الحقيقية (${chRow.subscribers} مشترك، ${chRow.views_28d} مشاهدة، CTR ${chRow.ctr_percent}%، احتفاظ ${chRow.avg_pct_viewed}%). قرار اليوم: رفع الاحتفاظ في الـ Shorts لـ 90%+ عبر حلقات سريعة (24–30 ثانية) بالعامية المصرية القاهرية 100% مع تثبيت شكل وأصوات الشخصيات المرجعية 100%.`,
-    growth_diagnosis_ar: `الفيديوهات الطويلة بتجيب 6,400 ظهور لكن الـ CTR (${chRow.ctr_percent}%) محتاج صور مصغرة وعناوين فضول أعلى، والـ Shorts محتاجة تقصير لـ 25 ثانية عشان متوسط المشاهدة يطلع فوق 90% فيضرب خوارزمية المليون!`,
+    meeting_summary_ar: `اجتمع فريق ${chRow.name} بالكامل بناءً على بيانات YouTube API الحية (${chRow.subscribers} مشترك، ${chRow.views_28d} مشاهدة آخر 28 يوم، ${chRow.watch_hours_28d} ساعة مشاهدة، احتفاظ ${chRow.avg_pct_viewed}%). قرار اليوم: رفع الاحتفاظ في الـ Shorts عبر حلقات سريعة (20–24 ثانية / 5 مشاهد) بالعامية المصرية القاهرية 100%.`,
+    growth_diagnosis_ar: `البيانات الحية الآن: ${chRow.views_28d} مشاهدة آخر 28 يوم و${chRow.watch_hours_28d} ساعة مشاهدة ومتوسط احتفاظ ${chRow.avg_pct_viewed}% — الأولوية القصوى تقوية الهوك في أول 1.8 ثانية وتقليص المدة لـ 20–24 ثانية لرفع الاحتفاظ فوق 75% ومضاعفة الانتشار!`,
     outlier_ideas: [
       {
         title_ar: 'سمبو وبندق فتحوا التلاجة الساعة 3 الفجر… وزوزو قفشتهم بالكاميرا! 😱🐱',
@@ -240,9 +249,13 @@ ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (P
 ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directiveAr).slice(0, 700)}\n` : ''}
 آخر أساليب إخراج استُخدمت مؤخراً (ممنوع تكرار نفس الأسلوب حرفياً اليوم — ابتكروا تنويعاً حقيقياً!): ${recentDirectingStyles.slice(0, 420)}
 قرروا بحرية كاملة لكل فكرة: الفورمات الأنسب (short للانتشار السريع أو long فقط إذا كانت الحلقة طويلة فعلاً) + العالم البصري (scene_theme حر من ابتكاركم) + حركة الكاميرا (motion_reference_style) + درجة الألوان (color_grade: warm_cairo_cinema | cctv_night_vision | neon_street_night | documentary_crisp | studio_dramatic).
-بيانات القناة الحقيقية الآن: ${chRow.subscribers} مشترك من 1,000 | ${chRow.watch_hours_28d} ساعة مشاهدة من 4,000 | ${chRow.views_28d} مشاهدة | CTR ${chRow.ctr_percent}% | AVP ${chRow.avg_pct_viewed}% | الجمهور: 95.2% كبار 25-44 سنة (مصر 24.5%، سوريا 13.2%، العراق 9.3%، الجزائر 6.8%، السعودية 3.7%).
-ترندات عامة مساعدة (للاستلهام الاجتماعي المصري فقط — تجاهل أي أخبار سياسية/عسكرية/خبز): ${liveTrendsStr.slice(0, 240)}
-اقتراحات بحث يوتيوب الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
+بيانات القناة الحية الآن من YouTube Data v3 + Analytics v2 (صفر أرقام ثابتة!):
+- المشتركون: ${chRow.subscribers} من 1,000 | مشاهدات آخر 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} من 4,000 | الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | ملاحظة: CTR متاح فقط في YouTube Studio (غير متاح في API).
+- أعلى الدول الحية (28 يوم): ${liveCountriesStr}
+- أنجح فيديوهات القناة حالياً (ابنوا على نفس الروح بدون تكرار!): ${liveTopVideosStr}
+- آخر تعليقات الجمهور الحية: ${liveCommentsStr}
+- ترندات مصر والسعودية الحية الآن (للاستلهام الاجتماعي المصري فقط — تجاهل أي أخبار سياسية/عسكرية): ${liveTrendsStr.slice(0, 260)}
+- اقتراحات بحث يوتيوب مصر الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
 حالة الموارد والكريديت الحية: ${liveResourcesStr}
 آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}
 

@@ -2221,7 +2221,23 @@ def main() -> int:
     publish_yt = os.environ.get("PUBLISH_YOUTUBE", "true").strip().lower() in ("1", "true", "yes")
 
     print(f"=== CreatorOS 4K Multi-Character Studio (channel={channel_id}, format={fmt}, episode_id={episode_id or 'auto'}) ===")
-    episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id) or fallback_zozo_episode(dialect)
+    episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id)
+    if not episode:
+        allow_local = os.environ.get("ALLOW_LOCAL_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+        if publish_yt or not allow_local:
+            print("[FAIL-CLOSED] Cloud episode fetch returned None — refusing to render/publish hardcoded fallback_zozo_episode!")
+            try:
+                tg_tok = os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN", "").strip()
+                tg_cid = os.environ.get("CREATOR_TELEGRAM_CHAT_ID", "").strip()
+                if tg_tok and tg_cid:
+                    _tg_api(tg_tok, "sendMessage", {
+                        "chat_id": tg_cid,
+                        "text": "⚠️ تعذّر سحب الحلقة الحية من Cloudflare D1 — تم إيقاف النشر تلقائياً (ممنوع نشر أي سكريبت احتياطي ثابت). سيتم المحاولة في الموعد التالي أو عبر /render.",
+                    })
+            except Exception:
+                pass
+            return 1
+        episode = fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
 
     # Pre-Render Sanity Gate: never let a 4-line (~16s) script render as 16:9 cropped 'long'!

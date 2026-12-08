@@ -242,6 +242,83 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       } catch (_) {}
     }
 
+    // Step 5: Pull LIVE Top Countries & LIVE Top-Performing Videos (28d) from YouTube Analytics API v2!
+    // Replaces all legacy hardcoded demographics/stats so AGT-01/03/04 decide strictly from real API data!
+    const topCountries = [];
+    const topVideos = [];
+    if (analyticsV2Synced) {
+      await Promise.all([
+        (async () => {
+          try {
+            const geoUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=country&metrics=views,estimatedMinutesWatched&sort=-views&maxResults=6`;
+            const gr = await fetch(geoUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
+            if (gr.ok) {
+              const gj = await gr.json();
+              const rows = gj?.rows || [];
+              const totalGeoViews = rows.reduce((s, r) => s + Number(r[1] || 0), 0) || (analytics28d?.views_28d || 1);
+              for (const r of rows) {
+                const views = Number(r[1] || 0);
+                topCountries.push({
+                  country: String(r[0] || ''),
+                  views,
+                  share_pct: Number(((views / totalGeoViews) * 100).toFixed(1)),
+                });
+              }
+            }
+          } catch (_) {}
+        })(),
+        (async () => {
+          try {
+            const tvUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=video&metrics=views,averageViewPercentage,averageViewDuration,likes,subscribersGained&sort=-views&maxResults=5`;
+            const tr = await fetch(tvUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
+            if (tr.ok) {
+              const tj = await tr.json();
+              const rows = tj?.rows || [];
+              const ids = rows.map((r) => String(r[0] || '')).filter(Boolean);
+              const titleMap = {};
+              if (ids.length) {
+                const md = await fetch(
+                  `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(ids.join(','))}`,
+                  { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) },
+                );
+                if (md.ok) {
+                  const mj = await md.json();
+                  for (const v of (mj?.items || [])) {
+                    titleMap[String(v.id)] = String(v?.snippet?.title || '').slice(0, 80);
+                  }
+                }
+              }
+              for (const r of rows) {
+                const vid = String(r[0] || '');
+                topVideos.push({
+                  video_id: vid,
+                  title: titleMap[vid] || vid,
+                  views: Number(r[1] || 0),
+                  avg_pct_viewed: Number(Number(r[2] || 0).toFixed(1)),
+                  avg_view_duration_sec: Number(Number(r[3] || 0).toFixed(1)),
+                  likes: Number(r[4] || 0),
+                  subs_gained: Number(r[5] || 0),
+                });
+              }
+            }
+          } catch (_) {}
+        })(),
+      ]);
+
+      if (topVideos.length || topCountries.length) {
+        const geoLine = topCountries.slice(0, 5).map((g) => `${g.country}:${g.share_pct}%`).join('، ');
+        const vidLine = topVideos.slice(0, 3).map((v) => `«${v.title.slice(0, 42)}» (${v.views} مشاهدة، احتفاظ ${v.avg_pct_viewed}%)`).join(' | ');
+        await recordAgentMemory(db, {
+          channelId,
+          agentId: 'AGT-03',
+          memoryType: 'analytics_live',
+          titleAr: 'بيانات يوتيوب الحية: أعلى الدول وأنجح الفيديوهات (28 يوم)',
+          lessonAr: `تحديث ${endDate}: أعلى الدول [${geoLine || 'غير متاح'}] | أنجح الفيديوهات: ${vidLine || 'غير متاح'} | الاحتفاظ العام ${analytics28d?.avg_pct_viewed ?? 0}%.`,
+          importance: 9,
+        }).catch(() => {});
+      }
+    }
+
     return {
       ok: true,
       synced: true,
@@ -256,6 +333,8 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       analytics_v2_synced: analyticsV2Synced,
       analytics_28d: analytics28d,
       video_analytics_synced: videoAnalyticsSynced,
+      top_countries: topCountries,
+      top_videos: topVideos,
       recent_comments_count: recentComments.length,
       recent_comments: recentComments.slice(0, 5),
       analytics_note: analyticsNote,

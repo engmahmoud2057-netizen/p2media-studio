@@ -394,9 +394,9 @@ export async function ensureCreatorTables(db) {
       ch.auto_pilot_enabled, JSON.stringify(ch.character_bible), now
     ).run().catch(() => {});
   }
-  // Auto-upgrade legacy mixed dialect & sync latest canonical Zozo Character Bible into D1
-  await db.prepare("UPDATE creator_channels SET default_dialect = 'egyptian', character_bible_json = ? WHERE id = 'zozo_crew'")
-    .bind(JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE)).run().catch(() => {});
+  // Auto-upgrade legacy mixed dialect/niche & sync latest canonical Zozo Character Bible into D1
+  await db.prepare("UPDATE creator_channels SET default_dialect = 'egyptian', niche_ar = ?, character_bible_json = ? WHERE id = 'zozo_crew'")
+    .bind('كوميديا ودبلجة قطط ناطقة بشخصيات ثابتة (عامية مصرية كوميدية يفهمها كل العرب)', JSON.stringify(ZOZO_CANONICAL_CHARACTER_BIBLE)).run().catch(() => {});
   // Safe idempotent schema migrations for closed-loop QA feedback & auto-remediation
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN qa_report_json TEXT DEFAULT ''").run().catch(() => {});
   await db.prepare("ALTER TABLE creator_episodes ADD COLUMN remediation_count INTEGER NOT NULL DEFAULT 0").run().catch(() => {});
