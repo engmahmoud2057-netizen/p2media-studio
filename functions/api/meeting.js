@@ -89,12 +89,15 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
-  // Refresh real-time YouTube Data API v3 + Analytics API v2 + Reporting API CTR + Salma Learning Engine!
-  const [liveSync, reportingSync, shortsIntel] = await Promise.all([
+  // Refresh live YouTube stats + Reporting API CTR jobs (lightweight) and read Salma's D1 Shorts Intelligence!
+  // Keeps /api/meeting fast (~6s) and safely inside Cloudflare Pages' 50-subrequest budget.
+  const [liveSync, reportingSync] = await Promise.all([
     syncLiveYouTubeChannelStats(env, channelId).catch(() => null),
-    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 6 }).catch(() => null),
-    collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 }).catch(() => null),
+    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 3 }).catch(() => null),
   ]);
+  const shortsIntel = {
+    videos_collected: Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
+  };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
   const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => ({
     recommended_primary_cairo: '18:30',
