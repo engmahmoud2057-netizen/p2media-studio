@@ -577,12 +577,44 @@ export async function onRequest({ request, env }) {
     try { parsed = JSON.parse(rawText); } catch (_) {}
     const types = Array.isArray(parsed?.reportTypes) ? parsed.reportTypes : [];
     const reachTypes = types.filter((t) => /reach|thumbnail|impression/i.test(`${t.id} ${t.name}`));
+    let reachJob = null;
+    if (repResp.ok && body.ensure_reach_job && reachTypes.some((t) => t.id === 'channel_reach_basic_a1')) {
+      const jobsResp = await fetch('https://youtubereporting.googleapis.com/v1/jobs', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const jobsJson = jobsResp.ok ? await jobsResp.json().catch(() => ({})) : {};
+      const existing = (jobsJson?.jobs || []).find((j) => j.reportTypeId === 'channel_reach_basic_a1');
+      if (existing) {
+        reachJob = { status: 'already_exists', id: existing.id, reportTypeId: existing.reportTypeId, createTime: existing.createTime };
+      } else {
+        const cr = await fetch('https://youtubereporting.googleapis.com/v1/jobs', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({ reportTypeId: 'channel_reach_basic_a1', name: 'P2Media Zozo Reach Impressions & CTR' }),
+        });
+        const cj = await cr.json().catch(() => ({}));
+        reachJob = cr.ok
+          ? { status: 'created', id: cj.id, reportTypeId: cj.reportTypeId, createTime: cj.createTime }
+          : { status: `create_http_${cr.status}`, error: cj?.error?.message || '' };
+      }
+      if (reachJob?.id) {
+        const rlist = await fetch(`https://youtubereporting.googleapis.com/v1/jobs/${encodeURIComponent(reachJob.id)}/reports?pageSize=3`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        const rj = rlist.ok ? await rlist.json().catch(() => ({})) : {};
+        reachJob.available_reports_count = (rj?.reports || []).length;
+      }
+    }
     return jsonResponse(200, {
       ok: repResp.ok,
       http_status: repResp.status,
       total_report_types: types.length,
       reach_report_types: reachTypes,
       supports_thumbnail_impressions_ctr: reachTypes.some((t) => String(t.id || '').includes('channel_reach_basic')),
+      reach_job: reachJob,
       error_detail: repResp.ok ? null : (parsed?.error?.message || rawText.slice(0, 300)),
     });
   }
