@@ -2,186 +2,548 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>P2Media (by P2Tech) — ذراع إدارة ونمو قنوات المحتوى بكليكة واحدة</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#090912" />
+  <title>P2Media Studio — استوديو الإنتاج الذكي</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <span class="logo-dot">P2</span>
-        <div>
-          <h1>P2Media <span class="sub-brand">by P2Tech Holding</span></h1>
-          <p>ذراع P2Tech الذكي لإدارة ونمو قنوات يوتيوب وتيك توك بـ 13 خبير AI</p>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Studio Header (Matches Approved Reference) -->
+    <header class="studio-header">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+            <path d="M8.5 5.8C8.5 4.4 10.05 3.55 11.24 4.29L22.3 11.15C23.42 11.84 23.42 13.48 22.3 14.17L11.24 21.03C10.05 21.77 8.5 20.92 8.5 19.52V5.8Z" stroke="url(#p2g)" stroke-width="2.7" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="p2g" x1="6" y1="4" x2="24" y2="22" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#c084fc"/>
+                <stop offset="0.55" stop-color="#8b5cf6"/>
+                <stop offset="1" stop-color="#60a5fa"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">P2Media</span>
+          <span class="brand-sub">Studio</span>
         </div>
       </div>
 
-      <div class="channel-bar">
-        <select id="channelSelect" aria-label="اختر القناة"></select>
-        <button id="btnAddChannel" class="btn ghost" type="button">+ قناة</button>
-        <button id="btnAutopilot" class="btn pill" type="button">⚡ التشغيل التلقائي: مفعل</button>
+      <!-- Desktop 4-Tab Navigation Pill (Hidden on Mobile, shown >= 900px) -->
+      <nav class="desktop-nav" role="tablist" aria-label="التنقل الرئيسي">
+        <button class="nav-tab active" role="tab" aria-selected="true" aria-controls="panel-home" data-tab="home" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
+          <span>الرئيسية</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-channels" data-tab="channels" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="M10 9.5l5 2.5-5 2.5V9.5z"/></svg>
+          <span>القنوات</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-production" data-tab="production" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M4 7l3-4h10l3 4M9 12l6 3-6 3v-6z"/></svg>
+          <span>الإنتاج</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" aria-controls="panel-resources" data-tab="resources" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3L2 8l10 5 10-5-10-5z"/><path d="M2 13l10 5 10-5M2 18l10 5 10-5"/></svg>
+          <span>الموارد</span>
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button id="btnNotifications" class="icon-glass-btn" type="button" aria-label="تنبيهات الشركة والمشكلات">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9">
+            <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+          </svg>
+          <span id="notifDot" class="notif-dot hidden" aria-hidden="true"></span>
+        </button>
+        <button id="btnAutopilot" class="founder-pill on" type="button" title="التحكم في التشغيل التلقائي 24/7">
+          <span class="status-pulse" aria-hidden="true"></span>
+          <span id="autopilotLabel">24/7 نشط</span>
+          <img class="founder-avatar" src="/characters/zozo.jpg" alt="حساب المؤسس" />
+        </button>
       </div>
     </header>
 
-    <div id="toast" class="toast hidden" role="status"></div>
-
-    <!-- 1. Channel Pulse & YPP Monetization Strip -->
-    <section class="pulse-grid" aria-label="ملخص القناة والأرباح">
-      <div class="card kpi">
-        <span class="kpi-label">المشتركين</span>
-        <strong id="kpiSubs">—</strong>
-        <small id="kpiSubsTarget">الهدف: 1,000 لتفعيل YPP</small>
+    <!-- Active Channel Selector Glass Bar (Exact Reference Pattern) -->
+    <section class="active-channel-bar glass-card glow-violet" aria-label="القناة النشطة">
+      <div class="active-channel-info">
+        <img id="activeChannelArt" class="channel-thumb" src="/characters/family_group.jpg" alt="صورة القناة النشطة" />
+        <div class="active-channel-meta">
+          <span class="micro-label">القناة النشطة</span>
+          <div class="active-channel-title-row">
+            <strong id="activeChannelName">Zozo &amp; Crew</strong>
+            <span id="activeChannelProtected" class="chip emerald">محمية</span>
+          </div>
+        </div>
       </div>
-      <div class="card kpi">
-        <span class="kpi-label">المشاهدات (28 يوم)</span>
-        <strong id="kpiViews">—</strong>
-        <small id="kpiHours">ساعات المشاهدة: —</small>
-      </div>
-      <div class="card kpi">
-        <span class="kpi-label">نسبة النقر والاحتفاظ</span>
-        <strong id="kpiCtr">—</strong>
-        <small id="kpiAvp">متوسط مشاهدة Shorts: —</small>
-      </div>
-      <div class="card kpi ypp-card">
-        <span class="kpi-label">جاهزية الأرباح (YPP)</span>
-        <strong id="kpiYpp">—</strong>
-        <div class="bar"><div id="yppFill" class="bar-fill"></div></div>
-        <small id="kpiYppHint">فحص آلي قبل كل رفع</small>
+      <div class="channel-select-wrap">
+        <select id="channelSelect" aria-label="اختيار القناة النشطة"></select>
+        <svg class="select-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </div>
     </section>
 
-    <!-- 2. The 4 Minimal One-Click Actions -->
-    <section class="actions-grid" aria-label="أوامر بكليكة واحدة">
-      <button id="btnMeeting" class="action-card primary" type="button">
-        <span class="icon">🧠</span>
-        <div>
-          <strong>1. اجتماع الفريق وخطة النمو</strong>
-          <small>تحليل الإحصائيات + صيد 3 أفكار Outliers مليونية</small>
-        </div>
-      </button>
+    <!-- Live Accessible Toast -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-      <button id="btnGenerateShort" class="action-card accent" type="button">
-        <span class="icon">🎬</span>
-        <div>
-          <strong>2. إنتاج Short + فحص YPP + تاجات</strong>
-          <small>بأصوات وشكل الشخصيات الثابتة + بحث تاجات حي</small>
-        </div>
-      </button>
+    <!-- ===================================================================== -->
+    <!-- TAB 1: HOME (الرئيسية) — Clean Studio Overview                         -->
+    <!-- ===================================================================== -->
+    <main id="panel-home" class="tab-panel active" role="tabpanel" aria-labelledby="tab-home">
+      <!-- 3 Compact Glass KPI Cards (Exact Reference Row — 100% Real D1 Data) -->
+      <section class="kpi-trio" aria-label="مؤشرات الشركة الحية">
+        <article class="glass-card kpi-tile">
+          <span class="kpi-icon violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+          </span>
+          <strong id="kpiViews" class="kpi-num">—</strong>
+          <span class="kpi-caption">المشاهدات (28 يوم)</span>
+          <small id="kpiHours" class="kpi-sub">—</small>
+        </article>
 
-      <button id="btnGenerateLong" class="action-card" type="button">
-        <span class="icon">🎙️</span>
-        <div>
-          <strong>3. إنتاج حلقة طويلة / بودكاست</strong>
-          <small>فيديو 16:9 كامل + Thumbnail عالي الـ CTR</small>
-        </div>
-      </button>
+        <article class="glass-card kpi-tile">
+          <span class="kpi-icon emerald" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/></svg>
+          </span>
+          <strong id="kpiSubs" class="kpi-num">—</strong>
+          <span class="kpi-caption">المشتركين</span>
+          <small id="kpiSubsTarget" class="kpi-sub">—</small>
+        </article>
 
-      <button id="btnDailyBriefing" class="action-card" type="button">
-        <span class="icon">✈️</span>
-        <div>
-          <strong>4. ابعت خطة اليوم على تليجرام</strong>
-          <small>تقرير بشري من «طارق» مدير القناة الشخصي</small>
-        </div>
-      </button>
-    </section>
-
-    <!-- 3. Main 2-Column Clean Workspace -->
-    <main class="main-grid">
-      <!-- Left: Episodes + YPP Gatekeeper + Live SEO Tags -->
-      <section class="stack">
-        <div class="card">
-          <div class="card-head">
-            <h2>📺 الحلقات وفحص تفعيل الأرباح (هاجر YPP + آدم SEO)</h2>
-            <div class="inline-controls">
-              <input id="customTopic" type="text" placeholder="اكتب فكرة مخصصة (أو اتركه فاضي لقرار الاجتماع)..." />
-              <select id="dialectSelect" aria-label="اللهجة">
-                <option value="egyptian" selected>مصري (معتمد للخوارزمية)</option>
-                <option value="gulf">خليجي (مراقب بواسطة نادية)</option>
-              </select>
-            </div>
-          </div>
-          <div id="episodesList" class="episodes-list"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2>📊 ذكاء الجمهور والـ CTR الرسمي (YouTube Reporting API v1)</h2>
-            <span id="audCtrStatusBadge" class="tag">PENDING_DATA</span>
-          </div>
-          <div id="audIntelSummary" class="muted">جاري تحميل تقارير channel_reach_basic_a1 و channel_reach_combined_a1...</div>
-          <div id="audPortfolioBox" style="margin-top:10px;"></div>
-          <div id="audSalmaFindings" style="margin-top:10px;"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2>🏛 قرار آخر اجتماع للـ 15 خبير + أفكار Outliers & ترندات مصر</h2>
-            <span id="meetingBadge" class="tag">—</span>
-          </div>
-          <p id="meetingSummary" class="muted">اضغط «اجتماع الفريق» ليحلل الـ 13 خبيراً القناة والترندات ويقترحوا أفكار اليوم.</p>
-          <div id="outliersList" class="outliers-list"></div>
-        </div>
+        <article class="glass-card kpi-tile">
+          <span class="kpi-icon blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </span>
+          <strong id="kpiEmployees" class="kpi-num">15</strong>
+          <span class="kpi-caption">الموظفون</span>
+          <small id="kpiBudgetChip" class="kpi-sub">الميزانية: <bdi dir="ltr">$0.00</bdi></small>
+        </article>
       </section>
 
-      <!-- Right: Locked Character Bible + Human Telegram GM Chat -->
-      <aside class="stack">
-        <div class="card">
-          <div class="card-head">
-            <h2>🔒 مرجع الشخصيات الثابت (الشكل والصوت)</h2>
-            <span class="tag green">مقفول 100%</span>
-          </div>
-          <p id="bibleStyle" class="muted"></p>
-          <div id="charactersList" class="chars-list"></div>
+      <!-- Responsive Bento Grid (Stacked Mobile / 2-Col Desktop) -->
+      <div class="home-bento">
+        <div class="bento-primary">
+          <!-- TODAY TIMELINE CARD (Exact Visual Centerpiece of Reference Image) -->
+          <section class="glass-card today-card" aria-labelledby="todayHeading">
+            <div class="section-head">
+              <div>
+                <h2 id="todayHeading" class="section-title">اليوم</h2>
+                <p id="todaySubtitle" class="section-sub">ما أنجزه فريق P2Media اليوم (بيانات D1 حية)</p>
+              </div>
+              <span class="head-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
+              </span>
+            </div>
+
+            <div id="todayTimeline" class="timeline-stack">
+              <div class="timeline-row skeleton-row">جاري تحميل نشاط الشركة الحي...</div>
+            </div>
+          </section>
+
+          <!-- CHANNEL CARDS + NEW CHANNEL BUTTON (Cinematic Artwork + Gated Phase 3) -->
+          <section class="glass-card channels-home-card" aria-labelledby="channelsHomeHeading">
+            <div class="section-head">
+              <div>
+                <h2 id="channelsHomeHeading" class="section-title">القنوات</h2>
+                <p class="section-sub">15 موظفاً يديرون القناة النشطة وفق الموارد المتاحة (<bdi dir="ltr">$0.00</bdi>)</p>
+              </div>
+              <button class="text-link-btn" data-jump-tab="channels" type="button">عرض التفاصيل</button>
+            </div>
+
+            <div class="channel-cards-grid" id="homeChannelCards">
+              <!-- Live channel card populated by app.js + Disabled New Channel Card -->
+            </div>
+          </section>
         </div>
 
-        <div class="card chat-card">
-          <div class="card-head">
-            <h2>💬 طارق — مدير القناة الشخصي (تليجرام & ويب)</h2>
-            <span class="tag blue">بشري 24/7</span>
-          </div>
-          <div id="chatLog" class="chat-log"></div>
-          <form id="chatForm" class="chat-form">
-            <input id="chatInput" type="text" placeholder="كلم طارق عادي… مثلاً: اعمل حلقة عن سمبو وهو بيسرق السمك" required />
-            <button class="btn primary-btn" type="submit">إرسال</button>
-          </form>
-        </div>
+        <div class="bento-secondary">
+          <!-- RESOURCE HEALTH CARD (Exact Bottom Reference Panel) -->
+          <section class="glass-card resource-health-card" aria-labelledby="resourceHomeHeading">
+            <div class="section-head">
+              <div>
+                <h2 id="resourceHomeHeading" class="section-title">حالة الموارد</h2>
+                <p class="section-sub">جاهزية الأنظمة والموارد الأساسية</p>
+              </div>
+              <span class="head-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3L2 8l10 5 10-5-10-5z"/><path d="M2 13l10 5 10-5M2 18l10 5 10-5"/></svg>
+              </span>
+            </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h2>🤖 فريق الـ 13 خبير AI المخصص للقناة</h2>
-          </div>
-          <div id="agentsList" class="agents-pills"></div>
+            <div class="resource-pills-grid">
+              <button class="res-mini-tile" data-jump-tab="resources" type="button">
+                <div class="res-mini-top">
+                  <span class="res-name">Gemini</span>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/></svg>
+                </div>
+                <div class="res-mini-status">
+                  <span id="dotGemini" class="status-dot ok"></span>
+                  <span id="statusGemini">جاري الفحص...</span>
+                </div>
+              </button>
+
+              <button class="res-mini-tile" data-jump-tab="resources" type="button">
+                <div class="res-mini-top">
+                  <span class="res-name">GPU / FLUX</span>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+                </div>
+                <div class="res-mini-status">
+                  <span id="dotGpu" class="status-dot ok"></span>
+                  <span id="statusGpu">جاري الفحص...</span>
+                </div>
+              </button>
+
+              <button class="res-mini-tile" data-jump-tab="production" type="button">
+                <div class="res-mini-top">
+                  <span class="res-name">Queue</span>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3L2 8l10 5 10-5-10-5z"/><path d="M2 13l10 5 10-5"/></svg>
+                </div>
+                <div class="res-mini-status">
+                  <span id="dotQueue" class="status-dot ok"></span>
+                  <span id="statusQueue">جاري الفحص...</span>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          <!-- TAREK ASSISTANT CARD (AGT-10 Direct Executive Access) -->
+          <section class="glass-card tarek-home-card" aria-labelledby="tarekHomeHeading">
+            <div class="section-head">
+              <div>
+                <h2 id="tarekHomeHeading" class="section-title">طارق — المساعد التنفيذي</h2>
+                <p class="section-sub">AGT-10 • مدير القناة (تيليجرام وويب)</p>
+              </div>
+              <span class="chip blue">حي 24/7</span>
+            </div>
+
+            <div id="homeTarekPreview" class="tarek-preview-box">
+              جاري تحميل آخر تحديث من طارق...
+            </div>
+
+            <div class="quick-prompts">
+              <button class="quick-pill" data-tarek-cmd="/status" type="button">أرقام اليوم</button>
+              <button class="quick-pill" data-tarek-cmd="/eod" type="button">تقرير 11 م</button>
+              <button class="quick-pill" data-tarek-cmd="/trends" type="button">ترندات مصر</button>
+              <button class="quick-pill" data-tarek-cmd="/quota" type="button">الكوتا</button>
+            </div>
+
+            <form id="homeChatForm" class="glass-input-row">
+              <input id="homeChatInput" type="text" placeholder="كلّم طارق… مثلاً: إيه حالة الفيديوهات اليوم؟" aria-label="رسالة لطارق" required />
+              <button class="btn-primary" type="submit">إرسال</button>
+            </form>
+          </section>
         </div>
-      </aside>
+      </div>
     </main>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 2: CHANNELS (القنوات) — Protected Zozo + Analytics + Character DNA -->
+    <!-- ===================================================================== -->
+    <section id="panel-channels" class="tab-panel" role="tabpanel" hidden aria-label="القنوات وذكاء الجمهور">
+      <div class="panel-grid">
+        <div class="panel-col">
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">استوديو القنوات</h2>
+                <p class="section-sub">القناة الحالية محمية بالكامل • التوسع متعدد القنوات مقفول حتى المرحلة 3</p>
+              </div>
+              <button id="btnAddChannel" class="btn-glass disabled-future" type="button" disabled aria-disabled="true" title="معطل حتى تفعيل MULTI_CHANNEL_FACTORY في المرحلة 3">
+                + قناة جديدة (المرحلة 3)
+              </button>
+            </div>
+            <div id="channelsFullGrid" class="channel-cards-grid"></div>
+          </article>
+
+          <!-- Official Audience Intelligence & CTR (YouTube Reporting API v1) -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">ذكاء الجمهور والـ CTR الرسمي</h2>
+                <p class="section-sub">YouTube Reporting API v1 • سلمى (AGT-03) 24h / 72h / 7d / 30d</p>
+              </div>
+              <span id="audCtrStatusBadge" class="chip amber">PENDING_DATA</span>
+            </div>
+
+            <div class="mini-kpi-strip">
+              <div class="mini-stat">
+                <span>CTR الرسمي</span>
+                <strong id="kpiCtr">PENDING_DATA</strong>
+              </div>
+              <div class="mini-stat">
+                <span>متوسط الاحتفاظ (AVP)</span>
+                <strong id="kpiAvp">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>جاهزية YPP</span>
+                <strong id="kpiYpp">—</strong>
+              </div>
+            </div>
+            <div class="ypp-bar-wrap">
+              <div class="bar"><div id="yppFill" class="bar-fill"></div></div>
+              <small id="kpiYppHint" class="section-sub">استشاري فقط — لا يضمن القبول الرسمي في YPP</small>
+            </div>
+
+            <div id="audIntelSummary" class="info-list"></div>
+            <div id="audPortfolioBox" class="portfolio-row"></div>
+
+            <details class="glass-disclosure">
+              <summary>توصيات سلمى الموجهة للموظفين (6 أقسام)</summary>
+              <div id="audSalmaFindings" class="disclosure-body"></div>
+            </details>
+          </article>
+        </div>
+
+        <div class="panel-col">
+          <!-- Locked Character Bible (Zozo & Crew) -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">مرجع الشخصيات الثابت</h2>
+                <p id="bibleStyle" class="section-sub">الشكل والأصوات المقفولة لـ @ZozoAndCrew</p>
+              </div>
+              <span class="chip emerald">مقفول 100%</span>
+            </div>
+            <div id="charactersList" class="chars-list"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 3: PRODUCTION (الإنتاج) — Actions, Episodes, Council & Tarek Log   -->
+    <!-- ===================================================================== -->
+    <section id="panel-production" class="tab-panel" role="tabpanel" hidden aria-label="الإنتاج والحلقات والاجتماعات">
+      <!-- 1-Click Production Actions (Preserved 100% from V5) -->
+      <section class="actions-strip" aria-label="أوامر الإنتاج التنفيذية">
+        <button id="btnMeeting" class="glass-action primary-glow" type="button">
+          <span class="act-badge violet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg>
+          </span>
+          <div>
+            <strong>اجتماع المجلس (15 خبير)</strong>
+            <small>تحليل الأرقام وترندات مصر وتحديد مواعيد النشر</small>
+          </div>
+        </button>
+
+        <button id="btnGenerateShort" class="glass-action" type="button">
+          <span class="act-badge blue" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </span>
+          <div>
+            <strong>إنتاج Short (5 مشاهد)</strong>
+            <small>سكريبت + نقد خالد + إخراج مالك + YPP</small>
+          </div>
+        </button>
+
+        <button id="btnGenerateLong" class="glass-action" type="button">
+          <span class="act-badge emerald" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M10 9l5 3-5 3V9z"/></svg>
+          </span>
+          <div>
+            <strong>إنتاج حلقة طويلة</strong>
+            <small>بودكاست 16:9 كامل + فحص YPP</small>
+          </div>
+        </button>
+
+        <button id="btnDailyBriefing" class="glass-action" type="button">
+          <span class="act-badge amber" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </span>
+          <div>
+            <strong>إرسال تقرير تيليجرام</strong>
+            <small>تقرير طارق الحي على @P2mediabot</small>
+          </div>
+        </button>
+      </section>
+
+      <div class="panel-grid">
+        <div class="panel-col">
+          <!-- Episodes Queue -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">الحلقات وفحص الأرباح (YPP + SEO)</h2>
+                <p class="section-sub">كل الحلقات المسجلة في D1 — يمكنك فحص YPP أو تحسين CTR</p>
+              </div>
+            </div>
+            <div class="inline-controls">
+              <input id="customTopic" type="text" placeholder="فكرة مخصصة اختيارية (اتركه فارغاً لقرار المجلس)..." aria-label="فكرة مخصصة" />
+              <select id="dialectSelect" aria-label="اللهجة">
+                <option value="egyptian" selected>مصري (معتمد)</option>
+                <option value="gulf">خليجي (مراقب)</option>
+              </select>
+            </div>
+            <div id="episodesList" class="episodes-list"></div>
+          </article>
+        </div>
+
+        <div class="panel-col">
+          <!-- Latest Executive Council Meeting & Outliers -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">قرار آخر اجتماع للمجلس</h2>
+                <p class="section-sub">أفكار الـ Outliers وجدول publishAt</p>
+              </div>
+              <span id="meetingBadge" class="chip violet">—</span>
+            </div>
+            <p id="meetingSummary" class="body-muted">جاري تحميل آخر اجتماع...</p>
+            <div id="outliersList" class="outliers-list"></div>
+          </article>
+
+          <!-- Full Tarek Executive Chat -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">محادثة طارق (AGT-10)</h2>
+                <p class="section-sub">سجل التواصل المباشر مع المدير التنفيذي</p>
+              </div>
+              <button id="btnEodReport" class="btn-glass small" type="button">تقرير 11 م الآن</button>
+            </div>
+            <div id="chatLog" class="chat-log"></div>
+            <form id="chatForm" class="glass-input-row">
+              <input id="chatInput" type="text" placeholder="اكتب توجيهك أو سؤالك لطارق..." aria-label="محادثة طارق" required />
+              <button class="btn-primary" type="submit">إرسال</button>
+            </form>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 4: RESOURCES (الموارد) — Providers, 15 Employees, Memory, Reports  -->
+    <!-- ===================================================================== -->
+    <section id="panel-resources" class="tab-panel" role="tabpanel" hidden aria-label="الموارد والموظفون والذاكرة والحوكمة">
+      <div class="panel-grid">
+        <div class="panel-col">
+          <!-- Centralized Resources & Live Quotas -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">الموارد والاتصالات</h2>
+                <p class="section-sub">حالة الباقات المجانية الحية (<bdi dir="ltr">$0.00</bdi>)</p>
+              </div>
+              <span class="chip emerald"><bdi dir="ltr">$0.00</bdi> / شهر</span>
+            </div>
+            <div id="resourcesDetailList" class="provider-list"></div>
+            <button class="btn-dashed-full" type="button" disabled aria-disabled="true" title="إدارة الموارد المتقدمة مقفولة حتى المرحلة 4 (CENTRALIZED_RESOURCE_MANAGER)">
+              + إضافة مورد (متاح عند تفعيل المرحلة 4)
+            </button>
+          </article>
+
+          <!-- Progressive Disclosure: Incidents, Accountability & Autonomous Initiatives -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">الحوكمة، المساءلة، والمبادرات الذاتية</h2>
+                <p class="section-sub">سجل الشركة المستقلة الحي من D1 (/api/company-ops)</p>
+              </div>
+            </div>
+
+            <details class="glass-disclosure" open>
+              <summary>المشكلات المرصودة استباقياً والمساءلة (<span id="incidentsCount">0</span>)</summary>
+              <div id="incidentsList" class="disclosure-body"></div>
+            </details>
+
+            <details class="glass-disclosure">
+              <summary>المبادرات المستقلة المقترحة من الموظفين (<span id="initiativesCount">0</span>)</summary>
+              <div id="initiativesList" class="disclosure-body"></div>
+            </details>
+
+            <details class="glass-disclosure">
+              <summary>سجل قرارات الموظفين بأسبابها (<span id="decisionsCount">0</span>)</summary>
+              <div id="decisionsList" class="disclosure-body"></div>
+            </details>
+          </article>
+        </div>
+
+        <div class="panel-col">
+          <!-- Progressive Disclosure: All 15 Employee Profiles -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">فريق الشركة (15 موظفاً)</h2>
+                <p class="section-sub">الهيكل الكامل محفوظ 100% — AGT-01 إلى AGT-15</p>
+              </div>
+              <span class="chip violet" id="agentsCountChip">15 موظف</span>
+            </div>
+            <details class="glass-disclosure" open>
+              <summary>عرض ملفات الموظفين الـ 15</summary>
+              <div id="agentsList" class="agents-grid disclosure-body"></div>
+            </details>
+          </article>
+
+          <!-- Progressive Disclosure: Individual & Institutional Memory -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">الذاكرة الفردية والمؤسسية</h2>
+                <p class="section-sub">ما تعلمه كل موظف وكيف أثّر في قراراته</p>
+              </div>
+            </div>
+            <details class="glass-disclosure" open>
+              <summary>ذاكرة الموظفين الفردية (<span id="empMemCount">0</span>)</summary>
+              <div id="empMemoriesList" class="disclosure-body"></div>
+            </details>
+            <details class="glass-disclosure">
+              <summary>الذاكرة المؤسسية طويلة المدى (<span id="instMemCount">0</span>)</summary>
+              <div id="instMemoriesList" class="disclosure-body"></div>
+            </details>
+          </article>
+
+          <!-- Progressive Disclosure: Protection Settings & Feature Flags -->
+          <article class="glass-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">إعدادات الحماية والمرحلة الحالية</h2>
+                <p class="section-sub">Phase 1 &amp; 2 — الميزات المستقبلية معطّلة لحماية الإنتاج</p>
+              </div>
+            </div>
+            <details class="glass-disclosure">
+              <summary>عرض حالة أقفال الحماية (Feature Flags)</summary>
+              <div class="disclosure-body flags-list">
+                <div class="flag-row"><span>حماية قناة Zozo &amp; Crew والأصوات الـ 4</span><span class="chip emerald">مفعّل</span></div>
+                <div class="flag-row"><span>قفل الميزانية الصفرية ($0.00 Fail-Closed)</span><span class="chip emerald">مفعّل</span></div>
+                <div class="flag-row"><span>MULTI_CHANNEL_FACTORY</span><span class="chip muted-chip">OFF (المرحلة 3)</span></div>
+                <div class="flag-row"><span>MULTI_PRODUCTION_MODES</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
+                <div class="flag-row"><span>CENTRALIZED_RESOURCE_MANAGER</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
+              </div>
+            </details>
+          </article>
+        </div>
+      </div>
+    </section>
   </div>
 
-  <!-- Minimal Add Channel Modal -->
-  <dialog id="addChannelModal" class="modal">
-    <form id="addChannelForm" method="dialog" class="modal-box">
-      <h3>إضافة قناة جديدة لـ CreatorOS</h3>
-      <label>اسم القناة <input name="name" required placeholder="مثلاً: قصص زوزو" /></label>
-      <label>الـ Handle <input name="handle" required placeholder="@MyChannel" /></label>
-      <label>YouTube Channel ID <input name="youtube_channel_id" placeholder="UC..." /></label>
-      <label>نيتش القناة <input name="niche_ar" required placeholder="كوميديا / قصص / تقنية..." /></label>
-      <label>الصوت المرجعي الثابت
-        <select name="locked_voice">
-          <option value="Aoede">Aoede (أنثوي واثق)</option>
-          <option value="Puck">Puck (شبابي مرح)</option>
-          <option value="Charon">Charon (ذكوري هادئ)</option>
-          <option value="Leda">Leda (درامي لطيف)</option>
-        </select>
-      </label>
-      <div class="modal-actions">
-        <button type="button" id="btnCancelModal" class="btn ghost">إلغاء</button>
-        <button type="submit" class="btn primary-btn">حفظ القناة</button>
-      </div>
-    </form>
-  </dialog>
+  <!-- Mobile Floating Glass 4-Tab Bottom Navigation Dock (Exact Screenshot Style) -->
+  <nav class="mobile-dock" role="tablist" aria-label="شريط التنقل السفلي">
+    <button class="dock-tab active" role="tab" aria-selected="true" aria-controls="panel-home" data-tab="home" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
+      <span>الرئيسية</span>
+    </button>
+    <button class="dock-tab" role="tab" aria-selected="false" aria-controls="panel-channels" data-tab="channels" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="M10 9.5l5 2.5-5 2.5V9.5z"/></svg>
+      <span>القنوات</span>
+    </button>
+    <button class="dock-tab" role="tab" aria-selected="false" aria-controls="panel-production" data-tab="production" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M4 7l3-4h10l3 4M9 12l6 3-6 3v-6z"/></svg>
+      <span>الإنتاج</span>
+    </button>
+    <button class="dock-tab" role="tab" aria-selected="false" aria-controls="panel-resources" data-tab="resources" type="button">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3L2 8l10 5 10-5-10-5z"/><path d="M2 13l10 5 10-5M2 18l10 5 10-5"/></svg>
+      <span>الموارد</span>
+    </button>
+  </nav>
 
   <script src="/app.js" type="module"></script>
 </body>
