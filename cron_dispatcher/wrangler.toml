@@ -9,7 +9,7 @@ GITHUB_REF = "main"
 CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 
 [triggers]
-# Exact UTC schedules (Egypt Standard Time UTC+2):
+# Exact UTC schedules (Egypt Standard Time UTC+2 — managed via Cloudflare Workers Git Builds):
 # 07:00 UTC = 09:00 AM Cairo -> Morning Executive Council & Telegram Briefing
 # 16:00 UTC = 06:00 PM Cairo -> Short #1 Production + Live YouTube Upload
 # 19:00 UTC = 09:00 PM Cairo -> Short #2 Production + Live YouTube Upload
