@@ -1894,11 +1894,52 @@ def resolve_youtube_publish_schedule(
     }
 
 
+CANONICAL_YOUTUBE_CHANNEL_IDS = {
+    "zozo_crew": "UCVoin1SjeWKxNMf4RGuq7PA",
+}
+
+
+def assert_youtube_upload_channel_match(
+    access_token: str,
+    episode: dict[str, Any],
+    authenticated_channel_id: str | None = None,
+) -> str:
+    """Hard Phase 6 Cross-Channel Publish Guard: Videos CANNOT publish to the wrong YouTube channel!"""
+    cid = str(episode.get("channel_id") or "").strip()
+    expected_yt_id = str(
+        episode.get("youtube_channel_id")
+        or CANONICAL_YOUTUBE_CHANNEL_IDS.get(cid)
+        or os.environ.get("EXPECTED_YOUTUBE_CHANNEL_ID")
+        or ""
+    ).strip()
+    actual_yt_id = str(authenticated_channel_id or "").strip()
+    if not actual_yt_id and access_token:
+        req = urllib.request.Request(
+            "https://www.googleapis.com/youtube/v3/channels?part=id&mine=true",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            items = json.loads(resp.read().decode("utf-8")).get("items") or []
+        actual_yt_id = str((items[0] or {}).get("id") or "").strip() if items else ""
+    if not actual_yt_id:
+        raise RuntimeError("WRONG_CHANNEL_PUBLISH_BLOCKED: could not verify authenticated YouTube channel identity")
+    if expected_yt_id and actual_yt_id != expected_yt_id:
+        raise RuntimeError(
+            f"WRONG_CHANNEL_PUBLISH_BLOCKED: episode channel '{cid}' expects YouTube '{expected_yt_id}', "
+            f"but OAuth token belongs to '{actual_yt_id}'!"
+        )
+    return actual_yt_id
+
+
 def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
     """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Autonomous publishAt Scheduling + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
     token = refresh_youtube_access_token()
     if not token:
         return {"status": "skipped_missing_youtube_oauth_secrets"}
+
+    # Hard Cross-Channel Publish Lock: verify OAuth channel identity BEFORE uploading a single byte!
+    verified_yt_channel_id = assert_youtube_upload_channel_match(token, episode)
+    print(f"[YT CHANNEL LOCK] Verified upload target matches channel_id={episode.get('channel_id')} ({verified_yt_channel_id})")
 
     seo = episode.get("seo") or {}
     tags = [str(t)[:40] for t in (seo.get("youtube_tags") or [])[:15]]

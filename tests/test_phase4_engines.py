@@ -106,6 +106,35 @@ class Phase4ProductionEnginesTest(unittest.TestCase):
         self.assertFalse(music_viol["can_autonomous_publish"])
         self.assertEqual(len(music_viol["issues"]), 2)
 
+    def test_youtube_upload_cannot_publish_to_wrong_channel(self):
+        from studio.render_episode import assert_youtube_upload_channel_match
+
+        # Matching canonical Zozo channel passes
+        ok_id = assert_youtube_upload_channel_match(
+            "",
+            {"channel_id": "zozo_crew"},
+            authenticated_channel_id="UCVoin1SjeWKxNMf4RGuq7PA",
+        )
+        self.assertEqual(ok_id, "UCVoin1SjeWKxNMf4RGuq7PA")
+
+        # Wrong channel OAuth token MUST fail closed!
+        with self.assertRaises(RuntimeError) as ctx:
+            assert_youtube_upload_channel_match(
+                "",
+                {"channel_id": "zozo_crew"},
+                authenticated_channel_id="UC_WRONG_CHANNEL_99999",
+            )
+        self.assertIn("WRONG_CHANNEL_PUBLISH_BLOCKED", str(ctx.exception))
+
+        # New channel with explicit youtube_channel_id mismatch MUST fail closed!
+        with self.assertRaises(RuntimeError) as ctx2:
+            assert_youtube_upload_channel_match(
+                "",
+                {"channel_id": "cars_world", "youtube_channel_id": "UC_CARS_123"},
+                authenticated_channel_id="UCVoin1SjeWKxNMf4RGuq7PA",
+            )
+        self.assertIn("WRONG_CHANNEL_PUBLISH_BLOCKED", str(ctx2.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
