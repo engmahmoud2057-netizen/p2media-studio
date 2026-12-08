@@ -565,3 +565,42 @@ test('V5 syncLiveYouTubeChannelStats ingests YouTube Data v3, Analytics v2 (rete
     globalThis.fetch = origFetch;
   }
 });
+
+test('Audit #14 & #15: Immutable quality gates forbid agent weakening and YPP screener never guarantees approval', async () => {
+  const {
+    IMMUTABLE_QUALITY_GATES,
+    assertImmutableQualityThresholds,
+    runYppMonetizationAudit,
+    DEFAULT_CHANNELS,
+  } = await import('../functions/_creator-core.js');
+
+  assert.equal(Object.isFrozen(IMMUTABLE_QUALITY_GATES), true);
+  assert.equal(IMMUTABLE_QUALITY_GATES.allow_agent_threshold_override, false);
+  assert.throws(() => assertImmutableQualityThresholds({ min_qa_score: 60 }), /QUALITY_LOCK_VIOLATION/);
+  assert.throws(() => assertImmutableQualityThresholds({ max_frozen_sec: 2.0 }), /QUALITY_LOCK_VIOLATION/);
+  assert.throws(() => assertImmutableQualityThresholds({ allow_agent_threshold_override: true }), /QUALITY_LOCK_VIOLATION/);
+  assert.equal(assertImmutableQualityThresholds({ min_qa_score: 85, max_frozen_sec: 0.4 }), true);
+
+  const ypp = runYppMonetizationAudit({
+    channel: DEFAULT_CHANNELS[0],
+    episode: {
+      title_ar: 'سمبو فتح التلاجة ٣ الفجر عشان التونة',
+      hook_ar: 'صاحب البيت نزل يجيب عيش وسمبو فتح التلاجة!',
+      description_ar: 'كوميديا بيتية مصرية عن مصاريف البيت والأكل.',
+      format: 'short',
+      seo: { youtube_hashtags: ['#shorts', '#عائلة_زوزو'], youtube_tags_chars: 120 },
+      script: {
+        scenes: [
+          { character: 'سمبو', video_query: 'black cat fridge night', voiceover: 'أنا بدوق الجبنة قبل صاحب البيت يرجع!' },
+          { character: 'زوزو', video_query: 'calico cat kitchen angry', voiceover: 'إنت فضحتنا ومصاريف البيت خلصت!' },
+          { character: 'توتة', video_query: 'siamese cat sofa judging', voiceover: 'منظركم في المطبخ فضيحة والله!' },
+        ],
+      },
+    },
+    recentTitles: [],
+  });
+  assert.equal(ypp.advisory_only, true);
+  assert.equal(ypp.ypp_official_guarantee, false);
+  assert.ok(ypp.disclaimer_ar.includes('لا يضمن'));
+  assert.equal(ypp.content_audience_classification, 'GENERAL_ADULT_COMEDY_NOT_MADE_FOR_KIDS');
+});
