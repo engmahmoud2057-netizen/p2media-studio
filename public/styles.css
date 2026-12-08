@@ -572,11 +572,11 @@ html, body {
   margin-top: 2px;
 }
 
-/* Disabled New Channel Dashed Glass Card */
+/* Active New Channel Dashed Glass Card (Phase 3 Channel Factory) */
 .new-channel-card {
   border-radius: 18px;
-  border: 1.5px dashed rgba(167, 139, 250, 0.30);
-  background: rgba(20, 19, 36, 0.46);
+  border: 1.5px dashed rgba(167, 139, 250, 0.42);
+  background: rgba(24, 21, 44, 0.54);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -585,8 +585,13 @@ html, body {
   padding: 18px 12px;
   gap: 7px;
   color: var(--text-secondary);
-  cursor: not-allowed;
-  opacity: 0.78;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+.new-channel-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(196, 181, 253, 0.72);
+  background: rgba(139, 92, 246, 0.14);
 }
 .plus-circle {
   width: 40px;
@@ -956,4 +961,68 @@ input[type="text"], select {
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
+}
+
+/* Phase 3 Creative Glass Modals */
+.glass-modal {
+  margin: auto;
+  border: none;
+  background: transparent;
+  padding: 0;
+  max-width: min(500px, calc(100vw - 24px));
+  width: 100%;
+}
+.glass-modal::backdrop {
+  background: rgba(4, 4, 10, 0.76);
+  backdrop-filter: blur(8px);
+}
+.glass-modal-box {
+  background: linear-gradient(160deg, rgba(28, 27, 46, 0.96), rgba(13, 13, 24, 0.98));
+  border: 1px solid rgba(167, 139, 250, 0.32);
+  border-radius: 22px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text-primary);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.field-group textarea, .field-group input[type="url"], .field-group input[type="password"] {
+  background: rgba(10, 10, 20, 0.78);
+  border: 1px solid var(--glass-border);
+  border-radius: 13px;
+  padding: 10px 12px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+}
+.two-col-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.modal-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 9px 11px;
+  line-height: 1.55;
+}
+.modal-note a { color: var(--violet-soft); font-weight: 700; }
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
 }

@@ -102,15 +102,15 @@ function renderChannelCards(channels, activeId, targetEl) {
     `;
   });
 
-  // Disabled Future New Channel Card (Gated until Phase 3 MULTI_CHANNEL_FACTORY)
+  // Active Channel Factory Card (Phase 3 — new channels stay INACTIVE until verified, approved & Phase 4 adapter validated!)
   cards.push(`
-    <button class="new-channel-card" type="button" disabled aria-disabled="true" title="معطل لحماية الإنتاج حتى اكتمال المرحلة 3 (MULTI_CHANNEL_FACTORY)">
+    <button class="new-channel-card" data-open-channel-factory="1" type="button">
       <span class="plus-circle" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
       </span>
       <strong>قناة جديدة</strong>
       <span>اكتب فكرتك فقط</span>
-      <span class="chip muted-chip">مغلق حتى المرحلة 3</span>
+      <span class="chip violet">مصنع القنوات</span>
     </button>
   `);
 
@@ -542,14 +542,70 @@ function renderAll(d) {
   renderTodayTimeline(d, state.companyOps);
 }
 
+function renderManagedResources(rmData) {
+  const list = rmData?.resources || [];
+  if ($('managedResCount')) $('managedResCount').textContent = String(list.length);
+  const el = $('managedResourcesList');
+  if (!el) return;
+  if (!list.length) {
+    el.innerHTML = '<div class="char-desc">لا توجد موارد ديناميكية مضافة بعد — اضغط «+ إضافة مورد» لإضافة Gemini/Groq/Pexels/Pixabay/HF/Modal/YouTube OAuth بدون إعادة نشر.</div>';
+    return;
+  }
+  el.innerHTML = list.map((r) => `
+    <div class="ledger-item">
+      <div class="ep-top">
+        <strong>${escapeHtml(r.label_ar)} (${escapeHtml(r.provider)})</strong>
+        <span class="chip ${r.health_status === 'HEALTHY' ? 'emerald' : (r.health_status === 'UNTESTED' ? 'blue' : 'amber')}">${escapeHtml(r.health_status)} • v${escapeHtml(r.rotation_version)}</span>
+      </div>
+      <div class="char-desc">النطاق: ${escapeHtml(r.account_project_scope)} • النمط: ${escapeHtml(r.assignment_mode)} • التلميح: ${escapeHtml(r.masked_hint)} • السياسة: ${escapeHtml(r.cost_policy)}</div>
+      ${r.health_detail_ar ? `<div class="char-desc">${escapeHtml(r.health_detail_ar)}</div>` : ''}
+      ${r.shared_provider_quota_warning ? `<div class="char-desc" style="color:var(--amber)">${escapeHtml(r.shared_provider_quota_warning)}</div>` : ''}
+      <div class="ep-actions">
+        <button class="btn-glass small" data-res-test="${escapeHtml(r.id)}" type="button">اختبار الاتصال</button>
+        <button class="btn-glass small" data-res-toggle="${escapeHtml(r.id)}" data-res-enabled="${r.enabled ? '1' : '0'}" type="button">${r.enabled ? 'تعطيل' : 'تفعيل'}</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function renderOnboardingProjects(cfData) {
+  const projs = cfData?.projects || [];
+  if ($('onboardingCount')) $('onboardingCount').textContent = String(projs.length);
+  const el = $('onboardingProjectsList');
+  if (!el) return;
+  if (!projs.length) {
+    el.innerHTML = '<div class="char-desc">لا توجد مشاريع قنوات جديدة بعد — اضغط «+ قناة جديدة» واكتب فكرتك فقط.</div>';
+    return;
+  }
+  el.innerHTML = projs.map((p) => {
+    const bp = p.blueprint || {};
+    const verified = Boolean(p.youtube_verification?.verified);
+    return `
+      <div class="ledger-item">
+        <div class="ep-top">
+          <strong>${escapeHtml(bp.channel_name_and_handle?.name_ar || p.channel_id)} (${escapeHtml(bp.channel_name_and_handle?.handle || '')})</strong>
+          <span class="chip ${verified ? 'emerald' : 'amber'}">${escapeHtml(p.activation_status)}</span>
+        </div>
+        <div class="char-desc">النمط: ${escapeHtml(p.recommended_production_mode)} • GPU مطلوب: ${p.requires_gpu ? 'نعم' : 'لا ($0)'} • موافقة المؤسس: ${p.founder_approved_autonomous_publish ? 'معتمدة' : 'بانتظار الموافقة'}</div>
+        <div class="char-desc">${escapeHtml(bp.description_ar || p.founder_idea_ar)}</div>
+        <div class="ep-actions">
+          ${verified && !p.founder_approved_autonomous_publish ? `<button class="btn-primary small" data-cf-approve="${escapeHtml(p.id)}" type="button">موافقة المؤسس على النشر المستقبلي</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 async function refresh() {
   const cid = encodeURIComponent(state.channelId);
-  const [chData, aiData, opsData, memData, resData] = await Promise.all([
+  const [chData, aiData, opsData, memData, resData, rmData, cfData] = await Promise.all([
     api(`/api/channels?channel_id=${cid}`),
     api(`/api/audience-intelligence?channel_id=${cid}`).catch(() => null),
     api(`/api/company-ops?channel_id=${cid}`).catch(() => null),
     api(`/api/memory?channel_id=${cid}`).catch(() => null),
     api('/api/resources').catch(() => null),
+    api('/api/resource-manager').catch(() => null),
+    api('/api/channel-factory').catch(() => null),
   ]);
   state.companyOps = opsData;
   state.memoryData = memData;
@@ -559,6 +615,8 @@ async function refresh() {
   renderAudienceIntel(aiData);
   renderResources(resData);
   renderCompanyOpsAndMemory(opsData, memData);
+  renderManagedResources(rmData);
+  renderOnboardingProjects(cfData);
 }
 
 async function withBusy(btn, label, fn) {
@@ -615,6 +673,86 @@ document.addEventListener('click', (e) => {
     sendTarekMessage(cmdBtn.getAttribute('data-tarek-cmd'));
     return;
   }
+  if (e.target.closest('[data-open-channel-factory]')) {
+    $('channelFactoryModal')?.showModal();
+    return;
+  }
+  const testResId = e.target.getAttribute('data-res-test');
+  if (testResId) {
+    withBusy(e.target, 'جاري اختبار اتصال المورد عبر السيرفر...', async () => {
+      const r = await api('/api/resource-manager', { method: 'POST', body: JSON.stringify({ action: 'test', resource_id: testResId }) });
+      showToast(`نتيجة الاختبار: ${r.test_result?.health_status} — ${r.test_result?.detail_ar || ''}`);
+    });
+    return;
+  }
+  const toggleResId = e.target.getAttribute('data-res-toggle');
+  if (toggleResId) {
+    const cur = e.target.getAttribute('data-res-enabled') === '1';
+    withBusy(e.target, 'جاري تحديث حالة المورد...', async () => {
+      await api('/api/resource-manager', { method: 'POST', body: JSON.stringify({ action: 'toggle', resource_id: toggleResId, enabled: !cur }) });
+      showToast(cur ? 'تم تعطيل المورد.' : 'تم تفعيل المورد.');
+    });
+    return;
+  }
+  const approveProjId = e.target.getAttribute('data-cf-approve');
+  if (approveProjId) {
+    withBusy(e.target, 'جاري تسجيل موافقة المؤسس...', async () => {
+      const r = await api('/api/channel-factory', { method: 'POST', body: JSON.stringify({ action: 'approve_autonomous_publishing', project_id: approveProjId, founder_confirmed: true }) });
+      showToast(r.note_ar || 'تم تسجيل موافقة المؤسس.');
+    });
+    return;
+  }
+});
+
+// Phase 3 Channel Factory & Resource Manager Modals
+$('btnAddChannel')?.addEventListener('click', () => $('channelFactoryModal')?.showModal());
+$('btnCloseChannelModal')?.addEventListener('click', () => $('channelFactoryModal')?.close());
+$('btnCancelChannelModal')?.addEventListener('click', () => $('channelFactoryModal')?.close());
+$('channelFactoryForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('btnSubmitChannelFactory');
+  await withBusy(btn, 'الـ 15 موظفاً يجهّزون مخطط القناة الكامل (12 عنصر)...', async () => {
+    const res = await api('/api/channel-factory', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: $('cfMode')?.value || 'create_new_channel_project',
+        idea_ar: $('cfIdea')?.value.trim() || '',
+        youtube_url: $('cfYoutubeUrl')?.value.trim() || '',
+      }),
+    });
+    $('channelFactoryModal')?.close();
+    e.target.reset();
+    switchTab('channels');
+    showToast(`تم إنشاء مشروع القناة (${res.project?.id}) — غير مفعّلة حتى التحقق واعتماد المرحلة 4.`);
+  });
+});
+
+$('btnAddResource')?.addEventListener('click', () => $('resourceModal')?.showModal());
+$('btnCloseResModal')?.addEventListener('click', () => $('resourceModal')?.close());
+$('btnCancelResModal')?.addEventListener('click', () => $('resourceModal')?.close());
+$('resourceForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $('btnSubmitResource');
+  await withBusy(btn, 'جاري تشفير وحفظ المورد على السيرفر (AES-256-GCM)...', async () => {
+    const rawChannels = String($('resChannels')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const secretVal = $('resSecret')?.value || '';
+    const res = await api('/api/resource-manager', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'add',
+        provider: $('resProvider')?.value || 'gemini',
+        label_ar: $('resLabel')?.value.trim() || '',
+        account_project_scope: $('resScope')?.value.trim() || 'default_project',
+        assignment_mode: $('resMode')?.value || 'shared',
+        assigned_channels: rawChannels,
+        credentials: secretVal ? { api_key: secretVal } : {},
+      }),
+    });
+    if ($('resSecret')) $('resSecret').value = '';
+    $('resourceModal')?.close();
+    e.target.reset();
+    showToast(`تم تشفير وحفظ المورد (${res.resource?.id}) بنجاح بدون إعادة نشر.`);
+  });
 });
 
 $('btnNotifications')?.addEventListener('click', () => {

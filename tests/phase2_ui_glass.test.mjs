@@ -19,13 +19,14 @@ test('Phase 2 Creative Glass UI: preserves RTL, 4-tab simple navigation, and zer
   assert.ok(css.includes('prefers-reduced-motion'));
 });
 
-test('Phase 2 Creative Glass UI: connects to all live backend APIs and keeps future multi-channel disabled', () => {
-  for (const endpoint of ['/api/channels', '/api/audience-intelligence', '/api/company-ops', '/api/memory', '/api/resources', '/api/meeting', '/api/episodes', '/api/telegram']) {
+test('Phase 2 & 3 Creative Glass UI: connects to all live backend APIs and never stores secrets in browser', () => {
+  for (const endpoint of ['/api/channels', '/api/audience-intelligence', '/api/company-ops', '/api/memory', '/api/resources', '/api/meeting', '/api/episodes', '/api/telegram', '/api/resource-manager', '/api/channel-factory']) {
     assert.ok(js.includes(endpoint), `Frontend must wire live endpoint ${endpoint}`);
   }
-  // Future New Channel button stays strictly disabled until Phase 3 backend
-  assert.ok(html.includes('id="btnAddChannel"') && html.includes('disabled aria-disabled="true"'));
-  assert.ok(js.includes('class="new-channel-card" type="button" disabled aria-disabled="true"'));
+  // Phase 3 Channel Factory & Resource Manager modals exist and credential input is masked password
+  assert.ok(html.includes('id="channelFactoryModal"') && html.includes('id="resourceModal"'));
+  assert.ok(html.includes('id="resSecret"') && html.includes('type="password"'));
+  assert.ok(!js.includes('localStorage.setItem(\'api_key') && !js.includes('localStorage.setItem("api_key'));
   // Never fabricate mock stats like 128.6M or 2.34M
   assert.ok(!html.includes('128.6M') && !html.includes('2.34M') && !js.includes('128.6M'));
 });

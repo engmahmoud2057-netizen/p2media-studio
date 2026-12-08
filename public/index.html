@@ -254,14 +254,18 @@
           <article class="glass-card">
             <div class="section-head">
               <div>
-                <h2 class="section-title">استوديو القنوات</h2>
-                <p class="section-sub">القناة الحالية محمية بالكامل • التوسع متعدد القنوات مقفول حتى المرحلة 3</p>
+                <h2 class="section-title">استوديو القنوات ومصنع القنوات</h2>
+                <p class="section-sub">قناة زوزو محمية بالكامل • القنوات الجديدة تبقى غير مفعّلة حتى التحقق واعتماد مُحوّل الإنتاج</p>
               </div>
-              <button id="btnAddChannel" class="btn-glass disabled-future" type="button" disabled aria-disabled="true" title="معطل حتى تفعيل MULTI_CHANNEL_FACTORY في المرحلة 3">
-                + قناة جديدة (المرحلة 3)
+              <button id="btnAddChannel" class="btn-primary small" type="button">
+                + قناة جديدة
               </button>
             </div>
             <div id="channelsFullGrid" class="channel-cards-grid"></div>
+            <details class="glass-disclosure" open>
+              <summary>مشاريع القنوات الجديدة وربط يوتيوب (<span id="onboardingCount">0</span>)</summary>
+              <div id="onboardingProjectsList" class="disclosure-body"></div>
+            </details>
           </article>
 
           <!-- Official Audience Intelligence & CTR (YouTube Reporting API v1) -->
@@ -430,14 +434,18 @@
           <article class="glass-card">
             <div class="section-head">
               <div>
-                <h2 class="section-title">الموارد والاتصالات</h2>
-                <p class="section-sub">حالة الباقات المجانية الحية (<bdi dir="ltr">$0.00</bdi>)</p>
+                <h2 class="section-title">الموارد والاتصالات (مدير الموارد الموحد)</h2>
+                <p class="section-sub">تشفير AES-256-GCM على السيرفر • بدون إعادة نشر • حماية حصة زوزو (<bdi dir="ltr">$0.00</bdi>)</p>
               </div>
               <span class="chip emerald"><bdi dir="ltr">$0.00</bdi> / شهر</span>
             </div>
             <div id="resourcesDetailList" class="provider-list"></div>
-            <button class="btn-dashed-full" type="button" disabled aria-disabled="true" title="إدارة الموارد المتقدمة مقفولة حتى المرحلة 4 (CENTRALIZED_RESOURCE_MANAGER)">
-              + إضافة مورد (متاح عند تفعيل المرحلة 4)
+            <details class="glass-disclosure" open>
+              <summary>المفاتيح والموارد المضافة ديناميكياً (<span id="managedResCount">0</span>)</summary>
+              <div id="managedResourcesList" class="disclosure-body"></div>
+            </details>
+            <button id="btnAddResource" class="btn-primary" type="button">
+              + إضافة مورد أو مفتاح مصرح به
             </button>
           </article>
 
@@ -513,10 +521,9 @@
               <summary>عرض حالة أقفال الحماية (Feature Flags)</summary>
               <div class="disclosure-body flags-list">
                 <div class="flag-row"><span>حماية قناة Zozo &amp; Crew والأصوات الـ 4</span><span class="chip emerald">مفعّل</span></div>
-                <div class="flag-row"><span>قفل الميزانية الصفرية ($0.00 Fail-Closed)</span><span class="chip emerald">مفعّل</span></div>
-                <div class="flag-row"><span>MULTI_CHANNEL_FACTORY</span><span class="chip muted-chip">OFF (المرحلة 3)</span></div>
-                <div class="flag-row"><span>MULTI_PRODUCTION_MODES</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
-                <div class="flag-row"><span>CENTRALIZED_RESOURCE_MANAGER</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
+                <div class="flag-row"><span>قفل الميزانية الصفرية (<bdi dir="ltr">$0.00</bdi> Fail-Closed)</span><span class="chip emerald">مفعّل</span></div>
+                <div class="flag-row"><span>CHANNEL_FACTORY &amp; RESOURCE_MANAGER</span><span class="chip emerald">جاهز (المرحلة 3)</span></div>
+                <div class="flag-row"><span>MULTI_PRODUCTION_MODES (تشغيل القنوات الجديدة)</span><span class="chip muted-chip">OFF (المرحلة 4)</span></div>
               </div>
             </details>
           </article>
@@ -524,6 +531,107 @@
       </div>
     </section>
   </div>
+
+  <!-- Phase 3 Channel Factory Modal (Glassmorphism) -->
+  <dialog id="channelFactoryModal" class="glass-modal">
+    <form id="channelFactoryForm" class="glass-modal-box">
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">مصنع القنوات (Channel Factory)</h3>
+          <p class="section-sub">اكتب فكرتك فقط — الـ 15 موظفاً يجهزون الخطة الكاملة بدون تفعيل النشر قبل التحقق وموافقتك</p>
+        </div>
+        <button id="btnCloseChannelModal" class="icon-glass-btn" type="button" aria-label="إغلاق">✕</button>
+      </div>
+
+      <label class="field-group">
+        <span>نوع الإعداد</span>
+        <select id="cfMode" name="onboarding_mode">
+          <option value="create_new_channel_project">إنشاء مشروع قناة جديدة (من الفكرة فقط)</option>
+          <option value="connect_existing_youtube">ربط قناة يوتيوب قائمة</option>
+        </select>
+      </label>
+
+      <label class="field-group">
+        <span>فكرة القناة</span>
+        <textarea id="cfIdea" name="idea_ar" rows="3" required placeholder="مثلاً: قناة عالم السيارات بالمصري بأسلوب Stock Footage + تعليق صوتي مشوّق..."></textarea>
+      </label>
+
+      <label class="field-group">
+        <span>رابط قناة يوتيوب (اختياري للجديدة / إلزامي للقائمة)</span>
+        <input id="cfYoutubeUrl" name="youtube_url" type="url" placeholder="https://www.youtube.com/@YourChannel" />
+      </label>
+
+      <div class="modal-note">
+        الإنشاء الرسمي على يوتيوب يتم عبر حسابك الرسمي (<a href="https://www.youtube.com/create_channel" target="_blank" rel="noopener">youtube.com/create_channel</a>) وتفويض Google OAuth الرسمي.
+      </div>
+
+      <div class="modal-actions">
+        <button id="btnCancelChannelModal" class="btn-glass" type="button">إلغاء</button>
+        <button id="btnSubmitChannelFactory" class="btn-primary" type="submit">توليد مخطط القناة (12 عنصر)</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Phase 3 Universal Resource Manager Modal (Server-Side Encrypted) -->
+  <dialog id="resourceModal" class="glass-modal">
+    <form id="resourceForm" class="glass-modal-box">
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">إضافة مورد مصرح به</h3>
+          <p class="section-sub">المفاتيح تُشفّر فوراً بـ AES-256-GCM على السيرفر ولا تُخزّن في المتصفح أبداً</p>
+        </div>
+        <button id="btnCloseResModal" class="icon-glass-btn" type="button" aria-label="إغلاق">✕</button>
+      </div>
+
+      <label class="field-group">
+        <span>المزود (Provider)</span>
+        <select id="resProvider" name="provider" required>
+          <option value="gemini">Google Gemini API</option>
+          <option value="groq">Groq Cloud API</option>
+          <option value="huggingface">Hugging Face ZeroGPU</option>
+          <option value="pexels">Pexels Stock Media (بدون GPU)</option>
+          <option value="pixabay">Pixabay Stock Media (بدون GPU)</option>
+          <option value="modal">Modal Cloud GPU (Spend Limit = $0)</option>
+          <option value="youtube_oauth">YouTube Official OAuth</option>
+          <option value="cloudflare">Cloudflare Services</option>
+        </select>
+      </label>
+
+      <label class="field-group">
+        <span>اسم تعريفي للمورد</span>
+        <input id="resLabel" name="label_ar" type="text" required placeholder="مثلاً: Pexels لقناة السيارات" />
+      </label>
+
+      <div class="two-col-fields">
+        <label class="field-group">
+          <span>نطاق الحساب / المشروع (Quota Scope)</span>
+          <input id="resScope" name="account_project_scope" type="text" value="default_project" required />
+        </label>
+        <label class="field-group">
+          <span>نمط التخصيص</span>
+          <select id="resMode" name="assignment_mode">
+            <option value="shared">مشترك (Shared)</option>
+            <option value="dedicated">مخصص لقناة واحدة (Dedicated)</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="field-group">
+        <span>القنوات المخصصة (اختياري، مفصولة بفاصلة)</span>
+        <input id="resChannels" name="assigned_channels" type="text" placeholder="مثلاً: cars_world" />
+      </label>
+
+      <label class="field-group">
+        <span>المفتاح السري / Token (يُرسل مشفراً عبر HTTPS فقط)</span>
+        <input id="resSecret" name="api_key" type="password" autocomplete="off" placeholder="ألصق المفتاح المصرح به هنا..." />
+      </label>
+
+      <div class="modal-actions">
+        <button id="btnCancelResModal" class="btn-glass" type="button">إلغاء</button>
+        <button id="btnSubmitResource" class="btn-primary" type="submit">تشفير وحفظ المورد</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- Mobile Floating Glass 4-Tab Bottom Navigation Dock (Exact Screenshot Style) -->
   <nav class="mobile-dock" role="tablist" aria-label="شريط التنقل السفلي">
