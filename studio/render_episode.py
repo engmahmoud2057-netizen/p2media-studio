@@ -123,14 +123,18 @@ def fetch_episode_from_cloud(channel_id: str, fmt: str, episode_id: str = "") ->
     url = f"{base}/api/episodes?channel_id={urllib.parse.quote(channel_id)}&format={urllib.parse.quote(fmt)}&next_for_studio=true"
     if episode_id:
         url += f"&episode_id={urllib.parse.quote(episode_id)}"
-    try:
-        req = urllib.request.Request(url, headers=hdrs, method="GET")
-        with urllib.request.urlopen(req, timeout=95) as r:
-            d = json.loads(r.read().decode("utf-8"))
-        return d.get("episode")
-    except Exception as e:
-        print(f"[WARN] Could not fetch episode from CreatorOS cloud ({base}): {e}")
-        return None
+    for attempt in (1, 2):
+        try:
+            req = urllib.request.Request(url, headers=hdrs, method="GET")
+            with urllib.request.urlopen(req, timeout=95 if attempt == 1 else 115) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            ep = d.get("episode")
+            if ep:
+                return ep
+            print(f"[WARN] Cloud returned empty episode on attempt {attempt}")
+        except Exception as e:
+            print(f"[WARN] Could not fetch episode from CreatorOS cloud ({base}) attempt {attempt}: {e}")
+    return None
 
 
 def fallback_zozo_episode(dialect: str = "egyptian") -> dict[str, Any]:
@@ -2386,6 +2390,26 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     }
 
 
+def _send_telegram_alert(text: str) -> bool:
+    """Send an immediate operational alert to the Founder on Telegram (never fails silently on missing helper)."""
+    tg_tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    tg_cid = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_FOUNDER_CHAT_ID") or "").strip()
+    if not tg_tok or not tg_cid:
+        return False
+    try:
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{tg_tok}/sendMessage",
+            data=json.dumps({"chat_id": tg_cid, "text": text[:3900]}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return 200 <= resp.status < 300
+    except Exception as err:
+        print(f"[WARN] Telegram alert send failed: {err}")
+        return False
+
+
 def main() -> int:
     channel_id = os.environ.get("CREATOR_CHANNEL_ID", "zozo_crew").strip()
     fmt = os.environ.get("EPISODE_FORMAT", "short").strip()
@@ -2399,16 +2423,9 @@ def main() -> int:
         allow_local = os.environ.get("ALLOW_LOCAL_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
         if publish_yt or not allow_local:
             print("[FAIL-CLOSED] Cloud episode fetch returned None — refusing to render/publish hardcoded fallback_zozo_episode!")
-            try:
-                tg_tok = os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN", "").strip()
-                tg_cid = os.environ.get("CREATOR_TELEGRAM_CHAT_ID", "").strip()
-                if tg_tok and tg_cid:
-                    _tg_api(tg_tok, "sendMessage", {
-                        "chat_id": tg_cid,
-                        "text": "⚠️ تعذّر سحب الحلقة الحية من Cloudflare D1 — تم إيقاف النشر تلقائياً (ممنوع نشر أي سكريبت احتياطي ثابت). سيتم المحاولة في الموعد التالي أو عبر /render.",
-                    })
-            except Exception:
-                pass
+            _send_telegram_alert(
+                f"⚠️ تعذّر سحب أو توليد الحلقة الحية لقناة ({channel_id}) من Cloudflare D1 — تم إيقاف النشر تلقائياً (ممنوع نشر أي سكريبت احتياطي ثابت). سيتم المحاولة في الموعد التالي أو عبر /render."
+            )
             return 1
         episode = fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
@@ -2433,6 +2450,9 @@ def main() -> int:
             provider=qerr.provider,
             reason=qerr.reason,
         )
+        _send_telegram_alert(
+            f"⏸️ توقف رندر الحلقة {ep_id_str} مؤقتاً عند المشهد {qerr.scene_idx + 1} بسبب كوتا ({qerr.provider}) — تم حفظ التقدم ({len(comp)} مشهد جاهز) وسيتم الاستكمال تلقائياً فور تجديد الكوتا."
+        )
         print("[PRODUCTION PAUSED — QUOTA EXHAUSTED]", json.dumps({
             "status": "PAUSED_QUOTA_SAVED_FOR_RESUME",
             "episode_id": ep_id_str,
@@ -2452,6 +2472,9 @@ def main() -> int:
             "RETRY_PENDING",
             {"failed_at_scene_index": serr.scene_idx, "reason": serr.reason},
             error_msg=serr.reason,
+        )
+        _send_telegram_alert(
+            f"⚠️ توقف رندر الحلقة {ep_id_str} عند المشهد {serr.scene_idx + 1} بسبب تعذّر توليد المشهد المتحرك ({serr.reason[:180]}) — محفوظة كـ RETRY_PENDING بدون نشر أي مشهد ثابت."
         )
         print("[PRODUCTION HALTED — DYNAMIC SCENE REQUIRED]", json.dumps({
             "status": "HALTED_SCENE_GENERATION_FAILED",

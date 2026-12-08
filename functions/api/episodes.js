@@ -622,7 +622,7 @@ ${scriptLines}
   };
 }
 
-export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0 } = {}) {
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -899,7 +899,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: tokenPlan.budgets.writer_AGT04, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: tokenPlan.budgets.writer_AGT04, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS, fastInteractive: Boolean(fastOnDemand) });
     const parsed = extractJsonSafe(g?.text);
     const maxAllowedScenes = chosenFormat === 'long' ? 16 : 8;
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= maxAllowedScenes) {
@@ -1666,7 +1666,15 @@ export async function onRequest({ request, env }) {
           channelId,
           format: url.searchParams.get('format') || '',
           meetingId: mtgId,
+          fastOnDemand: true,
         });
+        if (String(fresh?.publish_status || '') === 'quota_wait_retry') {
+          return jsonResponse(503, {
+            detail: 'QUOTA_WAIT_RETRY: all LLM providers exhausted during on-demand script generation',
+            episode: null,
+            quota_wait_episode_id: fresh?.id || null,
+          });
+        }
         return jsonResponse(200, { episode: fresh, generated_on_demand: true, autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY' });
       }
       return jsonResponse(200, {

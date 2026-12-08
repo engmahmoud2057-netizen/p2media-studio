@@ -354,7 +354,36 @@ export async function onRequestPost({ request, env }) {
       meetingSlot: String(body.slot || '09:00_morning_briefing'),
       notifyTelegram: true,
     });
-    return jsonResponse(200, { status: 'daily_briefing_sent', meeting: mtg });
+    // Autonomous Pre-Queuing: after Morning Council finishes, employees immediately write & queue
+    // today's 2 Shorts (primary + secondary) in D1 so 4:00 PM & 7:00 PM studio runs never timeout!
+    const prequeued = [];
+    if (env?.DB && body.prequeue_episodes !== false) {
+      try {
+        const today = cairoNow().date;
+        const existingReady = await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM creator_episodes
+           WHERE channel_id = ? AND created_at >= ?
+             AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'paused_quota_resume_pending')`
+        ).bind(channelId, `${today}T00:00:00`).first().catch(() => ({ cnt: 0 }));
+        const needCount = Math.max(0, 2 - Number(existingReady?.cnt || 0));
+        const slots = needCount >= 2 ? ['primary', 'secondary'] : (needCount === 1 ? ['secondary'] : []);
+        for (const slot of slots) {
+          try {
+            const ep = await generateEpisodeWithAgents(env, {
+              channelId,
+              format: 'short',
+              slot,
+              meetingId: mtg?.id || '',
+              fastOnDemand: true,
+            });
+            prequeued.push({ id: ep?.id, slot, publish_status: ep?.publish_status, title_ar: ep?.title_ar });
+          } catch (qErr) {
+            prequeued.push({ slot, error: String(qErr?.message || qErr) });
+          }
+        }
+      } catch (_) {}
+    }
+    return jsonResponse(200, { status: 'daily_briefing_sent', meeting: mtg, prequeued_episodes: prequeued });
   }
 
   if (body.action === 'evening_founder_report') {
