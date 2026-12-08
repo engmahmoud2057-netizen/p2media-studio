@@ -1562,23 +1562,46 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
         actual_total = round(acc, 2)
         v_join = ";".join(xf_parts) + ";"
 
+    # Shorts Mobile Cover Trick (0.12s = 4 frames @ 30fps on Frame 0):
+    # YouTube Shorts mobile feed grabs Frame 0 automatically -> puts our Viral 9:16 Cover directly on mobile Shorts!
+    src_cover_9x16 = work / "viral_cover_9x16.jpg"
+    use_cover_intro = bool(is_vertical and src_cover_9x16.exists())
+    cover_dur_sec = 0.12 if use_cover_intro else 0.0
+    actual_total_out = round(actual_total + cover_dur_sec, 2)
+
     vo_total = round(probe_duration(full_vo), 2)
-    final_dur = round(max(actual_total, vo_total), 2)
-    fc_join = (
-        v_join
-        + f"[{n_clips}:a]aresample=48000,aformat=channel_layouts=stereo,highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
-        + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={final_dur},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
-    )
+    final_dur = round(max(actual_total_out, vo_total + cover_dur_sec), 2)
+    audio_delay_filter = f"adelay={int(round(cover_dur_sec * 1000))}|{int(round(cover_dur_sec * 1000))}," if use_cover_intro else ""
+
     ff_inputs: list[str] = []
     for c in clips:
         ff_inputs += ["-i", str(c)]
     ff_inputs += ["-i", str(full_vo)]
+    if use_cover_intro:
+        ff_inputs += ["-loop", "1", "-t", f"{cover_dur_sec:.2f}", "-framerate", "30", "-i", str(src_cover_9x16)]
+        cover_idx = n_clips + 1
+        v_stage = (
+            v_join
+            + f"[{cover_idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p[vcover];"
+            + "[vcover][vfinal]concat=n=2:v=1:a=0,format=yuv420p[vout_final];"
+        )
+        v_map = "[vout_final]"
+    else:
+        v_stage = v_join
+        v_map = "[vfinal]"
+
+    fc_join = (
+        v_stage
+        + f"[{n_clips}:a]aresample=48000,aformat=channel_layouts=stereo,{audio_delay_filter}highpass=f=85,equalizer=f=2800:width_type=o:width=1.2:g=2.2,"
+        + f"acompressor=threshold=-18dB:ratio=2.8:attack=10:release=140,apad=whole_dur={final_dur},loudnorm=I=-14:TP=-1.5:LRA=11[afinal]"
+    )
     run_cmd([
         "ffmpeg", "-y", *ff_inputs,
-        "-filter_complex", fc_join, "-map", "[vfinal]", "-map", "[afinal]", "-t", str(actual_total),
+        "-filter_complex", fc_join, "-map", v_map, "-map", "[afinal]", "-t", str(actual_total_out),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-maxrate", "3400k", "-bufsize", "6800k", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(final_mp4),
     ])
+    actual_total = actual_total_out
     # Clear any prior paused_job.json once all scenes completed cleanly!
     paused_file = ep_checkpoint_dir / "paused_job.json"
     if paused_file.exists():
@@ -1586,7 +1609,6 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
     # Export both Viral Covers alongside final MP4 for Telegram delivery, TikTok cover, & archive!
     out_cover_9x16 = OUT_DIR / f"{final_mp4.stem}_viral_cover_9x16.jpg"
     out_thumb_16x9 = OUT_DIR / f"{final_mp4.stem}_viral_thumb_16x9.jpg"
-    src_cover_9x16 = work / "viral_cover_9x16.jpg"
     if src_cover_9x16.exists():
         shutil.copy2(src_cover_9x16, out_cover_9x16)
     if thumb_path.exists():
@@ -1608,6 +1630,7 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
             "badge_ar": thumb_badge,
             "cover_9x16_path": str(out_cover_9x16) if out_cover_9x16.exists() else "",
             "thumb_16x9_path": str(out_thumb_16x9) if out_thumb_16x9.exists() else "",
+            "mobile_frame0_cover_sec": cover_dur_sec,
         },
     }
     return final_mp4, thumb_path, actual_total, video_ids, render_meta
