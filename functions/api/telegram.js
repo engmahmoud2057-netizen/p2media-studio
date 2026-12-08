@@ -15,6 +15,7 @@ import {
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { evaluateAndSharpenComedy, generateEpisodeWithAgents, runAutonomousCtrSweep } from './episodes.js';
 import { probeLiveCapabilities } from './resources.js';
+import { syncLiveYouTubeChannelStats } from './channels.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -173,15 +174,21 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = 'thumbnail_brief_none';
       actionSummary = 'لسه مفيش حلقات متولّدة — أول ما نجهز شورت جديد آدم (AGT-08) ويارا (AGT-05) هيطلعولك غلاف 9:16 + 16:9 ويبعتوهولك هنا فوراً!';
     }
-  } else if (/^\/status\b|ايه الاخبار|إيه الأخبار|حالة الاستوديو|تقرير|وضع القناة|اخر الحلقات|آخر الحلقات/.test(lower)) {
-    const [latestM, eps4] = await Promise.all([
+  } else if (/^\/status\b|ايه الاخبار|إيه الأخبار|حالة الاستوديو|تقرير|وضع القناة|اخر الحلقات|آخر الحلقات|احصائيات|إحصائيات|مشتركين|مشاهدات/.test(lower)) {
+    const ytSync = await syncLiveYouTubeChannelStats(env, channelId).catch(() => ({ synced: false }));
+    const [freshCh, latestM, eps4] = await Promise.all([
+      db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => ch),
       db.prepare('SELECT id, meeting_date, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
-      db.prepare('SELECT id, title_ar, ypp_score, publish_status FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3').bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare('SELECT id, title_ar, ypp_score, publish_status, youtube_video_id, views_count FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3').bind(channelId).all().catch(() => ({ results: [] })),
     ]);
+    const liveCh = freshCh || ch;
     const decM = latestM ? (() => { try { return JSON.parse(latestM.decision_json || '{}'); } catch { return {}; } })() : {};
-    const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}, YPP ${e.ypp_score}/100)`).join('\n') || 'لسه مفيش حلقات جديدة.';
-    executedAction = `status_report:${latestM?.id || 'none'}`;
-    actionSummary = `تقرير الحالة الحي (خطة 2 Shorts/يوم × 5 مشاهد — 6م و9م بتوقيت القاهرة):\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
+    const epLines = (eps4.results || []).map((e) => `• ${e.id}: «${e.title_ar}» (${e.publish_status}${e.youtube_video_id ? ` | https://youtube.com/shorts/${e.youtube_video_id} | ${e.views_count || 0} مشاهدة` : ''})`).join('\n') || 'لسه مفيش حلقات جديدة.';
+    executedAction = `status_report:${ytSync.synced ? 'yt_live_synced' : 'd1_cached'}:${latestM?.id || 'none'}`;
+    const statsLine = ytSync.synced
+      ? `📊 إحصائيات يوتيوب الحية الآن (${ytSync.synced_at_cairo}): ${ytSync.subscribers} مشترك | ${ytSync.total_views} إجمالي مشاهدات | ${ytSync.video_count} فيديو منشور (ملاحظة: نسب الـ CTR والاحتفاظ تحتاج صلاحية YouTube Analytics).`
+      : `📊 أرقام D1 المخزنة (آخر تحديث ${liveCh.updated_at}): ${liveCh.subscribers} مشترك | ${liveCh.views_28d} مشاهدة.`;
+    actionSummary = `${statsLine}\n- آخر اجتماع (${latestM?.meeting_date || 'اليوم'}): الشورت 1 «${decM.today_primary_slot?.topic_ar || 'جاري التجهيز'}» | الشورت 2 «${decM.today_secondary_slot?.topic_ar || 'جاري التجهيز'}».\n- أحدث الحلقات:\n${epLines}`;
   } else if (TELEGRAM_TREND_QUERY_REGEX.test(lower)) {
     const radar = await fetchLiveArabicTrends();
     executedAction = `trend_radar_live:${radar.count}`;

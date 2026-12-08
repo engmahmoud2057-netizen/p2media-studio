@@ -17,6 +17,99 @@ function hydrateChannel(row) {
   return ch;
 }
 
+export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') {
+  const db = env?.DB;
+  const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
+  const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
+  const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+  if (!db || !cid || !csec || !rtok) {
+    return { ok: false, synced: false, reason: 'youtube_oauth_not_configured' };
+  }
+  try {
+    const tokResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(10000),
+      body: new URLSearchParams({
+        client_id: cid,
+        client_secret: csec,
+        refresh_token: rtok,
+        grant_type: 'refresh_token',
+      }).toString(),
+    });
+    if (!tokResp.ok) {
+      return { ok: false, synced: false, reason: `oauth_http_${tokResp.status}` };
+    }
+    const tokJson = await tokResp.json();
+    const accessToken = String(tokJson?.access_token || '').trim();
+    if (!accessToken) return { ok: false, synced: false, reason: 'missing_access_token' };
+
+    const chResp = await fetch('https://www.googleapis.com/youtube/v3/channels?part=statistics,snippet&mine=true', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!chResp.ok) {
+      return { ok: false, synced: false, reason: `youtube_channels_http_${chResp.status}` };
+    }
+    const chJson = await chResp.json();
+    const item = (chJson?.items || [])[0];
+    if (!item?.statistics) {
+      return { ok: false, synced: false, reason: 'no_youtube_channel_found' };
+    }
+    const liveSubs = Number(item.statistics.subscriberCount || 0);
+    const liveTotalViews = Number(item.statistics.viewCount || 0);
+    const liveVideoCount = Number(item.statistics.videoCount || 0);
+    const now = cairoNow().iso;
+
+    await db.prepare(
+      `UPDATE creator_channels
+       SET subscribers = ?, views_28d = ?, youtube_channel_id = COALESCE(NULLIF(?, ''), youtube_channel_id), updated_at = ?
+       WHERE id = ?`
+    ).bind(liveSubs, liveTotalViews, String(item.id || ''), now, channelId).run();
+
+    // Also sync live per-video views_count for recently published episodes!
+    const pubEps = (await db.prepare(
+      `SELECT id, youtube_video_id FROM creator_episodes
+       WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
+       ORDER BY created_at DESC LIMIT 10`
+    ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
+
+    let videosSynced = 0;
+    if (pubEps.length) {
+      const vidIds = pubEps.map((e) => e.youtube_video_id).filter(Boolean);
+      const vResp = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(vidIds.join(','))}`,
+        { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) },
+      );
+      if (vResp.ok) {
+        const vJson = await vResp.json();
+        for (const v of (vJson?.items || [])) {
+          const vc = Number(v?.statistics?.viewCount || 0);
+          await db.prepare('UPDATE creator_episodes SET views_count = ?, updated_at = ? WHERE youtube_video_id = ?')
+            .bind(vc, now, String(v.id)).run().catch(() => {});
+          videosSynced += 1;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      synced: true,
+      source: 'youtube_data_api_v3_live',
+      synced_at_cairo: now,
+      youtube_channel_id: item.id,
+      channel_title: item.snippet?.title || '',
+      subscribers: liveSubs,
+      total_views: liveTotalViews,
+      video_count: liveVideoCount,
+      videos_synced: videosSynced,
+      analytics_note: 'CTR% and Retention% require yt-analytics.readonly scope (not yet added).',
+    };
+  } catch (err) {
+    return { ok: false, synced: false, reason: String(err).slice(0, 140) };
+  }
+}
+
 export async function onRequest({ request, env }) {
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   const db = env?.DB;
@@ -137,6 +230,16 @@ export async function onRequest({ request, env }) {
     await db.prepare('UPDATE creator_channels SET auto_pilot_enabled = ?, updated_at = ? WHERE id = ?')
       .bind(enabled, now, chId).run();
     return jsonResponse(200, { status: 'autopilot_updated', channel_id: chId, auto_pilot_enabled: Boolean(enabled) });
+  }
+
+  if (body.action === 'sync_youtube_stats') {
+    const chId = String(body.channel_id || 'zozo_crew');
+    const syncRes = await syncLiveYouTubeChannelStats(env, chId);
+    const updated = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(chId).first().catch(() => null);
+    return jsonResponse(syncRes.ok ? 200 : 502, {
+      ...syncRes,
+      channel: updated ? hydrateChannel(updated) : null,
+    });
   }
 
   if (body.action === 'update_stats') {

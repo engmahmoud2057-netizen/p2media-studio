@@ -14,6 +14,7 @@ import {
   uid,
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
+import { syncLiveYouTubeChannelStats } from './channels.js';
 
 export const SHORTS_ONLY_POLICY = Object.freeze({
   strategy_mode: 'shorts_only_2_per_day',
@@ -79,6 +80,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
+  // Refresh real-time YouTube Data API v3 subscriber/view stats before convening council!
+  await syncLiveYouTubeChannelStats(env, channelId).catch(() => {});
 
   const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
   if (!chRow) throw new Error(`Channel ${channelId} not found`);
