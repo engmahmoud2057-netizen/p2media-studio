@@ -351,7 +351,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   1) كل فيديو قصير (22–35 ثانية) يبدأ بـ **سؤال إنساني دافئ من حياتنا اليومية بالعامية المصرية الهادئة**، ثم يقف مع معناه في ضوء **آية قرآنية موثّقة** (اذكر رقمها بدقة في \`surah_ayah_ref\` مثل \`"94:5"\` أو \`"13:28"\` أو \`"65:3"\` أو \`"2:286"\` أو \`"93:3"\` أو \`"39:53"\`).
   2) **تلاوة القرآن بصوت قارئ بشري معتمد فقط** (\`reciter_edition\`: \`"ar.alafasy"\` أو \`"ar.husary"\` أو \`"ar.minshawi"\`) — ممنوع TTS للقرآن نهائياً!
   3) **صفر موسيقى وصفر رسوم ذوات أرواح**، وممنوع الخوض في الفتاوى الخلافية.
-  4) اختاروا لكل حلقة بحرية تامة \`visual_engine\` (\`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`) و\`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
+  4) اختاروا لكل حلقة بحرية تامة \`visual_engine\` (\`"engine_b_stock_footage"\` لفيديوهات طبيعة/مساجد/بحر/سماء مرخّصة مع تايبوجرافي عربي، أو \`"engine_c_motion_board"\` للموشن جرافيك والتايبوجرافي، أو \`"engine_d_hybrid"\` للدمج الحر بين الاتنين على مستوى المشهد) و\`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
 - **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين (ممنوع التكرار):** ${recentTitles.slice(0, 420)}

@@ -91,9 +91,12 @@ class LicensedMediaCandidate:
 
 
 def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") -> list[str]:
-    """Derives clean English stock search queries for each narration segment."""
+    """Derives clean English stock search queries for each narration segment (supports automotive, reflective nature/Islamic, and general topics)."""
     txt = f"{narration_ar} {topic_hint_en}".lower()
     queries: list[str] = []
+    # Respect explicit English topic hint from AGT-15 (Malek) FIRST so employee scene choices lead!
+    if topic_hint_en.strip():
+        queries.append(topic_hint_en.strip())
     keyword_map = [
         (["محرك", "موتور", "تيربو", "v8", "v10", "v12", "engine", "turbo", "horsepower"], "sports car engine close up"),
         (["سرعة", "تسارع", "حلبة", "سباق", "track", "speed", "racing", "supercar"], "supercar racing track motion"),
@@ -101,14 +104,18 @@ def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") 
         (["فرامل", "جنوط", "إطارات", "brake", "wheel", "rim", "tire"], "sports car wheel brake caliper"),
         (["سيارة", "عربية", "سيارات", "lamborghini", "ferrari", "porsche", "car"], "modern sports car highway cinema"),
         (["تكنولوجيا", "بطارية", "كهرباء", "electric", "ev", "tech"], "electric car futuristic technology"),
+        # Calm reflective nature & Islamic architecture (for «مساحة طمأنينة» & contemplative channels — ZERO living creatures!)
+        (["مسجد", "صلاة", "قرآن", "مئذنة", "mosque", "islamic", "quran"], "mosque architecture sunset peaceful light"),
+        (["بحر", "موج", "شاطئ", "ماء", "sea", "ocean", "waves", "water"], "calm ocean waves golden sunrise peaceful"),
+        (["مطر", "شتاء", "سحاب", "غيم", "rain", "clouds", "window"], "gentle rain drops window night peaceful"),
+        (["ليل", "نجوم", "قمر", "فجر", "سماء", "night", "stars", "dawn", "sky"], "starry night sky calm clouds moonlight"),
+        (["قلق", "خوف", "قلب", "طمأنينة", "توكل", "رزق", "صبر", "فقد", "تعلق", "دعاء", "الله", "ربنا", "حياة"], "calm sunrise mountain clouds peaceful golden light"),
     ]
     for triggers, q in keyword_map:
         if any(t in txt for t in triggers):
             queries.append(q)
-    if topic_hint_en.strip():
-        queries.append(topic_hint_en.strip())
     if not queries:
-        queries.append("cinematic modern car driving night")
+        queries.append("calm sunrise sky clouds nature peaceful")
     # Deduplicate preserving order
     seen: set[str] = set()
     return [q for q in queries if not (q in seen or seen.add(q))][:3]
@@ -338,6 +345,22 @@ def select_best_licensed_clip(
             c.rank_score -= 30.0
     candidates.sort(key=lambda c: c.rank_score, reverse=True)
     return (candidates[0] if candidates else None), candidates
+
+
+def download_licensed_media_file(cand: LicensedMediaCandidate, dest_dir: Path) -> Path:
+    """Downloads a verified licensed stock video/photo strictly through assert_licensed_media_url."""
+    safe_url = assert_licensed_media_url(cand.download_url)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    ext = ".mp4" if cand.media_type == "video" else (".png" if ".png" in safe_url.lower() else ".jpg")
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", cand.asset_id)[:48] or "clip"
+    out_path = dest_dir / f"{safe_id}{ext}"
+    req = urllib.request.Request(
+        safe_url,
+        headers={"User-Agent": "P2MediaStudio/5.0 (https://p2media-studio.pages.dev; licensed-stock)"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        out_path.write_bytes(resp.read())
+    return out_path
 
 
 def build_asset_provenance_record(cand: LicensedMediaCandidate, channel_id: str, episode_id: str, scene_index: int) -> dict[str, Any]:

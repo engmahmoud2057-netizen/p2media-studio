@@ -128,6 +128,7 @@ jobs:
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
           KAGGLE_WAN22_KERNEL_SLUG: ${{ secrets.KAGGLE_WAN22_KERNEL_SLUG || 'p2media-wan22-worker' }}
           OPENSOURCE_TTS_URL: ${{ secrets.OPENSOURCE_TTS_URL }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

@@ -2134,13 +2134,18 @@ def notify_tarek_telegram(
     yt_line = f"▶️ نزل لايف على يوتيوب: {yt_res['youtube_url']}\n" if yt_res.get("youtube_url") else f"⏳ يوتيوب: {yt_res.get('status')}\n"
     vt = (render_meta or {}).get("viral_thumbnail") or {}
     ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "zozo_crew").strip()
-    if ch_id == "tamanina_space" or (render_meta or {}).get("engine") == "engine_c_motion_board":
+    if ch_id == "tamanina_space" or (render_meta or {}).get("engine") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
         ayah_cite = str((render_meta or {}).get("verified_quran_citation") or "").strip()
         reciter_ed = str((render_meta or {}).get("reciter_edition") or "ar.alafasy").strip()
+        eng_name = str((render_meta or {}).get("engine") or "engine_c_motion_board")
+        eng_ar = {
+            "engine_b_stock_footage": "فيديوهات طبيعة مرخّصة + تايبوجرافي عربي (Engine B — 0s GPU)",
+            "engine_d_hybrid": "ميكس حر: فيديوهات طبيعة مرخّصة + موشن جرافيك (Engine D Hybrid — 0s GPU)",
+        }.get(eng_name, "موشن جرافيك هادئ على CPU (Engine C — 0s GPU)")
         caption = (
             f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الحلقة الجديدة لقناة «مساحة طمأنينة» 🌙\n\n"
             f"🎬 {episode.get('title_ar')}\n"
-            f"⏱ المدة: {dur:.1f} ثانية • موشن جرافيك هادئ على CPU (0s GPU) بدون موسيقى\n"
+            f"⏱ المدة: {dur:.1f} ثانية • {eng_ar} • بدون موسيقى\n"
             f"📖 الآية الموثّقة: {ayah_cite or 'القرآن الكريم'} (تلاوة بشرية: {reciter_ed})\n"
             f"{yt_line}"
         )[:1000]
@@ -2434,15 +2439,34 @@ def _send_telegram_alert(text: str) -> bool:
 
 
 def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[int], dict[str, Any], dict[str, Any]]:
-    """CPU-Only (0s GPU, $0.00) Reflective Islamic Motion-Board / Hybrid Producer for «مساحة طمأنينة» (tamanina_space).
-    Preserves 100% employee creative freedom over motion_mode, palette, and licensed nature B-roll,
-    while strictly enforcing verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran!)."""
+    """CPU-Only (0s GPU, $0.00) Adaptive Multi-Engine Producer for «مساحة طمأنينة» (tamanina_space).
+    Supports 100% autonomous employee creative freedom per episode AND per scene across:
+      - Engine B (`engine_b_stock_footage`): Real licensed nature/mosque/sky/sea/rain clips from Pixabay, Pexels & Wikimedia Commons + HarfBuzz Arabic overlay
+      - Engine C (`engine_c_motion_board`): All 8 procedural CPU motion-graphics modes
+      - Engine D (`engine_d_hybrid`): Scene-level autonomous mix (`visual_source`: `stock_footage` | `motion_board`)
+    Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, ZERO living-creature illustrations."""
     try:
         from studio.religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
-        from studio.engine_c_motion_board import SUPPORTED_MOTION_MODES, render_motion_board_mp4
+        from studio.engine_c_motion_board import (
+            SUPPORTED_MOTION_MODES,
+            render_motion_board_mp4,
+            render_transparent_arabic_overlay_png,
+        )
+        from studio.engine_b_stock_footage import (
+            download_licensed_media_file,
+            select_best_licensed_clip,
+        )
     except ImportError:
         from religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
-        from engine_c_motion_board import SUPPORTED_MOTION_MODES, render_motion_board_mp4
+        from engine_c_motion_board import (
+            SUPPORTED_MOTION_MODES,
+            render_motion_board_mp4,
+            render_transparent_arabic_overlay_png,
+        )
+        from engine_b_stock_footage import (
+            download_licensed_media_file,
+            select_best_licensed_clip,
+        )
 
     def _norm_mode(raw_m: str) -> str:
         m = str(raw_m or "").strip()
@@ -2461,6 +2485,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
     sc = episode.get("script") or {}
     raw_scenes = sc.get("scenes") or []
+    ep_engine = str(sc.get("production_engine") or sc.get("visual_engine") or "engine_c_motion_board").strip().lower()
+    if ep_engine not in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
+        ep_engine = "engine_c_motion_board"
+    ep_stock_query = str(sc.get("stock_nature_query") or "calm sunrise over quiet sea golden light").strip()
+
     ayah_ref = str(sc.get("surah_ayah_ref") or "65:3").strip()
     reciter = str(sc.get("reciter_edition") or "ar.alafasy").strip()
     if reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
@@ -2501,30 +2530,39 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     )
     print("[RELIGIOUS GUARD TAMANINA]", json.dumps(rel_audit, ensure_ascii=False))
 
-    # 3. Build scene audio tracks (warm calm Egyptian narration + verified human Quran recitation) & Motion-Board spec
-    audio_clips: list[Path] = []
-    mb_scenes: list[dict[str, Any]] = []
-    tts_engines_used: list[str] = []
+    # 3. Build scene audio tracks + per-scene autonomous visual plan (Engine B Stock / Engine C Motion Board / Engine D Hybrid)
     palette = sc.get("palette") if isinstance(sc.get("palette"), dict) else {}
     bg_hex = str(palette.get("bg") or "#07141A")
     accent_hex = str(palette.get("accent") or "#E6C27A")
     default_mode = _norm_mode(str(sc.get("motion_mode") or "islamic_geometric_patterns"))
+    pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+
+    scene_segments: list[Path] = []
+    tts_engines_used: list[str] = []
+    scene_engines_used: list[str] = []
+    stock_attributions: list[dict[str, Any]] = []
+    used_stock_ids: set[str] = set()
 
     for idx, s in enumerate(raw_scenes):
-        if s.get("is_quran_recitation") and reciter_mp3.exists() and reciter_mp3.stat().st_size > 1000:
+        is_quran = bool(s.get("is_quran_recitation"))
+        if is_quran and reciter_mp3.exists() and reciter_mp3.stat().st_size > 1000:
             wav_p = work / f"seg_{idx}_quran.wav"
             run_cmd(["ffmpeg", "-y", "-i", str(reciter_mp3), "-af", "apad=pad_dur=0.4", "-ar", "48000", "-ac", "2", str(wav_p)])
-            dur_s = max(4.0, round(probe_duration(wav_p), 2))
-            audio_clips.append(wav_p)
+            dur_s = max(4.0, min(58.0, round(probe_duration(wav_p), 2)))
             tts_engines_used.append(f"verified_quran_reciter:{reciter}")
-            mb_scenes.append({
-                "mode": "islamic_geometric_patterns",
+            narration_for_query = verified_ayah.get("exact_uthmani_text_ar") or ""
+            scene_spec: dict[str, Any] = {
+                "mode": _norm_mode(str(s.get("motion_mode") or "islamic_geometric_patterns")),
                 "duration_sec": dur_s,
+                "eyebrow_ar": "﴿ وَقْفَة مَعَ آيَة ﴾",
                 "headline_ar": verified_ayah.get("exact_uthmani_text_ar") or "",
-                "body_ar": verified_ayah.get("citation") or f"القرآن الكريم ({surah_num}:{ayah_num})",
+                "body_ar": "",
+                "citation_ar": verified_ayah.get("citation") or f"القرآن الكريم ({surah_num}:{ayah_num})",
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
-            })
+                "is_quran_recitation": True,
+            }
         else:
             line = str(s.get("voiceover") or "").strip()
             if not line:
@@ -2538,57 +2576,172 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
             wav_p = work / f"seg_{idx}_narration.wav"
             run_cmd(["ffmpeg", "-y", "-i", str(raw_wav), "-af", "apad=pad_dur=0.35", "-ar", "48000", "-ac", "2", str(wav_p)])
-            dur_s = max(3.5, round(probe_duration(wav_p), 2))
-            audio_clips.append(wav_p)
+            dur_s = max(3.5, min(58.0, round(probe_duration(wav_p), 2)))
             tts_engines_used.append(eng)
-            mb_scenes.append({
+            narration_for_query = line
+            scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
+                "eyebrow_ar": "مساحة طمأنينة",
                 "headline_ar": str(s.get("on_screen_title_ar") or line[:56]),
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
+                "citation_ar": "",
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
-            })
+                "is_quran_recitation": False,
+            }
 
-    concat_txt = work / "tam_audio.txt"
-    concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in audio_clips), encoding="utf-8")
-    full_audio = work / "tam_full_audio.wav"
-    run_cmd(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-ar", "48000", "-ac", "2", str(full_audio)])
-    total_dur = round(probe_duration(full_audio), 2)
+        # Decide this scene's visual source 100% from the employees' autonomous script JSON!
+        explicit_src = str(s.get("visual_source") or "").strip().lower()
+        if explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
+            want_stock = True
+        elif explicit_src in ("motion_board", "motion", "graphics"):
+            want_stock = False
+        elif ep_engine == "engine_b_stock_footage":
+            want_stock = True
+        elif ep_engine == "engine_d_hybrid":
+            want_stock = not is_quran  # Hybrid default: real licensed nature stock for reflection + motion board for Ayah (unless employee explicitly overrides)
+        else:
+            want_stock = False
+
+        seg_mp4 = work / f"seg_{idx:02d}.mp4"
+        rendered_stock = False
+
+        if want_stock:
+            scene_query = str(s.get("stock_query_en") or ep_stock_query or "").strip()
+            try:
+                best_clip, _ = select_best_licensed_clip(
+                    narration_ar=narration_for_query,
+                    topic_hint_en=scene_query,
+                    target_duration_sec=dur_s,
+                    pexels_key=pexels_key,
+                    pixabay_key=pixabay_key,
+                    used_asset_ids=used_stock_ids,
+                )
+                if best_clip:
+                    used_stock_ids.add(best_clip.asset_id)
+                    dl_path = download_licensed_media_file(best_clip, work / "stock")
+                    attr_rec = {
+                        "scene_index": idx,
+                        "provider": best_clip.provider,
+                        "media_type": best_clip.media_type,
+                        "asset_id": best_clip.asset_id,
+                        "source_url": best_clip.source_url,
+                        "license_name": best_clip.license_name,
+                        "license_url": best_clip.license_url,
+                        "creator_attribution": best_clip.creator_attribution,
+                        "query_used": best_clip.query_used,
+                    }
+                    if best_clip.media_type == "video" and dl_path.exists() and dl_path.stat().st_size > 20_000:
+                        overlay_png = work / f"seg_{idx:02d}_overlay.png"
+                        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
+                        run_cmd([
+                            "ffmpeg", "-y",
+                            "-stream_loop", "-1", "-i", str(dl_path),
+                            "-i", str(overlay_png),
+                            "-i", str(wav_p),
+                            "-filter_complex",
+                            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq=brightness=-0.05:saturation=0.92[bg];"
+                            "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                            "-map", "[v]", "-map", "2:a",
+                            "-t", f"{dur_s:.2f}",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                            "-movflags", "+faststart",
+                            str(seg_mp4),
+                        ])
+                        if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
+                            rendered_stock = True
+                            stock_attributions.append(attr_rec)
+                            scene_engines_used.append(f"engine_b_stock_video:{best_clip.provider}")
+                            print(f"[TAMANINA ENGINE B] Scene {idx+1}: licensed {best_clip.provider} video ({best_clip.asset_id}) query='{best_clip.query_used}'")
+                    elif dl_path.exists() and dl_path.stat().st_size > 10_000:
+                        mime = "image/png" if dl_path.suffix.lower() == ".png" else "image/jpeg"
+                        scene_spec["bg_image_data_uri"] = f"data:{mime};base64,{base64.b64encode(dl_path.read_bytes()).decode('ascii')}"
+                        mb_single = render_motion_board_mp4(
+                            {
+                                "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
+                                "width": 1080,
+                                "height": 1920,
+                                "fps": 24,
+                                "music_allowed": False,
+                                "illustrations_allowed": False,
+                                "scenes": [scene_spec],
+                            },
+                            seg_mp4,
+                            audio_path=wav_p,
+                        )
+                        if mb_single.get("ok") and seg_mp4.exists():
+                            rendered_stock = True
+                            stock_attributions.append(attr_rec)
+                            scene_engines_used.append(f"engine_d_stock_photo_motion:{best_clip.provider}")
+                            print(f"[TAMANINA ENGINE D] Scene {idx+1}: licensed {best_clip.provider} photo + motion ({best_clip.asset_id})")
+            except Exception as stock_err:
+                print(f"[WARN] Tamanina Engine B stock scene {idx+1} fallback to Engine C Motion Board: {stock_err}")
+
+        if not rendered_stock:
+            mb_res = render_motion_board_mp4(
+                {
+                    "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
+                    "width": 1080,
+                    "height": 1920,
+                    "fps": 24,
+                    "music_allowed": False,
+                    "illustrations_allowed": False,
+                    "scenes": [scene_spec],
+                },
+                seg_mp4,
+                audio_path=wav_p,
+            )
+            if not mb_res.get("ok") or not seg_mp4.exists():
+                raise RuntimeError(f"Engine C Motion Board render failed for scene {idx+1}: {mb_res}")
+            scene_engines_used.append(f"engine_c_motion_board:{scene_spec['mode']}")
+
+        scene_segments.append(seg_mp4)
+
+    if not scene_segments:
+        raise RuntimeError("TAMANINA_NO_SCENES_RENDERED: zero playable scenes produced")
 
     ep_clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(episode.get("id") or "TAM-EP")) or "TAM-EP"
     out_mp4 = OUT_DIR / f"{ep_clean}_tamanina_1080p.mp4"
-    mb_res = render_motion_board_mp4(
-        {
-            "title_ar": str(episode.get("title_ar") or "مساحة طمأنينة"),
-            "width": 1080,
-            "height": 1920,
-            "fps": 24,
-            "music_allowed": False,
-            "illustrations_allowed": False,
-            "scenes": mb_scenes,
-        },
-        out_mp4,
-        audio_path=full_audio,
-    )
-    if not mb_res.get("ok") or not out_mp4.exists():
-        raise RuntimeError(f"Engine C Motion Board render failed for {ep_clean}: {mb_res}")
+    if len(scene_segments) == 1:
+        shutil.copy2(scene_segments[0], out_mp4)
+    else:
+        concat_vid = work / "tam_scenes.txt"
+        concat_vid.write_text("\n".join(f"file '{p.resolve()}'" for p in scene_segments), encoding="utf-8")
+        run_cmd([
+            "ffmpeg", "-y",
+            "-f", "concat", "-safe", "0", "-i", str(concat_vid),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-r", "24", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ])
+    total_dur = round(probe_duration(out_mp4), 2)
 
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
     run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.4))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(thumb_jpg)])
 
+    used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") for e in scene_engines_used)
+    used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
+    effective_engine = "engine_d_hybrid" if (used_stock and used_motion) else ("engine_b_stock_footage" if used_stock else "engine_c_motion_board")
+
     qa_report = {
-        "agent": "AGT-11 ليلى + Religious Content Guard (Engine C CPU)",
+        "agent": f"AGT-11 ليلى + Religious Content Guard ({effective_engine} CPU)",
         "score": 96 if rel_audit.get("can_autonomous_publish") else 40,
         "verdict": "PASS" if rel_audit.get("can_autonomous_publish") else "RELIGIOUS_REVIEW_REQUIRED",
         "can_export_publish": bool(rel_audit.get("can_autonomous_publish")),
         "issues": rel_audit.get("issues") or [],
-        "summary_ar": f"فيديو موشن جرافيك أصلي على CPU (0s GPU) — آية موثّقة ({verified_ayah.get('citation')}) بتلاوة بشرية ({reciter}) بدون موسيقى.",
+        "summary_ar": f"إنتاج أصلي على CPU (0s GPU) بمحرك {effective_engine} — آية موثّقة ({verified_ayah.get('citation')}) بتلاوة بشرية ({reciter}) بدون موسيقى.",
         "religious_audit": rel_audit,
         "verified_quran_source": verified_ayah,
+        "stock_attributions": stock_attributions,
     }
     render_meta = {
-        "engine": "engine_c_motion_board",
+        "engine": effective_engine,
+        "requested_engine": ep_engine,
+        "scene_engines": scene_engines_used,
+        "stock_attributions": stock_attributions,
         "gpu_seconds_used": 0.0,
         "tts_engines": tts_engines_used,
         "verified_quran_citation": verified_ayah.get("citation"),
@@ -2640,8 +2793,8 @@ def main() -> int:
             f"• عدد المشاهد: {len(pre_scenes)}{sched_line}{run_link}"
         )
 
-    # Dedicated Engine C/D CPU-Only Branch for «مساحة طمأنينة» (tamanina_space) — ZERO impact on Zozo Engine A!
-    if channel_id == "tamanina_space" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_c_motion_board", "engine_d_hybrid"):
+    # Dedicated Engine B/C/D CPU-Only Branch for «مساحة طمأنينة» (tamanina_space) — ZERO impact on Zozo Engine A!
+    if channel_id == "tamanina_space" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
         mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")

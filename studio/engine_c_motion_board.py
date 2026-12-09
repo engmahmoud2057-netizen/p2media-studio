@@ -381,3 +381,95 @@ def render_motion_board_mp4(
         "cost_usd": 0.0,
         "contact_sheet": str(contact_sheet_path) if contact_sheet_path else None,
     }
+
+
+def render_transparent_arabic_overlay_png(
+    scene: dict[str, Any],
+    output_png: Path,
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    rtl: bool = True,
+) -> Path:
+    """Renders a crisp transparent HarfBuzz Arabic RTL typography card PNG via Playwright for compositing over licensed stock video clips."""
+    from playwright.sync_api import sync_playwright
+
+    accent = str(scene.get("accent_hex") or "#E6C27A")
+    if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
+        accent = "#E6C27A"
+    eyebrow = html.escape(str(scene.get("eyebrow_ar") or "").strip()[:90])
+    headline = html.escape(str(scene.get("headline_ar") or "").strip()[:260])
+    body = html.escape(str(scene.get("body_ar") or "").strip()[:360])
+    citation = html.escape(str(scene.get("citation_ar") or "").strip()[:140])
+    dir_attr = "rtl" if rtl else "ltr"
+    is_quran = bool(scene.get("is_quran_recitation"))
+
+    html_doc = f"""<!doctype html>
+<html lang="ar" dir="{dir_attr}">
+<head><meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: {width}px; height: {height}px; overflow: hidden;
+    background: transparent !important;
+    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", system-ui, sans-serif;
+    color: #F8FAFC;
+  }}
+  .scrim {{
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(4,10,16,0.52) 0%, rgba(4,10,16,0.28) 38%, rgba(4,10,16,0.72) 78%, rgba(4,10,16,0.88) 100%);
+  }}
+  .wrap {{
+    position: relative; z-index: 2; width: 100%; height: 100%;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 120px 84px 210px; text-align: center;
+  }}
+  .card {{
+    width: 100%; padding: 48px 46px; border-radius: 36px;
+    background: rgba(7, 18, 26, 0.56);
+    border: 1.8px solid rgba(230, 194, 122, 0.42);
+    box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+  }}
+  .eyebrow {{
+    font-size: 32px; font-weight: 700; color: {accent}; margin-bottom: 22px; letter-spacing: 0.4px;
+  }}
+  .headline {{
+    font-size: {62 if is_quran else 58}px; font-weight: 800; line-height: 1.52;
+    color: #FFFFFF; text-shadow: 0 4px 22px rgba(0,0,0,0.65);
+  }}
+  .divider {{
+    width: 120px; height: 4px; border-radius: 99px; background: {accent}; margin: 28px auto;
+  }}
+  .body {{
+    font-size: 40px; font-weight: 500; line-height: 1.65; color: #E2E8F0;
+    text-shadow: 0 2px 14px rgba(0,0,0,0.6);
+  }}
+  .citation {{
+    margin-top: 26px; font-size: 30px; font-weight: 700; color: {accent};
+  }}
+</style>
+</head>
+<body>
+  <div class="scrim"></div>
+  <div class="wrap">
+    <div class="card">
+      {f'<div class="eyebrow">{eyebrow}</div>' if eyebrow else ''}
+      <div class="headline">{headline}</div>
+      <div class="divider"></div>
+      {f'<div class="body">{body}</div>' if body else ''}
+      {f'<div class="citation">{citation}</div>' if citation else ''}
+    </div>
+  </div>
+</body>
+</html>"""
+
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        exe = resolve_chromium_executable()
+        launch_kwargs = {"headless": True, **({"executable_path": exe} if exe else {})}
+        browser = p.chromium.launch(**launch_kwargs)
+        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+        page.set_content(html_doc, wait_until="load")
+        page.screenshot(path=str(output_png), type="png", omit_background=True)
+        browser.close()
+    return output_png

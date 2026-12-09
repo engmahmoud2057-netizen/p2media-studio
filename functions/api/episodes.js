@@ -764,11 +764,13 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 هوية القناة: ${bible.world_premise_ar}
 الموضوع المختار: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
 الضوابط الإلزامية:
-1) لكم **حرية إبداعية كاملة 100%** في اختيار الشكل البصري (\`visual_engine\`: \`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`، و\`motion_mode\`: \`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`، وألوان الخلفية والخط الذهبي/الأبيض، ولقطة الطبيعة الهادئة \`stock_nature_query\` بالإنجليزية لو اخترت hybrid).
+1) لكم **حرية إبداعية كاملة 100%** في اختيار الشكل البصري للحلقة ولكل مشهد على حدة:
+   - \`production_engine\`: \`"engine_b_stock_footage"\` (فيديوهات طبيعة/مساجد/بحر/مطر/سماء حقيقية مرخّصة من Pixabay/Pexels/Wikimedia مع تايبوجرافي عربي هادئ) أو \`"engine_c_motion_board"\` (موشن جرافيك إسلامي/تايبوجرافي حركي/سبورة بيضاء/إنفوجرافيك/تايملاين) أو \`"engine_d_hybrid"\` (ميكس حر بين فيديوهات حقيقية مرخّصة في مشاهد وموشن جرافيك في مشاهد تانية!).
+   - ولكل مشهد حرية اختيار \`visual_source\`: \`"stock_footage"\` أو \`"motion_board"\` + \`stock_query_en\` إنجليزي دقيق (مثلاً \`"calm ocean waves sunrise golden light"\` أو \`"mosque architecture twilight peaceful"\`) + \`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
 2) المشهد 1: سؤال إنساني دافئ بالمصري القاهري الهادئ (15-24 كلمة) يلمس القلب مباشرة بدون أي صراخ أو كوميديا.
 3) المشهد 2: آية قرآنية موثّقة حقيقية تخدم المعنى (ضع رقمها الصحيح فقط في \`surah_ayah_ref\` مثل \`"${effAyahRef}"\` و\`is_quran_recitation: true\` و\`voiceover: ""\` لأن الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن!).
 4) المشهد 3: تدبّر مصري دافئ وقصير وعملي (18-26 كلمة) يريح القلب بدون وعظ ثقيل أو فتاوى خلافية.
-5) صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`).
+5) صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`)، وممنوع تنزيل فيديوهات من TikTok/Instagram/YouTube (فقط لقطات طبيعة مرخصة عبر Engine B أو موشن أصلي عبر Engine C).
 أرجع JSON صالح فقط:
 {
   "title_ar": "عنوان مصري هادئ وجذاب أقل من 65 حرف",
@@ -776,7 +778,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   "description_ar": "وصف قصير دافئ مع هاشتاجات مناسبة",
   "pinned_comment_ar": "سؤال هادئ للتعليقات",
   "script": {
-    "production_engine": "engine_c_motion_board | engine_d_hybrid",
+    "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid",
     "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics",
     "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الحلقة",
     "scene_theme": "اسم_إنجليزي_حر",
@@ -785,9 +787,9 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
     "stock_nature_query": "calm sunrise over ocean clouds peaceful light",
     "scenes": [
-      {"scene_role":"daily_question_hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
-      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"ar.alafasy","motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
-      {"scene_role":"warm_egyptian_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"daily_question_hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | motion_board","stock_query_en":"calm sunrise ocean clouds peaceful light","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
+      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"ar.alafasy","visual_source":"motion_board | stock_footage","stock_query_en":"mosque architecture golden twilight peaceful","motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
+      {"scene_role":"warm_egyptian_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | motion_board","stock_query_en":"gentle rain drops window night peaceful","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
