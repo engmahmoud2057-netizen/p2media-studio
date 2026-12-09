@@ -43,16 +43,17 @@ export const DEFAULT_PORTFOLIO_ALLOCATION = Object.freeze({
 export const DEFAULT_PUBLISH_WINDOWS_CAIRO = Object.freeze({
   primary_hhmm: '18:30',
   secondary_hhmm: '21:30',
-  allowed_min_hour_cairo: 16,
+  allowed_min_hour_cairo: 0,
   allowed_max_hour_cairo: 23,
-  candidate_slots_cairo: ['17:30', '18:30', '19:30', '20:30', '21:30', '22:30'],
+  candidate_slots_cairo: ['05:30', '08:30', '13:00', '16:30', '18:30', '20:30', '21:30', '23:00'],
 });
 
 /**
- * Resolves an agent-chosen Cairo HH:MM time (e.g. "19:30") into a safe RFC-3339 timestamp
+ * Resolves an agent-chosen Cairo HH:MM time (any hour across 00:00..23:59) into a safe RFC-3339 timestamp
  * for YouTube Data API v3 `status.publishAt` (always future +10m..+48h, or null for immediate publish).
+ * When `rollToNextDay: true`, an earlier Cairo hour (e.g. 05:30 Fajr picked at 10:15 AM) rolls cleanly to +24h.
  */
-export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowMs = Date.now(), minLeadMinutes = 10, maxHorizonHours = 48 } = {}) {
+export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowMs = Date.now(), minLeadMinutes = 10, maxHorizonHours = 48, rollToNextDay = false } = {}) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmmCairo || '').trim());
   if (!m) return { valid: false, scheduled_publish_at_utc: null, scheduled_cairo: null, mode: 'immediate_public', reason: 'invalid_hhmm' };
   const hh = Number(m[1]);
@@ -64,16 +65,21 @@ export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowM
   const hhPad = String(hh).padStart(2, '0');
   const mmPad = String(mm).padStart(2, '0');
   const cairoIso = `${cairoDate}T${hhPad}:${mmPad}:00+02:00`;
-  const targetMs = Date.parse(cairoIso);
+  let targetMs = Date.parse(cairoIso);
   if (!Number.isFinite(targetMs)) {
     return { valid: false, scheduled_publish_at_utc: null, scheduled_cairo: null, mode: 'immediate_public', reason: 'parse_failed' };
   }
-  const deltaMin = (targetMs - nowMs) / 60000;
+  let deltaMin = (targetMs - nowMs) / 60000;
+  if (deltaMin < minLeadMinutes && rollToNextDay) {
+    targetMs += 24 * 60 * 60 * 1000;
+    deltaMin = (targetMs - nowMs) / 60000;
+  }
+  const resolvedCairoDate = new Date(targetMs + 2 * 60 * 60 * 1000).toISOString().slice(0, 10);
   if (deltaMin < minLeadMinutes) {
     return {
       valid: false,
       scheduled_publish_at_utc: null,
-      scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad}`,
+      scheduled_cairo: `${resolvedCairoDate} ${hhPad}:${mmPad}`,
       mode: 'immediate_public',
       reason: `slot_already_passed_or_under_${minLeadMinutes}m`,
     };
@@ -82,7 +88,7 @@ export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowM
     return {
       valid: false,
       scheduled_publish_at_utc: null,
-      scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad}`,
+      scheduled_cairo: `${resolvedCairoDate} ${hhPad}:${mmPad}`,
       mode: 'immediate_public',
       reason: `exceeds_${maxHorizonHours}h_safety_cap`,
     };
@@ -90,7 +96,7 @@ export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowM
   return {
     valid: true,
     scheduled_publish_at_utc: new Date(targetMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    scheduled_cairo: `${cairoDate} ${hhPad}:${mmPad} EET`,
+    scheduled_cairo: `${resolvedCairoDate} ${hhPad}:${mmPad} EET`,
     mode: 'scheduled_publishAt',
     reason: 'scheduled_within_safe_window',
   };

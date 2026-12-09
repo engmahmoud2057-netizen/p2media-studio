@@ -839,7 +839,7 @@ ${shariaRules}
       }
     }
     const recHhmm = String(tamEp.script.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30'));
-    const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: cairo.date });
+    const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: cairo.date, rollToNextDay: true });
     tamEp.script.scheduled_publish_at = schedT.scheduled_publish_at_utc;
     tamEp.script.publish_schedule_mode = schedT.mode;
     const epIdT = uid('EP');
@@ -1209,7 +1209,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       // Attach autonomous agent-selected YouTube `publishAt` schedule from Council (if valid & future!)
       const recPublishHhmm = String(councilSlot?.recommended_publish_time_cairo || '').trim();
       if (recPublishHhmm) {
-        const sched = buildScheduledPublishAtIso(recPublishHhmm, { baseDateCairo: cairo.date });
+        const sched = buildScheduledPublishAtIso(recPublishHhmm, { baseDateCairo: cairo.date, rollToNextDay: true });
         parsed.script.recommended_publish_time_cairo = recPublishHhmm;
         parsed.script.scheduled_publish_at = sched.scheduled_publish_at_utc;
         parsed.script.publish_schedule_mode = sched.mode;

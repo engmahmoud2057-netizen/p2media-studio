@@ -251,11 +251,23 @@ test('Audience Intel #5: Autonomous publishAt scheduler validates safe future wi
   assert.equal(okFuture.mode, 'scheduled_publishAt');
   assert.equal(okFuture.scheduled_publish_at_utc, '2026-12-08T17:30:00Z');
 
-  // Past or <10m slot 16:05 Cairo -> immediate_public (never crashes YouTube API!)
+  // Past or <10m slot 16:05 Cairo without rollToNextDay -> immediate_public (never crashes YouTube API!)
   const tooSoon = buildScheduledPublishAtIso('16:05', { baseDateCairo: '2026-12-08', nowMs });
   assert.equal(tooSoon.valid, false);
   assert.equal(tooSoon.mode, 'immediate_public');
   assert.equal(tooSoon.scheduled_publish_at_utc, null);
+
+  // Full 24-hour employee freedom: Fajr 05:30 or Dhuhr 13:00 picked at 16:00 Cairo rolls cleanly to tomorrow!
+  const fajrRoll = buildScheduledPublishAtIso('05:30', { baseDateCairo: '2026-12-08', nowMs, rollToNextDay: true });
+  assert.equal(fajrRoll.valid, true);
+  assert.equal(fajrRoll.mode, 'scheduled_publishAt');
+  assert.equal(fajrRoll.scheduled_publish_at_utc, '2026-12-09T03:30:00Z');
+  assert.equal(fajrRoll.scheduled_cairo, '2026-12-09 05:30 EET');
+
+  const dhuhrRoll = buildScheduledPublishAtIso('13:00', { baseDateCairo: '2026-12-08', nowMs, rollToNextDay: true });
+  assert.equal(dhuhrRoll.valid, true);
+  assert.equal(dhuhrRoll.scheduled_publish_at_utc, '2026-12-09T11:00:00Z');
+  assert.equal(dhuhrRoll.scheduled_cairo, '2026-12-09 13:00 EET');
 
   // Salma optimizer: with >= 3 videos in 19:00 & 22:00, picks empirical winners!
   const db = createMockD1();

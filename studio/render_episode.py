@@ -1920,6 +1920,9 @@ def resolve_youtube_publish_schedule(
         cairo_now = now.astimezone(cairo_tz)
         hh, mm = [int(x) for x in rec_cairo.split(":")]
         cand = cairo_now.replace(hour=hh, minute=mm, second=0, microsecond=0).astimezone(datetime.timezone.utc)
+        # If the employees chose an earlier Cairo hour (e.g. 05:30 Fajr or 13:00 noon), schedule it cleanly for TOMORROW at that exact hour!
+        if (cand - now).total_seconds() < (min_lead_minutes * 60):
+            cand = cand + datetime.timedelta(days=1)
         raw_iso = cand.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     if raw_iso:
@@ -1930,6 +1933,16 @@ def resolve_youtube_publish_schedule(
                 target_dt = target_dt.replace(tzinfo=datetime.timezone.utc)
             target_utc = target_dt.astimezone(datetime.timezone.utc)
             delta_min = (target_utc - now).total_seconds() / 60.0
+            # If the pre-computed ISO slot passed before render finished, roll the employee's chosen Cairo HH:MM to tomorrow!
+            if delta_min < min_lead_minutes and rec_cairo and re.match(r"^(?:[01]?\d|2[0-3]):[0-5]\d$", rec_cairo):
+                cairo_tz = datetime.timezone(datetime.timedelta(hours=2))
+                cairo_now = now.astimezone(cairo_tz)
+                hh, mm = [int(x) for x in rec_cairo.split(":")]
+                cand = cairo_now.replace(hour=hh, minute=mm, second=0, microsecond=0).astimezone(datetime.timezone.utc)
+                if (cand - now).total_seconds() < (min_lead_minutes * 60):
+                    cand = cand + datetime.timedelta(days=1)
+                target_utc = cand
+                delta_min = (target_utc - now).total_seconds() / 60.0
             if min_lead_minutes <= delta_min <= (max_horizon_hours * 60):
                 publish_at_z = target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
                 cairo_dt = target_utc.astimezone(datetime.timezone(datetime.timedelta(hours=2)))
