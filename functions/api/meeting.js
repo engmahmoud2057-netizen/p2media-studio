@@ -97,11 +97,10 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
-  // Refresh live YouTube stats + Reporting API CTR jobs (lightweight) and read Salma's D1 Shorts Intelligence!
-  // Keeps /api/meeting fast (~6s) and safely inside Cloudflare Pages' 50-subrequest budget.
+  // Refresh live YouTube stats + Reporting API CTR jobs (maxDownloadsPerRun=1 stays well under Cloudflare's 50-subrequest Free-Tier ceiling!)
   const [liveSync, reportingSync] = await Promise.all([
     syncLiveYouTubeChannelStats(env, channelId).catch(() => null),
-    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 3 }).catch(() => null),
+    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch(() => null),
   ]);
   const shortsIntel = {
     videos_collected: Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
@@ -167,8 +166,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     return `${b.id} («${b.title_ar}» | format=${b.format} | score=${q.score ?? '?'}/100 | عيوب ليلى: ${issues})`;
   }).join(' || ');
 
-  // Live SEO, Real-Time Egypt/Gulf Breaking Trends, AND Live Infrastructure/Quota Self-Diagnostics!
-  const [seoProbe, trendRadar, sysDiag] = await Promise.all([
+  // Live SEO + Real-Time Egypt Trends (skip heavy 10-subrequest probeLiveCapabilities inside /api/meeting so we NEVER hit Cloudflare's 50-subrequest 1101 ceiling!)
+  const [seoProbe, trendRadar] = await Promise.all([
     researchLiveTagsAndHashtags(env, {
       topicAr: chRow.niche_ar,
       channel: chRow,
@@ -177,8 +176,16 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       skipAiSeo: true,
     }),
     fetchLiveArabicTrends(env),
-    probeLiveCapabilities(env),
   ]);
+  const sysDiag = {
+    probes: {
+      cloudflare_flux_images: { status: env?.AI ? 'active_free_tier' : 'cloud_worker' },
+      gemini_tts_voices: { status: env?.GEMINI_API_KEY ? 'active_free_tier_20rpd' : 'missing' },
+      gemini_image_api: { status: 'paid_tier_only_skipped' },
+      gemini_omni_video_api: { status: 'paid_tier_only_skipped' },
+    },
+    credit_bottlenecks_detected: ['Zero-Cost Mode ($0): Cloudflare FLUX.2 Klein + HF ZeroGPU + CPU Lip-Sync + Gemini Free Tier'],
+  };
   const liveTrendsStr = (trendRadar.trends || []).map((t) => `[مصر] ${t.topic}`).join(' | ') || 'مواقف يومية مصرية في البيت';
   const liveYtTrendEgStr = (trendRadar.youtube_trending_eg || []).slice(0, 5).map((v) => `«${v.title.slice(0, 55)}» (${v.views.toLocaleString('en-US')} مشاهدة)`).join(' | ') || 'غير متاح حالياً';
   const liveResourcesStr = JSON.stringify({
@@ -335,7 +342,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "ypp_priority_ar": "..."
 }`;
     const g = await callGeminiCreator(env, prompt, {
-      maxTokens: 8192,
+      maxTokens: 4096,
       temperature: 0.58,
       jsonMode: true,
       thinkingLevel: 'low',
