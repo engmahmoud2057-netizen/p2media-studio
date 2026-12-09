@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Zero-Compromise All-Day Patient gemini-4-hydrogen Council & Queue Builder
+      - name: Run Smart Gemini-Only Morning Council & 2-Short Queue Builder (Hydrogen -> 3.8 -> 3.6, Zero Groq)
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -43,8 +43,8 @@ jobs:
           CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
-          HYDROGEN_MAX_WAIT_MINUTES: '50'
-          HYDROGEN_RETRY_INTERVAL_SEC: '75'
-          HYDROGEN_ALLOW_FALLBACK: 'false'
-          HYDROGEN_MAX_CONTINUATIONS: '14'
+          HYDROGEN_MAX_WAIT_MINUTES: '4'
+          HYDROGEN_RETRY_INTERVAL_SEC: '45'
+          HYDROGEN_ALLOW_FALLBACK: 'true'
+          HYDROGEN_MAX_CONTINUATIONS: '0'
         run: python studio/hydrogen_patient_client.py

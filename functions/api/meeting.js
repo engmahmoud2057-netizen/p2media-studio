@@ -341,6 +341,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       thinkingLevel: 'low',
       preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
       strictHydrogen: Boolean(strictHydrogen),
+      forbidGroq: true,
     });
     const parsed = extractJsonSafe(g?.text);
     if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && g?.model === 'gemini-4-hydrogen')) {

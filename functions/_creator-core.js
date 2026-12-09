@@ -32,8 +32,8 @@ export function assertImmutableQualityThresholds(proposed = {}) {
 // Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
 // then gemini-3-flash-preview, then gemini-3.6-flash, then gemini-3.8-flash, gemini-3.7-flash, gemini-3.5-flash.
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'];
-// Strongest-first Creative Writers' Room models on Free Tier (Hydrogen -> 3.8 -> 3.7 -> 3.6 -> 3-preview -> 3.5; avoids Groq broken Arabic & BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
+// Strongest-first Creative Writers' Room models on Free Tier (Hydrogen -> 3.8 -> 3.6 -> 3-preview -> 3.5; skips slow 3.7 timeout & BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
 // Optional Paid-Tier flagship models (auto-prepended ONLY when env.GEMINI_PAID_TIER === 'true')
 export const PAID_TIER_FLAGSHIP_MODELS = ['gemini-4-carbon', 'gemini-4-neon'];
 // Verified live 2026 Groq Free-Tier models (1,000 RPD free — llama-3.3-70b-versatile first for stronger Arabic prose!)
@@ -681,9 +681,9 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
   return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false } = {}) {
   const apiKey = env?.GEMINI_API_KEY;
-  if (!apiKey && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) return null;
+  if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
   const baseModelList = strictNeon
     ? ['gemini-4-neon']
@@ -699,11 +699,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Give gemini-4-hydrogen 2 fast attempts (1.2s apart) on temporary 503 spikes during full council/writer calls,
-    // while staying strictly 1-attempt fail-fast in interactive chat!
-    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen')
-      ? 3
-      : ((!fastInteractive && model === 'gemini-4-hydrogen') ? 2 : 1);
+    // Keep 1 fail-fast attempt on Hydrogen unless strictHydrogen=true so we NEVER waste the 20 RPD Free-Tier quota!
+    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen') ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
@@ -795,10 +792,10 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     }
   }
 
-  // Zero-Cost Multi-Provider Resilience Fallback (only if all Gemini models fail/429/503!):
+  // Zero-Cost Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
   // 1) Groq Free Tier (1,000 RPD free, no card required — llama-3.3-70b-versatile first, then openai/gpt-oss-120b)
   const groqKey = env?.GROQ_API_KEY;
-  if (groqKey && !strictHydrogen && !strictNeon) {
+  if (groqKey && !strictHydrogen && !strictNeon && !forbidGroq) {
     for (const gModel of GROQ_MODELS) {
       try {
         const gBody = {
