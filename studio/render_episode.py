@@ -2585,9 +2585,35 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     print("[RELIGIOUS GUARD TAMANINA]", json.dumps(rel_audit, ensure_ascii=False))
 
     # 3. Build scene audio tracks + per-scene autonomous visual plan (Engine B Stock / Engine C Motion Board / Engine D Hybrid)
+    # Anti-Repetition Visual Rotation: vary palettes, layout styles & nature queries deterministically per episode_id when not explicitly pinned!
+    ep_seed = sum(ord(ch) for ch in str(episode.get("id") or "TAM"))
+    palettes_pool = [
+        ("#07141A", "#E6C27A"),  # Emerald Midnight + Gold
+        ("#0B1020", "#38BDF8"),  # Deep Starry Navy + Sky Blue
+        ("#18100C", "#F59E0B"),  # Warm Amber Dawn + Honey Gold
+        ("#0D1512", "#34D399"),  # Forest Dusk + Soft Jade
+        ("#120F1C", "#C084FC"),  # Twilight Violet + Moonlight
+    ]
+    nature_queries_pool = [
+        "calm sunrise over quiet ocean waves golden light",
+        "gentle rain drops on glass window night peaceful",
+        "starry night sky clouds moonlight peaceful nature",
+        "mosque courtyard golden hour sunlight architecture",
+        "misty green mountain valley sunrise clouds calm",
+        "desert dunes sunset soft wind golden light",
+    ]
+    layout_styles_pool = ["editorial_minimal", "dawn_glass", "centered_card"]
     palette = sc.get("palette") if isinstance(sc.get("palette"), dict) else {}
-    bg_hex = str(palette.get("bg") or "#07141A")
-    accent_hex = str(palette.get("accent") or "#E6C27A")
+    default_bg, default_acc = palettes_pool[ep_seed % len(palettes_pool)]
+    raw_bg = str(palette.get("bg") or "").strip()
+    raw_acc = str(palette.get("accent") or "").strip()
+    # If script only carried the generic fallback palette, rotate cleanly so consecutive episodes look fresh!
+    if (not raw_bg or raw_bg.upper() == "#07141A") and (not raw_acc or raw_acc.upper() == "#E6C27A"):
+        bg_hex, accent_hex = default_bg, default_acc
+    else:
+        bg_hex = raw_bg or default_bg
+        accent_hex = raw_acc or default_acc
+    ep_layout_style = str(sc.get("layout_style") or layout_styles_pool[ep_seed % len(layout_styles_pool)]).strip().lower()
     default_mode = _norm_mode(str(sc.get("motion_mode") or "islamic_geometric_patterns"))
     pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
     pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
@@ -2613,6 +2639,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "headline_ar": verified_ayah.get("exact_uthmani_text_ar") or "",
                 "body_ar": "",
                 "citation_ar": verified_ayah.get("citation") or f"القرآن الكريم ({surah_num}:{ayah_num})",
+                "layout_style": "gold_manuscript",
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
                 "is_quran_recitation": True,
@@ -2641,6 +2668,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
                 "citation_ar": "",
                 "cta_ar": "🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if idx == len(raw_scenes) - 1 else "",
+                "layout_style": str(s.get("layout_style") or ep_layout_style),
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
                 "is_quran_recitation": False,
@@ -2663,9 +2691,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         rendered_stock = False
 
         if want_stock:
-            scene_query = str(s.get("stock_query_en") or ep_stock_query or "").strip()
+            scene_query = str(s.get("stock_query_en") or "").strip()
+            if not scene_query or scene_query == "calm sunrise over quiet sea golden light":
+                scene_query = nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]
             try:
-                best_clip, _ = select_best_licensed_clip(
+                best_clip, all_clips = select_best_licensed_clip(
                     narration_ar=narration_for_query,
                     topic_hint_en=scene_query,
                     target_duration_sec=dur_s,
@@ -2673,6 +2703,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     pixabay_key=pixabay_key,
                     used_asset_ids=used_stock_ids,
                 )
+                # Pick a fresh clip from top ranked candidates using episode seed so consecutive episodes NEVER pick the exact same Pixabay clip #1!
+                fresh_pool = [c for c in (all_clips or []) if c.asset_id not in used_stock_ids][:4]
+                if fresh_pool:
+                    best_clip = fresh_pool[(ep_seed + idx) % len(fresh_pool)]
                 if best_clip:
                     used_stock_ids.add(best_clip.asset_id)
                     dl_path = download_licensed_media_file(best_clip, work / "stock")

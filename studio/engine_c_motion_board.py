@@ -426,12 +426,18 @@ def render_transparent_arabic_overlay_png(
     height: int = 1920,
     rtl: bool = True,
 ) -> Path:
-    """Renders a crisp transparent HarfBuzz Arabic RTL typography card PNG via Playwright for compositing over licensed stock video clips."""
+    """Renders a crisp transparent HarfBuzz Arabic RTL typography PNG via Playwright for compositing over licensed stock video clips.
+    Supports 3 distinct director layout styles so consecutive videos NEVER look like the same template:
+      - `editorial_minimal`: Full-bleed video (NO box!) with floating cinema subtitles & subtle bottom vignette
+      - `dawn_glass`: Sleek translucent bottom-third glass bar keeping top 65% of nature video completely unobstructed
+      - `gold_manuscript` / `centered_card`: Classic centered framed glass card for high-emphasis quotes
+    """
     from playwright.sync_api import sync_playwright
 
     accent = str(scene.get("accent_hex") or "#E6C27A")
     if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
         accent = "#E6C27A"
+    layout_style = str(scene.get("layout_style") or "editorial_minimal").strip().lower()
     eyebrow = html.escape(str(scene.get("eyebrow_ar") or "").strip()[:90])
     headline = html.escape(str(scene.get("headline_ar") or "").strip()[:260])
     body = html.escape(str(scene.get("body_ar") or "").strip()[:360])
@@ -440,6 +446,47 @@ def render_transparent_arabic_overlay_png(
     cta = html.escape(str(scene.get("cta_ar") or "").strip()[:120])
     dir_attr = "rtl" if rtl else "ltr"
     is_quran = bool(scene.get("is_quran_recitation"))
+
+    if layout_style == "editorial_minimal":
+        # Full-bleed viral Reels look: NO heavy center box — pure open nature video with cinematic floating Arabic text!
+        body_html = f"""
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.45) 0%,rgba(0,0,0,0.06) 32%,rgba(0,0,0,0.18) 58%,rgba(0,0,0,0.88) 100%);"></div>
+        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:120px 76px 190px;text-align:center;">
+          {f'<div style="font-size:32px;font-weight:700;color:{accent};text-shadow:0 3px 16px rgba(0,0,0,0.85);">{eyebrow}</div>' if eyebrow else '<div></div>'}
+          <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:24px;">
+            <div style="font-size:{66 if is_quran else 68}px;font-weight:700;line-height:1.48;color:#FFFFFF;text-shadow:0 6px 32px rgba(0,0,0,0.92),0 2px 8px rgba(0,0,0,0.95);">{headline}</div>
+            <div style="width:110px;height:5px;border-radius:99px;background:{accent};box-shadow:0 2px 12px rgba(0,0,0,0.7);"></div>
+            {f'<div style="font-size:40px;font-weight:500;line-height:1.62;color:#F1F5F9;text-shadow:0 4px 20px rgba(0,0,0,0.95);">{body}</div>' if body else ''}
+            {f'<div style="font-size:32px;font-weight:700;color:{accent};text-shadow:0 3px 16px rgba(0,0,0,0.9);">{citation}</div>' if citation else ''}
+            {f'<div style="margin-top:12px;font-size:32px;font-weight:700;color:#FFFFFF;background:rgba(0,0,0,0.58);border:2px solid {accent};border-radius:999px;padding:16px 36px;">{cta}</div>' if cta else ''}
+          </div>
+        </div>"""
+    elif layout_style == "dawn_glass":
+        # Top 62% completely open to showcase sky/sea/mosque/rain; sleek minimal glass bar at lower third!
+        body_html = f"""
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.30) 0%,rgba(0,0,0,0.0) 40%,rgba(0,0,0,0.72) 100%);"></div>
+        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:120px 64px 175px;text-align:right;gap:22px;">
+          <div style="width:100%;padding:42px 44px;border-radius:32px;background:rgba(7,16,24,0.62);border-right:6px solid {accent};border-top:1px solid rgba(255,255,255,0.16);box-shadow:0 20px 56px rgba(0,0,0,0.52);">
+            {f'<div style="font-size:30px;font-weight:700;color:{accent};margin-bottom:14px;">{eyebrow}</div>' if eyebrow else ''}
+            <div style="font-size:{58 if is_quran else 56}px;font-weight:700;line-height:1.52;color:#FFFFFF;text-shadow:0 4px 18px rgba(0,0,0,0.65);">{headline}</div>
+            {f'<div style="margin-top:16px;font-size:36px;font-weight:500;line-height:1.6;color:#E2E8F0;">{body}</div>' if body else ''}
+            {f'<div style="margin-top:18px;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+          </div>
+          {f'<div style="font-size:32px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,rgba(230,194,122,0.32),rgba(16,185,129,0.32));border:2px solid {accent};border-radius:999px;padding:16px 36px;text-align:center;">{cta}</div>' if cta else ''}
+        </div>"""
+    else:
+        body_html = f"""
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.52) 0%,rgba(4,10,16,0.22) 38%,rgba(4,10,16,0.70) 78%,rgba(4,10,16,0.90) 100%);"></div>
+        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:120px 80px 190px;text-align:center;gap:28px;">
+          <div style="width:100%;padding:48px 46px;border-radius:36px;background:rgba(7,18,26,0.58);border:1.8px solid rgba(230,194,122,0.48);box-shadow:0 24px 64px rgba(0,0,0,0.48);">
+            {f'<div style="font-size:34px;font-weight:700;color:{accent};margin-bottom:20px;">{eyebrow}</div>' if eyebrow else ''}
+            <div style="font-size:{62 if is_quran else 58}px;font-weight:700;line-height:1.58;color:#FFFFFF;text-shadow:0 4px 22px rgba(0,0,0,0.68);">{headline}</div>
+            <div style="width:120px;height:4px;border-radius:99px;background:{accent};margin:26px auto;"></div>
+            {f'<div style="font-size:40px;font-weight:500;line-height:1.65;color:#E2E8F0;text-shadow:0 2px 14px rgba(0,0,0,0.6);">{body}</div>' if body else ''}
+            {f'<div style="margin-top:24px;font-size:32px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+          </div>
+          {f'<div style="font-size:34px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,rgba(230,194,122,0.34),rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:18px 38px;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{cta}</div>' if cta else ''}
+        </div>"""
 
     html_doc = f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
@@ -453,58 +500,10 @@ def render_transparent_arabic_overlay_png(
     font-feature-settings: "liga" 1, "calt" 1;
     color: #F8FAFC;
   }}
-  .scrim {{
-    position: absolute; inset: 0;
-    background: linear-gradient(180deg, rgba(4,10,16,0.52) 0%, rgba(4,10,16,0.22) 38%, rgba(4,10,16,0.70) 78%, rgba(4,10,16,0.90) 100%);
-  }}
-  .wrap {{
-    position: relative; z-index: 2; width: 100%; height: 100%;
-    display: flex; flex-direction: column; justify-content: center; align-items: center;
-    padding: 120px 80px 190px; text-align: center; gap: 28px;
-  }}
-  .card {{
-    width: 100%; padding: 48px 46px; border-radius: 36px;
-    background: rgba(7, 18, 26, 0.58);
-    border: 1.8px solid rgba(230, 194, 122, 0.48);
-    box-shadow: 0 24px 64px rgba(0,0,0,0.48);
-  }}
-  .eyebrow {{
-    font-size: 34px; font-weight: 700; color: {accent}; margin-bottom: 20px;
-  }}
-  .headline {{
-    font-size: {62 if is_quran else 58}px; font-weight: 700; line-height: 1.58;
-    color: #FFFFFF; text-shadow: 0 4px 22px rgba(0,0,0,0.68);
-  }}
-  .divider {{
-    width: 120px; height: 4px; border-radius: 99px; background: {accent}; margin: 26px auto;
-  }}
-  .body {{
-    font-size: 40px; font-weight: 500; line-height: 1.65; color: #E2E8F0;
-    text-shadow: 0 2px 14px rgba(0,0,0,0.6);
-  }}
-  .citation {{
-    margin-top: 24px; font-size: 32px; font-weight: 700; color: {accent};
-  }}
-  .cta {{
-    font-size: 34px; font-weight: 700; color: #FFFFFF;
-    background: linear-gradient(90deg, rgba(230,194,122,0.34), rgba(16,185,129,0.34));
-    border: 2px solid {accent}; border-radius: 999px; padding: 18px 38px;
-    box-shadow: 0 14px 36px rgba(0,0,0,0.52);
-  }}
 </style>
 </head>
 <body>
-  <div class="scrim"></div>
-  <div class="wrap">
-    <div class="card">
-      {f'<div class="eyebrow">{eyebrow}</div>' if eyebrow else ''}
-      <div class="headline">{headline}</div>
-      <div class="divider"></div>
-      {f'<div class="body">{body}</div>' if body else ''}
-      {f'<div class="citation">{citation}</div>' if citation else ''}
-    </div>
-    {f'<div class="cta">{cta}</div>' if cta else ''}
-  </div>
+  {body_html}
 </body>
 </html>"""
 
