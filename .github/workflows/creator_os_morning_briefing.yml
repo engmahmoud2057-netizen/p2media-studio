@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       channel_id:
-        description: 'القناة (zozo_crew / p2tech_yt)'
+        description: 'القناة (tamanina_space مساحة طمأنينة | zozo_crew عائلة زوزو)'
         required: false
-        default: 'zozo_crew'
+        default: 'tamanina_space'
       slot:
         description: 'نوع التقرير'
         required: false
@@ -40,7 +40,7 @@ jobs:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
-          CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
+          CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
           HYDROGEN_MAX_WAIT_MINUTES: '4'

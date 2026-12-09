@@ -251,6 +251,40 @@ export const P2TECH_YT_CHARACTER_BIBLE = {
   ],
 };
 
+export const TAMANINA_CHANNEL_BIBLE = {
+  channel_slug: 'tamanina_space',
+  world_premise_ar: 'مساحة طمأنينة: خواطر إيمانية هادئة بالعامية المصرية الدافئة عن التعلّق الزائد، الخوف من الفقد، التوكّل على الله، وطمأنينة القلب — كل فيديو قصير يبدأ بسؤال إنساني من حياتنا اليومية، ويقف مع معناه في ضوء آية قرآنية موثّقة.',
+  visual_dna: '100% creative freedom for AGT-15 & AGT-05 across CPU Motion Board (Islamic geometric patterns, kinetic Arabic typography, calm infographics, timelines, whiteboard, cinematic motion graphics) and licensed serene nature stock B-roll (sunrise, sea, rain, sky, lantern light). Zero living-creature illustrations, zero music, zero GPU required.',
+  religious_policy: {
+    verified_quran_api_only: true,
+    quran_tts_forbidden: true,
+    verified_reciters: ['ar.alafasy', 'ar.husary', 'ar.minshawi'],
+    music_allowed: false,
+    illustrations_allowed: false,
+    specialist_review_on_disputed_fiqh: true,
+  },
+  production_engine: 'engine_c_motion_board',
+  requires_gpu: false,
+  characters: [
+    {
+      id: 'tamanina_narrator',
+      name_ar: 'الراوي الهادئ',
+      role_ar: 'صوت مصري دافئ وهادئ يطرح السؤال الإنساني ويتدبّر معنى الآية بصدق وبدون تكلف',
+      locked_voice: 'Charon',
+      locked_appearance_en: 'Abstract serene Islamic geometric motion graphics and warm kinetic Arabic typography (no living creatures)',
+      catchphrase_ar: 'خذ نفس هادي واسمع الآية دي بقلبك',
+    },
+    {
+      id: 'quran_reciter',
+      name_ar: 'القارئ المعتمد',
+      role_ar: 'تلاوة قرآنية بشرية موثّقة فقط (مشاري العفاسي / الحصري / المنشاوي — ممنوع TTS للقرآن نهائياً)',
+      locked_voice: 'VERIFIED_HUMAN_RECITER_ONLY',
+      locked_appearance_en: 'Gold Uthmani Quranic verse calligraphy centered on deep midnight-emerald geometric pattern',
+      catchphrase_ar: '',
+    },
+  ],
+};
+
 export const DEFAULT_CHANNELS = [
   {
     id: 'zozo_crew',
@@ -268,8 +302,27 @@ export const DEFAULT_CHANNELS = [
     ctr_percent: 2.3,
     avg_pct_viewed: 47.0,
     ypp_status: 'active_tracking_egypt_to_1000',
-    auto_pilot_enabled: 1,
+    auto_pilot_enabled: 0,
     character_bible: ZOZO_CANONICAL_CHARACTER_BIBLE,
+  },
+  {
+    id: 'tamanina_space',
+    name: 'مساحة طمأنينة',
+    handle: '@mahram69',
+    youtube_channel_id: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
+    tiktok_handle: '',
+    niche_ar: 'خواطر إيمانية بالمصري عن التعلّق الزائد، الخوف من الفقد، التوكّل على الله، وطمأنينة القلب في ضوء القرآن (موشن جرافيك وإنفوجرافيك إبداعي حر بدون GPU)',
+    default_dialect: 'egyptian',
+    audience_mode: 'NOT_MADE_FOR_KIDS',
+    country_code: 'EG',
+    subscribers: 0,
+    views_28d: 0,
+    watch_hours_28d: 0.0,
+    ctr_percent: 0.0,
+    avg_pct_viewed: 0.0,
+    ypp_status: 'growing_to_1000',
+    auto_pilot_enabled: 1,
+    character_bible: TAMANINA_CHANNEL_BIBLE,
   },
   {
     id: 'p2tech_yt',
@@ -549,6 +602,24 @@ export async function ensureCreatorTables(db) {
       title_ar: 'جمهور القناة كبار 25-44 سنة (YPP)',
       lesson_ar: '95.2% من الجمهور كبار 25-44 سنة (Not Made for Kids) — ممنوع كلمات الأطفال أو الألفاظ غير المناسبة للمعلنين أو تسمية فيديو 16 ثانية بـ long.',
       importance: 9,
+    },
+    {
+      id: 'MEM-TAMANINA-FREEDOM',
+      channel_id: 'tamanina_space',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'حرية إبداعية كاملة لشكل الفيديو في مساحة طمأنينة',
+      lesson_ar: 'للموظفين (AGT-01..AGT-15) حرية إبداعية كاملة في اختيار شكل الفيديو وأسلوبه البصري لكل حلقة (موشن جرافيك، تايبوجرافي عربي حركي، إنفوجرافيك، تايم لاين، زخارف إسلامية هندسية، أو لقطات طبيعة مرخصة هادئة) بدون قوالب ثابتة — مع الحفاظ على أصالة YPP.',
+      importance: 10,
+    },
+    {
+      id: 'MEM-TAMANINA-SACRED',
+      channel_id: 'tamanina_space',
+      agent_id: 'FOUNDER',
+      memory_type: 'founder_directive',
+      title_ar: 'ضوابط النص القرآني والتلاوة في مساحة طمأنينة',
+      lesson_ar: 'الالتزام التام بالنص العثماني الموثّق للقرآن من api.alquran.cloud + تلاوة قارئ بشري معتمد فقط (ممنوع TTS للقرآن نهائياً) + صفر موسيقى وصفر رسوم ذوات أرواح + لغة مصرية دافئة وهادئة تبدأ بسؤال من حياتنا اليومية.',
+      importance: 10,
     },
   ];
   for (const m of coreMemories) {

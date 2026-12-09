@@ -205,7 +205,60 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
   const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
 
-  let decision = {
+  const isTamanina = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
+  let decision = isTamanina ? {
+    meeting_summary_ar: `اجتمع فريق «${chRow.name}» (${chRow.handle}) بكامل حريته الإبداعية لتخطيط 2 Shorts روحانيين هادئين بالعامية المصرية الدافئة في ضوء القرآن (Engine C Motion Board على CPU بدون GPU — صفر موسيقى وصفر رسوم ذوات أرواح).`,
+    growth_diagnosis_ar: `التركيز في «${chRow.name}» على سؤال إنساني صادق في أول ثانيتين يلمس قلب المشاهد (التعلّق، الخوف من الفقد، التوكّل، طمأنينة الرزق) مع آية قرآنية موثّقة بتلاوة بشرية معتمدة وموشن جرافيك أصلي عالي القيمة لقبول YPP.`,
+    outlier_ideas: [
+      { title_ar: 'ليه قلبك دايماً خايف تخسر اللي بتحبه؟ 🌙', format: 'short', dialect: 'egyptian', target_duration_sec: 28, why_viral_ar: 'سؤال إنساني يلمس التعلّق والخوف من الفقد مع تدبّر آية 65:3 بتايبوجرافي حركي هادئ.' },
+      { title_ar: 'إمتى آخر مرة سبتها على الله بجد؟ ✨', format: 'short', dialect: 'egyptian', target_duration_sec: 26, why_viral_ar: 'خاطرة دافئة عن السعي بدون قلق مع آية 94:5 وزخرفة إسلامية هندسية ناعمة.' },
+    ],
+    today_primary_slot: {
+      format: 'short',
+      dialect: 'egyptian',
+      scenes_count: 3,
+      scene_theme: 'islamic_geometric_patterns',
+      directing_style_ar: 'موشن جرافيك إسلامي هادئ وتايبوجرافي عربي متزامن مع التلاوة (قرار حر للموظفين)',
+      hud_badge_ar: '',
+      visual_engine: 'engine_c_motion_board',
+      motion_mode: 'islamic_geometric_patterns',
+      use_lip_sync: false,
+      target_duration_sec: 28,
+      surah_ayah_ref: '65:3',
+      reciter_edition: 'ar.alafasy',
+      topic_ar: 'ليه بنخاف من بكرة مع إن الرزق مضمون؟ التوكل على الله في ضوء سورة الطلاق آية 3',
+      hook_ar: 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟',
+      why_chosen_ar: 'يلمس قلق السعي والرزق اليومي بالعامية المصرية الدافئة ويربطه مباشرة بآية التوكل الموثّقة.',
+      recommended_publish_time_cairo: '18:30',
+    },
+    today_secondary_slot: {
+      format: 'short',
+      dialect: 'egyptian',
+      scenes_count: 3,
+      scene_theme: 'arabic_kinetic_typography',
+      directing_style_ar: 'تايبوجرافي عربي حركي وإنفوجرافيك هادئ للقلب المطمئن (قرار حر للموظفين)',
+      hud_badge_ar: '',
+      visual_engine: 'engine_c_motion_board',
+      motion_mode: 'arabic_kinetic_typography',
+      use_lip_sync: false,
+      target_duration_sec: 26,
+      surah_ayah_ref: '13:28',
+      reciter_edition: 'ar.husary',
+      topic_ar: 'التعلّق الزائد بالناس.. وإزاي القلب يلاقي طمأنينته الحقيقية في ضوء سورة الرعد آية 28',
+      hook_ar: 'ليه كل ما تتعلق بشخص أو حاجة أكتر.. خوفك من الفقد بيكبر؟',
+      why_chosen_ar: 'جوهر هوية قناة مساحة طمأنينة مع حرية اختيار أسلوب بصري مختلف عن الحلقة الأولى.',
+      recommended_publish_time_cairo: '21:30',
+    },
+    autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
+    autonomous_actions: [
+      'اعتماد حلقتين هادئتين لقناة مساحة طمأنينة بحرية بصرية كاملة على CPU بدون GPU',
+      'التحقق الإلزامي من النص العثماني والتلاوة البشرية عبر api.alquran.cloud بدون TTS للقرآن',
+    ],
+    ypp_priority_ar: 'أصالة بصرية 100% عبر موشن جرافيك وتايبوجرافي وإنفوجرافيك وتدبّر مصري أصيل لتفادي Reused Content في YPP.',
+    credit_crisis_solution_ar: 'تشغيل قناة مساحة طمأنينة 100% على CPU (0s GPU) عبر Engine C/D + تلاوة قرآنية موثّقة بـ 0 جنيه.',
+    algorithm_cohesion_note_ar: 'نادية (AGT-13): بداية كل Short بسؤال إنساني دافئ بالمصري ثم الوقفة القرآنية لرفع الإكمال والمشاركات.',
+    autonomous_decisions_4: [],
+  } : {
     meeting_summary_ar: `اجتمع فريق ${chRow.name} بالكامل بناءً على بيانات YouTube API الحية (${chRow.subscribers} مشترك، ${chRow.views_28d} مشاهدة آخر 28 يوم، ${chRow.watch_hours_28d} ساعة مشاهدة، احتفاظ ${chRow.avg_pct_viewed}%). قرار اليوم: رفع الاحتفاظ في الـ Shorts عبر حلقات سريعة (20–24 ثانية / 5 مشاهد) بالعامية المصرية القاهرية 100%.`,
     growth_diagnosis_ar: `البيانات الحية الآن: ${chRow.views_28d} مشاهدة آخر 28 يوم و${chRow.watch_hours_28d} ساعة مشاهدة ومتوسط احتفاظ ${chRow.avg_pct_viewed}% — الأولوية القصوى تقوية الهوك في أول 1.8 ثانية وتقليص المدة لـ 20–24 ثانية لرفع الاحتفاظ فوق 75% ومضاعفة الانتشار!`,
     outlier_ideas: [
@@ -289,7 +342,35 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 
   const cairoSeason = getCairoSeasonContext(cairo.date);
   if (env?.GEMINI_API_KEY) {
-    const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+    const prompt = isTamanina
+      ? `أنت مجلس الخبراء التنفيذي المستقل (15 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
+مبدأ القيادة والحرية المطلقة للموظفين (توجيه المؤسس الصريح):
+- لكم **مطلق الحرية الإبداعية الكاملة** في اختيار الموضوع، أسلوب السرد، وشكل الفيديو لكل حلقة (موشن جرافيك، تايبوجرافي عربي حركي، زخارف إسلامية هندسية، إنفوجرافيك، تايم لاين، وايت بورد، أو مشاهد طبيعة هادئة مرخصة من Pexels/Pixabay/Wikimedia) بدون أي قوالب مكررة!
+- **الضوابط الشرعية الثابتة فقط:**
+  1) كل فيديو قصير (22–35 ثانية) يبدأ بـ **سؤال إنساني دافئ من حياتنا اليومية بالعامية المصرية الهادئة**، ثم يقف مع معناه في ضوء **آية قرآنية موثّقة** (اذكر رقمها بدقة في \`surah_ayah_ref\` مثل \`"94:5"\` أو \`"13:28"\` أو \`"65:3"\` أو \`"2:286"\` أو \`"93:3"\` أو \`"39:53"\`).
+  2) **تلاوة القرآن بصوت قارئ بشري معتمد فقط** (\`reciter_edition\`: \`"ar.alafasy"\` أو \`"ar.husary"\` أو \`"ar.minshawi"\`) — ممنوع TTS للقرآن نهائياً!
+  3) **صفر موسيقى وصفر رسوم ذوات أرواح**، وممنوع الخوض في الفتاوى الخلافية.
+  4) اختاروا لكل حلقة بحرية تامة \`visual_engine\` (\`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`) و\`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
+- **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
+- **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
+- **آخر العناوين (ممنوع التكرار):** ${recentTitles.slice(0, 420)}
+- **بيانات القناة الحية:** ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة | CTR: ${liveCtrDisplay}
+أرجع JSON صالح مختصر فقط:
+{
+  "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
+  "meeting_summary_ar": "ملخص قرارات الموظفين اليوم ولماذا اختاروا هاتين الفكرتين والشكلين البصريين",
+  "growth_diagnosis_ar": "تحليل النمو والاحتفاظ والمشاركات",
+  "algorithm_cohesion_note_ar": "توجيه نادية AGT-13",
+  "credit_crisis_solution_ar": "تشغيل 100% على CPU بدون GPU ($0.00)",
+  "autonomous_actions": ["قرار 1", "قرار 2"],
+  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف حر للشكل البصري المختار", "hud_badge_ar": "", "visual_engine": "engine_c_motion_board | engine_d_hybrid", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مثل 65:3", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "شكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_c_motion_board | engine_d_hybrid", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مختلفة مثل 13:28", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "why_chosen_ar": "..."},
+  "autonomous_initiative": {"proposed_by_agent_id": "AGT-15 أو AGT-05 أو AGT-04", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
+  "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
+  "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
+}`
+      : `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 ${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!

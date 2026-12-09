@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       channel_id:
-        description: 'القناة (zozo_crew / p2tech_yt)'
+        description: 'القناة (tamanina_space مساحة طمأنينة | zozo_crew عائلة زوزو)'
         required: false
-        default: 'zozo_crew'
+        default: 'tamanina_space'
       format:
         description: 'نوع الحلقة (Shorts-Only افتراضياً لكوتا ZeroGPU + Gemini 3.8 المجانية)'
         required: false
@@ -134,12 +134,13 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_PRIVACY_STATUS: public
           TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
           TIKTOK_PRIVACY_LEVEL: SELF_ONLY
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
-          CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
+          CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
           EPISODE_FORMAT: 'short'
           SHORTS_STRATEGY_MODE: 'shorts_only_2_per_day'
           DAILY_SHORTS_TARGET: '2'

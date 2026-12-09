@@ -611,9 +611,9 @@ test('V4.0 AGT-15 Malek Dynamic Director locks Podcast Studio set for podcasts a
 
 test('V5 Cloudflare Cron Dispatcher maps exact 09:00/18:00/21:00 Cairo UTC slots to GitHub workflows', async () => {
   const { resolveCronJob } = await import('../cron_dispatcher/src/index.js');
-  const m = resolveCronJob('0 7 * * *');
+  const m = resolveCronJob('15 8 * * *');
   assert.equal(m.workflow, 'creator_os_morning_briefing.yml');
-  assert.equal(m.inputs.channel_id, 'zozo_crew');
+  assert.equal(m.inputs.channel_id, 'tamanina_space');
   const s1 = resolveCronJob('0 16 * * *');
   assert.equal(s1.workflow, 'creator_os_studio.yml');
   assert.equal(s1.inputs.publish_youtube, 'true');

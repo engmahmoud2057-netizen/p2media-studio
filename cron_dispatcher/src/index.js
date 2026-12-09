@@ -25,7 +25,7 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
         label: '10:15_AM_CAIRO_MORNING_COUNCIL_POST_QUOTA_RESET',
         type: 'github_workflow',
         workflow: 'creator_os_morning_briefing.yml',
-        inputs: { channel_id: 'zozo_crew', slot: '10:15_morning_briefing' },
+        inputs: { channel_id: 'tamanina_space', slot: '10:15_morning_briefing' },
       };
     case '0 14 * * *':
     case '0 16 * * *':
@@ -33,7 +33,7 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
         label: '04:00_PM_CAIRO_SHORT_1_RENDER_FOR_PUBLISH_AT',
         type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
-        inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
+        inputs: { channel_id: 'tamanina_space', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
     case '0 17 * * *':
     case '0 19 * * *':
@@ -41,14 +41,14 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
         label: '07:00_PM_CAIRO_SHORT_2_RENDER_FOR_PUBLISH_AT',
         type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
-        inputs: { channel_id: 'zozo_crew', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
+        inputs: { channel_id: 'tamanina_space', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
       };
     case '0 21 * * *':
       return {
         label: '11:00_PM_CAIRO_EOD_FOUNDER_REPORT',
         type: 'pages_api',
         path: '/api/company-ops',
-        body: { action: 'evening_founder_report', channel_id: 'zozo_crew', send_telegram: true },
+        body: { action: 'evening_founder_report', channel_id: 'tamanina_space', send_telegram: true },
       };
     default:
       return null;

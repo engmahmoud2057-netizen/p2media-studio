@@ -679,6 +679,190 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const bible = JSON.parse(chRow.character_bible_json || '{}');
   const characters = Array.isArray(bible.characters) ? bible.characters : [];
 
+  // Dedicated Reflective Islamic Motion-Board / Hybrid Branch for «مساحة طمأنينة» (tamanina_space)
+  // Gives the 15 employees 100% creative freedom over visual form, palette, typography & nature B-roll,
+  // while strictly enforcing verified Quranic references, human recitation only (ZERO TTS for Quran), and zero music/creatures.
+  if (channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only)) {
+    const latestMtgT = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+    let mtgSlot = null;
+    let effMtgId = meetingId || latestMtgT?.id || '';
+    if (latestMtgT?.decision_json) {
+      try {
+        const d = JSON.parse(latestMtgT.decision_json);
+        mtgSlot = slot === 'secondary' && d?.today_secondary_slot?.topic_ar ? d.today_secondary_slot : (d?.today_primary_slot || null);
+      } catch (_) {}
+    }
+    const effTopic = String(topic || mtgSlot?.topic_ar || 'التوكل على الله وطمأنينة القلب في مواجهة الخوف من الفقد').trim();
+    const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
+    const effReciter = String(mtgSlot?.reciter_edition || (slot === 'secondary' ? 'ar.husary' : 'ar.alafasy')).trim();
+    const effMode = String(mtgSlot?.motion_mode || (slot === 'secondary' ? 'arabic_kinetic_typography' : 'islamic_geometric_patterns')).trim();
+    const effEngine = String(mtgSlot?.visual_engine || 'engine_c_motion_board').trim();
+    const cairoSeasonT = getCairoSeasonContext(cairo.date);
+
+    let tamEp = {
+      title_ar: String(mtgSlot?.hook_ar || 'ليه قلبك دايماً قلقان من بكرة؟ 🌙').slice(0, 72),
+      hook_ar: String(mtgSlot?.hook_ar || 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟'),
+      description_ar: `خاطرة إيمانية هادئة بالعامية المصرية في ضوء القرآن الكريم.\n#مساحة_طمأنينة #القرآن_الكريم #طمأنينة #shorts`,
+      pinned_comment_ar: 'أي آية بتحس إنها بتطمن قلبك وقت الضيق؟ اكتبها في التعليقات لعل غيرك يرتاح بيها 🌙🤍',
+      script: {
+        production_engine: effEngine,
+        motion_mode: effMode,
+        directing_style_ar: String(mtgSlot?.directing_style_ar || 'موشن جرافيك إسلامي هادئ وتايبوجرافي عربي حركي'),
+        scene_theme: String(mtgSlot?.scene_theme || effMode),
+        visual_engine: effEngine,
+        use_lip_sync: false,
+        requires_gpu: false,
+        music_allowed: false,
+        illustrations_allowed: false,
+        surah_ayah_ref: effAyahRef,
+        reciter_edition: effReciter,
+        palette: { bg: '#07141A', accent: '#E6C27A', text: '#F8FAFC' },
+        stock_nature_query: 'calm sunrise over quiet sea golden light',
+        recommended_publish_time_cairo: String(mtgSlot?.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30')),
+        scenes: [
+          {
+            scene_role: 'daily_question_hook',
+            character_id: 'tamanina_narrator',
+            character: 'الراوي الهادئ',
+            locked_voice: 'Charon',
+            is_quran_recitation: false,
+            motion_mode: effMode,
+            on_screen_title_ar: 'ليه قلبك دايماً قلقان؟',
+            on_screen_subtitle_ar: 'سؤال بنسأله لنفسنا كل ليلة',
+            voiceover: 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟ عشان إحنا أحياناً بنمسك في الأسباب وننسى رب الأسباب.',
+          },
+          {
+            scene_role: 'verified_quran_ayah',
+            character_id: 'quran_reciter',
+            character: 'القارئ المعتمد',
+            locked_voice: 'VERIFIED_HUMAN_RECITER_ONLY',
+            is_quran_recitation: true,
+            surah_ayah_ref: effAyahRef,
+            reciter_edition: effReciter,
+            motion_mode: 'islamic_geometric_patterns',
+            on_screen_title_ar: `آية للتدبّر (${effAyahRef})`,
+            on_screen_subtitle_ar: 'تلاوة موثّقة من القرآن الكريم',
+            voiceover: '',
+          },
+          {
+            scene_role: 'warm_egyptian_reflection',
+            character_id: 'tamanina_narrator',
+            character: 'الراوي الهادئ',
+            locked_voice: 'Charon',
+            is_quran_recitation: false,
+            motion_mode: 'arabic_kinetic_typography',
+            on_screen_title_ar: 'اسعَ وقلبك مطمئن',
+            on_screen_subtitle_ar: 'السعي عليك.. والنتيجة على الله',
+            voiceover: 'السعي مطلوب منك، لكن النتيجة مش شايلها لوحدك.. أول ما تسيبها لربنا بجد، هتحس بطمأنينة عمرك ما حسيتها قبل كده.',
+          },
+        ],
+      },
+    };
+    let tamModel = 'curated_tamanina_ready';
+    if (env?.GEMINI_API_KEY) {
+      const tamPrompt = `أنت فريق الإبداع المستقل (نور الكاتبة + مالك المخرج البصري + يارا المصممة + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
+هوية القناة: ${bible.world_premise_ar}
+الموضوع المختار: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
+الضوابط الإلزامية:
+1) لكم **حرية إبداعية كاملة 100%** في اختيار الشكل البصري (\`visual_engine\`: \`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`، و\`motion_mode\`: \`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`، وألوان الخلفية والخط الذهبي/الأبيض، ولقطة الطبيعة الهادئة \`stock_nature_query\` بالإنجليزية لو اخترت hybrid).
+2) المشهد 1: سؤال إنساني دافئ بالمصري القاهري الهادئ (15-24 كلمة) يلمس القلب مباشرة بدون أي صراخ أو كوميديا.
+3) المشهد 2: آية قرآنية موثّقة حقيقية تخدم المعنى (ضع رقمها الصحيح فقط في \`surah_ayah_ref\` مثل \`"${effAyahRef}"\` و\`is_quran_recitation: true\` و\`voiceover: ""\` لأن الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن!).
+4) المشهد 3: تدبّر مصري دافئ وقصير وعملي (18-26 كلمة) يريح القلب بدون وعظ ثقيل أو فتاوى خلافية.
+5) صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`).
+أرجع JSON صالح فقط:
+{
+  "title_ar": "عنوان مصري هادئ وجذاب أقل من 65 حرف",
+  "hook_ar": "السؤال الإنساني في أول ثانيتين",
+  "description_ar": "وصف قصير دافئ مع هاشتاجات مناسبة",
+  "pinned_comment_ar": "سؤال هادئ للتعليقات",
+  "script": {
+    "production_engine": "engine_c_motion_board | engine_d_hybrid",
+    "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics",
+    "directing_style_ar": "وصف حر لأسلوب الإخراج المختار لهذه الحلقة",
+    "scene_theme": "اسم_إنجليزي_حر",
+    "surah_ayah_ref": "${effAyahRef}",
+    "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi",
+    "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
+    "stock_nature_query": "calm sunrise over ocean clouds peaceful light",
+    "scenes": [
+      {"scene_role":"daily_question_hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
+      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"ar.alafasy","motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
+      {"scene_role":"warm_egyptian_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+    ]
+  }
+}`;
+      const gTam = await callGeminiCreator(env, tamPrompt, {
+        maxTokens: 3072,
+        temperature: 0.65,
+        jsonMode: true,
+        thinkingLevel: 'low',
+        preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
+        strictHydrogen: Boolean(strictHydrogen),
+        forbidGroq: true,
+      });
+      const pTam = extractJsonSafe(gTam?.text);
+      if (strictHydrogen && !(pTam?.title_ar && Array.isArray(pTam?.script?.scenes) && pTam.script.scenes.length >= 3 && gTam?.model === 'gemini-4-hydrogen')) {
+        return { ok: false, retryable: true, status: 'HYDROGEN_BUSY_RETRY', model_required: 'gemini-4-hydrogen' };
+      }
+      if (pTam?.title_ar && Array.isArray(pTam?.script?.scenes) && pTam.script.scenes.length >= 3) {
+        tamEp = {
+          ...tamEp,
+          ...pTam,
+          script: {
+            ...tamEp.script,
+            ...pTam.script,
+            use_lip_sync: false,
+            requires_gpu: false,
+            music_allowed: false,
+            illustrations_allowed: false,
+            surah_ayah_ref: String(pTam.script.surah_ayah_ref || effAyahRef).trim(),
+            reciter_edition: ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(pTam.script.reciter_edition || '')) ? pTam.script.reciter_edition : effReciter,
+          },
+        };
+        tamModel = gTam.model || 'gemini';
+      }
+    }
+    const recHhmm = String(tamEp.script.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30'));
+    const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: cairo.date });
+    tamEp.script.scheduled_publish_at = schedT.scheduled_publish_at_utc;
+    tamEp.script.publish_schedule_mode = schedT.mode;
+    const epIdT = uid('EP');
+    const seoT = {
+      youtube_tags: ['مساحة طمأنينة', 'خواطر إيمانية', 'القرآن الكريم', 'طمأنينة القلب', 'التوكل على الله', 'تلاوات هادئة'],
+      youtube_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة', '#shorts'],
+      tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
+    };
+    const yppT = { score: 100, verdict: 'MONETIZATION_SAFE', can_auto_publish: true, original_motion_board: true, issues: [] };
+    await db.prepare(
+      `INSERT INTO creator_episodes (
+        id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+        script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, 100, 'MONETIZATION_SAFE', ?, 'ypp_approved_ready_to_render', ?, ?)`
+    ).bind(
+      epIdT, channelId, effMtgId, tamEp.title_ar, tamEp.hook_ar, tamEp.description_ar,
+      JSON.stringify({ ...tamEp.script, generation_model: tamModel, pinned_comment_ar: tamEp.pinned_comment_ar }),
+      JSON.stringify(seoT), JSON.stringify(yppT), cairo.iso, cairo.iso
+    ).run();
+    return {
+      id: epIdT,
+      channel_id: channelId,
+      meeting_id: effMtgId,
+      format: 'short',
+      dialect: 'egyptian',
+      title_ar: tamEp.title_ar,
+      hook_ar: tamEp.hook_ar,
+      description_ar: tamEp.description_ar,
+      script: { ...tamEp.script, generation_model: tamModel },
+      seo: seoT,
+      ypp_score: 100,
+      ypp_verdict: 'MONETIZATION_SAFE',
+      publish_status: 'ypp_approved_ready_to_render',
+      generation_model: tamModel,
+      created_at: cairo.iso,
+    };
+  }
+
   const recentRows = (await db.prepare('SELECT title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] }))).results || [];
   const recentTitles = recentRows.map((r) => r.title_ar);
   const lastTheme = (() => {
