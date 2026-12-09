@@ -385,13 +385,13 @@ export async function onRequestPost({ request, env }) {
         if (founderChatId && prequeued.length > 0) {
           const lines = prequeued.map((p, i) => (
             p.error
-              ? `${i + 1}. ❌ (${p.slot}) تعذّر التجهيز: ${p.error.slice(0, 120)}`
-              : `${i + 1}. ${p.publish_status === 'ypp_approved_ready_to_render' ? '✅' : '⏸️'} ${p.id} — «${p.title_ar || 'بدون عنوان'}» [${p.publish_status}]`
+              ? `${i + 1}. ❌ تعذّر تجهيز الحلقة (${p.slot === 'primary' ? 'الأولى' : 'التانية'}): ${p.error.slice(0, 120)}`
+              : `${i + 1}. ${p.publish_status === 'ypp_approved_ready_to_render' ? '✅ جاهزة للإنتاج' : '⏸️ قيد المراجعة'}: «${p.title_ar || 'بدون عنوان'}»`
           ));
           await sendTelegramReply(
             env,
             founderChatId,
-            `📋 تقرير تجهيز طابور الحلقات (${channelId}):\nالموظفون جهّزوا ${prequeued.filter((p) => p.publish_status === 'ypp_approved_ready_to_render').length}/${prequeued.length} حلقة في D1 جاهزة لمواعيد الرندر:\n${lines.join('\n')}`
+            `✍️ تمّام يا محمود — الكتّاب والمخرج خلّصوا كتابة ومراجعة حلقات النهارده ودخلوهم طابور الإنتاج:\n${lines.join('\n')}\n\nالفيديوهات هتبدأ تترندر تلقائياً في مواعيدها وهبعتلك كل فيديو أول ما يخلص!`
           ).catch(() => {});
         }
       } catch (_) {}

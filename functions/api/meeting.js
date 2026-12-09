@@ -228,7 +228,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       reciter_edition: 'ar.alafasy',
       topic_ar: 'ليه بنخاف من بكرة مع إن الرزق مضمون؟ التوكل على الله في ضوء سورة الطلاق آية 3',
       hook_ar: 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟',
-      why_chosen_ar: 'يلمس قلق السعي والرزق اليومي بالعامية المصرية الدافئة ويربطه مباشرة بآية التوكل الموثّقة.',
+      goal_ar: 'جذب مشتركين جدد يبحثون عن السكينة ورفع نسبة إكمال الفيديو ومشاركته مع الأحباب.',
+      why_chosen_ar: 'لأن قلق المستقبل والرزق أكتر حاجة شاغلة بال الناس كل يوم، ولما بنبدأ بسؤال صادق من واقعهم ونختم بآية التوكل ده بيلمس القلب ويخلي المشاهد يشترك ويبعت الفيديو لغيره.',
       recommended_publish_time_cairo: '18:30',
     },
     today_secondary_slot: {
@@ -246,7 +247,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       reciter_edition: 'ar.husary',
       topic_ar: 'التعلّق الزائد بالناس.. وإزاي القلب يلاقي طمأنينته الحقيقية في ضوء سورة الرعد آية 28',
       hook_ar: 'ليه كل ما تتعلق بشخص أو حاجة أكتر.. خوفك من الفقد بيكبر؟',
-      why_chosen_ar: 'جوهر هوية قناة مساحة طمأنينة مع حرية اختيار أسلوب بصري مختلف عن الحلقة الأولى.',
+      goal_ar: 'تحويل المشاهدين العابرين لمشتركين دائمين عبر معالجة وجع حقيقي في صميم هوية القناة.',
+      why_chosen_ar: 'لأن التعلّق والخوف من الفقد هما جوهر «مساحة طمأنينة» والجمهور بيتفاعل معاهم بقوة في التعليقات والمشاركات، مع تنويع الشكل البصري عن الحلقة الأولى.',
       recommended_publish_time_cairo: '21:30',
     },
     autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
@@ -370,8 +372,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   "algorithm_cohesion_note_ar": "توجيه نادية AGT-13",
   "credit_crisis_solution_ar": "تشغيل 100% على CPU بدون GPU ($0.00)",
   "autonomous_actions": ["قرار 1", "قرار 2"],
-  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف حر للشكل البصري المختار", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مثل 65:3", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "شكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مختلفة مثل 13:28", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مثل 65:3", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مختلفة مثل 13:28", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
   "autonomous_initiative": {"proposed_by_agent_id": "AGT-15 أو AGT-05 أو AGT-04", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
   "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
   "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
@@ -537,34 +539,50 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         .join('\n') || '• جاري جمع العينات الكافية (نوافذ 24h/72h/7d/30d).';
       const learnedToday = String(decision.memory_lesson_to_save_ar || decision.growth_diagnosis_ar || '').slice(0, 220);
 
+      const formatEngineHuman = (eng) => {
+        if (eng === 'engine_b_stock_footage') return 'فيديوهات طبيعة حقيقية مرخّصة مع خط عربي هادئ';
+        if (eng === 'engine_d_hybrid') return 'مزيج بين فيديوهات طبيعة مرخّصة وموشن جرافيك';
+        if (eng === 'engine_c_motion_board') return 'موشن جرافيك وتايبوجرافي عربي هادئ';
+        return 'إنتاج سينمائي مخصّص للقناة';
+      };
+      const formatSlotHuman = (slot, numEmoji, defaultTime) => {
+        const lines = [
+          `${numEmoji} الحلقة (${slot.recommended_publish_time_cairo || defaultTime} بتوقيت القاهرة): ${slot.topic_ar || ''}`,
+          `• البداية اللي هتشد المشاهد: «${slot.hook_ar || ''}»`,
+          `• ليه اخترناها النهارده؟ ${slot.why_chosen_ar || decision.growth_diagnosis_ar || 'مناسبة جداً لاهتمام جمهور القناة دلوقتي.'}`,
+          `• الهدف منها: ${slot.goal_ar || 'زيادة المشتركين الجدد ورفع نسبة إكمال الفيديو والمشاركات.'}`,
+          `• الشكل البصري: ${slot.directing_style_ar || formatEngineHuman(slot.visual_engine)}`,
+        ];
+        if (slot.surah_ayah_ref) {
+          lines.push(`• الآية والقارئ: سورة/آية (${slot.surah_ayah_ref}) بتلاوة بشرية معتمدة`);
+        }
+        return lines.join('\n');
+      };
+      const quotaLine = isTamanina
+        ? `⚡ الموارد والتكلفة: تشغيل على المعالج فقط بدون GPU • التكلفة $0.00`
+        : `⚡ الموارد والتكلفة: ~206ث/300ث ZeroGPU | صوت Gemini 3.8 | التكلفة $0.00`;
+
       const humanMsg = [
-        `📋 التقرير اليومي التنفيذي والتعلم الذاتي — «${chRow.name}» (${cairo.date})`,
-        `الاجتماع: ${mtgId} | العقل: ${modelUsed} | التكلفة: $0.00`,
+        `أهلاً يا محمود 👋 أنا طارق — خلّصنا دلوقتي اجتماع الفريق الصباحي لقناة «${chRow.name}» (${cairo.date})، وده قرارنا النهارده بالسبب والهدف:`,
         ``,
-        `📊 أرقام القناة الحية الآن (YouTube Data v3 + Analytics v2):`,
-        `• المشتركون: ${chRow.subscribers} | مشاهدات 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d}h`,
-        `• الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | الـ CTR الرسمي: ${ctrStr}`,
+        `📊 وضع القناة الحقيقي دلوقتي:`,
+        `• عندك ${chRow.subscribers} مشترك (هدفنا الجاي 500 ثم 1,000 مشترك) | ${chRow.views_28d} مشاهدة و${chRow.watch_hours_28d} ساعة مشاهدة آخر 28 يوم`,
+        `• الناس بتكمل متوسط ${chRow.avg_pct_viewed}% من الفيديوهات | نسبة النقر (CTR): ${ctrStr}`,
         ``,
-        `🧠 إيه اللي الفريق اتعلمه (سلمى AGT-03 — 24h/72h/7d/30d):`,
-        `${salmaTopBullets}`,
-        `• خلاصة التعلم اليوم: ${learnedToday}`,
+        `💡 إيه اللي الفريق شايفه واتعلّمه من جمهورك؟`,
+        `• ${decision.growth_diagnosis_ar || learnedToday}`,
         ``,
-        `🇪🇬 ترندات مصر المستغلة اليوم (مروان AGT-02):`,
-        `• Google Trends EG: ${egTopTrends}`,
-        `• YouTube Trending EG: ${ytTopTrends}`,
+        `🎬 الحلقات اللي الفريق اختارها النهارده وليه:`,
+        formatSlotHuman(p1, '1️⃣', '18:30'),
         ``,
-        `🎬 خطة النشر اليوم (مواعيد ذكية عبر YouTube publishAt):`,
-        `1️⃣ الشورت #1 (نشر ${p1.recommended_publish_time_cairo || '18:30'} القاهرة — 5 مشاهد): ${p1.topic_ar || ''}`,
-        `   • الهوك: «${p1.hook_ar || ''}»`,
-        `2️⃣ الشورت #2 (نشر ${p2.recommended_publish_time_cairo || '21:30'} القاهرة — 5 مشاهد): ${p2.topic_ar || ''}`,
-        `   • الهوك: «${p2.hook_ar || ''}»`,
+        formatSlotHuman(p2, '2️⃣', '21:30'),
         ``,
-        `🎯 استراتيجية الفترة الجاية (المحفظة التكيفية):`,
-        `• ${pPort.proven_pct}% قوالب ناجحة مثبتة | ${pPort.variation_pct}% تنويعات ذكية | ${pPort.experimental_pct}% تجارب جديدة`,
-        `• مُحسّن المواعيد: ${publishOptimizer.mode} (${publishOptimizer.recommended_primary_cairo} و${publishOptimizer.recommended_secondary_cairo} القاهرة)`,
+        `🎯 خطتنا عشان نزوّد المشتركين الفترة الجاية:`,
+        `• بنمشي بنسبة ${pPort.proven_pct}% أفكار من النوع اللي جابلك مشتركين فعلاً + ${pPort.variation_pct}% تنويعات جديدة + ${pPort.experimental_pct}% تجارب إبداعية.`,
+        `• ترندات الشارع المصري اللي راجعناها النهارده: ${egTopTrends}`,
+        quotaLine,
         ``,
-        `⚡ الكوتا: ~206s/300s ZeroGPU | 10/20 Gemini 3.8 TTS | ~1,096/9,000 FLUX`,
-        `ابعت /report في أي وقت للتقرير، أو /status للأرقام، أو /trends لترندات مصر! 🚀`,
+        `الفريق بدأ يجهّز السكريبتين دلوقتي وهبعتلك كل خطوة أول بأول. لو عندك أي توجيه ابعتلي هنا مباشرة! 🌙`,
       ].join('\n');
 
       await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
