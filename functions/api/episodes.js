@@ -8,7 +8,9 @@ import {
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
   extractJsonSafe,
+  fetchLiveArabicTrends,
   formatHelperPodBrief,
+  getCairoSeasonContext,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -214,10 +216,11 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "cliches_caught": ["..."],
   "roast_ar": "نقد خالد الصريح في جملتين",
   "winning_title_ar": "عنوان مصري قاهري طبيعي يشد الفضول",
+  "winning_hook_ar": "جملة هوك مصرية طبيعية ومشوقة لأول 1.8 ثانية بدون ترجمة ركيكة",
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.82 : 0.9, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
@@ -232,6 +235,9 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
     }
     if (typeof parsed.winning_title_ar === 'string' && parsed.winning_title_ar.trim().length >= 10) {
       currentOut.title_ar = parsed.winning_title_ar.trim().slice(0, 74);
+    }
+    if (typeof parsed.winning_hook_ar === 'string' && parsed.winning_hook_ar.trim().length >= 8) {
+      currentOut.hook_ar = parsed.winning_hook_ar.trim().slice(0, 120);
     }
     if (Array.isArray(parsed.cliches_caught)) {
       allCliches = [...new Set([...allCliches, ...parsed.cliches_caught])];
@@ -863,6 +869,12 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   };
 
   if (env?.GEMINI_API_KEY) {
+    const cairoSeason = getCairoSeasonContext(cairo.date);
+    const liveTrendSnap = await fetchLiveArabicTrends(env).catch(() => null);
+    const egTrendsLine = [
+      ...(liveTrendSnap?.trends || []).filter((t) => t?.comedy_safe !== false).slice(0, 4).map((t) => t.topic),
+      ...(liveTrendSnap?.youtube_trending_eg || []).filter((v) => v?.comedy_safe !== false).slice(0, 3).map((v) => v.title?.slice(0, 48)),
+    ].filter(Boolean).join(' | ');
     const bibleSpec = characters.map((c) =>
       `- id="${c.id}" | الاسم="${c.name_ar}" | الصوت الثابت="${c.locked_voice}" | الشكل الثابت="${c.locked_appearance_en}" | الشخصية والدور="${c.role_ar}" | اللزمة المميزة="${c.catchphrase_ar || ''}"`
     ).join('\n');
@@ -870,7 +882,8 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     const prompt = `أنت فريق الإنتاج الإبداعي المستقل في P2Media (نور كاتبة السكريبت + يارا المخرجة البصرية + فارس مخرج الأصوات + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
 ${formatHelperPodBrief('production_directing')}
 لديكم تفويض وحرية إخراجية كاملة لإنتاج أقوى حلقة فيروسية لمصلحة القناة بدون أي قوالب مسبقة أو إجبار مبرمج!
-${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}${salmaProdBrief}
+- **فصل السنة والجو الحقيقي في القاهرة الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
+${egTrendsLine ? `- **ترندات مصر الحية الآن من مروان (AGT-02) للاستلهام الكوميدي الخفيف عند المناسبة (بدون سياسة):** ${egTrendsLine.slice(0, 320)}\n` : ''}${directiveAr ? `\nتوجيه الميدان الخاص لهذه الحلقة: ${String(directiveAr).slice(0, 600)}\n` : ''}${salmaProdBrief}
 ${agentMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى (Persistent Memory — يجب الالتزام بها وعدم تكرار أي عيب سابق):\n${agentMemory.formatted_ar.slice(0, 1200)}\n` : ''}
 دستور الشخصيات المرجعي الثابت (ممنوع تغيير اسم أو صوت أو شكل أي شخصية!):
 ${bible.world_premise_ar ? `عالم القناة الأساسي: ${bible.world_premise_ar}\n` : ''}${bibleSpec}

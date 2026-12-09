@@ -30,12 +30,42 @@ export function assertImmutableQualityThresholds(proposed = {}) {
   return true;
 }
 // Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
-// then gemini-3-flash-preview (1.8s live HTTP 200), then gemini-3.6-flash (14.5s live HTTP 200, 22s timeout), then 3.8-flash.
+// then gemini-3-flash-preview (1.8s live HTTP 200), then gemini-3.6-flash, then 3.8-flash.
 export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
-// High-craft Creative Writers' Room models (Hydrogen -> 3-flash-preview -> 3.6-flash -> 3.8-flash; BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+// High-craft Creative Writers' Room models (Hydrogen -> 3.8-flash for strongest Egyptian Arabic -> 3.6-flash -> 3-flash-preview; BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview'];
 // Verified live 2026 Groq Free-Tier models (1,000 RPD free — llama-3.3-70b-versatile first for stronger Arabic prose!)
 export const GROQ_MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'];
+
+export function getCairoSeasonContext(cairoDate = '') {
+  const m = Number(String(cairoDate || '').split('-')[1] || (new Date().getUTCMonth() + 1));
+  if (m === 12 || m === 1 || m === 2) {
+    return {
+      season: 'winter',
+      season_ar: 'الشتاء في القاهرة',
+      guidance_ar: 'نحن الآن في فصل الشتاء والبرد في القاهرة (بطاطين، سحلب/شاي ساخن، برد الفجر، دفاية) — ممنوع تماماً كتابة مواقف عن حر الصيف أو عطل التكييف البارد!',
+    };
+  }
+  if (m >= 3 && m <= 5) {
+    return {
+      season: 'spring',
+      season_ar: 'الربيع في القاهرة',
+      guidance_ar: 'نحن الآن في فصل الربيع في القاهرة (جو معتدل، نزهات، رياح خماسين وتراب أحياناً) — التزموا بجو الربيع الواقعي.',
+    };
+  }
+  if (m >= 6 && m <= 8) {
+    return {
+      season: 'summer',
+      season_ar: 'الصيف في القاهرة',
+      guidance_ar: 'نحن الآن في فصل الصيف والحر في القاهرة (مصيف، مروحة، تكييف، عصائر باردة) — ممنوع نكت البرد والبطاطين.',
+    };
+  }
+  return {
+    season: 'autumn',
+    season_ar: 'الخريف في القاهرة',
+    guidance_ar: 'نحن الآن في فصل الخريف في القاهرة (دخول مدارس، نسيم مسائي لطيف، ليالي الشقة) — التزموا بجو الخريف الواقعي.',
+  };
+}
 
 // Explicit AI-sounding comedy clichés strictly banned by AGT-14 (خالد) & AGT-12 (مازن)
 export const AI_COMEDY_CLICHE_BANLIST = [

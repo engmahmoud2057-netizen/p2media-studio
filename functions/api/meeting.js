@@ -6,6 +6,7 @@ import {
   extractJsonSafe,
   fetchLiveArabicTrends,
   formatHelperPodBrief,
+  getCairoSeasonContext,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -272,16 +273,19 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   };
   let modelUsed = 'creator_council_curated';
 
+  const cairoSeason = getCairoSeasonContext(cairo.date);
   if (env?.GEMINI_API_KEY) {
     const prompt = `أنت مجلس الخبراء التنفيذي المستقل (13 Agents + 3 إيجنتس مساعدين متخصصين بعقل gemini-4-hydrogen) في P2Media لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 ${formatHelperPodBrief('strategy_meeting')}
 مبدأ القيادة والحرية المطلقة:
 - أنتم فريق من 13 خبيراً محترفاً ولكم **مطلق الحرية الإخراجية والإبداعية** مكان صاحب القناة من التخطيط حتى التنفيذ والنتائج بدون أي قوالب مبرمجة أو تكرار!
 - **القيد الوحيد الثابت:** فيديوهات قناة «عائلة زوزو» **بالعامية المصرية الكوميدية 100%** (dialect="egyptian" دائماً — ممنوع تماماً عناوين الفصحى الجامدة مثل «كيف تتجنب / كيف تدير» وممنوع الخليجي أو أي لهجة أخرى!).
+- **الواقع الزمني والمناخي الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
+- **الاعتماد الذكي على ترندات مصر الحية (توجيه مروان AGT-02):** اجعلوا **واحدة على الأقل** من حلقتي اليوم تستلهم أو تسخر بلطف من ترند مصري حي مناسب للكوميديا من قائمة Google Trends EG أو YouTube Trending EG أدناه بلمسة عائلة زوزو البيتية (تجاهلوا السياسة والأخبار الحزينة أو المثيرة للجدل تماماً).
 - **سياسة المؤسس المعتمدة (Shorts-Only — 2 Shorts يومياً × 5 مشاهد بـ 0 جنيه):**
   • **التركيز الكامل على Shorts فقط (format="short"، scenes_count=5، مدة 20–25 ثانية)** لكل من today_primary_slot (الساعة 6 مساءً بتوقيت القاهرة) و today_secondary_slot (الساعة 9 مساءً بتوقيت القاهرة).
   • **ممنوع اقتراح فيديوهات طويلة (format="long") حالياً** لأن كوتا **HF ZeroGPU (~300s/day)** و **Gemini 3.8 Acting TTS (20 جملة/يوم)** مصممة بدقة لـ **2 Shorts × 5 مشاهد = 10 مشاهد يومياً (~206s GPU + 10 جمل تمثيل + 1,096 Neurons = $0.00)** مع هامش أمان للـ retries!
-  • ابتكروا بحرية مطلقة في كل Short أسلوباً وموقفاً بيتياً واقعياً جديداً للقطط الحقيقية (مطبخ الفجر، كاميرا المراقبة، مقلب الصندوق، التكييف، الشاي على الكنبة، قفشة التونة...) بدون تكرار!
+  • ابتكروا بحرية مطلقة في كل Short أسلوباً وموقفاً بيتياً واقعياً جديداً للقطط الحقيقية يناسب ${cairoSeason.season_ar} وترندات الشارع المصري اليوم بدون تكرار!
 - اختاروا لكل حلقة:
   1) visual_engine: "cinematic_ai_scenes" دائماً (صور بيتية واقعية 1:1 بالصور المرجعية الحقيقية للأربع قطط + تحريك Wan2.2-Fast على ZeroGPU؛ ممنوع تماماً "real_video_broll").
   2) use_lip_sync: false دائماً في مشاهد الـ Short السينمائية المتحركة بـ Wan2.2-Fast (وفعّل true فقط في البودكاست podcast_studio).

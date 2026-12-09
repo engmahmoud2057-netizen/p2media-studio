@@ -10,6 +10,7 @@ import {
   computeYppProgress,
   evaluateAlgorithmAudienceFit,
   formatHelperPodBrief,
+  getCairoSeasonContext,
   loadAgentMemoryContext,
   recordAgentMemory,
   runYppMonetizationAudit,
@@ -352,6 +353,15 @@ test('Speaker self-attribution sanitizer fixes 2nd-person self-vocative without 
   assert.equal(scenes[0].voiceover, 'الحق يا جدعان التكييف بيطلّع شرار!');
   assert.equal(scenes[1].voiceover, 'يا سمبو بطّل جنانك واقفل التكييف!');
   assert.equal(scenes[2].voiceover, 'اسكتي خالص بقى!');
+});
+
+test('Cairo season context enforces Winter rules in December and Summer rules in July', () => {
+  const dec = getCairoSeasonContext('2026-12-09');
+  assert.equal(dec.season, 'winter');
+  assert.ok(dec.guidance_ar.includes('الشتاء') && dec.guidance_ar.includes('ممنوع'));
+  const jul = getCairoSeasonContext('2026-07-15');
+  assert.equal(jul.season, 'summer');
+  assert.ok(jul.guidance_ar.includes('الصيف'));
 });
 
 test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift on Zozo and self-heals to Egyptian comedy', async () => {
