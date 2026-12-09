@@ -205,7 +205,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
   const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
 
-  const isTamanina = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
+  const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
+  const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
   let decision = isTamanina ? {
     meeting_summary_ar: `اجتمع فريق «${chRow.name}» (${chRow.handle}) بكامل حريته الإبداعية لتخطيط 2 Shorts روحانيين هادئين بالعامية المصرية الدافئة في ضوء القرآن (Engine C Motion Board على CPU بدون GPU — صفر موسيقى وصفر رسوم ذوات أرواح).`,
     growth_diagnosis_ar: `التركيز في «${chRow.name}» على سؤال إنساني صادق في أول ثانيتين يلمس قلب المشاهد (التعلّق، الخوف من الفقد، التوكّل، طمأنينة الرزق) مع آية قرآنية موثّقة بتلاوة بشرية معتمدة وموشن جرافيك أصلي عالي القيمة لقبول YPP.`,
@@ -348,12 +349,11 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       ? `أنت مجلس الخبراء التنفيذي المستقل (15 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
 مبدأ القيادة والحرية المطلقة للموظفين (توجيه المؤسس الصريح):
-- لكم **مطلق الحرية الإبداعية الكاملة** في اختيار الموضوع، أسلوب السرد، وشكل الفيديو لكل حلقة (موشن جرافيك، تايبوجرافي عربي حركي، زخارف إسلامية هندسية، إنفوجرافيك، تايم لاين، وايت بورد، أو مشاهد طبيعة هادئة مرخصة من Pexels/Pixabay/Wikimedia) بدون أي قوالب مكررة!
-- **الضوابط الشرعية الثابتة فقط:**
-  1) كل فيديو قصير (22–35 ثانية) يبدأ بـ **سؤال إنساني دافئ من حياتنا اليومية بالعامية المصرية الهادئة**، ثم يقف مع معناه في ضوء **آية قرآنية موثّقة** (اذكر رقمها بدقة في \`surah_ayah_ref\` مثل \`"94:5"\` أو \`"13:28"\` أو \`"65:3"\` أو \`"2:286"\` أو \`"93:3"\` أو \`"39:53"\`).
-  2) **تلاوة القرآن بصوت قارئ بشري معتمد فقط** (\`reciter_edition\`: \`"ar.alafasy"\` أو \`"ar.husary"\` أو \`"ar.minshawi"\`) — ممنوع TTS للقرآن نهائياً!
-  3) **صفر موسيقى وصفر رسوم ذوات أرواح**، وممنوع الخوض في الفتاوى الخلافية.
-  4) اختاروا لكل حلقة بحرية تامة \`visual_engine\` (\`"engine_b_stock_footage"\` لفيديوهات طبيعة/مساجد/بحر/سماء مرخّصة مع تايبوجرافي عربي، أو \`"engine_c_motion_board"\` للموشن جرافيك والتايبوجرافي، أو \`"engine_d_hybrid"\` للدمج الحر بين الاتنين على مستوى المشهد) و\`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
+- لكم **مطلق الحرية الإبداعية الكاملة 100%** في الكتابة (3 إلى 6 مشاهد، اختيار الموضوع والأسلوب والإيقاع) والإخراج (فيديوهات طبيعة/عمارة/كون مرخّصة من Pixabay/Pexels/Wikimedia، أو لوحات أصلية بـ Cloudflare FLUX بدون ذوات أرواح، أو موشن جرافيك/تايبوجرافي/وايت بورد/إنفوجرافيك، وتصميم الكادر بحرية بدون أي قوالب مكررة!).
+- **مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — معمّمة على كل القنوات):**
+  1) خلوّ المحتوى تماماً من أي شبهة شرعية أو أخلاقية أو فتاوى خلافية أو أحاديث غير موثّقة أو تنجيم/أبراج أو طائفية.
+  2) ${isReligiousChannel ? 'الآية القرآنية تُكتب رقمها الصحيح فقط في `surah_ayah_ref` وتُجلب تلقائياً بالرسم العثماني وتلاوة قارئ بشري معتمد (`ar.alafasy` / `ar.husary` / `ar.minshawi`) — ممنوع TTS للقرآن نهائياً! وصفر موسيقى وصفر رسوم ذوات أرواح.' : 'مراعاة دستور القناة والضوابط الشرعية والأخلاقية، وصفر سرقة محتوى من تيك توك أو إنستجرام.'}
+  3) اختاروا بحرية مطلقة \`visual_engine\` (\`"engine_b_stock_footage"\` أو \`"flux_ai_scenic"\` أو \`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`) بدون أي تقييد بقالب ثابت.
 - **هدف النمو وزيادة المشتركين (YPP Growth Mission):** القناة الآن عند **${chRow.subscribers} مشترك** و **${chRow.views_28d} مشاهدة (28 يوم)** و **${chRow.watch_hours_28d} ساعة مشاهدة** ومتوسط احتفاظ **${chRow.avg_pct_viewed}%** — الهدف الأساسي لكل اجتماع هو **مضاعفة المشتركين نحو 500 ثم 1,000 مشترك (YPP)** عبر:
   • تحليل الفيديوهات اللي جابت أعلى مشتركين واحتفاظ ومشاركات أدناه والبناء على أسباب نجاحها (باستراتيجية ${portfolioStrategy.proven_pct}% أنماط ناجحة + ${portfolioStrategy.variation_pct}% تنويعات + ${portfolioStrategy.experimental_pct}% تجارب جديدة).
   • وضع دعوة هادئة وطبيعية للتعليق أو المتابعة في آخر الحلقة وفي التعليق المثبّت بدون إلحاح مزعج.

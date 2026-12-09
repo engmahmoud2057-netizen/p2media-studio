@@ -2492,7 +2492,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
       - Engine D (`engine_d_hybrid`): Scene-level autonomous mix (`visual_source`: `stock_footage` | `motion_board`)
     Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, ZERO living-creature illustrations."""
     try:
-        from studio.religious_content_guard import audit_religious_content, fetch_verified_quran_verse
+        from studio.religious_content_guard import assert_flux_scenic_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2504,7 +2504,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
     except ImportError:
-        from religious_content_guard import audit_religious_content, fetch_verified_quran_verse
+        from religious_content_guard import assert_flux_scenic_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2533,56 +2533,63 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
     sc = episode.get("script") or {}
     raw_scenes = sc.get("scenes") or []
-    ep_engine = str(sc.get("production_engine") or sc.get("visual_engine") or "engine_c_motion_board").strip().lower()
-    if ep_engine not in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
-        ep_engine = "engine_c_motion_board"
-    ep_stock_query = str(sc.get("stock_nature_query") or "calm sunrise over quiet sea golden light").strip()
+    ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "tamanina_space").strip()
+    is_religious_channel = (ch_id == "tamanina_space") or bool(sc.get("surah_ayah_ref")) or any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
+    music_allowed = bool(sc.get("music_allowed", False)) if not is_religious_channel else False
+    illustrations_allowed = bool(sc.get("illustrations_allowed", False)) if not is_religious_channel else False
+    ep_engine = str(sc.get("production_engine") or sc.get("visual_engine") or "engine_d_hybrid").strip().lower()
+    if ep_engine not in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
+        ep_engine = "engine_d_hybrid"
+    ep_stock_query = str(sc.get("stock_nature_query") or "").strip()
 
-    ayah_ref = str(sc.get("surah_ayah_ref") or "65:3").strip()
+    has_quran_scene = any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
+    verified_ayah: dict[str, Any] = {}
+    reciter_mp3 = work / "quran_none.mp3"
     reciter = str(sc.get("reciter_edition") or "ar.alafasy").strip()
     if reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
         reciter = "ar.alafasy"
     surah_num, ayah_num = 65, 3
-    if ":" in ayah_ref:
-        try:
-            s_p, a_p = ayah_ref.split(":", 1)
-            surah_num, ayah_num = int(s_p.strip()), int(a_p.strip())
-        except Exception:
-            pass
+    if has_quran_scene or (is_religious_channel and sc.get("surah_ayah_ref")):
+        ayah_ref = str(sc.get("surah_ayah_ref") or "65:3").strip()
+        if ":" in ayah_ref:
+            try:
+                s_p, a_p = ayah_ref.split(":", 1)
+                surah_num, ayah_num = int(s_p.strip()), int(a_p.strip())
+            except Exception:
+                pass
+        # 1. Fetch verified Uthmani Quran text & human reciter MP3 from api.alquran.cloud (NEVER TTS for Quran!)
+        verified_verse = fetch_verified_quran_verse(surah_num, ayah_num, reciter=reciter)
+        verified_ayah = {
+            "surah_number": verified_verse.surah_number,
+            "ayah_number": verified_verse.ayah_number,
+            "surah_name_ar": verified_verse.surah_name_ar,
+            "exact_uthmani_text_ar": verified_verse.exact_uthmani_text_ar,
+            "citation": verified_verse.reference_citation,
+            "source_api": verified_verse.source_api,
+            "reciter_edition": verified_verse.reciter_edition,
+            "reciter_audio_url": verified_verse.verified_reciter_audio_url,
+        }
+        reciter_mp3 = work / f"quran_{surah_num}_{ayah_num}_{reciter}.mp3"
+        if verified_ayah.get("reciter_audio_url"):
+            req_a = urllib.request.Request(verified_ayah["reciter_audio_url"], headers={"User-Agent": CREATOR_UA})
+            with urllib.request.urlopen(req_a, timeout=25) as ra:
+                reciter_mp3.write_bytes(ra.read())
 
-    # 1. Fetch verified Uthmani Quran text & human reciter MP3 from api.alquran.cloud (NEVER TTS for Quran!)
-    verified_verse = fetch_verified_quran_verse(surah_num, ayah_num, reciter=reciter)
-    verified_ayah = {
-        "surah_number": verified_verse.surah_number,
-        "ayah_number": verified_verse.ayah_number,
-        "surah_name_ar": verified_verse.surah_name_ar,
-        "exact_uthmani_text_ar": verified_verse.exact_uthmani_text_ar,
-        "citation": verified_verse.reference_citation,
-        "source_api": verified_verse.source_api,
-        "reciter_edition": verified_verse.reciter_edition,
-        "reciter_audio_url": verified_verse.verified_reciter_audio_url,
-    }
-    reciter_mp3 = work / f"quran_{surah_num}_{ayah_num}_{reciter}.mp3"
-    if verified_ayah.get("reciter_audio_url"):
-        req_a = urllib.request.Request(verified_ayah["reciter_audio_url"], headers={"User-Agent": CREATOR_UA})
-        with urllib.request.urlopen(req_a, timeout=25) as ra:
-            reciter_mp3.write_bytes(ra.read())
-
-    # 2. Run strict Religious Content Guard (verifies ZERO TTS for Quran, ZERO music, ZERO creatures, specialist review gate)
+    # 2. Universal Sharia & Shubuhat Compliance Reviewer (AGT-07 + AGT-11 — active across ALL non-Zozo channels!)
     narration_only_text = "\n".join(
         [str(episode.get("title_ar") or "")]
         + [str(s.get("voiceover") or "") for s in raw_scenes if not s.get("is_quran_recitation")]
     )
     rel_audit = audit_religious_content(
         script_text_ar=narration_only_text,
-        channel_constitution={"music_allowed": False, "illustrations_allowed": False},
-        has_quran_segment=any(bool(s.get("is_quran_recitation")) for s in raw_scenes),
-        quran_audio_engine="VERIFIED_HUMAN_RECITER_AUDIO_ONLY" if reciter_mp3.exists() else "missing_reciter_audio",
+        channel_constitution={"music_allowed": music_allowed, "illustrations_allowed": illustrations_allowed},
+        has_quran_segment=has_quran_scene,
+        quran_audio_engine="VERIFIED_HUMAN_RECITER_AUDIO_ONLY" if (not has_quran_scene or reciter_mp3.exists()) else "missing_reciter_audio",
         quran_reference=str(verified_ayah.get("citation") or ""),
         includes_music=False,
         includes_creature_illustrations=False,
     )
-    print("[RELIGIOUS GUARD TAMANINA]", json.dumps(rel_audit, ensure_ascii=False))
+    print(f"[SHARIA & CONTENT GUARD ({ch_id})]", json.dumps(rel_audit, ensure_ascii=False))
 
     # 3. Build scene audio tracks + per-scene autonomous visual plan (Engine B Stock / Engine C Motion Board / Engine D Hybrid)
     # Anti-Repetition Visual Rotation: vary palettes, layout styles & nature queries deterministically per episode_id when not explicitly pinned!
@@ -2663,32 +2670,88 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
-                "eyebrow_ar": "مساحة طمأنينة 🌙",
+                "eyebrow_ar": str(s.get("eyebrow_ar") or ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "")),
                 "headline_ar": str(s.get("on_screen_title_ar") or line[:56]),
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
-                "citation_ar": "",
-                "cta_ar": "🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if idx == len(raw_scenes) - 1 else "",
+                "citation_ar": str(s.get("citation_ar") or ""),
+                "cta_ar": str(s.get("cta_ar") or ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else "")),
                 "layout_style": str(s.get("layout_style") or ep_layout_style),
-                "bg_hex": bg_hex,
-                "accent_hex": accent_hex,
+                "text_position": str(s.get("text_position") or "center"),
+                "text_align": str(s.get("text_align") or "center"),
+                "card_opacity": s.get("card_opacity"),
+                "scrim_opacity": s.get("scrim_opacity"),
+                "show_ornament": s.get("show_ornament", is_religious_channel),
+                "headline_size_px": s.get("headline_size_px"),
+                "bg_hex": str(s.get("bg_hex") or bg_hex),
+                "accent_hex": str(s.get("accent_hex") or accent_hex),
                 "is_quran_recitation": False,
             }
 
-        # Decide this scene's visual source 100% from the employees' autonomous script JSON!
+        # Decide this scene's visual source 100% freely from the employees' autonomous script JSON!
         explicit_src = str(s.get("visual_source") or "").strip().lower()
-        if explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
+        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (not explicit_src and ep_engine == "flux_ai_scenic")
+        if want_flux_scenic:
+            want_stock = False
+        elif explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
             want_stock = True
         elif explicit_src in ("motion_board", "motion", "graphics"):
             want_stock = False
         elif ep_engine == "engine_b_stock_footage":
             want_stock = True
         elif ep_engine == "engine_d_hybrid":
-            want_stock = not is_quran  # Hybrid default: real licensed nature stock for reflection + motion board for Ayah (unless employee explicitly overrides)
+            want_stock = not is_quran
         else:
             want_stock = False
 
         seg_mp4 = work / f"seg_{idx:02d}.mp4"
         rendered_stock = False
+
+        # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop (9,000 free neurons/day, 0s GPU — enforces zero living creatures when illustrations_allowed=False!)
+        if want_flux_scenic:
+            base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+            bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+            raw_flux_prompt = str(s.get("flux_prompt_en") or s.get("stock_query_en") or ep_stock_query or "").strip()
+            if base_url and bridge_key and raw_flux_prompt:
+                try:
+                    safe_flux_prompt = assert_flux_scenic_prompt_safe(raw_flux_prompt, illustrations_allowed=illustrations_allowed)
+                    f_req = urllib.request.Request(
+                        f"{base_url}/api/scene-image",
+                        data=json.dumps({
+                            "channel_id": ch_id,
+                            "director_shot": safe_flux_prompt,
+                            "width": 576,
+                            "height": 1024,
+                            "character_id": "scenic_backdrop",
+                            "allow_scenic_only": True,
+                        }, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key}", "User-Agent": CREATOR_UA},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(f_req, timeout=45) as fr:
+                        fd = json.loads(fr.read().decode("utf-8"))
+                    img_b64 = str(fd.get("image_base64") or "").strip()
+                    if img_b64:
+                        scene_spec["bg_image_data_uri"] = f"data:image/jpeg;base64,{img_b64}"
+                        mb_flux = render_motion_board_mp4(
+                            {
+                                "title_ar": str(episode.get("title_ar") or ch_id),
+                                "width": 1080,
+                                "height": 1920,
+                                "fps": 24,
+                                "music_allowed": music_allowed,
+                                "illustrations_allowed": illustrations_allowed,
+                                "scenes": [scene_spec],
+                            },
+                            seg_mp4,
+                            audio_path=wav_p,
+                        )
+                        if mb_flux.get("ok") and seg_mp4.exists():
+                            rendered_stock = True
+                            scene_engines_used.append("flux_ai_scenic_cloudflare")
+                            print(f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop ({ch_id})")
+                except Exception as flx_err:
+                    print(f"[WARN] FLUX scenic scene {idx+1} fallback to stock/motion: {flx_err}")
+                    want_stock = True
 
         if want_stock:
             scene_query = str(s.get("stock_query_en") or "").strip()
@@ -2903,8 +2966,8 @@ def main() -> int:
             f"• عدد المشاهد: {len(pre_scenes)}{sched_line}{run_link}"
         )
 
-    # Dedicated Engine B/C/D CPU-Only Branch for «مساحة طمأنينة» (tamanina_space) — ZERO impact on Zozo Engine A!
-    if channel_id == "tamanina_space" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
+    # Universal Free-Creative Studio Branch for ALL channels EXCEPT zozo_crew (which preserves its dedicated Engine A Cat Cinema pipeline!)
+    if channel_id != "zozo_crew" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
         mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")

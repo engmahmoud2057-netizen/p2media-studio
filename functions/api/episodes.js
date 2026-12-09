@@ -679,10 +679,9 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
   const bible = JSON.parse(chRow.character_bible_json || '{}');
   const characters = Array.isArray(bible.characters) ? bible.characters : [];
 
-  // Dedicated Reflective Islamic Motion-Board / Hybrid Branch for «مساحة طمأنينة» (tamanina_space)
-  // Gives the 15 employees 100% creative freedom over visual form, palette, typography & nature B-roll,
-  // while strictly enforcing verified Quranic references, human recitation only (ZERO TTS for Quran), and zero music/creatures.
-  if (channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only)) {
+  // Universal Free-Creative + Sharia/Shubuhat Compliance Branch for ALL channels EXCEPT zozo_crew (which keeps its dedicated cat-cinema pipeline!)
+  if (channelId !== 'zozo_crew' && channelId !== 'p2tech_yt') {
+    const isReligiousChannel = channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
     const latestMtgT = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
     let mtgSlot = null;
     let effMtgId = meetingId || latestMtgT?.id || '';
@@ -760,37 +759,49 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     };
     let tamModel = 'curated_tamanina_ready';
     if (env?.GEMINI_API_KEY) {
-      const tamPrompt = `أنت فريق الإبداع المستقل (نور الكاتبة + مالك المخرج البصري + يارا المصممة + آدم SEO) لقناة «${chRow.name}» (${chRow.handle}).
-هوية القناة: ${bible.world_premise_ar}
+      const shariaRules = isReligiousChannel
+        ? `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
+   • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
+   • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
+   • صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`) حتى في أوصاف \`flux_prompt_en\`.`
+        : `3) مراجعة الضوابط الشرعية والأخلاقية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — معمّمة على كل القنوات):
+   • يمنع أي محتوى يخالف الضوابط الشرعية أو الأخلاقية أو فيه شبهة أو فتاوى خلافية أو أحاديث غير موثقة أو تنجيم/أبراج أو إساءة.
+   • يمنع تنزيل فيديوهات غير مرخّصة من TikTok/Instagram/YouTube (استخدم فقط Stock مرخّص أو FLUX أو Motion Board).`;
+
+      const tamPrompt = `أنت فريق الإبداع المستقل (نور الكاتبة + مالك المخرج الحر + يارا المصممة + آدم SEO + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
+هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
 الموضوع المختار: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
-الضوابط الإلزامية:
-1) لكم **حرية إبداعية كاملة 100%** في اختيار الشكل البصري للحلقة ولكل مشهد على حدة:
-   - \`production_engine\`: \`"engine_b_stock_footage"\` (فيديوهات طبيعة/مساجد/بحر/مطر/سماء حقيقية مرخّصة من Pixabay/Pexels/Wikimedia مع تايبوجرافي عربي هادئ) أو \`"engine_c_motion_board"\` (موشن جرافيك إسلامي/تايبوجرافي حركي/سبورة بيضاء/إنفوجرافيك/تايملاين) أو \`"engine_d_hybrid"\` (ميكس حر بين فيديوهات حقيقية مرخّصة في مشاهد وموشن جرافيك في مشاهد تانية!).
-   - ولكل مشهد حرية اختيار \`visual_source\`: \`"stock_footage"\` أو \`"motion_board"\` + \`stock_query_en\` إنجليزي دقيق (مثلاً \`"calm ocean waves sunrise golden light"\` أو \`"mosque architecture twilight peaceful"\`) + \`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
-2) المشهد 1: سؤال إنساني دافئ بالمصري القاهري الهادئ (15-24 كلمة) يلمس القلب مباشرة بدون أي صراخ أو كوميديا.
-3) المشهد 2: آية قرآنية موثّقة حقيقية تخدم المعنى (ضع رقمها الصحيح فقط في \`surah_ayah_ref\` مثل \`"${effAyahRef}"\` و\`is_quran_recitation: true\` و\`voiceover: ""\` لأن الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن!).
-4) المشهد 3: تدبّر مصري دافئ وقصير وعملي (20-30 كلمة) يريح القلب بدون وعظ ثقيل، وينتهي بدعوة دافئة هادئة للصلاة على النبي ﷺ في التعليقات والاشتراك في القناة.
-5) صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`)، وممنوع تنزيل فيديوهات من TikTok/Instagram/YouTube (فقط لقطات طبيعة مرخصة عبر Engine B أو موشن أصلي عبر Engine C).
+مبدأ الحرية الكاملة في الكتابة والإخراج:
+1) لكم **حرية إبداعية مطلقة 100%** بدون أي قوالب مكررة:
+   • عدد المشاهد: حر من **3 إلى 6 مشاهد** حسب إيقاع القصة.
+   • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`):
+     - \`"stock_footage"\` + أي وصف إنجليزي حر في \`stock_query_en\` (من Pixabay/Pexels/Wikimedia)
+     - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX بدون ذوات أرواح لو القناة تمنعها)
+     - \`"motion_board"\` + أي نمط موشن (\`islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics\`)
+   • تصميم كل كادر بحرية كاملة: \`text_position\` (\`top | center | bottom\`), \`text_align\` (\`center | right\`), \`card_opacity\` (\`0.0\` لكلام عايم بدون صندوق حتى \`0.85\`), \`show_ornament\` (\`true | false\`), وأي ألوان \`bg_hex\` و\`accent_hex\`.
+2) اكتبوا بأسلوب مصري طبيعي صادق يلمس المشاهد من أول ثانيتين، وينتهي بدعوة دافئة وهادئة للتفاعل والاشتراك في القناة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}.
+${shariaRules}
 أرجع JSON صالح فقط:
 {
-  "title_ar": "عنوان مصري هادئ وجذاب أقل من 65 حرف",
-  "hook_ar": "السؤال الإنساني في أول ثانيتين",
+  "title_ar": "عنوان مصري جذاب أقل من 65 حرف",
+  "hook_ar": "البداية القوية في أول ثانيتين",
   "description_ar": "وصف قصير دافئ مع هاشتاجات مناسبة",
-  "pinned_comment_ar": "سؤال هادئ للتعليقات",
+  "pinned_comment_ar": "سؤال هادئ للتعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
+  "sharia_review": {"reviewer": "AGT-07 هاجر", "passed": true, "notes_ar": "خالي من الشبهات والفتاوى الخلافية والأحاديث غير الموثقة"},
   "script": {
-    "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid",
-    "layout_style": "editorial_minimal (فيديو ملء الشاشة بخط عايم بدون صندوق) | dawn_glass (شريط زجاجي سفلي والمشهد مفتوح فوقه) | centered_card (بطاقة كلاسيكية في المنتصف)",
-    "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics",
-    "directing_style_ar": "وصف حر ومبتكر لأسلوب الإخراج المختار لهذه الحلقة — ممنوع تكرار نفس أسلوب الحلقة السابقة!",
+    "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic",
+    "layout_style": "editorial_minimal | dawn_glass | centered_card",
+    "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
+    "directing_style_ar": "وصف حر وبشري لأسلوب الإخراج المبتكر لهذه الحلقة",
     "scene_theme": "اسم_إنجليزي_حر",
-    "surah_ayah_ref": "${effAyahRef}",
-    "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi",
-    "palette": {"bg": "لون_داكن_مناسب_للجو مثل #0B1020 أو #18100C أو #0D1512", "accent": "لون_مضيء_مناسب مثل #38BDF8 أو #F59E0B أو #E6C27A", "text": "#F8FAFC"},
-    "stock_nature_query": "استعلام إنجليزي مختلف وهادئ يناسب جو الحلقة (مثل rain window night / starry sky / mosque twilight / mountain dawn)",
+    "surah_ayah_ref": "${isReligiousChannel ? effAyahRef : ''}",
+    "reciter_edition": "${isReligiousChannel ? 'ar.alafasy | ar.husary | ar.minshawi' : ''}",
+    "palette": {"bg": "#0B1020", "accent": "#E6C27A", "text": "#F8FAFC"},
+    "stock_nature_query": "استعلام إنجليزي حر يناسب جو الحلقة",
     "scenes": [
-      {"scene_role":"daily_question_hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | motion_board","stock_query_en":"calm sunrise ocean clouds peaceful light","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
-      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"ar.alafasy","visual_source":"motion_board | stock_footage","stock_query_en":"mosque architecture golden twilight peaceful","motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
-      {"scene_role":"warm_egyptian_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | motion_board","stock_query_en":"gentle rain drops window night peaceful","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | flux_ai_scenic | motion_board","stock_query_en":"...","flux_prompt_en":"...","text_position":"bottom | center | top","text_align":"center | right","card_opacity":0.0,"show_ornament":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
+      {"scene_role":"${isReligiousChannel ? 'verified_quran_ayah' : 'core_story'}","character_id":"${isReligiousChannel ? 'quran_reciter' : 'tamanina_narrator'}","character":"${isReligiousChannel ? 'القارئ المعتمد' : 'الراوي الهادئ'}","locked_voice":"${isReligiousChannel ? 'VERIFIED_HUMAN_RECITER_ONLY' : 'Charon'}","is_quran_recitation":${isReligiousChannel ? 'true' : 'false'},"surah_ayah_ref":"${isReligiousChannel ? effAyahRef : ''}","reciter_edition":"${isReligiousChannel ? 'ar.alafasy' : ''}","visual_source":"motion_board | flux_ai_scenic | stock_footage","stock_query_en":"...","flux_prompt_en":"...","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"${isReligiousChannel ? '' : '...'}"},
+      {"scene_role":"closing_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | flux_ai_scenic | motion_board","stock_query_en":"...","flux_prompt_en":"...","text_position":"bottom","card_opacity":0.35,"show_ornament":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;

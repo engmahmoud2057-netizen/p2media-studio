@@ -113,6 +113,12 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "citation_ar": str(sc.get("citation_ar") or "").strip()[:140],
             "cta_ar": str(sc.get("cta_ar") or "").strip()[:120],
             "is_quran_recitation": bool(sc.get("is_quran_recitation")),
+            "text_position": str(sc.get("text_position") or "center").strip().lower() if str(sc.get("text_position") or "").strip().lower() in ("top", "center", "bottom") else "center",
+            "text_align": str(sc.get("text_align") or "center").strip().lower() if str(sc.get("text_align") or "").strip().lower() in ("center", "right") else "center",
+            "card_opacity": max(0.0, min(0.88, float(sc.get("card_opacity")))) if sc.get("card_opacity") is not None else 0.68,
+            "scrim_opacity": max(0.15, min(0.88, float(sc.get("scrim_opacity")))) if sc.get("scrim_opacity") is not None else 0.55,
+            "show_ornament": bool(sc.get("show_ornament", True)),
+            "headline_size_px": max(42, min(74, int(sc.get("headline_size_px") or 48))),
             "transition": str(sc.get("transition") or "fade_glow").strip()[:32],
             "accent_hex": str(sc.get("accent_hex") or "#a78bfa") if re.match(r"^#[0-9a-fA-F]{6}$", str(sc.get("accent_hex") or "")) else "#a78bfa",
             "bg_hex": str(sc.get("bg_hex") or "#090a14") if re.match(r"^#[0-9a-fA-F]{6}$", str(sc.get("bg_hex") or "")) else "#090a14",
@@ -262,8 +268,19 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     surface_bg = "#f8fafc" if mode == "whiteboard_animation" else bg
     text_color = "#0f172a" if mode == "whiteboard_animation" else "#f8fafc"
-    card_bg = "rgba(255,255,255,0.92)" if mode == "whiteboard_animation" else "rgba(7,18,26,0.68)"
-    ambient_bg = _svg_islamic_pattern(accent, progress) if mode != "whiteboard_animation" else ""
+    card_op = float(scene.get("card_opacity", 0.68))
+    card_bg = (
+        "rgba(255,255,255,0.92)"
+        if mode == "whiteboard_animation"
+        else ("transparent" if card_op <= 0.04 else f"rgba(7,18,26,{round(card_op, 2)})")
+    )
+    card_border = "none" if card_op <= 0.04 else "1.6px solid rgba(230,194,122,0.34)"
+    card_shadow = "none" if card_op <= 0.04 else "0 28px 72px rgba(0,0,0,0.55)"
+    pos = str(scene.get("text_position") or "center")
+    justify_css = "flex-start" if pos == "top" else ("flex-end" if pos == "bottom" else "center")
+    align_css = "right" if str(scene.get("text_align") or "center") == "right" else "center"
+    h_size = int(scene.get("headline_size_px") or (50 if is_quran else 48))
+    ambient_bg = _svg_islamic_pattern(accent, progress) if (mode != "whiteboard_animation" and bool(scene.get("show_ornament", True))) else ""
     glow_shift = round(14 + progress * 10, 1)
 
     return f"""<!doctype html>
@@ -283,12 +300,12 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 <body>
   {bg_img_layer}
   {ambient_bg}
-  <div style="position:relative;z-index:2;height:100%;padding:125px 62px 175px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:24px;opacity:{alpha};transform:translateY({slide_y}px);">
+  <div style="position:relative;z-index:2;height:100%;padding:125px 62px 175px;display:flex;flex-direction:column;justify-content:{justify_css};align-items:center;gap:24px;opacity:{alpha};transform:translateY({slide_y}px);">
     {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(7,20,26,0.62);border:1.5px solid {accent};color:{accent};font-size:28px;font-weight:700;">{eyebrow}</div>' if eyebrow else ''}
-    <div style="width:100%;padding:44px 40px;border-radius:32px;background:{card_bg};border:1.6px solid rgba(230,194,122,0.34);box-shadow:0 28px 72px rgba(0,0,0,0.55);text-align:center;">
-      <div style="font-size:{50 if is_quran else 48}px;font-weight:700;line-height:1.65;margin-bottom:{18 if body else 6}px;text-shadow:0 4px 18px rgba(0,0,0,0.55);">{kinetic_headline}</div>
-      {f'<div style="width:96px;height:3px;border-radius:99px;background:{accent};margin:14px auto 18px;opacity:0.85;"></div>' if body else ''}
-      {f'<div style="font-size:31px;line-height:1.7;color:{"#334155" if mode == "whiteboard_animation" else "#e2e8f0"};font-weight:500;">{body}</div>' if body else ''}
+    <div style="width:100%;padding:{'22px 16px' if card_op <= 0.04 else '44px 40px'};border-radius:32px;background:{card_bg};border:{card_border};box-shadow:{card_shadow};text-align:{align_css};">
+      <div style="font-size:{h_size}px;font-weight:700;line-height:1.62;margin-bottom:{18 if body else 6}px;text-shadow:0 6px 26px rgba(0,0,0,0.85);">{kinetic_headline}</div>
+      {f'<div style="width:96px;height:3px;border-radius:99px;background:{accent};margin:{"14px 0 18px auto" if align_css == "right" else "14px auto 18px"};opacity:0.85;"></div>' if body else ''}
+      {f'<div style="font-size:31px;line-height:1.7;color:{"#334155" if mode == "whiteboard_animation" else "#e2e8f0"};font-weight:500;text-shadow:0 3px 14px rgba(0,0,0,0.75);">{body}</div>' if body else ''}
       {extra_block if mode != "islamic_geometric_patterns" else ""}
     </div>
     {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid rgba(230,194,122,0.45);">{citation}</div>' if citation else ''}

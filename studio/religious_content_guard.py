@@ -24,9 +24,31 @@ OFFICIAL_QURAN_API_HOST = "api.alquran.cloud"
 DISPUTED_FIQH_PATTERNS = re.compile(
     r"(?:فتوى|حكم\s+شرعي|حلال\s+أم\s+حرام|حرام\s+أم\s+حلال|يجوز\s+أم\s+لا\s+يجوز|"
     r"طلاق|ميراث|ربا|قرض\s+بنكي|فوائد\s+البنوك|خلاف\s+فقهي|بدعة|تكفير|مكروه|واجب\s+شرعاً|"
-    r"fatwa|fiqh\s+ruling|halal\s+or\s+haram|divorce\s+ruling|inheritance\s+ruling)",
+    r"مذهب\s+ضد|طائفي|أبراج|تنجيم|قراءة\s+الفنجان|سحر\s+وجلب|"
+    r"fatwa|fiqh\s+ruling|halal\s+or\s+haram|divorce\s+ruling|inheritance\s+ruling|astrology|horoscope)",
     re.I,
 )
+
+CREATURE_PROMPT_RE = re.compile(
+    r"\b(?:person|people|human|man|woman|child|boy|girl|face|portrait|hand|silhouette\s+of\s+a\s+man|"
+    r"animal|cat|dog|bird|eagle|horse|lion|wolf|creature|angel|prophet|character)\b",
+    re.I,
+)
+
+
+def assert_flux_scenic_prompt_safe(prompt_en: str, illustrations_allowed: bool = False) -> str:
+    """Validates/sanitizes AI scenic prompts for non-Zozo channels: when illustrations_allowed=False,
+    strictly forbids living-creature depictions and appends explicit scenic-only negative lock."""
+    clean = str(prompt_en or "").strip()[:360]
+    if not clean:
+        clean = "serene golden sunrise over misty mountains and quiet sea, atmospheric cinematic photography"
+    if not illustrations_allowed:
+        if CREATURE_PROMPT_RE.search(clean):
+            raise ValueError(
+                "CHANNEL_ILLUSTRATION_RESTRICTION_VIOLATION: living-creature token detected in FLUX prompt while illustrations_allowed=false"
+            )
+        clean = f"{clean}, pure serene landscape and architecture only, strictly NO humans, NO faces, NO animals, NO birds, NO living creatures, clean textless cinematic art"
+    return clean
 
 FORBIDDEN_QURAN_TTS_ENGINES = frozenset({
     "gemini-3.8-flash-tts",
