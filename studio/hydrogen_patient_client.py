@@ -74,11 +74,15 @@ def call_patient_hydrogen(
     label: str,
     deadline_ts: float,
     retry_interval_sec: int = 75,
+    allow_fallback: bool = False,
 ) -> tuple[int, dict[str, Any], bool]:
     """
     Retries `url` with `strict_hydrogen: True` politely every `retry_interval_sec`
     until `gemini-4-hydrogen` answers 2xx or `deadline_ts` is reached.
-    Returns `(status_code, response_dict, used_strict_hydrogen)`.
+    Zero-compromise policy (`allow_fallback=False` by default): NEVER downgrades to
+    a weaker model; if the 50m run window ends while Hydrogen is still 503, returns
+    `(503, {"status": "HYDROGEN_CONTINUE_NEXT_WINDOW"}, False)` so the workflow
+    cleanly chains the next polite continuation run all day long!
     """
     attempt = 0
     while True:
@@ -95,7 +99,9 @@ def call_patient_hydrogen(
             print(f"[HYDROGEN NON-RETRYABLE] {label} HTTP {status}: {str(data)[:220]}")
             break
         if remaining <= retry_interval_sec:
-            print(f"[HYDROGEN BUDGET EXHAUSTED] {label} still 503 after {attempt} polite attempts — switching to graceful Gemini 3.8/3.6 fallback.")
+            print(f"[HYDROGEN WINDOW END] {label} still 503 after {attempt} polite attempts — zero downgrade (allow_fallback={allow_fallback}).")
+            if not allow_fallback:
+                return 503, {"ok": False, "status": "HYDROGEN_CONTINUE_NEXT_WINDOW", "attempts": attempt}, False
             break
         print(
             f"[HYDROGEN WAIT] {label} attempt #{attempt} got HTTP {status} ({data.get('status') or 'busy'}) — "
@@ -103,11 +109,35 @@ def call_patient_hydrogen(
         )
         time.sleep(retry_interval_sec)
 
-    # Graceful safety fallback ONLY after full patient budget is spent
+    if not allow_fallback:
+        return 503, {"ok": False, "status": "HYDROGEN_STRICT_ABORT", "attempts": attempt}, False
+
     fb_payload = {**payload, "strict_hydrogen": False}
     status, data = _post_json(url, fb_payload, bridge_key)
     print(f"[FALLBACK RESULT] {label} -> HTTP {status}")
     return status, data, False
+
+
+def _dispatch_continuation(base: str, bridge: str, channel_id: str, slot: str, next_round: int) -> bool:
+    """Chains the next polite 50m Hydrogen window via /api/cron-dispatch so retries continue all day safely."""
+    st, data = _post_json(
+        f"{base}/api/cron-dispatch",
+        {
+            "cron": "hydrogen_all_day_continuation",
+            "label": f"HYDROGEN_CONTINUATION_ROUND_{next_round}",
+            "workflow": "creator_os_morning_briefing.yml",
+            "inputs": {
+                "channel_id": channel_id,
+                "slot": slot,
+                "continuation_round": str(next_round),
+            },
+        },
+        bridge,
+        timeout=30,
+    )
+    ok = 200 <= st < 300
+    print(f"[HYDROGEN CHAIN] Dispatched continuation round #{next_round}: HTTP {st} ok={ok} {str(data)[:160]}")
+    return ok
 
 
 def main() -> int:
@@ -115,8 +145,11 @@ def main() -> int:
     bridge = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     channel_id = os.environ.get("CHANNEL_ID", "zozo_crew").strip() or "zozo_crew"
     slot = os.environ.get("SLOT", "09:00_morning_briefing").strip() or "09:00_morning_briefing"
-    max_wait_min = max(1, min(42, int(os.environ.get("HYDROGEN_MAX_WAIT_MINUTES", "35"))))
+    max_wait_min = max(1, min(52, int(os.environ.get("HYDROGEN_MAX_WAIT_MINUTES", "50"))))
     retry_sec = max(30, min(180, int(os.environ.get("HYDROGEN_RETRY_INTERVAL_SEC", "75"))))
+    allow_fallback = os.environ.get("HYDROGEN_ALLOW_FALLBACK", "false").strip().lower() in ("1", "true", "yes")
+    cont_round = max(0, int(os.environ.get("CONTINUATION_ROUND", "0") or "0"))
+    max_continuations = max(0, min(16, int(os.environ.get("HYDROGEN_MAX_CONTINUATIONS", "14"))))
 
     if not base or not bridge:
         print("CREATOR_OS_BASE_URL or STUDIO_BRIDGE_KEY secret not set — skipping cleanly.")
@@ -124,9 +157,12 @@ def main() -> int:
 
     t0 = time.time()
     deadline = t0 + max_wait_min * 60
-    print(f"=== Patient Hydrogen Morning Council & Pre-Queue (channel={channel_id}, max_wait={max_wait_min}m, interval={retry_sec}s) ===")
+    print(
+        f"=== Zero-Compromise Patient Hydrogen Orchestrator "
+        f"(channel={channel_id}, round={cont_round}/{max_continuations}, max_wait={max_wait_min}m, interval={retry_sec}s, allow_fallback={allow_fallback}) ==="
+    )
 
-    # Phase 1: Convene Morning Executive Council on gemini-4-hydrogen
+    # Phase 1: Convene Morning Executive Council strictly on gemini-4-hydrogen
     m_status, m_data, m_hydro = call_patient_hydrogen(
         f"{base}/api/meeting",
         {
@@ -138,18 +174,34 @@ def main() -> int:
         label="Morning Council",
         deadline_ts=deadline,
         retry_interval_sec=retry_sec,
+        allow_fallback=allow_fallback,
     )
+    if m_data.get("status") == "HYDROGEN_CONTINUE_NEXT_WINDOW":
+        if cont_round < max_continuations:
+            chained = _dispatch_continuation(base, bridge, channel_id, slot, cont_round + 1)
+            if cont_round in (0, 2, 5, 10):
+                _send_telegram(
+                    f"⏳ هيدروجين (gemini-4-hydrogen) ما زال عليه ضغط بعد الجولة {cont_round + 1} ({max_wait_min} دقيقة) — "
+                    f"متمسكين بـ Hydrogen بدون أي تنازل وجاري مواصلة المحاولة تلقائياً (الجولة {cont_round + 2})!"
+                    if chained else
+                    f"⏳ هيدروجين ما زال مشغولاً بعد الجولة {cont_round + 1} وتعذّر ربط الجولة التالية تلقائياً."
+                )
+            return 0
+        _send_telegram(f"⚠️ هيدروجين (gemini-4-hydrogen) ظلّ غير متاح طوال اليوم ({cont_round + 1} جولات) — لم نتنازل عن أي موديل أضعف.")
+        return 1
+
     if not (200 <= m_status < 300):
-        print(f"[ERROR] Morning Council failed completely: HTTP {m_status} {str(m_data)[:300]}")
-        _send_telegram(f"⚠️ تعذّر عقد اجتماع الصبح لقناة ({channel_id}) حتى بعد انتظار Hydrogen ({max_wait_min} دقيقة) — HTTP {m_status}.")
+        print(f"[ERROR] Morning Council failed: HTTP {m_status} {str(m_data)[:300]}")
+        _send_telegram(f"⚠️ تعذّر عقد اجتماع Hydrogen لقناة ({channel_id}) — HTTP {m_status}.")
         return 1
 
     mtg_id = str((m_data.get("meeting") or m_data).get("id") or "")
     mtg_model = str((m_data.get("meeting") or m_data).get("model_used") or ("gemini-4-hydrogen" if m_hydro else "fallback"))
     print(f"[COUNCIL SAVED] id={mtg_id} | model={mtg_model} | elapsed={int(time.time()-t0)}s")
 
-    # Phase 2: Pre-queue BOTH daily Shorts (primary + secondary) on gemini-4-hydrogen!
+    # Phase 2: Pre-queue BOTH daily Shorts (primary + secondary) strictly on gemini-4-hydrogen!
     queued: list[dict[str, Any]] = []
+    need_continue = False
     for ep_slot in ("primary", "secondary"):
         e_status, e_data, e_hydro = call_patient_hydrogen(
             f"{base}/api/episodes",
@@ -164,7 +216,11 @@ def main() -> int:
             label=f"Episode ({ep_slot})",
             deadline_ts=deadline,
             retry_interval_sec=retry_sec,
+            allow_fallback=allow_fallback,
         )
+        if isinstance(e_data, dict) and e_data.get("status") == "HYDROGEN_CONTINUE_NEXT_WINDOW":
+            need_continue = True
+            break
         ep_obj = (e_data.get("episode") or e_data) if isinstance(e_data, dict) else {}
         queued.append({
             "slot": ep_slot,
@@ -175,14 +231,19 @@ def main() -> int:
             "publish_status": ep_obj.get("publish_status"),
         })
 
+    if need_continue and cont_round < max_continuations:
+        _dispatch_continuation(base, bridge, channel_id, slot, cont_round + 1)
+        _send_telegram(f"⏳ تم عقد اجتماع Hydrogen ({mtg_id}) وجاري استكمال كتابة باقي الحلقات على gemini-4-hydrogen في الجولة {cont_round + 2} بدون أي تنازل!")
+        return 0
+
     elapsed_min = round((time.time() - t0) / 60.0, 1)
     lines = [
-        f"🧠 تقرير تشغيل Hydrogen الصباحي ({channel_id} — {elapsed_min} دقيقة):",
+        f"🧠 تقرير تشغيل Hydrogen الكامل ({channel_id} — {elapsed_min} دقيقة، جولة {cont_round + 1}):",
         f"• الاجتماع: {mtg_id} | العقل: {mtg_model}",
     ]
     for q in queued:
         badge = "✅" if q["ok"] and q.get("publish_status") == "ypp_approved_ready_to_render" else "⚠️"
-        h_tag = "Hydrogen" if q["hydrogen"] else "Fallback"
+        h_tag = "gemini-4-hydrogen" if q["hydrogen"] else "Fallback"
         lines.append(f"• {badge} [{q['slot']} | {h_tag}] {q.get('id') or '-'} — «{q.get('title_ar') or 'فشل'}» ({q.get('publish_status') or 'err'})")
     _send_telegram("\n".join(lines))
     print("\n".join(lines))

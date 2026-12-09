@@ -14,15 +14,19 @@ on:
         description: 'نوع التقرير'
         required: false
         default: '09:00_morning_briefing'
+      continuation_round:
+        description: 'رقم جولة متابعة Hydrogen التلقائية (0 للبداية)'
+        required: false
+        default: '0'
 
 permissions:
   contents: read
 
 jobs:
   morning_council_telegram:
-    name: Convene Morning Council & Pre-Queue 2 Shorts on gemini-4-hydrogen (Patient 0 EGP)
+    name: Convene Morning Council & Pre-Queue 2 Shorts Strictly on gemini-4-hydrogen (Zero Compromise, 0 EGP)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +34,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Patient gemini-4-hydrogen Council & 2-Short Queue Builder (75s polite backoff, up to 35m)
+      - name: Run Zero-Compromise All-Day Patient gemini-4-hydrogen Council & Queue Builder
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -38,6 +42,9 @@ jobs:
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
-          HYDROGEN_MAX_WAIT_MINUTES: '35'
+          CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
+          HYDROGEN_MAX_WAIT_MINUTES: '50'
           HYDROGEN_RETRY_INTERVAL_SEC: '75'
+          HYDROGEN_ALLOW_FALLBACK: 'false'
+          HYDROGEN_MAX_CONTINUATIONS: '14'
         run: python studio/hydrogen_patient_client.py
