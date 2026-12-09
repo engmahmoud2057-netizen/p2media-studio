@@ -2131,14 +2131,26 @@ def notify_tarek_telegram(
         return
     yt_line = f"▶️ نزل لايف على يوتيوب: {yt_res['youtube_url']}\n" if yt_res.get("youtube_url") else f"⏳ يوتيوب: {yt_res.get('status')}\n"
     vt = (render_meta or {}).get("viral_thumbnail") or {}
-    caption = (
-        f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الشورت الجديد لقناة «عائلة زوزو»!\n\n"
-        f"🎬 {episode.get('title_ar')}\n"
-        f"⏱ المدة: {dur:.1f} ثانية • قطط 1:1 طبيعية + تمثيل Gemini 3.8 + تحريك GPU\n"
-        f"💰 فحص هاجر (YPP): {episode.get('ypp_score', 100)}/100 ({episode.get('ypp_verdict', 'MONETIZATION_SAFE')})\n"
-        f"{yt_line}"
-        f"🎵 تيك توك: {tk_res.get('status')}"
-    )[:1000]
+    ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "zozo_crew").strip()
+    if ch_id == "tamanina_space" or (render_meta or {}).get("engine") == "engine_c_motion_board":
+        ayah_cite = str((render_meta or {}).get("verified_quran_citation") or "").strip()
+        reciter_ed = str((render_meta or {}).get("reciter_edition") or "ar.alafasy").strip()
+        caption = (
+            f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الحلقة الجديدة لقناة «مساحة طمأنينة» 🌙\n\n"
+            f"🎬 {episode.get('title_ar')}\n"
+            f"⏱ المدة: {dur:.1f} ثانية • موشن جرافيك هادئ على CPU (0s GPU) بدون موسيقى\n"
+            f"📖 الآية الموثّقة: {ayah_cite or 'القرآن الكريم'} (تلاوة بشرية: {reciter_ed})\n"
+            f"{yt_line}"
+        )[:1000]
+    else:
+        caption = (
+            f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الشورت الجديد لقناة «عائلة زوزو»!\n\n"
+            f"🎬 {episode.get('title_ar')}\n"
+            f"⏱ المدة: {dur:.1f} ثانية • قطط 1:1 طبيعية + تمثيل Gemini 3.8 + تحريك GPU\n"
+            f"💰 فحص هاجر (YPP): {episode.get('ypp_score', 100)}/100 ({episode.get('ypp_verdict', 'MONETIZATION_SAFE')})\n"
+            f"{yt_line}"
+            f"🎵 تيك توك: {tk_res.get('status')}"
+        )[:1000]
     subprocess.run([
         "curl", "-sS", "-X", "POST", f"https://api.telegram.org/bot{token}/sendVideo",
         "-F", f"chat_id={chat_id}", "-F", f"caption={caption}", "-F", "supports_streaming=true", "-F", f"video=@{mp4_path}",
@@ -2423,8 +2435,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     """CPU-Only (0s GPU, $0.00) Reflective Islamic Motion-Board / Hybrid Producer for «مساحة طمأنينة» (tamanina_space).
     Preserves 100% employee creative freedom over motion_mode, palette, and licensed nature B-roll,
     while strictly enforcing verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran!)."""
-    from studio.religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
-    from studio.engine_c_motion_board import SUPPORTED_MOTION_MODES, render_motion_board_mp4
+    try:
+        from studio.religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
+        from studio.engine_c_motion_board import SUPPORTED_MOTION_MODES, render_motion_board_mp4
+    except ImportError:
+        from religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
+        from engine_c_motion_board import SUPPORTED_MOTION_MODES, render_motion_board_mp4
 
     def _norm_mode(raw_m: str) -> str:
         m = str(raw_m or "").strip()

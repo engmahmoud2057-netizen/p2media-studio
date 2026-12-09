@@ -52,7 +52,11 @@ UNSAFE_CODE_RE = re.compile(
 
 
 def resolve_chromium_executable() -> str | None:
-    """Finds any cached Playwright Chromium / headless shell binary across revisions."""
+    """Finds any cached Playwright Chromium / headless shell or system Chrome binary across macOS & Linux."""
+    for bin_name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(bin_name)
+        if found and os.path.isfile(found) and os.access(found, os.X_OK):
+            return found
     for pattern in [
         os.path.expanduser("~/Library/Caches/ms-playwright/chromium_headless_shell-*/**/chrome-headless-shell"),
         os.path.expanduser("~/Library/Caches/ms-playwright/chromium-*/**/Chromium"),
@@ -98,8 +102,8 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
         if mode not in SUPPORTED_MOTION_MODES:
             raise ValueError(f"INVALID_MOTION_SPEC: unsupported motion mode '{mode}'")
         dur = float(sc.get("duration_sec") or 3.5)
-        if not (1.0 <= dur <= 25.0):
-            raise ValueError(f"INVALID_MOTION_SPEC: scene {idx} duration {dur}s out of range (1..25s)")
+        if not (1.0 <= dur <= 60.0):
+            raise ValueError(f"INVALID_MOTION_SPEC: scene {idx} duration {dur}s out of range (1..60s)")
         clean_scenes.append({
             "mode": mode,
             "duration_sec": dur,
