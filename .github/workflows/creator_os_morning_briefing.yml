@@ -20,24 +20,24 @@ permissions:
 
 jobs:
   morning_council_telegram:
-    name: Convene Morning Council & Send Plan to Telegram (AGT-01 + AGT-10)
+    name: Convene Morning Council & Pre-Queue 2 Shorts on gemini-4-hydrogen (Patient 0 EGP)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 45
     steps:
-      - name: Trigger CreatorOS Daily Morning Council & Telegram Executive Briefing
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run Patient gemini-4-hydrogen Council & 2-Short Queue Builder (75s polite backoff, up to 35m)
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CHANNEL_ID: ${{ github.event.inputs.channel_id || 'zozo_crew' }}
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
-        run: |
-          if [ -z "$CREATOR_OS_BASE_URL" ] || [ -z "$STUDIO_BRIDGE_KEY" ]; then
-            echo "CREATOR_OS_BASE_URL or STUDIO_BRIDGE_KEY secret not set — skipping cleanly."
-            exit 0
-          fi
-          curl -sS --fail-with-body -X POST "${CREATOR_OS_BASE_URL%/}/api/telegram" \
-            -H "Authorization: Bearer ${STUDIO_BRIDGE_KEY}" \
-            -H "Content-Type: application/json" \
-            -d "{\"action\":\"daily_briefing\",\"channel_id\":\"${CHANNEL_ID}\",\"slot\":\"${SLOT}\"}" \
-            | head -c 800
-          echo ""
+          HYDROGEN_MAX_WAIT_MINUTES: '35'
+          HYDROGEN_RETRY_INTERVAL_SEC: '75'
+        run: python studio/hydrogen_patient_client.py

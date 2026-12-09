@@ -136,7 +136,7 @@ ${failedGates}
 
 // AGT-14 (خالد): TRUE Iterative Critic Loop (< 8.0/10 -> Rejects back to Nour for Round 2 Rewrite!)
 // Evaluates Hook (0-10), Pacing (0-10), Curiosity (0-10), Swap Test, and AI-Cliché Ban across up to 2 real rounds!
-export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null, maxTokens = 4096 }) {
+export async function roastAndSelectWithKhaled(env, { channel, episodeData, altDraftLines = [], topicAr = '', format = 'short', preferredModels = null, maxTokens = 4096, strictHydrogen = false }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-14 خالد (Iterative Critic Loop)',
@@ -220,7 +220,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen) });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
@@ -286,7 +286,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
 }
 
 // AGT-12 (مازن): Stage 3 Comedy Director & Loop-Timing Finisher — sharpens punchline rhythm & TTS flow across all 4-16 beats!
-export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short', preferredModels = null, maxTokens = 4096 }) {
+export async function evaluateAndSharpenComedy(env, { channel, episodeData, dialect = 'egyptian', format = 'short', preferredModels = null, maxTokens = 4096, strictHydrogen = false }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-12 مازن (Comedy Director & Punchline Critic)',
@@ -329,7 +329,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: preferredModels || CREATIVE_WRITER_MODELS });
+  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen) });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
@@ -362,7 +362,7 @@ ${scriptLines}
 }
 
 // AGT-15 (مالك): Autonomous Dynamic Location, Character Scene Image & Light-Animation Director (ZERO hardcoded sets!)
-export async function directEpisodeVisualStoryboard(env, { channel, episodeData, format = 'short', topicAr = '', preferredModels = null, maxTokens = 6144 }) {
+export async function directEpisodeVisualStoryboard(env, { channel, episodeData, format = 'short', topicAr = '', preferredModels = null, maxTokens = 6144, strictHydrogen = false }) {
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const n = scenes.length;
   const titleAndTopic = `${episodeData?.title_ar || ''} ${topicAr || ''} ${episodeData?.script?.scene_theme || ''}`.toLowerCase();
@@ -436,7 +436,8 @@ ${scriptLines}
     maxTokens,
     temperature: 0.65,
     jsonMode: true,
-    preferredModels: preferredModels || CREATIVE_WRITER_MODELS,
+    preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS),
+    strictHydrogen: Boolean(strictHydrogen),
   });
   const parsed = extractJsonSafe(g?.text);
   const out = JSON.parse(JSON.stringify(episodeData));
@@ -667,7 +668,7 @@ export function sanitizeSpeakerSelfAttribution(scenes = []) {
   return { scenes: cleaned, fixes_count: fixesCount };
 }
 
-export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false } = {}) {
+export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false, strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -951,8 +952,25 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     ]
   }
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: tokenPlan.budgets.writer_AGT04, temperature: 0.78, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS, fastInteractive: Boolean(fastOnDemand) });
+    const g = await callGeminiCreator(env, prompt, {
+      maxTokens: tokenPlan.budgets.writer_AGT04,
+      temperature: 0.72,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
+      strictHydrogen: Boolean(strictHydrogen),
+      fastInteractive: Boolean(fastOnDemand) && !strictHydrogen,
+    });
     const parsed = extractJsonSafe(g?.text);
+    if (strictHydrogen && !(parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && g?.model === 'gemini-4-hydrogen')) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 'HYDROGEN_BUSY_RETRY',
+        model_required: 'gemini-4-hydrogen',
+        detail: 'gemini-4-hydrogen is currently busy (503 high demand) — retry politely in 60-90s.',
+      };
+    }
     const maxAllowedScenes = chosenFormat === 'long' ? 16 : 8;
     if (parsed?.title_ar && Array.isArray(parsed?.script?.scenes) && parsed.script.scenes.length >= 4 && parsed.script.scenes.length <= maxAllowedScenes) {
       // Hard 5-scene cap for Shorts so 2 Shorts/day strictly fit inside free HF ZeroGPU (~206s/300s) + Gemini 3.8 TTS (10/20)!
@@ -1000,9 +1018,11 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   }
 
   // Reuse the live healthy model resolved in Stage 1 first so Stages 2/3 never re-hit 503/429 models!
-  const stickyModels = (generationModel && generationModel !== 'offline_fallback' && generationModel !== 'gemini')
-    ? [generationModel, ...CREATIVE_WRITER_MODELS.filter((m) => m !== generationModel)]
-    : CREATIVE_WRITER_MODELS;
+  const stickyModels = strictHydrogen
+    ? ['gemini-4-hydrogen']
+    : ((generationModel && generationModel !== 'offline_fallback' && generationModel !== 'gemini')
+        ? [generationModel, ...CREATIVE_WRITER_MODELS.filter((m) => m !== generationModel)]
+        : CREATIVE_WRITER_MODELS);
 
   // Re-calibrate dynamic token plan against ACTUAL generated scene count so Stages 2-3 get exact headroom!
   const actualTokenPlan = allocateDynamicTokenBudget({
@@ -1024,6 +1044,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
         format: chosenFormat,
         preferredModels: stickyModels,
         maxTokens: actualTokenPlan.budgets.critic_AGT14,
+        strictHydrogen: Boolean(strictHydrogen),
       });
   episodeData = khaledEval.episodeData;
   const khaledReport = khaledEval.khaledReport;
@@ -1038,6 +1059,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       format: chosenFormat,
       preferredModels: stickyModels,
       maxTokens: actualTokenPlan.budgets.comedy_AGT12,
+      strictHydrogen: Boolean(strictHydrogen),
     }),
     researchLiveTagsAndHashtags(env, {
       topicAr: effectiveTopic,
@@ -1055,6 +1077,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
       topicAr: effectiveTopic,
       preferredModels: stickyModels,
       maxTokens: actualTokenPlan.budgets.director_AGT15,
+      strictHydrogen: Boolean(strictHydrogen),
     }),
   ]);
   // Protect Khaled's >=9.0/10 Gemini script from ever being downgraded by a backup Groq model in Mazen!
@@ -1810,7 +1833,11 @@ export async function onRequest({ request, env }) {
       meetingId: String(body.meeting_id || ''),
       directiveAr: String(body.directive_ar || ''),
       targetDurationSec: Number(body.target_duration_sec || 0),
+      strictHydrogen: Boolean(body.strict_hydrogen),
     });
+    if (ep?.status === 'HYDROGEN_BUSY_RETRY') {
+      return jsonResponse(503, ep);
+    }
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
   }
 

@@ -93,7 +93,7 @@ export function enforceShortsOnly2PerDayPolicy(decision = {}, { allowLongOverrid
   return out;
 }
 
-export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '' } = {}) {
+export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -334,8 +334,24 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.58, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
+    const g = await callGeminiCreator(env, prompt, {
+      maxTokens: 8192,
+      temperature: 0.58,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
+      strictHydrogen: Boolean(strictHydrogen),
+    });
     const parsed = extractJsonSafe(g?.text);
+    if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && g?.model === 'gemini-4-hydrogen')) {
+      return {
+        ok: false,
+        retryable: true,
+        status: 'HYDROGEN_BUSY_RETRY',
+        model_required: 'gemini-4-hydrogen',
+        detail: 'gemini-4-hydrogen is currently busy (503 high demand) — retry politely in 60-90s.',
+      };
+    }
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length
         ? parsed.outlier_ideas
@@ -581,7 +597,11 @@ export async function onRequest({ request, env }) {
     const notify = Boolean(body.notify_telegram);
     const directiveAr = String(body.directive_ar || '');
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
-    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr });
+    const strictHydrogen = Boolean(body.strict_hydrogen);
+    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen });
+    if (res?.status === 'HYDROGEN_BUSY_RETRY') {
+      return jsonResponse(503, res);
+    }
     return jsonResponse(201, res);
   }
 

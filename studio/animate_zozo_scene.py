@@ -502,7 +502,7 @@ def detect_cat_face_landmarks_vision(img_path: Path, fallback_char_id: str, is_v
         "and (2) left/right pupil centers (0.0 to 1.0). "
         'Return STRICT JSON ONLY: {"match_ok":true/false,"mouth":[mx,my],"eye_l":[lx,ly],"eye_r":[rx,ry]}'
     )
-    for model in ("gemini-3-flash-preview", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"):
+    for model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.5-flash"):
         for attempt in range(2):
             try:
                 if model.startswith("gemini-4"):
@@ -926,22 +926,23 @@ def apply_facial_lipsync_and_blink(
 
     v_open, v_wscale, v_round, v_tongue = viseme_shape if viseme_shape is not None else (mouth_open, 1.0, 0.0, 0.35 * mouth_open)
 
-    # 1. VISEME-DRIVEN HORIZONTAL FELINE JAW-DROP LIP-SYNC (ONLY when use_lip_sync=True!)
-    if use_lip_sync and v_open > 0.05:
+    # 1. GENIUS ANATOMICAL CPU FELINE JAW-DROP LIP-SYNC (Fur-Sampled Natural Shadow + Whisker-Pad Lift, ZERO solid sticker blobs!)
+    if use_lip_sync and v_open > 0.06:
         mx = int(lm["mouth"][0] * w)
         my = int(lm["mouth"][1] * h)
         mw = int(lm["mouth_w"] * w * v_wscale)
         max_drop = int(lm["max_drop"] * h)
-        drop = max(5, int(round(v_open * max_drop * (1.80 + 0.35 * v_round))))
+        # Calibrated natural feline vocal amplitude (keeps organic cat anatomy & eliminates harsh synthetic dark blobs!)
+        drop = max(3, int(round(v_open * max_drop * (1.12 + 0.18 * v_round))))
 
         used_cv2_warp = False
         try:
             import cv2
             import numpy as np
 
-            roi_hw = max(60, int(max(mw, int(lm["mouth_w"] * w)) * 1.75))
-            roi_top = max(48, int(max_drop * 1.8))
-            roi_bot = max(90, int(max_drop * 4.4))
+            roi_hw = max(56, int(max(mw, int(lm["mouth_w"] * w)) * 1.85))
+            roi_top = max(44, int(max_drop * 1.8))
+            roi_bot = max(84, int(max_drop * 3.8))
             rx0 = max(0, mx - roi_hw)
             rx1 = min(w, mx + roi_hw)
             ry0 = max(0, my - roi_top)
@@ -953,36 +954,49 @@ def apply_facial_lipsync_and_blink(
             lmy = float(my - ry0)
 
             yy, xx = np.mgrid[0:rh, 0:rw].astype(np.float32)
-            dx = (xx - lmx) / max(12.0, float(mw) * 0.62)
+            dx = (xx - lmx) / max(12.0, float(mw) * 0.58)
             dy = yy - lmy
 
-            # Horizontal bell-curve falloff across viseme mouth width (keeps nose & outer whisker pads 100% anchored!)
+            # Horizontal bell-curve falloff + subtle organic whisker-pad lift on upper lip (dy < 0)
             gx = np.exp(-0.5 * (dx ** 2))
-            jaw_sig = max(18.0, float(max_drop) * 2.15)
-            lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.45) / jaw_sig) ** 2), 0.0)
+            jaw_sig = max(16.0, float(max_drop) * 2.05)
+            lower_mask = np.where(dy >= 0.0, np.exp(-0.5 * ((dy - drop * 0.40) / jaw_sig) ** 2), 0.0)
+            upper_pad_mask = np.where(
+                (dy < 0.0) & (dy > -max(14.0, float(max_drop) * 1.3)),
+                np.exp(-0.5 * ((dy + max(6.0, float(max_drop) * 0.55)) / max(8.0, float(max_drop) * 0.55)) ** 2),
+                0.0,
+            )
 
-            disp_y = drop * gx * lower_mask
-            map_x = xx.astype(np.float32)
+            disp_y = (drop * gx * lower_mask) - (drop * 0.22 * gx * upper_pad_mask)
+            # Subtle cheek/muzzle outward expansion on wide vowels (A/AA)
+            disp_x = ((xx - lmx) / max(18.0, float(mw))) * (drop * 0.14 * (1.0 - 0.5 * v_round)) * lower_mask * gx
+            map_x = np.clip(xx - disp_x, 0.0, float(rw - 1)).astype(np.float32)
             map_y = np.clip(yy - disp_y, 0.0, float(rh - 1)).astype(np.float32)
 
             warped = cv2.remap(roi_rgb, map_x, map_y, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
 
-            # Viseme-shaped feline mouth cavity strictly BELOW the upper lip line (dy >= 0):
-            # Rounded O/U (E/F) narrows gap_rx & deepens gap_ry; wide A/AA (D) widens horizontally + reveals tongue!
-            gap_cy = lmy + drop * (0.44 + 0.08 * v_round)
-            gap_rx = max(12.0, float(mw) * (0.60 + 0.16 * v_open) * (1.0 - 0.22 * v_round))
-            gap_ry = max(4.5, drop * (0.45 + 0.16 * v_round))
-            ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
-            upper_clip = np.clip((yy - (lmy - 1.0)) / 3.5, 0.0, 1.0)
-            cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.05) * upper_clip
-            cav_alpha *= min(0.95, 0.68 + 0.30 * v_open)
+            # Sample real surrounding muzzle fur color so the mouth shadow blends seamlessly with lighting & fur tone
+            sample_y0 = max(0, int(lmy - max(8, drop)))
+            sample_y1 = min(rh, int(lmy + max(10, drop)))
+            sample_x0 = max(0, int(lmx - mw * 0.6))
+            sample_x1 = min(rw, int(lmx + mw * 0.6))
+            muzzle_patch = roi_rgb[sample_y0:sample_y1, sample_x0:sample_x1]
+            muzzle_mean = muzzle_patch.mean(axis=(0, 1)) if muzzle_patch.size else np.array([95.0, 82.0, 76.0], dtype=np.float32)
+            natural_shadow = np.clip(muzzle_mean * 0.24 + np.array([14.0, 7.0, 9.0], dtype=np.float32), 12.0, 58.0)
+            natural_tongue = np.clip(muzzle_mean * 0.35 + np.array([128.0, 58.0, 68.0], dtype=np.float32), 60.0, 185.0)
 
-            tongue_ell = ((xx - lmx) / max(8.0, gap_rx * 0.58)) ** 2 + ((yy - (gap_cy + gap_ry * 0.40)) / max(3.5, gap_ry * 0.46)) ** 2
-            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * min(0.65, max(v_tongue, v_open * 0.45))
-            inner_col = (
-                np.array([14.0, 7.0, 9.0], dtype=np.float32) * (1.0 - tongue_w[..., None])
-                + np.array([196.0, 92.0, 108.0], dtype=np.float32) * tongue_w[..., None]
-            )
+            gap_cy = lmy + drop * (0.42 + 0.06 * v_round)
+            gap_rx = max(10.0, float(mw) * (0.48 + 0.12 * v_open) * (1.0 - 0.20 * v_round))
+            gap_ry = max(3.2, drop * (0.38 + 0.12 * v_round))
+            ell = ((xx - lmx) / gap_rx) ** 2 + ((yy - gap_cy) / gap_ry) ** 2
+            upper_clip = np.clip((yy - (lmy - 0.5)) / 4.0, 0.0, 1.0)
+            # Soft feathered alpha (max 0.72) preserves natural photographic texture & avoids synthetic solid-blob artifacts!
+            cav_alpha = (np.clip(1.0 - ell, 0.0, 1.0) ** 1.35) * upper_clip
+            cav_alpha *= min(0.72, 0.42 + 0.30 * v_open)
+
+            tongue_ell = ((xx - lmx) / max(7.0, gap_rx * 0.54)) ** 2 + ((yy - (gap_cy + gap_ry * 0.38)) / max(2.8, gap_ry * 0.42)) ** 2
+            tongue_w = np.clip(1.0 - tongue_ell, 0.0, 1.0) * min(0.50, max(v_tongue * 0.8, v_open * 0.35))
+            inner_col = natural_shadow * (1.0 - tongue_w[..., None]) + natural_tongue * tongue_w[..., None]
             blended = warped * (1.0 - cav_alpha[..., None]) + inner_col * cav_alpha[..., None]
             out.paste(Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8)), (rx0, ry0))
             used_cv2_warp = True

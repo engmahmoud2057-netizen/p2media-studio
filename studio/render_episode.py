@@ -1387,9 +1387,10 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
                 and ("podcast" in v_theme.lower() or "بودكاست" in str(episode.get("title_ar") or ""))
             )
         )
-        # Dynamic FLUX + Wan2.2-Fast Short scenes MUST NOT stamp 2D Rhubarb lip-sync warp overlays (prevents synthetic mouth artifacts!)
-        # Keep 2D lip-sync strictly for fixed podcast_locked studio portraits only.
-        sc_lip_sync = True if is_podcast_locked else False
+        # Genius Photorealistic CPU Lip-Sync: enabled cleanly! Inside animate_zozo_scene.py, CPU jaw-drop lip-sync
+        # runs ONLY when Vision verifies exact dynamic mouth landmarks on that FLUX frame (or in podcast_locked mode),
+        # so talking cat faces animate naturally on CPU without ever stamping a mouth on neck/chest!
+        sc_lip_sync = True
         print(
             f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | "
             f"mode={'podcast_locked' if is_podcast_locked else 'dynamic_story_world'} | "
