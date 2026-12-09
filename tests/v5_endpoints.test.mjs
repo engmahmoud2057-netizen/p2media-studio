@@ -126,3 +126,60 @@ test('V5 Telegram anti-hallucination guard matches تراندات spelling and e
   assert.match(prompt, /ممنوع تماماً اختلاق أي أرقام/);
   assert.match(prompt, /فين حلقة النهاردة/);
 });
+
+test('V5 /api/vision-qa modern_graphic_art_review triggers AGT-05 Yara Art Director auto-upgrade when score < 85', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    candidates: [{
+      content: {
+        parts: [{
+          text: JSON.stringify({
+            art_score: 76,
+            passed: false,
+            needs_art_upgrade: true,
+            severity: 'minor',
+            critique_ar: 'التباين محتاج يقوى والغلاف محتاج هوك أقصر يوقف العين.',
+            viral_ctr_verdict_ar: 'متوسط — هيعلى جداً مع تظليل كلمة مفتاحية.',
+            panel_issues: [{ panel: 4, issue: 'Thumbnail hook slightly long', owner: 'AGT-05' }],
+            art_upgrade_overrides: {
+              graphic_style: 'kinetic_spotlight',
+              thumbnail_style: 'split_contrast_badge',
+              accent_hex: '#F59E0B',
+              thumbnail_hook_ar: 'سر راحة قلبك في آية',
+              highlight_keywords_ar: ['راحة', 'قلبك'],
+            },
+          }),
+        }],
+      },
+    }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  try {
+    const req = new Request('https://p2media-studio.pages.dev/api/vision-qa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer secret-key-test' },
+      body: JSON.stringify({
+        mode: 'modern_graphic_art_review',
+        channel_id: 'tamanina_space',
+        episode_id: 'EP-ART-TEST',
+        title_ar: 'ليه قلبك دايماً قلقان من بكرة؟',
+        contact_sheet_base64: 'A'.repeat(1500),
+      }),
+    });
+    const res = await visionQaPost({
+      request: req,
+      env: { STUDIO_BRIDGE_KEY: 'secret-key-test', GEMINI_API_KEY: 'fake-key' },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.mode, 'modern_graphic_art_review');
+    assert.match(data.agent, /AGT-05/);
+    assert.equal(data.art_score, 76);
+    assert.equal(data.needs_art_upgrade, true);
+    assert.equal(data.passed, false);
+    assert.equal(data.art_upgrade_overrides.graphic_style, 'kinetic_spotlight');
+    assert.equal(data.art_upgrade_overrides.thumbnail_style, 'split_contrast_badge');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

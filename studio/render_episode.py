@@ -2634,7 +2634,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "misty green mountain valley sunrise clouds calm",
         "desert dunes sunset soft wind golden light",
     ]
-    layout_styles_pool = ["editorial_minimal", "dawn_glass", "centered_card"]
+    layout_styles_pool = ["editorial_luxury", "kinetic_spotlight", "modern_bento_glass", "split_cinematic"]
+    thumbnail_styles_pool = ["curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"]
     palette = sc.get("palette") if isinstance(sc.get("palette"), dict) else {}
     default_bg, default_acc = palettes_pool[ep_seed % len(palettes_pool)]
     raw_bg = str(palette.get("bg") or "").strip()
@@ -2645,12 +2646,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     else:
         bg_hex = raw_bg or default_bg
         accent_hex = raw_acc or default_acc
-    ep_layout_style = str(sc.get("layout_style") or layout_styles_pool[ep_seed % len(layout_styles_pool)]).strip().lower()
+    ep_layout_style = str(sc.get("graphic_style") or sc.get("layout_style") or layout_styles_pool[ep_seed % len(layout_styles_pool)]).strip().lower()
+    ep_thumb_style = str(sc.get("thumbnail_style") or thumbnail_styles_pool[ep_seed % len(thumbnail_styles_pool)]).strip().lower()
+    ep_highlight_keywords = sc.get("highlight_keywords_ar")
     default_mode = _norm_mode(str(sc.get("motion_mode") or "islamic_geometric_patterns"))
     pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
     pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
 
     scene_segments: list[Path] = []
+    rendered_scene_records: list[dict[str, Any]] = []
     tts_engines_used: list[str] = []
     scene_engines_used: list[str] = []
     stock_attributions: list[dict[str, Any]] = []
@@ -2671,7 +2675,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "headline_ar": verified_ayah.get("exact_uthmani_text_ar") or "",
                 "body_ar": "",
                 "citation_ar": verified_ayah.get("citation") or f"القرآن الكريم ({surah_num}:{ayah_num})",
-                "layout_style": "gold_manuscript",
+                "layout_style": "centered_card",
+                "graphic_style": "centered_card",
+                "scene_index": idx,
+                "scenes_total": len(raw_scenes),
+                "is_opening_hook": idx == 0,
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
                 "is_quran_recitation": True,
@@ -2708,7 +2716,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
                 "citation_ar": str(s.get("citation_ar") or ""),
                 "cta_ar": str(s.get("cta_ar") or ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else "")),
-                "layout_style": str(s.get("layout_style") or ep_layout_style),
+                "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
+                "graphic_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
+                "highlight_keywords_ar": s.get("highlight_keywords_ar") or ep_highlight_keywords,
+                "scene_index": idx,
+                "scenes_total": len(raw_scenes),
+                "is_opening_hook": idx == 0,
                 "text_position": str(s.get("text_position") or "center"),
                 "text_align": str(s.get("text_align") or "center"),
                 "card_opacity": s.get("card_opacity"),
@@ -2738,6 +2751,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
         seg_mp4 = work / f"seg_{idx:02d}.mp4"
         rendered_stock = False
+        used_stock_video_path: Path | None = None
 
         # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop (9,000 free neurons/day, 0s GPU — enforces zero living creatures when illustrations_allowed=False!)
         if want_flux_scenic:
@@ -2837,6 +2851,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         ])
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
+                            used_stock_video_path = dl_path
                             stock_attributions.append(attr_rec)
                             scene_engines_used.append(f"engine_b_stock_video:{best_clip.provider}")
                             print(f"[TAMANINA ENGINE B] Scene {idx+1}: licensed {best_clip.provider} video ({best_clip.asset_id}) query='{best_clip.query_used}'")
@@ -2883,63 +2898,223 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_engines_used.append(f"engine_c_motion_board:{scene_spec['mode']}")
 
         scene_segments.append(seg_mp4)
+        rendered_scene_records.append({
+            "idx": idx,
+            "seg_mp4": seg_mp4,
+            "wav_p": wav_p,
+            "dur_s": dur_s,
+            "scene_spec": scene_spec,
+            "stock_video_path": used_stock_video_path,
+        })
 
     if not scene_segments:
         raise RuntimeError("TAMANINA_NO_SCENES_RENDERED: zero playable scenes produced")
 
+    def _concat_segments(segments_list: list[Path], target_mp4: Path) -> float:
+        if len(segments_list) == 1:
+            shutil.copy2(segments_list[0], target_mp4)
+        else:
+            concat_vid = work / "tam_scenes.txt"
+            concat_vid.write_text("\n".join(f"file '{p.resolve()}'" for p in segments_list), encoding="utf-8")
+            run_cmd([
+                "ffmpeg", "-y",
+                "-f", "concat", "-safe", "0", "-i", str(concat_vid),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-r", "24", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                "-movflags", "+faststart",
+                str(target_mp4),
+            ])
+        return round(probe_duration(target_mp4), 2)
+
     ep_clean = re.sub(r"[^a-zA-Z0-9_-]", "", str(episode.get("id") or "TAM-EP")) or "TAM-EP"
     out_mp4 = OUT_DIR / f"{ep_clean}_tamanina_1080p.mp4"
-    if len(scene_segments) == 1:
-        shutil.copy2(scene_segments[0], out_mp4)
-    else:
-        concat_vid = work / "tam_scenes.txt"
-        concat_vid.write_text("\n".join(f"file '{p.resolve()}'" for p in scene_segments), encoding="utf-8")
-        run_cmd([
-            "ffmpeg", "-y",
-            "-f", "concat", "-safe", "0", "-i", str(concat_vid),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-r", "24", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-            "-movflags", "+faststart",
-            str(out_mp4),
-        ])
-    total_dur = round(probe_duration(out_mp4), 2)
+    total_dur = _concat_segments(scene_segments, out_mp4)
 
     raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
     run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
-    viral_headline = str(episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip()
+    viral_headline = str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip()
+    channel_badge_ar = "مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id)
+    thumb_cta_ar = "🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔" if ch_id == "tamanina_space" else ""
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
-            citation_ar=str(verified_ayah.get("citation") or ""),
-            channel_name_ar="مساحة طمأنينة 🌙",
+            citation_ar=str(verified_ayah.get("citation") or "") if is_religious_channel else "",
+            channel_name_ar=channel_badge_ar,
             accent_hex=accent_hex,
             bg_hex=bg_hex,
             bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
             output_jpg=thumb_jpg,
+            thumbnail_style=ep_thumb_style,
+            highlight_keywords_ar=ep_highlight_keywords,
+            cta_badge_ar=thumb_cta_ar,
+            show_ornament=is_religious_channel,
         )
     except Exception as thumb_err:
         print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")
         shutil.copy2(raw_frame_jpg, thumb_jpg)
+
+    # AGT-05 Yara (Senior Modern Graphic & Viral Art Director) — Real Visual Contact-Sheet Critique + Max-1 Auto-Upgrade!
+    art_review: dict[str, Any] = {"status": "skipped", "art_score": None, "upgraded": False}
+    try:
+        from PIL import Image as _PILImage
+
+        panel_imgs: list[Any] = []
+        for rec in rendered_scene_records[:3]:
+            pf = work / f"art_panel_{rec['idx']:02d}.jpg"
+            probe_t = min(1.5, max(0.3, float(rec["dur_s"]) * 0.35))
+            run_cmd(["ffmpeg", "-y", "-ss", str(probe_t), "-i", str(rec["seg_mp4"]), "-vframes", "1", "-q:v", "3", str(pf)])
+            if pf.exists():
+                panel_imgs.append(_PILImage.open(pf).convert("RGB").resize((360, 640)))
+        while len(panel_imgs) < 3 and panel_imgs:
+            panel_imgs.append(panel_imgs[-1].copy())
+        if thumb_jpg.exists():
+            panel_imgs.append(_PILImage.open(thumb_jpg).convert("RGB").resize((360, 640)))
+        if len(panel_imgs) == 4:
+            sheet = _PILImage.new("RGB", (720, 1280), (8, 14, 22))
+            for pi, pimg in enumerate(panel_imgs):
+                sheet.paste(pimg, ((pi % 2) * 360, (pi // 2) * 640))
+            sheet_jpg = work / f"{ep_clean}_yara_art_sheet.jpg"
+            sheet.save(sheet_jpg, "JPEG", quality=84)
+            base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+            bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+            if base_url and bridge_key:
+                v_req = urllib.request.Request(
+                    f"{base_url}/api/vision-qa",
+                    data=json.dumps({
+                        "mode": "modern_graphic_art_review",
+                        "channel_id": ch_id,
+                        "episode_id": str(episode.get("id") or ep_clean),
+                        "title_ar": str(episode.get("title_ar") or ""),
+                        "graphic_style": ep_layout_style,
+                        "thumbnail_style": ep_thumb_style,
+                        "contact_sheet_base64": base64.b64encode(sheet_jpg.read_bytes()).decode("ascii"),
+                        "mime_type": "image/jpeg",
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key}", "User-Agent": CREATOR_UA},
+                    method="POST",
+                )
+                with urllib.request.urlopen(v_req, timeout=28) as vr:
+                    art_review = json.loads(vr.read().decode("utf-8"))
+                art_review["upgraded"] = False
+                print(
+                    f"[AGT-05 YARA ART DIRECTOR] score={art_review.get('art_score')}/100 "
+                    f"needs_upgrade={art_review.get('needs_art_upgrade')} critique={str(art_review.get('critique_ar') or '')[:140]}"
+                )
+                # Closed-Loop Auto-Upgrade Pass (Max 1 Pass): apply Yara's exact art upgrades & re-render overlays/thumbnail!
+                if art_review.get("status") == "SUCCESS" and art_review.get("needs_art_upgrade"):
+                    ov = art_review.get("art_upgrade_overrides") if isinstance(art_review.get("art_upgrade_overrides"), dict) else {}
+                    new_gstyle = str(ov.get("graphic_style") or "").strip().lower()
+                    new_tstyle = str(ov.get("thumbnail_style") or "").strip().lower()
+                    new_acc = str(ov.get("accent_hex") or "").strip()
+                    new_bg = str(ov.get("bg_hex") or "").strip()
+                    new_hsize = ov.get("headline_size_px")
+                    new_kws = ov.get("highlight_keywords_ar")
+                    new_thook = str(ov.get("thumbnail_hook_ar") or "").strip()
+
+                    if re.match(r"^#[0-9a-fA-F]{6}$", new_acc):
+                        accent_hex = new_acc
+                    if re.match(r"^#[0-9a-fA-F]{6}$", new_bg):
+                        bg_hex = new_bg
+                    if new_gstyle in ("editorial_luxury", "modern_bento_glass", "kinetic_spotlight", "split_cinematic", "centered_card"):
+                        ep_layout_style = new_gstyle
+                    if new_tstyle in ("curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"):
+                        ep_thumb_style = new_tstyle
+                    if new_thook and len(new_thook) >= 6:
+                        viral_headline = new_thook[:88]
+                    if new_kws:
+                        ep_highlight_keywords = new_kws
+
+                    upgraded_any = False
+                    for rec in rendered_scene_records:
+                        spec = rec["scene_spec"]
+                        if not spec.get("is_quran_recitation"):
+                            spec["graphic_style"] = ep_layout_style
+                            spec["layout_style"] = ep_layout_style
+                            if isinstance(new_hsize, (int, float)) and 48 <= new_hsize <= 88:
+                                spec["headline_size_px"] = int(new_hsize)
+                            if new_kws:
+                                spec["highlight_keywords_ar"] = new_kws
+                        spec["accent_hex"] = accent_hex
+                        spec["bg_hex"] = bg_hex
+                        if rec.get("stock_video_path") and Path(rec["stock_video_path"]).exists():
+                            ov_png = work / f"seg_{rec['idx']:02d}_overlay_upgraded.png"
+                            render_transparent_arabic_overlay_png(spec, ov_png, width=1080, height=1920, rtl=True)
+                            run_cmd([
+                                "ffmpeg", "-y",
+                                "-stream_loop", "-1", "-i", str(rec["stock_video_path"]),
+                                "-i", str(ov_png),
+                                "-i", str(rec["wav_p"]),
+                                "-filter_complex",
+                                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq=brightness=-0.05:saturation=0.92[bg];"
+                                "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                                "-map", "[v]", "-map", "2:a",
+                                "-t", f"{float(rec['dur_s']):.2f}",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                                "-movflags", "+faststart",
+                                str(rec["seg_mp4"]),
+                            ])
+                            upgraded_any = True
+                        else:
+                            render_motion_board_mp4(
+                                {
+                                    "title_ar": str(episode.get("title_ar") or ch_id),
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "fps": 24,
+                                    "music_allowed": music_allowed,
+                                    "illustrations_allowed": illustrations_allowed,
+                                    "scenes": [spec],
+                                },
+                                rec["seg_mp4"],
+                                audio_path=rec["wav_p"],
+                            )
+                            upgraded_any = True
+                    if upgraded_any:
+                        total_dur = _concat_segments(scene_segments, out_mp4)
+                        run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+                    render_tamanina_viral_thumbnail_jpg(
+                        headline_ar=viral_headline,
+                        citation_ar=str(verified_ayah.get("citation") or "") if is_religious_channel else "",
+                        channel_name_ar=channel_badge_ar,
+                        accent_hex=accent_hex,
+                        bg_hex=bg_hex,
+                        bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
+                        output_jpg=thumb_jpg,
+                        thumbnail_style=ep_thumb_style,
+                        highlight_keywords_ar=ep_highlight_keywords,
+                        cta_badge_ar=thumb_cta_ar,
+                        show_ornament=is_religious_channel,
+                    )
+                    art_review["upgraded"] = True
+                    print(f"[AGT-05 YARA AUTO-UPGRADE DONE] style={ep_layout_style} | thumb={ep_thumb_style} | accent={accent_hex}")
+    except Exception as art_err:
+        print(f"[WARN] AGT-05 Yara Vision Art Director review skipped (non-fatal): {art_err}")
+        art_review = {"status": "skipped_quota_or_network", "error": str(art_err)[:180], "upgraded": False}
 
     used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") for e in scene_engines_used)
     used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
     effective_engine = "engine_d_hybrid" if (used_stock and used_motion) else ("engine_b_stock_footage" if used_stock else "engine_c_motion_board")
 
     qa_report = {
-        "agent": f"AGT-11 ليلى + Religious Content Guard ({effective_engine} CPU)",
+        "agent": f"AGT-05 يارا (Art Director) + AGT-11 ليلى + Religious Content Guard ({effective_engine} CPU)",
         "score": 96 if rel_audit.get("can_autonomous_publish") else 40,
         "verdict": "PASS" if rel_audit.get("can_autonomous_publish") else "RELIGIOUS_REVIEW_REQUIRED",
         "can_export_publish": bool(rel_audit.get("can_autonomous_publish")),
         "issues": rel_audit.get("issues") or [],
-        "summary_ar": f"إنتاج أصلي على CPU (0s GPU) بمحرك {effective_engine} — آية موثّقة ({verified_ayah.get('citation')}) بتلاوة بشرية ({reciter}) بدون موسيقى.",
+        "summary_ar": f"إنتاج أصلي على CPU (0s GPU) بمحرك {effective_engine} — ستايل {ep_layout_style} وغلاف {ep_thumb_style} — مراجعة يارا البصرية: {art_review.get('art_score') or 'N/A'}/100.",
         "religious_audit": rel_audit,
+        "art_director_review": art_review,
         "verified_quran_source": verified_ayah,
         "stock_attributions": stock_attributions,
     }
     render_meta = {
         "engine": effective_engine,
         "requested_engine": ep_engine,
+        "graphic_style": ep_layout_style,
+        "thumbnail_style": ep_thumb_style,
+        "art_director_review": art_review,
         "scene_engines": scene_engines_used,
         "stock_attributions": stock_attributions,
         "gpu_seconds_used": 0.0,
@@ -3005,9 +3180,14 @@ def main() -> int:
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")
         if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
+            art_rev = render_meta.get("art_director_review") or {}
+            art_score_str = f"{art_rev.get('art_score')}/100" if art_rev.get("art_score") is not None else "غير متاح (كوتا Vision)"
+            art_up_note = " — تم الترقية البصرية تلقائياً ✨" if art_rev.get("upgraded") else ""
             _send_telegram_alert(
-                f"🎞️ [خطوة 4-5/6 — مساحة طمأنينة | اكتمل الرندر على CPU بدون GPU]\n"
+                f"🎞️ [خطوة 4-5/6 — {channel_id} | اكتمل الرندر على CPU بدون GPU]\n"
                 f"• الحلقة: {episode.get('id')} — «{episode.get('title_ar') or ''}»\n"
+                f"• التصميم: {render_meta.get('graphic_style')} | الغلاف: {render_meta.get('thumbnail_style')}\n"
+                f"• مراجعة يارا (مصممة الجرافيك AGT-05): {art_score_str}{art_up_note}\n"
                 f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f}ث | الآية: {render_meta.get('verified_quran_citation')}\n"
                 f"• فحص ليلى والضوابط الشرعية: {qa_report.get('score')}/100 ({qa_report.get('verdict')})"
             )

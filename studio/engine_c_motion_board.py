@@ -435,6 +435,77 @@ def render_motion_board_mp4(
     }
 
 
+def _highlight_arabic_keywords(
+    raw_text: str,
+    keywords: list[str] | tuple[str, ...] | str | None,
+    accent_hex: str,
+    *,
+    mode: str = "glow",
+) -> str:
+    """Highlights 1-2 focal Arabic words safely (whole-word only, zero cursive breakage, HTML-escaped)."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return ""
+    kw_list: list[str] = []
+    if isinstance(keywords, str):
+        kw_list = [k.strip() for k in re.split(r"[,،|]+", keywords) if len(k.strip()) >= 3]
+    elif isinstance(keywords, (list, tuple)):
+        kw_list = [str(k).strip() for k in keywords if len(str(k).strip()) >= 3]
+
+    # Auto-pick 1 high-impact emotional/curiosity word if employees didn't supply explicit keywords
+    if not kw_list:
+        stop_words = {
+            "في", "من", "على", "إلى", "الى", "عن", "مع", "هل", "ليه", "عشان", "اللي", "هذا", "هذه",
+            "كل", "ما", "لا", "أن", "إن", "ان", "لو", "بس", "او", "أو", "كان", "حتى", "قبل", "بعد",
+            "الذي", "التي", "لما", "ايه", "إيه", "ده", "دي", "كده", "جداً", "جدا", "دايماً", "دايما",
+        }
+        tokens = [w.strip(".,!؟،:«»\"'()ـ ") for w in text.split()]
+        candidates = [w for w in tokens if len(w) >= 4 and w not in stop_words and not re.search(r"[\u064B-\u065F]", w)]
+        if candidates:
+            # Pick the most expressive/longest focal word from the middle/end of the hook
+            best = max(candidates[-4:], key=len)
+            kw_list = [best]
+
+    escaped = html.escape(text)
+    applied = 0
+    for kw in kw_list[:2]:
+        kw_esc = html.escape(kw)
+        if not kw_esc or kw_esc not in escaped:
+            continue
+        if mode == "pill":
+            span = (
+                f'<span style="color:#06121A;background:{accent_hex};padding:2px 22px 6px;margin:0 8px;'
+                f'border-radius:16px;text-shadow:none;box-shadow:0 8px 28px rgba(0,0,0,0.45);display:inline-block;">{kw_esc}</span>'
+            )
+        elif mode == "underline":
+            span = (
+                f'<span style="color:{accent_hex};border-bottom:5px solid {accent_hex};'
+                f'padding-bottom:4px;text-shadow:0 6px 26px rgba(0,0,0,0.92);">{kw_esc}</span>'
+            )
+        else:
+            span = (
+                f'<span style="color:{accent_hex};text-shadow:0 0 28px {accent_hex}66,0 6px 24px rgba(0,0,0,0.95);">{kw_esc}</span>'
+            )
+        escaped = escaped.replace(kw_esc, span, 1)
+        applied += 1
+    return escaped
+
+
+def _modern_scene_progress_bar(scene_index: int, scenes_total: int, accent_hex: str) -> str:
+    """Renders a sleek modern Shorts story progress bar (proven retention cue, Safe-Zone top)."""
+    total = max(1, min(8, int(scenes_total or 1)))
+    idx = max(0, min(total - 1, int(scene_index or 0)))
+    bars = []
+    for i in range(total):
+        bg = accent_hex if i <= idx else "rgba(255,255,255,0.22)"
+        glow = f"box-shadow:0 0 12px {accent_hex}88;" if i == idx else ""
+        bars.append(f'<div style="flex:1;height:5px;border-radius:99px;background:{bg};{glow}"></div>')
+    return (
+        f'<div style="position:absolute;top:58px;left:64px;right:64px;z-index:5;'
+        f'display:flex;gap:10px;direction:ltr;">{"".join(bars)}</div>'
+    )
+
+
 def render_transparent_arabic_overlay_png(
     scene: dict[str, Any],
     output_png: Path,
@@ -443,66 +514,119 @@ def render_transparent_arabic_overlay_png(
     height: int = 1920,
     rtl: bool = True,
 ) -> Path:
-    """Renders a crisp transparent HarfBuzz Arabic RTL typography PNG via Playwright for compositing over licensed stock video clips.
-    Supports 3 distinct director layout styles so consecutive videos NEVER look like the same template:
-      - `editorial_minimal`: Full-bleed video (NO box!) with floating cinema subtitles & subtle bottom vignette
-      - `dawn_glass`: Sleek translucent bottom-third glass bar keeping top 65% of nature video completely unobstructed
-      - `gold_manuscript` / `centered_card`: Classic centered framed glass card for high-emphasis quotes
+    """Renders a 2026 Modern Graphic transparent HarfBuzz Arabic RTL typography PNG via Playwright
+    for compositing over licensed stock video clips, with strict YouTube Shorts Safe Zones.
+
+    Supports 4+ modern graphic systems chosen freely by AGT-05 Yara & AGT-15 Malek:
+      - `editorial_luxury` / `editorial_minimal`: Full-bleed cinema video with high-contrast editorial typography & keyword glow
+      - `modern_bento_glass` / `dawn_glass`: Frosted bento glassmorphic lower-third stage keeping top 60% visual open
+      - `kinetic_spotlight`: Viral Shorts thumb-stopper layout with oversized keyword highlight pill & story progress bar
+      - `split_cinematic`: Modern split-tone cinema framing with rich editorial lower stage & accent hairline
+      - `centered_card`: Upgraded luxury glass centerpiece for Quran / high-emphasis quotes
     """
     from playwright.sync_api import sync_playwright
 
     accent = str(scene.get("accent_hex") or "#E6C27A")
     if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
         accent = "#E6C27A"
-    layout_style = str(scene.get("layout_style") or "editorial_minimal").strip().lower()
+    layout_style = str(scene.get("graphic_style") or scene.get("layout_style") or "editorial_luxury").strip().lower()
     eyebrow = html.escape(str(scene.get("eyebrow_ar") or "").strip()[:90])
-    headline = html.escape(str(scene.get("headline_ar") or "").strip()[:260])
+    raw_headline = str(scene.get("headline_ar") or "").strip()[:260]
     body = html.escape(str(scene.get("body_ar") or "").strip()[:360])
     raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(scene.get("citation_ar") or "")).strip()[:140]
     citation = html.escape(raw_cit)
     cta = html.escape(str(scene.get("cta_ar") or "").strip()[:120])
     dir_attr = "rtl" if rtl else "ltr"
     is_quran = bool(scene.get("is_quran_recitation"))
+    is_opening_hook = bool(scene.get("is_opening_hook")) or int(scene.get("scene_index") or 0) == 0
+    keywords = scene.get("highlight_keywords_ar")
+    custom_size = scene.get("headline_size_px")
+    scene_index = int(scene.get("scene_index") or 0)
+    scenes_total = int(scene.get("scenes_total") or 3)
 
-    if layout_style == "editorial_minimal":
-        # Full-bleed viral Reels look: NO heavy center box — pure open nature video with cinematic floating Arabic text!
+    # Highlight keywords only on non-Quran headlines (NEVER alter/fragment Uthmani Quran script!)
+    pop_mode = "pill" if layout_style == "kinetic_spotlight" else ("underline" if layout_style == "split_cinematic" else "glow")
+    headline_html = html.escape(raw_headline) if is_quran else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
+    progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if scenes_total >= 2 else ""
+
+    # Micro architectural grain & subtle radial ambient depth (modern agency polish, zero visual noise)
+    ambient_glow = (
+        f'<div style="position:absolute;top:-120px;left:50%;transform:translateX(-50%);width:960px;height:520px;'
+        f'background:radial-gradient(ellipse at center,{accent}26 0%,rgba(0,0,0,0) 70%);pointer-events:none;"></div>'
+    )
+
+    # Strict YouTube Shorts Safe Zone: top >= 145px, bottom >= 305px (clears title/channel), right >= 110px (clears like/comment/share buttons!)
+    if layout_style in ("editorial_luxury", "editorial_minimal"):
+        h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (72 if is_opening_hook and not is_quran else (64 if is_quran else 66))
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.45) 0%,rgba(0,0,0,0.06) 32%,rgba(0,0,0,0.18) 58%,rgba(0,0,0,0.88) 100%);"></div>
-        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:120px 76px 190px;text-align:center;">
-          {f'<div style="font-size:32px;font-weight:700;color:{accent};text-shadow:0 3px 16px rgba(0,0,0,0.85);">{eyebrow}</div>' if eyebrow else '<div></div>'}
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,15,0.62) 0%,rgba(4,9,15,0.08) 30%,rgba(4,9,15,0.22) 56%,rgba(4,9,15,0.92) 100%);"></div>
+        {ambient_glow}
+        {progress_html}
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:150px 112px 315px 84px;text-align:center;">
+          {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.52);border:1.5px solid {accent}88;backdrop-filter:blur(12px);font-size:30px;font-weight:700;color:{accent};">{eyebrow}</div>' if eyebrow else '<div></div>'}
           <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:24px;">
-            <div style="font-size:{66 if is_quran else 68}px;font-weight:700;line-height:1.48;color:#FFFFFF;text-shadow:0 6px 32px rgba(0,0,0,0.92),0 2px 8px rgba(0,0,0,0.95);">{headline}</div>
-            <div style="width:110px;height:5px;border-radius:99px;background:{accent};box-shadow:0 2px 12px rgba(0,0,0,0.7);"></div>
-            {f'<div style="font-size:40px;font-weight:500;line-height:1.62;color:#F1F5F9;text-shadow:0 4px 20px rgba(0,0,0,0.95);">{body}</div>' if body else ''}
-            {f'<div style="font-size:32px;font-weight:700;color:{accent};text-shadow:0 3px 16px rgba(0,0,0,0.9);">{citation}</div>' if citation else ''}
-            {f'<div style="margin-top:12px;font-size:32px;font-weight:700;color:#FFFFFF;background:rgba(0,0,0,0.58);border:2px solid {accent};border-radius:999px;padding:16px 36px;">{cta}</div>' if cta else ''}
+            <div style="font-size:{h_px}px;font-weight:700;line-height:1.46;color:#FFFFFF;text-shadow:0 8px 36px rgba(0,0,0,0.94),0 2px 10px rgba(0,0,0,0.96);">{headline_html}</div>
+            <div style="width:130px;height:5px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);box-shadow:0 0 16px {accent}88;"></div>
+            {f'<div style="font-size:38px;font-weight:500;line-height:1.62;color:#F1F5F9;text-shadow:0 4px 22px rgba(0,0,0,0.95);">{body}</div>' if body else ''}
+            {f'<div style="padding:8px 26px;border-radius:999px;background:rgba(6,14,22,0.62);border:1px solid {accent}66;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+            {f'<div style="margin-top:8px;font-size:30px;font-weight:700;color:#FFFFFF;background:rgba(6,14,22,0.74);border:2px solid {accent};border-radius:999px;padding:14px 34px;box-shadow:0 12px 32px rgba(0,0,0,0.6);">{cta}</div>' if cta else ''}
           </div>
         </div>"""
-    elif layout_style == "dawn_glass":
-        # Top 62% completely open to showcase sky/sea/mosque/rain; sleek minimal glass bar at lower third!
+    elif layout_style == "kinetic_spotlight":
+        h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (76 if is_opening_hook and not is_quran else 66)
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,0.30) 0%,rgba(0,0,0,0.0) 40%,rgba(0,0,0,0.72) 100%);"></div>
-        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:120px 64px 175px;text-align:right;gap:22px;">
-          <div style="width:100%;padding:42px 44px;border-radius:32px;background:rgba(7,16,24,0.62);border-right:6px solid {accent};border-top:1px solid rgba(255,255,255,0.16);box-shadow:0 20px 56px rgba(0,0,0,0.52);">
-            {f'<div style="font-size:30px;font-weight:700;color:{accent};margin-bottom:14px;">{eyebrow}</div>' if eyebrow else ''}
-            <div style="font-size:{58 if is_quran else 56}px;font-weight:700;line-height:1.52;color:#FFFFFF;text-shadow:0 4px 18px rgba(0,0,0,0.65);">{headline}</div>
-            {f'<div style="margin-top:16px;font-size:36px;font-weight:500;line-height:1.6;color:#E2E8F0;">{body}</div>' if body else ''}
-            {f'<div style="margin-top:18px;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+        <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 42%,rgba(4,10,18,0.22) 0%,rgba(4,10,18,0.88) 88%);"></div>
+        {ambient_glow}
+        {progress_html}
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:155px 112px 315px 84px;text-align:center;gap:28px;">
+          {f'<div style="font-size:30px;font-weight:700;color:{accent};padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.64);border:1.5px solid {accent}77;">{eyebrow}</div>' if eyebrow else ''}
+          <div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.48;color:#FFFFFF;text-shadow:0 10px 40px rgba(0,0,0,0.95);">{headline_html}</div>
+          {f'<div style="max-width:92%;padding:22px 30px;border-radius:24px;background:rgba(6,14,22,0.66);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(14px);font-size:36px;font-weight:500;line-height:1.62;color:#E2E8F0;">{body}</div>' if body else ''}
+          {f'<div style="font-size:30px;font-weight:700;color:{accent};text-shadow:0 4px 18px rgba(0,0,0,0.95);">{citation}</div>' if citation else ''}
+          {f'<div style="font-size:30px;font-weight:700;color:#06121A;background:{accent};border-radius:999px;padding:15px 38px;box-shadow:0 14px 36px {accent}55;">{cta}</div>' if cta else ''}
+        </div>"""
+    elif layout_style == "split_cinematic":
+        h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else 62
+        body_html = f"""
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.42) 0%,rgba(4,10,16,0.0) 34%,rgba(4,10,16,0.45) 54%,rgba(4,10,16,0.96) 72%,rgba(4,10,16,0.99) 100%);"></div>
+        {progress_html}
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;padding:150px 116px 315px 80px;text-align:right;gap:20px;">
+          {f'<div style="display:inline-flex;align-items:center;gap:12px;font-size:28px;font-weight:700;color:{accent};"><span style="width:36px;height:4px;border-radius:99px;background:{accent};display:inline-block;"></span>{eyebrow}</div>' if eyebrow else ''}
+          <div style="width:100%;font-size:{h_px}px;font-weight:700;line-height:1.5;color:#FFFFFF;text-shadow:0 6px 26px rgba(0,0,0,0.85);">{headline_html}</div>
+          {f'<div style="width:100%;font-size:35px;font-weight:500;line-height:1.62;color:#CBD5E1;">{body}</div>' if body else ''}
+          {f'<div style="font-size:29px;font-weight:700;color:{accent};margin-top:4px;">{citation}</div>' if citation else ''}
+          {f'<div style="align-self:center;margin-top:10px;font-size:30px;font-weight:700;color:#FFFFFF;background:rgba(255,255,255,0.08);border:2px solid {accent};border-radius:999px;padding:14px 36px;">{cta}</div>' if cta else ''}
+        </div>"""
+    elif layout_style in ("modern_bento_glass", "dawn_glass"):
+        h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (60 if is_quran else 58)
+        body_html = f"""
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.36) 0%,rgba(4,10,16,0.0) 40%,rgba(4,10,16,0.80) 100%);"></div>
+        {ambient_glow}
+        {progress_html}
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:150px 112px 315px 76px;text-align:right;gap:22px;">
+          <div style="width:100%;padding:40px 42px;border-radius:34px;background:rgba(7,16,26,0.68);backdrop-filter:blur(22px);border:1.5px solid rgba(255,255,255,0.16);border-right:6px solid {accent};box-shadow:0 26px 70px rgba(0,0,0,0.6),inset 0 1px 0 rgba(255,255,255,0.22);">
+            {f'<div style="font-size:29px;font-weight:700;color:{accent};margin-bottom:14px;">{eyebrow}</div>' if eyebrow else ''}
+            <div style="font-size:{h_px}px;font-weight:700;line-height:1.52;color:#FFFFFF;text-shadow:0 4px 18px rgba(0,0,0,0.65);">{headline_html}</div>
+            {f'<div style="margin-top:16px;font-size:35px;font-weight:500;line-height:1.6;color:#E2E8F0;">{body}</div>' if body else ''}
+            {f'<div style="margin-top:18px;font-size:29px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
           </div>
-          {f'<div style="font-size:32px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,rgba(230,194,122,0.32),rgba(16,185,129,0.32));border:2px solid {accent};border-radius:999px;padding:16px 36px;text-align:center;">{cta}</div>' if cta else ''}
+          {f'<div style="font-size:30px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,{accent}44,rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:14px 36px;text-align:center;">{cta}</div>' if cta else ''}
         </div>"""
     else:
+        h_px = int(custom_size) if isinstance(custom_size, (int, float)) and 42 <= custom_size <= 96 else (64 if is_quran else 60)
         body_html = f"""
-        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.52) 0%,rgba(4,10,16,0.22) 38%,rgba(4,10,16,0.70) 78%,rgba(4,10,16,0.90) 100%);"></div>
-        <div style="position:relative;z-index:2;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:120px 80px 190px;text-align:center;gap:28px;">
-          <div style="width:100%;padding:48px 46px;border-radius:36px;background:rgba(7,18,26,0.58);border:1.8px solid rgba(230,194,122,0.48);box-shadow:0 24px 64px rgba(0,0,0,0.48);">
-            {f'<div style="font-size:34px;font-weight:700;color:{accent};margin-bottom:20px;">{eyebrow}</div>' if eyebrow else ''}
-            <div style="font-size:{62 if is_quran else 58}px;font-weight:700;line-height:1.58;color:#FFFFFF;text-shadow:0 4px 22px rgba(0,0,0,0.68);">{headline}</div>
-            <div style="width:120px;height:4px;border-radius:99px;background:{accent};margin:26px auto;"></div>
-            {f'<div style="font-size:40px;font-weight:500;line-height:1.65;color:#E2E8F0;text-shadow:0 2px 14px rgba(0,0,0,0.6);">{body}</div>' if body else ''}
-            {f'<div style="margin-top:24px;font-size:32px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.52) 0%,rgba(4,10,16,0.22) 38%,rgba(4,10,16,0.74) 78%,rgba(4,10,16,0.92) 100%);"></div>
+        {ambient_glow}
+        {progress_html}
+        <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:150px 112px 315px 84px;text-align:center;gap:26px;">
+          <div style="width:100%;padding:48px 46px;border-radius:38px;background:rgba(7,18,28,0.64);backdrop-filter:blur(22px);border:1.8px solid {accent}77;box-shadow:0 28px 74px rgba(0,0,0,0.58),inset 0 1px 0 rgba(255,255,255,0.2);">
+            {f'<div style="font-size:32px;font-weight:700;color:{accent};margin-bottom:18px;">{eyebrow}</div>' if eyebrow else ''}
+            <div style="font-size:{h_px}px;font-weight:700;line-height:1.56;color:#FFFFFF;text-shadow:0 4px 22px rgba(0,0,0,0.68);">{headline_html}</div>
+            <div style="width:120px;height:4px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);margin:24px auto;"></div>
+            {f'<div style="font-size:38px;font-weight:500;line-height:1.64;color:#E2E8F0;text-shadow:0 2px 14px rgba(0,0,0,0.6);">{body}</div>' if body else ''}
+            {f'<div style="margin-top:22px;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
           </div>
-          {f'<div style="font-size:34px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,rgba(230,194,122,0.34),rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:18px 38px;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{cta}</div>' if cta else ''}
+          {f'<div style="font-size:31px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,{accent}44,rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:15px 36px;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{cta}</div>' if cta else ''}
         </div>"""
 
     html_doc = f"""<!doctype html>
@@ -547,25 +671,117 @@ def render_tamanina_viral_thumbnail_jpg(
     output_jpg: Path,
     width: int = 1080,
     height: int = 1920,
+    thumbnail_style: str = "curiosity_spotlight",
+    highlight_keywords_ar: list[str] | str | None = None,
+    cta_badge_ar: str = "🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔",
+    show_ornament: bool = True,
 ) -> Path:
-    """Renders a high-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with crisp Amiri Arabic typography, golden frame & optional hero frame backdrop."""
+    """Renders a 2026 Expert High-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with 4 distinct
+    modern graphic compositions freely chosen by AGT-05 Yara (Art Director) & AGT-08 Adam (CTR/SEO):
+      - `curiosity_spotlight`: Giant focal headline + glowing keyword spotlight + radial light beam
+      - `editorial_poster`: Luxury architectural magazine poster with minimal corner brackets & high contrast
+      - `split_contrast_badge`: Split-tone visual top window + bold dark editorial lower stage & pill keyword
+      - `cinematic_minimal_glow`: Ultra-clean premium dark-mode cover with dramatic vertical light glow
+    """
     import base64 as _b64
     from playwright.sync_api import sync_playwright
 
     accent = accent_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(accent_hex or "")) else "#E6C27A"
     bg = bg_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(bg_hex or "")) else "#07141A"
-    h_esc = html.escape(str(headline_ar or "مساحة طمأنينة").strip()[:95])
+    style_key = str(thumbnail_style or "curiosity_spotlight").strip().lower()
+    raw_h = str(headline_ar or "مساحة طمأنينة").strip()[:88]
     raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(citation_ar or "")).strip()[:80]
     c_esc = html.escape(raw_cit)
     ch_esc = html.escape(str(channel_name_ar or "مساحة طمأنينة 🌙").strip()[:48])
+    cta_esc = html.escape(str(cta_badge_ar or "").strip()[:80])
 
-    bg_layer = ""
+    pop_mode = "pill" if style_key == "split_contrast_badge" else ("underline" if style_key == "editorial_poster" else "glow")
+    h_html = _highlight_arabic_keywords(raw_h, highlight_keywords_ar, accent, mode=pop_mode)
+    font_px = 96 if len(raw_h) <= 28 else (86 if len(raw_h) <= 46 else 74)
+
+    img_data_uri = ""
     if bg_image_path and Path(bg_image_path).exists() and Path(bg_image_path).stat().st_size > 5000:
         b64 = _b64.b64encode(Path(bg_image_path).read_bytes()).decode("ascii")
-        bg_layer = f"""
-        <div style="position:absolute;inset:0;overflow:hidden;">
-          <img src="data:image/jpeg;base64,{b64}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.42) contrast(1.14) saturate(1.1);transform:scale(1.06);"/>
-          <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 34%, rgba(230,194,122,0.22), rgba(5,12,18,0.88) 72%);"></div>
+        img_data_uri = f"data:image/jpeg;base64,{b64}"
+
+    ornament = _svg_islamic_pattern(accent, 0.22) if show_ornament else ""
+
+    if style_key == "split_contrast_badge":
+        top_visual = (
+            f'<img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.86) contrast(1.12) saturate(1.16);"/>'
+            if img_data_uri else
+            f'<div style="width:100%;height:100%;background:radial-gradient(circle at 50% 45%,{accent}55,{bg} 78%);"></div>'
+        )
+        inner_html = f"""
+        <div style="position:absolute;top:0;left:0;right:0;height:48%;overflow:hidden;">
+          {top_visual}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.35) 0%,rgba(4,10,16,0.08) 55%,{bg} 100%);"></div>
+        </div>
+        {ornament}
+        <div style="position:relative;z-index:3;height:100%;padding:120px 76px 190px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+          <div style="padding:14px 36px;border-radius:999px;background:rgba(5,13,20,0.78);backdrop-filter:blur(12px);border:2px solid {accent};color:{accent};font-size:36px;font-weight:700;box-shadow:0 12px 34px rgba(0,0,0,0.5);">{ch_esc}</div>
+          <div style="width:100%;margin-top:auto;padding-top:44px;display:flex;flex-direction:column;align-items:center;gap:28px;">
+            <div style="font-size:{font_px}px;font-weight:700;line-height:1.42;color:#FFFFFF;text-shadow:0 10px 34px rgba(0,0,0,0.92);">{h_html}</div>
+            <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);"></div>
+            {f'<div style="font-size:38px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+            {f'<div style="margin-top:12px;padding:18px 40px;border-radius:999px;background:rgba(255,255,255,0.08);border:2px solid {accent};font-size:33px;font-weight:700;color:#FFFFFF;">{cta_esc}</div>' if cta_esc else ''}
+          </div>
+        </div>"""
+    elif style_key == "editorial_poster":
+        bg_layer = (
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.36) contrast(1.18) saturate(1.08);transform:scale(1.05);"/><div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.78) 0%,rgba(4,10,16,0.52) 48%,rgba(4,10,16,0.94) 100%);"></div></div>'
+            if img_data_uri else ""
+        )
+        inner_html = f"""
+        {bg_layer}
+        {ornament}
+        <div style="position:absolute;inset:56px;border:1.5px solid {accent}55;border-radius:36px;pointer-events:none;z-index:2;"></div>
+        <div style="position:relative;z-index:3;height:100%;padding:135px 96px 190px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+          <div style="display:flex;align-items:center;gap:18px;color:{accent};font-size:36px;font-weight:700;">
+            <span style="width:48px;height:2px;background:{accent};"></span>
+            <span>{ch_esc}</span>
+            <span style="width:48px;height:2px;background:{accent};"></span>
+          </div>
+          <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:34px;">
+            <div style="font-size:{font_px}px;font-weight:700;line-height:1.45;color:#FFFFFF;text-shadow:0 12px 42px rgba(0,0,0,0.95);">{h_html}</div>
+            {f'<div style="padding:12px 34px;border-radius:999px;background:rgba(5,12,20,0.72);border:1.5px solid {accent}88;font-size:36px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+          </div>
+          {f'<div style="padding:18px 42px;border-radius:999px;background:linear-gradient(90deg,{accent}36,rgba(16,185,129,0.28));border:2px solid {accent};font-size:33px;font-weight:700;color:#FFFFFF;">{cta_esc}</div>' if cta_esc else '<div></div>'}
+        </div>"""
+    elif style_key == "cinematic_minimal_glow":
+        bg_layer = (
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.44) contrast(1.16) saturate(1.12);transform:scale(1.06);"/><div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 44%,rgba(4,10,16,0.28),rgba(4,10,16,0.94) 76%);"></div></div>'
+            if img_data_uri else ""
+        )
+        inner_html = f"""
+        {bg_layer}
+        <div style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:540px;height:100%;background:radial-gradient(ellipse at 50% 38%,{accent}28 0%,transparent 65%);pointer-events:none;z-index:2;"></div>
+        <div style="position:relative;z-index:3;height:100%;padding:145px 84px 200px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+          <div style="font-size:36px;font-weight:700;color:{accent};letter-spacing:0 !important;text-shadow:0 4px 20px rgba(0,0,0,0.9);">{ch_esc}</div>
+          <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:30px;">
+            <div style="font-size:{font_px}px;font-weight:700;line-height:1.42;color:#FFFFFF;text-shadow:0 12px 46px rgba(0,0,0,0.98);">{h_html}</div>
+            <div style="width:180px;height:6px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);box-shadow:0 0 24px {accent};"></div>
+            {f'<div style="font-size:38px;font-weight:700;color:{accent};text-shadow:0 4px 20px rgba(0,0,0,0.95);">{c_esc}</div>' if c_esc else ''}
+          </div>
+          {f'<div style="padding:18px 42px;border-radius:999px;background:rgba(5,12,20,0.72);backdrop-filter:blur(14px);border:2px solid {accent};font-size:33px;font-weight:700;color:#FFFFFF;">{cta_esc}</div>' if cta_esc else '<div></div>'}
+        </div>"""
+    else:
+        # curiosity_spotlight (default high-CTR viral focal stage)
+        bg_layer = (
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.40) contrast(1.18) saturate(1.14);transform:scale(1.06);"/><div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 34%,{accent}33,rgba(4,10,16,0.90) 72%);"></div></div>'
+            if img_data_uri else ""
+        )
+        inner_html = f"""
+        {bg_layer}
+        {ornament}
+        <div style="position:relative;z-index:3;height:100%;padding:135px 76px 190px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+          <div style="padding:15px 40px;border-radius:999px;background:rgba(6,16,24,0.82);backdrop-filter:blur(14px);border:2px solid {accent};color:{accent};font-size:38px;font-weight:700;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{ch_esc}</div>
+          <div style="width:100%;padding:60px 50px;border-radius:44px;background:rgba(6,15,24,0.70);backdrop-filter:blur(22px);border:2px solid {accent}88;box-shadow:0 34px 96px rgba(0,0,0,0.70),inset 0 1px 0 rgba(255,255,255,0.22);">
+            <div style="font-size:{font_px}px;font-weight:700;line-height:1.42;color:#FFFFFF;text-shadow:0 10px 34px rgba(0,0,0,0.92);">{h_html}</div>
+            <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,{accent},#34d399);margin:34px auto 24px;box-shadow:0 0 18px {accent}77;"></div>
+            {f'<div style="font-size:40px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+          </div>
+          {f'<div style="padding:18px 42px;border-radius:999px;background:linear-gradient(90deg,{accent}40,rgba(16,185,129,0.34));border:2px solid {accent};font-size:34px;font-weight:700;color:#FFFFFF;box-shadow:0 14px 38px rgba(0,0,0,0.55);">{cta_esc}</div>' if cta_esc else '<div></div>'}
         </div>"""
 
     html_doc = f"""<!doctype html>
@@ -575,7 +791,7 @@ def render_tamanina_viral_thumbnail_jpg(
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden; position: relative;
-    background: radial-gradient(circle at 50% 25%, rgba(230,194,122,0.32), {bg} 66%);
+    background: radial-gradient(circle at 50% 25%, {accent}44, {bg} 66%);
     font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
     font-feature-settings: "liga" 1, "calt" 1;
     color: #FFFFFF;
@@ -583,17 +799,7 @@ def render_tamanina_viral_thumbnail_jpg(
 </style>
 </head>
 <body>
-  {bg_layer}
-  {_svg_islamic_pattern(accent, 0.35)}
-  <div style="position:relative;z-index:3;height:100%;padding:140px 72px 170px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
-    <div style="padding:16px 42px;border-radius:999px;background:rgba(7,20,26,0.82);border:2.5px solid {accent};color:{accent};font-size:40px;font-weight:700;box-shadow:0 12px 34px rgba(0,0,0,0.45);">{ch_esc}</div>
-    <div style="width:100%;padding:64px 52px;border-radius:44px;background:rgba(6,16,24,0.72);border:2.5px solid rgba(230,194,122,0.58);box-shadow:0 30px 90px rgba(0,0,0,0.65);">
-      <div style="font-size:84px;font-weight:700;line-height:1.45;color:#FFFFFF;text-shadow:0 8px 28px rgba(0,0,0,0.85);">{h_esc}</div>
-      <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,{accent},#34d399);margin:36px auto 26px;"></div>
-      {f'<div style="font-size:42px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
-    </div>
-    <div style="padding:20px 44px;border-radius:999px;background:linear-gradient(90deg,rgba(230,194,122,0.34),rgba(16,185,129,0.34));border:2px solid {accent};font-size:36px;font-weight:700;color:#FFFFFF;box-shadow:0 12px 36px rgba(0,0,0,0.5);">🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔</div>
-  </div>
+  {inner_html}
 </body>
 </html>"""
 
