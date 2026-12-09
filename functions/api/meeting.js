@@ -1,4 +1,5 @@
 import {
+  CREATIVE_WRITER_MODELS,
   TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
@@ -333,7 +334,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.58, jsonMode: true, thinkingLevel: 'low' });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.58, jsonMode: true, thinkingLevel: 'low', preferredModels: CREATIVE_WRITER_MODELS });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length

@@ -30,10 +30,12 @@ export function assertImmutableQualityThresholds(proposed = {}) {
   return true;
 }
 // Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
-// then gemini-3-flash-preview (1.8s live HTTP 200), then gemini-3.6-flash, then 3.8-flash.
-export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
-// High-craft Creative Writers' Room models (Hydrogen -> 3.8-flash for strongest Egyptian Arabic -> 3.6-flash -> 3-flash-preview; BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview'];
+// then gemini-3-flash-preview, then gemini-3.6-flash, then gemini-3.8-flash, gemini-3.7-flash, gemini-3.5-flash.
+export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'];
+// Strongest-first Creative Writers' Room models on Free Tier (Hydrogen -> 3.8 -> 3.7 -> 3.6 -> 3-preview -> 3.5; avoids Groq broken Arabic & BANS flash-lite!)
+export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
+// Optional Paid-Tier flagship models (auto-prepended ONLY when env.GEMINI_PAID_TIER === 'true')
+export const PAID_TIER_FLAGSHIP_MODELS = ['gemini-4-carbon', 'gemini-4-neon'];
 // Verified live 2026 Groq Free-Tier models (1,000 RPD free — llama-3.3-70b-versatile first for stronger Arabic prose!)
 export const GROQ_MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'];
 
@@ -683,13 +685,16 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
   const apiKey = env?.GEMINI_API_KEY;
   if (!apiKey && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
-  const modelList = strictNeon
+  const baseModelList = strictNeon
     ? ['gemini-4-neon']
     : strictHydrogen
       ? ['gemini-4-hydrogen']
       : (Array.isArray(preferredModels) && preferredModels.length
           ? preferredModels
-          : (fastInteractive ? ['gemini-3-flash-preview', 'gemini-3.6-flash'] : GEMINI_MODELS));
+          : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview'] : GEMINI_MODELS));
+  const modelList = (!strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
+    ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
+    : baseModelList;
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
