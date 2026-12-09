@@ -622,6 +622,45 @@ ${scriptLines}
   };
 }
 
+export function sanitizeSpeakerSelfAttribution(scenes = []) {
+  const OWN_TOKENS = {
+    zozo: ['زوزو'],
+    bondoq: ['بندق'],
+    sambo: ['سمبو', 'سمبوسة'],
+    tota: ['توتة', 'توتا'],
+  };
+  const SECOND_PERSON_MARKERS = [
+    'يا ', 'اطلع', 'اطلعي', 'اسكت', 'اسكتي', 'إنت', 'إنتي', 'انت ', 'انتي',
+    'ملكش', 'ملكيش', 'عليك', 'عليكي', 'خليك', 'خليكي', 'هات', 'هاتي',
+  ];
+  let fixesCount = 0;
+  const cleaned = (Array.isArray(scenes) ? scenes : []).map((sc) => {
+    if (!sc || typeof sc !== 'object') return sc;
+    const cid = String(sc.character_id || '').trim().toLowerCase();
+    const names = OWN_TOKENS[cid];
+    let vo = String(sc.voiceover || '').trim();
+    if (!names || !vo) return sc;
+    let changed = false;
+    for (const nm of names) {
+      const vocRe = new RegExp(`يا\\s+${nm}(?![\\u0621-\\u064A])`, 'g');
+      if (vocRe.test(vo)) {
+        vo = vo.replace(vocRe, 'يا جدعان');
+        changed = true;
+      }
+      if (vo.startsWith(nm) && SECOND_PERSON_MARKERS.some((m) => vo.includes(m))) {
+        vo = vo.slice(nm.length).replace(/^[\s،,.:!؟-]+/, '').trim();
+        changed = true;
+      }
+    }
+    if (changed) {
+      fixesCount += 1;
+      return { ...sc, voiceover: vo };
+    }
+    return sc;
+  });
+  return { scenes: cleaned, fixes_count: fixesCount };
+}
+
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -891,11 +930,11 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     "transition_style": "hard_cut | smoothleft | fade | dissolve | wipeleft",
     "accent_hex": "#fde047",
     "scenes": [
-      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
-      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
-      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": true, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
+      {"character_id": "${c3.id}", "character": "${c3.name_ar}", "locked_voice": "${c3.locked_voice}", "locked_appearance_en": "${c3.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": false, "scene_image_prompt_en": "Photorealistic 9:16 DSLR shot matching the chosen directing style, zero text", "video_query": "english stock video query matching character & action", "visual_mode": "minimal_notif", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "whoosh", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c4.id}", "character": "${c4.name_ar}", "locked_voice": "${c4.locked_voice}", "locked_appearance_en": "${c4.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "pure_cinema", "micro_ui_top": "", "micro_ui_text": "", "accent_word": "...", "sfx": "pop", "voiceover": "..."},
+      {"character_id": "${c1.id}", "character": "${c1.name_ar}", "locked_voice": "${c1.locked_voice}", "locked_appearance_en": "${c1.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "minimal_reply", "micro_ui_top": "...", "micro_ui_text": "...", "accent_word": "...", "sfx": "record_scratch", "voiceover": "..."},
+      {"character_id": "${c2.id}", "character": "${c2.name_ar}", "locked_voice": "${c2.locked_voice}", "locked_appearance_en": "${c2.locked_appearance_en}", "visual_source": "ai_scene", "use_lip_sync": false, "scene_image_prompt_en": "...", "video_query": "...", "visual_mode": "luxury_outro", "micro_ui_top": "${chRow.name}", "micro_ui_text": "${chRow.handle}", "accent_word": "...", "sfx": "pop", "voiceover": "..."}
     ]
   }
 }`;
@@ -1084,6 +1123,22 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
         lessonAr: healNote,
         importance: 8,
       });
+    }
+  }
+
+  // Pre-save production guards (zero interference in agent creative decisions):
+  // 1) Sanitize impossible 2nd-person self-address ("يا سمبو" spoken by Sambo) before render
+  // 2) Keep 2D lip-sync disabled on dynamic non-podcast Short ai_scene shots (prevents synthetic mouth warp)
+  if (Array.isArray(episodeData?.script?.scenes)) {
+    const spkClean = sanitizeSpeakerSelfAttribution(episodeData.script.scenes);
+    episodeData.script.scenes = spkClean.scenes.map((sc) => {
+      if (finalFormat === 'short' && String(sc?.visual_source || 'ai_scene') !== 'podcast_studio') {
+        return { ...sc, use_lip_sync: false };
+      }
+      return sc;
+    });
+    if (finalFormat === 'short' && String(episodeData.script.visual_engine || '') !== 'podcast_lip_sync') {
+      episodeData.script.use_lip_sync = false;
     }
   }
 
@@ -1349,6 +1404,11 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
         sc.voiceover = cleaned;
         actionsTaken.push('إزالة بادئة اسم الشخصية أو لفظ غير مناسب من السكريبت');
       }
+    }
+    const selfAttrFix = sanitizeSpeakerSelfAttribution(scenes);
+    if (selfAttrFix.fixes_count > 0) {
+      script.scenes = selfAttrFix.scenes;
+      actionsTaken.push(`إصلاح إسناد المتكلم الذاتي (${selfAttrFix.fixes_count} مشهد)`);
     }
 
     // 2. Fix Format-Duration mismatch (prevent 16s video being rendered as 16:9 cropped 'long')

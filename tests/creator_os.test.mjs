@@ -21,6 +21,7 @@ import {
   learnFromEpisodeAnalytics,
   onRequest as episodesOnRequest,
   remediateBlockedEpisodes,
+  sanitizeSpeakerSelfAttribution,
   selfHealEpisodeForYpp,
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
@@ -339,6 +340,18 @@ test('QA Auto-Rerender dispatches immediately on 1st remediation (max 1 cap) and
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('Speaker self-attribution sanitizer fixes 2nd-person self-vocative without altering normal character dialogue', () => {
+  const { scenes, fixes_count } = sanitizeSpeakerSelfAttribution([
+    { character_id: 'sambo', voiceover: 'الحق يا سمبو التكييف بيطلّع شرار!' },
+    { character_id: 'zozo', voiceover: 'يا سمبو بطّل جنانك واقفل التكييف!' },
+    { character_id: 'tota', voiceover: 'توتة اسكتي خالص بقى!' },
+  ]);
+  assert.equal(fixes_count, 2);
+  assert.equal(scenes[0].voiceover, 'الحق يا جدعان التكييف بيطلّع شرار!');
+  assert.equal(scenes[1].voiceover, 'يا سمبو بطّل جنانك واقفل التكييف!');
+  assert.equal(scenes[2].voiceover, 'اسكتي خالص بقى!');
 });
 
 test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift on Zozo and self-heals to Egyptian comedy', async () => {

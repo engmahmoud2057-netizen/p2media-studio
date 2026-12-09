@@ -1200,7 +1200,8 @@ def render_fullscreen_cinema_scene(
     has_verified_dynamic_landmarks = (
         isinstance(custom_landmarks, dict) and bool(custom_landmarks.get("detected_dynamically"))
     )
-    allow_landmark_facial_warp = (not is_flux_generated) or has_verified_dynamic_landmarks
+    # Only apply 2D landmark mouth/eyelid warp when NOT a dynamic FLUX Short with use_lip_sync=False!
+    allow_landmark_facial_warp = (not is_flux_generated) or (has_verified_dynamic_landmarks and bool(use_lip_sync))
 
     # Build articulated full-body Delaunay cage + Neural Depth-Anything-V2 map ONCE per scene!
     mesh_pts, tri_indices, char_maps = (None, None, None)
@@ -1373,6 +1374,31 @@ def prepare_oversized_bg(bg_path: Path | None, w: int, h: int, theme: str) -> Im
     return bg
 
 
+def verify_character_fur_color(img_path: Path, character_id: str) -> tuple[bool, str]:
+    """Immediate HSV fur-color identity pre-check mirroring AGT-11 quality_gates.py BEFORE GPU animation."""
+    cid = str(character_id or "").strip().lower()
+    if cid not in ("sambo", "bondoq"):
+        return True, "ok"
+    try:
+        import cv2
+        import numpy as np
+        bgr = cv2.imread(str(img_path))
+        if bgr is None or bgr.size < 1000:
+            return False, f"Corrupt FLUX candidate image for {cid}"
+        h, w = bgr.shape[:2]
+        roi = bgr[int(h * 0.28):int(h * 0.62), int(w * 0.30):int(w * 0.70)]
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        orange_ratio = float(np.mean((hsv[..., 0] >= 5) & (hsv[..., 0] <= 26) & (hsv[..., 1] > 55) & (hsv[..., 2] > 55)))
+        dark_ratio = float(np.mean(hsv[..., 2] < 55))
+        if cid == "sambo" and orange_ratio > 0.35 and dark_ratio < 0.28:
+            return False, f"Identity mismatch: Sambo (jet-black) image has {orange_ratio*100:.0f}% orange fur (dark={dark_ratio*100:.0f}%)"
+        if cid == "bondoq" and dark_ratio > 0.78 and orange_ratio < 0.04:
+            return False, f"Identity mismatch: Bondoq (ginger-white) image has almost zero orange fur (dark={dark_ratio*100:.0f}%)"
+        return True, f"ok(orange={orange_ratio*100:.0f}%,dark={dark_ratio*100:.0f}%)"
+    except Exception as e:
+        return True, f"check_skipped:{e}"
+
+
 def render_animated_zozo_scene(
     *,
     character_id: str,
@@ -1473,31 +1499,51 @@ def render_animated_zozo_scene(
             gen_path = out_mp4.with_suffix(".gen.jpg")
             cf_status: dict[str, Any] = {}
             # 1) PRIMARY ($0): Cloudflare FLUX.2 Klein 4B (Apache-2.0, multi-reference identity conditioning ONLY)
-            cf_got = generate_scene_image_cloudflare(
-                character_id,
-                theme,
-                effective_img_prompt,
-                gen_path,
-                is_vertical=is_vertical,
-                character_ids=char_ids_manifest,
-                episode_id=episode_id,
-                scene_index=scene_idx,
-                director_shot=director_shot,
-                status_out=cf_status,
-            )
-            if cf_got and cf_got.exists():
-                cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
-                if cand_lm.get("match_ok", True):
-                    puppet = cf_got
-                    is_flux_generated = True
-                    visual_provider = "cloudflare_flux2_klein_4b"
-                    custom_lm = cand_lm
-                    flux_receipt = cf_status
-                else:
-                    print(f"[VISION CRITIC] FLUX.2 Klein identity mismatch for {character_id} — rejecting generated candidate (no static fallback)!")
+            # Immediate real-time fur-color identity pre-check (mirrors AGT-11 Gate) with 1 fast reinforced retry!
+            fur_lock_suffixes = {
+                "sambo": "STRICT FUR COLOR LOCK: solid pitch-black jet-black cat fur ONLY, pure black face and head, ZERO orange fur, ZERO ginger patches, ZERO tabby stripes.",
+                "bondoq": "STRICT FUR COLOR LOCK: bright ginger-orange and white tabby cat fur ONLY, orange ears and forehead, ZERO black fur.",
+            }
+            for fl_attempt in (1, 2):
+                attempt_prompt = effective_img_prompt
+                if fl_attempt == 2 and character_id in fur_lock_suffixes:
+                    attempt_prompt = f"{fur_lock_suffixes[character_id]} {effective_img_prompt}"
+                cf_status = {}
+                cf_got = generate_scene_image_cloudflare(
+                    character_id,
+                    theme,
+                    attempt_prompt,
+                    gen_path,
+                    is_vertical=is_vertical,
+                    character_ids=char_ids_manifest,
+                    episode_id=episode_id,
+                    scene_index=scene_idx,
+                    director_shot=director_shot,
+                    status_out=cf_status,
+                )
+                if cf_got and cf_got.exists():
+                    fur_ok, fur_note = verify_character_fur_color(cf_got, character_id)
+                    cand_lm = detect_cat_face_landmarks_vision(cf_got, character_id, is_vertical=is_vertical)
+                    if fur_ok and cand_lm.get("match_ok", True):
+                        puppet = cf_got
+                        is_flux_generated = True
+                        visual_provider = "cloudflare_flux2_klein_4b"
+                        custom_lm = cand_lm
+                        flux_receipt = cf_status
+                        if fl_attempt == 2:
+                            print(f"[IDENTITY PRE-CHECK] Retry #2 succeeded for {character_id} ({fur_note})!")
+                        break
+                    mismatch_why = fur_note if not fur_ok else f"Vision critic rejected identity mismatch for {character_id}"
+                    print(f"[IDENTITY PRE-CHECK] Attempt {fl_attempt}/2 rejected FLUX.2 Klein candidate for {character_id}: {mismatch_why}")
                     cf_status["state"] = "IDENTITY_MISMATCH"
-                    cf_status["reason"] = f"Vision critic rejected identity mismatch for {character_id}"
-            elif os.environ.get("ALLOW_PAID_GEMINI_IMAGE", "").strip() == "1":
+                    cf_status["reason"] = mismatch_why
+                    if fl_attempt == 1 and character_id in fur_lock_suffixes:
+                        continue
+                    break
+                if str(cf_status.get("state") or "") in ("QUOTA_EXHAUSTED", "BUDGET_BLOCKED"):
+                    break
+                break
+            if puppet is None and os.environ.get("ALLOW_PAID_GEMINI_IMAGE", "").strip() == "1":
                 got = generate_scene_image_gemini(character_id, effective_img_prompt, gen_path, is_vertical=is_vertical)
                 if got and got.exists():
                     puppet = got

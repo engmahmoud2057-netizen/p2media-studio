@@ -224,7 +224,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       directing_style_ar: 'كوميديا بيتية واقعية حرة (5 مشاهد سريعة)',
       hud_badge_ar: '',
       visual_engine: 'cinematic_ai_scenes',
-      use_lip_sync: true,
+      use_lip_sync: false,
       target_duration_sec: 22,
       topic_ar: chRow.id === 'zozo_crew'
         ? 'سمبو قرر يعمل شيف في المطبخ الساعة ٣ الفجر وبندق بيقيّمه كأنه لجنة تحكيم'
@@ -242,7 +242,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
       directing_style_ar: 'تحقيق بيتي ساخر بإضاءة طبيعية (5 مشاهد سريعة)',
       hud_badge_ar: '',
       visual_engine: 'cinematic_ai_scenes',
-      use_lip_sync: true,
+      use_lip_sync: false,
       target_duration_sec: 24,
       topic_ar: chRow.id === 'zozo_crew'
         ? 'محاكمة عاجلة لصاحب البيت عشان اشترى مكنسة روبوت بتخوف بندق'
@@ -284,7 +284,7 @@ ${formatHelperPodBrief('strategy_meeting')}
   • ابتكروا بحرية مطلقة في كل Short أسلوباً وموقفاً بيتياً واقعياً جديداً للقطط الحقيقية (مطبخ الفجر، كاميرا المراقبة، مقلب الصندوق، التكييف، الشاي على الكنبة، قفشة التونة...) بدون تكرار!
 - اختاروا لكل حلقة:
   1) visual_engine: "cinematic_ai_scenes" دائماً (صور بيتية واقعية 1:1 بالصور المرجعية الحقيقية للأربع قطط + تحريك Wan2.2-Fast على ZeroGPU؛ ممنوع تماماً "real_video_broll").
-  2) use_lip_sync: true دائماً لأبطال عائلة زوزو.
+  2) use_lip_sync: false دائماً في مشاهد الـ Short السينمائية المتحركة بـ Wan2.2-Fast (وفعّل true فقط في البودكاست podcast_studio).
   3) directing_style_ar: وصف حر لأسلوب الإخراج الواقعي للحلقة (5 مشاهد سريعة بإيقاع Shorts).
   4) hud_badge_ar: اتركوه فارغاً "" لسينما بيتية صافية بدون شارات فوق الشاشة إلا عند الضرورة القصوى.
 ${previousDayOutcomeAr ? `\nنتائج وتغذية راجعة حقيقية من الشغل السابق (تحمّلوا المسؤولية كاملة وعالجوا أي تقصير فوراً في خطة اليوم): ${String(previousDayOutcomeAr).slice(0, 700)}\n` : ''}

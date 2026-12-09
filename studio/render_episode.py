@@ -1376,8 +1376,6 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
                     video_ids.append(vid)
                 completed_scene_indices.append(idx)
                 continue
-        # Any close-up talking portrait MUST animate lips realistically (never leave a talking cat portrait frozen shut!)
-        sc_lip_sync = True
         clip_dur = round(durs[idx] + (0.08 if idx == len(scenes) - 1 else 0.0), 2)
         anim_mp4 = work / f"zozo_anim_{idx}.mp4"
         d_plan = sc.get("director_plan") if isinstance(sc.get("director_plan"), dict) else {}
@@ -1389,6 +1387,9 @@ def build_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[
                 and ("podcast" in v_theme.lower() or "بودكاست" in str(episode.get("title_ar") or ""))
             )
         )
+        # Dynamic FLUX + Wan2.2-Fast Short scenes MUST NOT stamp 2D Rhubarb lip-sync warp overlays (prevents synthetic mouth artifacts!)
+        # Keep 2D lip-sync strictly for fixed podcast_locked studio portraits only.
+        sc_lip_sync = True if is_podcast_locked else False
         print(
             f"[SCENE {idx+1}] character={sc.get('character_id')} | lip_sync={sc_lip_sync} | "
             f"mode={'podcast_locked' if is_podcast_locked else 'dynamic_story_world'} | "
