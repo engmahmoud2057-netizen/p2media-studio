@@ -24,6 +24,47 @@ import {
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
+export function routeQuestionToResponsibleEmployee(userText = '') {
+  const t = String(userText || '').toLowerCase();
+  if (/شرع|دين|شبه[ةه]|فتوى|حديث|آي[ةه]|ايه قران|قرآن|حرام|حلال|موسيقى|ypp|ربح|حقوق|كوبيرايت|هاجر/i.test(t)) {
+    return { id: 'AGT-07', name_ar: 'هاجر', role_ar: 'مسؤولة الضوابط الشرعية ومنع الشبهات وأصالة المحتوى', style_ar: 'هادئة، دقيقة جداً، واثقة، بتوضح الضوابط الشرعية والقانونية ببساطة بدون تعقيد' };
+  }
+  if (/جود[ةه]|اترفض|مرفوض|فشل|عطل|بايظ|شفايف|خطا|غلط|ليلى/i.test(t)) {
+    return { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مديرة فحص الجودة والمراجعة قبل النشر', style_ar: 'صريحة جداً، عينيها في التفاصيل، بتشرح سبب أي عيب أو رفض بوضوح وبدون لف ودوران' };
+  }
+  if (/احصائ|إحصائ|مشاهدات|احتفاظ|ctr|نقر|تحليل|اداء|أداء|تعليقات|جمهور|سلمى/i.test(t)) {
+    return { id: 'AGT-04', name_ar: 'سلمى', role_ar: 'محللة بيانات الجمهور والاحتفاظ والـ CTR', style_ar: 'ذكية وبتقرأ الأرقام بعين بشرية، بتشرح إيه اللي شد الناس وإيه اللي وقّعهم بكلام واضح ومباشر' };
+  }
+  if (/إخراج|اخراج|خلفية|خلفيه|موشن|كادر|مشهد|المشاهد(?!ات)|لقطات|فلوكس|flux|شكل الفيديو|مالك/i.test(t)) {
+    return { id: 'AGT-15', name_ar: 'مالك', role_ar: 'المخرج البصري الحر', style_ar: 'فنان ومخرج سينمائي مصري عملي، بيشرح اختياراته البصرية واللقطات بحماس وذوق عالي' };
+  }
+  if (/تصميم|غلاف|ثامبنيل|thumbnail|صوره فيرال|صورة فيرال|الوان|ألوان|خط|يارا/i.test(t)) {
+    return { id: 'AGT-05', name_ar: 'يارا', role_ar: 'مصممة الهوية البصرية والأغلفة الفيرال', style_ar: 'ذوقها بصري راقي وعملي، بتتكلم عن الألوان والخطوط والغلاف بطريقة سهلة ومقنعة' };
+  }
+  if (/صوت|نبرة|نبره|قارئ|تلاو[ةه]|عفاسي|حصري|منشاوي|تمثيل|نطق|فارس/i.test(t)) {
+    return { id: 'AGT-06', name_ar: 'فارس', role_ar: 'مخرج الصوت والأداء التمثيلي', style_ar: 'حساس لتفاصيل الصوت والإحساس والإيقاع، بيتكلم زي مخرج إذاعي مصري شاطر' };
+  }
+  if (/مشترك|سبسكرايب|خوارزم|انتشار|نمو|دول|نادية|ناديه/i.test(t)) {
+    return { id: 'AGT-13', name_ar: 'نادية', role_ar: 'استراتيجية خوارزمية يوتيوب ونمو المشتركين', style_ar: 'استراتيجية فاهمة يوتيوب Shorts بعمق، بتركز على إزاي نحول المشاهد لمشترك حقيقي' };
+  }
+  if (/ترند|تراند|تريند|مصر|الشارع|جوجل|مروان/i.test(t)) {
+    return { id: 'AGT-02', name_ar: 'مروان', role_ar: 'باحث ترندات الشارع المصري', style_ar: 'صاحي ومتابع كل حاجة بتحصل في مصر، بيتكلم بخفة دم وتركيز على اللي الناس بتدور عليه فعلاً' };
+  }
+  if (/سكريبت|كتاب[ةه]|حوار|قص[ةه]|هوك|فكر[ةه]|افكار|أفكار|ليه اخترت|نور/i.test(t)) {
+    return { id: 'AGT-03', name_ar: 'نور', role_ar: 'رئيسة الكتّاب والسيناريو', style_ar: 'كاتبة مصرية شاطرة وإنسانية، بتشرح ليه اختاروا الفكرة والزاوية اللي بتلمس قلب المشاهد' };
+  }
+  if (/عنوان|عناوين|وصف|هاشتاج|seo|بحث|آدم|ادم/i.test(t)) {
+    return { id: 'AGT-08', name_ar: 'آدم', role_ar: 'خبير العناوين الفيرال والـ SEO', style_ar: 'سريع البديهة، بيشرح ليه العنوان ده يخلي المشاهد يقف ويضغط عليه' };
+  }
+  if (/نشر|رفع|جدول|ميعاد|موعد|ساع[ةه]|يوتيوب|نزل|منزلش|جنى/i.test(t)) {
+    return { id: 'AGT-09', name_ar: 'جنى', role_ar: 'مسؤولة النشر والجدولة على يوتيوب', style_ar: 'منظمة جداً ودقيقة في المواعيد، بتطمّنك إن الرفع والجدولة وقفل القناة تمام' };
+  }
+  if (/كوتا|كريديت|موارد|باقه|باقة|ميزاني|فلوس|سيرفر|كريم/i.test(t)) {
+    return { id: 'AGT-01', name_ar: 'كريم', role_ar: 'مدير الإنتاج والموارد والكوتا', style_ar: 'عملي وحاسم في إدارة الموارد والتكلفة الصفرية، بيديك الخلاصة بالأرقام من غير قلق' };
+  }
+  return { id: 'AGT-10', name_ar: 'طارق', role_ar: 'المدير التنفيذي العام ومسؤول التواصل مع المؤسس', style_ar: 'مدير عمليات مصري قريب، صريح، فاهم شغله وبيتكلم معاك كشريك حقيقي في الشركة' };
+}
+
 export async function fetchLiveGitHubStudioRuns() {
   try {
     const r = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/runs?per_page=5', {
@@ -44,49 +85,63 @@ export async function fetchLiveGitHubStudioRuns() {
   }
 }
 
-export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, userText }) {
+export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, userText, specialist = null }) {
   const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
+  const p1 = latestMtgObj?.today_primary_slot || {};
+  const p2 = latestMtgObj?.today_secondary_slot || {};
   const latestPlanSummary = latestMtgObj
-    ? `ID=${latestMtg.id} | الشورت 1: «${latestMtgObj.today_primary_slot?.topic_ar || 'غير محدد'}» | الشورت 2: «${latestMtgObj.today_secondary_slot?.topic_ar || 'غير محدد'}»`
+    ? `ID=${latestMtg.id} | الشورت 1: «${p1.topic_ar || 'غير محدد'}» (السبب: ${p1.why_chosen_ar || 'غير مسجل'} | الهدف: ${p1.goal_ar || 'نمو القناة'}) | الشورت 2: «${p2.topic_ar || 'غير محدد'}» (السبب: ${p2.why_chosen_ar || 'غير مسجل'} | الهدف: ${p2.goal_ar || 'نمو القناة'})`
     : 'لا يوجد اجتماع مسجّل بعد';
 
-  return `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في P2Media V5.
+  const sp = specialist || routeQuestionToResponsibleEmployee(userText);
+  const isTarek = sp.id === 'AGT-10';
+  const identityHeader = isTarek
+    ? `أنت «طارق»، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في شركة P2Media — بتكلم صاحب الشركة «محمود» على تليجرام.`
+    : `طارق ناداك ترد بنفسك على صاحب الشركة «محمود» على تليجرام لأن السؤال ده في صميم تخصصك!
+أنت «${sp.name_ar}» (${sp.role_ar}) في فريق قناة «${ch.name}» (${ch.handle}).
+شخصيتك وطريقتك: ${sp.style_ar}.
+ابدأ ردك بشكل طبيعي جداً كإنك موظف حقيقي في المكتب طارق لسه محوّلك الرسالة (مثلاً: «أهلاً يا محمود، أنا ${sp.name_ar}...» أو «يا محمود معاك ${sp.name_ar}، بص يا سيدي...») من غير أي رسميات بلاستيكية!`;
+
+  return `${identityHeader}
 الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
 
-=== قواعد صارمة غير قابلة للكسر (Anti-Hallucination & Smart Memory Lock) ===
+=== قواعد بشرية صارمة (عشان كلامك يبقى بشري 100% ومحدش يفرّقك عن موظف حقيقي!) ===
+- **اتكلم مصري طبيعي 100%** زي ما زميل شاطر بيكتب لمديره على واتساب/تليجرام — جمل سلسة، دافئة، واضحة، ذكية، ومباشرة.
+- **ممنوع تماماً كلام الذكاء الاصطناعي المعلّب** (ممنوع: «بصفتي»، «بناءً على المعطيات»، «وفقاً للنظام»، «أود أن أؤكد»، «بكل سرور»، «في الختام»).
+- **ممنوع رموز وكلام البرمجة في الرد البشري** (متكتبش D1 ولا JSON ولا AGT-04 ولا engine_d_hybrid ولا workflow_dispatch ولا HTTP — اشرح المعنى بكلام بشري بسيط!).
+- **متردش بقوائم طويلة مملة إلا لو محمود طلب تفاصيل** — غالباً 3 لـ 6 سطور طبيعيين ومقنعين جداً كفاية.
+
+=== قواعد الصدق والدقة الصارمة (Anti-Hallucination & Smart Memory Lock) ===
 1. **اقرأ سجل المحادثة الأخيرة أدناه كويس جداً وتواصل بشكل طبيعي ومتصل!** لو محمود بيرد على جملة إنت لسه قايلها أو بيسألك متابعة، افتكر كلامك وكلامه اللي فات مباشرة بدون ما تعيد نفس الكلام أو تتجاهل السياق!
 2. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
    - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200 مشاهد" من دماغك!
-   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً أدناه؛ أي رقم غير موجود قول صراحةً «غير متاح حالياً».
+   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً أدناه؛ أي رقم غير موجود قول صراحةً «لسه مظهرش عندي رقم مؤكد لده».
 3. **ممنوع تماماً اختلاق ترندات:**
    - لو ما اتسحبتش ترندات في الرسالة دي، قول لمحمود يبعت /trends عشان تجيبله ترندات مصر الحية من Google Trends.
 4. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (بدون كلام روبوتي!):**
    - ممنوع تدّعي إنك شغّلت رندر أو أنشأت حلقة إلا لو ظهر ID حقيقي تحت EXECUTED_TOOL_PROOF.
    - لو محمود بيسألك إيه اللي اشتغل في السحابة أو ليه حلقة ما نزلتش، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط!
-   - ممنوع تكرر عبارات آلية مملة! اتكلم كمدير عمليات مصري ذكي وصريح ومختصر.
 5. **ثوابت تقنية مقفولة في الكود:**
-   - مقاس الـ Shorts: **طولي 9:16** (FLUX.2 Klein 4B بمقاس 576×1024 -> رندر 1080×1920).
-   - مدة الشورت: **20–25 ثانية** (5 مشاهد) | وقت معالجة ZeroGPU Wan2.2-Fast: **~103 ثانية/شورت** (~206 ثانية للشورتين من 300 ثانية يومياً).
-   - الشخصيات الـ 4 المقفولة فقط: ${charsList}.
-   - الأصوات الحقيقية: gemini-3.8-flash-tts + gemini-3.8-flash-lite-tts (20 جملة/يوم مجاناً) | التكلفة: $0.00.
+   - مقاس الـ Shorts: **طولي 9:16** (1080×1920).
+   - ${ch.id === 'zozo_crew' ? `الشخصيات الـ 4 المقفولة لقناة زوزو: ${charsList} | مدة الشورت 20–25 ثانية (5 مشاهد) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» بتشتغل على المعالج (0s GPU) بحرية كاملة في الإخراج والكتابة ومراجعة هاجر وليلى الشرعية.`}
+   - التكلفة الشهرية الإضافية: $0.00.
 
 === البيانات الحقيقية الحية الآن ===
 - الوقت في القاهرة: ${cairo?.date || ''} ${cairo?.time || ''}
-- أرقام القناة في D1: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة (28 يوم) | CTR ${ch.ctr_percent}% | احتفاظ ${ch.avg_pct_viewed}%
-- آخر اجتماع مسجّل: ${latestPlanSummary}
-- سجل GitHub Actions الحي الآن:
+- أرقام القناة الحقيقية: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | ${ch.watch_hours_28d || 0} ساعة مشاهدة | احتفاظ ${ch.avg_pct_viewed}% | CTR ${ch.ctr_percent || 'بانتظار تقرير يوتيوب'}%
+- آخر اجتماع وقرارات الفريق: ${latestPlanSummary}
+- سجل تشغيل الاستوديو الحي الآن:
 ${ghRunsSummary || 'غير متاح'}
-- أحدث حلقات في D1:
+- أحدث حلقات القناة:
 ${epsList}
-- ذاكرة التوجيهات الدائمة (Long-Term Memory):
+- ذاكرة التوجيهات الدائمة:
 ${agentMemory.formatted_ar || 'لا توجد توجيهات إضافية.'}
 - EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE'}
 
-=== آخر المحادثة بينك وبين محمود (Short-Term Conversational Memory — افتكر السياق!) ===
+=== آخر المحادثة مع محمود (افتكر السياق!) ===
 ${chatContext || 'بداية المحادثة.'}
 
-الأسلوب: عامية مصرية ذكية وطبيعية وصريحة ومختصرة (3 إلى 5 سطور فقط — جاوب مباشرة على آخر رسالة لمحمود مع ربطها بالمحادثة اللي فاتت!).
-رسالة محمود الأخيرة الآن: «${userText}»`;
+رسالة محمود الآن: «${userText}»`;
 }
 
 async function sendTelegramReply(env, chatId, text) {
@@ -272,22 +327,28 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const epsList = (recentEps.results || []).map((e) => `• ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
   const charsList = (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ');
 
-  let reply = actionSummary
-    ? `✅ نتيجة التنفيذ الحقيقية (${executedAction}):\n${actionSummary}`
-    : `أهلاً يا محمود! 👋 أنا طارق (AGT-10). أرقام «${ch.name}» المسجّلة حالياً: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | CTR ${ch.ctr_percent}% | احتفاظ ${ch.avg_pct_viewed}%.\n(ملاحظة: لم يتم إرسال أي مهمة تنفيذية في هذا الرد — ابعت /trends أو /status أو /plan أو /quota أو /render لتنفيذ أداة حقيقية).`;
+  const specialist = routeQuestionToResponsibleEmployee(userText);
 
-  // For pure live-data lookup commands (/trends, /quota, /status, /thumbnail), return grounded verified output directly without LLM embellishment/hallucination!
+  let reply = actionSummary
+    ? `أهلاً يا محمود، معاك ${specialist.name_ar} (${specialist.role_ar}):\n${actionSummary}`
+    : `أهلاً يا محمود! معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}». حالياً القناة عندها ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم بنسبة إكمال ${ch.avg_pct_viewed}%. قولي تحديداً عاوزني أراجعلك إيه وأنا تحت أمرك فوراً!`;
+
+  // Only explicit slash commands (/trends, /quota, /status, /thumbnail, /report, /eod) return raw telemetry directly;
+  // natural conversational questions from Mahmoud are answered naturally in first-person by the exact responsible specialist!
+  const isExplicitSlashCommand = /^\s*\/[a-z_]+/i.test(userText);
   const isPureGroundedToolReply =
-    executedAction.startsWith('trend_radar_')
-    || executedAction.startsWith('resource_probe:')
-    || executedAction.startsWith('status_report:')
-    || executedAction.startsWith('thumbnail_brief_')
-    || executedAction.startsWith('daily_learning_report:')
-    || executedAction.startsWith('eod_founder_report:')
-    || executedAction.startsWith('multi_channel_daily_report:');
+    isExplicitSlashCommand && (
+      executedAction.startsWith('trend_radar_')
+      || executedAction.startsWith('resource_probe:')
+      || executedAction.startsWith('status_report:')
+      || executedAction.startsWith('thumbnail_brief_')
+      || executedAction.startsWith('daily_learning_report:')
+      || executedAction.startsWith('eod_founder_report:')
+      || executedAction.startsWith('multi_channel_daily_report:')
+    );
 
   if (isPureGroundedToolReply && actionSummary) {
-    reply = `📡 [بيانات حية من السيرفر — ${executedAction}]\n\n${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل GitHub Actions الحي:\n${ghRunsSummary}` : ''}`;
+    reply = `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
   } else if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
     const prompt = buildGroundedTelegramSystemPrompt({
       ch,
@@ -301,13 +362,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction,
       actionSummary,
       userText,
+      specialist,
     });
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.25, fastInteractive: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.55, fastInteractive: true, forbidGroq: true, channelId });
     if (g?.text) reply = g.text;
   }
 
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(uid('MSG'), channelId, 'agent_gm', reply, executedAction, cairo.iso).run();
+    .bind(uid('MSG'), channelId, 'agent_gm', reply, `${specialist.id}:${executedAction || 'chat'}`, cairo.iso).run();
 
   let tgDelivery = null;
   if (telegramChatId) {
@@ -315,7 +377,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   }
 
   return {
-    agent: 'AGT-10 طارق (Human Channel GM)',
+    agent: `${specialist.id} ${specialist.name_ar} (${specialist.role_ar})`,
+    specialist_id: specialist.id,
     channel_id: channelId,
     action_taken: executedAction || null,
     reply_ar: reply,

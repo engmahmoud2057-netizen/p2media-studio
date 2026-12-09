@@ -424,8 +424,8 @@ export async function recoverPausedChannelJobs(db, { channelId = '' } = {}) {
  */
 export async function resolveChannelFromFounderMessage(db, userText = '') {
   const txt = String(userText || '').toLowerCase();
-  if (!db) return /p2tech/i.test(txt) ? 'p2tech_yt' : 'zozo_crew';
-  const rows = (await db.prepare('SELECT id, name, handle FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
+  if (!db) return /p2tech/i.test(txt) ? 'p2tech_yt' : (/طمأنين|طمانين|طمئنين|tamen|tamanina|mahram/i.test(txt) ? 'tamanina_space' : 'zozo_crew');
+  const rows = (await db.prepare('SELECT id, name, handle, auto_pilot_enabled FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
   for (const ch of rows) {
     const idLow = String(ch.id || '').toLowerCase();
     const nameLow = String(ch.name || '').toLowerCase();
@@ -434,14 +434,20 @@ export async function resolveChannelFromFounderMessage(db, userText = '') {
       return ch.id;
     }
   }
+  if (/زوزو|سمبو|بندق|توتة|قطط|zozo/i.test(txt)) {
+    const zCh = rows.find((r) => r.id === 'zozo_crew');
+    if (zCh) return zCh.id;
+  }
   if (/سيارات|عربيات|cars/i.test(txt)) {
     const carCh = rows.find((r) => /سيار|car/i.test(`${r.id} ${r.name}`));
     if (carCh) return carCh.id;
   }
-  if (/إيمان|ايمان|قرآن|دين|faith/i.test(txt)) {
-    const relCh = rows.find((r) => /إيمان|ايمان|faith/i.test(`${r.id} ${r.name}`));
+  if (/طمأنين|طمانين|طمئنين|تامن|tamen|mahram|إيمان|ايمان|قرآن|دين|ديني|تلاوة|faith/i.test(txt)) {
+    const relCh = rows.find((r) => /tamanina|طمأنين|إيمان|ايمان|faith/i.test(`${r.id} ${r.name}`));
     if (relCh) return relCh.id;
   }
+  const activeAuto = rows.filter((r) => Number(r.auto_pilot_enabled) === 1);
+  if (activeAuto.length === 1) return activeAuto[0].id;
   return 'zozo_crew';
 }
 

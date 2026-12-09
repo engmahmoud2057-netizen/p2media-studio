@@ -803,3 +803,14 @@ test('1-Minute Dashboard YouTube OAuth: HMAC state signing, fail-closed studio-t
   assert.equal(resolved.refreshToken, 'vault-rtok-cars');
   assert.equal(resolved.expectedYtChannelId, 'UC_CARS_EGYPT_12345678');
 });
+
+test('Telegram Specialist Routing: routes founder questions to exact responsible human employee', async () => {
+  const { routeQuestionToResponsibleEmployee } = await import('../functions/api/telegram.js');
+  assert.equal(routeQuestionToResponsibleEmployee('ليه اخترتوا الخلفية والإخراج ده؟').name_ar, 'مالك');
+  assert.equal(routeQuestionToResponsibleEmployee('إيه أخبار المشاهدات والاحتفاظ والـ CTR؟').name_ar, 'سلمى');
+  assert.equal(routeQuestionToResponsibleEmployee('هل الحلقة فيها أي شبهة شرعية أو فتوى؟').name_ar, 'هاجر');
+  assert.equal(routeQuestionToResponsibleEmployee('صوت القارئ ونبرة التمثيل عاملين إيه؟').name_ar, 'فارس');
+  assert.equal(routeQuestionToResponsibleEmployee('ليه الفيديو اترفض في مراجعة الجودة؟').name_ar, 'ليلى');
+  assert.equal(routeQuestionToResponsibleEmployee('إمتى ميعاد النشر على يوتيوب؟').name_ar, 'جنى');
+  assert.equal(routeQuestionToResponsibleEmployee('إزيك يا طارق عامل إيه النهارده؟').name_ar, 'طارق');
+});
