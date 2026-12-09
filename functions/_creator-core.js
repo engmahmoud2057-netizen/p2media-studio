@@ -772,7 +772,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(fastInteractive ? 10000 : 35000),
+            signal: AbortSignal.timeout(fastInteractive ? 10000 : 20000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
