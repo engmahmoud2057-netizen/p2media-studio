@@ -790,6 +790,7 @@ ${shariaRules}
   "sharia_review": {"reviewer": "AGT-07 هاجر", "passed": true, "notes_ar": "خالي من الشبهات والفتاوى الخلافية والأحاديث غير الموثقة"},
   "script": {
     "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic",
+    "voice_acting_style_en": "English voice acting direction matching this channel's content & emotion (e.g. calm warm spiritual reflection / energetic automotive documentary / captivating storyteller)",
     "layout_style": "editorial_minimal | dawn_glass | centered_card",
     "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
     "directing_style_ar": "وصف حر وبشري لأسلوب الإخراج المبتكر لهذه الحلقة",
@@ -813,6 +814,7 @@ ${shariaRules}
         preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
         strictHydrogen: Boolean(strictHydrogen),
         forbidGroq: true,
+        channelId,
       });
       const pTam = extractJsonSafe(gTam?.text);
       if (strictHydrogen && !(pTam?.title_ar && Array.isArray(pTam?.script?.scenes) && pTam.script.scenes.length >= 3 && gTam?.model === 'gemini-4-hydrogen')) {

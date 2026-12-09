@@ -114,21 +114,21 @@ export async function onRequestGet({ request, env }) {
   let targetChannelId = String(state.channel_id || '').trim();
   const projectId = String(state.project_id || '').trim();
 
-  // Load Channel Factory draft if connecting a newly designed project
+  // Load Channel Factory draft from canonical `channel_onboarding_projects` table if connecting a newly designed project
   let cfProject = null;
   if (projectId) {
-    cfProject = await db.prepare('SELECT * FROM channel_factory_projects WHERE id = ?').bind(projectId).first().catch(() => null);
+    cfProject = await db.prepare('SELECT * FROM channel_onboarding_projects WHERE id = ?').bind(projectId).first().catch(() => null);
   }
   let cfPlan = {};
-  if (cfProject?.plan_json) {
-    try { cfPlan = JSON.parse(cfProject.plan_json); } catch (_) {}
+  if (cfProject?.blueprint_json) {
+    try { cfPlan = JSON.parse(cfProject.blueprint_json); } catch (_) {}
   }
 
   if (!targetChannelId) {
     // Check if this YouTube channel is already registered
     const existingChannels = (await db.prepare('SELECT id, character_bible_json FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
     const matched = existingChannels.find((r) => String(r.character_bible_json || '').includes(ytChannelId));
-    targetChannelId = matched?.id || slugifyChannelId(ytHandle || cfPlan?.handle, ytChannelId);
+    targetChannelId = matched?.id || cfProject?.channel_id || slugifyChannelId(ytHandle || cfPlan?.channel_name_and_handle?.handle, ytChannelId);
   }
 
   // Upsert / promote channel into creator_channels while preserving founder approval gate (auto_pilot_enabled=0 for brand-new channels)
@@ -148,8 +148,10 @@ export async function onRequestGet({ request, env }) {
       youtube_channel_id: ytChannelId,
       youtube_handle: ytHandle,
       oauth_verified_at: cairo.iso,
-      world_premise_ar: cfPlan?.channel_constitution?.mission_ar || ytDesc || `قناة ${ytTitle} — إدارة ذاتية كاملة من فريق P2Media.`,
-      production_engine: cfPlan?.recommended_engine || 'engine_d_hybrid',
+      world_premise_ar: cfPlan?.channel_constitution?.mission_ar || cfPlan?.description_ar || ytDesc || `قناة ${ytTitle} — إدارة ذاتية كاملة من فريق P2Media.`,
+      production_engine: cfProject?.recommended_production_mode || cfPlan?.recommended_engine || 'engine_d_hybrid',
+      voice_style_ar: cfPlan?.voice_style?.tone_ar || '',
+      voice_acting_style_en: cfPlan?.voice_style?.acting_style_en || '',
       music_allowed: cfPlan?.channel_constitution?.music_allowed ?? true,
       illustrations_allowed: cfPlan?.channel_constitution?.illustrations_allowed ?? true,
       religious_policy: cfPlan?.religious_policy || undefined,
@@ -165,7 +167,7 @@ export async function onRequestGet({ request, env }) {
       targetChannelId,
       ytTitle,
       ytHandle,
-      String(cfProject?.idea_ar || ytDesc || ytTitle).slice(0, 260),
+      String(cfProject?.founder_idea_ar || ytDesc || ytTitle).slice(0, 260),
       ytSubs,
       ytViews,
       JSON.stringify(newBible),
@@ -174,17 +176,26 @@ export async function onRequestGet({ request, env }) {
     ).run();
   }
 
-  // Mark Channel Factory project verified if linked
+  // Mark Channel Factory project verified cleanly in canonical `channel_onboarding_projects`
   if (projectId) {
+    const verJson = JSON.stringify({
+      verified: true,
+      verified_via: 'official_google_oauth_callback',
+      youtube_channel_id: ytChannelId,
+      youtube_title: ytTitle,
+      youtube_handle: ytHandle,
+      verified_at: cairo.iso,
+      note_ar: `تم التحقق الرسمي عبر Google OAuth: ${ytTitle} (${ytHandle} / ${ytChannelId})`,
+    });
     await db.prepare(
-      `UPDATE channel_factory_projects
-       SET youtube_channel_id = ?, youtube_url = ?, identity_verified = 1,
-           verification_note_ar = ?, status = 'IDENTITY_VERIFIED_READY', updated_at = ?
+      `UPDATE channel_onboarding_projects
+       SET channel_id = ?, youtube_url = ?, youtube_verification_json = ?,
+           activation_status = 'IDENTITY_VERIFIED_READY', updated_at = ?
        WHERE id = ?`,
     ).bind(
-      ytChannelId,
+      targetChannelId,
       `https://www.youtube.com/channel/${ytChannelId}`,
-      `تم التحقق الرسمي عبر Google OAuth: ${ytTitle} (${ytHandle} / ${ytChannelId})`,
+      verJson,
       cairo.iso,
       projectId,
     ).run().catch(() => {});

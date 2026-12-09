@@ -752,8 +752,31 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
   return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false } = {}) {
-  const apiKey = env?.GEMINI_API_KEY;
+export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
+  const ch = String(channelId || '').trim();
+  const db = env?.DB;
+  if (db && ch) {
+    try {
+      const rows = (await db.prepare(
+        `SELECT encrypted_credentials, assigned_channels_json, assignment_mode FROM studio_resources
+         WHERE provider = 'gemini' AND enabled = 1 ORDER BY updated_at DESC`,
+      ).all().catch(() => ({ results: [] }))).results || [];
+      for (const row of rows) {
+        let assigned = [];
+        try { assigned = JSON.parse(row.assigned_channels_json || '[]'); } catch (_) {}
+        if (!Array.isArray(assigned) || !assigned.includes(ch)) continue;
+        const { decryptCredentialsServerSide } = await import('./_resource-manager.js');
+        const creds = await decryptCredentialsServerSide(env, row.encrypted_credentials || '');
+        const key = String(creds?.api_key || '').trim();
+        if (key) return key;
+      }
+    } catch (_) {}
+  }
+  return String(env?.GEMINI_API_KEY || '').trim();
+}
+
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '' } = {}) {
+  const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
   if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
   const baseModelList = strictNeon

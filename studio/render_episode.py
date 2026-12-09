@@ -290,9 +290,18 @@ GEMINI_TTS_MODELS: list[str] = [
 _EXHAUSTED_TTS_MODELS: set[str] = set()
 
 
-def build_acting_performance(tts_text: str, clean_text: str, character_ar: str) -> tuple[str, str]:
+def build_acting_performance(tts_text: str, clean_text: str, character_ar: str, acting_style_override: str = "") -> tuple[str, str]:
     """AGT-06 (فارس): Builds dynamic per-line theatrical Cairo voice-acting direction + official Gemini 3.8 inline tags
-    (<gasp>, <sigh>, <laugh>, <short pause>) so the voice ACTS dramatically instead of reading flatly!"""
+    (<gasp>, <sigh>, <laugh>, <short pause>) tailored to each channel's genre & scene emotion!"""
+    if acting_style_override and acting_style_override.strip():
+        tagged = tts_text
+        if "<short pause>" not in tagged:
+            if "…" in tagged:
+                tagged = tagged.replace("…", " <short pause> ", 1)
+            elif ".." in tagged:
+                tagged = tagged.replace("..", " <short pause> ", 1)
+        tagged = re.sub(r"\s+", " ", tagged).strip()
+        return tagged, acting_style_override.strip()[:260]
     if character_ar == "الراوي الهادئ":
         tagged = tts_text
         if "<short pause>" not in tagged:
@@ -412,7 +421,7 @@ def _try_opensource_acting_tts(clean_text: str, character_ar: str, out_wav: Path
     return None
 
 
-def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path) -> tuple[Path, str]:
+def synthesize_character_voice(text: str, voice_name: str, character_ar: str, dialect: str, out_wav: Path, acting_style_override: str = "") -> tuple[Path, str]:
     """AGT-06 (فارس): V4.1 Theatrical Cairo Acting Voice Stack (0 EGP):
     - PRIMARY ALWAYS (TTS_ENGINE=gemini [default]):
       3 independent Free-Tier Gemini Acting TTS pools (gemini-3.8-flash-tts -> gemini-3.8-flash-lite-tts -> gemini-3.1-flash-tts-preview)
@@ -501,7 +510,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
         )
 
     tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
-    tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar)
+    tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar, acting_style_override=acting_style_override)
     plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
     plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
 
@@ -2180,19 +2189,22 @@ def notify_tarek_telegram(
     yt_line = f"▶️ نزل لايف على يوتيوب: {yt_res['youtube_url']}\n" if yt_res.get("youtube_url") else f"⏳ يوتيوب: {yt_res.get('status')}\n"
     vt = (render_meta or {}).get("viral_thumbnail") or {}
     ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "zozo_crew").strip()
-    if ch_id == "tamanina_space" or (render_meta or {}).get("engine") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid"):
+    if ch_id != "zozo_crew" or (render_meta or {}).get("engine") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
         ayah_cite = str((render_meta or {}).get("verified_quran_citation") or "").strip()
-        reciter_ed = str((render_meta or {}).get("reciter_edition") or "ar.alafasy").strip()
-        eng_name = str((render_meta or {}).get("engine") or "engine_c_motion_board")
+        reciter_ed = str((render_meta or {}).get("reciter_edition") or "").strip()
+        eng_name = str((render_meta or {}).get("engine") or "engine_d_hybrid")
+        ch_label = "مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id)
         eng_ar = {
-            "engine_b_stock_footage": "فيديوهات طبيعة مرخّصة + تايبوجرافي عربي (Engine B — 0s GPU)",
-            "engine_d_hybrid": "ميكس حر: فيديوهات طبيعة مرخّصة + موشن جرافيك (Engine D Hybrid — 0s GPU)",
-        }.get(eng_name, "موشن جرافيك هادئ على CPU (Engine C — 0s GPU)")
+            "engine_b_stock_footage": "فيديوهات حقيقية مرخّصة + تايبوجرافي عربي (0s GPU)",
+            "engine_d_hybrid": "ميكس حر: فيديوهات مرخّصة / FLUX + موشن جرافيك (0s GPU)",
+            "flux_ai_scenic": "لوحات FLUX أصلية + تايبوجرافي عربي (0s GPU)",
+        }.get(eng_name, "موشن جرافيك على CPU (0s GPU)")
+        ayah_line = f"📖 الآية الموثّقة: {ayah_cite} (تلاوة بشرية: {reciter_ed})\n" if ayah_cite else ""
         caption = (
-            f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الحلقة الجديدة لقناة «مساحة طمأنينة» 🌙\n\n"
+            f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الحلقة الجديدة لقناة «{ch_label}»\n\n"
             f"🎬 {episode.get('title_ar')}\n"
-            f"⏱ المدة: {dur:.1f} ثانية • {eng_ar} • بدون موسيقى\n"
-            f"📖 الآية الموثّقة: {ayah_cite or 'القرآن الكريم'} (تلاوة بشرية: {reciter_ed})\n"
+            f"⏱ المدة: {dur:.1f} ثانية • {eng_ar}\n"
+            f"{ayah_line}"
             f"{yt_line}"
         )[:1000]
     else:
@@ -2656,10 +2668,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if not line:
                 continue
             raw_wav = work / f"seg_{idx}_raw.wav"
+            scene_voice = str(s.get("locked_voice") or "Charon").strip() or "Charon"
+            scene_char = str(s.get("character") or ("الراوي الهادئ" if is_religious_channel else "الراوي التمثيلي")).strip()
+            scene_acting = str(s.get("voice_acting_style_en") or sc.get("voice_acting_style_en") or "").strip()
+            if not scene_acting and not is_religious_channel:
+                scene_acting = (
+                    "expressive theatrical Cairo Egyptian documentary and storytelling voice acting; "
+                    "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
+                )
             prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
             try:
                 os.environ["ALLOW_VOICE_FALLBACK"] = "1"
-                _, eng = synthesize_character_voice(line, "Charon", "الراوي الهادئ", "egyptian", raw_wav)
+                _, eng = synthesize_character_voice(line, scene_voice, scene_char, "egyptian", raw_wav, acting_style_override=scene_acting)
             finally:
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
             wav_p = work / f"seg_{idx}_narration.wav"

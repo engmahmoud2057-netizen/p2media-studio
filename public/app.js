@@ -1014,5 +1014,32 @@ $('chatForm')?.addEventListener('submit', async (e) => {
   } catch (_) {}
 })();
 
+function updateFounderAuthButton() {
+  const btn = $('btnFounderAuth');
+  if (!btn) return;
+  const authed = Boolean(localStorage.getItem('creator_os_token'));
+  btn.textContent = authed ? '🔓' : '🔐';
+  btn.title = authed ? 'جلسة المؤسس مفعّلة (اضغط لتسجيل الخروج أو التحديث)' : 'دخول المؤسس (لتفعيل إضافة القنوات والموارد)';
+}
+
+$('btnFounderAuth')?.addEventListener('click', () => {
+  const cur = localStorage.getItem('creator_os_token');
+  if (cur && window.confirm('جلسة المؤسس مفعّلة حالياً. هل تريد تسجيل الخروج من هذا المتصفح؟')) {
+    localStorage.removeItem('creator_os_token');
+    updateFounderAuthButton();
+    showToast('تم تسجيل خروج المؤسس من المتصفح.');
+    refresh().catch(() => {});
+    return;
+  }
+  const entered = window.prompt('أدخل مفتاح جلسة المؤسس (STUDIO_BRIDGE_KEY) لتفعيل مصنع القنوات وإدارة الموارد:');
+  if (entered && entered.trim()) {
+    localStorage.setItem('creator_os_token', entered.trim());
+    updateFounderAuthButton();
+    showToast('تم تفعيل جلسة المؤسس — جاري تحديث الصلاحيات...');
+    refresh().catch((err) => showToast(`تنبيه: ${err.message}`));
+  }
+});
+
+updateFounderAuthButton();
 updateResourceProviderGuide();
 refresh().catch((e) => showToast(`تنبيه تحميل البيانات: ${e.message}`));
