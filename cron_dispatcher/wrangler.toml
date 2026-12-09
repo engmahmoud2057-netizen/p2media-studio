@@ -9,11 +9,12 @@ GITHUB_REF = "main"
 CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 
 [triggers]
-# Single combined UTC cron (uses only 1 of 5 Cloudflare Workers Free account cron slots = $0.00!):
-# 07:00 UTC = 09:00 AM Cairo -> Morning Executive Council & Autonomous Publish-Time Selection
+# 2 of 5 Cloudflare Workers Free account cron slots ($0.00!):
+# 08:15 UTC = 10:15 AM Cairo -> Morning Executive Council (15m AFTER Google 00:00 Pacific / 10:00 AM Cairo Free-Tier quota reset!)
 # 14:00 UTC = 04:00 PM Cairo -> Short #1 Render & YouTube Native publishAt Scheduling (16:30..23:30 Cairo)
 # 17:00 UTC = 07:00 PM Cairo -> Short #2 Render & YouTube Native publishAt Scheduling (19:30..23:30 Cairo)
 # 21:00 UTC = 11:00 PM Cairo -> Tarek (AGT-10) End-of-Day Autonomous Company Founder Report on Telegram
 crons = [
-  "0 7,14,17,21 * * *"
+  "15 8 * * *",
+  "0 14,17,21 * * *"
 ]
