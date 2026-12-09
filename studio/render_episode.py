@@ -2446,7 +2446,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
       - Engine D (`engine_d_hybrid`): Scene-level autonomous mix (`visual_source`: `stock_footage` | `motion_board`)
     Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, ZERO living-creature illustrations."""
     try:
-        from studio.religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
+        from studio.religious_content_guard import audit_religious_content, fetch_verified_quran_verse
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2457,7 +2457,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
     except ImportError:
-        from religious_content_guard import audit_religious_episode, fetch_verified_quran_ayah
+        from religious_content_guard import audit_religious_content, fetch_verified_quran_verse
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2503,7 +2503,17 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             pass
 
     # 1. Fetch verified Uthmani Quran text & human reciter MP3 from api.alquran.cloud (NEVER TTS for Quran!)
-    verified_ayah = fetch_verified_quran_ayah(surah_num, ayah_num, reciter_edition=reciter)
+    verified_verse = fetch_verified_quran_verse(surah_num, ayah_num, reciter=reciter)
+    verified_ayah = {
+        "surah_number": verified_verse.surah_number,
+        "ayah_number": verified_verse.ayah_number,
+        "surah_name_ar": verified_verse.surah_name_ar,
+        "exact_uthmani_text_ar": verified_verse.exact_uthmani_text_ar,
+        "citation": verified_verse.reference_citation,
+        "source_api": verified_verse.source_api,
+        "reciter_edition": verified_verse.reciter_edition,
+        "reciter_audio_url": verified_verse.verified_reciter_audio_url,
+    }
     reciter_mp3 = work / f"quran_{surah_num}_{ayah_num}_{reciter}.mp3"
     if verified_ayah.get("reciter_audio_url"):
         req_a = urllib.request.Request(verified_ayah["reciter_audio_url"], headers={"User-Agent": CREATOR_UA})
@@ -2511,22 +2521,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             reciter_mp3.write_bytes(ra.read())
 
     # 2. Run strict Religious Content Guard (verifies ZERO TTS for Quran, ZERO music, ZERO creatures, specialist review gate)
-    rel_audit = audit_religious_episode(
-        {
-            "title_ar": episode.get("title_ar") or "",
-            "music_allowed": False,
-            "illustrations_allowed": False,
-            "scenes": [
-                {
-                    "text_ar": (verified_ayah.get("exact_uthmani_text_ar") if s.get("is_quran_recitation") else (s.get("voiceover") or "")),
-                    "is_quran_recitation": bool(s.get("is_quran_recitation")),
-                    "tts_used": False if s.get("is_quran_recitation") else True,
-                    "verified_reciter_audio": bool(s.get("is_quran_recitation") and reciter_mp3.exists()),
-                    "source_ref": verified_ayah.get("citation") if s.get("is_quran_recitation") else "",
-                }
-                for s in raw_scenes
-            ],
-        }
+    narration_only_text = "\n".join(
+        [str(episode.get("title_ar") or "")]
+        + [str(s.get("voiceover") or "") for s in raw_scenes if not s.get("is_quran_recitation")]
+    )
+    rel_audit = audit_religious_content(
+        script_text_ar=narration_only_text,
+        channel_constitution={"music_allowed": False, "illustrations_allowed": False},
+        has_quran_segment=any(bool(s.get("is_quran_recitation")) for s in raw_scenes),
+        quran_audio_engine="VERIFIED_HUMAN_RECITER_AUDIO_ONLY" if reciter_mp3.exists() else "missing_reciter_audio",
+        quran_reference=str(verified_ayah.get("citation") or ""),
+        includes_music=False,
+        includes_creature_illustrations=False,
     )
     print("[RELIGIOUS GUARD TAMANINA]", json.dumps(rel_audit, ensure_ascii=False))
 

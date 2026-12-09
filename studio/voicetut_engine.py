@@ -54,6 +54,13 @@ ZOZO_VOICETUT_CAST: dict[str, dict[str, object]] = {
         "ref_text": "الموضوع فعلا مهم جدا احنا نحتاجين ناخد بالنا الفترة الجاية عشان الموضوع مفيهوش هزار يا جماعة",
         "base_speed": 1.05,
     },
+    "الراوي الهادئ": {
+        "slug": "tamanina_narrator",
+        "speaker": "Tareq",
+        "wav_rel": "reference_speakers/tarek.wav",
+        "ref_text": "الموضوع فعلا مهم جدا احنا نحتاجين ناخد بالنا الفترة الجاية عشان الموضوع مفيهوش هزار يا جماعة",
+        "base_speed": 0.94,
+    },
 }
 
 
