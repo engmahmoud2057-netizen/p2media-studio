@@ -1836,18 +1836,49 @@ def refresh_youtube_access_token(channel_id: str = "zozo_crew") -> str | None:
         cid = os.environ.get("TAMANINA_YOUTUBE_CLIENT_ID", "").strip() or os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
         csec = os.environ.get("TAMANINA_YOUTUBE_CLIENT_SECRET", "").strip() or os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
         rtok = os.environ.get("TAMANINA_YOUTUBE_REFRESH_TOKEN", "").strip()
-    else:
+    elif ch == "zozo_crew":
         cid = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
         csec = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
         rtok = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
-    if not (cid and csec and rtok):
-        return None
-    data = urllib.parse.urlencode({
-        "client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token",
-    }).encode("utf-8")
-    req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data, method="POST")
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return str(json.loads(r.read().decode("utf-8")).get("access_token") or "")
+    else:
+        cid, csec, rtok = "", "", ""
+
+    if cid and csec and rtok:
+        data = urllib.parse.urlencode({
+            "client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token",
+        }).encode("utf-8")
+        req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return str(json.loads(r.read().decode("utf-8")).get("access_token") or "")
+
+    # Dynamic Multi-Channel Vault Bridge: fetch short-lived (1h) access_token from encrypted Cloudflare D1 vault
+    # for ANY channel added via Dashboard 1-Click YouTube OAuth (ZERO manual GitHub Secrets required!).
+    base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    if base and bridge_key:
+        try:
+            b_req = urllib.request.Request(
+                f"{base}/api/oauth/youtube/studio-token",
+                data=json.dumps({"channel_id": ch}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {bridge_key}",
+                    "User-Agent": CREATOR_UA,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(b_req, timeout=20) as br:
+                bd = json.loads(br.read().decode("utf-8"))
+            tok = str(bd.get("access_token") or "").strip()
+            exp_yt = str(bd.get("expected_youtube_channel_id") or "").strip()
+            if exp_yt:
+                CANONICAL_YOUTUBE_CHANNEL_IDS[ch] = exp_yt
+            if tok:
+                print(f"[YT VAULT BRIDGE] Acquired short-lived access_token for channel_id={ch} (expected={exp_yt or 'verified'})")
+                return tok
+        except Exception as ve:
+            print(f"[WARN] Dynamic YouTube Vault Bridge unavailable for {ch}: {ve}")
+    return None
 
 
 def resolve_youtube_publish_schedule(

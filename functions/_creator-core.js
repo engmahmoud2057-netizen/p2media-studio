@@ -1444,6 +1444,7 @@ export function resolveYouTubeOAuthCredentials(env, channelId = 'zozo_crew') {
       clientSecret: String(env?.TAMANINA_YOUTUBE_CLIENT_SECRET || env?.YOUTUBE_CLIENT_SECRET || '').trim(),
       refreshToken: String(env?.TAMANINA_YOUTUBE_REFRESH_TOKEN || '').trim(),
       expectedYtChannelId: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
+      source: 'env_tamanina',
     };
   }
   if (ch === 'zozo_crew') {
@@ -1452,6 +1453,7 @@ export function resolveYouTubeOAuthCredentials(env, channelId = 'zozo_crew') {
       clientSecret: String(env?.YOUTUBE_CLIENT_SECRET || '').trim(),
       refreshToken: String(env?.YOUTUBE_REFRESH_TOKEN || '').trim(),
       expectedYtChannelId: 'UCVoin1SjeWKxNMf4RGuq7PA',
+      source: 'env_zozo',
     };
   }
   const prefix = ch.replace(/[^a-z0-9]+/g, '_').toUpperCase();
@@ -1460,5 +1462,56 @@ export function resolveYouTubeOAuthCredentials(env, channelId = 'zozo_crew') {
     clientSecret: String(env?.[`${prefix}_YOUTUBE_CLIENT_SECRET`] || env?.YOUTUBE_CLIENT_SECRET || '').trim(),
     refreshToken: String(env?.[`${prefix}_YOUTUBE_REFRESH_TOKEN`] || '').trim(),
     expectedYtChannelId: '',
+    source: 'env_dynamic',
   };
+}
+
+/**
+ * Universal multi-channel YouTube OAuth resolver:
+ * 1) Checks AES-256-GCM encrypted D1 `studio_resources` (`provider='youtube_oauth'`, dedicated to `channelId`) FIRST,
+ *    so ANY channel connected from the Dashboard works immediately without manual GitHub/Cloudflare secrets!
+ * 2) Falls back cleanly to static env secrets (`TAMANINA_YOUTUBE_*` / `YOUTUBE_*`) so Zozo & Tamanina remain 100% protected.
+ */
+export async function resolveYouTubeOAuthCredentialsAsync(env, channelId = 'zozo_crew') {
+  const ch = String(channelId || 'zozo_crew').trim();
+  const db = env?.DB;
+  if (db) {
+    try {
+      const rows = (await db.prepare(
+        `SELECT encrypted_credentials, assigned_channels_json FROM studio_resources
+         WHERE provider = 'youtube_oauth' AND enabled = 1 ORDER BY updated_at DESC`,
+      ).all().catch(() => ({ results: [] }))).results || [];
+      for (const row of rows) {
+        let assigned = [];
+        try { assigned = JSON.parse(row.assigned_channels_json || '[]'); } catch (_) {}
+        if (!Array.isArray(assigned) || !assigned.includes(ch)) continue;
+        const { decryptCredentialsServerSide } = await import('./_resource-manager.js');
+        const creds = await decryptCredentialsServerSide(env, row.encrypted_credentials || '');
+        const rtok = String(creds?.refresh_token || '').trim();
+        const cid = String(creds?.client_id || env?.TAMANINA_YOUTUBE_CLIENT_ID || env?.YOUTUBE_CLIENT_ID || '').trim();
+        const csec = String(creds?.client_secret || env?.TAMANINA_YOUTUBE_CLIENT_SECRET || env?.YOUTUBE_CLIENT_SECRET || '').trim();
+        if (cid && csec && rtok) {
+          return {
+            clientId: cid,
+            clientSecret: csec,
+            refreshToken: rtok,
+            expectedYtChannelId: String(creds?.youtube_channel_id || '').trim(),
+            source: 'd1_encrypted_vault',
+          };
+        }
+      }
+    } catch (_) {}
+  }
+
+  const fallback = resolveYouTubeOAuthCredentials(env, ch);
+  if (!fallback.expectedYtChannelId && db) {
+    try {
+      const row = await db.prepare('SELECT character_bible_json FROM creator_channels WHERE id = ?').bind(ch).first();
+      if (row?.character_bible_json) {
+        const bible = JSON.parse(row.character_bible_json);
+        if (bible?.youtube_channel_id) fallback.expectedYtChannelId = String(bible.youtube_channel_id).trim();
+      }
+    } catch (_) {}
+  }
+  return fallback;
 }

@@ -81,15 +81,109 @@ function yppChipClass(verdict) {
   return 'rose';
 }
 
+const PROVIDER_SETUP_GUIDES = {
+  gemini: {
+    url: 'https://aistudio.google.com/apikey',
+    cta: 'فتح Google AI Studio (مجاني $0)',
+    steps: [
+      '1) افتح Google AI Studio وسجّل بحساب جوجل.',
+      '2) اضغط «Create API key» ثم انسخ المفتاح.',
+      '3) ألصقه هنا واضغط «تشفير وحفظ» (الباقة المجانية $0 بدون فيزا).',
+    ],
+  },
+  pixabay: {
+    url: 'https://pixabay.com/api/docs/',
+    cta: 'فتح Pixabay API Docs (مجاني $0)',
+    steps: [
+      '1) سجّل حساب مجاني على Pixabay وافتح صفحة API Docs.',
+      '2) هتلاقي مفتاح API الخاص بيك مكتوب باللون الأخضر تحت Parameters -> key.',
+      '3) انسخه وألصقه هنا لتشغيل فيديوهات الطبيعة والسيارات المرخّصة بدون GPU.',
+    ],
+  },
+  pexels: {
+    url: 'https://www.pexels.com/api/',
+    cta: 'فتح Pexels API (مجاني $0)',
+    steps: [
+      '1) سجّل مجاناً على Pexels واضغط «Your API Key».',
+      '2) اكتب وصف قصير لاستخدامك (Educational YouTube Shorts) ووافق.',
+      '3) انسخ المفتاح وألصقه هنا — 200 طلب/ساعة مجاناً بـ $0.',
+    ],
+  },
+  huggingface: {
+    url: 'https://huggingface.co/settings/tokens',
+    cta: 'فتح Hugging Face Tokens (مجاني $0)',
+    steps: [
+      '1) افتح Settings -> Access Tokens واضغط «Create new token».',
+      '2) اختار صلاحية Read فقط (مطلوب فقط لقنوات AI Cinema زي زوزو).',
+      '3) انسخ التوكن (hf_...) وألصقه هنا.',
+    ],
+  },
+  groq: {
+    url: 'https://console.groq.com/keys',
+    cta: 'فتح Groq Console (مجاني $0)',
+    steps: [
+      '1) سجّل مجاناً على console.groq.com.',
+      '2) اضغط «Create API Key» وانسخ المفتاح (gsk_...).',
+      '3) ألصقه هنا كاحتياطي سريع للتحليل والمهام الإدارية.',
+    ],
+  },
+  modal: {
+    url: 'https://modal.com/settings/tokens',
+    cta: 'فتح Modal Settings (اختياري لـ GPU)',
+    steps: [
+      '1) مطلوب فقط لقنوات التحريك السينمائي (غير مطلوب للقنوات الدينية أو Stock).',
+      '2) اضبط Spend Limit = $0 أولاً في إعدادات الفواتير لحماية الميزانية.',
+      '3) أنشئ Token وألصقه هنا.',
+    ],
+  },
+  youtube_oauth: {
+    url: '/api/oauth/youtube/start?channel_id=new_channel',
+    cta: '🔗 ربط قناة يوتيوب بضغطة واحدة الآن (بدون مفاتيح يدوية!)',
+    steps: [
+      '1) مش محتاج تنسخ أي مفتاح يدوي لليوتيوب!',
+      '2) اضغط زر «ربط قناة يوتيوب بضغطة واحدة» من كارت القناة أو هنا.',
+      '3) اختار إيميل القناة واضغط Allow — هيتربط النشر + الإحصائيات + الـ CTR تلقائياً في 30 ثانية!',
+    ],
+  },
+  cloudflare: {
+    url: 'https://dash.cloudflare.com/profile/api-tokens',
+    cta: 'فتح Cloudflare API Tokens',
+    steps: [
+      '1) خدمات Cloudflare Pages و D1 شغالة بالفعل تلقائياً على الاستوديو.',
+      '2) لا تحتاج إضافة مفتاح هنا إلا لو بتوسّع حساب إضافي.',
+      '3) التكلفة الشهرية الإضافية: $0.00.',
+    ],
+  },
+};
+
+function updateResourceProviderGuide() {
+  const box = $('resProviderGuide');
+  const prov = $('resProvider')?.value || 'gemini';
+  if (!box) return;
+  const g = PROVIDER_SETUP_GUIDES[prov] || PROVIDER_SETUP_GUIDES.gemini;
+  const isOAuth = prov === 'youtube_oauth';
+  const href = isOAuth ? `/api/oauth/youtube/start?channel_id=${encodeURIComponent(state.channelId || 'tamanina_space')}` : g.url;
+  const targetAttr = isOAuth ? '' : ' target="_blank" rel="noopener"';
+  box.innerHTML = `
+    <div style="margin-bottom:6px;"><strong>📖 طريقة الحصول على المورد في 30 ثانية (مجاناً):</strong></div>
+    ${g.steps.map((s) => `<div>${escapeHtml(s)}</div>`).join('')}
+    <div style="margin-top:8px;">
+      <a class="btn-glass small" href="${escapeHtml(href)}"${targetAttr} style="display:inline-flex;text-decoration:none;">${escapeHtml(g.cta)} ↗</a>
+    </div>
+  `;
+}
+
 function renderChannelCards(channels, activeId, targetEl) {
   if (!targetEl) return;
   const cards = (channels || []).map((c) => {
     const isZozo = c.id === 'zozo_crew';
+    const isTamanina = c.id === 'tamanina_space';
     const art = isZozo ? '/characters/zozo.jpg' : '/characters/family_group.jpg';
-    const mode = isZozo ? 'AI Cinema' : 'Creator Studio';
-    const badge = isZozo ? 'القناة الحالية • محمية' : `${formatArabicCount(c.subscribers)} مشترك`;
+    const mode = isZozo ? 'AI Cinema' : (isTamanina ? 'Motion + Stock (0 GPU)' : (c.character_bible?.production_engine || 'Adaptive Studio'));
+    const activeBadge = Number(c.auto_pilot_enabled) === 1 ? 'نشطة تلقائياً' : 'متوقفة مؤقتاً';
+    const badge = `${formatArabicCount(c.subscribers)} مشترك • ${activeBadge}`;
     return `
-      <button class="channel-art-card ${c.id === activeId ? 'active-card' : ''}" data-select-channel="${escapeHtml(c.id)}" type="button">
+      <div class="channel-art-card ${c.id === activeId ? 'active-card' : ''}" data-select-channel="${escapeHtml(c.id)}" role="button" tabindex="0">
         <div class="channel-art-cover">
           <img src="${art}" alt="${escapeHtml(c.name)}" />
         </div>
@@ -97,8 +191,12 @@ function renderChannelCards(channels, activeId, targetEl) {
           <strong>${escapeHtml(isZozo ? 'Zozo & Crew' : c.name)}</strong>
           <span class="channel-art-mode">${escapeHtml(mode)}</span>
           <span class="channel-art-status">${escapeHtml(badge)}</span>
+          <div class="ep-actions" style="margin-top:6px;">
+            <button class="btn-glass small" data-toggle-autopilot="${escapeHtml(c.id)}" data-autopilot-now="${Number(c.auto_pilot_enabled) === 1 ? '1' : '0'}" type="button">${Number(c.auto_pilot_enabled) === 1 ? '⏸ إيقاف مؤقت' : '⚡ تفعيل الآن'}</button>
+            <button class="btn-glass small" data-yt-oauth-channel="${escapeHtml(c.id)}" type="button">🔗 ربط يوتيوب</button>
+          </div>
         </div>
-      </button>
+      </div>
     `;
   });
 
@@ -579,17 +677,25 @@ function renderOnboardingProjects(cfData) {
   }
   el.innerHTML = projs.map((p) => {
     const bp = p.blueprint || {};
-    const verified = Boolean(p.youtube_verification?.verified);
+    const verified = Boolean(p.youtube_verification?.verified || p.identity_verified);
+    const reqList = Array.isArray(bp.required_resources) ? bp.required_resources : [];
+    const reqChips = reqList.map((r) => {
+      const prov = typeof r === 'string' ? r : (r.provider || 'gemini');
+      const label = typeof r === 'string' ? r : (r.label_ar || r.provider || 'مورد');
+      return `<button class="btn-glass small" data-open-guided-resource="${escapeHtml(prov)}" data-guided-channel="${escapeHtml(p.channel_id || '')}" type="button">🔑 إضافة ${escapeHtml(label)}</button>`;
+    }).join('');
     return `
       <div class="ledger-item">
         <div class="ep-top">
           <strong>${escapeHtml(bp.channel_name_and_handle?.name_ar || p.channel_id)} (${escapeHtml(bp.channel_name_and_handle?.handle || '')})</strong>
-          <span class="chip ${verified ? 'emerald' : 'amber'}">${escapeHtml(p.activation_status)}</span>
+          <span class="chip ${verified ? 'emerald' : 'amber'}">${escapeHtml(p.activation_status || p.status || 'DRAFT')}</span>
         </div>
-        <div class="char-desc">النمط: ${escapeHtml(p.recommended_production_mode)} • GPU مطلوب: ${p.requires_gpu ? 'نعم' : 'لا ($0)'} • موافقة المؤسس: ${p.founder_approved_autonomous_publish ? 'معتمدة' : 'بانتظار الموافقة'}</div>
-        <div class="char-desc">${escapeHtml(bp.description_ar || p.founder_idea_ar)}</div>
-        <div class="ep-actions">
-          ${verified && !p.founder_approved_autonomous_publish ? `<button class="btn-primary small" data-cf-approve="${escapeHtml(p.id)}" type="button">موافقة المؤسس على النشر المستقبلي</button>` : ''}
+        <div class="char-desc">النمط: ${escapeHtml(p.recommended_production_mode || bp.recommended_engine || 'engine_d_hybrid')} • GPU مطلوب: ${p.requires_gpu ? 'نعم' : 'لا ($0)'} • موافقة المؤسس: ${p.founder_approved_autonomous_publish ? 'معتمدة' : 'بانتظار الموافقة'}</div>
+        <div class="char-desc">${escapeHtml(bp.description_ar || p.founder_idea_ar || p.idea_ar || '')}</div>
+        <div class="ep-actions" style="flex-wrap:wrap;gap:6px;">
+          <button class="btn-primary small" data-yt-oauth-project="${escapeHtml(p.id)}" data-yt-oauth-channel="${escapeHtml(p.channel_id || '')}" type="button">${verified ? '🔄 تحديث ربط يوتيوب (OAuth)' : '🔗 ربط قناة يوتيوب بضغطة واحدة (30ث)'}</button>
+          ${reqChips}
+          ${verified && !p.founder_approved_autonomous_publish ? `<button class="btn-glass small" data-cf-approve="${escapeHtml(p.id)}" type="button">✅ اعتماد التشغيل التلقائي</button>` : ''}
         </div>
       </div>
     `;
@@ -662,6 +768,41 @@ document.addEventListener('click', (e) => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     return;
   }
+  const toggleAutoCh = e.target.closest('[data-toggle-autopilot]');
+  if (toggleAutoCh) {
+    e.stopPropagation();
+    const chId = toggleAutoCh.getAttribute('data-toggle-autopilot');
+    const isNow = toggleAutoCh.getAttribute('data-autopilot-now') === '1';
+    withBusy(toggleAutoCh, isNow ? 'جاري إيقاف التشغيل التلقائي مؤقتاً...' : 'جاري تفعيل التشغيل التلقائي للقناة...', async () => {
+      await api('/api/channels', { method: 'POST', body: JSON.stringify({ action: 'toggle_autopilot', channel_id: chId, enabled: !isNow }) });
+      showToast(isNow ? `تم إيقاف قناة (${chId}) مؤقتاً بدون مسح أي بيانات.` : `تم تفعيل التشغيل التلقائي لقناة (${chId}) — الكرون هيشتغل عليها تلقائياً!`);
+    });
+    return;
+  }
+  const ytOauthBtn = e.target.closest('[data-yt-oauth-channel], [data-yt-oauth-project]');
+  if (ytOauthBtn) {
+    e.stopPropagation();
+    const chId = ytOauthBtn.getAttribute('data-yt-oauth-channel') || '';
+    const projId = ytOauthBtn.getAttribute('data-yt-oauth-project') || '';
+    const qs = new URLSearchParams();
+    if (chId) qs.set('channel_id', chId);
+    if (projId) qs.set('project_id', projId);
+    showToast('جاري تحويلك لموافقة Google OAuth الرسمية لربط القناة في 30 ثانية...');
+    window.location.href = `/api/oauth/youtube/start?${qs.toString()}`;
+    return;
+  }
+  const guidedResBtn = e.target.closest('[data-open-guided-resource]');
+  if (guidedResBtn) {
+    e.stopPropagation();
+    const prov = guidedResBtn.getAttribute('data-open-guided-resource') || 'gemini';
+    const gCh = guidedResBtn.getAttribute('data-guided-channel') || '';
+    if ($('resProvider')) $('resProvider').value = PROVIDER_SETUP_GUIDES[prov] ? prov : 'gemini';
+    if ($('resChannels') && gCh) $('resChannels').value = gCh;
+    if ($('resMode') && gCh) $('resMode').value = 'dedicated';
+    updateResourceProviderGuide();
+    $('resourceModal')?.showModal();
+    return;
+  }
   const chBtn = e.target.closest('[data-select-channel]');
   if (chBtn) {
     state.channelId = chBtn.getAttribute('data-select-channel');
@@ -727,7 +868,11 @@ $('channelFactoryForm')?.addEventListener('submit', async (e) => {
   });
 });
 
-$('btnAddResource')?.addEventListener('click', () => $('resourceModal')?.showModal());
+$('btnAddResource')?.addEventListener('click', () => {
+  updateResourceProviderGuide();
+  $('resourceModal')?.showModal();
+});
+$('resProvider')?.addEventListener('change', updateResourceProviderGuide);
 $('btnCloseResModal')?.addEventListener('click', () => $('resourceModal')?.close());
 $('btnCancelResModal')?.addEventListener('click', () => $('resourceModal')?.close());
 $('resourceForm')?.addEventListener('submit', async (e) => {
@@ -850,4 +995,24 @@ $('chatForm')?.addEventListener('submit', async (e) => {
   await sendTarekMessage(text);
 });
 
+(function handleOAuthReturnToast() {
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const connected = qs.get('oauth_connected');
+    const ytHandle = qs.get('yt_handle') || '';
+    const ytTitle = qs.get('yt_title') || '';
+    const oauthErr = qs.get('oauth_error');
+    if (connected) {
+      state.channelId = connected;
+      localStorage.setItem('creator_os_channel', connected);
+      showToast(`🎉 تم ربط وتوثيق قناة «${ytTitle || connected}» (${ytHandle}) بنجاح! جاري عرض الأرقام الحية والـ CTR...`);
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (oauthErr) {
+      showToast(`⚠️ تعذّر إكمال ربط يوتيوب (${oauthErr}) — أعد الضغط على «ربط يوتيوب».`);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  } catch (_) {}
+})();
+
+updateResourceProviderGuide();
 refresh().catch((e) => showToast(`تنبيه تحميل البيانات: ${e.message}`));

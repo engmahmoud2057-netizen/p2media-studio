@@ -749,3 +749,57 @@ test('Multi-Channel Analytics Isolation: resolveYouTubeOAuthCredentials isolates
   assert.equal(zozoOk.clientId, 'zozo_cid');
   assert.equal(zozoOk.refreshToken, 'zozo_rtok');
 });
+
+test('1-Minute Dashboard YouTube OAuth: HMAC state signing, fail-closed studio-token 401 & encrypted D1 vault resolution', async () => {
+  const { signOAuthState, verifyOAuthState, buildYouTubeConnectUrl } = await import('../functions/api/oauth/youtube/start.js');
+  const { onRequestPost: studioTokenPost } = await import('../functions/api/oauth/youtube/studio-token.js');
+  const { encryptCredentialsServerSide } = await import('../functions/_resource-manager.js');
+  const { resolveYouTubeOAuthCredentialsAsync } = await import('../functions/_creator-core.js');
+
+  const env = {
+    STUDIO_BRIDGE_KEY: 'test-bridge-secret-123',
+    TAMANINA_YOUTUBE_CLIENT_ID: 'prod-cid.apps.googleusercontent.com',
+    TAMANINA_YOUTUBE_CLIENT_SECRET: 'prod-csec',
+    CREATOR_OS_BASE_URL: 'https://p2media-studio.pages.dev',
+  };
+
+  // 1. State signing & tamper rejection
+  const st = await signOAuthState(env, { channel_id: 'cars_egypt', project_id: 'CF-1', ts: Date.now(), nonce: 'abc' });
+  const dec = await verifyOAuthState(env, st);
+  assert.equal(dec.channel_id, 'cars_egypt');
+  await assert.rejects(() => verifyOAuthState(env, `${st}tampered`), /INVALID_OAUTH_STATE_SIGNATURE/);
+
+  // 2. Direct OAuth URL points to official Google consent with permanent callback URI
+  const built = await buildYouTubeConnectUrl(env, 'https://p2media-studio.pages.dev/', { channelId: 'cars_egypt' });
+  assert.ok(built.auth_url.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+  assert.equal(built.redirect_uri, 'https://p2media-studio.pages.dev/api/oauth/youtube/callback');
+
+  // 3. /api/oauth/youtube/studio-token fails closed (401) without STUDIO_BRIDGE_KEY
+  const unauthResp = await studioTokenPost({
+    request: new Request('https://p2media-studio.pages.dev/api/oauth/youtube/studio-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel_id: 'cars_egypt' }),
+    }),
+    env,
+  });
+  assert.equal(unauthResp.status, 401);
+
+  // 4. Encrypted D1 vault resolves Channel #3 seamlessly without any env vars!
+  const enc = await encryptCredentialsServerSide(env, {
+    client_id: 'vault-cid',
+    client_secret: 'vault-csec',
+    refresh_token: 'vault-rtok-cars',
+    youtube_channel_id: 'UC_CARS_EGYPT_12345678',
+  });
+  const mockDb = {
+    prepare: () => ({
+      all: async () => ({ results: [{ encrypted_credentials: enc, assigned_channels_json: JSON.stringify(['cars_egypt']) }] }),
+      bind: () => ({ first: async () => null }),
+    }),
+  };
+  const resolved = await resolveYouTubeOAuthCredentialsAsync({ ...env, DB: mockDb }, 'cars_egypt');
+  assert.equal(resolved.source, 'd1_encrypted_vault');
+  assert.equal(resolved.refreshToken, 'vault-rtok-cars');
+  assert.equal(resolved.expectedYtChannelId, 'UC_CARS_EGYPT_12345678');
+});

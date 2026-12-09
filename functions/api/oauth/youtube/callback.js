@@ -1,0 +1,244 @@
+import {
+  cairoNow,
+  ensureCreatorTables,
+  recordAgentMemory,
+} from '../../../_creator-core.js';
+import {
+  addStudioResource,
+  ensureResourceManagerTables,
+} from '../../../_resource-manager.js';
+import { ensureChannelFactoryTables } from '../../../_channel-factory.js';
+import { syncLiveYouTubeChannelStats } from '../../channels.js';
+import { syncYouTubeReportingJobsAndReports } from '../../../_audience-intelligence.js';
+import {
+  buildOAuthRedirectUri,
+  resolveOAuthAppCredentials,
+  verifyOAuthState,
+} from './start.js';
+
+function slugifyChannelId(raw, fallbackYtId) {
+  const clean = String(raw || '')
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 36);
+  if (clean && clean.length >= 3 && clean !== 'zozo_crew') return clean;
+  const suffix = String(fallbackYtId || '').replace(/[^a-zA-Z0-9]/g, '').slice(-8).toLowerCase() || 'ch';
+  return `ch_${suffix}`;
+}
+
+function redirectHomeWithParams(requestUrl, env, paramsObj) {
+  const base = String(env?.CREATOR_OS_BASE_URL || new URL(requestUrl).origin).replace(/\/+$/, '');
+  const qs = new URLSearchParams(paramsObj).toString();
+  return Response.redirect(`${base}/?${qs}`, 302);
+}
+
+export async function onRequestGet({ request, env }) {
+  const db = env?.DB;
+  const url = new URL(request.url);
+  const errParam = url.searchParams.get('error');
+  if (errParam) {
+    return redirectHomeWithParams(request.url, env, {
+      oauth_error: String(errParam).slice(0, 80),
+    });
+  }
+
+  const code = String(url.searchParams.get('code') || '').trim();
+  const rawState = String(url.searchParams.get('state') || '').trim();
+  if (!code || !rawState || !db) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'missing_code_or_state' });
+  }
+
+  let state;
+  try {
+    state = await verifyOAuthState(env, rawState);
+  } catch (err) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: String(err?.message || 'invalid_state') });
+  }
+
+  const { clientId, clientSecret } = resolveOAuthAppCredentials(env);
+  if (!clientId || !clientSecret) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'oauth_client_not_configured' });
+  }
+
+  const redirectUri = buildOAuthRedirectUri(request.url, env);
+  const tokResp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    signal: AbortSignal.timeout(15000),
+    body: new URLSearchParams({
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }).toString(),
+  });
+  if (!tokResp.ok) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: `token_exchange_http_${tokResp.status}` });
+  }
+  const tokJson = await tokResp.json().catch(() => ({}));
+  const accessToken = String(tokJson?.access_token || '').trim();
+  const refreshToken = String(tokJson?.refresh_token || '').trim();
+  if (!accessToken || !refreshToken) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'missing_refresh_token_reapprove' });
+  }
+
+  // Verify exact YouTube Channel Identity from official YouTube Data API v3
+  const chResp = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!chResp.ok) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: `youtube_verify_http_${chResp.status}` });
+  }
+  const chJson = await chResp.json().catch(() => ({}));
+  const ytItem = (chJson?.items || [])[0];
+  if (!ytItem?.id) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'no_youtube_channel_on_google_account' });
+  }
+
+  const ytChannelId = String(ytItem.id).trim();
+  const ytTitle = String(ytItem?.snippet?.title || 'قناة جديدة').trim().slice(0, 100);
+  const ytHandle = String(ytItem?.snippet?.customUrl || `@${ytChannelId.slice(-8)}`).trim();
+  const ytDesc = String(ytItem?.snippet?.description || '').trim().slice(0, 400);
+  const ytSubs = Number(ytItem?.statistics?.subscriberCount || 0);
+  const ytViews = Number(ytItem?.statistics?.viewCount || 0);
+
+  await ensureCreatorTables(db);
+  await ensureResourceManagerTables(db);
+  await ensureChannelFactoryTables(db);
+
+  const cairo = cairoNow();
+  let targetChannelId = String(state.channel_id || '').trim();
+  const projectId = String(state.project_id || '').trim();
+
+  // Load Channel Factory draft if connecting a newly designed project
+  let cfProject = null;
+  if (projectId) {
+    cfProject = await db.prepare('SELECT * FROM channel_factory_projects WHERE id = ?').bind(projectId).first().catch(() => null);
+  }
+  let cfPlan = {};
+  if (cfProject?.plan_json) {
+    try { cfPlan = JSON.parse(cfProject.plan_json); } catch (_) {}
+  }
+
+  if (!targetChannelId) {
+    // Check if this YouTube channel is already registered
+    const existingChannels = (await db.prepare('SELECT id, character_bible_json FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
+    const matched = existingChannels.find((r) => String(r.character_bible_json || '').includes(ytChannelId));
+    targetChannelId = matched?.id || slugifyChannelId(ytHandle || cfPlan?.handle, ytChannelId);
+  }
+
+  // Upsert / promote channel into creator_channels while preserving founder approval gate (auto_pilot_enabled=0 for brand-new channels)
+  const existingRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(targetChannelId).first().catch(() => null);
+  if (existingRow) {
+    let bible = {};
+    try { bible = JSON.parse(existingRow.character_bible_json || '{}'); } catch (_) {}
+    bible.youtube_channel_id = ytChannelId;
+    bible.youtube_handle = ytHandle;
+    bible.oauth_verified_at = cairo.iso;
+    await db.prepare(
+      `UPDATE creator_channels SET handle = ?, subscribers = ?, character_bible_json = ?, updated_at = ? WHERE id = ?`,
+    ).bind(ytHandle, ytSubs, JSON.stringify(bible), cairo.iso, targetChannelId).run();
+  } else {
+    const newBible = {
+      channel_id: targetChannelId,
+      youtube_channel_id: ytChannelId,
+      youtube_handle: ytHandle,
+      oauth_verified_at: cairo.iso,
+      world_premise_ar: cfPlan?.channel_constitution?.mission_ar || ytDesc || `قناة ${ytTitle} — إدارة ذاتية كاملة من فريق P2Media.`,
+      production_engine: cfPlan?.recommended_engine || 'engine_d_hybrid',
+      music_allowed: cfPlan?.channel_constitution?.music_allowed ?? true,
+      illustrations_allowed: cfPlan?.channel_constitution?.illustrations_allowed ?? true,
+      religious_policy: cfPlan?.religious_policy || undefined,
+      characters: cfPlan?.characters || [],
+    };
+    await db.prepare(
+      `INSERT INTO creator_channels (
+        id, name, handle, niche_ar, dialect, format_mix, status, ypp_status,
+        subscribers, watch_hours_28d, views_28d, avg_pct_viewed, ctr_percent,
+        character_bible_json, auto_pilot_enabled, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'egyptian', 'shorts_and_long', 'active', 'growing_to_1000', ?, 0, ?, 0, 0, ?, 0, ?, ?)`,
+    ).bind(
+      targetChannelId,
+      ytTitle,
+      ytHandle,
+      String(cfProject?.idea_ar || ytDesc || ytTitle).slice(0, 260),
+      ytSubs,
+      ytViews,
+      JSON.stringify(newBible),
+      cairo.iso,
+      cairo.iso,
+    ).run();
+  }
+
+  // Mark Channel Factory project verified if linked
+  if (projectId) {
+    await db.prepare(
+      `UPDATE channel_factory_projects
+       SET youtube_channel_id = ?, youtube_url = ?, identity_verified = 1,
+           verification_note_ar = ?, status = 'IDENTITY_VERIFIED_READY', updated_at = ?
+       WHERE id = ?`,
+    ).bind(
+      ytChannelId,
+      `https://www.youtube.com/channel/${ytChannelId}`,
+      `تم التحقق الرسمي عبر Google OAuth: ${ytTitle} (${ytHandle} / ${ytChannelId})`,
+      cairo.iso,
+      projectId,
+    ).run().catch(() => {});
+  }
+
+  // Disable any previous youtube_oauth resource bound exclusively to this channel, then store fresh AES-256-GCM encrypted token
+  const prevRows = (await db.prepare(
+    `SELECT id, assigned_channels_json FROM studio_resources WHERE provider = 'youtube_oauth' AND enabled = 1`,
+  ).all().catch(() => ({ results: [] }))).results || [];
+  for (const pr of prevRows) {
+    try {
+      const assigned = JSON.parse(pr.assigned_channels_json || '[]');
+      if (assigned.length === 1 && assigned[0] === targetChannelId) {
+        await db.prepare(`UPDATE studio_resources SET enabled = 0, updated_at = ? WHERE id = ?`).bind(cairo.iso, pr.id).run();
+      }
+    } catch (_) {}
+  }
+
+  await addStudioResource(env, {
+    provider: 'youtube_oauth',
+    label_ar: `YouTube OAuth — ${ytTitle} (${ytHandle})`,
+    account_project_scope: `yt_${ytChannelId}`,
+    assignment_mode: 'dedicated',
+    assigned_channels: [targetChannelId],
+    cost_policy: 'free_tier_zero_usd',
+    credentials: {
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      youtube_channel_id: ytChannelId,
+      youtube_handle: ytHandle,
+    },
+  });
+  await db.prepare(
+    `UPDATE studio_resources SET health_status = 'HEALTHY', health_detail_ar = ?, updated_at = ?
+     WHERE provider = 'youtube_oauth' AND account_project_scope = ? AND enabled = 1`,
+  ).bind(`متصل وموثّق عبر Google OAuth (${ytHandle})`, cairo.iso, `yt_${ytChannelId}`).run().catch(() => {});
+
+  // Immediately pull live YouTube Data v3 + Analytics v2 + create official YouTube Reporting CTR Reach Jobs!
+  await syncLiveYouTubeChannelStats(env, targetChannelId).catch(() => null);
+  await syncYouTubeReportingJobsAndReports(env, { channelId: targetChannelId, maxDownloadsPerRun: 1 }).catch(() => null);
+
+  await recordAgentMemory(
+    db,
+    targetChannelId,
+    'AGT-01',
+    'youtube_oauth_connected',
+    `تم ربط وتوثيق قناة «${ytTitle}» (${ytHandle} / ${ytChannelId}) بضغطة واحدة عبر Google OAuth وتشفير التوكن في D1 ومزامنة الإحصائيات والـ CTR تلقائياً.`,
+    'CORE_PERMANENT',
+  ).catch(() => {});
+
+  return redirectHomeWithParams(request.url, env, {
+    oauth_connected: targetChannelId,
+    yt_title: ytTitle,
+    yt_handle: ytHandle,
+  });
+}

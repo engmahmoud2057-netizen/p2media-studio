@@ -134,12 +134,34 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
-    const job = resolveCronJob(controller.cron, controller.scheduledTime);
-    if (!job) {
+    const baseJob = resolveCronJob(controller.cron, controller.scheduledTime);
+    if (!baseJob) {
       console.log(`[P2MEDIA-CRON] Unknown cron expression/hour: ${controller.cron} @ ${controller.scheduledTime}`);
       return;
     }
-    const res = await dispatchJob(env, controller.cron, job);
-    console.log(`[P2MEDIA-CRON] ${job.label} mode=${res.mode} -> ${job.workflow || job.path} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
+    // Dynamic Multi-Channel Discovery: read all channels with auto_pilot_enabled=1 directly from D1!
+    let activeChannelIds = [baseJob.inputs?.channel_id || baseJob.body?.channel_id || 'tamanina_space'];
+    try {
+      const baseUrl = String(env?.CREATOR_OS_BASE_URL || 'https://p2media-studio.pages.dev').replace(/\/+$/, '');
+      const chResp = await fetch(`${baseUrl}/api/channels`, {
+        headers: { 'User-Agent': 'P2Media-Cloudflare-Cron-Dispatcher/1.0' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (chResp.ok) {
+        const chData = await chResp.json();
+        const enabled = (chData?.channels || [])
+          .filter((c) => Number(c?.auto_pilot_enabled) === 1 && String(c?.id || '').trim())
+          .map((c) => String(c.id).trim());
+        if (enabled.length > 0) activeChannelIds = enabled.slice(0, 5);
+      }
+    } catch (_) {}
+
+    for (const chId of activeChannelIds) {
+      const job = baseJob.type === 'pages_api'
+        ? { ...baseJob, body: { ...(baseJob.body || {}), channel_id: chId } }
+        : { ...baseJob, inputs: { ...(baseJob.inputs || {}), channel_id: chId } };
+      const res = await dispatchJob(env, controller.cron, job);
+      console.log(`[P2MEDIA-CRON] ${job.label} channel=${chId} mode=${res.mode} -> ${job.workflow || job.path} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
+    }
   },
 };

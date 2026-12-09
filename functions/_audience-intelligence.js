@@ -11,7 +11,7 @@
  *   4. Require minimum sample sizes before writing evidence-backed lessons into institutional memory.
  *   5. Explicitly distinguish observational correlation from proven causation.
  */
-import { cairoNow, ensureCreatorTables, recordAgentMemory, resolveYouTubeOAuthCredentials, uid } from './_creator-core.js';
+import { cairoNow, ensureCreatorTables, recordAgentMemory, resolveYouTubeOAuthCredentialsAsync, uid } from './_creator-core.js';
 
 export const REQUIRED_REPORT_TYPES = Object.freeze([
   { id: 'channel_reach_basic_a1', name: 'P2Media Zozo Reach Basic (Impressions & CTR)' },
@@ -399,7 +399,7 @@ export function computeImpressionWeightedCtr(rows = []) {
 }
 
 export async function refreshYouTubeAccessToken(env, channelId = 'zozo_crew') {
-  const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env, channelId);
+  const { clientId: cid, clientSecret: csec, refreshToken: rtok } = await resolveYouTubeOAuthCredentialsAsync(env, channelId);
   if (!cid || !csec || !rtok) {
     return { ok: false, reason: `youtube_oauth_not_configured_${channelId}`, access_token: null };
   }

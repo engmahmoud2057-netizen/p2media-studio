@@ -7,7 +7,7 @@ import {
   isAuthorizedRequest,
   jsonResponse,
   recordAgentMemory,
-  resolveYouTubeOAuthCredentials,
+  resolveYouTubeOAuthCredentialsAsync,
   uid,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
 } from '../_creator-core.js';
@@ -23,7 +23,7 @@ function hydrateChannel(row) {
 
 export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') {
   const db = env?.DB;
-  const { clientId: cid, clientSecret: csec, refreshToken: rtok, expectedYtChannelId } = resolveYouTubeOAuthCredentials(env, channelId);
+  const { clientId: cid, clientSecret: csec, refreshToken: rtok, expectedYtChannelId } = await resolveYouTubeOAuthCredentialsAsync(env, channelId);
   if (!db || !cid || !csec || !rtok) {
     return { ok: false, synced: false, reason: `youtube_oauth_not_configured_${channelId}` };
   }
@@ -569,7 +569,7 @@ export async function onRequest({ request, env }) {
   // Audit #9: Empirical live probe of YouTube Reporting API for video_thumbnail_impressions & video_thumbnail_impressions_ctr
   if (body.action === 'probe_reporting_api') {
     const probeCh = String(body.channel_id || 'zozo_crew').trim();
-    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env, probeCh);
+    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = await resolveYouTubeOAuthCredentialsAsync(env, probeCh);
     if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: `youtube_oauth_not_configured_${probeCh}` });
     const tokResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
@@ -635,7 +635,7 @@ export async function onRequest({ request, env }) {
     const videoId = String(body.video_id || '').trim();
     if (!videoId) return jsonResponse(400, { ok: false, reason: 'video_id required' });
     const thumbCh = String(body.channel_id || 'zozo_crew').trim();
-    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env, thumbCh);
+    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = await resolveYouTubeOAuthCredentialsAsync(env, thumbCh);
     if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: `youtube_oauth_not_configured_${thumbCh}` });
     const tokResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
