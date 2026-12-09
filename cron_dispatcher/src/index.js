@@ -10,7 +10,7 @@
 
 export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
   const expr = String(cronExpr || '').trim();
-  if (expr === '0 14,17,21 * * *' || expr === '0 7,14,17,21 * * *' || expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
+  if (expr === '15 8,14,17,21 * * *' || expr === '0 14,17,21 * * *' || expr === '0 7,14,17,21 * * *' || expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
     const utcHour = new Date(scheduledTimeMs ?? Date.now()).getUTCHours();
     if (utcHour === 7 || utcHour === 8) return resolveCronJob('15 8 * * *');
     if (utcHour === 14 || utcHour === 16) return resolveCronJob('0 14 * * *');
@@ -127,7 +127,7 @@ export default {
         token_configured: hasGh || hasBridge,
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
-        crons: ['15 8 * * * (10:15 AM Cairo Post-Reset Council) + 0 14,17,21 * * * (16:00 & 19:00 Render / 23:00 Tarek EOD Report)'],
+        crons: ['15 8,14,17,21 * * * (10:15 AM Post-Reset Council / 16:15 & 19:15 Render / 23:15 Tarek EOD Report — 1 Free Cron Slot)'],
       });
     }
     return new Response('Not Found', { status: 404 });
