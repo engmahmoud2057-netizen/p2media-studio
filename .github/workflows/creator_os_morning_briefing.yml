@@ -1,9 +1,8 @@
 name: CreatorOS — 09:00 AM Daily Morning Council & Telegram Briefing (0 EGP)
 
 on:
-  schedule:
-    # 10:15 AM Africa/Cairo (08:15 UTC — 15m AFTER Google 00:00 Pacific / 10:00 AM Cairo daily Free-Tier quota reset!)
-    - cron: '15 8 * * *'
+  # Triggered exclusively by Cloudflare Worker `p2media-cron-dispatcher` (`15 8 * * *` = 10:15 AM Cairo)
+  # to guarantee exact-second dynamic multi-channel dispatch with zero duplicate GitHub cron runs.
   workflow_dispatch:
     inputs:
       channel_id:

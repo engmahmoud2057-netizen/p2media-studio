@@ -3030,6 +3030,7 @@ def main() -> int:
                     f"{base}/api/episodes",
                     data=json.dumps({
                         "action": "mark_published",
+                        "channel_id": channel_id,
                         "episode_id": episode["id"],
                         "publish_status": final_status,
                         "qa_report": qa_report,
@@ -3339,6 +3340,7 @@ def main() -> int:
                 if final_status == "qa_blocked_needs_fix"
                 else {
                     "action": "mark_published",
+                    "channel_id": channel_id,
                     "episode_id": episode["id"],
                     "publish_status": final_status,
                     "qa_report": {**qa_report, **({"remediation": remediation_log} if remediation_log else {})},
