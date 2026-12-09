@@ -2711,14 +2711,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
-                "eyebrow_ar": str(s.get("eyebrow_ar") or ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "")),
+                "eyebrow_ar": str(s["eyebrow_ar"]) if "eyebrow_ar" in s else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ""),
                 "headline_ar": str(s.get("on_screen_title_ar") or line[:56]),
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
                 "citation_ar": str(s.get("citation_ar") or ""),
-                "cta_ar": str(s.get("cta_ar") or ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else "")),
+                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else ""),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "graphic_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "highlight_keywords_ar": s.get("highlight_keywords_ar") or ep_highlight_keywords,
+                "highlight_mode": s.get("highlight_mode") or sc.get("highlight_mode"),
+                "show_progress_bar": s.get("show_progress_bar", sc.get("show_progress_bar", True)),
                 "scene_index": idx,
                 "scenes_total": len(raw_scenes),
                 "is_opening_hook": idx == 0,
@@ -2736,9 +2738,10 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         # Decide this scene's visual source 100% freely from the employees' autonomous script JSON!
         explicit_src = str(s.get("visual_source") or "").strip().lower()
         want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (not explicit_src and ep_engine == "flux_ai_scenic")
+        prefer_archive_cc = explicit_src in ("archive_clip", "trending_cc_clip", "public_domain_clip", "religious_clip")
         if want_flux_scenic:
             want_stock = False
-        elif explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
+        elif prefer_archive_cc or explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
             want_stock = True
         elif explicit_src in ("motion_board", "motion", "graphics"):
             want_stock = False
@@ -2812,6 +2815,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     pexels_key=pexels_key,
                     pixabay_key=pixabay_key,
                     used_asset_ids=used_stock_ids,
+                    prefer_archive_cc=prefer_archive_cc,
                 )
                 # Pick a fresh clip from top ranked candidates using episode seed so consecutive episodes NEVER pick the exact same Pixabay clip #1!
                 fresh_pool = [c for c in (all_clips or []) if c.asset_id not in used_stock_ids][:4]

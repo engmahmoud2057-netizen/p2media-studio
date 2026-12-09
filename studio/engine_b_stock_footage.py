@@ -36,7 +36,12 @@ ALLOWED_MEDIA_HOSTS = frozenset({
     "commons.wikimedia.org",
     "upload.wikimedia.org",
     "thumb.wikimedia.org",
+    "archive.org",
 })
+
+ALLOWED_MEDIA_HOST_SUFFIXES = (
+    ".archive.org",
+)
 
 FORBIDDEN_SOCIAL_HOSTS = frozenset({
     "tiktok.com",
@@ -65,7 +70,7 @@ def assert_licensed_media_url(raw_url: str) -> str:
     host = (parsed.hostname or "").lower()
     if host in FORBIDDEN_SOCIAL_HOSTS or any(host.endswith(f".{h}") for h in FORBIDDEN_SOCIAL_HOSTS):
         raise ValueError(f"UNAUTHORIZED_SOCIAL_MEDIA_BLOCKED: downloading from '{host}' is strictly forbidden")
-    if host not in ALLOWED_MEDIA_HOSTS:
+    if host not in ALLOWED_MEDIA_HOSTS and not any(host.endswith(sfx) for sfx in ALLOWED_MEDIA_HOST_SUFFIXES):
         raise ValueError(f"UNLICENSED_MEDIA_BLOCKED: host '{host}' is not an approved licensed stock media domain")
     return parsed.geturl()
 
@@ -308,6 +313,78 @@ def verify_frame_with_gemini_vision(image_bytes: bytes, narration_ar: str, api_k
         return True, f"vision_nonfatal_skip:{type(exc).__name__}"
 
 
+def _http_get_json(url: str, timeout: int = 12) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "P2MediaStudio/5.0 (https://p2media-studio.pages.dev; licensed-stock)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def search_archive_org_videos(query: str, limit: int = 4) -> list[LicensedMediaCandidate]:
+    """Searches Internet Archive (archive.org) for authentic Creative Commons / Public Domain video clips
+    (e.g. Haramain, mosque, Islamic heritage, nature, documentary, historical shorts) — $0, no API key, YPP-safe."""
+    clean_q = re.sub(r"[^\w\s\u0600-\u06FF-]", " ", str(query or "")).strip()
+    if not clean_q:
+        return []
+    adv_q = f'({clean_q}) AND mediatype:(movies) AND (licenseurl:*creativecommons* OR licenseurl:*publicdomain*)'
+    params = urllib.parse.urlencode({
+        "q": adv_q,
+        "fl[]": ["identifier", "title", "creator", "licenseurl"],
+        "sort[]": "downloads desc",
+        "rows": str(max(2, min(8, limit * 2))),
+        "output": "json",
+    }, doseq=True)
+    url = f"https://archive.org/advancedsearch.php?{params}"
+    data = _http_get_json(url, timeout=14)
+    docs = ((data.get("response") or {}).get("docs") or [])
+    out: list[LicensedMediaCandidate] = []
+    for doc in docs:
+        if len(out) >= limit:
+            break
+        ident = str(doc.get("identifier") or "").strip()
+        lic_url = str(doc.get("licenseurl") or "").strip()
+        if not ident or not re.search(r"creativecommons|publicdomain", lic_url, re.I):
+            continue
+        try:
+            meta = _http_get_json(f"https://archive.org/metadata/{urllib.parse.quote(ident)}/files", timeout=10)
+            files = meta.get("result") if isinstance(meta.get("result"), list) else []
+            mp4s = [
+                f for f in files
+                if str(f.get("name") or "").lower().endswith(".mp4")
+                and 50_000 <= int(f.get("size") or 0) <= 45_000_000
+            ]
+            if not mp4s:
+                continue
+            mp4s.sort(key=lambda f: int(f.get("size") or 0))
+            chosen = mp4s[0]
+            fname = str(chosen.get("name") or "")
+            dl_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(fname)}"
+            lic_name = "Public Domain" if "publicdomain" in lic_url.lower() else "Creative Commons (Archive.org)"
+            creator = doc.get("creator")
+            if isinstance(creator, list):
+                creator = ", ".join(str(x) for x in creator[:2])
+            out.append(LicensedMediaCandidate(
+                provider="internet_archive_cc",
+                media_type="video",
+                asset_id=f"ia_{ident[:36]}",
+                title=str(doc.get("title") or ident)[:120],
+                source_url=f"https://archive.org/details/{urllib.parse.quote(ident)}",
+                download_url=assert_licensed_media_url(dl_url),
+                license_name=lic_name,
+                license_url=lic_url,
+                creator_attribution=str(creator or "Internet Archive Contributor")[:120],
+                width=int(chosen.get("width") or 1280),
+                height=int(chosen.get("height") or 720),
+                duration_sec=float(chosen.get("length") or 12.0),
+                query_used=query,
+            ))
+        except Exception:
+            continue
+    return out
+
+
 def select_best_licensed_clip(
     narration_ar: str,
     topic_hint_en: str = "",
@@ -315,12 +392,18 @@ def select_best_licensed_clip(
     pexels_key: str = "",
     pixabay_key: str = "",
     used_asset_ids: set[str] | None = None,
+    prefer_archive_cc: bool = False,
 ) -> tuple[LicensedMediaCandidate | None, list[LicensedMediaCandidate]]:
-    """Queries Pexels, Pixabay, and Wikimedia Commons, ranks candidates, and avoids duplicate reuse."""
+    """Queries Pexels, Pixabay, Internet Archive (CC/PD), and Wikimedia Commons, ranks candidates, and avoids duplicate reuse."""
     used = used_asset_ids or set()
     queries = generate_segment_search_queries(narration_ar, topic_hint_en)
     candidates: list[LicensedMediaCandidate] = []
     for q in queries:
+        if prefer_archive_cc:
+            try:
+                candidates.extend(search_archive_org_videos(q, limit=3))
+            except Exception:
+                pass
         if pexels_key:
             try:
                 candidates.extend(search_pexels_videos(q, pexels_key, per_page=4))
@@ -329,6 +412,11 @@ def select_best_licensed_clip(
         if pixabay_key:
             try:
                 candidates.extend(search_pixabay_videos(q, pixabay_key, per_page=4))
+            except Exception:
+                pass
+        if not prefer_archive_cc and len(candidates) < 2:
+            try:
+                candidates.extend(search_archive_org_videos(q, limit=2))
             except Exception:
                 pass
         if len(candidates) < 3:

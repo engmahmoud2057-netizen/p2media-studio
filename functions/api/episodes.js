@@ -774,11 +774,12 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
 مبدأ الحرية الكاملة بعقلية الانتشار الفيروسي وأعلى Modern Graphic Design:
 1) لكم **حرية إبداعية مطلقة 100%** بدون أي قوالب مكررة — وكل قرار تصميم وإخراج لازم يُختار بعقل **خبير انتشار فيروسي (Viral Growth Expert)** عشان يوقف الإبهام في 0.3 ثانية، يرفع الإكمال، ويشجع المشاركة والاشتراك:
    • عدد المشاهد: حر من **3 إلى 6 مشاهد** حسب إيقاع القصة والـ Retention Loop.
-   • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`):
+   • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`) — صفر تقييد ولا Hardcoding:
+     - \`"archive_clip"\` + استعلام بحثي في \`stock_query_en\`: دمج مقطع فيديو ديني/تراثي/وثائقي/حرمين/واقعي حقيقي مرخّص (Creative Commons / Public Domain من Internet Archive أو Wikimedia) يُؤكّد المعنى بدمج تحويلي أصيل مع تعليقكم المصري وتايبوجرافي حديث (آمن 100% لسياسات الربح YPP وصفر Copyright Strikes!)
      - \`"stock_footage"\` + أي وصف إنجليزي سينمائي حر في \`stock_query_en\` (من Pixabay/Pexels/Wikimedia)
      - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حديث حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX بدون ذوات أرواح لو القناة تمنعها)
      - \`"motion_board"\` + أي نمط موشن (\`islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics\`)
-   • نظام التصميم العصري لكل حلقة/مشهد (\`graphic_style\`): اختاروا بحرية بين \`editorial_luxury\` (مجلة فاخرة بدون صناديق)، \`kinetic_spotlight\` (كلمات بارزة تخطف العين في الفيد)، \`modern_bento_glass\` (زجاج عصري أنيق)، أو \`split_cinematic\` (تكوين سينمائي مقسّم).
+   • **معيار الجودة والحرية التصميمية (صفر قوالب ثابتة):** الأنماط المتاحة (\`editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic\`) مجرد أدوات انطلاق؛ تقدروا تخصّصوا بحرية \`highlight_mode\` (\`glow | pill | underline | none\`), \`show_progress_bar\` (\`true | false\`), \`cta_ar\` (عبارة مبتكرة منكم أو \`""\` لمشهد سينمائي صافي), \`eyebrow_ar\`, \`card_opacity\`, وأي ألوان \`bg_hex\` و\`accent_hex\` بأعلى معيار خبراء جودة!
    • **تصميم الـ Viral Thumbnail (مسؤولية يارا AGT-05 + آدم AGT-08):** اختاروا \`thumbnail_style\` (\`curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow\`) + \`thumbnail_hook_ar\` قصير جداً وقاتل للفضول (**3 إلى 6 كلمات فقط** مش عنوان طويل!) + \`highlight_keywords_ar\` (أقوى كلمتين يضويان بلون متباين في الغلاف وأول مشهد!).
 2) اكتبوا بأسلوب مصري طبيعي صادق يلمس المشاهد من أول ثانيتين (فجوة فضول أو وجع إنساني حقيقي + تحوّل مريح)، وينتهي بدعوة دافئة وهادئة للتفاعل والاشتراك في القناة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}.
 ${shariaRules}

@@ -545,9 +545,14 @@ def render_transparent_arabic_overlay_png(
     scenes_total = int(scene.get("scenes_total") or 3)
 
     # Highlight keywords only on non-Quran headlines (NEVER alter/fragment Uthmani Quran script!)
-    pop_mode = "pill" if layout_style == "kinetic_spotlight" else ("underline" if layout_style == "split_cinematic" else "glow")
-    headline_html = html.escape(raw_headline) if is_quran else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
-    progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if scenes_total >= 2 else ""
+    explicit_pop = str(scene.get("highlight_mode") or "").strip().lower()
+    if explicit_pop in ("glow", "pill", "underline", "none"):
+        pop_mode = explicit_pop
+    else:
+        pop_mode = "pill" if layout_style == "kinetic_spotlight" else ("underline" if layout_style == "split_cinematic" else "glow")
+    headline_html = html.escape(raw_headline) if (is_quran or pop_mode == "none") else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
+    show_bar = scene.get("show_progress_bar", True)
+    progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if (show_bar and scenes_total >= 2) else ""
 
     # Micro architectural grain & subtle radial ambient depth (modern agency polish, zero visual noise)
     ambient_glow = (
