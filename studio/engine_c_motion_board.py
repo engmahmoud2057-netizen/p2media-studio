@@ -111,6 +111,8 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "headline_ar": str(sc.get("headline_ar") or "").strip()[:260],
             "body_ar": str(sc.get("body_ar") or "").strip()[:360],
             "citation_ar": str(sc.get("citation_ar") or "").strip()[:140],
+            "cta_ar": str(sc.get("cta_ar") or "").strip()[:120],
+            "is_quran_recitation": bool(sc.get("is_quran_recitation")),
             "transition": str(sc.get("transition") or "fade_glow").strip()[:32],
             "accent_hex": str(sc.get("accent_hex") or "#a78bfa") if re.match(r"^#[0-9a-fA-F]{6}$", str(sc.get("accent_hex") or "")) else "#a78bfa",
             "bg_hex": str(sc.get("bg_hex") or "#090a14") if re.match(r"^#[0-9a-fA-F]{6}$", str(sc.get("bg_hex") or "")) else "#090a14",
@@ -131,19 +133,39 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _svg_islamic_pattern(accent: str, progress: float) -> str:
-    """Pure procedural 8-fold Islamic star geometry (Khatam) — ZERO living-creature illustrations."""
-    rot = round(progress * 18.0, 2)
-    pulse = round(0.88 + 0.12 * math.sin(progress * math.pi), 3)
+    """Pure procedural 8-fold Islamic star geometry (Khatam) + animated golden light motes — ZERO living-creature illustrations."""
+    rot = round(progress * 22.0, 2)
+    rot_rev = round(-progress * 14.0, 2)
+    pulse = round(0.90 + 0.10 * math.sin(progress * math.pi), 3)
+    mote1_y = round(240 - progress * 90, 1)
+    mote2_y = round(920 - progress * 110, 1)
+    mote3_y = round(680 - progress * 75, 1)
     return f"""
-    <svg viewBox="0 0 600 600" width="560" height="560" style="position:absolute;top:150px;left:50%;transform:translateX(-50%) rotate({rot}deg) scale({pulse});opacity:0.26;">
-      <g fill="none" stroke="{accent}" stroke-width="2.2">
-        <circle cx="300" cy="300" r="245" stroke-dasharray="10 8"/>
-        <circle cx="300" cy="300" r="190"/>
-        <rect x="145" y="145" width="310" height="310" rx="6"/>
-        <rect x="145" y="145" width="310" height="310" rx="6" transform="rotate(45 300 300)"/>
-        <polygon points="300,75 352,215 495,215 380,302 424,445 300,358 176,445 220,302 105,215 248,215" opacity="0.72"/>
-        <circle cx="300" cy="300" r="76" stroke-width="3"/>
+    <svg viewBox="0 0 720 1280" width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:1;">
+      <defs>
+        <radialGradient id="gGlow" cx="50%" cy="32%" r="55%">
+          <stop offset="0%" stop-color="{accent}" stop-opacity="0.24"/>
+          <stop offset="55%" stop-color="{accent}" stop-opacity="0.06"/>
+          <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="720" height="1280" fill="url(#gGlow)"/>
+      <g transform="translate(360 420) rotate({rot}) scale({pulse})" fill="none" stroke="{accent}" stroke-width="1.8" opacity="0.28">
+        <circle cx="0" cy="0" r="275" stroke-dasharray="10 8"/>
+        <circle cx="0" cy="0" r="215"/>
+        <rect x="-152" y="-152" width="304" height="304" rx="8"/>
+        <rect x="-152" y="-152" width="304" height="304" rx="8" transform="rotate(45)"/>
+        <polygon points="0,-240 56,-88 216,-88 88,8 136,160 0,68 -136,160 -88,8 -216,-88 -56,-88" opacity="0.72"/>
       </g>
+      <g transform="translate(360 420) rotate({rot_rev})" fill="none" stroke="{accent}" stroke-width="1.2" opacity="0.16">
+        <circle cx="0" cy="0" r="320" stroke-dasharray="4 10"/>
+      </g>
+      <circle cx="130" cy="{mote1_y}" r="4.5" fill="{accent}" opacity="0.45"/>
+      <circle cx="595" cy="{mote2_y}" r="5.5" fill="{accent}" opacity="0.38"/>
+      <circle cx="210" cy="{mote3_y}" r="3.5" fill="#ffffff" opacity="0.32"/>
+      <circle cx="520" cy="{round(310 - progress * 65, 1)}" r="3.2" fill="#ffffff" opacity="0.28"/>
+      <!-- Ornamental Corner Frame -->
+      <path d="M 44 120 L 44 54 L 110 54 M 676 120 L 676 54 L 610 54 M 44 1160 L 44 1226 L 110 1226 M 676 1160 L 676 1226 L 610 1226" fill="none" stroke="{accent}" stroke-width="2.4" opacity="0.45"/>
     </svg>"""
 
 
@@ -165,22 +187,30 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     eyebrow = html.escape(scene["eyebrow_ar"])
     headline = html.escape(scene["headline_ar"])
     body = html.escape(scene["body_ar"])
-    citation = html.escape(scene["citation_ar"])
+    # Clean Uthmani small high sukun/marks ONLY in non-Quran citation badge so Surah names like "سورة الرعد" join cleanly on all Linux fonts!
+    raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(scene["citation_ar"] or "")).strip()
+    citation = html.escape(raw_cit)
+    cta = html.escape(str(scene.get("cta_ar") or ""))
+    is_quran = bool(scene.get("is_quran_recitation"))
     dir_attr = "rtl" if rtl else "ltr"
 
     # Smooth audio-synchronized fade-in / fade-out envelope
     ease_in = min(1.0, progress / 0.16) if progress < 0.16 else 1.0
     ease_out = min(1.0, (1.0 - progress) / 0.12) if progress > 0.88 else 1.0
     alpha = round(max(0.0, min(1.0, ease_in * ease_out)), 3)
-    slide_y = round((1.0 - ease_in) * 34.0, 1)
+    slide_y = round((1.0 - ease_in) * 28.0, 1)
 
-    # Kinetic word-by-word reveal for headline
-    words = [w for w in headline.split(" ") if w]
-    reveal_n = max(1, int(math.ceil(len(words) * min(1.0, progress * 1.65 + 0.18)))) if words else 0
-    kinetic_headline = " ".join(
-        f'<span style="opacity:{1.0 if i < reveal_n else 0.18};color:{"#ffffff" if i < reveal_n else "#94a3b8"};">{w}</span>'
-        for i, w in enumerate(words)
-    )
+    # Smooth full-text opacity glow for Arabic (NEVER split Quranic Uthmani words across inline spans with different colors if it risks kerning issues;
+    # keep clean word reveal only on non-Quran headlines!)
+    if is_quran or mode == "whiteboard_animation":
+        kinetic_headline = headline
+    else:
+        words = [w for w in headline.split(" ") if w]
+        reveal_n = max(1, int(math.ceil(len(words) * min(1.0, progress * 1.55 + 0.22)))) if words else 0
+        kinetic_headline = " ".join(
+            f'<span style="opacity:{1.0 if i < reveal_n else 0.28};color:{"#ffffff" if i < reveal_n else "#94a3b8"};">{w}</span>'
+            for i, w in enumerate(words)
+        )
 
     extra_block = ""
     if mode == "islamic_geometric_patterns":
@@ -232,35 +262,40 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     surface_bg = "#f8fafc" if mode == "whiteboard_animation" else bg
     text_color = "#0f172a" if mode == "whiteboard_animation" else "#f8fafc"
-    card_bg = "rgba(255,255,255,0.92)" if mode == "whiteboard_animation" else "rgba(18,18,32,0.74)"
+    card_bg = "rgba(255,255,255,0.92)" if mode == "whiteboard_animation" else "rgba(7,18,26,0.68)"
+    ambient_bg = _svg_islamic_pattern(accent, progress) if mode != "whiteboard_animation" else ""
+    glow_shift = round(14 + progress * 10, 1)
 
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8"/>
 <style>
-  * {{ box-sizing:border-box; margin:0; padding:0; }}
+  * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
-    background: radial-gradient(circle at 50% 15%, rgba(139,92,246,0.26), {surface_bg} 62%);
+    background: radial-gradient(circle at 50% {glow_shift}%, rgba(230,194,122,0.22), {surface_bg} 64%);
     color:{text_color};
-    font-family: "Geeza Pro", "Arial", "Helvetica Neue", system-ui, sans-serif;
+    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", "Arial", sans-serif;
+    font-feature-settings: "liga" 1, "calt" 1;
   }}
 </style>
 </head>
 <body>
   {bg_img_layer}
-  {extra_block if mode == "islamic_geometric_patterns" else ""}
-  <div style="position:relative;z-index:2;height:100%;padding:150px 76px 260px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:28px;opacity:{alpha};transform:translateY({slide_y}px);">
-    {f'<div style="padding:12px 28px;border-radius:999px;background:rgba(139,92,246,0.22);border:1.5px solid {accent};color:{accent};font-size:30px;font-weight:800;letter-spacing:0.01em;">{eyebrow}</div>' if eyebrow else ''}
-    <div style="width:100%;padding:48px 44px;border-radius:36px;background:{card_bg};border:1.5px solid rgba(255,255,255,0.12);box-shadow:0 24px 64px rgba(0,0,0,0.48);text-align:center;">
-      <div style="font-size:58px;font-weight:900;line-height:1.55;margin-bottom:22px;">{kinetic_headline if mode != "whiteboard_animation" else headline}</div>
-      {f'<div style="font-size:34px;line-height:1.65;color:{"#334155" if mode == "whiteboard_animation" else "#cbd5e1"};font-weight:600;">{body}</div>' if body else ''}
+  {ambient_bg}
+  <div style="position:relative;z-index:2;height:100%;padding:125px 62px 175px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:24px;opacity:{alpha};transform:translateY({slide_y}px);">
+    {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(7,20,26,0.62);border:1.5px solid {accent};color:{accent};font-size:28px;font-weight:700;">{eyebrow}</div>' if eyebrow else ''}
+    <div style="width:100%;padding:44px 40px;border-radius:32px;background:{card_bg};border:1.6px solid rgba(230,194,122,0.34);box-shadow:0 28px 72px rgba(0,0,0,0.55);text-align:center;">
+      <div style="font-size:{50 if is_quran else 48}px;font-weight:700;line-height:1.65;margin-bottom:{18 if body else 6}px;text-shadow:0 4px 18px rgba(0,0,0,0.55);">{kinetic_headline}</div>
+      {f'<div style="width:96px;height:3px;border-radius:99px;background:{accent};margin:14px auto 18px;opacity:0.85;"></div>' if body else ''}
+      {f'<div style="font-size:31px;line-height:1.7;color:{"#334155" if mode == "whiteboard_animation" else "#e2e8f0"};font-weight:500;">{body}</div>' if body else ''}
       {extra_block if mode != "islamic_geometric_patterns" else ""}
     </div>
-    {f'<div style="font-size:28px;font-weight:700;color:{accent};background:rgba(10,10,20,0.65);padding:12px 26px;border-radius:999px;border:1px solid rgba(255,255,255,0.12);">{citation}</div>' if citation else ''}
+    {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid rgba(230,194,122,0.45);">{citation}</div>' if citation else ''}
+    {f'<div style="margin-top:8px;font-size:24px;font-weight:700;color:#ffffff;text-align:center;line-height:1.5;background:linear-gradient(90deg,rgba(230,194,122,0.28),rgba(16,185,129,0.28));padding:13px 28px;border-radius:999px;border:1.5px solid {accent};box-shadow:0 10px 28px rgba(0,0,0,0.4);">{cta}</div>' if cta else ''}
   </div>
-  <div style="position:absolute;bottom:76px;inset-inline:76px;height:8px;border-radius:99px;background:rgba(255,255,255,0.10);overflow:hidden;z-index:3;">
-    <div style="height:100%;width:{round(progress * 100, 1)}%;background:linear-gradient(90deg,{accent},#60a5fa);"></div>
+  <div style="position:absolute;bottom:68px;inset-inline:68px;height:6px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;z-index:3;">
+    <div style="height:100%;width:{round(progress * 100, 1)}%;background:linear-gradient(90deg,{accent},#34d399);"></div>
   </div>
 </body></html>"""
 
@@ -400,7 +435,9 @@ def render_transparent_arabic_overlay_png(
     eyebrow = html.escape(str(scene.get("eyebrow_ar") or "").strip()[:90])
     headline = html.escape(str(scene.get("headline_ar") or "").strip()[:260])
     body = html.escape(str(scene.get("body_ar") or "").strip()[:360])
-    citation = html.escape(str(scene.get("citation_ar") or "").strip()[:140])
+    raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(scene.get("citation_ar") or "")).strip()[:140]
+    citation = html.escape(raw_cit)
+    cta = html.escape(str(scene.get("cta_ar") or "").strip()[:120])
     dir_attr = "rtl" if rtl else "ltr"
     is_quran = bool(scene.get("is_quran_recitation"))
 
@@ -408,44 +445,51 @@ def render_transparent_arabic_overlay_png(
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8" />
 <style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden;
     background: transparent !important;
-    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", system-ui, sans-serif;
+    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-feature-settings: "liga" 1, "calt" 1;
     color: #F8FAFC;
   }}
   .scrim {{
     position: absolute; inset: 0;
-    background: linear-gradient(180deg, rgba(4,10,16,0.52) 0%, rgba(4,10,16,0.28) 38%, rgba(4,10,16,0.72) 78%, rgba(4,10,16,0.88) 100%);
+    background: linear-gradient(180deg, rgba(4,10,16,0.52) 0%, rgba(4,10,16,0.22) 38%, rgba(4,10,16,0.70) 78%, rgba(4,10,16,0.90) 100%);
   }}
   .wrap {{
     position: relative; z-index: 2; width: 100%; height: 100%;
     display: flex; flex-direction: column; justify-content: center; align-items: center;
-    padding: 120px 84px 210px; text-align: center;
+    padding: 120px 80px 190px; text-align: center; gap: 28px;
   }}
   .card {{
     width: 100%; padding: 48px 46px; border-radius: 36px;
-    background: rgba(7, 18, 26, 0.56);
-    border: 1.8px solid rgba(230, 194, 122, 0.42);
-    box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+    background: rgba(7, 18, 26, 0.58);
+    border: 1.8px solid rgba(230, 194, 122, 0.48);
+    box-shadow: 0 24px 64px rgba(0,0,0,0.48);
   }}
   .eyebrow {{
-    font-size: 32px; font-weight: 700; color: {accent}; margin-bottom: 22px; letter-spacing: 0.4px;
+    font-size: 34px; font-weight: 700; color: {accent}; margin-bottom: 20px;
   }}
   .headline {{
-    font-size: {62 if is_quran else 58}px; font-weight: 800; line-height: 1.52;
-    color: #FFFFFF; text-shadow: 0 4px 22px rgba(0,0,0,0.65);
+    font-size: {62 if is_quran else 58}px; font-weight: 700; line-height: 1.58;
+    color: #FFFFFF; text-shadow: 0 4px 22px rgba(0,0,0,0.68);
   }}
   .divider {{
-    width: 120px; height: 4px; border-radius: 99px; background: {accent}; margin: 28px auto;
+    width: 120px; height: 4px; border-radius: 99px; background: {accent}; margin: 26px auto;
   }}
   .body {{
     font-size: 40px; font-weight: 500; line-height: 1.65; color: #E2E8F0;
     text-shadow: 0 2px 14px rgba(0,0,0,0.6);
   }}
   .citation {{
-    margin-top: 26px; font-size: 30px; font-weight: 700; color: {accent};
+    margin-top: 24px; font-size: 32px; font-weight: 700; color: {accent};
+  }}
+  .cta {{
+    font-size: 34px; font-weight: 700; color: #FFFFFF;
+    background: linear-gradient(90deg, rgba(230,194,122,0.34), rgba(16,185,129,0.34));
+    border: 2px solid {accent}; border-radius: 999px; padding: 18px 38px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.52);
   }}
 </style>
 </head>
@@ -459,6 +503,7 @@ def render_transparent_arabic_overlay_png(
       {f'<div class="body">{body}</div>' if body else ''}
       {f'<div class="citation">{citation}</div>' if citation else ''}
     </div>
+    {f'<div class="cta">{cta}</div>' if cta else ''}
   </div>
 </body>
 </html>"""
@@ -473,3 +518,77 @@ def render_transparent_arabic_overlay_png(
         page.screenshot(path=str(output_png), type="png", omit_background=True)
         browser.close()
     return output_png
+
+
+def render_tamanina_viral_thumbnail_jpg(
+    *,
+    headline_ar: str,
+    citation_ar: str = "",
+    channel_name_ar: str = "مساحة طمأنينة 🌙",
+    accent_hex: str = "#E6C27A",
+    bg_hex: str = "#07141A",
+    bg_image_path: Path | None = None,
+    output_jpg: Path,
+    width: int = 1080,
+    height: int = 1920,
+) -> Path:
+    """Renders a high-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with crisp Amiri Arabic typography, golden frame & optional hero frame backdrop."""
+    import base64 as _b64
+    from playwright.sync_api import sync_playwright
+
+    accent = accent_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(accent_hex or "")) else "#E6C27A"
+    bg = bg_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(bg_hex or "")) else "#07141A"
+    h_esc = html.escape(str(headline_ar or "مساحة طمأنينة").strip()[:95])
+    raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(citation_ar or "")).strip()[:80]
+    c_esc = html.escape(raw_cit)
+    ch_esc = html.escape(str(channel_name_ar or "مساحة طمأنينة 🌙").strip()[:48])
+
+    bg_layer = ""
+    if bg_image_path and Path(bg_image_path).exists() and Path(bg_image_path).stat().st_size > 5000:
+        b64 = _b64.b64encode(Path(bg_image_path).read_bytes()).decode("ascii")
+        bg_layer = f"""
+        <div style="position:absolute;inset:0;overflow:hidden;">
+          <img src="data:image/jpeg;base64,{b64}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.42) contrast(1.14) saturate(1.1);transform:scale(1.06);"/>
+          <div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 34%, rgba(230,194,122,0.22), rgba(5,12,18,0.88) 72%);"></div>
+        </div>"""
+
+    html_doc = f"""<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
+  html, body {{
+    width: {width}px; height: {height}px; overflow: hidden; position: relative;
+    background: radial-gradient(circle at 50% 25%, rgba(230,194,122,0.32), {bg} 66%);
+    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-feature-settings: "liga" 1, "calt" 1;
+    color: #FFFFFF;
+  }}
+</style>
+</head>
+<body>
+  {bg_layer}
+  {_svg_islamic_pattern(accent, 0.35)}
+  <div style="position:relative;z-index:3;height:100%;padding:140px 72px 170px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+    <div style="padding:16px 42px;border-radius:999px;background:rgba(7,20,26,0.82);border:2.5px solid {accent};color:{accent};font-size:40px;font-weight:700;box-shadow:0 12px 34px rgba(0,0,0,0.45);">{ch_esc}</div>
+    <div style="width:100%;padding:64px 52px;border-radius:44px;background:rgba(6,16,24,0.72);border:2.5px solid rgba(230,194,122,0.58);box-shadow:0 30px 90px rgba(0,0,0,0.65);">
+      <div style="font-size:84px;font-weight:700;line-height:1.45;color:#FFFFFF;text-shadow:0 8px 28px rgba(0,0,0,0.85);">{h_esc}</div>
+      <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,{accent},#34d399);margin:36px auto 26px;"></div>
+      {f'<div style="font-size:42px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+    </div>
+    <div style="padding:20px 44px;border-radius:999px;background:linear-gradient(90deg,rgba(230,194,122,0.34),rgba(16,185,129,0.34));border:2px solid {accent};font-size:36px;font-weight:700;color:#FFFFFF;box-shadow:0 12px 36px rgba(0,0,0,0.5);">🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔</div>
+  </div>
+</body>
+</html>"""
+
+    output_jpg = Path(output_jpg)
+    output_jpg.parent.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        exe = resolve_chromium_executable()
+        launch_kwargs = {"headless": True, **({"executable_path": exe} if exe else {})}
+        browser = p.chromium.launch(**launch_kwargs)
+        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+        page.set_content(html_doc, wait_until="load")
+        page.screenshot(path=str(output_jpg), type="jpeg", quality=92)
+        browser.close()
+    return output_jpg

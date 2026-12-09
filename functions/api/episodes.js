@@ -696,14 +696,14 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
     const effReciter = String(mtgSlot?.reciter_edition || (slot === 'secondary' ? 'ar.husary' : 'ar.alafasy')).trim();
     const effMode = String(mtgSlot?.motion_mode || (slot === 'secondary' ? 'arabic_kinetic_typography' : 'islamic_geometric_patterns')).trim();
-    const effEngine = String(mtgSlot?.visual_engine || 'engine_c_motion_board').trim();
+    const effEngine = String(mtgSlot?.visual_engine || 'engine_d_hybrid').trim();
     const cairoSeasonT = getCairoSeasonContext(cairo.date);
 
     let tamEp = {
       title_ar: String(mtgSlot?.hook_ar || 'ليه قلبك دايماً قلقان من بكرة؟ 🌙').slice(0, 72),
       hook_ar: String(mtgSlot?.hook_ar || 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟'),
       description_ar: `خاطرة إيمانية هادئة بالعامية المصرية في ضوء القرآن الكريم.\n#مساحة_طمأنينة #القرآن_الكريم #طمأنينة #shorts`,
-      pinned_comment_ar: 'أي آية بتحس إنها بتطمن قلبك وقت الضيق؟ اكتبها في التعليقات لعل غيرك يرتاح بيها 🌙🤍',
+      pinned_comment_ar: 'صلِّ على النبي ﷺ في التعليقات 🤍 واكتبلي: أي آية بتطمن قلبك وقت الضيق؟ لعل غيرك يرتاح بيها 🌙',
       script: {
         production_engine: effEngine,
         motion_mode: effMode,
@@ -753,7 +753,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
             motion_mode: 'arabic_kinetic_typography',
             on_screen_title_ar: 'اسعَ وقلبك مطمئن',
             on_screen_subtitle_ar: 'السعي عليك.. والنتيجة على الله',
-            voiceover: 'السعي مطلوب منك، لكن النتيجة مش شايلها لوحدك.. أول ما تسيبها لربنا بجد، هتحس بطمأنينة عمرك ما حسيتها قبل كده.',
+            voiceover: 'السعي مطلوب منك، لكن النتيجة على الله.. صلِّ على النبي في التعليقات، واشترك في مساحة طمأنينة عشان يوصلك كل يوم وقفة تريح قلبك.',
           },
         ],
       },
@@ -769,7 +769,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
    - ولكل مشهد حرية اختيار \`visual_source\`: \`"stock_footage"\` أو \`"motion_board"\` + \`stock_query_en\` إنجليزي دقيق (مثلاً \`"calm ocean waves sunrise golden light"\` أو \`"mosque architecture twilight peaceful"\`) + \`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
 2) المشهد 1: سؤال إنساني دافئ بالمصري القاهري الهادئ (15-24 كلمة) يلمس القلب مباشرة بدون أي صراخ أو كوميديا.
 3) المشهد 2: آية قرآنية موثّقة حقيقية تخدم المعنى (ضع رقمها الصحيح فقط في \`surah_ayah_ref\` مثل \`"${effAyahRef}"\` و\`is_quran_recitation: true\` و\`voiceover: ""\` لأن الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن!).
-4) المشهد 3: تدبّر مصري دافئ وقصير وعملي (18-26 كلمة) يريح القلب بدون وعظ ثقيل أو فتاوى خلافية.
+4) المشهد 3: تدبّر مصري دافئ وقصير وعملي (20-30 كلمة) يريح القلب بدون وعظ ثقيل، وينتهي بدعوة دافئة هادئة للصلاة على النبي ﷺ في التعليقات والاشتراك في القناة.
 5) صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`)، وممنوع تنزيل فيديوهات من TikTok/Instagram/YouTube (فقط لقطات طبيعة مرخصة عبر Engine B أو موشن أصلي عبر Engine C).
 أرجع JSON صالح فقط:
 {

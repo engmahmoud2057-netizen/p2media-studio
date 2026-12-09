@@ -2496,6 +2496,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
+            render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
         )
         from studio.engine_b_stock_footage import (
@@ -2507,6 +2508,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
+            render_tamanina_viral_thumbnail_jpg,
             render_transparent_arabic_overlay_png,
         )
         from engine_b_stock_footage import (
@@ -2634,10 +2636,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
-                "eyebrow_ar": "مساحة طمأنينة",
+                "eyebrow_ar": "مساحة طمأنينة 🌙",
                 "headline_ar": str(s.get("on_screen_title_ar") or line[:56]),
                 "body_ar": str(s.get("on_screen_subtitle_ar") or line),
                 "citation_ar": "",
+                "cta_ar": "🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if idx == len(raw_scenes) - 1 else "",
                 "bg_hex": bg_hex,
                 "accent_hex": accent_hex,
                 "is_quran_recitation": False,
@@ -2771,8 +2774,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         ])
     total_dur = round(probe_duration(out_mp4), 2)
 
+    raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
+    run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
-    run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.4))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(thumb_jpg)])
+    viral_headline = str(episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip()
+    try:
+        render_tamanina_viral_thumbnail_jpg(
+            headline_ar=viral_headline,
+            citation_ar=str(verified_ayah.get("citation") or ""),
+            channel_name_ar="مساحة طمأنينة 🌙",
+            accent_hex=accent_hex,
+            bg_hex=bg_hex,
+            bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
+            output_jpg=thumb_jpg,
+        )
+    except Exception as thumb_err:
+        print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")
+        shutil.copy2(raw_frame_jpg, thumb_jpg)
 
     used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") for e in scene_engines_used)
     used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
@@ -2799,6 +2817,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "verified_quran_citation": verified_ayah.get("citation"),
         "reciter_edition": reciter,
         "motion_mode": default_mode,
+        "viral_thumbnail": {
+            "cover_9x16_path": str(thumb_jpg),
+            "thumb_16x9_path": str(thumb_jpg),
+            "headline_ar": viral_headline,
+            "hero_scene_index": 0,
+        },
     }
     return out_mp4, thumb_jpg, total_dur, [], render_meta, qa_report
 
