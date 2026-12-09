@@ -24,6 +24,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -292,6 +293,20 @@ _EXHAUSTED_TTS_MODELS: set[str] = set()
 def build_acting_performance(tts_text: str, clean_text: str, character_ar: str) -> tuple[str, str]:
     """AGT-06 (فارس): Builds dynamic per-line theatrical Cairo voice-acting direction + official Gemini 3.8 inline tags
     (<gasp>, <sigh>, <laugh>, <short pause>) so the voice ACTS dramatically instead of reading flatly!"""
+    if character_ar == "الراوي الهادئ":
+        tagged = tts_text
+        if "<short pause>" not in tagged:
+            if "…" in tagged:
+                tagged = tagged.replace("…", " <short pause> ", 1)
+            elif ".." in tagged:
+                tagged = tagged.replace("..", " <short pause> ", 1)
+        tagged = re.sub(r"\s+", " ", tagged).strip()
+        calm_style = (
+            "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
+            "gentle measured pacing, peaceful reassuring tone, intimate human warmth, zero comedy, zero shouting"
+        )
+        return tagged, calm_style
+
     base_style = CHARACTER_TTS_STYLES.get(
         character_ar,
         "theatrical Cairo Egyptian sitcom voice acting, lively expressive comedic conversational delivery",

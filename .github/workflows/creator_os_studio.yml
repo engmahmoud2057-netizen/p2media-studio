@@ -157,7 +157,7 @@ jobs:
           VOICETUT_STEPS: '16'
           VOICETUT_BACKEND: cpu
           ENABLE_LIVE_PUBLISHING: ${{ vars.ENABLE_LIVE_PUBLISHING || 'false' }}
-          PUBLISH_YOUTUBE: ${{ (github.event.inputs.publish_youtube == 'true' || vars.ENABLE_LIVE_PUBLISHING == 'true') && 'true' || 'false' }}
+          PUBLISH_YOUTUBE: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_youtube == 'true') || (github.event_name != 'workflow_dispatch' && vars.ENABLE_LIVE_PUBLISHING == 'true') }}
         run: PYTHONPATH=. python studio/render_episode.py
 
       - name: Upload Rendered MP4, Viral Thumbnails & Manifest Artifact
