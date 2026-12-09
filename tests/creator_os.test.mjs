@@ -723,3 +723,29 @@ test('Audit #14 & #15: Immutable quality gates forbid agent weakening and YPP sc
   assert.ok(ypp.disclaimer_ar.includes('لا يضمن'));
   assert.equal(ypp.content_audience_classification, 'GENERAL_ADULT_COMEDY_NOT_MADE_FOR_KIDS');
 });
+
+test('Multi-Channel Analytics Isolation: resolveYouTubeOAuthCredentials isolates tamanina_space from Zozo token', async () => {
+  const { resolveYouTubeOAuthCredentials } = await import('../functions/_creator-core.js');
+  const envOnlyZozo = {
+    YOUTUBE_CLIENT_ID: 'zozo_cid',
+    YOUTUBE_CLIENT_SECRET: 'zozo_csec',
+    YOUTUBE_REFRESH_TOKEN: 'zozo_rtok',
+  };
+  const tamMissing = resolveYouTubeOAuthCredentials(envOnlyZozo, 'tamanina_space');
+  assert.equal(tamMissing.refreshToken, '');
+  assert.equal(tamMissing.expectedYtChannelId, 'UCoB5AoiEPpWCSI0IWZ9b3IA');
+
+  const envBoth = {
+    ...envOnlyZozo,
+    TAMANINA_YOUTUBE_CLIENT_ID: 'tam_cid',
+    TAMANINA_YOUTUBE_CLIENT_SECRET: 'tam_csec',
+    TAMANINA_YOUTUBE_REFRESH_TOKEN: 'tam_rtok',
+  };
+  const tamOk = resolveYouTubeOAuthCredentials(envBoth, 'tamanina_space');
+  assert.equal(tamOk.clientId, 'tam_cid');
+  assert.equal(tamOk.clientSecret, 'tam_csec');
+  assert.equal(tamOk.refreshToken, 'tam_rtok');
+  const zozoOk = resolveYouTubeOAuthCredentials(envBoth, 'zozo_crew');
+  assert.equal(zozoOk.clientId, 'zozo_cid');
+  assert.equal(zozoOk.refreshToken, 'zozo_rtok');
+});

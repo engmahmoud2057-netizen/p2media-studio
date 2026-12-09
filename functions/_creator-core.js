@@ -1434,3 +1434,31 @@ export function computeYppProgress(channel) {
     },
   };
 }
+
+export function resolveYouTubeOAuthCredentials(env, channelId = 'zozo_crew') {
+  const ch = String(channelId || 'zozo_crew').trim().toLowerCase();
+  if (ch === 'tamanina_space') {
+    // Strict channel isolation: NEVER fall back to Zozo's YOUTUBE_REFRESH_TOKEN!
+    return {
+      clientId: String(env?.TAMANINA_YOUTUBE_CLIENT_ID || env?.YOUTUBE_CLIENT_ID || '').trim(),
+      clientSecret: String(env?.TAMANINA_YOUTUBE_CLIENT_SECRET || env?.YOUTUBE_CLIENT_SECRET || '').trim(),
+      refreshToken: String(env?.TAMANINA_YOUTUBE_REFRESH_TOKEN || '').trim(),
+      expectedYtChannelId: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
+    };
+  }
+  if (ch === 'zozo_crew') {
+    return {
+      clientId: String(env?.YOUTUBE_CLIENT_ID || '').trim(),
+      clientSecret: String(env?.YOUTUBE_CLIENT_SECRET || '').trim(),
+      refreshToken: String(env?.YOUTUBE_REFRESH_TOKEN || '').trim(),
+      expectedYtChannelId: 'UCVoin1SjeWKxNMf4RGuq7PA',
+    };
+  }
+  const prefix = ch.replace(/[^a-z0-9]+/g, '_').toUpperCase();
+  return {
+    clientId: String(env?.[`${prefix}_YOUTUBE_CLIENT_ID`] || env?.YOUTUBE_CLIENT_ID || '').trim(),
+    clientSecret: String(env?.[`${prefix}_YOUTUBE_CLIENT_SECRET`] || env?.YOUTUBE_CLIENT_SECRET || '').trim(),
+    refreshToken: String(env?.[`${prefix}_YOUTUBE_REFRESH_TOKEN`] || '').trim(),
+    expectedYtChannelId: '',
+  };
+}

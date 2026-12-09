@@ -7,6 +7,7 @@ import {
   isAuthorizedRequest,
   jsonResponse,
   recordAgentMemory,
+  resolveYouTubeOAuthCredentials,
   uid,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
 } from '../_creator-core.js';
@@ -22,11 +23,9 @@ function hydrateChannel(row) {
 
 export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') {
   const db = env?.DB;
-  const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
-  const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
-  const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+  const { clientId: cid, clientSecret: csec, refreshToken: rtok, expectedYtChannelId } = resolveYouTubeOAuthCredentials(env, channelId);
   if (!db || !cid || !csec || !rtok) {
-    return { ok: false, synced: false, reason: 'youtube_oauth_not_configured' };
+    return { ok: false, synced: false, reason: `youtube_oauth_not_configured_${channelId}` };
   }
   try {
     const tokResp = await fetch('https://oauth2.googleapis.com/token', {
@@ -63,6 +62,19 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     const liveTotalViews = Number(item.statistics.viewCount || 0);
     const liveVideoCount = Number(item.statistics.videoCount || 0);
     const ytChannelId = String(item.id || '');
+    if (expectedYtChannelId && ytChannelId && ytChannelId.length >= 20 && ytChannelId !== expectedYtChannelId) {
+      return {
+        ok: false,
+        synced: false,
+        reason: `wrong_youtube_channel_token_mismatch:expected=${expectedYtChannelId}:actual=${ytChannelId}`,
+      };
+    }
+    const liveCustomHandle = String(item?.snippet?.customUrl || '').trim();
+    if (liveCustomHandle && liveCustomHandle.startsWith('@')) {
+      try {
+        await db.prepare(`UPDATE creator_channels SET handle = ? WHERE id = ?`).bind(liveCustomHandle, channelId).run();
+      } catch (_) {}
+    }
     const cairo = cairoNow();
     const now = cairo.iso;
 
@@ -556,10 +568,9 @@ export async function onRequest({ request, env }) {
 
   // Audit #9: Empirical live probe of YouTube Reporting API for video_thumbnail_impressions & video_thumbnail_impressions_ctr
   if (body.action === 'probe_reporting_api') {
-    const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
-    const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
-    const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
-    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: 'youtube_oauth_not_configured' });
+    const probeCh = String(body.channel_id || 'zozo_crew').trim();
+    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env, probeCh);
+    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: `youtube_oauth_not_configured_${probeCh}` });
     const tokResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -623,10 +634,9 @@ export async function onRequest({ request, env }) {
   if (body.action === 'test_shorts_thumbnail_set') {
     const videoId = String(body.video_id || '').trim();
     if (!videoId) return jsonResponse(400, { ok: false, reason: 'video_id required' });
-    const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
-    const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
-    const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
-    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: 'youtube_oauth_not_configured' });
+    const thumbCh = String(body.channel_id || 'zozo_crew').trim();
+    const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env, thumbCh);
+    if (!cid || !csec || !rtok) return jsonResponse(503, { ok: false, reason: `youtube_oauth_not_configured_${thumbCh}` });
     const tokResp = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
