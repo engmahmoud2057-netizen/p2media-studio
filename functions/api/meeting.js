@@ -128,7 +128,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     ? liveSync.top_countries.slice(0, 5).map((g) => `${g.country} ${g.share_pct}%`).join('، ')
     : 'غير متاح حالياً من API';
   const liveTopVideosStr = (liveSync?.top_videos || []).length
-    ? liveSync.top_videos.slice(0, 4).map((v) => `«${v.title}» (${v.views} مشاهدة، احتفاظ ${v.avg_pct_viewed}%، ${v.likes} لايك)`).join(' | ')
+    ? liveSync.top_videos.slice(0, 5).map((v) => `«${v.title}» (${v.views} مشاهدة، احتفاظ ${v.avg_pct_viewed}%، +${v.subs_gained || 0} مشترك، ${v.likes} لايك)`).join(' | ')
     : 'غير متاح حالياً من API';
   const liveCommentsStr = (liveSync?.recent_comments || []).length
     ? liveSync.recent_comments.slice(0, 4).map((c) => `«${c.text.slice(0, 60)}» (${c.author})`).join(' | ')
@@ -352,20 +352,26 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   2) **تلاوة القرآن بصوت قارئ بشري معتمد فقط** (\`reciter_edition\`: \`"ar.alafasy"\` أو \`"ar.husary"\` أو \`"ar.minshawi"\`) — ممنوع TTS للقرآن نهائياً!
   3) **صفر موسيقى وصفر رسوم ذوات أرواح**، وممنوع الخوض في الفتاوى الخلافية.
   4) اختاروا لكل حلقة بحرية تامة \`visual_engine\` (\`"engine_b_stock_footage"\` لفيديوهات طبيعة/مساجد/بحر/سماء مرخّصة مع تايبوجرافي عربي، أو \`"engine_c_motion_board"\` للموشن جرافيك والتايبوجرافي، أو \`"engine_d_hybrid"\` للدمج الحر بين الاتنين على مستوى المشهد) و\`motion_mode\` (\`"islamic_geometric_patterns" | "arabic_kinetic_typography" | "infographics" | "timelines" | "animated_diagrams" | "whiteboard" | "cinematic_motion_graphics"\`).
+- **هدف النمو وزيادة المشتركين (YPP Growth Mission):** القناة الآن عند **${chRow.subscribers} مشترك** و **${chRow.views_28d} مشاهدة (28 يوم)** و **${chRow.watch_hours_28d} ساعة مشاهدة** ومتوسط احتفاظ **${chRow.avg_pct_viewed}%** — الهدف الأساسي لكل اجتماع هو **مضاعفة المشتركين نحو 500 ثم 1,000 مشترك (YPP)** عبر:
+  • تحليل الفيديوهات اللي جابت أعلى مشتركين واحتفاظ ومشاركات أدناه والبناء على أسباب نجاحها (باستراتيجية ${portfolioStrategy.proven_pct}% أنماط ناجحة + ${portfolioStrategy.variation_pct}% تنويعات + ${portfolioStrategy.experimental_pct}% تجارب جديدة).
+  • وضع دعوة هادئة وطبيعية للتعليق أو المتابعة في آخر الحلقة وفي التعليق المثبّت بدون إلحاح مزعج.
+- **أنجح فيديوهات القناة الحقيقية (مع عدد المشتركين الجدد لكل فيديو):** ${liveTopVideosStr}
+- **أعلى دول الجمهور:** ${liveCountriesStr} | **الـ CTR الحقيقي:** ${liveCtrDisplay}
+- **آخر تعليقات الجمهور الحية (لاستلهام أسئلتهم ومشاكلهم):** ${liveCommentsStr}
+- **توصيات سلمى (AGT-04 تحليل الجمهور):** ${salmaFeedbackStr}
 - **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين (ممنوع التكرار):** ${recentTitles.slice(0, 420)}
-- **بيانات القناة الحية:** ${chRow.subscribers} مشترك | ${chRow.views_28d} مشاهدة | CTR: ${liveCtrDisplay}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
-  "meeting_summary_ar": "ملخص قرارات الموظفين اليوم ولماذا اختاروا هاتين الفكرتين والشكلين البصريين",
-  "growth_diagnosis_ar": "تحليل النمو والاحتفاظ والمشاركات",
+  "meeting_summary_ar": "ملخص قرارات الموظفين اليوم ولماذا اختاروا هاتين الفكرتين والشكلين البصريين لزيادة المشتركين والاحتفاظ",
+  "growth_diagnosis_ar": "تحليل نمو المشتركين والاحتفاظ والمشاركات بناءً على أرقام القناة الحية",
   "algorithm_cohesion_note_ar": "توجيه نادية AGT-13",
   "credit_crisis_solution_ar": "تشغيل 100% على CPU بدون GPU ($0.00)",
   "autonomous_actions": ["قرار 1", "قرار 2"],
-  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف حر للشكل البصري المختار", "hud_badge_ar": "", "visual_engine": "engine_c_motion_board | engine_d_hybrid", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مثل 65:3", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "شكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_c_motion_board | engine_d_hybrid", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مختلفة مثل 13:28", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف حر للشكل البصري المختار", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مثل 65:3", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "شكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard | cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "سورة:آية مختلفة مثل 13:28", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "why_chosen_ar": "..."},
   "autonomous_initiative": {"proposed_by_agent_id": "AGT-15 أو AGT-05 أو AGT-04", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
   "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
   "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
