@@ -699,8 +699,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
-    // Fail-fast 1-attempt on Hydrogen unless strictHydrogen=true so 503 high-demand exits in ~0.4s -> gemini-3-flash-preview (1.8s)!
-    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen') ? 3 : 1;
+    // Give gemini-4-hydrogen 2 fast attempts (1.2s apart) on temporary 503 spikes during full council/writer calls,
+    // while staying strictly 1-attempt fail-fast in interactive chat!
+    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen')
+      ? 3
+      : ((!fastInteractive && model === 'gemini-4-hydrogen') ? 2 : 1);
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         if (isGemini4) {
@@ -772,7 +775,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(fastInteractive ? 7500 : 22000),
+            signal: AbortSignal.timeout(fastInteractive ? 10000 : 35000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
