@@ -2887,6 +2887,39 @@ def main() -> int:
             yt_res = {"status": "blocked_by_religious_guard", "issues": qa_report.get("issues")}
         tk_res = {"status": "skipped_tamanina_youtube_first"}
         print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
+        # Sync published/rendered receipt back to Cloudflare D1 so Dashboard updates & queue never re-renders the same episode!
+        base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+        key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+        if base and episode.get("id") and episode.get("id") != "EP-LOCAL":
+            final_status = (
+                yt_res.get("status") if yt_res.get("video_id")
+                else ("blocked_by_religious_guard" if not qa_report.get("can_export_publish", True) else "rendered_artifact_ready")
+            )
+            try:
+                sync_req = urllib.request.Request(
+                    f"{base}/api/episodes",
+                    data=json.dumps({
+                        "action": "mark_published",
+                        "episode_id": episode["id"],
+                        "publish_status": final_status,
+                        "qa_report": qa_report,
+                        "youtube_video_id": yt_res.get("video_id"),
+                        "youtube_url": yt_res.get("youtube_url"),
+                        "tiktok_publish_id": None,
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "User-Agent": CREATOR_UA, **({"Authorization": f"Bearer {key}"} if key else {})},
+                    method="POST",
+                )
+                urllib.request.urlopen(sync_req, timeout=25).read()
+                print(f"[D1 SYNC TAMANINA] episode={episode['id']} -> publish_status={final_status}")
+            except Exception as sync_err:
+                print(f"[WARN] Tamanina D1 sync skipped: {sync_err}")
+        (OUT_DIR / "manifest.json").write_text(json.dumps({
+            "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "episode_id": episode.get("id"), "channel_id": channel_id, "duration_sec": dur,
+            "size_mb": round(size_mb, 2), "render_meta": render_meta,
+            "qa_report": qa_report, "youtube": yt_res, "tiktok": tk_res,
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
         notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
         return 0
 
