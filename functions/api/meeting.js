@@ -97,11 +97,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
-  // Refresh live YouTube stats + Reporting API CTR jobs (maxDownloadsPerRun=1 stays well under Cloudflare's 50-subrequest Free-Tier ceiling!)
-  const [liveSync, reportingSync] = await Promise.all([
-    syncLiveYouTubeChannelStats(env, channelId).catch(() => null),
-    syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch(() => null),
-  ]);
+  // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
+  // Only run heavy YouTube Analytics + Reporting sync if channel wasn't already synced within the last 30 minutes!
+  const preChRow = await db.prepare('SELECT updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  const lastSyncMs = preChRow?.updated_at ? Date.parse(String(preChRow.updated_at).includes('Z') ? preChRow.updated_at : `${preChRow.updated_at}Z`) : 0;
+  const recentlySynced = Number.isFinite(lastSyncMs) && lastSyncMs > 0 && (Date.now() - lastSyncMs) < 30 * 60 * 1000;
+  const [liveSync, reportingSync] = recentlySynced
+    ? [null, null]
+    : await Promise.all([
+        syncLiveYouTubeChannelStats(env, channelId).catch(() => null),
+        syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch(() => null),
+      ]);
   const shortsIntel = {
     videos_collected: Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
