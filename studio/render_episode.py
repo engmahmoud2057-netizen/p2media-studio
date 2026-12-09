@@ -1815,13 +1815,15 @@ def sync_episode_state_d1(
 
 
 def refresh_youtube_access_token(channel_id: str = "zozo_crew") -> str | None:
-    cid = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
-    csec = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
     ch = str(channel_id or "zozo_crew").strip().lower()
     if ch == "tamanina_space":
-        # Strict channel isolation: NEVER fall back to Zozo's YOUTUBE_REFRESH_TOKEN!
+        # Strict channel isolation: dedicated OAuth client & refresh token — NEVER falls back to Zozo's refresh token!
+        cid = os.environ.get("TAMANINA_YOUTUBE_CLIENT_ID", "").strip() or os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
+        csec = os.environ.get("TAMANINA_YOUTUBE_CLIENT_SECRET", "").strip() or os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
         rtok = os.environ.get("TAMANINA_YOUTUBE_REFRESH_TOKEN", "").strip()
     else:
+        cid = os.environ.get("YOUTUBE_CLIENT_ID", "").strip()
+        csec = os.environ.get("YOUTUBE_CLIENT_SECRET", "").strip()
         rtok = os.environ.get("YOUTUBE_REFRESH_TOKEN", "").strip()
     if not (cid and csec and rtok):
         return None
@@ -1974,7 +1976,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
             "title": str(episode.get("title_ar") or "عائلة زوزو")[:98],
             "description": str(episode.get("description_ar") or "")[:4900],
             "tags": tags,
-            "categoryId": "23" if episode.get("channel_id") == "zozo_crew" else "28",  # 23=Comedy, 28=Science & Tech
+            "categoryId": "23" if episode.get("channel_id") == "zozo_crew" else ("22" if episode.get("channel_id") == "tamanina_space" else "28"),  # 23=Comedy, 22=People & Blogs, 28=Science & Tech
             "defaultLanguage": "ar",
             "defaultAudioLanguage": "ar",
         },
