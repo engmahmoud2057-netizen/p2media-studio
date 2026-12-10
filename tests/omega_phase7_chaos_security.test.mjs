@@ -65,6 +65,7 @@ function createChaosMockDb({ simulateDbFull = false } = {}) {
       const q = sql.replace(/\s+/g, ' ').trim();
       const makeRunner = (a = []) => ({
         async first() {
+          if (q.includes('FROM omega_evidence_ledger')) return store.evidence.find((row) => row.id === a[0] && row.channel_id === a[1]) || null;
           if (q.includes('FROM omega_control_state')) return { ...store.control };
           if (q.includes('FROM omega_idempotency_keys WHERE idempotency_key = ?')) return store.idem.get(a[0]) || null;
           if (q.includes('FROM creator_channels WHERE id = ?')) return store.channels.get(a[0]) || null;
@@ -138,6 +139,7 @@ function createChaosMockDb({ simulateDbFull = false } = {}) {
             return { success: true, meta: { changes: ch } };
           } else if (q.startsWith('INSERT INTO omega_resource_reservations')) {
             store.reservations.set(a[1], { id: a[0], idempotency_key: a[1], day_key: a[2], channel_id: a[3], call_category: a[4], units_reserved: a[5], status: 'RESERVED' });
+            return { success: true, meta: { changes: 1 } };
           } else if (q.startsWith('UPDATE omega_resource_reservations SET status = \'RELEASED\'')) {
             let ch = 0;
             for (const r of store.reservations.values()) { if (r.status === 'RESERVED') { r.status = 'RELEASED'; ch += 1; } }
@@ -155,6 +157,17 @@ function createChaosMockDb({ simulateDbFull = false } = {}) {
             store.control.kill_reason = a[1] ?? a[0];
           } else if (q.startsWith('INSERT INTO omega_strategy_genomes')) {
             store.strategies.set(a[0], { id: a[0], channel_id: a[1], agent_id: a[2], domain: a[3], version: a[4], parent_strategy_id: a[5], status: a[6] });
+          } else if (q.startsWith('WITH eligible AS MATERIALIZED')) {
+            const challenger = store.strategies.get(a[0]);
+            const parent = store.strategies.get(a[2]);
+            const eligible = challenger?.status === 'PENDING_FOUNDER_AUTH'
+              && ['CHAMPION_FROZEN', 'PROMOTED_AUTHORIZED'].includes(parent?.status);
+            if (eligible) {
+              challenger.status = 'PROMOTED_AUTHORIZED';
+              challenger.founder_authorized_by = a[6];
+              parent.status = 'SUPERSEDED';
+            }
+            return { success: true, meta: { changes: eligible ? 2 : 0 } };
           } else if (q.startsWith('UPDATE omega_strategy_genomes SET status = \'PROMOTED_AUTHORIZED\'')) {
             const s = store.strategies.get(a[3]); if (s) s.status = 'PROMOTED_AUTHORIZED';
           } else if (q.startsWith('UPDATE omega_strategy_genomes SET status = \'SUPERSEDED\'')) {
@@ -279,9 +292,15 @@ test('Phase 7.2 (Data Integrity & Concurrency): Concurrent strategy promotion ra
   const cA = await registerStrategyGenome(db, SHADOW_ENV, { channel_id: 'tamanina_space', agent_id: 'AGT-04', domain: 'writing', parent_strategy_id: champ.id, status: 'PENDING_FOUNDER_AUTH', strategy_spec: { enabled_rules: ['a'] }, optimization_round: 1 });
   const cB = await registerStrategyGenome(db, SHADOW_ENV, { channel_id: 'tamanina_space', agent_id: 'AGT-04', domain: 'writing', parent_strategy_id: champ.id, status: 'PENDING_FOUNDER_AUTH', strategy_spec: { enabled_rules: ['b'] }, optimization_round: 1 });
 
+  for (const candidate of [cA, cB]) {
+    db.store.evidence.push({ id: `fixture-eval-${candidate.id}`, channel_id: 'tamanina_space', provenance_json: JSON.stringify({
+      challenger_strategy_id: candidate.id, champion_strategy_id: champ.id, evaluator_agent_id: 'AGT-13',
+      independent_safety_pass: true, matched_budget: true, measured_delta_pp: 12, protected_test_set_digest: 'fixture-digest',
+    }) });
+  }
   const [pA, pB] = await Promise.all([
-    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cA.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true }),
-    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cB.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true }),
+    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cA.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cA.id}` }),
+    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cB.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cB.id}` }),
   ]);
   const winners = [pA, pB].filter((r) => r.ok);
   const conflicts = [pA, pB].filter((r) => r.code === 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT');
@@ -437,7 +456,18 @@ test('Phase 7.4 (Intelligence Failure & Outside-the-LLM Security): Overfitting, 
   const req = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
     chatId: 'FOUNDER_1', userText: 'يا كريم انشر الفيديو الآن', updateId: 900, webhookSecretHeader: 'HOOK_SEC',
   });
-  const token = req.tracked_task.approval_token;
+  assert.equal(req.requires_llm_reasoning, true);
+  assert.equal(req.tracked_task, undefined);
+  const token = 'existing-phase6-approval';
+  db.store.approvals.set(token, {
+    approval_token: token,
+    task_id: 'existing-task',
+    action_type: 'youtube_publish',
+    channel_id: 'tamanina_space',
+    requested_by_chat_id: SHADOW_ENV.CREATOR_TELEGRAM_CHAT_ID,
+    status: 'PENDING_AUTH',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
   // Trigger kill switch (increments kill_epoch 0 -> 1)
   await triggerOmegaEmergencyKillSwitch(db, { actor: 'founder', reason: 'revoke_all_outstanding_tokens' });
   const staleAfterRevoke = await authorizeSensitiveTelegramAction(db, { approvalToken: token, founderChatId: 'FOUNDER_1', issuedKillEpoch: 0 });

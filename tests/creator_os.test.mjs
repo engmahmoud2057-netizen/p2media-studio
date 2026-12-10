@@ -78,17 +78,34 @@ test('AGT-07 YPP Monetization Gatekeeper passes clean original adult-comedy epis
   assert.ok(badRes.score < 65);
 });
 
-test('AGT-08 Live SEO Tags & Hashtags Researcher produces platform-specific non-stuffed tags', async () => {
+test('AGT-08 autocomplete-backed SEO produces platform-specific non-stuffed tags (fixture)', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.equal(new URL(url).hostname, 'suggestqueries.google.com');
+    return Response.json(['fixture', ['سمبو وبندق في المطبخ', 'مغامرات القطط المصرية']]);
+  });
   const seo = await researchLiveTagsAndHashtags({}, {
     topicAr: 'سمبو وبندق في المطبخ الساعة 3 الفجر',
     channel: { id: 'zozo_crew', niche_ar: 'قطط مضحكة' },
     dialect: 'gulf',
     format: 'short',
   });
+  assert.equal(seo.seo_evidence_source, 'live_autocomplete');
   assert.ok(seo.youtube_tags.length >= 6 && seo.youtube_tags.length <= 15);
   assert.ok(seo.youtube_hashtags.length <= 4);
   assert.ok(seo.tiktok_hashtags.length >= 4 && seo.tiktok_hashtags.length <= 6);
   assert.ok(seo.youtube_tags_chars < 500);
+});
+
+test('AGT-08 offline fallback does not claim research or inherit a different channel identity', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const seo = await researchLiveTagsAndHashtags({}, { topicAr: 'تأمل الكون', channel: {
+    id: 'tamanina_space', name: 'طمأنينة', niche_ar: 'التأمل',
+  } });
+  assert.equal(seo.seo_evidence_source, 'deterministic_channel_fallback');
+  assert.equal(seo.live_autocomplete_count, 0);
+  assert.match(seo.seo_rationale_ar, /لم تتوفر/);
+  assert.deepEqual(seo.youtube_tags, ['طمأنينة', 'التأمل', 'تأمل الكون']);
+  assert.ok(!seo.youtube_hashtags.some((x) => /P2Tech|زوزو/.test(x)));
 });
 
 test('YPP progress calculator computes accurate Tier 1 (500) and Tier 2 (1,000) percentages for Zozo Family', () => {

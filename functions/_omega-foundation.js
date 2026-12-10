@@ -129,6 +129,26 @@ export function isOmegaFeatureEnabled(env = {}, flagName = '', opts = {}) {
 }
 
 /**
+ * Runtime Preview Isolation Guard:
+ * Prevents non-main Pages preview branches from touching production writes or shared Workers AI
+ * unless explicitly running with isolated bindings (`P2MEDIA_PREVIEW_ISOLATED === 'true'`).
+ */
+export function inspectPreviewIsolation(env = {}) {
+  const branch = String(env?.CF_PAGES_BRANCH || '').trim();
+  const runtimeEnv = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase();
+  const isPreview = Boolean(branch && branch !== 'main') || runtimeEnv === 'preview';
+  const isolated = String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true';
+  const aiAllowed = !isPreview || String(env?.P2MEDIA_ALLOW_PREVIEW_AI || '').trim().toLowerCase() === 'true';
+  return {
+    is_preview: isPreview,
+    branch: branch || (isPreview ? 'preview' : 'production'),
+    isolated: !isPreview || isolated,
+    unsafe_shared_preview: isPreview && !isolated,
+    workers_ai_allowed: aiAllowed,
+  };
+}
+
+/**
  * Programmatic enforcement of OMEGA_CONTRACT.md invariants (OMEGA-INV-01..11).
  * Throws immediately if any permanent contract invariant is violated.
  */
@@ -703,11 +723,13 @@ export async function reserveOmegaBudget(db, {
   const key = String(idempotencyKey || '').trim();
   const ch = String(channelId || '').trim();
   const cat = String(callCategory || '').trim().toLowerCase();
-  const reqUnits = Math.max(1, Math.floor(Number(units || 1)));
+  const reqUnits = Number(units);
+  const quota = Number(spareQuotaRemaining);
+  const prodReserve = Number(productionReserveCalls);
   const corr = correlationId || createCorrelationId();
 
   // Fail-closed contract checks BEFORE touching DB reservations
-  if (!key || !ch) {
+  if (!key || !ch || !Number.isSafeInteger(reqUnits) || reqUnits < 1) {
     return { ok: false, reserved: false, reason: 'OMEGA_INVALID_RESERVATION_ARGS' };
   }
   if (!ALLOWED_CALL_CATEGORY_SET.has(cat)) {
@@ -722,7 +744,8 @@ export async function reserveOmegaBudget(db, {
   if (Number(channelAutoPilotEnabled) === 0) {
     return { ok: false, reserved: false, reason: 'OMEGA_PAUSED_CHANNEL_BLOCKED' };
   }
-  if (verifiedSpareQuota !== true || Number(spareQuotaRemaining) < (Number(productionReserveCalls) + reqUnits)) {
+  if (verifiedSpareQuota !== true || !Number.isSafeInteger(quota) || !Number.isSafeInteger(prodReserve)
+      || prodReserve < 0 || quota < prodReserve + reqUnits) {
     return {
       ok: false,
       reserved: false,
@@ -747,6 +770,10 @@ export async function reserveOmegaBudget(db, {
     // Idempotent check: repeated reservation with same idempotencyKey returns existing reservation without double-charging!
     const existing = await db.prepare('SELECT * FROM omega_resource_reservations WHERE idempotency_key = ?').bind(key).first();
     if (existing) {
+      if (existing.channel_id !== ch || existing.day_key !== dayKey || existing.call_category !== cat
+          || Number(existing.units_reserved) !== reqUnits) {
+        return { ok: false, reserved: false, reason: 'OMEGA_RESERVATION_IDEMPOTENCY_MISMATCH' };
+      }
       return {
         ok: existing.status !== 'RELEASED',
         reserved: existing.status !== 'RELEASED',
@@ -805,11 +832,33 @@ export async function reserveOmegaBudget(db, {
 
     const resId = uid('OMG-RES');
     const now = cairoNow().iso;
-    await db.prepare(
+    const inserted = await db.prepare(
       `INSERT INTO omega_resource_reservations
        (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, lease_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, 0, 0, 'RESERVED', ?, ?, ?, ?)`
-    ).bind(resId, key, dayKey, ch, cat, reqUnits, corr, leaseId, now, now).run();
+       SELECT ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'RESERVED', ?, ?, ?, ?
+         FROM omega_control_state o
+        WHERE o.id = 'global' AND o.kill_switch_active = 0 AND o.kill_epoch = ?
+          AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = ? AND c.auto_pilot_enabled = 1)
+          AND (? IS NULL OR EXISTS (
+            SELECT 1 FROM omega_execution_leases l
+             WHERE l.id = ? AND l.channel_id = ? AND l.status = 'ACTIVE' AND l.kill_epoch = o.kill_epoch
+               AND julianday(l.expires_at) > julianday('now')
+          ))
+          AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
+             FROM omega_resource_reservations r WHERE r.day_key = ? AND r.channel_id = ?
+              AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.per_channel_llm_daily_cap))
+          AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
+             FROM omega_resource_reservations r WHERE r.day_key = ?
+              AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.global_llm_daily_cap), ?)
+       ON CONFLICT(idempotency_key) DO NOTHING`
+    ).bind(
+      resId, key, dayKey, ch, cat, reqUnits, corr, leaseId, now, now,
+      ctrl.kill_epoch, ch, leaseId, leaseId, ch,
+      reqUnits, dayKey, ch, chCap, reqUnits, dayKey, glCap, quota - prodReserve,
+    ).run();
+    if (inserted?.success !== true || inserted?.meta?.changes !== 1) {
+      return { ok: false, reserved: false, reason: 'OMEGA_ATOMIC_RESERVATION_NOT_ACQUIRED' };
+    }
 
     return {
       ok: true,

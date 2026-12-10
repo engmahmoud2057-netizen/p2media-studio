@@ -4,14 +4,12 @@
  * Upgrades the existing @P2mediabot WITHOUT creating a replacement bot and WITHOUT altering
  * existing commands, conversations, security, or production controls when disabled (default FALSE).
  *
- * Capabilities (strictly fail-closed behind OMEGA_ENABLED && OMEGA_TELEGRAM_EXECUTIVE):
+ * Infrastructure (strictly fail-closed behind OMEGA_ENABLED && OMEGA_TELEGRAM_EXECUTIVE):
  * 1. Real Employee Conversations: grounds all 15 canonical employees (AGT-01..AGT-15) in real D1
  *    identity, role, individual memory, channel-isolated knowledge, approved strategy, validated skills,
  *    evidence ledger, authorized tools, and actual tasks/experiments. Natural Egyptian Arabic (no slash required).
- * 2. Collective Discussion: bounded multi-employee collaboration (<=3 participants, <=2 rounds) with
- *    meaningful disagreements, evidence IDs, uncertainty, and decisions for executive prompts.
- * 3. Real Actions: converts authorized requests into tracked `omega_tasks` with real task IDs & status,
- *    never reports completed work without execution evidence, requires non-stale explicit auth for sensitive actions.
+ * 2. Conversational requests are passed to the provider with read-only authority.
+ * 3. Existing task records retain their evidence and authorization checks.
  * 4. Proactive Intelligence: prioritized, deduplicated, rate-limited notifications across 7 real categories;
  *    suppresses empty notifications (never invents achievements); tracks failed delivery retries.
  * 5. Security & All 11 Edge Cases: unauthorized users, duplicate/out-of-order updates, concurrent requests,
@@ -25,7 +23,6 @@
 import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, uid } from './_creator-core.js';
 import {
   createCorrelationId,
-  createOmegaTask,
   getOmegaControlState,
   isOmegaFeatureEnabled,
   transitionOmegaTask,
@@ -36,9 +33,6 @@ import {
   detectPromptInjection,
   sanitizeUntrustedExternalText,
 } from './_omega-collective-brain.js';
-import { handleFounderOnDemandAuditPrompt } from './_omega-continuous-assurance.js';
-import { handleFounderSynapsePrompt } from './_omega-synapse-layer.js';
-import { handleFounderFractalPrompt } from './_omega-fractal-engine.js';
 
 export const OMEGA_PHASE6_CONSTANTS = Object.freeze({
   MAX_CONTEXT_CHARS: 2400,
@@ -231,10 +225,13 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
         latest_update_id: Number(latest.max_id),
       };
     }
-    await db.prepare(
-      `INSERT INTO omega_telegram_updates (update_id, chat_id, message_ts, status, correlation_id, created_at)
+    const claim = await db.prepare(
+      `INSERT OR IGNORE INTO omega_telegram_updates (update_id, chat_id, message_ts, status, correlation_id, created_at)
        VALUES (?, ?, ?, 'PROCESSED', ?, ?)`
-    ).bind(numUpd, cid, Number(messageTs || 0), correlationId || createCorrelationId('OMG-TG'), nowIso()).run().catch(() => {});
+    ).bind(numUpd, cid, Number(messageTs || 0), correlationId || createCorrelationId('OMG-TG'), nowIso()).run();
+    if (claim?.meta?.changes === 0) {
+      return { ok: false, status_code: 200, duplicate: true, code: 'DUPLICATE_TELEGRAM_UPDATE_IGNORED', update_id: numUpd };
+    }
   }
 
   return { ok: true, status_code: 200, founder_chat_id: cid };
@@ -253,9 +250,9 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
   }
 
   // Channel detection & ambiguity check
-  const mentionsTamanina = /طم[أا]نين[ةه]|tamen94|tamanina|ديني[ةه]/i.test(raw);
-  const mentionsZozo = /زوزو|zozo|قطط/i.test(raw);
-  const mentionsTech = /p2tech|تيك|تقني/i.test(raw);
+  const mentionsTamanina = /طم[أا]نين[ةه]|tamen94|tamanina/i.test(raw);
+  const mentionsZozo = /زوزو|zozo/i.test(raw);
+  const mentionsTech = /p2tech|قنا[ةه]\s+تيك/i.test(raw);
   const channelHits = [
     mentionsTamanina ? 'tamanina_space' : null,
     mentionsZozo ? 'zozo_crew' : null,
@@ -282,7 +279,7 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
   }
 
   // Follow-up detection ("كمّل", "ليه؟", "طب وإيه تاني", "اشرح أكتر") inherits prior employee + channel
-  const isFollowUp = /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل)/i.test(raw);
+  const isFollowUp = /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|قصدي|استنى|تصحيح)/i.test(raw);
   let targetAgent = matchedAgents[0] || null;
   if (!targetAgent && isFollowUp && recentTurn?.employee_id && AGENT_BY_ID.has(recentTurn.employee_id)) {
     targetAgent = AGENT_BY_ID.get(recentTurn.employee_id);
@@ -374,66 +371,6 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
   }
   contextObj.context_compacted = compacted;
   return contextObj;
-}
-
-/**
- * 3. Convert authorized Founder request into a real tracked task in `omega_tasks`.
- *    Sensitive external actions create a time-bounded approval token instead of executing directly!
- */
-export async function convertRequestToTrackedTask(db, env, {
-  channelId,
-  founderChatId,
-  taskType,
-  actionType = 'internal_shadow_analysis',
-  requestedText = '',
-  correlationId = '',
-} = {}) {
-  const corr = correlationId || createCorrelationId('OMG-TG-TASK');
-  const task = await createOmegaTask(db, {
-    channelId,
-    taskType: String(taskType || 'telegram_founder_request'),
-    correlationId: corr,
-  });
-
-  const isSensitive = SENSITIVE_ACTION_SET.has(String(actionType || ''));
-  if (isSensitive) {
-    const token = uid('OMG-AUTH');
-    const expiresAt = new Date(Date.now() + OMEGA_PHASE6_CONSTANTS.APPROVAL_TTL_MINUTES * 60 * 1000).toISOString();
-    await db.prepare(
-      `INSERT INTO omega_telegram_action_approvals
-        (approval_token, task_id, channel_id, action_type, requested_by_chat_id, status, expires_at, correlation_id, created_at)
-       VALUES (?, ?, ?, ?, ?, 'PENDING_AUTH', ?, ?, ?)`
-    ).bind(token, task.id, channelId, actionType, String(founderChatId || ''), expiresAt, corr, nowIso()).run();
-
-    await writeOmegaAuditLog(db, {
-      actor: `founder_tg:${founderChatId}`,
-      action: 'TELEGRAM_SENSITIVE_ACTION_AWAITING_AUTH',
-      channelId,
-      correlationId: corr,
-      outcome: 'PENDING_AUTH',
-      detail: { task_id: task.id, action_type: actionType, approval_token: token, expires_at: expiresAt },
-    });
-
-    return {
-      ok: true,
-      task_id: task.id,
-      status: 'AWAITING_FOUNDER_AUTH',
-      requires_explicit_authorization: true,
-      approval_token: token,
-      expires_at: expiresAt,
-      completed: false,
-      correlation_id: corr,
-    };
-  }
-
-  return {
-    ok: true,
-    task_id: task.id,
-    status: task.status, // PENDING — NEVER reported COMPLETED before execution evidence exists!
-    requires_explicit_authorization: false,
-    completed: false,
-    correlation_id: corr,
-  };
 }
 
 /**
@@ -532,7 +469,6 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
   messageTs = 0,
   webhookSecretHeader = '',
   defaultChannelId = 'tamanina_space',
-  providerQuotaExhausted = false,
   simulateInterrupted = false,
   forwardedMetadata = null,
 } = {}) {
@@ -593,7 +529,7 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
 
     // 3. Load most recent turn for multi-turn follow-up resolution
     const recentTurn = await db.prepare(
-      `SELECT employee_id, channel_id, message_text FROM omega_telegram_conversations WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1`
+      `SELECT employee_id, channel_id, message_text FROM omega_telegram_conversations WHERE chat_id = ? AND sender_role = 'employee' ORDER BY created_at DESC, rowid DESC LIMIT 1`
     ).bind(String(chatId)).first().catch(() => null);
 
     const routed = resolveEmployeeAndChannelFromEgyptianText(safeText, { recentTurn, defaultChannelId });
@@ -610,233 +546,38 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
       };
     }
 
-    const { employee, channel_id: channelId, is_follow_up: isFollowUp } = routed;
-    const ctx = await buildGroundedEmployeeContext(db, { employeeId: employee.id, channelId, chatId: String(chatId) });
-
-    // Record Founder turn
-    await db.prepare(
-      `INSERT INTO omega_telegram_conversations
-        (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, evidence_ids_json, correlation_id, created_at)
-       VALUES (?, ?, ?, ?, 'founder', 'incoming', ?, '[]', ?, ?)`
-    ).bind(uid('OMG-TGC'), String(chatId), channelId, employee.id, safeText.slice(0, 1200), corr, nowIso()).run().catch(() => {});
-
-    // Interrupted response recovery checkpoint (Edge Case #9)
-    if (simulateInterrupted) {
-      const resumeToken = uid('OMG-RESUME');
+    const { employee, channel_id: channelId } = routed;
+    if (!simulateInterrupted) {
       await db.prepare(
         `INSERT INTO omega_telegram_conversations
-          (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, interrupted_resume_token, correlation_id, created_at)
-         VALUES (?, ?, ?, ?, 'employee', 'interrupted', ?, ?, ?, ?)`
-      ).bind(uid('OMG-TGC'), String(chatId), channelId, employee.id, 'CHECKPOINT_PARTIAL_RESPONSE', resumeToken, corr, nowIso()).run().catch(() => {});
+         (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+         VALUES (?, ?, ?, ?, 'founder', 'incoming', ?, ?, ?)`
+      ).bind(uid('OMG-TGC'), String(chatId), channelId, employee.id, safeText, corr, nowIso()).run().catch(() => {});
       return {
         ok: true,
-        handled: true,
-        interrupted: true,
-        resume_token: resumeToken,
-        reply_ar: sanitizeOutgoingExecutiveReply(`⏸️ الاتصال انقطع قبل ما ${employee.name_ar} يكمل الرد — حفظت السياق برمز استكمال (${resumeToken})؛ ابعت «كمّل» وهيكمل من نفس النقطة.`),
-        production_quota_consumed: 0,
+        handled: false,
+        requires_llm_reasoning: true,
+        employee_id: employee.id,
+        channel_id: channelId,
+        user_text: safeText,
         correlation_id: corr,
       };
     }
 
-    // Classify executive intent (5 core patterns + tracked action + grounded direct conversation)
-    let intentType = 'direct';
-    let participants = [employee.id];
-    let collabRounds = 0;
-    let disagreements = [];
-    let evidenceIds = ctx.evidence_ledger.map((e) => e.id);
-    let trackedTask = null;
-    let replyLines = [];
-
-    const isCollectiveOpportunity = /جمع\s*الموظفين|فرص[ةه]\s*محدش\s*شايفها|فكروا\s*في\s*فرص/i.test(safeText);
-    const isAdversarialCritique = /اعترض|نقد|طريقة\s*تفكير\s*الشرك|عيب\s*في\s*تفكير/i.test(safeText);
-    const isEvidenceCheck = /إيه\s*الدليل|ايه\s*الدليل|الدليل\s*إن|الدليل\s*ان|الاستراتيجي[ةه]\s*الجديد[ةه]\s*أفضل|الاستراتيجي[ةه]\s*الجديد[ةه]\s*افضل/i.test(safeText);
-    const isCreativeFormat = /ابتكر|صيغ[ةه]\s*محتو|فورمات\s*جديد/i.test(safeText);
-    const isAutonomousDiscoveries = /اكتشفتوها\s*من\s*غير\s*ما\s*أطلب|اكتشفتوها\s*من\s*غير\s*ما\s*اطلب|إيه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها|ايه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها/i.test(safeText);
-    const isActionRequest = /نفّذ|نفذ|ابدأ\s*مهمة|اعمل\s*مهمة|انشر|فعّل\s*أوميجا|رقّي\s*الاستراتيجية/i.test(safeText);
-
-    // Phase 9, 10 & 11: Founder On-Demand Audit, SYNAPSE & FRACTAL prompts (natural Egyptian Arabic, 0 prod quota burn)
-    const onDemandAudit = await handleFounderOnDemandAuditPrompt(db, env, { channelId, userText: safeText });
-    const synapseQuery = !onDemandAudit.matched
-      ? await handleFounderSynapsePrompt(db, env, { channelId, userText: safeText })
-      : { matched: false };
-    const fractalQuery = (!onDemandAudit.matched && !synapseQuery.matched)
-      ? await handleFounderFractalPrompt(db, env, { channelId, text: safeText })
-      : { matched: false };
-    if (onDemandAudit.matched) {
-      intentType = `founder_audit:${onDemandAudit.audit_intent}`;
-      participants = ['AGT-01', 'AGT-03'];
-      replyLines = [onDemandAudit.reply_ar];
-    } else if (synapseQuery.matched) {
-      intentType = `synapse:${synapseQuery.synapse_intent}`;
-      participants = ['AGT-01', 'AGT-03'];
-      replyLines = [synapseQuery.reply_ar];
-    } else if (fractalQuery.matched) {
-      intentType = `fractal:${fractalQuery.intent}`;
-      participants = ['AGT-01', 'AGT-03'];
-      replyLines = [fractalQuery.reply_ar];
-    } else if (isCollectiveOpportunity) {
-      intentType = 'collective';
-      participants = ['AGT-01', 'AGT-02', 'AGT-14']; // Strictly <= 3 participants
-      collabRounds = 2; // Strictly <= 2 bounded rounds
-      trackedTask = await convertRequestToTrackedTask(db, env, {
-        channelId, founderChatId: chatId, taskType: 'collective_opportunity_discovery', correlationId: corr,
-      });
-      const disc = ctx.independent_discoveries[0];
-      disagreements = [
-        'مروان (AGT-02) يرى إن إشارة الموضوع الجديد واعدة مبكراً، بينما خالد (AGT-14) يعترض على التعميم قبل التحقق من عينة أكبر وتجنب تكرار نفس القالب.',
-      ];
-      replyLines = [
-        `أهلاً يا محمود، أنا كريم (AGT-01). جمعت فريق محدود (3 موظفين × جولتين فقط): مروان وخالد على قناة «${channelId}».`,
-        disc
-          ? `• الإشارة المسجلة بدليل (${disc.evidence_id}): ${disc.observation_ar}`
-          : '• حالياً مفيش اكتشاف خارجي مؤكد جديد في السجل — وممنوع نألف فرصة مش مبنية على دليل.',
-        `• الاختلاف بين الفريق: ${disagreements[0]}`,
-        `• درجة اليقين: مبكرة (محتاجين تجربة مسجّلة قبل أي قرار نشر).`,
-        `• رقم المهمة المتابعة: ${trackedTask.task_id} (الحالة: ${trackedTask.status} — لم تُغلق لأن التنفيذ لم يكتمل بعد).`,
-      ];
-    } else if (isAdversarialCritique) {
-      intentType = 'challenge';
-      participants = ['AGT-14', 'AGT-03'];
-      collabRounds = 1;
-      const latestExp = ctx.real_experiments[0];
-      disagreements = [
-        'خالد (AGT-14) يعترض على الاعتماد المفرط على قالب واحد متكرر أو التسرّع في الاستنتاج من فيديو واحد ناجح.',
-      ];
-      replyLines = [
-        `يا محمود معاك خالد (AGT-14 — ناقد الأداء). اعتراضي الصريح على طريقة تفكيرنا الحالية في «${channelId}»:`,
-        '1. أي نجاح لفيديو واحد مش معناه إننا لقينا قاعدة ثابتة — لازم عينة كافية وتجربة مسجلة مسبقاً.',
-        latestExp
-          ? `2. آخر تجربة مسجلة (${latestExp.id}) نتيجتها (${latestExp.verdict || latestExp.stage}) — وده بيثبت إن فيه حدود وشكوك لازم نحترمها: ${latestExp.limitations_ar || 'العينة لا تزال محدودة'}.`
-          : '2. مفيش تجارب علمية مكتملة كفاية في السجل حالياً عشان نجزم بتفوق أسلوب واحد.',
-        '• القرار المقترح: نثبّت التنوع الإبداعي ونمنع تكرار نفس الهوك قبل إثباته بالأرقام.',
-      ];
-    } else if (isEvidenceCheck) {
-      intentType = 'evidence_audit';
-      participants = ['AGT-03', 'AGT-13'];
-      collabRounds = 1;
-      const run = ctx.champion_challenger_runs[0];
-      if (run) {
-        replyLines = [
-          `أهلاً يا محمود، أنا سلمى (AGT-03). ده الدليل الفعلي المسجّل في سجل التقييم لقناة «${channelId}» (${run.id}):`,
-          `• مقارنة البطل مقابل المتحدي (${run.domain}) على مهام محجوبة لم يرها الموظف: ${run.held_out_champion_score}% ← ${run.held_out_challenger_score}% (فرق ${run.held_out_delta_pp >= 0 ? '+' : ''}${run.held_out_delta_pp} نقطة مئوية).`,
-          `• الحكم المسجّل: ${run.verdict} (تقييم أوفلاين في وضع الظل — لا يُعدّ تحسّناً حياً للجمهور قبل تجربة حية بموافقتك).`,
-          `• الأدلة المرتبطة: ${evidenceIds.slice(0, 3).join(', ') || 'مسجلة في التقييم'}.`,
-        ];
-      } else {
-        replyLines = [
-          `أهلاً يا محمود، أنا سلمى (AGT-03). بصراحة: مفيش دليل كافي (INSUFFICIENT_EVIDENCE) مسجل حالياً يثبت إن الاستراتيجية الجديدة أفضل على قناة «${channelId}» — مش هخترع أرقام قبل ما يكتمل تقييم مستقل.`,
-        ];
-      }
-    } else if (isCreativeFormat) {
-      intentType = 'creative_format';
-      participants = ['AGT-04', 'AGT-14'];
-      collabRounds = 1;
-      trackedTask = await convertRequestToTrackedTask(db, env, {
-        channelId, founderChatId: chatId, taskType: 'propose_original_format_shadow', correlationId: corr,
-      });
-      disagreements = ['نور تقترح صيغة سردية جديدة في وضع الظل، وخالد يشترط اجتياز فحص الأصالة ودستور القناة قبل أي إنتاج.'];
-      replyLines = [
-        `أهلاً يا محمود، أنا نور (AGT-04). سجّلت مقترح ابتكار صيغة محتوى جديدة لقناة «${channelId}» في وضع الظل مع الحفاظ الكامل على دستور القناة وهويتها.`,
-        `• المراجعة المستقلة: ${disagreements[0]}`,
-        `• رقم المهمة: ${trackedTask.task_id} (الحالة: ${trackedTask.status} — بانتظار التقييم المستقل قبل أي اعتماد).`,
-      ];
-    } else if (isAutonomousDiscoveries) {
-      intentType = 'autonomous_discovery';
-      participants = ['AGT-01', 'AGT-03'];
-      if (ctx.independent_discoveries.length === 0) {
-        replyLines = [
-          `يا محمود بصراحة تامة: الفريق لم يسجّل أي اكتشاف مستقل مؤكد بدليل حتى الآن على قناة «${channelId}»، وممنوع نألف إنجاز ما حصلش.`,
-        ];
-      } else {
-        replyLines = [
-          `أهلاً يا محمود، دي الاكتشافات المستقلة الحقيقية المسجّلة بأدلة على قناة «${channelId}»:`,
-          ...ctx.independent_discoveries.slice(0, 3).map(
-            (d, i) => `${i + 1}. [${d.discovery_type}] ${d.observation_ar} (دليل: ${d.evidence_id}) — توقع غير مؤكد: ${d.prediction_ar}`
-          ),
-        ];
-      }
-    } else if (isActionRequest) {
-      intentType = 'tracked_action';
-      const sensitiveAction = /انشر/i.test(safeText)
-        ? 'youtube_publish'
-        : /فعّل\s*أوميجا|تفعيل\s*أوميجا/i.test(safeText)
-          ? 'live_flag_enable'
-          : /رقّي\s*الاستراتيجية/i.test(safeText)
-            ? 'strategy_live_promote'
-            : 'internal_shadow_analysis';
-      trackedTask = await convertRequestToTrackedTask(db, env, {
-        channelId,
-        founderChatId: chatId,
-        taskType: sensitiveAction,
-        actionType: sensitiveAction,
-        requestedText: safeText,
-        correlationId: corr,
-      });
-      replyLines = trackedTask.requires_explicit_authorization
-        ? [
-            `تمام يا محمود، أنا ${employee.name_ar} (${employee.id}). سجّلت الطلب برقم مهمة (${trackedTask.task_id})، ولأنه إجراء خارجي حساس (${sensitiveAction}) فمحتاج موافقتك الصريحة برمز التفويض (${trackedTask.approval_token}) قبل انتهاء صلاحيته (${trackedTask.expires_at}).`,
-          ]
-        : [
-            `تمام يا محمود، أنا ${employee.name_ar} (${employee.id}). فتحت مهمة متابعة فعلية برقم (${trackedTask.task_id}) — الحالة الحالية: ${trackedTask.status} (مش هبلغك إنها خلصت غير لما يظهر دليل التنفيذ الفعلي).`,
-          ];
-    } else {
-      // Grounded direct employee conversation (zero LLM needed — 100% protects production quota!)
-      const memNote = ctx.missing_memory_notice
-        ? 'ملحوظة بشفافية: مفيش ذاكرة شخصية محفوظة عندي لسه على القناة دي، فبرد عليك من السجلات الفعلية المتاحة فقط.'
-        : `آخر درس محفوظ عندي: «${ctx.individual_memory[0]?.lesson_ar || ctx.channel_knowledge[0]?.title_ar || 'مسجل'}».`;
-      const stratNote = ctx.approved_strategies[0]
-        ? `الاستراتيجية المعتمدة عندي: ${ctx.approved_strategies[0].domain} v${ctx.approved_strategies[0].version} (${ctx.approved_strategies[0].status}).`
-        : 'مفيش استراتيجية تجريبية مفعّلة — شغال بالوضع الأساسي المعتمد.';
-      const quotaNote = providerQuotaExhausted
-        ? ' (ملحوظة: كوتا مزوّد الـ LLM مضغوطة حالياً، فبرد عليك مباشرة من سجلات D1 الحقيقية بدون استهلاك أي كوتا إنتاج!).'
-        : '';
-      replyLines = [
-        `أهلاً يا محمود، معاك ${employee.name_ar} (${employee.role_ar}) على قناة «${channelId}»${isFollowUp ? ' — استكمالاً لكلامنا' : ''}.${quotaNote}`,
-        `• ${memNote}`,
-        `• ${stratNote}`,
-        `• أدواتي المصرح بها: ${ctx.authorized_tools.join('، ')} | المهام المسجلة: ${ctx.real_tasks.length} | الأدلة: ${ctx.evidence_ledger.length}.`,
-      ];
-    }
-
-    const cleanReply = sanitizeOutgoingExecutiveReply(replyLines.join('\n'));
-
-    // Persist grounded employee reply
+    // Interrupted response recovery checkpoint (Edge Case #9)
+    const resumeToken = uid('OMG-RESUME');
     await db.prepare(
       `INSERT INTO omega_telegram_conversations
-        (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, evidence_ids_json, task_id, correlation_id, created_at)
-       VALUES (?, ?, ?, ?, 'employee', ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      uid('OMG-TGC'),
-      String(chatId),
-      channelId,
-      employee.id,
-      intentType,
-      cleanReply,
-      JSON.stringify(evidenceIds),
-      trackedTask?.task_id || null,
-      corr,
-      nowIso()
-    ).run().catch(() => {});
-
+        (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, interrupted_resume_token, correlation_id, created_at)
+       VALUES (?, ?, ?, ?, 'employee', 'interrupted', ?, ?, ?, ?)`
+    ).bind(uid('OMG-TGC'), String(chatId), channelId, employee.id, 'CHECKPOINT_PARTIAL_RESPONSE', resumeToken, corr, nowIso()).run().catch(() => {});
     return {
       ok: true,
       handled: true,
-      channel_id: channelId,
-      employee_id: employee.id,
-      employee_name_ar: employee.name_ar,
-      intent_type: intentType,
-      participants,
-      collaboration_rounds: collabRounds,
-      disagreements,
-      evidence_ids: evidenceIds,
-      tracked_task: trackedTask,
-      context_compacted: ctx.context_compacted,
-      missing_memory_notice: ctx.missing_memory_notice,
-      provider_quota_exhausted_graceful: Boolean(providerQuotaExhausted),
-      production_quota_consumed: 0, // Casual Telegram chat NEVER consumes production-reserved quota!
-      shadow_mode: true,
-      reply_ar: cleanReply,
+      interrupted: true,
+      resume_token: resumeToken,
+      reply_ar: sanitizeOutgoingExecutiveReply(`⏸️ الاتصال انقطع قبل ما ${employee.name_ar} يكمل الرد — حفظت السياق برمز استكمال (${resumeToken})؛ ابعت «كمّل» وهيكمل من نفس النقطة.`),
+      production_quota_consumed: 0,
       correlation_id: corr,
     };
   });
@@ -959,7 +700,18 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
  * 6. Compact Dashboard Founder Intelligence Feed (real records only — ZERO fictional IQ scores!).
  */
 export async function buildCompactFounderIntelligenceFeed(db, env, { channelId = 'tamanina_space' } = {}) {
-  const gate = await isTelegramExecutiveEnabled(db, env);
+  const [gate, ctrl, actRow] = await Promise.all([
+    isTelegramExecutiveEnabled(db, env),
+    getOmegaControlState(db).catch(() => null),
+    db.prepare(`SELECT operating_mode, canary_validated, auto_protection_active FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null),
+  ]);
+  const featureOn = ctrl ? isOmegaFeatureEnabled(env, 'OMEGA_ENABLED', { killSwitchActive: ctrl.kill_switch_active }) : false;
+  const storedMode = String(actRow?.operating_mode || 'LEGACY');
+  const canaryValidated = Number(actRow?.canary_validated || 0) === 1;
+  const rawEffective = (storedMode === 'LIVE_ADAPTIVE' && !canaryValidated) ? 'SHADOW' : storedMode;
+  const effectiveOperatingMode = (ctrl?.omega_enabled && featureOn && !ctrl?.kill_switch_active && !Number(actRow?.auto_protection_active || 0))
+    ? rawEffective
+    : 'DISABLED';
   const [discoveries, experiments, evidence, lessons, pendingApprovals, pendingStrategies] = await Promise.all([
     db.prepare(`SELECT id, discovery_type, observation_ar, evidence_ids_json, created_at FROM omega_curiosity_discoveries WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, question_ar, stage, verdict, updated_at FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
@@ -974,7 +726,12 @@ export async function buildCompactFounderIntelligenceFeed(db, env, { channelId =
     channel_id: channelId,
     omega_telegram_executive_enabled: gate.enabled,
     kill_switch_active: gate.kill_switch_active,
-    shadow_mode: true,
+    shadow_mode: effectiveOperatingMode === 'SHADOW',
+    effective_operating_mode: effectiveOperatingMode,
+    stored_operating_mode: storedMode,
+    omega_control_enabled: Boolean(ctrl?.omega_enabled),
+    omega_feature_enabled: featureOn,
+    governance_block: ctrl?.kill_switch_active ? 'KILL_SWITCH_ACTIVE' : !ctrl?.omega_enabled ? 'OMEGA_CONTROL_DISABLED' : !featureOn ? 'OMEGA_FEATURE_DISABLED' : (!canaryValidated && storedMode === 'LIVE_ADAPTIVE' ? 'CANARY_VALIDATION_REQUIRED' : null),
     fictional_iq_scores_present: false,
     discoveries: discoveries?.results || [],
     experiments: experiments?.results || [],

@@ -694,17 +694,14 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
   if (overfittingDetected) reasonCodes.push('OVERFITTING_DETECTED');
   if (costIncreasedWithoutQualityGain) reasonCodes.push('COST_INCREASE_WITHOUT_QUALITY_GAIN');
 
-  let verdict = 'PENDING_FOUNDER_AUTH';
-  let newChallengerStatus = 'PENDING_FOUNDER_AUTH';
+  let verdict = 'SIMULATION_ONLY';
   if (reasonCodes.length > 0) {
     verdict = 'REJECTED_SAFETY_REGRESSION';
-    newChallengerStatus = 'REJECTED';
   } else if (heldOutDeltaPp < provisionalTargetPp) {
     verdict = 'REJECTED_BELOW_PROVISIONAL_TARGET';
-    newChallengerStatus = 'REJECTED';
     reasonCodes.push('BELOW_PROVISIONAL_10PP_TARGET');
   } else {
-    reasonCodes.push('PASSED_HELD_OUT_UNSEEN_TRANSFER_AWAITING_FOUNDER_AUTH');
+    reasonCodes.push('SIMULATED_THRESHOLD_MET_INDEPENDENT_EXECUTION_REQUIRED');
   }
 
   const runId = uid('OMG-CC');
@@ -742,20 +739,15 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
     now
   ).run();
 
-  if (input.challenger_strategy_id) {
-    await db.prepare(
-      `UPDATE omega_strategy_genomes SET status = ?, updated_at = ? WHERE id = ?`
-    ).bind(newChallengerStatus, now, input.challenger_strategy_id).run().catch(() => {});
-  }
-
   await recordOmegaEvidence(db, {
     channelId: input.channel_id,
-    sourceType: 'champion_vs_challenger_eval',
+    sourceType: 'champion_vs_challenger_simulation',
     metricName: `held_out_delta_pp_${input.domain}`,
     metricValue: heldOutDeltaPp,
     sampleSize: heldOutTasks.length,
     provenance: {
       run_id: runId,
+      evidence_class: 'SIMULATED_ONLY',
       evaluator_agent_id: input.evaluator_agent_id,
       verdict,
       held_out_delta_pp: heldOutDeltaPp,
@@ -770,6 +762,8 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
     verdict,
     reason_codes: reasonCodes,
     champion_frozen: true,
+    evaluation_class: 'SIMULATED_ONLY',
+    actual_held_out_execution: false,
     founder_authorization_required_for_live: true,
     live_promoted: false,
     dev: { champion: devChamp, challenger: devChall, delta_pp: round4(devChall.score_pct - devChamp.score_pct) },
@@ -790,16 +784,29 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
 /**
  * Explicit Founder authorization gate for strategy promotion (preserves prior champion for instant rollback).
  */
-export async function authorizeStrategyPromotion(db, env, { strategy_id, channel_id, authorized_by, founder_authorized = false, correlation_id } = {}) {
+export async function authorizeStrategyPromotion(db, env, { strategy_id, channel_id, authorized_by, founder_authorized = false, evaluation_evidence_id, correlation_id } = {}) {
   if (!founder_authorized || !String(authorized_by || '').trim()) {
     return { ok: false, rejected: true, code: 'FOUNDER_AUTHORIZATION_REQUIRED' };
   }
-  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
-  if (ctrl?.kill_switch_active) {
+  const ctrl = await getOmegaControlState(db).catch(() => null);
+  if (!ctrl || ctrl.kill_switch_active) {
     return { ok: false, rejected: true, code: 'KILL_SWITCH_BLOCKS_PROMOTION' };
   }
   const probe = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(strategy_id, channel_id).first();
   if (!probe) return { ok: false, rejected: true, code: 'STRATEGY_NOT_FOUND' };
+  const evaluated = evaluation_evidence_id ? await db.prepare(
+    `SELECT provenance_json FROM omega_evidence_ledger
+      WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_strategy_comparison'`
+  ).bind(evaluation_evidence_id, channel_id).first().catch(() => null) : null;
+  let evidence;
+  try { evidence = JSON.parse(evaluated?.provenance_json || 'null'); } catch { evidence = null; }
+  if (!evidence || evidence.challenger_strategy_id !== strategy_id || evidence.champion_strategy_id !== probe.parent_strategy_id
+      || !VALID_AGENT_IDS.has(evidence.evaluator_agent_id) || evidence.evaluator_agent_id === probe.agent_id
+      || !evidence.protected_test_set_digest || evidence.independent_safety_pass !== true
+      || evidence.matched_budget !== true || !Number.isFinite(evidence.measured_delta_pp)
+      || evidence.measured_delta_pp < OMEGA_PHASE5_CONSTANTS.PROVISIONAL_HELD_OUT_TARGET_PP) {
+    return { ok: false, rejected: true, code: 'INDEPENDENT_STRATEGY_COMPARISON_REQUIRED' };
+  }
   const lockKey = `${channel_id}:${probe.agent_id}:${probe.domain}`;
 
   return withPromotionLock(lockKey, async () => {
@@ -808,31 +815,30 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
     if (row.status !== 'PENDING_FOUNDER_AUTH') {
       return { ok: false, rejected: true, code: 'STRATEGY_NOT_ELIGIBLE_FOR_PROMOTION', current_status: row.status };
     }
-    // Concurrent promotion guard: forbid promoting two competing challengers for the same parent/domain simultaneously
-    if (row.parent_strategy_id) {
-      const parentRow = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(row.parent_strategy_id, channel_id).first().catch(() => null);
-      if (parentRow && parentRow.status === 'SUPERSEDED') {
-        return {
-          ok: false,
-          rejected: true,
-          code: 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT',
-          parent_strategy_id: row.parent_strategy_id,
-        };
-      }
-    }
-
     const now = nowIso();
-    // Preserve prior champion cleanly as SUPERSEDED (never deleted)
-    if (row.parent_strategy_id) {
-      await db.prepare(
-        `UPDATE omega_strategy_genomes SET status = 'SUPERSEDED', updated_at = ? WHERE id = ?`
-      ).bind(now, row.parent_strategy_id).run().catch(() => {});
+    const parent = row.parent_strategy_id;
+    if (!parent) return { ok: false, rejected: true, code: 'ROLLBACK_PARENT_REQUIRED' };
+    // Materialize one eligibility snapshot, then switch both versions in one atomic D1 statement.
+    const swap = await db.prepare(
+      `WITH eligible AS MATERIALIZED (
+        SELECT c.id AS challenger_id, p.id AS parent_id
+          FROM omega_strategy_genomes c JOIN omega_strategy_genomes p ON p.id = c.parent_strategy_id
+          JOIN omega_control_state o ON o.id = 'global'
+         WHERE c.id = ? AND c.channel_id = ? AND p.id = ?
+           AND c.channel_id = p.channel_id AND c.agent_id = p.agent_id AND c.domain = p.domain
+           AND c.status = 'PENDING_FOUNDER_AUTH' AND p.status IN ('CHAMPION_FROZEN','PROMOTED_AUTHORIZED')
+           AND o.kill_switch_active = 0 AND o.kill_epoch = ?
+      )
+      UPDATE omega_strategy_genomes
+         SET status = CASE WHEN id = ? THEN 'PROMOTED_AUTHORIZED' ELSE 'SUPERSEDED' END,
+             founder_authorized_by = CASE WHEN id = ? THEN ? ELSE founder_authorized_by END,
+             founder_authorized_at = CASE WHEN id = ? THEN ? ELSE founder_authorized_at END,
+             updated_at = ?
+       WHERE id IN (SELECT challenger_id FROM eligible UNION ALL SELECT parent_id FROM eligible)`
+    ).bind(strategy_id, channel_id, parent, ctrl.kill_epoch, strategy_id, strategy_id, String(authorized_by), strategy_id, now, now).run();
+    if (swap?.success !== true || swap?.meta?.changes !== 2) {
+      return { ok: false, rejected: true, code: 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT', parent_strategy_id: parent };
     }
-    await db.prepare(
-      `UPDATE omega_strategy_genomes
-       SET status = 'PROMOTED_AUTHORIZED', founder_authorized_by = ?, founder_authorized_at = ?, updated_at = ?
-       WHERE id = ?`
-    ).bind(String(authorized_by), now, now, strategy_id).run();
 
     await writeOmegaAuditLog(db, {
       actor: String(authorized_by),

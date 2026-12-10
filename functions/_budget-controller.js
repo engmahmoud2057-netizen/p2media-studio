@@ -246,17 +246,33 @@ export async function reserveProviderBudget(db, {
   return { ok: true, reservation_id: resId, estimated_neurons: est, budget: summary };
 }
 
-export async function reconcileProviderBudget(db, { reservationId, actualNeurons = null, succeeded = true, note = '' } = {}) {
-  if (!db || !reservationId) return { ok: true };
+export async function reconcileProviderBudget(db, { reservationId, actualNeurons = null, succeeded = true, note = '', requireVerified = false } = {}) {
+  if (!db || !reservationId) return { ok: !requireVerified };
   await ensureBudgetAndStateTables(db);
   const now = new Date().toISOString();
   const row = await db.prepare('SELECT * FROM creator_budget_ledger WHERE reservation_id = ?').bind(reservationId).first().catch(() => null);
-  if (!row || row.status !== 'RESERVED') return { ok: true, already_finalized: true };
+  if (!row || row.status !== 'RESERVED') return { ok: !requireVerified, already_finalized: Boolean(row) };
 
   const est = Number(row.estimated_neurons || 0);
   const act = succeeded ? (actualNeurons != null ? Number(actualNeurons) : est) : 0;
   const newStatus = succeeded ? 'RECONCILED' : 'RELEASED';
 
+  if (requireVerified && (!Number.isFinite(act) || act < 0)) return { ok: false };
+  if (requireVerified) {
+    const checkpoint = String(note || '').slice(0, 180) + ':' + crypto.randomUUID();
+    const batch = await db.batch([
+      db.prepare(`UPDATE creator_budget_ledger SET actual_neurons = ?, status = ?, note = ?, updated_at = ?
+        WHERE reservation_id = ? AND status = 'RESERVED' AND EXISTS
+          (SELECT 1 FROM creator_budget_daily WHERE day_utc = ? AND provider = ? AND reserved_neurons >= ?)`)
+        .bind(act, newStatus, checkpoint, now, reservationId, row.day_utc, row.provider, est),
+      db.prepare(`UPDATE creator_budget_daily SET reserved_neurons = reserved_neurons - ?, used_neurons = used_neurons + ?, updated_at = ?
+        WHERE day_utc = ? AND provider = ? AND EXISTS
+          (SELECT 1 FROM creator_budget_ledger WHERE reservation_id = ? AND status = ? AND note = ?)`)
+        .bind(est, act, now, row.day_utc, row.provider, reservationId, newStatus, checkpoint),
+    ]);
+    return { ok: Array.isArray(batch) && batch.length === 2 &&
+      batch.every((r) => r?.success === true && r.meta?.changes === 1), status: newStatus, actual_neurons: act };
+  }
   await db.batch([
     db.prepare(
       `UPDATE creator_budget_daily

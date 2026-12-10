@@ -11,6 +11,8 @@ import {
   uid,
   ZOZO_CANONICAL_CHARACTER_BIBLE,
 } from '../_creator-core.js';
+import { recordOmegaEvidence } from '../_omega-foundation.js';
+import { evaluatePredictionOutcome, upsertChannelWorldModel } from '../_omega-artificial-scientist.js';
 
 function hydrateChannel(row) {
   let bible = {};
@@ -247,7 +249,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
               agentId: 'AGT-03',
               memoryType: 'audience_preference',
               titleAr: 'صوت الجمهور الحقيقي من تعليقات يوتيوب الأخيرة',
-              lessonAr: `آخر تعليقات حقيقية على @ZozoAndCrew (${endDate}): ${digest}`,
+              lessonAr: `آخر تعليقات حقيقية على ${liveCustomHandle || channelId} (${endDate}): ${digest}`,
               importance: 8,
             }).catch(() => {});
           }
@@ -412,6 +414,44 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       }
     }
 
+    // Phase 4 Artificial Scientist runtime hook: update Channel World Model + evaluate pending predictions cleanly (0 LLM calls)
+    let worldModelRes = null;
+    try {
+      const evd = await recordOmegaEvidence(db, {
+        channelId,
+        sourceType: analyticsV2Synced ? 'youtube_analytics_v2_live' : 'youtube_data_v3_live',
+        metricName: analyticsV2Synced ? 'avg_pct_viewed_28d' : 'subscribers',
+        metricValue: analyticsV2Synced ? Number(analytics28d?.avg_pct_viewed ?? 0) : liveSubs,
+        sampleSize: Math.max(1, liveVideoCount),
+        provenance: { youtube_channel_id: ytChannelId, analytics_v2_synced: analyticsV2Synced, subs: liveSubs, total_views: liveTotalViews },
+      }).catch(() => null);
+      if (evd?.id) {
+        worldModelRes = await upsertChannelWorldModel(db, {
+          channelId,
+          officialMetrics: {
+            views: analytics28d?.views_28d ?? null,
+            avg_pct_viewed: analytics28d?.avg_pct_viewed ?? null,
+            subscribers_gained: analytics28d?.subscribers_gained_28d ?? null,
+          },
+          historicalContentPerformance: topVideos.slice(0, 5),
+          evidenceIds: [evd.id],
+          publishingConditions: { sync_source: analyticsV2Synced ? 'analytics_v2' : 'data_v3', top_countries: topCountries.slice(0, 5) },
+        }).catch(() => null);
+      }
+      if (analyticsV2Synced && analytics28d?.avg_pct_viewed != null) {
+        const pendingPreds = (await db.prepare(
+          `SELECT id FROM omega_predictions WHERE channel_id = ? AND metric_name = 'avg_pct_viewed' AND outcome_evaluated = 0 ORDER BY created_at DESC LIMIT 5`
+        ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+        for (const p of pendingPreds) {
+          await evaluatePredictionOutcome(db, {
+            predictionId: p.id,
+            actualValue: Number(analytics28d.avg_pct_viewed),
+            evaluatedAtIso: now,
+          }).catch(() => {});
+        }
+      }
+    } catch (_) {}
+
     return {
       ok: true,
       synced: true,
@@ -429,6 +469,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       top_countries: topCountries,
       top_videos: topVideos,
       learning_windows_evaluated: learningWindowsEvaluated,
+      channel_world_model_version: worldModelRes?.model_version || null,
       tiktok_analytics: tiktokStatus,
       recent_comments_count: recentComments.length,
       recent_comments: recentComments.slice(0, 5),

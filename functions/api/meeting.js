@@ -8,14 +8,15 @@ import {
   fetchLiveArabicTrends,
   formatHelperPodBrief,
   getCairoSeasonContext,
-  isAuthorizedRequest,
+  isStrictFounderAuthorized,
   jsonResponse,
   loadAgentMemoryContext,
-  recordAgentMemory,
   researchLiveTagsAndHashtags,
   uid,
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
+import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
+import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import {
   buildScheduledPublishAtIso,
@@ -30,7 +31,6 @@ import {
   loadIndividualEmployeeMemories,
   proposeAutonomousInitiative,
   recordEmployeeDecision,
-  recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
 import {
   runPostMeetingIntelligenceRecording,
@@ -220,14 +220,46 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   return { repeated: reasons.length > 0, reasons };
 }
 
+// Observations reuse the Council's channel-verified, already fetched analytics.
+export async function recordMeetingCuriosityObservations(env, { channel, sync }) {
+  if (env?.P2MEDIA_MEETING_OMEGA_OBSERVATIONS !== 'true' || !isOmegaFeatureEnabled(env, 'OMEGA_RESEARCH_OPTIMIZER')) {
+    return { status: 'DISABLED', discovery_ids: [] };
+  }
+  if (!channel?.id || Number(channel.auto_pilot_enabled) !== 1) return { status: 'CHANNEL_NOT_ACTIVE', discovery_ids: [] };
+  if (sync?.ok !== true || sync?.synced !== true || !channel.youtube_channel_id
+      || sync.youtube_channel_id !== channel.youtube_channel_id) {
+    return { status: 'SOURCE_NOT_VERIFIED', discovery_ids: [] };
+  }
+  const scan = await runAutonomousCuriosityScan(env.DB, {
+    env, channelId: channel.id,
+    analyticsSnapshot: {
+      avg_pct_viewed: sync.analytics_28d?.avg_pct_viewed,
+      top_videos: sync.video_analytics_synced === true ? sync.top_videos : [],
+    },
+    recentComments: sync.recent_comments,
+  });
+  return {
+    status: scan.status,
+    discovery_ids: scan.discoveries.map((item) => item.id),
+    evidence_ids: scan.discoveries.flatMap((item) => item.evidence_ids),
+    evidence_class: 'OBSERVATION_ONLY',
+  };
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
+  const channelState = await db.prepare('SELECT auto_pilot_enabled, updated_at FROM creator_channels WHERE id = ?')
+    .bind(channelId).first().catch(() => null);
+  if (!channelState) return { ok: false, status: 'COUNCIL_CHANNEL_UNVERIFIED', retryable: false };
+  if (channelId === 'zozo_crew' || Number(channelState.auto_pilot_enabled) !== 1) {
+    return { ok: false, skipped: true, status: 'COUNCIL_CHANNEL_PAUSED', retryable: false };
+  }
+  if (!env?.GEMINI_API_KEY) return { ok: false, status: 'COUNCIL_MODEL_UNAVAILABLE', retryable: false };
   // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
   // Only run heavy YouTube Analytics + Reporting sync if channel wasn't already synced within the last 30 minutes!
-  const preChRow = await db.prepare('SELECT updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
-  const recentlySynced = isChannelRecentlySynced(preChRow?.updated_at, cairo.iso, 30);
+  const recentlySynced = isChannelRecentlySynced(channelState.updated_at, cairo.iso, 30);
   const [liveSync, reportingSync] = recentlySynced
     ? [null, null]
     : await Promise.all([
@@ -235,7 +267,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
         syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch(() => null),
       ]);
   const shortsIntel = {
-    videos_collected: Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
+    videos_collected: Number((await db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d'").bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
   const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => ({
@@ -335,142 +367,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 
   const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
   const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
-  let decision = isTamanina ? {
-    meeting_summary_ar: `اجتمع فريق «${chRow.name}» (${chRow.handle}) بكامل حريته الإبداعية لتخطيط 2 Shorts روحانيين هادئين بالعامية المصرية الدافئة في ضوء القرآن (Engine C Motion Board على CPU بدون GPU — صفر موسيقى وصفر رسوم ذوات أرواح).`,
-    growth_diagnosis_ar: `التركيز في «${chRow.name}» على سؤال إنساني صادق في أول ثانيتين يلمس قلب المشاهد (التعلّق، الخوف من الفقد، التوكّل، طمأنينة الرزق) مع آية قرآنية موثّقة بتلاوة بشرية معتمدة وموشن جرافيك أصلي عالي القيمة لقبول YPP.`,
-    outlier_ideas: [
-      { title_ar: 'ليه قلبك دايماً خايف تخسر اللي بتحبه؟ 🌙', format: 'short', dialect: 'egyptian', target_duration_sec: 28, why_viral_ar: 'سؤال إنساني يلمس التعلّق والخوف من الفقد مع تدبّر آية 65:3 بتايبوجرافي حركي هادئ.' },
-      { title_ar: 'إمتى آخر مرة سبتها على الله بجد؟ ✨', format: 'short', dialect: 'egyptian', target_duration_sec: 26, why_viral_ar: 'خاطرة دافئة عن السعي بدون قلق مع آية 94:5 وزخرفة إسلامية هندسية ناعمة.' },
-    ],
-    today_primary_slot: {
-      format: 'short',
-      dialect: 'egyptian',
-      scenes_count: 3,
-      scene_theme: 'islamic_geometric_patterns',
-      directing_style_ar: 'فيديوهات طبيعة هادئة مرخّصة في البداية والنهاية مع لوحة ذهبية بخط أميري للآية القرآنية (ميكس سينمائي)',
-      hud_badge_ar: '',
-      visual_engine: 'engine_d_hybrid',
-      motion_mode: 'islamic_geometric_patterns',
-      use_lip_sync: false,
-      target_duration_sec: 28,
-      surah_ayah_ref: '65:3',
-      reciter_edition: 'ar.alafasy',
-      topic_ar: 'ليه بنخاف من بكرة مع إن الرزق مضمون؟ التوكل على الله في ضوء سورة الطلاق آية 3',
-      hook_ar: 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟',
-      goal_ar: 'جذب مشتركين جدد يبحثون عن السكينة ورفع نسبة إكمال الفيديو ومشاركته مع الأحباب.',
-      why_chosen_ar: 'لأن قلق المستقبل والرزق أكتر حاجة شاغلة بال الناس كل يوم، ولما بنبدأ بسؤال صادق من واقعهم ونختم بآية التوكل ده بيلمس القلب ويخلي المشاهد يشترك ويبعت الفيديو لغيره.',
-      recommended_publish_time_cairo: '18:30',
-    },
-    today_secondary_slot: {
-      format: 'short',
-      dialect: 'egyptian',
-      scenes_count: 3,
-      scene_theme: 'arabic_kinetic_typography',
-      directing_style_ar: 'لقطات طبيعة ليلية ومطر هادئ مرخّصة مع لوحة ذهبية فاخرة لآية الرعد وتذكير بالصلاة على النبي ﷺ والاشتراك',
-      hud_badge_ar: '',
-      visual_engine: 'engine_d_hybrid',
-      motion_mode: 'arabic_kinetic_typography',
-      use_lip_sync: false,
-      target_duration_sec: 26,
-      surah_ayah_ref: '13:28',
-      reciter_edition: 'ar.husary',
-      topic_ar: 'التعلّق الزائد بالناس.. وإزاي القلب يلاقي طمأنينته الحقيقية في ضوء سورة الرعد آية 28',
-      hook_ar: 'ليه كل ما تتعلق بشخص أو حاجة أكتر.. خوفك من الفقد بيكبر؟',
-      goal_ar: 'تحويل المشاهدين العابرين لمشتركين دائمين عبر معالجة وجع حقيقي في صميم هوية القناة.',
-      why_chosen_ar: 'لأن التعلّق والخوف من الفقد هما جوهر «مساحة طمأنينة» والجمهور بيتفاعل معاهم بقوة في التعليقات والمشاركات، مع تنويع الشكل البصري عن الحلقة الأولى.',
-      recommended_publish_time_cairo: '21:30',
-    },
-    autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
-    autonomous_actions: [
-      'اعتماد حلقتين هادئتين لقناة مساحة طمأنينة بحرية بصرية كاملة على CPU بدون GPU',
-      'التحقق الإلزامي من النص العثماني والتلاوة البشرية عبر api.alquran.cloud بدون TTS للقرآن',
-    ],
-    ypp_priority_ar: 'أصالة بصرية 100% عبر موشن جرافيك وتايبوجرافي وإنفوجرافيك وتدبّر مصري أصيل لتفادي Reused Content في YPP.',
-    credit_crisis_solution_ar: 'تشغيل قناة مساحة طمأنينة 100% على CPU (0s GPU) عبر Engine C/D + تلاوة قرآنية موثّقة بـ 0 جنيه.',
-    algorithm_cohesion_note_ar: 'نادية (AGT-13): بداية كل Short بسؤال إنساني دافئ بالمصري ثم الوقفة القرآنية لرفع الإكمال والمشاركات.',
-    autonomous_decisions_4: [],
-  } : {
-    meeting_summary_ar: `اجتمع فريق ${chRow.name} بالكامل بناءً على بيانات YouTube API الحية (${chRow.subscribers} مشترك، ${chRow.views_28d} مشاهدة آخر 28 يوم، ${chRow.watch_hours_28d} ساعة مشاهدة، احتفاظ ${chRow.avg_pct_viewed}%). قرار اليوم: رفع الاحتفاظ في الـ Shorts عبر حلقات سريعة (20–24 ثانية / 5 مشاهد) بالعامية المصرية القاهرية 100%.`,
-    growth_diagnosis_ar: `البيانات الحية الآن: ${chRow.views_28d} مشاهدة آخر 28 يوم و${chRow.watch_hours_28d} ساعة مشاهدة ومتوسط احتفاظ ${chRow.avg_pct_viewed}% — الأولوية القصوى تقوية الهوك في أول 1.8 ثانية وتقليص المدة لـ 20–24 ثانية لرفع الاحتفاظ فوق 75% ومضاعفة الانتشار!`,
-    outlier_ideas: [
-      {
-        title_ar: 'سمبو وبندق فتحوا التلاجة الساعة 3 الفجر… وزوزو قفشتهم بالكاميرا! 😱🐱',
-        format: 'short',
-        dialect: 'egyptian',
-        target_duration_sec: 26,
-        why_viral_ar: 'نسخة «الساعة 3 الفجر» بالمصري بإيقاع سريع 26 ثانية ومفاجأة كوميدية في آخر 3 ثواني.',
-      },
-      {
-        title_ar: 'لما صاحب البيت يجيب أكل رخيص… زوزو أعلنت الإضراب الرسمي! 😂🐾',
-        format: 'short',
-        dialect: 'egyptian',
-        target_duration_sec: 24,
-        why_viral_ar: 'الدبلجة الكوميدية المصرية السريعة جابت أعلى مشاهدات — حوار خفيف ومضحك بدون أي ثانية مملة.',
-      },
-      {
-        title_ar: 'محاكمة صاحب البيت بتهمة التأخير في العشا! ⚖️🐱 | محكمة عائلة زوزو',
-        format: 'short',
-        dialect: 'egyptian',
-        target_duration_sec: 28,
-        why_viral_ar: 'تنويع أسلوب الإخراج (محكمة درامية ساخرة) بعيداً عن تكرار البودكاست عشان كل حلقة تبقى مفاجأة بصرية.',
-      },
-    ],
-    today_primary_slot: {
-      format: 'short',
-      dialect: 'egyptian',
-      scenes_count: 5,
-      scene_theme: chRow.id === 'zozo_crew' ? 'custom_story_world' : 'home_pov',
-      directing_style_ar: 'كوميديا بيتية واقعية حرة (5 مشاهد سريعة)',
-      hud_badge_ar: '',
-      visual_engine: 'cinematic_ai_scenes',
-      use_lip_sync: false,
-      target_duration_sec: 22,
-      topic_ar: chRow.id === 'zozo_crew'
-        ? 'سمبو قرر يعمل شيف في المطبخ الساعة ٣ الفجر وبندق بيقيّمه كأنه لجنة تحكيم'
-        : 'إزاي صاحب متجر الملابس في مصر يضاعف ردوده بالليل أوتوماتيك بدون موظف شفت ليلي',
-      hook_ar: chRow.id === 'zozo_crew'
-        ? 'الشيف سمبو ولّع المطبخ… وبندق أداله صفر من عشرة!'
-        : 'العميل بيبعت الساعة ١ بالليل ولو مردتش بيكلم غيرك!',
-      why_chosen_ar: 'شورت أول (5 مشاهد / 22 ثانية) مناسب 100% لكوتا ZeroGPU + Gemini 3.8 المجانية وبالعامية المصرية.',
-    },
-    today_secondary_slot: {
-      format: 'short',
-      dialect: 'egyptian',
-      scenes_count: 5,
-      scene_theme: chRow.id === 'zozo_crew' ? 'courtroom_drama' : 'home_pov',
-      directing_style_ar: 'تحقيق بيتي ساخر بإضاءة طبيعية (5 مشاهد سريعة)',
-      hud_badge_ar: '',
-      visual_engine: 'cinematic_ai_scenes',
-      use_lip_sync: false,
-      target_duration_sec: 24,
-      topic_ar: chRow.id === 'zozo_crew'
-        ? 'محاكمة عاجلة لصاحب البيت عشان اشترى مكنسة روبوت بتخوف بندق'
-        : 'أشهر غلطة بتضيّع نص مبيعات صفحات الملابس في مصر',
-      hook_ar: chRow.id === 'zozo_crew'
-        ? 'المتهم دخل البيت بمكنسة روبوت… وبندق أغمى عليه!'
-        : 'غلطة واحدة في الرد بتخسّرك نص أوردرات اليوم!',
-      why_chosen_ar: 'شورت تاني (5 مشاهد / 24 ثانية) لإتمام خطة 2 Shorts يومياً بكوتا ZeroGPU المجانية (~206s/300s) بدون أي تكلفة.',
-    },
-    autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY',
-    autonomous_actions: [
-      'اعتماد الحلقتين أوتوماتيك وتجهيزهم للاستوديو بدون انتظار موافقة',
-      'تفعيل فحص هاجر YPP مع الإصلاح الذاتي التلقائي لأي ملاحظة قبل الرندر',
-      'فحص سلمى التلقائي لأي عنوان CTR أقل من 4.5% وتحسينه فوراً',
-    ],
-    ypp_priority_ar: chRow.ypp_status === 'country_pending_then_grow_to_1000'
-      ? 'أولوية قصوى: ضبط Country of Residence = Egypt في YouTube Studio + الالتزام الصارم بتصنيف Not Made for Kids وأصالة الحوار.'
-      : 'الالتزام الكامل بمعايير YPP (أصالة 100% + صفر كوبيرايت + Not Made for Kids + تنويع الديكورات لمنع التكرار).',
-    credit_crisis_solution_ar: sysDiag.credit_bottlenecks_detected?.join(' | ') || 'الاستوديو يعمل بتكلفة 0 جنيه عبر Cloudflare Flux + Gemini TTS + Vision Lip-Sync.',
-    algorithm_cohesion_note_ar: 'نادية (AGT-13): توحيد القناة بنسبة 100% على العامية المصرية لبناء جمهور متماسك قبل 1,000 مشترك.',
-    autonomous_decisions_4: [
-      { decision_no: 1, title_ar: 'زوزو تكشف سمبو في العيادة البيطرية!', format: 'short', dialect: 'egyptian', scene_theme: 'vet_clinic', motion_reference_style: 'comedy_punch_zoom', credit_workaround_ar: 'Cloudflare Flux صور مجانية + Lip-Sync', topic_ar: 'سمبو خايف من الحقنة وزوزو بتفضحه عند الدكتور البيطري', hook_ar: 'الدكتور طلع الإبرة.. وسمبو عمل نفسه ميت!' },
-      { decision_no: 2, title_ar: 'بندق فاتح مطعم تونة في المطبخ!', format: 'short', dialect: 'egyptian', scene_theme: 'chef_kitchen', motion_reference_style: 'handheld_vlog_sway', credit_workaround_ar: 'توليد مشاهد مطبخ بـ Cloudflare Flux مجاناً + أصوات مقفولة', topic_ar: 'بندق قرر يعمل شيف ويبيع التونة لصحاب البيت بالدولار', hook_ar: 'الشيف بندق أعلن التسعيرة الجديدة.. وبعزق المطبخ!' },
-      { decision_no: 3, title_ar: 'إنترفيو سمبو لشغلانة حارس الثلاجة!', format: 'short', dialect: 'egyptian', scene_theme: 'job_interview', motion_reference_style: 'dramatic_court_tilt', credit_workaround_ar: 'مكتب إنترفيو مجاني بـ Flux + قفشات مازن الكوميدية', topic_ar: 'زوزو بتعمل إنترفيو لسمبو وتوتة على وظيفة مدير أمن الثلاجة', hook_ar: 'خبرتك إيه في حراسة التونة؟ سرقتها قبل كده!' },
-      { decision_no: 4, title_ar: 'زوزو مذيعة أخبار: أزمة نقص الدراي فود!', format: 'short', dialect: 'egyptian', scene_theme: 'breaking_news', motion_reference_style: 'news_breaking_push', credit_workaround_ar: 'استوديو نشرة أخبار بـ Flux + ترندات Google الحية', topic_ar: 'نشرة أخبار عاجلة من زوزو عن اختفاء التونة من البيت', hook_ar: 'عاجل: اختفاء كل علب التونة والمتهم لابس أسود!' },
-    ],
-  };
-  let modelUsed = 'creator_council_curated';
+  let decision = null;
+  let modelUsed = null;
 
+  const omegaObservations = replayOfMeetingId
+    ? { status: 'REPLAY_NO_OBSERVATION_COLLECTION', discovery_ids: [] }
+    : await recordMeetingCuriosityObservations(env, { channel: chRow, sync: liveSync })
+        .catch(() => ({ status: 'OBSERVATION_PERSISTENCE_UNVERIFIED', discovery_ids: [] }));
+  const omegaCollaboration = omegaObservations.evidence_ids?.length
+    ? await proposeFromCouncilObservations(db, env, { channelId, evidenceIds: omegaObservations.evidence_ids })
+        .catch(() => ({ status: 'COLLABORATION_UNVERIFIED', llm_calls: null }))
+    : { status: 'NO_SCOPED_OBSERVATIONS', llm_calls: 0 };
   const cairoSeason = getCairoSeasonContext(cairo.date);
   const omegaEnrichment = await runPreMeetingIntelligenceEnrichment(db, env, {
     channelId,
@@ -596,7 +503,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         retryable: true,
         status: 'HYDROGEN_BUSY_RETRY',
         model_required: 'gemini-4-hydrogen',
-        detail: 'gemini-4-hydrogen is currently busy (503 high demand) — retry politely in 60-90s.',
+        detail: 'No valid response from the pinned model; provider load, quota and authentication are not established.',
       };
     }
 
@@ -640,7 +547,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
             signal: AbortSignal.timeout(7000),
             body: JSON.stringify({
               chat_id: chatId,
-              text: `⚠️ لم يُعتمد اجتماع «${chRow.name}» الآن: ${repCheckFinal.repeated ? 'الموديل حاول تكرار آية/موضوع من آخر 14 يوم وتم رفضه لحماية التنوع' : 'موديلات Gemini مشغولة حالياً (503/429) وتم رفض السقوط في القالب الثابت المكرر'}.`,
+              text: `⚠️ لم يُعتمد اجتماع «${chRow.name}» الآن: ${repCheckFinal.repeated ? 'الموديل حاول تكرار آية/موضوع من آخر 14 يوم وتم رفضه لحماية التنوع' : 'ماوصلتش إجابة صالحة من المزوّد، ولم نحفظ قرارًا بديلًا غير مدعوم'}.`,
             }),
           }).catch(() => {});
         }
@@ -673,6 +580,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     }
   }
 
+  if (!decision || !modelUsed) return { ok: false, status: 'COUNCIL_RESULT_NOT_VERIFIED', retryable: false };
   const allowLongOverride = /\ballow_long_form\b|فيديو طويل إجباري/i.test(String(directiveAr || ''));
   decision = enforceShortsOnly2PerDayPolicy(decision, { allowLongOverride });
   // Resolve agent-chosen Cairo publish times (full 24h freedom: 00:00..23:59) into safe YouTube `publishAt` timestamps!
@@ -696,6 +604,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     impression_weighted_ctr: reportingSync?.impression_weighted_summary || null,
     shorts_videos_analyzed: shortsIntel?.videos_collected || 0,
     salma_findings_count: salmaLearning?.findings_delivered_count || salmaFeedbackList.length,
+    omega_observations: omegaObservations,
+    omega_collaboration: omegaCollaboration,
   };
   if (decision?.portfolio_allocation_adjustment && Number(decision.portfolio_allocation_adjustment.proven_pct) + Number(decision.portfolio_allocation_adjustment.variation_pct) + Number(decision.portfolio_allocation_adjustment.experimental_pct) === 100) {
     decision.portfolio_allocation = await getOrUpdatePortfolioStrategy(db, {
@@ -769,7 +679,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         `• عندك ${chRow.subscribers} مشترك (هدفنا الجاي 500 ثم 1,000 مشترك) | ${chRow.views_28d} مشاهدة و${chRow.watch_hours_28d} ساعة مشاهدة آخر 28 يوم`,
         `• الناس بتكمل متوسط ${chRow.avg_pct_viewed}% من الفيديوهات | نسبة النقر (CTR): ${ctrStr}`,
         ``,
-        `💡 إيه اللي الفريق شايفه واتعلّمه من جمهورك؟`,
+        `💡 إيه تفسير الفريق المبدئي، اللي لسه تحت الاختبار؟`,
         `• ${decision.growth_diagnosis_ar || learnedToday}`,
         ``,
         `🎬 الحلقات اللي الفريق اختارها النهارده وليه:`,
@@ -782,7 +692,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         `• ترندات الشارع المصري اللي راجعناها النهارده: ${egTopTrends}`,
         quotaLine,
         ``,
-        `الفريق بدأ يجهّز السكريبتين دلوقتي وهبعتلك كل خطوة أول بأول. لو عندك أي توجيه ابعتلي هنا مباشرة! 🌙`,
+        `دي خطة الاجتماع. كتابة السكريبتات والرندر خطوات تانية ومش محسوبة كتنفيذ هنا.`,
       ].join('\n');
 
       await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -796,27 +706,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     }
   }
 
-  // Persist new council lesson into long-term agent memory
-  const learnedLesson = String(decision.memory_lesson_to_save_ar || '').trim()
-    || (decision.today_primary_slot?.directing_style_ar
-      ? `تم تنفيذ أسلوب «${decision.today_primary_slot.directing_style_ar}» (${decision.today_primary_slot.visual_engine || 'auto'}) في ${cairo.date} — يجب تنويع أسلوب الإخراج في اليوم التالي.`
-      : '');
-  if (learnedLesson) {
-    await recordAgentMemory(db, {
-      channelId,
-      agentId: 'AGT-01',
-      memoryType: 'directing_lesson',
-      titleAr: `درس اجتماع ${cairo.date} (${decision.today_primary_slot?.scene_theme || 'creative'})`,
-      lessonAr: learnedLesson,
-      importance: 7,
-    });
-    await recordIndividualEmployeeMemory(db, {
-      channelId,
-      employeeId: 'AGT-01',
-      lessonAr: learnedLesson,
-      evidenceSource: mtgId,
-    }).catch(() => {});
-  }
+  // Keep proposed lessons in the decision record; they are not independent observations.
 
   // Record Decision-to-Execution Traceability + Causal Memory Application + Safe-Scope Initiatives
   await Promise.all([
@@ -848,7 +738,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         secondary_cairo: decision.today_secondary_slot?.recommended_publish_time_cairo,
       },
       memoryIdsApplied: individualMemories.filter((m) => m.employee_id === 'AGT-13').map((m) => m.id),
-      outcomeStatus: 'SCHEDULED_PUBLISH_AT',
+      outcomeStatus: 'PROPOSED_PUBLISH_AT',
     }).catch(() => {}),
   ]);
 
@@ -902,19 +792,15 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 }
 
 export async function onRequest({ request, env }) {
-  if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
+  if (!await isStrictFounderAuthorized(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
-  await ensureCreatorTables(env.DB);
 
   const url = new URL(request.url);
   if (request.method === 'GET') {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
     const row = await env.DB.prepare('SELECT * FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1')
       .bind(channelId).first().catch(() => null);
-    if (!row) {
-      const fresh = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'auto_daily_council', notifyTelegram: false });
-      return jsonResponse(200, fresh);
-    }
+    if (!row) return jsonResponse(404, { ok: false, status: 'COUNCIL_RECORD_NOT_FOUND', channel_id: channelId });
     return jsonResponse(200, {
       id: row.id,
       channel_id: row.channel_id,
@@ -930,22 +816,11 @@ export async function onRequest({ request, env }) {
   if (request.method === 'POST') {
     const body = await request.json().catch(() => ({}));
     const channelId = String(body.channel_id || 'zozo_crew');
-    // Hard Pause Guard: NEVER run scheduled/legacy-cron meetings on paused channels (auto_pilot_enabled=0) unless explicitly forced!
-    const chState = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
-    if (chState && Number(chState.auto_pilot_enabled) === 0 && !body.force_paused_channel) {
-      return jsonResponse(200, {
-        ok: true,
-        skipped: true,
-        paused: true,
-        channel_id: channelId,
-        reason: 'Channel is paused (auto_pilot_enabled=0) — autonomous/legacy cron meeting blocked cleanly.',
-      });
-    }
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
     const notify = Boolean(body.notify_telegram);
     const directiveAr = String(body.directive_ar || '');
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
-    const strictHydrogen = Boolean(body.strict_hydrogen);
+    const strictHydrogen = body.strict_hydrogen === true;
     const replayOfMeetingId = body.replay_of_meeting_id ? String(body.replay_of_meeting_id).trim().slice(0, 64) : null;
     const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen, replayOfMeetingId });
     if (
@@ -955,6 +830,8 @@ export async function onRequest({ request, env }) {
     ) {
       return jsonResponse(503, res);
     }
+    if (res?.skipped === true) return jsonResponse(409, res);
+    if (res?.ok === false) return jsonResponse(503, res);
     return jsonResponse(201, res);
   }
 

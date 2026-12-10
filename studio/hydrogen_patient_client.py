@@ -63,7 +63,7 @@ def _send_telegram(text: str) -> None:
         )
         urllib.request.urlopen(req, timeout=20).read()
     except Exception as e:
-        print(f"[WARN] Telegram send skipped: {e}")
+        print(f"[WARN] Telegram delivery not verified ({type(e).__name__})")
 
 
 def call_patient_hydrogen(
@@ -89,6 +89,10 @@ def call_patient_hydrogen(
         attempt += 1
         strict_payload = {**payload, "strict_hydrogen": True}
         status, data = _post_json(url, strict_payload, bridge_key)
+        if status == 599:
+            return 599, {"ok": False, "status": "RECONCILIATION_REQUIRED", "retryable": False}, False
+        if 200 <= status < 300 and (data.get("ok") is False or data.get("skipped") is True):
+            return 409, data, False
         if 200 <= status < 300:
             print(f"[HYDROGEN OK] {label} succeeded on attempt #{attempt} (HTTP {status})")
             return status, data, True
@@ -120,6 +124,8 @@ def call_patient_hydrogen(
         fb_attempt += 1
         fb_payload = {**payload, "strict_hydrogen": False}
         status, data = _post_json(url, fb_payload, bridge_key)
+        if status == 599:
+            return 599, {"ok": False, "status": "RECONCILIATION_REQUIRED", "retryable": False}, False
         print(f"[FALLBACK RESULT] {label} attempt #{fb_attempt} -> HTTP {status}")
         if 200 <= status < 300:
             return status, data, False
@@ -210,7 +216,10 @@ def main() -> int:
         return 1
 
     mtg_id = str((m_data.get("meeting") or m_data).get("id") or "")
-    mtg_model = str((m_data.get("meeting") or m_data).get("model_used") or ("gemini-4-hydrogen" if m_hydro else "fallback"))
+    mtg_model = str((m_data.get("meeting") or m_data).get("model_used") or "provider_model_unreported")
+    if not mtg_id or mtg_model == "provider_model_unreported":
+        print("[ERROR] Meeting response is missing a saved ID or model; no episode requests sent.")
+        return 1
     print(f"[COUNCIL SAVED] id={mtg_id} | model={mtg_model} | elapsed={int(time.time()-t0)}s")
 
     # Phase 2: Pre-queue BOTH daily Shorts (primary + secondary) strictly on gemini-4-hydrogen!
@@ -232,6 +241,9 @@ def main() -> int:
             retry_interval_sec=retry_sec,
             allow_fallback=allow_fallback,
         )
+        if e_data.get("status") == "RECONCILIATION_REQUIRED":
+            print(f"[RECONCILIATION REQUIRED] Episode {ep_slot}; remaining requests withheld.")
+            return 1
         if isinstance(e_data, dict) and e_data.get("status") == "HYDROGEN_CONTINUE_NEXT_WINDOW":
             need_continue = True
             break
@@ -261,7 +273,7 @@ def main() -> int:
         lines.append(f"• {badge} [{q['slot']} | {h_tag}] {q.get('id') or '-'} — «{q.get('title_ar') or 'فشل'}» ({q.get('publish_status') or 'err'})")
     _send_telegram("\n".join(lines))
     print("\n".join(lines))
-    return 0
+    return 0 if len(queued) == 2 and all(q["ok"] and q.get("id") for q in queued) else 1
 
 
 if __name__ == "__main__":

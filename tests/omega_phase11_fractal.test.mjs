@@ -211,6 +211,7 @@ function createFractalTestDb({ killSwitchActive = false, failNextInsert = false 
             store.events.push({ event_id: a[0], event_type: a[1], channel_id: a[2], producer: a[3], payload_json: a[6], created_at: a[8] || new Date().toISOString() });
           } else if (q.startsWith('INSERT INTO omega_resource_reservations')) {
             store.reservations.push({ id: a[0], day_key: a[1], channel_id: a[2], calls_reserved: a[4] || 1 });
+            return { success: true, meta: { changes: 1 } };
           } else if (q.startsWith('INSERT INTO omega_audit_logs')) {
             store.audit.push({ raw: a });
           }

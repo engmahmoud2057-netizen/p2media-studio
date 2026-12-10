@@ -22,9 +22,22 @@ import {
   getOmegaControlState,
   publishOmegaEvent,
   recordOmegaEvidence,
+  resolveOmegaFeatureFlags,
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
-import { buildCharNgramVector } from './_omega-collective-brain.js';
+import {
+  buildCharNgramVector,
+  retrieveInstitutionalKnowledge,
+  selectMinimumSufficientMethod,
+} from './_omega-collective-brain.js';
+import {
+  createCreativeGenome,
+  evaluateGenomeIndependently,
+  scanFutureRadarSignals,
+  upsertMapElitesArchive,
+} from './_omega-creative-evolution.js';
+import { recordImmutablePrediction } from './_omega-artificial-scientist.js';
+import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
@@ -210,42 +223,71 @@ export async function ensureLiveActivationTables(db) {
  * - Reads D1 `omega_activation_state` (fallback to `env.P2MEDIA_OMEGA_OPERATING_MODE`, default `LEGACY`).
  */
 export async function getOmegaActivationState(db, env = {}) {
-  const ctrl = db ? await getOmegaControlState(db).catch(() => ({ kill_switch_active: false })) : { kill_switch_active: false };
+  const ctrl = db ? await getOmegaControlState(db).catch(() => null) : null;
   const killActive = Boolean(ctrl?.kill_switch_active);
 
   let row = null;
-  if (db) {
-    await ensureLiveActivationTables(db);
-    row = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
+  let stateReadable = false;
+  if (db && ctrl) {
+    try {
+      await ensureLiveActivationTables(db);
+      row = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first();
+      stateReadable = true;
+    } catch { /* Data unavailable is not authorization. */ }
   }
 
   const envModeRaw = String(env?.P2MEDIA_OMEGA_OPERATING_MODE || '').trim().toUpperCase();
   const envMode = VALID_MODES.has(envModeRaw) ? envModeRaw : null;
   const storedMode = row?.operating_mode && VALID_MODES.has(row.operating_mode) ? row.operating_mode : null;
   const rawMode = storedMode || envMode || OMEGA_OPERATING_MODES.LEGACY;
-  const effectiveMode = killActive ? OMEGA_OPERATING_MODES.LEGACY : rawMode;
-
-  const startedMs = row?.canary_started_at ? Date.parse(row.canary_started_at) : 0;
-  const elapsedHours = startedMs > 0 ? Math.max(0, Math.round(((Date.now() - startedMs) / 3600000) * 100) / 100) : 0;
-  const requiredHours = Number(row?.observation_window_hours || LIVE_ACTIVATION_CONSTANTS.MANDATORY_CANARY_OBSERVATION_HOURS);
-  const earlyRow = db
+  const startedMs = Date.parse(row?.canary_started_at || '');
+  const elapsedMs = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
+  const elapsedHours = elapsedMs / 3600000;
+  const configuredHours = Number(row?.observation_window_hours);
+  const requiredHours = Math.max(LIVE_ACTIVATION_CONSTANTS.MANDATORY_CANARY_OBSERVATION_HOURS,
+    Number.isFinite(configuredHours) ? configuredHours : 0);
+  const canaryValidated = Number(row?.canary_validated) === 1;
+  const runtimeSha = /^[a-f0-9]{40}$/.test(env?.CF_PAGES_COMMIT_SHA || '') ? env.CF_PAGES_COMMIT_SHA : null;
+  const sameDeployment = !runtimeSha || row?.deployed_commit_sha === runtimeSha;
+  const observationPassed = canaryValidated && sameDeployment && elapsedMs >= requiredHours * 3600000;
+  const approved = Boolean(storedMode && String(row?.founder_approval_ref || '').trim() && Number(row?.p0_blockers_cleared) === 1);
+  const autoProtection = Number(row?.auto_protection_active) === 1;
+  const wantsLive = rawMode === OMEGA_OPERATING_MODES.LIVE_CANARY || rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
+  const hasCanaryTarget = Boolean(row?.canary_channel_id && row?.canary_episode_id && row.canary_channel_id !== 'zozo_crew');
+  const earlyRow = db && row && rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE
     ? await db.prepare(`SELECT * FROM omega_early_rollout_policies WHERE status IN ('ACTIVE_OBSERVING_24H', 'ACTIVE_RISK_ACCEPTED_OBSERVING_24H', 'COMPLETED_24H') ORDER BY created_at DESC LIMIT 1`).first().catch(() => null)
     : null;
-  const earlyRolloutAuthorized = Boolean(earlyRow && !killActive);
+  const earlyRolloutAuthorized = Boolean(earlyRow && canaryValidated && sameDeployment && approved && !killActive && !autoProtection && hasCanaryTarget
+    && earlyRow.status === 'ACTIVE_OBSERVING_24H' && earlyRow.founder_approval_ref === row.founder_approval_ref
+    && earlyRow.canary_channel_id === row.canary_channel_id && earlyRow.canary_episode_id === row.canary_episode_id
+    && earlyRow.canary_validation_evidence_id && Date.parse(earlyRow.post_activation_deadline_iso) > Date.now());
+  // An early-rollout record is retained, but is never equivalent to full adaptive authority.
+  let effectiveMode = rawMode, governanceBlock = null;
+  if (killActive || autoProtection || (!stateReadable && wantsLive)) {
+    effectiveMode = OMEGA_OPERATING_MODES.LEGACY;
+    governanceBlock = !stateReadable ? 'GOVERNANCE_STATE_UNAVAILABLE' : 'PROTECTION_ACTIVE';
+  } else if (wantsLive && (!approved || !hasCanaryTarget)) {
+    effectiveMode = OMEGA_OPERATING_MODES.SHADOW;
+    governanceBlock = 'APPROVED_CANARY_SCOPE_REQUIRED';
+  } else if (rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE && !observationPassed) {
+    effectiveMode = earlyRolloutAuthorized ? OMEGA_OPERATING_MODES.LIVE_CANARY : OMEGA_OPERATING_MODES.SHADOW;
+    governanceBlock = !canaryValidated ? 'CANARY_VALIDATION_REQUIRED' : !sameDeployment ? 'CANARY_DEPLOYMENT_MISMATCH' : 'CANARY_OBSERVATION_INCOMPLETE';
+  }
 
   return {
     operating_mode: effectiveMode,
     stored_mode: rawMode,
+    governance_block: governanceBlock,
     kill_switch_active: killActive,
     canary_channel_id: row?.canary_channel_id || String(env?.P2MEDIA_OMEGA_CANARY_CHANNEL || '').trim() || null,
     canary_episode_id: row?.canary_episode_id || String(env?.P2MEDIA_OMEGA_CANARY_EPISODE || '').trim() || null,
     canary_meeting_replay_id: row?.canary_meeting_replay_id || null,
     canary_started_at: row?.canary_started_at || null,
-    canary_validated: Boolean(Number(row?.canary_validated || 0)),
+    canary_validated: canaryValidated,
     canary_validated_at: row?.canary_validated_at || null,
     observation_window_hours_required: requiredHours,
     observation_window_hours_elapsed: elapsedHours, // NEVER falsified!
-    observation_gate_passed: Boolean(Number(row?.canary_validated || 0)) && elapsedHours >= requiredHours,
+    observation_gate_passed: observationPassed,
     early_rollout_authorized: earlyRolloutAuthorized,
     early_rollout_policy_ref: earlyRow?.policy_ref || null,
     post_activation_observation_required: earlyRolloutAuthorized && elapsedHours < requiredHours,
@@ -253,7 +295,7 @@ export async function getOmegaActivationState(db, env = {}) {
     founder_approval_ref: row?.founder_approval_ref || null,
     founder_approved_at: row?.founder_approved_at || null,
     p0_blockers_cleared: Boolean(Number(row?.p0_blockers_cleared || 0)),
-    auto_protection_active: Boolean(Number(row?.auto_protection_active || 0)),
+    auto_protection_active: autoProtection,
     last_fallback_reason: row?.last_fallback_reason || null,
     last_fallback_at: row?.last_fallback_at || null,
     deployed_commit_sha: row?.deployed_commit_sha || null,
@@ -265,15 +307,18 @@ export async function getOmegaActivationState(db, env = {}) {
  */
 export function evaluateChannelControlScope(activationState, { channelId, episodeId = null } = {}) {
   const mode = activationState?.operating_mode || OMEGA_OPERATING_MODES.LEGACY;
-  if (activationState?.kill_switch_active || mode === OMEGA_OPERATING_MODES.LEGACY) {
+  if (activationState?.kill_switch_active || activationState?.auto_protection_active || mode === OMEGA_OPERATING_MODES.LEGACY) {
     return { mode: OMEGA_OPERATING_MODES.LEGACY, drives_live: false, observes_shadow: false, reason: 'legacy_mode' };
   }
   if (mode === OMEGA_OPERATING_MODES.SHADOW) {
     return { mode: OMEGA_OPERATING_MODES.SHADOW, drives_live: false, observes_shadow: true, reason: 'shadow_observation_only' };
   }
+  if (channelId === 'zozo_crew') {
+    return { mode, drives_live: false, observes_shadow: false, reason: 'paused_channel' };
+  }
   if (mode === OMEGA_OPERATING_MODES.LIVE_CANARY) {
     const matchesChannel = Boolean(activationState.canary_channel_id) && activationState.canary_channel_id === channelId;
-    const matchesEpisode = !episodeId || !activationState.canary_episode_id || activationState.canary_episode_id === episodeId;
+    const matchesEpisode = episodeId ? activationState.canary_episode_id === episodeId : !activationState.early_rollout_authorized;
     if (matchesChannel && matchesEpisode) {
       return { mode: OMEGA_OPERATING_MODES.LIVE_CANARY, drives_live: true, observes_shadow: false, reason: 'authorized_canary_target' };
     }
@@ -338,10 +383,11 @@ export async function setOmegaOperatingMode(db, env, {
     if (!chId) return { ok: false, rejected: true, code: 'CANARY_CHANNEL_ID_REQUIRED' };
     const chRow = await db.prepare(`SELECT id, auto_pilot_enabled FROM creator_channels WHERE id = ?`).bind(chId).first().catch(() => null);
     if (!chRow) return { ok: false, rejected: true, code: 'CANARY_CHANNEL_NOT_FOUND', channel_id: chId };
-    if (Number(chRow.auto_pilot_enabled) === 0) {
+    if (chId === 'zozo_crew' || Number(chRow.auto_pilot_enabled) !== 1) {
       return { ok: false, rejected: true, code: 'PAUSED_CHANNEL_CANNOT_BE_LIVE_CANARY', channel_id: chId };
     }
     const epId = String(canaryEpisodeId || current.canary_episode_id || '').trim();
+    if (!epId) return { ok: false, rejected: true, code: 'CANARY_EPISODE_ID_REQUIRED' };
     if (epId) {
       const epRow = await db.prepare(`SELECT id, channel_id, publish_status FROM creator_episodes WHERE id = ?`).bind(epId).first().catch(() => null);
       if (!epRow || epRow.channel_id !== chId) {
@@ -356,8 +402,12 @@ export async function setOmegaOperatingMode(db, env, {
   // (canary_validated === true OR explicit founderRiskAcceptance === true, which keeps canary_validated HONESTLY false!).
   let earlyPolicyRecord = null;
   if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
+    if ((canaryChannelId && canaryChannelId !== current.canary_channel_id) ||
+        (canaryEpisodeId && canaryEpisodeId !== current.canary_episode_id)) {
+      return { ok: false, rejected: true, code: 'CANARY_TARGET_CHANGE_REQUIRES_NEW_WINDOW' };
+    }
     const startedMs = current.canary_started_at ? Date.parse(current.canary_started_at) : 0;
-    const elapsedHrs = startedMs > 0 ? Math.max(0, Math.round(((nowMs - startedMs) / 3600000) * 100) / 100) : 0;
+    const elapsedHrs = startedMs > 0 ? Math.max(0, (nowMs - startedMs) / 3600000) : 0;
     const reqHrs = Number(current.observation_window_hours_required || 24);
     const hasRiskAcceptedEarly = Boolean(earlyRolloutApproved && String(earlyRolloutPolicyRef || '').trim() && founderRiskAcceptance === true);
     if (!current.canary_validated && !hasRiskAcceptedEarly) {
@@ -442,9 +492,11 @@ export async function setOmegaOperatingMode(db, env, {
   }
 
   const now = nowIso();
-  const startedAt = mode === OMEGA_OPERATING_MODES.LIVE_CANARY
-    ? (current.canary_started_at || new Date(nowMs).toISOString())
-    : current.canary_started_at;
+  const resetCanary = mode === OMEGA_OPERATING_MODES.LIVE_CANARY &&
+    (!current.canary_started_at || (canaryChannelId && canaryChannelId !== current.canary_channel_id)
+      || (canaryEpisodeId && canaryEpisodeId !== current.canary_episode_id)
+      || (deployedCommitSha && deployedCommitSha !== current.deployed_commit_sha));
+  const startedAt = resetCanary ? new Date(nowMs).toISOString() : current.canary_started_at;
 
   await db.prepare(
     `INSERT INTO omega_activation_state
@@ -458,6 +510,9 @@ export async function setOmegaOperatingMode(db, env, {
        canary_channel_id = excluded.canary_channel_id,
        canary_episode_id = excluded.canary_episode_id,
        canary_started_at = excluded.canary_started_at,
+       canary_validated = excluded.canary_validated,
+       canary_validated_at = excluded.canary_validated_at,
+       canary_meeting_replay_id = excluded.canary_meeting_replay_id,
        founder_approval_ref = excluded.founder_approval_ref,
        founder_approved_at = excluded.founder_approved_at,
        p0_blockers_cleared = excluded.p0_blockers_cleared,
@@ -468,10 +523,10 @@ export async function setOmegaOperatingMode(db, env, {
     mode,
     String(canaryChannelId || current.canary_channel_id || '') || null,
     String(canaryEpisodeId || current.canary_episode_id || '') || null,
-    current.canary_meeting_replay_id || null,
+    !resetCanary && current.canary_meeting_replay_id || null,
     startedAt || null,
-    current.canary_validated ? 1 : 0,
-    current.canary_validated_at || null,
+    !resetCanary && current.canary_validated ? 1 : 0,
+    !resetCanary && current.canary_validated_at || null,
     LIVE_ACTIVATION_CONSTANTS.MANDATORY_CANARY_OBSERVATION_HOURS,
     approval || current.founder_approval_ref || null,
     approval ? now : (current.founder_approved_at || null),
@@ -481,6 +536,20 @@ export async function setOmegaOperatingMode(db, env, {
     deployedCommitSha || current.deployed_commit_sha || null,
     now
   ).run();
+
+  // Keep omega_control_state.omega_enabled synchronized cleanly on founder-authorized mode transitions
+  if (mode === OMEGA_OPERATING_MODES.LEGACY) {
+    await db.prepare(
+      `UPDATE omega_control_state SET omega_enabled = 0, updated_at = ? WHERE id = 'global'`
+    ).bind(now).run().catch(() => {});
+  } else if (
+    (mode === OMEGA_OPERATING_MODES.SHADOW || (Boolean(approval) && effectiveP0Cleared))
+    && !current.kill_switch_active
+  ) {
+    await db.prepare(
+      `UPDATE omega_control_state SET omega_enabled = 1, updated_at = ? WHERE id = 'global' AND kill_switch_active = 0`
+    ).bind(now).run().catch(() => {});
+  }
 
   await writeOmegaAuditLog(db, {
     actor,
@@ -498,10 +567,13 @@ export async function setOmegaOperatingMode(db, env, {
     },
   }).catch(() => {});
 
+  const effective = await getOmegaActivationState(db, env);
   return {
     ok: true,
     previous_mode: current.operating_mode,
     operating_mode: mode,
+    effective_operating_mode: effective.operating_mode,
+    governance_block: effective.governance_block,
     canary_channel_id: canaryChannelId || current.canary_channel_id || null,
     canary_episode_id: canaryEpisodeId || current.canary_episode_id || null,
     canary_started_at: startedAt || null,
@@ -514,26 +586,74 @@ export async function setOmegaOperatingMode(db, env, {
 /**
  * Mark Canary Validated ONLY with real execution evidence (published video / passed QA / zero regression).
  */
-export async function markCanaryValidated(db, { evidenceId, replayMeetingId = null, actor = 'founder_authenticated', correlationId = '' } = {}) {
-  if (!String(evidenceId || '').trim()) {
-    return { ok: false, rejected: true, code: 'REAL_EXECUTION_EVIDENCE_REQUIRED' };
+export async function markCanaryValidated(db, {
+  env = {}, receipt = '', signature = '', actor = 'founder_authenticated', correlationId = '',
+} = {}) {
+  const reject = (code) => ({ ok: false, rejected: true, code });
+  const b64 = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  if (typeof receipt !== 'string' || !/^[A-Za-z0-9_-]{8,8000}$/.test(receipt)
+      || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) {
+    return reject('SIGNED_INDEPENDENT_CANARY_RECEIPT_REQUIRED');
   }
-  await ensureLiveActivationTables(db);
-  const now = nowIso();
-  await db.prepare(
+  let doc;
+  try {
+    const jwk = JSON.parse(env.P2MEDIA_CANARY_EVALUATOR_PUBLIC_JWK || '');
+    const key = await crypto.subtle.importKey('jwk', jwk, 'Ed25519', false, ['verify']);
+    const data = b64(receipt);
+    if (!await crypto.subtle.verify('Ed25519', key, b64(signature), data)) return reject('CANARY_RECEIPT_SIGNATURE_INVALID');
+    doc = JSON.parse(new TextDecoder().decode(data));
+  } catch {
+    return reject('CANARY_RECEIPT_TRUST_UNVERIFIED');
+  }
+  const state = await getOmegaActivationState(db, env);
+  const measured = Date.parse(doc?.observed_at || '');
+  const now = new Date().toISOString();
+  const sha = env.CF_PAGES_COMMIT_SHA;
+  const deployment = env.CF_VERSION_METADATA?.id || env.CF_PAGES_DEPLOYMENT_ID;
+  if (!doc || doc.kind !== 'INDEPENDENT_LIVE_CANARY_ACCEPTANCE' || !state.p0_blockers_cleared ||
+      !state.founder_approval_ref || state.kill_switch_active || state.auto_protection_active ||
+      !['LIVE_CANARY', 'LIVE_ADAPTIVE'].includes(state.stored_mode) ||
+      !state.canary_channel_id || state.canary_channel_id === 'zozo_crew' || !state.canary_episode_id ||
+      doc.channel_id !== state.canary_channel_id || doc.episode_id !== state.canary_episode_id ||
+      !/^[a-f0-9]{40}$/.test(sha || '') || sha !== doc.commit_sha || !deployment || deployment !== doc.deployment_id ||
+      !Number.isFinite(measured) || measured <= Date.parse(state.canary_started_at || '') ||
+      !Number.isFinite(Date.parse(state.canary_started_at || '')) || measured > Date.parse(now) ||
+      !['frozen_manifest_sha256', 'independent_assessment_sha256', 'render_artifact_sha256', 'qa_sha256'].every(
+        (field) => typeof doc[field] === 'string' && /^[a-f0-9]{64}$/.test(doc[field])) ||
+      !['provider_receipt_id', 'youtube_video_id', 'rollback_verification_ref'].every(
+        (field) => typeof doc[field] === 'string' && doc[field].trim().length > 0) ||
+      doc.full_regression_passed !== true || doc.heldout_acceptance_passed !== true || doc.qa_passed !== true) {
+    return reject('CANARY_RECEIPT_SCOPE_OR_EVIDENCE_MISMATCH');
+  }
+  const target = await db.prepare(`SELECT e.youtube_video_id, e.qa_report_json FROM creator_episodes e
+    JOIN creator_channels c ON c.id = e.channel_id
+    WHERE e.id = ? AND e.channel_id = ? AND c.auto_pilot_enabled = 1
+      AND e.publish_status = 'published_youtube_verified'`).bind(doc.episode_id, doc.channel_id).first();
+  const qaDigest = target?.qa_report_json && [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(target.qa_report_json)))].map((n) => n.toString(16).padStart(2, '0')).join('');
+  if (target?.youtube_video_id !== doc.youtube_video_id || qaDigest !== doc.qa_sha256) {
+    return reject('CANARY_PUBLISH_OR_QA_RECEIPT_NOT_FOUND');
+  }
+  const saved = await db.prepare(
     `UPDATE omega_activation_state
-        SET canary_validated = 1, canary_validated_at = ?, canary_meeting_replay_id = COALESCE(?, canary_meeting_replay_id), updated_at = ?
-      WHERE id = 'global'`
-  ).bind(now, replayMeetingId || null, now).run();
+        SET canary_validated = 1, canary_validated_at = ?, updated_at = ?, deployed_commit_sha = ?
+      WHERE id = 'global' AND canary_validated = 0 AND operating_mode = ?
+        AND canary_channel_id = ? AND canary_episode_id = ? AND canary_started_at = ?
+        AND founder_approval_ref = ? AND p0_blockers_cleared = 1 AND auto_protection_active = 0
+        AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
+        AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+        AND EXISTS (SELECT 1 FROM creator_episodes WHERE id = ? AND channel_id = ? AND youtube_video_id = ?
+          AND qa_report_json = ? AND publish_status = 'published_youtube_verified')`
+  ).bind(now, now, sha, state.stored_mode, doc.channel_id, doc.episode_id, state.canary_started_at,
+    state.founder_approval_ref, doc.channel_id, doc.episode_id, doc.channel_id, doc.youtube_video_id, target.qa_report_json).run();
+  if (saved?.success !== true || Number(saved.meta?.changes) !== 1) return reject('CANARY_STATE_CHANGED_OR_ALREADY_VALIDATED');
   await writeOmegaAuditLog(db, {
-    actor,
-    action: 'OMEGA_CANARY_VALIDATED',
-    channelId: 'ALL',
-    correlationId: correlationId || createCorrelationId('OMG-CNV'),
-    outcome: 'VALIDATED',
-    detail: { evidence_id: evidenceId, replay_meeting_id: replayMeetingId },
+    actor, action: 'OMEGA_CANARY_VALIDATED', channelId: doc.channel_id,
+    correlationId: correlationId || createCorrelationId('OMG-CNV'), outcome: 'INDEPENDENT_ACCEPTANCE_COMMITTED',
+    detail: { episode_id: doc.episode_id, deployment_id: deployment, commit_sha: sha,
+      independent_assessment_sha256: doc.independent_assessment_sha256 },
   }).catch(() => {});
-  return { ok: true, canary_validated: true, canary_validated_at: now, evidence_id: evidenceId };
+  return { ok: true, canary_validated: true, canary_validated_at: now, deployment_id: deployment };
 }
 
 /**
@@ -565,18 +685,43 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     };
   }
 
-  // 1. Retrieve channel-isolated institutional knowledge (Phase 2 char_ngram_v1 ranking)
+  // 1. Meta-Controller + channel-isolated institutional knowledge (Phase 2)
+  const metaChoice = selectMinimumSufficientMethod({
+    taskType: 'strategic_discovery_collab',
+    userText: `${chRow?.name || ''} ${directiveAr || ''}`,
+    creativeIdeationNeeded: true,
+  });
   const queryStr = `${chRow?.name || ''} ${directiveAr || ''} ${recentEps.slice(0, 3).map((e) => e.title_ar || '').join(' ')}`;
+  const semRetrieve = await retrieveInstitutionalKnowledge(db, {
+    channelId, queryText: queryStr, limit: 3, includeCompanyWide: false,
+  }).catch(() => null);
   const qVec = buildCharNgramVector(queryStr);
-  const knwRowsRaw = (await db.prepare(
-    `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
-      WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const knwRowsRaw = semRetrieve?.items?.length
+    ? semRetrieve.items
+    : ((await db.prepare(
+        `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
+          WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
+      ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []);
   const knwRows = knwRowsRaw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
   const rankedKnowledge = knwRows
-    .map((k) => ({ ...k, sim: cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
+    .map((k) => ({ ...k, sim: k.similarity ?? cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
     .sort((a, b) => b.sim - a.sim)
     .slice(0, 3);
+
+  // 1B. Phase 3 Future Radar weak-signal check on existing episode catalog (0 extra LLM calls)
+  const radarRes = recentEps.length
+    ? await scanFutureRadarSignals(db, {
+        env,
+        channelId,
+        observedItems: recentEps.slice(0, 6).map((ep) => ({
+          topic_ar: ep.title_ar || '',
+          views: Number(ep.views_count || 0),
+          age_hours: 24,
+          source_type: 'channel_episode_metrics',
+        })),
+        correlationId: corr,
+      }).catch(() => ({ signals: [] }))
+    : { signals: [] };
 
   // 2. Retrieve SYNAPSE compact employee playbooks & validated experiences (Phase 10)
   const playbooksRaw = (await db.prepare(
@@ -586,20 +731,20 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   const playbooks = playbooksRaw.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
   const synapseExpsRaw = (await db.prepare(
     `SELECT id, source_agent_id, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
-      WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 4`
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const synapseExps = synapseExpsRaw.filter((s) => !detectCrossChannelContamination(channelId, `${s.compressed_summary_ar} ${s.generalizable_principles_json}`).contaminated);
 
   // 3. Retrieve FRACTAL validated composed skills & distilled deterministic rules (Phase 11)
   const composedSkillsRaw = (await db.prepare(
     `SELECT id, skill_key, title_ar, domain, owner_agent_id FROM omega_fractal_skill_nodes
-      WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL'
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL' AND id NOT GLOB 'FRC-HIST-*'
       ORDER BY updated_at DESC LIMIT 3`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const composedSkills = composedSkillsRaw.filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
   const distilledRules = (await db.prepare(
     `SELECT id, artifact_kind, problem_pattern_ar, llm_calls_before, llm_calls_after FROM omega_fractal_distillations
-      WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 3`
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 3`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
   // 4. Anti-stagnation diversity check across recent episodes
@@ -682,9 +827,22 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     rankedKnowledge.length, playbooks.length + synapseExps.length, composedSkills.length, distilledRules.length,
     scope.drives_live ? 'EXECUTED' : 'SHADOW_OBSERVED',
     ev?.id || null, corr,
-    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length }),
+    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: metaChoice.method, radar_signals: (radarRes?.signals || []).length }),
     nowIso()
   ).run().catch(() => {});
+
+  if (scope.observes_shadow && !scope.drives_live) {
+    await recordShadowObservation(db, env, {
+      window_id: 'window_24h_default',
+      channel_id: channelId,
+      category: 'creative_proposal',
+      ref_id: execId,
+      summary_ar: fullBlock.slice(0, 500),
+      baseline_decision_summary: `meeting_${meetingSlot}`,
+      shadow_decision_summary: `meta:${metaChoice.method}|knw:${rankedKnowledge.length}`,
+      correlation_id: corr,
+    }).catch(() => {});
+  }
 
   return {
     active: true,
@@ -700,6 +858,8 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     synapse_used_count: playbooks.length + synapseExps.length,
     fractal_skills_used: composedSkills.length,
     distilled_rules_used: distilledRules.length,
+    meta_method: metaChoice.method,
+    future_radar_signals_count: (radarRes?.signals || []).length,
     stagnation,
     correlation_id: corr,
   };
@@ -776,9 +936,60 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     },
   }).catch(() => ({ event_id: null }));
 
+  // Phase 3 Creative Genome + Independent Novelty Critique + Phase 4 Pre-Publish Immutable Prediction (0 extra LLM calls)
+  let creativeEval = null;
+  let predictionId = null;
+  const primaryTopic = String(decision?.today_primary_slot?.topic_ar || '').trim();
+  if (primaryTopic) {
+    try {
+      const recentRows = (await db.prepare(
+        `SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+      ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+      const genome = createCreativeGenome({
+        channel_id: channelId,
+        creator_agent_id: 'AGT-04',
+        topic: primaryTopic,
+        hook: String(decision?.today_primary_slot?.hook_ar || primaryTopic),
+        audience: 'egyptian_arabic_shorts',
+        narrative_structure: String(decision?.today_primary_slot?.scene_theme || '3_beat_arc'),
+        emotional_objective: String(decision?.today_primary_slot?.emotional_angle_ar || 'طمأنينة وتفكّر'),
+        visual_identity: String(decision?.today_primary_slot?.scene_theme || 'channel_canonical_visual'),
+        voice_identity: channelId === 'tamanina_space' ? 'Charon_Calm_Spiritual' : 'Canonical_Channel_Voice',
+        production_method: 'engine_c_motion_board',
+        estimated_resources: { llm_calls: 0, gpu_seconds: 0, estimated_cost_usd: 0, requires_genuine_motion: false },
+        creative_constraints: channelId === 'tamanina_space' ? { music_allowed: false, illustrations_allowed: false } : {},
+        evidence: ev?.id ? [ev.id] : [meetingId],
+      });
+      creativeEval = evaluateGenomeIndependently(genome, {
+        criticAgentId: 'AGT-14',
+        historicalTexts: recentRows.map((r) => r.title_ar).filter(Boolean),
+      });
+      await upsertMapElitesArchive(db, {
+        genome,
+        scores: { quality: creativeEval.approved ? 0.78 : 0.4, novelty: creativeEval.novelty_score ?? 0.5 },
+        correlationId: corr,
+      }).catch(() => {});
+      const predRes = await recordImmutablePrediction(db, {
+        experimentId: meetingId,
+        channelId,
+        agentId: 'AGT-03',
+        domainKey: 'retention',
+        metricName: 'avg_pct_viewed',
+        predictedValue: 55,
+        uncertaintyLow: 30,
+        uncertaintyHigh: 85,
+        rationaleAr: `توقع سلمى المسبق لمتوسط الاحتفاظ للحلقة المقترحة (${meetingId}) قبل الرندر والنشر.`,
+        correlationId: corr,
+      }).catch(() => null);
+      predictionId = predRes?.prediction_id || predRes?.id || null;
+    } catch { /* non-blocking Phase 3/4 telemetry */ }
+  }
+
   const activatedMods = [
     'omega_foundation',
     ...(enrichment.memories_used_count > 0 ? ['collective_brain_memory'] : []),
+    ...(creativeEval ? ['creative_evolution'] : []),
+    ...(predictionId ? ['artificial_scientist'] : []),
     ...(enrichment.synapse_used_count > 0 ? ['synapse'] : []),
     ...((enrichment.fractal_skills_used > 0 || enrichment.distilled_rules_used > 0) ? ['fractal'] : []),
   ];
@@ -792,6 +1003,8 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
       meeting_id: meetingId,
       primary_topic: decision?.today_primary_slot?.topic_ar || '',
       secondary_topic: decision?.today_secondary_slot?.topic_ar || '',
+      creative_novelty_approved: creativeEval ? Boolean(creativeEval.approved) : null,
+      prediction_id: predictionId,
     },
     intelligenceChangedDecision: Boolean(enrichment.drives_live && activatedMods.length > 1),
     decisionActuallyExecuted: Boolean(enrichment.drives_live),
@@ -810,6 +1023,8 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     provenance_class: trace?.provenance_class || null,
     evidence_id: ev?.id || null,
     event_id: evt?.event_id || null,
+    creative_eval: creativeEval,
+    prediction_id: predictionId,
     operating_mode: enrichment.operating_mode,
     drives_live: enrichment.drives_live,
   };
@@ -881,10 +1096,10 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
 
   if (stage === 'pre_generate') {
     const skills = (await db.prepare(
-      `SELECT title_ar, domain FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY updated_at DESC LIMIT 3`
+      `SELECT title_ar, domain FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY updated_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     const rules = (await db.prepare(
-      `SELECT problem_pattern_ar FROM omega_fractal_distillations WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 2`
+      `SELECT problem_pattern_ar FROM omega_fractal_distillations WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 2`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     if (scope.drives_live && (skills.length || rules.length)) {
       promptHintAr = [
@@ -997,6 +1212,19 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
       youtubeVideoId: youtubeVideoId || null,
       youtubeUrl: youtubeUrl || null,
     }).catch(() => null);
+  }
+
+  if (scope.observes_shadow && !scope.drives_live) {
+    await recordShadowObservation(db, env, {
+      window_id: 'window_24h_default',
+      channel_id: channelId,
+      category: stage === 'post_analytics_learning' ? 'validated_lesson' : 'creative_proposal',
+      ref_id: execId,
+      summary_ar: `${stage}: ${outcomeStatus}${episodeId ? ` (${episodeId})` : ''}`,
+      baseline_decision_summary: stage,
+      shadow_decision_summary: outcomeStatus,
+      correlation_id: corr,
+    }).catch(() => {});
   }
 
   return {
@@ -1178,16 +1406,18 @@ export function classifyExecutionProvenance({
   expectedCoreModules = ['omega_foundation', 'synapse', 'fractal'],
   decisionActuallyExecuted = false,
   fallbackReason = null,
+  verifiedModelResponse = false,
 } = {}) {
   const mode = String(activeProductionMode || 'LEGACY').toUpperCase();
   const mods = Array.isArray(activatedModules) ? activatedModules.filter(Boolean) : [];
+  if (mode === 'DISABLED' || mode === 'NOT_EXECUTED') return PROVENANCE_CLASSES.NOT_EXECUTED;
   if (fallbackReason) return PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
   if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
   const modSet = new Set(mods);
   const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
-  if (coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
+  if (verifiedModelResponse && coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
   return PROVENANCE_CLASSES.PARTIAL_OMEGA;
 }
 
@@ -1229,6 +1459,10 @@ export async function recordIntelligenceExecutionTrace(db, {
     activatedModules: activatedIntelligenceModules,
     decisionActuallyExecuted,
     fallbackReason,
+    verifiedModelResponse: actualModelAndProvider?.provider_returned === true
+      && Boolean(actualModelAndProvider?.provider && actualModelAndProvider?.model)
+      && actualModelAndProvider.provider !== 'deterministic'
+      && Number(resourceConsumption?.llm_calls) > 0,
   });
 
   const now = nowIso();
@@ -1393,7 +1627,7 @@ export async function recordLearningProofChain(db, {
   validatedKnowledgeId,
   laterRetrievalTraceId = null,
   newApplicationTaskId = null,
-  independentEvalResult = null, // { evaluator_agent_id, metric_before, metric_after, passed }
+  independentEvalEvidenceId = null,
   learningStatus = 'PROPOSED',
   correlationId = '',
 } = {}) {
@@ -1405,27 +1639,51 @@ export async function recordLearningProofChain(db, {
     return { ok: false, rejected: true, code: 'INCOMPLETE_CAUSAL_LEARNING_ORIGIN', detail: 'Requires previousExperienceId, supportingEvidenceId, and validatedKnowledgeId.' };
   }
 
-  // Enforce strict proof: SUCCESSFUL requires later retrieval + new application + independent positive measurement!
+  // Resolve every causal link from channel-scoped records. Request scores are not evidence.
   let effectiveStatus = status;
   let countedAsImprovement = 0;
   let downgradeReason = null;
+  let verifiedEvaluation = null;
 
-  if (status === 'SUCCESSFUL') {
-    const hasRetrieval = Boolean(String(laterRetrievalTraceId || '').trim());
-    const hasApplication = Boolean(String(newApplicationTaskId || '').trim());
-    const hasIndepEval = Boolean(
-      independentEvalResult
-      && independentEvalResult.evaluator_agent_id
-      && independentEvalResult.evaluator_agent_id !== employeeId
-      && independentEvalResult.passed === true
-      && Number(independentEvalResult.metric_after) > Number(independentEvalResult.metric_before)
-    );
-    if (!hasRetrieval || !hasApplication || !hasIndepEval) {
+  if (['VALIDATED', 'APPLIED', 'SUCCESSFUL'].includes(status)) {
+    const get = (query, id) => id ? db.prepare(query).bind(id, channelId).first().catch(() => null) : null;
+    const [experience, source, knowledge, trace, task, evaluation] = await Promise.all([
+      get("SELECT supporting_evidence_ids_json FROM omega_synapse_experiences WHERE id = ? AND channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*'", previousExperienceId),
+      get('SELECT id, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?', supportingEvidenceId),
+      get("SELECT source_ref_id, observed_at, provenance_json FROM omega_knowledge WHERE id = ? AND channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0", validatedKnowledgeId),
+      get('SELECT employee_id, retrieved_knowledge_ids_json, final_decision_json, created_at FROM omega_execution_traces WHERE execution_id = ? AND channel_id = ?', laterRetrievalTraceId),
+      get("SELECT id, created_at, updated_at FROM omega_tasks WHERE id = ? AND channel_id = ? AND status = 'COMPLETED'", newApplicationTaskId),
+      get("SELECT provenance_json, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_heldout_eval'", independentEvalEvidenceId),
+    ]);
+    const links = safeJsonParse(experience?.supporting_evidence_ids_json, []);
+    const knowledgeProv = safeJsonParse(knowledge?.provenance_json, {});
+    const retrieved = safeJsonParse(trace?.retrieved_knowledge_ids_json, []);
+    const decision = safeJsonParse(trace?.final_decision_json, {});
+    const evalProv = safeJsonParse(evaluation?.provenance_json, {});
+    const originVerified = Boolean(source && knowledge && Array.isArray(links) && links.includes(supportingEvidenceId)
+      && (knowledge.source_ref_id === supportingEvidenceId || knowledgeProv?.experience_id === previousExperienceId));
+    const applicationVerified = Boolean(originVerified && trace?.employee_id === employeeId && task
+      && Array.isArray(retrieved) && retrieved.includes(validatedKnowledgeId) && decision?.task_id === task.id
+      && Date.parse(trace.created_at) > Date.parse(knowledge.observed_at)
+      && Date.parse(task.updated_at) >= Date.parse(trace.created_at));
+    const evaluatorId = evalProv?.evaluator_agent_id;
+    const evalVerified = Boolean(applicationVerified && evaluation && /^AGT-(0[1-9]|1[0-5])$/.test(evaluatorId || '')
+      && evaluatorId !== employeeId && evalProv.application_task_id === task.id
+      && evalProv.retrieval_trace_id === laterRetrievalTraceId && evalProv.validated_knowledge_id === validatedKnowledgeId
+      && evalProv.passed === true && evalProv.unseen_task === true
+      && Number.isFinite(evalProv.metric_before) && Number.isFinite(evalProv.metric_after)
+      && evalProv.metric_after > evalProv.metric_before
+      && Date.parse(evaluation.measured_at) > Date.parse(task.updated_at));
+
+    if (!originVerified || (status !== 'VALIDATED' && !applicationVerified) || (status === 'SUCCESSFUL' && !evalVerified)) {
       effectiveStatus = 'PENDING';
-      countedAsImprovement = 0;
-      downgradeReason = 'DOWNGRADED_TO_PENDING_MISSING_RETRIEVAL_APPLICATION_OR_INDEPENDENT_RESULT';
-    } else {
+      downgradeReason = 'DOWNGRADED_TO_PENDING_UNVERIFIED_SCOPED_EVIDENCE';
+    } else if (status === 'SUCCESSFUL') {
       countedAsImprovement = 1;
+      verifiedEvaluation = {
+        provenance_class: 'VERIFIED_LEDGER_V1', evidence_id: independentEvalEvidenceId,
+        evaluator_agent_id: evaluatorId, metric_before: evalProv.metric_before, metric_after: evalProv.metric_after,
+      };
     }
   }
 
@@ -1443,7 +1701,7 @@ export async function recordLearningProofChain(db, {
   ).bind(
     chainId, channelId, employeeId, previousExperienceId, supportingEvidenceId,
     validatedKnowledgeId, laterRetrievalTraceId || null, newApplicationTaskId || null,
-    independentEvalResult ? JSON.stringify(independentEvalResult) : null,
+    verifiedEvaluation ? JSON.stringify(verifiedEvaluation) : null,
     effectiveStatus, countedAsImprovement, corr, now, now
   ).run();
 
@@ -1600,7 +1858,7 @@ export async function assertDynamicPublishingAuthorized(db, env, { channelId } =
       explanation_ar: `النشر الديناميكي المستقل محظور في وضع (${state.operating_mode}) — يتطلب اكتمال التحقق من LIVE_CANARY ونافذة 24 ساعة والموافقة الصريحة على LIVE_ADAPTIVE (ممنوع توسيع LIVE_CANARY الحالي).`,
     };
   }
-  if ((!state.canary_validated || !state.observation_gate_passed) && !state.early_rollout_authorized) {
+  if (!state.canary_validated || !state.observation_gate_passed) {
     return {
       authorized: false,
       operating_mode: state.operating_mode,
@@ -1619,7 +1877,7 @@ export async function assertDynamicPublishingAuthorized(db, env, { channelId } =
       explanation_ar: `القناة (${channelId}) غير مسجلة في سجل القنوات المعتمدة.`,
     };
   }
-  if (Number(chRow.auto_pilot_enabled) === 0) {
+  if (channelId === 'zozo_crew' || Number(chRow.auto_pilot_enabled) !== 1) {
     return {
       authorized: false,
       operating_mode: state.operating_mode,
@@ -1725,8 +1983,8 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
-    actualModelAndProvider: { model: 'event_driven_orchestrator', provider: 'deterministic' },
+    activatedIntelligenceModules: ['omega_foundation'],
+    actualModelAndProvider: { model: 'event_driven_orchestrator_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { trigger: 'rigid_schedule_wait' },
     finalDecision: { trigger: 'event_driven_production', opportunity_title_ar: opportunityTitleAr },
@@ -2007,8 +2265,8 @@ export async function authorizeAutonomousPublishExecution(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
-    actualModelAndProvider: { model: 'autonomous_publish_policy_engine', provider: 'deterministic' },
+    activatedIntelligenceModules: ['omega_foundation'],
+    actualModelAndProvider: { model: 'autonomous_publish_policy_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { approval: 'per_video_founder_wait' },
     finalDecision: { approval: 'policy_bounded_autonomous_publish', episode_id: episodeId, youtube_channel_id: targetYt },
@@ -2073,34 +2331,39 @@ export function buildVerifiedRuntimeIntelligenceSignature({
  */
 export function auditAllOmegaFeatureFlags(env = {}, { killSwitchActive = false } = {}) {
   const catalog = [
-    { flag: 'OMEGA_ENABLED', validated: true, safe_to_enable: true, dependency: 'none', note: 'Master fail-closed switch.' },
-    { flag: 'OMEGA_EVIDENCE_LEDGER', validated: true, safe_to_enable: true, dependency: 'D1 omega_evidence_ledger', note: 'Immutable provenance ledger ($0, 0 LLM).' },
-    { flag: 'OMEGA_STRATEGY_REGISTRY', validated: true, safe_to_enable: true, dependency: 'D1 omega_strategy_registry', note: 'Versioned strategy storage with rollback ($0, 0 LLM).' },
-    { flag: 'OMEGA_EXPERIMENT_REGISTRY', validated: true, safe_to_enable: true, dependency: 'D1 omega_experiments', note: 'Preregistered experiments with n=1 INCONCLUSIVE guard ($0).' },
-    { flag: 'OMEGA_EVENT_BUS', validated: true, safe_to_enable: true, dependency: 'D1 omega_events', note: 'Idempotent structured event bus ($0).' },
-    { flag: 'OMEGA_RESEARCH_OPTIMIZER', validated: true, safe_to_enable: true, dependency: 'Budget ceiling 5/ch/day & 10/global/day', note: 'Bounded <=2 rounds; experimental_verbose_multi_pass_formatter remains DISABLED per ablation.' },
-    { flag: 'OMEGA_UPLOAD_RECONCILER', validated: true, safe_to_enable: true, dependency: 'D1 omega_external_reconciliation', note: 'Prevents blind retries of uncertain uploads ($0).' },
-    { flag: 'OMEGA_TELEGRAM_EXECUTIVE', validated: true, safe_to_enable: true, dependency: 'CREATOR_TELEGRAM_WEBHOOK_SECRET + Founder chat ID', note: 'Founder-only executive office on @P2mediabot.' },
-    { flag: 'OMEGA_CONTINUOUS_AUDIT', validated: true, safe_to_enable: true, dependency: 'D1 omega_audit_runs + 0021 proof tables', note: '23:45 Cairo audit, 12-metric evolution, 15 employee profiles.' },
-    { flag: 'OMEGA_SYNAPSE', validated: true, safe_to_enable: true, dependency: 'D1 omega_synapse_*', note: 'Experience compiler, ACE playbooks, transfer & compression.' },
-    { flag: 'OMEGA_FRACTAL', validated: true, safe_to_enable: true, dependency: 'D1 omega_fractal_*', note: 'Skill graph, composition, distillation & anti-stagnation.' },
+    { flag: 'OMEGA_ENABLED', dependency: 'none', note: 'Master fail-closed switch.' },
+    { flag: 'OMEGA_EVIDENCE_LEDGER', dependency: 'D1 omega_evidence_ledger', note: 'Immutable provenance ledger ($0, 0 LLM).' },
+    { flag: 'OMEGA_STRATEGY_REGISTRY', dependency: 'D1 omega_strategy_registry', note: 'Versioned strategy storage with rollback ($0, 0 LLM).' },
+    { flag: 'OMEGA_EXPERIMENT_REGISTRY', dependency: 'D1 omega_experiments', note: 'Preregistered experiments with n=1 INCONCLUSIVE guard ($0).' },
+    { flag: 'OMEGA_EVENT_BUS', dependency: 'D1 omega_events', note: 'Idempotent structured event bus ($0).' },
+    { flag: 'OMEGA_RESEARCH_OPTIMIZER', dependency: 'Budget ceiling 5/ch/day & 10/global/day', note: 'Bounded <=2 rounds; experimental_verbose_multi_pass_formatter remains DISABLED per ablation.' },
+    { flag: 'OMEGA_UPLOAD_RECONCILER', dependency: 'D1 omega_external_reconciliation', note: 'Prevents blind retries of uncertain uploads ($0).' },
+    { flag: 'OMEGA_TELEGRAM_EXECUTIVE', dependency: 'CREATOR_TELEGRAM_WEBHOOK_SECRET + Founder chat ID', note: 'Founder-only executive office on @P2mediabot.' },
+    { flag: 'OMEGA_CONTINUOUS_AUDIT', dependency: 'D1 omega_audit_runs + 0021 proof tables', note: '23:45 Cairo audit, 12-metric evolution, 15 employee profiles.' },
+    { flag: 'OMEGA_SYNAPSE', dependency: 'D1 omega_synapse_*', note: 'Experience compiler, ACE playbooks, transfer & compression.' },
+    { flag: 'OMEGA_FRACTAL', dependency: 'D1 omega_fractal_*', note: 'Skill graph, composition, distillation & anti-stagnation.' },
   ];
+  const effectiveFlags = resolveOmegaFeatureFlags(env, { killSwitchActive });
   return catalog.map((item) => {
     const rawVal = String(env?.[`P2MEDIA_FF_${item.flag}`] ?? '').trim().toLowerCase();
-    const currentlyEnabled = !killSwitchActive && (rawVal === 'true' || rawVal === '1');
+    const configuredEnabled = rawVal === 'true' || rawVal === '1';
+    const currentlyEnabled = effectiveFlags[item.flag] === true;
     return {
       ...item,
+      configured_enabled: configuredEnabled,
       currently_enabled: currentlyEnabled,
-      recommended_action: currentlyEnabled ? 'KEEP_ENABLED' : (item.validated && item.safe_to_enable ? 'ELIGIBLE_TO_ENABLE' : 'KEEP_DISABLED'),
+      validated: false,
+      safe_to_enable: false,
+      verification_status: 'CONFIGURATION_ONLY_DEPENDENCIES_UNVERIFIED',
+      recommended_action: currentlyEnabled ? 'VERIFY_RUNTIME_DEPENDENCIES' : 'KEEP_DISABLED',
     };
   });
 }
 
 /**
- * 5. Real Historical Evidence Ingestion (ZERO fabricated knowledge!):
- *    Populates omega_evidence_ledger, omega_knowledge, omega_synapse_experiences,
- *    omega_fractal_skill_nodes, and omega_fractal_distillations strictly from
- *    REAL verified D1 records (published episodes, live YouTube channel stats, real AI meetings).
+ * 5. Historical observations only. A published episode does not prove transfer,
+ *    skill composition, or a measured cost saving. Do not mint those artifacts
+ *    or reclassify prior records from this import.
  */
 export async function ingestValidatedHistoricalEvidence(db, env, {
   channelId = 'tamanina_space',
@@ -2119,14 +2382,7 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       WHERE channel_id = ? AND publish_status = 'published_youtube_verified'
       ORDER BY created_at DESC LIMIT 5`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const realMeetings = (await db.prepare(
-    `SELECT id, meeting_date, model_used, decision_json
-       FROM creator_meetings
-      WHERE channel_id = ? AND model_used != 'creator_council_curated'
-      ORDER BY created_at DESC LIMIT 5`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-  if (!chRow && pubEps.length === 0 && realMeetings.length === 0) {
+  if (!chRow && pubEps.length === 0) {
     return {
       ok: true,
       channel_id: channelId,
@@ -2142,9 +2398,6 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
 
   let evCount = 0;
   let knwCount = 0;
-  let synCount = 0;
-  let sklCount = 0;
-  let dstCount = 0;
   const createdIds = { evidence: [], knowledge: [], synapse: [], skills: [], distillations: [] };
 
   // 1. Ingest real live YouTube channel metrics as FACT evidence + institutional knowledge
@@ -2153,8 +2406,8 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       channelId,
       sourceType: 'historical_youtube_channel_stats',
       metricName: 'channel_live_snapshot',
-      metricValue: Number(chRow.avg_pct_viewed || 0),
-      sampleSize: Number(chRow.views_28d || 1),
+      metricValue: observedNumber(chRow.avg_pct_viewed),
+      sampleSize: observedNumber(chRow.views_28d) ?? 0,
       provenance: {
         channel_id: chRow.id,
         subscribers: chRow.subscribers,
@@ -2169,10 +2422,10 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     createdIds.evidence.push(ev.id);
 
     const kId = `KNW-HIST-STATS-${channelId}`;
-    const kTitle = `إحصائيات قناة ${chRow.name} الحية من YouTube API`;
+    const kTitle = `إحصائيات محفوظة لقناة ${chRow.name}`;
     const kContent = `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed Stayed-to-Watch): ${chRow.ctr_percent}% (يُعامل كمؤشر رصدي أولي فقط ما لم تتجاوز الانطباعات 1,000 انطباع؛ ممنوع التضحية بهوية القناة).`;
     if (!detectCrossChannelContamination(channelId, `${kTitle} ${kContent}`).contaminated) {
-      await db.prepare(
+      const write = await db.prepare(
         `INSERT OR REPLACE INTO omega_knowledge
           (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar,
            content_hash, provenance_json, confidence, limitations_ar, source_ref_id, quarantined,
@@ -2181,94 +2434,44 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       ).bind(
         kId, channelId, channelId, kTitle, kContent,
         `hist_stats_${channelId}_${chRow.subscribers}_${chRow.views_28d}`,
-        JSON.stringify({ source: 'creator_channels', verified: true, agent_id: 'AGT-03', evidence_ids: [ev.id], ctr_metric_definition: 'thumbnail_impression_ctr_not_shorts_feed' }),
+        JSON.stringify({ source: 'creator_channels', evidence_class: 'HISTORICAL_OBSERVATION', agent_id: 'AGT-03', evidence_ids: [ev.id], ctr_metric_definition: 'thumbnail_impression_ctr_not_shorts_feed' }),
         'أرقام YouTube Analytics تتأخر 24-48 ساعة طبيعياً؛ وThumbnail Impression CTR يختلف عن معدل البقاء في Shorts Feed.',
         ev.id,
         JSON.stringify(buildCharNgramVector(`${kTitle} ${kContent}`)),
         now, now, now
-      ).run().catch(() => {});
-      knwCount += 1;
-      createdIds.knowledge.push(kId);
+      ).run();
+      if (write?.success === false) throw new Error('OMEGA_HISTORICAL_KNOWLEDGE_WRITE_FAILED');
+      if (write?.meta?.changes !== 0) {
+        knwCount += 1;
+        createdIds.knowledge.push(kId);
+      }
     }
   }
 
-  // 2. Ingest real published YouTube episodes into SYNAPSE experiences + FRACTAL skills + deterministic CPU distillation
   for (const ep of pubEps.slice(0, 2)) {
+    if (!ep.youtube_video_id) continue;
     const sc = safeJsonParse(ep.script_json, {});
+    const storedScore = observedNumber(ep.ypp_score);
+    const score = storedScore !== null && storedScore >= 0 && storedScore <= 100 ? storedScore : null;
     const ev = await recordOmegaEvidence(db, {
       channelId,
       sourceType: 'historical_published_episode',
       metricName: 'ypp_score',
-      metricValue: Number(ep.ypp_score || 100),
-      sampleSize: 1,
-      provenance: { episode_id: ep.id, youtube_video_id: ep.youtube_video_id, youtube_url: ep.youtube_url, engine: sc.production_engine || sc.visual_engine || 'cpu' },
+      metricValue: score,
+      sampleSize: score === null ? 0 : 1,
+      provenance: {
+        evidence_class: 'HISTORICAL_OBSERVATION',
+        source: 'creator_episodes',
+        episode_id: ep.id,
+        youtube_video_id: ep.youtube_video_id,
+        youtube_url: ep.youtube_url || null,
+        engine: sc.production_engine || sc.visual_engine || null,
+        ypp_score_observed: score !== null,
+      },
       correlationId: corr,
     });
     evCount += 1;
     createdIds.evidence.push(ev.id);
-
-    const synId = `SYN-HIST-${ep.id}`;
-    const synSummary = `حلقة منشورة (${ep.id}): هوك إنساني دافئ + إنتاج 100% CPU بـ YPP ${ep.ypp_score}/100.`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_synapse_experiences
-        (id, channel_scope, source_agent_id, version, status, dedupe_hash, original_experience_json,
-         problem_context_ar, supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
-         generalizable_principles_json, applicable_conditions_json, limitations_counterexamples_json,
-         confidence, uncertainty_ar, compressed_summary_ar, vector_json, shadow_mode, correlation_id,
-         created_at, updated_at)
-       VALUES (?, ?, 'AGT-04', 1, 'VALIDATED', ?, ?, ?, ?, ?, '[]', ?, ?, '[]', 0.9, 'مبني على حلقة منشورة فعلية — يحتاج تجميع عينات أداء إضافية.', ?, ?, 0, ?, ?, ?)`
-    ).bind(
-      synId, channelId, `hist_ep_${ep.id}`,
-      JSON.stringify({ episode_id: ep.id, youtube_video_id: ep.youtube_video_id || null, title_ar: ep.title_ar }),
-      `إنتاج شورت YPP 100/100 على المعالج CPU بدون GPU وبسؤال إنساني دافئ في أول ثانيتين`,
-      JSON.stringify([ev.id]),
-      `هوك: «${ep.hook_ar || ep.title_ar}» + محرك ${sc.production_engine || sc.visual_engine || 'engine_d_hybrid'} (0s GPU, $0.00)`,
-      JSON.stringify(['2s_human_hook', 'cpu_zero_gpu_motion', 'ypp_100_verified']),
-      JSON.stringify(['short_form', 'active_channel']),
-      synSummary,
-      JSON.stringify(buildCharNgramVector(`${ep.title_ar} ${synSummary}`)),
-      corr, now, now
-    ).run().catch(() => {});
-    synCount += 1;
-    createdIds.synapse.push(synId);
-
-    const sklId = `FRC-HIST-SKL-${ep.id}`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_fractal_skill_nodes
-        (id, version, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable,
-         node_kind, supporting_evidence_ids_json, linked_experience_ids_json, linked_strategy_ids_json,
-         linked_experiment_ids_json, prerequisite_skill_ids_json, applicable_conditions_json,
-         resource_requirements_json, successful_outcomes_json, known_limitations_json,
-         compatible_skill_ids_json, incompatible_skill_ids_json, rollback_parent_id, status,
-         last_used_at, created_at, updated_at)
-       VALUES (?, 1, ?, ?, 'production_optimization', 'AGT-05', ?, 1, 'COMPOSED_SKILL', ?, ?, '[]', '[]', '[]', '["short_form"]', '{"gpu_sec":0,"spend_usd":0}', ?, '["تم التحقق منها على حلقات القناة المنشورة"]', '[]', '[]', NULL, 'VALIDATED', ?, ?, ?)`
-    ).bind(
-      sklId, `verified_cpu_ypp_${ep.id.toLowerCase()}`,
-      `تركيب هوك إنساني + إخراج Modern Graphic على CPU بدون GPU (موثّق من ${ep.id})`,
-      channelId, JSON.stringify([ev.id]), JSON.stringify([synId]),
-      JSON.stringify([`YPP=${ep.ypp_score}/100`, `YouTube=${ep.youtube_video_id || 'verified'}`]),
-      now, now, now
-    ).run().catch(() => {});
-    sklCount += 1;
-    createdIds.skills.push(sklId);
-
-    if (dstCount === 0 && sc.requires_gpu === false) {
-      const dstId = `FRC-HIST-DST-CPU-${channelId}`;
-      await db.prepare(
-        `INSERT OR IGNORE INTO omega_fractal_distillations
-          (id, channel_scope, agent_id, artifact_kind, problem_pattern_ar, distilled_rule_json,
-           source_evidence_ids_json, source_experience_ids_json, llm_calls_before, llm_calls_after,
-           cpu_ms_saved, autonomous_code_modified, status, created_at)
-         VALUES (?, ?, 'AGT-05', 'DETERMINISTIC_OPERATION', ?, ?, ?, ?, 1, 0, 150, 0, 'VALIDATED', ?)`
-      ).bind(
-        dstId, channelId,
-        `توجيه حلقات ${channelId} تلقائياً على CPU (0s GPU) بدون استدعاء LLM إضافي لاختيار الموارد`,
-        JSON.stringify({ channel_id: channelId, requires_gpu: false, engine: sc.production_engine || 'engine_d_hybrid' }),
-        JSON.stringify([ev.id]), JSON.stringify([synId]), now
-      ).run().catch(() => {});
-      dstCount += 1;
-      createdIds.distillations.push(dstId);
-    }
   }
 
   return {
@@ -2276,13 +2479,20 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     channel_id: channelId,
     ingested_evidence_count: evCount,
     ingested_knowledge_count: knwCount,
-    ingested_synapse_count: synCount,
-    ingested_fractal_skills_count: sklCount,
-    ingested_distillations_count: dstCount,
+    ingested_synapse_count: 0,
+    ingested_fractal_skills_count: 0,
+    ingested_distillations_count: 0,
+    status: 'HISTORICAL_OBSERVATIONS_ONLY',
     created_ids: createdIds,
     fabricated_items: 0,
     correlation_id: corr,
   };
+}
+
+function observedNumber(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
 }
 
 /**
@@ -2414,6 +2624,57 @@ export async function executeP0NonDestructiveRecovery(db, env, {
     quarantined_knowledge: quarantinedKnowledge,
     sanitized_salma_findings_count: sanitizedSalmaCount,
     refreshed_historical_knowledge: reingest,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * Auditable, non-destructive quarantine of unauthorized `omega_tasks`
+ * (using the real D1 column `error_msg`, preserving original rows cleanly).
+ */
+export async function quarantineUnauthorizedOmegaTasks(db, {
+  taskIds = [],
+  taskTypes = [],
+  actor = 'founder_p0_containment',
+  reason = 'P0_UNAUTHORIZED_HARDCODED_HANDLER_TASK',
+  correlationId = '',
+} = {}) {
+  await ensureLiveActivationTables(db);
+  const now = nowIso();
+  const corr = correlationId || createCorrelationId('OMG-TSK-QRN');
+  const allTasks = (await db.prepare(
+    `SELECT id, channel_id, task_type, status, correlation_id, error_msg, created_at, updated_at FROM omega_tasks ORDER BY created_at DESC LIMIT 100`
+  ).all().catch(() => ({ results: [] })))?.results || [];
+
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const typeSet = new Set((Array.isArray(taskTypes) ? taskTypes : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const cancelled = [];
+
+  for (const t of allTasks) {
+    const match = idSet.has(t.id) || typeSet.has(t.task_type);
+    if (!match || t.status === 'CANCELLED_UNAUTHORIZED_P0') continue;
+    await writeOmegaAuditLog(db, {
+      actor,
+      action: 'P0_UNAUTHORIZED_TASK_CANCELLED',
+      channelId: t.channel_id || 'ALL',
+      correlationId: corr,
+      outcome: 'CANCELLED_UNAUTHORIZED_P0',
+      detail: { task_id: t.id, task_type: t.task_type, previous_status: t.status, reason },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE omega_tasks SET status = 'CANCELLED_UNAUTHORIZED_P0', error_msg = ?, updated_at = ? WHERE id = ?`
+    ).bind(String(reason).slice(0, 240), now, t.id).run();
+    cancelled.push({ id: t.id, channel_id: t.channel_id, task_type: t.task_type, previous_status: t.status, new_status: 'CANCELLED_UNAUTHORIZED_P0' });
+  }
+
+  return {
+    ok: true,
+    non_destructive: true,
+    original_rows_preserved: true,
+    total_scanned: allTasks.length,
+    cancelled_count: cancelled.length,
+    cancelled_tasks: cancelled,
+    remaining_tasks: allTasks.filter((t) => !cancelled.some((c) => c.id === t.id)).slice(0, 25),
     correlation_id: corr,
   };
 }

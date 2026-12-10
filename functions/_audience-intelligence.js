@@ -695,25 +695,34 @@ export async function syncYouTubeReportingJobsAndReports(env, {
  * audience retention curves, shares, comments, subscribersGained, traffic sources) + joins real Reporting API CTR
  * & optional YouTube Studio CSV imports. Explicitly marks unavailable UI-only Shorts metrics as UNAVAILABLE.
  */
+export const OFFICIAL_SHORTS_WINDOW_SOURCE = 'youtube_analytics_v2_official_dated_window_v1';
 export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo_crew', lookbackDays = 28 } = {}) {
   const db = env?.DB;
   if (!db) return { ok: false, reason: 'missing_d1' };
+  const days = Number(lookbackDays);
+  if (!Number.isSafeInteger(days) || days < 1 || days > 365) return { ok: false, reason: 'invalid_lookback_days' };
   await ensureAudienceIntelligenceTables(db);
-
+  const channel = await db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ?').bind(channelId).first();
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(channel?.youtube_channel_id || '')) return { ok: false, reason: 'youtube_channel_binding_missing' };
+  // Query the specific channel, never whichever channel the token happens to own.
+  const channelFilter = encodeURIComponent(`channel==${channel.youtube_channel_id}`);
   const auth = await refreshYouTubeAccessToken(env, channelId);
   if (!auth.ok) return { ok: false, reason: auth.reason };
   const accessToken = auth.access_token;
   const cairo = cairoNow();
   const now = cairo.iso;
-  const endDate = cairo.date;
-  const startDate = new Date(Date.now() - lookbackDays * 86400 * 1000).toISOString().slice(0, 10);
+  const pacificToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric',
+    month: '2-digit', day: '2-digit' }).format(new Date());
+  const endDate = new Date(Date.parse(`${pacificToday}T00:00:00Z`) - 86400 * 1000).toISOString().slice(0, 10);
+  const startDate = new Date(Date.parse(`${endDate}T00:00:00Z`) - (days - 1) * 86400 * 1000).toISOString().slice(0, 10);
+  const windowLabel = `rolling_${days}d`;
 
   // 1) Query per-video official metrics — probe `engagedViews` directly first!
   let engagedViewsSupported = false;
   let videoRows = [];
   let metricHeaders = [];
   const tryVideoMetrics = async (metricsStr) => {
-    const url = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=video&metrics=${encodeURIComponent(metricsStr)}&sort=-views&maxResults=15`;
+    const url = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=video%2CcreatorContentType&metrics=${encodeURIComponent(metricsStr)}&sort=-views&maxResults=15`;
     const r = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(12000) });
     if (!r.ok) return { ok: false, status: r.status, err: (await r.text().catch(() => '')).slice(0, 200) };
     const j = await r.json();
@@ -737,10 +746,17 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     }
   }
 
+  if (!vRes.ok) return { ok: false, reason: 'youtube_video_report_unavailable', provider_status: vRes.status };
+  if (!['creatorContentType', 'video', 'views'].every((h) => metricHeaders.includes(h))) {
+    return { ok: false, reason: 'youtube_video_report_dimensions_unavailable' };
+  }
+  engagedViewsSupported = metricHeaders.includes('engagedViews');
+  videoRows = videoRows.filter((row) => row[metricHeaders.indexOf('creatorContentType')] === 'SHORTS');
+
   // 2) Channel-level Traffic Sources breakdown (official Analytics v2!)
   const channelTrafficSources = [];
   try {
-    const tsUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=insightTrafficSourceType&metrics=views,estimatedMinutesWatched&sort=-views&maxResults=10`;
+    const tsUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=insightTrafficSourceType&metrics=views,estimatedMinutesWatched&sort=-views&maxResults=10`;
     const tsResp = await fetch(tsUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) });
     if (tsResp.ok) {
       const tsJson = await tsResp.json();
@@ -756,6 +772,7 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
 
   // 3) For top 5 videos, fetch official Audience Retention Curve + Per-Video Traffic Sources!
   const videoSummaries = [];
+  let savedRows = 0;
   for (let idx = 0; idx < videoRows.length; idx++) {
     const row = videoRows[idx];
     const rec = Object.fromEntries(metricHeaders.map((h, i) => [h, row[i]]));
@@ -768,7 +785,7 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
       await Promise.all([
         (async () => {
           try {
-            const rcUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=elapsedVideoTimeRatio&metrics=audienceWatchRatio,relativeRetentionPerformance&filters=${encodeURIComponent(`video==${vid}`)}`;
+            const rcUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=elapsedVideoTimeRatio&metrics=audienceWatchRatio,relativeRetentionPerformance&filters=${encodeURIComponent(`video==${vid}`)}`;
             const rcr = await fetch(rcUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
             if (rcr.ok) {
               const rcj = await rcr.json();
@@ -785,7 +802,7 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
         })(),
         (async () => {
           try {
-            const vtUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&dimensions=insightTrafficSourceType&metrics=views&filters=${encodeURIComponent(`video==${vid}`)}&sort=-views&maxResults=6`;
+            const vtUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=insightTrafficSourceType&metrics=views&filters=${encodeURIComponent(`video==${vid}`)}&sort=-views&maxResults=6`;
             const vtr = await fetch(vtUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
             if (vtr.ok) {
               const vtj = await vtr.json();
@@ -827,25 +844,26 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     const commentsVal = parseNullableNumber(rec.comments);
     const subsVal = parseNullableNumber(rec.subscribersGained);
 
-    await db.prepare(
+    const saved = await db.prepare(
       `INSERT INTO yt_shorts_intelligence (
         id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
         retention_curve_json, shares, comments, subscribers_gained, traffic_sources_json,
         thumbnail_impressions, impression_weighted_ctr, stayed_to_watch_pct, shown_in_feed, swiped_away_pct,
         source, evaluated_at
-      ) VALUES (?, ?, ?, 'rolling_28d', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'youtube_analytics_v2_official', ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(channel_id, video_id, window_label) DO UPDATE SET
         views = excluded.views, engaged_views = excluded.engaged_views, avg_view_duration_sec = excluded.avg_view_duration_sec,
         avg_pct_viewed = excluded.avg_pct_viewed, retention_curve_json = excluded.retention_curve_json,
         shares = excluded.shares, comments = excluded.comments, subscribers_gained = excluded.subscribers_gained,
         traffic_sources_json = excluded.traffic_sources_json, thumbnail_impressions = excluded.thumbnail_impressions,
         impression_weighted_ctr = excluded.impression_weighted_ctr, stayed_to_watch_pct = excluded.stayed_to_watch_pct,
-        shown_in_feed = excluded.shown_in_feed, swiped_away_pct = excluded.swiped_away_pct, evaluated_at = excluded.evaluated_at`
+        shown_in_feed = excluded.shown_in_feed, swiped_away_pct = excluded.swiped_away_pct, source = excluded.source, evaluated_at = excluded.evaluated_at`
     ).bind(
-      uid('SHI'), channelId, vid, viewsVal, engagedVal, avgDur, avgPct,
+      uid('SHI'), channelId, vid, windowLabel, viewsVal, engagedVal, avgDur, avgPct,
       JSON.stringify(retentionCurve), sharesVal, commentsVal, subsVal, JSON.stringify(perVideoTraffic),
-      impressions, weightedCtr, stayedToWatch, shownInFeed, swipedAway, now,
-    ).run().catch(() => {});
+      impressions, weightedCtr, stayedToWatch, shownInFeed, swipedAway, OFFICIAL_SHORTS_WINDOW_SOURCE, now,
+    ).run().catch(() => null);
+    if (saved?.success === true && Number(saved.meta?.changes) > 0) savedRows += 1;
 
     videoSummaries.push({
       video_id: vid,
@@ -868,7 +886,10 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
   }
 
   return {
-    ok: true,
+    ok: savedRows === videoSummaries.length,
+    status: videoSummaries.length === 0 ? 'NO_SHORTS_RETURNED'
+      : savedRows === videoSummaries.length ? 'SHORTS_SNAPSHOT_PERSISTED' : 'SHORTS_SNAPSHOT_INCOMPLETE',
+    rows_persisted: savedRows,
     synced_at_cairo: now,
     date_range: { start_date: startDate, end_date: endDate },
     official_api_metric_availability: {
@@ -955,7 +976,7 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
   const now = cairoNow().iso;
 
   const [shortsRowsRes, epRowsRes, reachRowsRes, portfolioRow] = await Promise.all([
-    db.prepare('SELECT * FROM yt_shorts_intelligence WHERE channel_id = ? ORDER BY views DESC LIMIT 30').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare("SELECT * FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d' ORDER BY views DESC LIMIT 30").bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, title_ar, hook_ar, format, script_json, seo_json, youtube_video_id, views_count, avg_pct_viewed, qa_report_json, created_at
                 FROM creator_episodes WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
                 ORDER BY created_at DESC LIMIT 30`).bind(channelId).all().catch(() => ({ results: [] })),

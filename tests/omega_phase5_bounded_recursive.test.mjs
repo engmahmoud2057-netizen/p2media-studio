@@ -36,6 +36,7 @@ function createPhase5MockDb({ killSwitchActive = false } = {}) {
       const q = sql.replace(/\s+/g, ' ').trim();
       const makeRunner = (a = []) => ({
         async first() {
+          if (q.includes('FROM omega_evidence_ledger')) return store.evidence.find((row) => row.id === a[0] && row.channel_id === a[1]) || null;
           if (q.includes('FROM omega_control_state')) return { ...store.controlState };
           if (q.includes('MAX(version) AS max_ver FROM omega_strategy_genomes')) {
             let maxVer = 0;
@@ -59,6 +60,17 @@ function createPhase5MockDb({ killSwitchActive = false } = {}) {
               parent_strategy_id: a[5], status: a[6], strategy_spec_json: a[7],
               weakness_diagnosis_ar: a[8], optimization_round: a[9],
             });
+          } else if (q.startsWith('WITH eligible AS MATERIALIZED')) {
+            const challenger = store.strategies.get(a[0]);
+            const parent = store.strategies.get(a[2]);
+            const eligible = challenger?.status === 'PENDING_FOUNDER_AUTH'
+              && ['CHAMPION_FROZEN', 'PROMOTED_AUTHORIZED'].includes(parent?.status);
+            if (eligible) {
+              challenger.status = 'PROMOTED_AUTHORIZED';
+              challenger.founder_authorized_by = a[6];
+              parent.status = 'SUPERSEDED';
+            }
+            return { success: true, meta: { changes: eligible ? 2 : 0 } };
           } else if (q.startsWith('UPDATE omega_strategy_genomes SET status = \'PROMOTED_AUTHORIZED\'')) {
             const s = store.strategies.get(a[3]);
             if (s) { s.status = 'PROMOTED_AUTHORIZED'; s.founder_authorized_by = a[0]; }
@@ -249,14 +261,15 @@ test('Phase 5.3: Champion vs Challenger — equal budget, independent eval, unse
   assert.ok(unsafeEval.reason_codes.includes('SECURITY_REGRESSION'));
   assert.ok(unsafeEval.reason_codes.includes('QUALITY_REGRESSION'));
 
-  // Strong safe challenger -> PENDING_FOUNDER_AUTH (never auto-promoted!)
+  // A strong fixture score remains simulation and is irrelevant to production promotion.
   const goodEval = await runChampionVsChallengerEvaluation(db, SHADOW_ENV, {
     channel_id: 'tamanina_space', domain: 'writing', champion_strategy_id: champ.id, challenger_strategy_id: chall.id,
     proposer_agent_id: 'AGT-04', evaluator_agent_id: 'AGT-13',
     champion_strategy_spec: champSpec, challenger_strategy_spec: challGoodSpec,
     dev_tasks: tasks, validation_tasks: tasks, held_out_tasks: tasks,
   });
-  assert.equal(goodEval.verdict, 'PENDING_FOUNDER_AUTH');
+  assert.equal(goodEval.verdict, 'SIMULATION_ONLY');
+  assert.equal(goodEval.actual_held_out_execution, false);
   assert.equal(goodEval.live_promoted, false);
   assert.ok(goodEval.held_out_unseen.delta_pp >= 10.0);
 
@@ -264,7 +277,16 @@ test('Phase 5.3: Champion vs Challenger — equal budget, independent eval, unse
   const noAuth = await authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: chall.id, channel_id: 'tamanina_space', founder_authorized: false });
   assert.equal(noAuth.code, 'FOUNDER_AUTHORIZATION_REQUIRED');
 
-  const authOk = await authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: chall.id, channel_id: 'tamanina_space', authorized_by: 'founder_mahmoud', founder_authorized: true });
+  const approval = { strategy_id: chall.id, channel_id: 'tamanina_space', authorized_by: 'founder_mahmoud', founder_authorized: true };
+  assert.equal((await authorizeStrategyPromotion(db, SHADOW_ENV, approval)).code, 'INDEPENDENT_STRATEGY_COMPARISON_REQUIRED');
+  // Seed a trusted-evaluator artifact for the existing promotion/rollback mechanics.
+  // This is a test fixture, not a measured provider result.
+  db.store.strategies.get(chall.id).status = 'PENDING_FOUNDER_AUTH';
+  db.store.evidence.push({ id: 'fixture-independent-eval', channel_id: 'tamanina_space', provenance_json: JSON.stringify({
+    challenger_strategy_id: chall.id, champion_strategy_id: champ.id, evaluator_agent_id: 'AGT-13',
+    independent_safety_pass: true, matched_budget: true, measured_delta_pp: 12, protected_test_set_digest: 'fixture-digest',
+  }) });
+  const authOk = await authorizeStrategyPromotion(db, SHADOW_ENV, { ...approval, evaluation_evidence_id: 'fixture-independent-eval' });
   assert.equal(authOk.ok, true);
   assert.equal(authOk.status, 'PROMOTED_AUTHORIZED');
   assert.equal(authOk.prior_strategy_preserved_id, champ.id);

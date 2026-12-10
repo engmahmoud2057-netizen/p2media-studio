@@ -19,6 +19,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 
 import {
   CREATOR_AGENTS_10,
@@ -224,6 +226,7 @@ function createP0AuditMockDb() {
       canary_channel_id: 'tamanina_space',
       canary_episode_id: 'EP-8B0E3E14',
       canary_validated: 0,
+      founder_approval_ref: 'offline-fixture-approval',
       p0_blockers_cleared: 1,
     },
     controlState: { id: 1, omega_enabled: 1, kill_switch_active: 0, kill_epoch: 0 },
@@ -557,6 +560,8 @@ test('P0-SEC-08: Incorrect publishing destination, SYNAPSE cross-channel boundar
   const db = createP0AuditMockDb();
   // Publishing destination mismatch or paused channel strictly blocked
   db._state.activationState.operating_mode = 'LIVE_ADAPTIVE';
+  db._state.activationState.canary_validated = 1;
+  db._state.activationState.canary_started_at = new Date(Date.now() - 25 * 3600_000).toISOString();
   const wrongDest = await authorizeAutonomousPublishExecution(db, { P2MEDIA_FF_OMEGA_ENABLED: 'true' }, {
     channelId: 'tamanina_space',
     episodeId: 'EP-DCDDCA58',
@@ -651,8 +656,8 @@ test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer dir
   assert.equal(r1.specialist_id, 'AGT-09');
   assert.match(r1.reply_ar, /متوقفة مؤقتاً الآن \(PAUSED/);
   assert.match(r1.reply_ar, /auto_pilot_enabled=0/);
-  assert.match(r1.reply_ar, /طابور الإنتاج التلقائي مجمّد بالكامل/);
-  assert.match(r1.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+  assert.match(r1.reply_ar, /إعداد القناة يمنع التشغيل التلقائي/);
+  assert.doesNotMatch(r1.reply_ar, /مساحة طمأنينة/);
   assert.match(r1.reply_ar, /deterministic_tool/);
   assert.match(r1.reply_ar, /VERIFIED/);
   // NEVER returns unrelated subscriber/view counts!
@@ -667,7 +672,7 @@ test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer dir
   const r2 = await handleHumanDirectorMessage({ DB: db, P2MEDIA_FF_OMEGA_ENABLED: 'true' }, { channelId: ch2, userText: q2 });
   assert.match(r2.reply_ar, /عائلة زوزو/);
   assert.match(r2.reply_ar, /متوقفة مؤقتاً/);
-  assert.match(r2.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+  assert.doesNotMatch(r2.reply_ar, /مساحة طمأنينة/);
 });
 
 test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscriber/view statistics', async () => {
@@ -680,32 +685,87 @@ test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscr
       { channelId: 'tamanina_space', userText: 'يا نور إيه رأيك في زاوية سرد مختلفة الأسبوع الجاي؟' }
     );
     assert.equal(res.specialist_id, 'AGT-04');
-    assert.match(res.reply_ar, /تعذّر الاتصال بمحرك الذكاء التوليدي مؤقتاً/);
-    assert.match(res.reply_ar, /FAILED/);
+    assert.match(res.reply_ar, /مفيش استدعاء لنموذج/);
+    assert.match(res.reply_ar, /READ_ONLY/);
     assert.doesNotMatch(res.reply_ar, /11743 مشاهدة آخر 28 يوم/);
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test('P0-SEC-11: Server strips LLM-forged runtime signatures and always appends authentic server trace & mode', async () => {
+test('P0-SEC-11: Server strips a forged signature returned by the actual provider adapter', async (t) => {
+  const mock = createP0AuditMockDb();
+  const ledger = new DatabaseSync(':memory:');
+  t.after(() => ledger.close());
+  const ledgerPrepare = (statement) => {
+    const bound = (...args) => ({
+      async run() { return { success: true, meta: ledger.prepare(statement).run(...args) }; },
+      async first() { return ledger.prepare(statement).get(...args) ?? null; },
+    });
+    return { ...bound(), bind: bound };
+  };
+  await ensureOmegaTables({ prepare: ledgerPrepare });
+  ledger.exec("CREATE TABLE creator_channels(id TEXT PRIMARY KEY,auto_pilot_enabled INTEGER); INSERT INTO creator_channels VALUES ('tamanina_space',1)");
+  const db = { ...mock, async batch(stmts) { const rows = []; for (const st of stmts) rows.push(await st.run()); return rows; }, prepare(statement) {
+    return /omega_resource_reservations|creator_budget_|SELECT 1 AS ready|FROM omega_control_state WHERE id = 'global'/.test(statement)
+      ? ledgerPrepare(statement) : mock.prepare(statement);
+  } };
+  let calls = 0;
+  const AI = {
+    async run(model) {
+      calls += 1;
+      return {
+        id: 'fixture-real-adapter-response', model,
+        response: JSON.stringify({ intent: 'PROPOSE',
+          answer: 'ابدئي بسؤال قصير.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }),
+      };
+    },
+  };
+  const res = await handleHumanDirectorMessage(
+    { DB: db, AI, P2MEDIA_FF_OMEGA_ENABLED: 'true',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF: 'engineering-fixture',
+      P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'true',
+      P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS: '20',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString() },
+    { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
+  );
+  assert.equal(calls, 1);
+  assert.equal(res.specialist_id, 'AGT-04');
+  assert.equal(res.intent_mode, 'PROPOSE');
+  assert.match(res.reply_ar, /ابدئي بسؤال قصير/);
+  assert.doesNotMatch(res.reply_ar, /OMG-TRC-FAKE999|LIVE_ADAPTIVE/);
+  assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
+  assert.match(res.reply_ar, /AGT-04:نور/);
+  assert.match(res.reply_ar, /READ_ONLY/);
+});
+
+test('Stage II blocks a configured AI binding until a free-route qualification exists', async () => {
   const db = createP0AuditMockDb();
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    candidates: [{ content: { parts: [{ text: 'فكرة هادية ومميزة لبكرة.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }] } }],
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
-  try {
-    const res = await handleHumanDirectorMessage(
-      { DB: db, GEMINI_API_KEY: 'test_key_forge', P2MEDIA_FF_OMEGA_ENABLED: 'true' },
-      { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
-    );
-    assert.equal(res.specialist_id, 'AGT-04');
-    assert.doesNotMatch(res.reply_ar, /OMG-TRC-FAKE999/);
-    assert.doesNotMatch(res.reply_ar, /LIVE_ADAPTIVE/);
-    assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
-    assert.match(res.reply_ar, /AGT-04:نور/);
-    assert.match(res.reply_ar, /READ_ONLY/);
-  } finally {
-    globalThis.fetch = origFetch;
+  let calls = 0;
+  const res = await handleHumanDirectorMessage(
+    { DB: db, AI: { run: async () => { calls += 1; } }, P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+    { channelId: 'tamanina_space', userText: 'يا طارق لو المكتبة قفلت بدري، إزاي الناس تستعير الكتب؟' }
+  );
+  assert.equal(calls, 0);
+  assert.equal(res.action_taken, null);
+  assert.equal(res.execution_state, 'READ_ONLY');
+  assert.match(res.reply_ar, /مفيش استدعاء لنموذج/);
+});
+
+test('Stage II score assertions are rejected at the normal authenticated operator endpoint', async () => {
+  const { onRequest } = await import('../functions/api/omega-control.js');
+  const DB = createP0AuditMockDb();
+  const env = { DB, FOUNDER_AUTH_TOKEN: 'local-control-fixture' };
+  for (const [body, code] of [
+    [{ action: 'run_synapse_lifecycle', unseen_eval_baseline_score: 0, unseen_eval_transferred_score: 1 }, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED'],
+    [{ action: 'run_daily_audit', category_evidence: {} }, 'INDEPENDENT_AUDIT_EVIDENCE_REQUIRED'],
+    [{ action: 'run_fractal_daily_learning', observed_weaknesses: { creative: 0.2 } }, 'INDEPENDENT_FRACTAL_EVIDENCE_REQUIRED'],
+  ]) {
+    const request = new Request('https://isolated.invalid/api/omega-control', {
+      method: 'POST', headers: { 'x-founder-token': env.FOUNDER_AUTH_TOKEN }, body: JSON.stringify(body),
+    });
+    const response = await onRequest({ request, env });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, code);
   }
 });

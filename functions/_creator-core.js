@@ -866,7 +866,7 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '' } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null } = {}) {
   const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
   if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
@@ -877,7 +877,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
       : (Array.isArray(preferredModels) && preferredModels.length
           ? preferredModels
           : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
-  const modelList = (!strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
+  const modelList = (!geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
     : baseModelList;
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
@@ -885,9 +885,10 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
     // Keep 1 fail-fast attempt on Hydrogen unless strictHydrogen=true so we NEVER waste the 20 RPD Free-Tier quota!
-    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen') ? 2 : 1;
+    const maxAttempts = (!geminiOnly && strictHydrogen && model === 'gemini-4-hydrogen') ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
+        onAttempt?.(model);
         if (isGemini4) {
           // Official Gemini 4 (Hydrogen / Neon / Carbon) Interactions API (POST /v1beta/interactions)
           const effLevel = fastInteractive
@@ -940,7 +941,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             }
           }
           const text = stepTexts.join('\n').trim();
-          if (text) return { text, model, neon_used: model === 'gemini-4-neon', gemini4_used: true, hydrogen_used: model === 'gemini-4-hydrogen' };
+          if (text) return { text, model, provider_response: {
+            model: data.modelVersion || (typeof data.model === 'string' ? data.model : null),
+            response_id: data.responseId || data.id || resp.headers.get('x-request-id'),
+            usage: data.usageMetadata || data.usage || null,
+          }, neon_used: model === 'gemini-4-neon', gemini4_used: true, hydrogen_used: model === 'gemini-4-hydrogen' };
           break;
         }
 
@@ -969,7 +974,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const data = await resp.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
-        if (text) return { text, model, neon_used: false, gemini4_used: false, hydrogen_used: false };
+        if (text) return { text, model, provider_response: {
+          model: data.modelVersion || null,
+          response_id: data.responseId || resp.headers.get('x-request-id'),
+          usage: data.usageMetadata || null,
+        }, neon_used: false, gemini4_used: false, hydrogen_used: false };
         break;
       } catch {
         break;
@@ -977,7 +986,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     }
   }
 
-  // Zero-Cost Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
+  if (geminiOnly) return null;
+
+  // Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
   // 1) Groq Free Tier (1,000 RPD free, no card required — llama-3.3-70b-versatile first, then openai/gpt-oss-120b)
   const groqKey = env?.GROQ_API_KEY;
   if (groqKey && !strictHydrogen && !strictNeon && !forbidGroq) {
@@ -1172,6 +1183,8 @@ export async function fetchLiveArabicTrends(env = null) {
 // AGT-08 (آدم): Live YouTube Egypt Autocomplete + AI-Decided Tags, Hashtags & SEO (ZERO hardcoded hashtag spam!)
 export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', directingStyleAr = '', channel, dialect = 'egyptian', format = 'short', skipAiSeo = false }) {
   const isZozo = channel?.id === 'zozo_crew';
+  const isP2Tech = channel?.id === 'p2tech_yt';
+  const channelTerms = [channel?.name, channel?.niche_ar].map((v) => typeof v === 'string' ? v.trim().slice(0, 60) : '').filter(Boolean);
   const focusPhrase = String(titleAr || topicAr || '').replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ').trim();
   const seedQueries = isZozo
     ? [
@@ -1182,8 +1195,7 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
       ]
     : [
         focusPhrase.split(/\s+/).slice(0, 3).join(' '),
-        'الذكاء الاصطناعي للمشاريع',
-        'زيادة مبيعات المتاجر',
+        ...(isP2Tech ? ['الذكاء الاصطناعي للمشاريع', 'زيادة مبيعات المتاجر'] : channelTerms),
       ];
 
   const liveSuggestions = new Set();
@@ -1244,22 +1256,28 @@ export async function researchLiveTagsAndHashtags(env, { topicAr, titleAr = '', 
   let mergedTags = Array.from(new Set([
     ...(isZozo
       ? ['عائلة زوزو', 'قطط مصرية', 'دبلجة قطط مضحكة', 'زوزو وسمبو وبندق وتوتة', format === 'long' ? 'بودكاست القطط' : 'قطط مضحكة شورتس']
-      : ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات']),
+      : isP2Tech ? ['P2Tech', 'الذكاء الاصطناعي في مصر', 'زيادة المبيعات'] : channelTerms),
+    ...(focusPhrase && focusPhrase.length <= 90 ? [focusPhrase] : []),
     ...Array.from(liveSuggestions).slice(0, 8),
     ...Array.from(competitorTags).slice(0, 5),
   ])).slice(0, 14);
 
+  const scopedHashtags = [...new Set(channelTerms.map((v) => v.replace(/[^\p{L}\p{N}_ ]/gu, '')
+    .trim().replace(/ +/g, '_').slice(0, 35)).filter(Boolean).map((v) => `#${v}`))];
   let youtubeHashtags = isZozo
     ? (format === 'short' ? ['#shorts', '#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_قطط'] : ['#عائلة_زوزو', '#بودكاست_القطط', '#قطط_مصرية', '#كوميديا_مصرية'])
-    : ['#P2Tech', '#مشاريع_مصر', '#الذكاء_الاصطناعي'];
+    : isP2Tech ? ['#P2Tech', '#مشاريع_مصر', '#الذكاء_الاصطناعي'] : scopedHashtags;
   let tiktokHashtags = isZozo
     ? ['#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_مضحكة', '#كوميديا_مصرية', '#قطط_بتتكلم']
-    : ['#P2Tech', '#مشاريع_مصر', '#تسويق_رقمي', '#ذكاء_اصطناعي'];
+    : isP2Tech ? ['#P2Tech', '#مشاريع_مصر', '#تسويق_رقمي', '#ذكاء_اصطناعي'] : scopedHashtags;
   let fbReelsHashtags = isZozo
     ? ['#عائلة_زوزو', '#قطط_مصرية', '#دبلجة_مضحكة', '#كوميديا_مصرية']
-    : ['#P2Tech', '#مشاريع_مصر', '#أتمتة_المبيعات'];
-  let seoRationaleAr = 'استخدام اقتراحات بحث يوتيوب الحية مع هوية القناة المصرية.';
-  let seoAgentModel = 'live_autocomplete';
+    : isP2Tech ? ['#P2Tech', '#مشاريع_مصر', '#أتمتة_المبيعات'] : scopedHashtags;
+  const source = liveSuggestions.size ? 'live_autocomplete' : competitorTags.size ? 'competitor_metadata' : 'deterministic_channel_fallback';
+  let seoRationaleAr = source === 'deterministic_channel_fallback'
+    ? 'وسوم أساسية من القناة والموضوع. لم تتوفر اقتراحات بحث أو وسوم منافسين.'
+    : 'وسوم أساسية للقناة والموضوع مع اقتراحات البحث أو وسوم المنافسين المتاحة.';
+  let seoAgentModel = source;
 
   let helperNotesAr = [];
   // Agent-Decided Dynamic SEO (AGT-08 آدم + 3 Specialist Hydrogen Helpers: داليا + عمر + نيرة!)
@@ -1273,7 +1291,7 @@ ${formatHelperPodBrief('seo_packaging')}
 - العنوان/الموضوع: ${titleAr || topicAr}
 - أسلوب الإخراج: ${directingStyleAr || 'إخراج حر'}
 - النوع: ${format} | الجمهور: كبار 25-44 سنة في مصر والعالم العربي (عامية مصرية 100%)
-- اقتراحات بحث يوتيوب الحية الآن في مصر: ${Array.from(liveSuggestions).slice(0, 10).join(' | ') || 'قطط مضحكة مصري، دبلجة قطط'}
+- اقتراحات بحث يوتيوب الحية الآن في مصر: ${Array.from(liveSuggestions).slice(0, 10).join(' | ') || 'لم تُجمع اقتراحات بحث حية'}
 - تاجات منافسين متصدرين: ${Array.from(competitorTags).slice(0, 8).join(' | ') || 'غير متاح'}
 
 قواعد SEO صارمة:
@@ -1312,12 +1330,13 @@ ${formatHelperPodBrief('seo_packaging')}
       if (fbH.length >= 3) fbReelsHashtags = fbH;
       if (p.seo_rationale_ar) seoRationaleAr = String(p.seo_rationale_ar).trim();
       if (Array.isArray(p.helper_pod_notes)) helperNotesAr = p.helper_pod_notes.slice(0, 3);
-      seoAgentModel = g?.model || 'gemini-4-hydrogen';
+      seoAgentModel = g?.model || 'provider_model_unreported';
     }
   }
 
   return {
     agent: `AGT-08 آدم (${seoAgentModel})`,
+    seo_evidence_source: source,
     helper_pod: TASK_HELPER_PODS.seo_packaging.map((h) => `${h.name_ar} (${h.id})`),
     helper_pod_notes: helperNotesAr,
     live_autocomplete_count: liveSuggestions.size,

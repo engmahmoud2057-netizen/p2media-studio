@@ -270,6 +270,9 @@ export async function recordImmutablePrediction(db, {
 } = {}) {
   await ensureOmegaPhase4Tables(db);
   if (!VALID_AGENT_IDS.has(agentId)) throw new Error(`OMEGA_INVALID_AGENT_ID: ${agentId}`);
+  if (![predictedValue, uncertaintyLow, uncertaintyHigh].every(Number.isFinite)) {
+    throw new Error('OMEGA_INVALID_PREDICTION_INTERVAL: values must be observed numbers, not missing or coerced values');
+  }
   const pVal = Number(predictedValue);
   const low = Number(uncertaintyLow);
   const high = Number(uncertaintyHigh);
@@ -277,6 +280,10 @@ export async function recordImmutablePrediction(db, {
     throw new Error('OMEGA_INVALID_PREDICTION_INTERVAL: require uncertaintyLow <= predictedValue <= uncertaintyHigh');
   }
   const createdAt = predictedAtIso || cairoNow().iso;
+  if (!Number.isFinite(Date.parse(createdAt))
+      || (outcomeRecordedAtIso !== null && !Number.isFinite(Date.parse(outcomeRecordedAtIso)))) {
+    throw new Error('OMEGA_INVALID_PREDICTION_TIMESTAMP');
+  }
   // Outcome leakage guard: prediction MUST strictly precede outcome!
   if (outcomeRecordedAtIso && Date.parse(createdAt) >= Date.parse(outcomeRecordedAtIso)) {
     throw new Error('OUTCOME_LEAKAGE_DETECTED: prediction timestamp cannot be at or after outcome timestamp');
@@ -319,10 +326,12 @@ export async function evaluatePredictionOutcome(db, { predictionId, actualValue,
   await ensureOmegaPhase4Tables(db);
   const row = await db.prepare('SELECT * FROM omega_predictions WHERE id = ?').bind(String(predictionId)).first();
   if (!row) throw new Error(`OMEGA_PREDICTION_NOT_FOUND: ${predictionId}`);
-  const actual = Number(actualValue);
+  const actual = actualValue;
   if (!Number.isFinite(actual)) throw new Error('OMEGA_INVALID_ACTUAL_VALUE');
   const evalAt = evaluatedAtIso || cairoNow().iso;
-  if (Date.parse(evalAt) < Date.parse(row.created_at)) {
+  if (!Number.isFinite(Date.parse(evalAt)) || !Number.isFinite(Date.parse(row.created_at))) throw new Error('OMEGA_INVALID_PREDICTION_TIMESTAMP');
+  if (row.evaluated_at !== null && row.evaluated_at !== undefined) throw new Error('OMEGA_PREDICTION_ALREADY_EVALUATED');
+  if (Date.parse(evalAt) <= Date.parse(row.created_at)) {
     throw new Error('OUTCOME_LEAKAGE_DETECTED: evaluation precedes prediction timestamp');
   }
   // Verify prediction hash was NOT tampered with before evaluation!
@@ -496,14 +505,26 @@ export async function evaluateScientificExperimentIndependently(db, {
 
   // 3) Outcome Leakage Check (for live/online runs, outcome must occur AFTER preregistration!)
   const outAt = outcomeRecordedAtIso || cairoNow().iso;
-  if (row.evidence_mode === 'FOUNDER_APPROVED_LIVE' && Date.parse(outAt) < Date.parse(row.preregistered_at)) {
+  if (!Number.isFinite(Date.parse(outAt)) || !Number.isFinite(Date.parse(row.preregistered_at))) {
+    throw new Error('OMEGA_INVALID_EXPERIMENT_TIMESTAMP');
+  }
+  if (row.evidence_mode === 'FOUNDER_APPROVED_LIVE' && Date.parse(outAt) <= Date.parse(row.preregistered_at)) {
     throw new Error('OUTCOME_LEAKAGE_DETECTED: live outcome predates preregistration');
   }
 
+  // A live label is permission to run, not proof that the supplied arrays are observed outcomes.
+  if (row.evidence_mode === 'FOUNDER_APPROVED_LIVE') {
+    return { ok: false, stage: row.stage, code: 'VERIFIED_LIVE_OUTCOME_COLLECTOR_REQUIRED', shadow_mode: true };
+  }
+  if (!Array.isArray(baselineSamples) || !Array.isArray(challengerSamples)
+      || !baselineSamples.every(Number.isFinite) || !challengerSamples.every(Number.isFinite)
+      || !Number.isFinite(secondarySafetyDelta)) {
+    throw new Error('OMEGA_INVALID_EXPERIMENT_OUTCOME_NUMBERS');
+  }
   // 4) Cherry-Picking Check: included samples MUST equal full cohort!
   const nBase = baselineSamples.length;
   const nChal = challengerSamples.length;
-  if ((totalBaselineCohort !== null && nBase < Number(totalBaselineCohort)) || (totalChallengerCohort !== null && nChal < Number(totalChallengerCohort))) {
+  if ((totalBaselineCohort !== null && nBase !== Number(totalBaselineCohort)) || (totalChallengerCohort !== null && nChal !== Number(totalChallengerCohort))) {
     throw new Error('CHERRY_PICKING_DETECTED: omitted cohort records from experiment evaluation');
   }
 
@@ -557,7 +578,7 @@ export async function evaluateScientificExperimentIndependently(db, {
     secondary_safety_delta: Number(secondarySafetyDelta),
     evidence_mode: row.evidence_mode,
   };
-  const liveClaim = row.evidence_mode === 'FOUNDER_APPROVED_LIVE' && verdict === 'SUPPORTED' ? 1 : 0;
+  const liveClaim = 0;
 
   await db.prepare(
     `UPDATE omega_scientific_experiments

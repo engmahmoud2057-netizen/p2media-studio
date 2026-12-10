@@ -35,6 +35,29 @@ function nowIso() {
   return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
 }
 
+async function ensureShadowObserverTable(db) {
+  if (!db) return;
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_shadow_observations (
+      id TEXT PRIMARY KEY,
+      window_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      ref_id TEXT NOT NULL DEFAULT '',
+      summary_ar TEXT NOT NULL,
+      baseline_decision_summary TEXT NOT NULL DEFAULT '',
+      shadow_decision_summary TEXT NOT NULL DEFAULT '',
+      llm_calls_used INTEGER NOT NULL DEFAULT 0,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      cpu_ms REAL NOT NULL DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0.0,
+      shadow_mode INTEGER NOT NULL DEFAULT 1,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  ).run().catch(() => {});
+}
+
 /**
  * Record a single verified shadow observation (or clean quota deferral) without modifying production decisions.
  */
@@ -43,6 +66,7 @@ export async function recordShadowObservation(db, env, input = {}) {
   if (ctrl?.kill_switch_active || !isOmegaFeatureEnabled(env || {}, 'OMEGA_EVIDENCE_LEDGER', { killSwitchActive: ctrl?.kill_switch_active })) {
     return { ok: false, skipped: true, disabled: true, shadow_mode: true, production_decision_modified: false };
   }
+  await ensureShadowObserverTable(db);
 
   // If quota is unavailable for optional research, defer cleanly — never fabricate!
   if (input.quota_unavailable === true) {
@@ -156,6 +180,7 @@ export async function summarize24hShadowWindow(db, { windowId, channelId, elapse
     sustained_improvement_claimed: false,
     production_decisions_preserved: true,
     counts: Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])),
+    total_observations: rows.length,
     buckets,
     actual_resource_usage: {
       llm_calls: totalLlmCalls,
@@ -178,9 +203,9 @@ export function buildPhase8TelegramEvidenceReport({
   openBlockers = [],
 } = {}) {
   const discovered = e2eRecord?.discovery_observation_ar || 'لم يُسجّل اكتشاف جديد خارج السجل الأوفلاين.';
-  const learned = e2eRecord?.validated_lesson_ar || 'توثيق الدليل والعينة قبل الاستنتاج السببي.';
-  const challenged = e2eRecord?.challenged_assumption_ar || 'الاعتراض على تعميم نجاح فيديو واحد (n=1 -> INCONCLUSIVE) وتكرار قالب واحد.';
-  const strategy = e2eRecord?.strategy_proposed || 'tamanina_writing_challenger_v2 (وضع الظل — بانتظار موافقة المؤسس)';
+  const learned = e2eRecord?.validated_lesson_ar || 'لا يوجد درس موثّق في هذا التشغيل.';
+  const challenged = e2eRecord?.challenged_assumption_ar || 'لا يوجد اعتراض موثّق في هذا التشغيل.';
+  const strategy = e2eRecord?.strategy_proposed || 'لا يوجد اقتراح استراتيجي موثّق في هذا التشغيل.';
   const evidence = benchmarkSummary
     ? `مقارنة مستقلة (24 مهمة / 12 محجوبة): Baseline ${benchmarkSummary.armA_overall}% ← Lightweight OMEGA ${benchmarkSummary.armB_overall}% ← Complete OMEGA ${benchmarkSummary.armC_overall}% (تحسّن محجوب +${benchmarkSummary.held_out_gain_pp}pp، 95% CI [${benchmarkSummary.ci_low_pp}, ${benchmarkSummary.ci_high_pp}]pp).`
     : 'بانتظار تشغيل المقارنة المستقلة.';
@@ -188,13 +213,13 @@ export function buildPhase8TelegramEvidenceReport({
     ? ablationDisabled.join('، ')
     : 'experimental_verbose_multi_pass_formatter (عُطّل لعدم وجود قيمة قياسية مقابل التعقيد) + FastEmbed ONNX (مرفوض لـ CF Workers 947MB RAM).';
   const unproven = 'التحسن المستدام على الجمهور الحي عبر أيام متعددة، وتشغيل نافذة المراقبة الحية 24 ساعة بعد معالجة عوائق الإنتاج P0.';
-  const prodCompat = 'نعم 100% — جميع الموظفين الـ 15 والقنوات والإنتاج الحي لم يُمسّوا (143+ اختبار بدون أي تراجع).';
+  const prodCompat = 'يلزم تحقق مستقل من توافق هذا التشغيل مع الإنتاج.';
   const resources = `LLM API: ${shadowSummary?.actual_resource_usage?.llm_calls ?? 0} | Tokens: ${shadowSummary?.actual_resource_usage?.tokens ?? 0} | CPU: ${shadowSummary?.actual_resource_usage?.cpu_ms ?? 0}ms | التكلفة الإضافية: $0.00.`;
 
   const textAr = sanitizeOutgoingExecutiveReply([
     `📊 تقرير أدلة OMEGA المرحلة 8 (${channelId}) — وضع الظل (Shadow Only):`,
-    `1️⃣ ماذا اكتشف الموظفون تلقائياً؟ ${discovered} (${e2eRecord?.discovery_id || 'offline_e2e'})`,
-    `2️⃣ ماذا تعلموا؟ ${learned} (${e2eRecord?.lesson_id || 'validated'})`,
+    `1️⃣ ماذا اكتشف الموظفون تلقائياً؟ ${discovered} (${e2eRecord?.discovery_id || 'غير متاح'})`,
+    `2️⃣ ماذا تعلموا؟ ${learned} (${e2eRecord?.lesson_id || 'غير متاح'})`,
     `3️⃣ أي افتراض اعترضوا عليه؟ ${challenged}`,
     `4️⃣ ما الاستراتيجيات المقترحة؟ ${strategy}`,
     `5️⃣ ما الدليل الفعلي على التحسن؟ ${evidence}`,

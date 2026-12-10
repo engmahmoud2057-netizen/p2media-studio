@@ -79,7 +79,7 @@ function createPhase2MockD1() {
         }
         if (q.startsWith('INSERT INTO omega_resource_reservations')) {
           state.reservations.push({ id: a[0], idempotency_key: a[1], day_key: a[2], channel_id: a[3], call_category: a[4], units_reserved: a[5], units_actual: null, gpu_seconds_reserved: 0, estimated_cost_usd: 0, status: 'RESERVED', correlation_id: a[6], lease_id: a[7], created_at: a[8], updated_at: a[9] });
-          return { success: true };
+          return { success: true, meta: { changes: 1 } };
         }
         if (q.startsWith('INSERT INTO omega_knowledge')) {
           if (q.includes("'[QUARANTINED]'")) {
@@ -513,6 +513,7 @@ test('OMEGA Phase 2 Gate #4: Disagreement -> NO_DECISION, Circular Delegation, S
     env: testEnv, idempotencyKey: 'dissent-case-1', channelScope: 'tamanina_space',
     senderAgentId: 'AGT-02', recipientAgentIds: ['AGT-04', 'AGT-07'],
     evidenceIds: ['OMG-EVD-99'], objectiveAr: 'اختبار زاوية ترند مثير للجدل', roundsRequested: 2,
+    independentProposerFn: async ({ agentId }) => ({ agent_id: agentId, stance: 'SUPPORT', proposal_ar: 'مقترح من بيانات الاختبار' }),
     critiqueFn: async ({ agentId }) => (
       agentId === 'AGT-07'
         ? { agent_id: agentId, stance: 'BLOCK', critique_ar: 'اعتراض شرعي: الموضوع فيه شبهة خلافية ولا يناسب مساحة طمأنينة.', blocking_objection: true }
@@ -530,4 +531,26 @@ test('OMEGA Phase 2 Gate #4: Disagreement -> NO_DECISION, Circular Delegation, S
   });
   assert.equal(quotaBlocked.ok, false);
   assert.equal(quotaBlocked.status, 'OMEGA_SPARE_QUOTA_UNVERIFIED');
+});
+
+test('operator meeting path ingests only a matching active channel snapshot and never turns it into a prediction', async () => {
+  const { recordMeetingCuriosityObservations } = await import('../functions/api/meeting.js');
+  const DB = createPhase2MockD1();
+  const env = {
+    DB, P2MEDIA_MEETING_OMEGA_OBSERVATIONS: 'true',
+    P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_RESEARCH_OPTIMIZER: 'true',
+  };
+  const channel = { id: 'tamanina_space', auto_pilot_enabled: 1, youtube_channel_id: 'fixture-channel' };
+  const sync = {
+    ok: true, synced: true, youtube_channel_id: 'fixture-channel',
+    recent_comments: [{ text: 'إزاي أبدأ تنظيم وقتي للقراءة؟' }],
+  };
+  assert.equal((await recordMeetingCuriosityObservations(env, { channel, sync: { ...sync, youtube_channel_id: 'other-channel' } })).status, 'SOURCE_NOT_VERIFIED');
+  assert.equal((await recordMeetingCuriosityObservations(env, { channel: { ...channel, auto_pilot_enabled: 0 }, sync })).status, 'CHANNEL_NOT_ACTIVE');
+  const res = await recordMeetingCuriosityObservations(env, { channel, sync });
+  assert.equal(res.status, 'DISCOVERIES_RECORDED_SHADOW');
+  assert.equal(res.discovery_ids.length, 1);
+  assert.equal(res.evidence_class, 'OBSERVATION_ONLY');
+  assert.equal(DB._state.evidence.length, 1);
+  assert.equal(DB._state.reservations.length, 0);
 });

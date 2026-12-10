@@ -11,6 +11,7 @@ import {
   authorizeSensitiveTelegramAction,
   dispatchProactiveExecutiveDigest,
   buildCompactFounderIntelligenceFeed,
+  buildGroundedEmployeeContext,
 } from '../functions/_omega-telegram-executive.js';
 import { OMEGA_DEFAULT_FEATURE_FLAGS } from '../functions/_omega-foundation.js';
 
@@ -55,8 +56,8 @@ function createPhase6TestDb({ killSwitchActive = false, withData = true } = {}) 
             }
             return { max_id: maxId, max_ts: 0 };
           }
-          if (q.includes('FROM omega_telegram_conversations WHERE chat_id = ? ORDER BY created_at DESC LIMIT 1')) {
-            const list = store.conversations.filter((c) => c.chat_id === a[0]);
+          if (q.includes('FROM omega_telegram_conversations WHERE chat_id = ? AND sender_role = \'employee\' ORDER BY created_at DESC, rowid DESC LIMIT 1')) {
+            const list = store.conversations.filter((c) => c.chat_id === a[0] && c.sender_role === 'employee');
             return list[list.length - 1] || null;
           }
           if (q.includes('FROM omega_tasks WHERE id = ?')) return store.tasks.get(a[0]) || null;
@@ -138,62 +139,33 @@ test('Phase 6.1: Fail-closed flag default, Kill Switch fallback, all 5 Egyptian 
   assert.equal(killed.fallback_to_baseline, true);
   assert.equal(killed.kill_switch_active, true);
 
-  // 1) Karim collective bounded collaboration (<=3 participants, <=2 rounds, real tracked task)
-  const r1 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'يا كريم، جمع الموظفين المناسبين وفكروا في فرصة محدش شايفها.', updateId: 10, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.equal(r1.employee_id, 'AGT-01');
-  assert.equal(r1.intent_type, 'collective');
-  assert.ok(r1.participants.length <= 3);
-  assert.ok(r1.collaboration_rounds <= 2);
-  assert.ok(r1.disagreements.length >= 1);
-  assert.ok(r1.tracked_task?.task_id);
-  assert.equal(r1.tracked_task.completed, false);
-  assert.equal(r1.production_quota_consumed, 0);
+  const prompts = [
+    ['يا كريم، جمع الموظفين المناسبين وفكروا في فرصة محدش شايفها.', 'AGT-01'],
+    ['يا خالد، اعترض على طريقة تفكير الشركة.', 'AGT-14'],
+    ['يا سلمى، إيه الدليل إن الاستراتيجية الجديدة أفضل؟', 'AGT-03'],
+    ['يا نور، ابتكري صيغة محتوى جديدة.', 'AGT-04'],
+    ['إيه الحاجة اللي اكتشفتوها من غير ما أطلبها؟', 'AGT-01'],
+  ];
+  for (const [offset, [userText, employee]] of prompts.entries()) {
+    const route = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
+      chatId: 'FOUNDER_999', userText, updateId: 10 + offset, webhookSecretHeader: 'SEC_XYZ',
+    });
+    assert.equal(route.employee_id, employee);
+    assert.equal(route.requires_llm_reasoning, true);
+    assert.equal(route.reply_ar, undefined);
+    assert.equal(route.tracked_task, undefined);
+  }
+  assert.equal(db.store.tasks.size, 0);
+  const context = await buildGroundedEmployeeContext(db, { channelId: 'tamanina_space', employeeId: 'AGT-03' });
+  assert.ok(context.individual_memory.some((row) => row.id === 'M-TAM'));
+  assert.ok(!context.individual_memory.some((row) => row.id === 'M-ZOZO'));
 
-  // 2) Khaled adversarial criticism
-  const r2 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'يا خالد، اعترض على طريقة تفكير الشركة.', updateId: 11, webhookSecretHeader: 'SEC_XYZ',
+  db.store.conversations.push({ chat_id: 'FOUNDER_999', channel_id: 'tamanina_space', employee_id: 'AGT-03', sender_role: 'employee' });
+  const followUp = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
+    chatId: 'FOUNDER_999', userText: 'طب اشرح أكتر يا ريت', updateId: 15, webhookSecretHeader: 'SEC_XYZ',
   });
-  assert.equal(r2.employee_id, 'AGT-14');
-  assert.equal(r2.intent_type, 'challenge');
-
-  // 3) Salma evidence audit — strictly isolated to tamanina_space (ZERO Zozo secret leak!)
-  const r3 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'يا سلمى، إيه الدليل إن الاستراتيجية الجديدة أفضل؟', updateId: 12, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.equal(r3.employee_id, 'AGT-03');
-  assert.equal(r3.intent_type, 'evidence_audit');
-  assert.ok(r3.reply_ar.includes('32.67') || r3.reply_ar.includes('61.33'));
-  assert.equal(r3.reply_ar.includes('سر زوزو'), false);
-
-  // Follow-up without mentioning employee name inherits Salma + channel
-  const r3Follow = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'طب اشرح أكتر يا ريت', updateId: 13, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.equal(r3Follow.employee_id, 'AGT-03');
-  assert.equal(r3Follow.channel_id, 'tamanina_space');
-
-  // 4) Nour creative format
-  const r4 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'يا نور، ابتكري صيغة محتوى جديدة.', updateId: 14, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.equal(r4.employee_id, 'AGT-04');
-  assert.equal(r4.intent_type, 'creative_format');
-  assert.ok(r4.tracked_task?.task_id);
-
-  // 5) Autonomous discoveries (both with records and empty honest denial)
-  const r5 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'إيه الحاجة اللي اكتشفتوها من غير ما أطلبها؟', updateId: 15, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.equal(r5.intent_type, 'autonomous_discovery');
-  assert.ok(r5.reply_ar.includes('EVD-1'));
-
-  const emptyDb = createPhase6TestDb({ withData: false });
-  const r5Empty = await handleOmegaTelegramExecutiveMessage(emptyDb, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'إيه الحاجة اللي اكتشفتوها من غير ما أطلبها؟', updateId: 1, webhookSecretHeader: 'SEC_XYZ',
-  });
-  assert.ok(r5Empty.reply_ar.includes('لم يسجّل أي اكتشاف'));
+  assert.equal(followUp.employee_id, 'AGT-03');
+  assert.equal(followUp.channel_id, 'tamanina_space');
 });
 
 test('Phase 6.2: Security & all edge cases (unauth, duplicate, out-of-order, concurrent, ambiguous, injection, secrets, quota, interrupted, missing memory)', async () => {
@@ -208,7 +180,7 @@ test('Phase 6.2: Security & all edge cases (unauth, duplicate, out-of-order, con
   // 2) Duplicate & out-of-order updates
   const ok200 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, { chatId: 'FOUNDER_999', userText: 'يا سلمى إزيك', updateId: 200, webhookSecretHeader: 'SEC_XYZ' });
   assert.equal(ok200.ok, true);
-  assert.equal(ok200.missing_memory_notice, true);
+  assert.equal(ok200.requires_llm_reasoning, true);
   const dup200 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, { chatId: 'FOUNDER_999', userText: 'يا سلمى إزيك', updateId: 200, webhookSecretHeader: 'SEC_XYZ' });
   assert.equal(dup200.duplicate, true);
   const old150 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, { chatId: 'FOUNDER_999', userText: 'رسالة قديمة', updateId: 150, webhookSecretHeader: 'SEC_XYZ' });
@@ -248,8 +220,8 @@ test('Phase 6.2: Security & all edge cases (unauth, duplicate, out-of-order, con
   const quotaOut = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
     chatId: 'FOUNDER_999', userText: 'يا سلمى إيه الوضع؟', updateId: 204, webhookSecretHeader: 'SEC_XYZ', providerQuotaExhausted: true,
   });
-  assert.equal(quotaOut.provider_quota_exhausted_graceful, true);
-  assert.equal(quotaOut.production_quota_consumed, 0);
+  assert.equal(quotaOut.requires_llm_reasoning, true);
+  assert.equal(quotaOut.reply_ar, undefined);
 
   const interrupted = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
     chatId: 'FOUNDER_999', userText: 'يا نور اشرحي', updateId: 205, webhookSecretHeader: 'SEC_XYZ', simulateInterrupted: true,
@@ -265,16 +237,25 @@ test('Phase 6.3: Tracked task completion evidence gate, sensitive external actio
   const req = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
     chatId: 'FOUNDER_999', userText: 'يا كريم انشر الفيديو ده على يوتيوب', updateId: 300, webhookSecretHeader: 'SEC_XYZ',
   });
-  assert.equal(req.tracked_task.status, 'AWAITING_FOUNDER_AUTH');
-  assert.equal(req.tracked_task.requires_explicit_authorization, true);
+  assert.equal(req.requires_llm_reasoning, true);
+  assert.equal(db.store.tasks.size, 0);
+  const seedApproval = (id) => {
+    db.store.tasks.set(id, { id, status: 'PENDING', channel_id: 'tamanina_space' });
+    db.store.approvals.set(id, {
+      approval_token: id, task_id: id, channel_id: 'tamanina_space', action_type: 'youtube_publish',
+      status: 'PENDING_AUTH', requested_by_chat_id: 'FOUNDER_999', expires_at: new Date(Date.now() + 30_000).toISOString(),
+    });
+  };
+  seedApproval('existing-stale-approval');
+  seedApproval('existing-current-approval');
 
   // Premature completion without execution evidence is forbidden
-  const noEv = await completeTrackedTaskWithEvidence(db, { taskId: req.tracked_task.task_id, executionEvidenceId: '' });
+  const noEv = await completeTrackedTaskWithEvidence(db, { taskId: 'existing-stale-approval', executionEvidenceId: '' });
   assert.equal(noEv.code, 'EXECUTION_EVIDENCE_REQUIRED_FOR_COMPLETION');
 
   // Stale expired authorization token rejected
   const stale = await authorizeSensitiveTelegramAction(db, {
-    approvalToken: req.tracked_task.approval_token,
+    approvalToken: 'existing-stale-approval',
     founderChatId: 'FOUNDER_999',
     nowMs: Date.now() + 60 * 60 * 1000, // +1 hour past 30m TTL
   });
@@ -282,16 +263,13 @@ test('Phase 6.3: Tracked task completion evidence gate, sensitive external actio
   assert.equal(stale.code, 'STALE_TASK_AUTHORIZATION_REJECTED');
 
   // Fresh sensitive action authorizes cleanly & completes only with evidence
-  const req2 = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
-    chatId: 'FOUNDER_999', userText: 'يا كريم انشر الشورت المعتمد', updateId: 301, webhookSecretHeader: 'SEC_XYZ',
-  });
   const okAuth = await authorizeSensitiveTelegramAction(db, {
-    approvalToken: req2.tracked_task.approval_token,
+    approvalToken: 'existing-current-approval',
     founderChatId: 'FOUNDER_999',
   });
   assert.equal(okAuth.ok, true);
   assert.equal(okAuth.status, 'AUTHORIZED');
-  const completed = await completeTrackedTaskWithEvidence(db, { taskId: req2.tracked_task.task_id, executionEvidenceId: 'EVD-1' });
+  const completed = await completeTrackedTaskWithEvidence(db, { taskId: 'existing-current-approval', executionEvidenceId: 'EVD-1' });
   assert.equal(completed.ok, true);
   assert.equal(completed.status, 'COMPLETED');
 });

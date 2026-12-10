@@ -195,14 +195,16 @@ export async function compileVerifiedExperienceUnit(db, env, input = {}) {
     return { ok: false, rejected: true, code: 'UNVERIFIED_AI_REFLECTION_FORBIDDEN' };
   }
 
-  // Verify at least one supporting evidence ID exists in omega_evidence_ledger when DB has records
+  // Every attached evidence row must have valid provenance for the candidate's scope.
   if (input.verify_evidence_in_ledger !== false) {
-    const evRow = await db.prepare(`SELECT id, channel_id FROM omega_evidence_ledger WHERE id = ?`).bind(evidenceIds[0]).first().catch(() => null);
-    if (!evRow) {
-      return { ok: false, rejected: true, code: 'SUPPORTING_EVIDENCE_NOT_VERIFIED_IN_LEDGER', evidence_id: evidenceIds[0] };
-    }
-    if (channelScope !== 'AUTHORIZED_GENERAL_PRINCIPLE' && evRow.channel_id && evRow.channel_id !== channelScope) {
-      return { ok: false, rejected: true, code: 'CROSS_CHANNEL_EVIDENCE_MISMATCH' };
+    for (const evidenceId of new Set(evidenceIds)) {
+      const evRow = await db.prepare(`SELECT id, channel_id FROM omega_evidence_ledger WHERE id = ?`).bind(evidenceId).first().catch(() => null);
+      if (!evRow) {
+        return { ok: false, rejected: true, code: 'SUPPORTING_EVIDENCE_NOT_VERIFIED_IN_LEDGER', evidence_id: evidenceId };
+      }
+      if (channelScope !== 'AUTHORIZED_GENERAL_PRINCIPLE' && evRow.channel_id !== channelScope) {
+        return { ok: false, rejected: true, code: 'CROSS_CHANNEL_EVIDENCE_MISMATCH' };
+      }
     }
   }
 
@@ -228,9 +230,14 @@ export async function compileVerifiedExperienceUnit(db, env, input = {}) {
   const corr = input.correlation_id || createCorrelationId('OMG-SYN');
 
   return withSynapseLock(`exp:${channelScope}`, async () => {
-    const dup = await db.prepare(`SELECT id, status FROM omega_synapse_experiences WHERE dedupe_hash = ?`).bind(dedupeHash).first().catch(() => null);
+    const dup = await db.prepare(`SELECT id, status, supporting_evidence_ids_json FROM omega_synapse_experiences WHERE dedupe_hash = ?`).bind(dedupeHash).first().catch(() => null);
     if (dup) {
-      return { ok: true, deduplicated: true, id: dup.id, status: dup.status, shadow_mode: true };
+      let linkedEvidence;
+      try { linkedEvidence = JSON.parse(dup.supporting_evidence_ids_json); } catch { linkedEvidence = null; }
+      if (!Array.isArray(linkedEvidence) || !evidenceIds.every((id) => linkedEvidence.includes(id))) {
+        return { ok: false, rejected: true, code: 'DUPLICATE_EXPERIENCE_EVIDENCE_NOT_LINKED' };
+      }
+      return { ok: true, deduplicated: true, id: dup.id, status: dup.status, supporting_evidence_ids: evidenceIds, shadow_mode: true };
     }
 
     const id = uid('OMG-EXP');
@@ -511,7 +518,13 @@ export async function evaluateTransferredKnowledgeIndependently(db, env, {
     return { ok: false, rejected: true, code: 'INCORRECT_GENERALIZATION_REJECTED', transfer_id: transferId };
   }
 
-  const delta = round4(Number(transferredScore) - Number(baselineScore));
+  if (![baselineScore, transferredScore].every(
+    (score) => Number.isFinite(score) && score >= 0 && score <= 1
+  )) {
+    return { ok: false, rejected: true, code: 'INVALID_EVALUATION_SCORES', transfer_id: transferId };
+  }
+
+  const delta = round4(transferredScore - baselineScore);
   const negativeTransfer = delta <= OMEGA_SYNAPSE_CONSTANTS.NEGATIVE_TRANSFER_MARGIN;
   const status = negativeTransfer ? 'NEGATIVE_TRANSFER_REJECTED' : 'VALIDATED_TRANSFER';
   const reason = negativeTransfer
@@ -861,6 +874,25 @@ export async function runSynapseAutonomousLifecycle(db, env, {
     correlationId: corr,
   });
   if (!trf.ok) return trf;
+
+  // Without an evaluator result this is only a candidate. Do not emit outcome evidence,
+  // change the playbook, or describe an application as already measured.
+  if (![unseenEvalBaselineScore, unseenEvalTransferredScore].every(
+    (score) => Number.isFinite(score) && score >= 0 && score <= 1
+  )) {
+    return {
+      ok: true,
+      correlation_id: corr,
+      experience_id: compiled.id,
+      transfer_id: trf.transfer_id,
+      transfer_status: 'PENDING_INDEPENDENT_EVAL',
+      transfer_delta: null,
+      playbook_updated_id: null,
+      event_id: null,
+      outcome_evidence_id: null,
+      shadow_mode: true,
+    };
+  }
 
   // Step 4: Independent evaluation on unseen task (rejects negative transfer)
   const evalRes = await evaluateTransferredKnowledgeIndependently(db, env, {

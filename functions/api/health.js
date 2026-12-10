@@ -1,25 +1,25 @@
-import { CREATOR_OS_VERSION, CREATOR_AGENTS_10, cairoNow, ensureCreatorTables, jsonResponse } from '../_creator-core.js';
+import { CREATOR_OS_VERSION, CREATOR_AGENTS_10, cairoNow, jsonResponse } from '../_creator-core.js';
 
 export async function onRequestGet({ env }) {
-  let channelsCount = 0;
-  let episodesCount = 0;
-  if (env?.DB) {
-    await ensureCreatorTables(env.DB);
-    const c = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM creator_channels').first().catch(() => null);
-    const e = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM creator_episodes').first().catch(() => null);
-    channelsCount = Number(c?.cnt || 0);
-    episodesCount = Number(e?.cnt || 0);
-  }
-  return jsonResponse(200, {
-    status: 'healthy',
+  const results = await Promise.allSettled([
+    countRows(env?.DB, 'SELECT COUNT(*) AS cnt FROM creator_channels'),
+    countRows(env?.DB, 'SELECT COUNT(*) AS cnt FROM creator_episodes'),
+  ]);
+  const counts = results.map((result) => result.status === 'fulfilled' ? result.value : null);
+  const healthy = counts.every((count) => count !== null);
+  const pagesSha = typeof env?.CF_PAGES_COMMIT_SHA === 'string' ? env.CF_PAGES_COMMIT_SHA : '';
+  return jsonResponse(healthy ? 200 : 503, {
+    status: healthy ? 'healthy' : 'degraded',
+    database: healthy ? 'readable' : 'unverified',
+    deployed_commit_sha: /^[a-f0-9]{40}$/i.test(pagesSha) ? pagesSha.toLowerCase() : null,
     brand: 'P2Media (by P2Tech Holding)',
     holding_company: 'P2Tech — Power To Tech Egypt',
     service: 'P2Media Autonomous YouTube & TikTok Growth Studio',
     version: CREATOR_OS_VERSION,
     cairo_time: cairoNow().iso,
     agents_count: CREATOR_AGENTS_10.length,
-    channels_count: channelsCount,
-    episodes_count: episodesCount,
+    channels_count: counts[0],
+    episodes_count: counts[1],
     capabilities: {
       gemini_configured: Boolean(env?.GEMINI_API_KEY),
       youtube_api_configured: Boolean(env?.YOUTUBE_API_KEY || env?.YOUTUBE_REFRESH_TOKEN),
@@ -27,4 +27,11 @@ export async function onRequestGet({ env }) {
       telegram_gm_configured: Boolean(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN),
     },
   });
+}
+
+async function countRows(db, query) {
+  // This GET is a probe, not a schema bootstrap or data seeding path.
+  if (!db) return null;
+  const row = await db.prepare(query).first();
+  return Number.isSafeInteger(row?.cnt) && row.cnt >= 0 ? row.cnt : null;
 }
