@@ -30,8 +30,14 @@ import {
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
+  auditAllOmegaFeatureFlags,
+  authorizeAutonomousPublishExecution,
+  computeDynamicPublishingScheduleAndFrequency,
+  evaluateAndTriggerEventDrivenProduction,
   getOmegaActivationState,
+  ingestValidatedHistoricalEvidence,
   markCanaryValidated,
+  rescheduleUnpublishedEpisodeAutonomously,
   setOmegaOperatingMode,
   triggerAutomaticProtectionFallback,
 } from '../_omega-live-orchestrator.js';
@@ -71,6 +77,14 @@ export async function onRequest({ request, env }) {
         channelId: channelId || 'tamanina_space',
       });
       return jsonResponse(200, prof);
+    }
+    if (view === 'flag_audit') {
+      const ctrl = await getOmegaControlState(env.DB);
+      return jsonResponse(200, {
+        ok: true,
+        kill_switch_active: Boolean(ctrl.kill_switch_active),
+        flags: auditAllOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active }),
+      });
     }
     const ctrl = await getOmegaControlState(env.DB);
     const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
@@ -226,10 +240,23 @@ export async function onRequest({ request, env }) {
       canaryEpisodeId: body.canary_episode_id,
       p0BlockersCleared: Boolean(body.p0_blockers_cleared),
       deployedCommitSha: String(body.deployed_commit_sha || ''),
+      earlyRolloutApproved: Boolean(body.early_rollout_approved),
+      earlyRolloutPolicyRef: String(body.early_rollout_policy_ref || ''),
+      earlyRolloutReasonAr: String(body.early_rollout_reason_ar || ''),
+      canaryValidationEvidenceId: String(body.canary_validation_evidence_id || ''),
+      founderRiskAcceptance: Boolean(body.founder_risk_acceptance),
       actor,
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'ingest_historical_evidence') {
+    const res = await ingestValidatedHistoricalEvidence(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      correlationId,
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'mark_canary_validated') {
@@ -274,6 +301,70 @@ export async function onRequest({ request, env }) {
       correlationId,
     });
     return jsonResponse(200, res);
+  }
+
+  if (action === 'event_driven_production') {
+    const res = await evaluateAndTriggerEventDrivenProduction(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-01'),
+      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
+      opportunityTitleAr: String(body.opportunity_title_ar || ''),
+      opportunitySummaryAr: String(body.opportunity_summary_ar || ''),
+      evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
+      recentTitles: Array.isArray(body.recent_titles) ? body.recent_titles : [],
+      todayProducedCount: Number(body.today_produced_count || 0),
+      spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
+      estimatedCostUsd: Number(body.estimated_cost_usd || 0),
+      idempotencyKey: String(body.idempotency_key || ''),
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'adjust_dynamic_publishing') {
+    const res = await computeDynamicPublishingScheduleAndFrequency(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      verifiedPerformanceSamples: Array.isArray(body.verified_performance_samples) ? body.verified_performance_samples : [],
+      spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
+      initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-03'),
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'reschedule_unpublished') {
+    const res = await rescheduleUnpublishedEpisodeAutonomously(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      episodeId: String(body.episode_id || ''),
+      newPublishTimeCairo: String(body.new_publish_time_cairo || ''),
+      justificationAr: String(body.justification_ar || ''),
+      evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
+      initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-13'),
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'authorize_autonomous_publish') {
+    const res = await authorizeAutonomousPublishExecution(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      episodeId: String(body.episode_id || ''),
+      expectedYouTubeChannelId: String(body.expected_youtube_channel_id || ''),
+      targetYouTubeChannelId: String(body.target_youtube_channel_id || ''),
+      qaPassed: Boolean(body.qa_passed),
+      yppScore: Number(body.ypp_score || 0),
+      copyrightCleared: Boolean(body.copyright_cleared),
+      todayPublishedCount: Number(body.today_published_count || 0),
+      spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
+      estimatedCostUsd: Number(body.estimated_cost_usd || 0),
+      isDuplicateContent: Boolean(body.is_duplicate_content),
+      uploadOutcomeUncertain: Boolean(body.upload_outcome_uncertain),
+      idempotencyKey: String(body.idempotency_key || ''),
+      evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
+      initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-09'),
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
   }
 
   if (action === 'enable_omega' || action === 'activate') {

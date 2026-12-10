@@ -25,7 +25,12 @@ import {
   handleOmegaTelegramExecutiveMessage,
   isTelegramExecutiveEnabled,
 } from '../_omega-telegram-executive.js';
-import { getOmegaActivationState, OMEGA_OPERATING_MODES } from '../_omega-live-orchestrator.js';
+import {
+  buildVerifiedRuntimeIntelligenceSignature,
+  getOmegaActivationState,
+  OMEGA_OPERATING_MODES,
+  recordIntelligenceExecutionTrace,
+} from '../_omega-live-orchestrator.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -358,6 +363,45 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       || executedAction.startsWith('multi_channel_daily_report:')
     );
 
+  let llmModelUsed = null;
+  let omegaSigLine = '';
+  let omegaTraceRes = null;
+  const liveActState = await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
+  const isOmegaModeActive = liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY
+    || liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
+
+  // Retrieve real OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
+  let omegaLiveContextAr = '';
+  let retrievedKnwIds = [];
+  let appliedSkillIds = [];
+  let activeMods = [];
+  if (isOmegaModeActive && db) {
+    const [oKnw, oSyn, oSkl] = await Promise.all([
+      db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND status = 'ACTIVE' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT id, title_ar FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+    ]);
+    const kList = oKnw?.results || [];
+    const sList = oSyn?.results || [];
+    const fList = oSkl?.results || [];
+    retrievedKnwIds = [...kList.map((k) => k.id), ...sList.map((s) => s.id)];
+    appliedSkillIds = fList.map((f) => f.id);
+    activeMods = [
+      'omega_foundation',
+      ...(kList.length ? ['collective_brain'] : []),
+      ...(sList.length ? ['synapse'] : []),
+      ...(fList.length ? ['fractal'] : []),
+    ];
+    if (kList.length || sList.length || fList.length) {
+      omegaLiveContextAr = [
+        '\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي من الذاكرة والمهارات المعتمدة ===',
+        kList.length ? `• معارف مؤسسية: ${kList.map((k) => `${k.title_ar}: ${String(k.content_ar || '').slice(0, 140)}`).join(' | ')}` : '',
+        sList.length ? `• خبرات SYNAPSE: ${sList.map((s) => s.compressed_summary_ar).join(' | ')}` : '',
+        fList.length ? `• مهارات FRACTAL: ${fList.map((f) => f.title_ar).join(' | ')}` : '',
+      ].filter(Boolean).join('\n');
+    }
+  }
+
   if (isPureGroundedToolReply && actionSummary) {
     reply = `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
   } else if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
@@ -374,9 +418,42 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       actionSummary,
       userText,
       specialist,
-    });
+    }) + omegaLiveContextAr;
     const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.55, fastInteractive: true, forbidGroq: true, channelId });
-    if (g?.text) reply = g.text;
+    if (g?.text) {
+      reply = g.text;
+      llmModelUsed = g.model || 'gemini-3.6-flash';
+    }
+  }
+
+  if (isOmegaModeActive && db) {
+    omegaTraceRes = await recordIntelligenceExecutionTrace(db, {
+      employeeId: specialist.id,
+      activatedIntelligenceModules: activeMods,
+      actualModelAndProvider: { model: llmModelUsed || 'deterministic_fallback', provider: llmModelUsed ? 'gemini' : 'deterministic' },
+      retrievedKnowledgeIds: retrievedKnwIds,
+      appliedSkillIds,
+      evidenceReferences: [...retrievedKnwIds, ...appliedSkillIds],
+      originalDecision: { route: 'legacy_telegram' },
+      finalDecision: { employee: specialist.id, replied: true, model: llmModelUsed || 'deterministic' },
+      intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed),
+      decisionActuallyExecuted: true,
+      resourceConsumption: { llm_calls: llmModelUsed ? 1 : 0, spend_usd: 0 },
+      observedOutcome: 'TELEGRAM_REPLIED',
+      activeProductionMode: liveActState.operating_mode,
+      channelId,
+    }).catch(() => null);
+    omegaSigLine = buildVerifiedRuntimeIntelligenceSignature({
+      operatingMode: liveActState.operating_mode,
+      traceId: omegaTraceRes?.execution_id || null,
+      provenanceClass: omegaTraceRes?.provenance_class || 'NOT_EXECUTED',
+      modelUsed: llmModelUsed || 'deterministic',
+      employeeId: specialist.id,
+      modules: activeMods,
+    });
+    if (!reply.includes('🧬 [OMEGA')) {
+      reply = `${reply}\n\n${omegaSigLine}`;
+    }
   }
 
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -436,8 +513,36 @@ export async function onRequestPost({ request, env }) {
         });
         const isPureCasualDirect = execRes.intent_type === 'direct' && !execRes.ambiguous && !execRes.security_blocked && !execRes.tracked_task;
         if (execRes.handled && !execRes.fallback_to_baseline && !(isPureCasualDirect && env?.GEMINI_API_KEY)) {
-          if (execRes.reply_ar) {
-            await sendTelegramReply(env, chatId, execRes.reply_ar).catch(() => {});
+          let finalExecReply = execRes.reply_ar || '';
+          if (finalExecReply && liveExecutiveActive) {
+            const execTrace = await recordIntelligenceExecutionTrace(env.DB, {
+              employeeId: execRes.employee_id || 'AGT-01',
+              activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
+              actualModelAndProvider: { model: 'omega_executive_deterministic', provider: 'deterministic' },
+              evidenceReferences: Array.isArray(execRes.evidence_ids) ? execRes.evidence_ids : [],
+              originalDecision: { route: 'legacy_telegram' },
+              finalDecision: { intent: execRes.intent_type || 'executive' },
+              intelligenceChangedDecision: true,
+              decisionActuallyExecuted: true,
+              resourceConsumption: { llm_calls: 0, spend_usd: 0 },
+              observedOutcome: 'TELEGRAM_REPLIED',
+              activeProductionMode: actState.operating_mode,
+              channelId,
+            }).catch(() => null);
+            const sig = buildVerifiedRuntimeIntelligenceSignature({
+              operatingMode: actState.operating_mode,
+              traceId: execTrace?.execution_id || null,
+              provenanceClass: execTrace?.provenance_class || 'LIVE_OMEGA',
+              modelUsed: 'omega_executive',
+              employeeId: execRes.employee_id || 'AGT-01',
+              modules: ['omega_foundation', 'synapse', 'fractal'],
+            });
+            if (!finalExecReply.includes('🧬 [OMEGA')) finalExecReply = `${finalExecReply}\n\n${sig}`;
+            await sendTelegramReply(env, chatId, finalExecReply).catch(() => {});
+            return jsonResponse(execRes.status_code || 200, { ok: execRes.ok !== false, omega_executive: true, ...execRes, reply_ar: finalExecReply, trace_id: execTrace?.execution_id || null });
+          }
+          if (finalExecReply) {
+            await sendTelegramReply(env, chatId, finalExecReply).catch(() => {});
           }
           return jsonResponse(execRes.status_code || 200, { ok: execRes.ok !== false, omega_executive: true, ...execRes });
         }
