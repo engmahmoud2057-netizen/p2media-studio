@@ -215,7 +215,7 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
       return { ok: false, status_code: 200, duplicate: true, code: 'DUPLICATE_TELEGRAM_UPDATE_IGNORED', update_id: numUpd };
     }
     const latest = await db.prepare(
-      `SELECT MAX(update_id) AS max_id, MAX(message_ts) AS max_ts FROM omega_telegram_updates WHERE chat_id = ? AND status = 'PROCESSED'`
+      `SELECT MAX(update_id) AS max_id, MAX(message_ts) AS max_ts FROM omega_telegram_updates WHERE chat_id = ? AND status = 'PROCESSED' AND update_id <= 2147483647`
     ).bind(cid).first().catch(() => null);
     if (latest?.max_id != null && numUpd < Number(latest.max_id)) {
       await db.prepare(

@@ -256,6 +256,13 @@ export async function onRequest({ request, env }) {
     return jsonResponse(res?.ok === false ? 503 : 201, res);
   }
 
+  if (action === 'cleanup_synthetic_telegram_updates') {
+    const del = await env.DB.prepare(
+      `DELETE FROM omega_telegram_updates WHERE update_id > 2147483647`
+    ).run().catch(() => ({ meta: { changes: 0 } }));
+    return jsonResponse(200, { ok: true, deleted_synthetic_updates: Number(del?.meta?.changes || 0) });
+  }
+
   if (action === 'trigger_automatic_protection') {
     const res = await triggerAutomaticProtectionFallback(env.DB, env, {
       triggerType: body.trigger_type || 'PRODUCTION_REGRESSION',

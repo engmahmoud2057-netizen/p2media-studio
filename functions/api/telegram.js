@@ -434,7 +434,8 @@ export async function onRequestPost({ request, env }) {
           defaultChannelId: channelId,
           forwardedMetadata: body.message?.forward_origin || body.message?.forward_from || null,
         });
-        if (execRes.handled && !execRes.fallback_to_baseline) {
+        const isPureCasualDirect = execRes.intent_type === 'direct' && !execRes.ambiguous && !execRes.security_blocked && !execRes.tracked_task;
+        if (execRes.handled && !execRes.fallback_to_baseline && !(isPureCasualDirect && env?.GEMINI_API_KEY)) {
           if (execRes.reply_ar) {
             await sendTelegramReply(env, chatId, execRes.reply_ar).catch(() => {});
           }
