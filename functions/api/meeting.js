@@ -597,7 +597,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
           thinkingLevel: 'low',
           preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
           strictHydrogen: Boolean(strictHydrogen),
-          forbidGroq: true,
+          forbidGroq: Boolean(strictHydrogen),
           channelId,
         });
         const parsedRetry = extractJsonSafe(gRetry?.text);
