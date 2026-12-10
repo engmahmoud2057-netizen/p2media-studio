@@ -1,11 +1,12 @@
 # P2Media OMEGA — Verified Implementation Progress Ledger
 
-**Last Updated:** 2026-12-10 09:41 Cairo (`2026-12-10T07:41:00Z`)  
-**Current Active Phase:** Phase 1 — Foundation, Audit & Zero Regression (**COMPLETE — OMEGA REMAINS STRICTLY DISABLED**)  
+**Last Updated:** 2026-12-10 09:50 Cairo (`2026-12-10T07:50:00Z`)  
+**Current Active Phase:** Phase 2 — Collective Brain (**COMPLETE — SHADOW MODE ONLY, OMEGA STRICTLY DISABLED**)  
 **Production Baseline Commit (`main` — untouched):** `e43fe3cff28422e1b00af81acf1550236464afb1`  
 **Backup Tag:** `backup/pre-omega-phase1-2026-12-10` (annotated on `e43fe3c`)  
-**Isolated Development Branch:** `feat/omega-phase1-foundation`  
-**Live Activation Status:** **DISABLED (`OMEGA_ENABLED = false`, all 7 OMEGA flags strictly `false`)**  
+**Isolated Development Branches:** `feat/omega-phase1-foundation` (`59ed663`), `feat/omega-phase2-collective-brain`  
+**Live Activation Status:** **DISABLED (`OMEGA_ENABLED = false`, all OMEGA flags strictly `false`; all Phase 2 decisions strictly `shadow_mode = 1`)**  
+**Production Protection Window Active:** Zero production deploys, zero live DB/cron edits, zero shared-quota LLM calls until today's `10:15 AM Cairo` scheduled Morning Council completes and is verified!  
 **Additional Out-of-Pocket Spend:** **\$0.00**
 
 ---
@@ -109,4 +110,38 @@
 | Existing Python Phase 4 Adaptive Engines | `PYTHONPATH=. .venv_adk/bin/python tests/test_phase4_engines.py` | **`5 / 5 PASS` (`0.175s`)** |
 | Existing Python Decision-to-Frame & Quota Checkpoints | `PYTHONPATH=. .venv_adk/bin/python tests/test_decision_to_frame_execution.py` | **`4 / 4 PASS`** |
 | New Python Real SQLite3 Migration & Rollback Proof | `PYTHONPATH=. .venv_adk/bin/python tests/test_omega_phase1_migration_rollback.py` | **`2 / 2 PASS` (`0.023s`)** |
-| **TOTAL** | — | **`106 / 106 PASS` (`0 regressions`, OMEGA NOT activated)** |
+| **TOTAL (Phase 1)** | — | **`106 / 106 PASS` (`0 regressions`, OMEGA NOT activated)** |
+
+---
+
+## 7. OMEGA Phase 2 — Collective Brain (Verified Measured Results — Branch `feat/omega-phase2-collective-brain`)
+
+### 7.1 Real 56-Case Arabic & Egyptian Arabic Semantic Memory Benchmark
+Executed verbatim via `benchmarks/omega_semantic_memory_benchmark.py` (results persisted in `benchmarks/omega_semantic_memory_benchmark_results.json`) across **56 representative cases** (`16` paraphrases, `12` semantic duplicates, `10` unrelated negative controls, `10` historical lessons, `8` cross-channel isolation cases; `23` multi-channel Arabic docs across `zozo_crew`, `tamanina_space`, `p2tech_yt`):
+
+| Retriever | Precision@1 | Recall@3 | MRR | Unrelated FP Rate | Cross-Ch Forbidden Leak | Avg Latency | Total CPU | Peak RAM | Index Storage | CF Workers Compatible | Decision |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **Existing BM25** | `81.58%` | `89.47%` | `0.8465` | `50.0%` | `0.0%` | `0.047 ms` | `2.64 ms` | `12.92 MB` | `4.4 KB` | ✅ Yes | **Retained as Safe Fallback** |
+| **Word TF-IDF** | `84.21%` | `86.84%` | `0.8553` | `50.0%` | `0.0%` | `0.018 ms` | `0.99 ms` | `13.09 MB` | `13.2 KB` | ✅ Yes | Not selected |
+| **Char N-gram (3..5) TF-IDF** | **`89.47%`** | **`97.37%`** | **`0.9342`** | **`10.0%`** | **`0.0%`** | **`0.080 ms`** | **`4.42 ms`** | **`15.16 MB`** | **`125.0 KB`** | **✅ Yes (Pure JS, \$0)** | **ADOPTED (`char_ngram_v1`)** |
+| **FastEmbed (`paraphrase-multilingual-MiniLM-L12-v2`, `fastembed 0.7.4`)** | `76.32%` | `94.74%` | `0.8421` | `90.0%` | `0.0%` | `13.959 ms` | `2,446.08 ms` | **`947.53 MB`** | `35.3 KB` + **`252 MB` ONNX** | ❌ **No (Python/ONNX >128MB)** | **Rejected for CF Workers** |
+
+**Engineering Decision:** Adopted **Arabic-Normalized Character N-gram (3..5) TF-IDF (`char_ngram_v1`)** in pure JavaScript (highest Precision@1 `89.47%`, highest Recall@3 `97.37%`, highest MRR `0.9342`, lowest Unrelated FP `10%`, `0.0%` cross-channel leakage, `0.08ms` latency, `0` Python runtime) with **Existing BM25** retained automatically as safe fallback on embedding version mismatch or corrupted vectors.
+
+### 7.2 Phase 2 Deliverables Added (Zero Production File Mutations)
+1. `benchmarks/omega_semantic_memory_benchmark.py` + `benchmarks/omega_semantic_memory_benchmark_results.json` — 56-case Arabic/Egyptian benchmark & raw measured results.
+2. `migrations/0011_omega_phase2_collective_brain.sql` — Additive-only DDL (`omega_knowledge`, `omega_curiosity_discoveries`, `omega_collab_events`, `omega_collab_proposals`; all discoveries & proposals locked to `shadow_mode = 1`, `approved_for_live = 0`).
+3. `functions/_omega-collective-brain.js` — Full Phase 2 Collective Brain:
+   - Institutional knowledge (`EMPLOYEE`, `CHANNEL`, authorized `COMPANY_WIDE`; 6-class taxonomy `FACT | OBSERVATION | HYPOTHESIS | PREDICTION | VALIDATED_LESSON | INVALIDATED`; contradiction guard preserving `VALIDATED_LESSON`, TTL staleness, content-hash deduplication, corruption rejection, deleted-source tombstone invalidation, prompt-injection quarantine, hard credential blocker, embedding-version reindexing + BM25 fallback).
+   - Autonomous Curiosity Engine (all 7 discovery types grounded in `omega_evidence_ledger`, untrusted input sanitization, separated `observation_ar` vs `prediction_ar`, zero fabricated discoveries when no signal exists).
+   - Bounded Collective Intelligence (`omega_collab_events` with all required fields, conservative max `3` participants & max `2` rounds, independent Round-1 proposals before shared Round-2 critique, explicit disagreement & `NO_DECISION`, circular delegation / duplicate task / stale event / loop detectors, strict `shadow_mode: true`).
+   - Meta-Controller (`selectMinimumSufficientMethod` across all 7 tiers; never invokes all 15 employees).
+4. `tests/omega_phase2_collective_brain.test.mjs` — 4 comprehensive Phase 2 acceptance gate test suites (including full end-to-end shadow execution: Independent trigger → Curiosity Discovery → Source Evidence → Bounded 3-Employee Collaboration → Recorded `SHADOW_PROPOSAL`).
+5. `tests/test_omega_phase2_migration_rollback.py` — Real SQLite3 combined migration (`0010` + `0011`) and rollback preservation proof.
+
+### 7.3 Phase 2 Acceptance Gate Test Results (Offline — 0 Shared-Quota LLM Calls)
+- `node --test tests/*.test.mjs`: **`99 / 99 PASS`** (`90` baseline + `5` Phase 1 + `4` Phase 2, `0` failures, `803ms`).
+- `PYTHONPATH=. .venv_adk/bin/python tests/test_phase4_engines.py`: **`5 / 5 PASS` (`0.189s`)**.
+- `PYTHONPATH=. .venv_adk/bin/python tests/test_omega_phase1_migration_rollback.py`: **`2 / 2 PASS` (`0.035s`)**.
+- `PYTHONPATH=. .venv_adk/bin/python tests/test_omega_phase2_migration_rollback.py`: **`2 / 2 PASS` (`0.061s`)**.
+- **TOTAL VERIFIED:** **`108 / 108` offline automated tests PASS (`112 / 112` including Phase 1 Decision-to-Frame baseline), `0` regressions, `main` untouched, OMEGA strictly disabled & shadow-only.**
