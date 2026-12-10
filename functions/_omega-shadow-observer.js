@@ -35,6 +35,29 @@ function nowIso() {
   return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
 }
 
+async function ensureShadowObserverTable(db) {
+  if (!db) return;
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_shadow_observations (
+      id TEXT PRIMARY KEY,
+      window_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      category TEXT NOT NULL,
+      ref_id TEXT NOT NULL DEFAULT '',
+      summary_ar TEXT NOT NULL,
+      baseline_decision_summary TEXT NOT NULL DEFAULT '',
+      shadow_decision_summary TEXT NOT NULL DEFAULT '',
+      llm_calls_used INTEGER NOT NULL DEFAULT 0,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      cpu_ms REAL NOT NULL DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0.0,
+      shadow_mode INTEGER NOT NULL DEFAULT 1,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  ).run().catch(() => {});
+}
+
 /**
  * Record a single verified shadow observation (or clean quota deferral) without modifying production decisions.
  */
@@ -43,6 +66,7 @@ export async function recordShadowObservation(db, env, input = {}) {
   if (ctrl?.kill_switch_active || !isOmegaFeatureEnabled(env || {}, 'OMEGA_EVIDENCE_LEDGER', { killSwitchActive: ctrl?.kill_switch_active })) {
     return { ok: false, skipped: true, disabled: true, shadow_mode: true, production_decision_modified: false };
   }
+  await ensureShadowObserverTable(db);
 
   // If quota is unavailable for optional research, defer cleanly — never fabricate!
   if (input.quota_unavailable === true) {
@@ -156,6 +180,7 @@ export async function summarize24hShadowWindow(db, { windowId, channelId, elapse
     sustained_improvement_claimed: false,
     production_decisions_preserved: true,
     counts: Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])),
+    total_observations: rows.length,
     buckets,
     actual_resource_usage: {
       llm_calls: totalLlmCalls,

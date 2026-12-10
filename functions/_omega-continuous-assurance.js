@@ -30,6 +30,41 @@ import {
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
 import { resolveCairoDstSafeSchedule } from './_omega-chaos-resilience.js';
+import { enforceLongTermLearningHygiene } from './_omega-bounded-recursive.js';
+import { getOmegaActivationState } from './_omega-live-orchestrator.js';
+
+export async function truthfulOmegaStatus(db, env) {
+  try {
+    const [state, control] = await Promise.all([getOmegaActivationState(db, env), getOmegaControlState(db)]);
+    const featureEnabled = isOmegaFeatureEnabled(env, 'OMEGA_ENABLED', { killSwitchActive: control.kill_switch_active });
+    const enabled = control.omega_enabled && featureEnabled && !control.kill_switch_active;
+    const effective = enabled ? state.operating_mode : 'DISABLED';
+    const governanceBlock = control.kill_switch_active
+      ? 'KILL_SWITCH_ACTIVE'
+      : !control.omega_enabled
+        ? 'OMEGA_CONTROL_DISABLED'
+        : !featureEnabled
+          ? 'OMEGA_FEATURE_DISABLED'
+          : state.governance_block;
+    return {
+      stored: state.stored_mode,
+      effective,
+      control_enabled: control.omega_enabled,
+      feature_enabled: featureEnabled,
+      kill_switch_active: Boolean(control.kill_switch_active),
+      canary_validated: Boolean(state.canary_validated),
+      early_rollout_authorized: Boolean(state.early_rollout_authorized),
+      consistent: effective === state.stored_mode && control.omega_enabled === featureEnabled && !control.kill_switch_active,
+      governance_block: governanceBlock,
+    };
+  } catch {
+    return {
+      stored: null, effective: 'UNKNOWN', control_enabled: null, feature_enabled: null,
+      kill_switch_active: null, canary_validated: null, early_rollout_authorized: null,
+      consistent: false, governance_block: 'STATE_UNAVAILABLE',
+    };
+  }
+}
 
 function sanitizeOutgoingExecutiveReply(text = '') {
   return String(text || '')
@@ -510,6 +545,16 @@ export async function runDailyAutomatedAudit(db, env, {
   });
 
   const traceability = runRequirementTraceabilityMonitor(capabilities);
+  const [hygieneLessonsRes, hygieneStratsRes] = await Promise.all([
+    db.prepare(`SELECT id, topic_key FROM omega_knowledge WHERE channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0 LIMIT 25`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, agent_id, domain, status FROM omega_strategy_genomes WHERE channel_id = ? LIMIT 30`).bind(channelId).all().catch(() => ({ results: [] })),
+  ]);
+  const allStrats = hygieneStratsRes?.results || [];
+  const learningHygiene = enforceLongTermLearningHygiene({
+    validatedLessons: hygieneLessonsRes?.results || [],
+    candidateUpdates: allStrats.filter((s) => s.status === 'DRAFT' || s.status === 'CANDIDATE'),
+    existingActiveStrategies: allStrats.filter((s) => s.status === 'CHAMPION' || s.status === 'ACTIVE'),
+  });
   const regResult = regressionInput
     ? await detectLongitudinalRegressions(db, { auditRunId, channelId, ...regressionInput })
     : { regressions_detected: 0, regressions: [], quarantined_strategy_id: null, champion_preserved_id: 'baseline', autonomous_source_modification: false };
@@ -618,6 +663,10 @@ export async function runDailyAutomatedAudit(db, env, {
     },
     operational_checks: checkResults,
     traceability,
+    learning_hygiene: {
+      accepted_count: learningHygiene.accepted.length,
+      rejected_count: learningHygiene.rejected.length,
+    },
     regressions: regResult,
     report_text_ar: reportText,
     schedule_target: OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO,
@@ -908,7 +957,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   period = 'daily',
 } = {}) {
   const pType = EVOLUTION_PERIOD_SET.has(String(period)) ? String(period) : 'daily';
-  const actRow = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
+  const status = await truthfulOmegaStatus(db, env);
   const traces = (await db.prepare(
     `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, resource_consumption_json, actual_model_and_provider_json, created_at
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 50`
@@ -946,7 +995,14 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     channel_id: channelId,
     period_type: pType,
     active_intelligence_version: 'OMEGA-11.0+SYNAPSE+FRACTAL',
-    current_operating_mode: actRow?.operating_mode || 'LEGACY',
+    current_operating_mode: status.effective,
+    stored_operating_mode: status.stored,
+    omega_control_enabled: status.control_enabled,
+    omega_feature_enabled: status.feature_enabled,
+    kill_switch_active: status.kill_switch_active,
+    canary_validated: status.canary_validated,
+    operating_state_consistent: status.consistent,
+    governance_block: status.governance_block,
     live_intelligence_execution_coverage_pct: liveCoveragePct,
     latest_validated_capability_score: latestRollup?.validated_capability_score ?? null,
     benchmark_coverage_pct: latestRollup?.benchmark_coverage_pct ?? null,
@@ -1003,14 +1059,14 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
 
   if (isWorkingActually) {
     intent = 'live_intelligence_status_proof';
-    const act = await db.prepare(`SELECT operating_mode, canary_channel_id FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
+    const act = await truthfulOmegaStatus(db, env);
     const traces = (await db.prepare(
       `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, actual_model_and_provider_json, resource_consumption_json FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     const live = traces.filter(hasVerifiedLiveTrace);
     reply = live.length > 0
-      ? `نعم بالأدلة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ورصدنا ${live.length} تنفيذ حي فعلي على قناة «${channelId}» — أحدثها (${live[0].execution_id} [${live[0].provenance_class}]) بوحدات ${live[0].activated_intelligence_modules_json}.`
-      : `بصراحة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ومفيش تنفيذ حي (LIVE_OMEGA) مسجّل في سجل التنفيذ الفعلي لقناة «${channelId}» بعد (عدد السجلات الحية: 0) — تشغيل الـ flag وحده لا يُعدّ دليلاً.`;
+      ? `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). توجد ${live.length} سجلات تنفيذ حي موثقة سابقًا على «${channelId}»؛ السجل السابق لا يثبت التشغيل الحالي.`
+      : `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). لا يوجد سجل تنفيذ حي موثق على «${channelId}»؛ الإعداد وحده لا يثبت التشغيل.`;
   } else if (isVideoOmegaProof) {
     intent = 'video_omega_proof';
     const vid = await db.prepare(

@@ -15,7 +15,19 @@ import {
   loadAgentMemoryContext,
   uid,
 } from '../_creator-core.js';
-import { createCorrelationId, reconcileOmegaBudget, releaseOmegaBudget, reserveOmegaBudget } from '../_omega-foundation.js';
+import {
+  createCorrelationId,
+  inspectPreviewIsolation,
+  reconcileOmegaBudget,
+  releaseOmegaBudget,
+  reserveOmegaBudget,
+} from '../_omega-foundation.js';
+import {
+  retrieveInstitutionalKnowledge,
+  runBoundedCollaboration,
+  selectMinimumSufficientMethod,
+} from '../_omega-collective-brain.js';
+import { truthfulOmegaStatus } from '../_omega-continuous-assurance.js';
 import { reconcileProviderBudget, reserveProviderBudget } from '../_budget-controller.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { generateEpisodeWithAgents } from './episodes.js';
@@ -46,7 +58,7 @@ export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|ت�
 // (handles "انتوا شغالين غليها؟ ولا موقوفه موقتا", "هل قناه انتوا شغالين عليها؟", "قناة زوزو مفعلة؟", "طابور الإنتاج")
 export const CHANNEL_OPERATIONAL_STATUS_REGEX = /(?:شغالين\s*[عغ]لي|شغال[ةه]\s*ول[اأ]|موقوف[ةه]|متوقف[ةه]|موقّف[ةه]|موقف[ةه]\s*م[ؤو]قت|مفعل[ةه]\s*(?:ول[اأ]|الان|الآن|دلوقتي|\?|؟|$)|قنا[ةه]\s*(?:زوزو|طم[أا]نين|p2tech)?\s*(?:مفعل[ةه]|شغال[ةه]|موقوف[ةه]|متوقف[ةه]|واقف[ةه])|هل\s*(?:ال)?قنا[ةه]\s*(?:انتوا|انتم|أنتوا)?\s*شغالين|انهي\s*قنا[ةه]\s*شغال|طابور\s*ال[إا]نتاج)/i;
 
-export async function inspectChannelOperationalStatus(db, env, { channelId, liveActState = null, cairo = null } = {}) {
+export async function inspectChannelOperationalStatus(db, env, { channelId, liveActState = null, omegaStatus = null, cairo = null } = {}) {
   const c = cairo || cairoNow();
   const [targetChannel, queuedEpsRes, prodQueueRes, ctrlRow] = await Promise.all([
     db.prepare('SELECT id, name, handle, auto_pilot_enabled, updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null),
@@ -90,7 +102,11 @@ export async function inspectChannelOperationalStatus(db, env, { channelId, live
         : 'لا توجد بنود لليوم في أحدث سجلات الطابور المتاحة.')
       : `إعداد القناة يمنع التشغيل التلقائي${frozenOldEps.length ? `، وآخر السجلات فيها ${frozenOldEps.length} بند قديم` : ''}.`;
 
-  const modeNoteAr = `وضع OMEGA العام: ${act.operating_mode}${act.founder_approval_ref ? ` (مرجع: ${act.founder_approval_ref})` : ''}${ctrlRow?.kill_switch_active ? ' | Kill Switch مفعّل' : ''}.`;
+  const reportedOmegaMode = (omegaStatus?.effective && omegaStatus.effective !== 'UNKNOWN')
+    ? omegaStatus.effective
+    : act.operating_mode;
+  const blockTag = omegaStatus?.governance_block ? ` | مانع: ${omegaStatus.governance_block}` : '';
+  const modeNoteAr = `وضع OMEGA الفعلي: ${reportedOmegaMode}${act.founder_approval_ref ? ` (مرجع: ${act.founder_approval_ref})` : ''}${ctrlRow?.kill_switch_active ? ' | Kill Switch مفعّل' : ''}${blockTag}.`;
 
   const directAnswerAr = isActive
     ? `نعم يا محمود — قناة «${target.name}» (${target.handle || target.id}) **مفعّلة ونشطة حالياً** (auto_pilot_enabled=1).\n• ${queueSummaryAr}\n• ${modeNoteAr}`
@@ -105,7 +121,7 @@ export async function inspectChannelOperationalStatus(db, env, { channelId, live
     pause_reason_ar: pauseReasonAr,
     today_queue_count: todayEps.length,
     frozen_queue_count: frozenOldEps.length,
-    operating_mode: act.operating_mode,
+    operating_mode: reportedOmegaMode,
     direct_answer_ar: directAnswerAr,
   };
 }
@@ -340,19 +356,30 @@ function isDirectChannelStatusQuestion(text) {
 }
 
 export async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
+  const previewGate = inspectPreviewIsolation(env);
+  if (previewGate.unsafe_shared_preview) {
+    return { calls: 0, reason: 'UNSAFE_SHARED_PREVIEW_BLOCKED', executionKind: 'BLOCKED' };
+  }
   const qualification = String(env?.P2MEDIA_TELEGRAM_QUALIFICATION_REF || '').trim();
-  const geminiModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || '').trim();
-  const geminiKey = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  const qualifiedModels = String(
+    env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS || env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || ''
+  ).split(',').map((m) => m.trim()).filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)).slice(0, 2);
+  const geminiModel = qualifiedModels[0] || '';
+  const geminiKey = String(
+    env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
+      || (String(env?.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER || '').trim().toLowerCase() === 'true' ? env?.GEMINI_API_KEY : '')
+      || ''
+  ).trim();
   // Qualification must cover the exact model/config; a low-thinking qualification is not a High qualification.
   const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || 'low').trim();
-  const thinkingLevel = configuredThinking === 'high' && geminiModel === 'gemini-3.8-flash' ? 'high'
+  const thinkingLevel = configuredThinking === 'high' && qualifiedModels.length === 1 && geminiModel === 'gemini-3.8-flash' ? 'high'
     : configuredThinking === 'low' ? 'low' : null;
   if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
   const corr = correlationId || createCorrelationId('OMG-TG-REASON');
   let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
   const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
-  if (qualification && geminiKey && thinkingLevel && /^gemini-[a-z0-9.-]+$/.test(geminiModel) && quotaExpiration > Date.now()) {
+  if (qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
     const reservation = await reserveOmegaBudget(env.DB, {
       idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
       verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
@@ -365,7 +392,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       try {
         reply = await callGeminiCreator({ GEMINI_API_KEY: geminiKey }, prompt, {
           maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
-          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel,
+          fastInteractive: true, preferredModels: qualifiedModels, thinkingLevel,
           onAttempt: () => { calls += 1; },
         });
       } catch {
@@ -390,10 +417,75 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     }
   }
 
+  const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
+  const groqKey = String(env?.GROQ_API_KEY || '').trim();
+  const groqModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GROQ_MODEL || 'openai/gpt-oss-120b').trim();
+  if (groqRef && env?.P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT === 'true' && groqKey && !previewGate.unsafe_shared_preview) {
+    const groqCommon = await reserveOmegaBudget(env.DB, {
+      idempotencyKey: `telegram-groq:${corr}`, channelId, correlationId: corr, callCategory: 'retry',
+      verifiedSpareQuota: Date.parse(env?.P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL || '') > Date.now(),
+      spareQuotaRemaining: Number(env?.P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS || 0),
+    }).catch(() => null);
+    if (groqCommon?.reserved && !groqCommon.idempotent_replay) {
+      const startedAt = new Date().toISOString();
+      const start = Date.now();
+      let gData = null;
+      let gOk = false;
+      try {
+        const gResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            model: groqModel,
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.3,
+            max_tokens: TELEGRAM_MAX_OUTPUT_TOKENS,
+            response_format: { type: 'json_object' },
+          }),
+        });
+        if (gResp.ok) {
+          gData = await gResp.json().catch(() => null);
+          gOk = true;
+        }
+      } catch {}
+      const groqCheckpoint = await reconcileOmegaBudget(env.DB, {
+        reservationId: groqCommon.reservation_id, actualUnits: 1,
+      }).catch(() => null);
+      const persistedGroq = groqCheckpoint?.ok && await env.DB.prepare(
+        "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = 1"
+      ).bind(groqCommon.reservation_id).first().catch(() => null);
+      if (!persistedGroq?.id) return { calls: primary.calls + 1, reason: 'GROQ_QUOTA_CHECKPOINT_UNVERIFIED' };
+      const gText = gData?.choices?.[0]?.message?.content;
+      if (gOk && gData?.id && gData?.model === groqModel && typeof gText === 'string' && gText.trim()) {
+        return {
+          calls: primary.calls + 1,
+          executionKind: 'QUALIFIED_FALLBACK',
+          text: gText,
+          metadata: {
+            provider: 'groq_free',
+            model: gData.model,
+            requested_model: groqModel,
+            response_id: gData.id,
+            usage: gData.usage || null,
+            provider_returned: true,
+            reasoning_config: 'provider_default',
+            started_at: startedAt,
+            latency_ms: Date.now() - start,
+            qualification_ref: groqRef,
+            primary_attempt: primary.metadata || null,
+          },
+        };
+      }
+      primary = { calls: primary.calls + 1, reason: 'QUALIFIED_GROQ_UNAVAILABLE_OR_UNVERIFIED', metadata: primary.metadata || null };
+    }
+  }
+
   const fallbackRef = String(env?.P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF || '').trim();
   if (!fallbackRef || env?.P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT !== 'true') {
     return { ...primary, executionKind: 'UNQUALIFIED_MODEL' };
   }
+  if (!previewGate.workers_ai_allowed) return { ...primary, reason: 'PREVIEW_WORKERS_AI_ISOLATED' };
   if (typeof env?.AI?.run !== 'function') return { ...primary, reason: primary.calls ? primary.reason : 'NO_FREE_PROVIDER_CONFIGURED' };
 
   // A qualified alternate must satisfy the same channel, pause, kill switch,
@@ -507,7 +599,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let intentMode = command ? 'EXECUTE' : 'QUESTION';
   const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10 });
   const isChannelPaused = Number(ch.auto_pilot_enabled ?? 1) === 0;
-  const liveActState = await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
+  const [liveActState, omegaStatus] = await Promise.all([
+    getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' })),
+    truthfulOmegaStatus(db, env),
+  ]);
+  const effectiveOmegaMode = liveActState.operating_mode;
 
   let executedAction = '';
   let actionSummary = '';
@@ -516,7 +612,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
   // Handles Egyptian typos ("شغالين غليها", "موقوفه موقتا", "هل قناه انتوا شغالين عليها") without generic stats fallback!
   if (!command && isDirectChannelStatusQuestion(userText)) {
-    const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, cairo });
+    const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, omegaStatus, cairo });
     executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
     executionState = op.ok ? 'VERIFIED' : 'FAILED';
     actionSummary = op.direct_answer_ar;
@@ -637,34 +733,64 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const isOmegaModeActive = [OMEGA_OPERATING_MODES.LIVE_CANARY, OMEGA_OPERATING_MODES.LIVE_ADAPTIVE].includes(liveActState.operating_mode);
   const hasScopedLiveContext = !isChannelPaused && evaluateChannelControlScope(liveActState, { channelId }).drives_live;
 
+  // Phase 2 Meta-Controller selects minimum sufficient reasoning mode cleanly
+  const asksCollective = /جمع\s*(?:ال)?موظفين|رأي\s*(?:ال)?فريق|اعملوا\s*مناقشة|فكروا\s*مع\s*بعض/i.test(userText);
+  const metaPlan = selectMinimumSufficientMethod({
+    userText,
+    multiDomainConflict: asksCollective,
+  });
+
   // Retrieve real channel-isolated OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
   let omegaLiveContextAr = '';
   let retrievedKnwIds = [];
   let retrievedSkillIds = [];
   let activeMods = [];
   if (hasScopedLiveContext && db && !actionSummary) {
-    const [oKnw, oSyn, oSkl] = await Promise.all([
+    const [semKnw, oKnwFallback, oSyn, oSkl] = await Promise.all([
+      retrieveInstitutionalKnowledge(db, { channelId, queryText: userText, limit: 3, includeCompanyWide: false }).catch(() => null),
       db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, title_ar FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     ]);
-    const kList = (oKnw?.results || []).filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
+    const rawKnw = semKnw?.items?.length ? semKnw.items : (oKnwFallback?.results || []);
+    const kList = rawKnw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
     const sList = (oSyn?.results || []).filter((s) => !detectCrossChannelContamination(channelId, s.compressed_summary_ar).contaminated);
     const fList = (oSkl?.results || []).filter((f) => !detectCrossChannelContamination(channelId, f.title_ar).contaminated);
     retrievedKnwIds = [...kList.map((k) => k.id), ...sList.map((s) => s.id)];
     retrievedSkillIds = fList.map((f) => f.id);
+
+    let collabSummaryAr = '';
+    if (metaPlan.method === 'BOUNDED_COLLABORATION' && retrievedKnwIds.length > 0) {
+      const col = await runBoundedCollaboration(db, {
+        env,
+        idempotencyKey: `tg-collab:${telegramExecutive?.correlation_id || createCorrelationId('OMG-COL')}`,
+        correlationId: telegramExecutive?.correlation_id,
+        senderAgentId: specialist.id,
+        recipientAgentIds: metaPlan.participants.filter((id) => id !== specialist.id).slice(0, 2),
+        channelScope: channelId,
+        evidenceIds: retrievedKnwIds.slice(0, 2),
+        objectiveAr: userText.slice(0, 180),
+        roundsRequested: 2,
+        useOptionalLlm: false,
+      }).catch(() => null);
+      if (col?.ok && col.event_id) {
+        collabSummaryAr = `• تعاون محدود (Phase 2 — ${col.event_id}, المشاركون: ${metaPlan.participants.join('+')}, الحالة: ${col.status})`;
+      }
+    }
+
     activeMods = [
       'omega_foundation',
       ...(kList.length ? ['collective_brain'] : []),
       ...(sList.length ? ['synapse'] : []),
       ...(fList.length ? ['fractal'] : []),
     ];
-    if (kList.length || sList.length || fList.length) {
+    if (kList.length || sList.length || fList.length || collabSummaryAr) {
       omegaLiveContextAr = [
-        '\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي المعزول لهذه القناة فقط ===',
+        `\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي المعزول لهذه القناة فقط (${metaPlan.method}) ===`,
         kList.length ? `• معارف مؤسسية: ${kList.map((k) => `${k.title_ar}: ${String(k.content_ar || '').slice(0, 160)}`).join(' | ')}` : '',
         sList.length ? `• خبرات SYNAPSE: ${sList.map((s) => s.compressed_summary_ar).join(' | ')}` : '',
         fList.length ? `• مهارات FRACTAL: ${fList.map((f) => f.title_ar).join(' | ')}` : '',
+        collabSummaryAr,
       ].filter(Boolean).join('\n');
     }
   }
@@ -733,7 +859,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       decisionActuallyExecuted: command !== null && Boolean(executedAction) && executionState !== 'FAILED',
       resourceConsumption: { llm_calls: llmCalls },
       observedOutcome: fallbackReason ? `DEGRADED:${fallbackReason}` : (actionSummary ? 'DETERMINISTIC_RESULT_PREPARED' : 'MODEL_REPLY_PREPARED'),
-      activeProductionMode: liveActState.operating_mode,
+      activeProductionMode: effectiveOmegaMode,
       fallbackReason,
       channelId,
     }).catch(() => null);
@@ -742,7 +868,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
     if (isOmegaModeActive && omegaTraceRes?.execution_id) {
       const omegaSigLine = buildVerifiedRuntimeIntelligenceSignature({
-        operatingMode: liveActState.operating_mode,
+        operatingMode: effectiveOmegaMode,
         traceId: omegaTraceRes.execution_id,
         provenanceClass: omegaTraceRes.provenance_class,
         modelUsed: modelMetadata.model || (llmCalls ? 'no_verified_model' : 'no_llm'),

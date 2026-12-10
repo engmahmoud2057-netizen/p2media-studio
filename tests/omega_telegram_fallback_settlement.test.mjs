@@ -57,3 +57,47 @@ test('Workers AI fallback respects Omega scope/cap and withholds a plausible res
     assert.equal(sql.prepare("SELECT COUNT(*) n FROM creator_budget_ledger WHERE status='RESERVED'").get().n, 1);
   } finally { sql.close(); }
 });
+
+test('Qualified Groq alternate enforces Omega reserve/settlement and model provenance match', async (t) => {
+  const sql = new DatabaseSync(':memory:');
+  const origFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = origFetch; sql.close(); });
+  const DB = {
+    prepare(statement) {
+      const bound = (...args) => ({
+        async first() { return sql.prepare(statement).get(...args) ?? null; },
+        async run() { return { success: true, meta: sql.prepare(statement).run(...args) }; },
+      });
+      return { ...bound(), bind: bound };
+    },
+    async batch(statements) {
+      const res = [];
+      for (const s of statements) res.push(await s.run());
+      return res;
+    },
+  };
+  await ensureOmegaTables(DB);
+  sql.exec("CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER); INSERT INTO creator_channels VALUES ('tamanina_space', 1);");
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount += 1;
+    return new Response(JSON.stringify({
+      id: 'chatcmpl-groq-verified-1',
+      model: 'openai/gpt-oss-120b',
+      choices: [{ message: { content: '{"intent":"QUESTION","answer":"الوضع مستقر."}' } }],
+      usage: { prompt_tokens: 10, completion_tokens: 8 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const out = await runTelegramReasoning({
+    DB,
+    GROQ_API_KEY: 'gsk_test_fixture',
+    P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF: 'QUAL-GROQ-120B',
+    P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT: 'true',
+    P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS: '25',
+    P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString(),
+  }, 'test prompt', { channelId: 'tamanina_space', correlationId: 'CORR-GROQ-1' });
+  assert.equal(fetchCount, 1);
+  assert.equal(out.executionKind, 'QUALIFIED_FALLBACK');
+  assert.equal(out.metadata.provider, 'groq_free');
+  assert.equal(out.metadata.response_id, 'chatcmpl-groq-verified-1');
+});

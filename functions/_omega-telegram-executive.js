@@ -700,7 +700,18 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
  * 6. Compact Dashboard Founder Intelligence Feed (real records only — ZERO fictional IQ scores!).
  */
 export async function buildCompactFounderIntelligenceFeed(db, env, { channelId = 'tamanina_space' } = {}) {
-  const gate = await isTelegramExecutiveEnabled(db, env);
+  const [gate, ctrl, actRow] = await Promise.all([
+    isTelegramExecutiveEnabled(db, env),
+    getOmegaControlState(db).catch(() => null),
+    db.prepare(`SELECT operating_mode, canary_validated, auto_protection_active FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null),
+  ]);
+  const featureOn = ctrl ? isOmegaFeatureEnabled(env, 'OMEGA_ENABLED', { killSwitchActive: ctrl.kill_switch_active }) : false;
+  const storedMode = String(actRow?.operating_mode || 'LEGACY');
+  const canaryValidated = Number(actRow?.canary_validated || 0) === 1;
+  const rawEffective = (storedMode === 'LIVE_ADAPTIVE' && !canaryValidated) ? 'SHADOW' : storedMode;
+  const effectiveOperatingMode = (ctrl?.omega_enabled && featureOn && !ctrl?.kill_switch_active && !Number(actRow?.auto_protection_active || 0))
+    ? rawEffective
+    : 'DISABLED';
   const [discoveries, experiments, evidence, lessons, pendingApprovals, pendingStrategies] = await Promise.all([
     db.prepare(`SELECT id, discovery_type, observation_ar, evidence_ids_json, created_at FROM omega_curiosity_discoveries WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, question_ar, stage, verdict, updated_at FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
@@ -715,7 +726,12 @@ export async function buildCompactFounderIntelligenceFeed(db, env, { channelId =
     channel_id: channelId,
     omega_telegram_executive_enabled: gate.enabled,
     kill_switch_active: gate.kill_switch_active,
-    shadow_mode: true,
+    shadow_mode: effectiveOperatingMode === 'SHADOW',
+    effective_operating_mode: effectiveOperatingMode,
+    stored_operating_mode: storedMode,
+    omega_control_enabled: Boolean(ctrl?.omega_enabled),
+    omega_feature_enabled: featureOn,
+    governance_block: ctrl?.kill_switch_active ? 'KILL_SWITCH_ACTIVE' : !ctrl?.omega_enabled ? 'OMEGA_CONTROL_DISABLED' : !featureOn ? 'OMEGA_FEATURE_DISABLED' : (!canaryValidated && storedMode === 'LIVE_ADAPTIVE' ? 'CANARY_VALIDATION_REQUIRED' : null),
     fictional_iq_scores_present: false,
     discoveries: discoveries?.results || [],
     experiments: experiments?.results || [],

@@ -129,6 +129,26 @@ export function isOmegaFeatureEnabled(env = {}, flagName = '', opts = {}) {
 }
 
 /**
+ * Runtime Preview Isolation Guard:
+ * Prevents non-main Pages preview branches from touching production writes or shared Workers AI
+ * unless explicitly running with isolated bindings (`P2MEDIA_PREVIEW_ISOLATED === 'true'`).
+ */
+export function inspectPreviewIsolation(env = {}) {
+  const branch = String(env?.CF_PAGES_BRANCH || '').trim();
+  const runtimeEnv = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase();
+  const isPreview = Boolean(branch && branch !== 'main') || runtimeEnv === 'preview';
+  const isolated = String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true';
+  const aiAllowed = !isPreview || String(env?.P2MEDIA_ALLOW_PREVIEW_AI || '').trim().toLowerCase() === 'true';
+  return {
+    is_preview: isPreview,
+    branch: branch || (isPreview ? 'preview' : 'production'),
+    isolated: !isPreview || isolated,
+    unsafe_shared_preview: isPreview && !isolated,
+    workers_ai_allowed: aiAllowed,
+  };
+}
+
+/**
  * Programmatic enforcement of OMEGA_CONTRACT.md invariants (OMEGA-INV-01..11).
  * Throws immediately if any permanent contract invariant is violated.
  */

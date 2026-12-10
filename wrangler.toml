@@ -9,3 +9,23 @@ database_id = "0e420379-3593-4c72-a51c-5c8c70f661e5"
 
 [ai]
 binding = "AI"
+
+[env.production]
+vars = { P2MEDIA_RUNTIME_ENV = "production", P2MEDIA_PREVIEW_ISOLATED = "false" }
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "p2media-db"
+database_id = "0e420379-3593-4c72-a51c-5c8c70f661e5"
+
+[env.production.ai]
+binding = "AI"
+
+# Isolated preview environment: dedicated non-production D1 binding and zero shared Workers AI quota
+[env.preview]
+vars = { P2MEDIA_RUNTIME_ENV = "preview", P2MEDIA_PREVIEW_ISOLATED = "true", P2MEDIA_ALLOW_PREVIEW_AI = "false" }
+
+[[env.preview.d1_databases]]
+binding = "DB"
+database_name = "p2media-db-preview"
+database_id = "21342024-39bd-4f54-a73a-76edfcef2fc7"

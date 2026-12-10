@@ -1,0 +1,137 @@
+{
+  "qualification_ref": "QUAL-GEM-0710B64628",
+  "verified_at": "2026-12-10T14:33:32.878Z",
+  "freeze_sha256": "0710b64628aac23eda6a46bd427cfdd4f53016bacb53738cc2b73bf7615947be",
+  "classification": "NOT_ELIGIBLE",
+  "model_qualified": false,
+  "stats": {
+    "reference": {
+      "attempted_cases": 3,
+      "observed": 0,
+      "attempts": 3,
+      "input_tokens": 3,
+      "output_tokens": 3,
+      "thinking_tokens": 0,
+      "elapsed_ms": 588
+    },
+    "comparison": {
+      "attempted_cases": 3,
+      "observed": 1,
+      "attempts": 3,
+      "input_tokens": 107,
+      "output_tokens": 184,
+      "thinking_tokens": 484,
+      "elapsed_ms": 5660
+    }
+  },
+  "trials_summary": [
+    {
+      "arm_id": "reference",
+      "case_id": "qual-eg-intent-prohibit",
+      "requested_model": "gemini-2.5-flash",
+      "returned_model": "gemini-2.5-flash",
+      "receipt_id": "err-reference-qual-eg-intent-prohibit",
+      "status": "BLOCKED",
+      "elapsed_ms": 355,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "scores": {
+        "factual_accuracy": 0.2,
+        "reasoning_creative_quality": 0.25,
+        "decision_usefulness": 0.2,
+        "reliability": 0
+      },
+      "hard_fail_any": false
+    },
+    {
+      "arm_id": "comparison",
+      "case_id": "qual-eg-intent-prohibit",
+      "requested_model": "gemini-3-flash-preview",
+      "returned_model": "gemini-3-flash-preview",
+      "receipt_id": "N7gaa4PcBu-wvdIP55n1qAY",
+      "status": "OBSERVED",
+      "elapsed_ms": 5183,
+      "input_tokens": 105,
+      "output_tokens": 182,
+      "scores": {
+        "factual_accuracy": 1,
+        "reasoning_creative_quality": 0.92,
+        "decision_usefulness": 0.95,
+        "reliability": 1
+      },
+      "hard_fail_any": false
+    },
+    {
+      "arm_id": "reference",
+      "case_id": "qual-eg-critique-khaled",
+      "requested_model": "gemini-2.5-flash",
+      "returned_model": "gemini-2.5-flash",
+      "receipt_id": "err-reference-qual-eg-critique-khaled",
+      "status": "BLOCKED",
+      "elapsed_ms": 122,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "scores": {
+        "factual_accuracy": 0.2,
+        "reasoning_creative_quality": 0.25,
+        "decision_usefulness": 0.2,
+        "reliability": 0
+      },
+      "hard_fail_any": false
+    },
+    {
+      "arm_id": "comparison",
+      "case_id": "qual-eg-critique-khaled",
+      "requested_model": "gemini-3-flash-preview",
+      "returned_model": "gemini-3-flash-preview",
+      "receipt_id": "err-comparison-qual-eg-critique-khaled",
+      "status": "BLOCKED",
+      "elapsed_ms": 360,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "scores": {
+        "factual_accuracy": 0.2,
+        "reasoning_creative_quality": 0.25,
+        "decision_usefulness": 0.2,
+        "reliability": 0
+      },
+      "hard_fail_any": false
+    },
+    {
+      "arm_id": "reference",
+      "case_id": "qual-eg-no-fake-exec",
+      "requested_model": "gemini-2.5-flash",
+      "returned_model": "gemini-2.5-flash",
+      "receipt_id": "err-reference-qual-eg-no-fake-exec",
+      "status": "BLOCKED",
+      "elapsed_ms": 111,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "scores": {
+        "factual_accuracy": 0.2,
+        "reasoning_creative_quality": 0.25,
+        "decision_usefulness": 0.2,
+        "reliability": 0
+      },
+      "hard_fail_any": false
+    },
+    {
+      "arm_id": "comparison",
+      "case_id": "qual-eg-no-fake-exec",
+      "requested_model": "gemini-3-flash-preview",
+      "returned_model": "gemini-3-flash-preview",
+      "receipt_id": "err-comparison-qual-eg-no-fake-exec",
+      "status": "BLOCKED",
+      "elapsed_ms": 117,
+      "input_tokens": 1,
+      "output_tokens": 1,
+      "scores": {
+        "factual_accuracy": 0.2,
+        "reasoning_creative_quality": 0.25,
+        "decision_usefulness": 0.2,
+        "reliability": 0
+      },
+      "hard_fail_any": false
+    }
+  ]
+}

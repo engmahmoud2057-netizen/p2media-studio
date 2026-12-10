@@ -761,8 +761,11 @@ function renderCompactOmegaIntel(feed, evo) {
     const trendTxt = (evo.historical_trend || []).length > 0
       ? evo.historical_trend.map((t) => `${t.period_key}:${t.validated_capability_score ?? 'INSUFFICIENT_EVIDENCE'}`).join(' → ')
       : 'INSUFFICIENT_EVIDENCE (لا توجد قياسات تاريخية مخترعة)';
+    const blockNote = (evo.governance_block || (evo.stored_operating_mode && evo.stored_operating_mode !== evo.current_operating_mode))
+      ? ` (المخزّن: ${evo.stored_operating_mode || '—'}${evo.governance_block ? ` • مانع: ${evo.governance_block}` : ''})`
+      : '';
     evoBox.textContent =
-      `النسخة: ${evo.active_intelligence_version} | الوضع: ${evo.current_operating_mode} | النطاق: ${evo.period_type}\n` +
+      `النسخة: ${evo.active_intelligence_version} | الوضع الفعلي: ${evo.current_operating_mode}${blockNote} | النطاق: ${evo.period_type}\n` +
       `• تغطية التنفيذ الحي: ${covTxt} | أحدث درجة قدرة موثقة: ${scoreTxt} | تغطية المعيار: ${benchTxt} | الاتجاه: ${evo.evolution_verdict}\n` +
       `• المعرفة: ${evo.knowledge_acquisition_count} | النقل الناجح: ${evo.successful_knowledge_transfers_count} | تركيب المهارات: ${evo.validated_skill_compositions_count} | التراجعات: ${evo.regressions_count}\n` +
       `• كفاءة التعلم: ${evo.learning_efficiency ?? 'INSUFFICIENT_EVIDENCE'} | الموارد: LLM=${evo.resource_consumption?.total_traced_llm_calls ?? 0} ($0.00) | فيديوهات متتبعة: ${(evo.production_outcomes || []).length}\n` +

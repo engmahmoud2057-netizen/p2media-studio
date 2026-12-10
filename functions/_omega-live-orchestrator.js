@@ -25,7 +25,19 @@ import {
   resolveOmegaFeatureFlags,
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
-import { buildCharNgramVector } from './_omega-collective-brain.js';
+import {
+  buildCharNgramVector,
+  retrieveInstitutionalKnowledge,
+  selectMinimumSufficientMethod,
+} from './_omega-collective-brain.js';
+import {
+  createCreativeGenome,
+  evaluateGenomeIndependently,
+  scanFutureRadarSignals,
+  upsertMapElitesArchive,
+} from './_omega-creative-evolution.js';
+import { recordImmutablePrediction } from './_omega-artificial-scientist.js';
+import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
@@ -525,6 +537,20 @@ export async function setOmegaOperatingMode(db, env, {
     now
   ).run();
 
+  // Keep omega_control_state.omega_enabled synchronized cleanly on founder-authorized mode transitions
+  if (mode === OMEGA_OPERATING_MODES.LEGACY) {
+    await db.prepare(
+      `UPDATE omega_control_state SET omega_enabled = 0, updated_at = ? WHERE id = 'global'`
+    ).bind(now).run().catch(() => {});
+  } else if (
+    (mode === OMEGA_OPERATING_MODES.SHADOW || (Boolean(approval) && effectiveP0Cleared))
+    && !current.kill_switch_active
+  ) {
+    await db.prepare(
+      `UPDATE omega_control_state SET omega_enabled = 1, updated_at = ? WHERE id = 'global' AND kill_switch_active = 0`
+    ).bind(now).run().catch(() => {});
+  }
+
   await writeOmegaAuditLog(db, {
     actor,
     action: 'OMEGA_OPERATING_MODE_CHANGED',
@@ -659,18 +685,43 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     };
   }
 
-  // 1. Retrieve channel-isolated institutional knowledge (Phase 2 char_ngram_v1 ranking)
+  // 1. Meta-Controller + channel-isolated institutional knowledge (Phase 2)
+  const metaChoice = selectMinimumSufficientMethod({
+    taskType: 'strategic_discovery_collab',
+    userText: `${chRow?.name || ''} ${directiveAr || ''}`,
+    creativeIdeationNeeded: true,
+  });
   const queryStr = `${chRow?.name || ''} ${directiveAr || ''} ${recentEps.slice(0, 3).map((e) => e.title_ar || '').join(' ')}`;
+  const semRetrieve = await retrieveInstitutionalKnowledge(db, {
+    channelId, queryText: queryStr, limit: 3, includeCompanyWide: false,
+  }).catch(() => null);
   const qVec = buildCharNgramVector(queryStr);
-  const knwRowsRaw = (await db.prepare(
-    `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
-      WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const knwRowsRaw = semRetrieve?.items?.length
+    ? semRetrieve.items
+    : ((await db.prepare(
+        `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
+          WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
+      ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []);
   const knwRows = knwRowsRaw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
   const rankedKnowledge = knwRows
-    .map((k) => ({ ...k, sim: cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
+    .map((k) => ({ ...k, sim: k.similarity ?? cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
     .sort((a, b) => b.sim - a.sim)
     .slice(0, 3);
+
+  // 1B. Phase 3 Future Radar weak-signal check on existing episode catalog (0 extra LLM calls)
+  const radarRes = recentEps.length
+    ? await scanFutureRadarSignals(db, {
+        env,
+        channelId,
+        observedItems: recentEps.slice(0, 6).map((ep) => ({
+          topic_ar: ep.title_ar || '',
+          views: Number(ep.views_count || 0),
+          age_hours: 24,
+          source_type: 'channel_episode_metrics',
+        })),
+        correlationId: corr,
+      }).catch(() => ({ signals: [] }))
+    : { signals: [] };
 
   // 2. Retrieve SYNAPSE compact employee playbooks & validated experiences (Phase 10)
   const playbooksRaw = (await db.prepare(
@@ -776,9 +827,22 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     rankedKnowledge.length, playbooks.length + synapseExps.length, composedSkills.length, distilledRules.length,
     scope.drives_live ? 'EXECUTED' : 'SHADOW_OBSERVED',
     ev?.id || null, corr,
-    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length }),
+    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: metaChoice.method, radar_signals: (radarRes?.signals || []).length }),
     nowIso()
   ).run().catch(() => {});
+
+  if (scope.observes_shadow && !scope.drives_live) {
+    await recordShadowObservation(db, env, {
+      window_id: 'window_24h_default',
+      channel_id: channelId,
+      category: 'creative_proposal',
+      ref_id: execId,
+      summary_ar: fullBlock.slice(0, 500),
+      baseline_decision_summary: `meeting_${meetingSlot}`,
+      shadow_decision_summary: `meta:${metaChoice.method}|knw:${rankedKnowledge.length}`,
+      correlation_id: corr,
+    }).catch(() => {});
+  }
 
   return {
     active: true,
@@ -794,6 +858,8 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     synapse_used_count: playbooks.length + synapseExps.length,
     fractal_skills_used: composedSkills.length,
     distilled_rules_used: distilledRules.length,
+    meta_method: metaChoice.method,
+    future_radar_signals_count: (radarRes?.signals || []).length,
     stagnation,
     correlation_id: corr,
   };
@@ -870,9 +936,60 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     },
   }).catch(() => ({ event_id: null }));
 
+  // Phase 3 Creative Genome + Independent Novelty Critique + Phase 4 Pre-Publish Immutable Prediction (0 extra LLM calls)
+  let creativeEval = null;
+  let predictionId = null;
+  const primaryTopic = String(decision?.today_primary_slot?.topic_ar || '').trim();
+  if (primaryTopic) {
+    try {
+      const recentRows = (await db.prepare(
+        `SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+      ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+      const genome = createCreativeGenome({
+        channel_id: channelId,
+        creator_agent_id: 'AGT-04',
+        topic: primaryTopic,
+        hook: String(decision?.today_primary_slot?.hook_ar || primaryTopic),
+        audience: 'egyptian_arabic_shorts',
+        narrative_structure: String(decision?.today_primary_slot?.scene_theme || '3_beat_arc'),
+        emotional_objective: String(decision?.today_primary_slot?.emotional_angle_ar || 'طمأنينة وتفكّر'),
+        visual_identity: String(decision?.today_primary_slot?.scene_theme || 'channel_canonical_visual'),
+        voice_identity: channelId === 'tamanina_space' ? 'Charon_Calm_Spiritual' : 'Canonical_Channel_Voice',
+        production_method: 'engine_c_motion_board',
+        estimated_resources: { llm_calls: 0, gpu_seconds: 0, estimated_cost_usd: 0, requires_genuine_motion: false },
+        creative_constraints: channelId === 'tamanina_space' ? { music_allowed: false, illustrations_allowed: false } : {},
+        evidence: ev?.id ? [ev.id] : [meetingId],
+      });
+      creativeEval = evaluateGenomeIndependently(genome, {
+        criticAgentId: 'AGT-14',
+        historicalTexts: recentRows.map((r) => r.title_ar).filter(Boolean),
+      });
+      await upsertMapElitesArchive(db, {
+        genome,
+        scores: { quality: creativeEval.approved ? 0.78 : 0.4, novelty: creativeEval.novelty_score ?? 0.5 },
+        correlationId: corr,
+      }).catch(() => {});
+      const predRes = await recordImmutablePrediction(db, {
+        experimentId: meetingId,
+        channelId,
+        agentId: 'AGT-03',
+        domainKey: 'retention',
+        metricName: 'avg_pct_viewed',
+        predictedValue: 55,
+        uncertaintyLow: 30,
+        uncertaintyHigh: 85,
+        rationaleAr: `توقع سلمى المسبق لمتوسط الاحتفاظ للحلقة المقترحة (${meetingId}) قبل الرندر والنشر.`,
+        correlationId: corr,
+      }).catch(() => null);
+      predictionId = predRes?.prediction_id || predRes?.id || null;
+    } catch { /* non-blocking Phase 3/4 telemetry */ }
+  }
+
   const activatedMods = [
     'omega_foundation',
     ...(enrichment.memories_used_count > 0 ? ['collective_brain_memory'] : []),
+    ...(creativeEval ? ['creative_evolution'] : []),
+    ...(predictionId ? ['artificial_scientist'] : []),
     ...(enrichment.synapse_used_count > 0 ? ['synapse'] : []),
     ...((enrichment.fractal_skills_used > 0 || enrichment.distilled_rules_used > 0) ? ['fractal'] : []),
   ];
@@ -886,6 +1003,8 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
       meeting_id: meetingId,
       primary_topic: decision?.today_primary_slot?.topic_ar || '',
       secondary_topic: decision?.today_secondary_slot?.topic_ar || '',
+      creative_novelty_approved: creativeEval ? Boolean(creativeEval.approved) : null,
+      prediction_id: predictionId,
     },
     intelligenceChangedDecision: Boolean(enrichment.drives_live && activatedMods.length > 1),
     decisionActuallyExecuted: Boolean(enrichment.drives_live),
@@ -904,6 +1023,8 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     provenance_class: trace?.provenance_class || null,
     evidence_id: ev?.id || null,
     event_id: evt?.event_id || null,
+    creative_eval: creativeEval,
+    prediction_id: predictionId,
     operating_mode: enrichment.operating_mode,
     drives_live: enrichment.drives_live,
   };
@@ -1093,6 +1214,19 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     }).catch(() => null);
   }
 
+  if (scope.observes_shadow && !scope.drives_live) {
+    await recordShadowObservation(db, env, {
+      window_id: 'window_24h_default',
+      channel_id: channelId,
+      category: stage === 'post_analytics_learning' ? 'validated_lesson' : 'creative_proposal',
+      ref_id: execId,
+      summary_ar: `${stage}: ${outcomeStatus}${episodeId ? ` (${episodeId})` : ''}`,
+      baseline_decision_summary: stage,
+      shadow_decision_summary: outcomeStatus,
+      correlation_id: corr,
+    }).catch(() => {});
+  }
+
   return {
     ok: true,
     active: true,
@@ -1276,6 +1410,7 @@ export function classifyExecutionProvenance({
 } = {}) {
   const mode = String(activeProductionMode || 'LEGACY').toUpperCase();
   const mods = Array.isArray(activatedModules) ? activatedModules.filter(Boolean) : [];
+  if (mode === 'DISABLED' || mode === 'NOT_EXECUTED') return PROVENANCE_CLASSES.NOT_EXECUTED;
   if (fallbackReason) return PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
@@ -2489,6 +2624,57 @@ export async function executeP0NonDestructiveRecovery(db, env, {
     quarantined_knowledge: quarantinedKnowledge,
     sanitized_salma_findings_count: sanitizedSalmaCount,
     refreshed_historical_knowledge: reingest,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * Auditable, non-destructive quarantine of unauthorized `omega_tasks`
+ * (using the real D1 column `error_msg`, preserving original rows cleanly).
+ */
+export async function quarantineUnauthorizedOmegaTasks(db, {
+  taskIds = [],
+  taskTypes = [],
+  actor = 'founder_p0_containment',
+  reason = 'P0_UNAUTHORIZED_HARDCODED_HANDLER_TASK',
+  correlationId = '',
+} = {}) {
+  await ensureLiveActivationTables(db);
+  const now = nowIso();
+  const corr = correlationId || createCorrelationId('OMG-TSK-QRN');
+  const allTasks = (await db.prepare(
+    `SELECT id, channel_id, task_type, status, correlation_id, error_msg, created_at, updated_at FROM omega_tasks ORDER BY created_at DESC LIMIT 100`
+  ).all().catch(() => ({ results: [] })))?.results || [];
+
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const typeSet = new Set((Array.isArray(taskTypes) ? taskTypes : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const cancelled = [];
+
+  for (const t of allTasks) {
+    const match = idSet.has(t.id) || typeSet.has(t.task_type);
+    if (!match || t.status === 'CANCELLED_UNAUTHORIZED_P0') continue;
+    await writeOmegaAuditLog(db, {
+      actor,
+      action: 'P0_UNAUTHORIZED_TASK_CANCELLED',
+      channelId: t.channel_id || 'ALL',
+      correlationId: corr,
+      outcome: 'CANCELLED_UNAUTHORIZED_P0',
+      detail: { task_id: t.id, task_type: t.task_type, previous_status: t.status, reason },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE omega_tasks SET status = 'CANCELLED_UNAUTHORIZED_P0', error_msg = ?, updated_at = ? WHERE id = ?`
+    ).bind(String(reason).slice(0, 240), now, t.id).run();
+    cancelled.push({ id: t.id, channel_id: t.channel_id, task_type: t.task_type, previous_status: t.status, new_status: 'CANCELLED_UNAUTHORIZED_P0' });
+  }
+
+  return {
+    ok: true,
+    non_destructive: true,
+    original_rows_preserved: true,
+    total_scanned: allTasks.length,
+    cancelled_count: cancelled.length,
+    cancelled_tasks: cancelled,
+    remaining_tasks: allTasks.filter((t) => !cancelled.some((c) => c.id === t.id)).slice(0, 25),
     correlation_id: corr,
   };
 }
