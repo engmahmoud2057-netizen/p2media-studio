@@ -618,9 +618,38 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     },
   }).catch(() => ({ event_id: null }));
 
+  const activatedMods = [
+    'omega_foundation',
+    ...(enrichment.memories_used_count > 0 ? ['collective_brain_memory'] : []),
+    ...(enrichment.synapse_used_count > 0 ? ['synapse'] : []),
+    ...((enrichment.fractal_skills_used > 0 || enrichment.distilled_rules_used > 0) ? ['fractal'] : []),
+  ];
+  const trace = await recordIntelligenceExecutionTrace(db, {
+    employeeId: 'AGT-01',
+    activatedIntelligenceModules: activatedMods,
+    actualModelAndProvider: { model: modelUsed || null, provider: modelUsed?.startsWith('llama') ? 'groq' : 'gemini' },
+    evidenceReferences: ev?.id ? [ev.id] : [],
+    originalDecision: { mode: 'legacy_baseline' },
+    finalDecision: {
+      meeting_id: meetingId,
+      primary_topic: decision?.today_primary_slot?.topic_ar || '',
+      secondary_topic: decision?.today_secondary_slot?.topic_ar || '',
+    },
+    intelligenceChangedDecision: Boolean(enrichment.drives_live && activatedMods.length > 1),
+    decisionActuallyExecuted: Boolean(enrichment.drives_live),
+    resourceConsumption: { llm_calls: 1, spend_usd: 0 },
+    observedOutcome: 'PENDING_OUTCOME',
+    activeProductionMode: enrichment.operating_mode,
+    channelId,
+    meetingId,
+    correlationId: corr,
+  }).catch(() => null);
+
   return {
     recorded: true,
     execution_record_id: execId,
+    trace_id: trace?.execution_id || null,
+    provenance_class: trace?.provenance_class || null,
     evidence_id: ev?.id || null,
     event_id: evt?.event_id || null,
     operating_mode: enrichment.operating_mode,
@@ -764,12 +793,63 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     outcomeStatus, ev?.id || null, corr, JSON.stringify(detail), nowIso()
   ).run().catch(() => {});
 
+  // Automatically emit 16-field Execution Trace + 10-stage Video Intelligence Lineage!
+  const epMods = [
+    'omega_foundation',
+    ...(Number(detail.skills_count || 0) > 0 || Number(detail.rules_count || 0) > 0 ? ['fractal'] : []),
+    ...(scope.drives_live ? ['synapse'] : []),
+  ];
+  const epTrace = await recordIntelligenceExecutionTrace(db, {
+    employeeId: stage === 'post_qa' ? 'AGT-11' : (stage === 'post_publish_receipt' ? 'AGT-09' : (stage === 'post_analytics_learning' ? 'AGT-03' : 'AGT-04')),
+    activatedIntelligenceModules: epMods,
+    actualModelAndProvider: { model: modelUsed || null, provider: modelUsed ? 'gemini' : 'deterministic' },
+    evidenceReferences: ev?.id ? [ev.id] : [],
+    originalDecision: { stage, mode: 'legacy_baseline' },
+    finalDecision: { stage, episode_id: episodeId, youtube_video_id: youtubeVideoId || null, outcome_status: outcomeStatus },
+    intelligenceChangedDecision: Boolean(scope.drives_live && promptHintAr.length > 0),
+    decisionActuallyExecuted: Boolean(scope.drives_live),
+    resourceConsumption: { llm_calls: 0, spend_usd: 0 },
+    observedOutcome: outcomeStatus,
+    activeProductionMode: scope.mode,
+    channelId,
+    meetingId: meetingId || null,
+    episodeId: episodeId || null,
+    correlationId: corr,
+  }).catch(() => null);
+
+  const stageMapToLineage = {
+    pre_generate: 'script',
+    post_qa: 'qa',
+    pre_publish: 'publishing',
+    post_publish_receipt: 'publishing',
+    post_analytics_learning: 'learning',
+  };
+  let lineageRes = null;
+  if (episodeId && stageMapToLineage[stage]) {
+    lineageRes = await recordVideoIntelligenceLineageStage(db, {
+      episodeId,
+      channelId,
+      councilMeetingId: meetingId || null,
+      stage: stageMapToLineage[stage],
+      executionTraceId: epTrace?.execution_id || null,
+      provenanceClass: epTrace?.provenance_class || 'NOT_EXECUTED',
+      modules: epMods,
+      intelligenceChangedDecision: Boolean(epTrace?.intelligence_changed_decision),
+      contributionSummaryAr: `${stage}: ${outcomeStatus}`,
+      youtubeVideoId: youtubeVideoId || null,
+      youtubeUrl: youtubeUrl || null,
+    }).catch(() => null);
+  }
+
   return {
     ok: true,
     active: true,
     operating_mode: scope.mode,
     drives_live: scope.drives_live,
     execution_record_id: execId,
+    trace_id: epTrace?.execution_id || null,
+    provenance_class: epTrace?.provenance_class || null,
+    omega_power_label: lineageRes?.omega_power_label || null,
     evidence_id: ev?.id || null,
     outcome_status: outcomeStatus,
     prompt_hint_ar: promptHintAr,
@@ -887,6 +967,334 @@ export async function triggerAutomaticProtectionFallback(db, env, {
     evidence_id: ev?.id || null,
     destructive_rollback_performed: false,
     founder_notified: founderNotified,
+    correlation_id: corr,
+  };
+}
+
+// ============================================================================
+// MANDATORY LIVE INTELLIGENCE PROOF (Sections 1, 2 & 4)
+// Integrated directly into Phase 11 Activation Workflow & Phase 9 Audit
+// ============================================================================
+
+export const PROVENANCE_CLASSES = Object.freeze({
+  LIVE_OMEGA: 'LIVE_OMEGA',
+  PARTIAL_OMEGA: 'PARTIAL_OMEGA',
+  LEGACY_FALLBACK: 'LEGACY_FALLBACK',
+  SHADOW: 'SHADOW',
+  NOT_EXECUTED: 'NOT_EXECUTED',
+});
+
+export const VIDEO_LINEAGE_STAGES = Object.freeze([
+  'council',
+  'opportunity',
+  'idea',
+  'script',
+  'direction',
+  'production',
+  'qa',
+  'publishing',
+  'analytics',
+  'learning',
+]);
+const VIDEO_STAGE_SET = new Set(VIDEO_LINEAGE_STAGES);
+
+export const LEARNING_PROOF_STATUSES = Object.freeze([
+  'PROPOSED',
+  'VALIDATED',
+  'APPLIED',
+  'SUCCESSFUL',
+  'REJECTED',
+  'PENDING',
+]);
+const LEARNING_STATUS_SET = new Set(LEARNING_PROOF_STATUSES);
+
+/**
+ * 1A. Strict Provenance Classification:
+ *     A feature flag alone NEVER proves intelligence usage!
+ */
+export function classifyExecutionProvenance({
+  activeProductionMode = 'LEGACY',
+  activatedModules = [],
+  expectedCoreModules = ['omega_foundation', 'synapse', 'fractal'],
+  decisionActuallyExecuted = false,
+  fallbackReason = null,
+} = {}) {
+  const mode = String(activeProductionMode || 'LEGACY').toUpperCase();
+  const mods = Array.isArray(activatedModules) ? activatedModules.filter(Boolean) : [];
+  if (fallbackReason) return PROVENANCE_CLASSES.LEGACY_FALLBACK;
+  if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
+  if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
+  if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
+  const modSet = new Set(mods);
+  const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
+  if (coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
+  return PROVENANCE_CLASSES.PARTIAL_OMEGA;
+}
+
+/**
+ * 1B. Record complete 16-field Intelligence Execution Trace.
+ */
+export async function recordIntelligenceExecutionTrace(db, {
+  executionId = '',
+  employeeId = 'AGT-01',
+  intelligenceArchitectureVersion = 'OMEGA-11.0+SYNAPSE+FRACTAL',
+  activatedIntelligenceModules = [],
+  actualModelAndProvider = { model: null, provider: null },
+  retrievedKnowledgeIds = [],
+  appliedSkillIds = [],
+  evidenceReferences = [],
+  originalDecision = {},
+  finalDecision = {},
+  intelligenceChangedDecision = null,
+  decisionActuallyExecuted = false,
+  resourceConsumption = { llm_calls: 0, tokens: 0, cpu_ms: 0, spend_usd: 0 },
+  observedOutcome = 'PENDING_OUTCOME',
+  activeProductionMode = 'LEGACY',
+  fallbackReason = null,
+  channelId = 'tamanina_space',
+  meetingId = null,
+  episodeId = null,
+  correlationId = '',
+} = {}) {
+  const execId = String(executionId || '').trim() || uid('OMG-TRC');
+  const corr = correlationId || createCorrelationId('OMG-TRC');
+  const origStr = JSON.stringify(originalDecision || {});
+  const finalStr = JSON.stringify(finalDecision || {});
+  const changed = intelligenceChangedDecision !== null && intelligenceChangedDecision !== undefined
+    ? Boolean(intelligenceChangedDecision)
+    : (origStr !== finalStr && activatedIntelligenceModules.length > 0);
+
+  const provenanceClass = classifyExecutionProvenance({
+    activeProductionMode,
+    activatedModules: activatedIntelligenceModules,
+    decisionActuallyExecuted,
+    fallbackReason,
+  });
+
+  const now = nowIso();
+  await db.prepare(
+    `INSERT INTO omega_execution_traces
+      (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,
+       actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json,
+       evidence_references_json, original_decision_json, final_decision_json,
+       intelligence_changed_decision, decision_actually_executed, resource_consumption_json,
+       observed_outcome, active_production_mode, fallback_reason, provenance_class,
+       channel_id, meeting_id, episode_id, correlation_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    execId,
+    String(employeeId),
+    String(intelligenceArchitectureVersion),
+    JSON.stringify(activatedIntelligenceModules || []),
+    JSON.stringify(actualModelAndProvider || {}),
+    JSON.stringify(retrievedKnowledgeIds || []),
+    JSON.stringify(appliedSkillIds || []),
+    JSON.stringify(evidenceReferences || []),
+    origStr,
+    finalStr,
+    changed ? 1 : 0,
+    decisionActuallyExecuted ? 1 : 0,
+    JSON.stringify(resourceConsumption || {}),
+    String(observedOutcome || 'PENDING_OUTCOME'),
+    String(activeProductionMode || 'LEGACY'),
+    fallbackReason || null,
+    provenanceClass,
+    String(channelId),
+    meetingId || null,
+    episodeId || null,
+    corr,
+    now
+  ).run();
+
+  return {
+    ok: true,
+    execution_id: execId,
+    employee_id: employeeId,
+    intelligence_architecture_version: intelligenceArchitectureVersion,
+    activated_intelligence_modules: activatedIntelligenceModules,
+    actual_model_and_provider: actualModelAndProvider,
+    retrieved_knowledge_ids: retrievedKnowledgeIds,
+    applied_skill_ids: appliedSkillIds,
+    evidence_references: evidenceReferences,
+    original_decision: originalDecision,
+    final_decision: finalDecision,
+    intelligence_changed_decision: changed,
+    decision_actually_executed: Boolean(decisionActuallyExecuted),
+    resource_consumption: resourceConsumption,
+    observed_outcome: observedOutcome,
+    active_production_mode: activeProductionMode,
+    fallback_reason: fallbackReason || null,
+    provenance_class: provenanceClass,
+    flag_alone_proves_usage: false,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * 2A. Anti-False-Labeling Classifier for Produced Episodes:
+ *     NEVER labels an episode OMEGA_POWERED_VERIFIED if core modules were bypassed or unused!
+ */
+export function classifyEpisodeOmegaLabel(stagesMap = {}) {
+  const entries = Object.values(stagesMap || {});
+  if (entries.length === 0) return 'NOT_OMEGA_POWERED_MODULES_BYPASSED';
+  const liveStages = entries.filter((s) => s && (s.provenance_class === 'LIVE_OMEGA' || s.provenance_class === 'PARTIAL_OMEGA') && Array.isArray(s.modules) && s.modules.length > 0);
+  const fullLiveStages = entries.filter((s) => s && s.provenance_class === 'LIVE_OMEGA');
+  const fallbackOnly = entries.every((s) => s && (s.provenance_class === 'LEGACY_FALLBACK' || s.provenance_class === 'NOT_EXECUTED'));
+  if (fallbackOnly || liveStages.length === 0) return 'NOT_OMEGA_POWERED_MODULES_BYPASSED';
+  if (fullLiveStages.length >= 3 && liveStages.length >= 5) return 'OMEGA_POWERED_VERIFIED';
+  return 'PARTIAL_OMEGA_VERIFIED';
+}
+
+/**
+ * 2B. Record & update 10-stage Production-to-Intelligence Video Lineage.
+ */
+export async function recordVideoIntelligenceLineageStage(db, {
+  episodeId,
+  channelId = 'tamanina_space',
+  councilMeetingId = null,
+  stage,
+  executionTraceId = null,
+  provenanceClass = 'NOT_EXECUTED',
+  modules = [],
+  intelligenceChangedDecision = false,
+  contributionSummaryAr = '',
+  youtubeVideoId = null,
+  youtubeUrl = null,
+} = {}) {
+  const epId = String(episodeId || '').trim();
+  const st = String(stage || '').trim().toLowerCase();
+  if (!epId || !VIDEO_STAGE_SET.has(st)) {
+    return { ok: false, rejected: true, code: 'INVALID_EPISODE_OR_LINEAGE_STAGE', allowed_stages: VIDEO_LINEAGE_STAGES };
+  }
+
+  const existing = await db.prepare(`SELECT * FROM omega_video_intelligence_lineage WHERE episode_id = ?`).bind(epId).first().catch(() => null);
+  const stagesMap = existing ? safeJsonParse(existing.stages_json, {}) : {};
+  stagesMap[st] = {
+    stage: st,
+    execution_trace_id: executionTraceId || null,
+    provenance_class: provenanceClass,
+    modules: Array.isArray(modules) ? modules : [],
+    intelligence_changed_decision: Boolean(intelligenceChangedDecision),
+    contribution_summary_ar: String(contributionSummaryAr || ''),
+    recorded_at: nowIso(),
+  };
+
+  const allModules = Array.from(new Set(Object.values(stagesMap).flatMap((x) => x.modules || [])));
+  const changedCount = Object.values(stagesMap).filter((x) => x.intelligence_changed_decision).length;
+  const label = classifyEpisodeOmegaLabel(stagesMap);
+  const now = nowIso();
+
+  const finalYtId = youtubeVideoId || existing?.youtube_video_id || null;
+  const finalYtUrl = youtubeUrl || existing?.youtube_url || null;
+  const finalCouncil = councilMeetingId || existing?.council_meeting_id || null;
+
+  await db.prepare(
+    `INSERT INTO omega_video_intelligence_lineage
+      (episode_id, channel_id, council_meeting_id, stages_json, youtube_video_id, youtube_url,
+       omega_power_label, modules_participated_json, decisions_changed_count, updated_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(episode_id) DO UPDATE SET
+       council_meeting_id = COALESCE(excluded.council_meeting_id, omega_video_intelligence_lineage.council_meeting_id),
+       stages_json = excluded.stages_json,
+       youtube_video_id = COALESCE(excluded.youtube_video_id, omega_video_intelligence_lineage.youtube_video_id),
+       youtube_url = COALESCE(excluded.youtube_url, omega_video_intelligence_lineage.youtube_url),
+       omega_power_label = excluded.omega_power_label,
+       modules_participated_json = excluded.modules_participated_json,
+       decisions_changed_count = excluded.decisions_changed_count,
+       updated_at = excluded.updated_at`
+  ).bind(
+    epId, channelId, finalCouncil, JSON.stringify(stagesMap), finalYtId, finalYtUrl,
+    label, JSON.stringify(allModules), changedCount, now, existing?.created_at || now
+  ).run();
+
+  return {
+    ok: true,
+    episode_id: epId,
+    stage: st,
+    stages_recorded_count: Object.keys(stagesMap).length,
+    omega_power_label: label,
+    modules_participated: allModules,
+    decisions_changed_count: changedCount,
+    youtube_video_id: finalYtId,
+    youtube_url: finalYtUrl,
+  };
+}
+
+/**
+ * 4. Daily Learning Proof Chain:
+ *    Previous experience -> Supporting evidence -> Validated knowledge -> Later retrieval -> New application -> Independently measured result.
+ *    NEVER counts memory growth as intelligence growth; NEVER counts PENDING as SUCCESSFUL!
+ */
+export async function recordLearningProofChain(db, {
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-04',
+  previousExperienceId,
+  supportingEvidenceId,
+  validatedKnowledgeId,
+  laterRetrievalTraceId = null,
+  newApplicationTaskId = null,
+  independentEvalResult = null, // { evaluator_agent_id, metric_before, metric_after, passed }
+  learningStatus = 'PROPOSED',
+  correlationId = '',
+} = {}) {
+  const status = String(learningStatus || 'PROPOSED').toUpperCase();
+  if (!LEARNING_STATUS_SET.has(status)) {
+    return { ok: false, rejected: true, code: 'INVALID_LEARNING_STATUS', allowed: LEARNING_PROOF_STATUSES };
+  }
+  if (!String(previousExperienceId || '').trim() || !String(supportingEvidenceId || '').trim() || !String(validatedKnowledgeId || '').trim()) {
+    return { ok: false, rejected: true, code: 'INCOMPLETE_CAUSAL_LEARNING_ORIGIN', detail: 'Requires previousExperienceId, supportingEvidenceId, and validatedKnowledgeId.' };
+  }
+
+  // Enforce strict proof: SUCCESSFUL requires later retrieval + new application + independent positive measurement!
+  let effectiveStatus = status;
+  let countedAsImprovement = 0;
+  let downgradeReason = null;
+
+  if (status === 'SUCCESSFUL') {
+    const hasRetrieval = Boolean(String(laterRetrievalTraceId || '').trim());
+    const hasApplication = Boolean(String(newApplicationTaskId || '').trim());
+    const hasIndepEval = Boolean(
+      independentEvalResult
+      && independentEvalResult.evaluator_agent_id
+      && independentEvalResult.evaluator_agent_id !== employeeId
+      && independentEvalResult.passed === true
+      && Number(independentEvalResult.metric_after) > Number(independentEvalResult.metric_before)
+    );
+    if (!hasRetrieval || !hasApplication || !hasIndepEval) {
+      effectiveStatus = 'PENDING';
+      countedAsImprovement = 0;
+      downgradeReason = 'DOWNGRADED_TO_PENDING_MISSING_RETRIEVAL_APPLICATION_OR_INDEPENDENT_RESULT';
+    } else {
+      countedAsImprovement = 1;
+    }
+  }
+
+  const chainId = uid('OMG-LRN');
+  const corr = correlationId || createCorrelationId('OMG-LRN');
+  const now = nowIso();
+
+  await db.prepare(
+    `INSERT INTO omega_learning_proof_chains
+      (id, channel_id, employee_id, previous_experience_id, supporting_evidence_id,
+       validated_knowledge_id, later_retrieval_trace_id, new_application_task_id,
+       independent_eval_result_json, learning_status, counted_as_intelligence_improvement,
+       correlation_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    chainId, channelId, employeeId, previousExperienceId, supportingEvidenceId,
+    validatedKnowledgeId, laterRetrievalTraceId || null, newApplicationTaskId || null,
+    independentEvalResult ? JSON.stringify(independentEvalResult) : null,
+    effectiveStatus, countedAsImprovement, corr, now, now
+  ).run();
+
+  return {
+    ok: true,
+    chain_id: chainId,
+    learning_status: effectiveStatus,
+    counted_as_intelligence_improvement: countedAsImprovement === 1,
+    downgrade_reason: downgradeReason,
+    memory_growth_counted_as_intelligence: false,
+    pending_counted_as_success: false,
     correlation_id: corr,
   };
 }

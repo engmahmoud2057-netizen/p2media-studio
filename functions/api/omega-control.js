@@ -22,7 +22,11 @@ import {
   writeOmegaAuditLog,
 } from '../_omega-foundation.js';
 import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
-import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
+import {
+  buildEmployeeIntelligenceProfiles,
+  buildEvolutionMonitoringDashboardPayload,
+  runDailyAutomatedAudit,
+} from '../_omega-continuous-assurance.js';
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
@@ -52,6 +56,20 @@ export async function onRequest({ request, env }) {
     if (view === 'founder_feed') {
       const feed = await buildCompactFounderIntelligenceFeed(env.DB, env, { channelId: channelId || 'tamanina_space' });
       return jsonResponse(200, feed);
+    }
+    if (view === 'evolution_dashboard') {
+      const period = String(url.searchParams.get('period') || 'daily').trim().toLowerCase();
+      const dash = await buildEvolutionMonitoringDashboardPayload(env.DB, env, {
+        channelId: channelId || 'tamanina_space',
+        period,
+      });
+      return jsonResponse(200, dash);
+    }
+    if (view === 'employee_profiles') {
+      const prof = await buildEmployeeIntelligenceProfiles(env.DB, {
+        channelId: channelId || 'tamanina_space',
+      });
+      return jsonResponse(200, prof);
     }
     const ctrl = await getOmegaControlState(env.DB);
     const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));

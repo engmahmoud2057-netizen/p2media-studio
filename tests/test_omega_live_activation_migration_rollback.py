@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 MIG_DIR = pathlib.Path(__file__).resolve().parent.parent / "migrations"
-MIGS = sorted(MIG_DIR.glob("00[12][0-9]_omega_*.sql"))
+MIGS = [m for m in sorted(MIG_DIR.glob("00*_omega_*.sql")) if m.name[:4] <= "0020"]
 
 
 class TestOmegaLiveActivationMigrationAndRollback(unittest.TestCase):

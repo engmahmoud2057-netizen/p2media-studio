@@ -507,17 +507,36 @@ export async function runDailyAutomatedAudit(db, env, {
     ? 'INSUFFICIENT_EVIDENCE'
     : scorecard.overall_status;
 
-  // Build concise verified Daily Telegram Report (23:45 Africa/Cairo)
+  // Query live intelligence execution traces & verified learning chains for the 23:45 Cairo Live Proof Report (Section 9)
+  const liveTraces = (await db.prepare(
+    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, retrieved_knowledge_ids_json
+       FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const liveOperatedCount = liveTraces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA').length;
+  const changedByIntelCount = liveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
+  const participatedMods = Array.from(new Set(liveTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
+  const reusedKnowledgeCount = liveTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
+  const verifiedLearnChains = (await db.prepare(
+    `SELECT id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const verifiedSuccessLearnCount = verifiedLearnChains.filter((l) => l.learning_status === 'SUCCESSFUL' && Number(l.counted_as_intelligence_improvement) === 1).length;
+
+  // Build concise verified Daily Telegram Report (23:45 Africa/Cairo — Sections 7 & 9)
   const scheduleInfo = resolveCairoDstSafeSchedule(new Date());
   const improved = regResult.regressions_detected === 0 && scorecard.overall_status === 'PASS' && Number(scorecard.normalized_score_100 || 0) > 70;
+  const evolutionStatusLabel = regResult.regressions_detected > 0
+    ? 'DECLINING'
+    : (scorecard.evaluation_coverage_pct < 50 ? 'INSUFFICIENT_EVIDENCE' : (improved ? 'IMPROVING' : 'STABLE'));
   const reportText = sanitizeOutgoingExecutiveReply([
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
-    improved ? '• التحسن: تم توثيق نتائج مستقلة مطابقة للضوابط بدون تراجع.' : '• التحسن: لم يتحقق تحسن مُثبت اليوم (ممنوع اختلاق إنجاز).',
+    `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `نعم (${liveOperatedCount} تنفيذ حي)` : 'لا (NOT_EXECUTED/SHADOW)'} | الوحدات المشاركة: ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء: ${changedByIntelCount}`,
+    `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} تحسّن مُثبت مستقلاً (من ${verifiedLearnChains.length} سلسلة) | معارف أُعيد استخدامها: ${reusedKnowledgeCount}`,
+    `• اتجاه التطور: ${evolutionStatusLabel} — ${improved ? 'تم توثيق نتائج مستقلة مطابقة للضوابط بدون تراجع.' : 'لم يتحقق تحسن مُثبت اليوم (ممنوع اختلاق إنجاز).'}`,
     `• التتبع: ${traceability.verified_active_count}/${traceability.total_capabilities} قدرة مفعّلة وموثقة${traceability.anomalies_count ? ` | ملاحظات: ${traceability.anomalies.map((a) => `${a.capability}:${a.status}`).join('، ')}` : ''}`,
-    `• التراجعات: ${regResult.regressions_detected}${regResult.quarantined_strategy_id ? ` (تم عزل الاستراتيجية ${regResult.quarantined_strategy_id} وحفظ البطل)` : ''}`,
+    `• التراجعات: ${regResult.regressions_detected}${regResult.quarantined_strategy_id ? ` (تم عزل الاستراتيجية ${regResult.quarantined_strategy_id} وحفظ البطل)` : ''} | توافق الإنتاج: ${checkResults.existing_production_workflows}`,
     `• الموارد والتكلفة: LLM=0 (حتمي أولاً) | التكلفة الإضافية=$0.00 | الفحص المجدول: ${scheduleInfo.cairo_iso_with_offset}`,
-    `• الإجراء المقترح: ${scorecard.experimental_activation_blocked ? 'إبقاء التفعيل الحي موقوفاً ومعالجة الملاحظات أولاً.' : 'الاستمرار في المراقبة المحدودة في وضع الظل.'}`,
+    `• الإجراء المقترح: ${scorecard.experimental_activation_blocked ? 'إبقاء التفعيل الحي موقوفاً ومعالجة الملاحظات أولاً.' : 'الاستمرار في المراقبة المحدودة والموثقة.'}`,
   ].join('\n'));
 
   // Dispatch Telegram report — reporting failure MUST NEVER produce a fake successful report!
@@ -654,10 +673,399 @@ export async function handleFounderOnDemandAuditPrompt(db, env, { channelId = 't
       : 'مفيش مهارة جديدة مسجّلة في سجل المهارات لهذه القناة حتى الآن (INSUFFICIENT_EVIDENCE).';
   }
 
-  if (!auditIntent) return { matched: false };
+  if (!auditIntent) {
+    // Delegate seamlessly to the 8 Live Intelligence Proof & Evolution Telegram prompts (Section 8)
+    const proofRes = await handleFounderIntelligenceProofPrompt(db, env, { channelId, userText });
+    if (proofRes.matched) return proofRes;
+    return { matched: false };
+  }
   return {
     matched: true,
     audit_intent: auditIntent,
+    channel_id: channelId,
+    reply_ar: sanitizeOutgoingExecutiveReply(reply),
+    production_quota_consumed: 0,
+  };
+}
+
+// ============================================================================
+// MANDATORY LIVE INTELLIGENCE PROOF & EVOLUTION MONITORING (Sections 5, 6, 7, 8)
+// Integrated directly into Phase 9 Continuous Intelligence Assurance
+// ============================================================================
+
+export const EVOLUTION_METRIC_KEYS = Object.freeze([
+  'novel_task_success_rate',
+  'memory_accuracy',
+  'creative_originality',
+  'independent_discovery',
+  'decision_quality',
+  'knowledge_transfer',
+  'skill_composition',
+  'critical_thinking',
+  'learning_efficiency',
+  'cost_per_successful_outcome',
+  'production_quality',
+  'repeated_error_frequency',
+]);
+
+export const EVOLUTION_PERIOD_TYPES = Object.freeze(['daily', 'weekly', 'monthly', 'yearly']);
+const EVOLUTION_PERIOD_SET = new Set(EVOLUTION_PERIOD_TYPES);
+
+/**
+ * 5A. Honest Evolution Verdict: allows IMPROVING, STABLE, STAGNATING, REGRESSING, or INSUFFICIENT_EVIDENCE.
+ *     NEVER forces intelligence scores upward!
+ */
+export function evaluateEvolutionVerdict({
+  currentScore = null,
+  previousScore = null,
+  coveragePct = 0,
+  repeatedErrorDelta = 0,
+  flatWindowsCount = 0,
+} = {}) {
+  if (currentScore === null || currentScore === undefined || Number(coveragePct) < 50) {
+    return 'INSUFFICIENT_EVIDENCE';
+  }
+  if (previousScore === null || previousScore === undefined) {
+    return 'INSUFFICIENT_EVIDENCE';
+  }
+  const delta = Number(currentScore) - Number(previousScore);
+  if (delta <= -3 || Number(repeatedErrorDelta) >= 2) return 'REGRESSING';
+  if (delta >= 3 && Number(repeatedErrorDelta) <= 0) return 'IMPROVING';
+  if (Number(flatWindowsCount) >= 3) return 'STAGNATING';
+  return 'STABLE';
+}
+
+/**
+ * 5B. Record comparable daily / weekly / monthly / yearly Continuous Intelligence Evolution Rollup.
+ */
+export async function recordEvolutionRollup(db, {
+  channelId = 'tamanina_space',
+  periodType = 'daily',
+  periodKey = '',
+  metrics = {},
+  benchmarkCoveragePct = null,
+  uncertaintyMarginPts = null,
+  validatedCapabilityScore = null,
+  liveExecutionCoveragePct = null,
+  previousComparableScore = null,
+  auditRunId = null,
+} = {}) {
+  const pType = EVOLUTION_PERIOD_SET.has(String(periodType)) ? String(periodType) : 'daily';
+  const pKey = String(periodKey || nowIso().slice(0, 10));
+  const sanitizedMetrics = {};
+  let nonNullMetrics = 0;
+  for (const k of EVOLUTION_METRIC_KEYS) {
+    const v = metrics && Object.prototype.hasOwnProperty.call(metrics, k) ? metrics[k] : null;
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) {
+      sanitizedMetrics[k] = null; // Strictly null -> displayed as INSUFFICIENT_EVIDENCE (never invented!)
+    } else {
+      sanitizedMetrics[k] = Math.round(Number(v) * 10000) / 10000;
+      nonNullMetrics += 1;
+    }
+  }
+  const coverage = benchmarkCoveragePct !== null && benchmarkCoveragePct !== undefined
+    ? Number(benchmarkCoveragePct)
+    : Math.round((nonNullMetrics / EVOLUTION_METRIC_KEYS.length) * 10000) / 100;
+
+  const verdict = evaluateEvolutionVerdict({
+    currentScore: validatedCapabilityScore,
+    previousScore: previousComparableScore,
+    coveragePct: coverage,
+  });
+
+  const recId = uid('OMG-EVO');
+  const now = nowIso();
+  await db.prepare(
+    `INSERT INTO omega_evolution_rollups
+      (id, channel_id, period_type, period_key, metrics_json, benchmark_coverage_pct,
+       uncertainty_margin_pts, validated_capability_score, live_execution_coverage_pct,
+       evolution_verdict, audit_run_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(channel_id, period_type, period_key) DO UPDATE SET
+       metrics_json = excluded.metrics_json,
+       benchmark_coverage_pct = excluded.benchmark_coverage_pct,
+       uncertainty_margin_pts = excluded.uncertainty_margin_pts,
+       validated_capability_score = excluded.validated_capability_score,
+       live_execution_coverage_pct = excluded.live_execution_coverage_pct,
+       evolution_verdict = excluded.evolution_verdict,
+       audit_run_id = COALESCE(excluded.audit_run_id, omega_evolution_rollups.audit_run_id)`
+  ).bind(
+    recId, channelId, pType, pKey, JSON.stringify(sanitizedMetrics),
+    coverage,
+    uncertaintyMarginPts != null ? Number(uncertaintyMarginPts) : null,
+    validatedCapabilityScore != null ? Number(validatedCapabilityScore) : null,
+    liveExecutionCoveragePct != null ? Number(liveExecutionCoveragePct) : null,
+    verdict, auditRunId || null, now
+  ).run();
+
+  return {
+    ok: true,
+    id: recId,
+    channel_id: channelId,
+    period_type: pType,
+    period_key: pKey,
+    metrics: sanitizedMetrics,
+    metrics_populated: nonNullMetrics,
+    metrics_total: EVOLUTION_METRIC_KEYS.length,
+    benchmark_coverage_pct: coverage,
+    validated_capability_score: validatedCapabilityScore != null ? Number(validatedCapabilityScore) : null,
+    live_execution_coverage_pct: liveExecutionCoveragePct != null ? Number(liveExecutionCoveragePct) : null,
+    evolution_verdict: verdict,
+    scores_forced_upward: false,
+  };
+}
+
+/**
+ * 7. Evidence-Backed Employee Intelligence Profiles for all 15 existing employees (AGT-01..AGT-15).
+ *    Strictly ZERO fictional employee IQ scores!
+ */
+export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space' } = {}) {
+  const skills = (await db.prepare(
+    `SELECT owner_agent_id, id, skill_key, status FROM omega_fractal_skill_nodes WHERE channel_scope = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const traces = (await db.prepare(
+    `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json
+       FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const transfers = (await db.prepare(
+    `SELECT source_agent_id, target_agent_id, status FROM omega_synapse_transfers WHERE target_channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const learningChains = (await db.prepare(
+    `SELECT employee_id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+
+  const profiles = CREATOR_AGENTS_10.map((agent) => {
+    const mySkills = skills.filter((s) => s.owner_agent_id === agent.id && s.status === 'VALIDATED');
+    const myTraces = traces.filter((t) => t.employee_id === agent.id);
+    const myLiveTraces = myTraces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA');
+    const appliedKnowledgeCount = myTraces.reduce((acc, t) => {
+      try { return acc + JSON.parse(t.retrieved_knowledge_ids_json || '[]').length; } catch { return acc; }
+    }, 0);
+    const myTransfers = transfers.filter((x) => (x.source_agent_id === agent.id || x.target_agent_id === agent.id) && x.status === 'VALIDATED_TRANSFER');
+    const myLearnings = learningChains.filter((l) => l.employee_id === agent.id);
+    const independentEvals = myLearnings.filter((l) => l.learning_status === 'SUCCESSFUL' || l.learning_status === 'REJECTED').length;
+    const repeatedErrors = myTraces.filter((t) => String(t.observed_outcome || '').includes('FAIL') || String(t.observed_outcome || '').includes('ERROR')).length;
+    const usefulContribs = myLiveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
+    const totalCalls = myTraces.reduce((acc, t) => {
+      try { return acc + Number(JSON.parse(t.resource_consumption_json || '{}').llm_calls || 0); } catch { return acc; }
+    }, 0);
+
+    return {
+      employee_id: agent.id,
+      name_ar: agent.name,
+      role_ar: agent.role,
+      validated_skills_count: mySkills.length,
+      validated_skill_ids: mySkills.map((s) => s.id),
+      successful_discoveries_count: myLearnings.filter((l) => Number(l.counted_as_intelligence_improvement) === 1).length,
+      applied_knowledge_count: appliedKnowledgeCount,
+      learning_transfers_count: myTransfers.length,
+      independent_evaluations_count: independentEvals,
+      repeated_errors_count: repeatedErrors,
+      useful_contributions_count: usefulContribs,
+      resource_efficiency: totalCalls > 0 ? Math.round((usefulContribs / totalCalls) * 10000) / 10000 : null,
+      evidence_status: (mySkills.length + myTraces.length + myTransfers.length + myLearnings.length) > 0 ? 'EVIDENCE_BACKED' : 'INSUFFICIENT_EVIDENCE',
+    };
+  });
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    employee_count: profiles.length,
+    fictional_iq_scores_present: false,
+    profiles,
+  };
+}
+
+/**
+ * 6. Compact Intelligence Monitoring Dashboard Payload (Daily / Weekly / Monthly / Yearly).
+ *    NEVER populates charts with invented values!
+ */
+export async function buildEvolutionMonitoringDashboardPayload(db, env, {
+  channelId = 'tamanina_space',
+  period = 'daily',
+} = {}) {
+  const pType = EVOLUTION_PERIOD_SET.has(String(period)) ? String(period) : 'daily';
+  const actRow = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
+  const traces = (await db.prepare(
+    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, resource_consumption_json, created_at
+       FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 50`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const rollups = (await db.prepare(
+    `SELECT * FROM omega_evolution_rollups WHERE channel_id = ? AND period_type = ? ORDER BY period_key DESC LIMIT 12`
+  ).bind(channelId, pType).all().catch(() => ({ results: [] })))?.results || [];
+  const videos = (await db.prepare(
+    `SELECT episode_id, youtube_video_id, youtube_url, omega_power_label, decisions_changed_count, updated_at
+       FROM omega_video_intelligence_lineage WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 6`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const learnChains = (await db.prepare(
+    `SELECT id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const compCount = Number((await db.prepare(
+    `SELECT COUNT(*) AS c FROM omega_fractal_compositions WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'`
+  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+  const transCount = Number((await db.prepare(
+    `SELECT COUNT(*) AS c FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER'`
+  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+  const knwCount = Number((await db.prepare(
+    `SELECT COUNT(*) AS c FROM omega_knowledge WHERE channel_id = ? AND status = 'ACTIVE'`
+  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+  const regCount = Number((await db.prepare(
+    `SELECT COUNT(*) AS c FROM omega_regression_alerts WHERE channel_id = ?`
+  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+  const profilesRes = await buildEmployeeIntelligenceProfiles(db, { channelId });
+
+  const liveTracesCount = traces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA').length;
+  const liveCoveragePct = traces.length > 0 ? Math.round((liveTracesCount / traces.length) * 10000) / 100 : null;
+  const latestRollup = rollups[0] || null;
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    period_type: pType,
+    active_intelligence_version: 'OMEGA-11.0+SYNAPSE+FRACTAL',
+    current_operating_mode: actRow?.operating_mode || 'LEGACY',
+    live_intelligence_execution_coverage_pct: liveCoveragePct,
+    latest_validated_capability_score: latestRollup?.validated_capability_score ?? null,
+    benchmark_coverage_pct: latestRollup?.benchmark_coverage_pct ?? null,
+    uncertainty_margin_pts: latestRollup?.uncertainty_margin_pts ?? null,
+    evolution_verdict: latestRollup?.evolution_verdict || 'INSUFFICIENT_EVIDENCE',
+    historical_trend: rollups.reverse().map((r) => ({
+      period_key: r.period_key,
+      validated_capability_score: r.validated_capability_score,
+      live_execution_coverage_pct: r.live_execution_coverage_pct,
+      evolution_verdict: r.evolution_verdict,
+    })),
+    knowledge_acquisition_count: knwCount,
+    successful_knowledge_transfers_count: transCount,
+    validated_skill_compositions_count: compCount,
+    verified_learning_improvements_count: learnChains.filter((l) => Number(l.counted_as_intelligence_improvement) === 1).length,
+    pending_learning_chains_count: learnChains.filter((l) => l.learning_status === 'PENDING').length,
+    learning_efficiency: latestRollup ? (() => { try { return JSON.parse(latestRollup.metrics_json || '{}').learning_efficiency ?? null; } catch { return null; } })() : null,
+    resource_consumption: {
+      total_traced_llm_calls: traces.reduce((acc, t) => { try { return acc + Number(JSON.parse(t.resource_consumption_json || '{}').llm_calls || 0); } catch { return acc; } }, 0),
+      additional_spend_usd: 0,
+    },
+    production_outcomes: videos,
+    regressions_count: regCount,
+    employee_profiles: profilesRes.profiles,
+    fictional_iq_scores_present: false,
+    invented_chart_values_present: false,
+  };
+}
+
+/**
+ * 8. Telegram Intelligence Monitor — All 8 Natural Egyptian Arabic Founder Prompts (existing @P2mediabot).
+ */
+export async function handleFounderIntelligenceProofPrompt(db, env, {
+  channelId = 'tamanina_space',
+  userText = '',
+} = {}) {
+  const raw = normalizeArabicFuzzy(userText);
+
+  const isWorkingActually = /هل الذكاء الجديد شغال فعلا|الذكاء الجديد شغال/.test(raw);
+  const isVideoOmegaProof = /وريني دليل ان الفيديو ده اتعمل بذكاء|دليل ان الفيديو.*omega|دليل ان الفيديو.*اوميجا/.test(raw);
+  const isCompareTodayYesterday = /قارن ذكاء النهارده بامبارح|ذكاء النهارده بامبارح/.test(raw);
+  const isWhoDevelopedSkill = /مين الموظف اللي طور مهاره جديده|طور مهاره جديده/.test(raw);
+  const isLearnedAndApplied = /ايه الحاجه اللي اتعلمتوها وطبقتوها فعليا|اتعلمتوها وطبقتوها/.test(raw);
+  const isSynapseFractalContributed = /هل synapse وfractal ساهموا|هل synapse و fractal|سينابس وفراكتال ساهموا/.test(raw);
+  const isLearningRateImproving = /هل معدل تعلمكم بيتحسن/.test(raw);
+  const isUnusedCodeCapabilities = /هل فيه قدرات مش شغاله رغم انها موجوده في الكود|قدرات مش شغاله رغم انها موجوده/.test(raw);
+
+  if (!isWorkingActually && !isVideoOmegaProof && !isCompareTodayYesterday && !isWhoDevelopedSkill && !isLearnedAndApplied && !isSynapseFractalContributed && !isLearningRateImproving && !isUnusedCodeCapabilities) {
+    return { matched: false };
+  }
+
+  let intent = '';
+  let reply = '';
+
+  if (isWorkingActually) {
+    intent = 'live_intelligence_status_proof';
+    const act = await db.prepare(`SELECT operating_mode, canary_channel_id FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
+    const traces = (await db.prepare(
+      `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    const live = traces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA');
+    reply = live.length > 0
+      ? `نعم بالأدلة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ورصدنا ${live.length} تنفيذ حي فعلي على قناة «${channelId}» — أحدثها (${live[0].execution_id} [${live[0].provenance_class}]) بوحدات ${live[0].activated_intelligence_modules_json}.`
+      : `بصراحة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ومفيش تنفيذ حي (LIVE_OMEGA) مسجّل في سجل التنفيذ الفعلي لقناة «${channelId}» بعد (عدد السجلات الحية: 0) — تشغيل الـ flag وحده لا يُعدّ دليلاً.`;
+  } else if (isVideoOmegaProof) {
+    intent = 'video_omega_proof';
+    const vid = await db.prepare(
+      `SELECT * FROM omega_video_intelligence_lineage WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1`
+    ).bind(channelId).first().catch(() => null);
+    if (!vid) {
+      reply = `بصراحة يا محمود: مفيش سجل تتبع إنتاجي موثّق لفيديو على قناة «${channelId}» حتى الآن (NOT_EXECUTED) — ممنوع نصنف فيديو كـ OMEGA-powered بدون دليل.`;
+    } else {
+      const stages = (() => { try { return Object.keys(JSON.parse(vid.stages_json || '{}')); } catch { return []; } })();
+      reply = `دليل الفيديو (${vid.episode_id}${vid.youtube_video_id ? ` | YouTube: ${vid.youtube_video_id}` : ''}): التصنيف الفعلي (${vid.omega_power_label}) | المراحل الموثقة (${stages.length}/10): ${stages.join(' → ')} | الوحدات المشاركة: ${vid.modules_participated_json} | قرارات تغيّرت بالذكاء: ${vid.decisions_changed_count}.`;
+    }
+  } else if (isCompareTodayYesterday) {
+    intent = 'compare_today_vs_yesterday';
+    const rollups = (await db.prepare(
+      `SELECT period_key, validated_capability_score, benchmark_coverage_pct, evolution_verdict FROM omega_evolution_rollups WHERE channel_id = ? AND period_type = 'daily' ORDER BY period_key DESC LIMIT 2`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    if (rollups.length < 2 || rollups[0].validated_capability_score == null || rollups[1].validated_capability_score == null) {
+      reply = `بصراحة علمية يا محمود: لا توجد قياسات يومية مكتملة وقابلة للمقارنة لليوم وأمس بعد على «${channelId}» (INSUFFICIENT_EVIDENCE) — ممنوع اختراع أرقام مقارنة.`;
+    } else {
+      const diff = Math.round((Number(rollups[0].validated_capability_score) - Number(rollups[1].validated_capability_score)) * 100) / 100;
+      reply = `مقارنة ذكاء «${channelId}»: أمس (${rollups[1].period_key}) = ${rollups[1].validated_capability_score} ← اليوم (${rollups[0].period_key}) = ${rollups[0].validated_capability_score} (الفرق ${diff >= 0 ? '+' : ''}${diff} | التغطية ${rollups[0].benchmark_coverage_pct}% | الاتجاه: ${rollups[0].evolution_verdict}).`;
+    }
+  } else if (isWhoDevelopedSkill) {
+    intent = 'employee_developed_new_skill';
+    const sk = await db.prepare(
+      `SELECT id, owner_agent_id, title_ar, node_kind, supporting_evidence_ids_json FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId).first().catch(() => null);
+    if (!sk) {
+      reply = `لم يعتمد المقيّم المستقل مهارة جديدة لأي موظف في سجل «${channelId}» حتى الآن (INSUFFICIENT_EVIDENCE).`;
+    } else {
+      const ag = CREATOR_AGENTS_10.find((a) => a.id === sk.owner_agent_id);
+      reply = `أحدث مهارة معتمدة في «${channelId}»: طوّرها ${ag ? `${ag.name} (${ag.id})` : sk.owner_agent_id} — [${sk.id} | ${sk.node_kind}]: «${sk.title_ar}» | أدلة: ${sk.supporting_evidence_ids_json}.`;
+    }
+  } else if (isLearnedAndApplied) {
+    intent = 'learned_and_applied_proof';
+    const chain = await db.prepare(
+      `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? AND learning_status = 'SUCCESSFUL' AND counted_as_intelligence_improvement = 1 ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId).first().catch(() => null);
+    reply = chain
+      ? `سلسلة تعلّم وتطبيق مُثبتة (${chain.id}): الخبرة السابقة (${chain.previous_experience_id}) ← دليل (${chain.supporting_evidence_id}) ← معرفة معتمدة (${chain.validated_knowledge_id}) ← استرجاع (${chain.later_retrieval_trace_id}) ← تطبيق على مهمة جديدة (${chain.new_application_task_id}) ← نتيجة مستقلة: ${chain.independent_eval_result_json}.`
+      : `بصراحة يا محمود: لا توجد سلسلة تعلّم مكتملة النتيجة المستقلة (SUCCESSFUL) على «${channelId}» حتى الآن — أي نتيجة معلقة (PENDING) أو مجرد زيادة ذاكرة لا تُحتسب تحسّناً.`;
+  } else if (isSynapseFractalContributed) {
+    intent = 'synapse_fractal_contribution_proof';
+    const traces = (await db.prepare(
+      `SELECT execution_id, activated_intelligence_modules_json, intelligence_changed_decision FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 30`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    const synHits = traces.filter((t) => String(t.activated_intelligence_modules_json || '').includes('synapse'));
+    const frcHits = traces.filter((t) => String(t.activated_intelligence_modules_json || '').includes('fractal'));
+    const changed = traces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1 && (String(t.activated_intelligence_modules_json || '').includes('synapse') || String(t.activated_intelligence_modules_json || '').includes('fractal')));
+    reply = (synHits.length > 0 || frcHits.length > 0)
+      ? `السجل الفعلي لقناة «${channelId}»: ساهمت SYNAPSE في ${synHits.length} تنفيذ، وFRACTAL في ${frcHits.length} تنفيذ، وغيّرت فعلياً ${changed.length} قرار (أحدث أثر: ${(changed[0] || synHits[0] || frcHits[0]).execution_id}).`
+      : `لا — حتى الآن لم تُسجّل أي مساهمة فعلية لـ SYNAPSE أو FRACTAL في قرارات قناة «${channelId}» (0 آثار تنفيذية).`;
+  } else if (isLearningRateImproving) {
+    intent = 'learning_rate_evolution';
+    const rollups = (await db.prepare(
+      `SELECT period_key, evolution_verdict, validated_capability_score FROM omega_evolution_rollups WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    reply = rollups.length > 0
+      ? `حالة معدل التطور المسجلة لقناة «${channelId}» (عبر ${rollups.length} فترات): الأحدث (${rollups[0].period_key}) = ${rollups[0].evolution_verdict} (درجة موثقة: ${rollups[0].validated_capability_score ?? 'INSUFFICIENT_EVIDENCE'}). لا نُجبر المؤشر على الصعود.`
+      : `لا توجد بيانات طولية كافية للحكم على تحسن معدل التعلم بعد (INSUFFICIENT_EVIDENCE).`;
+  } else if (isUnusedCodeCapabilities) {
+    intent = 'unused_code_capabilities_audit';
+    const snaps = (await db.prepare(
+      `SELECT capability_key, status FROM omega_traceability_snapshots WHERE status != 'VERIFIED_ACTIVE' ORDER BY created_at DESC LIMIT 8`
+    ).all().catch(() => ({ results: [] })))?.results || [];
+    const tracesCount = Number((await db.prepare(
+      `SELECT COUNT(*) AS c FROM omega_execution_traces WHERE channel_id = ? AND provenance_class IN ('LIVE_OMEGA', 'PARTIAL_OMEGA')`
+    ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+    reply = snaps.length > 0
+      ? `نعم بصراحة — رصد سجل التتبع قدرات موجودة في الكود لكنها غير مفعّلة أو غير مستخدمة حالياً: ${snaps.map((s) => `${s.capability_key} (${s.status})`).join('، ')} | تنفيذات حية مسجلة: ${tracesCount}.`
+      : (tracesCount === 0
+        ? `نعم بصراحة — كل قدرات OMEGA + SYNAPSE + FRACTAL موجودة ومختبرة أوفلاين، لكن التنفيذات الحية المسجلة حالياً = 0 لأن وضع التشغيل ما زال LEGACY لحين موافقتك على تفعيل LIVE_CANARY.`
+        : `كل القدرات المفعّلة في النطاق الحالي لها آثار تنفيذية حية (${tracesCount} تنفيذ)، وأي قدرة غير مستخدمة تظهر تلقائياً في تدقيق الـ 23:45.`);
+  }
+
+  return {
+    matched: true,
+    audit_intent: `proof:${intent}`,
     channel_id: channelId,
     reply_ar: sanitizeOutgoingExecutiveReply(reply),
     production_quota_consumed: 0,
