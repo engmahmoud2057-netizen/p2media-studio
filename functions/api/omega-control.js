@@ -25,6 +25,13 @@ import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executiv
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
+import {
+  getOmegaActivationState,
+  markCanaryValidated,
+  setOmegaOperatingMode,
+  triggerAutomaticProtectionFallback,
+} from '../_omega-live-orchestrator.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
 
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
@@ -47,6 +54,7 @@ export async function onRequest({ request, env }) {
       return jsonResponse(200, feed);
     }
     const ctrl = await getOmegaControlState(env.DB);
+    const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
     const flags = resolveOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active });
     const budget = await getOmegaBudgetSummary(env.DB, { channelId });
     const activeLeases = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM omega_execution_leases WHERE status = 'ACTIVE'").first().catch(() => ({ cnt: 0 }));
@@ -56,6 +64,7 @@ export async function onRequest({ request, env }) {
       contract: assertOmegaContractInvariants({ env }),
       policy: OMEGA_CONTRACT_POLICY,
       control_state: ctrl,
+      activation_state: activationState,
       feature_flags: flags,
       budget_summary: budget,
       active_leases_count: Number(activeLeases?.cnt || 0),
@@ -153,6 +162,57 @@ export async function onRequest({ request, env }) {
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'set_operating_mode') {
+    const res = await setOmegaOperatingMode(env.DB, env, {
+      nextMode: body.operating_mode,
+      founderApprovalRef: body.founder_approval_ref,
+      canaryChannelId: body.canary_channel_id,
+      canaryEpisodeId: body.canary_episode_id,
+      p0BlockersCleared: Boolean(body.p0_blockers_cleared),
+      deployedCommitSha: String(body.deployed_commit_sha || ''),
+      actor,
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'mark_canary_validated') {
+    const res = await markCanaryValidated(env.DB, {
+      evidenceId: body.evidence_id,
+      replayMeetingId: body.replay_meeting_id || null,
+      actor,
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 400, res);
+  }
+
+  if (action === 'replay_morning_council') {
+    const chId = String(body.channel_id || 'tamanina_space').trim();
+    const origId = String(body.replay_of_meeting_id || 'CMTG-9CDD62FF').trim();
+    const res = await conveneChannelExecutiveMeeting(env, {
+      channelId: chId,
+      meetingSlot: `replay_${origId.slice(-8)}`,
+      notifyTelegram: Boolean(body.notify_telegram),
+      directiveAr: String(body.directive_ar || ''),
+      replayOfMeetingId: origId,
+      strictHydrogen: Boolean(body.strict_hydrogen),
+    });
+    return jsonResponse(res?.ok === false ? 503 : 201, res);
+  }
+
+  if (action === 'trigger_automatic_protection') {
+    const res = await triggerAutomaticProtectionFallback(env.DB, env, {
+      triggerType: body.trigger_type || 'PRODUCTION_REGRESSION',
+      severity: body.severity || 'CRITICAL',
+      channelId: String(body.channel_id || 'ALL'),
+      episodeId: body.episode_id || null,
+      detail: body.detail || {},
+      notifyTelegram: body.notify_telegram !== false,
+      correlationId,
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'enable_omega' || action === 'activate') {

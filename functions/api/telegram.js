@@ -25,6 +25,7 @@ import {
   handleOmegaTelegramExecutiveMessage,
   isTelegramExecutiveEnabled,
 } from '../_omega-telegram-executive.js';
+import { getOmegaActivationState, OMEGA_OPERATING_MODES } from '../_omega-live-orchestrator.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -417,8 +418,14 @@ export async function onRequestPost({ request, env }) {
     // Disabled by default (OMEGA_ENABLED=false); slash commands & production controls always keep baseline path.
     if (env?.DB && !/^\s*\//.test(text)) {
       const omegaGate = await isTelegramExecutiveEnabled(env.DB, env).catch(() => ({ enabled: false }));
-      if (omegaGate.enabled) {
-        const execRes = await handleOmegaTelegramExecutiveMessage(env.DB, env, {
+      const actState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
+      const liveExecutiveActive = actState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY
+        || actState.operating_mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
+      if (omegaGate.enabled || liveExecutiveActive) {
+        const execEnv = liveExecutiveActive
+          ? { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_TELEGRAM_EXECUTIVE: 'true', P2MEDIA_FF_OMEGA_SYNAPSE: 'true', P2MEDIA_FF_OMEGA_FRACTAL: 'true', P2MEDIA_FF_OMEGA_CONTINUOUS_AUDIT: 'true' }
+          : env;
+        const execRes = await handleOmegaTelegramExecutiveMessage(env.DB, execEnv, {
           chatId,
           userText: text,
           updateId: body.update_id ?? null,

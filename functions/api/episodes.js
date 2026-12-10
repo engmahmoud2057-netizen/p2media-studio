@@ -27,6 +27,7 @@ import {
   recordEmployeeDecision,
   recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
+import { runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -1427,6 +1428,16 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     publishStatus, cairo.iso, cairo.iso
   ).run();
 
+  await runEpisodeLifecycleIntelligenceHook(db, env, {
+    stage: 'pre_generate',
+    channelId,
+    episodeId: epId,
+    meetingId: latestMtg?.id || null,
+    modelUsed: generationModel,
+    yppScore: yppReport?.score ?? null,
+    qaPassed: Boolean(yppReport?.can_auto_publish),
+  }).catch(() => {});
+
   // Real-time Step 2/6 Telegram Stage Report (whenever Founder Telegram credentials exist in live env)
   try {
     const tgToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
@@ -1943,6 +1954,15 @@ export async function learnFromEpisodeAnalytics(env, {
     ).bind(Number(ctrPercent), Number(ctrPercent), Number(avgPctViewed), Number(avgPctViewed), cairo.iso, channelId).run().catch(() => {});
   }
 
+  await runEpisodeLifecycleIntelligenceHook(db, env, {
+    stage: 'post_analytics_learning',
+    channelId,
+    episodeId: episodeId || null,
+    officialAnalytics: (Number(views) > 0 || Number(ctrPercent) > 0 || Number(avgPctViewed) > 0)
+      ? { views: Number(views || 0), ctr_percent: Number(ctrPercent || 0), avg_pct_viewed: Number(avgPctViewed || 0) }
+      : null,
+  }).catch(() => {});
+
   return {
     ok: true,
     channel_id: channelId,
@@ -2259,6 +2279,12 @@ export async function onRequest({ request, env }) {
         }
       }
     }
+    await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
+      stage: 'post_qa',
+      channelId: String(body.channel_id || 'zozo_crew'),
+      episodeId: epId,
+      qaPassed: nextStatus !== 'qa_blocked_needs_remediation',
+    }).catch(() => {});
     return jsonResponse(200, { status: 'qa_feedback_recorded', episode_id: epId, publish_status: nextStatus, auto_remediation: autoRem, auto_rerender: autoRerender });
   }
 
@@ -2335,6 +2361,20 @@ export async function onRequest({ request, env }) {
   if (action === 'mark_published') {
     const epId = String(body.episode_id || '');
     if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
+    const epChannelId = String(body.channel_id || 'zozo_crew');
+    const prePubCheck = await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
+      stage: 'pre_publish',
+      channelId: epChannelId,
+      episodeId: epId,
+      qaPassed: body.qa_passed !== false,
+      expectedYouTubeChannelId: body.expected_youtube_channel_id || null,
+      targetYouTubeChannelId: body.target_youtube_channel_id || null,
+      channelAutoPilotEnabled: body.channel_auto_pilot_enabled !== undefined ? body.channel_auto_pilot_enabled : 1,
+      uploadOutcomeUncertain: Boolean(body.upload_outcome_uncertain),
+    }).catch(() => ({ ok: true }));
+    if (prePubCheck?.blocked) {
+      return jsonResponse(409, { ok: false, blocked: true, ...prePubCheck });
+    }
     const extId = String(body.youtube_video_id || body.tiktok_publish_id || '').trim();
     const stateRes = await transitionEpisodeState(env.DB, {
       episodeId: epId,
@@ -2364,7 +2404,14 @@ export async function onRequest({ request, env }) {
       qaJson,
       now, epId
     ).run();
-    return jsonResponse(200, { status: 'episode_marked_published', episode_id: epId, production_state: 'PUBLISHED' });
+    await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
+      stage: 'post_publish_receipt',
+      channelId: epChannelId,
+      episodeId: epId,
+      youtubeVideoId: body.youtube_video_id || null,
+      youtubeUrl: body.youtube_url || null,
+    }).catch(() => {});
+    return jsonResponse(200, { status: 'episode_marked_published', episode_id: epId, production_state: 'PUBLISHED', analytics_status: 'PENDING_OUTCOME' });
   }
 
   return jsonResponse(400, { detail: 'Unsupported action' });
