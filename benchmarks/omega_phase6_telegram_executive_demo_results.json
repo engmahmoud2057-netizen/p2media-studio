@@ -1,0 +1,107 @@
+{
+  "generated_at": "2026-12-10T08:10:54.264Z",
+  "mode": "OFFLINE_SHADOW_DEMO_ZERO_LLM_CALLS",
+  "additional_spend_usd": 0,
+  "total_production_quota_consumed": 0,
+  "conversations": [
+    {
+      "prompt_ar": "يا كريم، جمع الموظفين المناسبين وفكروا في فرصة محدش شايفها.",
+      "employee_id": "AGT-01",
+      "intent_type": "collective",
+      "participants": [
+        "AGT-01",
+        "AGT-02",
+        "AGT-14"
+      ],
+      "collaboration_rounds": 2,
+      "tracked_task_id": "OMG-TSK-BCA43DE9",
+      "tracked_task_status": "PENDING",
+      "production_quota_consumed": 0,
+      "reply_ar": "أهلاً يا محمود، أنا كريم (AGT-01). جمعت فريق محدود (3 موظفين × جولتين فقط): مروان وخالد على قناة «tamanina_space».\n• الإشارة المسجلة بدليل (OMG-EVD-P5): تساؤل متكرر من الجمهور حول السكينة وقت القلق من المستقبل\n• الاختلاف بين الفريق: مروان (AGT-02) يرى إن إشارة الموضوع الجديد واعدة مبكراً، بينما خالد (AGT-14) يعترض على التعميم قبل التحقق من عينة أكبر وتجنب تكرار نفس القالب.\n• درجة اليقين: مبكرة (محتاجين تجربة مسجّلة قبل أي قرار نشر).\n• رقم المهمة المتابعة: OMG-TSK-BCA43DE9 (الحالة: PENDING — لم تُغلق لأن التنفيذ لم يكتمل بعد)."
+    },
+    {
+      "prompt_ar": "يا خالد، اعترض على طريقة تفكير الشركة.",
+      "employee_id": "AGT-14",
+      "intent_type": "challenge",
+      "participants": [
+        "AGT-14",
+        "AGT-03"
+      ],
+      "collaboration_rounds": 1,
+      "tracked_task_id": null,
+      "tracked_task_status": null,
+      "production_quota_consumed": 0,
+      "reply_ar": "يا محمود معاك خالد (AGT-14 — ناقد الأداء). اعتراضي الصريح على طريقة تفكيرنا الحالية في «tamanina_space»:\n1. أي نجاح لفيديو واحد مش معناه إننا لقينا قاعدة ثابتة — لازم عينة كافية وتجربة مسجلة مسبقاً.\n2. آخر تجربة مسجلة (OMG-SCI-1) نتيجتها (INCONCLUSIVE) — وده بيثبت إن فيه حدود وشكوك لازم نحترمها: عينة فيديو واحد فقط (n=1 < 3).\n• القرار المقترح: نثبّت التنوع الإبداعي ونمنع تكرار نفس الهوك قبل إثباته بالأرقام."
+    },
+    {
+      "prompt_ar": "يا سلمى، إيه الدليل إن الاستراتيجية الجديدة أفضل؟",
+      "employee_id": "AGT-03",
+      "intent_type": "evidence_audit",
+      "participants": [
+        "AGT-03",
+        "AGT-13"
+      ],
+      "collaboration_rounds": 1,
+      "tracked_task_id": null,
+      "tracked_task_status": null,
+      "production_quota_consumed": 0,
+      "reply_ar": "أهلاً يا محمود، أنا سلمى (AGT-03). ده الدليل الفعلي المسجّل في سجل التقييم لقناة «tamanina_space» (OMG-CC-1):\n• مقارنة البطل مقابل المتحدي (writing) على مهام محجوبة لم يرها الموظف: 61.3333% ← 94% (فرق +32.6667 نقطة مئوية).\n• الحكم المسجّل: PENDING_FOUNDER_AUTH (تقييم أوفلاين في وضع الظل — لا يُعدّ تحسّناً حياً للجمهور قبل تجربة حية بموافقتك).\n• الأدلة المرتبطة: OMG-EVD-P5."
+    },
+    {
+      "prompt_ar": "يا نور، ابتكري صيغة محتوى جديدة.",
+      "employee_id": "AGT-04",
+      "intent_type": "creative_format",
+      "participants": [
+        "AGT-04",
+        "AGT-14"
+      ],
+      "collaboration_rounds": 1,
+      "tracked_task_id": "OMG-TSK-101E110A",
+      "tracked_task_status": "PENDING",
+      "production_quota_consumed": 0,
+      "reply_ar": "أهلاً يا محمود، أنا نور (AGT-04). سجّلت مقترح ابتكار صيغة محتوى جديدة لقناة «tamanina_space» في وضع الظل مع الحفاظ الكامل على دستور القناة وهويتها.\n• المراجعة المستقلة: نور تقترح صيغة سردية جديدة في وضع الظل، وخالد يشترط اجتياز فحص الأصالة ودستور القناة قبل أي إنتاج.\n• رقم المهمة: OMG-TSK-101E110A (الحالة: PENDING — بانتظار التقييم المستقل قبل أي اعتماد)."
+    },
+    {
+      "prompt_ar": "إيه الحاجة اللي اكتشفتوها من غير ما أطلبها؟",
+      "employee_id": "AGT-01",
+      "intent_type": "autonomous_discovery",
+      "participants": [
+        "AGT-01",
+        "AGT-03"
+      ],
+      "collaboration_rounds": 0,
+      "tracked_task_id": null,
+      "tracked_task_status": null,
+      "production_quota_consumed": 0,
+      "reply_ar": "أهلاً يا محمود، دي الاكتشافات المستقلة الحقيقية المسجّلة بأدلة على قناة «tamanina_space»:\n1. [unanswered_audience_question] تساؤل متكرر من الجمهور حول السكينة وقت القلق من المستقبل (دليل: OMG-EVD-P5) — توقع غير مؤكد: سلسلة شورتس قصيرة بآيات التوكل قد تحسّن التحويل للمشتركين (توقع غير مؤكد)"
+    }
+  ],
+  "tracked_task_lifecycle": {
+    "task_id": "OMG-TSK-BCA43DE9",
+    "premature_completion_blocked": "EXECUTION_EVIDENCE_REQUIRED_FOR_COMPLETION",
+    "completed_with_evidence_status": "COMPLETED"
+  },
+  "sensitive_action_auth": {
+    "task_id": "OMG-TSK-52AB1C8D",
+    "initial_status": "AWAITING_FOUNDER_AUTH",
+    "authorized_status": "AUTHORIZED"
+  },
+  "proactive_intelligence": {
+    "empty_suppressed": true,
+    "sent_count": 2,
+    "first_dispatched_priority": "CRITICAL"
+  },
+  "dashboard_compact_feed": {
+    "fictional_iq_scores_present": false,
+    "discoveries_count": 1,
+    "experiments_count": 1,
+    "evidence_count": 1,
+    "validated_lessons_count": 1,
+    "pending_decisions_count": 1
+  },
+  "kill_switch_fallback": {
+    "handled_by_omega": false,
+    "fallback_to_baseline": true,
+    "reason": "OMEGA_KILL_SWITCH_ACTIVE"
+  }
+}

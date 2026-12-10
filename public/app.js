@@ -704,7 +704,7 @@ function renderOnboardingProjects(cfData) {
 
 async function refresh() {
   const cid = encodeURIComponent(state.channelId);
-  const [chData, aiData, opsData, memData, resData, rmData, cfData] = await Promise.all([
+  const [chData, aiData, opsData, memData, resData, rmData, cfData, omegaFeed] = await Promise.all([
     api(`/api/channels?channel_id=${cid}`),
     api(`/api/audience-intelligence?channel_id=${cid}`).catch(() => null),
     api(`/api/company-ops?channel_id=${cid}`).catch(() => null),
@@ -712,6 +712,7 @@ async function refresh() {
     api('/api/resources').catch(() => null),
     api('/api/resource-manager').catch(() => null),
     api('/api/channel-factory').catch(() => null),
+    api(`/api/omega-control?view=founder_feed&channel_id=${cid}`).catch(() => null),
   ]);
   state.companyOps = opsData;
   state.memoryData = memData;
@@ -723,6 +724,28 @@ async function refresh() {
   renderCompanyOpsAndMemory(opsData, memData);
   renderManagedResources(rmData);
   renderOnboardingProjects(cfData);
+  renderCompactOmegaIntel(omegaFeed);
+}
+
+function renderCompactOmegaIntel(feed) {
+  const badge = $('omegaIntelBadge');
+  const box = $('omegaFounderIntelBody');
+  if (!box) return;
+  if (!feed || !feed.ok) {
+    if (badge) badge.textContent = 'موقوف / ظل';
+    box.textContent = 'موقوف افتراضياً — يتطلب مصادقة المؤسس لعرض الاكتشافات والتجارب والأدلة الحقيقية.';
+    return;
+  }
+  if (badge) {
+    badge.textContent = feed.kill_switch_active
+      ? 'Kill Switch'
+      : (feed.omega_telegram_executive_enabled ? 'نشط (ظل)' : 'وضع الظل');
+  }
+  const counts = `اكتشافات: ${(feed.discoveries || []).length} • تجارب: ${(feed.experiments || []).length} • أدلة: ${(feed.evidence || []).length} • دروس معتمدة: ${(feed.validated_lessons || []).length} • قرارات معلّقة: ${(feed.pending_decisions || []).length}`;
+  const latestDisc = feed.discoveries?.[0]?.observation_ar ? `\n• آخر اكتشاف: ${feed.discoveries[0].observation_ar}` : '';
+  const latestExp = feed.experiments?.[0]?.question_ar ? `\n• آخر تجربة: ${feed.experiments[0].question_ar} (${feed.experiments[0].verdict || feed.experiments[0].stage})` : '';
+  const pending = feed.pending_decisions?.[0]?.label ? `\n• بانتظار موافقتك: ${feed.pending_decisions[0].label}` : '';
+  box.textContent = `${counts}${latestDisc}${latestExp}${pending}`;
 }
 
 async function withBusy(btn, label, fn) {

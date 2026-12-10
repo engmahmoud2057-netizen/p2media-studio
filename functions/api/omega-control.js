@@ -21,6 +21,7 @@ import {
   triggerOmegaEmergencyKillSwitch,
   writeOmegaAuditLog,
 } from '../_omega-foundation.js';
+import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
 
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
@@ -37,6 +38,11 @@ export async function onRequest({ request, env }) {
   if (request.method === 'GET') {
     const url = new URL(request.url);
     const channelId = String(url.searchParams.get('channel_id') || '').trim();
+    const view = String(url.searchParams.get('view') || '').trim().toLowerCase();
+    if (view === 'founder_feed') {
+      const feed = await buildCompactFounderIntelligenceFeed(env.DB, env, { channelId: channelId || 'tamanina_space' });
+      return jsonResponse(200, feed);
+    }
     const ctrl = await getOmegaControlState(env.DB);
     const flags = resolveOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active });
     const budget = await getOmegaBudgetSummary(env.DB, { channelId });
