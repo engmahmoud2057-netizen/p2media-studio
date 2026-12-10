@@ -38,6 +38,7 @@ import {
   getOmegaActivationState,
   ingestValidatedHistoricalEvidence,
   markCanaryValidated,
+  quarantineUnauthorizedOmegaTasks,
   rescheduleUnpublishedEpisodeAutonomously,
   setOmegaOperatingMode,
   triggerAutomaticProtectionFallback,
@@ -86,6 +87,15 @@ export async function onRequest({ request, env }) {
         kill_switch_active: Boolean(ctrl.kill_switch_active),
         flags: auditAllOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active }),
       });
+    }
+    if (view === 'tasks') {
+      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit') || 30)));
+      const rows = (await env.DB.prepare(
+        channelId
+          ? `SELECT id, channel_id, task_type, status, correlation_id, last_error, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`
+          : `SELECT id, channel_id, task_type, status, correlation_id, last_error, created_at, updated_at FROM omega_tasks ORDER BY created_at DESC LIMIT ?`
+      ).bind(...(channelId ? [channelId, limit] : [limit])).all().catch(() => ({ results: [] })))?.results || [];
+      return jsonResponse(200, { ok: true, count: rows.length, tasks: rows });
     }
     if (view === 'trace_detail') {
       const traceId = String(url.searchParams.get('trace_id') || '').trim();
@@ -305,6 +315,17 @@ export async function onRequest({ request, env }) {
       `DELETE FROM omega_telegram_updates WHERE update_id > 2147483647`
     ).run().catch(() => ({ meta: { changes: 0 } }));
     return jsonResponse(200, { ok: true, deleted_synthetic_updates: Number(del?.meta?.changes || 0) });
+  }
+
+  if (action === 'quarantine_unauthorized_tasks') {
+    const res = await quarantineUnauthorizedOmegaTasks(env.DB, {
+      taskIds: Array.isArray(body.task_ids) ? body.task_ids : [],
+      taskTypes: Array.isArray(body.task_types) ? body.task_types : [],
+      actor,
+      reason: String(body.reason || 'P0_UNAUTHORIZED_HARDCODED_HANDLER_TASK'),
+      correlationId,
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'p0_non_destructive_recovery') {

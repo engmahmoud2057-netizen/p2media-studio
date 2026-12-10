@@ -25,6 +25,8 @@ import {
   resolveChannelFromFounderMessage,
 } from '../_multichannel-intelligence.js';
 import {
+  classifyFounderRequestIntent,
+  detectExplicitActionProhibition,
   handleOmegaTelegramExecutiveMessage,
   isTelegramExecutiveEnabled,
 } from '../_omega-telegram-executive.js';
@@ -232,7 +234,7 @@ export async function fetchLiveGitHubStudioRuns() {
   }
 }
 
-export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, executionState = 'READ_ONLY', userText, specialist = null }) {
+export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, executionState = 'READ_ONLY', founderIntentMode = 'QUESTION', founderProhibition = false, userText, specialist = null }) {
   const isPaused = Number(ch?.auto_pilot_enabled ?? 1) === 0;
   const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
   const p1 = latestMtgObj?.today_primary_slot || {};
@@ -283,10 +285,13 @@ ${channelIsolationLock}
 - 3 لـ 6 سطور طبيعيين ومقنعين كفاية إلا لو محمود طلب تفاصيل.
 
 === قواعد الصدق والنزاهة التنفيذية والبيانات العلمية (P0 — غير قابلة للتجاوز) ===
-1. **اقرأ حالة القناة الفعلية أعلاه أولاً:** لو القناة **متوقفة (PAUSED)**، قول صراحة وبوضوح إنها متوقفة ومفيش أي رندر أو نشر شغال عليها.
-2. **نزاهة التنفيذ (Execution Integrity — EXECUTION_STATE=${executionState}):**
-   - لو ` + '`' + `EXECUTED_TOOL_PROOF` + '`' + ` = NONE (حالة READ_ONLY)، **ممنوع منعاً باتاً** تدّعي إنك عدّلت عنوان أو جدولت فيديو أو شغّلت رندر أو نفّذت مهمة! ميّز بوضوح بين «اقتراح (PROPOSED)» و«تنفيذ حقيقي (EXECUTED/VERIFIED)».
-3. **الصدق العلمي في أرقام الجمهور والـ CTR:**
+1. **اقرأ سؤال محمود الفعلي وأجب عليه مباشرة بذكاء حقيقي!**
+   - نوع نية المؤسس المصنّف: **${founderIntentMode}**${founderProhibition ? ' | ⛔ **منع صريح من المؤسس لإنشاء أي مهام أو تنفيذ أي تعديل (`PROHIBITED_READ_ONLY`)** — التزم بالمنع تماماً ولا تدّعي فتح أي مهمة أو تعديل!' : ''}.
+   - **لو سأل محمود سؤالاً عاماً أو استراتيجياً أو خيالياً أو خارج الإنتاج الإعلامي** (مثلاً تشغيل الشركة بدون Gemini، أو فكرة خارج القنوات، أو سيناريو افتراضي)، **أجب على سؤاله الفعلي بذكاء بشري حقيقي ومنطقي**، وممنوع منعاً باتاً تحويل سؤاله لقالب جاهز عن محتوى القناة أو ابتكار فورمات!
+2. **اقرأ حالة القناة الفعلية أعلاه أولاً:** لو القناة **متوقفة (PAUSED)**، قول صراحة وبوضوح إنها متوقفة ومفيش أي رندر أو نشر شغال عليها.
+3. **نزاهة التنفيذ (Execution Integrity — EXECUTION_STATE=${executionState}):**
+   - لو ` + '`' + `EXECUTED_TOOL_PROOF` + '`' + ` = NONE (حالة READ_ONLY أو PROHIBITED_READ_ONLY)، **ممنوع منعاً باتاً** تدّعي إنك عدّلت عنوان أو فتحت مهمة أو جدولت فيديو أو شغّلت رندر! ميّز بوضوح بين «اقتراح/مناقشة (${founderIntentMode})» و«تنفيذ حقيقي (EXECUTED/VERIFIED)».
+4. **الصدق العلمي في أرقام الجمهور والـ CTR:**
    - فرّق دائماً بين **Thumbnail Impression CTR** (نقرات الصور المصغرة في التصفح والبحث) وبين مقاييس **Shorts Feed** (Stayed-to-Watch / Engaged Views).
    - لو عدد الانطباعات صغير (< 1,000 انطباع)، قول صراحة إنه مؤشر رصدي أولي بعينة صغيرة وليس دليلاً سببياً — **ممنوع** استنتاج أن نوع عناوين معين يرفع الـ CTR بدون تجربة محكمة!
    - **ممنوع تماماً اختلاق أي أرقام أو توقعات أو ترندات غير موجودة أدناه.**
@@ -328,7 +333,7 @@ async function sendTelegramReply(env, chatId, text) {
   return r.json().catch(() => ({ ok: r.ok }));
 }
 
-export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null } = {}) {
+export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null, lockedEmployeeId = null, founderProhibition = null, founderIntentMode = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -340,8 +345,13 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(uid('MSG'), channelId, 'founder', userText.slice(0, 1500), '', cairo.iso).run();
 
-  // Save ONLY explicit imperative Founder standing directives (never casual questions mentioning "ذاكرة"!)
-  if (/(?:^|[\s،,])(?:احفظ\s+توجيه|تذكر\s+دايم|دايم[اً]?ا\s+خل|ممنوع\s+تمام|بلاش\s+أبداً|قاعد[ةه]\s+دائم[ةه]|سجّل\s+قاعد[ةه])/.test(userText)) {
+  const intentInfo = classifyFounderRequestIntent(userText);
+  const prohibitionInfo = detectExplicitActionProhibition(userText);
+  const isActionProhibited = Boolean(founderProhibition) || prohibitionInfo.prohibited;
+  const resolvedIntentMode = founderIntentMode || intentInfo.mode;
+
+  // Save ONLY explicit imperative Founder standing directives (NEVER when prohibited or on casual questions!)
+  if (!isActionProhibited && /(?:^|[\s،,])(?:احفظ\s+توجيه|تذكر\s+دايم|دايم[اً]?ا\s+خل|ممنوع\s+تمام|بلاش\s+أبداً|قاعد[ةه]\s+دائم[ةه]|سجّل\s+قاعد[ةه])/.test(userText)) {
     await recordAgentMemory(db, {
       channelId,
       agentId: 'FOUNDER',
@@ -358,7 +368,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const lower = userText.toLowerCase();
   let executedAction = '';
   let actionSummary = '';
-  let executionState = 'READ_ONLY';
+  let executionState = isActionProhibited ? 'PROHIBITED_READ_ONLY' : 'READ_ONLY';
 
   // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
   // Handles Egyptian typos ("شغالين غليها", "موقوفه موقتا", "هل قناه انتوا شغالين عليها") without generic stats fallback!
@@ -369,7 +379,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     executionState = 'VERIFIED';
     actionSummary = op.direct_answer_ar;
     isDeterministicFactualAnswer = true;
-  } else if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
+  } else if (!isActionProhibited && /تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
     const todayMtg = await db.prepare(
       'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1'
     ).bind(channelId, cairo.date).first().catch(() => null);
@@ -402,11 +412,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const p1 = mtg.decision?.today_primary_slot || {};
     const p2 = mtg.decision?.today_secondary_slot || {};
     actionSummary = `تم تجهيز وإرسال التقرير اليومي التنفيذي والتعلم الذاتي (${mtg.id}) شاملاً أرقام القناة الحية، توصيات سلمى (AGT-03)، ترندات مصر المستغلة، وخطة النشر المجدولة (${p1.recommended_publish_time_cairo || '18:30'} و${p2.recommended_publish_time_cairo || '21:30'} القاهرة).`;
-  } else if (/^\/plan\b|^\/meeting\b|(?:اعمل|اعقد|ابدأ|ابدا|شغل|شغّل)\s*(?:ال)?اجتماع/i.test(lower)) {
+  } else if (!isActionProhibited && /^\/plan\b|^\/meeting\b|(?:اعمل|اعقد|ابدأ|ابدا|شغل|شغّل)\s*(?:ال)?اجتماع/i.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
     actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
-  } else if (/اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن|كاميرا ليلية|كاميرا مراقبة|cctv|توجيه/.test(lower)) {
+  } else if (!isActionProhibited && /اعمل حلقة|جهز حلقة|اكتب حلقة|فيديو جديد|شورت جديد|حلقة عن|كاميرا ليلية|كاميرا مراقبة|cctv/.test(lower)) {
     const dialect = /خليجي|بساس|السعود/.test(lower) ? 'gulf' : /مصري/.test(lower) ? 'egyptian' : '';
     const format = /طويل|بودكاست/.test(lower) ? 'long' : 'short';
     const isNightCam = /كاميرا|ليل|فجر|cctv|مراقبة/.test(lower);
@@ -474,7 +484,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = `comedy_audit:${latestEp.id}:${res.comedyReport.comedy_score}`;
       actionSummary = `مازن (AGT-12 مخرج الكوميديا) قيّم حلقة "${latestEp.title_ar}" بـ ${res.comedyReport.comedy_score}/100 (${res.comedyReport.verdict}): ${res.comedyReport.punchline_note_ar}`;
     }
-  } else if (/^\/render\b|رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
+  } else if (!isActionProhibited && /^\/render\b|رندر|انتج فيديو|شغل الاستوديو|طلع فيديو/.test(lower)) {
     const ghToken = env?.GITHUB_DISPATCH_TOKEN;
     if (ghToken) {
       const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'main').trim();
@@ -493,7 +503,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = `episode_queued_for_studio:${ep.id}`;
       actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
     }
-  } else if (/(?:حسن|حسّن|انقذ|إنقاذ|عدل|عدّل)\s*(?:ال)?عناوين|run_ctr_sweep/i.test(lower)) {
+  } else if (!isActionProhibited && /(?:حسن|حسّن|انقذ|إنقاذ|عدل|عدّل)\s*(?:ال)?عناوين|run_ctr_sweep/i.test(lower)) {
     // Explicit mutation verb ONLY! Asking about CTR is strictly READ_ONLY and never modifies episode titles.
     if (isChannelPaused) {
       executedAction = 'ctr_sweep_blocked_paused';
@@ -529,7 +539,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   const prevAgentRow = (history.results || []).find((m) => m.sender_role === 'agent_gm' && /^AGT-\d{2}/.test(String(m.action_taken || '')));
   const recentEmployeeId = prevAgentRow ? String(prevAgentRow.action_taken).slice(0, 6) : null;
-  const specialist = routeQuestionToResponsibleEmployee(userText, { recentEmployeeId });
+  const specialist = lockedEmployeeId ? buildCanonicalSpecialist(lockedEmployeeId) : routeQuestionToResponsibleEmployee(userText, { recentEmployeeId });
 
   let reply = actionSummary
     ? `أهلاً يا محمود، معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}» (${isChannelPaused ? 'متوقفة حالياً' : 'نشطة'}):\n${actionSummary}`
@@ -609,6 +619,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction,
       actionSummary,
       executionState,
+      founderIntentMode: resolvedIntentMode,
+      founderProhibition: isActionProhibited,
       userText,
       specialist,
     }) + omegaLiveContextAr;
@@ -617,7 +629,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       // Post-LLM Hard Anti-Contamination & Paused-Channel Truthfulness Guard!
       const contam = detectCrossChannelContamination(channelId, g.text);
       const falseActivePausedClaim = isChannelPaused && /(?:القناة\s*شغال|مفيش\s*أي\s*إيقاف|طالعين\s*بـ\s*2\s*Shorts|الرفع\s*والجدولة\s*ماشيين|شغالين\s*عليها\s*ومفيش)/i.test(g.text);
-      const falseMutationClaim = executionState === 'READ_ONLY' && /(?:العنوان\s*اللي\s*عدلت[هو]|غيّرت\s*العنوان|عدّلت\s*العنوان|تم\s*تعديل\s*العنوان|رفعت\s*الفيديو|جدولت\s*الحلقة\s*الآن)/i.test(g.text);
+      const falseMutationClaim = (executionState === 'READ_ONLY' || executionState === 'PROHIBITED_READ_ONLY') && /(?:العنوان\s*اللي\s*عدلت[هو]|غيّرت\s*العنوان|عدّلت\s*العنوان|تم\s*تعديل\s*العنوان|رفعت\s*الفيديو|جدولت\s*الحلقة\s*الآن|سجّلت\s*مقترح|فتحت\s*مهمة\s*برقم|OMG-TSK-)/i.test(g.text);
       if (contam.contaminated || falseActivePausedClaim || falseMutationClaim) {
         postGuardTriggered = contam.contaminated ? contam.reason : (falseActivePausedClaim ? 'PAUSED_CHANNEL_FALSE_ACTIVE_BLOCKED' : 'FALSE_EXECUTION_CLAIM_BLOCKED');
         llmModelUsed = g.model || 'gemini-3.6-flash';
@@ -639,12 +651,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     omegaTraceRes = await recordIntelligenceExecutionTrace(db, {
       employeeId: specialist.id,
       activatedIntelligenceModules: activeMods,
-      actualModelAndProvider: { model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_fallback'), provider: llmModelUsed ? 'gemini' : 'deterministic' },
+      actualModelAndProvider: { model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_no_llm'), provider: llmModelUsed ? 'google_gemini' : 'deterministic', llm_invoked: Boolean(llmModelUsed) },
       retrievedKnowledgeIds: retrievedKnwIds,
       appliedSkillIds,
       evidenceReferences: [...retrievedKnwIds, ...appliedSkillIds],
       originalDecision: { route: 'legacy_telegram', channel_id: channelId, channel_status: isChannelPaused ? 'PAUSED' : 'ACTIVE' },
-      finalDecision: { employee: specialist.id, employee_name_ar: specialist.name_ar, channel_id: channelId, execution_state: executionState, guard_triggered: postGuardTriggered, deterministic_tool: isDeterministicFactualAnswer, replied: true, model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic') },
+      finalDecision: { employee: specialist.id, employee_name_ar: specialist.name_ar, channel_id: channelId, intent_mode: resolvedIntentMode, prohibition_enforced: isActionProhibited, execution_state: executionState, guard_triggered: postGuardTriggered, deterministic_tool: isDeterministicFactualAnswer, llm_invoked: Boolean(llmModelUsed), replied: true, model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_no_llm') },
       intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed) || isDeterministicFactualAnswer,
       decisionActuallyExecuted: executionState !== 'FAILED',
       resourceConsumption: { llm_calls: llmModelUsed ? 1 : 0, spend_usd: 0 },
@@ -657,7 +669,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       operatingMode: liveActState.operating_mode,
       traceId: omegaTraceRes?.execution_id || null,
       provenanceClass: omegaTraceRes?.provenance_class || 'NOT_EXECUTED',
-      modelUsed: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic'),
+      modelUsed: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_no_llm'),
       employeeId: specialist.id,
       employeeNameAr: specialist.name_ar,
       channelId,
@@ -705,6 +717,7 @@ export async function onRequestPost({ request, env }) {
     const channelId = await resolveChannelFromFounderMessage(env?.DB, text);
     // OMEGA Phase 6: fail-closed upgrade for natural executive intelligence on existing @P2mediabot.
     // Disabled by default (OMEGA_ENABLED=false); slash commands & production controls always keep baseline path.
+    let llmRouteHints = {};
     if (env?.DB && !/^\s*\//.test(text)) {
       const omegaGate = await isTelegramExecutiveEnabled(env.DB, env).catch(() => ({ enabled: false }));
       const actState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
@@ -722,22 +735,34 @@ export async function onRequestPost({ request, env }) {
           webhookSecretHeader: request.headers.get('x-telegram-bot-api-secret-token') || '',
           defaultChannelId: channelId,
           forwardedMetadata: body.message?.forward_origin || body.message?.forward_from || null,
+          liveLlmAvailable: Boolean(env?.GEMINI_API_KEY),
         });
-        const isPureCasualDirect = execRes.intent_type === 'direct' && !execRes.ambiguous && !execRes.security_blocked && !execRes.tracked_task;
-        if (execRes.handled && !execRes.fallback_to_baseline && !(isPureCasualDirect && env?.GEMINI_API_KEY)) {
+        if (execRes.requires_llm_reasoning || execRes.fallback_to_baseline) {
+          llmRouteHints = {
+            lockedEmployeeId: execRes.employee_id || null,
+            founderProhibition: Boolean(execRes.prohibition_detected),
+            founderIntentMode: execRes.intent_mode || null,
+          };
+        } else if (execRes.handled) {
           let finalExecReply = execRes.reply_ar || '';
           if (finalExecReply && liveExecutiveActive) {
+            const intentStr = String(execRes.intent_type || 'executive');
+            const actualExecMods = [
+              'omega_foundation',
+              ...(intentStr.startsWith('synapse:') ? ['synapse'] : []),
+              ...(intentStr.startsWith('fractal:') ? ['fractal'] : []),
+            ];
             const execTrace = await recordIntelligenceExecutionTrace(env.DB, {
               employeeId: execRes.employee_id || 'AGT-01',
-              activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
-              actualModelAndProvider: { model: 'omega_executive_deterministic', provider: 'deterministic' },
+              activatedIntelligenceModules: actualExecMods,
+              actualModelAndProvider: { model: 'deterministic_no_llm', provider: 'deterministic', llm_invoked: false },
               evidenceReferences: Array.isArray(execRes.evidence_ids) ? execRes.evidence_ids : [],
               originalDecision: { route: 'legacy_telegram' },
-              finalDecision: { intent: execRes.intent_type || 'executive' },
+              finalDecision: { intent: intentStr, llm_invoked: false, tracked_task_id: execRes.tracked_task?.task_id || null },
               intelligenceChangedDecision: true,
               decisionActuallyExecuted: true,
               resourceConsumption: { llm_calls: 0, spend_usd: 0 },
-              observedOutcome: 'TELEGRAM_REPLIED',
+              observedOutcome: 'TELEGRAM_REPLIED_DETERMINISTIC',
               activeProductionMode: actState.operating_mode,
               channelId,
             }).catch(() => null);
@@ -747,16 +772,16 @@ export async function onRequestPost({ request, env }) {
             const sig = buildVerifiedRuntimeIntelligenceSignature({
               operatingMode: actState.operating_mode,
               traceId: execTrace?.execution_id || null,
-              provenanceClass: execTrace?.provenance_class || 'LIVE_OMEGA',
-              modelUsed: 'omega_executive',
+              provenanceClass: execTrace?.provenance_class || 'PARTIAL_OMEGA',
+              modelUsed: 'deterministic_no_llm',
               employeeId: execCanon.id,
               employeeNameAr: execCanon.name_ar,
               channelId,
               channelStatus: execChStatus,
-              executionState: execRes.tracked_task ? 'AUTHORIZED' : 'READ_ONLY',
-              modules: ['omega_foundation', 'synapse', 'fractal'],
+              executionState: execRes.tracked_task?.task_id ? 'AUTHORIZED' : 'READ_ONLY',
+              modules: actualExecMods,
             });
-            if (!finalExecReply.includes('🧬 [OMEGA')) finalExecReply = `${finalExecReply}\n\n${sig}`;
+            finalExecReply = `${finalExecReply.replace(/\n*🧬\s*\[OMEGA[^\]]*\]/gi, '').trim()}\n\n${sig}`;
             await sendTelegramReply(env, chatId, finalExecReply).catch(() => {});
             return jsonResponse(execRes.status_code || 200, { ok: execRes.ok !== false, omega_executive: true, ...execRes, reply_ar: finalExecReply, trace_id: execTrace?.execution_id || null });
           }
@@ -767,7 +792,7 @@ export async function onRequestPost({ request, env }) {
         }
       }
     }
-    const res = await handleHumanDirectorMessage(env, { channelId, userText: text, telegramChatId: chatId });
+    const res = await handleHumanDirectorMessage(env, { channelId, userText: text, telegramChatId: chatId, ...llmRouteHints });
     return jsonResponse(200, { ok: true, ...res });
   }
 

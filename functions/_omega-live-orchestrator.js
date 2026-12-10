@@ -1178,6 +1178,8 @@ export function classifyExecutionProvenance({
   expectedCoreModules = ['omega_foundation', 'synapse', 'fractal'],
   decisionActuallyExecuted = false,
   fallbackReason = null,
+  actualProvider = null,
+  llmCalls = null,
 } = {}) {
   const mode = String(activeProductionMode || 'LEGACY').toUpperCase();
   const mods = Array.isArray(activatedModules) ? activatedModules.filter(Boolean) : [];
@@ -1185,6 +1187,10 @@ export function classifyExecutionProvenance({
   if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
   if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
+  // Requirement 6: Deterministic non-LLM execution MUST NEVER masquerade as full LIVE_OMEGA LLM intelligence!
+  if (String(actualProvider || '').toLowerCase() === 'deterministic' && Number(llmCalls || 0) === 0) {
+    return PROVENANCE_CLASSES.PARTIAL_OMEGA;
+  }
   const modSet = new Set(mods);
   const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
   if (coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
@@ -1229,6 +1235,8 @@ export async function recordIntelligenceExecutionTrace(db, {
     activatedModules: activatedIntelligenceModules,
     decisionActuallyExecuted,
     fallbackReason,
+    actualProvider: actualModelAndProvider?.provider || null,
+    llmCalls: resourceConsumption?.llm_calls ?? null,
   });
 
   const now = nowIso();
@@ -1725,8 +1733,8 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
-    actualModelAndProvider: { model: 'event_driven_orchestrator', provider: 'deterministic' },
+    activatedIntelligenceModules: ['omega_foundation'],
+    actualModelAndProvider: { model: 'event_driven_orchestrator_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { trigger: 'rigid_schedule_wait' },
     finalDecision: { trigger: 'event_driven_production', opportunity_title_ar: opportunityTitleAr },
@@ -2007,8 +2015,8 @@ export async function authorizeAutonomousPublishExecution(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
-    actualModelAndProvider: { model: 'autonomous_publish_policy_engine', provider: 'deterministic' },
+    activatedIntelligenceModules: ['omega_foundation'],
+    actualModelAndProvider: { model: 'autonomous_publish_policy_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { approval: 'per_video_founder_wait' },
     finalDecision: { approval: 'policy_bounded_autonomous_publish', episode_id: episodeId, youtube_channel_id: targetYt },
@@ -2414,6 +2422,57 @@ export async function executeP0NonDestructiveRecovery(db, env, {
     quarantined_knowledge: quarantinedKnowledge,
     sanitized_salma_findings_count: sanitizedSalmaCount,
     refreshed_historical_knowledge: reingest,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * Auditable, non-destructive cancellation/quarantine of unauthorized `omega_tasks`
+ * (e.g. tasks created by hardcoded keyword shortcuts or in violation of Founder prohibitions).
+ */
+export async function quarantineUnauthorizedOmegaTasks(db, {
+  taskIds = [],
+  taskTypes = [],
+  actor = 'founder_p0_containment',
+  reason = 'P0_UNAUTHORIZED_HARDCODED_HANDLER_TASK',
+  correlationId = '',
+} = {}) {
+  await ensureLiveActivationTables(db);
+  const now = nowIso();
+  const corr = correlationId || createCorrelationId('OMG-TSK-QRN');
+  const allTasks = (await db.prepare(
+    `SELECT id, channel_id, task_type, status, correlation_id, created_at, updated_at FROM omega_tasks ORDER BY created_at DESC LIMIT 100`
+  ).all().catch(() => ({ results: [] })))?.results || [];
+
+  const idSet = new Set((Array.isArray(taskIds) ? taskIds : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const typeSet = new Set((Array.isArray(taskTypes) ? taskTypes : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const cancelled = [];
+
+  for (const t of allTasks) {
+    const match = idSet.has(t.id) || typeSet.has(t.task_type);
+    if (!match || t.status === 'CANCELLED_UNAUTHORIZED_P0') continue;
+    await writeOmegaAuditLog(db, {
+      actor,
+      action: 'P0_UNAUTHORIZED_TASK_CANCELLED',
+      channelId: t.channel_id || 'ALL',
+      correlationId: corr,
+      outcome: 'CANCELLED_UNAUTHORIZED_P0',
+      detail: { task_id: t.id, task_type: t.task_type, previous_status: t.status, reason },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE omega_tasks SET status = 'CANCELLED_UNAUTHORIZED_P0', last_error = ?, updated_at = ? WHERE id = ?`
+    ).bind(String(reason).slice(0, 240), now, t.id).run();
+    cancelled.push({ id: t.id, channel_id: t.channel_id, task_type: t.task_type, previous_status: t.status, new_status: 'CANCELLED_UNAUTHORIZED_P0' });
+  }
+
+  return {
+    ok: true,
+    non_destructive: true,
+    original_rows_preserved: true,
+    total_scanned: allTasks.length,
+    cancelled_count: cancelled.length,
+    cancelled_tasks: cancelled,
+    remaining_tasks: allTasks.filter((t) => !cancelled.some((c) => c.id === t.id)).slice(0, 25),
     correlation_id: corr,
   };
 }
