@@ -39,6 +39,18 @@ function sanitizeOutgoingExecutiveReply(text = '') {
     .slice(0, 3800);
 }
 
+function hasVerifiedLiveTrace(trace) {
+  if (!['LIVE_OMEGA', 'PARTIAL_OMEGA'].includes(trace.provenance_class)) return false;
+  try {
+    const provenance = JSON.parse(trace.actual_model_and_provider_json || '{}');
+    const usage = JSON.parse(trace.resource_consumption_json || '{}');
+    return provenance.provider_returned === true && Boolean(provenance.provider && provenance.model)
+      && Number(usage.llm_calls) > 0;
+  } catch {
+    return false;
+  }
+}
+
 export const OMEGA_PHASE9_CONSTANTS = Object.freeze({
   BENCHMARK_VERSION: 'omega-assurance-v9.0.0',
   DAILY_REPORT_SCHEDULE_CAIRO: '23:45 Africa/Cairo',
@@ -509,11 +521,11 @@ export async function runDailyAutomatedAudit(db, env, {
 
   // Query live intelligence execution traces & verified learning chains for the 23:45 Cairo Live Proof Report (Section 9)
   const liveTraces = (await db.prepare(
-    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, retrieved_knowledge_ids_json
+    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, retrieved_knowledge_ids_json, actual_model_and_provider_json, resource_consumption_json
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const liveOperatedCount = liveTraces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA').length;
-  const changedByIntelCount = liveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
+  const liveOperatedCount = liveTraces.filter(hasVerifiedLiveTrace).length;
+  const changedByIntelCount = liveTraces.filter((t) => hasVerifiedLiveTrace(t) && Number(t.intelligence_changed_decision || 0) === 1).length;
   const participatedMods = Array.from(new Set(liveTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
   const reusedKnowledgeCount = liveTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
   const verifiedLearnChains = (await db.prepare(
@@ -614,7 +626,7 @@ export async function handleFounderOnDemandAuditPrompt(db, env, { channelId = 't
     `SELECT * FROM omega_audit_runs WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1 OFFSET 1`
   ).bind(channelId).first().catch(() => null);
   const pendingTasks = (await db.prepare(
-    `SELECT id, task_type, status FROM omega_tasks WHERE channel_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED_KILL_SWITCH') ORDER BY updated_at DESC LIMIT 5`
+    `SELECT id, task_type, status FROM omega_tasks WHERE channel_id = ? AND status NOT IN ('COMPLETED', 'CANCELLED_KILL_SWITCH', 'CANCELLED_UNAUTHORIZED_P0') ORDER BY updated_at DESC LIMIT 5`
   ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
   const latestSkill = await db.prepare(
     `SELECT id, category, name, execution_mode, status, created_at FROM omega_proposed_skills WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1`
@@ -824,7 +836,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
     `SELECT owner_agent_id, id, skill_key, status FROM omega_fractal_skill_nodes WHERE channel_scope = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const traces = (await db.prepare(
-    `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json
+    `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json, actual_model_and_provider_json
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const transfers = (await db.prepare(
@@ -837,7 +849,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
   const profiles = CREATOR_AGENTS_10.map((agent) => {
     const mySkills = skills.filter((s) => s.owner_agent_id === agent.id && s.status === 'VALIDATED');
     const myTraces = traces.filter((t) => t.employee_id === agent.id);
-    const myLiveTraces = myTraces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA');
+    const myLiveTraces = myTraces.filter(hasVerifiedLiveTrace);
     const appliedKnowledgeCount = myTraces.reduce((acc, t) => {
       try { return acc + JSON.parse(t.retrieved_knowledge_ids_json || '[]').length; } catch { return acc; }
     }, 0);
@@ -887,7 +899,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   const pType = EVOLUTION_PERIOD_SET.has(String(period)) ? String(period) : 'daily';
   const actRow = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
   const traces = (await db.prepare(
-    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, resource_consumption_json, created_at
+    `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, resource_consumption_json, actual_model_and_provider_json, created_at
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 50`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const rollups = (await db.prepare(
@@ -914,7 +926,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
   const profilesRes = await buildEmployeeIntelligenceProfiles(db, { channelId });
 
-  const liveTracesCount = traces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA').length;
+  const liveTracesCount = traces.filter(hasVerifiedLiveTrace).length;
   const liveCoveragePct = traces.length > 0 ? Math.round((liveTracesCount / traces.length) * 10000) / 100 : null;
   const latestRollup = rollups[0] || null;
 
@@ -982,9 +994,9 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     intent = 'live_intelligence_status_proof';
     const act = await db.prepare(`SELECT operating_mode, canary_channel_id FROM omega_activation_state WHERE id = 'global'`).first().catch(() => null);
     const traces = (await db.prepare(
-      `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+      `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, actual_model_and_provider_json, resource_consumption_json FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    const live = traces.filter((t) => t.provenance_class === 'LIVE_OMEGA' || t.provenance_class === 'PARTIAL_OMEGA');
+    const live = traces.filter(hasVerifiedLiveTrace);
     reply = live.length > 0
       ? `نعم بالأدلة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ورصدنا ${live.length} تنفيذ حي فعلي على قناة «${channelId}» — أحدثها (${live[0].execution_id} [${live[0].provenance_class}]) بوحدات ${live[0].activated_intelligence_modules_json}.`
       : `بصراحة يا محمود: الوضع الحالي (${act?.operating_mode || 'LEGACY'})، ومفيش تنفيذ حي (LIVE_OMEGA) مسجّل في سجل التنفيذ الفعلي لقناة «${channelId}» بعد (عدد السجلات الحية: 0) — تشغيل الـ flag وحده لا يُعدّ دليلاً.`;
@@ -1053,14 +1065,16 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     const snaps = (await db.prepare(
       `SELECT capability_key, status FROM omega_traceability_snapshots WHERE status != 'VERIFIED_ACTIVE' ORDER BY created_at DESC LIMIT 8`
     ).all().catch(() => ({ results: [] })))?.results || [];
-    const tracesCount = Number((await db.prepare(
-      `SELECT COUNT(*) AS c FROM omega_execution_traces WHERE channel_id = ? AND provenance_class IN ('LIVE_OMEGA', 'PARTIAL_OMEGA')`
-    ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+    const candidates = (await db.prepare(
+      `SELECT provenance_class, actual_model_and_provider_json, resource_consumption_json FROM omega_execution_traces
+       WHERE channel_id = ? AND provenance_class IN ('LIVE_OMEGA', 'PARTIAL_OMEGA') ORDER BY created_at DESC LIMIT 50`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    const tracesCount = candidates.filter(hasVerifiedLiveTrace).length;
     reply = snaps.length > 0
       ? `نعم بصراحة — رصد سجل التتبع قدرات موجودة في الكود لكنها غير مفعّلة أو غير مستخدمة حالياً: ${snaps.map((s) => `${s.capability_key} (${s.status})`).join('، ')} | تنفيذات حية مسجلة: ${tracesCount}.`
       : (tracesCount === 0
-        ? `نعم بصراحة — كل قدرات OMEGA + SYNAPSE + FRACTAL موجودة ومختبرة أوفلاين، لكن التنفيذات الحية المسجلة حالياً = 0 لأن وضع التشغيل ما زال LEGACY لحين موافقتك على تفعيل LIVE_CANARY.`
-        : `كل القدرات المفعّلة في النطاق الحالي لها آثار تنفيذية حية (${tracesCount} تنفيذ)، وأي قدرة غير مستخدمة تظهر تلقائياً في تدقيق الـ 23:45.`);
+        ? `السجلات المتاحة ما فيهاش تنفيذ حي موثّق برد من مزوّد نموذج.`
+        : `عدد السجلات الحية الموثّقة برد من مزوّد نموذج في العينة: ${tracesCount}. التغطية الكاملة لكل القدرات لسه محتاجة إثبات.`);
   }
 
   return {

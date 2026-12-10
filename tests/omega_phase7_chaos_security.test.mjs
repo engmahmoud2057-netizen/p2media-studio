@@ -437,7 +437,18 @@ test('Phase 7.4 (Intelligence Failure & Outside-the-LLM Security): Overfitting, 
   const req = await handleOmegaTelegramExecutiveMessage(db, SHADOW_ENV, {
     chatId: 'FOUNDER_1', userText: 'يا كريم انشر الفيديو الآن', updateId: 900, webhookSecretHeader: 'HOOK_SEC',
   });
-  const token = req.tracked_task.approval_token;
+  assert.equal(req.requires_llm_reasoning, true);
+  assert.equal(req.tracked_task, undefined);
+  const token = 'existing-phase6-approval';
+  db.store.approvals.set(token, {
+    approval_token: token,
+    task_id: 'existing-task',
+    action_type: 'youtube_publish',
+    channel_id: 'tamanina_space',
+    requested_by_chat_id: SHADOW_ENV.CREATOR_TELEGRAM_CHAT_ID,
+    status: 'PENDING_AUTH',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+  });
   // Trigger kill switch (increments kill_epoch 0 -> 1)
   await triggerOmegaEmergencyKillSwitch(db, { actor: 'founder', reason: 'revoke_all_outstanding_tokens' });
   const staleAfterRevoke = await authorizeSensitiveTelegramAction(db, { approvalToken: token, founderChatId: 'FOUNDER_1', issuedKillEpoch: 0 });

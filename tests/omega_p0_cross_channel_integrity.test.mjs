@@ -652,7 +652,7 @@ test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer dir
   assert.match(r1.reply_ar, /متوقفة مؤقتاً الآن \(PAUSED/);
   assert.match(r1.reply_ar, /auto_pilot_enabled=0/);
   assert.match(r1.reply_ar, /طابور الإنتاج التلقائي مجمّد بالكامل/);
-  assert.match(r1.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+  assert.doesNotMatch(r1.reply_ar, /مساحة طمأنينة/);
   assert.match(r1.reply_ar, /deterministic_tool/);
   assert.match(r1.reply_ar, /VERIFIED/);
   // NEVER returns unrelated subscriber/view counts!
@@ -667,7 +667,7 @@ test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer dir
   const r2 = await handleHumanDirectorMessage({ DB: db, P2MEDIA_FF_OMEGA_ENABLED: 'true' }, { channelId: ch2, userText: q2 });
   assert.match(r2.reply_ar, /عائلة زوزو/);
   assert.match(r2.reply_ar, /متوقفة مؤقتاً/);
-  assert.match(r2.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+  assert.doesNotMatch(r2.reply_ar, /مساحة طمأنينة/);
 });
 
 test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscriber/view statistics', async () => {
@@ -680,32 +680,37 @@ test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscr
       { channelId: 'tamanina_space', userText: 'يا نور إيه رأيك في زاوية سرد مختلفة الأسبوع الجاي؟' }
     );
     assert.equal(res.specialist_id, 'AGT-04');
-    assert.match(res.reply_ar, /تعذّر الاتصال بمحرك الذكاء التوليدي مؤقتاً/);
-    assert.match(res.reply_ar, /FAILED/);
+    assert.match(res.reply_ar, /مفيش استدعاء لنموذج/);
+    assert.match(res.reply_ar, /READ_ONLY/);
     assert.doesNotMatch(res.reply_ar, /11743 مشاهدة آخر 28 يوم/);
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test('P0-SEC-11: Server strips LLM-forged runtime signatures and always appends authentic server trace & mode', async () => {
+test('P0-SEC-11: Server strips a forged signature returned by the actual provider adapter', async () => {
   const db = createP0AuditMockDb();
-  const origFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    candidates: [{ content: { parts: [{ text: 'فكرة هادية ومميزة لبكرة.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }] } }],
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
-  try {
-    const res = await handleHumanDirectorMessage(
-      { DB: db, GEMINI_API_KEY: 'test_key_forge', P2MEDIA_FF_OMEGA_ENABLED: 'true' },
-      { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
-    );
-    assert.equal(res.specialist_id, 'AGT-04');
-    assert.doesNotMatch(res.reply_ar, /OMG-TRC-FAKE999/);
-    assert.doesNotMatch(res.reply_ar, /LIVE_ADAPTIVE/);
-    assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
-    assert.match(res.reply_ar, /AGT-04:نور/);
-    assert.match(res.reply_ar, /READ_ONLY/);
-  } finally {
-    globalThis.fetch = origFetch;
-  }
+  let calls = 0;
+  const AI = {
+    async run() {
+      calls += 1;
+      return {
+        id: 'fixture-real-adapter-response',
+        response: JSON.stringify({ intent: 'PROPOSE',
+          answer: 'ابدئي بسؤال قصير.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }),
+      };
+    },
+  };
+  const res = await handleHumanDirectorMessage(
+    { DB: db, AI, P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+    { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
+  );
+  assert.equal(calls, 1);
+  assert.equal(res.specialist_id, 'AGT-04');
+  assert.equal(res.intent_mode, 'PROPOSE');
+  assert.match(res.reply_ar, /ابدئي بسؤال قصير/);
+  assert.doesNotMatch(res.reply_ar, /OMG-TRC-FAKE999|LIVE_ADAPTIVE/);
+  assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
+  assert.match(res.reply_ar, /AGT-04:نور/);
+  assert.match(res.reply_ar, /READ_ONLY/);
 });

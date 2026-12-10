@@ -1178,6 +1178,7 @@ export function classifyExecutionProvenance({
   expectedCoreModules = ['omega_foundation', 'synapse', 'fractal'],
   decisionActuallyExecuted = false,
   fallbackReason = null,
+  verifiedModelResponse = false,
 } = {}) {
   const mode = String(activeProductionMode || 'LEGACY').toUpperCase();
   const mods = Array.isArray(activatedModules) ? activatedModules.filter(Boolean) : [];
@@ -1187,7 +1188,7 @@ export function classifyExecutionProvenance({
   if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
   const modSet = new Set(mods);
   const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
-  if (coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
+  if (verifiedModelResponse && coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
   return PROVENANCE_CLASSES.PARTIAL_OMEGA;
 }
 
@@ -1229,6 +1230,9 @@ export async function recordIntelligenceExecutionTrace(db, {
     activatedModules: activatedIntelligenceModules,
     decisionActuallyExecuted,
     fallbackReason,
+    verifiedModelResponse: actualModelAndProvider?.provider_returned === true
+      && Boolean(actualModelAndProvider?.provider && actualModelAndProvider?.model)
+      && Number(resourceConsumption?.llm_calls) > 0,
   });
 
   const now = nowIso();
@@ -1725,7 +1729,7 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
+    activatedIntelligenceModules: ['omega_foundation'],
     actualModelAndProvider: { model: 'event_driven_orchestrator', provider: 'deterministic' },
     evidenceReferences: evidenceIds,
     originalDecision: { trigger: 'rigid_schedule_wait' },
@@ -2007,7 +2011,7 @@ export async function authorizeAutonomousPublishExecution(db, env, {
 
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
-    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
+    activatedIntelligenceModules: ['omega_foundation'],
     actualModelAndProvider: { model: 'autonomous_publish_policy_engine', provider: 'deterministic' },
     evidenceReferences: evidenceIds,
     originalDecision: { approval: 'per_video_founder_wait' },
