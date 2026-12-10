@@ -513,6 +513,7 @@ test('OMEGA Phase 2 Gate #4: Disagreement -> NO_DECISION, Circular Delegation, S
     env: testEnv, idempotencyKey: 'dissent-case-1', channelScope: 'tamanina_space',
     senderAgentId: 'AGT-02', recipientAgentIds: ['AGT-04', 'AGT-07'],
     evidenceIds: ['OMG-EVD-99'], objectiveAr: 'اختبار زاوية ترند مثير للجدل', roundsRequested: 2,
+    independentProposerFn: async ({ agentId }) => ({ agent_id: agentId, stance: 'SUPPORT', proposal_ar: 'مقترح من بيانات الاختبار' }),
     critiqueFn: async ({ agentId }) => (
       agentId === 'AGT-07'
         ? { agent_id: agentId, stance: 'BLOCK', critique_ar: 'اعتراض شرعي: الموضوع فيه شبهة خلافية ولا يناسب مساحة طمأنينة.', blocking_objection: true }

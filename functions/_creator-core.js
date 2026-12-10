@@ -866,7 +866,7 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '' } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null } = {}) {
   const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
   if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) return null;
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
@@ -877,7 +877,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
       : (Array.isArray(preferredModels) && preferredModels.length
           ? preferredModels
           : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
-  const modelList = (!strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
+  const modelList = (!geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
     : baseModelList;
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
@@ -885,9 +885,10 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     const isLastModel = mIdx === modelList.length - 1;
     const isGemini4 = model.startsWith('gemini-4');
     // Keep 1 fail-fast attempt on Hydrogen unless strictHydrogen=true so we NEVER waste the 20 RPD Free-Tier quota!
-    const maxAttempts = (strictHydrogen && model === 'gemini-4-hydrogen') ? 2 : 1;
+    const maxAttempts = (!geminiOnly && strictHydrogen && model === 'gemini-4-hydrogen') ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
+        onAttempt?.(model);
         if (isGemini4) {
           // Official Gemini 4 (Hydrogen / Neon / Carbon) Interactions API (POST /v1beta/interactions)
           const effLevel = fastInteractive
@@ -940,7 +941,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             }
           }
           const text = stepTexts.join('\n').trim();
-          if (text) return { text, model, neon_used: model === 'gemini-4-neon', gemini4_used: true, hydrogen_used: model === 'gemini-4-hydrogen' };
+          if (text) return { text, model, provider_response: {
+            model: data.modelVersion || (typeof data.model === 'string' ? data.model : null),
+            response_id: data.responseId || data.id || resp.headers.get('x-request-id'),
+            usage: data.usageMetadata || data.usage || null,
+          }, neon_used: model === 'gemini-4-neon', gemini4_used: true, hydrogen_used: model === 'gemini-4-hydrogen' };
           break;
         }
 
@@ -969,7 +974,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const data = await resp.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
-        if (text) return { text, model, neon_used: false, gemini4_used: false, hydrogen_used: false };
+        if (text) return { text, model, provider_response: {
+          model: data.modelVersion || null,
+          response_id: data.responseId || resp.headers.get('x-request-id'),
+          usage: data.usageMetadata || null,
+        }, neon_used: false, gemini4_used: false, hydrogen_used: false };
         break;
       } catch {
         break;
@@ -977,7 +986,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     }
   }
 
-  // Zero-Cost Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
+  if (geminiOnly) return null;
+
+  // Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
   // 1) Groq Free Tier (1,000 RPD free, no card required — llama-3.3-70b-versatile first, then openai/gpt-oss-120b)
   const groqKey = env?.GROQ_API_KEY;
   if (groqKey && !strictHydrogen && !strictNeon && !forbidGroq) {
