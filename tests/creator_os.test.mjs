@@ -814,3 +814,17 @@ test('Telegram Specialist Routing: routes founder questions to exact responsible
   assert.equal(routeQuestionToResponsibleEmployee('إمتى ميعاد النشر على يوتيوب؟').name_ar, 'جنى');
   assert.equal(routeQuestionToResponsibleEmployee('إزيك يا طارق عامل إيه النهارده؟').name_ar, 'طارق');
 });
+
+test('Meeting YouTube Sync Guard: compares Africa/Cairo updated_at on Cairo clock (never falsely tagging Cairo time as UTC Z)', async () => {
+  const { isChannelRecentlySynced } = await import('../functions/api/meeting.js');
+  // 09:05:50 Cairo vs 10:19:33 Cairo = 73.7 minutes elapsed (> 30m) -> MUST NOT skip live YouTube sync!
+  assert.equal(isChannelRecentlySynced('2026-12-10T09:05:50', '2026-12-10T10:19:33', 30), false);
+  // 10:05:00 Cairo vs 10:19:33 Cairo = 14.5 minutes elapsed (< 30m) -> recently synced
+  assert.equal(isChannelRecentlySynced('2026-12-10T10:05:00', '2026-12-10T10:19:33', 30), true);
+  // Future / clock-skew timestamp -> fail-open to sync (never skip blindly!)
+  assert.equal(isChannelRecentlySynced('2026-12-10T11:05:50', '2026-12-10T10:19:33', 30), false);
+  // Explicit UTC timestamp works accurately against epoch
+  const nowMs = Date.parse('2026-12-10T08:19:33Z');
+  assert.equal(isChannelRecentlySynced('2026-12-10T07:05:50Z', '2026-12-10T10:19:33', 30, nowMs), false);
+  assert.equal(isChannelRecentlySynced('2026-12-10T08:05:00Z', '2026-12-10T10:19:33', 30, nowMs), true);
+});

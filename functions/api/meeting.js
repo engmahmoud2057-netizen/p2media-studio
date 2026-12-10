@@ -93,6 +93,26 @@ export function enforceShortsOnly2PerDayPolicy(decision = {}, { allowLongOverrid
   return out;
 }
 
+export function isChannelRecentlySynced(updatedAtRaw, nowCairoIso = cairoNow().iso, windowMinutes = 30, nowEpochMs = Date.now()) {
+  const raw = String(updatedAtRaw || '').trim();
+  if (!raw) return false;
+  const windowMs = Math.max(1, Number(windowMinutes || 30)) * 60 * 1000;
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  if (hasExplicitTz) {
+    const syncMs = Date.parse(raw);
+    if (!Number.isFinite(syncMs) || syncMs <= 0) return false;
+    const ageMs = nowEpochMs - syncMs;
+    return ageMs >= 0 && ageMs < windowMs;
+  }
+  // Both `creator_channels.updated_at` and `cairoNow().iso` are Africa/Cairo local ISO strings without offset.
+  // Compare both on the exact same Cairo wall clock instead of falsely tagging Cairo time as UTC (`Z`)!
+  const syncCairoMs = Date.parse(`${raw.replace(' ', 'T')}Z`);
+  const nowCairoMs = Date.parse(`${String(nowCairoIso || '').replace(' ', 'T')}Z`);
+  if (!Number.isFinite(syncCairoMs) || !Number.isFinite(nowCairoMs)) return false;
+  const ageMs = nowCairoMs - syncCairoMs;
+  return ageMs >= 0 && ageMs < windowMs;
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -100,8 +120,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
   // Only run heavy YouTube Analytics + Reporting sync if channel wasn't already synced within the last 30 minutes!
   const preChRow = await db.prepare('SELECT updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
-  const lastSyncMs = preChRow?.updated_at ? Date.parse(String(preChRow.updated_at).includes('Z') ? preChRow.updated_at : `${preChRow.updated_at}Z`) : 0;
-  const recentlySynced = Number.isFinite(lastSyncMs) && lastSyncMs > 0 && (Date.now() - lastSyncMs) < 30 * 60 * 1000;
+  const recentlySynced = isChannelRecentlySynced(preChRow?.updated_at, cairo.iso, 30);
   const [liveSync, reportingSync] = recentlySynced
     ? [null, null]
     : await Promise.all([
