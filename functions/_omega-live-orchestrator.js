@@ -1187,6 +1187,10 @@ export function classifyExecutionProvenance({
   if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
   if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
+  // Requirement 6: Deterministic non-LLM execution MUST NEVER masquerade as full LIVE_OMEGA LLM intelligence!
+  if (String(actualProvider || '').toLowerCase() === 'deterministic' && Number(llmCalls || 0) === 0) {
+    return PROVENANCE_CLASSES.PARTIAL_OMEGA;
+  }
   const modSet = new Set(mods);
   const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
   if (verifiedModelResponse && coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
@@ -1233,6 +1237,7 @@ export async function recordIntelligenceExecutionTrace(db, {
     fallbackReason,
     verifiedModelResponse: actualModelAndProvider?.provider_returned === true
       && Boolean(actualModelAndProvider?.provider && actualModelAndProvider?.model)
+      && actualModelAndProvider.provider !== 'deterministic'
       && Number(resourceConsumption?.llm_calls) > 0,
   });
 
@@ -1731,7 +1736,7 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
     activatedIntelligenceModules: ['omega_foundation'],
-    actualModelAndProvider: { model: 'event_driven_orchestrator', provider: 'deterministic' },
+    actualModelAndProvider: { model: 'event_driven_orchestrator_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { trigger: 'rigid_schedule_wait' },
     finalDecision: { trigger: 'event_driven_production', opportunity_title_ar: opportunityTitleAr },
@@ -2013,7 +2018,7 @@ export async function authorizeAutonomousPublishExecution(db, env, {
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: initiatedByAgentId,
     activatedIntelligenceModules: ['omega_foundation'],
-    actualModelAndProvider: { model: 'autonomous_publish_policy_engine', provider: 'deterministic' },
+    actualModelAndProvider: { model: 'autonomous_publish_policy_deterministic', provider: 'deterministic', llm_invoked: false },
     evidenceReferences: evidenceIds,
     originalDecision: { approval: 'per_video_founder_wait' },
     finalDecision: { approval: 'policy_bounded_autonomous_publish', episode_id: episodeId, youtube_channel_id: targetYt },

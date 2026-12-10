@@ -87,6 +87,17 @@ export async function onRequest({ request, env }) {
         flags: auditAllOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active }),
       });
     }
+    if (view === 'tasks') {
+      const requestedLimit = Number(url.searchParams.get('limit') || 30);
+      const limit = Number.isSafeInteger(requestedLimit) ? Math.min(50, Math.max(1, requestedLimit)) : 30;
+      const rows = (await env.DB.prepare(
+        channelId
+          ? `SELECT id, channel_id, task_type, status, correlation_id, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`
+          : `SELECT id, channel_id, task_type, status, correlation_id, created_at, updated_at FROM omega_tasks ORDER BY created_at DESC LIMIT ?`
+      ).bind(...(channelId ? [channelId, limit] : [limit])).all().catch(() => null))?.results;
+      if (!Array.isArray(rows)) return jsonResponse(503, { ok: false, error: 'Task records unavailable' });
+      return jsonResponse(200, { ok: true, count: rows.length, tasks: rows });
+    }
     if (view === 'trace_detail') {
       const traceId = String(url.searchParams.get('trace_id') || '').trim();
       if (traceId) {
