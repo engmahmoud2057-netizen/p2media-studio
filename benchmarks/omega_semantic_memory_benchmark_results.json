@@ -1,0 +1,163 @@
+{
+  "cases_count": 56,
+  "corpus_docs": 23,
+  "results": [
+    {
+      "retriever": "existing_bm25",
+      "cases_total": 56,
+      "positive_cases": 38,
+      "precision_at_1": 0.8158,
+      "recall_at_3": 0.8947,
+      "mrr": 0.8465,
+      "unrelated_false_positive_rate": 0.5,
+      "cross_channel_forbidden_leakage_rate": 0.0,
+      "cross_channel_spurious_hit_rate": 0.75,
+      "avg_latency_ms": 0.047,
+      "total_cpu_ms": 2.639,
+      "peak_process_ram_mb": 12.92,
+      "index_storage_bytes": 4458,
+      "cf_workers_compatible": true,
+      "by_category": {
+        "paraphrase": {
+          "total": 16,
+          "pass": 11
+        },
+        "duplicate": {
+          "total": 12,
+          "pass": 12
+        },
+        "unrelated": {
+          "total": 10,
+          "pass": 5
+        },
+        "historical": {
+          "total": 10,
+          "pass": 8
+        },
+        "cross_channel": {
+          "total": 8,
+          "pass": 2
+        }
+      },
+      "index_build_ms": 0.21
+    },
+    {
+      "retriever": "word_tfidf",
+      "cases_total": 56,
+      "positive_cases": 38,
+      "precision_at_1": 0.8421,
+      "recall_at_3": 0.8684,
+      "mrr": 0.8553,
+      "unrelated_false_positive_rate": 0.5,
+      "cross_channel_forbidden_leakage_rate": 0.0,
+      "cross_channel_spurious_hit_rate": 0.125,
+      "avg_latency_ms": 0.018,
+      "total_cpu_ms": 0.988,
+      "peak_process_ram_mb": 13.09,
+      "index_storage_bytes": 13195,
+      "cf_workers_compatible": true,
+      "by_category": {
+        "paraphrase": {
+          "total": 16,
+          "pass": 11
+        },
+        "duplicate": {
+          "total": 12,
+          "pass": 12
+        },
+        "unrelated": {
+          "total": 10,
+          "pass": 5
+        },
+        "historical": {
+          "total": 10,
+          "pass": 9
+        },
+        "cross_channel": {
+          "total": 8,
+          "pass": 7
+        }
+      },
+      "index_build_ms": 0.86
+    },
+    {
+      "retriever": "char_ngram_tfidf",
+      "cases_total": 56,
+      "positive_cases": 38,
+      "precision_at_1": 0.8947,
+      "recall_at_3": 0.9737,
+      "mrr": 0.9342,
+      "unrelated_false_positive_rate": 0.1,
+      "cross_channel_forbidden_leakage_rate": 0.0,
+      "cross_channel_spurious_hit_rate": 0.125,
+      "avg_latency_ms": 0.08,
+      "total_cpu_ms": 4.416,
+      "peak_process_ram_mb": 15.16,
+      "index_storage_bytes": 125015,
+      "cf_workers_compatible": true,
+      "by_category": {
+        "paraphrase": {
+          "total": 16,
+          "pass": 13
+        },
+        "duplicate": {
+          "total": 12,
+          "pass": 12
+        },
+        "unrelated": {
+          "total": 10,
+          "pass": 9
+        },
+        "historical": {
+          "total": 10,
+          "pass": 9
+        },
+        "cross_channel": {
+          "total": 8,
+          "pass": 7
+        }
+      },
+      "index_build_ms": 5.81
+    },
+    {
+      "retriever": "fastembed_paraphrase_multilingual_MiniLM_L12_v2",
+      "cases_total": 56,
+      "positive_cases": 38,
+      "precision_at_1": 0.7632,
+      "recall_at_3": 0.9474,
+      "mrr": 0.8421,
+      "unrelated_false_positive_rate": 0.9,
+      "cross_channel_forbidden_leakage_rate": 0.0,
+      "cross_channel_spurious_hit_rate": 0.875,
+      "avg_latency_ms": 13.959,
+      "total_cpu_ms": 2446.083,
+      "peak_process_ram_mb": 947.53,
+      "index_storage_bytes": 35328,
+      "cf_workers_compatible": false,
+      "by_category": {
+        "paraphrase": {
+          "total": 16,
+          "pass": 10
+        },
+        "duplicate": {
+          "total": 12,
+          "pass": 12
+        },
+        "unrelated": {
+          "total": 10,
+          "pass": 1
+        },
+        "historical": {
+          "total": 10,
+          "pass": 7
+        },
+        "cross_channel": {
+          "total": 8,
+          "pass": 1
+        }
+      },
+      "index_build_ms": 80657.86,
+      "model_disk_note": "ONNX model weights ~220 MB + Python onnxruntime (~450+ MB RSS) — incompatible with Cloudflare Workers Free (1 MB script / 128 MB RAM)."
+    }
+  ]
+}

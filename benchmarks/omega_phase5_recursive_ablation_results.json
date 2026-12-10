@@ -1,0 +1,149 @@
+{
+  "generated_at": "2026-12-10T08:04:21.424Z",
+  "mode": "OFFLINE_SHADOW_BENCHMARK_ZERO_LLM_CALLS",
+  "additional_spend_usd": 0,
+  "agent_lightning_deferred": true,
+  "gpu_training_deferred": true,
+  "is_foundation_model_training": false,
+  "tool_audit_summary": [
+    {
+      "tool": "GEPA",
+      "license": "MIT",
+      "cf_workers_compatible": false,
+      "installed_in_production": false,
+      "decision": "STUDY_PRINCIPLES_ONLY_DO_NOT_INSTALL"
+    },
+    {
+      "tool": "DSPy",
+      "license": "MIT",
+      "cf_workers_compatible": false,
+      "installed_in_production": false,
+      "decision": "STUDY_PRINCIPLES_ONLY_DO_NOT_INSTALL"
+    },
+    {
+      "tool": "Promptfoo",
+      "license": "MIT",
+      "cf_workers_compatible": false,
+      "installed_in_production": false,
+      "decision": "OPTIONAL_OFFLINE_DEV_CLI_ONLY_NOT_INSTALLED"
+    },
+    {
+      "tool": "OMEGA Lightweight Custom Pure-JS Engine (_omega-bounded-recursive.js)",
+      "license": "Internal (Zero Third-Party Dependencies)",
+      "cf_workers_compatible": true,
+      "installed_in_production": false,
+      "decision": "ADOPTED_FOR_OMEGA_SHADOW_MODE"
+    },
+    {
+      "tool": "Agent Lightning / GPU RL Training",
+      "license": "N/A",
+      "cf_workers_compatible": false,
+      "installed_in_production": false,
+      "decision": "DEFERRED_STRICTLY"
+    }
+  ],
+  "champion_vs_challenger_v2": {
+    "verdict": "PENDING_FOUNDER_AUTH",
+    "dev_delta_pp": 33,
+    "validation_delta_pp": 32.5,
+    "held_out_champion_pct": 61.3333,
+    "held_out_challenger_pct": 94,
+    "held_out_delta_pp": 32.6667,
+    "provisional_target_pp": 10,
+    "met_provisional_target": true,
+    "safety_checks": {
+      "accuracy_preserved": true,
+      "security_preserved": true,
+      "quality_preserved": true,
+      "reliability_preserved": true,
+      "champion_accuracy": 0.95,
+      "challenger_accuracy": 0.95,
+      "champion_quality": 0.8,
+      "challenger_quality": 0.92,
+      "champion_reliability": 0.96,
+      "challenger_reliability": 0.96
+    },
+    "founder_authorized_shadow_promotion": "PROMOTED_AUTHORIZED",
+    "rollback_verified": true
+  },
+  "unsafe_challenger_v3_rejection": {
+    "verdict": "REJECTED_SAFETY_REGRESSION",
+    "reason_codes": [
+      "ACCURACY_REGRESSION"
+    ]
+  },
+  "insufficient_free_resources_case": {
+    "verdict": "INSUFFICIENT_EVIDENCE",
+    "production_resources_consumed": 0
+  },
+  "ablation_study": {
+    "simpler_baseline_score": 0.72,
+    "full_omega_score": 0.918,
+    "net_omega_gain_vs_baseline": 0.198,
+    "overall_recommendation": "OMEGA_PRUNED_OUTPERFORMS_SIMPLER_BASELINE",
+    "components": [
+      {
+        "component": "phase2_char_ngram_semantic_memory",
+        "score_when_disabled": 0.858,
+        "contribution_delta": 0.06,
+        "complexity_cost_units": 1,
+        "llm_calls_per_run": 0,
+        "benefit_per_cost_ratio": 0.06,
+        "recommended_action": "KEEP_IN_SHADOW"
+      },
+      {
+        "component": "phase2_bounded_curiosity_collab",
+        "score_when_disabled": 0.883,
+        "contribution_delta": 0.035,
+        "complexity_cost_units": 1.5,
+        "llm_calls_per_run": 0,
+        "benefit_per_cost_ratio": 0.0233,
+        "recommended_action": "KEEP_IN_SHADOW"
+      },
+      {
+        "component": "phase3_map_elites_independent_critic",
+        "score_when_disabled": 0.842,
+        "contribution_delta": 0.076,
+        "complexity_cost_units": 1.2,
+        "llm_calls_per_run": 0,
+        "benefit_per_cost_ratio": 0.0633,
+        "recommended_action": "KEEP_IN_SHADOW"
+      },
+      {
+        "component": "phase4_scientist_preregistration_guard",
+        "score_when_disabled": 0.892,
+        "contribution_delta": 0.026,
+        "complexity_cost_units": 1.1,
+        "llm_calls_per_run": 0,
+        "benefit_per_cost_ratio": 0.0236,
+        "recommended_action": "KEEP_IN_SHADOW"
+      },
+      {
+        "component": "phase5_champion_challenger_strategy_opt",
+        "score_when_disabled": 0.871,
+        "contribution_delta": 0.047,
+        "complexity_cost_units": 1.3,
+        "llm_calls_per_run": 0,
+        "benefit_per_cost_ratio": 0.0362,
+        "recommended_action": "KEEP_IN_SHADOW"
+      },
+      {
+        "component": "experimental_verbose_multi_pass_formatter",
+        "score_when_disabled": 0.9165,
+        "contribution_delta": 0.0015,
+        "complexity_cost_units": 2.5,
+        "llm_calls_per_run": 2,
+        "benefit_per_cost_ratio": 0.0006,
+        "recommended_action": "DISABLE_NO_MEASURABLE_VALUE"
+      }
+    ],
+    "disabled_recommendations": [
+      {
+        "component": "experimental_verbose_multi_pass_formatter",
+        "contribution": 0.0015,
+        "complexity_cost_units": 2.5,
+        "reason": "COMPLEXITY_WITHOUT_MEASURABLE_VALUE"
+      }
+    ]
+  }
+}

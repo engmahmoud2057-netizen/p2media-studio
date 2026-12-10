@@ -345,20 +345,31 @@ export const DEFAULT_CHANNELS = [
   },
 ];
 
-export function cairoNow() {
+export function cairoNow(nowDate = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo',
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit',
+    timeZoneName: 'shortOffset',
     hourCycle: 'h23',
-  }).formatToParts(new Date());
+  }).formatToParts(nowDate);
   const m = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const rawTz = String(m.timeZoneName || 'GMT+2');
+  const offMatch = rawTz.match(/GMT([+-])(\d{1,2})(?::?(\d{2}))?/i);
+  const offset = offMatch
+    ? `${offMatch[1]}${String(offMatch[2]).padStart(2, '0')}:${String(offMatch[3] || '00').padStart(2, '0')}`
+    : '+02:00';
+  const isoLocal = `${m.year}-${m.month}-${m.day}T${m.hour}:${m.minute}:${m.second}`;
+  const utcSlotKey = nowDate.toISOString().slice(0, 16) + 'Z';
   return {
     date: `${m.year}-${m.month}-${m.day}`,
     hhmm: `${m.hour}:${m.minute}`,
     hour: Number(m.hour),
     minute: Number(m.minute),
-    iso: `${m.year}-${m.month}-${m.day}T${m.hour}:${m.minute}:${m.second}`,
+    iso: isoLocal,
+    offset,
+    iso_with_offset: `${isoLocal}${offset}`,
+    utc_slot_key: utcSlotKey,
   };
 }
 

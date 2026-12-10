@@ -21,6 +21,11 @@ import {
   generateMultiChannelDailyFounderReport,
   resolveChannelFromFounderMessage,
 } from '../_multichannel-intelligence.js';
+import {
+  handleOmegaTelegramExecutiveMessage,
+  isTelegramExecutiveEnabled,
+} from '../_omega-telegram-executive.js';
+import { getOmegaActivationState, OMEGA_OPERATING_MODES } from '../_omega-live-orchestrator.js';
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
@@ -409,6 +414,34 @@ export async function onRequestPost({ request, env }) {
     }
     const text = String(body.message.text || '').trim();
     const channelId = await resolveChannelFromFounderMessage(env?.DB, text);
+    // OMEGA Phase 6: fail-closed upgrade for natural executive intelligence on existing @P2mediabot.
+    // Disabled by default (OMEGA_ENABLED=false); slash commands & production controls always keep baseline path.
+    if (env?.DB && !/^\s*\//.test(text)) {
+      const omegaGate = await isTelegramExecutiveEnabled(env.DB, env).catch(() => ({ enabled: false }));
+      const actState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
+      const liveExecutiveActive = actState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY
+        || actState.operating_mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
+      if (omegaGate.enabled || liveExecutiveActive) {
+        const execEnv = liveExecutiveActive
+          ? { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_TELEGRAM_EXECUTIVE: 'true', P2MEDIA_FF_OMEGA_SYNAPSE: 'true', P2MEDIA_FF_OMEGA_FRACTAL: 'true', P2MEDIA_FF_OMEGA_CONTINUOUS_AUDIT: 'true' }
+          : env;
+        const execRes = await handleOmegaTelegramExecutiveMessage(env.DB, execEnv, {
+          chatId,
+          userText: text,
+          updateId: body.update_id ?? null,
+          messageTs: Number(body.message?.date || 0),
+          webhookSecretHeader: request.headers.get('x-telegram-bot-api-secret-token') || '',
+          defaultChannelId: channelId,
+          forwardedMetadata: body.message?.forward_origin || body.message?.forward_from || null,
+        });
+        if (execRes.handled && !execRes.fallback_to_baseline) {
+          if (execRes.reply_ar) {
+            await sendTelegramReply(env, chatId, execRes.reply_ar).catch(() => {});
+          }
+          return jsonResponse(execRes.status_code || 200, { ok: execRes.ok !== false, omega_executive: true, ...execRes });
+        }
+      }
+    }
     const res = await handleHumanDirectorMessage(env, { channelId, userText: text, telegramChatId: chatId });
     return jsonResponse(200, { ok: true, ...res });
   }

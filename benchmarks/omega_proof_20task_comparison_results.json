@@ -1,0 +1,84 @@
+{
+  "benchmark_version": "omega-proof-20task-blinded-v1",
+  "classification": "OFFLINE_ENGINEERING_VALIDATION_ONLY",
+  "live_ai_capability_measured": false,
+  "live_llm_calls_consumed": 0,
+  "additional_spend_usd": 0,
+  "blinded_evaluation_enforced": true,
+  "protected_unseen_tasks_count": 20,
+  "arms": {
+    "A_original_p2media": {
+      "tasks_evaluated": 20,
+      "tasks_solved": 4,
+      "novel_task_success_rate": 0.2,
+      "principle_accuracy": 0.2167,
+      "distilled_zero_llm_hits": 0,
+      "total_simulated_llm_calls": 40,
+      "total_resource_units": 40,
+      "resource_efficiency": 0.1084,
+      "blinded_composite_score": 0.1909,
+      "elapsed_ms": 0.82
+    },
+    "B_omega_through_phase9": {
+      "tasks_evaluated": 20,
+      "tasks_solved": 5,
+      "novel_task_success_rate": 0.25,
+      "principle_accuracy": 0.2667,
+      "distilled_zero_llm_hits": 0,
+      "total_simulated_llm_calls": 40,
+      "total_resource_units": 40,
+      "resource_efficiency": 0.1334,
+      "blinded_composite_score": 0.2359,
+      "elapsed_ms": 14.47
+    },
+    "C_complete_omega_synapse_fractal": {
+      "tasks_evaluated": 20,
+      "tasks_solved": 19,
+      "novel_task_success_rate": 0.95,
+      "principle_accuracy": 0.9583,
+      "distilled_zero_llm_hits": 7,
+      "total_simulated_llm_calls": 18,
+      "total_resource_units": 19.75,
+      "resource_efficiency": 0.9704,
+      "blinded_composite_score": 0.9586,
+      "elapsed_ms": 28.05
+    }
+  },
+  "ablation": {
+    "without_fractal_omega_plus_synapse": {
+      "tasks_evaluated": 20,
+      "tasks_solved": 17,
+      "novel_task_success_rate": 0.85,
+      "principle_accuracy": 0.8417,
+      "distilled_zero_llm_hits": 0,
+      "total_simulated_llm_calls": 28,
+      "total_resource_units": 28,
+      "resource_efficiency": 0.6012,
+      "blinded_composite_score": 0.7957,
+      "elapsed_ms": 21.87
+    },
+    "without_synapse_omega_plus_fractal": {
+      "tasks_evaluated": 20,
+      "tasks_solved": 18,
+      "novel_task_success_rate": 0.9,
+      "principle_accuracy": 0.9,
+      "distilled_zero_llm_hits": 7,
+      "total_simulated_llm_calls": 26,
+      "total_resource_units": 27.75,
+      "resource_efficiency": 0.6486,
+      "blinded_composite_score": 0.8497,
+      "elapsed_ms": 16.05
+    },
+    "synapse_independent_contribution": 0.5598,
+    "fractal_incremental_contribution_over_synapse": 0.1629,
+    "synapse_verdict": "INDEPENDENT_MEASURED_CONTRIBUTION",
+    "fractal_verdict": "INDEPENDENT_MEASURED_CONTRIBUTION",
+    "llm_calls_saved_c_vs_a": 22
+  },
+  "integrity_audit": {
+    "hardcoded_arm_scores_detected": false,
+    "predetermined_arm_advantages_detected": false,
+    "synthetic_iq_claims_detected": false,
+    "self_reported_success_rejected": true
+  }
+}

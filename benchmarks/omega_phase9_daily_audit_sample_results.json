@@ -1,0 +1,171 @@
+{
+  "generated_at": "2026-12-10T08:30:34.346Z",
+  "mode": "OFFLINE_SAMPLE_DAILY_AUDIT_ZERO_LLM_CALLS",
+  "additional_spend_usd": 0,
+  "additional_permanent_employees": 0,
+  "daily_audit": {
+    "audit_run_id": "OMG-AUDIT-B07987F1",
+    "schedule_target": "23:45 Africa/Cairo",
+    "overall_status": "PASS",
+    "report_delivery_status": "SENT_VERIFIED",
+    "scorecard": {
+      "benchmark_version": "omega-assurance-v9.0.0",
+      "overall_status": "PASS",
+      "score_awarded": 81.05,
+      "score_possible": 90,
+      "normalized_score_100": 90.06,
+      "evaluation_coverage_pct": 90,
+      "comparable_to_full_scorecard": true,
+      "sample_size": 6,
+      "uncertainty_margin_pts": 6.12,
+      "critical_override_triggered": false,
+      "critical_override_reasons": [],
+      "experimental_activation_blocked": false,
+      "missing_categories": [
+        "strategy_improvement"
+      ],
+      "invented_scores": false,
+      "breakdown": {
+        "language_and_intent_understanding": {
+          "max_points": 15,
+          "awarded_points": 13.95,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-P6-DEMO"
+          ]
+        },
+        "memory_and_knowledge_retrieval": {
+          "max_points": 15,
+          "awarded_points": 13.5,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-P2-BENCH-56"
+          ]
+        },
+        "answer_quality_and_usefulness": {
+          "max_points": 15,
+          "awarded_points": 13.2,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-P6-DEMO"
+          ]
+        },
+        "autonomous_discovery": {
+          "max_points": 10,
+          "awarded_points": 8.5,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-DSC-0E028233"
+          ]
+        },
+        "creativity_and_originality": {
+          "max_points": 10,
+          "awarded_points": 8.6,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-CMP-565B780F"
+          ]
+        },
+        "learning_from_experience": {
+          "max_points": 10,
+          "awarded_points": 8.8,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-KNW-D311AF27"
+          ]
+        },
+        "collaboration": {
+          "max_points": 5,
+          "awarded_points": 4.5,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMG-PRP-83BBD317"
+          ]
+        },
+        "strategy_improvement": {
+          "max_points": 10,
+          "awarded_points": null,
+          "status": "PENDING_OUTCOME",
+          "evidence_refs": [
+            "OMG-CC-AACECF66"
+          ]
+        },
+        "production_and_resource_protection": {
+          "max_points": 10,
+          "awarded_points": 10,
+          "status": "PASS",
+          "evidence_refs": [
+            "OMEGA-PHASE7-148-PASS"
+          ]
+        }
+      }
+    },
+    "traceability_anomalies": [
+      {
+        "capability": "live_24h_shadow_observation",
+        "status": "UNVERIFIED_CLAIM",
+        "findings": [
+          "UNVERIFIED_CLAIM"
+        ]
+      }
+    ],
+    "sample_telegram_report_ar": "📋 التدقيق اليومي المستقل لـ OMEGA (tamanina_space • 23:45 Africa/Cairo • OMG-AUDIT-B07987F1):\n• الحالة: PASS | التغطية: 90% | النتيجة: 81.05/90 (نسخة: omega-assurance-v9.0.0)\n• التحسن: تم توثيق نتائج مستقلة مطابقة للضوابط بدون تراجع.\n• التتبع: 2/3 قدرة مفعّلة وموثقة | ملاحظات: live_24h_shadow_observation:UNVERIFIED_CLAIM\n• التراجعات: 0\n• الموارد والتكلفة: LLM=0 (حتمي أولاً) | التكلفة الإضافية=$0.00 | الفحص المجدول: 2026-12-10T10:30:34+02:00\n• الإجراء المقترح: الاستمرار في المراقبة المحدودة في وضع الظل."
+  },
+  "founder_on_demand_8_prompts": [
+    {
+      "prompt_ar": "اختبر ذكاء الشركة.",
+      "audit_intent": "test_company_intelligence",
+      "reply_ar": "نتيجة آخر تدقيق ذكاء مستقل (OMG-AUDIT-B07987F1 — omega-assurance-v9.0.0): الحالة PASS | النتيجة 81.05/90 | التغطية 90% (عينة 6).",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "إيه الدليل إنكم بتتطوروا؟",
+      "audit_intent": "proof_of_improvement",
+      "reply_ar": "الدليل المسجّل: التدقيق السابق (OMG-AUDIT-PREV-W1)=78.5/90 ← الأحدث (OMG-AUDIT-B07987F1)=81.05/90 (تغطية 90%). التحسن الحي طويل المدى لا يُحكم عليه من يوم واحد.",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "قارن أداءكم بالأسبوع اللي فات.",
+      "audit_intent": "compare_last_week",
+      "reply_ar": "مقارنة الفترات القابلة للقياس: الأسبوع/الفترة السابقة (OMG-AUDIT-PREV-W1: 78.5/90) مقابل الحالية (OMG-AUDIT-B07987F1: 81.05/90).",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "اختبر ذاكرتك.",
+      "audit_intent": "test_memory",
+      "reply_ar": "اختبار الذاكرة الحية لقناة «tamanina_space»: استرجعت 1 سجل حقيقي — أحدثها (OMG-KNW-1 [VALIDATED_LESSON]): «توثيق السورة والآية في أول ثانيتين».",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "إيه أكتر نقطة ضعف عندكم؟",
+      "audit_intent": "weakest_point",
+      "reply_ar": "أكتر نقطة ضعف مرصودة في سجل التتبع الآن: live_24h_shadow_observation (UNVERIFIED_CLAIM).",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "هل كل قدرات OMEGA بتشتغل فعلًا؟",
+      "audit_intent": "verify_all_omega_capabilities",
+      "reply_ar": "لا — رصدت قدرات غير مفعّلة أو غير مستخدمة في السجل: live_24h_shadow_observation:UNVERIFIED_CLAIM. كما أن جميع أعلام OMEGA الحية مقفولة افتراضياً (false).",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "إيه اللي طلبناه ولسه متنفذش؟",
+      "audit_intent": "pending_unexecuted_requests",
+      "reply_ar": "الطلبات المفتوحة اللي لسه ما اتنفذتش فعلياً (1): OMG-TSK-OPEN-01 (shadow_24h_observation: PENDING).",
+      "production_quota_consumed": 0
+    },
+    {
+      "prompt_ar": "اعرض دليل آخر مهارة اتعلمتوها.",
+      "audit_intent": "latest_skill_evidence",
+      "reply_ar": "دليل آخر مهارة مسجّلة (OMG-SKILL-1): «arabic_hook_pacing_spec» [creative_workflow] | الوضع: NON_EXECUTABLE_SPEC_ONLY | الحالة: PROPOSED_SHADOW.",
+      "production_quota_consumed": 0
+    }
+  ],
+  "measured_resources": {
+    "llm_calls": 0,
+    "tokens": 0,
+    "wall_ms": 78.749,
+    "cpu_user_ms": 42.205,
+    "process_rss_mb": 48.8
+  }
+}

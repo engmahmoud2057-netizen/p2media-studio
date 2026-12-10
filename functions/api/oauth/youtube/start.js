@@ -1,4 +1,4 @@
-import { isAuthorizedRequest, jsonResponse } from '../../../_creator-core.js';
+import { isStrictFounderAuthorized, jsonResponse } from '../../../_creator-core.js';
 
 export const YOUTUBE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
@@ -114,8 +114,8 @@ export async function onRequestGet({ request, env }) {
 }
 
 export async function onRequestPost({ request, env }) {
-  if (!isAuthorizedRequest(request, env)) {
-    return jsonResponse(401, { ok: false, error: 'Unauthorized: founder session required' });
+  if (!(await isStrictFounderAuthorized(request, env))) {
+    return jsonResponse(401, { ok: false, error: 'Unauthorized: strict founder session required' });
   }
   const body = await request.json().catch(() => ({}));
   const channelId = String(body.channel_id || '').trim();

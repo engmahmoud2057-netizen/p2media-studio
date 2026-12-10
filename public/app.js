@@ -33,7 +33,10 @@ function showToast(msg) {
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   const token = localStorage.getItem('creator_os_token');
-  if (token) headers['X-Creator-Token'] = token;
+  if (token) {
+    headers['X-Creator-Token'] = token;
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
@@ -704,7 +707,7 @@ function renderOnboardingProjects(cfData) {
 
 async function refresh() {
   const cid = encodeURIComponent(state.channelId);
-  const [chData, aiData, opsData, memData, resData, rmData, cfData] = await Promise.all([
+  const [chData, aiData, opsData, memData, resData, rmData, cfData, omegaFeed, omegaEvo] = await Promise.all([
     api(`/api/channels?channel_id=${cid}`),
     api(`/api/audience-intelligence?channel_id=${cid}`).catch(() => null),
     api(`/api/company-ops?channel_id=${cid}`).catch(() => null),
@@ -712,6 +715,8 @@ async function refresh() {
     api('/api/resources').catch(() => null),
     api('/api/resource-manager').catch(() => null),
     api('/api/channel-factory').catch(() => null),
+    api(`/api/omega-control?view=founder_feed&channel_id=${cid}`).catch(() => null),
+    api(`/api/omega-control?view=evolution_dashboard&channel_id=${cid}&period=${encodeURIComponent(state.omegaPeriod || 'daily')}`).catch(() => null),
   ]);
   state.companyOps = opsData;
   state.memoryData = memData;
@@ -723,6 +728,51 @@ async function refresh() {
   renderCompanyOpsAndMemory(opsData, memData);
   renderManagedResources(rmData);
   renderOnboardingProjects(cfData);
+  renderCompactOmegaIntel(omegaFeed, omegaEvo);
+}
+
+function renderCompactOmegaIntel(feed, evo) {
+  const badge = $('omegaIntelBadge');
+  const box = $('omegaFounderIntelBody');
+  const evoBox = $('omegaEvolutionMonitor');
+  const profBox = $('omegaEmployeeProfilesList');
+  if (!box) return;
+  if (!feed || !feed.ok) {
+    if (badge) badge.textContent = 'LEGACY';
+    box.textContent = 'موقوف افتراضياً — يتطلب مصادقة المؤسس لعرض الاكتشافات والتجارب والأدلة الحقيقية.';
+    if (evoBox) evoBox.textContent = 'INSUFFICIENT_EVIDENCE — لا توجد بيانات موثّقة معروضة قبل المصادقة.';
+    return;
+  }
+  if (badge) {
+    badge.textContent = feed.kill_switch_active
+      ? 'Kill Switch'
+      : (evo?.current_operating_mode || (feed.omega_telegram_executive_enabled ? 'SHADOW' : 'LEGACY'));
+  }
+  const counts = `اكتشافات: ${(feed.discoveries || []).length} • تجارب: ${(feed.experiments || []).length} • أدلة: ${(feed.evidence || []).length} • دروس معتمدة: ${(feed.validated_lessons || []).length} • قرارات معلّقة: ${(feed.pending_decisions || []).length}`;
+  const latestDisc = feed.discoveries?.[0]?.observation_ar ? `\n• آخر اكتشاف: ${feed.discoveries[0].observation_ar}` : '';
+  const latestExp = feed.experiments?.[0]?.question_ar ? `\n• آخر تجربة: ${feed.experiments[0].question_ar} (${feed.experiments[0].verdict || feed.experiments[0].stage})` : '';
+  const pending = feed.pending_decisions?.[0]?.label ? `\n• بانتظار موافقتك: ${feed.pending_decisions[0].label}` : '';
+  box.textContent = `${counts}${latestDisc}${latestExp}${pending}`;
+
+  if (evoBox && evo && evo.ok) {
+    const scoreTxt = evo.latest_validated_capability_score != null ? `${evo.latest_validated_capability_score}` : 'INSUFFICIENT_EVIDENCE';
+    const covTxt = evo.live_intelligence_execution_coverage_pct != null ? `${evo.live_intelligence_execution_coverage_pct}%` : 'INSUFFICIENT_EVIDENCE';
+    const benchTxt = evo.benchmark_coverage_pct != null ? `${evo.benchmark_coverage_pct}% (±${evo.uncertainty_margin_pts ?? '—'})` : 'INSUFFICIENT_EVIDENCE';
+    const trendTxt = (evo.historical_trend || []).length > 0
+      ? evo.historical_trend.map((t) => `${t.period_key}:${t.validated_capability_score ?? 'INSUFFICIENT_EVIDENCE'}`).join(' → ')
+      : 'INSUFFICIENT_EVIDENCE (لا توجد قياسات تاريخية مخترعة)';
+    evoBox.textContent =
+      `النسخة: ${evo.active_intelligence_version} | الوضع: ${evo.current_operating_mode} | النطاق: ${evo.period_type}\n` +
+      `• تغطية التنفيذ الحي: ${covTxt} | أحدث درجة قدرة موثقة: ${scoreTxt} | تغطية المعيار: ${benchTxt} | الاتجاه: ${evo.evolution_verdict}\n` +
+      `• المعرفة: ${evo.knowledge_acquisition_count} | النقل الناجح: ${evo.successful_knowledge_transfers_count} | تركيب المهارات: ${evo.validated_skill_compositions_count} | التراجعات: ${evo.regressions_count}\n` +
+      `• كفاءة التعلم: ${evo.learning_efficiency ?? 'INSUFFICIENT_EVIDENCE'} | الموارد: LLM=${evo.resource_consumption?.total_traced_llm_calls ?? 0} ($0.00) | فيديوهات متتبعة: ${(evo.production_outcomes || []).length}\n` +
+      `• المسار التاريخي: ${trendTxt}`;
+  }
+  if (profBox && evo && Array.isArray(evo.employee_profiles)) {
+    profBox.textContent = evo.employee_profiles
+      .map((p) => `${p.employee_id} ${p.name_ar}: مهارات=${p.validated_skills_count} | اكتشافات=${p.successful_discoveries_count} | معرفة=${p.applied_knowledge_count} | نقل=${p.learning_transfers_count} | أخطاء=${p.repeated_errors_count} | إسهامات=${p.useful_contributions_count} (${p.evidence_status})`)
+      .join('\n');
+  }
 }
 
 async function withBusy(btn, label, fn) {
@@ -757,6 +807,12 @@ async function sendTarekMessage(text) {
 
 // Event Wiring (Delegated & Accessible)
 document.addEventListener('click', (e) => {
+  const periodBtn = e.target.closest('[data-omega-period]');
+  if (periodBtn) {
+    state.omegaPeriod = periodBtn.getAttribute('data-omega-period') || 'daily';
+    refresh().catch(() => {});
+    return;
+  }
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) {
     switchTab(tabBtn.getAttribute('data-tab'));

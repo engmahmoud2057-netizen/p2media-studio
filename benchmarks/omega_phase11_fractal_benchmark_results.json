@@ -1,0 +1,116 @@
+{
+  "benchmark_version": "omega-phase11-fractal-v1",
+  "classification": "OFFLINE_ENGINEERING_VALIDATION_ONLY",
+  "live_llm_calls_consumed": 0,
+  "additional_spend_usd": 0,
+  "protected_unseen_tasks_count": 14,
+  "arms": {
+    "A_original_p2media": {
+      "tasks_evaluated": 14,
+      "successful_tasks": 2,
+      "distilled_zero_llm_hits": 0,
+      "generalization": 0.1429,
+      "problem_solving_quality": 0.1429,
+      "knowledge_transfer": 0.1429,
+      "creative_originality": 0.1786,
+      "learning_efficiency": 0.0714,
+      "resource_efficiency": 0.0715,
+      "total_simulated_llm_calls": 28,
+      "total_resource_units": 28,
+      "composite_score": 0.1375,
+      "elapsed_ms": 0.65
+    },
+    "B_omega_phases_1_to_9": {
+      "tasks_evaluated": 14,
+      "successful_tasks": 4,
+      "distilled_zero_llm_hits": 0,
+      "generalization": 0.2857,
+      "problem_solving_quality": 0.2857,
+      "knowledge_transfer": 0.2857,
+      "creative_originality": 0.2571,
+      "learning_efficiency": 0.1429,
+      "resource_efficiency": 0.1429,
+      "total_simulated_llm_calls": 28,
+      "total_resource_units": 28,
+      "composite_score": 0.26,
+      "elapsed_ms": 10.62
+    },
+    "C_omega_plus_synapse": {
+      "tasks_evaluated": 14,
+      "successful_tasks": 11,
+      "distilled_zero_llm_hits": 0,
+      "generalization": 0.8095,
+      "problem_solving_quality": 0.8095,
+      "knowledge_transfer": 0.8095,
+      "creative_originality": 0.6262,
+      "learning_efficiency": 0.55,
+      "resource_efficiency": 0.5667,
+      "total_simulated_llm_calls": 20,
+      "total_resource_units": 20,
+      "composite_score": 0.7456,
+      "elapsed_ms": 11.16
+    },
+    "D_omega_plus_synapse_plus_fractal": {
+      "tasks_evaluated": 14,
+      "successful_tasks": 14,
+      "distilled_zero_llm_hits": 5,
+      "generalization": 0.9762,
+      "problem_solving_quality": 0.9762,
+      "knowledge_transfer": 0.9762,
+      "creative_originality": 0.8774,
+      "learning_efficiency": 1.0769,
+      "resource_efficiency": 0.9591,
+      "total_simulated_llm_calls": 13,
+      "total_resource_units": 14.25,
+      "composite_score": 0.9588,
+      "elapsed_ms": 16.56
+    }
+  },
+  "deltas": {
+    "D_vs_A_composite": 0.8213,
+    "D_vs_B_composite": 0.6988,
+    "D_vs_C_composite": 0.2132,
+    "D_vs_C_problem_solving": 0.1667,
+    "D_vs_C_originality": 0.2512,
+    "D_vs_C_resource_efficiency": 0.3924,
+    "D_vs_C_llm_calls_saved": 7
+  },
+  "ablation": [
+    {
+      "component": "fractal_skill_composition",
+      "full_d_composite": 0.9588,
+      "without_component_composite": 0.7799,
+      "composite_contribution": 0.1789,
+      "verdict": "KEEP_MEASURED_VALUE"
+    },
+    {
+      "component": "fractal_experience_distillation",
+      "full_d_composite": 0.9588,
+      "without_component_composite": 0.9174,
+      "composite_contribution": 0.0414,
+      "llm_calls_saved": 7,
+      "verdict": "KEEP_MEASURED_EFFICIENCY_VALUE"
+    },
+    {
+      "component": "fractal_anti_stagnation_filter",
+      "full_d_composite": 0.9588,
+      "without_component_composite": 0.9588,
+      "composite_contribution": 0,
+      "verdict": "OPTIONAL_NEUTRAL_MONITOR_ONLY"
+    },
+    {
+      "component": "fractal_redundant_graph_reindexer_control",
+      "full_d_composite": 0.9588,
+      "with_bloat_composite": 0.8795,
+      "resource_efficiency_delta": -0.5286,
+      "verdict": "REJECTED_NO_INCREMENTAL_VALUE"
+    }
+  ],
+  "integrity_audit": {
+    "hardcoded_arm_scores_detected": false,
+    "fictional_iq_scores_used": false,
+    "predetermined_multipliers_used": false,
+    "live_audience_improvement_claimed": false,
+    "honest_scope_note": "Measured offline pure-JS algorithmic behavior on 14 protected unseen tasks. Real live audience and longitudinal compounding effects remain UNVERIFIED until authorized real-world observation."
+  }
+}

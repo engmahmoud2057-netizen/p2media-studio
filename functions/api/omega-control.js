@@ -1,0 +1,288 @@
+/**
+ * P2Media OMEGA — Authenticated Emergency Kill Switch & Control Plane (GET/POST /api/omega-control)
+ *
+ * Security Invariants (OMEGA-INV-04, OMEGA-INV-10, OMEGA-INV-11):
+ * - Strictly fail-closed Founder/Bridge authentication (`isStrictFounderAuthorized` -> 401 if unset or invalid).
+ * - Never activates OMEGA live without explicit Founder authorization (Phase 1 keeps OMEGA strictly disabled).
+ * - Emergency Kill Switch revokes all leases, increments fencing epoch, cancels/checkpoints experiments & tasks,
+ *   releases reserved experimental budget, reconciles pending external requests, and preserves production 100%.
+ */
+
+import { cairoNow, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
+import {
+  assertOmegaContractInvariants,
+  assertOmegaLeaseActive,
+  createCorrelationId,
+  ensureOmegaTables,
+  getOmegaBudgetSummary,
+  getOmegaControlState,
+  OMEGA_CONTRACT_POLICY,
+  resolveOmegaFeatureFlags,
+  triggerOmegaEmergencyKillSwitch,
+  writeOmegaAuditLog,
+} from '../_omega-foundation.js';
+import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
+import {
+  buildEmployeeIntelligenceProfiles,
+  buildEvolutionMonitoringDashboardPayload,
+  runDailyAutomatedAudit,
+} from '../_omega-continuous-assurance.js';
+import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
+import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
+import {
+  getOmegaActivationState,
+  markCanaryValidated,
+  setOmegaOperatingMode,
+  triggerAutomaticProtectionFallback,
+} from '../_omega-live-orchestrator.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
+import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../_omega-migrations-bundle.js';
+
+export async function onRequest({ request, env }) {
+  if (!(await isStrictFounderAuthorized(request, env))) {
+    return jsonResponse(401, {
+      ok: false,
+      error: 'Unauthorized: strict founder/bridge authentication required (configure STUDIO_BRIDGE_KEY or FOUNDER_AUTH_TOKEN)',
+    });
+  }
+  if (!env?.DB) {
+    return jsonResponse(503, { ok: false, error: 'D1 database binding missing' });
+  }
+  await ensureOmegaTables(env.DB);
+
+  if (request.method === 'GET') {
+    const url = new URL(request.url);
+    const channelId = String(url.searchParams.get('channel_id') || '').trim();
+    const view = String(url.searchParams.get('view') || '').trim().toLowerCase();
+    if (view === 'founder_feed') {
+      const feed = await buildCompactFounderIntelligenceFeed(env.DB, env, { channelId: channelId || 'tamanina_space' });
+      return jsonResponse(200, feed);
+    }
+    if (view === 'evolution_dashboard') {
+      const period = String(url.searchParams.get('period') || 'daily').trim().toLowerCase();
+      const dash = await buildEvolutionMonitoringDashboardPayload(env.DB, env, {
+        channelId: channelId || 'tamanina_space',
+        period,
+      });
+      return jsonResponse(200, dash);
+    }
+    if (view === 'employee_profiles') {
+      const prof = await buildEmployeeIntelligenceProfiles(env.DB, {
+        channelId: channelId || 'tamanina_space',
+      });
+      return jsonResponse(200, prof);
+    }
+    const ctrl = await getOmegaControlState(env.DB);
+    const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
+    const flags = resolveOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active });
+    const budget = await getOmegaBudgetSummary(env.DB, { channelId });
+    const activeLeases = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM omega_execution_leases WHERE status = 'ACTIVE'").first().catch(() => ({ cnt: 0 }));
+    const pendingRecon = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM omega_external_reconciliation WHERE status IN ('PENDING_OUTCOME', 'RECONCILIATION_REQUIRED')").first().catch(() => ({ cnt: 0 }));
+    return jsonResponse(200, {
+      ok: true,
+      contract: assertOmegaContractInvariants({ env }),
+      policy: OMEGA_CONTRACT_POLICY,
+      control_state: ctrl,
+      activation_state: activationState,
+      feature_flags: flags,
+      budget_summary: budget,
+      active_leases_count: Number(activeLeases?.cnt || 0),
+      pending_external_reconciliation_count: Number(pendingRecon?.cnt || 0),
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const action = String(body.action || '').trim().toLowerCase();
+  const actor = String(body.actor || 'founder_authenticated').trim().slice(0, 80);
+  const correlationId = String(body.correlation_id || createCorrelationId('OMG-CTL')).trim();
+
+  if (action === 'emergency_kill_switch' || action === 'kill_switch' || action === 'disable_all') {
+    const reason = String(body.reason || 'Founder triggered OMEGA emergency kill switch').trim().slice(0, 260);
+    const result = await triggerOmegaEmergencyKillSwitch(env.DB, {
+      actor,
+      reason,
+      correlationId,
+    });
+    return jsonResponse(200, result);
+  }
+
+  if (action === 'verify_lease') {
+    const leaseId = String(body.lease_id || '').trim();
+    const expectedEpoch = body.expected_epoch !== undefined ? Number(body.expected_epoch) : null;
+    if (!leaseId) return jsonResponse(400, { ok: false, error: 'lease_id required' });
+    const verdict = await assertOmegaLeaseActive(env.DB, leaseId, expectedEpoch);
+    return jsonResponse(verdict.valid ? 200 : 409, { ok: verdict.valid, ...verdict });
+  }
+
+  if (action === 'reconcile_external') {
+    const intentId = String(body.intent_id || '').trim();
+    const nextStatus = String(body.status || '').trim().toUpperCase();
+    const allowed = new Set(['CONFIRMED', 'DUPLICATE_PREVENTED', 'RECONCILED_CANCELLED', 'FAILED']);
+    if (!intentId || !allowed.has(nextStatus)) {
+      return jsonResponse(400, { ok: false, error: 'intent_id and valid status (CONFIRMED|DUPLICATE_PREVENTED|RECONCILED_CANCELLED|FAILED) required' });
+    }
+    const now = cairoNow().iso;
+    await env.DB.prepare(
+      'UPDATE omega_external_reconciliation SET status = ?, external_ref_id = COALESCE(?, external_ref_id), reconciliation_note = ?, updated_at = ? WHERE id = ?'
+    ).bind(nextStatus, body.external_ref_id || null, String(body.note || 'Manually reconciled'), now, intentId).run();
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_RECONCILE_EXTERNAL',
+      channelId: String(body.channel_id || ''),
+      correlationId,
+      outcome: nextStatus,
+      detail: { intent_id: intentId, external_ref_id: body.external_ref_id || null, note: body.note || '' },
+    });
+    return jsonResponse(200, { ok: true, intent_id: intentId, status: nextStatus, correlation_id: correlationId });
+  }
+
+  if (action === 'run_daily_audit') {
+    const res = await runDailyAutomatedAudit(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      auditMode: String(body.audit_mode || 'DAILY_LIGHTWEIGHT'),
+      operationalChecks: body.operational_checks || {},
+      categoryEvidence: body.category_evidence || {},
+      capabilities: Array.isArray(body.capabilities) ? body.capabilities : [],
+      spareQuotaAvailable: body.spare_quota_available !== false,
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'run_synapse_lifecycle') {
+    const res = await runSynapseAutonomousLifecycle(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      sourceAgentId: String(body.source_agent_id || 'AGT-12'),
+      targetAgentId: String(body.target_agent_id || 'AGT-04'),
+      evaluatorAgentId: String(body.evaluator_agent_id || 'AGT-13'),
+      experienceInput: body.experience_input || {},
+      transferPrincipleAr: String(body.transfer_principle_ar || ''),
+      unseenEvalBaselineScore: Number(body.unseen_eval_baseline_score || 0),
+      unseenEvalTransferredScore: Number(body.unseen_eval_transferred_score || 0),
+      requiresOptionalLlmCalls: Number(body.requires_optional_llm_calls || 0),
+      verifiedSpareQuota: Boolean(body.verified_spare_quota),
+      spareQuotaRemaining: Number(body.spare_quota_remaining || 0),
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'run_fractal_daily_learning') {
+    const res = await runDailyFractalLearningHook(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      meetingId: String(body.meeting_id || ''),
+      observedWeaknesses: body.observed_weaknesses || {},
+      stagnationInput: body.stagnation_input || {},
+      hasUsefulObjective: body.has_useful_objective !== false,
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'bootstrap_additive_migrations') {
+    const startIdx = Math.max(0, Number(body.start_index || 0));
+    const maxBatch = Math.min(40, Math.max(1, Number(body.batch_size || 40)));
+    const slice = OMEGA_ADDITIVE_MIGRATION_STATEMENTS.slice(startIdx, startIdx + maxBatch);
+    const applied = [];
+    if (slice.length > 0) {
+      await env.DB.batch(slice.map((item) => env.DB.prepare(item.sql)));
+      for (const item of slice) applied.push(item.migration);
+    }
+    const tablesRes = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'omega_%' ORDER BY name`
+    ).all().catch(() => ({ results: [] }));
+    const omegaTables = (tablesRes?.results || []).map((r) => r.name);
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_ADDITIVE_MIGRATIONS_APPLIED',
+      channelId: 'ALL',
+      correlationId,
+      outcome: 'APPLIED',
+      detail: { start_index: startIdx, executed_count: slice.length, total_statements: OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length, omega_tables_count: omegaTables.length },
+    }).catch(() => {});
+    return jsonResponse(200, {
+      ok: true,
+      start_index: startIdx,
+      executed_count: slice.length,
+      next_index: startIdx + slice.length,
+      total_statements: OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length,
+      done: (startIdx + slice.length) >= OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length,
+      migrations_touched: Array.from(new Set(applied)),
+      omega_tables_count: omegaTables.length,
+      omega_tables: omegaTables,
+      correlation_id: correlationId,
+    });
+  }
+
+  if (action === 'set_operating_mode') {
+    const res = await setOmegaOperatingMode(env.DB, env, {
+      nextMode: body.operating_mode,
+      founderApprovalRef: body.founder_approval_ref,
+      canaryChannelId: body.canary_channel_id,
+      canaryEpisodeId: body.canary_episode_id,
+      p0BlockersCleared: Boolean(body.p0_blockers_cleared),
+      deployedCommitSha: String(body.deployed_commit_sha || ''),
+      actor,
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'mark_canary_validated') {
+    const res = await markCanaryValidated(env.DB, {
+      evidenceId: body.evidence_id,
+      replayMeetingId: body.replay_meeting_id || null,
+      actor,
+      correlationId,
+    });
+    return jsonResponse(res.ok ? 200 : 400, res);
+  }
+
+  if (action === 'replay_morning_council') {
+    const chId = String(body.channel_id || 'tamanina_space').trim();
+    const origId = String(body.replay_of_meeting_id || 'CMTG-9CDD62FF').trim();
+    const res = await conveneChannelExecutiveMeeting(env, {
+      channelId: chId,
+      meetingSlot: `replay_${origId.slice(-8)}`,
+      notifyTelegram: Boolean(body.notify_telegram),
+      directiveAr: String(body.directive_ar || ''),
+      replayOfMeetingId: origId,
+      strictHydrogen: Boolean(body.strict_hydrogen),
+    });
+    return jsonResponse(res?.ok === false ? 503 : 201, res);
+  }
+
+  if (action === 'trigger_automatic_protection') {
+    const res = await triggerAutomaticProtectionFallback(env.DB, env, {
+      triggerType: body.trigger_type || 'PRODUCTION_REGRESSION',
+      severity: body.severity || 'CRITICAL',
+      channelId: String(body.channel_id || 'ALL'),
+      episodeId: body.episode_id || null,
+      detail: body.detail || {},
+      notifyTelegram: body.notify_telegram !== false,
+      correlationId,
+    });
+    return jsonResponse(200, res);
+  }
+
+  if (action === 'enable_omega' || action === 'activate') {
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_ACTIVATION_BLOCKED_PHASE1',
+      channelId: 'ALL',
+      correlationId,
+      outcome: 'DENIED',
+      detail: { reason: 'Phase 1 strictly forbids live OMEGA activation without explicit Founder phase sign-off' },
+    });
+    return jsonResponse(403, {
+      ok: false,
+      error: 'OMEGA_LIVE_ACTIVATION_FORBIDDEN_IN_PHASE_1: experimental OMEGA features remain strictly disabled by default until Founder authorization.',
+    });
+  }
+
+  return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });
+}

@@ -32,6 +32,10 @@ import {
   recordEmployeeDecision,
   recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
+import {
+  runPostMeetingIntelligenceRecording,
+  runPreMeetingIntelligenceEnrichment,
+} from '../_omega-live-orchestrator.js';
 
 export const SHORTS_ONLY_POLICY = Object.freeze({
   strategy_mode: 'shorts_only_2_per_day',
@@ -216,7 +220,7 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   return { repeated: reasons.length > 0, reasons };
 }
 
-export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false } = {}) {
+export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   await ensureCreatorTables(db);
@@ -468,6 +472,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   let modelUsed = 'creator_council_curated';
 
   const cairoSeason = getCairoSeasonContext(cairo.date);
+  const omegaEnrichment = await runPreMeetingIntelligenceEnrichment(db, env, {
+    channelId,
+    meetingSlot,
+    replayOfMeetingId: replayOfMeetingId || null,
+    directiveAr,
+    recentEps,
+    chRow,
+  }).catch(() => ({ active: false, operating_mode: 'LEGACY', drives_live: false, prompt_injection_block_ar: '' }));
+  const omegaPromptBlock = omegaEnrichment?.prompt_injection_block_ar
+    ? `\n${omegaEnrichment.prompt_injection_block_ar}\n`
+    : '';
   if (env?.GEMINI_API_KEY) {
     const prompt = isTamanina
       ? `أنت مجلس الخبراء التنفيذي المستقل (15 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
@@ -491,7 +506,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 - **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
-- **الآيات القرآنية المستخدمة في آخر 14 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
+- **الآيات القرآنية المستخدمة في آخر 14 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}${omegaPromptBlock}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
@@ -540,7 +555,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 - ترندات يوتيوب مصر الحية الآن (YouTube Most Popular EG): ${liveYtTrendEgStr.slice(0, 320)}
 - اقتراحات بحث يوتيوب مصر الحية: ${(seoProbe.live_autocomplete_samples || []).slice(0, 6).join(' | ')}
 حالة الموارد والكريديت الحية: ${liveResourcesStr}
-آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}
+آخر 10 عناوين (ممنوع تماماً تكرار نفس الموضوع أو الكلمات المحورية!): ${recentTitles.slice(0, 520)}${omegaPromptBlock}
 
 أرجع JSON صالح مختصر فقط يظهر تفكير كل قسم (البيانات، الخوارزمية نادية AGT-13، الكوميديا مازن AGT-12، الإخراج الحر يارا AGT-05، الأرباح هاجر):
 {
@@ -848,12 +863,30 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     }).catch(() => {});
   }
 
+  const omegaPostRec = await runPostMeetingIntelligenceRecording(db, env, {
+    channelId,
+    meetingId: mtgId,
+    replayOfMeetingId: replayOfMeetingId || null,
+    modelUsed,
+    decision,
+    enrichment: omegaEnrichment,
+  }).catch(() => ({ recorded: false }));
+
   return {
     id: mtgId,
     channel_id: channelId,
     meeting_date: cairo.date,
     meeting_slot: meetingSlot,
+    replay_of_meeting_id: replayOfMeetingId || null,
     model_used: modelUsed,
+    omega_intelligence: {
+      active: Boolean(omegaEnrichment?.active),
+      operating_mode: omegaEnrichment?.operating_mode || 'LEGACY',
+      drives_live: Boolean(omegaEnrichment?.drives_live),
+      pre_execution_record_id: omegaEnrichment?.execution_record_id || null,
+      post_execution_record_id: omegaPostRec?.execution_record_id || null,
+      evidence_id: omegaPostRec?.evidence_id || omegaEnrichment?.evidence_id || null,
+    },
     neon_used: modelUsed === 'gemini-4-neon',
     gemini4_used: modelUsed.startsWith('gemini-4'),
     hydrogen_used: modelUsed === 'gemini-4-hydrogen',
@@ -913,7 +946,8 @@ export async function onRequest({ request, env }) {
     const directiveAr = String(body.directive_ar || '');
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
     const strictHydrogen = Boolean(body.strict_hydrogen);
-    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen });
+    const replayOfMeetingId = body.replay_of_meeting_id ? String(body.replay_of_meeting_id).trim().slice(0, 64) : null;
+    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen, replayOfMeetingId });
     if (
       res?.status === 'HYDROGEN_BUSY_RETRY' ||
       res?.status === 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT' ||
