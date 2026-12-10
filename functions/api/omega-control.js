@@ -27,6 +27,7 @@ import {
   buildEvolutionMonitoringDashboardPayload,
   runDailyAutomatedAudit,
 } from '../_omega-continuous-assurance.js';
+import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
   auditAllOmegaFeatureFlags,
@@ -189,6 +190,23 @@ export async function onRequest({ request, env }) {
       code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED',
       status: 'BLOCKED',
     });
+  }
+
+  if (action === 'stage_synapse_candidate') {
+    // Creating a candidate is separate from evaluation and promotion.
+    const res = await runSynapseAutonomousLifecycle(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      sourceAgentId: String(body.source_agent_id || 'AGT-12'),
+      targetAgentId: String(body.target_agent_id || 'AGT-04'),
+      experienceInput: {
+        ...(body.experience_input || {}),
+        independently_verified: false,
+        verify_evidence_in_ledger: true,
+      },
+      transferPrincipleAr: String(body.transfer_principle_ar || ''),
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : res.ok ? 200 : 422, res);
   }
 
   if (action === 'run_fractal_daily_learning') {

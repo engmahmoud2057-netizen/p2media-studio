@@ -70,13 +70,9 @@ function createAccelTestDb({ emptyHistory = false } = {}) {
               real_elapsed_hours_at_activation: a[6], mandatory_post_activation_hours: a[7],
               post_activation_deadline_iso: a[8], reason_ar: a[9], status: 'ACTIVE_OBSERVING_24H',
             });
-          } else if (q.startsWith('INSERT INTO omega_evidence_ledger')) store.evidence.push({ id: a[0] });
-          else if (q.startsWith('INSERT OR IGNORE INTO omega_knowledge')) store.knowledge.push({ id: a[0] });
-          else if (q.startsWith('INSERT OR IGNORE INTO omega_synapse_experiences')) {
-            if (store.synapse.some(({ id }) => id === a[0])) return { success: true, meta: { changes: 0 } };
-            store.synapse.push({ id: a[0], candidate: q.includes("'CANDIDATE'") });
-            return { success: true, meta: { changes: 1 } };
-          }
+          } else if (q.startsWith('INSERT INTO omega_evidence_ledger')) store.evidence.push({ id: a[0], metric: a[4], value: a[5], size: a[6], provenance: JSON.parse(a[7]) });
+          else if (q.startsWith('INSERT OR REPLACE INTO omega_knowledge')) store.knowledge.push({ id: a[0] });
+          else if (q.startsWith('INSERT OR IGNORE INTO omega_synapse_experiences')) store.synapse.push({ id: a[0] });
           else if (q.startsWith('INSERT OR IGNORE INTO omega_fractal_skill_nodes')) store.skills.push({ id: a[0] });
           else if (q.startsWith('INSERT OR IGNORE INTO omega_fractal_distillations')) store.distillations.push({ id: a[0] });
           else if (q.startsWith('INSERT INTO omega_audit_logs')) store.audit.push({ raw: a });
@@ -156,7 +152,11 @@ test('Accelerated #2: Verified Runtime Intelligence Signature, 11-Flag Audit & G
 
   const audit = auditAllOmegaFeatureFlags({ P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_SYNAPSE: 'true' });
   assert.equal(audit.length, 11);
-  assert.equal(audit.filter((f) => f.recommended_action === 'ELIGIBLE_TO_ENABLE').length, 9);
+  assert.equal(audit.filter((f) => f.currently_enabled).length, 2);
+  assert.ok(audit.every((f) => !f.validated && !f.safe_to_enable));
+  assert.equal(audit.find((f) => f.flag === 'OMEGA_FRACTAL').recommended_action, 'KEEP_DISABLED');
+  assert.ok(auditAllOmegaFeatureFlags({ P2MEDIA_FF_OMEGA_SYNAPSE: 'true' }).every((f) => !f.currently_enabled));
+  assert.ok(auditAllOmegaFeatureFlags({ P2MEDIA_FF_OMEGA_ENABLED: 'true' }, { killSwitchActive: true }).every((f) => !f.currently_enabled));
 
   // Empty D1 -> ZERO fabricated knowledge!
   const emptyDb = createAccelTestDb({ emptyHistory: true });
@@ -164,18 +164,33 @@ test('Accelerated #2: Verified Runtime Intelligence Signature, 11-Flag Audit & G
   assert.equal(emptyRes.fabricated_items, 0);
   assert.equal(emptyRes.ingested_knowledge_count, 0);
 
-  // A historical publication records a candidate. It cannot prove composition or savings.
+  // A published-episode record is observational evidence, not validated learning.
   const realDb = createAccelTestDb({ emptyHistory: false });
   const realRes = await ingestValidatedHistoricalEvidence(realDb, {}, { channelId: 'tamanina_space' });
   assert.equal(realRes.ok, true);
   assert.equal(realRes.fabricated_items, 0);
   assert.equal(realRes.ingested_evidence_count, 2);
   assert.equal(realRes.ingested_knowledge_count, 1);
-  assert.equal(realRes.ingested_synapse_count, 1);
-  assert.equal(realDb.store.synapse[0].candidate, true);
+  assert.equal(realRes.ingested_synapse_count, 0);
   assert.equal(realRes.ingested_fractal_skills_count, 0);
   assert.equal(realRes.ingested_distillations_count, 0);
-  const replay = await ingestValidatedHistoricalEvidence(realDb, {}, { channelId: 'tamanina_space' });
-  assert.equal(replay.ingested_synapse_count, 0);
-  assert.equal(realDb.store.synapse.length, 1);
+  assert.equal(realDb.store.evidence.find((row) => row.metric === 'ypp_score').value, 100);
+});
+
+test('History keeps zero scores and records missing scores and engines as unknown', async () => {
+  for (const score of [0, null, undefined, 'not scored', 101]) {
+    const db = createAccelTestDb();
+    const ep = db.store.episodes.get('EP-9F799EBD');
+    ep.ypp_score = score;
+    ep.script_json = '{}';
+    const res = await ingestValidatedHistoricalEvidence(db, {}, { channelId: 'tamanina_space' });
+    const row = db.store.evidence.find((item) => item.metric === 'ypp_score');
+    assert.equal(res.status, 'HISTORICAL_OBSERVATIONS_ONLY');
+    assert.equal(row.value, score === 0 ? 0 : null);
+    assert.equal(row.size, score === 0 ? 1 : 0);
+    assert.equal(row.provenance.engine, null);
+    assert.equal(row.provenance.evidence_class, 'HISTORICAL_OBSERVATION');
+    assert.deepEqual(res.created_ids.skills, []);
+    assert.deepEqual(res.created_ids.distillations, []);
+  }
 });
