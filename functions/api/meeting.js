@@ -717,6 +717,17 @@ export async function onRequest({ request, env }) {
   if (request.method === 'POST') {
     const body = await request.json().catch(() => ({}));
     const channelId = String(body.channel_id || 'zozo_crew');
+    // Hard Pause Guard: NEVER run scheduled/legacy-cron meetings on paused channels (auto_pilot_enabled=0) unless explicitly forced!
+    const chState = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+    if (chState && Number(chState.auto_pilot_enabled) === 0 && !body.force_paused_channel) {
+      return jsonResponse(200, {
+        ok: true,
+        skipped: true,
+        paused: true,
+        channel_id: channelId,
+        reason: 'Channel is paused (auto_pilot_enabled=0) — autonomous/legacy cron meeting blocked cleanly.',
+      });
+    }
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
     const notify = Boolean(body.notify_telegram);
     const directiveAr = String(body.directive_ar || '');

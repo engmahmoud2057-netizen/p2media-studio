@@ -2031,6 +2031,22 @@ export async function onRequest({ request, env }) {
   const action = String(body.action || 'generate');
   const now = cairoNow().iso;
 
+  // Hard Pause Guard: block legacy cron / automated generation & sweeps on paused channels (auto_pilot_enabled=0)
+  if (['generate', 'remediate_blocked', 'auto_optimize_ctr'].includes(action) && !body.force_paused_channel) {
+    const reqChId = String(body.channel_id || 'zozo_crew');
+    const chState = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(reqChId).first().catch(() => null);
+    if (chState && Number(chState.auto_pilot_enabled) === 0) {
+      return jsonResponse(200, {
+        ok: true,
+        skipped: true,
+        paused: true,
+        channel_id: reqChId,
+        action,
+        reason: 'Channel is paused (auto_pilot_enabled=0) — automated episode action blocked cleanly.',
+      });
+    }
+  }
+
   if (action === 'generate') {
     const ep = await generateEpisodeWithAgents(env, {
       channelId: String(body.channel_id || 'zozo_crew'),

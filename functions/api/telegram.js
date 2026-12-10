@@ -472,6 +472,14 @@ export async function onRequestPost({ request, env }) {
 
   const userText = String(body.message || body.text || '').trim();
   if (!userText) return jsonResponse(400, { detail: 'message is required' });
+  // Hard Pause Guard: block legacy `p2media-cron` Worker (`CreatorOS-Cron/1.0`) from triggering nightly reports on paused channels!
+  const reqUa = String(request.headers.get('user-agent') || '');
+  if (/CreatorOS-Cron/i.test(reqUa) && env?.DB && !body.force_paused_channel) {
+    const chState = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+    if (chState && Number(chState.auto_pilot_enabled) === 0) {
+      return jsonResponse(200, { ok: true, skipped: true, paused: true, channel_id: channelId, reason: 'Legacy cron blocked for paused channel (auto_pilot_enabled=0).' });
+    }
+  }
   const chatId = body.send_telegram ? (env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID) : null;
   const res = await handleHumanDirectorMessage(env, { channelId, userText, telegramChatId: chatId });
   return jsonResponse(200, res);
