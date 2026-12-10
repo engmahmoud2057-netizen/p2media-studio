@@ -702,7 +702,9 @@ test('P0-SEC-11: Server strips a forged signature returned by the actual provide
     },
   };
   const res = await handleHumanDirectorMessage(
-    { DB: db, AI, P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+    { DB: db, AI, P2MEDIA_FF_OMEGA_ENABLED: 'true',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF: 'engineering-fixture',
+      P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'true' },
     { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
   );
   assert.equal(calls, 1);
@@ -713,4 +715,34 @@ test('P0-SEC-11: Server strips a forged signature returned by the actual provide
   assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
   assert.match(res.reply_ar, /AGT-04:نور/);
   assert.match(res.reply_ar, /READ_ONLY/);
+});
+
+test('Stage II blocks a configured AI binding until a free-route qualification exists', async () => {
+  const db = createP0AuditMockDb();
+  let calls = 0;
+  const res = await handleHumanDirectorMessage(
+    { DB: db, AI: { run: async () => { calls += 1; } }, P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+    { channelId: 'tamanina_space', userText: 'يا طارق لو المكتبة قفلت بدري، إزاي الناس تستعير الكتب؟' }
+  );
+  assert.equal(calls, 0);
+  assert.equal(res.action_taken, null);
+  assert.equal(res.execution_state, 'READ_ONLY');
+  assert.match(res.reply_ar, /مفيش استدعاء لنموذج/);
+});
+
+test('Stage II score assertions are rejected at the normal authenticated operator endpoint', async () => {
+  const { onRequest } = await import('../functions/api/omega-control.js');
+  const DB = createP0AuditMockDb();
+  const env = { DB, FOUNDER_AUTH_TOKEN: 'local-control-fixture' };
+  for (const [body, code] of [
+    [{ action: 'run_synapse_lifecycle', unseen_eval_baseline_score: 0, unseen_eval_transferred_score: 1 }, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED'],
+    [{ action: 'run_daily_audit', category_evidence: {} }, 'INDEPENDENT_AUDIT_EVIDENCE_REQUIRED'],
+  ]) {
+    const request = new Request('https://isolated.invalid/api/omega-control', {
+      method: 'POST', headers: { 'x-founder-token': env.FOUNDER_AUTH_TOKEN }, body: JSON.stringify(body),
+    });
+    const response = await onRequest({ request, env });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, code);
+  }
 });

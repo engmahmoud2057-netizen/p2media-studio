@@ -3,6 +3,7 @@
 // and talks like a genuine smart Egyptian Creative Producer leading the channel — NEVER robotic!
 import {
   assertCanonicalEmployeeIdentity,
+  callGeminiCreator,
   cairoNow,
   extractJsonSafe,
   detectCrossChannelContamination,
@@ -14,6 +15,7 @@ import {
   loadAgentMemoryContext,
   uid,
 } from '../_creator-core.js';
+import { createCorrelationId, reconcileOmegaBudget, reserveOmegaBudget } from '../_omega-foundation.js';
 import { reconcileProviderBudget, reserveProviderBudget } from '../_budget-controller.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { generateEpisodeWithAgents } from './episodes.js';
@@ -343,7 +345,50 @@ function isDirectChannelStatusQuestion(text) {
     && (CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
 }
 
-async function runTelegramReasoning(env, prompt) {
+async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
+  const qualification = String(env?.P2MEDIA_TELEGRAM_QUALIFICATION_REF || '').trim();
+  const geminiModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || '').trim();
+  const geminiKey = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
+  const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
+  if (qualification && geminiKey && /^gemini-[a-z0-9.-]+$/.test(geminiModel) && quotaExpiration > Date.now()) {
+    const corr = correlationId || createCorrelationId('OMG-TG-REASON');
+    const reservation = await reserveOmegaBudget(env.DB, {
+      idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
+      verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
+    }).catch(() => null);
+    if (reservation?.reserved && !reservation.idempotent_replay) {
+      let calls = 0;
+      const startedAt = new Date().toISOString();
+      const start = Date.now();
+      let reply;
+      try {
+        reply = await callGeminiCreator({ GEMINI_API_KEY: geminiKey }, prompt, {
+          maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
+          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel: 'low',
+          onAttempt: () => { calls += 1; },
+        });
+      } finally {
+        await reconcileOmegaBudget(env.DB, { reservationId: reservation.reservation_id, actualUnits: calls });
+      }
+      const returned = reply?.provider_response;
+      const receipt = {
+        provider: 'google_gemini', model: returned?.model || null, requested_model: geminiModel,
+        response_id: returned?.response_id || null, usage: returned?.usage || null,
+        provider_returned: Boolean(returned), reasoning_config: 'low', started_at: startedAt,
+        latency_ms: Date.now() - start, qualification_ref: qualification,
+      };
+      return reply?.text
+        ? { calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' }
+        : { calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE' };
+    }
+    return { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
+  }
+
+  const fallbackRef = String(env?.P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF || '').trim();
+  if (!fallbackRef || env?.P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT !== 'true') {
+    return { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL', executionKind: 'UNQUALIFIED_MODEL' };
+  }
   if (typeof env?.AI?.run !== 'function') return { calls: 0, reason: 'NO_FREE_PROVIDER_CONFIGURED' };
 
   // This account uses Workers Free. Reserve in the existing shared Workers AI ledger as well.
@@ -357,6 +402,8 @@ async function runTelegramReasoning(env, prompt) {
   }).catch(() => null);
   if (!reservation?.ok) return { calls: 0, reason: 'FREE_QUOTA_PROTECTION' };
 
+  const startedAt = new Date().toISOString();
+  const start = Date.now();
   let result;
   let succeeded = false;
   try {
@@ -389,14 +436,19 @@ async function runTelegramReasoning(env, prompt) {
     ?? result?.output?.find((item) => item.type === 'message')?.content?.find((item) => item.type === 'output_text')?.text;
   return {
     calls: 1,
+    executionKind: 'QUALIFIED_FALLBACK',
     text: typeof text === 'string' ? text : JSON.stringify(text),
     metadata: {
       provider: 'cloudflare_workers_ai',
-      model: result?.model || TELEGRAM_REASONING_MODEL,
+      model: result?.model || null,
       requested_model: TELEGRAM_REASONING_MODEL,
-      response_id: result?.id || env.AI.lastRequestId || null,
+      response_id: result?.id || null,
       usage: result?.usage || null,
       provider_returned: true,
+      reasoning_config: 'provider_default',
+      started_at: startedAt,
+      latency_ms: Date.now() - start,
+      qualification_ref: fallbackRef,
     },
   };
 }
@@ -583,6 +635,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   }
 
   let fallbackReason = null;
+  let executionKind = actionSummary ? 'DETERMINISTIC_EXECUTION' : 'UNKNOWN';
   if (actionSummary) {
     modelMetadata = { model: command ? null : 'deterministic_tool', provider: 'deterministic' };
     reply = actionSummary;
@@ -594,7 +647,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
     const inference = liveActState.kill_switch_active
       ? { calls: 0, reason: 'OMEGA_KILL_SWITCH_ACTIVE' }
-      : await runTelegramReasoning(env, prompt);
+      : await runTelegramReasoning(env, prompt, { channelId, correlationId: telegramExecutive?.correlation_id });
+    executionKind = inference.executionKind || (inference.reason ? 'BLOCKED' : 'LLM_EXECUTION');
     llmCalls = inference.calls;
     if (inference.metadata) modelMetadata = inference.metadata;
     const answer = extractJsonSafe(inference.text);
@@ -605,6 +659,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.';
     } else if (!READ_ONLY_INTENTS.has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim()) {
       fallbackReason = 'PROVIDER_RESPONSE_INVALID';
+      executionKind = 'BLOCKED';
       reply = 'مزوّد النموذج رجّع إجابة تعذّر التحقق منها.';
     } else {
       const body = sanitizeOutgoingExecutiveReply(stripSig(answer.answer));
@@ -618,6 +673,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       });
       if (!body || contamination.contaminated || falseActivePausedClaim || falseAction || wrongEmployee) {
         fallbackReason = contamination.reason || 'UNVERIFIED_MODEL_REPLY';
+        executionKind = 'BLOCKED';
         reply = 'وصلت إجابة من النموذج، ووقفت إرسالها عشان فيها بيانات أو ادعاء مش متحقق.';
       } else {
         intentMode = answer.intent;
@@ -633,11 +689,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       employeeId: specialist.id,
       correlationId: telegramExecutive?.correlation_id,
       activatedIntelligenceModules: coreModulesUsed,
-      actualModelAndProvider: { ...modelMetadata, llm_invoked: llmCalls > 0 },
+      actualModelAndProvider: { ...modelMetadata, llm_invoked: llmCalls > 0, execution_kind: executionKind },
       retrievedKnowledgeIds: retrievedKnwIds,
       evidenceReferences: [...retrievedKnwIds, ...retrievedSkillIds],
       originalDecision: { route: 'telegram', channel_id: channelId },
-      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, generated_reply_accepted: !fallbackReason && !actionSummary, retrieved_skill_ids: retrievedSkillIds },
+      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: !fallbackReason && !actionSummary, retrieved_skill_ids: retrievedSkillIds },
       intelligenceChangedDecision: false,
       decisionActuallyExecuted: command !== null && Boolean(executedAction) && executionState !== 'FAILED',
       resourceConsumption: { llm_calls: llmCalls },

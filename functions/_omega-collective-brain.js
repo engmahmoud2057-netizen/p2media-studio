@@ -936,6 +936,9 @@ export async function runBoundedCollaboration(db, {
   }
 
   // Budget enforcement if optional LLM calls are requested
+  if (typeof independentProposerFn !== 'function' || (Number(roundsRequested) >= 2 && typeof critiqueFn !== 'function')) {
+    return { ok: false, status: 'INDEPENDENT_COLLABORATION_UNAVAILABLE', shadow_mode: true };
+  }
   const safeBudgetCap = Math.min(OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day, Math.max(1, Number(budgetCallsCap || 1)));
   if (useOptionalLlm) {
     const resv = await reserveOmegaBudget(db, {
@@ -968,14 +971,7 @@ export async function runBoundedCollaboration(db, {
   // Round 1: INDEPENDENT proposals collected BEFORE shared discussion (prevents groupthink!)
   const independentProposals = [];
   for (const agentId of participants) {
-    const prop = typeof independentProposerFn === 'function'
-      ? await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [] })
-      : {
-          agent_id: agentId,
-          stance: 'SUPPORT',
-          proposal_ar: `مقترح مستقل من ${agentId} بناءً على الأدلة (${evidenceIds.join(', ')}): تجربة ظل محدودة لتحسين ${objectiveAr.slice(0, 80)}.`,
-          confidence: 0.7,
-        };
+    const prop = await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [] });
     independentProposals.push({ ...prop, agent_id: agentId, independent_round: 1 });
   }
 
@@ -986,14 +982,7 @@ export async function runBoundedCollaboration(db, {
     roundsExecuted = 2;
     for (const agentId of participants) {
       const peerProposals = independentProposals.filter((p) => p.agent_id !== agentId);
-      const crit = typeof critiqueFn === 'function'
-        ? await critiqueFn({ agentId, peerProposals, objectiveAr, evidenceIds, round: 2 })
-        : {
-            agent_id: agentId,
-            stance: independentProposals.find((p) => p.agent_id === agentId)?.stance || 'SUPPORT',
-            critique_ar: `مراجعة الجولة الثانية من ${agentId}: متوافق مع الالتزام بوضع الظل وحد الكوتا.`,
-            blocking_objection: false,
-          };
+      const crit = await critiqueFn({ agentId, peerProposals, objectiveAr, evidenceIds, round: 2 });
       critiques.push({ ...crit, agent_id: agentId, round: 2 });
     }
   }

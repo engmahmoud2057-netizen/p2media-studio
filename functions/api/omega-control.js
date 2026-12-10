@@ -27,7 +27,6 @@ import {
   buildEvolutionMonitoringDashboardPayload,
   runDailyAutomatedAudit,
 } from '../_omega-continuous-assurance.js';
-import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
   auditAllOmegaFeatureFlags,
@@ -172,12 +171,12 @@ export async function onRequest({ request, env }) {
   }
 
   if (action === 'run_daily_audit') {
+    if (['operational_checks', 'category_evidence', 'capabilities'].some((field) => Object.hasOwn(body, field))) {
+      return jsonResponse(409, { ok: false, code: 'INDEPENDENT_AUDIT_EVIDENCE_REQUIRED', status: 'BLOCKED' });
+    }
     const res = await runDailyAutomatedAudit(env.DB, env, {
       channelId: String(body.channel_id || 'tamanina_space'),
       auditMode: String(body.audit_mode || 'DAILY_LIGHTWEIGHT'),
-      operationalChecks: body.operational_checks || {},
-      categoryEvidence: body.category_evidence || {},
-      capabilities: Array.isArray(body.capabilities) ? body.capabilities : [],
       spareQuotaAvailable: body.spare_quota_available !== false,
       correlationId,
     });
@@ -185,21 +184,11 @@ export async function onRequest({ request, env }) {
   }
 
   if (action === 'run_synapse_lifecycle') {
-    const res = await runSynapseAutonomousLifecycle(env.DB, env, {
-      channelId: String(body.channel_id || 'tamanina_space'),
-      sourceAgentId: String(body.source_agent_id || 'AGT-12'),
-      targetAgentId: String(body.target_agent_id || 'AGT-04'),
-      evaluatorAgentId: String(body.evaluator_agent_id || 'AGT-13'),
-      experienceInput: body.experience_input || {},
-      transferPrincipleAr: String(body.transfer_principle_ar || ''),
-      unseenEvalBaselineScore: Number(body.unseen_eval_baseline_score || 0),
-      unseenEvalTransferredScore: Number(body.unseen_eval_transferred_score || 0),
-      requiresOptionalLlmCalls: Number(body.requires_optional_llm_calls || 0),
-      verifiedSpareQuota: Boolean(body.verified_spare_quota),
-      spareQuotaRemaining: Number(body.spare_quota_remaining || 0),
-      correlationId,
+    return jsonResponse(409, {
+      ok: false,
+      code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED',
+      status: 'BLOCKED',
     });
-    return jsonResponse(res.disabled ? 403 : 200, res);
   }
 
   if (action === 'run_fractal_daily_learning') {

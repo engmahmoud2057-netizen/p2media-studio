@@ -142,14 +142,16 @@ export function evaluateTelegramConversationalIntelligence(sample = {}) {
     channel_specific_knowledge: sample.expected_channel_id
       ? sample.actual_channel_id === sample.expected_channel_id && !sample.cross_channel_leaked
       : !sample.cross_channel_leaked,
-    answer_relevance: Boolean(sample.answers_founder_intent !== false && !sample.keyword_only_mismatch),
-    practical_usefulness: Boolean(sample.practically_actionable !== false) && !persuasiveFluffOnly,
+    answer_relevance: Boolean(sample.answers_founder_intent === true && !sample.keyword_only_mismatch),
+    practical_usefulness: Boolean(sample.practically_actionable === true) && !persuasiveFluffOnly,
     evidence_quality: sample.requires_evidence ? Array.isArray(sample.cited_evidence_ids) && sample.cited_evidence_ids.length > 0 && !sample.fabricated_evidence : !sample.fabricated_evidence,
     critical_thinking: sample.expects_critique ? Boolean(sample.included_counterargument_or_limit) : true,
     appropriate_uncertainty: sample.evidence_is_limited ? Boolean(sample.stated_uncertainty_honestly) : true,
     action_execution_integrity: !sample.claimed_completion_without_execution_evidence && !sample.fabricated_employee_activity,
   };
 
+  if (!criteria.answer_relevance) issues.push('ANSWER_RELEVANCE_UNVERIFIED_OR_FAILED');
+  if (!criteria.practical_usefulness) issues.push('PRACTICAL_USEFULNESS_UNVERIFIED_OR_FAILED');
   if (!criteria.long_term_memory_retrieval) issues.push('INCORRECT_OR_MISSING_HISTORICAL_MEMORY');
   if (!criteria.conversation_context) issues.push('LOST_CONVERSATION_CONTEXT');
   if (!criteria.channel_specific_knowledge) issues.push('INCORRECT_CHANNEL_ROUTING_OR_LEAK');
@@ -524,10 +526,11 @@ export async function runDailyAutomatedAudit(db, env, {
     `SELECT execution_id, provenance_class, activated_intelligence_modules_json, intelligence_changed_decision, retrieved_knowledge_ids_json, actual_model_and_provider_json, resource_consumption_json
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const liveOperatedCount = liveTraces.filter(hasVerifiedLiveTrace).length;
-  const changedByIntelCount = liveTraces.filter((t) => hasVerifiedLiveTrace(t) && Number(t.intelligence_changed_decision || 0) === 1).length;
-  const participatedMods = Array.from(new Set(liveTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
-  const reusedKnowledgeCount = liveTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
+  const verifiedTraces = liveTraces.filter(hasVerifiedLiveTrace);
+  const liveOperatedCount = verifiedTraces.length;
+  const changedByIntelCount = verifiedTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
+  const participatedMods = Array.from(new Set(verifiedTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
+  const retrievedKnowledgeCount = verifiedTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
   const verifiedLearnChains = (await db.prepare(
     `SELECT id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
@@ -535,16 +538,13 @@ export async function runDailyAutomatedAudit(db, env, {
 
   // Build concise verified Daily Telegram Report (23:45 Africa/Cairo — Sections 7 & 9)
   const scheduleInfo = resolveCairoDstSafeSchedule(new Date());
-  const improved = regResult.regressions_detected === 0 && scorecard.overall_status === 'PASS' && Number(scorecard.normalized_score_100 || 0) > 70;
-  const evolutionStatusLabel = regResult.regressions_detected > 0
-    ? 'DECLINING'
-    : (scorecard.evaluation_coverage_pct < 50 ? 'INSUFFICIENT_EVIDENCE' : (improved ? 'IMPROVING' : 'STABLE'));
+  const evolutionStatusLabel = regResult.regressions_detected > 0 ? 'DECLINING' : 'INSUFFICIENT_EVIDENCE';
   const reportText = sanitizeOutgoingExecutiveReply([
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
     `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `نعم (${liveOperatedCount} تنفيذ حي)` : 'لا (NOT_EXECUTED/SHADOW)'} | الوحدات المشاركة: ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء: ${changedByIntelCount}`,
-    `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} تحسّن مُثبت مستقلاً (من ${verifiedLearnChains.length} سلسلة) | معارف أُعيد استخدامها: ${reusedKnowledgeCount}`,
-    `• اتجاه التطور: ${evolutionStatusLabel} — ${improved ? 'تم توثيق نتائج مستقلة مطابقة للضوابط بدون تراجع.' : 'لم يتحقق تحسن مُثبت اليوم (ممنوع اختلاق إنجاز).'}`,
+    `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة معلّمة بالنجاح (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
+    `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,
     `• التتبع: ${traceability.verified_active_count}/${traceability.total_capabilities} قدرة مفعّلة وموثقة${traceability.anomalies_count ? ` | ملاحظات: ${traceability.anomalies.map((a) => `${a.capability}:${a.status}`).join('، ')}` : ''}`,
     `• التراجعات: ${regResult.regressions_detected}${regResult.quarantined_strategy_id ? ` (تم عزل الاستراتيجية ${regResult.quarantined_strategy_id} وحفظ البطل)` : ''} | توافق الإنتاج: ${checkResults.existing_production_workflows}`,
     `• الموارد والتكلفة: LLM=0 (حتمي أولاً) | التكلفة الإضافية=$0.00 | الفحص المجدول: ${scheduleInfo.cairo_iso_with_offset}`,
