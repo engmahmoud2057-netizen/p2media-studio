@@ -35,6 +35,12 @@ import { runStoredAudienceReplay } from '../_omega-audience-replay.js';
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { quarantineStaleFractalSkillsForChannel, runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
+  getDualIntelligenceStatus,
+  resumeCheckpointedReasoningTasks,
+  runContinuousDeepSeekProviderDiscovery,
+  runDualIntelligenceCapability,
+} from '../_omega-dual-intelligence.js';
+import {
   auditAllOmegaFeatureFlags,
   authorizeAutonomousPublishExecution,
   computeDynamicPublishingScheduleAndFrequency,
@@ -99,6 +105,16 @@ export async function onRequest({ request, env }) {
         channelId: channelId || 'tamanina_space',
       });
       return jsonResponse(200, { ok: true, ...summary });
+    }
+    if (view === 'dual_intelligence_status') {
+      const dual = await getDualIntelligenceStatus(env.DB, env, {
+        includeLiveProbe: url.searchParams.get('probe_live') === '1',
+      });
+      return jsonResponse(200, { ok: true, dual_intelligence: dual });
+    }
+    if (view === 'provider_discovery') {
+      const discovery = await runContinuousDeepSeekProviderDiscovery(env.DB, env, { recordEvidence: false });
+      return jsonResponse(200, { ok: true, provider_discovery: discovery });
     }
     if (view === 'tasks') {
       const requestedLimit = Number(url.searchParams.get('limit') || 30);
@@ -496,6 +512,36 @@ export async function onRequest({ request, env }) {
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'resume_reasoning_checkpoints') {
+    const res = await resumeCheckpointedReasoningTasks(env.DB, env, {
+      channelId: String(body.channel_id || ''),
+      maxItems: Math.min(10, Math.max(1, Number(body.max_items || 3))),
+    });
+    return jsonResponse(res.ok ? 200 : 503, res);
+  }
+
+  if (action === 'run_dual_capability') {
+    const capRes = await runDualIntelligenceCapability(env.DB, env, {
+      capability: String(body.capability || 'collective_brain'),
+      channelId: String(body.channel_id || 'tamanina_space'),
+      employeeId: String(body.employee_id || 'AGT-01'),
+      prompt: String(body.prompt || ''),
+      systemPrompt: String(body.system_prompt || ''),
+      jsonMode: Boolean(body.json_mode),
+      thinkingLevel: String(body.thinking_level || 'low'),
+      maxTokens: Number(body.max_tokens || 1024),
+      correlationId,
+    });
+    return jsonResponse(capRes.ok ? 200 : (capRes.checkpointed ? 503 : 422), capRes);
+  }
+
+  if (action === 'run_provider_discovery') {
+    const discovery = await runContinuousDeepSeekProviderDiscovery(env.DB, env, {
+      recordEvidence: body.record_evidence !== false,
+    });
+    return jsonResponse(200, { ok: true, provider_discovery: discovery });
   }
 
   if (action === 'enable_omega' || action === 'activate') {

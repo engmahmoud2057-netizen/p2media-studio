@@ -1,6 +1,11 @@
 import { cairoNow, constantTimeEq, jsonResponse } from '../_creator-core.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
+import {
+  resolveDualIntelligenceMode,
+  resumeCheckpointedReasoningTasks,
+  runContinuousDeepSeekProviderDiscovery,
+} from '../_omega-dual-intelligence.js';
 
 const MAX_DISPATCH_DELAY_MS = 20 * 60 * 1000;
 
@@ -69,8 +74,22 @@ export async function onRequestPost({ request, env }) {
       results.push(result);
       // FAILED or incomplete claims require reconciliation and will not be retried blindly.
     }
+    let checkpointResume = null;
+    if (resolveDualIntelligenceMode(env) === 'active') {
+      checkpointResume = await resumeCheckpointedReasoningTasks(env.DB, env, { maxItems: 3 }).catch(() => null);
+    }
+    let providerDiscovery = null;
+    if (resolveDualIntelligenceMode(env) === 'active' || String(env?.P2MEDIA_SCHEDULED_PROVIDER_DISCOVERY || '').trim().toLowerCase() === 'true') {
+      providerDiscovery = await runContinuousDeepSeekProviderDiscovery(env.DB, env, { recordEvidence: true }).catch(() => null);
+    }
     const failed = results.some((x) => !x.audit_run_id && x.status !== 'NOT_CLAIMED');
-    return jsonResponse(failed ? 503 : 200, { ok: !failed, cairo_date: scheduled.date, results });
+    return jsonResponse(failed ? 503 : 200, {
+      ok: !failed,
+      cairo_date: scheduled.date,
+      results,
+      ...(checkpointResume ? { checkpoint_resume: checkpointResume } : {}),
+      ...(providerDiscovery ? { provider_discovery: providerDiscovery } : {}),
+    });
   } catch {
     return jsonResponse(503, { ok: false, code: 'SCHEDULED_AUDIT_UNVERIFIED', results });
   }

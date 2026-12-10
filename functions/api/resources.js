@@ -3,6 +3,7 @@
 // Cloudflare Workers AI Flux capacity, D1 queue state, and AGT-11 QA blocks so they can solve bottlenecks autonomously!
 import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { getDailyBudgetSummary } from '../_budget-controller.js';
+import { getDualIntelligenceStatus } from '../_omega-dual-intelligence.js';
 
 export async function probeLiveCapabilities(env) {
   const probes = {
@@ -19,7 +20,13 @@ export async function probeLiveCapabilities(env) {
     },
     pixabay_4k_broll: { status: env?.PIXABAY_API_KEY ? 'ready_free' : 'studio_runner_only' },
     groq_free_api: { status: env?.GROQ_API_KEY ? 'ready_1000_rpd_free' : 'optional_not_set', model: 'openai/gpt-oss-120b + whisper-large-v3-turbo', cost: '0_egp' },
+    sandbase_free_api: { status: env?.SANDBASE_API_KEY ? 'configured_unverified' : 'optional_not_set', model: 'deepseek/deepseek-v4.1-flash:free', cost: 'unverified', api_key_spend_cap_usd: null },
     openrouter_free_api: { status: env?.OPENROUTER_API_KEY ? 'ready_free' : 'optional_not_set', model: 'meta-llama/llama-3.3-70b-instruct:free', cost: '0_egp' },
+    deepseek_v41_flash_free: await getDualIntelligenceStatus(env?.DB || null, env, { includeLiveProbe: false }).catch((e) => ({
+      mode: 'disabled',
+      release_gate_ready: false,
+      release_blockers: ['DUAL_PROBE_ERROR', String(e?.message || e)],
+    })),
     youtube_auto_upload: { status: (env?.YOUTUBE_REFRESH_TOKEN && env?.YOUTUBE_CLIENT_ID) ? 'ready' : 'pending_google_mfa_oauth' },
     tiktok_auto_upload: { status: env?.TIKTOK_ACCESS_TOKEN ? 'ready' : 'pending_tiktok_token' },
     telegram_gm_bot: { status: (env?.CREATOR_TELEGRAM_BOT_TOKEN && env?.CREATOR_TELEGRAM_CHAT_ID) ? 'ready' : 'pending_bot_token' },

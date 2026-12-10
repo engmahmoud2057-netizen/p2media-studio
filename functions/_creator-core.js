@@ -866,10 +866,45 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null } = {}) {
-  const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
-  if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) return null;
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
+  const dualModeActive = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
+  if (dualModeActive && !geminiOnly && !strictHydrogen && !strictNeon && !preferGroqDirect) {
+    const { executeDualReasoning } = await import('./_omega-dual-intelligence.js');
+    const dual = await executeDualReasoning(db || env?.DB || null, env, {
+      prompt,
+      channelId,
+      employeeId,
+      capability,
+      maxTokens,
+      temperature,
+      jsonMode,
+      thinkingLevel,
+      preferredGeminiModels: preferredModels,
+      fetchImpl,
+      checkpointOnDualFailure,
+    }).catch(() => null);
+    if (dual?.ok && dual?.text) {
+      return {
+        text: dual.text,
+        model: dual.model,
+        provider: dual.provider,
+        provider_response: dual.provider_response,
+        dual_trace_id: dual.trace_id,
+        failover_triggered: Boolean(dual.failover_triggered),
+        gemini_skipped_cooldown: Boolean(dual.gemini_skipped_cooldown),
+        neon_used: dual.model === 'gemini-4-neon',
+        gemini4_used: String(dual.model || '').startsWith('gemini-4'),
+        hydrogen_used: dual.model === 'gemini-4-hydrogen',
+      };
+    }
+    return null;
+  }
+  const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
+  if (!apiKey && (forbidGroq || !env?.GROQ_API_KEY) && !env?.OPENROUTER_API_KEY) {
+    if (geminiOnly) onFailure?.({ status: null, quota_exhausted: false, error_code: 'GEMINI_API_KEY_MISSING' });
+    return null;
+  }
   const baseModelList = strictNeon
     ? ['gemini-4-neon']
     : strictHydrogen
@@ -879,7 +914,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
   const modelList = (!geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
-    : baseModelList;
+    : (geminiOnly ? baseModelList.slice(0, 1) : baseModelList);
+  const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+  let lastFailure = null;
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
     const model = modelList[mIdx];
     const isLastModel = mIdx === modelList.length - 1;
@@ -905,7 +942,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               thinking_level: effLevel,
             },
           };
-          const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+          const resp = await fetchFn('https://generativelanguage.googleapis.com/v1beta/interactions', {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
@@ -917,7 +954,14 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           });
           if (resp.status === 429 || resp.status === 503) {
             const errBody = await resp.text().catch(() => '');
-            if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing/i.test(errBody)) {
+            lastFailure = {
+              status: resp.status,
+              quota_exhausted: resp.status === 429 || /limit|quota|resource_exhausted/i.test(errBody),
+              error_code: `GEMINI_HTTP_${resp.status}`,
+              model,
+              detail: errBody.slice(0, 240),
+            };
+            if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing|quota/i.test(errBody)) {
               break;
             }
             if (attempt < maxAttempts - 1) {
@@ -925,7 +969,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               continue;
             }
           }
-          if (!resp.ok) break;
+          if (!resp.ok) {
+            if (!lastFailure || lastFailure.model !== model) {
+              lastFailure = { status: resp.status, quota_exhausted: resp.status === 429, error_code: `GEMINI_HTTP_${resp.status}`, model };
+            }
+            break;
+          }
           const data = await resp.json();
           const stepTexts = [];
           for (const st of (data?.steps || [])) {
@@ -957,7 +1006,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         if (isThinkingModel) {
           gcfg.thinkingConfig = { thinkingLevel: effLevel };
         }
-        const resp = await fetch(
+        const resp = await fetchFn(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
           {
             method: 'POST',
@@ -966,11 +1015,25 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
-        if ((resp.status === 429 || resp.status === 503) && attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 2500));
-          continue;
+        if ((resp.status === 429 || resp.status === 503)) {
+          const errBody = await resp.text().catch(() => '');
+          lastFailure = {
+            status: resp.status,
+            quota_exhausted: resp.status === 429 || /limit|quota|resource_exhausted/i.test(errBody),
+            error_code: `GEMINI_HTTP_${resp.status}`,
+            model,
+            detail: errBody.slice(0, 240),
+          };
+          if (attempt < maxAttempts - 1 && !(resp.status === 429 && /limit|quota/i.test(errBody))) {
+            await new Promise((r) => setTimeout(r, 2500));
+            continue;
+          }
+          break;
         }
-        if (!resp.ok) break;
+        if (!resp.ok) {
+          lastFailure = { status: resp.status, quota_exhausted: false, error_code: `GEMINI_HTTP_${resp.status}`, model };
+          break;
+        }
         const data = await resp.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
@@ -980,13 +1043,17 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           usage: data.usageMetadata || null,
         }, neon_used: false, gemini4_used: false, hydrogen_used: false };
         break;
-      } catch {
+      } catch (err) {
+        lastFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_NETWORK_OR_TIMEOUT', model, detail: String(err?.message || err).slice(0, 180) };
         break;
       }
     }
   }
 
-  if (geminiOnly) return null;
+  if (geminiOnly) {
+    onFailure?.(lastFailure || { status: null, quota_exhausted: false, error_code: 'GEMINI_ALL_MODELS_FAILED' });
+    return null;
+  }
 
   // Multi-Provider Resilience Fallback (skipped when forbidGroq=true so Egyptian scripts stay strictly on Gemini!)
   // 1) Groq Free Tier (1,000 RPD free, no card required — llama-3.3-70b-versatile first, then openai/gpt-oss-120b)

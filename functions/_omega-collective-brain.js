@@ -1091,10 +1091,11 @@ export async function proposeFromCouncilObservations(db, env, { channelId, evide
   if (env?.P2MEDIA_MEETING_OMEGA_COLLABORATION !== 'true') return { status: 'DISABLED', llm_calls: 0 };
   const qualification = String(env?.P2MEDIA_OMEGA_COLLAB_QUALIFICATION_REF || '').trim();
   const freeKey = String(env?.P2MEDIA_OMEGA_COLLAB_FREE_GEMINI_API_KEY || '').trim();
+  const dualActive = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
   const model = 'gemini-3.8-flash';
   const spareQuotaRemaining = Number(env?.P2MEDIA_OMEGA_COLLAB_SPARE_CALLS || 0);
   const freshQuota = Date.parse(env?.P2MEDIA_OMEGA_COLLAB_QUOTA_VALID_UNTIL || '') > Date.now();
-  if (!qualification || !freeKey || !freshQuota || !Number.isSafeInteger(spareQuotaRemaining)) {
+  if (!qualification || (!freeKey && !dualActive) || !freshQuota || !Number.isSafeInteger(spareQuotaRemaining)) {
     return { status: 'BLOCKED_QUALIFIED_MODEL_OR_QUOTA', llm_calls: 0 };
   }
   const observations = [];
@@ -1124,8 +1125,12 @@ export async function proposeFromCouncilObservations(db, env, { channelId, evide
     if (!active || Number(active.auto_pilot_enabled) !== 1 || Number(active.kill_switch_active) !== 0) {
       throw new Error('COLLABORATION_PAUSED_BEFORE_PROVIDER');
     }
-    const response = await callGeminiCreator({ GEMINI_API_KEY: freeKey }, prompt, {
-      geminiOnly: true, preferredModels: [model], thinkingLevel: 'high',
+    const callEnv = dualActive
+      ? { ...env, GEMINI_API_KEY: freeKey || env?.GEMINI_API_KEY, DB: db }
+      : { GEMINI_API_KEY: freeKey };
+    const response = await callGeminiCreator(callEnv, prompt, {
+      geminiOnly: !dualActive, preferredModels: [model], thinkingLevel: 'high',
+      channelId, employeeId: reviewer.id, capability: 'collective_brain',
       maxTokens: 768, jsonMode: true, onAttempt: noteAttempt,
     });
     const decoded = extractJsonSafe(response?.text || '');

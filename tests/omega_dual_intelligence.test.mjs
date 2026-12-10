@@ -1,0 +1,786 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  assertZeroCostDeepSeekModel,
+  callDeepSeekProvider,
+  DEEPSEEK_FREE_MODEL_ID,
+  DEEPSEEK_PAID_MODEL_ID,
+  DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID,
+  DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  DEEPSEEK_SANDBASE_PAID_MODEL_ID,
+  DUAL_INTELLIGENCE_CAPABILITIES,
+  ensureDualIntelligenceTables,
+  evaluateDualQualificationResults,
+  executeDualReasoning,
+  getDeepSeekDailyQuotaUsage,
+  getDualIntelligenceStatus,
+  getProviderHealth,
+  recordDeepSeekQuotaTelemetry,
+  resolveDeepSeekProvider,
+  resolveDualIntelligenceMode,
+  resumeCheckpointedReasoningTasks,
+  runContinuousDeepSeekProviderDiscovery,
+  runDualIntelligenceCapability,
+  sanitizeScopedReasoningContext,
+  verifyDeepSeekFreeAvailability,
+} from '../functions/_omega-dual-intelligence.js';
+import { callGeminiCreator } from '../functions/_creator-core.js';
+import { ensureOmegaTables, recordOmegaEvidence } from '../functions/_omega-foundation.js';
+import { proposeFromCouncilObservations } from '../functions/_omega-collective-brain.js';
+import { handleHumanDirectorMessage, runTelegramReasoning } from '../functions/api/telegram.js';
+import { onRequest as omegaControlHandler } from '../functions/api/omega-control.js';
+import { onRequestPost as omegaScheduledPost } from '../functions/api/omega-audit-scheduled.js';
+import { probeLiveCapabilities } from '../functions/api/resources.js';
+
+function createMemoryD1() {
+  const sql = new DatabaseSync(':memory:');
+  const DB = {
+    sql,
+    prepare(statement) {
+      const bound = (...args) => ({
+        async first() { return sql.prepare(statement).get(...args) ?? null; },
+        async all() { return { results: sql.prepare(statement).all(...args) }; },
+        async run() { return { success: true, meta: sql.prepare(statement).run(...args) }; },
+      });
+      return { ...bound(), bind: bound };
+    },
+    async batch(statements) {
+      sql.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of statements) out.push(await s.run());
+        sql.exec('COMMIT');
+        return out;
+      } catch (e) {
+        sql.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  };
+  return DB;
+}
+
+async function seedBaseTables(DB) {
+  await ensureOmegaTables(DB);
+  await ensureDualIntelligenceTables(DB);
+  DB.sql.exec(`
+    CREATE TABLE IF NOT EXISTS creator_channels (
+      id TEXT PRIMARY KEY,
+      name_ar TEXT,
+      youtube_handle TEXT,
+      auto_pilot_enabled INTEGER NOT NULL DEFAULT 1,
+      niche TEXT,
+      character_bible_json TEXT DEFAULT '{}',
+      subscribers_count INTEGER DEFAULT 41,
+      total_views INTEGER DEFAULT 10467,
+      last_28d_views INTEGER DEFAULT 10467,
+      ctr_percent REAL DEFAULT 4.2,
+      avg_completion_percent REAL DEFAULT 51.3
+    );
+    INSERT OR IGNORE INTO creator_channels (id, name_ar, youtube_handle, auto_pilot_enabled, niche)
+    VALUES
+      ('tamanina_space', 'مساحة طمأنينة', '@tamen94', 1, 'spiritual_reflection'),
+      ('zozo_crew', 'عائلة زوزو', '@ZozoAndCrew', 0, 'comedy_cats');
+  `);
+}
+
+function fakeFreeEndpointsResponse(activeCount = 1) {
+  const endpoints = activeCount > 0
+    ? [{
+        name: 'Chutes (:free)',
+        provider_name: 'Chutes',
+        context_length: 131072,
+        max_completion_tokens: 8192,
+        status: 0,
+        uptime_last_30m: 99.5,
+        pricing: { prompt: '0', completion: '0', request: '0' },
+        supported_parameters: ['reasoning', 'include_reasoning', 'reasoning_effort', 'response_format'],
+      }]
+    : [];
+  return new Response(JSON.stringify({ data: { id: DEEPSEEK_FREE_MODEL_ID, endpoints } }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+test('Requirement 3 & 20: fails closed by default and strictly blocks paid DeepSeek routes or non-zero pricing', () => {
+  assert.equal(resolveDualIntelligenceMode({}), 'disabled');
+  assert.equal(resolveDualIntelligenceMode({ P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active' }), 'active');
+  assert.throws(() => assertZeroCostDeepSeekModel(DEEPSEEK_PAID_MODEL_ID), /DEEPSEEK_PAID_ROUTE_BLOCKED/);
+  assert.throws(
+    () => assertZeroCostDeepSeekModel(DEEPSEEK_FREE_MODEL_ID, { prompt: '0.000000045', completion: '0.00000025' }),
+    /DEEPSEEK_PAID_ROUTE_BLOCKED/,
+  );
+  assert.equal(assertZeroCostDeepSeekModel(DEEPSEEK_FREE_MODEL_ID, { prompt: '0', completion: '0', request: '0' }), true);
+});
+
+test('Requirement 2 & 14: verifyDeepSeekFreeAvailability rejects 0 active endpoints, missing keys, and unverified privacy', async () => {
+  const zeroEndpoints = await verifyDeepSeekFreeAvailability(
+    { OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000', P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true' },
+    { fetchImpl: async () => fakeFreeEndpointsResponse(0) },
+  );
+  assert.equal(zeroEndpoints.available, false);
+  assert.ok(zeroEndpoints.blockers.includes('DEEPSEEK_FREE_ZERO_ACTIVE_ENDPOINTS'));
+
+  const missingKey = await verifyDeepSeekFreeAvailability(
+    {},
+    { fetchImpl: async () => fakeFreeEndpointsResponse(1) },
+  );
+  assert.equal(missingKey.available, false);
+  assert.ok(missingKey.blockers.includes('OPENROUTER_API_KEY_MISSING'));
+  assert.ok(missingKey.blockers.includes('OPENROUTER_PRIVACY_UNVERIFIED'));
+
+  const ready = await verifyDeepSeekFreeAvailability(
+    {
+      OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    },
+    { fetchImpl: async () => fakeFreeEndpointsResponse(1) },
+  );
+  assert.equal(ready.available, true);
+  assert.equal(ready.production_eligible, true);
+  assert.equal(ready.zero_spend_verified, true);
+  assert.equal(ready.reasoning_supported, true);
+});
+
+test('Requirement 1, 4, 12, 13 & 17: Gemini 429 triggers cooldown, avoids redundant Gemini retries, and fails over directly to DeepSeek with telemetry & privacy controls', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+
+  let geminiHttpCalls = 0;
+  let openrouterChatCalls = 0;
+  let lastOpenRouterBody = null;
+
+  const fetchImpl = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      geminiHttpCalls += 1;
+      return new Response(JSON.stringify({ error: { code: 429, message: 'Quota exceeded' } }), { status: 429 });
+    }
+    if (u.includes('/endpoints')) {
+      return fakeFreeEndpointsResponse(1);
+    }
+    if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+      openrouterChatCalls += 1;
+      lastOpenRouterBody = JSON.parse(opts.body || '{}');
+      return new Response(JSON.stringify({
+        id: 'gen-ds-001',
+        model: DEEPSEEK_FREE_MODEL_ID,
+        choices: [{
+          message: {
+            content: JSON.stringify({ intent: 'QUESTION', answer: 'الاعتماد المزدوج على جيميني ثم ديب سيك شغال بميزانية 0 دولار.' }),
+            reasoning: 'Analyzed risk cleanly.',
+          },
+        }],
+        usage: {
+          prompt_tokens: 120,
+          completion_tokens: 45,
+          total_tokens: 165,
+          cost: 0,
+          completion_tokens_details: { reasoning_tokens: 20 },
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const env = {
+    DB,
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
+    OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+  };
+
+  // First call: tries Gemini -> hits 429 -> sets cooldown -> fails over directly to DeepSeek
+  const first = await executeDualReasoning(DB, env, {
+    prompt: 'اقترح خطة طوارئ ذكية لقناة مساحة طمأنينة بميزانية 0 دولار.',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-03',
+    capability: 'collective_brain',
+    preferredGeminiModels: ['gemini-3-flash-preview'],
+    jsonMode: true,
+    thinkingLevel: 'low',
+    fetchImpl,
+  });
+
+  assert.equal(first.ok, true);
+  assert.equal(first.provider, 'openrouter_deepseek_free');
+  assert.equal(first.model, DEEPSEEK_FREE_MODEL_ID);
+  assert.equal(first.failover_triggered, true);
+  assert.equal(first.gemini_skipped_cooldown, false);
+  assert.equal(geminiHttpCalls, 1);
+  assert.equal(openrouterChatCalls, 1);
+  assert.equal(lastOpenRouterBody.provider.allow_fallbacks, false);
+  assert.equal(lastOpenRouterBody.provider.data_collection, 'deny');
+  assert.equal(lastOpenRouterBody.reasoning.effort, 'low');
+  assert.equal(first.provider_response.usage.cost_usd, 0);
+  assert.equal(first.provider_response.usage.reasoning_tokens, 20);
+
+  const gHealth = await getProviderHealth(DB, 'gemini');
+  assert.equal(gHealth.cooldown_active, true);
+  assert.equal(gHealth.last_error_code, 'GEMINI_HTTP_429');
+
+  // Second call while cooldown is active: MUST skip Gemini completely (0 extra Gemini HTTP calls!)
+  const second = await executeDualReasoning(DB, env, {
+    prompt: 'هل توجد ملاحظة أخرى عن احتفاظ الجمهور؟',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-03',
+    capability: 'collective_brain',
+    preferredGeminiModels: ['gemini-3-flash-preview'],
+    fetchImpl,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.gemini_skipped_cooldown, true);
+  assert.equal(geminiHttpCalls, 1);
+  assert.equal(openrouterChatCalls, 2);
+
+  const trace = DB.sql.prepare('SELECT provenance_class, fallback_reason FROM omega_execution_traces WHERE execution_id = ?').get(first.trace_id);
+  assert.equal(trace.provenance_class, 'PARTIAL_OMEGA');
+  assert.equal(trace.fallback_reason, 'GEMINI_HTTP_429');
+});
+
+test('Requirement 5 & 16: Active Dual mode suppresses Groq & Workers AI fallbacks while preserving them when disabled', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+
+  let groqCalls = 0;
+  let workersAiCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.groq.com')) groqCalls += 1;
+    if (u.includes('openrouter.ai/api/v1/models')) return fakeFreeEndpointsResponse(0);
+    return new Response('{}', { status: 429 });
+  };
+
+  try {
+    const baseEnv = {
+      DB,
+      GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
+      GROQ_API_KEY: 'gsk_fake_groq_key_1234567890123456',
+      OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_TEST_MOCK_QUOTA: 'true',
+      P2MEDIA_TELEGRAM_PREFER_GROQ: 'true',
+      P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF: 'QUAL-GROQ-TEST',
+      P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT: 'true',
+      P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+      P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS: '50',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF: 'QUAL-WAI-TEST',
+      P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'true',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+      P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS: '20',
+      AI: { async run() { workersAiCalls += 1; return { id: 'w1', model: '@cf/openai/gpt-oss-120b', response: '{"answer":"legacy"}' }; } },
+    };
+
+    // In active Dual mode, Groq & Workers AI MUST NOT run when Gemini + DeepSeek fail!
+    const dualTg = await runTelegramReasoning(
+      { ...baseEnv, P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active' },
+      'سؤال للموظف في الوضع المزدوج',
+      { channelId: 'tamanina_space', correlationId: 'corr-dual-suppress-1' },
+    );
+    assert.equal(groqCalls, 0);
+    assert.equal(workersAiCalls, 0);
+    assert.equal(dualTg.checkpointed, true);
+    assert.ok(dualTg.checkpoint_id?.startsWith('OMG-CHK-'));
+
+    const dualCore = await callGeminiCreator(
+      { ...baseEnv, P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active' },
+      'اختبار من قلب النظام',
+      { channelId: 'tamanina_space', preferredModels: ['gemini-3-flash-preview'] },
+    );
+    assert.equal(dualCore, null);
+    assert.equal(groqCalls, 0);
+
+    // When disabled (legacy preservation), Groq still works cleanly as before
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('api.groq.com')) {
+        groqCalls += 1;
+        return new Response(JSON.stringify({ id: 'groq-1', model: 'openai/gpt-oss-120b', choices: [{ message: { content: 'legacy ok' } }] }), { status: 200 });
+      }
+      return new Response('{}', { status: 429 });
+    };
+    const legacyRes = await callGeminiCreator(
+      { ...baseEnv, P2MEDIA_DUAL_INTELLIGENCE_MODE: 'disabled' },
+      'اختبار الحفاظ على التكامل القديم',
+      { channelId: 'tamanina_space', preferredModels: ['gemini-3-flash-preview'] },
+    );
+    assert.equal(groqCalls, 1);
+    assert.equal(legacyRes.model, 'groq:llama-3.3-70b-versatile');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Requirement 15: Both models unavailable checkpoints durably and auto-resumes when DeepSeek recovers', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  let endpointsOnline = false;
+
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) return new Response('{}', { status: 429 });
+    if (u.includes('/endpoints')) return fakeFreeEndpointsResponse(endpointsOnline ? 1 : 0);
+    if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+      return new Response(JSON.stringify({
+        id: 'resumed-ds-01',
+        model: DEEPSEEK_FREE_MODEL_ID,
+        choices: [{ message: { content: 'تم استئناف المهمة بنجاح عبر DeepSeek بعد عودة الموارد.' } }],
+        usage: { prompt_tokens: 40, completion_tokens: 20, total_tokens: 60, cost: 0 },
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const env = {
+    DB,
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
+    OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+  };
+
+  const pausedAttempt = await executeDualReasoning(DB, env, {
+    prompt: 'حلل أداء الأسبوع الماضي لقناة مساحة طمأنينة',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-03',
+    capability: 'artificial_scientist',
+    preferredGeminiModels: ['gemini-3-flash-preview'],
+    fetchImpl,
+  });
+  assert.equal(pausedAttempt.ok, false);
+  assert.equal(pausedAttempt.checkpointed, true);
+  assert.equal(pausedAttempt.status, 'CHECKPOINTED_AWAITING_RESOURCES');
+
+  // While still unavailable, auto-resume stays safely idle
+  const earlyResume = await resumeCheckpointedReasoningTasks(DB, env, { fetchImpl });
+  assert.equal(earlyResume.resumed, 0);
+
+  // Now DeepSeek recovers -> checkpoint resumes automatically!
+  endpointsOnline = true;
+  const recovered = await resumeCheckpointedReasoningTasks(DB, env, { fetchImpl });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.resumed, 1);
+  assert.equal(recovered.results[0].provider, 'openrouter_deepseek_free');
+  assert.equal(recovered.results[0].status, 'COMPLETED');
+
+  const chkRow = DB.sql.prepare('SELECT status, resumed_trace_id FROM omega_reasoning_checkpoints WHERE id = ?').get(pausedAttempt.checkpoint_id);
+  assert.equal(chkRow.status, 'COMPLETED');
+  assert.ok(chkRow.resumed_trace_id);
+});
+
+test('Requirement 6, 14 & 18: Context privacy redaction, P0 cross-channel blocker, and 15-employee identity preservation after DeepSeek failover', async () => {
+  // 1) Credential scrubbing & cross-channel blocking
+  const scrubbed = sanitizeScopedReasoningContext(
+    'My token is AIzaSyFakeSecretFixture123456789012 and sk-or-v1-fakefixture12345678901234',
+    { channelId: 'tamanina_space' },
+  );
+  assert.ok(!scrubbed.text.includes('AIzaSy'));
+  assert.ok(!scrubbed.text.includes('sk-or-v1-'));
+  assert.equal(scrubbed.redacted_credentials_count, 2);
+
+  assert.throws(
+    () => sanitizeScopedReasoningContext('شوف حلقة زوزو وبندق الكوميدية النهاردة', { channelId: 'tamanina_space' }),
+    /DUAL_CROSS_CHANNEL_CONTEXT_BLOCKED/,
+  );
+
+  // 2) Full live Telegram director conversation test with employee Salma (AGT-03) on Gemini->DeepSeek failover
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) return new Response('{}', { status: 429 });
+    if (u.includes('/endpoints')) return fakeFreeEndpointsResponse(1);
+    if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+      return new Response(JSON.stringify({
+        id: 'tg-ds-99',
+        model: DEEPSEEK_FREE_MODEL_ID,
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              intent: 'QUESTION',
+              answer: 'الاحتفاظ على آخر 28 يوم في مساحة طمأنينة 51.3% وبنقترح اختبار عنوان أوضح بدون تغيير هوية القناة.',
+            }),
+          },
+        }],
+        usage: { prompt_tokens: 90, completion_tokens: 35, total_tokens: 125, cost: 0 },
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  try {
+    const env = {
+      DB,
+      P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+      OMEGA_ENABLED: 'true',
+      GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
+      OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_TEST_MOCK_QUOTA: 'true',
+      P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-TEST',
+      P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
+      P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'low',
+    };
+
+    const res = await handleHumanDirectorMessage(env, {
+      channelId: 'tamanina_space',
+      userText: 'يا سلمى إيه رأيك في نسبة الاحتفاظ الحالية؟',
+      lockedEmployeeId: 'AGT-03',
+      trustedOperator: true,
+    });
+
+    assert.equal(res.specialist_id, 'AGT-03');
+    assert.equal(res.channel_id, 'tamanina_space');
+    assert.ok(res.reply_ar.includes('سلمى'));
+    assert.ok(res.reply_ar.includes('51.3%'));
+    assert.ok(!/زوزو|بندق/.test(res.reply_ar));
+    assert.ok(res.trace_id);
+    const traceRow = DB.sql.prepare('SELECT employee_id, channel_id, actual_model_and_provider_json FROM omega_execution_traces WHERE execution_id = ?').get(res.trace_id);
+    assert.equal(traceRow.employee_id, 'AGT-03');
+    assert.equal(traceRow.channel_id, 'tamanina_space');
+    assert.ok(traceRow.actual_model_and_provider_json.includes(DEEPSEEK_FREE_MODEL_ID));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Requirement 7, 8, 9 & 10: Phases 1-11 capabilities route cleanly, reject unmeasured equivalence claims, and wire omega-control & resources diagnostics', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  const ev = await recordOmegaEvidence(DB, {
+    channelId: 'tamanina_space',
+    sourceType: 'youtube_analytics_v2',
+    metricName: 'avg_completion_percent',
+    metricValue: 51.3,
+    sampleSize: 100,
+    provenance: { source: 'test_fixture' },
+  });
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) return new Response('{}', { status: 429 });
+    if (u.includes('/endpoints')) return fakeFreeEndpointsResponse(1);
+    if (u.includes('openrouter.ai/api/v1/chat/completions')) {
+      return new Response(JSON.stringify({
+        id: 'cap-ds-01',
+        model: DEEPSEEK_FREE_MODEL_ID,
+        choices: [{ message: { content: JSON.stringify({ stance: 'SUPPORT', proposal_ar: 'اقتراح اختبار فرضية بدون تكرار', critique_ar: 'النقد جاهز ومستند للأدلة.' }) } }],
+        usage: { prompt_tokens: 70, completion_tokens: 28, total_tokens: 98, cost: 0 },
+      }), { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  try {
+    const env = {
+      DB,
+      STUDIO_BRIDGE_KEY: 'test-bridge-secret-123456',
+      P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+      P2MEDIA_MEETING_OMEGA_COLLABORATION: 'true',
+      P2MEDIA_OMEGA_COLLAB_QUALIFICATION_REF: 'QUAL-COL',
+      P2MEDIA_OMEGA_COLLAB_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+      P2MEDIA_OMEGA_COLLAB_SPARE_CALLS: '20',
+      OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_SCHEDULED_OMEGA_AUDIT: 'false',
+    };
+
+    // 1) All 11 capability names registered & executable
+    assert.ok(DUAL_INTELLIGENCE_CAPABILITIES.includes('collective_brain'));
+    assert.ok(DUAL_INTELLIGENCE_CAPABILITIES.includes('synapse_knowledge_fusion'));
+    assert.ok(DUAL_INTELLIGENCE_CAPABILITIES.includes('fractal_skill_composition'));
+
+    const capOut = await runDualIntelligenceCapability(DB, env, {
+      capability: 'recursive_meta_learning',
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-14',
+      prompt: 'قيم ضعف استراتيجية اختيار العنوان الحالية.',
+    });
+    assert.equal(capOut.ok, true);
+    assert.equal(capOut.model, DEEPSEEK_FREE_MODEL_ID);
+
+    // 2) Collective Brain Phase 2 proposal reaches DeepSeek via callGeminiCreator when Gemini is absent in active mode
+    const colOut = await proposeFromCouncilObservations(DB, env, {
+      channelId: 'tamanina_space',
+      evidenceIds: [ev.id],
+    });
+    assert.equal(colOut.shadow_mode, true);
+    assert.ok(colOut.proposal_id || colOut.status);
+
+    // 3) Honest qualification evaluator rejects unmeasured equivalence (including solo DeepSeek when Gemini 429s!)
+    const unverifiedEval = evaluateDualQualificationResults([
+      { gemini: { ok: true, latency_ms: 400, score: 1, total_tokens: 100 }, deepseek: { ok: false, latency_ms: 0, score: 0, total_tokens: 0 } },
+    ]);
+    assert.equal(unverifiedEval.qualified, false);
+    assert.equal(unverifiedEval.equivalence_claim_allowed, false);
+    assert.equal(unverifiedEval.status, 'BLOCKED_NO_DEEPSEEK_EXECUTION');
+
+    const soloNoGemini = evaluateDualQualificationResults(
+      Array.from({ length: 8 }, () => ({
+        gemini: { ok: false, quota_exhausted: true, latency_ms: 350, score: 0, total_tokens: 0 },
+        deepseek: { ok: true, latency_ms: 15000, score: 1, total_tokens: 600 },
+      })),
+    );
+    assert.equal(soloNoGemini.qualified, true);
+    assert.equal(soloNoGemini.equivalence_claim_allowed, false);
+
+    // 4) Diagnostics & control plane endpoints work cleanly
+    const resDiag = await probeLiveCapabilities(env);
+    assert.equal(resDiag.probes.groq_free_api.status, 'optional_not_set'); // preserved cleanly!
+    assert.equal(resDiag.probes.deepseek_v41_flash_free.architecture, 'DUAL_GEMINI_DEEPSEEK');
+
+    const ctrlReq = new Request('https://p2media-studio.pages.dev/api/omega-control?view=dual_intelligence_status&probe_live=1', {
+      headers: { authorization: 'Bearer test-bridge-secret-123456' },
+    });
+    const ctrlResp = await omegaControlHandler({ request: ctrlReq, env });
+    assert.equal(ctrlResp.status, 200);
+    const ctrlJson = await ctrlResp.json();
+    assert.equal(ctrlJson.dual_intelligence.mode, 'active');
+
+    const ctrlResumeResp = await omegaControlHandler({
+      request: new Request('https://p2media-studio.pages.dev/api/omega-control', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test-bridge-secret-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'resume_reasoning_checkpoints', channel_id: 'tamanina_space', max_items: 2 }),
+      }),
+      env,
+    });
+    assert.equal(ctrlResumeResp.status, 200);
+
+    const auditDisabled = await omegaScheduledPost({
+      request: new Request('https://p2media-studio.pages.dev/api/omega-audit-scheduled', {
+        method: 'POST',
+        headers: { authorization: 'Bearer test-bridge-secret-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ scheduled_time_ms: Date.now() }),
+      }),
+      env,
+    });
+    assert.equal(auditDisabled.status, 200);
+
+    const statusObj = await getDualIntelligenceStatus(DB, env, { includeLiveProbe: true });
+    assert.equal(statusObj.secondary.preflight.available, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Requirement 1-4 & 6-7: SandBase onboarded provider enforces $0.00 :free lock, fails over from Gemini 429, tracks 200 RPD quota, and runs $0 provider discovery', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+
+  assert.equal(resolveDeepSeekProvider({ P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase' }), 'sandbase');
+  assert.equal(resolveDeepSeekProvider({ SANDBASE_API_KEY: 'sk-test1234567890abcdef1234567890abcd' }), 'sandbase');
+  assert.equal(assertZeroCostDeepSeekModel(DEEPSEEK_SANDBASE_FREE_MODEL_ID), true);
+  assert.throws(() => assertZeroCostDeepSeekModel(DEEPSEEK_SANDBASE_PAID_MODEL_ID), /DEEPSEEK_PAID_ROUTE_BLOCKED/);
+  assert.throws(() => assertZeroCostDeepSeekModel(DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID), /DEEPSEEK_PAID_ROUTE_BLOCKED/);
+
+  // Redacts SandBase keys too
+  const redacted = sanitizeScopedReasoningContext('key SANDBASE_API_KEY=sk-ab2c778fb5de32fd606762692356b11bf358e6b4ac2b99700db25bb7ada1d2f9', {
+    channelId: 'tamanina_space',
+  });
+  assert.equal(redacted.text.includes('ab2c778'), false);
+  assert.ok(redacted.redacted_credentials_count >= 1);
+
+  let sbChatCalls = 0;
+  let lastSbBody = null;
+  const fetchImpl = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      return new Response(JSON.stringify({ error: { code: 429, message: 'Quota exhausted' } }), { status: 429 });
+    }
+    if (u === 'https://api.sandbase.ai/v1/models') {
+      return new Response(JSON.stringify({
+        data: [
+          { id: DEEPSEEK_SANDBASE_FREE_MODEL_ID, object: 'model', owned_by: 'deepseek' },
+          { id: DEEPSEEK_SANDBASE_PAID_MODEL_ID, object: 'model', owned_by: 'deepseek' },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u === `https://api.sandbase.ai/v1/models/${DEEPSEEK_SANDBASE_FREE_MODEL_ID}`) {
+      return new Response(JSON.stringify({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } }), { status: 200 });
+    }
+    if (u === 'https://api.sandbase.ai/v1/chat/completions') {
+      sbChatCalls += 1;
+      lastSbBody = JSON.parse(opts.body || '{}');
+      return new Response(JSON.stringify({
+        id: 'sb-test-001',
+        model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: JSON.stringify({ intent: 'QUESTION', answer: 'ساندبيز شغال بـ 0 دولار ويدعم الاستدلال باللهجة المصرية.' }),
+            reasoning_content: 'Thought through Egyptian Arabic founder question carefully.',
+          },
+        }],
+        usage: {
+          prompt_tokens: 90,
+          completion_tokens: 40,
+          completion_tokens_details: { reasoning_tokens: 18 },
+          total_tokens: 130,
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (u.includes('sandbase.ai/models/deepseek.md')) {
+      return new Response('# DeepSeek\n- `deepseek/deepseek-v4.1-flash:free`; $0 per 1M', { status: 200 });
+    }
+    if (u.includes('openrouter.ai/api/v1/models')) {
+      return new Response(JSON.stringify({ data: { endpoints: [] } }), { status: 200 });
+    }
+    if (u.includes('orcarouter.ai/api/free-package/public')) {
+      return new Response(JSON.stringify({
+        data: {
+          models: [{ free_alias: 'deepseek/deepseek-v4.1-flash-free' }],
+          free_tier: { tiers: [{ min_paid_usd: 0, rpm: 10, rpd: 50 }] },
+        },
+      }), { status: 200 });
+    }
+    if (u.includes('api-docs.deepseek.com/updates')) {
+      return new Response('<html>DeepSeek-V4.1-Flash release notes</html>', { status: 200 });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  const env = {
+    DB,
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
+    SANDBASE_API_KEY: 'sk-test1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
+    STUDIO_BRIDGE_KEY: 'test-bridge-secret-123456',
+  };
+
+  const avail = await verifyDeepSeekFreeAvailability(env, { fetchImpl });
+  assert.equal(avail.available, true);
+  assert.equal(avail.production_eligible, true);
+  assert.equal(avail.provider, 'sandbase_deepseek_free');
+  assert.equal(avail.model_id, DEEPSEEK_SANDBASE_FREE_MODEL_ID);
+  assert.equal(avail.reasoning_supported, true);
+
+  const missingPrice = await verifyDeepSeekFreeAvailability(env, { endpointsData: { data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] } });
+  assert.equal(missingPrice.production_eligible, false);
+  assert.ok(missingPrice.blockers.includes('SANDBASE_PRICING_UNVERIFIED_OR_PAID'));
+  const paidPrice = await verifyDeepSeekFreeAvailability(env, { endpointsData: { data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }], model_card: { prompt_token_price: '0', completion_token_price: '1' } } });
+  assert.equal(paidPrice.production_eligible, false);
+  const unverified = await callDeepSeekProvider({ ...env, P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'false' }, 'test', { fetchImpl });
+  assert.equal(unverified.ok, false);
+  assert.equal(sbChatCalls, 0);
+
+  // Rejects unverified spend cap > $0.001
+  const badCap = await verifyDeepSeekFreeAvailability({ ...env, P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '10' }, { fetchImpl });
+  assert.equal(badCap.available, false);
+  assert.ok(badCap.blockers.includes('DEEPSEEK_PAID_ROUTE_DETECTED'));
+
+  // Gemini 429 fails over cleanly to SandBase :free without sending OpenRouter-only keys
+  const failRes = await executeDualReasoning(DB, env, {
+    prompt: 'قارن خطة النشر لمساحة طمأنينة بأسلوب مصري واضح.',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    capability: 'telegram_executive_reasoning',
+    preferredGeminiModels: ['gemini-3-flash-preview'],
+    jsonMode: true,
+    fetchImpl,
+  });
+  assert.equal(failRes.ok, true);
+  assert.equal(failRes.failover_triggered, true);
+  assert.equal(failRes.provider, 'sandbase_deepseek_free');
+  assert.equal(failRes.model, DEEPSEEK_SANDBASE_FREE_MODEL_ID);
+  assert.equal(sbChatCalls, 1);
+  assert.equal(lastSbBody.provider, undefined); // Clean OpenAI schema on SandBase!
+  assert.equal(lastSbBody.model, DEEPSEEK_SANDBASE_FREE_MODEL_ID);
+
+  // Daily quota telemetry incremented & caps cleanly at soft ceiling
+  const q1 = await getDeepSeekDailyQuotaUsage(DB, 'sandbase');
+  assert.equal(q1.requests_count, 1);
+  assert.equal(q1.daily_limit, 200);
+  await recordDeepSeekQuotaTelemetry(DB, { provider: 'sandbase', status: 200, tokens: 100, latencyMs: 1200 });
+  const capped = await callDeepSeekProvider({ ...env, P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '2' }, 'test', {
+    db: DB,
+    fetchImpl,
+  });
+  assert.equal(capped.ok, false);
+  assert.equal(capped.error_code, 'SANDBASE_DAILY_FREE_QUOTA_REACHED');
+  assert.equal(capped.quota_exhausted, true);
+
+  // Continuous $0.00 provider discovery records evidence & NEVER auto-activates unverified routers
+  const discovery = await runContinuousDeepSeekProviderDiscovery(DB, env, { fetchImpl });
+  assert.equal(discovery.ok, true);
+  assert.equal(discovery.additional_spend_usd, 0);
+  assert.equal(discovery.auto_deployed, false);
+  assert.equal(discovery.candidates.find((c) => c.provider === 'sandbase')?.auto_activation_allowed, false);
+  assert.equal(discovery.candidates.find((c) => c.provider === 'orcarouter')?.auto_activation_allowed, false);
+
+  const resDiag = await probeLiveCapabilities({ ...env, OPENROUTER_API_KEY: '' });
+  assert.equal(resDiag.probes.sandbase_free_api.status, 'configured_unverified');
+});
+
+
+test('Unknown Gemini outcome does not retry another model or invoke DeepSeek', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  let geminiCalls = 0;
+  let otherCalls = 0;
+  const result = await executeDualReasoning(DB, {
+    GEMINI_API_KEY: 'test-key', OPENROUTER_API_KEY: 'test-key',
+    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+  }, {
+    prompt: 'Test request', channelId: 'tamanina_space',
+    preferredGeminiModels: ['gemini-3-flash-preview', 'gemini-3.8-flash'],
+    fetchImpl: async (url) => {
+      if (String(url).includes('generativelanguage.googleapis.com')) { geminiCalls++; throw new Error('timeout'); }
+      otherCalls++; throw new Error('unexpected provider request');
+    },
+  });
+  assert.equal(result.status, 'GEMINI_OUTCOME_UNCERTAIN');
+  assert.equal(geminiCalls, 1);
+  assert.equal(otherCalls, 0);
+});
+
+test('SandBase quota is reserved atomically before calls and denies requests without a ledger', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  let chatCalls = 0;
+  const env = { SANDBASE_API_KEY: 'test-key', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '1' };
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    if (target.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
+    if (target.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+    if (target.endsWith('/v1/chat/completions')) {
+      chatCalls++;
+      return Response.json({ model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'ok' } }] });
+    }
+    throw Error('unexpected request');
+  };
+  const noDb = await callDeepSeekProvider(env, 'test', { fetchImpl });
+  assert.equal(noDb.error_code, 'SANDBASE_QUOTA_LEDGER_UNAVAILABLE');
+  const results = await Promise.all([
+    callDeepSeekProvider(env, 'first', { fetchImpl, db: DB }),
+    callDeepSeekProvider(env, 'second', { fetchImpl, db: DB }),
+  ]);
+  assert.equal(chatCalls, 1);
+  assert.equal(results.filter((item) => item.ok).length, 1);
+  assert.equal(results.filter((item) => item.error_code === 'SANDBASE_DAILY_FREE_QUOTA_REACHED').length, 1);
+});
+
+
+test('Production dual execution fails before provider calls without verified central quota', async () => {
+  const DB = createMemoryD1(); await seedBaseTables(DB);
+  let calls = 0;
+  const result = await executeDualReasoning(DB, { P2MEDIA_RUNTIME_ENV: 'production', GEMINI_API_KEY: 'test' }, {
+    prompt: 'test', channelId: 'tamanina_space', fetchImpl: async () => { calls++; throw Error('unexpected'); },
+  });
+  assert.equal(result.status, 'OMEGA_SPARE_QUOTA_UNVERIFIED');
+  assert.equal(calls, 0);
+});

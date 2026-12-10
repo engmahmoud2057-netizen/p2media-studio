@@ -1,0 +1,1982 @@
+/**
+ * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
+ *
+ * Enforces every requirement of `P2Media — GEMINI + DEEPSEEK DUAL INTELLIGENCE`:
+ *  1. Strictly two qualified models in the complex reasoning chain:
+ *     - Primary  : Strongest authorized & qualified Gemini model (`geminiOnly: true`)
+ *     - Secondary: DeepSeek V4.1 Flash 1017 (`deepseek/deepseek-v4.1-flash-1017:free` via OpenRouter)
+ *  2. Zero extra fallback models inside the active Dual Intelligence chain (Groq / Workers AI / OpenRouter Llama
+ *     are explicitly suppressed in `active` mode while preserved in code for `disabled`/legacy rollback).
+ *  3. Hard $0.00 spend lock: paid model IDs (without `:free`) and non-zero endpoint/response pricing fail closed.
+ *  4. Circuit breaker + provider health cooldowns (`omega_provider_health`): once Gemini quota exhaustion (`429`)
+ *     is confirmed, subsequent calls skip redundant Gemini retries and route directly to qualified DeepSeek.
+ *  5. Scoped context sanitization (`sanitizeScopedReasoningContext`) + P0 channel isolation + OpenRouter privacy
+ *     controls (`provider.allow_fallbacks: false`, `provider.data_collection: 'deny'`).
+ *  6. Durable reasoning task checkpointing (`omega_reasoning_checkpoints`) + auto-resume when both models are
+ *     unavailable — NEVER substitutes hardcoded intellectual text.
+ *  7. Preserves all 15 canonical employees (`AGT-01`..`AGT-15`), `omega_execution_traces`, central quota governor,
+ *     atomic reservations, paused channel enforcement (`zozo_crew`), and emergency kill switch.
+ */
+
+import {
+  cairoNow,
+  callGeminiCreator,
+  detectCrossChannelContamination,
+  getCanonicalEmployee,
+  uid,
+} from './_creator-core.js';
+import {
+  createCorrelationId,
+  ensureOmegaTables,
+  getOmegaControlState,
+  inspectPreviewIsolation,
+  OMEGA_CONTRACT_POLICY,
+  publishOmegaEvent,
+  reconcileOmegaBudget,
+  recordOmegaEvidence,
+  releaseOmegaBudget,
+  reserveOmegaBudget,
+  writeOmegaAuditLog,
+} from './_omega-foundation.js';
+import { containsCredentialPattern } from './_omega-collective-brain.js';
+
+export const DUAL_INTELLIGENCE_MODES = Object.freeze({
+  DISABLED: 'disabled',
+  SHADOW_PREFLIGHT: 'shadow_preflight',
+  ACTIVE: 'active',
+});
+
+export const DEEPSEEK_FREE_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1017:free';
+export const DEEPSEEK_PAID_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1017';
+export const DEEPSEEK_OPENROUTER_ENDPOINTS_URL =
+  'https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1017:free/endpoints';
+export const DEEPSEEK_OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+export const DEEPSEEK_SANDBASE_FREE_MODEL_ID = 'deepseek/deepseek-v4.1-flash:free';
+export const DEEPSEEK_SANDBASE_PAID_MODEL_ID = 'deepseek/deepseek-v4.1-flash';
+export const DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID = 'deepseek/deepseek-v4.1-flash-economy';
+export const DEEPSEEK_SANDBASE_MODELS_URL = 'https://api.sandbase.ai/v1/models';
+export const DEEPSEEK_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
+
+export const DEEPSEEK_ORCAROUTER_PUBLIC_PACKAGE_URL = 'https://www.orcarouter.ai/api/free-package/public';
+export const DEEPSEEK_ORCAROUTER_ENDPOINTS_URL = 'https://www.orcarouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-free/endpoints';
+export const DEEPSEEK_OFFICIAL_RELEASES_URL = 'https://api-docs.deepseek.com/updates';
+
+export const ALLOWED_FREE_DEEPSEEK_MODEL_IDS = Object.freeze([
+  DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  DEEPSEEK_FREE_MODEL_ID,
+]);
+const ALLOWED_FREE_DEEPSEEK_SET = new Set(ALLOWED_FREE_DEEPSEEK_MODEL_IDS);
+
+export const DEEPSEEK_SANDBASE_ACCOUNT_POLICY = Object.freeze({
+  provider: 'sandbase',
+  operator: 'AXIOMCLOUD PTE. LTD., Singapore',
+  model_id: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  paid_model_id_blocked: DEEPSEEK_SANDBASE_PAID_MODEL_ID,
+  license: 'MIT',
+  commercial_use_allowed: true,
+  default_prompt_logging: false,
+  live_console_note: 'User input and output are not recorded for LLM requests.',
+  upstream_zdr_guarantee: false,
+  requires_client_context_scoping: true,
+  no_credit_card_required: true,
+  api_key_spend_cap_usd: 0.000001,
+  daily_free_limit_bronze: 200,
+  rate_limit_rpm_free_console: 30,
+  rate_limit_rpm_free_docs: 20,
+  max_concurrency_bronze: 2,
+  context_length: 1048576,
+  max_completion_tokens: 384000,
+});
+
+export const DEEPSEEK_OPENROUTER_ACCOUNT_POLICY = Object.freeze({
+  provider: 'openrouter',
+  model_id: DEEPSEEK_FREE_MODEL_ID,
+  paid_model_id_blocked: DEEPSEEK_PAID_MODEL_ID,
+  license: 'MIT',
+  commercial_use_allowed: true,
+  default_prompt_logging: false,
+  daily_free_limit_under_10_usd_balance: 50,
+  daily_free_limit_at_least_10_usd_balance: 1000,
+  rate_limit_rpm_free: 20,
+  privacy_enforced_payload: Object.freeze({
+    allow_fallbacks: false,
+    data_collection: 'deny',
+    require_parameters: true,
+  }),
+});
+
+export const FREE_DEEPSEEK_PROVIDER_ADAPTERS = Object.freeze({
+  sandbase: DEEPSEEK_SANDBASE_ACCOUNT_POLICY,
+  openrouter: DEEPSEEK_OPENROUTER_ACCOUNT_POLICY,
+});
+
+export const DUAL_FORBIDDEN_FALLBACK_PROVIDERS = Object.freeze([
+  'groq',
+  'workers_ai',
+  'openrouter_llama_free',
+  'deepseek_paid',
+]);
+
+const EXTRA_SECRET_PATTERNS = [
+  /sk-or-v1-[0-9a-zA-Z]{20,}/g,
+  /gsk_[0-9a-zA-Z]{20,}/g,
+  /AIza[0-9A-Za-z_-]{20,}/g,
+  /ya29\.[0-9A-Za-z_-]{15,}/g,
+  /1\/\/[0-9A-Za-z_-]{20,}/g,
+  /GOCSPX-[0-9A-Za-z_-]{10,}/g,
+  /ghp_[0-9A-Za-z]{20,}/g,
+  /hf_[0-9A-Za-z]{20,}/g,
+  /sk-[0-9A-Za-z]{20,}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b(?:client_secret|refresh_token|access_token|api_key|sandbase_api_key|orcarouter_api_key|openrouter_api_key|gemini_api_key|groq_api_key|studio_bridge_key|password)\s*[:=]\s*['"]?[A-Za-z0-9_./-]{6,}/gi,
+];
+
+function isDbAvailable(db) {
+  return Boolean(db && typeof db.prepare === 'function');
+}
+
+async function sha256ShortHex(input) {
+  const bytes = new TextEncoder().encode(String(input || ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+export function resolveDualIntelligenceMode(env = {}) {
+  const raw = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase();
+  if (raw === DUAL_INTELLIGENCE_MODES.ACTIVE) return DUAL_INTELLIGENCE_MODES.ACTIVE;
+  if (raw === DUAL_INTELLIGENCE_MODES.SHADOW_PREFLIGHT) return DUAL_INTELLIGENCE_MODES.SHADOW_PREFLIGHT;
+  return DUAL_INTELLIGENCE_MODES.DISABLED;
+}
+
+/**
+ * Resolves which qualified free DeepSeek provider adapter to inspect/call.
+ * Preserves `'openrouter'` when only `OPENROUTER_API_KEY` (or legacy `{}` test env) is supplied,
+ * and selects `'sandbase'` when configured via `P2MEDIA_DEEPSEEK_PROVIDER='sandbase'` or `SANDBASE_API_KEY`.
+ */
+export function resolveDeepSeekProvider(env = {}, { provider = null } = {}) {
+  const explicit = String(provider || env?.P2MEDIA_DEEPSEEK_PROVIDER || '').trim().toLowerCase();
+  if (explicit === 'sandbase' || explicit === 'openrouter') return explicit;
+  if (String(env?.SANDBASE_API_KEY || '').trim()) return 'sandbase';
+  return 'openrouter';
+}
+
+/**
+ * Hard zero-spend verifier: ONLY whitelisted `:free` IDs with $0.00 prompt/completion/request pricing are permitted.
+ */
+export function assertZeroCostDeepSeekModel(modelId = '', pricing = null) {
+  const cleanId = String(modelId || '').trim();
+  if (!cleanId || !ALLOWED_FREE_DEEPSEEK_SET.has(cleanId) || !cleanId.endsWith(':free')) {
+    throw new Error(`DEEPSEEK_PAID_ROUTE_BLOCKED: disallowed model identifier "${cleanId}"`);
+  }
+  if (pricing && typeof pricing === 'object') {
+    for (const [field, val] of Object.entries(pricing)) {
+      if (val === null || val === undefined || val === '') continue;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num > 0) {
+        throw new Error(`DEEPSEEK_PAID_ROUTE_BLOCKED: non-zero pricing ${field}=${val}`);
+      }
+    }
+  }
+  return true;
+}
+
+export async function ensureDualIntelligenceTables(db) {
+  if (!isDbAvailable(db)) return false;
+  await ensureOmegaTables(db);
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS omega_provider_health (
+      provider TEXT PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'HEALTHY',
+      cooldown_until TEXT,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      last_error_code TEXT,
+      last_error TEXT,
+      last_success_at TEXT,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_reasoning_checkpoints (
+      id TEXT PRIMARY KEY,
+      idempotency_key TEXT UNIQUE,
+      channel_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'CHECKPOINTED_AWAITING_RESOURCES',
+      prompt_hash TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      correlation_id TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      resumed_trace_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_execution_traces (
+      execution_id TEXT PRIMARY KEY,
+      employee_id TEXT NOT NULL,
+      intelligence_architecture_version TEXT NOT NULL,
+      activated_intelligence_modules_json TEXT NOT NULL DEFAULT '[]',
+      actual_model_and_provider_json TEXT NOT NULL DEFAULT '{}',
+      retrieved_knowledge_ids_json TEXT NOT NULL DEFAULT '[]',
+      applied_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+      evidence_references_json TEXT NOT NULL DEFAULT '[]',
+      original_decision_json TEXT NOT NULL DEFAULT '{}',
+      final_decision_json TEXT NOT NULL DEFAULT '{}',
+      intelligence_changed_decision INTEGER NOT NULL DEFAULT 0,
+      decision_actually_executed INTEGER NOT NULL DEFAULT 0,
+      resource_consumption_json TEXT NOT NULL DEFAULT '{}',
+      observed_outcome TEXT NOT NULL DEFAULT 'PENDING_OUTCOME',
+      active_production_mode TEXT NOT NULL DEFAULT 'LEGACY',
+      fallback_reason TEXT,
+      provenance_class TEXT NOT NULL DEFAULT 'NOT_EXECUTED',
+      channel_id TEXT NOT NULL,
+      meeting_id TEXT,
+      episode_id TEXT,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_deepseek_quota_reservations (
+      usage_key TEXT PRIMARY KEY,
+      requests_reserved INTEGER NOT NULL DEFAULT 0
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_deepseek_quota_daily (
+      usage_key TEXT PRIMARY KEY,
+      usage_date_utc TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      requests_count INTEGER NOT NULL DEFAULT 0,
+      error_429_count INTEGER NOT NULL DEFAULT 0,
+      error_402_count INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      avg_latency_ms REAL NOT NULL DEFAULT 0,
+      last_error_code TEXT,
+      updated_at TEXT NOT NULL
+    )`,
+  ];
+  for (const sql of stmts) {
+    await db.prepare(sql).run();
+  }
+  return true;
+}
+
+/**
+ * Strips secrets and blocks cross-channel context leakage before ANY provider call.
+ */
+export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 18000 } = {}) {
+  const input = String(rawText || '');
+  let sanitized = input;
+  let redactedCount = 0;
+  for (const rx of EXTRA_SECRET_PATTERNS) {
+    const before = sanitized;
+    sanitized = sanitized.replace(rx, () => {
+      redactedCount += 1;
+      return '[REDACTED_CREDENTIAL]';
+    });
+    if (before !== sanitized && redactedCount === 0) redactedCount = 1;
+  }
+  if (containsCredentialPattern(sanitized)) {
+    throw new Error('DUAL_PRIVACY_CREDENTIAL_PATTERN_BLOCKED');
+  }
+  const cleanChannel = String(channelId || '').trim();
+  const contamination = cleanChannel ? detectCrossChannelContamination(cleanChannel, sanitized) : { contaminated: false };
+  if (contamination.contaminated) {
+    throw new Error(`DUAL_CROSS_CHANNEL_CONTEXT_BLOCKED:${contamination.reason || cleanChannel}`);
+  }
+  const clipped = sanitized.length > maxChars ? `${sanitized.slice(0, maxChars)}\n...[scoped-trimmed]` : sanitized;
+  return {
+    text: clipped,
+    redacted_credentials_count: redactedCount,
+    channel_id: cleanChannel || 'company_wide',
+    contamination_checked: true,
+    truncated: sanitized.length > maxChars,
+  };
+}
+
+/**
+ * Returns today's UTC date string (YYYY-MM-DD) for 00:00 UTC quota resets.
+ */
+function utcDateKey(nowMs = Date.now()) {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Reads today's UTC DeepSeek free usage metrics for quota-exhaustion and latency monitoring.
+ */
+export async function getDeepSeekDailyQuotaUsage(db, provider = 'sandbase', nowMs = Date.now()) {
+  const dateUtc = utcDateKey(nowMs);
+  const cleanProvider = String(provider || 'sandbase').trim().toLowerCase();
+  const limit = cleanProvider === 'sandbase'
+    ? DEEPSEEK_SANDBASE_ACCOUNT_POLICY.daily_free_limit_bronze
+    : DEEPSEEK_OPENROUTER_ACCOUNT_POLICY.daily_free_limit_under_10_usd_balance;
+  if (!isDbAvailable(db)) {
+    return {
+      provider: cleanProvider,
+      usage_date_utc: dateUtc,
+      requests_count: 0,
+      daily_limit: limit,
+      remaining_estimate: limit,
+      error_429_count: 0,
+      error_402_count: 0,
+      avg_latency_ms: 0,
+    };
+  }
+  await ensureDualIntelligenceTables(db);
+  const usageKey = `${dateUtc}:${cleanProvider}`;
+  const row = await db.prepare('SELECT * FROM omega_deepseek_quota_daily WHERE usage_key = ?').bind(usageKey).first();
+  const count = Number(row?.requests_count || 0);
+  return {
+    provider: cleanProvider,
+    usage_date_utc: dateUtc,
+    requests_count: count,
+    daily_limit: limit,
+    remaining_estimate: Math.max(0, limit - count),
+    error_429_count: Number(row?.error_429_count || 0),
+    error_402_count: Number(row?.error_402_count || 0),
+    total_tokens: Number(row?.total_tokens || 0),
+    avg_latency_ms: Number(row?.avg_latency_ms || 0),
+    last_error_code: row?.last_error_code || null,
+  };
+}
+
+/**
+ * Records a completed or rejected DeepSeek free API call for UTC daily quota & latency monitoring.
+ */
+export async function recordDeepSeekQuotaTelemetry(db, {
+  provider = 'sandbase',
+  status = 200,
+  tokens = 0,
+  latencyMs = 0,
+  errorCode = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (!isDbAvailable(db)) return null;
+  await ensureDualIntelligenceTables(db);
+  const dateUtc = utcDateKey(nowMs);
+  const cleanProvider = String(provider || 'sandbase').trim().toLowerCase();
+  const usageKey = `${dateUtc}:${cleanProvider}`;
+  const is429 = Number(status) === 429 ? 1 : 0;
+  const is402 = Number(status) === 402 ? 1 : 0;
+  const countedReq = is429 || is402 ? 0 : 1;
+  const nowIso = cairoNow().iso;
+  const existing = await db.prepare('SELECT requests_count, avg_latency_ms FROM omega_deepseek_quota_daily WHERE usage_key = ?').bind(usageKey).first();
+  const prevCount = Number(existing?.requests_count || 0);
+  const prevAvg = Number(existing?.avg_latency_ms || 0);
+  const nextCount = prevCount + countedReq;
+  const nextAvg = countedReq && Number.isFinite(Number(latencyMs))
+    ? Number((((prevAvg * prevCount) + Number(latencyMs)) / Math.max(1, nextCount)).toFixed(1))
+    : prevAvg;
+
+  await db.prepare(
+    `INSERT INTO omega_deepseek_quota_daily
+       (usage_key, usage_date_utc, provider, requests_count, error_429_count, error_402_count, total_tokens, avg_latency_ms, last_error_code, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(usage_key) DO UPDATE SET
+       requests_count = omega_deepseek_quota_daily.requests_count + excluded.requests_count,
+       error_429_count = omega_deepseek_quota_daily.error_429_count + excluded.error_429_count,
+       error_402_count = omega_deepseek_quota_daily.error_402_count + excluded.error_402_count,
+       total_tokens = omega_deepseek_quota_daily.total_tokens + excluded.total_tokens,
+       avg_latency_ms = excluded.avg_latency_ms,
+       last_error_code = COALESCE(excluded.last_error_code, omega_deepseek_quota_daily.last_error_code),
+       updated_at = excluded.updated_at`
+  ).bind(
+    usageKey,
+    dateUtc,
+    cleanProvider,
+    countedReq,
+    is429,
+    is402,
+    Math.max(0, Number(tokens || 0)),
+    nextAvg,
+    errorCode ? String(errorCode).slice(0, 80) : null,
+    nowIso
+  ).run();
+  return { usage_key: usageKey, requests_count: nextCount, avg_latency_ms: nextAvg };
+}
+
+/**
+ * Verifies live DeepSeek V4.1 Flash (:free ONLY) availability, pricing ($0), privacy, and quota eligibility
+ * for the selected qualified provider adapter ('sandbase' or 'openrouter').
+ */
+export async function verifyDeepSeekFreeAvailability(env = {}, {
+  provider = null,
+  fetchImpl = null,
+  endpointsData = null,
+  nowMs = Date.now(),
+  timeoutMs = 8000,
+} = {}) {
+  const t0 = Date.now();
+  const activeProvider = resolveDeepSeekProvider(env, { provider });
+  const blockers = [];
+  const qualificationVerified = String(env?.P2MEDIA_DEEPSEEK_QUALIFIED || '').trim().toLowerCase() === 'true';
+  const quotaValidUntil = String(env?.P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL || '').trim();
+
+  if (quotaValidUntil) {
+    const expMs = Date.parse(quotaValidUntil);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      blockers.push('DEEPSEEK_QUOTA_EXPIRED');
+    }
+  }
+
+  if (activeProvider === 'sandbase') {
+    const apiKey = String(env?.SANDBASE_API_KEY || '').trim();
+    const privacyVerified = String(
+      env?.P2MEDIA_SANDBASE_PRIVACY_VERIFIED || env?.P2MEDIA_DEEPSEEK_PRIVACY_VERIFIED || ''
+    ).trim().toLowerCase() === 'true';
+    const spendCapUsd = Number(env?.P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD ?? 0.000001);
+
+    if (!apiKey) blockers.push('SANDBASE_API_KEY_MISSING');
+    if (!privacyVerified) blockers.push('SANDBASE_PRIVACY_UNVERIFIED');
+    let zeroSpendVerified = true;
+    if (!Number.isFinite(spendCapUsd) || spendCapUsd > 0.001) {
+      zeroSpendVerified = false;
+      blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
+    }
+
+    try {
+      assertZeroCostDeepSeekModel(DEEPSEEK_SANDBASE_FREE_MODEL_ID);
+    } catch {
+      zeroSpendVerified = false;
+      blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
+    }
+
+    let modelsPayload = endpointsData;
+    let httpStatus = endpointsData ? 200 : null;
+    let fetchError = null;
+    if (!modelsPayload && apiKey) {
+      const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+      try {
+        const resp = await fetchFn(DEEPSEEK_SANDBASE_MODELS_URL, {
+          method: 'GET',
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${apiKey}`,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'manual',
+        });
+        httpStatus = resp.status;
+        if (!resp.ok) {
+          blockers.push(`SANDBASE_MODELS_HTTP_${resp.status}`);
+        } else {
+          modelsPayload = await resp.json();
+        }
+      } catch (e) {
+        fetchError = String(e?.message || e);
+        blockers.push('DEEPSEEK_ENDPOINTS_FETCH_FAILED');
+      }
+    } else if (!apiKey && !endpointsData) {
+      httpStatus = 401;
+    }
+
+    const rawModels = Array.isArray(modelsPayload?.data)
+      ? modelsPayload.data
+      : Array.isArray(modelsPayload?.endpoints)
+        ? modelsPayload.endpoints
+        : [];
+    const freeModel = rawModels.find(
+      (m) => String(m?.id || m?.model_id || '').trim() === DEEPSEEK_SANDBASE_FREE_MODEL_ID
+    );
+    // A free-looking identifier and a locally configured cap do not prove pricing.
+    // Query the provider's current model card before every SandBase inference.
+    let modelCard = endpointsData?.model_card || null;
+    if (!endpointsData && apiKey && freeModel) {
+      try {
+        const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+        const detail = await fetchFn(`${DEEPSEEK_SANDBASE_MODELS_URL}/${DEEPSEEK_SANDBASE_FREE_MODEL_ID}`, {
+          method: 'GET', headers: { accept: 'application/json', authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(timeoutMs), redirect: 'manual',
+        });
+        if (detail.ok) {
+          const payload = await detail.json();
+          if (payload?.enabled === true) modelCard = payload.model_card;
+        }
+      } catch { /* fail closed on unknown pricing */ }
+    }
+    const zeroPrice = (v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) === 0;
+    if (!modelCard || !zeroPrice(modelCard.prompt_token_price) || !zeroPrice(modelCard.completion_token_price)
+        || (modelCard.reasoning_price != null && !zeroPrice(modelCard.reasoning_price))
+        || (modelCard.base_price != null && !zeroPrice(modelCard.base_price))) {
+      zeroSpendVerified = false;
+      blockers.push('SANDBASE_PRICING_UNVERIFIED_OR_PAID');
+    }
+    const activeFreeEndpoints = freeModel
+      ? [{
+          name: 'SandBase: DeepSeek V4.1 Flash (free)',
+          model_id: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+          context_length: Number(freeModel?.context_length || DEEPSEEK_SANDBASE_ACCOUNT_POLICY.context_length),
+          max_completion_tokens: DEEPSEEK_SANDBASE_ACCOUNT_POLICY.max_completion_tokens,
+          uptime_last_30m: null,
+        }]
+      : [];
+
+    if (modelsPayload && activeFreeEndpoints.length === 0) {
+      blockers.push('DEEPSEEK_FREE_ZERO_ACTIVE_ENDPOINTS');
+    }
+
+    const uniqueBlockers = [...new Set(blockers)];
+    const canExecuteFreeCall = Boolean(
+      apiKey
+      && activeFreeEndpoints.length > 0
+      && zeroSpendVerified
+      && !uniqueBlockers.includes('DEEPSEEK_QUOTA_EXPIRED')
+    );
+    const productionEligible = Boolean(canExecuteFreeCall && privacyVerified && qualificationVerified);
+
+    return {
+      ok: uniqueBlockers.length === 0,
+      available: canExecuteFreeCall,
+      production_eligible: productionEligible,
+      provider: 'sandbase_deepseek_free',
+      provider_key: 'sandbase',
+      model_id: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+      api_key_configured: Boolean(apiKey),
+      privacy_verified: privacyVerified,
+      qualification_verified: qualificationVerified,
+      zero_spend_verified: zeroSpendVerified,
+      quota_valid_until: quotaValidUntil || null,
+      endpoints_http_status: httpStatus,
+      endpoints_total: rawModels.length,
+      active_free_endpoints_count: activeFreeEndpoints.length,
+      active_free_endpoints: activeFreeEndpoints,
+      reasoning_supported: activeFreeEndpoints.length > 0,
+      tools_supported: activeFreeEndpoints.length > 0,
+      structured_output_supported: activeFreeEndpoints.length > 0,
+      account_policy: DEEPSEEK_SANDBASE_ACCOUNT_POLICY,
+      fetch_error: fetchError,
+      blockers: uniqueBlockers,
+      latency_ms: Date.now() - t0,
+      checked_at: cairoNow().iso,
+    };
+  }
+
+  const apiKey = String(env?.OPENROUTER_API_KEY || '').trim();
+  const privacyVerified = String(env?.P2MEDIA_OPENROUTER_PRIVACY_VERIFIED || '').trim().toLowerCase() === 'true';
+
+  if (!apiKey) blockers.push('OPENROUTER_API_KEY_MISSING');
+  if (!privacyVerified) blockers.push('OPENROUTER_PRIVACY_UNVERIFIED');
+
+  let zeroSpendVerified = true;
+  try {
+    assertZeroCostDeepSeekModel(DEEPSEEK_FREE_MODEL_ID);
+  } catch {
+    zeroSpendVerified = false;
+    blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
+  }
+
+  let parsed = endpointsData;
+  let httpStatus = endpointsData ? 200 : null;
+  let fetchError = null;
+  if (!parsed) {
+    const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+    try {
+      const resp = await fetchFn(DEEPSEEK_OPENROUTER_ENDPOINTS_URL, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      httpStatus = resp.status;
+      if (!resp.ok) {
+        blockers.push(`DEEPSEEK_ENDPOINTS_HTTP_${resp.status}`);
+      } else {
+        const raw = await resp.json();
+        parsed = raw?.data || raw;
+      }
+    } catch (e) {
+      fetchError = String(e?.message || e);
+      blockers.push('DEEPSEEK_ENDPOINTS_FETCH_FAILED');
+    }
+  }
+
+  const allEndpoints = Array.isArray(parsed?.endpoints) ? parsed.endpoints : [];
+  const activeFreeEndpoints = [];
+  let paidEndpointDetected = false;
+  let reasoningSupported = false;
+
+  for (const ep of allEndpoints) {
+    const supportedParams = Array.isArray(ep?.supported_parameters) ? ep.supported_parameters : [];
+    if (supportedParams.includes('reasoning') || supportedParams.includes('include_reasoning') || supportedParams.includes('reasoning_effort')) {
+      reasoningSupported = true;
+    }
+    const statusOk = ep?.status === undefined || ep?.status === null || Number(ep.status) === 0;
+    let priceZero = true;
+    try {
+      assertZeroCostDeepSeekModel(DEEPSEEK_FREE_MODEL_ID, ep?.pricing || null);
+    } catch {
+      priceZero = false;
+      paidEndpointDetected = true;
+    }
+    if (statusOk && priceZero) {
+      activeFreeEndpoints.push({
+        name: ep?.name || ep?.provider_name || 'unknown',
+        context_length: Number(ep?.context_length || 0),
+        max_completion_tokens: ep?.max_completion_tokens ?? null,
+        uptime_last_30m: ep?.uptime_last_30m ?? null,
+      });
+    }
+  }
+
+  if (paidEndpointDetected) {
+    zeroSpendVerified = false;
+    blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
+  }
+  if (parsed && activeFreeEndpoints.length === 0) {
+    blockers.push('DEEPSEEK_FREE_ZERO_ACTIVE_ENDPOINTS');
+  }
+
+  const uniqueBlockers = [...new Set(blockers)];
+  const endpointsAvailable = Boolean(parsed && activeFreeEndpoints.length > 0 && zeroSpendVerified);
+  const canExecuteFreeCall = Boolean(apiKey && endpointsAvailable && !uniqueBlockers.includes('DEEPSEEK_QUOTA_EXPIRED'));
+  const productionEligible = Boolean(canExecuteFreeCall && privacyVerified && qualificationVerified);
+
+  return {
+    ok: uniqueBlockers.length === 0,
+    available: canExecuteFreeCall,
+    production_eligible: productionEligible,
+    provider: 'openrouter_deepseek_free',
+    provider_key: 'openrouter',
+    model_id: DEEPSEEK_FREE_MODEL_ID,
+    api_key_configured: Boolean(apiKey),
+    privacy_verified: privacyVerified,
+    qualification_verified: qualificationVerified,
+    zero_spend_verified: zeroSpendVerified,
+    quota_valid_until: quotaValidUntil || null,
+    endpoints_http_status: httpStatus,
+    endpoints_total: allEndpoints.length,
+    active_free_endpoints_count: activeFreeEndpoints.length,
+    active_free_endpoints: activeFreeEndpoints,
+    reasoning_supported: reasoningSupported,
+    account_policy: DEEPSEEK_OPENROUTER_ACCOUNT_POLICY,
+    fetch_error: fetchError,
+    blockers: uniqueBlockers,
+    latency_ms: Date.now() - t0,
+    checked_at: cairoNow().iso,
+  };
+}
+
+export async function getProviderHealth(db, provider) {
+  if (!isDbAvailable(db)) {
+    return { provider, status: 'HEALTHY', cooldown_active: false, cooldown_until: null, consecutive_failures: 0 };
+  }
+  await ensureDualIntelligenceTables(db);
+  const row = await db.prepare('SELECT * FROM omega_provider_health WHERE provider = ?').bind(String(provider)).first();
+  if (!row) {
+    return { provider, status: 'HEALTHY', cooldown_active: false, cooldown_until: null, consecutive_failures: 0 };
+  }
+  const cdMs = row.cooldown_until ? Date.parse(row.cooldown_until) : NaN;
+  const active = row.status === 'COOLDOWN' && Number.isFinite(cdMs) && cdMs > Date.now();
+  return {
+    provider: row.provider,
+    status: active ? 'COOLDOWN' : (row.status === 'COOLDOWN' ? 'HEALTHY' : row.status),
+    cooldown_active: active,
+    cooldown_until: row.cooldown_until,
+    consecutive_failures: Number(row.consecutive_failures || 0),
+    last_error_code: row.last_error_code || null,
+    last_error: row.last_error || null,
+    last_success_at: row.last_success_at || null,
+  };
+}
+
+export async function markProviderCooldown(db, provider, {
+  errorCode = 'HTTP_429',
+  reason = 'quota_or_rate_limited',
+  cooldownSeconds = 600,
+} = {}) {
+  const untilIso = new Date(Date.now() + Math.max(30, Number(cooldownSeconds || 600)) * 1000).toISOString();
+  const nowIso = cairoNow().iso;
+  if (!isDbAvailable(db)) {
+    return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
+  }
+  await ensureDualIntelligenceTables(db);
+  await db.prepare(
+    `INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, last_error, updated_at)
+     VALUES (?, 'COOLDOWN', ?, 1, ?, ?, ?)
+     ON CONFLICT(provider) DO UPDATE SET
+       status = 'COOLDOWN',
+       cooldown_until = excluded.cooldown_until,
+       consecutive_failures = omega_provider_health.consecutive_failures + 1,
+       last_error_code = excluded.last_error_code,
+       last_error = excluded.last_error,
+       updated_at = excluded.updated_at`
+  ).bind(String(provider), untilIso, String(errorCode), String(reason || '').slice(0, 400), nowIso).run();
+  return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
+}
+
+export async function clearProviderCooldown(db, provider) {
+  const nowIso = cairoNow().iso;
+  if (!isDbAvailable(db)) return { provider, status: 'HEALTHY', cooldown_active: false };
+  await ensureDualIntelligenceTables(db);
+  await db.prepare(
+    `INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, last_error, last_success_at, updated_at)
+     VALUES (?, 'HEALTHY', NULL, 0, NULL, NULL, ?, ?)
+     ON CONFLICT(provider) DO UPDATE SET
+       status = 'HEALTHY',
+       cooldown_until = NULL,
+       consecutive_failures = 0,
+       last_error_code = NULL,
+       last_error = NULL,
+       last_success_at = excluded.last_success_at,
+       updated_at = excluded.updated_at`
+  ).bind(String(provider), nowIso, nowIso).run();
+  return { provider, status: 'HEALTHY', cooldown_active: false, last_success_at: nowIso };
+}
+
+export async function callDeepSeekProvider(env, prompt, {
+  provider = null,
+  systemPrompt = '',
+  maxTokens = 2048,
+  temperature = 0.45,
+  jsonMode = false,
+  thinkingLevel = 'low',
+  tools = null,
+  toolChoice = null,
+  channelId = '',
+  employeeId = 'AGT-10',
+  capability = 'general_reasoning',
+  correlationId = '',
+  fetchImpl = null,
+  endpointsFixture = null,
+  timeoutMs = 45000,
+  db = null,
+} = {}) {
+  const t0 = Date.now();
+  const availability = await verifyDeepSeekFreeAvailability(env, {
+    provider,
+    fetchImpl,
+    endpointsData: endpointsFixture,
+  });
+  const activeProviderKey = availability.provider_key || resolveDeepSeekProvider(env, { provider });
+  const providerLabel = activeProviderKey === 'sandbase' ? 'sandbase_deepseek_free' : 'openrouter_deepseek_free';
+  const modelId = availability.model_id || (activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_FREE_MODEL_ID : DEEPSEEK_FREE_MODEL_ID);
+  const dailyCeiling = Number(env?.P2MEDIA_SANDBASE_SAFE_DAILY_CEILING || 195);
+
+  if (!availability.available || (activeProviderKey === 'sandbase' && !availability.production_eligible)) {
+    return {
+      ok: false,
+      provider: providerLabel,
+      model: modelId,
+      error_code: availability.blockers[0] || 'DEEPSEEK_UNAVAILABLE',
+      blockers: availability.blockers,
+      availability,
+      latency_ms: Date.now() - t0,
+    };
+  }
+
+  if (activeProviderKey === 'sandbase') {
+    if (!isDbAvailable(db) || !Number.isSafeInteger(dailyCeiling) || dailyCeiling < 1 || dailyCeiling > 195) {
+      return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_QUOTA_LEDGER_UNAVAILABLE' };
+    }
+    try {
+      await ensureDualIntelligenceTables(db);
+      const usage = await getDeepSeekDailyQuotaUsage(db, 'sandbase');
+      if (!usage || usage.requests_count >= dailyCeiling) {
+        return { ok: false, provider: providerLabel, model: modelId, status: 429,
+          quota_exhausted: true, error_code: 'SANDBASE_DAILY_FREE_QUOTA_REACHED' };
+      }
+      // Atomically reserve before making a request. A timeout remains charged to the
+      // local allowance because its provider-side outcome is unknown.
+      const key = `${utcDateKey(Date.now())}:sandbase`;
+      const result = await db.prepare(`INSERT INTO omega_deepseek_quota_reservations (usage_key, requests_reserved)
+        VALUES (?, ? + 1) ON CONFLICT(usage_key) DO UPDATE SET requests_reserved = MAX(requests_reserved, ?) + 1
+        WHERE MAX(requests_reserved, ?) < ?`).bind(key, usage.requests_count, usage.requests_count, usage.requests_count, dailyCeiling).run();
+      if (Number(result?.meta?.changes ?? 0) !== 1) {
+        return { ok: false, provider: providerLabel, model: modelId, status: 429,
+          quota_exhausted: true, error_code: 'SANDBASE_DAILY_FREE_QUOTA_REACHED' };
+      }
+    } catch {
+      return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_QUOTA_LEDGER_UNAVAILABLE' };
+    }
+  }
+
+  assertZeroCostDeepSeekModel(modelId);
+  const cleanPrompt = sanitizeScopedReasoningContext(prompt, { channelId });
+  const cleanSystem = systemPrompt ? sanitizeScopedReasoningContext(systemPrompt, { channelId, maxChars: 6000 }) : null;
+
+  const needsJsonWord = Boolean(jsonMode) && !/\bjson\b/i.test(`${cleanSystem?.text || ''} ${cleanPrompt.text}`);
+  const messages = [];
+  if (cleanSystem?.text) {
+    messages.push({
+      role: 'system',
+      content: needsJsonWord ? `${cleanSystem.text}\nReturn valid JSON only.` : cleanSystem.text,
+    });
+  } else if (needsJsonWord) {
+    messages.push({ role: 'system', content: 'Return valid JSON only.' });
+  }
+  messages.push({ role: 'user', content: cleanPrompt.text });
+
+  const effort = ['minimal', 'low', 'medium', 'high'].includes(String(thinkingLevel || '').toLowerCase())
+    ? String(thinkingLevel).toLowerCase()
+    : 'low';
+  const requireZdr = String(env?.P2MEDIA_OPENROUTER_ZDR || '').trim().toLowerCase() === 'true';
+
+  const body = activeProviderKey === 'sandbase'
+    ? {
+        model: modelId,
+        messages,
+        temperature,
+        // Reserve headroom because DeepSeek V4.1 Flash counts reasoning_tokens toward max_tokens
+        max_tokens: Math.min(16384, Math.max(2048, Number(maxTokens || 2048) * 2)),
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
+      }
+    : {
+        model: modelId,
+        messages,
+        temperature,
+        max_tokens: Math.min(8192, Math.max(256, Number(maxTokens || 2048))),
+        reasoning: { effort },
+        include_reasoning: true,
+        provider: {
+          allow_fallbacks: false,
+          data_collection: 'deny',
+          require_parameters: true,
+          ...(requireZdr ? { zdr: true } : {}),
+        },
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
+      };
+
+  const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+  const chatUrl = activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_CHAT_URL : DEEPSEEK_OPENROUTER_CHAT_URL;
+  const bearerKey = activeProviderKey === 'sandbase'
+    ? String(env.SANDBASE_API_KEY || '').trim()
+    : String(env.OPENROUTER_API_KEY || '').trim();
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${bearerKey}`,
+    ...(activeProviderKey === 'sandbase'
+      ? { 'User-Agent': 'P2Media-OMEGA-DualRouter/1.0' }
+      : {
+          'HTTP-Referer': 'https://p2media-studio.pages.dev',
+          'X-Title': 'P2Media OMEGA Scoped Intelligence',
+        }),
+  };
+
+  try {
+    const resp = await fetchFn(chatUrl, {
+      method: 'POST',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      const errPrefix = activeProviderKey === 'sandbase' ? 'SANDBASE_HTTP' : 'OPENROUTER_HTTP';
+      const errCode = `${errPrefix}_${resp.status}`;
+      await recordDeepSeekQuotaTelemetry(db, {
+        provider: activeProviderKey,
+        status: resp.status,
+        latencyMs: Date.now() - t0,
+        errorCode: errCode,
+      }).catch(() => {});
+      return {
+        ok: false,
+        provider: providerLabel,
+        model: modelId,
+        status: resp.status,
+        error_code: errCode,
+        error_detail: errText.slice(0, 300),
+        quota_exhausted: resp.status === 429 || resp.status === 402,
+        latency_ms: Date.now() - t0,
+      };
+    }
+
+    const data = await resp.json();
+    const returnedModel = String(data?.model || modelId).trim();
+    assertZeroCostDeepSeekModel(returnedModel);
+    const reportedCost = data?.usage?.cost ?? data?.usage?.cost_usd;
+    const actualCost = reportedCost == null ? null : Number(reportedCost);
+    if (actualCost > 0) {
+      throw new Error(`DEEPSEEK_PAID_COST_DETECTED: cost=${actualCost}`);
+    }
+    const rawMsg = data?.choices?.[0]?.message || {};
+    const toolCalls = Array.isArray(rawMsg?.tool_calls) ? rawMsg.tool_calls : [];
+    const text = String(rawMsg?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!text && toolCalls.length === 0) {
+      const emptyCode = activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
+      await recordDeepSeekQuotaTelemetry(db, {
+        provider: activeProviderKey,
+        status: 502,
+        latencyMs: Date.now() - t0,
+        errorCode: emptyCode,
+      }).catch(() => {});
+      return {
+        ok: false,
+        provider: providerLabel,
+        model: modelId,
+        error_code: emptyCode,
+        latency_ms: Date.now() - t0,
+      };
+    }
+
+    const usage = data?.usage || {};
+    const inputTokens = Number(usage.prompt_tokens || 0);
+    const outputTokens = Number(usage.completion_tokens || 0);
+    const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0);
+    const totalTokens = Number(usage.total_tokens || inputTokens + outputTokens);
+    const latencyMs = Date.now() - t0;
+
+    await recordDeepSeekQuotaTelemetry(db, {
+      provider: activeProviderKey,
+      status: 200,
+      tokens: totalTokens,
+      latencyMs,
+    }).catch(() => {});
+
+    return {
+      ok: true,
+      provider: providerLabel,
+      model: returnedModel,
+      requested_model: modelId,
+      text,
+      tool_calls: toolCalls,
+      reasoning_summary_present: Boolean(
+        rawMsg?.reasoning
+        || rawMsg?.reasoning_content
+        || rawMsg?.reasoning_details
+        || reasoningTokens > 0
+      ),
+      provider_response: {
+        provider: providerLabel,
+        model: returnedModel,
+        response_id: data?.id || resp.headers.get('x-request-id') || uid(activeProviderKey === 'sandbase' ? 'sb' : 'or'),
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          reasoning_tokens: reasoningTokens,
+          total_tokens: totalTokens,
+          cost_usd: actualCost,
+        },
+        privacy_controls_enforced: activeProviderKey === 'sandbase'
+          ? {
+              provider: 'sandbase',
+              upstream_zdr_guarantee: false,
+              sandbase_console_request_body_logging: 'User input and output are not recorded for LLM requests',
+              api_key_spend_cap_usd: DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd,
+              redacted_credentials_count: cleanPrompt.redacted_credentials_count + (cleanSystem?.redacted_credentials_count || 0),
+              channel_scope: cleanPrompt.channel_id,
+              employee_id: employeeId,
+              capability,
+              correlation_id: correlationId,
+            }
+          : {
+              allow_fallbacks: false,
+              data_collection: 'deny',
+              zdr: requireZdr,
+              redacted_credentials_count: cleanPrompt.redacted_credentials_count + (cleanSystem?.redacted_credentials_count || 0),
+              channel_scope: cleanPrompt.channel_id,
+              employee_id: employeeId,
+              capability,
+              correlation_id: correlationId,
+            },
+      },
+      latency_ms: latencyMs,
+    };
+  } catch (err) {
+    const msg = String(err?.message || err);
+    const errCode = msg.includes('DEEPSEEK_PAID')
+      ? 'DEEPSEEK_PAID_ROUTE_BLOCKED'
+      : (activeProviderKey === 'sandbase' ? 'SANDBASE_REQUEST_ERROR' : 'OPENROUTER_REQUEST_ERROR');
+    return {
+      ok: false,
+      provider: providerLabel,
+      model: modelId,
+      error_code: errCode,
+      error_detail: msg.slice(0, 300),
+      latency_ms: Date.now() - t0,
+    };
+  }
+}
+
+const callDeepSeekOpenRouter = callDeepSeekProvider;
+
+export async function checkpointReasoningTask(db, {
+  idempotencyKey = '',
+  channelId = '',
+  employeeId = 'AGT-10',
+  capability = 'general_reasoning',
+  prompt,
+  systemPrompt = '',
+  jsonMode = false,
+  thinkingLevel = 'low',
+  maxTokens = 2048,
+  temperature = 0.45,
+  correlationId = '',
+  lastError = 'ALL_QUALIFIED_PROVIDERS_UNAVAILABLE',
+  metadata = {},
+} = {}) {
+  const corr = correlationId || createCorrelationId('dual-chk');
+  const canonEmp = getCanonicalEmployee(employeeId);
+  const cleanChannel = String(channelId || '').trim() || 'company_wide';
+  const cleanPrompt = sanitizeScopedReasoningContext(prompt, { channelId: cleanChannel });
+  const cleanSystem = systemPrompt ? sanitizeScopedReasoningContext(systemPrompt, { channelId: cleanChannel, maxChars: 6000 }) : null;
+  const promptHash = await sha256ShortHex(`${cleanChannel}|${canonEmp.id}|${capability}|${cleanPrompt.text}`);
+  const idemKey = String(idempotencyKey || `chk:${cleanChannel}:${canonEmp.id}:${capability}:${promptHash}`).trim();
+  const payload = {
+    prompt: cleanPrompt.text,
+    systemPrompt: cleanSystem?.text || '',
+    jsonMode: Boolean(jsonMode),
+    thinkingLevel: String(thinkingLevel || 'low'),
+    maxTokens: Number(maxTokens || 2048),
+    temperature: Number(temperature ?? 0.45),
+    metadata: metadata && typeof metadata === 'object' ? metadata : {},
+  };
+
+  if (!isDbAvailable(db)) {
+    return {
+      checkpoint_id: uid('OMG-CHK'),
+      idempotency_key: idemKey,
+      status: 'CHECKPOINTED_AWAITING_RESOURCES',
+      persisted: false,
+      correlation_id: corr,
+    };
+  }
+
+  await ensureDualIntelligenceTables(db);
+  const existing = await db.prepare('SELECT id, status FROM omega_reasoning_checkpoints WHERE idempotency_key = ?').bind(idemKey).first();
+  if (existing) {
+    return {
+      checkpoint_id: existing.id,
+      idempotency_key: idemKey,
+      status: existing.status,
+      deduplicated: true,
+      persisted: true,
+      correlation_id: corr,
+    };
+  }
+
+  const chkId = uid('OMG-CHK');
+  const now = cairoNow().iso;
+  await db.prepare(
+    `INSERT INTO omega_reasoning_checkpoints
+     (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, last_error, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'CHECKPOINTED_AWAITING_RESOURCES', ?, ?, ?, 1, ?, ?, ?)`
+  ).bind(
+    chkId,
+    idemKey,
+    cleanChannel,
+    canonEmp.id,
+    String(capability || 'general_reasoning'),
+    promptHash,
+    JSON.stringify(payload),
+    corr,
+    String(lastError || '').slice(0, 400),
+    now,
+    now,
+  ).run();
+
+  await publishOmegaEvent(db, {
+    idempotencyKey: `evt-chk:${chkId}`,
+    channelId: cleanChannel,
+    eventType: 'OMEGA_REASONING_CHECKPOINTED',
+    producer: 'omega_dual_intelligence',
+    correlationId: corr,
+    payload: {
+      checkpoint_id: chkId,
+      employee_id: canonEmp.id,
+      capability,
+      reason: lastError,
+    },
+  }).catch(() => {});
+
+  return {
+    checkpoint_id: chkId,
+    idempotency_key: idemKey,
+    status: 'CHECKPOINTED_AWAITING_RESOURCES',
+    deduplicated: false,
+    persisted: true,
+    correlation_id: corr,
+  };
+}
+
+async function writeDualTrace(db, {
+  executionId,
+  employeeId,
+  channelId,
+  capability,
+  provider,
+  model,
+  responseId,
+  latencyMs,
+  usage,
+  failoverTriggered,
+  geminiSkippedCooldown,
+  provenanceClass,
+  fallbackReason,
+  operatingMode,
+  correlationId,
+  executed,
+}) {
+  if (!isDbAvailable(db)) return null;
+  await ensureDualIntelligenceTables(db);
+  const now = cairoNow().iso;
+  await db.prepare(
+    `INSERT INTO omega_execution_traces
+     (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,
+      actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json, evidence_references_json,
+      original_decision_json, final_decision_json, intelligence_changed_decision, decision_actually_executed,
+      resource_consumption_json, observed_outcome, active_production_mode, fallback_reason, provenance_class,
+      channel_id, correlation_id, created_at)
+     VALUES (?, ?, 'OMEGA_11.0_DUAL_GEMINI_DEEPSEEK', ?, ?, '[]', '[]', '[]', '{}', ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    executionId,
+    employeeId,
+    JSON.stringify(['omega_foundation', 'dual_gemini_deepseek_router']),
+    JSON.stringify({
+      provider,
+      model,
+      response_id: responseId || null,
+      failover_triggered: Boolean(failoverTriggered),
+      gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
+      capability,
+      strict_two_model_chain: true,
+      suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+    }),
+    JSON.stringify({ capability, failover_triggered: Boolean(failoverTriggered) }),
+    executed ? 1 : 0,
+    JSON.stringify({
+      latency_ms: latencyMs,
+      input_tokens: Number(usage?.input_tokens || 0),
+      output_tokens: Number(usage?.output_tokens || 0),
+      reasoning_tokens: Number(usage?.reasoning_tokens || 0),
+      total_tokens: Number(usage?.total_tokens || 0),
+      cost_usd: 0,
+    }),
+    executed ? 'PENDING_OUTCOME' : 'NOT_EXECUTED',
+    operatingMode,
+    fallbackReason || null,
+    provenanceClass,
+    channelId || 'company_wide',
+    correlationId,
+    now,
+  ).run().catch(() => {});
+  return executionId;
+}
+
+/**
+ * Core Unified Dual Intelligence Router:
+ *   Primary  : Qualified Gemini (`geminiOnly: true`)
+ *   Secondary: DeepSeek V4.1 Flash 1017 `:free` via OpenRouter
+ *   Wait     : NO Groq / Workers AI / OpenRouter Llama / Paid fallbacks inside this chain!
+ *   Exhausted: Checkpoints task durably (`CHECKPOINTED_AWAITING_RESOURCES`) — zero hardcoded fallback text.
+ */
+export async function executeDualReasoning(db, env = {}, {
+  prompt,
+  systemPrompt = '',
+  channelId = '',
+  employeeId = 'AGT-10',
+  capability = 'general_reasoning',
+  maxTokens = 2048,
+  temperature = 0.45,
+  jsonMode = false,
+  thinkingLevel = 'low',
+  preferredGeminiModels = null,
+  correlationId = '',
+  idempotencyKey = '',
+  fetchImpl = null,
+  endpointsFixture = null,
+  reserveBudget = null, // { verifiedSpareQuota, spareQuotaRemaining, callCategory, productionReserveCalls, leaseId, expectedEpoch }
+  checkpointOnDualFailure = true,
+  allowOnPausedChannel = false,
+} = {}) {
+  const t0 = Date.now();
+  const corr = correlationId || createCorrelationId('dual');
+  const traceId = uid('OMG-TRC');
+  const canonEmp = getCanonicalEmployee(employeeId);
+  const cleanChannel = String(channelId || '').trim() || 'company_wide';
+
+  // 1) Preview isolation guard
+  const previewGate = inspectPreviewIsolation(env);
+  if (previewGate.unsafe_shared_preview) {
+    return {
+      ok: false,
+      status: 'BLOCKED_UNSAFE_PREVIEW_ISOLATION',
+      reason: 'Preview environment shares production resources without isolation',
+      trace_id: traceId,
+      correlation_id: corr,
+    };
+  }
+
+  // 2) Sanitize & isolate channel context FIRST (throws on leaked creds or cross-channel markers)
+  const cleanPrompt = sanitizeScopedReasoningContext(prompt, { channelId: cleanChannel === 'company_wide' ? '' : cleanChannel });
+  const cleanSystem = systemPrompt
+    ? sanitizeScopedReasoningContext(systemPrompt, { channelId: cleanChannel === 'company_wide' ? '' : cleanChannel, maxChars: 6000 })
+    : null;
+  const fullPrompt = cleanSystem?.text ? `${cleanSystem.text}\n\n${cleanPrompt.text}` : cleanPrompt.text;
+
+  // 3) Control state (kill switch + paused channel enforcement)
+  let ctrl = { kill_switch_active: false, operating_mode: 'LEGACY' };
+  if (isDbAvailable(db)) {
+    await ensureDualIntelligenceTables(db);
+    ctrl = await getOmegaControlState(db);
+    if (ctrl.kill_switch_active) {
+      return {
+        ok: false,
+        status: 'OMEGA_KILL_SWITCH_ACTIVE',
+        reason: 'OMEGA emergency kill switch is active',
+        trace_id: traceId,
+        correlation_id: corr,
+      };
+    }
+    if (!allowOnPausedChannel && cleanChannel !== 'company_wide') {
+      const chRow = await db.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(cleanChannel).first().catch(() => null);
+      if (chRow && Number(chRow.auto_pilot_enabled) === 0) {
+        return {
+          ok: false,
+          status: 'OMEGA_PAUSED_CHANNEL_BLOCKED',
+          reason: `Channel ${cleanChannel} is paused`,
+          trace_id: traceId,
+          correlation_id: corr,
+        };
+      }
+    }
+  }
+
+  // Production must not infer provider quota from a default or bypass the
+  // central reservation path. Company-wide work needs its own bounded lease.
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+      && (!isDbAvailable(db) || cleanChannel === 'company_wide' || !reserveBudget
+          || reserveBudget.verifiedSpareQuota !== true)) {
+    return { ok: false, status: 'OMEGA_SPARE_QUOTA_UNVERIFIED',
+      reason: 'A verified quota and central reservation are required before live inference.',
+      trace_id: traceId, correlation_id: corr };
+  }
+
+  // 4) Optional atomic budget reservation via central OMEGA governor
+  let reservationId = null;
+  if (reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
+    const resv = await reserveOmegaBudget(db, {
+      idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
+      channelId: cleanChannel,
+      callCategory: reserveBudget.callCategory || 'research',
+      units: String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' ? 2 : 1,
+      verifiedSpareQuota: reserveBudget.verifiedSpareQuota,
+      spareQuotaRemaining: reserveBudget.spareQuotaRemaining,
+      productionReserveCalls: reserveBudget.productionReserveCalls ?? OMEGA_CONTRACT_POLICY.production_priority_reserve_calls,
+      leaseId: reserveBudget.leaseId || null,
+      expectedEpoch: reserveBudget.expectedEpoch ?? null,
+      correlationId: corr,
+    });
+    if (!resv.reserved || resv.idempotent_replay) {
+      return {
+        ok: false,
+        status: resv.reason || 'OMEGA_BUDGET_RESERVATION_DENIED',
+        reason: resv.reason || 'Quota reservation rejected by central governor',
+        trace_id: traceId,
+        correlation_id: corr,
+      };
+    }
+    reservationId = resv.reservation_id;
+  }
+
+  // 5) Check Gemini cooldown circuit breaker (Req 12: skip redundant retries once exhaustion confirmed)
+  const geminiHealth = await getProviderHealth(db, 'gemini');
+  let geminiResult = null;
+  let geminiFailure = null;
+  let geminiSkippedCooldown = false;
+  let geminiLatencyMs = 0;
+
+  if (geminiHealth.cooldown_active) {
+    geminiSkippedCooldown = true;
+    geminiFailure = {
+      status: 429,
+      quota_exhausted: true,
+      error_code: geminiHealth.last_error_code || 'GEMINI_COOLDOWN_ACTIVE',
+      detail: `Skipped Gemini retries until ${geminiHealth.cooldown_until}`,
+    };
+  } else if (String(env?.GEMINI_API_KEY || '').trim()) {
+    const gStart = Date.now();
+    let capturedFailure = null;
+    const rawGem = await callGeminiCreator(env, fullPrompt, {
+      maxTokens,
+      temperature,
+      jsonMode,
+      thinkingLevel,
+      preferredModels: preferredGeminiModels,
+      channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
+      geminiOnly: true,
+      fetchImpl,
+      onFailure: (info) => {
+        capturedFailure = info;
+      },
+    });
+    geminiLatencyMs = Date.now() - gStart;
+    if (rawGem?.text) {
+      await clearProviderCooldown(db, 'gemini');
+      const gUsage = rawGem.provider_response?.usage || {};
+      geminiResult = {
+        ok: true,
+        provider: 'google_gemini',
+        model: rawGem.provider_response?.model || rawGem.model,
+        requested_model: rawGem.model,
+        text: rawGem.text,
+        provider_response: {
+          provider: 'google_gemini',
+          model: rawGem.provider_response?.model || rawGem.model,
+          response_id: rawGem.provider_response?.response_id || null,
+          usage: {
+            input_tokens: Number(gUsage.promptTokenCount || gUsage.input_tokens || 0),
+            output_tokens: Number(gUsage.candidatesTokenCount || gUsage.output_tokens || 0),
+            reasoning_tokens: Number(gUsage.thoughtsTokenCount || 0),
+            total_tokens: Number(gUsage.totalTokenCount || 0),
+            cost_usd: 0,
+          },
+        },
+        latency_ms: geminiLatencyMs,
+      };
+    } else {
+      geminiFailure = capturedFailure || {
+        status: null,
+        quota_exhausted: false,
+        error_code: 'GEMINI_ALL_MODELS_FAILED',
+      };
+      if (geminiFailure.status === 429) {
+        const cdSec = 600;
+        await markProviderCooldown(db, 'gemini', {
+          errorCode: geminiFailure.error_code || `GEMINI_HTTP_${geminiFailure.status}`,
+          reason: geminiFailure.detail || 'Gemini quota exhausted or temporarily saturated',
+          cooldownSeconds: cdSec,
+        });
+      }
+    }
+  } else {
+    geminiFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_API_KEY_MISSING' };
+  }
+
+  if (geminiResult) {
+    if (reservationId) {
+      await reconcileOmegaBudget(db, { reservationId, actualUnits: 1 }).catch(() => {});
+    }
+    await writeDualTrace(db, {
+      executionId: traceId,
+      employeeId: canonEmp.id,
+      channelId: cleanChannel,
+      capability,
+      provider: geminiResult.provider,
+      model: geminiResult.model,
+      responseId: geminiResult.provider_response.response_id,
+      latencyMs: geminiResult.latency_ms,
+      usage: geminiResult.provider_response.usage,
+      failoverTriggered: false,
+      geminiSkippedCooldown: false,
+      provenanceClass: ctrl.operating_mode === 'LIVE_ADAPTIVE' || ctrl.operating_mode === 'LIVE_CANARY' ? 'LIVE_OMEGA' : 'SHADOW',
+      fallbackReason: null,
+      operatingMode: ctrl.operating_mode || 'LEGACY',
+      correlationId: corr,
+      executed: true,
+    });
+    return {
+      ok: true,
+      provider: geminiResult.provider,
+      model: geminiResult.model,
+      text: geminiResult.text,
+      provider_response: geminiResult.provider_response,
+      failover_triggered: false,
+      gemini_skipped_cooldown: false,
+      suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+      employee_id: canonEmp.id,
+      channel_id: cleanChannel,
+      capability,
+      latency_ms: Date.now() - t0,
+      trace_id: traceId,
+      correlation_id: corr,
+    };
+  }
+
+  // Only a definite quota rejection, an existing quota cooldown, or a missing key
+  // permits another provider request. An ambiguous timeout may still have run.
+  if (!geminiSkippedCooldown && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+    return {
+      ok: false,
+      status: 'GEMINI_OUTCOME_UNCERTAIN',
+      reason: 'Gemini did not return a definite quota rejection; no automatic retry or failover was attempted.',
+      gemini_failure: geminiFailure,
+      trace_id: traceId,
+      correlation_id: corr,
+    };
+  }
+
+  // 6) Direct Secondary Failover -> Qualified DeepSeek V4.1 Flash (:free ONLY; ZERO Groq/Workers AI fallback)
+  const dsHealth = await getProviderHealth(db, 'deepseek_free');
+  const activeProviderKey = resolveDeepSeekProvider(env);
+  const dsLabel = activeProviderKey === 'sandbase' ? 'sandbase_deepseek_free' : 'openrouter_deepseek_free';
+  const dsModelDefault = activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_FREE_MODEL_ID : DEEPSEEK_FREE_MODEL_ID;
+  let dsResult;
+  if (dsHealth.cooldown_active) {
+    dsResult = {
+      ok: false,
+      provider: dsLabel,
+      model: dsModelDefault,
+      error_code: dsHealth.last_error_code || 'DEEPSEEK_COOLDOWN_ACTIVE',
+      latency_ms: 0,
+    };
+  } else {
+    dsResult = await callDeepSeekProvider(env, cleanPrompt.text, {
+      provider: activeProviderKey,
+      systemPrompt: cleanSystem?.text || '',
+      maxTokens,
+      temperature,
+      jsonMode,
+      thinkingLevel,
+      channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
+      employeeId: canonEmp.id,
+      capability,
+      correlationId: corr,
+      fetchImpl,
+      endpointsFixture,
+      db,
+    });
+    if (dsResult.ok) {
+      await clearProviderCooldown(db, 'deepseek_free');
+    } else if (dsResult.quota_exhausted || dsResult.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+      await markProviderCooldown(db, 'deepseek_free', {
+        errorCode: dsResult.error_code,
+        reason: dsResult.error_detail || 'DeepSeek free quota exhausted or paid block',
+        cooldownSeconds: dsResult.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
+      });
+    }
+  }
+
+  if (dsResult.ok) {
+    if (reservationId) {
+      await reconcileOmegaBudget(db, { reservationId, actualUnits: 1 }).catch(() => {});
+    }
+    const failoverReason = geminiFailure?.error_code || 'GEMINI_UNAVAILABLE';
+    await writeDualTrace(db, {
+      executionId: traceId,
+      employeeId: canonEmp.id,
+      channelId: cleanChannel,
+      capability,
+      provider: dsResult.provider,
+      model: dsResult.model,
+      responseId: dsResult.provider_response.response_id,
+      latencyMs: dsResult.latency_ms,
+      usage: dsResult.provider_response.usage,
+      failoverTriggered: true,
+      geminiSkippedCooldown,
+      provenanceClass: 'PARTIAL_OMEGA',
+      fallbackReason: failoverReason,
+      operatingMode: ctrl.operating_mode || 'LEGACY',
+      correlationId: corr,
+      executed: true,
+    });
+    if (isDbAvailable(db)) {
+      await writeOmegaAuditLog(db, {
+        actor: canonEmp.id,
+        action: 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
+        channelId: cleanChannel,
+        correlationId: corr,
+        outcome: 'OK',
+        detail: {
+          gemini_error_code: failoverReason,
+          gemini_skipped_cooldown: geminiSkippedCooldown,
+          deepseek_model: dsResult.model,
+          latency_ms: dsResult.latency_ms,
+          tokens: dsResult.provider_response.usage,
+        },
+      }).catch(() => {});
+    }
+    return {
+      ok: true,
+      provider: dsResult.provider,
+      model: dsResult.model,
+      text: dsResult.text,
+      provider_response: dsResult.provider_response,
+      failover_triggered: true,
+      failover_reason: failoverReason,
+      gemini_skipped_cooldown: geminiSkippedCooldown,
+      suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+      employee_id: canonEmp.id,
+      channel_id: cleanChannel,
+      capability,
+      latency_ms: Date.now() - t0,
+      gemini_latency_ms: geminiLatencyMs,
+      deepseek_latency_ms: dsResult.latency_ms,
+      trace_id: traceId,
+      correlation_id: corr,
+    };
+  }
+
+  // 7) BOTH Qualified Models Unavailable -> Release unused reservation & CHECKPOINT (Zero hardcoded text!)
+  if (reservationId) {
+    await releaseOmegaBudget(db, { reservationId }).catch(() => {});
+  }
+  const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.error_code || 'FAILED'}`;
+  let chk = null;
+  if (checkpointOnDualFailure) {
+    chk = await checkpointReasoningTask(db, {
+      idempotencyKey,
+      channelId: cleanChannel,
+      employeeId: canonEmp.id,
+      capability,
+      prompt: cleanPrompt.text,
+      systemPrompt: cleanSystem?.text || '',
+      jsonMode,
+      thinkingLevel,
+      maxTokens,
+      temperature,
+      correlationId: corr,
+      lastError: combinedReason,
+    });
+  }
+  await writeDualTrace(db, {
+    executionId: traceId,
+    employeeId: canonEmp.id,
+    channelId: cleanChannel,
+    capability,
+    provider: 'none',
+    model: 'checkpointed',
+    responseId: chk?.checkpoint_id || null,
+    latencyMs: Date.now() - t0,
+    usage: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, total_tokens: 0 },
+    failoverTriggered: true,
+    geminiSkippedCooldown,
+    provenanceClass: 'NOT_EXECUTED',
+    fallbackReason: combinedReason,
+    operatingMode: ctrl.operating_mode || 'LEGACY',
+    correlationId: corr,
+    executed: false,
+  });
+
+  return {
+    ok: false,
+    checkpointed: Boolean(chk),
+    checkpoint_id: chk?.checkpoint_id || null,
+    status: chk ? 'CHECKPOINTED_AWAITING_RESOURCES' : 'DUAL_PROVIDERS_UNAVAILABLE',
+    reason: combinedReason,
+    gemini_failure: geminiFailure,
+    deepseek_failure: dsResult,
+    gemini_skipped_cooldown: geminiSkippedCooldown,
+    suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+    employee_id: canonEmp.id,
+    channel_id: cleanChannel,
+    capability,
+    latency_ms: Date.now() - t0,
+    trace_id: traceId,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * Resumes durably checkpointed reasoning tasks once Gemini OR DeepSeek becomes healthy/available.
+ */
+export async function resumeCheckpointedReasoningTasks(db, env = {}, {
+  channelId = '',
+  maxItems = 3,
+  fetchImpl = null,
+  endpointsFixture = null,
+} = {}) {
+  if (!isDbAvailable(db)) {
+    return { ok: false, resumed: 0, skipped_reason: 'D1_DB_UNAVAILABLE' };
+  }
+  await ensureDualIntelligenceTables(db);
+  const ctrl = await getOmegaControlState(db);
+  if (ctrl.kill_switch_active) {
+    return { ok: false, resumed: 0, skipped_reason: 'OMEGA_KILL_SWITCH_ACTIVE' };
+  }
+
+  const gemHealth = await getProviderHealth(db, 'gemini');
+  const gemReady = Boolean(String(env?.GEMINI_API_KEY || '').trim()) && !gemHealth.cooldown_active;
+  const dsCheck = await verifyDeepSeekFreeAvailability(env, { fetchImpl, endpointsData: endpointsFixture });
+  if (!gemReady && !dsCheck.available) {
+    return {
+      ok: true,
+      resumed: 0,
+      skipped_reason: 'NO_QUALIFIED_PROVIDER_AVAILABLE',
+      gemini_cooldown_active: gemHealth.cooldown_active,
+      deepseek_blockers: dsCheck.blockers,
+    };
+  }
+
+  const limit = Math.max(1, Math.min(10, Number(maxItems || 3)));
+  const rows = channelId
+    ? await db.prepare(
+        `SELECT * FROM omega_reasoning_checkpoints
+          WHERE channel_id = ? AND status = 'CHECKPOINTED_AWAITING_RESOURCES' AND attempts < 4
+          ORDER BY created_at ASC LIMIT ?`
+      ).bind(String(channelId), limit).all()
+    : await db.prepare(
+        `SELECT * FROM omega_reasoning_checkpoints
+          WHERE status = 'CHECKPOINTED_AWAITING_RESOURCES' AND attempts < 4
+          ORDER BY created_at ASC LIMIT ?`
+      ).bind(limit).all();
+
+  const items = rows?.results || [];
+  const results = [];
+  let resumedCount = 0;
+
+  for (const row of items) {
+    const now = cairoNow().iso;
+    const claimed = await db.prepare(
+      `UPDATE omega_reasoning_checkpoints
+          SET status = 'RESUMING', attempts = attempts + 1, updated_at = ?
+        WHERE id = ? AND status = 'CHECKPOINTED_AWAITING_RESOURCES'`
+    ).bind(now, row.id).run();
+    if (claimed?.meta?.changes !== 1) continue;
+
+    let payload = {};
+    try {
+      payload = JSON.parse(row.payload_json || '{}');
+    } catch {
+      payload = {};
+    }
+
+    const execRes = await executeDualReasoning(db, env, {
+      prompt: payload.prompt || '',
+      systemPrompt: payload.systemPrompt || '',
+      channelId: row.channel_id === 'company_wide' ? '' : row.channel_id,
+      employeeId: row.employee_id,
+      capability: row.capability,
+      maxTokens: payload.maxTokens || 2048,
+      temperature: payload.temperature ?? 0.45,
+      jsonMode: Boolean(payload.jsonMode),
+      thinkingLevel: payload.thinkingLevel || 'low',
+      correlationId: row.correlation_id,
+      fetchImpl,
+      endpointsFixture,
+      checkpointOnDualFailure: false,
+    });
+
+    const finNow = cairoNow().iso;
+    if (execRes.ok) {
+      resumedCount += 1;
+      await db.prepare(
+        `UPDATE omega_reasoning_checkpoints
+            SET status = 'COMPLETED', resumed_trace_id = ?, last_error = NULL, updated_at = ?
+          WHERE id = ?`
+      ).bind(execRes.trace_id, finNow, row.id).run();
+      results.push({
+        checkpoint_id: row.id,
+        status: 'COMPLETED',
+        provider: execRes.provider,
+        model: execRes.model,
+        resumed_trace_id: execRes.trace_id,
+        latency_ms: execRes.latency_ms,
+      });
+    } else {
+      const nextStatus = Number(row.attempts || 0) + 1 >= 4 ? 'FAILED_MAX_ATTEMPTS' : 'CHECKPOINTED_AWAITING_RESOURCES';
+      await db.prepare(
+        `UPDATE omega_reasoning_checkpoints
+            SET status = ?, last_error = ?, updated_at = ?
+          WHERE id = ?`
+      ).bind(nextStatus, String(execRes.reason || 'RESUME_FAILED').slice(0, 400), finNow, row.id).run();
+      results.push({
+        checkpoint_id: row.id,
+        status: nextStatus,
+        reason: execRes.reason,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    scanned: items.length,
+    resumed: resumedCount,
+    results,
+  };
+}
+
+/**
+ * Computes protected reasoning qualification metrics comparing DeepSeek candidate output vs Gemini reference.
+ * Strictly deterministic — never fabricates or forces equivalence/superiority without real trial observations.
+ */
+export function evaluateDualQualificationResults(trials = []) {
+  const valid = trials.filter((t) => t && t.gemini && t.deepseek);
+  if (valid.length === 0) {
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      trials_total: trials.length,
+      paired_trials: 0,
+      qualified: false,
+      gemini_completion_rate: null,
+      deepseek_completion_rate: null,
+      equivalence_claim_allowed: false,
+    };
+  }
+  const summarize = (arr) => {
+    const ok = arr.filter((r) => r.ok);
+    const avgLatency = ok.length ? Math.round(ok.reduce((s, r) => s + Number(r.latency_ms || 0), 0) / ok.length) : null;
+    const avgScore = ok.length ? Number((ok.reduce((s, r) => s + Number(r.score || 0), 0) / ok.length).toFixed(3)) : null;
+    const totalTokens = ok.reduce((s, r) => s + Number(r.total_tokens || 0), 0);
+    return {
+      ok_count: ok.length,
+      completion_rate: Number((ok.length / arr.length).toFixed(3)),
+      avg_latency_ms: avgLatency,
+      avg_quality_score: avgScore,
+      total_tokens: totalTokens,
+    };
+  };
+  const gStats = summarize(valid.map((t) => t.gemini));
+  const dStats = summarize(valid.map((t) => t.deepseek));
+  const qualified = Boolean(
+    valid.length >= 5
+    && dStats.completion_rate >= 0.8
+    && (dStats.avg_quality_score ?? 0) >= 0.75
+  );
+  return {
+    status: qualified ? 'QUALIFIED' : (dStats.ok_count === 0 ? 'BLOCKED_NO_DEEPSEEK_EXECUTION' : 'NOT_YET_QUALIFIED'),
+    trials_total: trials.length,
+    paired_trials: valid.length,
+    qualified,
+    gemini: gStats,
+    deepseek: dStats,
+    equivalence_claim_allowed: Boolean(
+      qualified
+      && gStats.ok_count >= 5
+      && gStats.avg_quality_score !== null
+      && dStats.avg_quality_score !== null
+      && dStats.avg_quality_score >= (gStats.avg_quality_score - 0.05)
+    ),
+  };
+}
+
+/**
+ * Full runtime status snapshot for Dashboard & Telegram (`omega-control.js` / `resources.js`).
+ */
+export async function getDualIntelligenceStatus(db, env = {}, {
+  fetchImpl = null,
+  endpointsFixture = null,
+  includeLiveProbe = false,
+} = {}) {
+  const mode = resolveDualIntelligenceMode(env);
+  const activeProviderKey = resolveDeepSeekProvider(env);
+  const deepseekPreflight = includeLiveProbe || endpointsFixture
+    ? await verifyDeepSeekFreeAvailability(env, { provider: activeProviderKey, fetchImpl, endpointsData: endpointsFixture })
+    : await verifyDeepSeekFreeAvailability(env, {
+        provider: activeProviderKey,
+        endpointsData: endpointsFixture || undefined,
+        fetchImpl: includeLiveProbe ? fetchImpl : async () => new Response(JSON.stringify({ data: { endpoints: [] } }), { status: 503 }),
+      });
+
+  const geminiHealth = await getProviderHealth(db, 'gemini');
+  const deepseekHealth = await getProviderHealth(db, 'deepseek_free');
+  const deepseekDailyQuota = await getDeepSeekDailyQuotaUsage(db, activeProviderKey).catch(() => null);
+  let pendingCheckpoints = 0;
+  let completedResumes = 0;
+  let recentTraces = [];
+
+  if (isDbAvailable(db)) {
+    await ensureDualIntelligenceTables(db);
+    const pRow = await db.prepare(
+      "SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints WHERE status = 'CHECKPOINTED_AWAITING_RESOURCES'"
+    ).first().catch(() => null);
+    const cRow = await db.prepare(
+      "SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints WHERE status = 'COMPLETED'"
+    ).first().catch(() => null);
+    const tRows = await db.prepare(
+      `SELECT execution_id, employee_id, channel_id, actual_model_and_provider_json, resource_consumption_json, fallback_reason, provenance_class, created_at
+         FROM omega_execution_traces
+        WHERE intelligence_architecture_version = 'OMEGA_11.0_DUAL_GEMINI_DEEPSEEK'
+        ORDER BY created_at DESC LIMIT 8`
+    ).all().catch(() => ({ results: [] }));
+    pendingCheckpoints = Number(pRow?.cnt || 0);
+    completedResumes = Number(cRow?.cnt || 0);
+    recentTraces = tRows?.results || [];
+  }
+
+  return {
+    architecture: 'DUAL_GEMINI_DEEPSEEK',
+    mode,
+    fail_closed_default: DUAL_INTELLIGENCE_MODES.DISABLED,
+    primary: {
+      provider: 'google_gemini',
+      api_key_configured: Boolean(String(env?.GEMINI_API_KEY || '').trim()),
+      health: geminiHealth,
+    },
+    secondary: {
+      provider: activeProviderKey === 'sandbase' ? 'sandbase_deepseek_free' : 'openrouter_deepseek_free',
+      provider_key: activeProviderKey,
+      model_id: activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_FREE_MODEL_ID : DEEPSEEK_FREE_MODEL_ID,
+      paid_model_blocked: activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_PAID_MODEL_ID : DEEPSEEK_PAID_MODEL_ID,
+      health: deepseekHealth,
+      daily_quota: deepseekDailyQuota,
+      preflight: deepseekPreflight,
+    },
+    suppressed_fallbacks_when_active: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+    legacy_fallback_preserved_when_disabled: true,
+    checkpoints: {
+      pending_awaiting_resources: pendingCheckpoints,
+      resumed_completed: completedResumes,
+    },
+    recent_traces: recentTraces,
+    // Production callers cannot yet supply a verified provider quota snapshot.
+    release_gate_ready: false,
+    release_blockers: [...new Set([...deepseekPreflight.blockers, 'OMEGA_SPARE_QUOTA_UNVERIFIED'])],
+  };
+}
+
+/**
+ * Non-intrusive, $0.00 continuous provider & DeepSeek release discovery monitor
+ * (scheduled daily via `omega-audit-scheduled.js` and on-demand via `omega-control.js`).
+ * Tracks official DeepSeek release feeds, active free endpoints, quota changes, and candidate free routers.
+ * NEVER auto-activates unverified providers or models.
+ */
+export async function runContinuousDeepSeekProviderDiscovery(db, env = {}, {
+  fetchImpl = null,
+  timeoutMs = 5000,
+  recordEvidence = true,
+} = {}) {
+  const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+  const startedAt = Date.now();
+  const candidates = [];
+
+  const safeJsonFetch = async (url, headers = {}) => {
+    const t = Date.now();
+    try {
+      const resp = await fetchFn(url, {
+        method: 'GET',
+        headers: { accept: 'application/json', ...headers },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await resp.text().catch(() => '');
+      let json = null;
+      try { json = JSON.parse(text); } catch {}
+      return { ok: resp.ok, status: resp.status, latency_ms: Date.now() - t, json, text };
+    } catch (e) {
+      return { ok: false, status: null, latency_ms: Date.now() - t, error: String(e?.message || e) };
+    }
+  };
+
+  // 1) SandBase (Onboarded primary free provider)
+  const sbKey = String(env?.SANDBASE_API_KEY || '').trim();
+  const sbCatalog = await safeJsonFetch('https://www.sandbase.ai/models/deepseek.md', { accept: 'text/markdown' });
+  const sbApiCheck = sbKey
+    ? await safeJsonFetch(DEEPSEEK_SANDBASE_MODELS_URL, { authorization: `Bearer ${sbKey}` })
+    : null;
+  const sbFreeCatalogMatch = /deepseek\/deepseek-v4\.[0-9.a-z-]*:free/i.exec(String(sbCatalog.text || ''))?.[0] || null;
+  const sbFreeModelsApi = Array.isArray(sbApiCheck?.json?.data)
+    ? sbApiCheck.json.data.filter((m) => String(m?.id || '').includes('deepseek') && String(m?.id || '').endsWith(':free')).map((m) => m.id)
+    : [];
+  candidates.push({
+    provider: 'sandbase',
+    onboarded: Boolean(sbKey),
+    active_free_models: sbFreeModelsApi.length ? sbFreeModelsApi : (sbFreeCatalogMatch ? [sbFreeCatalogMatch] : []),
+    cost_usd_per_token: 0,
+    commercial_allowed: true,
+    zdr_upstream: false,
+    quotas: { rpm: 30, rpd_bronze: 200 },
+    probe_status: sbApiCheck ? sbApiCheck.status : sbCatalog.status,
+    auto_activation_allowed: false, // Discovery is not a production qualification or privacy review.
+    note: sbCatalog.ok || sbApiCheck?.ok ? 'Verified active $0 tier' : 'Catalog/API probe degraded',
+  });
+
+  // 2) OpenRouter (Public free endpoint monitor)
+  const orProbe = await safeJsonFetch(DEEPSEEK_OPENROUTER_ENDPOINTS_URL);
+  const orEndpoints = Array.isArray(orProbe.json?.data?.endpoints) ? orProbe.json.data.endpoints : [];
+  candidates.push({
+    provider: 'openrouter',
+    onboarded: Boolean(String(env?.OPENROUTER_API_KEY || '').trim()),
+    active_free_models: orEndpoints.length > 0 ? [DEEPSEEK_FREE_MODEL_ID] : [],
+    active_endpoints_count: orEndpoints.length,
+    cost_usd_per_token: 0,
+    probe_status: orProbe.status,
+    auto_activation_allowed: false,
+    note: orEndpoints.length > 0 ? 'Active free endpoint detected — requires manual qualification' : 'Zero active free endpoints',
+  });
+
+  // 3) OrcaRouter (Public ZDR backup monitor)
+  const orcaPkg = await safeJsonFetch(DEEPSEEK_ORCAROUTER_PUBLIC_PACKAGE_URL);
+  const orcaTiers = orcaPkg.json?.data?.free_tier?.tiers || [];
+  const orcaZeroTier = orcaTiers.find((t) => Number(t?.min_paid_usd) === 0) || null;
+  const orcaFreeModels = (orcaPkg.json?.data?.models || []).map((m) => m.free_alias).filter((id) => String(id).includes('deepseek'));
+  candidates.push({
+    provider: 'orcarouter',
+    onboarded: false,
+    active_free_models: orcaFreeModels,
+    cost_usd_per_token: 0,
+    zdr_upstream: true,
+    quotas: orcaZeroTier ? { rpm: orcaZeroTier.rpm, rpd: orcaZeroTier.rpd } : null,
+    probe_status: orcaPkg.status,
+    auto_activation_allowed: false,
+    note: 'Requires separate OAuth + Turnstile + established GitHub + prompt-cap verification before any use',
+  });
+
+  // 4) Official DeepSeek Updates feed (Release tracker)
+  const dsUpdates = await safeJsonFetch(DEEPSEEK_OFFICIAL_RELEASES_URL, { accept: 'text/html' });
+  const latestReleaseMatches = [...new Set(
+    String(dsUpdates.text || '').match(/DeepSeek[- ]V\d+(?:\.\d+)?(?:[- ][A-Za-z0-9]+)*/gi) || []
+  )].slice(0, 6);
+
+  const report = {
+    ok: true,
+    checked_at: cairoNow().iso,
+    additional_spend_usd: 0,
+    auto_deployed: false,
+    active_provider: resolveDeepSeekProvider(env),
+    candidates,
+    official_deepseek_feed: {
+      url: DEEPSEEK_OFFICIAL_RELEASES_URL,
+      status: dsUpdates.status,
+      detected_versions: latestReleaseMatches,
+    },
+    latency_ms: Date.now() - startedAt,
+  };
+
+  if (recordEvidence && isDbAvailable(db)) {
+    await ensureDualIntelligenceTables(db);
+    await recordOmegaEvidence(db, {
+      eventType: 'DEEPSEEK_CONTINUOUS_PROVIDER_DISCOVERY',
+      source: 'omega_dual_intelligence',
+      channelId: 'company_wide',
+      evidence: report,
+      correlationId: createCorrelationId('ds-disc'),
+    }).catch(() => {});
+  }
+
+  return report;
+}
+
+export const DUAL_INTELLIGENCE_CAPABILITIES = Object.freeze([
+  'telegram_executive_reasoning',
+  'collective_brain',
+  'autonomous_curiosity',
+  'creative_evolution',
+  'artificial_scientist',
+  'recursive_meta_learning',
+  'synapse_knowledge_fusion',
+  'fractal_skill_composition',
+  'continuous_assurance',
+  'morning_council',
+  'episode_production',
+]);
+const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
+
+/**
+ * Shared typed entry point for all Phases 1-11 capabilities (Collective Brain, Curiosity,
+ * Creative Evolution, Artificial Scientist, Recursive Meta-Learning, SYNAPSE, FRACTAL, Continuous Assurance).
+ */
+export async function runDualIntelligenceCapability(db, env = {}, {
+  capability = 'collective_brain',
+  channelId = '',
+  employeeId = 'AGT-01',
+  prompt,
+  systemPrompt = '',
+  jsonMode = false,
+  thinkingLevel = 'low',
+  maxTokens = 2048,
+  correlationId = '',
+  fetchImpl = null,
+  endpointsFixture = null,
+  reserveBudget = null,
+  checkpointOnDualFailure = true,
+} = {}) {
+  const cap = String(capability || '').trim();
+  if (!DUAL_CAPABILITY_SET.has(cap)) {
+    throw new Error(`DUAL_UNSUPPORTED_CAPABILITY: ${cap}`);
+  }
+  return executeDualReasoning(db, env, {
+    prompt,
+    systemPrompt,
+    channelId,
+    employeeId,
+    capability: cap,
+    maxTokens,
+    jsonMode,
+    thinkingLevel,
+    correlationId,
+    fetchImpl,
+    endpointsFixture,
+    reserveBudget,
+    checkpointOnDualFailure,
+  });
+}

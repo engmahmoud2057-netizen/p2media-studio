@@ -44,6 +44,7 @@ import {
   sanitizeOutgoingExecutiveReply,
   verifyTelegramFounderAndUpdate,
 } from '../_omega-telegram-executive.js';
+import { executeDualReasoning, resolveDualIntelligenceMode } from '../_omega-dual-intelligence.js';
 import {
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
@@ -355,7 +356,7 @@ function isDirectChannelStatusQuestion(text) {
     && (CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
 }
 
-export async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
+export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, endpointsFixture = null } = {}) {
   const previewGate = inspectPreviewIsolation(env);
   if (previewGate.unsafe_shared_preview) {
     return { calls: 0, reason: 'UNSAFE_SHARED_PREVIEW_BLOCKED', executionKind: 'BLOCKED' };
@@ -376,6 +377,61 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     : configuredThinking === 'low' ? 'low' : null;
   if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
   const corr = correlationId || createCorrelationId('OMG-TG-REASON');
+
+  // Strict Dual Intelligence Mode (Gemini Primary -> DeepSeek V4.1 Flash 1017 :free Secondary ONLY; no Groq / Workers AI)
+  if (resolveDualIntelligenceMode(env) === 'active') {
+    const dualEnv = geminiKey && !env?.GEMINI_API_KEY ? { ...env, GEMINI_API_KEY: geminiKey } : env;
+    const dualRes = await executeDualReasoning(env.DB, dualEnv, {
+      prompt,
+      channelId,
+      employeeId,
+      capability: 'telegram_executive_reasoning',
+      maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS,
+      temperature: 0.3,
+      jsonMode: true,
+      thinkingLevel: thinkingLevel || 'low',
+      preferredGeminiModels: qualifiedModels.length ? qualifiedModels : null,
+      correlationId: corr,
+      fetchImpl,
+      endpointsFixture,
+      reserveBudget: {
+        idempotencyKey: `telegram-dual:${corr}`,
+        callCategory: 'primary_llm',
+        // A configured number is not evidence of quota available at the provider.
+        verifiedSpareQuota: env?.P2MEDIA_TEST_MOCK_QUOTA === 'true' && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production',
+        spareQuotaRemaining: env?.P2MEDIA_TEST_MOCK_QUOTA === 'true' ? 20 : 0,
+      },
+    });
+    if (dualRes.ok) {
+      return {
+        calls: dualRes.gemini_skipped_cooldown ? 1 : (dualRes.failover_triggered ? 2 : 1),
+        executionKind: dualRes.failover_triggered ? 'QUALIFIED_FALLBACK' : 'LLM_EXECUTION',
+        text: dualRes.text,
+        metadata: {
+          ...dualRes.provider_response,
+          latency_ms: dualRes.latency_ms,
+          failover_triggered: dualRes.failover_triggered,
+          failover_reason: dualRes.failover_reason || null,
+          gemini_skipped_cooldown: dualRes.gemini_skipped_cooldown,
+          dual_trace_id: dualRes.trace_id,
+          suppressed_fallbacks: dualRes.suppressed_fallbacks,
+        },
+      };
+    }
+    return {
+      calls: 0,
+      executionKind: dualRes.checkpointed ? 'CHECKPOINTED_AWAITING_RESOURCES' : 'BLOCKED',
+      checkpointed: Boolean(dualRes.checkpointed),
+      checkpoint_id: dualRes.checkpoint_id || null,
+      reason: dualRes.reason || dualRes.status || 'DUAL_PROVIDERS_UNAVAILABLE',
+      metadata: {
+        dual_trace_id: dualRes.trace_id,
+        checkpoint_id: dualRes.checkpoint_id || null,
+        suppressed_fallbacks: dualRes.suppressed_fallbacks || [],
+      },
+    };
+  }
+
   let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
   const invokeGroq = async (callCategory = 'primary_llm', priorMeta = null, priorCalls = 0) => {
     const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
@@ -832,16 +888,18 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
     const inference = liveActState.kill_switch_active
       ? { calls: 0, reason: 'OMEGA_KILL_SWITCH_ACTIVE' }
-      : await runTelegramReasoning(env, prompt, { channelId, correlationId: telegramExecutive?.correlation_id });
+      : await runTelegramReasoning(env, prompt, { channelId, employeeId: specialist.id, correlationId: telegramExecutive?.correlation_id });
     executionKind = inference.executionKind || (inference.reason ? 'BLOCKED' : 'LLM_EXECUTION');
     llmCalls = inference.calls;
     if (inference.metadata) modelMetadata = inference.metadata;
     const answer = extractJsonSafe(inference.text);
     if (inference.reason) {
       fallbackReason = inference.reason;
-      reply = llmCalls
-        ? 'حاولت أوصل لمزوّد النموذج، لكن مفيش إجابة وصلت منه.'
-        : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.';
+      reply = inference.checkpointed && inference.checkpoint_id
+        ? `نموذجا Gemini و DeepSeek غير متاحين حالياً — تم حفظ طلبك في نقطة استرجاع آمنة (${inference.checkpoint_id}) وسيُستكمل تلقائياً فور توفر الموارد بدون أي ردود مصطنعة.`
+        : (llmCalls
+            ? 'حاولت أوصل لمزوّد النموذج، لكن مفيش إجابة وصلت منه.'
+            : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.');
     } else if (!READ_ONLY_INTENTS.has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim()) {
       fallbackReason = 'PROVIDER_RESPONSE_INVALID';
       executionKind = 'BLOCKED';
