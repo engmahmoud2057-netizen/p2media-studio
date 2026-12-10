@@ -766,7 +766,7 @@ export async function onRequest({ request, env }) {
     });
   }
 
-  if (body.action === 'sync_youtube_stats') {
+  if (body.action === 'sync_youtube_stats' || body.action === 'sync_youtube') {
     const chId = String(body.channel_id || 'zozo_crew');
     const syncRes = await syncLiveYouTubeChannelStats(env, chId);
     const updated = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(chId).first().catch(() => null);

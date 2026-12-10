@@ -5,6 +5,8 @@ import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { classifyExecutionProvenance } from '../functions/_omega-live-orchestrator.js';
 import { handleFounderIntelligenceProofPrompt, truthfulOmegaStatus } from '../functions/_omega-continuous-assurance.js';
 import { onRequest } from '../functions/api/omega-control.js';
+import { handleHumanDirectorMessage } from '../functions/api/telegram.js';
+import { ensureCreatorTables } from '../functions/_creator-core.js';
 
 function makeDb() {
   const sql = new DatabaseSync(':memory:');
@@ -132,6 +134,25 @@ test('quarantine_unauthorized_tasks uses real error_msg schema column and preser
     })).json();
     assert.equal(listRes.tasks[0].status, 'CANCELLED_UNAUTHORIZED_P0');
     assert.equal(listRes.tasks[0].error_msg, 'P0_UNAUTHORIZED_HARDCODED_HANDLER_TASK');
+  } finally {
+    sql.close();
+  }
+});
+
+test('Direct POST /api/telegram routes Founder intelligence proof prompts deterministically without burning LLM quota', async () => {
+  const { sql, DB } = makeDb();
+  const env = { DB, P2MEDIA_FF_OMEGA_ENABLED: 'true' };
+  try {
+    await ensureCreatorTables(DB);
+    await ensureOmegaTables(DB);
+    const res = await handleHumanDirectorMessage(env, {
+      channelId: 'tamanina_space',
+      userText: 'هل الذكاء الجديد شغال فعلا؟',
+      trustedOperator: true,
+    });
+    assert.equal(res.action_taken, 'proof:live_intelligence_status_proof');
+    assert.equal(res.execution_state, 'VERIFIED');
+    assert.match(res.reply_ar, /DISABLED/);
   } finally {
     sql.close();
   }

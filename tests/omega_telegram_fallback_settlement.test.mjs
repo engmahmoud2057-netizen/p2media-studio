@@ -100,4 +100,24 @@ test('Qualified Groq alternate enforces Omega reserve/settlement and model prove
   assert.equal(out.executionKind, 'QUALIFIED_FALLBACK');
   assert.equal(out.metadata.provider, 'groq_free');
   assert.equal(out.metadata.response_id, 'chatcmpl-groq-verified-1');
+
+  // Preferring Groq executes primary_llm in a single unit without burning Gemini 429 first
+  const outPref = await runTelegramReasoning({
+    DB,
+    GEMINI_API_KEY: 'broken-or-exhausted-key',
+    GROQ_API_KEY: 'gsk_test_fixture',
+    P2MEDIA_TELEGRAM_PREFER_GROQ: 'true',
+    P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-GEM',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString(),
+    P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS: '25',
+    P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF: 'QUAL-GROQ-120B',
+    P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT: 'true',
+    P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS: '25',
+    P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString(),
+  }, 'test prompt', { channelId: 'tamanina_space', correlationId: 'CORR-GROQ-PREF' });
+  assert.equal(fetchCount, 2);
+  assert.equal(outPref.calls, 1);
+  assert.equal(outPref.executionKind, 'LLM_EXECUTION');
+  assert.equal(outPref.metadata.provider, 'groq_free');
 });

@@ -27,7 +27,7 @@ import {
   runBoundedCollaboration,
   selectMinimumSufficientMethod,
 } from '../_omega-collective-brain.js';
-import { truthfulOmegaStatus } from '../_omega-continuous-assurance.js';
+import { handleFounderIntelligenceProofPrompt, truthfulOmegaStatus } from '../_omega-continuous-assurance.js';
 import { reconcileProviderBudget, reserveProviderBudget } from '../_budget-controller.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { generateEpisodeWithAgents } from './episodes.js';
@@ -377,11 +377,85 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
   const corr = correlationId || createCorrelationId('OMG-TG-REASON');
   let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
+  const invokeGroq = async (callCategory = 'primary_llm', priorMeta = null, priorCalls = 0) => {
+    const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
+    const groqKey = String(env?.GROQ_API_KEY || '').trim();
+    const groqModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GROQ_MODEL || 'openai/gpt-oss-120b').trim();
+    if (!groqRef || env?.P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT !== 'true' || !groqKey || previewGate.unsafe_shared_preview) {
+      return null;
+    }
+    const groqCommon = await reserveOmegaBudget(env.DB, {
+      idempotencyKey: `telegram-groq:${corr}`, channelId, correlationId: corr, callCategory,
+      verifiedSpareQuota: Date.parse(env?.P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL || '') > Date.now(),
+      spareQuotaRemaining: Number(env?.P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS || 0),
+    }).catch(() => null);
+    if (!groqCommon?.reserved || groqCommon.idempotent_replay) return null;
+    const startedAt = new Date().toISOString();
+    const start = Date.now();
+    let gData = null;
+    let gOk = false;
+    try {
+      const gResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.3,
+          max_tokens: TELEGRAM_MAX_OUTPUT_TOKENS,
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (gResp.ok) {
+        gData = await gResp.json().catch(() => null);
+        gOk = true;
+      }
+    } catch {}
+    const groqCheckpoint = await reconcileOmegaBudget(env.DB, {
+      reservationId: groqCommon.reservation_id, actualUnits: 1,
+    }).catch(() => null);
+    const persistedGroq = groqCheckpoint?.ok && await env.DB.prepare(
+      "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = 1"
+    ).bind(groqCommon.reservation_id).first().catch(() => null);
+    if (!persistedGroq?.id) return { calls: priorCalls + 1, reason: 'GROQ_QUOTA_CHECKPOINT_UNVERIFIED' };
+    const gText = gData?.choices?.[0]?.message?.content;
+    if (gOk && gData?.id && gData?.model === groqModel && typeof gText === 'string' && gText.trim()) {
+      return {
+        calls: priorCalls + 1,
+        executionKind: callCategory === 'primary_llm' ? 'LLM_EXECUTION' : 'QUALIFIED_FALLBACK',
+        text: gText,
+        metadata: {
+          provider: 'groq_free',
+          model: gData.model,
+          requested_model: groqModel,
+          response_id: gData.id,
+          usage: gData.usage || null,
+          provider_returned: true,
+          reasoning_config: 'provider_default',
+          started_at: startedAt,
+          latency_ms: Date.now() - start,
+          qualification_ref: groqRef,
+          primary_attempt: priorMeta,
+        },
+      };
+    }
+    return { calls: priorCalls + 1, reason: 'QUALIFIED_GROQ_UNAVAILABLE_OR_UNVERIFIED', metadata: priorMeta };
+  };
+
+  const preferGroq = String(env?.P2MEDIA_TELEGRAM_PREFER_GROQ || '').trim().toLowerCase() === 'true';
+  if (preferGroq) {
+    const gFirst = await invokeGroq('primary_llm', null, 0);
+    if (gFirst?.text || gFirst?.reason === 'GROQ_QUOTA_CHECKPOINT_UNVERIFIED') return gFirst;
+    if (gFirst) primary = gFirst;
+  }
+
   const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
   if (qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
     const reservation = await reserveOmegaBudget(env.DB, {
       idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
+      callCategory: preferGroq && primary.calls > 0 ? 'retry' : 'primary_llm',
       verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
     }).catch(() => null);
     if (reservation?.reserved && !reservation.idempotent_replay) {
@@ -399,7 +473,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
         reply = null;
       }
       const reconciled = await reconcileOmegaBudget(env.DB, { reservationId: reservation.reservation_id, actualUnits: calls }).catch(() => null);
-      if (!reconciled?.ok) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
+      if (!reconciled?.ok) return { calls: primary.calls + calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
       const returned = reply?.provider_response;
       const receipt = {
         provider: 'google_gemini', model: returned?.model || null, requested_model: geminiModel,
@@ -408,77 +482,19 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
         latency_ms: Date.now() - start, qualification_ref: qualification,
       };
       if (reply?.text && returned?.model && returned?.response_id) {
-        return { calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' };
+        return { calls: primary.calls + calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' };
       }
-      primary = { calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };
+      primary = { calls: primary.calls + calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };
     } else {
       if (reservation?.idempotent_replay) return { calls: 0, reason: 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED' };
-      primary = { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
+      if (!preferGroq) primary = { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
     }
   }
 
-  const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
-  const groqKey = String(env?.GROQ_API_KEY || '').trim();
-  const groqModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GROQ_MODEL || 'openai/gpt-oss-120b').trim();
-  if (groqRef && env?.P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT === 'true' && groqKey && !previewGate.unsafe_shared_preview) {
-    const groqCommon = await reserveOmegaBudget(env.DB, {
-      idempotencyKey: `telegram-groq:${corr}`, channelId, correlationId: corr, callCategory: 'retry',
-      verifiedSpareQuota: Date.parse(env?.P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL || '') > Date.now(),
-      spareQuotaRemaining: Number(env?.P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS || 0),
-    }).catch(() => null);
-    if (groqCommon?.reserved && !groqCommon.idempotent_replay) {
-      const startedAt = new Date().toISOString();
-      const start = Date.now();
-      let gData = null;
-      let gOk = false;
-      try {
-        const gResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(12000),
-          body: JSON.stringify({
-            model: groqModel,
-            messages: [{ role: 'user', content: prompt }],
-            temperature: 0.3,
-            max_tokens: TELEGRAM_MAX_OUTPUT_TOKENS,
-            response_format: { type: 'json_object' },
-          }),
-        });
-        if (gResp.ok) {
-          gData = await gResp.json().catch(() => null);
-          gOk = true;
-        }
-      } catch {}
-      const groqCheckpoint = await reconcileOmegaBudget(env.DB, {
-        reservationId: groqCommon.reservation_id, actualUnits: 1,
-      }).catch(() => null);
-      const persistedGroq = groqCheckpoint?.ok && await env.DB.prepare(
-        "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = 1"
-      ).bind(groqCommon.reservation_id).first().catch(() => null);
-      if (!persistedGroq?.id) return { calls: primary.calls + 1, reason: 'GROQ_QUOTA_CHECKPOINT_UNVERIFIED' };
-      const gText = gData?.choices?.[0]?.message?.content;
-      if (gOk && gData?.id && gData?.model === groqModel && typeof gText === 'string' && gText.trim()) {
-        return {
-          calls: primary.calls + 1,
-          executionKind: 'QUALIFIED_FALLBACK',
-          text: gText,
-          metadata: {
-            provider: 'groq_free',
-            model: gData.model,
-            requested_model: groqModel,
-            response_id: gData.id,
-            usage: gData.usage || null,
-            provider_returned: true,
-            reasoning_config: 'provider_default',
-            started_at: startedAt,
-            latency_ms: Date.now() - start,
-            qualification_ref: groqRef,
-            primary_attempt: primary.metadata || null,
-          },
-        };
-      }
-      primary = { calls: primary.calls + 1, reason: 'QUALIFIED_GROQ_UNAVAILABLE_OR_UNVERIFIED', metadata: primary.metadata || null };
-    }
+  if (!preferGroq) {
+    const gAlt = await invokeGroq('retry', primary.metadata || null, primary.calls);
+    if (gAlt?.text || gAlt?.reason === 'GROQ_QUOTA_CHECKPOINT_UNVERIFIED') return gAlt;
+    if (gAlt) primary = gAlt;
   }
 
   const fallbackRef = String(env?.P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF || '').trim();
@@ -610,13 +626,21 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let executionState = 'READ_ONLY';
 
   // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
-  // Handles Egyptian typos ("شغالين غليها", "موقوفه موقتا", "هل قناه انتوا شغالين عليها") without generic stats fallback!
+  // and Phase 9 Founder Intelligence Proof prompts (zero wasted LLM quota, honest truthfulOmegaStatus!)
   if (!command && isDirectChannelStatusQuestion(userText)) {
     const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, omegaStatus, cairo });
     executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
     executionState = op.ok ? 'VERIFIED' : 'FAILED';
     actionSummary = op.direct_answer_ar;
-  } else if (canExecute('channels_report')) {
+  } else if (!command) {
+    const proofRes = await handleFounderIntelligenceProofPrompt(db, env, { channelId, userText }).catch(() => ({ matched: false }));
+    if (proofRes?.matched) {
+      executedAction = proofRes.audit_intent;
+      executionState = 'VERIFIED';
+      actionSummary = proofRes.reply_ar;
+    }
+  }
+  if (!actionSummary && canExecute('channels_report')) {
     const mc = await generateMultiChannelDailyFounderReport(env, { sendTelegram: false });
     executedAction = `multi_channel_daily_report:${mc.date_cairo || cairo.date}`;
     actionSummary = mc.report_text_ar || 'تعذر تجهيز تقرير القنوات.';
