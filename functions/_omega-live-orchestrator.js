@@ -229,9 +229,9 @@ export async function getOmegaActivationState(db, env = {}) {
   const elapsedHours = startedMs > 0 ? Math.max(0, Math.round(((Date.now() - startedMs) / 3600000) * 100) / 100) : 0;
   const requiredHours = Number(row?.observation_window_hours || LIVE_ACTIVATION_CONSTANTS.MANDATORY_CANARY_OBSERVATION_HOURS);
   const earlyRow = db
-    ? await db.prepare(`SELECT * FROM omega_early_rollout_policies WHERE status IN ('ACTIVE_OBSERVING_24H', 'COMPLETED_24H') ORDER BY created_at DESC LIMIT 1`).first().catch(() => null)
+    ? await db.prepare(`SELECT * FROM omega_early_rollout_policies WHERE status IN ('ACTIVE_OBSERVING_24H', 'ACTIVE_RISK_ACCEPTED_OBSERVING_24H', 'COMPLETED_24H') ORDER BY created_at DESC LIMIT 1`).first().catch(() => null)
     : null;
-  const earlyRolloutAuthorized = Boolean(earlyRow && Number(row?.canary_validated || 0) === 1 && !killActive);
+  const earlyRolloutAuthorized = Boolean(earlyRow && !killActive);
 
   return {
     operating_mode: effectiveMode,
@@ -300,6 +300,7 @@ export async function setOmegaOperatingMode(db, env, {
   earlyRolloutPolicyRef = '',
   earlyRolloutReasonAr = '',
   canaryValidationEvidenceId = '',
+  founderRiskAcceptance = false,
   nowMs = Date.now(),
   actor = 'founder_authenticated',
   correlationId = '',
@@ -349,16 +350,20 @@ export async function setOmegaOperatingMode(db, env, {
     }
   }
 
-  // LIVE_ADAPTIVE validations: Canary MUST be validated + (>= 24h elapsed OR explicit audited Founder Early-Rollout Policy!)
+  // LIVE_ADAPTIVE validations:
+  // Standard path: canary_validated === true AND >= 24h observation elapsed.
+  // Audited Founder Early-Rollout Exception: explicit earlyRolloutApproved + earlyRolloutPolicyRef +
+  // (canary_validated === true OR explicit founderRiskAcceptance === true, which keeps canary_validated HONESTLY false!).
   let earlyPolicyRecord = null;
   if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
     const startedMs = current.canary_started_at ? Date.parse(current.canary_started_at) : 0;
     const elapsedHrs = startedMs > 0 ? Math.max(0, Math.round(((nowMs - startedMs) / 3600000) * 100) / 100) : 0;
     const reqHrs = Number(current.observation_window_hours_required || 24);
-    if (!current.canary_validated) {
+    const hasRiskAcceptedEarly = Boolean(earlyRolloutApproved && String(earlyRolloutPolicyRef || '').trim() && founderRiskAcceptance === true);
+    if (!current.canary_validated && !hasRiskAcceptedEarly) {
       return { ok: false, rejected: true, code: 'CANARY_VALIDATION_REQUIRED_BEFORE_LIVE_ADAPTIVE' };
     }
-    if (elapsedHrs < reqHrs) {
+    if (elapsedHrs < reqHrs || hasRiskAcceptedEarly) {
       const policyRef = String(earlyRolloutPolicyRef || '').trim();
       const validEvidence = String(canaryValidationEvidenceId || '').trim();
       if (!earlyRolloutApproved || !policyRef) {
@@ -379,7 +384,6 @@ export async function setOmegaOperatingMode(db, env, {
           elapsed_hours: elapsedHrs,
         };
       }
-      // Audited Founder-Approved Early Rollout: NEVER falsifies elapsed hours; enforces mandatory post-activation 24h observation!
       await db.prepare(
         `CREATE TABLE IF NOT EXISTS omega_early_rollout_policies (
           id TEXT PRIMARY KEY,
@@ -400,23 +404,27 @@ export async function setOmegaOperatingMode(db, env, {
       ).run().catch(() => {});
       const deadlineIso = new Date((startedMs || nowMs) + reqHrs * 3600000).toISOString();
       const policyId = uid('OMG-ERLY');
+      const policyStatus = current.canary_validated ? 'ACTIVE_OBSERVING_24H' : 'ACTIVE_RISK_ACCEPTED_OBSERVING_24H';
       await db.prepare(
         `INSERT OR REPLACE INTO omega_early_rollout_policies
           (id, policy_ref, founder_approval_ref, canary_channel_id, canary_episode_id,
            canary_validation_evidence_id, real_elapsed_hours_at_activation, mandatory_post_activation_hours,
            post_activation_deadline_iso, reason_ar, p0_blockers_verified_cleared, status, correlation_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ACTIVE_OBSERVING_24H', ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
       ).bind(
         policyId, policyRef, approval,
         String(current.canary_channel_id || canaryChannelId || 'tamanina_space'),
         current.canary_episode_id || canaryEpisodeId || null,
         validEvidence, elapsedHrs, reqHrs, deadlineIso,
-        String(earlyRolloutReasonAr || 'Founder-authorized audited early rollout continuing full 24h post-activation observation.'),
-        corr, nowIso()
+        String(earlyRolloutReasonAr || 'Founder-authorized explicit early-rollout risk acceptance; EP-8B0E3E14 validation remains pending until actual render/publish.'),
+        policyStatus, corr, nowIso()
       ).run();
       earlyPolicyRecord = {
         id: policyId,
         policy_ref: policyRef,
+        status: policyStatus,
+        founder_risk_acceptance: !current.canary_validated,
+        canary_e2e_validated: Boolean(current.canary_validated),
         real_elapsed_hours_at_activation: elapsedHrs,
         elapsed_hours_falsified: false,
         post_activation_observation_required: true,
@@ -427,7 +435,7 @@ export async function setOmegaOperatingMode(db, env, {
         action: 'OMEGA_LIVE_ADAPTIVE_EARLY_ROLLOUT_AUTHORIZED',
         channelId: String(current.canary_channel_id || 'ALL'),
         correlationId: corr,
-        outcome: 'LIVE_ADAPTIVE_EARLY_ROLLOUT',
+        outcome: policyStatus,
         detail: earlyPolicyRecord,
       }).catch(() => {});
     }
@@ -1588,7 +1596,7 @@ export async function assertDynamicPublishingAuthorized(db, env, { channelId } =
       explanation_ar: `النشر الديناميكي المستقل محظور في وضع (${state.operating_mode}) — يتطلب اكتمال التحقق من LIVE_CANARY ونافذة 24 ساعة والموافقة الصريحة على LIVE_ADAPTIVE (ممنوع توسيع LIVE_CANARY الحالي).`,
     };
   }
-  if (!state.canary_validated || (!state.observation_gate_passed && !state.early_rollout_authorized)) {
+  if ((!state.canary_validated || !state.observation_gate_passed) && !state.early_rollout_authorized) {
     return {
       authorized: false,
       operating_mode: state.operating_mode,

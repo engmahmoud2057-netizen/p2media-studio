@@ -244,6 +244,7 @@ export async function onRequest({ request, env }) {
       earlyRolloutPolicyRef: String(body.early_rollout_policy_ref || ''),
       earlyRolloutReasonAr: String(body.early_rollout_reason_ar || ''),
       canaryValidationEvidenceId: String(body.canary_validation_evidence_id || ''),
+      founderRiskAcceptance: Boolean(body.founder_risk_acceptance),
       actor,
       correlationId,
     });
