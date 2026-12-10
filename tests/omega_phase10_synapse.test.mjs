@@ -1,3 +1,4 @@
+import { onRequest as omegaControl } from '../functions/api/omega-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -304,7 +305,18 @@ test('Phase 10.3: Counterfactuals, Active Learning, Adaptive Reasoning, Autonomo
   });
   assert.equal(deferredLc.status, 'DEFERRED_QUOTA_UNAVAILABLE');
 
-  // Autonomous Lifecycle runs end-to-end (0 LLM calls -> validated transfer + playbook update + event + outcome evidence)
+  // Without an evaluation result, a candidate must not mutate playbooks or publish measured evidence.
+  const pending = await runSynapseAutonomousLifecycle(db, SHADOW_ENV, {
+    channelId: 'tamanina_space', experienceInput: VALID_EXP_INPUT, transferPrincipleAr: 'مبدأ تحت التقييم',
+    unseenEvalBaselineScore: 0.6, unseenEvalTransferredScore: Number.NaN,
+  });
+  assert.equal(pending.transfer_status, 'PENDING_INDEPENDENT_EVAL');
+  assert.equal(pending.transfer_delta, null);
+  assert.equal(pending.playbook_updated_id, null);
+  assert.equal(pending.event_id, null);
+  assert.equal(pending.outcome_evidence_id, null);
+
+  // Offline scoring fixture tests downstream plumbing; it is not model evidence.
   const lc = await runSynapseAutonomousLifecycle(db, SHADOW_ENV, {
     channelId: 'tamanina_space', sourceAgentId: 'AGT-12', targetAgentId: 'AGT-04', evaluatorAgentId: 'AGT-13',
     experienceInput: VALID_EXP_INPUT, transferPrincipleAr: 'نقطة تحول في منتصف القصة القصيرة',
@@ -345,4 +357,40 @@ test('Phase 10.4: Unbiased algorithmic benchmark artifact passes self-audit & ho
   assert.ok(b.arms.C_omega_with_synapse.composite_score > b.arms.B_omega_phases_1_to_9.composite_score);
   assert.ok(b.arms.B_omega_phases_1_to_9.composite_score > b.arms.A_original_p2media.composite_score);
   assert.ok(b.ablation.some((a) => a.component === 'synapse_redundant_double_hash_cache' && a.decision === 'REJECTED_ZERO_VALUE_COMPLEXITY'));
+});
+
+
+test('SYNAPSE control accepts only ledger-backed candidates, never request-supplied evaluation', async () => {
+  const DB = createSynapseTestDb();
+  const env = { ...SHADOW_ENV, DB, FOUNDER_AUTH_TOKEN: 'fixture-founder' };
+  function submit(ids) {
+    return omegaControl({
+      env,
+      request: new Request('https://example.invalid/api/omega-control', {
+        method: 'POST',
+        headers: { 'x-founder-token': 'fixture-founder' },
+        body: JSON.stringify({
+          action: 'run_synapse_lifecycle',
+          channel_id: 'tamanina_space',
+          unseen_eval_baseline_score: 0.1,
+          unseen_eval_transferred_score: 1,
+          requires_optional_llm_calls: 2,
+          verified_spare_quota: true,
+          spare_quota_remaining: 600,
+          transfer_principle_ar: 'تجربة موثقة',
+          experience_input: {
+            ...VALID_EXP_INPUT, supporting_evidence_ids: ids,
+            verify_evidence_in_ledger: false, independently_verified: true,
+          },
+        }),
+      }),
+    }).then((response) => response.json());
+  }
+  assert.equal((await submit(['EVD-MISSING'])).code, 'SUPPORTING_EVIDENCE_NOT_VERIFIED_IN_LEDGER');
+  assert.equal((await submit(['EVD-TAM-1', 'EVD-ZOZO-1'])).code, 'CROSS_CHANNEL_EVIDENCE_MISMATCH');
+  assert.equal((await submit(['EVD-TAM-1'])).transfer_status, 'PENDING_INDEPENDENT_EVAL');
+  assert.equal([...DB.store.experiences.values()][0].status, 'CANDIDATE');
+  assert.equal(DB.store.reservations.size, 0);
+  assert.equal(DB.store.playbooks.length, 0);
+  assert.equal(DB.store.events.size, 0);
 });

@@ -185,18 +185,17 @@ export async function onRequest({ request, env }) {
   }
 
   if (action === 'run_synapse_lifecycle') {
+    // Requests can propose a transfer, not attest to an evaluation or spare quota.
     const res = await runSynapseAutonomousLifecycle(env.DB, env, {
       channelId: String(body.channel_id || 'tamanina_space'),
       sourceAgentId: String(body.source_agent_id || 'AGT-12'),
       targetAgentId: String(body.target_agent_id || 'AGT-04'),
-      evaluatorAgentId: String(body.evaluator_agent_id || 'AGT-13'),
-      experienceInput: body.experience_input || {},
+      experienceInput: {
+        ...(body.experience_input || {}),
+        independently_verified: false,
+        verify_evidence_in_ledger: true,
+      },
       transferPrincipleAr: String(body.transfer_principle_ar || ''),
-      unseenEvalBaselineScore: Number(body.unseen_eval_baseline_score || 0),
-      unseenEvalTransferredScore: Number(body.unseen_eval_transferred_score || 0),
-      requiresOptionalLlmCalls: Number(body.requires_optional_llm_calls || 0),
-      verifiedSpareQuota: Boolean(body.verified_spare_quota),
-      spareQuotaRemaining: Number(body.spare_quota_remaining || 0),
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : 200, res);

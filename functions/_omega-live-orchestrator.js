@@ -22,6 +22,7 @@ import {
   getOmegaControlState,
   publishOmegaEvent,
   recordOmegaEvidence,
+  resolveOmegaFeatureFlags,
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
 import { buildCharNgramVector } from './_omega-collective-brain.js';
@@ -2073,34 +2074,39 @@ export function buildVerifiedRuntimeIntelligenceSignature({
  */
 export function auditAllOmegaFeatureFlags(env = {}, { killSwitchActive = false } = {}) {
   const catalog = [
-    { flag: 'OMEGA_ENABLED', validated: true, safe_to_enable: true, dependency: 'none', note: 'Master fail-closed switch.' },
-    { flag: 'OMEGA_EVIDENCE_LEDGER', validated: true, safe_to_enable: true, dependency: 'D1 omega_evidence_ledger', note: 'Immutable provenance ledger ($0, 0 LLM).' },
-    { flag: 'OMEGA_STRATEGY_REGISTRY', validated: true, safe_to_enable: true, dependency: 'D1 omega_strategy_registry', note: 'Versioned strategy storage with rollback ($0, 0 LLM).' },
-    { flag: 'OMEGA_EXPERIMENT_REGISTRY', validated: true, safe_to_enable: true, dependency: 'D1 omega_experiments', note: 'Preregistered experiments with n=1 INCONCLUSIVE guard ($0).' },
-    { flag: 'OMEGA_EVENT_BUS', validated: true, safe_to_enable: true, dependency: 'D1 omega_events', note: 'Idempotent structured event bus ($0).' },
-    { flag: 'OMEGA_RESEARCH_OPTIMIZER', validated: true, safe_to_enable: true, dependency: 'Budget ceiling 5/ch/day & 10/global/day', note: 'Bounded <=2 rounds; experimental_verbose_multi_pass_formatter remains DISABLED per ablation.' },
-    { flag: 'OMEGA_UPLOAD_RECONCILER', validated: true, safe_to_enable: true, dependency: 'D1 omega_external_reconciliation', note: 'Prevents blind retries of uncertain uploads ($0).' },
-    { flag: 'OMEGA_TELEGRAM_EXECUTIVE', validated: true, safe_to_enable: true, dependency: 'CREATOR_TELEGRAM_WEBHOOK_SECRET + Founder chat ID', note: 'Founder-only executive office on @P2mediabot.' },
-    { flag: 'OMEGA_CONTINUOUS_AUDIT', validated: true, safe_to_enable: true, dependency: 'D1 omega_audit_runs + 0021 proof tables', note: '23:45 Cairo audit, 12-metric evolution, 15 employee profiles.' },
-    { flag: 'OMEGA_SYNAPSE', validated: true, safe_to_enable: true, dependency: 'D1 omega_synapse_*', note: 'Experience compiler, ACE playbooks, transfer & compression.' },
-    { flag: 'OMEGA_FRACTAL', validated: true, safe_to_enable: true, dependency: 'D1 omega_fractal_*', note: 'Skill graph, composition, distillation & anti-stagnation.' },
+    { flag: 'OMEGA_ENABLED', dependency: 'none', note: 'Master fail-closed switch.' },
+    { flag: 'OMEGA_EVIDENCE_LEDGER', dependency: 'D1 omega_evidence_ledger', note: 'Immutable provenance ledger ($0, 0 LLM).' },
+    { flag: 'OMEGA_STRATEGY_REGISTRY', dependency: 'D1 omega_strategy_registry', note: 'Versioned strategy storage with rollback ($0, 0 LLM).' },
+    { flag: 'OMEGA_EXPERIMENT_REGISTRY', dependency: 'D1 omega_experiments', note: 'Preregistered experiments with n=1 INCONCLUSIVE guard ($0).' },
+    { flag: 'OMEGA_EVENT_BUS', dependency: 'D1 omega_events', note: 'Idempotent structured event bus ($0).' },
+    { flag: 'OMEGA_RESEARCH_OPTIMIZER', dependency: 'Budget ceiling 5/ch/day & 10/global/day', note: 'Bounded <=2 rounds; experimental_verbose_multi_pass_formatter remains DISABLED per ablation.' },
+    { flag: 'OMEGA_UPLOAD_RECONCILER', dependency: 'D1 omega_external_reconciliation', note: 'Prevents blind retries of uncertain uploads ($0).' },
+    { flag: 'OMEGA_TELEGRAM_EXECUTIVE', dependency: 'CREATOR_TELEGRAM_WEBHOOK_SECRET + Founder chat ID', note: 'Founder-only executive office on @P2mediabot.' },
+    { flag: 'OMEGA_CONTINUOUS_AUDIT', dependency: 'D1 omega_audit_runs + 0021 proof tables', note: '23:45 Cairo audit, 12-metric evolution, 15 employee profiles.' },
+    { flag: 'OMEGA_SYNAPSE', dependency: 'D1 omega_synapse_*', note: 'Experience compiler, ACE playbooks, transfer & compression.' },
+    { flag: 'OMEGA_FRACTAL', dependency: 'D1 omega_fractal_*', note: 'Skill graph, composition, distillation & anti-stagnation.' },
   ];
+  const effectiveFlags = resolveOmegaFeatureFlags(env, { killSwitchActive });
   return catalog.map((item) => {
     const rawVal = String(env?.[`P2MEDIA_FF_${item.flag}`] ?? '').trim().toLowerCase();
-    const currentlyEnabled = !killSwitchActive && (rawVal === 'true' || rawVal === '1');
+    const configuredEnabled = rawVal === 'true' || rawVal === '1';
+    const currentlyEnabled = effectiveFlags[item.flag] === true;
     return {
       ...item,
+      configured_enabled: configuredEnabled,
       currently_enabled: currentlyEnabled,
-      recommended_action: currentlyEnabled ? 'KEEP_ENABLED' : (item.validated && item.safe_to_enable ? 'ELIGIBLE_TO_ENABLE' : 'KEEP_DISABLED'),
+      validated: false,
+      safe_to_enable: false,
+      verification_status: 'CONFIGURATION_ONLY_DEPENDENCIES_UNVERIFIED',
+      recommended_action: currentlyEnabled ? 'VERIFY_RUNTIME_DEPENDENCIES' : 'KEEP_DISABLED',
     };
   });
 }
 
 /**
- * 5. Real Historical Evidence Ingestion (ZERO fabricated knowledge!):
- *    Populates omega_evidence_ledger, omega_knowledge, omega_synapse_experiences,
- *    omega_fractal_skill_nodes, and omega_fractal_distillations strictly from
- *    REAL verified D1 records (published episodes, live YouTube channel stats, real AI meetings).
+ * 5. Historical observations only. A published episode does not prove transfer,
+ *    skill composition, or a measured cost saving. Do not mint those artifacts
+ *    or reclassify prior records from this import.
  */
 export async function ingestValidatedHistoricalEvidence(db, env, {
   channelId = 'tamanina_space',
@@ -2119,14 +2125,7 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       WHERE channel_id = ? AND publish_status = 'published_youtube_verified'
       ORDER BY created_at DESC LIMIT 5`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const realMeetings = (await db.prepare(
-    `SELECT id, meeting_date, model_used, decision_json
-       FROM creator_meetings
-      WHERE channel_id = ? AND model_used != 'creator_council_curated'
-      ORDER BY created_at DESC LIMIT 5`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-  if (!chRow && pubEps.length === 0 && realMeetings.length === 0) {
+  if (!chRow && pubEps.length === 0) {
     return {
       ok: true,
       channel_id: channelId,
@@ -2142,9 +2141,6 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
 
   let evCount = 0;
   let knwCount = 0;
-  let synCount = 0;
-  let sklCount = 0;
-  let dstCount = 0;
   const createdIds = { evidence: [], knowledge: [], synapse: [], skills: [], distillations: [] };
 
   // 1. Ingest real live YouTube channel metrics as FACT evidence + institutional knowledge
@@ -2153,8 +2149,8 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       channelId,
       sourceType: 'historical_youtube_channel_stats',
       metricName: 'channel_live_snapshot',
-      metricValue: Number(chRow.avg_pct_viewed || 0),
-      sampleSize: Number(chRow.views_28d || 1),
+      metricValue: observedNumber(chRow.avg_pct_viewed),
+      sampleSize: observedNumber(chRow.views_28d) ?? 0,
       provenance: {
         channel_id: chRow.id,
         subscribers: chRow.subscribers,
@@ -2169,10 +2165,10 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     createdIds.evidence.push(ev.id);
 
     const kId = `KNW-HIST-STATS-${channelId}`;
-    const kTitle = `إحصائيات قناة ${chRow.name} الحية من YouTube API`;
+    const kTitle = `إحصائيات محفوظة لقناة ${chRow.name}`;
     const kContent = `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed Stayed-to-Watch): ${chRow.ctr_percent}% (يُعامل كمؤشر رصدي أولي فقط ما لم تتجاوز الانطباعات 1,000 انطباع؛ ممنوع التضحية بهوية القناة).`;
     if (!detectCrossChannelContamination(channelId, `${kTitle} ${kContent}`).contaminated) {
-      await db.prepare(
+      const write = await db.prepare(
         `INSERT OR REPLACE INTO omega_knowledge
           (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar,
            content_hash, provenance_json, confidence, limitations_ar, source_ref_id, quarantined,
@@ -2181,94 +2177,44 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
       ).bind(
         kId, channelId, channelId, kTitle, kContent,
         `hist_stats_${channelId}_${chRow.subscribers}_${chRow.views_28d}`,
-        JSON.stringify({ source: 'creator_channels', verified: true, agent_id: 'AGT-03', evidence_ids: [ev.id], ctr_metric_definition: 'thumbnail_impression_ctr_not_shorts_feed' }),
+        JSON.stringify({ source: 'creator_channels', evidence_class: 'HISTORICAL_OBSERVATION', agent_id: 'AGT-03', evidence_ids: [ev.id], ctr_metric_definition: 'thumbnail_impression_ctr_not_shorts_feed' }),
         'أرقام YouTube Analytics تتأخر 24-48 ساعة طبيعياً؛ وThumbnail Impression CTR يختلف عن معدل البقاء في Shorts Feed.',
         ev.id,
         JSON.stringify(buildCharNgramVector(`${kTitle} ${kContent}`)),
         now, now, now
-      ).run().catch(() => {});
-      knwCount += 1;
-      createdIds.knowledge.push(kId);
+      ).run();
+      if (write?.success === false) throw new Error('OMEGA_HISTORICAL_KNOWLEDGE_WRITE_FAILED');
+      if (write?.meta?.changes !== 0) {
+        knwCount += 1;
+        createdIds.knowledge.push(kId);
+      }
     }
   }
 
-  // 2. Ingest real published YouTube episodes into SYNAPSE experiences + FRACTAL skills + deterministic CPU distillation
   for (const ep of pubEps.slice(0, 2)) {
+    if (!ep.youtube_video_id) continue;
     const sc = safeJsonParse(ep.script_json, {});
+    const storedScore = observedNumber(ep.ypp_score);
+    const score = storedScore !== null && storedScore >= 0 && storedScore <= 100 ? storedScore : null;
     const ev = await recordOmegaEvidence(db, {
       channelId,
       sourceType: 'historical_published_episode',
       metricName: 'ypp_score',
-      metricValue: Number(ep.ypp_score || 100),
-      sampleSize: 1,
-      provenance: { episode_id: ep.id, youtube_video_id: ep.youtube_video_id, youtube_url: ep.youtube_url, engine: sc.production_engine || sc.visual_engine || 'cpu' },
+      metricValue: score,
+      sampleSize: score === null ? 0 : 1,
+      provenance: {
+        evidence_class: 'HISTORICAL_OBSERVATION',
+        source: 'creator_episodes',
+        episode_id: ep.id,
+        youtube_video_id: ep.youtube_video_id,
+        youtube_url: ep.youtube_url || null,
+        engine: sc.production_engine || sc.visual_engine || null,
+        ypp_score_observed: score !== null,
+      },
       correlationId: corr,
     });
     evCount += 1;
     createdIds.evidence.push(ev.id);
-
-    const synId = `SYN-HIST-${ep.id}`;
-    const synSummary = `حلقة منشورة (${ep.id}): هوك إنساني دافئ + إنتاج 100% CPU بـ YPP ${ep.ypp_score}/100.`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_synapse_experiences
-        (id, channel_scope, source_agent_id, version, status, dedupe_hash, original_experience_json,
-         problem_context_ar, supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
-         generalizable_principles_json, applicable_conditions_json, limitations_counterexamples_json,
-         confidence, uncertainty_ar, compressed_summary_ar, vector_json, shadow_mode, correlation_id,
-         created_at, updated_at)
-       VALUES (?, ?, 'AGT-04', 1, 'VALIDATED', ?, ?, ?, ?, ?, '[]', ?, ?, '[]', 0.9, 'مبني على حلقة منشورة فعلية — يحتاج تجميع عينات أداء إضافية.', ?, ?, 0, ?, ?, ?)`
-    ).bind(
-      synId, channelId, `hist_ep_${ep.id}`,
-      JSON.stringify({ episode_id: ep.id, youtube_video_id: ep.youtube_video_id || null, title_ar: ep.title_ar }),
-      `إنتاج شورت YPP 100/100 على المعالج CPU بدون GPU وبسؤال إنساني دافئ في أول ثانيتين`,
-      JSON.stringify([ev.id]),
-      `هوك: «${ep.hook_ar || ep.title_ar}» + محرك ${sc.production_engine || sc.visual_engine || 'engine_d_hybrid'} (0s GPU, $0.00)`,
-      JSON.stringify(['2s_human_hook', 'cpu_zero_gpu_motion', 'ypp_100_verified']),
-      JSON.stringify(['short_form', 'active_channel']),
-      synSummary,
-      JSON.stringify(buildCharNgramVector(`${ep.title_ar} ${synSummary}`)),
-      corr, now, now
-    ).run().catch(() => {});
-    synCount += 1;
-    createdIds.synapse.push(synId);
-
-    const sklId = `FRC-HIST-SKL-${ep.id}`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_fractal_skill_nodes
-        (id, version, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable,
-         node_kind, supporting_evidence_ids_json, linked_experience_ids_json, linked_strategy_ids_json,
-         linked_experiment_ids_json, prerequisite_skill_ids_json, applicable_conditions_json,
-         resource_requirements_json, successful_outcomes_json, known_limitations_json,
-         compatible_skill_ids_json, incompatible_skill_ids_json, rollback_parent_id, status,
-         last_used_at, created_at, updated_at)
-       VALUES (?, 1, ?, ?, 'production_optimization', 'AGT-05', ?, 1, 'COMPOSED_SKILL', ?, ?, '[]', '[]', '[]', '["short_form"]', '{"gpu_sec":0,"spend_usd":0}', ?, '["تم التحقق منها على حلقات القناة المنشورة"]', '[]', '[]', NULL, 'VALIDATED', ?, ?, ?)`
-    ).bind(
-      sklId, `verified_cpu_ypp_${ep.id.toLowerCase()}`,
-      `تركيب هوك إنساني + إخراج Modern Graphic على CPU بدون GPU (موثّق من ${ep.id})`,
-      channelId, JSON.stringify([ev.id]), JSON.stringify([synId]),
-      JSON.stringify([`YPP=${ep.ypp_score}/100`, `YouTube=${ep.youtube_video_id || 'verified'}`]),
-      now, now, now
-    ).run().catch(() => {});
-    sklCount += 1;
-    createdIds.skills.push(sklId);
-
-    if (dstCount === 0 && sc.requires_gpu === false) {
-      const dstId = `FRC-HIST-DST-CPU-${channelId}`;
-      await db.prepare(
-        `INSERT OR IGNORE INTO omega_fractal_distillations
-          (id, channel_scope, agent_id, artifact_kind, problem_pattern_ar, distilled_rule_json,
-           source_evidence_ids_json, source_experience_ids_json, llm_calls_before, llm_calls_after,
-           cpu_ms_saved, autonomous_code_modified, status, created_at)
-         VALUES (?, ?, 'AGT-05', 'DETERMINISTIC_OPERATION', ?, ?, ?, ?, 1, 0, 150, 0, 'VALIDATED', ?)`
-      ).bind(
-        dstId, channelId,
-        `توجيه حلقات ${channelId} تلقائياً على CPU (0s GPU) بدون استدعاء LLM إضافي لاختيار الموارد`,
-        JSON.stringify({ channel_id: channelId, requires_gpu: false, engine: sc.production_engine || 'engine_d_hybrid' }),
-        JSON.stringify([ev.id]), JSON.stringify([synId]), now
-      ).run().catch(() => {});
-      dstCount += 1;
-      createdIds.distillations.push(dstId);
-    }
   }
 
   return {
@@ -2276,13 +2222,20 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     channel_id: channelId,
     ingested_evidence_count: evCount,
     ingested_knowledge_count: knwCount,
-    ingested_synapse_count: synCount,
-    ingested_fractal_skills_count: sklCount,
-    ingested_distillations_count: dstCount,
+    ingested_synapse_count: 0,
+    ingested_fractal_skills_count: 0,
+    ingested_distillations_count: 0,
+    status: 'HISTORICAL_OBSERVATIONS_ONLY',
     created_ids: createdIds,
     fabricated_items: 0,
     correlation_id: corr,
   };
+}
+
+function observedNumber(value) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
 }
 
 /**
