@@ -130,6 +130,74 @@ export async function ensureLiveActivationTables(db) {
       correlation_id TEXT NOT NULL,
       created_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS omega_execution_traces (
+      execution_id TEXT PRIMARY KEY,
+      employee_id TEXT NOT NULL,
+      intelligence_architecture_version TEXT NOT NULL,
+      activated_intelligence_modules_json TEXT NOT NULL DEFAULT '[]',
+      actual_model_and_provider_json TEXT NOT NULL DEFAULT '{}',
+      retrieved_knowledge_ids_json TEXT NOT NULL DEFAULT '[]',
+      applied_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+      evidence_references_json TEXT NOT NULL DEFAULT '[]',
+      original_decision_json TEXT NOT NULL DEFAULT '{}',
+      final_decision_json TEXT NOT NULL DEFAULT '{}',
+      intelligence_changed_decision INTEGER NOT NULL DEFAULT 0,
+      decision_actually_executed INTEGER NOT NULL DEFAULT 0,
+      resource_consumption_json TEXT NOT NULL DEFAULT '{}',
+      observed_outcome TEXT NOT NULL DEFAULT 'PENDING_OUTCOME',
+      active_production_mode TEXT NOT NULL DEFAULT 'LEGACY',
+      fallback_reason TEXT,
+      provenance_class TEXT NOT NULL DEFAULT 'NOT_EXECUTED',
+      channel_id TEXT NOT NULL,
+      meeting_id TEXT,
+      episode_id TEXT,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_video_intelligence_lineage (
+      episode_id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      council_meeting_id TEXT,
+      stages_json TEXT NOT NULL DEFAULT '{}',
+      youtube_video_id TEXT,
+      youtube_url TEXT,
+      omega_power_label TEXT NOT NULL DEFAULT 'NOT_OMEGA_POWERED_MODULES_BYPASSED',
+      modules_participated_json TEXT NOT NULL DEFAULT '[]',
+      decisions_changed_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_learning_proof_chains (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      employee_id TEXT NOT NULL,
+      previous_experience_id TEXT NOT NULL,
+      supporting_evidence_id TEXT NOT NULL,
+      validated_knowledge_id TEXT NOT NULL,
+      later_retrieval_trace_id TEXT,
+      new_application_task_id TEXT,
+      independent_eval_result_json TEXT,
+      learning_status TEXT NOT NULL DEFAULT 'PROPOSED',
+      counted_as_intelligence_improvement INTEGER NOT NULL DEFAULT 0,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_evolution_rollups (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      period_type TEXT NOT NULL,
+      period_key TEXT NOT NULL,
+      metrics_json TEXT NOT NULL,
+      benchmark_coverage_pct REAL,
+      uncertainty_margin_pts REAL,
+      validated_capability_score REAL,
+      live_execution_coverage_pct REAL,
+      evolution_verdict TEXT NOT NULL DEFAULT 'INSUFFICIENT_EVIDENCE',
+      audit_run_id TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(channel_id, period_type, period_key)
+    )`,
   ];
   for (const s of stmts) {
     await db.prepare(s).run().catch(() => {});
@@ -914,14 +982,16 @@ export async function triggerAutomaticProtectionFallback(db, env, {
   }).catch(() => ({ id: null }));
 
   let founderNotified = false;
-  if (notifyTelegram && env?.TELEGRAM_BOT_TOKEN && env?.TELEGRAM_CHAT_ID) {
+  const tgToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+  const tgChatId = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || env?.TELEGRAM_CHAT_ID || '').trim();
+  if (notifyTelegram && tgToken && tgChatId) {
     try {
-      const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      const r = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         signal: AbortSignal.timeout(6000),
         body: JSON.stringify({
-          chat_id: env.TELEGRAM_CHAT_ID,
+          chat_id: tgChatId,
           text:
             `🛡️ [حماية تلقائية — P2Media OMEGA]\n` +
             `• السبب: ${tType} (${severity})\n` +

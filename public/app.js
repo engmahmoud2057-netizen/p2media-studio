@@ -33,7 +33,10 @@ function showToast(msg) {
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   const token = localStorage.getItem('creator_os_token');
-  if (token) headers['X-Creator-Token'] = token;
+  if (token) {
+    headers['X-Creator-Token'] = token;
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);

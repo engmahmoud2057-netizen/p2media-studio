@@ -36,6 +36,7 @@ import {
   triggerAutomaticProtectionFallback,
 } from '../_omega-live-orchestrator.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
+import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../_omega-migrations-bundle.js';
 
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
@@ -180,6 +181,41 @@ export async function onRequest({ request, env }) {
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'bootstrap_additive_migrations') {
+    const startIdx = Math.max(0, Number(body.start_index || 0));
+    const maxBatch = Math.min(40, Math.max(1, Number(body.batch_size || 40)));
+    const slice = OMEGA_ADDITIVE_MIGRATION_STATEMENTS.slice(startIdx, startIdx + maxBatch);
+    const applied = [];
+    if (slice.length > 0) {
+      await env.DB.batch(slice.map((item) => env.DB.prepare(item.sql)));
+      for (const item of slice) applied.push(item.migration);
+    }
+    const tablesRes = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'omega_%' ORDER BY name`
+    ).all().catch(() => ({ results: [] }));
+    const omegaTables = (tablesRes?.results || []).map((r) => r.name);
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_ADDITIVE_MIGRATIONS_APPLIED',
+      channelId: 'ALL',
+      correlationId,
+      outcome: 'APPLIED',
+      detail: { start_index: startIdx, executed_count: slice.length, total_statements: OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length, omega_tables_count: omegaTables.length },
+    }).catch(() => {});
+    return jsonResponse(200, {
+      ok: true,
+      start_index: startIdx,
+      executed_count: slice.length,
+      next_index: startIdx + slice.length,
+      total_statements: OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length,
+      done: (startIdx + slice.length) >= OMEGA_ADDITIVE_MIGRATION_STATEMENTS.length,
+      migrations_touched: Array.from(new Set(applied)),
+      omega_tables_count: omegaTables.length,
+      omega_tables: omegaTables,
+      correlation_id: correlationId,
+    });
   }
 
   if (action === 'set_operating_mode') {
