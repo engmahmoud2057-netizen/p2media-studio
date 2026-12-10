@@ -28,10 +28,13 @@ import {
   loadAgentMemoryContext,
 } from '../functions/_creator-core.js';
 import {
+  CHANNEL_OPERATIONAL_STATUS_REGEX,
   buildGroundedTelegramSystemPrompt,
   handleHumanDirectorMessage,
+  inspectChannelOperationalStatus,
   routeQuestionToResponsibleEmployee,
 } from '../functions/api/telegram.js';
+import { resolveChannelFromFounderMessage } from '../functions/_multichannel-intelligence.js';
 import { rescueSingleEpisodeCtr } from '../functions/api/episodes.js';
 import { runSalmaAudienceLearningEngine } from '../functions/_audience-intelligence.js';
 import {
@@ -237,6 +240,10 @@ function createP0AuditMockDb() {
         if (/FROM creator_episodes WHERE id = \?/i.test(s)) return state.episodes.find((e) => e.id === args[0]) || null;
         if (/FROM omega_activation_state/i.test(s)) return state.activationState;
         if (/FROM omega_control_state/i.test(s)) return state.controlState;
+        if (/FROM creator_telegram_chat WHERE sender_role = 'founder'/i.test(s)) {
+          const found = state.telegramChat.filter((c) => c.sender_role === 'founder');
+          return found.length ? found[found.length - 1] : null;
+        }
         if (/FROM content_portfolio_strategy/i.test(s)) return null;
         if (/SELECT COUNT\(\*\)/i.test(s)) return { cnt: 0, c: 0 };
         return null;
@@ -487,16 +494,16 @@ test('P0-SEC-05: Paused channel Jana grounding, post-LLM hallucination intercept
   assert.doesNotMatch(prompt, /4:15 عصراً و7:15 مساءً/);
   assert.match(prompt, /EXECUTION_STATE: READ_ONLY/);
 
-  // Real Telegram reply on paused zozo_crew MUST explicitly confirm PAUSED + show ch:zozo_crew(PAUSED) + AGT-09:جنى!
+  // Real Telegram reply on paused zozo_crew MUST explicitly confirm PAUSED + show ch:zozo_crew(PAUSED) + AGT-09:جنى + VERIFIED!
   const janaRes = await handleHumanDirectorMessage(
     { DB: db, P2MEDIA_FF_OMEGA_ENABLED: 'true' },
     { channelId: 'zozo_crew', userText: 'يا جنى هل قناة زوزو مفعلة؟' }
   );
   assert.equal(janaRes.specialist_id, 'AGT-09');
-  assert.match(janaRes.reply_ar, /متوقفة بالكامل حالياً/);
+  assert.match(janaRes.reply_ar, /متوقفة مؤقتاً الآن/);
   assert.match(janaRes.reply_ar, /ch:zozo_crew\(PAUSED\)/);
   assert.match(janaRes.reply_ar, /AGT-09:جنى/);
-  assert.match(janaRes.reply_ar, /READ_ONLY/);
+  assert.match(janaRes.reply_ar, /VERIFIED/);
 });
 
 test('P0-SEC-06: Evidence-based 0.92% CTR attribution distinguishes Thumbnail CTR vs Shorts Feed & never injects cat faces into tamanina_space', async () => {
@@ -630,4 +637,53 @@ test('P0-SEC-08: Incorrect publishing destination, SYNAPSE cross-channel boundar
   assert.match(sig, /AGT-03:سلمى/);
   assert.match(sig, /LIVE_OMEGA/);
   assert.match(sig, /READ_ONLY/);
+});
+
+test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer direct channel status via deterministic tool & preserve thread channel', async () => {
+  const db = createP0AuditMockDb();
+  const q1 = 'بالنسبه لقناه زوزو انتوا شغالين غليها ؟ ولا موقوفه موقتا';
+  assert.equal(CHANNEL_OPERATIONAL_STATUS_REGEX.test(q1), true);
+
+  const ch1 = await resolveChannelFromFounderMessage(db, q1);
+  assert.equal(ch1, 'zozo_crew');
+
+  const r1 = await handleHumanDirectorMessage({ DB: db, P2MEDIA_FF_OMEGA_ENABLED: 'true' }, { channelId: ch1, userText: q1 });
+  assert.equal(r1.specialist_id, 'AGT-09');
+  assert.match(r1.reply_ar, /متوقفة مؤقتاً الآن \(PAUSED/);
+  assert.match(r1.reply_ar, /auto_pilot_enabled=0/);
+  assert.match(r1.reply_ar, /طابور الإنتاج التلقائي مجمّد بالكامل/);
+  assert.match(r1.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+  assert.match(r1.reply_ar, /deterministic_tool/);
+  assert.match(r1.reply_ar, /VERIFIED/);
+  // NEVER returns unrelated subscriber/view counts!
+  assert.doesNotMatch(r1.reply_ar, /19 مشترك و3150 مشاهدة/);
+
+  // 12:09 short follow-up MUST preserve zozo_crew conversation context (within 10m window)!
+  const q2 = 'هل قناه انتوا شغالين عليها؟';
+  assert.equal(CHANNEL_OPERATIONAL_STATUS_REGEX.test(q2), true);
+  const ch2 = await resolveChannelFromFounderMessage(db, q2);
+  assert.equal(ch2, 'zozo_crew');
+
+  const r2 = await handleHumanDirectorMessage({ DB: db, P2MEDIA_FF_OMEGA_ENABLED: 'true' }, { channelId: ch2, userText: q2 });
+  assert.match(r2.reply_ar, /عائلة زوزو/);
+  assert.match(r2.reply_ar, /متوقفة مؤقتاً/);
+  assert.match(r2.reply_ar, /مساحة طمأنينة: مفعّلة \(ACTIVE\)/);
+});
+
+test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscriber/view statistics', async () => {
+  const db = createP0AuditMockDb();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('rate limited', { status: 429 });
+  try {
+    const res = await handleHumanDirectorMessage(
+      { DB: db, GEMINI_API_KEY: 'test_key_429', P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+      { channelId: 'tamanina_space', userText: 'يا نور إيه رأيك في زاوية سرد مختلفة الأسبوع الجاي؟' }
+    );
+    assert.equal(res.specialist_id, 'AGT-04');
+    assert.match(res.reply_ar, /تعذّر الاتصال بمحرك الذكاء التوليدي مؤقتاً/);
+    assert.match(res.reply_ar, /FAILED/);
+    assert.doesNotMatch(res.reply_ar, /11743 مشاهدة آخر 28 يوم/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

@@ -876,7 +876,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
       ? ['gemini-4-hydrogen']
       : (Array.isArray(preferredModels) && preferredModels.length
           ? preferredModels
-          : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview'] : GEMINI_MODELS));
+          : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
   const modelList = (!strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
     : baseModelList;

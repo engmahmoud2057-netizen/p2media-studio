@@ -37,6 +37,74 @@ import {
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
+// Typo-tolerant Egyptian Arabic detector for direct operational channel-status questions
+// (handles "انتوا شغالين غليها؟ ولا موقوفه موقتا", "هل قناه انتوا شغالين عليها؟", "قناة زوزو مفعلة؟", "طابور الإنتاج")
+export const CHANNEL_OPERATIONAL_STATUS_REGEX = /(?:شغالين\s*[عغ]لي|شغال[ةه]\s*ول[اأ]|موقوف[ةه]|متوقف[ةه]|موقّف[ةه]|موقف[ةه]\s*م[ؤو]قت|مفعل[ةه]\s*(?:ول[اأ]|الان|الآن|دلوقتي|\?|؟|$)|قنا[ةه]\s*(?:زوزو|طم[أا]نين|p2tech)?\s*(?:مفعل[ةه]|شغال[ةه]|موقوف[ةه]|متوقف[ةه]|واقف[ةه])|هل\s*(?:ال)?قنا[ةه]\s*(?:انتوا|انتم|أنتوا)?\s*شغالين|انهي\s*قنا[ةه]\s*شغال|طابور\s*ال[إا]نتاج)/i;
+
+export async function inspectChannelOperationalStatus(db, env, { channelId, liveActState = null, cairo = null } = {}) {
+  const c = cairo || cairoNow();
+  const [allChannelsRes, queuedEpsRes, prodQueueRes, ctrlRow] = await Promise.all([
+    db.prepare('SELECT id, name, handle, auto_pilot_enabled, updated_at FROM creator_channels').all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, title_ar, publish_status, created_at FROM creator_episodes
+        WHERE channel_id = ? AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'paused_quota_resume_pending', 'quota_wait_retry')
+        ORDER BY created_at DESC LIMIT 6`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT episode_id, stage, pause_reason_ar, updated_at FROM multichannel_production_queue
+        WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT kill_switch_active, kill_reason FROM omega_control_state WHERE id = 1').first().catch(() => null),
+  ]);
+
+  const allChannels = allChannelsRes?.results || [];
+  const target = allChannels.find((r) => r.id === channelId) || { id: channelId, name: channelId, handle: '', auto_pilot_enabled: 0 };
+  const isActive = Number(target.auto_pilot_enabled) === 1;
+  const queuedEps = queuedEpsRes?.results || [];
+  const todayEps = queuedEps.filter((e) => String(e.created_at || '').startsWith(c.date));
+  const frozenOldEps = queuedEps.filter((e) => !String(e.created_at || '').startsWith(c.date));
+  const queueItems = prodQueueRes?.results || [];
+  const explicitPauseReason = queueItems.find((q) => q.pause_reason_ar)?.pause_reason_ar || '';
+  const act = liveActState || await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
+
+  const pauseReasonAr = isActive
+    ? 'القناة نشطة ومفعّلة.'
+    : (explicitPauseReason
+        || (target.id === 'zozo_crew'
+          ? 'موقوفة مؤقتاً بقرار المؤسس (auto_pilot_enabled=0 + حماية موارد زوزو) لحين إذن إعادة التفعيل.'
+          : 'موقوفة حالياً (auto_pilot_enabled=0) بقرار إداري لحين إذن التفعيل.'));
+
+  const queueSummaryAr = isActive
+    ? (todayEps.length
+        ? `في طابور اليوم (${c.date}): ${todayEps.length} حلقة جاهزة للرندر (${todayEps.map((e) => `${e.id}: «${String(e.title_ar || '').slice(0, 46)}»`).join(' | ')}).`
+        : 'لا توجد حلقات جديدة في طابور اليوم حالياً.')
+    : `طابور الإنتاج التلقائي مجمّد بالكامل (0 رندر، 0 نشر اليوم${frozenOldEps.length ? ` — يوجد ${frozenOldEps.length} مسودة قديمة مجمّدة من أيام سابقة لن تُنتج ولن تُنشر` : ''}).`;
+
+  const allStatusLine = allChannels.length
+    ? allChannels.map((r) => `${r.name}: ${Number(r.auto_pilot_enabled) === 1 ? 'مفعّلة (ACTIVE)' : 'متوقفة (PAUSED)'}`).join(' | ')
+    : '';
+
+  const modeNoteAr = `وضع OMEGA العام: ${act.operating_mode}${act.founder_approval_ref ? ` (مرجع: ${act.founder_approval_ref})` : ''}${ctrlRow?.kill_switch_active ? ' | Kill Switch مفعّل' : ''}.`;
+
+  const directAnswerAr = isActive
+    ? `نعم يا محمود — قناة «${target.name}» (${target.handle || target.id}) **مفعّلة ونشطة حالياً** (auto_pilot_enabled=1).\n• ${queueSummaryAr}\n• ${modeNoteAr}${allStatusLine ? `\n• حالة كل القنوات الآن: ${allStatusLine}` : ''}`
+    : `لا يا محمود — قناة «${target.name}» (${target.handle || target.id}) **متوقفة مؤقتاً الآن (PAUSED — auto_pilot_enabled=0)** ومش شغالين عليها بأي رندر أو نشر تلقائي.\n• السبب: ${pauseReasonAr}\n• ${queueSummaryAr}\n• ${modeNoteAr}${allStatusLine ? `\n• حالة كل القنوات الآن: ${allStatusLine}` : ''}`;
+
+  return {
+    ok: true,
+    channel_id: target.id,
+    channel_name: target.name,
+    auto_pilot_enabled: Number(target.auto_pilot_enabled || 0),
+    operational_status: isActive ? 'ACTIVE' : 'PAUSED',
+    pause_reason_ar: pauseReasonAr,
+    today_queue_count: todayEps.length,
+    frozen_queue_count: frozenOldEps.length,
+    operating_mode: act.operating_mode,
+    all_channels: allChannels.map((r) => ({ id: r.id, name: r.name, auto_pilot_enabled: Number(r.auto_pilot_enabled || 0) })),
+    direct_answer_ar: directAnswerAr,
+  };
+}
+
 const EMPLOYEE_CONVERSATION_STYLE_BY_ID = Object.freeze({
   'AGT-01': 'عملي وحاسم في إدارة الموارد والتكلفة الصفرية، بيديك الخلاصة بالأرقام من غير قلق',
   'AGT-02': 'صاحي ومتابع كل حاجة بتحصل في مصر، بيتكلم بخفة دم وتركيز على اللي الناس بتدور عليه فعلاً',
@@ -129,7 +197,7 @@ export function routeQuestionToResponsibleEmployee(userText = '', { recentEmploy
   if (/عنوان|عناوين|وصف|هاشتاج|seo|بحث/i.test(low)) {
     return buildCanonicalSpecialist('AGT-08');
   }
-  if (/نشر|رفع|جدول|ميعاد|موعد|ساع[ةه]|يوتيوب|نزل|منزلش|مفعل|موقف|متوقف/i.test(low)) {
+  if (/نشر|رفع|جدول|ميعاد|موعد|ساع[ةه]|يوتيوب|نزل|منزلش|مفعل|موقف|متوقف|موقوف|شغالين|شغال[ةه]|واقف[ةه]|طابور/.test(low)) {
     return buildCanonicalSpecialist('AGT-09');
   }
   if (/كوميدي|ضحك|نكت|افيه/i.test(low)) {
@@ -292,8 +360,16 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let actionSummary = '';
   let executionState = 'READ_ONLY';
 
-  // Direct Founder command detection -> execute real backend action BEFORE replying!
-  if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
+  // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
+  // Handles Egyptian typos ("شغالين غليها", "موقوفه موقتا", "هل قناه انتوا شغالين عليها") without generic stats fallback!
+  let isDeterministicFactualAnswer = false;
+  if (CHANNEL_OPERATIONAL_STATUS_REGEX.test(userText)) {
+    const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, cairo });
+    executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
+    executionState = 'VERIFIED';
+    actionSummary = op.direct_answer_ar;
+    isDeterministicFactualAnswer = true;
+  } else if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
     const todayMtg = await db.prepare(
       'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1'
     ).bind(channelId, cairo.date).first().catch(() => null);
@@ -464,7 +540,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   // natural conversational questions from Mahmoud are answered naturally in first-person by the exact responsible specialist!
   const isExplicitSlashCommand = /^\s*\/[a-z_]+/i.test(userText);
   const isPureGroundedToolReply =
-    isExplicitSlashCommand && (
+    isDeterministicFactualAnswer
+    || (isExplicitSlashCommand && (
       executedAction.startsWith('trend_radar_')
       || executedAction.startsWith('resource_probe:')
       || executedAction.startsWith('status_report:')
@@ -472,7 +549,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       || executedAction.startsWith('daily_learning_report:')
       || executedAction.startsWith('eod_founder_report:')
       || executedAction.startsWith('multi_channel_daily_report:')
-    );
+    ));
 
   let llmModelUsed = null;
   let omegaSigLine = '';
@@ -513,8 +590,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   }
 
   let postGuardTriggered = null;
+  let llmFallbackReason = null;
   if (isPureGroundedToolReply && actionSummary) {
-    reply = `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
+    reply = isDeterministicFactualAnswer
+      ? `معاك ${specialist.name_ar} (${specialist.role_ar}):\n${actionSummary}`
+      : `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
   } else if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
     const prompt = buildGroundedTelegramSystemPrompt({
       ch,
@@ -545,6 +625,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         reply = g.text;
         llmModelUsed = g.model || 'gemini-3.6-flash';
       }
+    } else if (!actionSummary) {
+      // NEVER substitute unrelated subscriber/view statistics when LLM fails on an open question!
+      llmFallbackReason = 'GEMINI_FAST_LADDER_UNAVAILABLE';
+      executionState = 'FAILED';
+      reply = `معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}» (${isChannelPaused ? 'متوقفة PAUSED' : 'نشطة ACTIVE'}). تعذّر الاتصال بمحرك الذكاء التوليدي مؤقتاً (ضغط كوتا أو مهلة استجابة) — ولم أستبدل ردّي بملخص أرقام عام غير متعلق بسؤالك. أعد إرسال سؤالك بعد دقيقة، أو اسألني مباشرة عن حالة القناة أو طابور الإنتاج أو /status.`;
     }
   }
 
@@ -552,24 +637,25 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     omegaTraceRes = await recordIntelligenceExecutionTrace(db, {
       employeeId: specialist.id,
       activatedIntelligenceModules: activeMods,
-      actualModelAndProvider: { model: llmModelUsed || 'deterministic_fallback', provider: llmModelUsed ? 'gemini' : 'deterministic' },
+      actualModelAndProvider: { model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_fallback'), provider: llmModelUsed ? 'gemini' : 'deterministic' },
       retrievedKnowledgeIds: retrievedKnwIds,
       appliedSkillIds,
       evidenceReferences: [...retrievedKnwIds, ...appliedSkillIds],
       originalDecision: { route: 'legacy_telegram', channel_id: channelId, channel_status: isChannelPaused ? 'PAUSED' : 'ACTIVE' },
-      finalDecision: { employee: specialist.id, employee_name_ar: specialist.name_ar, channel_id: channelId, execution_state: executionState, guard_triggered: postGuardTriggered, replied: true, model: llmModelUsed || 'deterministic' },
-      intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed),
-      decisionActuallyExecuted: true,
+      finalDecision: { employee: specialist.id, employee_name_ar: specialist.name_ar, channel_id: channelId, execution_state: executionState, guard_triggered: postGuardTriggered, deterministic_tool: isDeterministicFactualAnswer, replied: true, model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic') },
+      intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed) || isDeterministicFactualAnswer,
+      decisionActuallyExecuted: executionState !== 'FAILED',
       resourceConsumption: { llm_calls: llmModelUsed ? 1 : 0, spend_usd: 0 },
-      observedOutcome: postGuardTriggered ? `GUARD_BLOCKED:${postGuardTriggered}` : 'TELEGRAM_REPLIED',
+      observedOutcome: llmFallbackReason ? `DEGRADED:${llmFallbackReason}` : (postGuardTriggered ? `GUARD_BLOCKED:${postGuardTriggered}` : 'TELEGRAM_REPLIED'),
       activeProductionMode: liveActState.operating_mode,
+      fallbackReason: llmFallbackReason,
       channelId,
     }).catch(() => null);
     omegaSigLine = buildVerifiedRuntimeIntelligenceSignature({
       operatingMode: liveActState.operating_mode,
       traceId: omegaTraceRes?.execution_id || null,
       provenanceClass: omegaTraceRes?.provenance_class || 'NOT_EXECUTED',
-      modelUsed: llmModelUsed || 'deterministic',
+      modelUsed: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic'),
       employeeId: specialist.id,
       employeeNameAr: specialist.name_ar,
       channelId,

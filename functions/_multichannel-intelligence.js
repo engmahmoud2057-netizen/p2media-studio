@@ -422,8 +422,8 @@ export async function recoverPausedChannelJobs(db, { channelId = '' } = {}) {
  * Dynamic Multi-Channel Resolver for Tarek (AGT-10):
  * Understands channel-specific questions for ANY registered channel without hardcoding!
  */
-export async function resolveChannelFromFounderMessage(db, userText = '') {
-  const txt = String(userText || '').toLowerCase();
+export async function resolveChannelFromFounderMessage(db, userText = '', { recentWindowMinutes = 10 } = {}) {
+  const txt = String(userText || '').trim().toLowerCase();
   if (!db) return /p2tech/i.test(txt) ? 'p2tech_yt' : (/طمأنين|طمانين|طمئنين|tamen|tamanina|mahram/i.test(txt) ? 'tamanina_space' : 'zozo_crew');
   const rows = (await db.prepare('SELECT id, name, handle, auto_pilot_enabled FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
   for (const ch of rows) {
@@ -445,6 +445,19 @@ export async function resolveChannelFromFounderMessage(db, userText = '') {
   if (/طمأنين|طمانين|طمئنين|تامن|tamen|mahram|إيمان|ايمان|قرآن|دين|ديني|تلاوة|faith/i.test(txt)) {
     const relCh = rows.find((r) => /tamanina|طمأنين|إيمان|ايمان|faith/i.test(`${r.id} ${r.name}`));
     if (relCh) return relCh.id;
+  }
+  // Short follow-up continuity: preserve the active conversation thread's channel within `recentWindowMinutes`!
+  const isShortFollowUp = txt.length <= 85 && /^(?:هل\s*(?:قنا[ةه]|القنا[ةه]|دي|هي|فعلا|شغال)|القنا[ةه]\s*دي|شغالين\s*[عغ]لي|موقوف[ةه]|متوقف[ةه]|ليه|ازاي|إزاي|طب|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|ومين|يعني)/i.test(txt);
+  if (isShortFollowUp) {
+    const lastTurn = await db.prepare(
+      `SELECT channel_id, created_at FROM creator_telegram_chat WHERE sender_role = 'founder' ORDER BY created_at DESC LIMIT 1`
+    ).first().catch(() => null);
+    if (lastTurn?.channel_id && rows.some((r) => r.id === lastTurn.channel_id)) {
+      const lastTs = Date.parse(String(lastTurn.created_at || '').includes('Z') || /[+-]\d{2}:\d{2}$/.test(String(lastTurn.created_at || '')) ? lastTurn.created_at : `${lastTurn.created_at}+02:00`);
+      const nowTs = Date.now();
+      const withinWindow = !Number.isFinite(lastTs) || Math.abs(nowTs - lastTs) <= recentWindowMinutes * 60 * 1000;
+      if (withinWindow) return lastTurn.channel_id;
+    }
   }
   const activeAuto = rows.filter((r) => Number(r.auto_pilot_enabled) === 1);
   if (activeAuto.length === 1) return activeAuto[0].id;
