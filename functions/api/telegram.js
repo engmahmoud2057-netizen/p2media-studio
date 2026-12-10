@@ -15,7 +15,7 @@ import {
   loadAgentMemoryContext,
   uid,
 } from '../_creator-core.js';
-import { createCorrelationId, reconcileOmegaBudget, reserveOmegaBudget } from '../_omega-foundation.js';
+import { createCorrelationId, reconcileOmegaBudget, releaseOmegaBudget, reserveOmegaBudget } from '../_omega-foundation.js';
 import { reconcileProviderBudget, reserveProviderBudget } from '../_budget-controller.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { generateEpisodeWithAgents } from './episodes.js';
@@ -347,11 +347,12 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || 'low').trim();
   const thinkingLevel = configuredThinking === 'high' && geminiModel === 'gemini-3.8-flash' ? 'high'
     : configuredThinking === 'low' ? 'low' : null;
+  if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
+  const corr = correlationId || createCorrelationId('OMG-TG-REASON');
   let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
   const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
   if (qualification && geminiKey && thinkingLevel && /^gemini-[a-z0-9.-]+$/.test(geminiModel) && quotaExpiration > Date.now()) {
-    const corr = correlationId || createCorrelationId('OMG-TG-REASON');
     const reservation = await reserveOmegaBudget(env.DB, {
       idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
       verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
@@ -384,6 +385,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       }
       primary = { calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };
     } else {
+      if (reservation?.idempotent_replay) return { calls: 0, reason: 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED' };
       primary = { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
     }
   }
@@ -394,6 +396,15 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   }
   if (typeof env?.AI?.run !== 'function') return { ...primary, reason: primary.calls ? primary.reason : 'NO_FREE_PROVIDER_CONFIGURED' };
 
+  // A qualified alternate must satisfy the same channel, pause, kill switch,
+  // idempotency, daily caps and production reserve as the primary.
+  const common = await reserveOmegaBudget(env.DB, {
+    idempotencyKey: `telegram-workers-ai:${corr}`, channelId, correlationId: corr, callCategory: 'retry',
+    verifiedSpareQuota: Date.parse(env.P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL || '') > Date.now(),
+    spareQuotaRemaining: Number(env.P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS || 0),
+  }).catch(() => null);
+  if (!common?.reserved || common.idempotent_replay) return { ...primary, reason: 'FALLBACK_OMEGA_RESERVE_UNVERIFIED' };
+
   // This account uses Workers Free. Reserve in the existing shared Workers AI ledger as well.
   // The estimator uses the UTF-8 byte length as a conservative input token bound.
   const inputBytes = new TextEncoder().encode(prompt).length;
@@ -403,7 +414,20 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     model: TELEGRAM_REASONING_MODEL,
     estimatedNeurons,
   }).catch(() => null);
-  if (!reservation?.ok) return { ...primary, reason: 'FREE_QUOTA_PROTECTION' };
+  if (!reservation?.ok || !reservation.reservation_id) {
+    await releaseOmegaBudget(env.DB, { reservationId: common.reservation_id }).catch(() => null);
+    return { ...primary, reason: 'FREE_QUOTA_PROTECTION' };
+  }
+  const active = await env.DB.prepare(`SELECT 1 AS ready FROM creator_channels c
+    JOIN omega_control_state o ON o.id = 'global'
+    WHERE c.id = ? AND c.auto_pilot_enabled = 1 AND o.kill_switch_active = 0
+      AND EXISTS (SELECT 1 FROM creator_budget_ledger WHERE reservation_id = ? AND status = 'RESERVED')`)
+    .bind(channelId, reservation.reservation_id).first().catch(() => null);
+  if (!active?.ready) {
+    await reconcileProviderBudget(env.DB, { reservationId: reservation.reservation_id, succeeded: false, requireVerified: true }).catch(() => null);
+    await releaseOmegaBudget(env.DB, { reservationId: common.reservation_id }).catch(() => null);
+    return { ...primary, reason: 'FALLBACK_CHANNEL_PAUSED_OR_PROTECTED' };
+  }
 
   const startedAt = new Date().toISOString();
   const start = Date.now();
@@ -418,22 +442,29 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     }, { rejectIfBusy: true });
     succeeded = true;
   } catch {
-    return { calls: primary.calls + 1, reason: 'PROVIDER_UNAVAILABLE', metadata: {
-      provider: 'cloudflare_workers_ai', requested_model: TELEGRAM_REASONING_MODEL, model: null, primary_attempt: primary.metadata || null,
-    } };
-  } finally {
-    const usage = result?.usage;
-    const inputTokens = usage?.prompt_tokens ?? usage?.input_tokens;
-    const outputTokens = usage?.completion_tokens ?? usage?.output_tokens;
-    const actualNeurons = Number.isFinite(inputTokens) && Number.isFinite(outputTokens)
-      ? Math.ceil((inputTokens * 0.35 + outputTokens * 0.75) / 11)
-      : estimatedNeurons;
-    await reconcileProviderBudget(env.DB, {
-      reservationId: reservation.reservation_id,
-      actualNeurons,
-      succeeded,
-      note: 'telegram_founder_reasoning',
-    }).catch(() => {});
+    // Transport failure does not prove that no compute was used.
+  }
+  const usage = result?.usage;
+  const inputTokens = usage?.prompt_tokens ?? usage?.input_tokens;
+  const outputTokens = usage?.completion_tokens ?? usage?.output_tokens;
+  const actualNeurons = Number.isFinite(inputTokens) && inputTokens >= 0 && Number.isFinite(outputTokens) && outputTokens >= 0
+    ? Math.ceil((inputTokens * 0.35 + outputTokens * 0.75) / 11) : estimatedNeurons;
+  const providerCheckpoint = await reconcileProviderBudget(env.DB, {
+    reservationId: reservation.reservation_id, actualNeurons, succeeded: true, requireVerified: true,
+    note: succeeded ? 'telegram_founder_reasoning' : 'telegram_founder_reasoning_transport_unknown',
+  }).catch(() => null);
+  const commonCheckpoint = await reconcileOmegaBudget(env.DB, {
+    reservationId: common.reservation_id, actualUnits: 1,
+  }).catch(() => null);
+  const persistedCommon = commonCheckpoint?.ok && await env.DB.prepare(
+    "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = 1"
+  ).bind(common.reservation_id).first().catch(() => null);
+  if (!providerCheckpoint?.ok || !persistedCommon?.id) {
+    return { calls: primary.calls + 1, reason: 'FALLBACK_QUOTA_CHECKPOINT_UNVERIFIED' };
+  }
+  if (!succeeded) return { calls: primary.calls + 1, reason: 'PROVIDER_UNAVAILABLE' };
+  if (!result?.id || result?.model !== TELEGRAM_REASONING_MODEL) {
+    return { calls: primary.calls + 1, reason: 'FALLBACK_PROVIDER_RECEIPT_UNVERIFIED' };
   }
   const text = result?.choices?.[0]?.message?.content ?? result?.response
     ?? result?.output?.find((item) => item.type === 'message')?.content?.find((item) => item.type === 'output_text')?.text;

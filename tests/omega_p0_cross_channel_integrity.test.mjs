@@ -19,6 +19,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 
 import {
   CREATOR_AGENTS_10,
@@ -691,14 +693,29 @@ test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscr
   }
 });
 
-test('P0-SEC-11: Server strips a forged signature returned by the actual provider adapter', async () => {
-  const db = createP0AuditMockDb();
+test('P0-SEC-11: Server strips a forged signature returned by the actual provider adapter', async (t) => {
+  const mock = createP0AuditMockDb();
+  const ledger = new DatabaseSync(':memory:');
+  t.after(() => ledger.close());
+  const ledgerPrepare = (statement) => {
+    const bound = (...args) => ({
+      async run() { return { success: true, meta: ledger.prepare(statement).run(...args) }; },
+      async first() { return ledger.prepare(statement).get(...args) ?? null; },
+    });
+    return { ...bound(), bind: bound };
+  };
+  await ensureOmegaTables({ prepare: ledgerPrepare });
+  ledger.exec("CREATE TABLE creator_channels(id TEXT PRIMARY KEY,auto_pilot_enabled INTEGER); INSERT INTO creator_channels VALUES ('tamanina_space',1)");
+  const db = { ...mock, async batch(stmts) { const rows = []; for (const st of stmts) rows.push(await st.run()); return rows; }, prepare(statement) {
+    return /omega_resource_reservations|creator_budget_|SELECT 1 AS ready|FROM omega_control_state WHERE id = 'global'/.test(statement)
+      ? ledgerPrepare(statement) : mock.prepare(statement);
+  } };
   let calls = 0;
   const AI = {
-    async run() {
+    async run(model) {
       calls += 1;
       return {
-        id: 'fixture-real-adapter-response',
+        id: 'fixture-real-adapter-response', model,
         response: JSON.stringify({ intent: 'PROPOSE',
           answer: 'ابدئي بسؤال قصير.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }),
       };
@@ -707,7 +724,9 @@ test('P0-SEC-11: Server strips a forged signature returned by the actual provide
   const res = await handleHumanDirectorMessage(
     { DB: db, AI, P2MEDIA_FF_OMEGA_ENABLED: 'true',
       P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF: 'engineering-fixture',
-      P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'true' },
+      P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'true',
+      P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS: '20',
+      P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString() },
     { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
   );
   assert.equal(calls, 1);
