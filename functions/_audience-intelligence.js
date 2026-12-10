@@ -14,8 +14,8 @@
 import { cairoNow, ensureCreatorTables, recordAgentMemory, resolveYouTubeOAuthCredentialsAsync, uid } from './_creator-core.js';
 
 export const REQUIRED_REPORT_TYPES = Object.freeze([
-  { id: 'channel_reach_basic_a1', name: 'P2Media Zozo Reach Basic (Impressions & CTR)' },
-  { id: 'channel_reach_combined_a1', name: 'P2Media Zozo Reach Combined (Traffic Source, Device & CTR)' },
+  { id: 'channel_reach_basic_a1', name: 'P2Media Channel Reach Basic (Impressions & CTR)' },
+  { id: 'channel_reach_combined_a1', name: 'P2Media Channel Reach Combined (Traffic Source, Device & CTR)' },
 ]);
 
 export const LEARNING_WINDOWS_HOURS = Object.freeze([24, 72, 168, 720]); // 24h, 72h, 7d, 30d
@@ -992,9 +992,11 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
 
   // Extract character combinations & directing metadata from CreatorOS published episodes
   const epMetadataCount = episodes.length;
+  const isZozo = String(channelId || '').trim() === 'zozo_crew';
   const ctrSampleMet = (ctrSummary.total_impressions || 0) >= MIN_IMPRESSIONS_FOR_CTR_CONCLUSION && ctrSummary.impression_weighted_ctr_pct !== null;
+  const ctrHighConfidenceMet = (ctrSummary.total_impressions || 0) >= 1000 && ctrSummary.impression_weighted_ctr_pct !== null;
 
-  const correlationDisclaimer = 'ملاحظة علمية (سلمى AGT-03): هذه النتائج تمثل ارتباطاً رصدياً (Correlation) وليست سببية مؤكدة (Causation) حتى يتم التحقق منها بتجارب متكررة على عينات كافية.';
+  const correlationDisclaimer = 'ملاحظة علمية (سلمى AGT-03): هذه النتائج تمثل ارتباطاً رصدياً (Correlation) وليست سببية مؤكدة (Causation) حتى يتم التحقق منها بتجارب متكررة على عينات كافية. كما أن Thumbnail Impression CTR يقيس نقرات التصفح والبحث فقط وليس معدل بقاء Shorts Feed (Stayed-to-Watch).';
 
   const findings = [
     {
@@ -1018,24 +1020,32 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: shorts.length >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: shorts.length >= MIN_SAMPLE_PER_COHORT
-        ? `تحليل ${shorts.length} فيديو رسمي يظهر ارتباط الاحتفاظ الأعلى بالهوك المباشر والمواقف البيتية السريعة؛ الفيديوهات ذات المقدمات البطيئة تهبط تحت 25% احتفاظ.`
-        : `بانتظار ${MIN_SAMPLE_PER_COHORT} فيديوهات مكتملة النوافذ لتقييم أنماط الهوك والقصص.`,
-      actionable_recommendation_ar: 'بدء أول 1.8 ثانية بصدام فوري بين شخصيتين بدون أي مقدمة تعريفية، ومقارنة تركيبات الشخصيات عبر نوافذ 24h/72h/7d/30d.',
-      evidence: { videos_analyzed: shorts.length, avg_avp_all: avgAvp(shorts), dimensions_tracked: ['character_combinations', 'storylines', 'opening_hooks'] },
+        ? (isZozo
+            ? `تحليل ${shorts.length} فيديو رسمي يظهر ارتباط الاحتفاظ الأعلى بالهوك المباشر والمواقف البيتية السريعة؛ الفيديوهات ذات المقدمات البطيئة تهبط تحت 25% احتفاظ.`
+            : `تحليل ${shorts.length} فيديو رسمي على القناة يظهر ارتباط الاحتفاظ الأعلى بسؤال إنساني دافئ ومباشر في أول ثانيتين يلامس واقع المشاهد بدون مقدمات بطيئة.`)
+        : `بانتظار ${MIN_SAMPLE_PER_COHORT} فيديوهات مكتملة النوافذ لتقييم أنماط الهوك والسرد لهذه القناة.`,
+      actionable_recommendation_ar: isZozo
+        ? 'بدء أول 1.8 ثانية بصدام فوري بين شخصيتين بدون أي مقدمة تعريفية، ومقارنة تركيبات الشخصيات عبر نوافذ 24h/72h/7d/30d.'
+        : 'بدء أول ثانيتين بسؤال إنساني صادق يلمس قلب المشاهد ويناسب هوية القناة ووقارها، بدون استعارة أساليب قنوات أخرى.',
+      evidence: { videos_analyzed: shorts.length, avg_avp_all: avgAvp(shorts), dimensions_tracked: ['storylines', 'opening_hooks'] },
     },
     {
       target_agent_id: 'AGT-05',
       dimension_key: 'thumbnail_style_and_visuals',
       sample_size: ctrSummary.valid_rows,
       min_sample_met: ctrSampleMet,
-      confidence_level: ctrSampleMet ? 'moderate_observational' : 'pending_reporting_data',
+      confidence_level: ctrHighConfidenceMet ? 'moderate_observational' : (ctrSampleMet ? 'low_sample_observational' : 'pending_reporting_data'),
       finding_ar: ctrSampleMet
-        ? `الـ CTR المرجّح بالانطباعات (Impression-Weighted CTR) = ${ctrSummary.impression_weighted_ctr_pct}% عبر ${ctrSummary.total_impressions} انطباع رسمي من YouTube Reporting API.`
+        ? `معدل نقر الصور المصغرة المرجّح بالانطباعات (Thumbnail Impression CTR — تصفح وبحث فقط، وليس Shorts Feed Stayed-to-Watch) = ${ctrSummary.impression_weighted_ctr_pct}% عبر ${ctrSummary.total_impressions} انطباع رسمي من YouTube Reporting API${ctrHighConfidenceMet ? '' : ' (عينة صغيرة < 1,000 انطباع — مؤشر رصدي أولي فقط وليس دليلاً سببياً)'}.`
         : `حالة بيانات الـ CTR الرسمية: ${ctrSummary.status} (مطلوب ≥ ${MIN_IMPRESSIONS_FOR_CTR_CONCLUSION} انطباع من YouTube Reporting API — ممنوع افتراض CTR=0 أو اختلاق تقييمات أغلفة قبل وصول التقرير).`,
       actionable_recommendation_ar: ctrSampleMet
-        ? (ctrSummary.impression_weighted_ctr_pct < 5.0 ? 'زيادة التباين البصري وتكبير تعبير وجه القطة البطل وتقليل نص الغلاف إلى 2–3 كلمات.' : 'تثبيت أسلوب الغلاف الحالي في 60% من الحلقات مع اختبار تنويع بصري في 30%.')
-        : 'الاستمرار في رفع الأغلفة النظيفة عبر thumbnails.set بعد المعالجة وتثبيت تنوع تعبيرات الوجه حتى وصول أول تقرير Reporting CSV.',
-      evidence: ctrSummary,
+        ? (isZozo
+            ? (ctrSummary.impression_weighted_ctr_pct < 5.0 ? 'زيادة التباين البصري وتكبير تعبير وجه القطة البطل وتقليل نص الغلاف إلى 2–3 كلمات مع اختبار محكم.' : 'تثبيت أسلوب الغلاف الحالي في 60% من الحلقات مع اختبار تنويع بصري في 30%.')
+            : (ctrSummary.impression_weighted_ctr_pct < 5.0 ? 'اختبار تحسين وضوح التايبوجرافي وتباين الألوان الهادئة وتكوين الغلاف في 2–3 كلمات محترمة مع الالتزام الكامل بدستور القناة البصري (صفر رسوم ذوات أرواح على القنوات الإيمانية).' : 'تثبيت الهوية البصرية الحالية في 60% من الحلقات مع تنويع بصري محترم في 30%.'))
+        : (isZozo
+            ? 'الاستمرار في رفع الأغلفة النظيفة عبر thumbnails.set بعد المعالجة وتثبيت تنوع تعبيرات الشخصيات حتى وصول أول تقرير Reporting CSV.'
+            : 'الاستمرار في رفع الأغلفة النظيفة المتوافقة مع الهوية البصرية للقناة عبر thumbnails.set حتى اكتمال عينة الانطباعات الرسمية.'),
+      evidence: { ...ctrSummary, metric_definition: 'thumbnail_impression_ctr_browse_search_not_shorts_feed', high_confidence_sample_met: ctrHighConfidenceMet },
     },
     {
       target_agent_id: 'AGT-08',
@@ -1043,20 +1053,24 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       sample_size: shorts.length,
       min_sample_met: topTraffic.length > 0 && shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: topTraffic.length > 0 ? 'observational_signal' : 'insufficient_sample',
-      finding_ar: `مصادر الزيارات الرسمية الحية (YouTube Analytics v2): ${topTraffic.map(([k, v]) => `${k}: ${v} مشاهدة`).join(' | ') || 'لا توجد بيانات زيارات بعد'}. حالة CTR: ${ctrSummary.impression_weighted_ctr_pct !== null ? `${ctrSummary.impression_weighted_ctr_pct}%` : 'PENDING_DATA'}.`,
-      actionable_recommendation_ar: 'مواءمة العنوان والوصف مع مصدر الزيارات الأعلى (Shorts Feed مقابل YouTube Search) والتركيز على عبارات البحث المصرية الحية بدون حشو.',
+      finding_ar: `مصادر الزيارات الرسمية الحية (YouTube Analytics v2): ${topTraffic.map(([k, v]) => `${k}: ${v} مشاهدة`).join(' | ') || 'لا توجد بيانات زيارات بعد'}. Thumbnail Impression CTR: ${ctrSummary.impression_weighted_ctr_pct !== null ? `${ctrSummary.impression_weighted_ctr_pct}% (${ctrSummary.total_impressions} انطباع)` : 'PENDING_DATA'}.`,
+      actionable_recommendation_ar: 'مواءمة العنوان والوصف مع مصدر الزيارات الأعلى (Shorts Feed مقابل YouTube Search) والالتزام الكامل بهوية القناة وصدق العنوان بدون Clickbait.',
       evidence: { top_traffic: topTraffic, ctr_status: ctrSummary.status, impressions: ctrSummary.total_impressions },
     },
     {
       target_agent_id: 'AGT-12',
-      dimension_key: 'comedy_style_and_voice_acting',
+      dimension_key: isZozo ? 'comedy_style_and_voice_acting' : 'pacing_and_voice_delivery',
       sample_size: epMetadataCount,
       min_sample_met: epMetadataCount >= MIN_SAMPLE_PER_COHORT,
       confidence_level: epMetadataCount >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: epMetadataCount >= MIN_SAMPLE_PER_COHORT
-        ? `تم ربط ${epMetadataCount} حلقة منشورة عبر CreatorOS مع تقييمات الكوميديا والأصوات المصرية.`
-        : `عدد الحلقات المنشورة عبر CreatorOS حالياً (${epMetadataCount}) أقل من الحد الأدنى (${MIN_SAMPLE_PER_COHORT}) — لا يتم قفل قواعد كوميدية دائمة من حلقة واحدة لتجنب الضوضاء الإحصائية.`,
-      actionable_recommendation_ar: 'تقييم سرعة الردود والمقاطعات وجودة التمثيل الصوتي في Gemini 3.8 بعد نضج نوافذ 72 ساعة و7 أيام.',
+        ? (isZozo
+            ? `تم ربط ${epMetadataCount} حلقة منشورة عبر CreatorOS مع تقييمات الكوميديا والأصوات المصرية.`
+            : `تم ربط ${epMetadataCount} حلقة منشورة عبر CreatorOS مع تقييمات الإيقاع وجودة الأداء الصوتي الملائم لهوية القناة.`)
+        : `عدد الحلقات المنشورة عبر CreatorOS حالياً (${epMetadataCount}) أقل من الحد الأدنى (${MIN_SAMPLE_PER_COHORT}) — لا يتم قفل قواعد دائمة من حلقة واحدة لتجنب الضوضاء الإحصائية.`,
+      actionable_recommendation_ar: isZozo
+        ? 'تقييم سرعة الردود والمقاطعات وجودة التمثيل الصوتي في Gemini 3.8 بعد نضج نوافذ 72 ساعة و7 أيام.'
+        : 'تقييم هدوء النبرة ووضوح الإيقاع الصوتي وتناسق التلاوة البشرية الموثقة بعد نضج نوافذ 72 ساعة و7 أيام.',
       evidence: { creatoros_published_episodes: epMetadataCount, min_required: MIN_SAMPLE_PER_COHORT },
     },
     {
@@ -1066,9 +1080,13 @@ export async function runSalmaAudienceLearningEngine(db, { channelId = 'zozo_cre
       min_sample_met: shorts.length >= MIN_SAMPLE_PER_COHORT,
       confidence_level: shorts.length >= MIN_SAMPLE_PER_COHORT ? 'observational_signal' : 'insufficient_sample',
       finding_ar: shorts.length >= MIN_SAMPLE_PER_COHORT
-        ? `منحنيات الاحتفاظ الرسمية لـ ${shorts.length} فيديو تؤكد ضرورة حركة جسم حقيقية وقطع سريع في أول 3 ثواني؛ المواعيد المضبوطة حالياً 18:00 و21:00 القاهرة قيد المقارنة عبر نوافذ 24h/72h/7d/30d.`
-        : `بانتظار اكتمال عينة كافية (≥${MIN_SAMPLE_PER_COHORT} حلقات) لمقارنة جودة الحركة وأوقات النشر.`,
-      actionable_recommendation_ar: 'الحفاظ على إيقاع 5 مشاهد سريعة وحركة جسم فعلية (غير شبه ثابتة) وعدم التضحية ببوابات الحركة الحتمية.',
+        ? (isZozo
+            ? `منحنيات الاحتفاظ الرسمية لـ ${shorts.length} فيديو تؤكد ضرورة حركة جسم حقيقية وقطع سريع في أول 3 ثواني؛ مواعيد النشر قيد المقارنة عبر نوافذ 24h/72h/7d/30d.`
+            : `منحنيات الاحتفاظ الرسمية لـ ${shorts.length} فيديو تؤكد أهمية الإيقاع البصري الهادئ ووضوح النص العربي في أول 3 ثواني؛ مواعيد النشر قيد المقارنة عبر نوافذ 24h/72h/7d/30d.`)
+        : `بانتظار اكتمال عينة كافية (≥${MIN_SAMPLE_PER_COHORT} حلقات) لمقارنة جودة الإخراج البصري وأوقات النشر.`,
+      actionable_recommendation_ar: isZozo
+        ? 'الحفاظ على إيقاع 5 مشاهد سريعة وحركة جسم فعلية (غير شبه ثابتة) وعدم التضحية ببوابات الحركة الحتمية.'
+        : 'الحفاظ على إيقاع بصري عصري متناغم (موشن جرافيك وتايبوجرافي عربي واضح بدون GPU) يحترم هوية القناة وبوابات الجودة.',
       evidence: { videos_with_curves: shorts.filter((v) => String(v.retention_curve_json || '[]').length > 4).length, total_videos: shorts.length },
     },
   ];

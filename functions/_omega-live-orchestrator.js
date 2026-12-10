@@ -15,7 +15,7 @@
  * - `LIVE_ADAPTIVE` : Intelligence controls all eligible active channels (requires Canary validation + mandatory >=24h observation gate + P0 clearance + Founder approval).
  */
 
-import { cairoNow, CREATOR_AGENTS_10, uid } from './_creator-core.js';
+import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, getCanonicalEmployee, uid } from './_creator-core.js';
 import {
   createCorrelationId,
   ensureOmegaTables,
@@ -568,31 +568,35 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   // 1. Retrieve channel-isolated institutional knowledge (Phase 2 char_ngram_v1 ranking)
   const queryStr = `${chRow?.name || ''} ${directiveAr || ''} ${recentEps.slice(0, 3).map((e) => e.title_ar || '').join(' ')}`;
   const qVec = buildCharNgramVector(queryStr);
-  const knwRows = (await db.prepare(
+  const knwRowsRaw = (await db.prepare(
     `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
       WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const knwRows = knwRowsRaw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
   const rankedKnowledge = knwRows
     .map((k) => ({ ...k, sim: cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
     .sort((a, b) => b.sim - a.sim)
     .slice(0, 3);
 
   // 2. Retrieve SYNAPSE compact employee playbooks & validated experiences (Phase 10)
-  const playbooks = (await db.prepare(
+  const playbooksRaw = (await db.prepare(
     `SELECT id, employee_id, version, bullets_json FROM omega_synapse_playbooks
       WHERE channel_id = ? ORDER BY version DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const synapseExps = (await db.prepare(
+  const playbooks = playbooksRaw.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
+  const synapseExpsRaw = (await db.prepare(
     `SELECT id, source_agent_id, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
       WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const synapseExps = synapseExpsRaw.filter((s) => !detectCrossChannelContamination(channelId, `${s.compressed_summary_ar} ${s.generalizable_principles_json}`).contaminated);
 
   // 3. Retrieve FRACTAL validated composed skills & distilled deterministic rules (Phase 11)
-  const composedSkills = (await db.prepare(
+  const composedSkillsRaw = (await db.prepare(
     `SELECT id, skill_key, title_ar, domain, owner_agent_id FROM omega_fractal_skill_nodes
       WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL'
       ORDER BY updated_at DESC LIMIT 3`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const composedSkills = composedSkillsRaw.filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
   const distilledRules = (await db.prepare(
     `SELECT id, artifact_kind, problem_pattern_ar, llm_calls_before, llm_calls_after FROM omega_fractal_distillations
       WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 3`
@@ -2050,10 +2054,18 @@ export function buildVerifiedRuntimeIntelligenceSignature({
   provenanceClass = 'NOT_EXECUTED',
   modelUsed = 'deterministic',
   employeeId = 'AGT-10',
+  employeeNameAr = '',
+  channelId = '',
+  channelStatus = '',
+  executionState = '',
   modules = [],
 } = {}) {
   const modsTxt = Array.isArray(modules) && modules.length ? modules.join('+') : 'none';
-  return `🧬 [OMEGA 11.0 | ${operatingMode} | ${traceId || 'NO_TRACE'} (${provenanceClass}) | ${modelUsed || 'deterministic'} | ${employeeId} | ${modsTxt}]`;
+  const canon = getCanonicalEmployee(employeeId);
+  const empTag = employeeNameAr ? `${canon.id}:${canon.name_ar}` : canon.id;
+  const chTag = channelId ? ` | ch:${channelId}${channelStatus ? `(${channelStatus})` : ''}` : '';
+  const execTag = executionState ? ` | ${executionState}` : '';
+  return `🧬 [OMEGA 11.0 | ${operatingMode}${chTag} | ${traceId || 'NO_TRACE'} (${provenanceClass}) | ${modelUsed || 'deterministic'} | ${empTag} | ${modsTxt}${execTag}]`;
 }
 
 /**
@@ -2158,24 +2170,26 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
 
     const kId = `KNW-HIST-STATS-${channelId}`;
     const kTitle = `إحصائيات قناة ${chRow.name} الحية من YouTube API`;
-    const kContent = `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | CTR: ${chRow.ctr_percent}% — الأولوية رفع CTR عبر عناوين وأغلفة فضول صادق.`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_knowledge
-        (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar,
-         content_hash, provenance_json, confidence, limitations_ar, source_ref_id, quarantined,
-         embedding_version, vector_json, observed_at, created_at, updated_at)
-       VALUES (?, 'CHANNEL', ?, ?, 'FACT', 'channel_live_stats', ?, ?, ?, ?, 0.95, ?, ?, 0, 'char_ngram_v1', ?, ?, ?, ?)`
-    ).bind(
-      kId, channelId, channelId, kTitle, kContent,
-      `hist_stats_${channelId}_${chRow.subscribers}_${chRow.views_28d}`,
-      JSON.stringify({ source: 'creator_channels', verified: true, agent_id: 'AGT-03', evidence_ids: [ev.id] }),
-      'أرقام YouTube Analytics تتأخر 24-48 ساعة طبيعياً.',
-      ev.id,
-      JSON.stringify(buildCharNgramVector(`${kTitle} ${kContent}`)),
-      now, now, now
-    ).run().catch(() => {});
-    knwCount += 1;
-    createdIds.knowledge.push(kId);
+    const kContent = `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed Stayed-to-Watch): ${chRow.ctr_percent}% (يُعامل كمؤشر رصدي أولي فقط ما لم تتجاوز الانطباعات 1,000 انطباع؛ ممنوع التضحية بهوية القناة).`;
+    if (!detectCrossChannelContamination(channelId, `${kTitle} ${kContent}`).contaminated) {
+      await db.prepare(
+        `INSERT OR REPLACE INTO omega_knowledge
+          (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar,
+           content_hash, provenance_json, confidence, limitations_ar, source_ref_id, quarantined,
+           embedding_version, vector_json, observed_at, created_at, updated_at)
+         VALUES (?, 'CHANNEL', ?, ?, 'FACT', 'channel_live_stats', ?, ?, ?, ?, 0.95, ?, ?, 0, 'char_ngram_v1', ?, ?, ?, ?)`
+      ).bind(
+        kId, channelId, channelId, kTitle, kContent,
+        `hist_stats_${channelId}_${chRow.subscribers}_${chRow.views_28d}`,
+        JSON.stringify({ source: 'creator_channels', verified: true, agent_id: 'AGT-03', evidence_ids: [ev.id], ctr_metric_definition: 'thumbnail_impression_ctr_not_shorts_feed' }),
+        'أرقام YouTube Analytics تتأخر 24-48 ساعة طبيعياً؛ وThumbnail Impression CTR يختلف عن معدل البقاء في Shorts Feed.',
+        ev.id,
+        JSON.stringify(buildCharNgramVector(`${kTitle} ${kContent}`)),
+        now, now, now
+      ).run().catch(() => {});
+      knwCount += 1;
+      createdIds.knowledge.push(kId);
+    }
   }
 
   // 2. Ingest real published YouTube episodes into SYNAPSE experiences + FRACTAL skills + deterministic CPU distillation
@@ -2267,6 +2281,139 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     ingested_distillations_count: dstCount,
     created_ids: createdIds,
     fabricated_items: 0,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * P0 Non-Destructive Incident Recovery:
+ * - Preserves EVERY original contaminated record in `omega_audit_log` (ZERO forensic deletion!).
+ * - Restores unauthorized contaminated title mutations on UNPUBLISHED episodes only.
+ * - Non-destructively quarantines contaminated `creator_agent_memory` and `omega_knowledge` rows.
+ * - Refreshes channel-isolated `omega_knowledge` with honest Thumbnail CTR vs Shorts Feed caveats.
+ */
+export async function executeP0NonDestructiveRecovery(db, env, {
+  channelId = 'tamanina_space',
+  restoreEpisodes = [],
+  quarantineMemoryIds = [],
+  actor = 'founder_authorized_p0_recovery',
+  correlationId = '',
+} = {}) {
+  await ensureLiveActivationTables(db);
+  const now = nowIso();
+  const corr = correlationId || createCorrelationId('OMG-P0REC');
+  const restoredEpisodes = [];
+  const quarantinedMemories = [];
+  const quarantinedKnowledge = [];
+
+  for (const item of (Array.isArray(restoreEpisodes) ? restoreEpisodes : [])) {
+    const epId = String(item?.episode_id || '').trim();
+    const expectedTitle = String(item?.restore_title_ar || '').trim();
+    if (!epId || !expectedTitle) continue;
+    if (detectCrossChannelContamination(channelId, expectedTitle).contaminated) continue;
+    const row = await db.prepare(
+      `SELECT id, channel_id, title_ar, publish_status, ctr_rescue_count, youtube_video_id FROM creator_episodes WHERE id = ? AND channel_id = ?`
+    ).bind(epId, channelId).first().catch(() => null);
+    if (!row || row.youtube_video_id || row.publish_status === 'published_youtube_verified') continue;
+    await writeOmegaAuditLog(db, {
+      action: 'p0_episode_title_restored',
+      actor,
+      channelId,
+      targetId: epId,
+      correlationId: corr,
+      detail: {
+        previous_contaminated_title_ar: row.title_ar,
+        previous_ctr_rescue_count: row.ctr_rescue_count,
+        restored_title_ar: expectedTitle,
+        publish_status: row.publish_status,
+      },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = 0, updated_at = ? WHERE id = ? AND channel_id = ?`
+    ).bind(expectedTitle, now, epId, channelId).run();
+    restoredEpisodes.push({ episode_id: epId, previous_title_ar: row.title_ar, restored_title_ar: expectedTitle });
+  }
+
+  // Scan ALL creator_agent_memory rows for channelId: quarantine both explicit IDs AND any detected cross-channel contamination (non-destructive!)
+  const memRows = (await db.prepare(
+    `SELECT id, agent_id, memory_type, title_ar, lesson_ar, importance FROM creator_agent_memory WHERE channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const explicitMemSet = new Set((Array.isArray(quarantineMemoryIds) ? quarantineMemoryIds : []).map(String));
+  for (const m of memRows) {
+    const contam = detectCrossChannelContamination(channelId, `${m.title_ar || ''} ${m.lesson_ar || ''}`);
+    const shouldQuarantine = (contam.contaminated || explicitMemSet.has(m.id)) && !String(m.memory_type || '').startsWith('quarantined');
+    if (!shouldQuarantine) continue;
+    await writeOmegaAuditLog(db, {
+      action: 'p0_memory_quarantined_non_destructive',
+      actor,
+      channelId,
+      targetId: m.id,
+      correlationId: corr,
+      detail: {
+        original_memory_type: m.memory_type,
+        original_importance: m.importance,
+        title_ar: m.title_ar,
+        lesson_ar: m.lesson_ar,
+        contamination: contam,
+      },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE creator_agent_memory SET memory_type = 'quarantined_p0_contamination', importance = 0, updated_at = ? WHERE id = ? AND channel_id = ?`
+    ).bind(now, m.id, channelId).run();
+    quarantinedMemories.push({ id: m.id, title_ar: m.title_ar, reason: contam.reason || 'EXPLICIT_P0_QUARANTINE' });
+  }
+
+  // Non-destructively quarantine any contaminated omega_knowledge rows while preserving originals
+  const knwRows = (await db.prepare(
+    `SELECT id, title_ar, content_ar, quarantined FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  for (const k of knwRows) {
+    const contam = detectCrossChannelContamination(channelId, `${k.title_ar || ''} ${k.content_ar || ''}`);
+    if (!contam.contaminated) continue;
+    await db.prepare(
+      `UPDATE omega_knowledge SET quarantined = 1, quarantine_reason = ?, updated_at = ? WHERE id = ?`
+    ).bind(contam.reason, now, k.id).run().catch(() => {});
+    quarantinedKnowledge.push({ id: k.id, reason: contam.reason });
+  }
+
+  // Non-destructively archive & replace contaminated salma_learning_findings for this channel
+  const salmaRows = (await db.prepare(
+    `SELECT id, target_agent_id, dimension_key, finding_ar, actionable_recommendation_ar FROM salma_learning_findings WHERE channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  let sanitizedSalmaCount = 0;
+  for (const sf of salmaRows) {
+    const contam = detectCrossChannelContamination(channelId, `${sf.finding_ar || ''} ${sf.actionable_recommendation_ar || ''}`);
+    if (!contam.contaminated) continue;
+    await writeOmegaAuditLog(db, {
+      action: 'p0_salma_finding_quarantined',
+      actor,
+      channelId,
+      targetId: sf.id,
+      correlationId: corr,
+      detail: { original: sf, contamination: contam },
+    }).catch(() => {});
+    await db.prepare(
+      `UPDATE salma_learning_findings SET actionable_recommendation_ar = ?, confidence_level = 'quarantined_remediated' WHERE id = ? AND channel_id = ?`
+    ).bind(
+      `[مُعالَج P0 — عزل القناة] الالتزام الكامل بالهوية البصرية ودستور قناة ${channelId} (ممنوع استعارة عناصر قنوات أخرى).`,
+      sf.id,
+      channelId
+    ).run().catch(() => {});
+    sanitizedSalmaCount += 1;
+  }
+
+  const reingest = await ingestValidatedHistoricalEvidence(db, env, { channelId, correlationId: corr });
+
+  return {
+    ok: true,
+    non_destructive: true,
+    original_evidence_preserved_in_audit_log: true,
+    channel_id: channelId,
+    restored_episodes: restoredEpisodes,
+    quarantined_memories: quarantinedMemories,
+    quarantined_knowledge: quarantinedKnowledge,
+    sanitized_salma_findings_count: sanitizedSalmaCount,
+    refreshed_historical_knowledge: reingest,
     correlation_id: corr,
   };
 }

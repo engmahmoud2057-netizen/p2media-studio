@@ -22,7 +22,7 @@
  *    explicitly ZERO fictional IQ scores).
  */
 
-import { cairoNow, CREATOR_AGENTS_10, uid } from './_creator-core.js';
+import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, uid } from './_creator-core.js';
 import {
   createCorrelationId,
   createOmegaTask,
@@ -296,7 +296,8 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
     else targetAgent = AGENT_BY_ID.get('AGT-10');
   }
 
-  const channelId = channelHits[0] || recentTurn?.channel_id || defaultChannelId;
+  // Only inherit recentTurn.channel_id on explicit follow-ups; standalone messages always respect explicit channel or active defaultChannelId!
+  const channelId = channelHits[0] || (isFollowUp && recentTurn?.channel_id ? recentTurn.channel_id : defaultChannelId);
   return {
     ambiguous: false,
     employee: targetAgent,
@@ -336,21 +337,28 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
       : Promise.resolve({ results: [] }),
   ]);
 
+  const chMeta = await db.prepare(`SELECT id, name, auto_pilot_enabled FROM creator_channels WHERE id = ?`).bind(channelId).first().catch(() => null);
+  const filterClean = (rows, textFn) => (rows || []).filter((r) => !detectCrossChannelContamination(channelId, textFn(r)).contaminated);
+  const cleanPersonalMem = filterClean(personalMem?.results, (r) => `${r.title_ar || ''} ${r.lesson_ar || ''}`).slice(0, 4);
+  const cleanKnowledge = filterClean(channelKnowledge?.results, (r) => `${r.title_ar || ''} ${r.content_ar || ''}`).slice(0, 5);
+  const cleanDiscoveries = filterClean(discoveries?.results, (r) => `${r.observation_ar || ''} ${r.prediction_ar || ''}`).slice(0, 4);
+
   const contextObj = {
     identity: { id: employee.id, name_ar: employee.name_ar, role_ar: employee.role_ar, role_en: employee.role_en },
     channel_id: channelId,
+    channel_status: Number(chMeta?.auto_pilot_enabled ?? 1) === 0 ? 'PAUSED' : 'ACTIVE',
     authorized_tools: EMPLOYEE_AUTHORIZED_TOOLS[employee.id] || [],
-    individual_memory: (personalMem?.results || []).slice(0, 4),
-    channel_knowledge: (channelKnowledge?.results || []).slice(0, 5),
+    individual_memory: cleanPersonalMem,
+    channel_knowledge: cleanKnowledge,
     approved_strategies: (approvedStrategies?.results || []).slice(0, 3),
     validated_skills: (validatedSkills?.results || []).slice(0, 3),
     evidence_ledger: (evidenceLedger?.results || []).slice(0, 5),
     real_tasks: (realTasks?.results || []).slice(0, 4),
     real_experiments: (realExperiments?.results || []).slice(0, 3),
     champion_challenger_runs: (champRuns?.results || []).slice(0, 3),
-    independent_discoveries: (discoveries?.results || []).slice(0, 4),
+    independent_discoveries: cleanDiscoveries,
     recent_turns: (recentHistory?.results || []).reverse(),
-    missing_memory_notice: (personalMem?.results || []).length === 0 && (channelKnowledge?.results || []).length === 0,
+    missing_memory_notice: cleanPersonalMem.length === 0 && cleanKnowledge.length === 0,
   };
 
   // Compact context overflow guard

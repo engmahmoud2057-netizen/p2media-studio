@@ -2,10 +2,13 @@
 // Reads real D1 stats, remembers recent conversation context, executes Founder commands directly,
 // and talks like a genuine smart Egyptian Creative Producer leading the channel — NEVER robotic!
 import {
+  assertCanonicalEmployeeIdentity,
   cairoNow,
   callGeminiCreator,
+  detectCrossChannelContamination,
   ensureCreatorTables,
   fetchLiveArabicTrends,
+  getCanonicalEmployee,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -34,45 +37,179 @@ import {
 
 export const TELEGRAM_TREND_QUERY_REGEX = /^\/trends\b|ترند|ترندات|تراند|تراندات|تريند|تريندات|رائج|الرائج|المتصدر|الهبة|هبه|ايه الجديد|إيه الجديد|اخبار مصر|أخبار مصر/i;
 
-export function routeQuestionToResponsibleEmployee(userText = '') {
-  const t = String(userText || '').toLowerCase();
-  if (/شرع|دين|شبه[ةه]|فتوى|حديث|آي[ةه]|ايه قران|قرآن|حرام|حلال|موسيقى|ypp|ربح|حقوق|كوبيرايت|هاجر/i.test(t)) {
-    return { id: 'AGT-07', name_ar: 'هاجر', role_ar: 'مسؤولة الضوابط الشرعية ومنع الشبهات وأصالة المحتوى', style_ar: 'هادئة، دقيقة جداً، واثقة، بتوضح الضوابط الشرعية والقانونية ببساطة بدون تعقيد' };
+// Typo-tolerant Egyptian Arabic detector for direct operational channel-status questions
+// (handles "انتوا شغالين غليها؟ ولا موقوفه موقتا", "هل قناه انتوا شغالين عليها؟", "قناة زوزو مفعلة؟", "طابور الإنتاج")
+export const CHANNEL_OPERATIONAL_STATUS_REGEX = /(?:شغالين\s*[عغ]لي|شغال[ةه]\s*ول[اأ]|موقوف[ةه]|متوقف[ةه]|موقّف[ةه]|موقف[ةه]\s*م[ؤو]قت|مفعل[ةه]\s*(?:ول[اأ]|الان|الآن|دلوقتي|\?|؟|$)|قنا[ةه]\s*(?:زوزو|طم[أا]نين|p2tech)?\s*(?:مفعل[ةه]|شغال[ةه]|موقوف[ةه]|متوقف[ةه]|واقف[ةه])|هل\s*(?:ال)?قنا[ةه]\s*(?:انتوا|انتم|أنتوا)?\s*شغالين|انهي\s*قنا[ةه]\s*شغال|طابور\s*ال[إا]نتاج)/i;
+
+export async function inspectChannelOperationalStatus(db, env, { channelId, liveActState = null, cairo = null } = {}) {
+  const c = cairo || cairoNow();
+  const [allChannelsRes, queuedEpsRes, prodQueueRes, ctrlRow] = await Promise.all([
+    db.prepare('SELECT id, name, handle, auto_pilot_enabled, updated_at FROM creator_channels').all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, title_ar, publish_status, created_at FROM creator_episodes
+        WHERE channel_id = ? AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'paused_quota_resume_pending', 'quota_wait_retry')
+        ORDER BY created_at DESC LIMIT 6`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT episode_id, stage, pause_reason_ar, updated_at FROM multichannel_production_queue
+        WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT kill_switch_active, kill_reason FROM omega_control_state WHERE id = 1').first().catch(() => null),
+  ]);
+
+  const allChannels = allChannelsRes?.results || [];
+  const target = allChannels.find((r) => r.id === channelId) || { id: channelId, name: channelId, handle: '', auto_pilot_enabled: 0 };
+  const isActive = Number(target.auto_pilot_enabled) === 1;
+  const queuedEps = queuedEpsRes?.results || [];
+  const todayEps = queuedEps.filter((e) => String(e.created_at || '').startsWith(c.date));
+  const frozenOldEps = queuedEps.filter((e) => !String(e.created_at || '').startsWith(c.date));
+  const queueItems = prodQueueRes?.results || [];
+  const explicitPauseReason = queueItems.find((q) => q.pause_reason_ar)?.pause_reason_ar || '';
+  const act = liveActState || await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
+
+  const pauseReasonAr = isActive
+    ? 'القناة نشطة ومفعّلة.'
+    : (explicitPauseReason
+        || (target.id === 'zozo_crew'
+          ? 'موقوفة مؤقتاً بقرار المؤسس (auto_pilot_enabled=0 + حماية موارد زوزو) لحين إذن إعادة التفعيل.'
+          : 'موقوفة حالياً (auto_pilot_enabled=0) بقرار إداري لحين إذن التفعيل.'));
+
+  const queueSummaryAr = isActive
+    ? (todayEps.length
+        ? `في طابور اليوم (${c.date}): ${todayEps.length} حلقة جاهزة للرندر (${todayEps.map((e) => `${e.id}: «${String(e.title_ar || '').slice(0, 46)}»`).join(' | ')}).`
+        : 'لا توجد حلقات جديدة في طابور اليوم حالياً.')
+    : `طابور الإنتاج التلقائي مجمّد بالكامل (0 رندر، 0 نشر اليوم${frozenOldEps.length ? ` — يوجد ${frozenOldEps.length} مسودة قديمة مجمّدة من أيام سابقة لن تُنتج ولن تُنشر` : ''}).`;
+
+  const allStatusLine = allChannels.length
+    ? allChannels.map((r) => `${r.name}: ${Number(r.auto_pilot_enabled) === 1 ? 'مفعّلة (ACTIVE)' : 'متوقفة (PAUSED)'}`).join(' | ')
+    : '';
+
+  const modeNoteAr = `وضع OMEGA العام: ${act.operating_mode}${act.founder_approval_ref ? ` (مرجع: ${act.founder_approval_ref})` : ''}${ctrlRow?.kill_switch_active ? ' | Kill Switch مفعّل' : ''}.`;
+
+  const directAnswerAr = isActive
+    ? `نعم يا محمود — قناة «${target.name}» (${target.handle || target.id}) **مفعّلة ونشطة حالياً** (auto_pilot_enabled=1).\n• ${queueSummaryAr}\n• ${modeNoteAr}${allStatusLine ? `\n• حالة كل القنوات الآن: ${allStatusLine}` : ''}`
+    : `لا يا محمود — قناة «${target.name}» (${target.handle || target.id}) **متوقفة مؤقتاً الآن (PAUSED — auto_pilot_enabled=0)** ومش شغالين عليها بأي رندر أو نشر تلقائي.\n• السبب: ${pauseReasonAr}\n• ${queueSummaryAr}\n• ${modeNoteAr}${allStatusLine ? `\n• حالة كل القنوات الآن: ${allStatusLine}` : ''}`;
+
+  return {
+    ok: true,
+    channel_id: target.id,
+    channel_name: target.name,
+    auto_pilot_enabled: Number(target.auto_pilot_enabled || 0),
+    operational_status: isActive ? 'ACTIVE' : 'PAUSED',
+    pause_reason_ar: pauseReasonAr,
+    today_queue_count: todayEps.length,
+    frozen_queue_count: frozenOldEps.length,
+    operating_mode: act.operating_mode,
+    all_channels: allChannels.map((r) => ({ id: r.id, name: r.name, auto_pilot_enabled: Number(r.auto_pilot_enabled || 0) })),
+    direct_answer_ar: directAnswerAr,
+  };
+}
+
+const EMPLOYEE_CONVERSATION_STYLE_BY_ID = Object.freeze({
+  'AGT-01': 'عملي وحاسم في إدارة الموارد والتكلفة الصفرية، بيديك الخلاصة بالأرقام من غير قلق',
+  'AGT-02': 'صاحي ومتابع كل حاجة بتحصل في مصر، بيتكلم بخفة دم وتركيز على اللي الناس بتدور عليه فعلاً',
+  'AGT-03': 'ذكية وبتقرأ الأرقام بعين علمية بشرية، بتفرّق بين الـ Thumbnail CTR ومقاييس Shorts Feed وبتشرح الأدلة بوضوح بدون مبالغة',
+  'AGT-04': 'كاتبة مصرية شاطرة وإنسانية، بتشرح ليه اختاروا الفكرة والزاوية اللي بتلمس قلب المشاهد مع احترام كامل لهوية القناة',
+  'AGT-05': 'ذوقها بصري راقي وعملي، بتتكلم عن الألوان والخطوط والغلاف بما يتطابق مع دستور القناة البصري',
+  'AGT-06': 'حساس لتفاصيل الصوت والإحساس والإيقاع، بيتكلم زي مخرج إذاعي مصري شاطر',
+  'AGT-07': 'هادئة، دقيقة جداً، واثقة، بتوضح الضوابط الشرعية والقانونية وYPP ببساطة بدون تعقيد',
+  'AGT-08': 'سريع البديهة، بيشرح العناوين الصادقة والـ SEO بدون Clickbait أو تلوث من قنوات أخرى',
+  'AGT-09': 'منظمة جداً ودقيقة في حالة القناة (مفعّلة أو متوقفة) والمواعيد، بتقول الحقيقة الموثقة فقط بدون اختلاق',
+  'AGT-10': 'مدير عمليات مصري قريب، صريح، فاهم شغله وبيتكلم معاك كشريك حقيقي في الشركة',
+  'AGT-11': 'صريحة جداً، عينيها في التفاصيل، بتشرح سبب أي عيب أو رفض بوضوح وبدون لف ودوران',
+  'AGT-12': 'مخرج كوميديا وإيقاع دقيق، يلتزم بروح الكوميديا لقنوات الترفيه ويحترم وقار القنوات غير الكوميدية',
+  'AGT-13': 'استراتيجية فاهمة خوارزمية يوتيوب Shorts بعمق، بتركز على إزاي نحول المشاهد لمشترك حقيقي بدون خلط هويات القنوات',
+  'AGT-14': 'ناقد مستقل صريح، يكشف نقاط الضعف والافتراضات الخاطئة والأدلة الضعيفة بلا مجاملة',
+  'AGT-15': 'فنان ومخرج سينمائي مصري عملي، بيشرح اختياراته البصرية واللقطات بما يناسب هوية القناة فقط',
+});
+
+function buildCanonicalSpecialist(agentId) {
+  const canon = getCanonicalEmployee(agentId);
+  return {
+    id: canon.id,
+    name_ar: canon.name_ar,
+    role_ar: canon.role_ar,
+    role_en: canon.role_en,
+    style_ar: EMPLOYEE_CONVERSATION_STYLE_BY_ID[canon.id] || EMPLOYEE_CONVERSATION_STYLE_BY_ID['AGT-10'],
+  };
+}
+
+const EXPLICIT_EMPLOYEE_NAME_RULES = Object.freeze([
+  { id: 'AGT-01', re: /(?:^|[\s،,يا])كريم(?:$|[\s،,!.؟?])|\bkarim\b|\bkareem\b|\bagt-01\b/i },
+  { id: 'AGT-02', re: /مروان|\bmarwan\b|\bagt-02\b/i },
+  { id: 'AGT-03', re: /سلم[ىي]|\bsalma\b|\bagt-03\b/i },
+  { id: 'AGT-04', re: /(?:^|[\s،,يا])نور(?:$|[\s،,!.؟?])|\bnour\b|\bagt-04\b/i },
+  { id: 'AGT-05', re: /يارا|\byara\b|\bagt-05\b/i },
+  { id: 'AGT-06', re: /فارس|\bfares\b|\bagt-06\b/i },
+  { id: 'AGT-07', re: /هاجر|\bhager\b|\bhagar\b|\bagt-07\b/i },
+  { id: 'AGT-08', re: /[آأا]دم|\badam\b|\bagt-08\b/i },
+  { id: 'AGT-09', re: /جن[ىي]|\bjana\b|\bagt-09\b/i },
+  { id: 'AGT-10', re: /طارق|\btarek\b|\bagt-10\b/i },
+  { id: 'AGT-11', re: /ليل[ىي]|\blaila\b|\blayla\b|\bagt-11\b/i },
+  { id: 'AGT-12', re: /مازن|\bmazen\b|\bagt-12\b/i },
+  { id: 'AGT-13', re: /نادي[ةه]|\bnadia\b|\bagt-13\b/i },
+  { id: 'AGT-14', re: /خالد|\bkhaled\b|\bkhalid\b|\bagt-14\b/i },
+  { id: 'AGT-15', re: /مالك|\bmalek\b|\bmalik\b|\bagt-15\b/i },
+]);
+
+export function routeQuestionToResponsibleEmployee(userText = '', { recentEmployeeId = null } = {}) {
+  const t = String(userText || '').trim();
+  const low = t.toLowerCase();
+
+  // Priority 1: Explicit canonical employee name or ID (ALWAYS wins — Salma=AGT-03, Nour=AGT-04, Jana=AGT-09!)
+  for (const rule of EXPLICIT_EMPLOYEE_NAME_RULES) {
+    if (rule.re.test(t)) return buildCanonicalSpecialist(rule.id);
   }
-  if (/جود[ةه]|اترفض|مرفوض|فشل|عطل|بايظ|شفايف|خطا|غلط|ليلى/i.test(t)) {
-    return { id: 'AGT-11', name_ar: 'ليلى', role_ar: 'مديرة فحص الجودة والمراجعة قبل النشر', style_ar: 'صريحة جداً، عينيها في التفاصيل، بتشرح سبب أي عيب أو رفض بوضوح وبدون لف ودوران' };
+
+  // Priority 2: Follow-up continuity inherits the previous canonical employee
+  if (recentEmployeeId && /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|ومين|وهل\s*ده)/i.test(t)) {
+    return buildCanonicalSpecialist(recentEmployeeId);
   }
-  if (/احصائ|إحصائ|مشاهدات|احتفاظ|ctr|نقر|تحليل|اداء|أداء|تعليقات|جمهور|سلمى/i.test(t)) {
-    return { id: 'AGT-04', name_ar: 'سلمى', role_ar: 'محللة بيانات الجمهور والاحتفاظ والـ CTR', style_ar: 'ذكية وبتقرأ الأرقام بعين بشرية، بتشرح إيه اللي شد الناس وإيه اللي وقّعهم بكلام واضح ومباشر' };
+
+  // Priority 3: Topic routing strictly backed by canonical AGT-01..AGT-15 registry
+  if (/شرع|دين|شبه[ةه]|فتوى|حديث|آي[ةه]|ايه قران|قرآن|حرام|حلال|موسيقى|ypp|ربح|حقوق|كوبيرايت/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-07');
   }
-  if (/إخراج|اخراج|خلفية|خلفيه|موشن|كادر|مشهد|المشاهد(?!ات)|لقطات|فلوكس|flux|شكل الفيديو|مالك/i.test(t)) {
-    return { id: 'AGT-15', name_ar: 'مالك', role_ar: 'المخرج البصري الحر', style_ar: 'فنان ومخرج سينمائي مصري عملي، بيشرح اختياراته البصرية واللقطات بحماس وذوق عالي' };
+  if (/جود[ةه]|اترفض|مرفوض|فشل|عطل|بايظ|شفايف|خطا|غلط/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-11');
   }
-  if (/تصميم|غلاف|ثامبنيل|thumbnail|صوره فيرال|صورة فيرال|الوان|ألوان|خط|يارا/i.test(t)) {
-    return { id: 'AGT-05', name_ar: 'يارا', role_ar: 'مصممة الهوية البصرية والأغلفة الفيرال', style_ar: 'ذوقها بصري راقي وعملي، بتتكلم عن الألوان والخطوط والغلاف بطريقة سهلة ومقنعة' };
+  if (/احصائ|إحصائ|مشاهدات|احتفاظ|ctr|نقر|تحليل|اداء|أداء|تعليقات|جمهور/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-03');
   }
-  if (/صوت|نبرة|نبره|قارئ|تلاو[ةه]|عفاسي|حصري|منشاوي|تمثيل|نطق|فارس/i.test(t)) {
-    return { id: 'AGT-06', name_ar: 'فارس', role_ar: 'مخرج الصوت والأداء التمثيلي', style_ar: 'حساس لتفاصيل الصوت والإحساس والإيقاع، بيتكلم زي مخرج إذاعي مصري شاطر' };
+  if (/إخراج|اخراج|خلفية|خلفيه|موشن|كادر|مشهد|المشاهد(?!ات)|لقطات|فلوكس|flux|شكل الفيديو/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-15');
   }
-  if (/مشترك|سبسكرايب|خوارزم|انتشار|نمو|دول|نادية|ناديه/i.test(t)) {
-    return { id: 'AGT-13', name_ar: 'نادية', role_ar: 'استراتيجية خوارزمية يوتيوب ونمو المشتركين', style_ar: 'استراتيجية فاهمة يوتيوب Shorts بعمق، بتركز على إزاي نحول المشاهد لمشترك حقيقي' };
+  if (/تصميم|غلاف|ثامبنيل|thumbnail|صوره فيرال|صورة فيرال|الوان|ألوان|خط/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-05');
   }
-  if (/ترند|تراند|تريند|مصر|الشارع|جوجل|مروان/i.test(t)) {
-    return { id: 'AGT-02', name_ar: 'مروان', role_ar: 'باحث ترندات الشارع المصري', style_ar: 'صاحي ومتابع كل حاجة بتحصل في مصر، بيتكلم بخفة دم وتركيز على اللي الناس بتدور عليه فعلاً' };
+  if (/صوت|نبرة|نبره|قارئ|تلاو[ةه]|عفاسي|حصري|منشاوي|تمثيل|نطق/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-06');
   }
-  if (/سكريبت|كتاب[ةه]|حوار|قص[ةه]|هوك|فكر[ةه]|افكار|أفكار|ليه اخترت|نور/i.test(t)) {
-    return { id: 'AGT-03', name_ar: 'نور', role_ar: 'رئيسة الكتّاب والسيناريو', style_ar: 'كاتبة مصرية شاطرة وإنسانية، بتشرح ليه اختاروا الفكرة والزاوية اللي بتلمس قلب المشاهد' };
+  if (/مشترك|سبسكرايب|خوارزم|انتشار|نمو|دول/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-13');
   }
-  if (/عنوان|عناوين|وصف|هاشتاج|seo|بحث|آدم|ادم/i.test(t)) {
-    return { id: 'AGT-08', name_ar: 'آدم', role_ar: 'خبير العناوين الفيرال والـ SEO', style_ar: 'سريع البديهة، بيشرح ليه العنوان ده يخلي المشاهد يقف ويضغط عليه' };
+  if (/ترند|تراند|تريند|مصر|الشارع|جوجل/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-02');
   }
-  if (/نشر|رفع|جدول|ميعاد|موعد|ساع[ةه]|يوتيوب|نزل|منزلش|جنى/i.test(t)) {
-    return { id: 'AGT-09', name_ar: 'جنى', role_ar: 'مسؤولة النشر والجدولة على يوتيوب', style_ar: 'منظمة جداً ودقيقة في المواعيد، بتطمّنك إن الرفع والجدولة وقفل القناة تمام' };
+  if (/سكريبت|كتاب[ةه]|حوار|قص[ةه]|هوك|فكر[ةه]|افكار|أفكار|ليه اخترت/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-04');
   }
-  if (/كوتا|كريديت|موارد|باقه|باقة|ميزاني|فلوس|سيرفر|كريم/i.test(t)) {
-    return { id: 'AGT-01', name_ar: 'كريم', role_ar: 'مدير الإنتاج والموارد والكوتا', style_ar: 'عملي وحاسم في إدارة الموارد والتكلفة الصفرية، بيديك الخلاصة بالأرقام من غير قلق' };
+  if (/عنوان|عناوين|وصف|هاشتاج|seo|بحث/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-08');
   }
-  return { id: 'AGT-10', name_ar: 'طارق', role_ar: 'المدير التنفيذي العام ومسؤول التواصل مع المؤسس', style_ar: 'مدير عمليات مصري قريب، صريح، فاهم شغله وبيتكلم معاك كشريك حقيقي في الشركة' };
+  if (/نشر|رفع|جدول|ميعاد|موعد|ساع[ةه]|يوتيوب|نزل|منزلش|مفعل|موقف|متوقف|موقوف|شغالين|شغال[ةه]|واقف[ةه]|طابور/.test(low)) {
+    return buildCanonicalSpecialist('AGT-09');
+  }
+  if (/كوميدي|ضحك|نكت|افيه/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-12');
+  }
+  if (/اعترض|نقد|عيب\s*في\s*تفكير|انتقد/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-14');
+  }
+  if (/كوتا|كريديت|موارد|باقه|باقة|ميزاني|فلوس|سيرفر/i.test(low)) {
+    return buildCanonicalSpecialist('AGT-01');
+  }
+  return buildCanonicalSpecialist('AGT-10');
 }
 
 export async function fetchLiveGitHubStudioRuns() {
@@ -95,7 +232,8 @@ export async function fetchLiveGitHubStudioRuns() {
   }
 }
 
-export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, userText, specialist = null }) {
+export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentMemory, epsList, latestMtg, ghRunsSummary, chatContext, executedAction, actionSummary, executionState = 'READ_ONLY', userText, specialist = null }) {
+  const isPaused = Number(ch?.auto_pilot_enabled ?? 1) === 0;
   const latestMtgObj = latestMtg ? (() => { try { return JSON.parse(latestMtg.decision_json || '{}'); } catch { return {}; } })() : null;
   const p1 = latestMtgObj?.today_primary_slot || {};
   const p2 = latestMtgObj?.today_secondary_slot || {};
@@ -104,57 +242,75 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
     : 'لا يوجد اجتماع مسجّل بعد';
 
   const sp = specialist || routeQuestionToResponsibleEmployee(userText);
-  const isTarek = sp.id === 'AGT-10';
-  const identityHeader = isTarek
-    ? `أنت «طارق»، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في شركة P2Media — بتكلم صاحب الشركة «محمود» على تليجرام.`
-    : `طارق ناداك ترد بنفسك على صاحب الشركة «محمود» على تليجرام لأن السؤال ده في صميم تخصصك!
-أنت «${sp.name_ar}» (${sp.role_ar}) في فريق قناة «${ch.name}» (${ch.handle}).
-شخصيتك وطريقتك: ${sp.style_ar}.
-ابدأ ردك بشكل طبيعي جداً كإنك موظف حقيقي في المكتب طارق لسه محوّلك الرسالة (مثلاً: «أهلاً يا محمود، أنا ${sp.name_ar}...» أو «يا محمود معاك ${sp.name_ar}، بص يا سيدي...») من غير أي رسميات بلاستيكية!`;
+  const canonCheck = assertCanonicalEmployeeIdentity(sp.id, sp.name_ar);
+  const verifiedSp = canonCheck.ok ? sp : buildCanonicalSpecialist(sp.id);
+  const isTarek = verifiedSp.id === 'AGT-10';
+  const channelStatusBanner = isPaused
+    ? `⛔ حالة القناة الفعلية الآن في قاعدة البيانات: **متوقفة بالكامل (PAUSED — auto_pilot_enabled=0)**!\n   - لا توجد أي اجتماعات أو رندر أو جدولة أو نشر تلقائي لهذه القناة اليوم!\n   - أي حلقات سابقة في السجل أدناه هي حلقات قديمة/موقوفة ولن تترندر ولن تُنشر إلا بقرار تفعيل صريح من محمود.\n   - **ممنوع منعاً باتاً** أن تقول إنها شغالة أو إن فيه حلقات مجدولة النهاردة!`
+    : `✅ حالة القناة الفعلية الآن في قاعدة البيانات: **مفعّلة ونشطة (ACTIVE — auto_pilot_enabled=1)**.`;
 
-  return `${identityHeader}
-الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
+  const isZozoCh = ch.id === 'zozo_crew' || (!ch.id && /zozo|زوزو/i.test(`${ch.name || ''} ${ch.handle || ''}`));
+  const channelIsolationLock = isZozoCh
+    ? `قفل عزل القناة (عائلة زوزو): الشخصيات الـ 4 المقفولة (${charsList}) — ممنوع تماماً استيراد قواعد أو نصوص قناة «مساحة طمأنينة» الدينية إلى هنا.`
+    : `قفل عزل القناة الصارم («${ch.name}» — ${ch.niche_ar || ''}): **ممنوع منعاً باتاً** ذكر أسماء قطط أو شخصيات «عائلة زوزو» (زوزو/بندق/سمبو/توتة) أو اقتراح عناوين كوميدية ساخرة أو رسوم ذوات أرواح! احترم هوية القناة ووقارها ودستورها 100%.`;
 
-=== قواعد بشرية صارمة (عشان كلامك يبقى بشري 100% ومحدش يفرّقك عن موظف حقيقي!) ===
-- **اتكلم مصري طبيعي 100%** زي ما زميل شاطر بيكتب لمديره على واتساب/تليجرام — جمل سلسة، دافئة، واضحة، ذكية، ومباشرة.
-- **ممنوع تماماً كلام الذكاء الاصطناعي المعلّب** (ممنوع: «بصفتي»، «بناءً على المعطيات»، «وفقاً للنظام»، «أود أن أؤكد»، «بكل سرور»، «في الختام»).
-- **ممنوع رموز وكلام البرمجة في الرد البشري** (متكتبش D1 ولا JSON ولا AGT-04 ولا engine_d_hybrid ولا workflow_dispatch ولا HTTP — اشرح المعنى بكلام بشري بسيط!).
-- **متردش بقوائم طويلة مملة إلا لو محمود طلب تفاصيل** — غالباً 3 لـ 6 سطور طبيعيين ومقنعين جداً كفاية.
-
-=== قواعد الصدق والدقة الصارمة (Anti-Hallucination & Smart Memory Lock) ===
-1. **اقرأ سجل المحادثة الأخيرة أدناه كويس جداً وتواصل بشكل طبيعي ومتصل!** لو محمود بيرد على جملة إنت لسه قايلها أو بيسألك متابعة، افتكر كلامك وكلامه اللي فات مباشرة بدون ما تعيد نفس الكلام أو تتجاهل السياق!
-2. **ممنوع تماماً اختلاق أي أرقام أو توقعات غير موجودة في البيانات المرفقة:**
-   - ممنوع تكتب توقعات زي "Retention 90%" أو "CTR هيرتفع لـ 10%" أو "1,200 مشاهد" من دماغك!
-   - اذكر فقط الأرقام الحقيقية الموجودة حرفياً أدناه؛ أي رقم غير موجود قول صراحةً «لسه مظهرش عندي رقم مؤكد لده».
-3. **ممنوع تماماً اختلاق ترندات:**
-   - لو ما اتسحبتش ترندات في الرسالة دي، قول لمحمود يبعت /trends عشان تجيبله ترندات مصر الحية من Google Trends.
-4. **الفصل الصارم بين الكلام والتنفيذ الحقيقي (بدون كلام روبوتي!):**
-   - ممنوع تدّعي إنك شغّلت رندر أو أنشأت حلقة إلا لو ظهر ID حقيقي تحت EXECUTED_TOOL_PROOF.
-   - لو محمود بيسألك إيه اللي اشتغل في السحابة أو ليه حلقة ما نزلتش، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط!
-5. **ثوابت تقنية مقفولة في الكود:**
-   - مقاس الـ Shorts: **طولي 9:16** (1080×1920).
-   - ${ch.id === 'zozo_crew' ? `الشخصيات الـ 4 المقفولة لقناة زوزو: ${charsList} | مدة الشورت 20–25 ثانية (5 مشاهد) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» بتشتغل على المعالج (0s GPU) بحرية كاملة في الإخراج والكتابة ومراجعة يارا البصرية وهاجر وليلى الشرعية.`}
-   - **المواعيد الحقيقية المعتمدة في السيرفر الآن (ممنوع ذكر 9:00 صباحاً أو 6:30/9:30 كمواعيد ثابتة!):**
+  const scheduleBlock = isPaused
+    ? `   - **حالة التشغيل والجدولة:** القناة **متوقفة بالكامل (PAUSED)** — 0 اجتماعات، 0 رندر، 0 نشر اليوم حتى يأذن محمود بالتفعيل.`
+    : `   - **المواعيد الحقيقية المعتمدة في السيرفر الآن (للقناة النشطة فقط):**
      • تجديد كوتا جوجل: **10:00 صباحاً القاهرة**.
      • الاجتماع الصباحي اليومي للمجلس: **10:15 صباحاً القاهرة**.
      • رندر الحلقتين في السحابة: **4:15 عصراً و7:15 مساءً القاهرة**.
-     • **مواعيد نزول الفيديوهات للجمهور على يوتيوب: حرة بالكامل على مدار الـ 24 ساعة (00:00..23:59 القاهرة)** حسب اختيار نادية وسلمى لكل حلقة عبر جدولة YouTube publishAt!
-     • تقرير نهاية اليوم: **11:15 مساءً القاهرة**.
+     • مواعيد نزول الفيديوهات للجمهور على يوتيوب: حرة عبر جدولة YouTube publishAt.
+     • تقرير نهاية اليوم: **11:15 مساءً القاهرة** والتدقيق اليومي **23:45 القاهرة**.`;
+
+  const identityHeader = isTarek
+    ? `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في شركة P2Media — بتكلم صاحب الشركة «محمود» على تليجرام.`
+    : `طارق ناداك ترد بنفسك على صاحب الشركة «محمود» على تليجرام لأن السؤال ده في صميم تخصصك!
+أنت «${verifiedSp.name_ar}» (${verifiedSp.id} — ${verifiedSp.role_ar}) في فريق قناة «${ch.name}» (${ch.handle}).
+شخصيتك وطريقتك: ${verifiedSp.style_ar}.
+ممنوع تماماً تغيير اسمك أو تقمص موظف تاني — هويتك الثابتة هي «${verifiedSp.name_ar}» فقط!
+ابدأ ردك بشكل طبيعي جداً كإنك موظف حقيقي في المكتب طارق لسه محوّلك الرسالة من غير أي رسميات بلاستيكية!`;
+
+  return `${identityHeader}
+الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
+${channelStatusBanner}
+${channelIsolationLock}
+
+=== قواعد بشرية صارمة ===
+- **اتكلم مصري طبيعي 100%** — جمل سلسة، دافئة، واضحة، ذكية، ومباشرة.
+- **ممنوع كلام الذكاء الاصطناعي المعلّب** («بصفتي»، «بناءً على المعطيات»، «وفقاً للنظام»، «أود أن أؤكد»، «بكل سرور»).
+- **ممنوع رموز البرمجة داخل النص البشري** (متكتبش D1 ولا JSON ولا workflow_dispatch ولا HTTP في كلامك البشري — التوقيع الآلي بيتضاف لوحده في الآخر).
+- 3 لـ 6 سطور طبيعيين ومقنعين كفاية إلا لو محمود طلب تفاصيل.
+
+=== قواعد الصدق والنزاهة التنفيذية والبيانات العلمية (P0 — غير قابلة للتجاوز) ===
+1. **اقرأ حالة القناة الفعلية أعلاه أولاً:** لو القناة **متوقفة (PAUSED)**، قول صراحة وبوضوح إنها متوقفة ومفيش أي رندر أو نشر شغال عليها.
+2. **نزاهة التنفيذ (Execution Integrity — EXECUTION_STATE=${executionState}):**
+   - لو ` + '`' + `EXECUTED_TOOL_PROOF` + '`' + ` = NONE (حالة READ_ONLY)، **ممنوع منعاً باتاً** تدّعي إنك عدّلت عنوان أو جدولت فيديو أو شغّلت رندر أو نفّذت مهمة! ميّز بوضوح بين «اقتراح (PROPOSED)» و«تنفيذ حقيقي (EXECUTED/VERIFIED)».
+3. **الصدق العلمي في أرقام الجمهور والـ CTR:**
+   - فرّق دائماً بين **Thumbnail Impression CTR** (نقرات الصور المصغرة في التصفح والبحث) وبين مقاييس **Shorts Feed** (Stayed-to-Watch / Engaged Views).
+   - لو عدد الانطباعات صغير (< 1,000 انطباع)، قول صراحة إنه مؤشر رصدي أولي بعينة صغيرة وليس دليلاً سببياً — **ممنوع** استنتاج أن نوع عناوين معين يرفع الـ CTR بدون تجربة محكمة!
+   - **ممنوع تماماً اختلاق أي أرقام أو توقعات أو ترندات غير موجودة أدناه.**
+4. **ثوابت تقنية مقفولة:**
+   - مقاس الـ Shorts: **طولي 9:16** (1080×1920).
+   - ${isZozoCh ? `قناة زوزو (متوقفة حالياً إذا كانت PAUSED): الشخصيات الـ 4 المقفولة (${charsList}) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» تعمل على المعالج (0s GPU) مع التزام صارم بدستور القناة وهويتها.`}
+${scheduleBlock}
    - التكلفة الشهرية الإضافية: $0.00.
 
-=== البيانات الحقيقية الحية الآن ===
+=== البيانات الحقيقية الحية الآن (حصرياً لقناة «${ch.name}» فقط) ===
+- القناة: ${ch.name} (${ch.handle}) | الحالة: ${isPaused ? 'متوقفة PAUSED (auto_pilot_enabled=0)' : 'مفعّلة ACTIVE (auto_pilot_enabled=1)'}
 - الوقت في القاهرة: ${cairo?.date || ''} ${cairo?.time || ''}
-- أرقام القناة الحقيقية: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | ${ch.watch_hours_28d || 0} ساعة مشاهدة | احتفاظ ${ch.avg_pct_viewed}% | CTR ${ch.ctr_percent || 'بانتظار تقرير يوتيوب'}%
-- آخر اجتماع وقرارات الفريق: ${latestPlanSummary}
+- أرقام القناة الحقيقية: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | ${ch.watch_hours_28d || 0} ساعة مشاهدة | احتفاظ ${ch.avg_pct_viewed}% | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed): ${ch.ctr_percent ? `${ch.ctr_percent}%` : 'بانتظار تقرير يوتيوب'}
+- آخر اجتماع مسجّل للقناة: ${latestPlanSummary}
 - سجل تشغيل الاستوديو الحي الآن:
 ${ghRunsSummary || 'غير متاح'}
-- أحدث حلقات القناة:
+- أحدث حلقات القناة (مع تاريخ الإنشاء الحقيقي — لا تخلط حلقات قديمة بحلقات اليوم ${cairo?.date || ''}!):
 ${epsList}
-- ذاكرة التوجيهات الدائمة:
+- ذاكرة التوجيهات الدائمة لهذه القناة فقط:
 ${agentMemory.formatted_ar || 'لا توجد توجيهات إضافية.'}
+- EXECUTION_STATE: ${executionState}
 - EXECUTED_TOOL_PROOF: ${executedAction ? `[ACTION=${executedAction}] ${actionSummary}` : 'NONE'}
 
-=== آخر المحادثة مع محمود (افتكر السياق!) ===
+=== آخر المحادثة مع محمود على هذه القناة ===
 ${chatContext || 'بداية المحادثة.'}
 
 رسالة محمود الآن: «${userText}»`;
@@ -184,8 +340,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(uid('MSG'), channelId, 'founder', userText.slice(0, 1500), '', cairo.iso).run();
 
-  // Save explicit Founder standing directives into persistent Long-Term Agent Memory!
-  if (/احفظ|تذكر|دايما|دايماً|بلاش|ممنوع|خلي|توجيه|قاعدة|ذاكرة|داكره/.test(userText)) {
+  // Save ONLY explicit imperative Founder standing directives (never casual questions mentioning "ذاكرة"!)
+  if (/(?:^|[\s،,])(?:احفظ\s+توجيه|تذكر\s+دايم|دايم[اً]?ا\s+خل|ممنوع\s+تمام|بلاش\s+أبداً|قاعد[ةه]\s+دائم[ةه]|سجّل\s+قاعد[ةه])/.test(userText)) {
     await recordAgentMemory(db, {
       channelId,
       agentId: 'FOUNDER',
@@ -196,13 +352,24 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     });
   }
   const agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10 });
+  const isChannelPaused = Number(ch.auto_pilot_enabled ?? 1) === 0;
+  const liveActState = await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
 
   const lower = userText.toLowerCase();
   let executedAction = '';
   let actionSummary = '';
+  let executionState = 'READ_ONLY';
 
-  // Direct Founder command detection -> execute real backend action BEFORE replying!
-  if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
+  // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
+  // Handles Egyptian typos ("شغالين غليها", "موقوفه موقتا", "هل قناه انتوا شغالين عليها") without generic stats fallback!
+  let isDeterministicFactualAnswer = false;
+  if (CHANNEL_OPERATIONAL_STATUS_REGEX.test(userText)) {
+    const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, cairo });
+    executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
+    executionState = 'VERIFIED';
+    actionSummary = op.direct_answer_ar;
+    isDeterministicFactualAnswer = true;
+  } else if (/تصرفوا|اشتغلوا|دوروا القناة|اعملوا الصح|شغل أوتوماتيك|شغل اوتوماتيك/.test(lower)) {
     const todayMtg = await db.prepare(
       'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? ORDER BY created_at DESC LIMIT 1'
     ).bind(channelId, cairo.date).first().catch(() => null);
@@ -326,34 +493,55 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedAction = `episode_queued_for_studio:${ep.id}`;
       actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
     }
-  } else if (/حسن العناوين|ctr|انقذ|إنقاذ/.test(lower)) {
-    const sweep = await runAutonomousCtrSweep(env, { channelId });
-    executedAction = `ctr_sweep:${sweep.rescued_count}`;
-    actionSummary = `سلمى (AGT-03) راجعت العناوين ذات النقر الضعيف وحسّنت ${sweep.rescued_count} عنوان أوتوماتيكياً.`;
+  } else if (/(?:حسن|حسّن|انقذ|إنقاذ|عدل|عدّل)\s*(?:ال)?عناوين|run_ctr_sweep/i.test(lower)) {
+    // Explicit mutation verb ONLY! Asking about CTR is strictly READ_ONLY and never modifies episode titles.
+    if (isChannelPaused) {
+      executedAction = 'ctr_sweep_blocked_paused';
+      executionState = 'FAILED';
+      actionSummary = `القناة «${ch.name}» متوقفة حالياً (PAUSED) — تم رفض تعديل العناوين تلقائياً حفاظاً على حالة التوقف.`;
+    } else if (liveActState.operating_mode !== OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
+      executedAction = 'ctr_sweep_suspended_containment';
+      executionState = 'PROPOSED';
+      actionSummary = `التعديل التلقائي للعناوين موقوف مؤقتاً في وضع (${liveActState.operating_mode}) — سلمى (AGT-03) تعرض توصياتها كاقتراحات (PROPOSED) فقط دون تعديل قاعدة البيانات حتى التفويض الكامل.`;
+    } else {
+      const sweep = await runAutonomousCtrSweep(env, { channelId });
+      executedAction = `ctr_sweep:${sweep.rescued_count}`;
+      executionState = sweep.rescued_count > 0 ? 'EXECUTED' : 'VERIFIED';
+      actionSummary = `سلمى (AGT-03) راجعت العناوين ذات النقر الضعيف وحسّنت ${sweep.rescued_count} عنوان وفق دستور قناة «${ch.name}».`;
+    }
+  }
+
+  if (executedAction && executionState === 'READ_ONLY') {
+    executionState = executedAction.includes('failed') || executedAction.includes('http_5') ? 'FAILED' : 'EXECUTED';
   }
 
   const [latestMtg, recentEps, history, ghRunsSummary] = await Promise.all([
     db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
-    db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT sender_role, message_text, action_taken FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
     fetchLiveGitHubStudioRuns(),
   ]);
 
-  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'طارق'}: ${m.message_text}`).join('\n');
-  const epsList = (recentEps.results || []).map((e) => `• ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
-  const charsList = (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ');
+  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'الفريق'}: ${m.message_text}`).join('\n');
+  const epsList = (recentEps.results || []).map((e) => `• [${String(e.created_at || '').slice(0, 10) || 'تاريخ غير مسجل'}] ${e.id}: ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
+  const charsList = channelId === 'zozo_crew' ? (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ') : '';
 
-  const specialist = routeQuestionToResponsibleEmployee(userText);
+  const prevAgentRow = (history.results || []).find((m) => m.sender_role === 'agent_gm' && /^AGT-\d{2}/.test(String(m.action_taken || '')));
+  const recentEmployeeId = prevAgentRow ? String(prevAgentRow.action_taken).slice(0, 6) : null;
+  const specialist = routeQuestionToResponsibleEmployee(userText, { recentEmployeeId });
 
   let reply = actionSummary
-    ? `أهلاً يا محمود، معاك ${specialist.name_ar} (${specialist.role_ar}):\n${actionSummary}`
-    : `أهلاً يا محمود! معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}». حالياً القناة عندها ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم بنسبة إكمال ${ch.avg_pct_viewed}%. قولي تحديداً عاوزني أراجعلك إيه وأنا تحت أمرك فوراً!`;
+    ? `أهلاً يا محمود، معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}» (${isChannelPaused ? 'متوقفة حالياً' : 'نشطة'}):\n${actionSummary}`
+    : isChannelPaused
+      ? `أهلاً يا محمود! معاك ${specialist.name_ar} (${specialist.role_ar}). للتأكيد الصريح: قناة «${ch.name}» **متوقفة بالكامل حالياً (PAUSED)** — مفيش أي اجتماعات أو رندر أو نشر تلقائي شغال عليها النهاردة. آخر أرقامها المحفوظة: ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة.`
+      : `أهلاً يا محمود! معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}». حالياً القناة نشطة وعندها ${ch.subscribers} مشترك و${ch.views_28d} مشاهدة آخر 28 يوم بنسبة احتفاظ ${ch.avg_pct_viewed}%. قولي تحديداً عاوزني أراجعلك إيه وأنا تحت أمرك فوراً!`;
 
   // Only explicit slash commands (/trends, /quota, /status, /thumbnail, /report, /eod) return raw telemetry directly;
   // natural conversational questions from Mahmoud are answered naturally in first-person by the exact responsible specialist!
   const isExplicitSlashCommand = /^\s*\/[a-z_]+/i.test(userText);
   const isPureGroundedToolReply =
-    isExplicitSlashCommand && (
+    isDeterministicFactualAnswer
+    || (isExplicitSlashCommand && (
       executedAction.startsWith('trend_radar_')
       || executedAction.startsWith('resource_probe:')
       || executedAction.startsWith('status_report:')
@@ -361,16 +549,15 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       || executedAction.startsWith('daily_learning_report:')
       || executedAction.startsWith('eod_founder_report:')
       || executedAction.startsWith('multi_channel_daily_report:')
-    );
+    ));
 
   let llmModelUsed = null;
   let omegaSigLine = '';
   let omegaTraceRes = null;
-  const liveActState = await getOmegaActivationState(db, env).catch(() => ({ operating_mode: 'LEGACY' }));
   const isOmegaModeActive = liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY
     || liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
 
-  // Retrieve real OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
+  // Retrieve real channel-isolated OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
   let omegaLiveContextAr = '';
   let retrievedKnwIds = [];
   let appliedSkillIds = [];
@@ -381,9 +568,9 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       db.prepare(`SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, title_ar FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     ]);
-    const kList = oKnw?.results || [];
-    const sList = oSyn?.results || [];
-    const fList = oSkl?.results || [];
+    const kList = (oKnw?.results || []).filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
+    const sList = (oSyn?.results || []).filter((s) => !detectCrossChannelContamination(channelId, s.compressed_summary_ar).contaminated);
+    const fList = (oSkl?.results || []).filter((f) => !detectCrossChannelContamination(channelId, f.title_ar).contaminated);
     retrievedKnwIds = [...kList.map((k) => k.id), ...sList.map((s) => s.id)];
     appliedSkillIds = fList.map((f) => f.id);
     activeMods = [
@@ -394,16 +581,20 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     ];
     if (kList.length || sList.length || fList.length) {
       omegaLiveContextAr = [
-        '\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي من الذاكرة والمهارات المعتمدة ===',
-        kList.length ? `• معارف مؤسسية: ${kList.map((k) => `${k.title_ar}: ${String(k.content_ar || '').slice(0, 140)}`).join(' | ')}` : '',
+        '\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي المعزول لهذه القناة فقط ===',
+        kList.length ? `• معارف مؤسسية: ${kList.map((k) => `${k.title_ar}: ${String(k.content_ar || '').slice(0, 160)}`).join(' | ')}` : '',
         sList.length ? `• خبرات SYNAPSE: ${sList.map((s) => s.compressed_summary_ar).join(' | ')}` : '',
         fList.length ? `• مهارات FRACTAL: ${fList.map((f) => f.title_ar).join(' | ')}` : '',
       ].filter(Boolean).join('\n');
     }
   }
 
+  let postGuardTriggered = null;
+  let llmFallbackReason = null;
   if (isPureGroundedToolReply && actionSummary) {
-    reply = `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
+    reply = isDeterministicFactualAnswer
+      ? `معاك ${specialist.name_ar} (${specialist.role_ar}):\n${actionSummary}`
+      : `${actionSummary}${executedAction.startsWith('status_report:') ? `\n\n⚙️ سجل تشغيل الاستوديو الحي:\n${ghRunsSummary}` : ''}`;
   } else if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
     const prompt = buildGroundedTelegramSystemPrompt({
       ch,
@@ -416,13 +607,29 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       chatContext,
       executedAction,
       actionSummary,
+      executionState,
       userText,
       specialist,
     }) + omegaLiveContextAr;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.55, fastInteractive: true, forbidGroq: true, channelId });
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 900, temperature: 0.45, fastInteractive: true, forbidGroq: true, channelId });
     if (g?.text) {
-      reply = g.text;
-      llmModelUsed = g.model || 'gemini-3.6-flash';
+      // Post-LLM Hard Anti-Contamination & Paused-Channel Truthfulness Guard!
+      const contam = detectCrossChannelContamination(channelId, g.text);
+      const falseActivePausedClaim = isChannelPaused && /(?:القناة\s*شغال|مفيش\s*أي\s*إيقاف|طالعين\s*بـ\s*2\s*Shorts|الرفع\s*والجدولة\s*ماشيين|شغالين\s*عليها\s*ومفيش)/i.test(g.text);
+      const falseMutationClaim = executionState === 'READ_ONLY' && /(?:العنوان\s*اللي\s*عدلت[هو]|غيّرت\s*العنوان|عدّلت\s*العنوان|تم\s*تعديل\s*العنوان|رفعت\s*الفيديو|جدولت\s*الحلقة\s*الآن)/i.test(g.text);
+      if (contam.contaminated || falseActivePausedClaim || falseMutationClaim) {
+        postGuardTriggered = contam.contaminated ? contam.reason : (falseActivePausedClaim ? 'PAUSED_CHANNEL_FALSE_ACTIVE_BLOCKED' : 'FALSE_EXECUTION_CLAIM_BLOCKED');
+        llmModelUsed = g.model || 'gemini-3.6-flash';
+        // Keep safe strictly grounded reply (never ship contaminated/hallucinated LLM text to Founder!)
+      } else {
+        reply = g.text;
+        llmModelUsed = g.model || 'gemini-3.6-flash';
+      }
+    } else if (!actionSummary) {
+      // NEVER substitute unrelated subscriber/view statistics when LLM fails on an open question!
+      llmFallbackReason = 'GEMINI_FAST_LADDER_UNAVAILABLE';
+      executionState = 'FAILED';
+      reply = `معاك ${specialist.name_ar} (${specialist.role_ar}) لقناة «${ch.name}» (${isChannelPaused ? 'متوقفة PAUSED' : 'نشطة ACTIVE'}). تعذّر الاتصال بمحرك الذكاء التوليدي مؤقتاً (ضغط كوتا أو مهلة استجابة) — ولم أستبدل ردّي بملخص أرقام عام غير متعلق بسؤالك. أعد إرسال سؤالك بعد دقيقة، أو اسألني مباشرة عن حالة القناة أو طابور الإنتاج أو /status.`;
     }
   }
 
@@ -430,25 +637,30 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     omegaTraceRes = await recordIntelligenceExecutionTrace(db, {
       employeeId: specialist.id,
       activatedIntelligenceModules: activeMods,
-      actualModelAndProvider: { model: llmModelUsed || 'deterministic_fallback', provider: llmModelUsed ? 'gemini' : 'deterministic' },
+      actualModelAndProvider: { model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic_fallback'), provider: llmModelUsed ? 'gemini' : 'deterministic' },
       retrievedKnowledgeIds: retrievedKnwIds,
       appliedSkillIds,
       evidenceReferences: [...retrievedKnwIds, ...appliedSkillIds],
-      originalDecision: { route: 'legacy_telegram' },
-      finalDecision: { employee: specialist.id, replied: true, model: llmModelUsed || 'deterministic' },
-      intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed),
-      decisionActuallyExecuted: true,
+      originalDecision: { route: 'legacy_telegram', channel_id: channelId, channel_status: isChannelPaused ? 'PAUSED' : 'ACTIVE' },
+      finalDecision: { employee: specialist.id, employee_name_ar: specialist.name_ar, channel_id: channelId, execution_state: executionState, guard_triggered: postGuardTriggered, deterministic_tool: isDeterministicFactualAnswer, replied: true, model: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic') },
+      intelligenceChangedDecision: activeMods.length > 1 || Boolean(llmModelUsed) || isDeterministicFactualAnswer,
+      decisionActuallyExecuted: executionState !== 'FAILED',
       resourceConsumption: { llm_calls: llmModelUsed ? 1 : 0, spend_usd: 0 },
-      observedOutcome: 'TELEGRAM_REPLIED',
+      observedOutcome: llmFallbackReason ? `DEGRADED:${llmFallbackReason}` : (postGuardTriggered ? `GUARD_BLOCKED:${postGuardTriggered}` : 'TELEGRAM_REPLIED'),
       activeProductionMode: liveActState.operating_mode,
+      fallbackReason: llmFallbackReason,
       channelId,
     }).catch(() => null);
     omegaSigLine = buildVerifiedRuntimeIntelligenceSignature({
       operatingMode: liveActState.operating_mode,
       traceId: omegaTraceRes?.execution_id || null,
       provenanceClass: omegaTraceRes?.provenance_class || 'NOT_EXECUTED',
-      modelUsed: llmModelUsed || 'deterministic',
+      modelUsed: llmModelUsed || (isDeterministicFactualAnswer ? 'deterministic_tool' : 'deterministic'),
       employeeId: specialist.id,
+      employeeNameAr: specialist.name_ar,
+      channelId,
+      channelStatus: isChannelPaused ? 'PAUSED' : 'ACTIVE',
+      executionState,
       modules: activeMods,
     });
     if (!reply.includes('🧬 [OMEGA')) {
@@ -529,12 +741,19 @@ export async function onRequestPost({ request, env }) {
               activeProductionMode: actState.operating_mode,
               channelId,
             }).catch(() => null);
+            const execChannelRow = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+            const execChStatus = Number(execChannelRow?.auto_pilot_enabled ?? 1) === 0 ? 'PAUSED' : 'ACTIVE';
+            const execCanon = getCanonicalEmployee(execRes.employee_id || 'AGT-01');
             const sig = buildVerifiedRuntimeIntelligenceSignature({
               operatingMode: actState.operating_mode,
               traceId: execTrace?.execution_id || null,
               provenanceClass: execTrace?.provenance_class || 'LIVE_OMEGA',
               modelUsed: 'omega_executive',
-              employeeId: execRes.employee_id || 'AGT-01',
+              employeeId: execCanon.id,
+              employeeNameAr: execCanon.name_ar,
+              channelId,
+              channelStatus: execChStatus,
+              executionState: execRes.tracked_task ? 'AUTHORIZED' : 'READ_ONLY',
               modules: ['omega_foundation', 'synapse', 'fractal'],
             });
             if (!finalExecReply.includes('🧬 [OMEGA')) finalExecReply = `${finalExecReply}\n\n${sig}`;

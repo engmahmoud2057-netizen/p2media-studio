@@ -603,7 +603,7 @@ export async function onRequest({ request, env }) {
           method: 'POST',
           headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({ reportTypeId: 'channel_reach_basic_a1', name: 'P2Media Zozo Reach Impressions & CTR' }),
+          body: JSON.stringify({ reportTypeId: 'channel_reach_basic_a1', name: `P2Media ${probeCh} Reach Impressions & CTR` }),
         });
         const cj = await cr.json().catch(() => ({}));
         reachJob = cr.ok
