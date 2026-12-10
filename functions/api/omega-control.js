@@ -30,10 +30,12 @@ import {
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
+  auditAllOmegaFeatureFlags,
   authorizeAutonomousPublishExecution,
   computeDynamicPublishingScheduleAndFrequency,
   evaluateAndTriggerEventDrivenProduction,
   getOmegaActivationState,
+  ingestValidatedHistoricalEvidence,
   markCanaryValidated,
   rescheduleUnpublishedEpisodeAutonomously,
   setOmegaOperatingMode,
@@ -75,6 +77,14 @@ export async function onRequest({ request, env }) {
         channelId: channelId || 'tamanina_space',
       });
       return jsonResponse(200, prof);
+    }
+    if (view === 'flag_audit') {
+      const ctrl = await getOmegaControlState(env.DB);
+      return jsonResponse(200, {
+        ok: true,
+        kill_switch_active: Boolean(ctrl.kill_switch_active),
+        flags: auditAllOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active }),
+      });
     }
     const ctrl = await getOmegaControlState(env.DB);
     const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
@@ -230,10 +240,22 @@ export async function onRequest({ request, env }) {
       canaryEpisodeId: body.canary_episode_id,
       p0BlockersCleared: Boolean(body.p0_blockers_cleared),
       deployedCommitSha: String(body.deployed_commit_sha || ''),
+      earlyRolloutApproved: Boolean(body.early_rollout_approved),
+      earlyRolloutPolicyRef: String(body.early_rollout_policy_ref || ''),
+      earlyRolloutReasonAr: String(body.early_rollout_reason_ar || ''),
+      canaryValidationEvidenceId: String(body.canary_validation_evidence_id || ''),
       actor,
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
+  }
+
+  if (action === 'ingest_historical_evidence') {
+    const res = await ingestValidatedHistoricalEvidence(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      correlationId,
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'mark_canary_validated') {

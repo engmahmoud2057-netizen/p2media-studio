@@ -1,4 +1,4 @@
-// Auto-generated strictly-additive DDL bundle from migrations/0010..0022 (CREATE TABLE/INDEX IF NOT EXISTS + seed INSERT OR IGNORE only).
+// Auto-generated strictly-additive DDL bundle from migrations/0010..0023.
 export const OMEGA_ADDITIVE_MIGRATION_STATEMENTS = Object.freeze([
   {
     "migration": "0010_omega_phase1_foundation.sql",
@@ -467,5 +467,13 @@ export const OMEGA_ADDITIVE_MIGRATION_STATEMENTS = Object.freeze([
   {
     "migration": "0022_omega_dynamic_publishing.sql",
     "sql": "CREATE INDEX IF NOT EXISTS idx_omega_dyn_pub_channel_kind\n  ON omega_dynamic_publish_decisions (channel_id, decision_kind, created_at)"
+  },
+  {
+    "migration": "0023_omega_early_rollout_governance.sql",
+    "sql": "CREATE TABLE IF NOT EXISTS omega_early_rollout_policies (\n  id TEXT PRIMARY KEY,\n  policy_ref TEXT NOT NULL UNIQUE,\n  founder_approval_ref TEXT NOT NULL,\n  canary_channel_id TEXT NOT NULL,\n  canary_episode_id TEXT,\n  canary_validation_evidence_id TEXT NOT NULL,\n  real_elapsed_hours_at_activation REAL NOT NULL,\n  mandatory_post_activation_hours INTEGER NOT NULL DEFAULT 24,\n  post_activation_deadline_iso TEXT NOT NULL,\n  reason_ar TEXT NOT NULL,\n  p0_blockers_verified_cleared INTEGER NOT NULL DEFAULT 1,\n  status TEXT NOT NULL DEFAULT 'ACTIVE_OBSERVING_24H', \n  correlation_id TEXT NOT NULL,\n  created_at TEXT NOT NULL\n)"
+  },
+  {
+    "migration": "0023_omega_early_rollout_governance.sql",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_omega_early_rollout_status\n  ON omega_early_rollout_policies (status, created_at)"
   }
 ]);
