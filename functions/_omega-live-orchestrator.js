@@ -1368,3 +1368,588 @@ export async function recordLearningProofChain(db, {
     correlation_id: corr,
   };
 }
+
+// ============================================================================
+// AUTONOMOUS DYNAMIC PUBLISHING AUTHORITY (Strictly Gated Behind LIVE_ADAPTIVE)
+// Reuses existing OMEGA + SYNAPSE + FRACTAL registries & safety controls.
+// NEVER expands current LIVE_CANARY authorization; NEVER activates paused channels.
+// ============================================================================
+
+export const DYNAMIC_PUBLISHING_CONSTANTS = Object.freeze({
+  REQUIRED_OPERATING_MODE: 'LIVE_ADAPTIVE',
+  EXPANDS_LIVE_CANARY: false,
+  SCHEDULED_MEETINGS_RESTRICT_OPPORTUNITIES: false,
+  ADDITIONAL_SPEND_USD_MAX: 0,
+  DEFAULT_DAILY_PUBLISH_LIMIT: 2,
+  MIN_DAILY_FREQUENCY: 1,
+  MAX_DAILY_FREQUENCY: 4,
+  MIN_YPP_SCORE: 80,
+  DUPLICATE_SIMILARITY_THRESHOLD: 0.78,
+  MIN_ANALYTICS_SAMPLE_FOR_ADJUSTMENT: 3,
+});
+
+const UNPUBLISHED_RESCHEDULABLE_STATUSES = new Set([
+  'ypp_approved_ready_to_render',
+  'remediated_ready_to_rerender',
+  'scheduled',
+  'paused_quota_resume_pending',
+  'draft',
+]);
+
+async function ensureDynamicPublishingTables(db) {
+  if (!db) return;
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_channel_publish_policies (
+      channel_id TEXT PRIMARY KEY,
+      daily_publish_limit INTEGER NOT NULL DEFAULT 2,
+      min_daily_frequency INTEGER NOT NULL DEFAULT 1,
+      max_daily_frequency INTEGER NOT NULL DEFAULT 4,
+      current_dynamic_frequency INTEGER NOT NULL DEFAULT 2,
+      allow_event_driven_production INTEGER NOT NULL DEFAULT 1,
+      allow_autonomous_reschedule INTEGER NOT NULL DEFAULT 1,
+      allow_autonomous_publish_without_per_video_approval INTEGER NOT NULL DEFAULT 1,
+      require_ypp_min_score INTEGER NOT NULL DEFAULT 80,
+      require_copyright_clearance INTEGER NOT NULL DEFAULT 1,
+      require_channel_identity_match INTEGER NOT NULL DEFAULT 1,
+      additional_spend_usd_max REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    )`
+  ).run().catch(() => {});
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_dynamic_publish_decisions (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      episode_id TEXT,
+      decision_kind TEXT NOT NULL,
+      operating_mode TEXT NOT NULL,
+      initiated_by_agent_id TEXT NOT NULL,
+      participating_agents_json TEXT NOT NULL DEFAULT '[]',
+      outside_scheduled_meeting INTEGER NOT NULL DEFAULT 0,
+      idempotency_key TEXT UNIQUE,
+      trigger_evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+      analytics_basis_json TEXT NOT NULL DEFAULT '{}',
+      previous_value_json TEXT NOT NULL DEFAULT '{}',
+      new_value_json TEXT NOT NULL DEFAULT '{}',
+      guard_checks_json TEXT NOT NULL DEFAULT '{}',
+      verdict TEXT NOT NULL,
+      block_code TEXT,
+      explanation_ar TEXT NOT NULL,
+      execution_trace_id TEXT,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  ).run().catch(() => {});
+}
+
+async function getChannelPublishPolicy(db, channelId) {
+  await ensureDynamicPublishingTables(db);
+  const row = await db.prepare(`SELECT * FROM omega_channel_publish_policies WHERE channel_id = ?`).bind(channelId).first().catch(() => null);
+  if (row) return row;
+  return {
+    channel_id: channelId,
+    daily_publish_limit: DYNAMIC_PUBLISHING_CONSTANTS.DEFAULT_DAILY_PUBLISH_LIMIT,
+    min_daily_frequency: DYNAMIC_PUBLISHING_CONSTANTS.MIN_DAILY_FREQUENCY,
+    max_daily_frequency: DYNAMIC_PUBLISHING_CONSTANTS.MAX_DAILY_FREQUENCY,
+    current_dynamic_frequency: DYNAMIC_PUBLISHING_CONSTANTS.DEFAULT_DAILY_PUBLISH_LIMIT,
+    allow_event_driven_production: 1,
+    allow_autonomous_reschedule: 1,
+    allow_autonomous_publish_without_per_video_approval: 1,
+    require_ypp_min_score: DYNAMIC_PUBLISHING_CONSTANTS.MIN_YPP_SCORE,
+    require_copyright_clearance: 1,
+    require_channel_identity_match: 1,
+    additional_spend_usd_max: 0,
+  };
+}
+
+async function persistDynamicDecision(db, rec) {
+  await ensureDynamicPublishingTables(db);
+  await db.prepare(
+    `INSERT INTO omega_dynamic_publish_decisions
+      (id, channel_id, episode_id, decision_kind, operating_mode, initiated_by_agent_id,
+       participating_agents_json, outside_scheduled_meeting, idempotency_key,
+       trigger_evidence_ids_json, analytics_basis_json, previous_value_json, new_value_json,
+       guard_checks_json, verdict, block_code, explanation_ar, execution_trace_id,
+       correlation_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    rec.id, rec.channel_id, rec.episode_id || null, rec.decision_kind, rec.operating_mode,
+    rec.initiated_by_agent_id, JSON.stringify(rec.participating_agents || []),
+    rec.outside_scheduled_meeting ? 1 : 0, rec.idempotency_key || null,
+    JSON.stringify(rec.trigger_evidence_ids || []),
+    JSON.stringify(rec.analytics_basis || {}),
+    JSON.stringify(rec.previous_value || {}),
+    JSON.stringify(rec.new_value || {}),
+    JSON.stringify(rec.guard_checks || {}),
+    rec.verdict, rec.block_code || null, rec.explanation_ar,
+    rec.execution_trace_id || null, rec.correlation_id, nowIso()
+  ).run().catch(() => {});
+}
+
+/**
+ * Strict Gate: Autonomous Dynamic Publishing Authority requires:
+ *   1. Kill Switch OFF & Automatic Protection inactive
+ *   2. Explicit LIVE_ADAPTIVE operating mode (NEVER expands LIVE_CANARY!)
+ *   3. Validated Canary + mandatory >=24h observation gate passed
+ *   4. Existing active authorized channel (NEVER activates paused channels!)
+ */
+export async function assertDynamicPublishingAuthorized(db, env, { channelId } = {}) {
+  const state = await getOmegaActivationState(db, env);
+  if (state.kill_switch_active || state.auto_protection_active) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'EMERGENCY_STOP_OR_AUTO_PROTECTION_ACTIVE',
+      explanation_ar: 'تم إيقاف النشر الديناميكي التلقائي لأن زر الإيقاف الطارئ أو الحماية التلقائية مفعّل.',
+    };
+  }
+  if (state.operating_mode !== OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'LIVE_ADAPTIVE_AUTHORIZATION_REQUIRED',
+      explanation_ar: `النشر الديناميكي المستقل محظور في وضع (${state.operating_mode}) — يتطلب اكتمال التحقق من LIVE_CANARY ونافذة 24 ساعة والموافقة الصريحة على LIVE_ADAPTIVE (ممنوع توسيع LIVE_CANARY الحالي).`,
+    };
+  }
+  if (!state.canary_validated || !state.observation_gate_passed) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'CANARY_24H_OBSERVATION_GATE_NOT_COMPLETE',
+      explanation_ar: 'لم يكتمل التحقق المستقل من Canary أو نافذة المراقبة الإلزامية (24 ساعة) بعد.',
+    };
+  }
+  const chRow = await db.prepare(
+    `SELECT id, name, auto_pilot_enabled, youtube_channel_id FROM creator_channels WHERE id = ?`
+  ).bind(String(channelId || '')).first().catch(() => null);
+  if (!chRow) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'CHANNEL_NOT_FOUND',
+      explanation_ar: `القناة (${channelId}) غير مسجلة في سجل القنوات المعتمدة.`,
+    };
+  }
+  if (Number(chRow.auto_pilot_enabled) === 0) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'PAUSED_CHANNEL_FORBIDDEN',
+      explanation_ar: `القناة «${chRow.name}» متوقفة (auto_pilot_enabled=0) — ممنوع تفعيل أو النشر على القنوات المتوقفة بدون إذن.`,
+    };
+  }
+  if (!String(chRow.youtube_channel_id || '').trim()) {
+    return {
+      authorized: false,
+      operating_mode: state.operating_mode,
+      code: 'EXISTING_CHANNEL_AUTHORIZATION_MISSING',
+      explanation_ar: `القناة «${chRow.name}» لا تمتلك هوية يوتيوب مصرح بها حالياً.`,
+    };
+  }
+  const policy = await getChannelPublishPolicy(db, chRow.id);
+  return {
+    authorized: true,
+    operating_mode: state.operating_mode,
+    channel: chRow,
+    policy,
+    activation_state: state,
+  };
+}
+
+/**
+ * 1. Event-Driven Opportunity Production Outside Scheduled Meetings (Karim AGT-01 + relevant employees)
+ */
+export async function evaluateAndTriggerEventDrivenProduction(db, env, {
+  channelId,
+  initiatedByAgentId = 'AGT-01',
+  participatingAgents = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
+  opportunityTitleAr = '',
+  opportunitySummaryAr = '',
+  evidenceIds = [],
+  recentTitles = [],
+  todayProducedCount = 0,
+  spareResourceBudgetUnits = 0,
+  estimatedCostUsd = 0,
+  idempotencyKey = '',
+  correlationId = '',
+} = {}) {
+  const corr = correlationId || createCorrelationId('OMG-EVD-PROD');
+  const decId = uid('OMG-DPUB');
+  const auth = await assertDynamicPublishingAuthorized(db, env, { channelId });
+  if (!auth.authorized) {
+    await persistDynamicDecision(db, {
+      id: decId, channel_id: channelId, decision_kind: 'EVENT_DRIVEN_PRODUCTION',
+      operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+      participating_agents: participatingAgents, outside_scheduled_meeting: true,
+      idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
+      verdict: 'BLOCKED_MODE_GATE', block_code: auth.code, explanation_ar: auth.explanation_ar,
+      correlation_id: corr,
+    });
+    return { ok: false, blocked: true, decision_id: decId, code: auth.code, explanation_ar: auth.explanation_ar };
+  }
+
+  // Idempotency check
+  if (idempotencyKey) {
+    const dup = await db.prepare(`SELECT id, verdict, episode_id FROM omega_dynamic_publish_decisions WHERE idempotency_key = ?`).bind(idempotencyKey).first().catch(() => null);
+    if (dup) {
+      return { ok: true, idempotent_replay: true, decision_id: dup.id, verdict: dup.verdict };
+    }
+  }
+
+  const guards = {
+    evidence_present: Array.isArray(evidenceIds) && evidenceIds.length > 0,
+    zero_additional_spend: Number(estimatedCostUsd || 0) <= Number(auth.policy.additional_spend_usd_max || 0),
+    resource_budget_available: Number(spareResourceBudgetUnits || 0) >= 1,
+    within_daily_publish_limit: Number(todayProducedCount) < Number(auth.policy.current_dynamic_frequency || auth.policy.daily_publish_limit),
+    duplicate_content_free: true,
+  };
+
+  // Duplicate-content prevention (exact or semantic char_ngram >= 0.78)
+  const candVec = buildCharNgramVector(opportunityTitleAr);
+  for (const prev of (recentTitles || [])) {
+    if (String(prev || '').trim() === String(opportunityTitleAr || '').trim() || cosineVec(candVec, buildCharNgramVector(prev)) >= DYNAMIC_PUBLISHING_CONSTANTS.DUPLICATE_SIMILARITY_THRESHOLD) {
+      guards.duplicate_content_free = false;
+      break;
+    }
+  }
+
+  let blockCode = null;
+  if (!guards.evidence_present) blockCode = 'OPPORTUNITY_EVIDENCE_REQUIRED';
+  else if (!guards.zero_additional_spend) blockCode = 'ZERO_ADDITIONAL_SPENDING_VIOLATION';
+  else if (!guards.resource_budget_available) blockCode = 'INSUFFICIENT_RESOURCE_BUDGET_BLOCKED';
+  else if (!guards.within_daily_publish_limit) blockCode = 'CHANNEL_DAILY_PUBLISH_LIMIT_REACHED';
+  else if (!guards.duplicate_content_free) blockCode = 'DUPLICATE_CONTENT_PREVENTED';
+
+  if (blockCode) {
+    const exp = `تم منع الإنتاج المبني على الحدث لقناة «${channelId}» بسبب (${blockCode}) حمايةً للضوابط والموارد.`;
+    await persistDynamicDecision(db, {
+      id: decId, channel_id: channelId, decision_kind: 'EVENT_DRIVEN_PRODUCTION',
+      operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+      participating_agents: participatingAgents, outside_scheduled_meeting: true,
+      idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
+      new_value: { opportunity_title_ar: opportunityTitleAr },
+      guard_checks: guards, verdict: 'BLOCKED_SAFETY', block_code: blockCode,
+      explanation_ar: exp, correlation_id: corr,
+    });
+    return { ok: false, blocked: true, decision_id: decId, code: blockCode, guard_checks: guards, explanation_ar: exp };
+  }
+
+  const trace = await recordIntelligenceExecutionTrace(db, {
+    employeeId: initiatedByAgentId,
+    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
+    actualModelAndProvider: { model: 'event_driven_orchestrator', provider: 'deterministic' },
+    evidenceReferences: evidenceIds,
+    originalDecision: { trigger: 'rigid_schedule_wait' },
+    finalDecision: { trigger: 'event_driven_production', opportunity_title_ar: opportunityTitleAr },
+    intelligenceChangedDecision: true,
+    decisionActuallyExecuted: true,
+    resourceConsumption: { llm_calls: 0, spend_usd: 0 },
+    observedOutcome: 'PRODUCTION_INITIATED',
+    activeProductionMode: auth.operating_mode,
+    channelId,
+    correlationId: corr,
+  }).catch(() => null);
+
+  const exp = `بادر ${initiatedByAgentId} والفريق (${participatingAgents.join(', ')}) بإنتاج محتوى فوري خارج موعد الاجتماع المجدول لفرصة زمنية موثّقة (${evidenceIds.join(', ')}): «${opportunityTitleAr}» — اجتاز كل ضوابط الميزانية ($0) والحد اليومي وعدم التكرار.`;
+  await persistDynamicDecision(db, {
+    id: decId, channel_id: channelId, decision_kind: 'EVENT_DRIVEN_PRODUCTION',
+    operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+    participating_agents: participatingAgents, outside_scheduled_meeting: true,
+    idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
+    new_value: { opportunity_title_ar: opportunityTitleAr, opportunity_summary_ar: opportunitySummaryAr },
+    guard_checks: guards, verdict: 'APPROVED_EXECUTED', explanation_ar: exp,
+    execution_trace_id: trace?.execution_id || null, correlation_id: corr,
+  });
+
+  await publishOmegaEvent(db, {
+    eventType: 'OMEGA_EVENT_DRIVEN_PRODUCTION_INITIATED',
+    channelId, producer: initiatedByAgentId, correlationId: corr,
+    idempotencyKey: idempotencyKey || `evd_prod:${decId}`,
+    payload: { decision_id: decId, opportunity_title_ar: opportunityTitleAr, evidence_ids: evidenceIds },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    decision_id: decId,
+    verdict: 'APPROVED_EXECUTED',
+    outside_scheduled_meeting: true,
+    scheduled_meetings_blocking: false,
+    execution_trace_id: trace?.execution_id || null,
+    guard_checks: guards,
+    explanation_ar: exp,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * 2. Analytics-Driven Optimal Publishing Time & Dynamic Frequency Adjustment
+ */
+export async function computeDynamicPublishingScheduleAndFrequency(db, env, {
+  channelId,
+  verifiedPerformanceSamples = [], // [{ publish_hour_cairo, avg_pct_viewed, ctr_percent, views, evidence_id }]
+  spareResourceBudgetUnits = 0,
+  initiatedByAgentId = 'AGT-03',
+  correlationId = '',
+} = {}) {
+  const corr = correlationId || createCorrelationId('OMG-DYN-FREQ');
+  const decId = uid('OMG-DPUB');
+  const auth = await assertDynamicPublishingAuthorized(db, env, { channelId });
+  if (!auth.authorized) {
+    return { ok: false, blocked: true, decision_id: decId, code: auth.code, explanation_ar: auth.explanation_ar };
+  }
+
+  const samples = Array.isArray(verifiedPerformanceSamples)
+    ? verifiedPerformanceSamples.filter((s) => s && s.avg_pct_viewed != null && s.ctr_percent != null)
+    : [];
+  const prevFreq = Number(auth.policy.current_dynamic_frequency || auth.policy.daily_publish_limit);
+
+  if (samples.length < DYNAMIC_PUBLISHING_CONSTANTS.MIN_ANALYTICS_SAMPLE_FOR_ADJUSTMENT) {
+    const exp = `العينة الإحصائية المتاحة (${samples.length}) أقل من الحد الأدنى (${DYNAMIC_PUBLISHING_CONSTANTS.MIN_ANALYTICS_SAMPLE_FOR_ADJUSTMENT}) — الإبقاء على التردد الحالي (${prevFreq}/يوم) بدون تخمين.`;
+    await persistDynamicDecision(db, {
+      id: decId, channel_id: channelId, decision_kind: 'FREQUENCY_ADJUSTMENT',
+      operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+      analytics_basis: { sample_size: samples.length },
+      previous_value: { daily_frequency: prevFreq }, new_value: { daily_frequency: prevFreq },
+      verdict: 'DEFERRED_INSUFFICIENT_DATA', block_code: 'INSUFFICIENT_ANALYTICS_KEEP_BASELINE',
+      explanation_ar: exp, correlation_id: corr,
+    });
+    return { ok: true, adjusted: false, verdict: 'DEFERRED_INSUFFICIENT_DATA', recommended_frequency: prevFreq, optimal_hours_cairo: [], explanation_ar: exp };
+  }
+
+  // Rank actual 24h Cairo hours by verified weighted performance (AVP + CTR*10)
+  const hourBuckets = new Map();
+  for (const s of samples) {
+    const hr = String(s.publish_hour_cairo || '18:30');
+    const sc = Number(s.avg_pct_viewed) + (Number(s.ctr_percent) * 10);
+    const prev = hourBuckets.get(hr) || { sum: 0, cnt: 0 };
+    hourBuckets.set(hr, { sum: prev.sum + sc, cnt: prev.cnt + 1 });
+  }
+  const rankedHours = [...hourBuckets.entries()]
+    .map(([hour, v]) => ({ hour_cairo: hour, avg_score: Math.round((v.sum / v.cnt) * 100) / 100, sample_size: v.cnt }))
+    .sort((a, b) => b.avg_score - a.avg_score);
+
+  const meanAvp = samples.reduce((a, s) => a + Number(s.avg_pct_viewed), 0) / samples.length;
+  const meanCtr = samples.reduce((a, s) => a + Number(s.ctr_percent), 0) / samples.length;
+  const minF = Number(auth.policy.min_daily_frequency || 1);
+  const maxF = Number(auth.policy.max_daily_frequency || 4);
+
+  let nextFreq = prevFreq;
+  if (meanAvp >= 65 && meanCtr >= 3.0 && Number(spareResourceBudgetUnits) >= 2 && prevFreq < maxF) {
+    nextFreq = Math.min(maxF, prevFreq + 1);
+  } else if ((meanAvp < 40 || meanCtr < 1.0) && prevFreq > minF) {
+    nextFreq = Math.max(minF, prevFreq - 1);
+  }
+
+  await db.prepare(
+    `INSERT INTO omega_channel_publish_policies (channel_id, current_dynamic_frequency, daily_publish_limit, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(channel_id) DO UPDATE SET current_dynamic_frequency = excluded.current_dynamic_frequency, daily_publish_limit = excluded.daily_publish_limit, updated_at = excluded.updated_at`
+  ).bind(channelId, nextFreq, nextFreq, nowIso()).run().catch(() => {});
+
+  const exp = `تحديث جدول وتردد النشر لقناة «${channelId}» بناءً على ${samples.length} عينات أداء رسمية (متوسط احتفاظ ${Math.round(meanAvp * 10) / 10}% | CTR ${Math.round(meanCtr * 100) / 100}%): التردد ${prevFreq} ← ${nextFreq}/يوم، أفضل أوقات النشر: ${rankedHours.slice(0, 2).map((h) => h.hour_cairo).join(' و ')}.`;
+  await persistDynamicDecision(db, {
+    id: decId, channel_id: channelId, decision_kind: 'FREQUENCY_ADJUSTMENT',
+    operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+    participating_agents: ['AGT-01', 'AGT-03', 'AGT-13'],
+    trigger_evidence_ids: samples.map((s) => s.evidence_id).filter(Boolean),
+    analytics_basis: { sample_size: samples.length, mean_avp: Math.round(meanAvp * 100) / 100, mean_ctr: Math.round(meanCtr * 100) / 100 },
+    previous_value: { daily_frequency: prevFreq },
+    new_value: { daily_frequency: nextFreq, optimal_hours_cairo: rankedHours.slice(0, 3) },
+    verdict: 'APPROVED_EXECUTED', explanation_ar: exp, correlation_id: corr,
+  });
+
+  return {
+    ok: true,
+    decision_id: decId,
+    adjusted: nextFreq !== prevFreq,
+    previous_frequency: prevFreq,
+    recommended_frequency: nextFreq,
+    optimal_hours_cairo: rankedHours.slice(0, 3),
+    explanation_ar: exp,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * 3. Justified Autonomous Rescheduling of Unpublished Content
+ */
+export async function rescheduleUnpublishedEpisodeAutonomously(db, env, {
+  channelId,
+  episodeId,
+  newPublishTimeCairo = '',
+  justificationAr = '',
+  evidenceIds = [],
+  initiatedByAgentId = 'AGT-13',
+  correlationId = '',
+} = {}) {
+  const corr = correlationId || createCorrelationId('OMG-RESCH');
+  const decId = uid('OMG-DPUB');
+  const auth = await assertDynamicPublishingAuthorized(db, env, { channelId });
+  if (!auth.authorized) {
+    return { ok: false, blocked: true, decision_id: decId, code: auth.code, explanation_ar: auth.explanation_ar };
+  }
+  if (!String(justificationAr || '').trim() || !Array.isArray(evidenceIds) || evidenceIds.length === 0 || !/^\d{2}:\d{2}$/.test(String(newPublishTimeCairo))) {
+    return { ok: false, blocked: true, code: 'JUSTIFICATION_EVIDENCE_AND_VALID_HHMM_REQUIRED' };
+  }
+
+  const ep = await db.prepare(`SELECT id, channel_id, publish_status, script_json FROM creator_episodes WHERE id = ?`).bind(String(episodeId || '')).first().catch(() => null);
+  if (!ep || ep.channel_id !== channelId) {
+    return { ok: false, blocked: true, code: 'EPISODE_NOT_FOUND_FOR_CHANNEL' };
+  }
+  if (!UNPUBLISHED_RESCHEDULABLE_STATUSES.has(String(ep.publish_status || ''))) {
+    return { ok: false, blocked: true, code: 'ALREADY_PUBLISHED_CANNOT_RESCHEDULE', current_status: ep.publish_status };
+  }
+
+  const script = safeJsonParse(ep.script_json, {});
+  const oldTime = script.recommended_publish_time_cairo || 'unset';
+  script.recommended_publish_time_cairo = newPublishTimeCairo;
+  script.dynamic_reschedule_note_ar = justificationAr;
+
+  await db.prepare(`UPDATE creator_episodes SET script_json = ?, updated_at = ? WHERE id = ?`)
+    .bind(JSON.stringify(script), nowIso(), ep.id).run();
+
+  const exp = `إعادة جدولة الحلقة غير المنشورة (${ep.id}) من ${oldTime} إلى ${newPublishTimeCairo} القاهرة بواسطة ${initiatedByAgentId} بناءً على دليل (${evidenceIds.join(', ')}): ${justificationAr}`;
+  await persistDynamicDecision(db, {
+    id: decId, channel_id: channelId, episode_id: ep.id, decision_kind: 'RESCHEDULE_UNPUBLISHED',
+    operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+    participating_agents: ['AGT-01', 'AGT-13'], trigger_evidence_ids: evidenceIds,
+    previous_value: { recommended_publish_time_cairo: oldTime },
+    new_value: { recommended_publish_time_cairo: newPublishTimeCairo },
+    verdict: 'APPROVED_EXECUTED', explanation_ar: exp, correlation_id: corr,
+  });
+
+  return {
+    ok: true,
+    decision_id: decId,
+    episode_id: ep.id,
+    previous_publish_time_cairo: oldTime,
+    new_publish_time_cairo: newPublishTimeCairo,
+    explanation_ar: exp,
+    correlation_id: corr,
+  };
+}
+
+/**
+ * 4. Policy-Bounded Autonomous Publishing Without Per-Video Founder Approval
+ *    Enforces ALL 9 mandatory safety, quality, copyright, budget, dedup, identity & idempotency guards!
+ */
+export async function authorizeAutonomousPublishExecution(db, env, {
+  channelId,
+  episodeId,
+  expectedYouTubeChannelId = '',
+  targetYouTubeChannelId = '',
+  qaPassed = false,
+  yppScore = 0,
+  copyrightCleared = false,
+  todayPublishedCount = 0,
+  spareResourceBudgetUnits = 0,
+  estimatedCostUsd = 0,
+  isDuplicateContent = false,
+  uploadOutcomeUncertain = false,
+  idempotencyKey = '',
+  evidenceIds = [],
+  initiatedByAgentId = 'AGT-09',
+  correlationId = '',
+} = {}) {
+  const corr = correlationId || createCorrelationId('OMG-APUB');
+  const decId = uid('OMG-DPUB');
+  const auth = await assertDynamicPublishingAuthorized(db, env, { channelId });
+  if (!auth.authorized) {
+    await persistDynamicDecision(db, {
+      id: decId, channel_id: channelId, episode_id: episodeId, decision_kind: 'AUTONOMOUS_PUBLISH_EXECUTION',
+      operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+      idempotency_key: idempotencyKey || null, verdict: 'BLOCKED_MODE_GATE',
+      block_code: auth.code, explanation_ar: auth.explanation_ar, correlation_id: corr,
+    });
+    return { ok: false, authorized: false, blocked: true, decision_id: decId, code: auth.code, explanation_ar: auth.explanation_ar };
+  }
+
+  // Publishing Idempotency check
+  if (idempotencyKey) {
+    const existing = await db.prepare(`SELECT id, verdict FROM omega_dynamic_publish_decisions WHERE idempotency_key = ?`).bind(idempotencyKey).first().catch(() => null);
+    if (existing) {
+      return { ok: true, authorized: false, idempotent_duplicate_prevented: true, decision_id: existing.id, code: 'IDEMPOTENT_DUPLICATE_PUBLISH_PREVENTED' };
+    }
+  }
+
+  const expectedYt = String(expectedYouTubeChannelId || auth.channel.youtube_channel_id || '').trim();
+  const targetYt = String(targetYouTubeChannelId || '').trim();
+  const guards = {
+    channel_identity_verified: Boolean(expectedYt && targetYt && expectedYt === targetYt),
+    quality_and_ypp_passed: qaPassed === true && Number(yppScore) >= Number(auth.policy.require_ypp_min_score || 80),
+    copyright_cleared: copyrightCleared === true,
+    within_daily_publish_limit: Number(todayPublishedCount) < Number(auth.policy.current_dynamic_frequency || auth.policy.daily_publish_limit),
+    resource_budget_available: Number(spareResourceBudgetUnits) >= 1,
+    zero_additional_spend: Number(estimatedCostUsd || 0) <= 0,
+    duplicate_content_free: !isDuplicateContent,
+    no_uncertain_upload_blind_retry: !uploadOutcomeUncertain,
+  };
+
+  // Channel mismatch triggers automatic non-destructive protection immediately!
+  if (!guards.channel_identity_verified) {
+    await triggerAutomaticProtectionFallback(db, env, {
+      triggerType: 'PUBLISHING_FAILURE', severity: 'CRITICAL', channelId, episodeId,
+      detail: { reason: 'autonomous_publish_channel_identity_mismatch', expectedYt, targetYt },
+      correlationId: corr,
+    }).catch(() => {});
+  }
+
+  let blockCode = null;
+  if (!guards.channel_identity_verified) blockCode = 'CHANNEL_IDENTITY_VERIFICATION_FAILED';
+  else if (!guards.quality_and_ypp_passed) blockCode = 'QUALITY_OR_YPP_GATE_FAILED';
+  else if (!guards.copyright_cleared) blockCode = 'COPYRIGHT_CHECK_FAILED';
+  else if (!guards.within_daily_publish_limit) blockCode = 'CHANNEL_DAILY_PUBLISH_LIMIT_EXCEEDED';
+  else if (!guards.resource_budget_available) blockCode = 'RESOURCE_BUDGET_INSUFFICIENT';
+  else if (!guards.zero_additional_spend) blockCode = 'ZERO_ADDITIONAL_SPENDING_VIOLATION';
+  else if (!guards.duplicate_content_free) blockCode = 'DUPLICATE_CONTENT_PREVENTED';
+  else if (!guards.no_uncertain_upload_blind_retry) blockCode = 'UNCERTAIN_UPLOAD_RECONCILE_REQUIRED';
+
+  if (blockCode) {
+    const exp = `رُفض النشر التلقائي للحلقة (${episodeId}) على قناة «${channelId}» بسبب (${blockCode}) — لم يُنشر أي محتوى مخالف للضوابط.`;
+    await persistDynamicDecision(db, {
+      id: decId, channel_id: channelId, episode_id: episodeId, decision_kind: 'AUTONOMOUS_PUBLISH_EXECUTION',
+      operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+      idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
+      guard_checks: guards, verdict: 'BLOCKED_SAFETY', block_code: blockCode,
+      explanation_ar: exp, correlation_id: corr,
+    });
+    return { ok: false, authorized: false, blocked: true, decision_id: decId, code: blockCode, guard_checks: guards, explanation_ar: exp };
+  }
+
+  const trace = await recordIntelligenceExecutionTrace(db, {
+    employeeId: initiatedByAgentId,
+    activatedIntelligenceModules: ['omega_foundation', 'synapse', 'fractal'],
+    actualModelAndProvider: { model: 'autonomous_publish_policy_engine', provider: 'deterministic' },
+    evidenceReferences: evidenceIds,
+    originalDecision: { approval: 'per_video_founder_wait' },
+    finalDecision: { approval: 'policy_bounded_autonomous_publish', episode_id: episodeId, youtube_channel_id: targetYt },
+    intelligenceChangedDecision: true,
+    decisionActuallyExecuted: true,
+    resourceConsumption: { llm_calls: 0, spend_usd: 0 },
+    observedOutcome: 'AUTHORIZED_FOR_PUBLISH',
+    activeProductionMode: auth.operating_mode,
+    channelId,
+    episodeId,
+    correlationId: corr,
+  }).catch(() => null);
+
+  const exp = `تم تفويض النشر التلقائي للحلقة (${episodeId}) على القناة النشطة «${channelId}» بدون انتظار موافقة فردية ضمن صلاحية LIVE_ADAPTIVE بعد اجتياز كل الضوابط الـ 8 (الجودة، YPP=${yppScore}، حقوق النشر، الهوية ${targetYt}، الحد اليومي، الميزانية $0، منع التكرار، والـ Idempotency).`;
+  await persistDynamicDecision(db, {
+    id: decId, channel_id: channelId, episode_id: episodeId, decision_kind: 'AUTONOMOUS_PUBLISH_EXECUTION',
+    operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
+    participating_agents: ['AGT-01', 'AGT-07', 'AGT-09', 'AGT-11', 'AGT-13'],
+    idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
+    guard_checks: guards, verdict: 'APPROVED_EXECUTED', explanation_ar: exp,
+    execution_trace_id: trace?.execution_id || null, correlation_id: corr,
+  });
+
+  return {
+    ok: true,
+    authorized: true,
+    individual_founder_approval_required: false,
+    decision_id: decId,
+    execution_trace_id: trace?.execution_id || null,
+    guard_checks: guards,
+    explanation_ar: exp,
+    correlation_id: corr,
+  };
+}
