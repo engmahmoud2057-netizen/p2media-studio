@@ -112,10 +112,24 @@ def call_patient_hydrogen(
     if not allow_fallback:
         return 503, {"ok": False, "status": "HYDROGEN_STRICT_ABORT", "attempts": attempt}, False
 
-    fb_payload = {**payload, "strict_hydrogen": False}
-    status, data = _post_json(url, fb_payload, bridge_key)
-    print(f"[FALLBACK RESULT] {label} -> HTTP {status}")
-    return status, data, False
+    # Keep retrying politely across all Gemini models + Groq safety valve until success or window deadline!
+    fb_window_sec = max(120, min(2700, int(os.environ.get("FALLBACK_RETRY_WINDOW_MINUTES", "15")) * 60))
+    fb_deadline = max(deadline_ts, time.time() + fb_window_sec)
+    fb_attempt = 0
+    while True:
+        fb_attempt += 1
+        fb_payload = {**payload, "strict_hydrogen": False}
+        status, data = _post_json(url, fb_payload, bridge_key)
+        print(f"[FALLBACK RESULT] {label} attempt #{fb_attempt} -> HTTP {status}")
+        if 200 <= status < 300:
+            return status, data, False
+        fb_retryable = status in (429, 502, 503, 504, 524, 599) or (isinstance(data, dict) and data.get("retryable") is True)
+        if not fb_retryable:
+            return status, data, False
+        if (fb_deadline - time.time()) <= retry_interval_sec:
+            return 503, {"ok": False, "status": "HYDROGEN_CONTINUE_NEXT_WINDOW", "attempts": attempt + fb_attempt}, False
+        print(f"[FALLBACK WAIT] {label} attempt #{fb_attempt} got HTTP {status} ({data.get('status') if isinstance(data, dict) else 'busy'}) — retrying in {retry_interval_sec}s...")
+        time.sleep(retry_interval_sec)
 
 
 def _dispatch_continuation(base: str, bridge: str, channel_id: str, slot: str, next_round: int) -> bool:

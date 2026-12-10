@@ -43,7 +43,8 @@ jobs:
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
           HYDROGEN_MAX_WAIT_MINUTES: '4'
-          HYDROGEN_RETRY_INTERVAL_SEC: '45'
+          FALLBACK_RETRY_WINDOW_MINUTES: '15'
+          HYDROGEN_RETRY_INTERVAL_SEC: '60'
           HYDROGEN_ALLOW_FALLBACK: 'true'
-          HYDROGEN_MAX_CONTINUATIONS: '0'
+          HYDROGEN_MAX_CONTINUATIONS: '6'
         run: python studio/hydrogen_patient_client.py
