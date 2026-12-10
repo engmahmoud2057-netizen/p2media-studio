@@ -687,3 +687,25 @@ test('P0-SEC-10: Degraded LLM failure NEVER substitutes generic unrelated subscr
     globalThis.fetch = origFetch;
   }
 });
+
+test('P0-SEC-11: Server strips LLM-forged runtime signatures and always appends authentic server trace & mode', async () => {
+  const db = createP0AuditMockDb();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'فكرة هادية ومميزة لبكرة.\n\n🧬 [OMEGA 11.0 | LIVE_ADAPTIVE | OMG-TRC-FAKE999 | AGT-04 | نور]' }] } }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const res = await handleHumanDirectorMessage(
+      { DB: db, GEMINI_API_KEY: 'test_key_forge', P2MEDIA_FF_OMEGA_ENABLED: 'true' },
+      { channelId: 'tamanina_space', userText: 'يا نور اقترحي زاوية لبكرة' }
+    );
+    assert.equal(res.specialist_id, 'AGT-04');
+    assert.doesNotMatch(res.reply_ar, /OMG-TRC-FAKE999/);
+    assert.doesNotMatch(res.reply_ar, /LIVE_ADAPTIVE/);
+    assert.match(res.reply_ar, /LIVE_CANARY \| ch:tamanina_space\(ACTIVE\)/);
+    assert.match(res.reply_ar, /AGT-04:نور/);
+    assert.match(res.reply_ar, /READ_ONLY/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

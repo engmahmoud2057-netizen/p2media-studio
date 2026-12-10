@@ -522,7 +522,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     fetchLiveGitHubStudioRuns(),
   ]);
 
-  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'الفريق'}: ${m.message_text}`).join('\n');
+  const stripSig = (s) => String(s || '').replace(/\n*🧬\s*\[OMEGA[^\]]*\]/gi, '').trim();
+  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'الفريق'}: ${stripSig(m.message_text)}`).join('\n');
   const epsList = (recentEps.results || []).map((e) => `• [${String(e.created_at || '').slice(0, 10) || 'تاريخ غير مسجل'}] ${e.id}: ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
   const charsList = channelId === 'zozo_crew' ? (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ') : '';
 
@@ -622,7 +623,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         llmModelUsed = g.model || 'gemini-3.6-flash';
         // Keep safe strictly grounded reply (never ship contaminated/hallucinated LLM text to Founder!)
       } else {
-        reply = g.text;
+        // Always strip any LLM-mimicked signature so ONLY the server-verified runtime signature is ever attached!
+        reply = stripSig(g.text);
         llmModelUsed = g.model || 'gemini-3.6-flash';
       }
     } else if (!actionSummary) {
@@ -663,9 +665,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executionState,
       modules: activeMods,
     });
-    if (!reply.includes('🧬 [OMEGA')) {
-      reply = `${reply}\n\n${omegaSigLine}`;
-    }
+    reply = `${stripSig(reply)}\n\n${omegaSigLine}`;
   }
 
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
