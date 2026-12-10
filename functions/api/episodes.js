@@ -5,6 +5,7 @@ import {
   TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
+  detectCrossChannelContamination,
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
   extractJsonSafe,
@@ -53,8 +54,13 @@ export async function selfHealEpisodeForYpp(env, { channel, episodeData, format,
   const failedGates = (yppReport?.checks || []).filter((c) => !c.passed).map((c) => `${c.code}: ${c.detail_ar}`).join(' | ');
   let healed = JSON.parse(JSON.stringify(episodeData));
 
+  const isZozoChannel = channel?.id === 'zozo_crew';
+
   // 1. Live Gemini Expert Self-Healing pass (Nour AGT-04 + Hager AGT-07)
   if (env?.GEMINI_API_KEY) {
+    const channelToneRule = isZozoChannel
+      ? '- لقناة عائلة زوزو: العنوان والهوك لازم يكونوا بالعامية المصرية الكوميدية المضحكة 100% (ممنوع تماماً صيغة الفصحى الرسمية زي «كيف تتجنب / كيف تدير» وممنوع الخليجي!).'
+      : `- لقناة «${channel?.name || 'القناة'}» (${channel?.niche_ar || ''}): حافظ تماماً على هوية القناة ووقارها ودستورها — ممنوع تماماً ذكر أي شخصيات قطط أو كوميديا أو عناصر من قنوات أخرى!`;
     const fixPrompt = `أنت هاجر (AGT-07 حارسة أرباح YPP) ونور (AGT-04 كاتبة السكريبت) في P2Media.
 لديكم تفويض تنفيذي مستقل لإصلاح هذه الحلقة فوراً بدون الرجوع لصاحب القناة لأنها رُفضت في فحص الأرباح للأسباب التالية:
 ${failedGates}
@@ -65,15 +71,15 @@ ${failedGates}
 
 المطلوب:
 - أصلح العنوان والهوك والوصف ليصبحوا أصليين 100% ومختلفين تماماً عن العناوين السابقة وخاليين من أي كلمات أطفال أو مخالفات معلنين (مناسب للكبار 25-44 سنة).
-- لقناة عائلة زوزو: العنوان والهوك لازم يكونوا بالعامية المصرية الكوميدية المضحكة 100% (ممنوع تماماً صيغة الفصحى الرسمية زي «كيف تتجنب / كيف تدير» وممنوع الخليجي!).
+${channelToneRule}
 أرجع JSON فقط:
-{"title_ar":"عنوان مصري كوميدي جديد تماماً أقل من 72 حرف","hook_ar":"هوك مصري جديد خاطف","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
+{"title_ar":"عنوان جديد مناسب تماماً لهوية القناة أقل من 72 حرف","hook_ar":"هوك جديد خاطف ومناسب لهوية القناة","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
     const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 3072, temperature: 0.6, jsonMode: true });
     const parsed = extractJsonSafe(g?.text);
-    if (parsed?.title_ar) {
+    if (parsed?.title_ar && !detectCrossChannelContamination(channel?.id || '', parsed.title_ar).contaminated) {
       healed.title_ar = parsed.title_ar;
-      if (parsed.hook_ar) healed.hook_ar = parsed.hook_ar;
-      if (parsed.description_ar) healed.description_ar = parsed.description_ar;
+      if (parsed.hook_ar && !detectCrossChannelContamination(channel?.id || '', parsed.hook_ar).contaminated) healed.hook_ar = parsed.hook_ar;
+      if (parsed.description_ar && !detectCrossChannelContamination(channel?.id || '', parsed.description_ar).contaminated) healed.description_ar = parsed.description_ar;
     }
   }
 
@@ -118,7 +124,8 @@ ${failedGates}
   const isDup = (recentTitles || []).some((t) => String(t || '').trim().toLowerCase() === titleNorm);
   if (isDup || !healed.title_ar) {
     const suffixTag = `#${Math.floor(10 + Math.random() * 89)}`;
-    healed.title_ar = `${truncateOnWordBoundary(healed.title_ar || 'مفاجأة عائلة زوزو الجديدة', 52)} — الجزء ${suffixTag} 🔥`;
+    const fallbackBase = isZozoChannel ? 'مفاجأة عائلة زوزو الجديدة' : `حلقة جديدة على ${channel?.name || 'القناة'}`;
+    healed.title_ar = `${truncateOnWordBoundary(healed.title_ar || fallbackBase, 52)} — الجزء ${suffixTag}`;
   }
 
   const reAudit = runYppMonetizationAudit({
@@ -1558,54 +1565,115 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   };
 }
 
-export async function rescueSingleEpisodeCtr(env, row) {
+export async function rescueSingleEpisodeCtr(env, row, { allowPaused = false, dryRun = false } = {}) {
   const now = cairoNow().iso;
-  const ch = await env?.DB?.prepare('SELECT name, niche_ar FROM creator_channels WHERE id = ?').bind(row.channel_id || 'zozo_crew').first().catch(() => null);
+  const targetChannelId = String(row.channel_id || '').trim();
+  if (!targetChannelId) {
+    return { ok: false, rejected: true, code: 'MISSING_CHANNEL_ID', execution_state: 'FAILED' };
+  }
+  const ch = await env?.DB?.prepare(
+    'SELECT id, name, niche_ar, auto_pilot_enabled FROM creator_channels WHERE id = ?'
+  ).bind(targetChannelId).first().catch(() => null);
+
+  if (ch && Number(ch.auto_pilot_enabled) === 0 && !allowPaused) {
+    return {
+      ok: false,
+      rejected: true,
+      code: 'PAUSED_CHANNEL_MUTATION_BLOCKED',
+      channel_id: targetChannelId,
+      execution_state: 'FAILED',
+      recommended_title_ar: row.title_ar,
+      reason_ar: `القناة «${ch.name}» متوقفة حالياً (auto_pilot_enabled=0) — ممنوع تعديل عناوينها تلقائياً.`,
+    };
+  }
+
+  const isZozo = targetChannelId === 'zozo_crew';
   const parsedScript = (() => {
     try { return JSON.parse(row.script_json || '{}'); } catch { return {}; }
   })();
-  const dialoguePreview = (parsedScript.scenes || []).map((s) => `${s.character}: ${s.voiceover}`).join(' | ').slice(0, 320);
+  const dialoguePreview = (parsedScript.scenes || []).map((s) => `${s.character || 'الراوي'}: ${s.voiceover}`).join(' | ').slice(0, 320);
 
-  let rescue = {
-    recommended_title_ar: `${truncateOnWordBoundary(row.title_ar, 48)} 😱 (شوف النهاية!)`,
-    alt_titles_ar: [
-      `مستحيل اللي حصل في ${truncateOnWordBoundary(row.title_ar, 34)} 😂`,
-      `كاميرا البيت فضحتهم كلهم في ثانية! 🐱🔥`,
-    ],
-    thumbnail_hook_ar: 'الخيانة في الآخر! 😱',
-    reason_ar: 'إضافة فجوة فضول (Curiosity Gap) لرفع الـ CTR من 2.3% إلى 7%+.',
-  };
+  let rescue = isZozo
+    ? {
+        recommended_title_ar: `${truncateOnWordBoundary(row.title_ar, 48)} 😱 (شوف النهاية!)`,
+        alt_titles_ar: [
+          `مستحيل اللي حصل في ${truncateOnWordBoundary(row.title_ar, 34)} 😂`,
+          `كاميرا البيت فضحتهم كلهم في ثانية! 🐱🔥`,
+        ],
+        thumbnail_hook_ar: 'الخيانة في الآخر! 😱',
+        reason_ar: 'فرضية رفع فضول العنوان الكوميدي (تحتاج اختباراً فعلياً على عينة انطباعات كافية).',
+      }
+    : {
+        recommended_title_ar: row.title_ar,
+        alt_titles_ar: [truncateOnWordBoundary(row.hook_ar || row.title_ar, 62)],
+        thumbnail_hook_ar: truncateOnWordBoundary(row.title_ar, 26),
+        reason_ar: `الحفاظ على هوية قناة «${ch?.name || targetChannelId}» ووقارها — لا تغيير دون مقترح متوافق مع دستور القناة.`,
+      };
+
   if (env?.GEMINI_API_KEY) {
-    const dialectRule = row.dialect === 'gulf' ? 'باللهجة الخليجية الكوميدية الخفيفة' : 'بالعامية المصرية الكوميدية المضحكة جداً';
-    const g = await callGeminiCreator(
-      env,
-      `أنت سلمى (محللة CTR خبيرة يوتيوب) وهاجر (YPP) لقناة «${ch?.name || 'عائلة زوزو'}» (${ch?.niche_ar || 'كوميديا قطط ناطقة'}).
+    const prompt = isZozo
+      ? `أنت سلمى (AGT-03 محللة البيانات) وهاجر (AGT-07 حارسة YPP) لقناة «${ch?.name || 'عائلة زوزو'}» (${ch?.niche_ar || 'كوميديا قطط ناطقة'}).
 تفاصيل الحلقة الفعلية:
-- العنوان الحالي: «${row.title_ar}» (CTR منخفض: ${row.ctr_percent}%)
+- العنوان الحالي: «${row.title_ar}» (Thumbnail Impression CTR: ${row.ctr_percent || 'غير متوفر'}%)
 - الهوك: «${row.hook_ar || ''}»
 - ملخص حوار القطط داخل الحلقة: ${dialoguePreview || row.title_ar}
 
 قواعد إلزامية:
-1. **ممنوع تماماً العربية الفصحى أو أسلوب الأخبار الممل!** اكتب عنوان يوتيوب فيرال ومضحك ${dialectRule} يذكر أسماء القطط (زوزو، سمبو، بندق، توتة) ويكشف الطرفة بدون حرق النهاية.
-2. الحد الأقصى للعنوان 65 حرف مع 1-2 إيموجي مناسب، وصالح 100% لأرباح YPP (مناسب للكبار، بدون Clickbait كاذب).
-أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"2-4 كلمات نارية للثامبنيل","reason_ar":"سبب قصير بالعربي"}`,
-      { maxTokens: 2048, temperature: 0.72, jsonMode: true }
-    );
+1. اكتب عنوان يوتيوب كوميدي ${row.dialect === 'gulf' ? 'باللهجة الخليجية الخفيفة' : 'بالعامية المصرية الكوميدية'} يذكر شخصيات القناة (زوزو، سمبو، بندق، توتة) ويكشف الطرفة بدون حرق النهاية.
+2. الحد الأقصى 65 حرفاً وصالح 100% لـ YPP بدون Clickbait كاذب.
+أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"2-4 كلمات","reason_ar":"سبب قصير كفرضية قابلة للاختبار"}`
+      : `أنت سلمى (AGT-03 محللة البيانات) وهاجر (AGT-07 حارسة السياسات والضوابط) لقناة «${ch?.name || targetChannelId}» (${ch?.niche_ar || 'محتوى متخصص'}).
+تفاصيل الحلقة الفعلية:
+- العنوان الحالي: «${row.title_ar}»
+- الهوك: «${row.hook_ar || ''}»
+- ملخص نص الحلقة: ${dialoguePreview || row.title_ar}
+
+قواعد صارمة وغير قابلة للتجاوز (Channel Identity Lock):
+1. التزم 100% بهوية قناة «${ch?.name || targetChannelId}» ومجالها ووقارها الإنساني/الديني/التخصصي.
+2. **ممنوع منعاً باتاً** ذكر أي شخصيات أو قطط أو أسماء قنوات أخرى (ممنوع زوزو/بندق/سمبو/توتة) وممنوع السخرية أو إيموجي الضحك أو الكوميديا المبتذلة!
+3. اكتب عنواناً صادقاً دافئاً يثير فضولاً إنسانياً محترماً (حد أقصى 65 حرفاً) كفرضية تحتاج لاختبار حقيقي على الجمهور.
+أرجع JSON فقط: {"recommended_title_ar":"...","alt_titles_ar":["...","..."],"thumbnail_hook_ar":"2-4 كلمات محترمة","reason_ar":"سبب قصير كفرضية قابلة للاختبار"}`;
+
+    const g = await callGeminiCreator(env, prompt, { maxTokens: 1024, temperature: 0.55, jsonMode: true, channelId: targetChannelId });
     const p = extractJsonSafe(g?.text);
     if (p?.recommended_title_ar) rescue = p;
   }
-  await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ?')
-    .bind(rescue.recommended_title_ar, now, row.id).run();
+
+  // Hard Post-LLM Cross-Channel Anti-Contamination Gate (NEVER write foreign DNA to D1!)
+  const contaminationCheck = detectCrossChannelContamination(
+    targetChannelId,
+    `${rescue.recommended_title_ar || ''} ${rescue.thumbnail_hook_ar || ''} ${rescue.reason_ar || ''}`
+  );
+  if (contaminationCheck.contaminated) {
+    return {
+      ok: false,
+      rejected: true,
+      code: 'CONTAMINATED_TITLE_REJECTED',
+      channel_id: targetChannelId,
+      foreign_channel: contaminationCheck.foreign_channel,
+      matched_markers: contaminationCheck.matched_markers,
+      execution_state: 'FAILED',
+      recommended_title_ar: row.title_ar,
+      reason_ar: `تم رفض العنوان المقترح تلقائياً لاحتوائه على تلوث عابر للقنوات (${contaminationCheck.matched_markers.join('، ')}) — بقي العنوان الأصلي سليماً.`,
+    };
+  }
+
+  if (dryRun || !rescue.recommended_title_ar || rescue.recommended_title_ar === row.title_ar) {
+    return { ...rescue, ok: true, mutated: false, execution_state: dryRun ? 'PROPOSED' : 'VERIFIED' };
+  }
+
+  await env.DB.prepare('UPDATE creator_episodes SET title_ar = ?, ctr_rescue_count = ctr_rescue_count + 1, updated_at = ? WHERE id = ? AND channel_id = ?')
+    .bind(rescue.recommended_title_ar, now, row.id, targetChannelId).run();
   await recordAgentMemory(env.DB, {
-    channelId: row.channel_id || 'zozo_crew',
+    channelId: targetChannelId,
     agentId: 'AGT-03',
-    memoryType: 'winning_pattern',
-    titleAr: `نمط CTR ناجح (${row.id})`,
-    lessonAr: `استبدال «${String(row.title_ar || '').slice(0, 40)}» بعنوان «${rescue.recommended_title_ar}» — ${rescue.reason_ar || 'رفع الفضول بالعامية المصرية'}`,
-    importance: 7,
+    memoryType: 'ctr_title_hypothesis',
+    titleAr: `فرضية تحسين عنوان (${row.id}) — قيد الاختبار`,
+    lessonAr: `تعديل مقترح من «${String(row.title_ar || '').slice(0, 40)}» إلى «${rescue.recommended_title_ar}» — ${rescue.reason_ar || 'فرضية تحسين وضوح العنوان'} (غير مثبتة سببياً قبل اكتمال عينة انطباعات رسمية).`,
+    importance: 5,
     sourceEpisodeId: row.id,
   });
-  return rescue;
+  return { ...rescue, ok: true, mutated: true, execution_state: 'EXECUTED' };
 }
 
 export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thresholdCtr = 4.5, maxRescues = 2, limit = 1 } = {}) {

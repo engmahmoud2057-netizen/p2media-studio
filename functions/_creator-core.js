@@ -166,6 +166,80 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-15', name_ar: 'مالك', role_ar: 'المخرج السينمائي ومصمم الأماكن واللقطات والتحريك (Dynamic Scene & Animation Director)', role_en: 'Autonomous Dynamic Location, Storyboard & Animation Director', focus: 'Reads every episode script and dynamically directs custom story locations (zero hardcoded sets), new character-in-scene image prompts, locked podcast studio continuity, expressions, gaze, framing & light fast animation' },
 ];
 
+export const CANONICAL_AGENT_BY_ID = Object.freeze(
+  Object.fromEntries(CREATOR_AGENTS_10.map((a) => [a.id, Object.freeze({ ...a })]))
+);
+
+/**
+ * Single Source of Truth for canonical employee identity (AGT-01..AGT-15).
+ * Guarantees employee IDs and Arabic names ALWAYS agree (Salma=AGT-03, Nour=AGT-04, Jana=AGT-09).
+ */
+export function getCanonicalEmployee(idOrName = 'AGT-10') {
+  const key = String(idOrName || '').trim();
+  if (CANONICAL_AGENT_BY_ID[key]) return CANONICAL_AGENT_BY_ID[key];
+  const byName = CREATOR_AGENTS_10.find((a) => a.name_ar === key);
+  return byName ? CANONICAL_AGENT_BY_ID[byName.id] : CANONICAL_AGENT_BY_ID['AGT-10'];
+}
+
+export function assertCanonicalEmployeeIdentity(employeeId, employeeNameAr = '') {
+  const canon = CANONICAL_AGENT_BY_ID[String(employeeId || '').trim()];
+  if (!canon) {
+    return { ok: false, code: 'UNKNOWN_EMPLOYEE_ID', canonical: null };
+  }
+  const cleanName = String(employeeNameAr || '').trim();
+  if (cleanName && cleanName !== canon.name_ar) {
+    return {
+      ok: false,
+      code: 'EMPLOYEE_IDENTITY_MISMATCH',
+      expected_id: canon.id,
+      expected_name_ar: canon.name_ar,
+      got_name_ar: cleanName,
+      canonical: canon,
+    };
+  }
+  return { ok: true, canonical: canon };
+}
+
+/**
+ * Hard Deterministic Cross-Channel Contamination Detector (P0 Isolation Guard).
+ * - Non-Zozo channels (e.g. tamanina_space, p2tech_yt) MUST NEVER receive Zozo cat characters/comedy assets.
+ * - Zozo (zozo_crew) MUST NEVER receive Tamanina religious/Quran constitution instructions as its own context.
+ */
+const ZOZO_EXCLUSIVE_MARKERS_RE = /(?:زوزو|بندق|سمبو|توتة|توتا|عائلة\s*زوزو|وجه\s*القطة|حوار\s*القطط|قطط\s*ناطقة|شقة\s*زوزو|zozo_crew|@zozoandcrew)/i;
+const TAMANINA_EXCLUSIVE_MARKERS_RE = /(?:مساحة\s*طم[أا]نين[ةه]|tamanina_space|@tamen94|صفر\s*رسوم\s*ذوات\s*أرواح|تلاوة\s*قارئ\s*بشري|api\.alquran\.cloud|النص\s*العثماني\s*الموث)/i;
+
+export function detectCrossChannelContamination(channelId = '', text = '') {
+  const cid = String(channelId || '').trim().toLowerCase();
+  const body = String(text || '');
+  if (!cid || !body) return { contaminated: false, channel_id: cid, foreign_channel: null, matched_markers: [] };
+
+  if (cid !== 'zozo_crew') {
+    const m = body.match(new RegExp(ZOZO_EXCLUSIVE_MARKERS_RE.source, 'gi')) || [];
+    if (m.length > 0) {
+      return {
+        contaminated: true,
+        channel_id: cid,
+        foreign_channel: 'zozo_crew',
+        matched_markers: [...new Set(m.map((x) => x.trim()))],
+        reason: `ZOZO_CONTAMINATION_IN_${cid.toUpperCase()}`,
+      };
+    }
+  }
+  if (cid === 'zozo_crew') {
+    const m = body.match(new RegExp(TAMANINA_EXCLUSIVE_MARKERS_RE.source, 'gi')) || [];
+    if (m.length > 0) {
+      return {
+        contaminated: true,
+        channel_id: cid,
+        foreign_channel: 'tamanina_space',
+        matched_markers: [...new Set(m.map((x) => x.trim()))],
+        reason: 'TAMANINA_CONTAMINATION_IN_ZOZO_CREW',
+      };
+    }
+  }
+  return { contaminated: false, channel_id: cid, foreign_channel: null, matched_markers: [] };
+}
+
 // Canonical, immutable character references derived from live @ZozoAndCrew visual audit!
 export const ZOZO_CANONICAL_CHARACTER_BIBLE = {
   channel_slug: 'zozo_crew',
@@ -696,13 +770,19 @@ function tokenizeArabicBm25(text) {
 export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limit = 14, queryAr = '' } = {}) {
   if (!db) return { items: [], direction_layer: [], episodic_ledger: [], formatted_ar: '' };
   await ensureCreatorTables(db);
-  const allRows = (await db.prepare(
+  const rawRows = (await db.prepare(
     `SELECT id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, updated_at
      FROM creator_agent_memory
-     WHERE channel_id = ?
+     WHERE channel_id = ? AND COALESCE(importance, 0) > 0 AND COALESCE(memory_type, '') NOT LIKE 'quarantined%'
      ORDER BY importance DESC, updated_at DESC
      LIMIT ?`
   ).bind(channelId, Math.max(25, Math.min(60, limit * 3))).all().catch(() => ({ results: [] }))).results || [];
+
+  // Defense-in-depth runtime cross-channel contamination filter (never feed foreign channel DNA into prompts!)
+  const allRows = rawRows.filter((r) => {
+    if (Number(r.importance || 0) <= 0 || String(r.memory_type || '').startsWith('quarantined')) return false;
+    return !detectCrossChannelContamination(channelId, `${r.title_ar || ''} ${r.lesson_ar || ''}`).contaminated;
+  });
 
   const directionLayer = allRows.filter(
     (r) => Number(r.importance || 0) >= 9 || r.memory_type === 'founder_directive' || r.memory_type === 'character_rule'

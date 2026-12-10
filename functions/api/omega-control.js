@@ -34,6 +34,7 @@ import {
   authorizeAutonomousPublishExecution,
   computeDynamicPublishingScheduleAndFrequency,
   evaluateAndTriggerEventDrivenProduction,
+  executeP0NonDestructiveRecovery,
   getOmegaActivationState,
   ingestValidatedHistoricalEvidence,
   markCanaryValidated,
@@ -85,6 +86,22 @@ export async function onRequest({ request, env }) {
         kill_switch_active: Boolean(ctrl.kill_switch_active),
         flags: auditAllOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active }),
       });
+    }
+    if (view === 'trace_detail') {
+      const traceId = String(url.searchParams.get('trace_id') || '').trim();
+      if (traceId) {
+        const row = await env.DB.prepare(
+          `SELECT * FROM omega_execution_traces WHERE execution_id = ? LIMIT 1`
+        ).bind(traceId).first().catch(() => null);
+        return jsonResponse(row ? 200 : 404, { ok: Boolean(row), trace: row || null });
+      }
+      const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit') || 10)));
+      const rows = (await env.DB.prepare(
+        channelId
+          ? `SELECT * FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`
+          : `SELECT * FROM omega_execution_traces ORDER BY created_at DESC LIMIT ?`
+      ).bind(...(channelId ? [channelId, limit] : [limit])).all().catch(() => ({ results: [] })))?.results || [];
+      return jsonResponse(200, { ok: true, count: rows.length, traces: rows });
     }
     const ctrl = await getOmegaControlState(env.DB);
     const activationState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
@@ -288,6 +305,17 @@ export async function onRequest({ request, env }) {
       `DELETE FROM omega_telegram_updates WHERE update_id > 2147483647`
     ).run().catch(() => ({ meta: { changes: 0 } }));
     return jsonResponse(200, { ok: true, deleted_synthetic_updates: Number(del?.meta?.changes || 0) });
+  }
+
+  if (action === 'p0_non_destructive_recovery') {
+    const res = await executeP0NonDestructiveRecovery(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      restoreEpisodes: Array.isArray(body.restore_episodes) ? body.restore_episodes : [],
+      quarantineMemoryIds: Array.isArray(body.quarantine_memory_ids) ? body.quarantine_memory_ids : [],
+      actor,
+      correlationId,
+    });
+    return jsonResponse(200, res);
   }
 
   if (action === 'trigger_automatic_protection') {
