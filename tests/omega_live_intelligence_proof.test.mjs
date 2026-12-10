@@ -217,7 +217,7 @@ test('Proof #3: 6-Link Daily Learning Proof prevents memory-growth inflation & d
   assert.equal(fakeSuccess.counted_as_intelligence_improvement, false);
   assert.equal(fakeSuccess.memory_growth_counted_as_intelligence, false);
 
-  // Genuine 6-link causal reuse on an unfamiliar task with independent evaluator (AGT-13 != AGT-04) -> SUCCESSFUL!
+  // Plausible reference IDs and caller scores are still not linked ledger evidence.
   const proven = await recordLearningProofChain(db, {
     channelId: 'tamanina_space', employeeId: 'AGT-04',
     previousExperienceId: 'EXP-1', supportingEvidenceId: 'EVD-1', validatedKnowledgeId: 'KNW-1',
@@ -226,8 +226,8 @@ test('Proof #3: 6-Link Daily Learning Proof prevents memory-growth inflation & d
     independentEvalResult: { evaluator_agent_id: 'AGT-13', metric_before: 0.58, metric_after: 0.81, passed: true },
     learningStatus: 'SUCCESSFUL',
   });
-  assert.equal(proven.learning_status, 'SUCCESSFUL');
-  assert.equal(proven.counted_as_intelligence_improvement, true);
+  assert.equal(proven.learning_status, 'PENDING');
+  assert.equal(proven.counted_as_intelligence_improvement, false);
 });
 
 test('Proof #4: 12-Metric Multi-Horizon Evolution, 15 Employee Profiles (0 IQ), Dashboard Payload, 23:45 Report & 8 Telegram Prompts', async () => {

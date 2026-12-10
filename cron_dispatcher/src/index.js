@@ -8,8 +8,32 @@
  *   2) Relay:  `STUDIO_BRIDGE_KEY` secret calling `https://p2media-studio.pages.dev/api/cron-dispatch`
  */
 
+export const OMEGA_AUDIT_CRON = '15,45 8,14,17,20,21 * * *';
+const LEGACY_COMBINED_CRON = '15 8,14,17,21 * * *';
+const CAIRO_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
 export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
   const expr = String(cronExpr || '').trim();
+  if (expr === OMEGA_AUDIT_CRON) {
+    if (!Number.isSafeInteger(scheduledTimeMs)) return null;
+    const when = new Date(scheduledTimeMs);
+    if (!Number.isFinite(when.getTime())) return null;
+    if (when.getUTCMinutes() === 15 && [8, 14, 17, 21].includes(when.getUTCHours())) {
+      return resolveCronJob(LEGACY_COMBINED_CRON, scheduledTimeMs);
+    }
+    if (when.getUTCMinutes() === 45 && [20, 21].includes(when.getUTCHours()) && CAIRO_TIME.format(when) === '23:45') {
+      return {
+        label: '23:45_CAIRO_OMEGA_AUDIT',
+        type: 'pages_api',
+        path: '/api/omega-audit-scheduled',
+        body: { scheduled_time_ms: scheduledTimeMs },
+      };
+    }
+    return null;
+  }
+
   if (expr === '15 8,14,17,21 * * *' || expr === '0 14,17,21 * * *' || expr === '0 7,14,17,21 * * *' || expr === '0 7,14,17 * * *' || expr === '0 7,16,19 * * *') {
     const utcHour = new Date(scheduledTimeMs ?? Date.now()).getUTCHours();
     if (utcHour === 7 || utcHour === 8) return resolveCronJob('15 8 * * *');
@@ -59,7 +83,7 @@ async function dispatchJob(env, cronExpr, job) {
   if (job?.type === 'pages_api') {
     const bridgeKey = String(env?.STUDIO_BRIDGE_KEY || '').trim();
     if (!bridgeKey) {
-      return { mode: 'unconfigured', ok: false, status: 500, error: 'STUDIO_BRIDGE_KEY required for /api/company-ops EOD Founder Report' };
+      return { mode: 'unconfigured', ok: false, status: 500, error: 'STUDIO_BRIDGE_KEY required for Pages scheduler request' };
     }
     const baseUrl = String(env?.CREATOR_OS_BASE_URL || 'https://p2media-studio.pages.dev').replace(/\/+$/, '');
     const resp = await fetch(`${baseUrl}${job.path}`, {
@@ -127,7 +151,8 @@ export default {
         token_configured: hasGh || hasBridge,
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
-        crons: ['15 8,14,17,21 * * * (10:15 AM Post-Reset Council / 16:15 & 19:15 Render / 23:15 Tarek EOD Report — 1 Free Cron Slot)'],
+        configured_candidate_cron: OMEGA_AUDIT_CRON,
+        omega_audit_dispatch_configured: env?.P2MEDIA_SCHEDULED_OMEGA_AUDIT === 'true',
       });
     }
     return new Response('Not Found', { status: 404 });
@@ -137,6 +162,12 @@ export default {
     const baseJob = resolveCronJob(controller.cron, controller.scheduledTime);
     if (!baseJob) {
       console.log(`[P2MEDIA-CRON] Unknown cron expression/hour: ${controller.cron} @ ${controller.scheduledTime}`);
+      return;
+    }
+    if (baseJob.path === '/api/omega-audit-scheduled') {
+      if (env?.P2MEDIA_SCHEDULED_OMEGA_AUDIT !== 'true') return;
+      const res = await dispatchJob(env, controller.cron, baseJob);
+      console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok}`);
       return;
     }
     // Dynamic Multi-Channel Discovery: read all channels with auto_pilot_enabled=1 directly from D1!

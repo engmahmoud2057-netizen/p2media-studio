@@ -16,6 +16,8 @@ import {
   uid,
 } from '../_creator-core.js';
 import { probeLiveCapabilities } from './resources.js';
+import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
+import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import {
   buildScheduledPublishAtIso,
@@ -218,6 +220,32 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
     }
   }
   return { repeated: reasons.length > 0, reasons };
+}
+
+// Observations reuse the Council's channel-verified, already fetched analytics.
+export async function recordMeetingCuriosityObservations(env, { channel, sync }) {
+  if (env?.P2MEDIA_MEETING_OMEGA_OBSERVATIONS !== 'true' || !isOmegaFeatureEnabled(env, 'OMEGA_RESEARCH_OPTIMIZER')) {
+    return { status: 'DISABLED', discovery_ids: [] };
+  }
+  if (!channel?.id || Number(channel.auto_pilot_enabled) !== 1) return { status: 'CHANNEL_NOT_ACTIVE', discovery_ids: [] };
+  if (sync?.ok !== true || sync?.synced !== true || !channel.youtube_channel_id
+      || sync.youtube_channel_id !== channel.youtube_channel_id) {
+    return { status: 'SOURCE_NOT_VERIFIED', discovery_ids: [] };
+  }
+  const scan = await runAutonomousCuriosityScan(env.DB, {
+    env, channelId: channel.id,
+    analyticsSnapshot: {
+      avg_pct_viewed: sync.analytics_28d?.avg_pct_viewed,
+      top_videos: sync.video_analytics_synced === true ? sync.top_videos : [],
+    },
+    recentComments: sync.recent_comments,
+  });
+  return {
+    status: scan.status,
+    discovery_ids: scan.discoveries.map((item) => item.id),
+    evidence_ids: scan.discoveries.flatMap((item) => item.evidence_ids),
+    evidence_class: 'OBSERVATION_ONLY',
+  };
 }
 
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
@@ -471,6 +499,14 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   };
   let modelUsed = 'creator_council_curated';
 
+  const omegaObservations = replayOfMeetingId
+    ? { status: 'REPLAY_NO_OBSERVATION_COLLECTION', discovery_ids: [] }
+    : await recordMeetingCuriosityObservations(env, { channel: chRow, sync: liveSync })
+        .catch(() => ({ status: 'OBSERVATION_PERSISTENCE_UNVERIFIED', discovery_ids: [] }));
+  const omegaCollaboration = omegaObservations.evidence_ids?.length
+    ? await proposeFromCouncilObservations(db, env, { channelId, evidenceIds: omegaObservations.evidence_ids })
+        .catch(() => ({ status: 'COLLABORATION_UNVERIFIED', llm_calls: null }))
+    : { status: 'NO_SCOPED_OBSERVATIONS', llm_calls: 0 };
   const cairoSeason = getCairoSeasonContext(cairo.date);
   const omegaEnrichment = await runPreMeetingIntelligenceEnrichment(db, env, {
     channelId,
@@ -696,6 +732,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     impression_weighted_ctr: reportingSync?.impression_weighted_summary || null,
     shorts_videos_analyzed: shortsIntel?.videos_collected || 0,
     salma_findings_count: salmaLearning?.findings_delivered_count || salmaFeedbackList.length,
+    omega_observations: omegaObservations,
+    omega_collaboration: omegaCollaboration,
   };
   if (decision?.portfolio_allocation_adjustment && Number(decision.portfolio_allocation_adjustment.proven_pct) + Number(decision.portfolio_allocation_adjustment.variation_pct) + Number(decision.portfolio_allocation_adjustment.experimental_pct) === 100) {
     decision.portfolio_allocation = await getOrUpdatePortfolioStrategy(db, {

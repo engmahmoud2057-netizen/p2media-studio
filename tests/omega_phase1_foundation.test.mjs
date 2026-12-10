@@ -185,7 +185,7 @@ function createOmegaMockD1() {
         if (q.startsWith('INSERT INTO omega_resource_reservations')) {
           if (state.reservations.some((r) => r.idempotency_key === a[1])) throw new Error('UNIQUE constraint failed');
           state.reservations.push({ id: a[0], idempotency_key: a[1], day_key: a[2], channel_id: a[3], call_category: a[4], units_reserved: a[5], units_actual: null, gpu_seconds_reserved: 0, estimated_cost_usd: 0, status: 'RESERVED', correlation_id: a[6], lease_id: a[7], created_at: a[8], updated_at: a[9] });
-          return { success: true };
+          return { success: true, meta: { changes: 1 } };
         }
         if (q.startsWith("UPDATE omega_resource_reservations SET units_actual = ?, status = 'RECONCILED'")) {
           const row = state.reservations.find((r) => r.id === a[2]);

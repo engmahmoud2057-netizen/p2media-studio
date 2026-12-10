@@ -14,6 +14,7 @@ CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 # 14:15 UTC = 04:15 PM Cairo -> Short #1 Render & YouTube Native publishAt Scheduling (16:30..23:30 Cairo)
 # 17:15 UTC = 07:15 PM Cairo -> Short #2 Render & YouTube Native publishAt Scheduling (19:30..23:30 Cairo)
 # 21:15 UTC = 11:15 PM Cairo -> Tarek (AGT-10) End-of-Day Autonomous Company Founder Report on Telegram
+# Preserve the four UTC production jobs; the resolver admits only 23:45 Cairo for assurance.
 crons = [
-  "15 8,14,17,21 * * *"
+  "15,45 8,14,17,20,21 * * *"
 ]

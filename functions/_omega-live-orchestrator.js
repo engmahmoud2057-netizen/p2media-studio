@@ -1187,10 +1187,6 @@ export function classifyExecutionProvenance({
   if (mode === 'LEGACY') return mods.length === 0 ? PROVENANCE_CLASSES.NOT_EXECUTED : PROVENANCE_CLASSES.LEGACY_FALLBACK;
   if (mode === 'SHADOW') return mods.length > 0 ? PROVENANCE_CLASSES.SHADOW : PROVENANCE_CLASSES.NOT_EXECUTED;
   if (!decisionActuallyExecuted || mods.length === 0) return PROVENANCE_CLASSES.NOT_EXECUTED;
-  // Requirement 6: Deterministic non-LLM execution MUST NEVER masquerade as full LIVE_OMEGA LLM intelligence!
-  if (String(actualProvider || '').toLowerCase() === 'deterministic' && Number(llmCalls || 0) === 0) {
-    return PROVENANCE_CLASSES.PARTIAL_OMEGA;
-  }
   const modSet = new Set(mods);
   const coreHitCount = expectedCoreModules.filter((m) => modSet.has(m)).length;
   if (verifiedModelResponse && coreHitCount >= expectedCoreModules.length) return PROVENANCE_CLASSES.LIVE_OMEGA;
@@ -1403,7 +1399,7 @@ export async function recordLearningProofChain(db, {
   validatedKnowledgeId,
   laterRetrievalTraceId = null,
   newApplicationTaskId = null,
-  independentEvalResult = null, // { evaluator_agent_id, metric_before, metric_after, passed }
+  independentEvalEvidenceId = null,
   learningStatus = 'PROPOSED',
   correlationId = '',
 } = {}) {
@@ -1415,27 +1411,51 @@ export async function recordLearningProofChain(db, {
     return { ok: false, rejected: true, code: 'INCOMPLETE_CAUSAL_LEARNING_ORIGIN', detail: 'Requires previousExperienceId, supportingEvidenceId, and validatedKnowledgeId.' };
   }
 
-  // Enforce strict proof: SUCCESSFUL requires later retrieval + new application + independent positive measurement!
+  // Resolve every causal link from channel-scoped records. Request scores are not evidence.
   let effectiveStatus = status;
   let countedAsImprovement = 0;
   let downgradeReason = null;
+  let verifiedEvaluation = null;
 
-  if (status === 'SUCCESSFUL') {
-    const hasRetrieval = Boolean(String(laterRetrievalTraceId || '').trim());
-    const hasApplication = Boolean(String(newApplicationTaskId || '').trim());
-    const hasIndepEval = Boolean(
-      independentEvalResult
-      && independentEvalResult.evaluator_agent_id
-      && independentEvalResult.evaluator_agent_id !== employeeId
-      && independentEvalResult.passed === true
-      && Number(independentEvalResult.metric_after) > Number(independentEvalResult.metric_before)
-    );
-    if (!hasRetrieval || !hasApplication || !hasIndepEval) {
+  if (['VALIDATED', 'APPLIED', 'SUCCESSFUL'].includes(status)) {
+    const get = (query, id) => id ? db.prepare(query).bind(id, channelId).first().catch(() => null) : null;
+    const [experience, source, knowledge, trace, task, evaluation] = await Promise.all([
+      get("SELECT supporting_evidence_ids_json FROM omega_synapse_experiences WHERE id = ? AND channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*'", previousExperienceId),
+      get('SELECT id, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?', supportingEvidenceId),
+      get("SELECT source_ref_id, observed_at, provenance_json FROM omega_knowledge WHERE id = ? AND channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0", validatedKnowledgeId),
+      get('SELECT employee_id, retrieved_knowledge_ids_json, final_decision_json, created_at FROM omega_execution_traces WHERE execution_id = ? AND channel_id = ?', laterRetrievalTraceId),
+      get("SELECT id, created_at, updated_at FROM omega_tasks WHERE id = ? AND channel_id = ? AND status = 'COMPLETED'", newApplicationTaskId),
+      get("SELECT provenance_json, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_heldout_eval'", independentEvalEvidenceId),
+    ]);
+    const links = safeJsonParse(experience?.supporting_evidence_ids_json, []);
+    const knowledgeProv = safeJsonParse(knowledge?.provenance_json, {});
+    const retrieved = safeJsonParse(trace?.retrieved_knowledge_ids_json, []);
+    const decision = safeJsonParse(trace?.final_decision_json, {});
+    const evalProv = safeJsonParse(evaluation?.provenance_json, {});
+    const originVerified = Boolean(source && knowledge && Array.isArray(links) && links.includes(supportingEvidenceId)
+      && (knowledge.source_ref_id === supportingEvidenceId || knowledgeProv?.experience_id === previousExperienceId));
+    const applicationVerified = Boolean(originVerified && trace?.employee_id === employeeId && task
+      && Array.isArray(retrieved) && retrieved.includes(validatedKnowledgeId) && decision?.task_id === task.id
+      && Date.parse(trace.created_at) > Date.parse(knowledge.observed_at)
+      && Date.parse(task.updated_at) >= Date.parse(trace.created_at));
+    const evaluatorId = evalProv?.evaluator_agent_id;
+    const evalVerified = Boolean(applicationVerified && evaluation && /^AGT-(0[1-9]|1[0-5])$/.test(evaluatorId || '')
+      && evaluatorId !== employeeId && evalProv.application_task_id === task.id
+      && evalProv.retrieval_trace_id === laterRetrievalTraceId && evalProv.validated_knowledge_id === validatedKnowledgeId
+      && evalProv.passed === true && evalProv.unseen_task === true
+      && Number.isFinite(evalProv.metric_before) && Number.isFinite(evalProv.metric_after)
+      && evalProv.metric_after > evalProv.metric_before
+      && Date.parse(evaluation.measured_at) > Date.parse(task.updated_at));
+
+    if (!originVerified || (status !== 'VALIDATED' && !applicationVerified) || (status === 'SUCCESSFUL' && !evalVerified)) {
       effectiveStatus = 'PENDING';
-      countedAsImprovement = 0;
-      downgradeReason = 'DOWNGRADED_TO_PENDING_MISSING_RETRIEVAL_APPLICATION_OR_INDEPENDENT_RESULT';
-    } else {
+      downgradeReason = 'DOWNGRADED_TO_PENDING_UNVERIFIED_SCOPED_EVIDENCE';
+    } else if (status === 'SUCCESSFUL') {
       countedAsImprovement = 1;
+      verifiedEvaluation = {
+        provenance_class: 'VERIFIED_LEDGER_V1', evidence_id: independentEvalEvidenceId,
+        evaluator_agent_id: evaluatorId, metric_before: evalProv.metric_before, metric_after: evalProv.metric_after,
+      };
     }
   }
 
@@ -1453,7 +1473,7 @@ export async function recordLearningProofChain(db, {
   ).bind(
     chainId, channelId, employeeId, previousExperienceId, supportingEvidenceId,
     validatedKnowledgeId, laterRetrievalTraceId || null, newApplicationTaskId || null,
-    independentEvalResult ? JSON.stringify(independentEvalResult) : null,
+    verifiedEvaluation ? JSON.stringify(verifiedEvaluation) : null,
     effectiveStatus, countedAsImprovement, corr, now, now
   ).run();
 

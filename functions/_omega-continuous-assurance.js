@@ -445,6 +445,13 @@ export async function detectLongitudinalRegressions(db, {
   };
 }
 
+function hasVerifiedLearningChain(row) {
+  if (row?.learning_status !== 'SUCCESSFUL' || Number(row.counted_as_intelligence_improvement) !== 1) return false;
+  let evalRecord;
+  try { evalRecord = JSON.parse(row.independent_eval_result_json || 'null'); } catch { return false; }
+  return evalRecord?.provenance_class === 'VERIFIED_LEDGER_V1' && Boolean(evalRecord?.evidence_id);
+}
+
 /**
  * 3 & 7. Resource-Aware Daily Automated Audit + Verified 23:45 Cairo Telegram Report.
  *        NEVER treats NOT_EXECUTED as PASS; delivery failure NEVER produces a fake successful report!
@@ -461,7 +468,8 @@ export async function runDailyAutomatedAudit(db, env, {
   sendTelegramFn = null,
   correlationId = '',
 } = {}) {
-  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  const ctrl = await getOmegaControlState(db).catch(() => null);
+  if (!ctrl) return { ok: false, status: 'NOT_EXECUTED', reason: 'OMEGA_CONTROL_STATE_UNAVAILABLE' };
   if (ctrl?.kill_switch_active || !isOmegaFeatureEnabled(env || {}, 'OMEGA_CONTINUOUS_AUDIT', { killSwitchActive: ctrl?.kill_switch_active })) {
     return {
       ok: false,
@@ -487,12 +495,6 @@ export async function runDailyAutomatedAudit(db, env, {
 
   for (const key of required14Checks) {
     let st = operationalChecks[key] || 'NOT_EXECUTED';
-    if (key === 'employee_availability' && !operationalChecks[key]) {
-      st = CREATOR_AGENTS_10.length === 15 ? 'PASS' : 'FAIL';
-    }
-    if (key === 'feature_flag_integrity' && !operationalChecks[key]) {
-      st = Object.values(OMEGA_DEFAULT_FEATURE_FLAGS).every((v) => v === false) ? 'PASS' : 'FAIL';
-    }
     checkResults[key] = st;
     if (st === 'FAIL' && key === 'publishing_integrity') autoCritical.push({ type: 'PUBLISHING_REGRESSION' });
     if (st === 'FAIL' && key === 'security_controls') autoCritical.push({ type: 'SECURITY_FAILURE' });
@@ -503,7 +505,8 @@ export async function runDailyAutomatedAudit(db, env, {
   const scorecard = computeDailyPerformanceScorecard({
     categoryEvidence,
     criticalFailures: autoCritical,
-    sampleSize: benchSlice.cases.length,
+    // Selecting candidate cases does not run them.
+    sampleSize: 0,
   });
 
   const traceability = runRequirementTraceabilityMonitor(capabilities);
@@ -532,9 +535,9 @@ export async function runDailyAutomatedAudit(db, env, {
   const participatedMods = Array.from(new Set(verifiedTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
   const retrievedKnowledgeCount = verifiedTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
   const verifiedLearnChains = (await db.prepare(
-    `SELECT id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+    `SELECT id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const verifiedSuccessLearnCount = verifiedLearnChains.filter((l) => l.learning_status === 'SUCCESSFUL' && Number(l.counted_as_intelligence_improvement) === 1).length;
+  const verifiedSuccessLearnCount = verifiedLearnChains.filter((l) => hasVerifiedLearningChain(l)).length;
 
   // Build concise verified Daily Telegram Report (23:45 Africa/Cairo — Sections 7 & 9)
   const scheduleInfo = resolveCairoDstSafeSchedule(new Date());
@@ -542,7 +545,7 @@ export async function runDailyAutomatedAudit(db, env, {
   const reportText = sanitizeOutgoingExecutiveReply([
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
-    `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `نعم (${liveOperatedCount} تنفيذ حي)` : 'لا (NOT_EXECUTED/SHADOW)'} | الوحدات المشاركة: ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء: ${changedByIntelCount}`,
+    `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `نعم (${liveOperatedCount} تنفيذ حي)` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة: ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء: ${changedByIntelCount}`,
     `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة معلّمة بالنجاح (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
     `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,
     `• التتبع: ${traceability.verified_active_count}/${traceability.total_capabilities} قدرة مفعّلة وموثقة${traceability.anomalies_count ? ` | ملاحظات: ${traceability.anomalies.map((a) => `${a.capability}:${a.status}`).join('، ')}` : ''}`,
@@ -569,7 +572,7 @@ export async function runDailyAutomatedAudit(db, env, {
     }
   }
 
-  await db.prepare(
+  const persisted = await db.prepare(
     `INSERT INTO omega_audit_runs
       (id, audit_mode, channel_id, benchmark_version, overall_status, score_awarded, score_possible,
        evaluation_coverage_pct, sample_size, uncertainty_json, rubric_breakdown_json,
@@ -586,7 +589,10 @@ export async function runDailyAutomatedAudit(db, env, {
     JSON.stringify(checkResults),
     JSON.stringify({ llm_calls: 0, additional_cost_usd: 0 }),
     deliveryStatus, corr, nowIso()
-  ).run().catch(() => {});
+  ).run();
+  if (persisted?.success !== true || persisted?.meta?.changes === 0) {
+    return { ok: false, status: 'AUDIT_PERSISTENCE_UNVERIFIED', report_delivery_status: deliveryStatus };
+  }
 
   await writeOmegaAuditLog(db, {
     actor: 'omega_continuous_auditor',
@@ -605,6 +611,11 @@ export async function runDailyAutomatedAudit(db, env, {
     report_delivery_error: deliveryError || null,
     fake_success_prevented: deliveryStatus === 'DELIVERY_FAILED',
     scorecard,
+    benchmark_execution: 'NOT_EXECUTED',
+    local_configuration_checks: {
+      canonical_employee_count: CREATOR_AGENTS_10.length,
+      feature_flag_defaults_fail_closed: Object.values(OMEGA_DEFAULT_FEATURE_FLAGS).every((value) => value === false),
+    },
     operational_checks: checkResults,
     traceability,
     regressions: regResult,
@@ -843,7 +854,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
     `SELECT source_agent_id, target_agent_id, status FROM omega_synapse_transfers WHERE target_channel_id = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const learningChains = (await db.prepare(
-    `SELECT employee_id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ?`
+    `SELECT employee_id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
   const profiles = CREATOR_AGENTS_10.map((agent) => {
@@ -855,7 +866,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
     }, 0);
     const myTransfers = transfers.filter((x) => (x.source_agent_id === agent.id || x.target_agent_id === agent.id) && x.status === 'VALIDATED_TRANSFER');
     const myLearnings = learningChains.filter((l) => l.employee_id === agent.id);
-    const independentEvals = myLearnings.filter((l) => l.learning_status === 'SUCCESSFUL' || l.learning_status === 'REJECTED').length;
+    const independentEvals = myLearnings.filter((l) => hasVerifiedLearningChain(l)).length;
     const repeatedErrors = myTraces.filter((t) => String(t.observed_outcome || '').includes('FAIL') || String(t.observed_outcome || '').includes('ERROR')).length;
     const usefulContribs = myLiveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
     const totalCalls = myTraces.reduce((acc, t) => {
@@ -868,7 +879,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
       role_ar: agent.role,
       validated_skills_count: mySkills.length,
       validated_skill_ids: mySkills.map((s) => s.id),
-      successful_discoveries_count: myLearnings.filter((l) => Number(l.counted_as_intelligence_improvement) === 1).length,
+      successful_discoveries_count: myLearnings.filter((l) => hasVerifiedLearningChain(l)).length,
       applied_knowledge_count: appliedKnowledgeCount,
       learning_transfers_count: myTransfers.length,
       independent_evaluations_count: independentEvals,
@@ -910,7 +921,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
        FROM omega_video_intelligence_lineage WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 6`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const learnChains = (await db.prepare(
-    `SELECT id, learning_status, counted_as_intelligence_improvement FROM omega_learning_proof_chains WHERE channel_id = ?`
+    `SELECT id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const compCount = Number((await db.prepare(
     `SELECT COUNT(*) AS c FROM omega_fractal_compositions WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'`
@@ -950,7 +961,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     knowledge_acquisition_count: knwCount,
     successful_knowledge_transfers_count: transCount,
     validated_skill_compositions_count: compCount,
-    verified_learning_improvements_count: learnChains.filter((l) => Number(l.counted_as_intelligence_improvement) === 1).length,
+    verified_learning_improvements_count: learnChains.filter((l) => hasVerifiedLearningChain(l)).length,
     pending_learning_chains_count: learnChains.filter((l) => l.learning_status === 'PENDING').length,
     learning_efficiency: latestRollup ? (() => { try { return JSON.parse(latestRollup.metrics_json || '{}').learning_efficiency ?? null; } catch { return null; } })() : null,
     resource_consumption: {
@@ -1038,7 +1049,7 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     const chain = await db.prepare(
       `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? AND learning_status = 'SUCCESSFUL' AND counted_as_intelligence_improvement = 1 ORDER BY created_at DESC LIMIT 1`
     ).bind(channelId).first().catch(() => null);
-    reply = chain
+    reply = hasVerifiedLearningChain(chain)
       ? `سلسلة تعلّم وتطبيق مُثبتة (${chain.id}): الخبرة السابقة (${chain.previous_experience_id}) ← دليل (${chain.supporting_evidence_id}) ← معرفة معتمدة (${chain.validated_knowledge_id}) ← استرجاع (${chain.later_retrieval_trace_id}) ← تطبيق على مهمة جديدة (${chain.new_application_task_id}) ← نتيجة مستقلة: ${chain.independent_eval_result_json}.`
       : `بصراحة يا محمود: لا توجد سلسلة تعلّم مكتملة النتيجة المستقلة (SUCCESSFUL) على «${channelId}» حتى الآن — أي نتيجة معلقة (PENDING) أو مجرد زيادة ذاكرة لا تُحتسب تحسّناً.`;
   } else if (isSynapseFractalContributed) {

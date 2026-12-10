@@ -290,3 +290,22 @@ test('OMEGA Phase 4 Gate #4: Adaptive Bandit refuses deployment on small samples
   assert.equal(adapted.recommended_arm, 'armB');
   assert.equal(adapted.total_delayed_pending, 1);
 });
+
+test('research refuses a claimed live outcome from raw arrays, invalid timestamps, and coerced numbers', async () => {
+  const db = createPhase4MockD1();
+  await assert.rejects(() => recordImmutablePrediction(db, {
+    experimentId: 'any', channelId: 'tamanina_space', agentId: 'AGT-03',
+    predictedValue: null, uncertaintyLow: 0, uncertaintyHigh: 1,
+  }), /OMEGA_INVALID_PREDICTION_INTERVAL/);
+  const live = await preregisterScientificExperiment(db, {
+    env: { P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EXPERIMENT_REGISTRY: 'true' },
+    channelId: 'tamanina_space', evidenceMode: 'FOUNDER_APPROVED_LIVE', founderApprovedLive: true,
+    questionAr: 'Fixture live comparison', hypothesisAr: 'Fixture positive hypothesis',
+    preregisteredAtIso: '2026-12-10T08:00:00Z',
+  });
+  const args = { experimentId: live.experiment_id, baselineSamples: [10, 11, 12], challengerSamples: [80, 81, 82] };
+  await assert.rejects(() => evaluateScientificExperimentIndependently(db, { ...args, outcomeRecordedAtIso: 'not-a-time' }), /OMEGA_INVALID_EXPERIMENT_TIMESTAMP/);
+  const result = await evaluateScientificExperimentIndependently(db, { ...args, outcomeRecordedAtIso: '2026-12-10T09:00:00Z' });
+  assert.equal(result.code, 'VERIFIED_LIVE_OUTCOME_COLLECTOR_REQUIRED');
+  assert.equal(result.ok, false);
+});

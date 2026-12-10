@@ -221,12 +221,12 @@ export async function onRequest({ request, env }) {
   }
 
   if (action === 'run_fractal_daily_learning') {
+    if (['observed_weaknesses', 'stagnation_input', 'has_useful_objective'].some((field) => Object.hasOwn(body, field))) {
+      return jsonResponse(409, { ok: false, code: 'INDEPENDENT_FRACTAL_EVIDENCE_REQUIRED', status: 'BLOCKED' });
+    }
     const res = await runDailyFractalLearningHook(env.DB, env, {
       channelId: String(body.channel_id || 'tamanina_space'),
-      meetingId: String(body.meeting_id || ''),
-      observedWeaknesses: body.observed_weaknesses || {},
-      stagnationInput: body.stagnation_input || {},
-      hasUsefulObjective: body.has_useful_objective !== false,
+      hasUsefulObjective: false,
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : 200, res);

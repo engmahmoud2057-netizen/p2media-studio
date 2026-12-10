@@ -737,6 +737,7 @@ test('Stage II score assertions are rejected at the normal authenticated operato
   for (const [body, code] of [
     [{ action: 'run_synapse_lifecycle', unseen_eval_baseline_score: 0, unseen_eval_transferred_score: 1 }, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED'],
     [{ action: 'run_daily_audit', category_evidence: {} }, 'INDEPENDENT_AUDIT_EVIDENCE_REQUIRED'],
+    [{ action: 'run_fractal_daily_learning', observed_weaknesses: { creative: 0.2 } }, 'INDEPENDENT_FRACTAL_EVIDENCE_REQUIRED'],
   ]) {
     const request = new Request('https://isolated.invalid/api/omega-control', {
       method: 'POST', headers: { 'x-founder-token': env.FOUNDER_AUTH_TOKEN }, body: JSON.stringify(body),

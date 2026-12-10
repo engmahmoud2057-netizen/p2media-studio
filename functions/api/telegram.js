@@ -345,13 +345,18 @@ function isDirectChannelStatusQuestion(text) {
     && (CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
 }
 
-async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
+export async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
   const qualification = String(env?.P2MEDIA_TELEGRAM_QUALIFICATION_REF || '').trim();
   const geminiModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || '').trim();
   const geminiKey = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  // Qualification must cover the exact model/config; a low-thinking qualification is not a High qualification.
+  const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || 'low').trim();
+  const thinkingLevel = configuredThinking === 'high' && geminiModel === 'gemini-3.8-flash' ? 'high'
+    : configuredThinking === 'low' ? 'low' : null;
+  let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
   const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
-  if (qualification && geminiKey && /^gemini-[a-z0-9.-]+$/.test(geminiModel) && quotaExpiration > Date.now()) {
+  if (qualification && geminiKey && thinkingLevel && /^gemini-[a-z0-9.-]+$/.test(geminiModel) && quotaExpiration > Date.now()) {
     const corr = correlationId || createCorrelationId('OMG-TG-REASON');
     const reservation = await reserveOmegaBudget(env.DB, {
       idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
@@ -365,31 +370,35 @@ async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
       try {
         reply = await callGeminiCreator({ GEMINI_API_KEY: geminiKey }, prompt, {
           maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
-          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel: 'low',
+          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel,
           onAttempt: () => { calls += 1; },
         });
-      } finally {
-        await reconcileOmegaBudget(env.DB, { reservationId: reservation.reservation_id, actualUnits: calls });
+      } catch {
+        reply = null;
       }
+      const reconciled = await reconcileOmegaBudget(env.DB, { reservationId: reservation.reservation_id, actualUnits: calls }).catch(() => null);
+      if (!reconciled?.ok) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
       const returned = reply?.provider_response;
       const receipt = {
         provider: 'google_gemini', model: returned?.model || null, requested_model: geminiModel,
         response_id: returned?.response_id || null, usage: returned?.usage || null,
-        provider_returned: Boolean(returned), reasoning_config: 'low', started_at: startedAt,
+        provider_returned: Boolean(returned), reasoning_config: thinkingLevel, started_at: startedAt,
         latency_ms: Date.now() - start, qualification_ref: qualification,
       };
-      return reply?.text
-        ? { calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' }
-        : { calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE' };
+      if (reply?.text && returned?.model && returned?.response_id) {
+        return { calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' };
+      }
+      primary = { calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };
+    } else {
+      primary = { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
     }
-    return { calls: 0, reason: 'GEMINI_PRODUCTION_RESERVE_PROTECTED' };
   }
 
   const fallbackRef = String(env?.P2MEDIA_TELEGRAM_WORKERS_AI_QUALIFICATION_REF || '').trim();
   if (!fallbackRef || env?.P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT !== 'true') {
-    return { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL', executionKind: 'UNQUALIFIED_MODEL' };
+    return { ...primary, executionKind: 'UNQUALIFIED_MODEL' };
   }
-  if (typeof env?.AI?.run !== 'function') return { calls: 0, reason: 'NO_FREE_PROVIDER_CONFIGURED' };
+  if (typeof env?.AI?.run !== 'function') return { ...primary, reason: primary.calls ? primary.reason : 'NO_FREE_PROVIDER_CONFIGURED' };
 
   // This account uses Workers Free. Reserve in the existing shared Workers AI ledger as well.
   // The estimator uses the UTF-8 byte length as a conservative input token bound.
@@ -400,7 +409,7 @@ async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
     model: TELEGRAM_REASONING_MODEL,
     estimatedNeurons,
   }).catch(() => null);
-  if (!reservation?.ok) return { calls: 0, reason: 'FREE_QUOTA_PROTECTION' };
+  if (!reservation?.ok) return { ...primary, reason: 'FREE_QUOTA_PROTECTION' };
 
   const startedAt = new Date().toISOString();
   const start = Date.now();
@@ -415,8 +424,8 @@ async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
     }, { rejectIfBusy: true });
     succeeded = true;
   } catch {
-    return { calls: 1, reason: 'PROVIDER_UNAVAILABLE', metadata: {
-      provider: 'cloudflare_workers_ai', requested_model: TELEGRAM_REASONING_MODEL, model: null,
+    return { calls: primary.calls + 1, reason: 'PROVIDER_UNAVAILABLE', metadata: {
+      provider: 'cloudflare_workers_ai', requested_model: TELEGRAM_REASONING_MODEL, model: null, primary_attempt: primary.metadata || null,
     } };
   } finally {
     const usage = result?.usage;
@@ -435,7 +444,7 @@ async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
   const text = result?.choices?.[0]?.message?.content ?? result?.response
     ?? result?.output?.find((item) => item.type === 'message')?.content?.find((item) => item.type === 'output_text')?.text;
   return {
-    calls: 1,
+    calls: primary.calls + 1,
     executionKind: 'QUALIFIED_FALLBACK',
     text: typeof text === 'string' ? text : JSON.stringify(text),
     metadata: {
@@ -449,6 +458,7 @@ async function runTelegramReasoning(env, prompt, { channelId, correlationId }) {
       started_at: startedAt,
       latency_ms: Date.now() - start,
       qualification_ref: fallbackRef,
+      primary_attempt: primary.metadata || null,
     },
   };
 }
