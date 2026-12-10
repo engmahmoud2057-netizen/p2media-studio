@@ -1,0 +1,90 @@
+{
+  "generated_at": "2026-12-10T08:57:19.745Z",
+  "validation_classification": "OFFLINE_ENGINEERING_VALIDATION_ONLY",
+  "live_ai_capability_measured": false,
+  "benchmark_bias_self_audit": {
+    "hardcoded_arm_scores_detected": false,
+    "algorithmic_execution_on_unseen_tasks": true,
+    "equivalent_budgets_enforced": true,
+    "deterministic_vs_ai_distinguished": true
+  },
+  "unseen_task_count": 12,
+  "arms": {
+    "A_original_p2media": {
+      "problem_solving_quality": 0.2083,
+      "knowledge_retrieval": 0.25,
+      "learning_transfer_rate": 0,
+      "creative_originality": 0.5021,
+      "factual_accuracy": 0.8021,
+      "decision_usefulness": 0.2083,
+      "resource_efficiency": 0.75,
+      "avg_resource_units_per_task": 1.5,
+      "composite_score": 0.3465,
+      "compression": null
+    },
+    "B_omega_phases_1_to_9": {
+      "problem_solving_quality": 0.375,
+      "knowledge_retrieval": 0.4167,
+      "learning_transfer_rate": 0,
+      "creative_originality": 0.5438,
+      "factual_accuracy": 0.8438,
+      "decision_usefulness": 0.375,
+      "resource_efficiency": 0.75,
+      "avg_resource_units_per_task": 1.5,
+      "composite_score": 0.4432,
+      "compression": null
+    },
+    "C_omega_with_synapse": {
+      "problem_solving_quality": 0.75,
+      "knowledge_retrieval": 0.75,
+      "learning_transfer_rate": 0.6667,
+      "creative_originality": 0.8208,
+      "factual_accuracy": 0.9375,
+      "decision_usefulness": 0.75,
+      "resource_efficiency": 0.9063,
+      "avg_resource_units_per_task": 0.875,
+      "composite_score": 0.785,
+      "compression": {
+        "before": 6,
+        "after": 5,
+        "ratio": 0.8639
+      }
+    }
+  },
+  "ablation": [
+    {
+      "component": "synapse_experience_compiler_and_transfer",
+      "delta_when_disabled": 0.3262,
+      "decision": "KEEP"
+    },
+    {
+      "component": "synapse_negative_transfer_guard",
+      "delta_when_disabled": -0.0025,
+      "decision": "DISABLE"
+    },
+    {
+      "component": "synapse_knowledge_compression",
+      "delta_when_disabled": -0.0425,
+      "compression_ratio": 0.8639,
+      "decision": "DISABLE"
+    },
+    {
+      "component": "synapse_adaptive_reasoning_allocation",
+      "delta_when_disabled": 0.0157,
+      "decision": "KEEP"
+    },
+    {
+      "component": "synapse_redundant_double_hash_cache",
+      "delta_when_added": -0.0163,
+      "decision": "REJECTED_ZERO_VALUE_COMPLEXITY"
+    }
+  ],
+  "measured_resources": {
+    "llm_api_calls": 0,
+    "tokens": 0,
+    "wall_ms": 219.233,
+    "cpu_user_ms": 214.716,
+    "process_rss_mb": 58.88,
+    "additional_cost_usd": 0
+  }
+}
