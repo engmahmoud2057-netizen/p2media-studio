@@ -90,7 +90,7 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
   const p1 = latestMtgObj?.today_primary_slot || {};
   const p2 = latestMtgObj?.today_secondary_slot || {};
   const latestPlanSummary = latestMtgObj
-    ? `ID=${latestMtg.id} | الشورت 1: «${p1.topic_ar || 'غير محدد'}» (السبب: ${p1.why_chosen_ar || 'غير مسجل'} | الهدف: ${p1.goal_ar || 'نمو القناة'}) | الشورت 2: «${p2.topic_ar || 'غير محدد'}» (السبب: ${p2.why_chosen_ar || 'غير مسجل'} | الهدف: ${p2.goal_ar || 'نمو القناة'})`
+    ? `ID=${latestMtg.id} (تاريخ: ${latestMtg.meeting_date || String(latestMtg.created_at || '').slice(0, 10)} الساعة ${String(latestMtg.created_at || '').slice(11, 16)} | نوعه: ${latestMtg.meeting_slot || 'council'} | العقل: ${latestMtg.model_used || 'unknown'}) | الشورت 1 (${p1.recommended_publish_time_cairo || 'حر 24س'}): «${p1.topic_ar || 'غير محدد'}» (السبب: ${p1.why_chosen_ar || 'غير مسجل'} | الهدف: ${p1.goal_ar || 'نمو القناة'}) | الشورت 2 (${p2.recommended_publish_time_cairo || 'حر 24س'}): «${p2.topic_ar || 'غير محدد'}» (السبب: ${p2.why_chosen_ar || 'غير مسجل'} | الهدف: ${p2.goal_ar || 'نمو القناة'})`
     : 'لا يوجد اجتماع مسجّل بعد';
 
   const sp = specialist || routeQuestionToResponsibleEmployee(userText);
@@ -123,7 +123,13 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
    - لو محمود بيسألك إيه اللي اشتغل في السحابة أو ليه حلقة ما نزلتش، بص على «سجل GitHub Actions الحي الآن» أدناه وقوله الحقيقة بالظبط!
 5. **ثوابت تقنية مقفولة في الكود:**
    - مقاس الـ Shorts: **طولي 9:16** (1080×1920).
-   - ${ch.id === 'zozo_crew' ? `الشخصيات الـ 4 المقفولة لقناة زوزو: ${charsList} | مدة الشورت 20–25 ثانية (5 مشاهد) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» بتشتغل على المعالج (0s GPU) بحرية كاملة في الإخراج والكتابة ومراجعة هاجر وليلى الشرعية.`}
+   - ${ch.id === 'zozo_crew' ? `الشخصيات الـ 4 المقفولة لقناة زوزو: ${charsList} | مدة الشورت 20–25 ثانية (5 مشاهد) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» بتشتغل على المعالج (0s GPU) بحرية كاملة في الإخراج والكتابة ومراجعة يارا البصرية وهاجر وليلى الشرعية.`}
+   - **المواعيد الحقيقية المعتمدة في السيرفر الآن (ممنوع ذكر 9:00 صباحاً أو 6:30/9:30 كمواعيد ثابتة!):**
+     • تجديد كوتا جوجل: **10:00 صباحاً القاهرة**.
+     • الاجتماع الصباحي اليومي للمجلس: **10:15 صباحاً القاهرة**.
+     • رندر الحلقتين في السحابة: **4:15 عصراً و7:15 مساءً القاهرة**.
+     • **مواعيد نزول الفيديوهات للجمهور على يوتيوب: حرة بالكامل على مدار الـ 24 ساعة (00:00..23:59 القاهرة)** حسب اختيار نادية وسلمى لكل حلقة عبر جدولة YouTube publishAt!
+     • تقرير نهاية اليوم: **11:15 مساءً القاهرة**.
    - التكلفة الشهرية الإضافية: $0.00.
 
 === البيانات الحقيقية الحية الآن ===
@@ -219,7 +225,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const p1 = mtg.decision?.today_primary_slot || {};
     const p2 = mtg.decision?.today_secondary_slot || {};
     actionSummary = `تم تجهيز وإرسال التقرير اليومي التنفيذي والتعلم الذاتي (${mtg.id}) شاملاً أرقام القناة الحية، توصيات سلمى (AGT-03)، ترندات مصر المستغلة، وخطة النشر المجدولة (${p1.recommended_publish_time_cairo || '18:30'} و${p2.recommended_publish_time_cairo || '21:30'} القاهرة).`;
-  } else if (/^\/plan\b|اجتماع|خطة اليوم|خطة النهارده|خطة النهاردة|افكار|أفكار/.test(lower)) {
+  } else if (/^\/plan\b|^\/meeting\b|(?:اعمل|اعقد|ابدأ|ابدا|شغل|شغّل)\s*(?:ال)?اجتماع/i.test(lower)) {
     const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
     executedAction = `meeting:${mtg.id}`;
     actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
@@ -317,7 +323,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   }
 
   const [latestMtg, recentEps, history, ghRunsSummary] = await Promise.all([
-    db.prepare('SELECT id, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
+    db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null),
     db.prepare('SELECT id, title_ar, ypp_score, ypp_verdict, publish_status, views_count, ctr_percent FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare('SELECT sender_role, message_text FROM creator_telegram_chat WHERE channel_id = ? ORDER BY created_at DESC LIMIT 12').bind(channelId).all().catch(() => ({ results: [] })),
     fetchLiveGitHubStudioRuns(),
