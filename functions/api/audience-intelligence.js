@@ -31,7 +31,7 @@ export async function onRequest({ request, env }) {
       db.prepare('SELECT * FROM yt_reporting_downloads WHERE channel_id = ? ORDER BY downloaded_at DESC LIMIT 20').bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT report_date, video_id, traffic_source_type, device_type, video_thumbnail_impressions, video_thumbnail_impressions_ctr, report_type_id
                   FROM yt_reach_daily_metrics WHERE channel_id = ? ORDER BY report_date DESC LIMIT 100`).bind(channelId).all().catch(() => ({ results: [] })),
-      db.prepare('SELECT * FROM yt_shorts_intelligence WHERE channel_id = ? ORDER BY views DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare("SELECT * FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d' ORDER BY views DESC LIMIT 15").bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare('SELECT * FROM yt_studio_csv_imports WHERE channel_id = ? ORDER BY imported_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
       loadLatestSalmaFeedbackForAgents(db, { channelId }),
       getOrUpdatePortfolioStrategy(db, { channelId }),

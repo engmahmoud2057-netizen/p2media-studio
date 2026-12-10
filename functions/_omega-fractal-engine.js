@@ -1728,3 +1728,42 @@ export async function handleFounderFractalPrompt(db, env, {
   ];
   return { matched: true, intent: 'fractal_unprompted_learning', evidence_ids: autoEvents.map((e) => e.event_id), reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
 }
+
+// Founder-triggered graph maintenance. Does not measure or promote learning.
+export async function quarantineStaleFractalSkillsForChannel(db, env, channelId) {
+  if (!/^[a-z0-9_-]{1,64}$/.test(channelId)) return { ok: false, code: 'VALID_CHANNEL_REQUIRED', http_status: 422 };
+  try {
+    const ctrl = await getOmegaControlState(db);
+    if (!ctrl.updated_at || !ctrl.omega_enabled ||
+        !isOmegaFeatureEnabled(env, 'OMEGA_FRACTAL', { killSwitchActive: ctrl.kill_switch_active })) {
+      return { ok: false, code: 'OMEGA_FRACTAL_DISABLED', http_status: 403 };
+    }
+    const channel = await db.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first();
+    if (!channel) return { ok: false, code: 'CHANNEL_NOT_FOUND', http_status: 404 };
+    if (channelId === 'zozo_crew' || Number(channel.auto_pilot_enabled) !== 1) {
+      return { ok: false, code: 'CHANNEL_PAUSED', http_status: 409 };
+    }
+    const stamp = nowIso();
+    const cutoff = new Date(Date.parse(stamp) - OMEGA_FRACTAL_CONSTANTS.STALE_SKILL_MAX_DAYS * 86400000).toISOString();
+    const result = await db.prepare(`
+      UPDATE omega_fractal_skill_nodes
+         SET status = 'STALE', invalidation_reason = 'stale_ttl_exceeded', updated_at = ?
+       WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*'
+         AND julianday(COALESCE(NULLIF(last_used_at, ''), created_at)) < julianday(?)
+         AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+         AND EXISTS (SELECT 1 FROM omega_control_state
+                       WHERE id = 'global' AND omega_enabled = 1 AND kill_switch_active = 0 AND kill_epoch = ?)
+       RETURNING id
+    `).bind(stamp, channelId, cutoff, channelId, ctrl.kill_epoch).all();
+    if (result?.success === false || !Array.isArray(result?.results)) {
+      return { ok: false, code: 'FRACTAL_HYGIENE_UNAVAILABLE', http_status: 503 };
+    }
+    return {
+      ok: true, status: 'STALE_SKILL_MAINTENANCE_CHECKED', channel_id: channelId,
+      stale_skill_ids: result.results.map(row => row.id),
+      learning_executed: false, llm_calls_consumed: 0, additional_cost_usd: 0,
+    };
+  } catch {
+    return { ok: false, code: 'FRACTAL_HYGIENE_UNAVAILABLE', http_status: 503 };
+  }
+}

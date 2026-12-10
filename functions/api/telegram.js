@@ -35,6 +35,7 @@ import {
 import {
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
+  evaluateChannelControlScope,
   OMEGA_OPERATING_MODES,
   recordIntelligenceExecutionTrace,
 } from '../_omega-live-orchestrator.js';
@@ -53,15 +54,19 @@ export async function inspectChannelOperationalStatus(db, env, { channelId, live
       `SELECT id, title_ar, publish_status, created_at FROM creator_episodes
         WHERE channel_id = ? AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'paused_quota_resume_pending', 'quota_wait_retry')
         ORDER BY created_at DESC LIMIT 6`
-    ).bind(channelId).all().catch(() => ({ results: [] })),
+    ).bind(channelId).all().catch(() => null),
     db.prepare(
       `SELECT episode_id, stage, pause_reason_ar, updated_at FROM multichannel_production_queue
         WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`
     ).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare('SELECT kill_switch_active, kill_reason FROM omega_control_state WHERE id = 1').first().catch(() => null),
+    db.prepare("SELECT kill_switch_active, kill_reason FROM omega_control_state WHERE id = 'global'").first().catch(() => null),
   ]);
 
-  const target = targetChannel || { id: channelId, name: channelId, handle: '', auto_pilot_enabled: 0 };
+  if (!targetChannel || ![0, 1].includes(targetChannel.auto_pilot_enabled)) {
+    return { ok: false, channel_id: channelId, operational_status: 'UNKNOWN',
+      direct_answer_ar: 'ماقدرتش أتحقق من إعداد تشغيل القناة، فمش هاقول إنها شغالة أو موقوفة.' };
+  }
+  const target = targetChannel;
   const isActive = Number(target.auto_pilot_enabled) === 1;
   const queuedEps = queuedEpsRes?.results || [];
   const todayEps = queuedEps.filter((e) => String(e.created_at || '').startsWith(c.date));
@@ -77,17 +82,19 @@ export async function inspectChannelOperationalStatus(db, env, { channelId, live
           ? 'موقوفة مؤقتاً بقرار المؤسس (auto_pilot_enabled=0 + حماية موارد زوزو) لحين إذن إعادة التفعيل.'
           : 'موقوفة حالياً (auto_pilot_enabled=0) بقرار إداري لحين إذن التفعيل.'));
 
-  const queueSummaryAr = isActive
-    ? (todayEps.length
-        ? `في طابور اليوم (${c.date}): ${todayEps.length} حلقة جاهزة للرندر (${todayEps.map((e) => `${e.id}: «${String(e.title_ar || '').slice(0, 46)}»`).join(' | ')}).`
-        : 'لا توجد حلقات جديدة في طابور اليوم حالياً.')
-    : `طابور الإنتاج التلقائي مجمّد بالكامل (0 رندر، 0 نشر اليوم${frozenOldEps.length ? ` — يوجد ${frozenOldEps.length} مسودة قديمة مجمّدة من أيام سابقة لن تُنتج ولن تُنشر` : ''}).`;
+  const readyToday = todayEps.filter((e) => ['ypp_approved_ready_to_render', 'remediated_ready_to_rerender'].includes(e.publish_status)).length;
+  const queueSummaryAr = !Array.isArray(queuedEpsRes?.results) ? 'حالة الطابور غير متاحة.'
+    : isActive
+      ? (todayEps.length
+        ? `في أحدث سجلات طابور اليوم (${c.date}): ${readyToday} جاهزة للرندر، ${todayEps.length - readyToday} في انتظار الاستئناف أو الكوتا.`
+        : 'لا توجد بنود لليوم في أحدث سجلات الطابور المتاحة.')
+      : `إعداد القناة يمنع التشغيل التلقائي${frozenOldEps.length ? `، وآخر السجلات فيها ${frozenOldEps.length} بند قديم` : ''}.`;
 
   const modeNoteAr = `وضع OMEGA العام: ${act.operating_mode}${act.founder_approval_ref ? ` (مرجع: ${act.founder_approval_ref})` : ''}${ctrlRow?.kill_switch_active ? ' | Kill Switch مفعّل' : ''}.`;
 
   const directAnswerAr = isActive
     ? `نعم يا محمود — قناة «${target.name}» (${target.handle || target.id}) **مفعّلة ونشطة حالياً** (auto_pilot_enabled=1).\n• ${queueSummaryAr}\n• ${modeNoteAr}`
-    : `لا يا محمود — قناة «${target.name}» (${target.handle || target.id}) **متوقفة مؤقتاً الآن (PAUSED — auto_pilot_enabled=0)** ومش شغالين عليها بأي رندر أو نشر تلقائي.\n• السبب: ${pauseReasonAr}\n• ${queueSummaryAr}\n• ${modeNoteAr}`;
+    : `لا يا محمود — قناة «${target.name}» (${target.handle || target.id}) **متوقفة مؤقتاً الآن (PAUSED — auto_pilot_enabled=0)** حسب إعداد التشغيل التلقائي.\n• السبب: ${pauseReasonAr}\n• ${queueSummaryAr}\n• ${modeNoteAr}`;
 
   return {
     ok: true,
@@ -244,22 +251,13 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
   const verifiedSp = canonCheck.ok ? sp : buildCanonicalSpecialist(sp.id);
   const isTarek = verifiedSp.id === 'AGT-10';
   const channelStatusBanner = isPaused
-    ? `⛔ حالة القناة الفعلية الآن في قاعدة البيانات: **متوقفة بالكامل (PAUSED — auto_pilot_enabled=0)**!\n   - لا توجد أي اجتماعات أو رندر أو جدولة أو نشر تلقائي لهذه القناة اليوم!\n   - أي حلقات سابقة في السجل أدناه هي حلقات قديمة/موقوفة ولن تترندر ولن تُنشر إلا بقرار تفعيل صريح من محمود.\n   - **ممنوع منعاً باتاً** أن تقول إنها شغالة أو إن فيه حلقات مجدولة النهاردة!`
-    : `✅ حالة القناة الفعلية الآن في قاعدة البيانات: **مفعّلة ونشطة (ACTIVE — auto_pilot_enabled=1)**.`;
-
+    ? '⛔ حالة القناة من إعداداتها: متوقفة بالكامل (PAUSED؛ التشغيل التلقائي معطّل). لا تستنتج حالة طابور أو موعد من الإعداد وحده.'
+    : 'إعداد القناة يسمح بالتشغيل التلقائي. الإعداد وحده لا يثبت أن مهمة شغالة أو إن فيديو اتجدول.';
   const isZozoCh = ch.id === 'zozo_crew' || (!ch.id && /zozo|زوزو/i.test(`${ch.name || ''} ${ch.handle || ''}`));
   const channelIsolationLock = isZozoCh
-    ? `قفل عزل القناة (عائلة زوزو): الشخصيات الـ 4 المقفولة (${charsList}) — ممنوع تماماً استيراد قواعد أو نصوص قناة «مساحة طمأنينة» الدينية إلى هنا.`
-    : `قفل عزل القناة الصارم («${ch.name}» — ${ch.niche_ar || ''}): **ممنوع منعاً باتاً** ذكر أسماء قطط أو شخصيات «عائلة زوزو» (زوزو/بندق/سمبو/توتة) أو اقتراح عناوين كوميدية ساخرة أو رسوم ذوات أرواح! احترم هوية القناة ووقارها ودستورها 100%.`;
-
-  const scheduleBlock = isPaused
-    ? `   - **حالة التشغيل والجدولة:** القناة **متوقفة بالكامل (PAUSED)** — 0 اجتماعات، 0 رندر، 0 نشر اليوم حتى يأذن محمود بالتفعيل.`
-    : `   - **المواعيد الحقيقية المعتمدة في السيرفر الآن (للقناة النشطة فقط):**
-     • تجديد كوتا جوجل: **10:00 صباحاً القاهرة**.
-     • الاجتماع الصباحي اليومي للمجلس: **10:15 صباحاً القاهرة**.
-     • رندر الحلقتين في السحابة: **4:15 عصراً و7:15 مساءً القاهرة**.
-     • مواعيد نزول الفيديوهات للجمهور على يوتيوب: حرة عبر جدولة YouTube publishAt.
-     • تقرير نهاية اليوم: **11:15 مساءً القاهرة** والتدقيق اليومي **23:45 القاهرة**.`;
+    ? `قفل عزل القناة (عائلة زوزو): الشخصيات المقفولة (${charsList}) تخص قناة زوزو فقط.`
+    : `قفل عزل القناة («${ch.name}» — ${ch.niche_ar || ''}): التزم بهوية القناة، لا تنقل شخصيات أو توجيهات أو افتراضات من أي قناة أخرى.`;
+  const metric = (value, suffix = '') => typeof value === 'number' && Number.isFinite(value) ? `${value}${suffix}` : 'غير متاح';
 
   const identityHeader = isTarek
     ? `أنت «طارق» (AGT-10)، المدير التنفيذي لقناة «${ch.name}» (${ch.handle}) في شركة P2Media — بتكلم صاحب الشركة «محمود» على تليجرام.`
@@ -270,7 +268,7 @@ export function buildGroundedTelegramSystemPrompt({ ch, cairo, charsList, agentM
 السيرفر هيضيف اسمك الرسمي قبل الإجابة. اكتب الإجابة مباشرة من غير مقدمة شخصية أو ادعاء باسم موظف تاني.`;
 
   return `${identityHeader}
-الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.time || ''} (توقيت مصر).
+الوقت الحالي في القاهرة بالظبط: ${cairo?.date || ''} الساعة ${cairo?.hhmm || cairo?.time || ''} (توقيت مصر).
 ${channelStatusBanner}
 ${channelIsolationLock}
 
@@ -289,16 +287,12 @@ ${channelIsolationLock}
    - فرّق دائماً بين **Thumbnail Impression CTR** (نقرات الصور المصغرة في التصفح والبحث) وبين مقاييس **Shorts Feed** (Stayed-to-Watch / Engaged Views).
    - لو عدد الانطباعات صغير (< 1,000 انطباع)، قول صراحة إنه مؤشر رصدي أولي بعينة صغيرة وليس دليلاً سببياً — **ممنوع** استنتاج أن نوع عناوين معين يرفع الـ CTR بدون تجربة محكمة!
    - **ممنوع تماماً اختلاق أي أرقام أو توقعات أو ترندات غير موجودة أدناه.**
-4. **ثوابت تقنية مقفولة:**
-   - مقاس الـ Shorts: **طولي 9:16** (1080×1920).
-   - ${isZozoCh ? `قناة زوزو (متوقفة حالياً إذا كانت PAUSED): الشخصيات الـ 4 المقفولة (${charsList}) | ZeroGPU ~206s/300s.` : `قناة «${ch.name}» تعمل على المعالج (0s GPU) مع التزام صارم بدستور القناة وهويتها.`}
-${scheduleBlock}
-   - التكلفة الشهرية الإضافية: $0.00.
+5. **ثوابت تقنية مقفولة:** مقاس الـ Shorts: **طولي 9:16** (1080×1920). لا تخمّن كوتا أو تكاليف فعلية أو مواعيد غير مثبتة.
 
-=== البيانات الحقيقية الحية الآن (حصرياً لقناة «${ch.name}» فقط) ===
-- القناة: ${ch.name} (${ch.handle}) | الحالة: ${isPaused ? 'متوقفة PAUSED (auto_pilot_enabled=0)' : 'مفعّلة ACTIVE (auto_pilot_enabled=1)'}
-- الوقت في القاهرة: ${cairo?.date || ''} ${cairo?.time || ''}
-- أرقام القناة الحقيقية: ${ch.subscribers} مشترك | ${ch.views_28d} مشاهدة آخر 28 يوم | ${ch.watch_hours_28d || 0} ساعة مشاهدة | احتفاظ ${ch.avg_pct_viewed}% | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed): ${ch.ctr_percent ? `${ch.ctr_percent}%` : 'بانتظار تقرير يوتيوب'}
+=== آخر بيانات محفوظة (حصرياً لقناة «${ch.name}») ===
+- القناة: ${ch.name} (${ch.handle}) | إعداد التشغيل التلقائي: ${isPaused ? 'معطّل (PAUSED)' : 'مفعّل'}
+- الوقت في القاهرة: ${cairo?.date || ''} ${cairo?.hhmm || cairo?.time || ''}
+- القيم المحفوظة (ليست قياسًا جديدًا): المشتركين ${metric(ch.subscribers)} | المشاهدات آخر 28 يوم ${metric(ch.views_28d)} | ساعات المشاهدة ${metric(ch.watch_hours_28d)} | متوسط نسبة المشاهدة ${metric(ch.avg_pct_viewed, '%')} | Thumbnail Impression CTR (تصفح/بحث — ليس Shorts Feed): ${metric(ch.ctr_percent, '%')}
 - آخر اجتماع مسجّل للقناة: ${latestPlanSummary}
 - سجل تشغيل الاستوديو الحي الآن:
 ${ghRunsSummary || 'غير متاح'}
@@ -493,7 +487,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   if (!command && isDirectChannelStatusQuestion(userText)) {
     const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, cairo });
     executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
-    executionState = 'VERIFIED';
+    executionState = op.ok ? 'VERIFIED' : 'FAILED';
     actionSummary = op.direct_answer_ar;
   } else if (canExecute('channels_report')) {
     const mc = await generateMultiChannelDailyFounderReport(env, { sendTelegram: false });
@@ -596,8 +590,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   ]);
 
   const stripSig = (s) => String(s || '').replace(/\n*🧬\s*\[OMEGA[^\]]*\]/gi, '').trim();
-  const chatContext = (history.results || []).reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'الفريق'}: ${stripSig(m.message_text)}`).join('\n');
-  const epsList = (recentEps.results || []).map((e) => `• [${String(e.created_at || '').slice(0, 10) || 'تاريخ غير مسجل'}] ${e.id}: ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لسه مفيش حلقات جديدة النهاردة.';
+  const chatContext = [...(history.results || [])].reverse().map((m) => `${m.sender_role === 'founder' ? 'محمود' : 'الفريق'}: ${stripSig(m.message_text)}`).join('\n');
+  const epsList = (recentEps.results || []).map((e) => `• [${String(e.created_at || '').slice(0, 10) || 'تاريخ غير مسجل'}] ${e.id}: ${e.title_ar} (YPP ${e.ypp_score}/100 • ${e.publish_status})`).join('\n') || 'لا توجد حلقات في السجل المتاح.';
   const charsList = channelId === 'zozo_crew' ? (bible.characters || []).map((c) => `${c.name_ar} (${c.locked_voice})`).join('، ') : '';
 
   const prevAgentRow = (history.results || []).find((m) => m.sender_role === 'agent_gm' && /^AGT-\d{2}/.test(String(m.action_taken || '')));
@@ -609,15 +603,15 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let modelMetadata = { model: null, provider: null };
   let llmCalls = 0;
   let omegaTraceRes = null;
-  const isOmegaModeActive = liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY
-    || liveActState.operating_mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
+  const isOmegaModeActive = [OMEGA_OPERATING_MODES.LIVE_CANARY, OMEGA_OPERATING_MODES.LIVE_ADAPTIVE].includes(liveActState.operating_mode);
+  const hasScopedLiveContext = !isChannelPaused && evaluateChannelControlScope(liveActState, { channelId }).drives_live;
 
   // Retrieve real channel-isolated OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
   let omegaLiveContextAr = '';
   let retrievedKnwIds = [];
   let retrievedSkillIds = [];
   let activeMods = [];
-  if (isOmegaModeActive && db && !actionSummary) {
+  if (hasScopedLiveContext && db && !actionSummary) {
     const [oKnw, oSyn, oSkl] = await Promise.all([
       db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
       db.prepare(`SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),

@@ -215,7 +215,9 @@ test('Activation #2: Operating Mode State Machine enforces Founder Approval, P0 
   assert.equal(early1.code, 'CANARY_VALIDATION_REQUIRED_BEFORE_LIVE_ADAPTIVE');
 
   // Validate Canary with real evidence, then block LIVE_ADAPTIVE before 24 hours elapsed
-  await markCanaryValidated(db, { evidenceId: 'OMG-EVD-LIVE-1', replayMeetingId: 'CMTG-RPL-1' });
+  assert.equal((await markCanaryValidated(db, { evidenceId: 'OMG-EVD-LIVE-1' })).code, 'SIGNED_INDEPENDENT_CANARY_RECEIPT_REQUIRED');
+  // Fixture for the subsequent transition: the signed-receipt integration is tested separately.
+  db.store.activation.canary_validated = 1;
   const early2 = await setOmegaOperatingMode(db, {}, {
     nextMode: 'LIVE_ADAPTIVE', founderApprovalRef: 'FOUNDER-ADAPT-1', nowMs: startMs + 12 * 3600000,
   });

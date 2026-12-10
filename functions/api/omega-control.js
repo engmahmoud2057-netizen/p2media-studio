@@ -27,8 +27,9 @@ import {
   buildEvolutionMonitoringDashboardPayload,
   runDailyAutomatedAudit,
 } from '../_omega-continuous-assurance.js';
+import { runStoredAudienceReplay } from '../_omega-audience-replay.js';
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
-import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
+import { quarantineStaleFractalSkillsForChannel, runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
   auditAllOmegaFeatureFlags,
   authorizeAutonomousPublishExecution,
@@ -195,6 +196,15 @@ export async function onRequest({ request, env }) {
     return jsonResponse(res.disabled ? 403 : 200, res);
   }
 
+  if (action === 'preregister_audience_replay' || action === 'evaluate_audience_replay') {
+    try {
+      const { http, ...result } = await runStoredAudienceReplay(env.DB, env, { ...body, action });
+      return jsonResponse(http, result);
+    } catch {
+      return jsonResponse(503, { ok: false, code: 'AUDIENCE_REPLAY_STORE_UNAVAILABLE', shadow_mode: true });
+    }
+  }
+
   if (action === 'run_synapse_lifecycle') {
     return jsonResponse(409, {
       ok: false,
@@ -218,6 +228,16 @@ export async function onRequest({ request, env }) {
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : res.ok ? 200 : 422, res);
+  }
+
+  if (action === 'quarantine_stale_fractal_skills') {
+    if (Object.keys(body).some(key => !['action', 'channel_id'].includes(key))) {
+      return jsonResponse(422, { ok: false, code: 'UNSUPPORTED_MAINTENANCE_INPUT' });
+    }
+    const { http_status: status = 200, ...res } = await quarantineStaleFractalSkillsForChannel(
+      env.DB, env, typeof body.channel_id === 'string' ? body.channel_id : '',
+    );
+    return jsonResponse(status, res);
   }
 
   if (action === 'run_fractal_daily_learning') {
@@ -273,13 +293,13 @@ export async function onRequest({ request, env }) {
       founderApprovalRef: body.founder_approval_ref,
       canaryChannelId: body.canary_channel_id,
       canaryEpisodeId: body.canary_episode_id,
-      p0BlockersCleared: Boolean(body.p0_blockers_cleared),
-      deployedCommitSha: String(body.deployed_commit_sha || ''),
-      earlyRolloutApproved: Boolean(body.early_rollout_approved),
+      p0BlockersCleared: body.p0_blockers_cleared === true,
+      deployedCommitSha: /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || '') ? env.CF_PAGES_COMMIT_SHA : '',
+      earlyRolloutApproved: body.early_rollout_approved === true,
       earlyRolloutPolicyRef: String(body.early_rollout_policy_ref || ''),
       earlyRolloutReasonAr: String(body.early_rollout_reason_ar || ''),
       canaryValidationEvidenceId: String(body.canary_validation_evidence_id || ''),
-      founderRiskAcceptance: Boolean(body.founder_risk_acceptance),
+      founderRiskAcceptance: body.founder_risk_acceptance === true,
       actor,
       correlationId,
     });
@@ -296,8 +316,7 @@ export async function onRequest({ request, env }) {
 
   if (action === 'mark_canary_validated') {
     const res = await markCanaryValidated(env.DB, {
-      evidenceId: body.evidence_id,
-      replayMeetingId: body.replay_meeting_id || null,
+      env, receipt: body.signed_receipt, signature: body.detached_signature,
       actor,
       correlationId,
     });

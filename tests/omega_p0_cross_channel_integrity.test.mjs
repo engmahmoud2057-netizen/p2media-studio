@@ -224,6 +224,7 @@ function createP0AuditMockDb() {
       canary_channel_id: 'tamanina_space',
       canary_episode_id: 'EP-8B0E3E14',
       canary_validated: 0,
+      founder_approval_ref: 'offline-fixture-approval',
       p0_blockers_cleared: 1,
     },
     controlState: { id: 1, omega_enabled: 1, kill_switch_active: 0, kill_epoch: 0 },
@@ -557,6 +558,8 @@ test('P0-SEC-08: Incorrect publishing destination, SYNAPSE cross-channel boundar
   const db = createP0AuditMockDb();
   // Publishing destination mismatch or paused channel strictly blocked
   db._state.activationState.operating_mode = 'LIVE_ADAPTIVE';
+  db._state.activationState.canary_validated = 1;
+  db._state.activationState.canary_started_at = new Date(Date.now() - 25 * 3600_000).toISOString();
   const wrongDest = await authorizeAutonomousPublishExecution(db, { P2MEDIA_FF_OMEGA_ENABLED: 'true' }, {
     channelId: 'tamanina_space',
     episodeId: 'EP-DCDDCA58',
@@ -651,7 +654,7 @@ test('P0-SEC-09: Exact 12:08 Cairo typo query & 12:09 short follow-up answer dir
   assert.equal(r1.specialist_id, 'AGT-09');
   assert.match(r1.reply_ar, /متوقفة مؤقتاً الآن \(PAUSED/);
   assert.match(r1.reply_ar, /auto_pilot_enabled=0/);
-  assert.match(r1.reply_ar, /طابور الإنتاج التلقائي مجمّد بالكامل/);
+  assert.match(r1.reply_ar, /إعداد القناة يمنع التشغيل التلقائي/);
   assert.doesNotMatch(r1.reply_ar, /مساحة طمأنينة/);
   assert.match(r1.reply_ar, /deterministic_tool/);
   assert.match(r1.reply_ar, /VERIFIED/);

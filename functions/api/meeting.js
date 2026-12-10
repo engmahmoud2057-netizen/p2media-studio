@@ -263,7 +263,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
         syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch(() => null),
       ]);
   const shortsIntel = {
-    videos_collected: Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
+    videos_collected: Number((await db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d'").bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
   const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => ({

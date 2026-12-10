@@ -105,7 +105,9 @@ test('Accelerated #1: Audited Early-Rollout Policy never falsifies 24h elapsed t
   assert.equal(unval.code, 'CANARY_VALIDATION_REQUIRED_BEFORE_LIVE_ADAPTIVE');
 
   // 2. Validate canary with real evidence, then verify missing evidence ID on early rollout is rejected
-  await markCanaryValidated(db, { evidenceId: 'OMG-EVD-CANARY-REAL', replayMeetingId: 'CMTG-C1F6DBA5' });
+  assert.equal((await markCanaryValidated(db, { evidenceId: 'OMG-EVD-CANARY-REAL' })).code, 'SIGNED_INDEPENDENT_CANARY_RECEIPT_REQUIRED');
+  // Fixture for the subsequent transition: the signed-receipt integration is tested separately.
+  db.store.activation.canary_validated = 1;
   const noEv = await setOmegaOperatingMode(db, {}, {
     nextMode: 'LIVE_ADAPTIVE', founderApprovalRef: 'FOUNDER-ADAPT', earlyRolloutApproved: true,
     earlyRolloutPolicyRef: 'POL-1', canaryValidationEvidenceId: '', nowMs: startMs + 15 * 60000,
@@ -128,12 +130,12 @@ test('Accelerated #1: Audited Early-Rollout Policy never falsifies 24h elapsed t
   assert.equal(earlyOk.early_rollout_policy.elapsed_hours_falsified, false);
   assert.equal(earlyOk.early_rollout_policy.post_activation_observation_required, true);
 
-  // 4. Dynamic Publishing Authority unlocked ONLY for active tamanina_space; paused zozo_crew STILL BLOCKED!
+  // 4. Early rollout preserves a policy record but cannot unlock dynamic publishing.
   const authTam = await assertDynamicPublishingAuthorized(db, {}, { channelId: 'tamanina_space' });
-  assert.equal(authTam.authorized, true);
+  assert.equal(authTam.authorized, false);
   const authZozo = await assertDynamicPublishingAuthorized(db, {}, { channelId: 'zozo_crew' });
   assert.equal(authZozo.authorized, false);
-  assert.equal(authZozo.code, 'PAUSED_CHANNEL_FORBIDDEN');
+  assert.equal(authZozo.code, 'LIVE_ADAPTIVE_AUTHORIZATION_REQUIRED');
 
   // 5. Emergency Kill Switch immediately overrides even early-rollout LIVE_ADAPTIVE back to LEGACY!
   db.setKillSwitch(true);
