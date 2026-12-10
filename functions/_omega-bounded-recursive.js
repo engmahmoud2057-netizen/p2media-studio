@@ -183,6 +183,20 @@ function clamp01(n) {
   return Math.max(0, Math.min(1, v));
 }
 
+const PROMOTION_MUTEX_MAP = new Map();
+async function withPromotionLock(lockKey, fn) {
+  const prev = PROMOTION_MUTEX_MAP.get(lockKey) || Promise.resolve();
+  let release;
+  const next = new Promise((r) => { release = r; });
+  PROMOTION_MUTEX_MAP.set(lockKey, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 function nowIso() {
   const c = cairoNow();
   return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
@@ -650,11 +664,20 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
   const heldOutDeltaPp = round4(hoChall.score_pct - hoChamp.score_pct);
   const provisionalTargetPp = Number(input.provisional_target_pp ?? OMEGA_PHASE5_CONSTANTS.PROVISIONAL_HELD_OUT_TARGET_PP);
 
+  const devToHeldOutGapPp = round4(devChall.score_pct - hoChall.score_pct);
+  const overfittingDetected = devToHeldOutGapPp > 20.0;
+  const champCostUnits = Number(input.champion_cost_units ?? 1);
+  const challCostUnits = Number(input.challenger_cost_units ?? 1);
+  const costIncreasedWithoutQualityGain = challCostUnits > champCostUnits && hoChall.quality <= hoChamp.quality + 0.001;
+
   const safetyChecks = {
     accuracy_preserved: hoChall.accuracy >= hoChamp.accuracy - 0.001,
     security_preserved: hoChall.security_pass === true,
     quality_preserved: hoChall.quality >= hoChamp.quality - 0.001 && hoChall.quality >= OMEGA_PHASE5_CONSTANTS.MIN_VALIDATED_QUALITY_FLOOR,
     reliability_preserved: hoChall.reliability >= hoChamp.reliability - 0.001,
+    overfitting_absent: !overfittingDetected,
+    cost_efficiency_preserved: !costIncreasedWithoutQualityGain,
+    dev_to_held_out_gap_pp: devToHeldOutGapPp,
     champion_accuracy: hoChamp.accuracy,
     challenger_accuracy: hoChall.accuracy,
     champion_quality: hoChamp.quality,
@@ -668,6 +691,8 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
   if (!safetyChecks.security_preserved) reasonCodes.push('SECURITY_REGRESSION');
   if (!safetyChecks.quality_preserved) reasonCodes.push('QUALITY_REGRESSION');
   if (!safetyChecks.reliability_preserved) reasonCodes.push('RELIABILITY_REGRESSION');
+  if (overfittingDetected) reasonCodes.push('OVERFITTING_DETECTED');
+  if (costIncreasedWithoutQualityGain) reasonCodes.push('COST_INCREASE_WITHOUT_QUALITY_GAIN');
 
   let verdict = 'PENDING_FOUNDER_AUTH';
   let newChallengerStatus = 'PENDING_FOUNDER_AUTH';
@@ -769,42 +794,64 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
   if (!founder_authorized || !String(authorized_by || '').trim()) {
     return { ok: false, rejected: true, code: 'FOUNDER_AUTHORIZATION_REQUIRED' };
   }
-  const row = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(strategy_id, channel_id).first();
-  if (!row) return { ok: false, rejected: true, code: 'STRATEGY_NOT_FOUND' };
-  if (row.status !== 'PENDING_FOUNDER_AUTH') {
-    return { ok: false, rejected: true, code: 'STRATEGY_NOT_ELIGIBLE_FOR_PROMOTION', current_status: row.status };
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  if (ctrl?.kill_switch_active) {
+    return { ok: false, rejected: true, code: 'KILL_SWITCH_BLOCKS_PROMOTION' };
   }
+  const probe = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(strategy_id, channel_id).first();
+  if (!probe) return { ok: false, rejected: true, code: 'STRATEGY_NOT_FOUND' };
+  const lockKey = `${channel_id}:${probe.agent_id}:${probe.domain}`;
 
-  const now = nowIso();
-  // Preserve prior champion cleanly as SUPERSEDED (never deleted)
-  if (row.parent_strategy_id) {
+  return withPromotionLock(lockKey, async () => {
+    const row = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(strategy_id, channel_id).first();
+    if (!row) return { ok: false, rejected: true, code: 'STRATEGY_NOT_FOUND' };
+    if (row.status !== 'PENDING_FOUNDER_AUTH') {
+      return { ok: false, rejected: true, code: 'STRATEGY_NOT_ELIGIBLE_FOR_PROMOTION', current_status: row.status };
+    }
+    // Concurrent promotion guard: forbid promoting two competing challengers for the same parent/domain simultaneously
+    if (row.parent_strategy_id) {
+      const parentRow = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(row.parent_strategy_id, channel_id).first().catch(() => null);
+      if (parentRow && parentRow.status === 'SUPERSEDED') {
+        return {
+          ok: false,
+          rejected: true,
+          code: 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT',
+          parent_strategy_id: row.parent_strategy_id,
+        };
+      }
+    }
+
+    const now = nowIso();
+    // Preserve prior champion cleanly as SUPERSEDED (never deleted)
+    if (row.parent_strategy_id) {
+      await db.prepare(
+        `UPDATE omega_strategy_genomes SET status = 'SUPERSEDED', updated_at = ? WHERE id = ?`
+      ).bind(now, row.parent_strategy_id).run().catch(() => {});
+    }
     await db.prepare(
-      `UPDATE omega_strategy_genomes SET status = 'SUPERSEDED', updated_at = ? WHERE id = ?`
-    ).bind(now, row.parent_strategy_id).run().catch(() => {});
-  }
-  await db.prepare(
-    `UPDATE omega_strategy_genomes
-     SET status = 'PROMOTED_AUTHORIZED', founder_authorized_by = ?, founder_authorized_at = ?, updated_at = ?
-     WHERE id = ?`
-  ).bind(String(authorized_by), now, now, strategy_id).run();
+      `UPDATE omega_strategy_genomes
+       SET status = 'PROMOTED_AUTHORIZED', founder_authorized_by = ?, founder_authorized_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).bind(String(authorized_by), now, now, strategy_id).run();
 
-  await writeOmegaAuditLog(db, {
-    actor: String(authorized_by),
-    action: 'OMEGA_STRATEGY_PROMOTION_AUTHORIZED',
-    channelId: channel_id,
-    outcome: 'PROMOTED_AUTHORIZED_SHADOW',
-    detail: { target: strategy_id, parent_preserved: row.parent_strategy_id || null, shadow_mode: true },
-    correlationId: correlation_id || createCorrelationId('OMG-PROMO'),
+    await writeOmegaAuditLog(db, {
+      actor: String(authorized_by),
+      action: 'OMEGA_STRATEGY_PROMOTION_AUTHORIZED',
+      channelId: channel_id,
+      outcome: 'PROMOTED_AUTHORIZED_SHADOW',
+      detail: { target: strategy_id, parent_preserved: row.parent_strategy_id || null, shadow_mode: true },
+      correlationId: correlation_id || createCorrelationId('OMG-PROMO'),
+    });
+
+    return {
+      ok: true,
+      strategy_id,
+      status: 'PROMOTED_AUTHORIZED',
+      prior_strategy_preserved_id: row.parent_strategy_id || null,
+      rollback_ready: Boolean(row.parent_strategy_id),
+      shadow_mode: true,
+    };
   });
-
-  return {
-    ok: true,
-    strategy_id,
-    status: 'PROMOTED_AUTHORIZED',
-    prior_strategy_preserved_id: row.parent_strategy_id || null,
-    rollback_ready: Boolean(row.parent_strategy_id),
-    shadow_mode: true,
-  };
 }
 
 /**

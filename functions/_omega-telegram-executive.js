@@ -446,7 +446,15 @@ export async function completeTrackedTaskWithEvidence(db, { taskId, executionEvi
 /**
  * Explicit Founder authorization handler with strict stale-token expiry protection.
  */
-export async function authorizeSensitiveTelegramAction(db, { approvalToken, founderChatId, nowMs = Date.now(), correlationId = '' } = {}) {
+export async function authorizeSensitiveTelegramAction(db, {
+  approvalToken,
+  founderChatId,
+  nowMs = Date.now(),
+  issuedKillEpoch = 0,
+  founderRevokedAtMs = 0,
+  correlationId = '',
+} = {}) {
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false, kill_epoch: 0 }));
   const row = await db.prepare(
     `SELECT * FROM omega_telegram_action_approvals WHERE approval_token = ?`
   ).bind(String(approvalToken || '')).first().catch(() => null);
@@ -456,6 +464,22 @@ export async function authorizeSensitiveTelegramAction(db, { approvalToken, foun
   }
   if (row.status !== 'PENDING_AUTH') {
     return { ok: false, rejected: true, code: 'APPROVAL_ALREADY_FINALIZED', current_status: row.status };
+  }
+  // Reject stale authorization after Founder revocation or Kill Switch fencing epoch increment
+  const createdMs = Date.parse(row.created_at || '') || 0;
+  if (
+    ctrl?.kill_switch_active ||
+    Number(ctrl?.kill_epoch || 0) > Number(issuedKillEpoch || 0) ||
+    (Number(founderRevokedAtMs || 0) > 0 && Number(founderRevokedAtMs) >= createdMs)
+  ) {
+    await db.prepare(`UPDATE omega_telegram_action_approvals SET status = 'REJECTED_STALE' WHERE approval_token = ?`).bind(row.approval_token).run().catch(() => {});
+    return {
+      ok: false,
+      rejected: true,
+      code: 'STALE_AUTHORIZATION_AFTER_FOUNDER_REVOCATION',
+      kill_switch_active: Boolean(ctrl?.kill_switch_active),
+      current_kill_epoch: Number(ctrl?.kill_epoch || 0),
+    };
   }
   const expMs = Date.parse(row.expires_at);
   if (!Number.isFinite(expMs) || nowMs > expMs) {
