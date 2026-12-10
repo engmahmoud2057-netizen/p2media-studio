@@ -1,0 +1,122 @@
+/**
+ * P2Media OMEGA — Authenticated Emergency Kill Switch & Control Plane (GET/POST /api/omega-control)
+ *
+ * Security Invariants (OMEGA-INV-04, OMEGA-INV-10, OMEGA-INV-11):
+ * - Strictly fail-closed Founder/Bridge authentication (`isStrictFounderAuthorized` -> 401 if unset or invalid).
+ * - Never activates OMEGA live without explicit Founder authorization (Phase 1 keeps OMEGA strictly disabled).
+ * - Emergency Kill Switch revokes all leases, increments fencing epoch, cancels/checkpoints experiments & tasks,
+ *   releases reserved experimental budget, reconciles pending external requests, and preserves production 100%.
+ */
+
+import { cairoNow, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
+import {
+  assertOmegaContractInvariants,
+  assertOmegaLeaseActive,
+  createCorrelationId,
+  ensureOmegaTables,
+  getOmegaBudgetSummary,
+  getOmegaControlState,
+  OMEGA_CONTRACT_POLICY,
+  resolveOmegaFeatureFlags,
+  triggerOmegaEmergencyKillSwitch,
+  writeOmegaAuditLog,
+} from '../_omega-foundation.js';
+
+export async function onRequest({ request, env }) {
+  if (!(await isStrictFounderAuthorized(request, env))) {
+    return jsonResponse(401, {
+      ok: false,
+      error: 'Unauthorized: strict founder/bridge authentication required (configure STUDIO_BRIDGE_KEY or FOUNDER_AUTH_TOKEN)',
+    });
+  }
+  if (!env?.DB) {
+    return jsonResponse(503, { ok: false, error: 'D1 database binding missing' });
+  }
+  await ensureOmegaTables(env.DB);
+
+  if (request.method === 'GET') {
+    const url = new URL(request.url);
+    const channelId = String(url.searchParams.get('channel_id') || '').trim();
+    const ctrl = await getOmegaControlState(env.DB);
+    const flags = resolveOmegaFeatureFlags(env, { killSwitchActive: ctrl.kill_switch_active });
+    const budget = await getOmegaBudgetSummary(env.DB, { channelId });
+    const activeLeases = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM omega_execution_leases WHERE status = 'ACTIVE'").first().catch(() => ({ cnt: 0 }));
+    const pendingRecon = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM omega_external_reconciliation WHERE status IN ('PENDING_OUTCOME', 'RECONCILIATION_REQUIRED')").first().catch(() => ({ cnt: 0 }));
+    return jsonResponse(200, {
+      ok: true,
+      contract: assertOmegaContractInvariants({ env }),
+      policy: OMEGA_CONTRACT_POLICY,
+      control_state: ctrl,
+      feature_flags: flags,
+      budget_summary: budget,
+      active_leases_count: Number(activeLeases?.cnt || 0),
+      pending_external_reconciliation_count: Number(pendingRecon?.cnt || 0),
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse(405, { ok: false, error: 'Method not allowed' });
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const action = String(body.action || '').trim().toLowerCase();
+  const actor = String(body.actor || 'founder_authenticated').trim().slice(0, 80);
+  const correlationId = String(body.correlation_id || createCorrelationId('OMG-CTL')).trim();
+
+  if (action === 'emergency_kill_switch' || action === 'kill_switch' || action === 'disable_all') {
+    const reason = String(body.reason || 'Founder triggered OMEGA emergency kill switch').trim().slice(0, 260);
+    const result = await triggerOmegaEmergencyKillSwitch(env.DB, {
+      actor,
+      reason,
+      correlationId,
+    });
+    return jsonResponse(200, result);
+  }
+
+  if (action === 'verify_lease') {
+    const leaseId = String(body.lease_id || '').trim();
+    const expectedEpoch = body.expected_epoch !== undefined ? Number(body.expected_epoch) : null;
+    if (!leaseId) return jsonResponse(400, { ok: false, error: 'lease_id required' });
+    const verdict = await assertOmegaLeaseActive(env.DB, leaseId, expectedEpoch);
+    return jsonResponse(verdict.valid ? 200 : 409, { ok: verdict.valid, ...verdict });
+  }
+
+  if (action === 'reconcile_external') {
+    const intentId = String(body.intent_id || '').trim();
+    const nextStatus = String(body.status || '').trim().toUpperCase();
+    const allowed = new Set(['CONFIRMED', 'DUPLICATE_PREVENTED', 'RECONCILED_CANCELLED', 'FAILED']);
+    if (!intentId || !allowed.has(nextStatus)) {
+      return jsonResponse(400, { ok: false, error: 'intent_id and valid status (CONFIRMED|DUPLICATE_PREVENTED|RECONCILED_CANCELLED|FAILED) required' });
+    }
+    const now = cairoNow().iso;
+    await env.DB.prepare(
+      'UPDATE omega_external_reconciliation SET status = ?, external_ref_id = COALESCE(?, external_ref_id), reconciliation_note = ?, updated_at = ? WHERE id = ?'
+    ).bind(nextStatus, body.external_ref_id || null, String(body.note || 'Manually reconciled'), now, intentId).run();
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_RECONCILE_EXTERNAL',
+      channelId: String(body.channel_id || ''),
+      correlationId,
+      outcome: nextStatus,
+      detail: { intent_id: intentId, external_ref_id: body.external_ref_id || null, note: body.note || '' },
+    });
+    return jsonResponse(200, { ok: true, intent_id: intentId, status: nextStatus, correlation_id: correlationId });
+  }
+
+  if (action === 'enable_omega' || action === 'activate') {
+    await writeOmegaAuditLog(env.DB, {
+      actor,
+      action: 'OMEGA_ACTIVATION_BLOCKED_PHASE1',
+      channelId: 'ALL',
+      correlationId,
+      outcome: 'DENIED',
+      detail: { reason: 'Phase 1 strictly forbids live OMEGA activation without explicit Founder phase sign-off' },
+    });
+    return jsonResponse(403, {
+      ok: false,
+      error: 'OMEGA_LIVE_ACTIVATION_FORBIDDEN_IN_PHASE_1: experimental OMEGA features remain strictly disabled by default until Founder authorization.',
+    });
+  }
+
+  return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });
+}

@@ -1,0 +1,112 @@
+# P2Media OMEGA — Verified Implementation Progress Ledger
+
+**Last Updated:** 2026-12-10 09:41 Cairo (`2026-12-10T07:41:00Z`)  
+**Current Active Phase:** Phase 1 — Foundation, Audit & Zero Regression (**COMPLETE — OMEGA REMAINS STRICTLY DISABLED**)  
+**Production Baseline Commit (`main` — untouched):** `e43fe3cff28422e1b00af81acf1550236464afb1`  
+**Backup Tag:** `backup/pre-omega-phase1-2026-12-10` (annotated on `e43fe3c`)  
+**Isolated Development Branch:** `feat/omega-phase1-foundation`  
+**Live Activation Status:** **DISABLED (`OMEGA_ENABLED = false`, all 7 OMEGA flags strictly `false`)**  
+**Additional Out-of-Pocket Spend:** **\$0.00**
+
+---
+
+## 1. Verified System Discovery & Live Operational Baseline (2026-12-10)
+
+- **Production Deployment:** `https://p2media-studio.pages.dev` (`GET /api/health` → `HTTP 200 healthy`, `agents_count: 15`, `channels_count: 3`, `episodes_count: 111`, `gemini_configured: true`, `youtube_api_configured: true`, `tiktok_api_configured: false`, `telegram_gm_configured: true`).
+- **Preserved Employees:** All **15** canonical employees (`AGT-01`..`AGT-15`) intact in `functions/_creator-core.js` (`CREATOR_AGENTS_10`).
+- **Preserved Channels & Activation States:**
+  - `tamanina_space` (`@tamen94`): `auto_pilot_enabled = 1` (`41` subs, `10,467` views 28d, `68.37` watch hours, `51.1%` AVP, `0` stale queued episodes).
+  - `zozo_crew` (`@ZozoAndCrew`): `auto_pilot_enabled = 0` (paused, 4 canonical characters & voices untouched, Hard Pause Guard verified live `paused: true`).
+  - `p2tech_yt` (`@P2TECH`): `auto_pilot_enabled = 0`.
+- **Production Workflows & Cron:**
+  - Active Cloudflare Worker: `p2media-cron-dispatcher` (`15 8,14,17,21 * * *` — `10:15 AM` Morning Council, `4:15 PM` & `7:15 PM` Renders, `11:15 PM` EOD Report; `auth_mode: pages_relay`, `token_configured: true`).
+  - GitHub Workflows: `creator_os_morning_briefing.yml` (`workflow_dispatch` only), `creator_os_studio.yml` (`workflow_dispatch` only), `creator_os_adk.yml`.
+- **Reusable Existing Infrastructure Identified:**
+  - `functions/_budget-controller.js` (Cloudflare FLUX neuron transactional reservation & `PRODUCTION_STATES`).
+  - `functions/_gpu-budget-controller.js` (Modal `$0` spend-limit fail-closed guard).
+  - `functions/_resource-manager.js` (AES-256-GCM vault + Zozo protected allocation floor).
+  - `functions/_feature-flags.js` (fail-closed `P2MEDIA_FF_*` flag pattern + `assertZozoProtectionInvariant`).
+  - `functions/_creator-core.js` (`isStrictFounderAuthorized`, `constantTimeEq`, `ensureCreatorTables`, `cairoNow`, `uid`).
+- **Sanitized Baseline Backup & Isolated Restore Proof:**
+  - Snapshot stored outside repo with ZERO secrets (`secrets_found=0` verified by regex scan): `omega_phase1_baseline_backup_2026-12-10.json`.
+  - Restored cleanly into isolated SQLite3 DB (`omega_phase1_restore_test.sqlite`): `agents=15`, `channels=3`, `meetings=3`, `episodes=25`, `zozo_ap=0`, `tam_ap=1`.
+- **Pre-Existing vs New Failures:** **`0` pre-existing test failures** (`90/90` baseline Node tests + `5/5` Python Phase 4 + `4/4` Python Decision-to-Frame passed before any OMEGA edit).
+
+---
+
+## 2. Production Blockers Audit (Real Findings — NOT Silently Modified on `main`)
+
+| Severity | Area | Verified Finding | Recommended Remediation (Pending Founder Authorization) |
+|---|---|---|---|
+| **P0 CRITICAL** | **Endpoint Authentication** | `functions/_creator-core.js:392` (`isAuthorizedRequest`) **fails OPEN (`return true`)** when none of `CREATOR_AUTH_TOKEN`, `FOUNDER_AUTH_TOKEN`, `STUDIO_BRIDGE_KEY` are configured on Cloudflare Pages Production. Live probing confirmed these secrets are currently unset on Pages Production: strict endpoints (`/api/channel-factory`, `/api/resource-manager`, `/api/oauth/youtube/studio-token`) fail-closed `401` (blocking Channel #3+ onboarding), while 15 `isAuthorizedRequest` endpoints (`/api/episodes`, `/api/meeting`, `/api/cron-dispatch`, `/api/company-ops`, `/api/tts`, `/api/vision-qa`, etc.) fail-open. Additionally, `functions/api/oauth/youtube/start.js:117` calls `if (!isAuthorizedRequest(request, env))` **without `await`** (evaluating truthy `Promise`). | Configure `STUDIO_BRIDGE_KEY` + `FOUNDER_AUTH_TOKEN` on Cloudflare Pages Production, fix missing `await` in `oauth/youtube/start.js:117`, and enforce fail-closed auth on all mutating endpoints. |
+| **P0 CRITICAL** | **Legacy Cron Worker** | Legacy Cloudflare Worker `p2media-cron` (`cron_worker/wrangler.toml`, `crons = ["0 7 * * *", "0 19 * * *"]`) is still live on the Cloudflare account and fired against `zozo_crew` at `2026-12-10 09:01 Cairo`. Server-side Hard Pause Guard (`2255fc0`) now blocks it cleanly (`paused: true`), but it still wastes 2 of 5 Free Cron Trigger slots. | Delete legacy Worker `p2media-cron` in Cloudflare Dashboard (keep only `p2media-cron-dispatcher`). |
+| **P1 HIGH** | **Publishing Receipts & Upload Reconciliation** | `studio/render_episode.py` sends `mark_published` fire-and-forget without a durable retry queue (if Pages returns transient 5xx, D1 remains `ypp_approved_ready_to_render` even though the video is live on YouTube, as seen on `EP-932025CA`). No pre-upload intent record / YouTube search reconciliation exists before retrying after an unknown HTTP timeout outcome. | Wire `omega_external_reconciliation` intent & post-timeout YouTube `videos.list` reconciliation in Phase 2 (`OMEGA_UPLOAD_RECONCILER`). |
+| **P1 HIGH** | **Scheduler Concurrency & Duplicate Claiming** | GitHub Actions workflows lack `concurrency:` groups, and `GET /api/episodes?action=next_for_render` uses plain `SELECT ... LIMIT 1` without atomic lease claiming; two overlapping runners can claim and render the exact same episode. | Add workflow `concurrency` groups and atomic lease claiming (`omega_execution_leases` / conditional SQL `UPDATE`). |
+| **P1 HIGH** | **Unified LLM Quota Accounting** | FLUX neurons (`_budget-controller.js`) and Modal GPU (`_gpu-budget-controller.js`) use D1 reservations, but production Gemini LLM/Vision/TTS calls & retries are not yet logged into a unified D1 quota ledger. OMEGA Phase 1 introduces `omega_resource_reservations` for ALL experimental calls (`primary_llm`, `retry`, `evaluator`, `tool_mediated`, `optimizer`). | Connect production Gemini call counters to feed `verified_spare_quota` accurately before ever enabling OMEGA research. |
+| **P2 MEDIUM** | **Channel #3+ Credential Isolation** | `zozo_crew` & `tamanina_space` are isolated via dedicated env secrets + `CANONICAL_YOUTUBE_CHANNEL_IDS`. Channel #3+ relies on `studio_resources` AES-256-GCM vault (`_resource-manager.js:350`), whose master key (`RESOURCE_ENCRYPTION_KEY || STUDIO_BRIDGE_KEY`) is not yet set on Cloudflare Pages Production. | Set `RESOURCE_ENCRYPTION_KEY` + `STUDIO_BRIDGE_KEY` in Cloudflare Pages Production. |
+| **PASS (VERIFIED)** | **Paused-Channel Enforcement** | Verified live (`2026-12-10 09:33 Cairo`): `POST /api/meeting` for paused `zozo_crew` returns `200 { ok: true, skipped: true, paused: true }` with zero quota burn and zero Telegram spam; OMEGA `reserveOmegaBudget` also hard-blocks `auto_pilot_enabled == 0`. | Maintain invariant in regression suite. |
+
+---
+
+## 3. OMEGA Phase 1 Deliverables Implemented (Branch: `feat/omega-phase1-foundation`)
+
+### Changed / Added Files
+1. `OMEGA_CONTRACT.md` — Permanent engineering contract (`OMEGA-INV-01`..`OMEGA-INV-11`) & hard budget limits.
+2. `migrations/0010_omega_phase1_foundation.sql` — Additive-only DDL creating 11 isolated `omega_*` tables (zero destructive statements, zero edits to `creator_*` tables).
+3. `functions/_omega-foundation.js` — Shared OMEGA infrastructure:
+   - Contract invariant enforcer (`assertOmegaContractInvariants`)
+   - Fail-closed OMEGA feature flags (`OMEGA_DEFAULT_FEATURE_FLAGS`, `resolveOmegaFeatureFlags`, `isOmegaFeatureEnabled`)
+   - Evidence ledger (`recordOmegaEvidence`)
+   - Versioned strategy registry (`registerOmegaStrategy`)
+   - Experiment registry (`createOmegaExperiment`, `transitionOmegaExperiment`)
+   - Structured idempotent event bus (`publishOmegaEvent`)
+   - Idempotency keys (`claimIdempotencyKey`, `completeIdempotencyKey`)
+   - Bounded task state machines (`createOmegaTask`, `transitionOmegaTask`, `MAX_TASK_DEPTH=3`, `MAX_TASK_RETRIES=2`)
+   - Correlation IDs (`createCorrelationId`)
+   - Execution leases with fencing epochs (`acquireOmegaExecutionLease`, `assertOmegaLeaseActive`)
+   - Atomic resource reservations & strict budget enforcement (`reserveOmegaBudget`, `reconcileOmegaBudget`, `releaseOmegaBudget`, `getOmegaBudgetSummary`: max **5 LLM calls/active channel/day** + separate **10/day global ceiling**, counts `primary_llm`/`retry`/`evaluator`/`tool_mediated`/`optimizer`, blocks unverified spare quota, blocks GPU for research, blocks `$>0` spend, blocks paused channels)
+   - External request intent & reconciliation ledger (`recordExternalRequestIntent`)
+   - Concurrency-safe Emergency Kill Switch (`triggerOmegaEmergencyKillSwitch`)
+   - Immutable audit logs (`writeOmegaAuditLog`)
+4. `functions/api/omega-control.js` — Strictly authenticated (`isStrictFounderAuthorized` -> `401` fail-closed) control & emergency kill switch API (`GET/POST /api/omega-control`, denies live activation with `403` in Phase 1).
+5. `tests/omega_phase1_foundation.test.mjs` — 5 comprehensive Phase 1 acceptance gate test suites.
+6. `tests/test_omega_phase1_migration_rollback.py` — Real SQLite3 migration idempotency, non-destructive DDL, and rollback data-preservation proof.
+7. `OMEGA_PROGRESS.md` — This verified status ledger.
+
+---
+
+## 4. Feature Flags (ALL Strictly Disabled by Default)
+
+| Flag (`env.P2MEDIA_FF_*`) | Default | Master Gate | Kill-Switch Override |
+|---|---|---|---|
+| `OMEGA_ENABLED` | **`false`** | Master switch | Forced `false` when killed |
+| `OMEGA_EVIDENCE_LEDGER` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+| `OMEGA_STRATEGY_REGISTRY` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+| `OMEGA_EXPERIMENT_REGISTRY` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+| `OMEGA_EVENT_BUS` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+| `OMEGA_RESEARCH_OPTIMIZER` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+| `OMEGA_UPLOAD_RECONCILER` | **`false`** | Requires `OMEGA_ENABLED=true` | Forced `false` when killed |
+
+---
+
+## 5. Migration Plan & Verified Rollback Evidence
+
+- **Forward Migration:** Apply `migrations/0010_omega_phase1_foundation.sql` (strictly `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` on `omega_*` tables only). Safe to re-run idempotently.
+- **Rollback Plan:**
+  1. Trigger `POST /api/omega-control` (`action: "emergency_kill_switch"`) if ever enabled.
+  2. Switch deployment back to tag `backup/pre-omega-phase1-2026-12-10` (`e43fe3c`).
+  3. Optionally execute `DROP TABLE IF EXISTS` strictly on the 11 `omega_*` tables.
+- **Verified Rollback Proof (`tests/test_omega_phase1_migration_rollback.py`):**
+  - Executed against real SQLite3 DB: applied migration twice, inserted OMEGA rows + **newer production writes** (`subscribers: 41 -> 67`, new episode `EP-NEW-PROD-DEC10`), rolled back all 11 `omega_*` tables → **100% of pre-existing AND newer production rows survived intact (`2/2 OK`)**.
+
+---
+
+## 6. Acceptance Gate Test Results (Verified 2026-12-10)
+
+| Suite | Command | Result |
+|---|---|---|
+| All Node Tests (Existing `90` + New OMEGA Phase 1 `5`) | `node --test tests/*.test.mjs` | **`95 / 95 PASS` (`0 fail`, `871ms`)** |
+| Existing Python Phase 4 Adaptive Engines | `PYTHONPATH=. .venv_adk/bin/python tests/test_phase4_engines.py` | **`5 / 5 PASS` (`0.175s`)** |
+| Existing Python Decision-to-Frame & Quota Checkpoints | `PYTHONPATH=. .venv_adk/bin/python tests/test_decision_to_frame_execution.py` | **`4 / 4 PASS`** |
+| New Python Real SQLite3 Migration & Rollback Proof | `PYTHONPATH=. .venv_adk/bin/python tests/test_omega_phase1_migration_rollback.py` | **`2 / 2 PASS` (`0.023s`)** |
+| **TOTAL** | — | **`106 / 106 PASS` (`0 regressions`, OMEGA NOT activated)** |
