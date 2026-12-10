@@ -220,7 +220,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: true });
+    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
@@ -329,7 +329,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: true });
+  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed) return { episodeData, comedyReport: defaultReport };
 
