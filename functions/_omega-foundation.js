@@ -40,6 +40,7 @@ export const OMEGA_DEFAULT_FEATURE_FLAGS = Object.freeze({
   OMEGA_RESEARCH_OPTIMIZER: false,
   OMEGA_UPLOAD_RECONCILER: false,
   OMEGA_TELEGRAM_EXECUTIVE: false,
+  OMEGA_CONTINUOUS_AUDIT: false,
 });
 
 export const OMEGA_ALLOWED_CALL_CATEGORIES = Object.freeze([

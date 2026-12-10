@@ -22,6 +22,7 @@ import {
   writeOmegaAuditLog,
 } from '../_omega-foundation.js';
 import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
+import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
@@ -107,6 +108,19 @@ export async function onRequest({ request, env }) {
       detail: { intent_id: intentId, external_ref_id: body.external_ref_id || null, note: body.note || '' },
     });
     return jsonResponse(200, { ok: true, intent_id: intentId, status: nextStatus, correlation_id: correlationId });
+  }
+
+  if (action === 'run_daily_audit') {
+    const res = await runDailyAutomatedAudit(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      auditMode: String(body.audit_mode || 'DAILY_LIGHTWEIGHT'),
+      operationalChecks: body.operational_checks || {},
+      categoryEvidence: body.category_evidence || {},
+      capabilities: Array.isArray(body.capabilities) ? body.capabilities : [],
+      spareQuotaAvailable: body.spare_quota_available !== false,
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : 200, res);
   }
 
   if (action === 'enable_omega' || action === 'activate') {

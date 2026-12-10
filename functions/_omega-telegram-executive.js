@@ -36,6 +36,7 @@ import {
   detectPromptInjection,
   sanitizeUntrustedExternalText,
 } from './_omega-collective-brain.js';
+import { handleFounderOnDemandAuditPrompt } from './_omega-continuous-assurance.js';
 
 export const OMEGA_PHASE6_CONSTANTS = Object.freeze({
   MAX_CONTEXT_CHARS: 2400,
@@ -644,7 +645,13 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
     const isAutonomousDiscoveries = /اكتشفتوها\s*من\s*غير\s*ما\s*أطلب|اكتشفتوها\s*من\s*غير\s*ما\s*اطلب|إيه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها|ايه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها/i.test(safeText);
     const isActionRequest = /نفّذ|نفذ|ابدأ\s*مهمة|اعمل\s*مهمة|انشر|فعّل\s*أوميجا|رقّي\s*الاستراتيجية/i.test(safeText);
 
-    if (isCollectiveOpportunity) {
+    // Phase 9: Founder On-Demand Audit prompts (all 8 natural Egyptian Arabic queries, 0 prod quota burn)
+    const onDemandAudit = await handleFounderOnDemandAuditPrompt(db, env, { channelId, userText: safeText });
+    if (onDemandAudit.matched) {
+      intentType = `founder_audit:${onDemandAudit.audit_intent}`;
+      participants = ['AGT-01', 'AGT-03'];
+      replyLines = [onDemandAudit.reply_ar];
+    } else if (isCollectiveOpportunity) {
       intentType = 'collective';
       participants = ['AGT-01', 'AGT-02', 'AGT-14']; // Strictly <= 3 participants
       collabRounds = 2; // Strictly <= 2 bounded rounds
