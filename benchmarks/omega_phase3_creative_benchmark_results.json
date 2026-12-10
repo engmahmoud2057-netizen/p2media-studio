@@ -1,0 +1,59 @@
+{
+  "benchmark": "OMEGA_PHASE3_CREATIVE_EVOLUTION_VS_BASELINE",
+  "equal_resources_verified": true,
+  "baseline": {
+    "arm": "existing_greedy_baseline",
+    "candidates_evaluated": 4,
+    "accepted_count": 4,
+    "rejected_count": 0,
+    "unique_map_elites_cells": 1,
+    "avg_pairwise_semantic_distance": 0.8767,
+    "avg_originality": 0.4843,
+    "avg_creative_diversity": 0.5675,
+    "avg_factual_accuracy": 0.84,
+    "avg_feasibility": 0.92,
+    "avg_resource_efficiency": 0.96,
+    "avg_quality_score": 0.7455,
+    "total_estimated_llm_calls": 8,
+    "total_gpu_seconds": 0,
+    "total_spend_usd": 0,
+    "rejected_explanations": []
+  },
+  "omega_phase3_shadow": {
+    "arm": "omega_phase3_map_elites_critic",
+    "candidates_evaluated": 6,
+    "accepted_count": 4,
+    "rejected_count": 2,
+    "unique_map_elites_cells": 4,
+    "avg_pairwise_semantic_distance": 0.8844,
+    "avg_originality": 0.83,
+    "avg_creative_diversity": 0.92,
+    "avg_factual_accuracy": 0.95,
+    "avg_feasibility": 0.92,
+    "avg_resource_efficiency": 0.96,
+    "avg_quality_score": 0.8978,
+    "total_estimated_llm_calls": 8,
+    "total_gpu_seconds": 0,
+    "total_spend_usd": 0,
+    "rejected_explanations": [
+      {
+        "id": "OMG-BAD-NO-EVIDENCE",
+        "topic": "معلومة فلكية غامضة عن النجوم بدون أي مصدر موثق",
+        "reasons": [
+          "UNSUPPORTED_CLAIM: Proposal lacks grounded source evidence (OMEGA-INV-08).",
+          "QUALITY_GATE_OVERRIDES_NOVELTY: Mandatory quality gates (factual=0.25, feasibility=0.92) failed; novelty (0.922) never overrides quality."
+        ]
+      },
+      {
+        "id": "OMG-BAD-MUSIC",
+        "topic": "خواطر هادئة مع موسيقى بيانو ورسومات كرتون",
+        "reasons": [
+          "CHANNEL_CONSTITUTION_CONFLICT: Music or living-creature illustrations conflict with مساحة طمأنينة constitution.",
+          "QUALITY_GATE_OVERRIDES_NOVELTY: Mandatory quality gates (factual=0.25, feasibility=0.92) failed; novelty (0.952) never overrides quality."
+        ]
+      }
+    ]
+  },
+  "measurable_value_verified": true,
+  "decision": "RETAIN_IN_SHADOW_MODE_FOR_EVALUATION"
+}
