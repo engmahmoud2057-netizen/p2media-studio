@@ -814,3 +814,87 @@ test('Telegram Specialist Routing: routes founder questions to exact responsible
   assert.equal(routeQuestionToResponsibleEmployee('إمتى ميعاد النشر على يوتيوب؟').name_ar, 'جنى');
   assert.equal(routeQuestionToResponsibleEmployee('إزيك يا طارق عامل إيه النهارده؟').name_ar, 'طارق');
 });
+
+test('Meeting YouTube Sync Guard: compares Africa/Cairo updated_at on Cairo clock (never falsely tagging Cairo time as UTC Z)', async () => {
+  const { isChannelRecentlySynced } = await import('../functions/api/meeting.js');
+  // 09:05:50 Cairo vs 10:19:33 Cairo = 73.7 minutes elapsed (> 30m) -> MUST NOT skip live YouTube sync!
+  assert.equal(isChannelRecentlySynced('2026-12-10T09:05:50', '2026-12-10T10:19:33', 30), false);
+  // 10:05:00 Cairo vs 10:19:33 Cairo = 14.5 minutes elapsed (< 30m) -> recently synced
+  assert.equal(isChannelRecentlySynced('2026-12-10T10:05:00', '2026-12-10T10:19:33', 30), true);
+  // Future / clock-skew timestamp -> fail-open to sync (never skip blindly!)
+  assert.equal(isChannelRecentlySynced('2026-12-10T11:05:50', '2026-12-10T10:19:33', 30), false);
+  // Explicit UTC timestamp works accurately against epoch
+  const nowMs = Date.parse('2026-12-10T08:19:33Z');
+  assert.equal(isChannelRecentlySynced('2026-12-10T07:05:50Z', '2026-12-10T10:19:33', 30, nowMs), false);
+  assert.equal(isChannelRecentlySynced('2026-12-10T08:05:00Z', '2026-12-10T10:19:33', 30, nowMs), true);
+});
+
+test('Meeting Anti-Repetition & No Silent Curated Fallback: blocks 14-day repeated verses/topics and refuses silent curated repeat on Gemini 503', async () => {
+  const { detect14DayMeetingRepetition, conveneChannelExecutiveMeeting } = await import('../functions/api/meeting.js');
+
+  const recent14d = {
+    verses: ['65:3', '13:28'],
+    topics: ['ليه بنخاف من بكرة مع إن الرزق مضمون؟ التوكل على الله في ضوء سورة الطلاق آية 3'],
+  };
+
+  // 1. Repeated verse 65:3 caught immediately
+  const repVerse = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '65:3', topic_ar: 'موضوع جديد تماماً عن الصبر' },
+    today_secondary_slot: { surah_ayah_ref: '94:5', topic_ar: 'الفرج بعد الضيق واليسر' },
+  }, recent14d);
+  assert.equal(repVerse.repeated, true);
+  assert.ok(repVerse.reasons.some((r) => r.includes('REPEATED_VERSE_14D:primary:65:3')));
+
+  // 2. Repeated topic from last 14 days caught even with different verse ref
+  const repTopic = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '94:5', topic_ar: 'ليه بنخاف من بكرة مع إن الرزق مضمون؟ التوكل على الله' },
+    today_secondary_slot: { surah_ayah_ref: '39:53', topic_ar: 'الرجوع إلى الله والرحمة الواسعة' },
+  }, recent14d);
+  assert.equal(repTopic.repeated, true);
+  assert.ok(repTopic.reasons.some((r) => r.startsWith('REPEATED_TOPIC_14D:primary:')));
+
+  // 3. Fresh verses & fresh distinct topics pass cleanly
+  const fresh = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '94:5', topic_ar: 'لما تحس إن الدنيا ضاقت.. رسالة الانشراح واليسر' },
+    today_secondary_slot: { surah_ayah_ref: '39:53', topic_ar: 'إزاي تبدأ صفحة جديدة مهما كانت ذنوبك؟' },
+  }, recent14d);
+  assert.equal(fresh.repeated, false);
+
+  // 4. When GEMINI_API_KEY is set and all Gemini models fail (503), NEVER silently save hardcoded `creator_council_curated`!
+  const origFetch = globalThis.fetch;
+  let insertedMeetings = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      return new Response(JSON.stringify({ error: { code: 503, message: 'high demand' } }), { status: 503 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  try {
+    const mockDb = {
+      batch: async () => [],
+      prepare: (sql) => ({
+        run: async () => ({ success: true }),
+        bind: () => ({
+          run: async () => {
+            if (sql.includes('INSERT INTO creator_meetings')) insertedMeetings += 1;
+            return { success: true };
+          },
+          all: async () => ({ results: [] }),
+          first: async () => (sql.includes('FROM creator_channels')
+            ? { id: 'tamanina_space', name: 'مساحة طمأنينة', handle: '@tamen94', niche_ar: 'قرآن وسكينة', subscribers: 41, views_28d: 10467, watch_hours_28d: 68.37, avg_pct_viewed: 51.1, ctr_percent: 0, updated_at: '2026-12-10T10:15:00', character_bible_json: '{}', auto_pilot_enabled: 1 }
+            : null),
+        }),
+      }),
+    };
+    const res = await conveneChannelExecutiveMeeting(
+      { DB: mockDb, GEMINI_API_KEY: 'test-gemini-key' },
+      { channelId: 'tamanina_space', meetingSlot: '10:15_morning_briefing', notifyTelegram: false }
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.retryable, true);
+    assert.equal(res.status, 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT');
+    assert.equal(insertedMeetings, 0, 'Must NEVER save hardcoded creator_council_curated into D1 when Gemini fails!');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

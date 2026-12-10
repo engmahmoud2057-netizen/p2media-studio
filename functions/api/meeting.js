@@ -93,6 +93,129 @@ export function enforceShortsOnly2PerDayPolicy(decision = {}, { allowLongOverrid
   return out;
 }
 
+export function isChannelRecentlySynced(updatedAtRaw, nowCairoIso = cairoNow().iso, windowMinutes = 30, nowEpochMs = Date.now()) {
+  const raw = String(updatedAtRaw || '').trim();
+  if (!raw) return false;
+  const windowMs = Math.max(1, Number(windowMinutes || 30)) * 60 * 1000;
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  if (hasExplicitTz) {
+    const syncMs = Date.parse(raw);
+    if (!Number.isFinite(syncMs) || syncMs <= 0) return false;
+    const ageMs = nowEpochMs - syncMs;
+    return ageMs >= 0 && ageMs < windowMs;
+  }
+  // Both `creator_channels.updated_at` and `cairoNow().iso` are Africa/Cairo local ISO strings without offset.
+  // Compare both on the exact same Cairo wall clock instead of falsely tagging Cairo time as UTC (`Z`)!
+  const syncCairoMs = Date.parse(`${raw.replace(' ', 'T')}Z`);
+  const nowCairoMs = Date.parse(`${String(nowCairoIso || '').replace(' ', 'T')}Z`);
+  if (!Number.isFinite(syncCairoMs) || !Number.isFinite(nowCairoMs)) return false;
+  const ageMs = nowCairoMs - syncCairoMs;
+  return ageMs >= 0 && ageMs < windowMs;
+}
+
+function normalizeArabicDedupTokens(text = '') {
+  const norm = String(text || '')
+    .toLowerCase()
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\u0621-\u064Aa-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const stops = new Set(['في', 'من', 'على', 'الي', 'عن', 'مع', 'ان', 'ما', 'لا', 'ده', 'دي', 'اللي', 'ضوء', 'سوره', 'ايه', 'ليه', 'ازاي', 'و']);
+  return norm.split(' ').filter((w) => w.length >= 2 && !stops.has(w));
+}
+
+function topicSimilarityJaccard(a = '', b = '') {
+  const ta = new Set(normalizeArabicDedupTokens(a));
+  const tb = new Set(normalizeArabicDedupTokens(b));
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const w of ta) if (tb.has(w)) inter += 1;
+  return inter / (ta.size + tb.size - inter);
+}
+
+function normalizeVerseRef(ref = '') {
+  const m = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(String(ref || ''));
+  return m ? `${Number(m[1])}:${Number(m[2])}` : '';
+}
+
+export async function loadRecent14DayTopicsAndVerses(db, channelId, nowCairoDate = cairoNow().date) {
+  const verses = new Set();
+  const topics = [];
+  if (!db) return { verses: [], topics: [] };
+
+  const baseMs = Date.parse(`${String(nowCairoDate || '').slice(0, 10)}T00:00:00Z`);
+  const cutoffDate = Number.isFinite(baseMs)
+    ? new Date(baseMs - 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    : '2000-01-01';
+
+  const [mtgRows, epRows] = await Promise.all([
+    db.prepare(
+      `SELECT decision_json, meeting_date, created_at FROM creator_meetings
+       WHERE channel_id = ? AND (meeting_date >= ? OR created_at >= ?)
+       ORDER BY created_at DESC LIMIT 28`
+    ).bind(channelId, cutoffDate, cutoffDate).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT title_ar, script_json, created_at FROM creator_episodes
+       WHERE channel_id = ? AND created_at >= ? AND publish_status != 'cancelled'
+       ORDER BY created_at DESC LIMIT 40`
+    ).bind(channelId, cutoffDate).all().catch(() => ({ results: [] })),
+  ]);
+
+  for (const m of (mtgRows?.results || [])) {
+    const dec = (() => { try { return JSON.parse(m.decision_json || '{}'); } catch { return {}; } })();
+    for (const slot of [dec.today_primary_slot, dec.today_secondary_slot]) {
+      if (!slot || typeof slot !== 'object') continue;
+      const v = normalizeVerseRef(slot.surah_ayah_ref || slot.topic_ar || '');
+      if (v) verses.add(v);
+      if (slot.topic_ar) topics.push(String(slot.topic_ar).trim());
+      if (slot.hook_ar) topics.push(String(slot.hook_ar).trim());
+    }
+  }
+  for (const e of (epRows?.results || [])) {
+    if (e.title_ar) topics.push(String(e.title_ar).trim());
+    const sc = (() => { try { return JSON.parse(e.script_json || '{}'); } catch { return {}; } })();
+    const v = normalizeVerseRef(sc.surah_ayah_ref || e.title_ar || '');
+    if (v) verses.add(v);
+  }
+  return {
+    verses: Array.from(verses),
+    topics: Array.from(new Set(topics)).slice(0, 40),
+  };
+}
+
+export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { verses: [], topics: [] }) {
+  const reasons = [];
+  const p1 = parsedDecision?.today_primary_slot || {};
+  const p2 = parsedDecision?.today_secondary_slot || {};
+  const bannedVerses = new Set((recent14d?.verses || []).map(normalizeVerseRef).filter(Boolean));
+  const bannedTopics = Array.isArray(recent14d?.topics) ? recent14d.topics : [];
+
+  const v1 = normalizeVerseRef(p1.surah_ayah_ref || p1.topic_ar || '');
+  const v2 = normalizeVerseRef(p2.surah_ayah_ref || p2.topic_ar || '');
+  if (v1 && bannedVerses.has(v1)) reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
+  if (v2 && bannedVerses.has(v2)) reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
+  if (v1 && v2 && v1 === v2) reasons.push(`DUPLICATE_VERSE_SAME_DAY:${v1}`);
+
+  const t1 = String(p1.topic_ar || '').trim();
+  const t2 = String(p2.topic_ar || '').trim();
+  if (t1 && t2 && topicSimilarityJaccard(t1, t2) >= 0.65) {
+    reasons.push('DUPLICATE_TOPIC_SAME_DAY');
+  }
+  for (const [label, topic] of [['primary', t1], ['secondary', t2]]) {
+    if (!topic) continue;
+    for (const prev of bannedTopics) {
+      if (topicSimilarityJaccard(topic, prev) >= 0.65) {
+        reasons.push(`REPEATED_TOPIC_14D:${label}:${prev.slice(0, 45)}`);
+        break;
+      }
+    }
+  }
+  return { repeated: reasons.length > 0, reasons };
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -100,8 +223,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
   // Only run heavy YouTube Analytics + Reporting sync if channel wasn't already synced within the last 30 minutes!
   const preChRow = await db.prepare('SELECT updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
-  const lastSyncMs = preChRow?.updated_at ? Date.parse(String(preChRow.updated_at).includes('Z') ? preChRow.updated_at : `${preChRow.updated_at}Z`) : 0;
-  const recentlySynced = Number.isFinite(lastSyncMs) && lastSyncMs > 0 && (Date.now() - lastSyncMs) < 30 * 60 * 1000;
+  const recentlySynced = isChannelRecentlySynced(preChRow?.updated_at, cairo.iso, 30);
   const [liveSync, reportingSync] = recentlySynced
     ? [null, null]
     : await Promise.all([
@@ -203,7 +325,9 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   });
 
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
-  const recentTitles = recentEps.map((e) => e.title_ar).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
+  const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date);
+  const recentTitles = Array.from(new Set([...recentEps.map((e) => e.title_ar), ...recent14d.topics])).filter(Boolean).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
+  const bannedVerses14dStr = recent14d.verses.length ? recent14d.verses.join('، ') : 'لا توجد آيات محظورة حالياً';
 
   const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
   const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
@@ -366,7 +490,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 - **توصيات سلمى (AGT-04 تحليل الجمهور):** ${salmaFeedbackStr}
 - **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
-- **آخر العناوين (ممنوع التكرار):** ${recentTitles.slice(0, 420)}
+- **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
+- **الآيات القرآنية المستخدمة في آخر 14 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",
@@ -439,17 +564,17 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
-    const g = await callGeminiCreator(env, prompt, {
+    let g = await callGeminiCreator(env, prompt, {
       maxTokens: 4096,
       temperature: 0.58,
       jsonMode: true,
       thinkingLevel: 'low',
       preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
       strictHydrogen: Boolean(strictHydrogen),
-      forbidGroq: true,
+      forbidGroq: Boolean(strictHydrogen),
       channelId,
     });
-    const parsed = extractJsonSafe(g?.text);
+    let parsed = extractJsonSafe(g?.text);
     if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && g?.model === 'gemini-4-hydrogen')) {
       return {
         ok: false,
@@ -459,6 +584,61 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
         detail: 'gemini-4-hydrogen is currently busy (503 high demand) — retry politely in 60-90s.',
       };
     }
+
+    // 14-Day Anti-Repetition Enforcement: if AI repeated a verse or topic from the last 14 days, retry ONCE with explicit rejection!
+    if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
+      const repCheck1 = detect14DayMeetingRepetition(parsed, recent14d);
+      if (repCheck1.repeated) {
+        const retryPrompt = `${prompt}\n\n⚠️ تم رفض المسودة السابقة تلقائياً لتكرارها آية أو موضوعاً من آخر 14 يوم (${repCheck1.reasons.join(' | ')}). اختر الآن آيتين وموضوعين جديدين كلياً غير موجودين في قائمة الحظر نهائياً!`;
+        const gRetry = await callGeminiCreator(env, retryPrompt, {
+          maxTokens: 4096,
+          temperature: 0.72,
+          jsonMode: true,
+          thinkingLevel: 'low',
+          preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
+          strictHydrogen: Boolean(strictHydrogen),
+          forbidGroq: Boolean(strictHydrogen),
+          channelId,
+        });
+        const parsedRetry = extractJsonSafe(gRetry?.text);
+        if (parsedRetry?.today_primary_slot?.topic_ar && parsedRetry?.meeting_summary_ar) {
+          g = gRetry;
+          parsed = parsedRetry;
+        }
+      }
+    }
+
+    const repCheckFinal = parsed?.today_primary_slot?.topic_ar ? detect14DayMeetingRepetition(parsed, recent14d) : { repeated: false, reasons: [] };
+
+    // NEVER silently fall back to hardcoded repeated `creator_council_curated` (65:3 / 13:28) when GEMINI_API_KEY is configured!
+    if (!(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) || repCheckFinal.repeated) {
+      const failureReason = repCheckFinal.repeated
+        ? `AI repeated 14-day blocked topics/verses (${repCheckFinal.reasons.join(' | ')}) — refused to save duplicate council.`
+        : 'All Gemini models failed or returned invalid JSON — refused silent fallback to hardcoded curated template.';
+      if (notifyTelegram) {
+        const botToken = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
+        const chatId = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
+        if (botToken && chatId) {
+          await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            signal: AbortSignal.timeout(7000),
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: `⚠️ لم يُعتمد اجتماع «${chRow.name}» الآن: ${repCheckFinal.repeated ? 'الموديل حاول تكرار آية/موضوع من آخر 14 يوم وتم رفضه لحماية التنوع' : 'موديلات Gemini مشغولة حالياً (503/429) وتم رفض السقوط في القالب الثابت المكرر'}.`,
+            }),
+          }).catch(() => {});
+        }
+      }
+      return {
+        ok: false,
+        retryable: true,
+        status: repCheckFinal.repeated ? 'REPEATED_14D_TOPIC_OR_VERSE_REJECTED' : 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT',
+        repeated_reasons: repCheckFinal.reasons,
+        detail: failureReason,
+      };
+    }
+
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const derivedOutliers = Array.isArray(parsed.outlier_ideas) && parsed.outlier_ideas.length
         ? parsed.outlier_ideas
@@ -734,7 +914,11 @@ export async function onRequest({ request, env }) {
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
     const strictHydrogen = Boolean(body.strict_hydrogen);
     const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen });
-    if (res?.status === 'HYDROGEN_BUSY_RETRY') {
+    if (
+      res?.status === 'HYDROGEN_BUSY_RETRY' ||
+      res?.status === 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT' ||
+      res?.status === 'REPEATED_14D_TOPIC_OR_VERSE_REJECTED'
+    ) {
       return jsonResponse(503, res);
     }
     return jsonResponse(201, res);
