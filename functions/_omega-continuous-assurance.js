@@ -620,7 +620,7 @@ export async function handleFounderOnDemandAuditPrompt(db, env, { channelId = 't
     `SELECT id, category, name, execution_mode, status, created_at FROM omega_proposed_skills WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1`
   ).bind(channelId).first().catch(() => null);
   const latestMem = await db.prepare(
-    `SELECT id, title_ar, content_ar, knowledge_class FROM omega_knowledge WHERE channel_id = ? AND status = 'ACTIVE' ORDER BY updated_at DESC LIMIT 2`
+    `SELECT id, title_ar, content_ar, knowledge_class FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 2`
   ).bind(channelId).all().catch(() => ({ results: [] }));
   const anomalies = (await db.prepare(
     `SELECT capability_key, status FROM omega_traceability_snapshots WHERE status != 'VERIFIED_ACTIVE' ORDER BY created_at DESC LIMIT 5`
@@ -907,7 +907,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     `SELECT COUNT(*) AS c FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER'`
   ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
   const knwCount = Number((await db.prepare(
-    `SELECT COUNT(*) AS c FROM omega_knowledge WHERE channel_id = ? AND status = 'ACTIVE'`
+    `SELECT COUNT(*) AS c FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`
   ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
   const regCount = Number((await db.prepare(
     `SELECT COUNT(*) AS c FROM omega_regression_alerts WHERE channel_id = ?`

@@ -570,7 +570,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   const qVec = buildCharNgramVector(queryStr);
   const knwRows = (await db.prepare(
     `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
-      WHERE channel_id = ? AND status = 'ACTIVE' ORDER BY updated_at DESC LIMIT 12`
+      WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const rankedKnowledge = knwRows
     .map((k) => ({ ...k, sim: cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
@@ -583,7 +583,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
       WHERE channel_id = ? ORDER BY version DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const synapseExps = (await db.prepare(
-    `SELECT id, topic_key, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
+    `SELECT id, source_agent_id, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
       WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
@@ -2157,19 +2157,22 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     createdIds.evidence.push(ev.id);
 
     const kId = `KNW-HIST-STATS-${channelId}`;
+    const kTitle = `إحصائيات قناة ${chRow.name} الحية من YouTube API`;
+    const kContent = `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | CTR: ${chRow.ctr_percent}% — الأولوية رفع CTR عبر عناوين وأغلفة فضول صادق.`;
     await db.prepare(
       `INSERT OR IGNORE INTO omega_knowledge
-        (id, scope_type, channel_id, employee_id, knowledge_class, title_ar, content_ar,
-         source_evidence_ids_json, provenance_json, confidence, limitations_ar, embedding_version, status, created_at, updated_at)
-       VALUES (?, 'channel', ?, 'AGT-03', 'FACT', ?, ?, ?, ?, 0.95, ?, 'char_ngram_v1', 'ACTIVE', ?, ?)`
+        (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar,
+         content_hash, provenance_json, confidence, limitations_ar, source_ref_id, quarantined,
+         embedding_version, vector_json, observed_at, created_at, updated_at)
+       VALUES (?, 'CHANNEL', ?, ?, 'FACT', 'channel_live_stats', ?, ?, ?, ?, 0.95, ?, ?, 0, 'char_ngram_v1', ?, ?, ?, ?)`
     ).bind(
-      kId, channelId,
-      `إحصائيات قناة ${chRow.name} الحية من YouTube API`,
-      `المشتركون: ${chRow.subscribers} | المشاهدات (28 يوم): ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} | متوسط الاحتفاظ: ${chRow.avg_pct_viewed}% | CTR: ${chRow.ctr_percent}% — الأولوية رفع CTR عبر عناوين وأغلفة فضول صادق.`,
-      JSON.stringify([ev.id]),
-      JSON.stringify({ source: 'creator_channels', verified: true }),
+      kId, channelId, channelId, kTitle, kContent,
+      `hist_stats_${channelId}_${chRow.subscribers}_${chRow.views_28d}`,
+      JSON.stringify({ source: 'creator_channels', verified: true, agent_id: 'AGT-03', evidence_ids: [ev.id] }),
       'أرقام YouTube Analytics تتأخر 24-48 ساعة طبيعياً.',
-      now, now
+      ev.id,
+      JSON.stringify(buildCharNgramVector(`${kTitle} ${kContent}`)),
+      now, now, now
     ).run().catch(() => {});
     knwCount += 1;
     createdIds.knowledge.push(kId);
@@ -2191,24 +2194,26 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     createdIds.evidence.push(ev.id);
 
     const synId = `SYN-HIST-${ep.id}`;
+    const synSummary = `حلقة منشورة (${ep.id}): هوك إنساني دافئ + إنتاج 100% CPU بـ YPP ${ep.ypp_score}/100.`;
     await db.prepare(
       `INSERT OR IGNORE INTO omega_synapse_experiences
-        (id, channel_scope, employee_id, topic_key, original_experience_ar, problem_context_ar,
-         supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
+        (id, channel_scope, source_agent_id, version, status, dedupe_hash, original_experience_json,
+         problem_context_ar, supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
          generalizable_principles_json, applicable_conditions_json, limitations_counterexamples_json,
-         confidence, uncertainty_ar, version, status, dedupe_hash, compressed_summary_ar, created_at, updated_at)
-       VALUES (?, ?, 'AGT-04', ?, ?, ?, ?, ?, '[]', ?, ?, '[]', 0.9, 'مبني على حلقة منشورة فعلية — يحتاج تجميع عينات أداء إضافية.', 1, 'VALIDATED', ?, ?, ?, ?)`
+         confidence, uncertainty_ar, compressed_summary_ar, vector_json, shadow_mode, correlation_id,
+         created_at, updated_at)
+       VALUES (?, ?, 'AGT-04', 1, 'VALIDATED', ?, ?, ?, ?, ?, '[]', ?, ?, '[]', 0.9, 'مبني على حلقة منشورة فعلية — يحتاج تجميع عينات أداء إضافية.', ?, ?, 0, ?, ?, ?)`
     ).bind(
-      synId, channelId, `published_${ep.id.toLowerCase()}`,
-      `نشر الحلقة الموثقة ${ep.id} (${ep.youtube_video_id || 'verified'}): ${ep.title_ar}`,
+      synId, channelId, `hist_ep_${ep.id}`,
+      JSON.stringify({ episode_id: ep.id, youtube_video_id: ep.youtube_video_id || null, title_ar: ep.title_ar }),
       `إنتاج شورت YPP 100/100 على المعالج CPU بدون GPU وبسؤال إنساني دافئ في أول ثانيتين`,
       JSON.stringify([ev.id]),
       `هوك: «${ep.hook_ar || ep.title_ar}» + محرك ${sc.production_engine || sc.visual_engine || 'engine_d_hybrid'} (0s GPU, $0.00)`,
       JSON.stringify(['2s_human_hook', 'cpu_zero_gpu_motion', 'ypp_100_verified']),
       JSON.stringify(['short_form', 'active_channel']),
-      `hist_ep_${ep.id}`,
-      `حلقة منشورة (${ep.id}): هوك إنساني دافئ + إنتاج 100% CPU بـ YPP ${ep.ypp_score}/100.`,
-      now, now
+      synSummary,
+      JSON.stringify(buildCharNgramVector(`${ep.title_ar} ${synSummary}`)),
+      corr, now, now
     ).run().catch(() => {});
     synCount += 1;
     createdIds.synapse.push(synId);
