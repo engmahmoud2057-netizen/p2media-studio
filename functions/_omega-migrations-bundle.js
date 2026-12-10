@@ -1,4 +1,4 @@
-// Auto-generated strictly-additive DDL bundle from migrations/0010..0021 (CREATE TABLE/INDEX IF NOT EXISTS + seed INSERT OR IGNORE only).
+// Auto-generated strictly-additive DDL bundle from migrations/0010..0022 (CREATE TABLE/INDEX IF NOT EXISTS + seed INSERT OR IGNORE only).
 export const OMEGA_ADDITIVE_MIGRATION_STATEMENTS = Object.freeze([
   {
     "migration": "0010_omega_phase1_foundation.sql",
@@ -455,5 +455,17 @@ export const OMEGA_ADDITIVE_MIGRATION_STATEMENTS = Object.freeze([
   {
     "migration": "0021_omega_intelligence_proof.sql",
     "sql": "CREATE INDEX IF NOT EXISTS idx_omega_evolution_rollups_lookup\n  ON omega_evolution_rollups (channel_id, period_type, period_key)"
+  },
+  {
+    "migration": "0022_omega_dynamic_publishing.sql",
+    "sql": "CREATE TABLE IF NOT EXISTS omega_channel_publish_policies (\n  channel_id TEXT PRIMARY KEY,\n  daily_publish_limit INTEGER NOT NULL DEFAULT 2,\n  min_daily_frequency INTEGER NOT NULL DEFAULT 1,\n  max_daily_frequency INTEGER NOT NULL DEFAULT 4,\n  current_dynamic_frequency INTEGER NOT NULL DEFAULT 2,\n  allow_event_driven_production INTEGER NOT NULL DEFAULT 1,\n  allow_autonomous_reschedule INTEGER NOT NULL DEFAULT 1,\n  allow_autonomous_publish_without_per_video_approval INTEGER NOT NULL DEFAULT 1,\n  require_ypp_min_score INTEGER NOT NULL DEFAULT 80,\n  require_copyright_clearance INTEGER NOT NULL DEFAULT 1,\n  require_channel_identity_match INTEGER NOT NULL DEFAULT 1,\n  additional_spend_usd_max REAL NOT NULL DEFAULT 0,\n  updated_at TEXT NOT NULL\n)"
+  },
+  {
+    "migration": "0022_omega_dynamic_publishing.sql",
+    "sql": "CREATE TABLE IF NOT EXISTS omega_dynamic_publish_decisions (\n  id TEXT PRIMARY KEY,\n  channel_id TEXT NOT NULL,\n  episode_id TEXT,\n  decision_kind TEXT NOT NULL, \n  operating_mode TEXT NOT NULL,\n  initiated_by_agent_id TEXT NOT NULL,\n  participating_agents_json TEXT NOT NULL DEFAULT '[]',\n  outside_scheduled_meeting INTEGER NOT NULL DEFAULT 0,\n  idempotency_key TEXT UNIQUE,\n  trigger_evidence_ids_json TEXT NOT NULL DEFAULT '[]',\n  analytics_basis_json TEXT NOT NULL DEFAULT '{}',\n  previous_value_json TEXT NOT NULL DEFAULT '{}',\n  new_value_json TEXT NOT NULL DEFAULT '{}',\n  guard_checks_json TEXT NOT NULL DEFAULT '{}',\n  verdict TEXT NOT NULL, \n  block_code TEXT,\n  explanation_ar TEXT NOT NULL,\n  execution_trace_id TEXT,\n  correlation_id TEXT NOT NULL,\n  created_at TEXT NOT NULL\n)"
+  },
+  {
+    "migration": "0022_omega_dynamic_publishing.sql",
+    "sql": "CREATE INDEX IF NOT EXISTS idx_omega_dyn_pub_channel_kind\n  ON omega_dynamic_publish_decisions (channel_id, decision_kind, created_at)"
   }
 ]);
