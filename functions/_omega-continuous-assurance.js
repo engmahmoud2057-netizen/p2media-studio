@@ -833,7 +833,7 @@ export async function recordEvolutionRollup(db, {
  */
 export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space' } = {}) {
   const skills = (await db.prepare(
-    `SELECT owner_agent_id, id, skill_key, status FROM omega_fractal_skill_nodes WHERE channel_scope = ?`
+    `SELECT owner_agent_id, id, skill_key, status FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND id NOT GLOB 'FRC-HIST-*'`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const traces = (await db.prepare(
     `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json, actual_model_and_provider_json
@@ -1025,7 +1025,7 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
   } else if (isWhoDevelopedSkill) {
     intent = 'employee_developed_new_skill';
     const sk = await db.prepare(
-      `SELECT id, owner_agent_id, title_ar, node_kind, supporting_evidence_ids_json FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 1`
+      `SELECT id, owner_agent_id, title_ar, node_kind, supporting_evidence_ids_json FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 1`
     ).bind(channelId).first().catch(() => null);
     if (!sk) {
       reply = `لم يعتمد المقيّم المستقل مهارة جديدة لأي موظف في سجل «${channelId}» حتى الآن (INSUFFICIENT_EVIDENCE).`;

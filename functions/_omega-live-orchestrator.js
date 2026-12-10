@@ -586,20 +586,20 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   const playbooks = playbooksRaw.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
   const synapseExpsRaw = (await db.prepare(
     `SELECT id, source_agent_id, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
-      WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 4`
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 4`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const synapseExps = synapseExpsRaw.filter((s) => !detectCrossChannelContamination(channelId, `${s.compressed_summary_ar} ${s.generalizable_principles_json}`).contaminated);
 
   // 3. Retrieve FRACTAL validated composed skills & distilled deterministic rules (Phase 11)
   const composedSkillsRaw = (await db.prepare(
     `SELECT id, skill_key, title_ar, domain, owner_agent_id FROM omega_fractal_skill_nodes
-      WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL'
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL' AND id NOT GLOB 'FRC-HIST-*'
       ORDER BY updated_at DESC LIMIT 3`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const composedSkills = composedSkillsRaw.filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
   const distilledRules = (await db.prepare(
     `SELECT id, artifact_kind, problem_pattern_ar, llm_calls_before, llm_calls_after FROM omega_fractal_distillations
-      WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 3`
+      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 3`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
   // 4. Anti-stagnation diversity check across recent episodes
@@ -881,10 +881,10 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
 
   if (stage === 'pre_generate') {
     const skills = (await db.prepare(
-      `SELECT title_ar, domain FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY updated_at DESC LIMIT 3`
+      `SELECT title_ar, domain FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY updated_at DESC LIMIT 3`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     const rules = (await db.prepare(
-      `SELECT problem_pattern_ar FROM omega_fractal_distillations WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY created_at DESC LIMIT 2`
+      `SELECT problem_pattern_ar FROM omega_fractal_distillations WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 2`
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     if (scope.drives_live && (skills.length || rules.length)) {
       promptHintAr = [
@@ -2101,10 +2101,9 @@ export function auditAllOmegaFeatureFlags(env = {}, { killSwitchActive = false }
 }
 
 /**
- * 5. Real Historical Evidence Ingestion (ZERO fabricated knowledge!):
- *    Populates omega_evidence_ledger, omega_knowledge, omega_synapse_experiences,
- *    omega_fractal_skill_nodes, and omega_fractal_distillations strictly from
- *    REAL verified D1 records (published episodes, live YouTube channel stats, real AI meetings).
+ * 5. Historical Evidence Ingestion.
+ *    Published episodes support observations and candidate lessons.
+ *    Transfer, composition and measured savings require separate evaluation.
  */
 export async function ingestValidatedHistoricalEvidence(db, env, {
   channelId = 'tamanina_space',
@@ -2147,8 +2146,6 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
   let evCount = 0;
   let knwCount = 0;
   let synCount = 0;
-  let sklCount = 0;
-  let dstCount = 0;
   const createdIds = { evidence: [], knowledge: [], synapse: [], skills: [], distillations: [] };
 
   // 1. Ingest real live YouTube channel metrics as FACT evidence + institutional knowledge
@@ -2196,82 +2193,48 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     }
   }
 
-  // 2. Ingest real published YouTube episodes into SYNAPSE experiences + FRACTAL skills + deterministic CPU distillation
+  // Preserve published examples as candidates until a separate evaluation observes reuse.
   for (const ep of pubEps.slice(0, 2)) {
     const sc = safeJsonParse(ep.script_json, {});
+    const yppScore = Number(ep.ypp_score);
+    if (ep.ypp_score == null || ep.ypp_score === '' || !Number.isFinite(yppScore) || !ep.youtube_video_id) continue;
+    const engine = sc.production_engine || sc.visual_engine || null;
     const ev = await recordOmegaEvidence(db, {
       channelId,
       sourceType: 'historical_published_episode',
       metricName: 'ypp_score',
-      metricValue: Number(ep.ypp_score || 100),
+      metricValue: yppScore,
       sampleSize: 1,
-      provenance: { episode_id: ep.id, youtube_video_id: ep.youtube_video_id, youtube_url: ep.youtube_url, engine: sc.production_engine || sc.visual_engine || 'cpu' },
+      provenance: { episode_id: ep.id, youtube_video_id: ep.youtube_video_id, youtube_url: ep.youtube_url, engine },
       correlationId: corr,
     });
     evCount += 1;
     createdIds.evidence.push(ev.id);
 
     const synId = `SYN-HIST-${ep.id}`;
-    const synSummary = `حلقة منشورة (${ep.id}): هوك إنساني دافئ + إنتاج 100% CPU بـ YPP ${ep.ypp_score}/100.`;
-    await db.prepare(
+    const synSummary = `حلقة منشورة (${ep.id}) بدرجة فحص داخلية ${yppScore}/100. أثر طريقة الإنتاج والهوك خارج هذه الحلقة لم يُقَس.`;
+    const inserted = await db.prepare(
       `INSERT OR IGNORE INTO omega_synapse_experiences
         (id, channel_scope, source_agent_id, version, status, dedupe_hash, original_experience_json,
          problem_context_ar, supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
          generalizable_principles_json, applicable_conditions_json, limitations_counterexamples_json,
          confidence, uncertainty_ar, compressed_summary_ar, vector_json, shadow_mode, correlation_id,
          created_at, updated_at)
-       VALUES (?, ?, 'AGT-04', 1, 'VALIDATED', ?, ?, ?, ?, ?, '[]', ?, ?, '[]', 0.9, 'مبني على حلقة منشورة فعلية — يحتاج تجميع عينات أداء إضافية.', ?, ?, 0, ?, ?, ?)`
+       VALUES (?, ?, 'AGT-04', 1, 'CANDIDATE', ?, ?, ?, ?, ?, '[]', '[]', ?, '[]', 0, 'ملاحظة على حلقة واحدة. يلزم تقييم مستقل على حالة جديدة.', ?, ?, 1, ?, ?, ?)`
     ).bind(
       synId, channelId, `hist_ep_${ep.id}`,
       JSON.stringify({ episode_id: ep.id, youtube_video_id: ep.youtube_video_id || null, title_ar: ep.title_ar }),
-      `إنتاج شورت YPP 100/100 على المعالج CPU بدون GPU وبسؤال إنساني دافئ في أول ثانيتين`,
+      synSummary,
       JSON.stringify([ev.id]),
-      `هوك: «${ep.hook_ar || ep.title_ar}» + محرك ${sc.production_engine || sc.visual_engine || 'engine_d_hybrid'} (0s GPU, $0.00)`,
-      JSON.stringify(['2s_human_hook', 'cpu_zero_gpu_motion', 'ypp_100_verified']),
+      `هوك: «${ep.hook_ar || ep.title_ar}»${engine ? ` | المحرك المسجّل: ${engine}` : ''}`,
       JSON.stringify(['short_form', 'active_channel']),
       synSummary,
       JSON.stringify(buildCharNgramVector(`${ep.title_ar} ${synSummary}`)),
       corr, now, now
-    ).run().catch(() => {});
-    synCount += 1;
-    createdIds.synapse.push(synId);
-
-    const sklId = `FRC-HIST-SKL-${ep.id}`;
-    await db.prepare(
-      `INSERT OR IGNORE INTO omega_fractal_skill_nodes
-        (id, version, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable,
-         node_kind, supporting_evidence_ids_json, linked_experience_ids_json, linked_strategy_ids_json,
-         linked_experiment_ids_json, prerequisite_skill_ids_json, applicable_conditions_json,
-         resource_requirements_json, successful_outcomes_json, known_limitations_json,
-         compatible_skill_ids_json, incompatible_skill_ids_json, rollback_parent_id, status,
-         last_used_at, created_at, updated_at)
-       VALUES (?, 1, ?, ?, 'production_optimization', 'AGT-05', ?, 1, 'COMPOSED_SKILL', ?, ?, '[]', '[]', '[]', '["short_form"]', '{"gpu_sec":0,"spend_usd":0}', ?, '["تم التحقق منها على حلقات القناة المنشورة"]', '[]', '[]', NULL, 'VALIDATED', ?, ?, ?)`
-    ).bind(
-      sklId, `verified_cpu_ypp_${ep.id.toLowerCase()}`,
-      `تركيب هوك إنساني + إخراج Modern Graphic على CPU بدون GPU (موثّق من ${ep.id})`,
-      channelId, JSON.stringify([ev.id]), JSON.stringify([synId]),
-      JSON.stringify([`YPP=${ep.ypp_score}/100`, `YouTube=${ep.youtube_video_id || 'verified'}`]),
-      now, now, now
-    ).run().catch(() => {});
-    sklCount += 1;
-    createdIds.skills.push(sklId);
-
-    if (dstCount === 0 && sc.requires_gpu === false) {
-      const dstId = `FRC-HIST-DST-CPU-${channelId}`;
-      await db.prepare(
-        `INSERT OR IGNORE INTO omega_fractal_distillations
-          (id, channel_scope, agent_id, artifact_kind, problem_pattern_ar, distilled_rule_json,
-           source_evidence_ids_json, source_experience_ids_json, llm_calls_before, llm_calls_after,
-           cpu_ms_saved, autonomous_code_modified, status, created_at)
-         VALUES (?, ?, 'AGT-05', 'DETERMINISTIC_OPERATION', ?, ?, ?, ?, 1, 0, 150, 0, 'VALIDATED', ?)`
-      ).bind(
-        dstId, channelId,
-        `توجيه حلقات ${channelId} تلقائياً على CPU (0s GPU) بدون استدعاء LLM إضافي لاختيار الموارد`,
-        JSON.stringify({ channel_id: channelId, requires_gpu: false, engine: sc.production_engine || 'engine_d_hybrid' }),
-        JSON.stringify([ev.id]), JSON.stringify([synId]), now
-      ).run().catch(() => {});
-      dstCount += 1;
-      createdIds.distillations.push(dstId);
+    ).run();
+    if (inserted?.meta?.changes > 0) {
+      synCount += 1;
+      createdIds.synapse.push(synId);
     }
   }
 
@@ -2281,8 +2244,8 @@ export async function ingestValidatedHistoricalEvidence(db, env, {
     ingested_evidence_count: evCount,
     ingested_knowledge_count: knwCount,
     ingested_synapse_count: synCount,
-    ingested_fractal_skills_count: sklCount,
-    ingested_distillations_count: dstCount,
+    ingested_fractal_skills_count: 0,
+    ingested_distillations_count: 0,
     created_ids: createdIds,
     fabricated_items: 0,
     correlation_id: corr,

@@ -72,7 +72,11 @@ function createAccelTestDb({ emptyHistory = false } = {}) {
             });
           } else if (q.startsWith('INSERT INTO omega_evidence_ledger')) store.evidence.push({ id: a[0] });
           else if (q.startsWith('INSERT OR IGNORE INTO omega_knowledge')) store.knowledge.push({ id: a[0] });
-          else if (q.startsWith('INSERT OR IGNORE INTO omega_synapse_experiences')) store.synapse.push({ id: a[0] });
+          else if (q.startsWith('INSERT OR IGNORE INTO omega_synapse_experiences')) {
+            if (store.synapse.some(({ id }) => id === a[0])) return { success: true, meta: { changes: 0 } };
+            store.synapse.push({ id: a[0], candidate: q.includes("'CANDIDATE'") });
+            return { success: true, meta: { changes: 1 } };
+          }
           else if (q.startsWith('INSERT OR IGNORE INTO omega_fractal_skill_nodes')) store.skills.push({ id: a[0] });
           else if (q.startsWith('INSERT OR IGNORE INTO omega_fractal_distillations')) store.distillations.push({ id: a[0] });
           else if (q.startsWith('INSERT INTO omega_audit_logs')) store.audit.push({ raw: a });
@@ -160,7 +164,7 @@ test('Accelerated #2: Verified Runtime Intelligence Signature, 11-Flag Audit & G
   assert.equal(emptyRes.fabricated_items, 0);
   assert.equal(emptyRes.ingested_knowledge_count, 0);
 
-  // Real D1 historical records -> compiles real evidence, knowledge, SYNAPSE, FRACTAL skills & CPU distillation!
+  // A historical publication records a candidate. It cannot prove composition or savings.
   const realDb = createAccelTestDb({ emptyHistory: false });
   const realRes = await ingestValidatedHistoricalEvidence(realDb, {}, { channelId: 'tamanina_space' });
   assert.equal(realRes.ok, true);
@@ -168,6 +172,10 @@ test('Accelerated #2: Verified Runtime Intelligence Signature, 11-Flag Audit & G
   assert.equal(realRes.ingested_evidence_count, 2);
   assert.equal(realRes.ingested_knowledge_count, 1);
   assert.equal(realRes.ingested_synapse_count, 1);
-  assert.equal(realRes.ingested_fractal_skills_count, 1);
-  assert.equal(realRes.ingested_distillations_count, 1);
+  assert.equal(realDb.store.synapse[0].candidate, true);
+  assert.equal(realRes.ingested_fractal_skills_count, 0);
+  assert.equal(realRes.ingested_distillations_count, 0);
+  const replay = await ingestValidatedHistoricalEvidence(realDb, {}, { channelId: 'tamanina_space' });
+  assert.equal(replay.ingested_synapse_count, 0);
+  assert.equal(realDb.store.synapse.length, 1);
 });
