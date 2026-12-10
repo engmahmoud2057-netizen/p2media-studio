@@ -38,6 +38,7 @@ import {
 } from './_omega-collective-brain.js';
 import { handleFounderOnDemandAuditPrompt } from './_omega-continuous-assurance.js';
 import { handleFounderSynapsePrompt } from './_omega-synapse-layer.js';
+import { handleFounderFractalPrompt } from './_omega-fractal-engine.js';
 
 export const OMEGA_PHASE6_CONSTANTS = Object.freeze({
   MAX_CONTEXT_CHARS: 2400,
@@ -646,10 +647,13 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
     const isAutonomousDiscoveries = /اكتشفتوها\s*من\s*غير\s*ما\s*أطلب|اكتشفتوها\s*من\s*غير\s*ما\s*اطلب|إيه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها|ايه\s*الحاج[ةه]\s*اللي\s*اكتشفتوها/i.test(safeText);
     const isActionRequest = /نفّذ|نفذ|ابدأ\s*مهمة|اعمل\s*مهمة|انشر|فعّل\s*أوميجا|رقّي\s*الاستراتيجية/i.test(safeText);
 
-    // Phase 9 & 10: Founder On-Demand Audit & SYNAPSE prompts (natural Egyptian Arabic, 0 prod quota burn)
+    // Phase 9, 10 & 11: Founder On-Demand Audit, SYNAPSE & FRACTAL prompts (natural Egyptian Arabic, 0 prod quota burn)
     const onDemandAudit = await handleFounderOnDemandAuditPrompt(db, env, { channelId, userText: safeText });
     const synapseQuery = !onDemandAudit.matched
       ? await handleFounderSynapsePrompt(db, env, { channelId, userText: safeText })
+      : { matched: false };
+    const fractalQuery = (!onDemandAudit.matched && !synapseQuery.matched)
+      ? await handleFounderFractalPrompt(db, env, { channelId, text: safeText })
       : { matched: false };
     if (onDemandAudit.matched) {
       intentType = `founder_audit:${onDemandAudit.audit_intent}`;
@@ -659,6 +663,10 @@ export async function handleOmegaTelegramExecutiveMessage(db, env, {
       intentType = `synapse:${synapseQuery.synapse_intent}`;
       participants = ['AGT-01', 'AGT-03'];
       replyLines = [synapseQuery.reply_ar];
+    } else if (fractalQuery.matched) {
+      intentType = `fractal:${fractalQuery.intent}`;
+      participants = ['AGT-01', 'AGT-03'];
+      replyLines = [fractalQuery.reply_ar];
     } else if (isCollectiveOpportunity) {
       intentType = 'collective';
       participants = ['AGT-01', 'AGT-02', 'AGT-14']; // Strictly <= 3 participants

@@ -24,6 +24,7 @@ import {
 import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
+import { runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
@@ -137,6 +138,18 @@ export async function onRequest({ request, env }) {
       requiresOptionalLlmCalls: Number(body.requires_optional_llm_calls || 0),
       verifiedSpareQuota: Boolean(body.verified_spare_quota),
       spareQuotaRemaining: Number(body.spare_quota_remaining || 0),
+      correlationId,
+    });
+    return jsonResponse(res.disabled ? 403 : 200, res);
+  }
+
+  if (action === 'run_fractal_daily_learning') {
+    const res = await runDailyFractalLearningHook(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      meetingId: String(body.meeting_id || ''),
+      observedWeaknesses: body.observed_weaknesses || {},
+      stagnationInput: body.stagnation_input || {},
+      hasUsefulObjective: body.has_useful_objective !== false,
       correlationId,
     });
     return jsonResponse(res.disabled ? 403 : 200, res);
