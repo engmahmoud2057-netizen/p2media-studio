@@ -50,11 +50,17 @@ def verify_restore(data, expected, manifest_sha256):
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
 
-        db.enable_load_extension(False)
+        if hasattr(db, "enable_load_extension"):
+            db.enable_load_extension(False)
+        else:
+            require(any(row[0] == "OMIT_LOAD_EXTENSION" for row in db.execute("PRAGMA compile_options")),
+                    "SQLITE_EXTENSION_POLICY_UNAVAILABLE")
         db.execute("PRAGMA temp_store=MEMORY")
         db.set_authorizer(authorize)
         db.executescript(data.decode("utf-8"))
-        db.set_authorizer(None)
+        # Replace the dump authorizer before the fixed, trusted validation queries.
+        # Some Python/SQLite builds keep denying statements after setting None.
+        db.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLITE_INTEGRITY_FAILED")
         require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "FOREIGN_KEY_CHECK_FAILED")
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")}
