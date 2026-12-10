@@ -1,0 +1,87 @@
+{
+  "benchmark": "OMEGA_PHASE4_HISTORICAL_REPLAY_AND_BANDIT_EVAL",
+  "actual_live_audience_improvement_claimed": false,
+  "official_metrics_preserved": {
+    "shorts_views": 10467,
+    "engaged_views": null,
+    "thumbnail_impressions_ctr_pct": null,
+    "avg_pct_viewed": 51.1,
+    "stayed_to_watch_pct": null,
+    "subscribers_gained": 41,
+    "watch_hours": 68.37,
+    "definitions_preserved": true,
+    "missing_metrics_count": 3
+  },
+  "single_video_causality_check": {
+    "question_ar": "هل موضوعات التأمل الكوني ترفع الاحتفاظ مقارنة بالمحتوى العام؟",
+    "baseline_avp_samples": [
+      48.2,
+      50.5,
+      52.1,
+      49
+    ],
+    "challenger_avp_samples": [
+      77
+    ],
+    "verdict": "INCONCLUSIVE",
+    "reason_ar": "عينة المتحدي فيديو واحد فقط (n=1 < الحد الأدنى 3) — يُسجّل كفرضية واعدة بدون ادعاء سببية.",
+    "actual_live_audience_improvement_claimed": false
+  },
+  "small_sample_bandit_gate": {
+    "eligible_for_bandit": false,
+    "decision": "RETAIN_SIMPLER_BASELINE_INSUFFICIENT_DATA",
+    "reason_ar": "البيانات غير كافية لتشغيل Contextual Bandit (أقل ذراع عنده 3 عينة < الحد الأدنى 10) — نُبقي على استراتيجية 60/30/10 الأبسط.",
+    "min_resolved_per_arm": 3,
+    "total_delayed_pending": 1,
+    "arm_stats": [
+      {
+        "arm_key": "cosmic_reflection",
+        "resolved_n": 3,
+        "pending_delayed": 1,
+        "disc_pulls": 2.572,
+        "discounted_mean": 0.6466,
+        "discounted_ucb_score": 1.1254
+      },
+      {
+        "arm_key": "prayer_serenity",
+        "resolved_n": 3,
+        "pending_delayed": 0,
+        "disc_pulls": 2.572,
+        "discounted_mean": 0.5107,
+        "discounted_ucb_score": 0.9895
+      }
+    ]
+  },
+  "non_stationary_delayed_bandit_replay": {
+    "eligible_for_bandit": true,
+    "decision": "SHADOW_BANDIT_ELIGIBLE",
+    "recommended_arm": "emerging_arm",
+    "min_resolved_per_arm": 12,
+    "total_delayed_pending": 1,
+    "discount_gamma": 0.82,
+    "arm_stats": [
+      {
+        "arm_key": "emerging_arm",
+        "resolved_n": 12,
+        "pending_delayed": 1,
+        "disc_pulls": 5.042,
+        "discounted_mean": 0.7069,
+        "discounted_ucb_score": 1.1131
+      },
+      {
+        "arm_key": "old_favorite_arm",
+        "resolved_n": 12,
+        "pending_delayed": 0,
+        "disc_pulls": 5.042,
+        "discounted_mean": 0.4479,
+        "discounted_ucb_score": 0.8541
+      }
+    ]
+  },
+  "subsequent_decision_comparison": {
+    "baseline_quality_score": 0.9154,
+    "lesson_influenced_quality_score": 0.9352,
+    "lesson_influenced_delta": 0.0198,
+    "note": "Offline comparison only; does NOT claim live audience lift until verified in a founder-approved live experiment."
+  }
+}
