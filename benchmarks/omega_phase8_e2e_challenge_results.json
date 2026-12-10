@@ -1,0 +1,136 @@
+{
+  "generated_at": "2026-12-10T08:24:34.387Z",
+  "mode": "OFFLINE_REAL_EXECUTION_CHAIN_ZERO_LLM_CALLS",
+  "correlation_id": "OMG-P8-E2E-CADF68E2",
+  "chain_verified_10_links": true,
+  "links": {
+    "1_autonomous_trigger": {
+      "trigger_id": "TRIG-AUTO-TAMANINA-01",
+      "trigger_source": "autonomous_scheduled_analytics_sensor",
+      "founder_initiated": false,
+      "correlation_id": "OMG-P8-E2E-CADF68E2"
+    },
+    "2_independent_discovery": {
+      "id": "OMG-DSC-0E028233",
+      "total_discovered": 1,
+      "evidence_id": "OMG-EVD-76C65B96",
+      "observation_ar": "رصدنا 2 سؤال مباشر من تعليقات الجمهور لم يُجاب عنه في حلقة مخصصة، أبرزها: «إزاي القلب يطمن وقت الخوف من بكرة والرزق؟»."
+    },
+    "3_evidence_retrieval": {
+      "count": 1,
+      "top_id": "OMG-KNW-EC7974F0",
+      "retriever_used": "char_ngram_v1",
+      "score": 0.4879
+    },
+    "4_employee_collaboration": {
+      "proposal_id": "OMG-PRP-83BBD317",
+      "participants": [
+        "AGT-02",
+        "AGT-04",
+        "AGT-14"
+      ],
+      "rounds": 2
+    },
+    "5_original_proposal": {
+      "genome_id": "OMG-GEN-434B651B",
+      "competition_id": "OMG-CMP-565B780F",
+      "winner_id": "OMG-GEN-434B651B",
+      "rejected_count": 1
+    },
+    "6_experiment": {
+      "stage": "PREREGISTERED",
+      "evidence_mode": "OFFLINE_VALIDATION"
+    },
+    "7_independent_evaluation": {
+      "run_id": "OMG-CC-AACECF66",
+      "verdict": "PENDING_FOUNDER_AUTH",
+      "held_out_delta_pp": 38.75,
+      "evaluator": "AGT-13"
+    },
+    "8_validated_learning": {
+      "lesson_id": "OMG-KNW-D311AF27",
+      "knowledge_class": "VALIDATED_LESSON"
+    },
+    "9_improved_subsequent_decision": {
+      "shadow_obs_id": "OMG-SHD-3CDF4F23",
+      "baseline_score": 0.5525,
+      "subsequent_score": 0.94,
+      "delta": 0.3875,
+      "production_decision_modified": false
+    },
+    "10_telegram_report": {
+      "notification_id": "OMG-NOTIF-19E08629",
+      "answered_questions": 9,
+      "live_telegram_sent": false,
+      "dry_run_verified": true
+    }
+  },
+  "shadow_24h_status": {
+    "window_status": "SHADOW_MODE_PENDING_24H_WALL_CLOCK",
+    "full_24h_window_completed": false,
+    "sustained_improvement_claimed": false
+  },
+  "activation_recommendation": {
+    "live_activation_approved_now": false,
+    "blocked_by_open_p0_production_findings": true,
+    "open_p0_blockers": [
+      "PROD-BLK-01",
+      "PROD-BLK-02"
+    ],
+    "recommendations": [
+      {
+        "component": "phase2_char_ngram_semantic_memory",
+        "recommendation": "BLOCKED_UNTIL_P0_PROD_FIXES_AND_FOUNDER_AUTH",
+        "rollout_stage": "Stage 1 (Shadow 24h -> 1 channel read-only)",
+        "requires_explicit_founder_auth": true,
+        "preserves_prior_champion_and_rollback": true
+      },
+      {
+        "component": "phase3_map_elites_independent_critic",
+        "recommendation": "BLOCKED_UNTIL_P0_PROD_FIXES_AND_FOUNDER_AUTH",
+        "rollout_stage": "Stage 2 (Shadow 24h -> Founder-approved experiment)",
+        "requires_explicit_founder_auth": true,
+        "preserves_prior_champion_and_rollback": true
+      },
+      {
+        "component": "phase4_scientist_preregistration_guard",
+        "recommendation": "BLOCKED_UNTIL_P0_PROD_FIXES_AND_FOUNDER_AUTH",
+        "rollout_stage": "Stage 2 (Analytics & Experiment Guard)",
+        "requires_explicit_founder_auth": true,
+        "preserves_prior_champion_and_rollback": true
+      },
+      {
+        "component": "phase5_champion_challenger_strategy_opt",
+        "recommendation": "BLOCKED_UNTIL_P0_PROD_FIXES_AND_FOUNDER_AUTH",
+        "rollout_stage": "Stage 3 (Founder-authorized strategy promotion w/ rollback)",
+        "requires_explicit_founder_auth": true,
+        "preserves_prior_champion_and_rollback": true
+      },
+      {
+        "component": "phase6_telegram_executive_intelligence",
+        "recommendation": "BLOCKED_UNTIL_P0_PROD_FIXES_AND_FOUNDER_AUTH",
+        "rollout_stage": "Stage 1 (Read-only Founder executive queries, 0 prod quota)",
+        "requires_explicit_founder_auth": true,
+        "preserves_prior_champion_and_rollback": true
+      },
+      {
+        "component": "experimental_verbose_multi_pass_formatter",
+        "recommendation": "DO_NOT_ACTIVATE",
+        "reason": "COMPLEXITY_WITHOUT_MEASURABLE_VALUE_PHASE5_ABLATION"
+      },
+      {
+        "component": "fastembed_onnx_multilingual",
+        "recommendation": "DO_NOT_ACTIVATE",
+        "reason": "CF_WORKERS_INCOMPATIBLE_947MB_RAM_LOWER_P1"
+      }
+    ]
+  },
+  "measured_resources": {
+    "llm_api_calls": 0,
+    "tokens": 0,
+    "wall_ms": 30.09,
+    "cpu_user_ms": 26.517,
+    "process_rss_mb": 56.7,
+    "additional_cost_usd": 0
+  }
+}

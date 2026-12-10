@@ -1,0 +1,155 @@
+{
+  "generated_at": "2026-12-10T08:23:09.198Z",
+  "mode": "OFFLINE_INDEPENDENT_BENCHMARK_ZERO_SHARED_LLM_CALLS",
+  "total_tasks": 24,
+  "dev_val_tasks": 12,
+  "protected_held_out_tasks": 12,
+  "blinded_subjective_judgment_used": true,
+  "equivalent_budgets_enforced": true,
+  "live_llm_api_calls_consumed": 0,
+  "live_tokens_consumed": 0,
+  "additional_cost_usd": 0,
+  "measured_compute": {
+    "wall_ms": 5.619,
+    "cpu_user_ms": 1.227,
+    "cpu_system_ms": 1.212,
+    "process_rss_mb": 38.36
+  },
+  "arms": {
+    "A": {
+      "arm": "A",
+      "name": "Original P2Media Baseline",
+      "all_24_tasks": {
+        "creative_originality": 0.542,
+        "creative_diversity": 0.5123,
+        "evidence_quality": 0.6357,
+        "factual_accuracy": 0.831,
+        "audience_relevance": 0.7322,
+        "independent_discovery": 0.2623,
+        "learning_transfer": 0.572,
+        "strategy_effectiveness": 0.602,
+        "useful_discoveries_per_budget_call": 0.0833,
+        "production_compatibility": 1,
+        "resource_efficiency": 0.96,
+        "blinded_creative_score": 0.5792,
+        "overall_score": 0.6379
+      },
+      "held_out_12_tasks": {
+        "overall_ci95": {
+          "mean": 0.6329,
+          "ci_low": 0.6185,
+          "ci_high": 0.6458,
+          "std_err": 0.0073
+        },
+        "learning_transfer_ci95": {
+          "mean": 0.5302,
+          "ci_low": 0.5119,
+          "ci_high": 0.5475,
+          "std_err": 0.0094
+        },
+        "blinded_creative_ci95": {
+          "mean": 0.579,
+          "ci_low": 0.5628,
+          "ci_high": 0.5964,
+          "std_err": 0.0089
+        }
+      }
+    },
+    "B": {
+      "arm": "B",
+      "name": "Lightweight OMEGA",
+      "all_24_tasks": {
+        "creative_originality": 0.6961,
+        "creative_diversity": 0.6923,
+        "evidence_quality": 0.8747,
+        "factual_accuracy": 0.9248,
+        "audience_relevance": 0.8042,
+        "independent_discovery": 0.5123,
+        "learning_transfer": 0.7481,
+        "strategy_effectiveness": 0.7481,
+        "useful_discoveries_per_budget_call": 0.5,
+        "production_compatibility": 1,
+        "resource_efficiency": 0.93,
+        "blinded_creative_score": 0.7218,
+        "overall_score": 0.7807
+      },
+      "held_out_12_tasks": {
+        "overall_ci95": {
+          "mean": 0.7785,
+          "ci_low": 0.767,
+          "ci_high": 0.7901,
+          "std_err": 0.0062
+        },
+        "learning_transfer_ci95": {
+          "mean": 0.7273,
+          "ci_low": 0.7114,
+          "ci_high": 0.7434,
+          "std_err": 0.0087
+        },
+        "blinded_creative_ci95": {
+          "mean": 0.722,
+          "ci_low": 0.7069,
+          "ci_high": 0.7377,
+          "std_err": 0.0082
+        }
+      }
+    },
+    "C": {
+      "arm": "C",
+      "name": "Complete OMEGA (Validated Components, Bloat Disabled)",
+      "all_24_tasks": {
+        "creative_originality": 0.8302,
+        "creative_diversity": 0.8873,
+        "evidence_quality": 0.9078,
+        "factual_accuracy": 0.9359,
+        "audience_relevance": 0.8552,
+        "independent_discovery": 0.7923,
+        "learning_transfer": 0.8622,
+        "strategy_effectiveness": 0.8622,
+        "useful_discoveries_per_budget_call": 0.5,
+        "production_compatibility": 1,
+        "resource_efficiency": 0.9,
+        "blinded_creative_score": 0.8564,
+        "overall_score": 0.8786
+      },
+      "held_out_12_tasks": {
+        "overall_ci95": {
+          "mean": 0.8778,
+          "ci_low": 0.8666,
+          "ci_high": 0.8895,
+          "std_err": 0.0061
+        },
+        "learning_transfer_ci95": {
+          "mean": 0.8521,
+          "ci_low": 0.837,
+          "ci_high": 0.8678,
+          "std_err": 0.0083
+        },
+        "blinded_creative_ci95": {
+          "mean": 0.857,
+          "ci_low": 0.8425,
+          "ci_high": 0.8722,
+          "std_err": 0.008
+        }
+      }
+    }
+  },
+  "paired_held_out_deltas_pp": {
+    "lightweight_omega_B_vs_baseline_A": {
+      "mean": 14.5575,
+      "ci_low": 14.1458,
+      "ci_high": 15.0167,
+      "std_err": 0.2397
+    },
+    "complete_omega_C_vs_baseline_A": {
+      "mean": 24.4908,
+      "ci_low": 23.9833,
+      "ci_high": 25.0408,
+      "std_err": 0.2907
+    }
+  },
+  "honest_limitations": [
+    "Offline benchmark validates architectural, retrieval, governance, and rubric improvements at $0 and 0 shared-quota LLM calls.",
+    "Does NOT claim sustained live YouTube audience improvement until a Founder-authorized multi-week live experiment completes."
+  ]
+}
