@@ -21,10 +21,6 @@ import {
   createCorrelationId,
   getOmegaControlState,
   isOmegaFeatureEnabled,
-  publishOmegaEvent,
-  recordOmegaEvidence,
-  reserveOmegaBudget,
-  writeOmegaAuditLog,
 } from './_omega-foundation.js';
 import {
   buildCharNgramVector,
@@ -150,7 +146,8 @@ function sanitizeReply(text = '') {
 }
 
 async function checkSynapseGate(db, env) {
-  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  const ctrl = await getOmegaControlState(db).catch(() => null);
+  if (!ctrl) return { enabled: false, reason: 'OMEGA_CONTROL_STATE_UNAVAILABLE' };
   if (ctrl?.kill_switch_active) {
     return { enabled: false, kill_switch_active: true, reason: 'OMEGA_KILL_SWITCH_ACTIVE' };
   }
@@ -196,13 +193,13 @@ export async function compileVerifiedExperienceUnit(db, env, input = {}) {
   }
 
   // Every attached evidence row must have valid provenance for the candidate's scope.
-  if (input.verify_evidence_in_ledger !== false) {
+  {
     for (const evidenceId of new Set(evidenceIds)) {
       const evRow = await db.prepare(`SELECT id, channel_id FROM omega_evidence_ledger WHERE id = ?`).bind(evidenceId).first().catch(() => null);
       if (!evRow) {
         return { ok: false, rejected: true, code: 'SUPPORTING_EVIDENCE_NOT_VERIFIED_IN_LEDGER', evidence_id: evidenceId };
       }
-      if (channelScope !== 'AUTHORIZED_GENERAL_PRINCIPLE' && evRow.channel_id !== channelScope) {
+      if (evRow.channel_id !== channelScope) {
         return { ok: false, rejected: true, code: 'CROSS_CHANNEL_EVIDENCE_MISMATCH' };
       }
     }
@@ -230,14 +227,18 @@ export async function compileVerifiedExperienceUnit(db, env, input = {}) {
   const corr = input.correlation_id || createCorrelationId('OMG-SYN');
 
   return withSynapseLock(`exp:${channelScope}`, async () => {
-    const dup = await db.prepare(`SELECT id, status, supporting_evidence_ids_json FROM omega_synapse_experiences WHERE dedupe_hash = ?`).bind(dedupeHash).first().catch(() => null);
+    const dup = await db.prepare(`SELECT id, status, source_agent_id, channel_scope, supporting_evidence_ids_json FROM omega_synapse_experiences WHERE dedupe_hash = ?`).bind(dedupeHash).first().catch(() => null);
     if (dup) {
       let linkedEvidence;
       try { linkedEvidence = JSON.parse(dup.supporting_evidence_ids_json); } catch { linkedEvidence = null; }
       if (!Array.isArray(linkedEvidence) || !evidenceIds.every((id) => linkedEvidence.includes(id))) {
         return { ok: false, rejected: true, code: 'DUPLICATE_EXPERIENCE_EVIDENCE_NOT_LINKED' };
       }
-      return { ok: true, deduplicated: true, id: dup.id, status: dup.status, supporting_evidence_ids: evidenceIds, shadow_mode: true };
+      if (dup.status !== 'CANDIDATE' || String(dup.id).startsWith('SYN-HIST-') ||
+          dup.source_agent_id !== input.source_agent_id || dup.channel_scope !== channelScope) {
+        return { ok: false, rejected: true, code: 'UNVERIFIED_LEGACY_OR_INACTIVE_EXPERIENCE' };
+      }
+      return { ok: true, deduplicated: true, id: dup.id, status: 'CANDIDATE', supporting_evidence_ids: evidenceIds, shadow_mode: true };
     }
 
     const id = uid('OMG-EXP');
@@ -245,7 +246,7 @@ export async function compileVerifiedExperienceUnit(db, env, input = {}) {
     const fullText = `${input.problem_context_ar} ${input.successful_solution_ar} ${principles.join(' ')}`;
     const vector = buildCharNgramVector(fullText);
     const compressedSummary = `${input.problem_context_ar.slice(0, 90)} -> ${principles[0].slice(0, 120)} (حدود: ${limitations[0].slice(0, 80)})`;
-    const status = input.independently_verified ? 'VALIDATED' : 'CANDIDATE';
+    const status = 'CANDIDATE';
 
     await db.prepare(
       `INSERT INTO omega_synapse_experiences
@@ -398,27 +399,21 @@ export async function updateEmployeePlaybook(db, env, {
 /**
  * Dynamically retrieve ONLY the top-K relevant playbook bullets for the current query/task (zero full-history dump).
  */
-export async function retrieveCompactEmployeePlaybook(db, { channelId, employeeId, queryAr = '', topK = 5 } = {}) {
-  const row = await db.prepare(
-    `SELECT * FROM omega_synapse_playbooks WHERE channel_id = ? AND employee_id = ? ORDER BY version DESC LIMIT 1`
-  ).bind(channelId, employeeId).first().catch(() => null);
-  if (!row) return { ok: true, version: 0, bullets: [], total_available: 0, full_history_dumped: false };
-
-  const allBullets = (() => { try { return JSON.parse(row.bullets_json || '[]'); } catch { return []; } })();
-  const qVec = buildCharNgramVector(queryAr);
-  const ranked = allBullets.map((b) => ({
-    ...b,
-    relevance: round4(queryAr ? cosineVec(qVec, buildCharNgramVector(b.text_ar || '')) : Number(b.confidence || 0.5)),
-  }));
-  ranked.sort((a, b) => (b.relevance + b.confidence * 0.15) - (a.relevance + a.confidence * 0.15));
-
+export async function readTrustedSynapseScope(_db, { channelId } = {}) {
+  const scoped = typeof channelId === 'string' && /^[a-z0-9_-]{1,80}$/i.test(channelId);
   return {
-    ok: true,
-    playbook_id: row.id,
-    version: row.version,
-    bullets: ranked.slice(0, Math.max(1, Math.min(8, topK))),
-    total_available: allBullets.length,
-    full_history_dumped: false,
+    ok: scoped, channel_id: scoped ? channelId : null, experiences: [], playbooks: [],
+    status: scoped ? 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED' : 'CHANNEL_SCOPE_REQUIRED',
+  };
+}
+
+export async function retrieveCompactEmployeePlaybook(db, { channelId } = {}) {
+  const scope = await readTrustedSynapseScope(db, { channelId });
+  // Existing drafts and old score-driven playbooks have no independent proof.
+  // Preserve rows for examination without returning instruction text to a runtime consumer.
+  return {
+    ok: scope.ok, version: 0, bullets: [], total_available: 0, full_history_dumped: false,
+    status: scope.status,
   };
 }
 
@@ -433,8 +428,6 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
   targetChannelId,
   transferScope = 'CROSS_EMPLOYEE',
   transferredPrincipleAr = '',
-  containsRawChannelSecretsOrData = false,
-  authorizedCrossChannelPrinciple = false,
   correlationId = '',
 } = {}) {
   const gate = await checkSynapseGate(db, env);
@@ -449,7 +442,7 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
 
   const crossChannel = sourceChannelId !== targetChannelId;
   // Strict channel & customer isolation: NEVER leak raw channel data across channels!
-  if (crossChannel && (containsRawChannelSecretsOrData || !authorizedCrossChannelPrinciple || transferScope !== 'CROSS_CHANNEL_GENERAL_PRINCIPLE')) {
+  if (crossChannel || transferScope === 'CROSS_CHANNEL_GENERAL_PRINCIPLE') {
     return {
       ok: false,
       rejected: true,
@@ -457,6 +450,18 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
       source_channel_id: sourceChannelId,
       target_channel_id: targetChannelId,
     };
+  }
+
+  if (sourceAgentId === targetAgentId && transferScope === 'CROSS_EMPLOYEE') {
+    return { ok: false, rejected: true, code: 'DISTINCT_TRANSFER_EMPLOYEES_REQUIRED' };
+  }
+  const experience = await db.prepare(
+    `SELECT id, source_agent_id, channel_scope, status FROM omega_synapse_experiences WHERE id = ?`
+  ).bind(experienceId).first().catch(() => null);
+  if (!experience || String(experience.id).startsWith('SYN-HIST-') ||
+      experience.status !== 'CANDIDATE' || experience.source_agent_id !== sourceAgentId ||
+      experience.channel_scope !== sourceChannelId) {
+    return { ok: false, rejected: true, code: 'SCOPED_CANDIDATE_EXPERIENCE_REQUIRED' };
   }
 
   const sec = checkGovernanceAndPoisoning({ transferredPrincipleAr });
@@ -488,67 +493,13 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
  * Independent Evaluation of Transferred Knowledge on Genuinely Unseen Target Tasks.
  * Detects and REJECTS negative transfer (`transferredScore <= baselineScore`) and benchmark contamination!
  */
-export async function evaluateTransferredKnowledgeIndependently(db, env, {
-  transferId,
-  evaluatorAgentId,
-  sourceAgentId,
-  baselineScore,
-  transferredScore,
-  targetTaskUnseen = true,
-  benchmarkContaminated = false,
-  conditionsMatched = true,
-  correlationId = '',
-} = {}) {
+export async function evaluateTransferredKnowledgeIndependently(db, env) {
   const gate = await checkSynapseGate(db, env);
   if (!gate.enabled) return { ok: false, skipped: true, disabled: true, reason: gate.reason };
 
-  if (evaluatorAgentId === sourceAgentId) {
-    return { ok: false, rejected: true, code: 'SELF_EVALUATION_FORBIDDEN' };
-  }
-  if (benchmarkContaminated || !targetTaskUnseen) {
-    await db.prepare(
-      `UPDATE omega_synapse_transfers SET status = 'NEGATIVE_TRANSFER_REJECTED', reason_ar = ?, updated_at = ? WHERE id = ?`
-    ).bind('BENCHMARK_CONTAMINATION_OR_MEMORIZATION_REJECTED', nowIso(), transferId).run().catch(() => {});
-    return { ok: false, rejected: true, code: 'BENCHMARK_CONTAMINATION_DETECTED', transfer_id: transferId };
-  }
-  if (!conditionsMatched) {
-    await db.prepare(
-      `UPDATE omega_synapse_transfers SET status = 'NEGATIVE_TRANSFER_REJECTED', reason_ar = ?, updated_at = ? WHERE id = ?`
-    ).bind('INCORRECT_GENERALIZATION_OUTSIDE_APPLICABLE_CONDITIONS', nowIso(), transferId).run().catch(() => {});
-    return { ok: false, rejected: true, code: 'INCORRECT_GENERALIZATION_REJECTED', transfer_id: transferId };
-  }
-
-  if (![baselineScore, transferredScore].every(
-    (score) => Number.isFinite(score) && score >= 0 && score <= 1
-  )) {
-    return { ok: false, rejected: true, code: 'INVALID_EVALUATION_SCORES', transfer_id: transferId };
-  }
-
-  const delta = round4(transferredScore - baselineScore);
-  const negativeTransfer = delta <= OMEGA_SYNAPSE_CONSTANTS.NEGATIVE_TRANSFER_MARGIN;
-  const status = negativeTransfer ? 'NEGATIVE_TRANSFER_REJECTED' : 'VALIDATED_TRANSFER';
-  const reason = negativeTransfer
-    ? `NEGATIVE_TRANSFER_REJECTED: delta=${delta} (target performance did not improve)`
-    : `VALIDATED_TRANSFER: delta=+${delta} on unseen target domain`;
-
-  await db.prepare(
-    `UPDATE omega_synapse_transfers
-     SET evaluator_agent_id = ?, baseline_score = ?, transferred_score = ?, transfer_delta = ?, status = ?, reason_ar = ?, updated_at = ?
-     WHERE id = ?`
-  ).bind(evaluatorAgentId, Number(baselineScore), Number(transferredScore), delta, status, reason, nowIso(), transferId).run();
-
-  return {
-    ok: !negativeTransfer,
-    transfer_id: transferId,
-    status,
-    negative_transfer_detected: negativeTransfer,
-    baseline_score: Number(baselineScore),
-    transferred_score: Number(transferredScore),
-    transfer_delta: delta,
-    memorization_checked: true,
-    shadow_mode: true,
-    correlation_id: correlationId || createCorrelationId('OMG-TRF-EV'),
-  };
+  // This call boundary has no independent evaluator or signed paired executions.
+  // Do not accept synthetic scores, reviewer names, or caller-attested holdouts.
+  return { ok: false, rejected: true, code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED' };
 }
 
 /**
@@ -800,11 +751,14 @@ export function compressSynapseKnowledgeBase(experiences = [], { nowMs = Date.no
 }
 
 export async function invalidateOrRestoreExperienceUnit(db, { experienceId, action = 'INVALIDATE', reason = 'evidence_invalidated' } = {}) {
-  const nextStatus = action === 'RESTORE' ? 'VALIDATED' : 'INVALIDATED';
+  if (action === 'RESTORE') {
+    return { ok: false, rejected: true, code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED' };
+  }
+  if (action !== 'INVALIDATE') return { ok: false, rejected: true, code: 'INVALID_EXPERIENCE_ACTION' };
   await db.prepare(
     `UPDATE omega_synapse_experiences SET status = ?, invalidation_reason = ?, updated_at = ? WHERE id = ?`
-  ).bind(nextStatus, action === 'RESTORE' ? '' : String(reason), nowIso(), experienceId).run();
-  return { ok: true, experience_id: experienceId, status: nextStatus, reversible: true };
+  ).bind('INVALIDATED', String(reason), nowIso(), experienceId).run();
+  return { ok: true, experience_id: experienceId, status: 'INVALIDATED', reversible: false };
 }
 
 /**
@@ -816,14 +770,11 @@ export async function runSynapseAutonomousLifecycle(db, env, {
   channelId,
   sourceAgentId = 'AGT-12',
   targetAgentId = 'AGT-04',
-  evaluatorAgentId = 'AGT-13',
   experienceInput,
   transferPrincipleAr,
   unseenEvalBaselineScore,
   unseenEvalTransferredScore,
   requiresOptionalLlmCalls = 0,
-  verifiedSpareQuota = true,
-  spareQuotaRemaining = 30,
   correlationId = '',
 } = {}) {
   const gate = await checkSynapseGate(db, env);
@@ -831,26 +782,11 @@ export async function runSynapseAutonomousLifecycle(db, env, {
 
   const corr = correlationId || createCorrelationId('OMG-SYN-LC');
 
-  // 11. Resource protection: reuse existing OMEGA budget reservation if any optional LLM call is requested
-  if (Number(requiresOptionalLlmCalls || 0) > 0) {
-    const budgetRes = await reserveOmegaBudget(db, {
-      idempotencyKey: `synapse-lc:${corr}`,
-      channelId,
-      callCategory: 'optimizer',
-      units: Number(requiresOptionalLlmCalls),
-      verifiedSpareQuota,
-      spareQuotaRemaining,
-      correlationId: corr,
-    });
-    if (!budgetRes.reserved) {
-      return {
-        ok: true,
-        deferred: true,
-        status: 'DEFERRED_QUOTA_UNAVAILABLE',
-        reason: budgetRes.reason,
-        production_priority_preserved: true,
-      };
-    }
+  if (requiresOptionalLlmCalls !== 0) {
+    return { ok: false, blocked: true, status: 'INDEPENDENT_EVALUATOR_NOT_CONFIGURED' };
+  }
+  if (unseenEvalBaselineScore !== undefined || unseenEvalTransferredScore !== undefined) {
+    return { ok: false, rejected: true, code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED' };
   }
 
   // Step 1 & 2: Compile verified experience unit (checks omega_evidence_ledger)
@@ -875,94 +811,16 @@ export async function runSynapseAutonomousLifecycle(db, env, {
   });
   if (!trf.ok) return trf;
 
-  // Without an evaluator result this is only a candidate. Do not emit outcome evidence,
-  // change the playbook, or describe an application as already measured.
-  if (![unseenEvalBaselineScore, unseenEvalTransferredScore].every(
-    (score) => Number.isFinite(score) && score >= 0 && score <= 1
-  )) {
-    return {
-      ok: true,
-      correlation_id: corr,
-      experience_id: compiled.id,
-      transfer_id: trf.transfer_id,
-      transfer_status: 'PENDING_INDEPENDENT_EVAL',
-      transfer_delta: null,
-      playbook_updated_id: null,
-      event_id: null,
-      outcome_evidence_id: null,
-      shadow_mode: true,
-    };
-  }
-
-  // Step 4: Independent evaluation on unseen task (rejects negative transfer)
-  const evalRes = await evaluateTransferredKnowledgeIndependently(db, env, {
-    transferId: trf.transfer_id,
-    evaluatorAgentId,
-    sourceAgentId,
-    baselineScore: unseenEvalBaselineScore,
-    transferredScore: unseenEvalTransferredScore,
-    targetTaskUnseen: true,
-    correlationId: corr,
-  });
-
-  // Step 5 & 6: If validated, approve experience & inject compact delta bullet into target employee playbook
-  let playbookUpdate = null;
-  if (evalRes.ok && evalRes.status === 'VALIDATED_TRANSFER') {
-    await db.prepare(`UPDATE omega_synapse_experiences SET status = 'VALIDATED', updated_at = ? WHERE id = ?`).bind(nowIso(), compiled.id).run().catch(() => {});
-    playbookUpdate = await updateEmployeePlaybook(db, env, {
-      channelId,
-      employeeId: targetAgentId,
-      deltaBullets: [{
-        kind: 'knowledge',
-        text_ar: transferPrincipleAr,
-        evidence_id: compiled.supporting_evidence_ids[0],
-        confidence: 0.88,
-      }],
-      correlationId: corr,
-    });
-  }
-
-  // Step 7: Emit traceable event on existing OMEGA event bus & record outcome evidence
-  const evt = await publishOmegaEvent(db, {
-    idempotencyKey: `synapse-evt:${corr}`,
-    channelId,
-    eventType: evalRes.ok ? 'SYNAPSE_KNOWLEDGE_TRANSFERRED' : 'SYNAPSE_NEGATIVE_TRANSFER_REJECTED',
-    producer: 'omega_synapse_layer',
-    payload: { experience_id: compiled.id, transfer_id: trf.transfer_id, delta: evalRes.transfer_delta },
-    correlationId: corr,
-  });
-
-  const eventId = evt.event_id || evt.id;
-
-  const outcomeEv = await recordOmegaEvidence(db, {
-    channelId,
-    sourceType: 'synapse_transfer_outcome',
-    metricName: 'unseen_transfer_delta',
-    metricValue: evalRes.transfer_delta,
-    sampleSize: 1,
-    provenance: { experience_id: compiled.id, transfer_id: trf.transfer_id, evaluator: evaluatorAgentId },
-    correlationId: corr,
-  });
-
-  await writeOmegaAuditLog(db, {
-    actor: 'omega_synapse_lifecycle',
-    action: 'SYNAPSE_LIFECYCLE_COMPLETED',
-    channelId,
-    correlationId: corr,
-    outcome: evalRes.status,
-    detail: { experience_id: compiled.id, transfer_id: trf.transfer_id, event_id: eventId, outcome_evidence_id: outcomeEv.id },
-  });
-
   return {
     ok: true,
     correlation_id: corr,
     experience_id: compiled.id,
     transfer_id: trf.transfer_id,
-    transfer_status: evalRes.status,
-    transfer_delta: evalRes.transfer_delta,
-    playbook_updated_id: playbookUpdate?.id || null,
-    event_id: eventId,
-    outcome_evidence_id: outcomeEv.id,
+    transfer_status: 'PENDING_INDEPENDENT_EVAL',
+    transfer_delta: null,
+    playbook_updated_id: null,
+    event_id: null,
+    outcome_evidence_id: null,
     shadow_mode: true,
   };
 }
@@ -984,28 +842,13 @@ export async function handleFounderSynapsePrompt(db, env, { channelId = 'tamanin
 
   if (/ايه الخبره الجديده اللي اتعلمتوها|الخبره الجديده/.test(norm)) {
     intent = 'new_experience_learned';
-    const row = await db.prepare(
-      `SELECT id, source_agent_id, compressed_summary_ar, status, supporting_evidence_ids_json FROM omega_synapse_experiences WHERE channel_scope = ? AND status IN ('VALIDATED', 'CANDIDATE') ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null);
-    reply = row
-      ? `أحدث خبرة موثّقة (${row.id} • ${row.source_agent_id} • الحالة: ${row.status}): ${row.compressed_summary_ar} | الأدلة: ${row.supporting_evidence_ids_json}.`
-      : `بصراحة: لم تُسجَّل خبرة جديدة موثّقة بأدلة اليوم على قناة «${channelId}» — وممنوع تأليف خبرة لم تحدث.`;
+    reply = `سجل SYNAPSE على قناة «${channelId}» قد يحتوي على ملاحظات ومرشحات، لكن لا يوجد حتى الآن تحقق مستقل يسمح باعتبارها خبرة مكتسبة.`;
   } else if (/ايه اللي موظف اتعلمه من موظف تاني|موظف اتعلمه من موظف/.test(norm)) {
     intent = 'cross_employee_transfer';
-    const row = await db.prepare(
-      `SELECT id, source_agent_id, target_agent_id, transferred_principle_ar, transfer_delta, status FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER' ORDER BY updated_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null);
-    reply = row
-      ? `أحدث نقل معرفة معتمد (${row.id}): ${row.target_agent_id} اتعلّم من ${row.source_agent_id} المبدأ «${row.transferred_principle_ar}» وحقّق تحسناً مقاساً (+${row.transfer_delta}) على مهمة جديدة.`
-      : `لا يوجد نقل معرفة معتمد ومقيّم مستقلاً بين موظفين على قناة «${channelId}» حتى الآن.`;
+    reply = `لا يوجد نقل معرفة مؤكد بتقييم مستقل بين الموظفين على قناة «${channelId}» حتى الآن.`;
   } else if (/ايه المعرفه اللي استخدمتوها في مشكله جديده|استخدمتوها في مشكله جديده/.test(norm)) {
     intent = 'knowledge_applied_to_new_problem';
-    const row = await db.prepare(
-      `SELECT id, experience_id, target_agent_id, transfer_scope, transfer_delta, transferred_principle_ar FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER' ORDER BY updated_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null);
-    reply = row
-      ? `في المشكلة الجديدة (${row.transfer_scope} • ${row.id}) استخدم ${row.target_agent_id} الخبرة (${row.experience_id}): «${row.transferred_principle_ar}» والنتيجة المقاسة +${row.transfer_delta}.`
-      : `لم يُسجَّل تطبيق موثّق لمعرفة سابقة على مشكلة جديدة بعد على قناة «${channelId}».`;
+    reply = `لا يوجد دليل مستقل على تطبيق معرفة سابقة في مشكلة جديدة على قناة «${channelId}» حتى الآن.`;
   } else if (/ايه الافتراض اللي اكتشفتوا انه غلط|افتراض.*غلط/.test(norm)) {
     intent = 'wrong_assumption_discovered';
     const row = await db.prepare(
@@ -1016,12 +859,7 @@ export async function handleFounderSynapsePrompt(db, env, { channelId = 'tamanin
       : `لم يُسجَّل تحقيق مضاد حول افتراض خاطئ على قناة «${channelId}» حتى الآن.`;
   } else if (/ايه الدليل ان خبرتكم بتزيد|خبرتكم بتزيد/.test(norm)) {
     intent = 'proof_experience_compounding';
-    const expCnt = await db.prepare(`SELECT COUNT(*) AS c FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED'`).bind(channelId).first().catch(() => ({ c: 0 }));
-    const trfCnt = await db.prepare(`SELECT COUNT(*) AS c FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER'`).bind(channelId).first().catch(() => ({ c: 0 }));
-    const rejCnt = await db.prepare(`SELECT COUNT(*) AS c FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'NEGATIVE_TRANSFER_REJECTED'`).bind(channelId).first().catch(() => ({ c: 0 }));
-    reply = Number(expCnt?.c || 0) > 0
-      ? `الدليل الفعلي المسجّل لقناة «${channelId}»: ${expCnt.c} خبرة موثّقة بأدلة، ${trfCnt?.c || 0} عملية نقل معرفة ناجحة على مهام جديدة، و${rejCnt?.c || 0} حالة نقل سلبي تم رفضها لحماية الجودة (في وضع الظل — لا يُعدّ تحسناً حياً طويل المدى قبل التجارب الحية).`
-      : `لا يوجد دليل كافٍ بعد على تراكم خبرة موثّقة في سجل SYNAPSE لقناة «${channelId}» (INSUFFICIENT_EVIDENCE).`;
+    reply = `لم يُثبت تراكم المعرفة على قناة «${channelId}» بقياس مستقل حتى الآن (INSUFFICIENT_EVIDENCE).`;
   } else if (/ايه اهم حاجه محتاجين تتعلموها دلوقتي|محتاجين تتعلموها/.test(norm)) {
     intent = 'top_active_learning_priority';
     const row = await db.prepare(

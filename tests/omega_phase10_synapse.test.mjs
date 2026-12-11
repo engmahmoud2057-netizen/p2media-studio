@@ -10,6 +10,7 @@ import {
   compileVerifiedExperienceUnit,
   updateEmployeePlaybook,
   retrieveCompactEmployeePlaybook,
+  readTrustedSynapseScope,
   proposeCrossEmployeeKnowledgeTransfer,
   evaluateTransferredKnowledgeIndependently,
   recordCounterfactualInvestigation,
@@ -46,6 +47,7 @@ function createSynapseTestDb({ killSwitchActive = false } = {}) {
         async first() {
           if (q.includes('FROM omega_control_state')) return { ...store.control };
           if (q.includes('FROM omega_evidence_ledger WHERE id = ?')) return store.evidence.get(a[0]) || null;
+          if (q.includes('FROM omega_synapse_experiences WHERE id = ?')) return store.experiences.get(a[0]) || null;
           if (q.includes('FROM omega_synapse_experiences WHERE dedupe_hash = ?')) {
             for (const e of store.experiences.values()) if (e.dedupe_hash === a[0]) return e;
             return null;
@@ -183,7 +185,8 @@ test('Phase 10.1: Fail-closed flag, ACE/GEPA principles, Experience Compiler, Pl
   const inv = await invalidateOrRestoreExperienceUnit(db, { experienceId: ok1.id, action: 'INVALIDATE', reason: 'evidence_retracted' });
   assert.equal(inv.status, 'INVALIDATED');
   const rest = await invalidateOrRestoreExperienceUnit(db, { experienceId: ok1.id, action: 'RESTORE' });
-  assert.equal(rest.status, 'VALIDATED');
+  assert.equal(rest.code, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+  assert.equal(db.store.experiences.get(ok1.id).status, 'INVALIDATED');
 
   // Playbook context-overflow compaction, interrupted write preservation & concurrent updates
   const overflowBullets = Array.from({ length: 25 }, (_, i) => ({ kind: 'knowledge', text_ar: `درس عملي رقم ${i + 1} `.repeat(8), confidence: 0.7 + (i % 3) * 0.05 }));
@@ -201,10 +204,12 @@ test('Phase 10.1: Fail-closed flag, ACE/GEPA principles, Experience Compiler, Pl
   assert.notEqual(c1.version, c2.version);
   const slice = await retrieveCompactEmployeePlaybook(db, { channelId: 'tamanina_space', employeeId: 'AGT-04', queryAr: 'قرار متزامن', topK: 3 });
   assert.equal(slice.full_history_dumped, false);
-  assert.ok(slice.bullets.length <= 3);
+  assert.deepEqual(slice.bullets, []);
+  assert.equal(slice.status, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+  assert.equal(db.store.playbooks.length, 3); // Retain drafts while withholding them from live use.
 });
 
-test('Phase 10.2: Collective Transfer, Negative Transfer Rejection, Incorrect Generalization, Benchmark Contamination, Cross-Channel Isolation & Compression', async () => {
+test('Phase 10.2: Scoped Transfer Candidates, Caller Evaluation Rejection, Cross-Channel Isolation & Compression', async () => {
   const db = createSynapseTestDb();
 
   // Cross-channel raw data leakage blocked
@@ -215,9 +220,10 @@ test('Phase 10.2: Collective Transfer, Negative Transfer Rejection, Incorrect Ge
   });
   assert.equal(leak.code, 'CROSS_CHANNEL_ISOLATION_BLOCKED');
 
-  // Authorized transfer -> independent eval rejects negative transfer, incorrect generalization & contamination
+  // A stored, jointly scoped candidate is required, and score submissions cannot close it.
+  const compiled = await compileVerifiedExperienceUnit(db, SHADOW_ENV, VALID_EXP_INPUT);
   const trf = await proposeCrossEmployeeKnowledgeTransfer(db, SHADOW_ENV, {
-    experienceId: 'E1', sourceAgentId: 'AGT-12', targetAgentId: 'AGT-04',
+    experienceId: compiled.id, sourceAgentId: 'AGT-12', targetAgentId: 'AGT-04',
     sourceChannelId: 'tamanina_space', targetChannelId: 'tamanina_space',
     transferScope: 'CROSS_EMPLOYEE', transferredPrincipleAr: 'نقطة تحول في منتصف القصة',
   });
@@ -227,20 +233,20 @@ test('Phase 10.2: Collective Transfer, Negative Transfer Rejection, Incorrect Ge
     transferId: trf.transfer_id, evaluatorAgentId: 'AGT-13', sourceAgentId: 'AGT-12',
     baselineScore: 0.80, transferredScore: 0.72, targetTaskUnseen: true,
   });
-  assert.equal(neg.negative_transfer_detected, true);
-  assert.equal(neg.status, 'NEGATIVE_TRANSFER_REJECTED');
+  assert.equal(neg.code, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
 
   const badGen = await evaluateTransferredKnowledgeIndependently(db, SHADOW_ENV, {
     transferId: trf.transfer_id, evaluatorAgentId: 'AGT-13', sourceAgentId: 'AGT-12',
     baselineScore: 0.70, transferredScore: 0.85, conditionsMatched: false,
   });
-  assert.equal(badGen.code, 'INCORRECT_GENERALIZATION_REJECTED');
+  assert.equal(badGen.code, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
 
   const contam = await evaluateTransferredKnowledgeIndependently(db, SHADOW_ENV, {
     transferId: trf.transfer_id, evaluatorAgentId: 'AGT-13', sourceAgentId: 'AGT-12',
     baselineScore: 0.70, transferredScore: 0.90, benchmarkContaminated: true,
   });
-  assert.equal(contam.code, 'BENCHMARK_CONTAMINATION_DETECTED');
+  assert.equal(contam.code, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+  assert.equal(db.store.transfers.get(trf.transfer_id).status, 'PENDING_INDEPENDENT_EVAL');
 
   // Knowledge Compression: deduplicates, detects conflicts, expires stale records, preserves evidence & measures recall before/after
   const comp = compressSynapseKnowledgeBase([
@@ -259,7 +265,7 @@ test('Phase 10.2: Collective Transfer, Negative Transfer Rejection, Incorrect Ge
   assert.equal(comp.retrieval_after.p_at_1, 1);
 });
 
-test('Phase 10.3: Counterfactuals, Active Learning, Adaptive Reasoning, Autonomous Lifecycle (Quota Deferral) & All 6 Telegram SYNAPSE Prompts', async () => {
+test('Phase 10.3: Counterfactuals, Active Learning, Adaptive Reasoning, Autonomous Lifecycle (Candidate-Only) & All 6 Telegram SYNAPSE Prompts', async () => {
   const db = createSynapseTestDb();
 
   // Counterfactual rejects fabricated causal claims, records clean hypothetical investigation
@@ -297,18 +303,18 @@ test('Phase 10.3: Counterfactuals, Active Learning, Adaptive Reasoning, Autonomo
   assert.equal(allocateAdaptiveReasoningMethod({ taskFamiliar: true }).method, 'DIRECT_RETRIEVAL');
   assert.equal(allocateAdaptiveReasoningMethod({ isHighImpact: true }).method, 'INDEPENDENT_VERIFICATION');
 
-  // Autonomous Lifecycle defers cleanly on quota exhaustion (0 prod starvation)
+  // The candidate-only lifecycle never accepts caller quota or begins optional inference.
   const deferredLc = await runSynapseAutonomousLifecycle(db, SHADOW_ENV, {
     channelId: 'tamanina_space', experienceInput: VALID_EXP_INPUT, transferPrincipleAr: 'مبدأ',
     unseenEvalBaselineScore: 0.6, unseenEvalTransferredScore: 0.85,
     requiresOptionalLlmCalls: 2, verifiedSpareQuota: false, spareQuotaRemaining: 0,
   });
-  assert.equal(deferredLc.status, 'DEFERRED_QUOTA_UNAVAILABLE');
+  assert.equal(deferredLc.status, 'INDEPENDENT_EVALUATOR_NOT_CONFIGURED');
+  assert.equal(db.store.reservations.size, 0);
 
   // Without an evaluation result, a candidate must not mutate playbooks or publish measured evidence.
   const pending = await runSynapseAutonomousLifecycle(db, SHADOW_ENV, {
     channelId: 'tamanina_space', experienceInput: VALID_EXP_INPUT, transferPrincipleAr: 'مبدأ تحت التقييم',
-    unseenEvalBaselineScore: 0.6, unseenEvalTransferredScore: Number.NaN,
   });
   assert.equal(pending.transfer_status, 'PENDING_INDEPENDENT_EVAL');
   assert.equal(pending.transfer_delta, null);
@@ -316,17 +322,16 @@ test('Phase 10.3: Counterfactuals, Active Learning, Adaptive Reasoning, Autonomo
   assert.equal(pending.event_id, null);
   assert.equal(pending.outcome_evidence_id, null);
 
-  // Offline scoring fixture tests downstream plumbing; it is not model evidence.
+  // Numeric fixture inputs cannot be persisted as real model evidence.
   const lc = await runSynapseAutonomousLifecycle(db, SHADOW_ENV, {
     channelId: 'tamanina_space', sourceAgentId: 'AGT-12', targetAgentId: 'AGT-04', evaluatorAgentId: 'AGT-13',
     experienceInput: VALID_EXP_INPUT, transferPrincipleAr: 'نقطة تحول في منتصف القصة القصيرة',
     unseenEvalBaselineScore: 0.60, unseenEvalTransferredScore: 0.84, requiresOptionalLlmCalls: 0,
   });
-  assert.equal(lc.ok, true);
-  assert.equal(lc.transfer_status, 'VALIDATED_TRANSFER');
-  assert.ok(lc.playbook_updated_id);
-  assert.ok(lc.event_id);
-  assert.ok(lc.outcome_evidence_id);
+  assert.equal(lc.code, 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+  assert.equal(db.store.playbooks.length, 0);
+  assert.equal(db.store.events.size, 0);
+  assert.equal(db.store.transfers.size, 1);
 
   // All 6 natural Egyptian Arabic Telegram SYNAPSE prompts return real DB evidence (0 prod quota!)
   const prompts = [
@@ -394,4 +399,31 @@ test('SYNAPSE control accepts only ledger-backed candidates, never request-suppl
   assert.equal(DB.store.reservations.size, 0);
   assert.equal(DB.store.playbooks.length, 0);
   assert.equal(DB.store.events.size, 0);
+});
+
+
+test('SYNAPSE suppresses legacy validation and rejects caller evidence shortcuts', async () => {
+  const db = createSynapseTestDb();
+  const unsupported = await compileVerifiedExperienceUnit(db, SHADOW_ENV, {
+    ...VALID_EXP_INPUT, supporting_evidence_ids: ['missing'], verify_evidence_in_ledger: false,
+  });
+  assert.equal(unsupported.code, 'SUPPORTING_EVIDENCE_NOT_VERIFIED_IN_LEDGER');
+  const compiled = await compileVerifiedExperienceUnit(db, SHADOW_ENV, {
+    ...VALID_EXP_INPUT, independently_verified: true,
+  });
+  assert.equal(compiled.status, 'CANDIDATE');
+  const row = db.store.experiences.get(compiled.id);
+  row.status = 'VALIDATED'; // Old schema status is preserved but untrusted.
+  row.compressed_summary_ar = 'PRIVATE_LEGACY_INSTRUCTION';
+  assert.equal((await compileVerifiedExperienceUnit(db, SHADOW_ENV, VALID_EXP_INPUT)).code,
+    'UNVERIFIED_LEGACY_OR_INACTIVE_EXPERIENCE');
+  const trusted = await readTrustedSynapseScope(db, { channelId: 'tamanina_space' });
+  assert.deepEqual(trusted.experiences, []);
+  assert.deepEqual(trusted.playbooks, []);
+  const reply = await handleFounderSynapsePrompt(db, SHADOW_ENV, {
+    channelId: 'tamanina_space', userText: 'إيه الخبرة الجديدة اللي اتعلمتوها النهارده؟',
+  });
+  assert.equal(reply.matched, true);
+  assert.doesNotMatch(reply.reply_ar, /PRIVATE_LEGACY_INSTRUCTION/);
+  assert.equal(row.status, 'VALIDATED');
 });

@@ -1,3 +1,4 @@
+import { makeIndependentEvaluationFixture, strategyFixtureFields } from './helpers/independent-evaluation-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -164,8 +165,8 @@ test('learning proof counts only a linked and later independent evaluator ledger
     const verified = await recordLearningProofChain(DB, { ...args, independentEvalEvidenceId: evaluation.id });
     assert.equal(unsigned.learning_status, 'PENDING');
     assert.equal(crossed.learning_status, 'PENDING');
-    assert.equal(verified.learning_status, 'SUCCESSFUL');
-    assert.equal(verified.counted_as_intelligence_improvement, true);
+    assert.equal(verified.learning_status, 'PENDING');
+    assert.equal(verified.counted_as_intelligence_improvement, false);
   } finally { sql.close(); }
 });
 
@@ -188,6 +189,8 @@ test('only one measured challenger can atomically replace the same strategy acro
     const champion = await registerStrategyGenome(db1, env, {
       ...common, status: 'CHAMPION_FROZEN', strategy_spec: { enabled_rules: ['baseline'] },
     });
+    const signed = await makeIndependentEvaluationFixture();
+    Object.assign(env, signed.env);
     const inputs = [];
     for (const rule of ['one', 'two']) {
       const challenger = await registerStrategyGenome(db1, env, {
@@ -196,11 +199,9 @@ test('only one measured challenger can atomically replace the same strategy acro
       });
       const receipt = await recordOmegaEvidence(db1, {
         channelId: 'active', sourceType: 'omega_independent_strategy_comparison',
-        metricName: 'fixture_delta', metricValue: 12, provenance: {
-          challenger_strategy_id: challenger.id, champion_strategy_id: champion.id,
-          evaluator_agent_id: 'AGT-13', protected_test_set_digest: 'fixture',
-          independent_safety_pass: true, matched_budget: true, measured_delta_pp: 12,
-        },
+        metricName: 'fixture_delta', metricValue: 12, provenance: await signed.attest(
+          await strategyFixtureFields(champion, challenger, { enabled_rules: ['baseline'] }, { enabled_rules: [rule] })
+        ),
       });
       inputs.push({ strategy_id: challenger.id, channel_id: 'active', founder_authorized: true,
         authorized_by: 'fixture-founder', evaluation_evidence_id: receipt.id });

@@ -283,14 +283,15 @@ test('Proof #4: 12-Metric Multi-Horizon Evolution, 15 Employee Profiles (0 IQ), 
     assert.equal('iq_score' in p, false);
   }
   const nour = profiles.profiles.find((p) => p.employee_id === 'AGT-04');
-  assert.equal(nour.validated_skills_count, 1);
+  assert.equal(nour.validated_skills_count, 0);
   assert.equal(nour.useful_contributions_count, 1);
 
   // Dashboard payload (daily/weekly/monthly/yearly — never invents charts!)
   const dashDaily = await buildEvolutionMonitoringDashboardPayload(db, {}, { channelId: 'tamanina_space', period: 'daily' });
   assert.equal(dashDaily.fictional_iq_scores_present, false);
   assert.equal(dashDaily.invented_chart_values_present, false);
-  assert.equal(dashDaily.historical_trend.length, 2);
+  assert.equal(dashDaily.historical_trend.length, 0);
+  assert.equal(dashDaily.latest_validated_capability_score, null);
   const dashYearly = await buildEvolutionMonitoringDashboardPayload(db, {}, { channelId: 'tamanina_space', period: 'yearly' });
   assert.equal(dashYearly.evolution_verdict, 'INSUFFICIENT_EVIDENCE');
   assert.equal(dashYearly.historical_trend.length, 0);

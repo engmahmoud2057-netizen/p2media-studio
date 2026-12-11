@@ -1,3 +1,4 @@
+import { makeIndependentEvaluationFixture, strategyFixtureFields } from './helpers/independent-evaluation-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -156,7 +157,7 @@ function createChaosMockDb({ simulateDbFull = false } = {}) {
             store.control.kill_epoch = a[0] ?? (store.control.kill_epoch + 1);
             store.control.kill_reason = a[1] ?? a[0];
           } else if (q.startsWith('INSERT INTO omega_strategy_genomes')) {
-            store.strategies.set(a[0], { id: a[0], channel_id: a[1], agent_id: a[2], domain: a[3], version: a[4], parent_strategy_id: a[5], status: a[6] });
+            store.strategies.set(a[0], { id: a[0], channel_id: a[1], agent_id: a[2], domain: a[3], version: a[4], parent_strategy_id: a[5], status: a[6], strategy_spec_json: a[7] });
           } else if (q.startsWith('WITH eligible AS MATERIALIZED')) {
             const challenger = store.strategies.get(a[0]);
             const parent = store.strategies.get(a[2]);
@@ -164,7 +165,7 @@ function createChaosMockDb({ simulateDbFull = false } = {}) {
               && ['CHAMPION_FROZEN', 'PROMOTED_AUTHORIZED'].includes(parent?.status);
             if (eligible) {
               challenger.status = 'PROMOTED_AUTHORIZED';
-              challenger.founder_authorized_by = a[6];
+              challenger.founder_authorized_by = a[8];
               parent.status = 'SUPERSEDED';
             }
             return { success: true, meta: { changes: eligible ? 2 : 0 } };
@@ -292,15 +293,16 @@ test('Phase 7.2 (Data Integrity & Concurrency): Concurrent strategy promotion ra
   const cA = await registerStrategyGenome(db, SHADOW_ENV, { channel_id: 'tamanina_space', agent_id: 'AGT-04', domain: 'writing', parent_strategy_id: champ.id, status: 'PENDING_FOUNDER_AUTH', strategy_spec: { enabled_rules: ['a'] }, optimization_round: 1 });
   const cB = await registerStrategyGenome(db, SHADOW_ENV, { channel_id: 'tamanina_space', agent_id: 'AGT-04', domain: 'writing', parent_strategy_id: champ.id, status: 'PENDING_FOUNDER_AUTH', strategy_spec: { enabled_rules: ['b'] }, optimization_round: 1 });
 
-  for (const candidate of [cA, cB]) {
-    db.store.evidence.push({ id: `fixture-eval-${candidate.id}`, channel_id: 'tamanina_space', provenance_json: JSON.stringify({
-      challenger_strategy_id: candidate.id, champion_strategy_id: champ.id, evaluator_agent_id: 'AGT-13',
-      independent_safety_pass: true, matched_budget: true, measured_delta_pp: 12, protected_test_set_digest: 'fixture-digest',
-    }) });
+  const signed = await makeIndependentEvaluationFixture();
+  const signedEnv = { ...SHADOW_ENV, ...signed.env };
+  for (const [candidate, rule] of [[cA, 'a'], [cB, 'b']]) {
+    const attestation = await signed.attest(await strategyFixtureFields(champ, candidate,
+      { enabled_rules: ['base'] }, { enabled_rules: [rule] }));
+    db.store.evidence.push({ id: `fixture-eval-${candidate.id}`, channel_id: 'tamanina_space', provenance_json: JSON.stringify(attestation) });
   }
   const [pA, pB] = await Promise.all([
-    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cA.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cA.id}` }),
-    authorizeStrategyPromotion(db, SHADOW_ENV, { strategy_id: cB.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cB.id}` }),
+    authorizeStrategyPromotion(db, signedEnv, { strategy_id: cA.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cA.id}` }),
+    authorizeStrategyPromotion(db, signedEnv, { strategy_id: cB.id, channel_id: 'tamanina_space', authorized_by: 'founder', founder_authorized: true, evaluation_evidence_id: `fixture-eval-${cB.id}` }),
   ]);
   const winners = [pA, pB].filter((r) => r.ok);
   const conflicts = [pA, pB].filter((r) => r.code === 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT');
@@ -318,7 +320,7 @@ test('Phase 7.2 (Data Integrity & Concurrency): Concurrent strategy promotion ra
   const bm25Db = createChaosMockDb();
   bm25Db.store.knowledge.push({
     id: 'K1', channel_id: 'tamanina_space', scope_type: 'CHANNEL', scope_id: 'tamanina_space',
-    knowledge_class: 'VALIDATED_LESSON', topic_key: 'tawakkul', quarantined: 0,
+    knowledge_class: 'FACT', topic_key: 'tawakkul', quarantined: 0,
     title_ar: 'التوكل والسكينة', content_ar: 'آية التوكل في سورة الطلاق',
     embedding_version: 'corrupted_v0', vector_json: '{NOT_JSON', confidence: 0.9,
   });

@@ -1,0 +1,68 @@
+/**
+ * Evidence accepted only from the independently provisioned evaluator.
+ * The model/caller never supplies this key. Public verifier only, separate from canary.
+ */
+export const INDEPENDENT_EVIDENCE_CLASS = 'SIGNED_INDEPENDENT_EXECUTION_V2';
+const digest = (s) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
+const unbase64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+export async function hashEvidenceText(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Pair each protected case with actual before/after result hashes from the same
+ * provider/model and resource ceiling. The independently scored binary outcomes
+ * are signed; deltas are derived, not taken from receipt claims or caller numbers.
+ */
+export async function verifyIndependentExecution(env, record, expected) {
+  const { receipt, signature } = record || {};
+  if (typeof receipt !== 'string' || !/^[A-Za-z0-9_-]{8,20000}$/.test(receipt)
+      || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return null;
+  try {
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || ''), 'Ed25519', false, ['verify']);
+    const data = unbase64(receipt);
+    if (!await crypto.subtle.verify('Ed25519', key, unbase64(signature), data)) return null;
+    const doc = JSON.parse(new TextDecoder().decode(data));
+    const tier = env.P2MEDIA_RUNTIME_ENV || (env.CF_PAGES_COMMIT_SHA ? 'production' : null);
+    const expectedEnvironment = tier === 'production' ? 'PRODUCTION' : tier === 'preview' ? 'PREVIEW' : 'OFFLINE_FIXTURE';
+    if ((tier || env.CF_PAGES === '1') && (!env.CF_PAGES_COMMIT_SHA || doc.deployment_sha !== env.CF_PAGES_COMMIT_SHA)) return null;
+    if (doc.schema !== INDEPENDENT_EVIDENCE_CLASS || doc.environment !== expectedEnvironment
+        || Object.entries(expected).some(([key, value]) => !(typeof value === 'string' && value && doc[key] === value))
+        || !/^AGT-(0[1-9]|1[0-5])$/.test(doc.evaluator_agent_id || '')
+        || doc.evaluator_agent_id === doc.subject_agent_id || !digest(doc.protected_set_sha256) || !digest(doc.rubric_sha256)
+        || doc.unseen !== true || doc.safety_pass !== true || doc.additional_spend_usd !== 0) return null;
+    const frozen = Date.parse(doc.frozen_at);
+    const start = Date.parse(doc.started_at);
+    const end = Date.parse(doc.evaluated_at);
+    if (!(frozen < start && start < end && end <= Date.now())) return null;
+
+    const cases = doc.cases;
+    const budget = doc.resource_ceiling;
+    if (!Array.isArray(cases) || cases.length < 2 || cases.length > 32
+        || !doc.provider || !doc.model || !Number.isSafeInteger(budget?.llm_calls)
+        || budget.llm_calls < 1 || !Number.isSafeInteger(budget.max_output_tokens) || budget.max_output_tokens < 1) return null;
+    const ids = new Set(), requests = new Set();
+    for (const pair of cases) {
+      if (!digest(pair.case_sha256) || ids.has(pair.case_sha256)) return null;
+      ids.add(pair.case_sha256);
+      for (const run of [pair.before, pair.after]) {
+        if (!run || typeof run.provider_receipt !== 'string' || !run.provider_receipt.trim()
+           || requests.has(run.provider_receipt) || !digest(run.output_sha256)
+           || typeof run.passed !== 'boolean' || run.llm_calls !== budget.llm_calls
+           || !Number.isSafeInteger(run.output_tokens) || run.output_tokens < 1 || run.output_tokens > budget.max_output_tokens
+           || run.provider !== doc.provider || run.model !== doc.model) return null;
+        requests.add(run.provider_receipt);
+      }
+      // A repeated answer may not be independently scored differently on the same rubric.
+      if (pair.before.output_sha256 === pair.after.output_sha256 && pair.before.passed !== pair.after.passed) return null;
+    }
+    if (await hashEvidenceText([...ids].sort().join('\n')) !== doc.protected_set_sha256) return null;
+    const before = cases.filter(x => x.before.passed).length / cases.length;
+    const after = cases.filter(x => x.after.passed).length / cases.length;
+    return { doc, before, after, delta_pp: (after - before) * 100 };
+  } catch {
+    return null;
+  }
+}

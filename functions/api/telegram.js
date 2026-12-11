@@ -45,7 +45,15 @@ import {
   sanitizeOutgoingExecutiveReply,
   verifyTelegramFounderAndUpdate,
 } from '../_omega-telegram-executive.js';
+import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
+import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
 import { executeDualReasoning, resolveDualIntelligenceMode } from '../_omega-dual-intelligence.js';
+import {
+  ACCEPTANCE_REPORT_COMMAND,
+  buildTelegramAcceptanceReport,
+  configuredPrivateFounderChat,
+  sendPrivateFounderAcceptanceReport,
+} from '../_omega-telegram-acceptance-report.js';
 import {
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
@@ -866,14 +874,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   if (hasScopedLiveContext && db && !actionSummary) {
     const [semKnw, oKnwFallback, oSyn, oSkl] = await Promise.all([
       retrieveInstitutionalKnowledge(db, { channelId, queryText: userText, limit: 3, includeCompanyWide: false }).catch(() => null),
-      db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-      db.prepare(`SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-      db.prepare(`SELECT id, title_ar FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+      readTrustedSynapseScope(db, { channelId }),
+      listVerifiedFractalSkills(db, { channelId, limit: 3 }),
     ]);
     const rawKnw = semKnw?.items?.length ? semKnw.items : (oKnwFallback?.results || []);
     const kList = rawKnw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
-    const sList = (oSyn?.results || []).filter((s) => !detectCrossChannelContamination(channelId, s.compressed_summary_ar).contaminated);
-    const fList = (oSkl?.results || []).filter((f) => !detectCrossChannelContamination(channelId, f.title_ar).contaminated);
+    const sList = (oSyn?.experiences || []).filter((s) => !detectCrossChannelContamination(channelId, s.compressed_summary_ar).contaminated);
+    const fList = (oSkl || []).filter((f) => !detectCrossChannelContamination(channelId, f.title_ar).contaminated);
     retrievedKnwIds = [...kList.map((k) => k.id), ...sList.map((s) => s.id)];
     retrievedSkillIds = fList.map((f) => f.id);
 
@@ -1051,8 +1059,34 @@ export async function onRequestPost({ request, env }) {
     if (!secret || !allowedChat || !env?.DB) {
       return jsonResponse(503, { detail: 'Founder Telegram authentication is not configured' });
     }
-    const channelId = await resolveChannelFromFounderMessage(env.DB, text);
     const forwardedMetadata = body.message?.forward_origin || body.message?.forward_from || body.message?.is_automatic_forward || null;
+    if (ACCEPTANCE_REPORT_COMMAND.test(text)) {
+      const privateFounderChat = configuredPrivateFounderChat(env);
+      if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
+          || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
+          || forwardedMetadata || body.message.forward_date || body.message.forward_from_chat
+          || body.message.forward_sender_name) {
+        return jsonResponse(403, { ok: false, code: 'DIRECT_PRIVATE_FOUNDER_COMMAND_REQUIRED' });
+      }
+      if (env.P2MEDIA_RUNTIME_ENV !== 'production') {
+        return jsonResponse(403, { ok: false, code: 'REPORT_DELIVERY_REQUIRES_PRODUCTION' });
+      }
+      if (!Number.isSafeInteger(body.update_id) || body.update_id < 0
+          || !Number.isSafeInteger(body.message.date) || body.message.date <= 0) {
+        return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
+      }
+      const auth = await verifyTelegramFounderAndUpdate(env.DB, env, {
+        chatId, updateId: body.update_id, messageTs: body.message.date,
+        webhookSecretHeader: request.headers.get('x-telegram-bot-api-secret-token') || '',
+        requirePersistedClaim: true,
+      }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
+      if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      const report = await buildTelegramAcceptanceReport(env.DB, env).catch(() => null);
+      if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
+      const delivery = await sendPrivateFounderAcceptanceReport(env, report);
+      return jsonResponse(delivery.ok ? 200 : 502, delivery);
+    }
+    const channelId = await resolveChannelFromFounderMessage(env.DB, text);
     const omegaGate = await isTelegramExecutiveEnabled(env.DB, env).catch(() => ({ enabled: false }));
     const actState = await getOmegaActivationState(env.DB, env).catch(() => ({ operating_mode: 'LEGACY' }));
     const liveExecutiveActive = actState.operating_mode === OMEGA_OPERATING_MODES.LIVE_CANARY

@@ -320,6 +320,6 @@ test('Phase 6.4: Proactive intelligence (priority, dedup, rate-limit, retryable 
   assert.equal(feed.discoveries.length, 1);
   assert.equal(feed.experiments.length, 1);
   assert.equal(feed.evidence.length, 1);
-  assert.equal(feed.validated_lessons.length, 1);
-  assert.equal(feed.pending_decisions.length, 1);
+  assert.equal(feed.validated_lessons.length, 0);
+  assert.equal(feed.pending_decisions.length, 0); // A historical strategy label is not a fresh approval request.
 });

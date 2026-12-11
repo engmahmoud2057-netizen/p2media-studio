@@ -439,7 +439,7 @@ test('P0-SEC-03: Strict bidirectional cross-channel contamination blocking acros
     recentEps: [],
   });
   assert.equal(enrich.memories_used_count, 1);
-  assert.equal(enrich.synapse_used_count, 1);
+  assert.equal(enrich.synapse_used_count, 0);
   assert.equal(detectCrossChannelContamination('tamanina_space', enrich.prompt_injection_block_ar).contaminated, false);
   assert.match(enrich.prompt_injection_block_ar, /إحصائيات مساحة طمأنينة/);
 });

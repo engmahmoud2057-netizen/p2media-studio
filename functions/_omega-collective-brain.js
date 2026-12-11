@@ -347,6 +347,7 @@ export async function recordInstitutionalKnowledge(db, {
   const scope = String(scopeType || '').trim().toUpperCase();
   const kClass = String(knowledgeClass || '').trim().toUpperCase();
   if (!VALID_SCOPE_SET.has(scope)) throw new Error(`OMEGA_INVALID_KNOWLEDGE_SCOPE: ${scope}`);
+  if (kClass === 'VALIDATED_LESSON') return { ok: false, code: 'INDEPENDENT_LESSON_EVIDENCE_REQUIRED' };
   if (!VALID_CLASS_SET.has(kClass)) throw new Error(`OMEGA_INVALID_KNOWLEDGE_CLASS: ${kClass}`);
   if (scope === 'COMPANY_WIDE' && !authorizedCompanyWide) {
     throw new Error('OMEGA_UNAUTHORIZED_COMPANY_WIDE_KNOWLEDGE: explicit authorization required');
@@ -421,7 +422,7 @@ export async function recordInstitutionalKnowledge(db, {
   const sameTopicRows = (await db.prepare(
     `SELECT id, knowledge_class, content_ar, confidence FROM omega_knowledge
      WHERE scope_type = ? AND scope_id = ? AND channel_id = ? AND topic_key = ?
-       AND quarantined = 0 AND knowledge_class != 'INVALIDATED' AND source_deleted_at IS NULL`
+       AND quarantined = 0 AND knowledge_class NOT IN ('INVALIDATED','VALIDATED_LESSON') AND source_deleted_at IS NULL`
   ).bind(scope, effScopeId, effChannelId, String(topicKey)).all().catch(() => ({ results: [] }))).results || [];
 
   const existingValidated = sameTopicRows.find((r) => PROTECTED_VALIDATED_CLASSES.has(r.knowledge_class));
@@ -500,11 +501,12 @@ export async function retrieveInstitutionalKnowledge(db, {
   await ensureOmegaPhase2Tables(db);
   const rows = (await db.prepare(
     `SELECT * FROM omega_knowledge
-     WHERE quarantined = 0 AND knowledge_class != 'INVALIDATED' AND source_deleted_at IS NULL`
+     WHERE quarantined = 0 AND knowledge_class NOT IN ('INVALIDATED','VALIDATED_LESSON') AND source_deleted_at IS NULL`
   ).all().catch(() => ({ results: [] }))).results || [];
 
   // Strict cross-channel & scope isolation filter
   const scoped = rows.filter((r) => {
+    if (r.knowledge_class === 'VALIDATED_LESSON') return false;
     if (r.expires_at && Date.parse(r.expires_at) <= nowMs) return false; // Exclude stale records!
     if (r.scope_type === 'COMPANY_WIDE') return Boolean(includeCompanyWide);
     if (r.scope_type === 'CHANNEL') return Boolean(channelId) && r.channel_id === channelId;

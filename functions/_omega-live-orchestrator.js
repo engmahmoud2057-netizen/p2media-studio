@@ -38,7 +38,9 @@ import {
 } from './_omega-creative-evolution.js';
 import { recordImmutablePrediction } from './_omega-artificial-scientist.js';
 import { recordShadowObservation } from './_omega-shadow-observer.js';
-import { detectStagnationAndRecommend, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
+import { detectStagnationAndRecommend, listVerifiedFractalSkills, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
+import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
+import { INDEPENDENT_EVIDENCE_CLASS, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
   LEGACY: 'LEGACY',
@@ -222,15 +224,17 @@ export async function ensureLiveActivationTables(db) {
  * - Kill Switch active -> ALWAYS forces `LEGACY` fail-closed.
  * - Reads D1 `omega_activation_state` (fallback to `env.P2MEDIA_OMEGA_OPERATING_MODE`, default `LEGACY`).
  */
-export async function getOmegaActivationState(db, env = {}) {
-  const ctrl = db ? await getOmegaControlState(db).catch(() => null) : null;
+export async function getOmegaActivationState(db, env = {}, { readOnly = false } = {}) {
+  const ctrl = db ? await (readOnly
+    ? db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first()
+    : getOmegaControlState(db)).catch(() => null) : null;
   const killActive = Boolean(ctrl?.kill_switch_active);
 
   let row = null;
   let stateReadable = false;
   if (db && ctrl) {
     try {
-      await ensureLiveActivationTables(db);
+      if (!readOnly) await ensureLiveActivationTables(db);
       row = await db.prepare(`SELECT * FROM omega_activation_state WHERE id = 'global'`).first();
       stateReadable = true;
     } catch { /* Data unavailable is not authorization. */ }
@@ -277,6 +281,7 @@ export async function getOmegaActivationState(db, env = {}) {
   return {
     operating_mode: effectiveMode,
     stored_mode: rawMode,
+    ...(readOnly ? { governance_state_readable: stateReadable && Boolean(row) } : {}),
     governance_block: governanceBlock,
     kill_switch_active: killActive,
     canary_channel_id: row?.canary_channel_id || String(env?.P2MEDIA_OMEGA_CANARY_CHANNEL || '').trim() || null,
@@ -700,9 +705,9 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     ? semRetrieve.items
     : ((await db.prepare(
         `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
-          WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 12`
+          WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 12`
       ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []);
-  const knwRows = knwRowsRaw.filter((k) => !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
+  const knwRows = knwRowsRaw.filter((k) => k.knowledge_class !== 'VALIDATED_LESSON' && !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
   const rankedKnowledge = knwRows
     .map((k) => ({ ...k, sim: k.similarity ?? cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
     .sort((a, b) => b.sim - a.sim)
@@ -723,29 +728,13 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
       }).catch(() => ({ signals: [] }))
     : { signals: [] };
 
-  // 2. Retrieve SYNAPSE compact employee playbooks & validated experiences (Phase 10)
-  const playbooksRaw = (await db.prepare(
-    `SELECT id, employee_id, version, bullets_json FROM omega_synapse_playbooks
-      WHERE channel_id = ? ORDER BY version DESC LIMIT 4`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const playbooks = playbooksRaw.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
-  const synapseExpsRaw = (await db.prepare(
-    `SELECT id, source_agent_id, compressed_summary_ar, generalizable_principles_json FROM omega_synapse_experiences
-      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*' ORDER BY created_at DESC LIMIT 4`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const synapseExps = synapseExpsRaw.filter((s) => !detectCrossChannelContamination(channelId, `${s.compressed_summary_ar} ${s.generalizable_principles_json}`).contaminated);
-
-  // 3. Retrieve FRACTAL validated composed skills & distilled deterministic rules (Phase 11)
-  const composedSkillsRaw = (await db.prepare(
-    `SELECT id, skill_key, title_ar, domain, owner_agent_id FROM omega_fractal_skill_nodes
-      WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL' AND id NOT GLOB 'FRC-HIST-*'
-      ORDER BY updated_at DESC LIMIT 3`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const composedSkills = composedSkillsRaw.filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
-  const distilledRules = (await db.prepare(
-    `SELECT id, artifact_kind, problem_pattern_ar, llm_calls_before, llm_calls_after FROM omega_fractal_distillations
-      WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 3`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  // Archived model claims are not approved context; only the domain gates may return trusted items.
+  const trustedSynapse = await readTrustedSynapseScope(db, { channelId });
+  const playbooks = trustedSynapse.playbooks.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
+  const synapseExps = trustedSynapse.experiences.filter((x) => !detectCrossChannelContamination(channelId, x.compressed_summary_ar).contaminated);
+  const composedSkills = (await listVerifiedFractalSkills(db, { channelId, limit: 3 }))
+    .filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
+  const distilledRules = []; // Historical claimed savings have no paired execution receipts.
 
   // 4. Anti-stagnation diversity check across recent episodes
   let avgPairwiseSim = 0;
@@ -1095,12 +1084,8 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   let promptHintAr = '';
 
   if (stage === 'pre_generate') {
-    const skills = (await db.prepare(
-      `SELECT title_ar, domain FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY updated_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    const rules = (await db.prepare(
-      `SELECT problem_pattern_ar FROM omega_fractal_distillations WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 2`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    const skills = await listVerifiedFractalSkills(db, { channelId, limit: 3 });
+    const rules = []; // Do not execute unverified, historical distillations.
     if (scope.drives_live && (skills.length || rules.length)) {
       promptHintAr = [
         skills.length ? `مهارات FRACTAL المعتمدة للحلقة: ${skills.map((s) => s.title_ar).join(' | ')}` : '',
@@ -1620,6 +1605,7 @@ export async function recordVideoIntelligenceLineageStage(db, {
  *    NEVER counts memory growth as intelligence growth; NEVER counts PENDING as SUCCESSFUL!
  */
 export async function recordLearningProofChain(db, {
+  env = {},
   channelId = 'tamanina_space',
   employeeId = 'AGT-04',
   previousExperienceId,
@@ -1647,14 +1633,15 @@ export async function recordLearningProofChain(db, {
 
   if (['VALIDATED', 'APPLIED', 'SUCCESSFUL'].includes(status)) {
     const get = (query, id) => id ? db.prepare(query).bind(id, channelId).first().catch(() => null) : null;
-    const [experience, source, knowledge, trace, task, evaluation] = await Promise.all([
-      get("SELECT supporting_evidence_ids_json FROM omega_synapse_experiences WHERE id = ? AND channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'SYN-HIST-*'", previousExperienceId),
+    const [trusted, source, knowledge, trace, task, evaluation] = await Promise.all([
+      readTrustedSynapseScope(db, { channelId }),
       get('SELECT id, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?', supportingEvidenceId),
       get("SELECT source_ref_id, observed_at, provenance_json FROM omega_knowledge WHERE id = ? AND channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0", validatedKnowledgeId),
       get('SELECT employee_id, retrieved_knowledge_ids_json, final_decision_json, created_at FROM omega_execution_traces WHERE execution_id = ? AND channel_id = ?', laterRetrievalTraceId),
       get("SELECT id, created_at, updated_at FROM omega_tasks WHERE id = ? AND channel_id = ? AND status = 'COMPLETED'", newApplicationTaskId),
       get("SELECT provenance_json, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_heldout_eval'", independentEvalEvidenceId),
     ]);
+    const experience = trusted.experiences.find(x => x.id === previousExperienceId);
     const links = safeJsonParse(experience?.supporting_evidence_ids_json, []);
     const knowledgeProv = safeJsonParse(knowledge?.provenance_json, {});
     const retrieved = safeJsonParse(trace?.retrieved_knowledge_ids_json, []);
@@ -1666,23 +1653,21 @@ export async function recordLearningProofChain(db, {
       && Array.isArray(retrieved) && retrieved.includes(validatedKnowledgeId) && decision?.task_id === task.id
       && Date.parse(trace.created_at) > Date.parse(knowledge.observed_at)
       && Date.parse(task.updated_at) >= Date.parse(trace.created_at));
-    const evaluatorId = evalProv?.evaluator_agent_id;
-    const evalVerified = Boolean(applicationVerified && evaluation && /^AGT-(0[1-9]|1[0-5])$/.test(evaluatorId || '')
-      && evaluatorId !== employeeId && evalProv.application_task_id === task.id
-      && evalProv.retrieval_trace_id === laterRetrievalTraceId && evalProv.validated_knowledge_id === validatedKnowledgeId
-      && evalProv.passed === true && evalProv.unseen_task === true
-      && Number.isFinite(evalProv.metric_before) && Number.isFinite(evalProv.metric_after)
-      && evalProv.metric_after > evalProv.metric_before
-      && Date.parse(evaluation.measured_at) > Date.parse(task.updated_at));
-
+    const signed = applicationVerified && await verifyIndependentExecution(env, evalProv, {
+      purpose: 'learning_transfer', channel_id: channelId, subject_agent_id: employeeId,
+      application_task_id: task.id, retrieval_trace_id: laterRetrievalTraceId,
+      validated_knowledge_id: validatedKnowledgeId, previous_experience_id: previousExperienceId,
+    });
+    const evalVerified = Boolean(signed && signed.delta_pp > 0
+      && Date.parse(signed.doc.evaluated_at) > Date.parse(task.updated_at));
     if (!originVerified || (status !== 'VALIDATED' && !applicationVerified) || (status === 'SUCCESSFUL' && !evalVerified)) {
       effectiveStatus = 'PENDING';
       downgradeReason = 'DOWNGRADED_TO_PENDING_UNVERIFIED_SCOPED_EVIDENCE';
     } else if (status === 'SUCCESSFUL') {
       countedAsImprovement = 1;
       verifiedEvaluation = {
-        provenance_class: 'VERIFIED_LEDGER_V1', evidence_id: independentEvalEvidenceId,
-        evaluator_agent_id: evaluatorId, metric_before: evalProv.metric_before, metric_after: evalProv.metric_after,
+        provenance_class: INDEPENDENT_EVIDENCE_CLASS, evidence_id: independentEvalEvidenceId,
+        evaluator_agent_id: signed.doc.evaluator_agent_id, metric_before: signed.before, metric_after: signed.after,
       };
     }
   }
