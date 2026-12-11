@@ -32,6 +32,7 @@ async function fixture() {
         ? transaction(stmts) : Promise.all(stmts.map(s => s.run()));
     },
     prepare(query) {
+      query = query.replaceAll("'now'", `'${new Date().toISOString()}'`);
       const bind = (...args) => ({
         async first() { return sql.prepare(query).get(...args); },
         async all() { return { results: sql.prepare(query).all(...args) }; },
@@ -287,4 +288,89 @@ test('Council recovery requires the pinned receipt and the private founder dispa
   assert.equal((await (await f.post(payload)).json()).status, 'COUNCIL_RECOVERY_FOUNDER_DISPATCH_REQUIRED');
   assert.equal(network.providerInputs.length, 0);
   assert.equal(network.calls.mock.calls.some(args => String(args.arguments[0]).includes('/v1/account/history')), false);
+});
+
+const followupReceiptFixture = '11112222-3333-4444-8888-999999999998';
+const followupDigest = 'edcf909efb5701267c6419d23efaddf5666c2434a16790d9fc02938ca52d6426';
+
+function useFollowupClockAndFixtureDigest(t) {
+  const RealDate = globalThis.Date;
+  class DeterministicDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : ['2026-12-11T14:51:00Z'])); }
+    static now() { return new this().getTime(); }
+  }
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  globalThis.Date = DeterministicDate;
+  t.after(() => { globalThis.Date = RealDate; });
+  t.mock.method(crypto.subtle, 'digest', async (algorithm, data) => new TextDecoder().decode(data) === followupReceiptFixture
+    ? Uint8Array.from(Buffer.from(followupDigest, 'hex')).buffer : digest(algorithm, data));
+}
+
+function seedFollowup(f, { withAuthorization = true, cost = '0.00000' } = {}) {
+  const day = cairoNow().date;
+  const first = `council-public:${channel}:${day}`;
+  const second = `${first}:founder-new`;
+  const third = `${first}:founder-followup`;
+  const secondReservation = `shared-sandbase:council-public:${day}:founder-new`;
+  const exactStamp = '2026-12-11T14:47:57.363Z';
+  const seed = f.sql.prepare(`INSERT INTO omega_idempotency_keys
+    (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  seed.run(first, 'public_youtube_council_decision', channel, 'old-one', 'FENCED_RECONCILED', '{"original_receipt":{"inference_units":1}}', exactStamp, exactStamp);
+  seed.run(second, 'public_youtube_council_decision', channel, 'old-two', 'FAILED', '{"status":"DUAL_PROVIDERS_UNAVAILABLE"}', exactStamp, exactStamp);
+  if (withAuthorization) seed.run(`council-recovery-dispatch:${channel}:${day}:founder-followup`,
+    'council_recovery_dispatch', channel, 'auth-three', 'COMPLETED',
+    JSON.stringify({ authorization: 'direct_private_founder', previous_receipt_id: followupReceiptFixture }), exactStamp, exactStamp);
+  f.sql.prepare(`INSERT INTO omega_resource_reservations
+    (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,status,correlation_id,created_at,updated_at)
+    VALUES ('reservation-second', ?, ?, ?, ?, 1, 1, 'RECONCILED', 'old-two', ?, ?)`)
+    .run(secondReservation, day, channel, OMEGA_SHARED_SANDBASE_CATEGORY, exactStamp, exactStamp);
+  const history = { id: followupReceiptFixture, type: 'llm', model, status: 'completed', execution_mode: 'sync',
+    api_key_prefix: 'fixture-key', created_at: '2026-12-11T14:47:58Z', completed_at: '2026-12-11T14:49:44Z', user_cost: cost,
+    prompt_tokens: 356, completion_tokens: 3534, total_tokens: 3890, response: 'no old content' };
+  return { first, second, third, history, payload: { recovery_receipt_id: followupReceiptFixture, meeting_slot: '10:15_morning_briefing' } };
+}
+
+test('Dec 11 follow-up requires its own authenticated dispatch, and absent or nonzero exact history cannot invoke', async t => {
+  useFollowupClockAndFixtureDigest(t);
+  for (const [authorization, cost, expected] of [
+    [false, '0.00000', 'COUNCIL_RECOVERY_FOLLOWUP_NOT_ADMISSIBLE'],
+    [true, null, 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED'],
+    [true, '0.00001', 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED'],
+  ]) {
+    const f = await fixture();
+    const { history, payload, third } = seedFollowup(f, { withAuthorization: authorization, cost });
+    const network = intercept(t, { recoveryHistory: history });
+    try {
+      const res = await f.post(payload);
+      assert.equal((await res.json()).status, expected);
+      assert.equal(network.providerInputs.length, 0);
+      assert.equal(f.sql.prepare('SELECT count(*) AS n FROM omega_idempotency_keys WHERE idempotency_key = ?').get(third).n, 0);
+    } finally { network.calls.mock.restore(); }
+  }
+});
+
+test('Dec 11 follow-up admits one distinct consumed unit, preserves both predecessor rows and never queues', async t => {
+  useFollowupClockAndFixtureDigest(t);
+  const f = await fixture();
+  const { history, payload, first, second, third } = seedFollowup(f);
+  const network = intercept(t, { recoveryHistory: history });
+  const readPrior = () => f.sql.prepare('SELECT * FROM omega_idempotency_keys WHERE idempotency_key IN (?, ?) ORDER BY idempotency_key').all(first, second);
+  const before = readPrior();
+  const responses = await Promise.all([f.post(payload), f.post(payload)]);
+  assert.equal(responses.filter(r => r.status === 201).length, 1);
+  const body = await responses.find(r => r.status === 201).json();
+  assert.equal(body.status, 'HOLD_FOR_PRODUCTION_RELEASE');
+  assert.equal(body.decision.provenance.reconciled_previous_receipt.total_tokens, 3890);
+  assert.equal(body.queued, false);
+  assert.equal(body.scheduled, false);
+  assert.equal(body.published, false);
+  assert.deepEqual(readPrior(), before);
+  assert.equal(network.providerInputs.length, 1);
+  assert.doesNotMatch(JSON.stringify(network.providerInputs[0]), /no old content|fixture-key|3890/);
+  const entry = f.sql.prepare('SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?').get(third);
+  assert.equal(entry.status, 'COMPLETED');
+  assert.equal(JSON.parse(entry.response_json).predecessor_receipt.cost_usd, 0);
+  const debit = f.sql.prepare("SELECT units_actual FROM omega_resource_reservations WHERE idempotency_key = 'shared-sandbase:council-public:2026-12-11:founder-followup'").get();
+  assert.equal(debit.units_actual, 1);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_episodes').get().n, 0);
 });

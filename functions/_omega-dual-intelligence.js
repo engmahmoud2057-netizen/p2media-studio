@@ -810,20 +810,30 @@ const OBSERVED_COUNCIL_INCIDENT = Object.freeze({
   day: '2026-12-11', receiptSha256: 'c3329a25d856083667f7b426bd8ac0d28418010da73fa2c536542dab34241c07',
   promptTokens: 356,
 });
+const OBSERVED_COUNCIL_FOLLOWUP = Object.freeze({
+  day: '2026-12-11', receiptSha256: 'edcf909efb5701267c6419d23efaddf5666c2434a16790d9fc02938ca52d6426',
+  promptTokens: 356, completionTokens: 3534,
+});
 export const COUNCIL_RECEIPT_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-export async function isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId) {
-  if (!COUNCIL_RECEIPT_UUID.test(receiptId || '')) return false;
+export async function classifyAuthorizedCouncilRecovery(env, councilDate, receiptId) {
+  if (!COUNCIL_RECEIPT_UUID.test(receiptId || '')) return null;
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(receiptId.toLowerCase())))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  if (digest === OBSERVED_COUNCIL_FOLLOWUP.receiptSha256) {
+    return councilDate === OBSERVED_COUNCIL_FOLLOWUP.day ? 'followup' : null;
+  }
   const override = String(env.P2MEDIA_COUNCIL_RECOVERY_RECEIPT_SHA256 || '').trim();
   const allowedHash = /^[a-f0-9]{64}$/.test(override) ? override
     : councilDate === OBSERVED_COUNCIL_INCIDENT.day ? OBSERVED_COUNCIL_INCIDENT.receiptSha256 : null;
-  if (!allowedHash) return false;
-  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(receiptId.toLowerCase())))]
-    .map(byte => byte.toString(16).padStart(2, '0')).join('');
-  return allowedHash === digest;
+  return allowedHash === digest ? 'first' : null;
 }
 
-async function readCouncilRecoveryReceipt(env, receiptId, reservedAt, expectedPromptTokens) {
+export async function isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId) {
+  return Boolean(await classifyAuthorizedCouncilRecovery(env, councilDate, receiptId));
+}
+
+async function readCouncilRecoveryReceipt(env, receiptId, reservedAt, expectedPromptTokens, expectedCompletionTokens = 2048) {
   const key = String(env?.SANDBASE_API_KEY || '').trim();
   if (!key || !COUNCIL_RECEIPT_UUID.test(receiptId)) return null;
   try {
@@ -845,10 +855,10 @@ async function readCouncilRecoveryReceipt(env, receiptId, reservedAt, expectedPr
         || typeof stamp !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)) return null;
     const created = Date.parse(stamp);
     const completed = Date.parse(row.completed_at);
-    // The old capped call consumed all 2048 output tokens. Persist measured
+    // Validate the exact measured token counts of the selected incident. Persist measured
     // history usage, not guessed text, rationale, or reasoning-token counts.
     if (!Number.isFinite(completed) || completed <= created || completed > Date.now() || completed - created > 180000
-        || row.prompt_tokens !== expectedPromptTokens || row.completion_tokens !== 2048
+        || row.prompt_tokens !== expectedPromptTokens || row.completion_tokens !== expectedCompletionTokens
         || row.total_tokens !== row.prompt_tokens + row.completion_tokens) return null;
     // UTC seconds on the provider receipt can be rounded; never match broad account history.
     if (!Number.isFinite(created) || !Number.isFinite(Date.parse(reservedAt)) || Math.abs(created - Date.parse(reservedAt)) > 2000) return null;
@@ -856,6 +866,69 @@ async function readCouncilRecoveryReceipt(env, receiptId, reservedAt, expectedPr
       matched_credential: true, created_at: new Date(created).toISOString(), completed_at: new Date(completed).toISOString(),
       prompt_tokens: row.prompt_tokens, completion_tokens: row.completion_tokens, total_tokens: row.total_tokens, inference_units: 1 };
   } catch { return null; }
+}
+
+async function authorizeOneCouncilFollowup(db, env, { councilDate, receiptId }) {
+  const channel = 'tamanina_space';
+  const original = `council-public:${channel}:${councilDate}`;
+  const second = `${original}:founder-new`;
+  const third = `${original}:founder-followup`;
+  const secondReservation = `shared-sandbase:council-public:${councilDate}:founder-new`;
+  const stamp = cairoNow();
+  const dispatchKey = `council-recovery-dispatch:${channel}:${councilDate}:founder-followup`;
+  const fail = status => ({ ok: false, status, llm_calls: 0 });
+  // Match the known terminal failure and its already settled consumed unit.
+  // Neither of the existing attempt rows may be updated or deleted.
+  const ready = await db.prepare(`
+    SELECT r.id, r.created_at FROM omega_resource_reservations r
+    JOIN omega_idempotency_keys initial ON initial.idempotency_key = ? AND initial.channel_id = r.channel_id
+    JOIN omega_idempotency_keys previous ON previous.idempotency_key = ? AND previous.channel_id = r.channel_id
+    JOIN omega_idempotency_keys d ON d.idempotency_key = ? AND d.channel_id = r.channel_id
+    WHERE r.idempotency_key = ? AND r.channel_id = ? AND r.call_category = ?
+      AND r.status = 'RECONCILED' AND r.units_reserved = 1 AND r.units_actual = 1 AND r.estimated_cost_usd = 0
+      AND initial.scope = 'public_youtube_council_decision' AND initial.status = 'FENCED_RECONCILED'
+      AND previous.scope = 'public_youtube_council_decision' AND previous.status = 'FAILED'
+      AND json_extract(previous.response_json, '$.status') = 'DUAL_PROVIDERS_UNAVAILABLE'
+      AND d.scope = 'council_recovery_dispatch' AND (d.status IN ('IN_PROGRESS','COMPLETED')
+        OR (d.status = 'FAILED' AND json_extract(d.response_json, '$.status') = 'COUNCIL_RECOVERY_DISPATCH_OUTCOME_UNVERIFIED'))
+      AND json_extract(d.response_json, '$.authorization') = 'direct_private_founder'
+      AND json_extract(d.response_json, '$.previous_receipt_id') = ?
+      AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ?)
+      AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = ? AND meeting_date = ?)
+      AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+      AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
+      AND date('now', ?) = ?
+  `).bind(original, second, dispatchKey, secondReservation, channel, OMEGA_SHARED_SANDBASE_CATEGORY, receiptId,
+    third, channel, councilDate, channel, stamp.offset, councilDate).first();
+  if (!ready) return fail('COUNCIL_RECOVERY_FOLLOWUP_NOT_ADMISSIBLE');
+  const receipt = await readCouncilRecoveryReceipt(env, receiptId, ready.created_at,
+    OBSERVED_COUNCIL_FOLLOWUP.promptTokens, OBSERVED_COUNCIL_FOLLOWUP.completionTokens);
+  if (!receipt || cairoDateMismatch(councilDate)) return fail('COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
+  const now = new Date().toISOString();
+  const corr = createCorrelationId('OMG-CNL-FOLLOWUP');
+  const evidence = JSON.stringify({ predecessor_receipt: receipt, authorization: 'direct_private_founder' });
+  const saved = await db.prepare(`
+    INSERT OR IGNORE INTO omega_idempotency_keys
+       (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    SELECT ?, 'public_youtube_council_decision', ?, ?, 'IN_PROGRESS', ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM omega_resource_reservations WHERE id = ? AND idempotency_key = ? AND channel_id = ? AND call_category = ?
+        AND created_at = ? AND status = 'RECONCILED' AND units_reserved = 1 AND units_actual = 1 AND estimated_cost_usd = 0)
+      AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ? AND channel_id = ? AND status = 'FENCED_RECONCILED')
+      AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ? AND channel_id = ? AND status = 'FAILED'
+        AND json_extract(response_json, '$.status') = 'DUAL_PROVIDERS_UNAVAILABLE')
+      AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ? AND channel_id = ? AND scope = 'council_recovery_dispatch'
+        AND (status IN ('IN_PROGRESS','COMPLETED') OR (status = 'FAILED' AND json_extract(response_json, '$.status') = 'COUNCIL_RECOVERY_DISPATCH_OUTCOME_UNVERIFIED'))
+        AND json_extract(response_json, '$.authorization') = 'direct_private_founder'
+        AND json_extract(response_json, '$.previous_receipt_id') = ?)
+      AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = ? AND meeting_date = ?)
+      AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+      AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
+      AND date('now', ?) = ?
+  `).bind(third, channel, corr, evidence, now, now, ready.id, secondReservation, channel, OMEGA_SHARED_SANDBASE_CATEGORY, ready.created_at,
+    original, channel, second, channel, dispatchKey, channel, receiptId, channel, councilDate, channel, stamp.offset, councilDate).run();
+  return saved?.success === true && saved?.meta?.changes === 1
+    ? { ok: true, auditKey: third, correlationId: corr, originalReceipt: receipt, retrySuffix: 'founder-followup' }
+    : fail('COUNCIL_RECOVERY_FOLLOWUP_NOT_ADMISSIBLE');
 }
 
 async function authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId }) {
@@ -868,7 +941,9 @@ async function authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId }
       || !COUNCIL_RECEIPT_UUID.test(receiptId) || cairoDateMismatch(councilDate)
       || typeof db.batch !== 'function') return blocked('COUNCIL_RECOVERY_NOT_AUTHORIZED');
   try {
-    if (!await isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId)) {
+    const kind = await classifyAuthorizedCouncilRecovery(env, councilDate, receiptId);
+    if (kind === 'followup') return await authorizeOneCouncilFollowup(db, env, { councilDate, receiptId });
+    if (kind !== 'first') {
       return blocked('COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
     }
     const dispatchKey = `council-recovery-dispatch:${channelId}:${councilDate}`;
@@ -989,7 +1064,7 @@ async function executePublicNumericTask(db, env = {}, {
     'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
-    prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:founder-new` : idempotencyKey,
+    prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
     correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : 'AGT-03', capability,
     maxTokens: isCouncil ? 768 : 256, jsonMode: isCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
@@ -1000,7 +1075,8 @@ async function executePublicNumericTask(db, env = {}, {
   if (!result) return { ok: false, status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', llm_calls: null };
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
-    .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null }),
+    .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
+      ...(recovery?.retrySuffix ? { predecessor_receipt: recovery.originalReceipt, authorization: 'direct_private_founder' } : {}) }),
       cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
   return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
     : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };

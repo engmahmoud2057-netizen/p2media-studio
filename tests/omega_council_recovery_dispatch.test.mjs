@@ -77,3 +77,34 @@ test('Council workflow dispatch after timeout does not cause another dispatch', 
   assert.equal((await (await f.send(12)).json()).status, 'COUNCIL_RECOVERY_DISPATCH_NOT_ACQUIRED');
   assert.equal(f.github.length, 1);
 });
+
+test('second exact receipt starts at most one separate founder-authorized workflow without resetting the first dispatch', async t => {
+  const next = 'e1c9b858-2345-4d9e-922b-92382e87274f';
+  const hash = 'edcf909efb5701267c6419d23efaddf5666c2434a16790d9fc02938ca52d6426';
+  const RealDate = globalThis.Date;
+  class FixedDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : ['2026-12-11T14:52:00Z'])); }
+    static now() { return new this().getTime(); }
+  }
+  globalThis.Date = FixedDate;
+  t.after(() => { globalThis.Date = RealDate; });
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, 'digest', (algorithm, data) => new TextDecoder().decode(data) === next
+    ? Promise.resolve(Uint8Array.from(Buffer.from(hash, 'hex')).buffer) : digest(algorithm, data));
+  const f = await fixture(t, 204);
+  const day = cairoNow().date;
+  const now = new Date().toISOString();
+  const stmt = f.sql.prepare(`INSERT INTO omega_idempotency_keys
+     (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at) VALUES (?,?, 'tamanina_space', 'old', ?, ?,?,?)`);
+  stmt.run(`council-public:tamanina_space:${day}:founder-new`, 'public_youtube_council_decision', 'FAILED',
+    '{"status":"DUAL_PROVIDERS_UNAVAILABLE"}', now, now);
+  const original = `council-recovery-dispatch:tamanina_space:${day}`;
+  stmt.run(original, 'council_recovery_dispatch', 'COMPLETED', '{"authorization":"direct_private_founder"}', now, now);
+  const old = () => f.sql.prepare('SELECT * FROM omega_idempotency_keys WHERE idempotency_key = ?').get(original);
+  const before = old();
+  assert.equal((await (await f.send(23, { text: `/meeting ${next}` })).json()).status, 'COUNCIL_RECOVERY_CLOUD_DISPATCH_ACCEPTED');
+  assert.equal((await (await f.send(24, { text: `/meeting ${next}` })).json()).status, 'COUNCIL_RECOVERY_DISPATCH_NOT_ACQUIRED');
+  assert.equal(f.github.length, 1);
+  assert.equal(f.github[0].inputs.recovery_receipt_id, next);
+  assert.deepEqual(old(), before);
+});

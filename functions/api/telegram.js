@@ -47,7 +47,7 @@ import {
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeDualReasoning, executePublicAudienceSummary, isAuthorizedCouncilRecoveryReceipt, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -1093,9 +1093,11 @@ async function dispatchPrivateCouncilRecovery(env, receiptId) {
   if (!token || configuredRef !== 'main') return 'COUNCIL_RECOVERY_CLOUD_DISPATCH_UNAVAILABLE';
   const db = env.DB;
   const day = cairoNow().date;
-  if (!await isAuthorizedCouncilRecoveryReceipt(env, day, receiptId)) return 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED';
+  const kind = await classifyAuthorizedCouncilRecovery(env, day, receiptId);
+  if (!kind) return 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED';
+  const followup = kind === 'followup';
   const stamp = new Date().toISOString();
-  const dispatchKey = `council-recovery-dispatch:tamanina_space:${day}`;
+  const dispatchKey = `council-recovery-dispatch:tamanina_space:${day}${followup ? ':founder-followup' : ''}`;
   const correlation = createCorrelationId('OMG-COUNCIL-DISPATCH');
   const result = await db.prepare(`
     INSERT OR IGNORE INTO omega_idempotency_keys
@@ -1104,10 +1106,10 @@ async function dispatchPrivateCouncilRecovery(env, receiptId) {
      WHERE EXISTS (SELECT 1 FROM creator_channels WHERE id = 'tamanina_space' AND auto_pilot_enabled = 1)
        AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
        AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ?
-          AND scope = 'public_youtube_council_decision' AND channel_id = 'tamanina_space' AND status = 'IN_PROGRESS')
+          AND scope = 'public_youtube_council_decision' AND channel_id = 'tamanina_space' AND status = ?)
        AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = 'tamanina_space' AND meeting_date = ?)
   `).bind(dispatchKey, correlation, JSON.stringify({ authorization: 'direct_private_founder', previous_receipt_id: receiptId }),
-    stamp, stamp, `council-public:tamanina_space:${day}`, day).run().catch(() => null);
+    stamp, stamp, `council-public:tamanina_space:${day}${followup ? ':founder-new' : ''}`, followup ? 'FAILED' : 'IN_PROGRESS', day).run().catch(() => null);
   if (result?.success !== true || !Number.isSafeInteger(result?.meta?.changes)) return 'COUNCIL_RECOVERY_DISPATCH_UNVERIFIED';
   if (result.meta.changes !== 1) return 'COUNCIL_RECOVERY_DISPATCH_NOT_ACQUIRED';
 
