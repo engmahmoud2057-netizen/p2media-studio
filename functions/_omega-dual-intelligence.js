@@ -142,6 +142,15 @@ async function sha256ShortHex(input) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
 }
 
+// Match the qualified Telegram account exactly, without inheriting unrelated
+// channel credentials or an unconfirmed company-wide billing account.
+export function resolveTelegramFreeGeminiApiKey(env = {}) {
+  const dedicated = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  if (dedicated) return dedicated;
+  return String(env?.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER || '').trim().toLowerCase() === 'true'
+    ? String(env?.GEMINI_API_KEY || '').trim() : '';
+}
+
 export function resolveDualIntelligenceMode(env = {}) {
   const raw = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase();
   if (raw === DUAL_INTELLIGENCE_MODES.ACTIVE) return DUAL_INTELLIGENCE_MODES.ACTIVE;
@@ -1033,48 +1042,49 @@ export async function checkpointReasoningTask(db, {
     metadata: metadata && typeof metadata === 'object' ? metadata : {},
   };
 
-  if (!isDbAvailable(db)) {
-    return {
-      checkpoint_id: uid('OMG-CHK'),
-      idempotency_key: idemKey,
-      status: 'CHECKPOINTED_AWAITING_RESOURCES',
-      persisted: false,
-      correlation_id: corr,
-    };
-  }
-
-  await ensureDualIntelligenceTables(db);
-  const existing = await db.prepare('SELECT id, status FROM omega_reasoning_checkpoints WHERE idempotency_key = ?').bind(idemKey).first();
-  if (existing) {
-    return {
-      checkpoint_id: existing.id,
-      idempotency_key: idemKey,
-      status: existing.status,
-      deduplicated: true,
-      persisted: true,
-      correlation_id: corr,
-    };
+  const failure = (status) => ({ checkpoint_id: null, idempotency_key: idemKey, status, persisted: false, correlation_id: corr });
+  if (!isDbAvailable(db)) return failure('D1_DB_UNAVAILABLE');
+  const readCheckpoint = () => db.prepare(
+    'SELECT id, status FROM omega_reasoning_checkpoints WHERE idempotency_key = ?'
+  ).bind(idemKey).first();
+  const deduplicated = (row) => ({
+    checkpoint_id: row.id, idempotency_key: idemKey, status: row.status,
+    deduplicated: true, persisted: true, correlation_id: corr,
+  });
+  try {
+    await ensureDualIntelligenceTables(db);
+    const existing = await readCheckpoint();
+    if (existing) return deduplicated(existing);
+  } catch {
+    return failure('CHECKPOINT_STORAGE_UNAVAILABLE');
   }
 
   const chkId = uid('OMG-CHK');
   const now = cairoNow().iso;
-  await db.prepare(
-    `INSERT INTO omega_reasoning_checkpoints
-     (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, last_error, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'CHECKPOINTED_AWAITING_RESOURCES', ?, ?, ?, 1, ?, ?, ?)`
-  ).bind(
-    chkId,
-    idemKey,
-    cleanChannel,
-    canonEmp.id,
-    String(capability || 'general_reasoning'),
-    promptHash,
-    JSON.stringify(payload),
-    corr,
-    String(lastError || '').slice(0, 400),
-    now,
-    now,
-  ).run();
+  try {
+    const write = await db.prepare(
+      `INSERT OR IGNORE INTO omega_reasoning_checkpoints
+       (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, last_error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'CHECKPOINTED_AWAITING_RESOURCES', ?, ?, ?, 1, ?, ?, ?)`
+    ).bind(
+      chkId,
+      idemKey,
+      cleanChannel,
+      canonEmp.id,
+      String(capability || 'general_reasoning'),
+      promptHash,
+      JSON.stringify(payload),
+      corr,
+      String(lastError || '').slice(0, 400),
+      now,
+      now,
+    ).run();
+    const saved = await readCheckpoint();
+    if (write?.success !== true || !saved) return failure('CHECKPOINT_PERSISTENCE_UNVERIFIED');
+    if (saved.id !== chkId) return deduplicated(saved);
+  } catch {
+    return failure('CHECKPOINT_STORAGE_UNAVAILABLE');
+  }
 
   await publishOmegaEvent(db, {
     idempotencyKey: `evt-chk:${chkId}`,
@@ -1302,7 +1312,7 @@ export async function executeDualReasoning(db, env = {}, {
     return Boolean(saved?.id);
   };
   const settlementFailure = () => ({
-    ok: false, status: 'DUAL_BUDGET_RECONCILIATION_REQUIRED',
+    ok: false, status: 'DUAL_BUDGET_RECONCILIATION_REQUIRED', llm_calls: attempts(),
     reason: 'Provider attempts are not settled in the central ledger. No result was accepted.',
     trace_id: traceId, correlation_id: corr,
   });
@@ -1312,6 +1322,11 @@ export async function executeDualReasoning(db, env = {}, {
   let geminiFailure = null;
   let geminiSkippedCooldown = false;
   let geminiLatencyMs = 0;
+  // Telegram's qualification and budget belong to its selected free account.
+  // Do not let the generic D1 channel resource resolver override that account.
+  const geminiEnv = capability === 'telegram_executive_reasoning'
+    ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) }
+    : env;
 
   if (geminiHealth.cooldown_active) {
     geminiSkippedCooldown = true;
@@ -1321,10 +1336,10 @@ export async function executeDualReasoning(db, env = {}, {
       error_code: geminiHealth.last_error_code || 'GEMINI_COOLDOWN_ACTIVE',
       detail: `Skipped Gemini retries until ${geminiHealth.cooldown_until}`,
     };
-  } else if (String(env?.GEMINI_API_KEY || '').trim()) {
+  } else if (String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     const gStart = Date.now();
     let capturedFailure = null;
-    const rawGem = await callGeminiCreator(env, fullPrompt, {
+    const rawGem = await callGeminiCreator(geminiEnv, fullPrompt, {
       maxTokens,
       temperature,
       jsonMode,
@@ -1406,7 +1421,7 @@ export async function executeDualReasoning(db, env = {}, {
       executed: true,
     });
     if (isDbAvailable(db) && !savedTrace) return {
-      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED',
+      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', llm_calls: attempts(),
       reason: 'Provider execution could not be verified in the application ledger.',
       trace_id: traceId, correlation_id: corr,
     };
@@ -1414,6 +1429,7 @@ export async function executeDualReasoning(db, env = {}, {
       ok: true,
       provider: geminiResult.provider,
       model: geminiResult.model,
+      llm_calls: attempts(),
       text: geminiResult.text,
       provider_response: geminiResult.provider_response,
       failover_triggered: false,
@@ -1435,6 +1451,7 @@ export async function executeDualReasoning(db, env = {}, {
     return {
       ok: false,
       status: 'GEMINI_OUTCOME_UNCERTAIN',
+      llm_calls: attempts(),
       reason: 'Gemini did not return a definite quota rejection; no automatic retry or failover was attempted.',
       gemini_failure: geminiFailure,
       trace_id: traceId,
@@ -1507,7 +1524,7 @@ export async function executeDualReasoning(db, env = {}, {
       executed: true,
     });
     if (isDbAvailable(db) && !savedTrace) return {
-      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED',
+      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', llm_calls: attempts(),
       reason: 'Provider execution could not be verified in the application ledger.',
       trace_id: traceId, correlation_id: corr,
     };
@@ -1531,6 +1548,7 @@ export async function executeDualReasoning(db, env = {}, {
       ok: true,
       provider: dsResult.provider,
       model: dsResult.model,
+      llm_calls: attempts(),
       text: dsResult.text,
       provider_response: dsResult.provider_response,
       failover_triggered: true,
@@ -1590,9 +1608,10 @@ export async function executeDualReasoning(db, env = {}, {
 
   return {
     ok: false,
-    checkpointed: Boolean(chk),
-    checkpoint_id: chk?.checkpoint_id || null,
-    status: chk ? 'CHECKPOINTED_AWAITING_RESOURCES' : 'DUAL_PROVIDERS_UNAVAILABLE',
+    checkpointed: chk?.persisted === true,
+    checkpoint_id: chk?.persisted === true ? chk.checkpoint_id : null,
+    llm_calls: attempts(),
+    status: chk?.persisted === true ? chk.status : (chk?.status || 'DUAL_PROVIDERS_UNAVAILABLE'),
     reason: combinedReason,
     gemini_failure: geminiFailure,
     deepseek_failure: dsResult,
@@ -1618,6 +1637,12 @@ export async function resumeCheckpointedReasoningTasks(db, env = {}, {
 } = {}) {
   if (!isDbAvailable(db)) {
     return { ok: false, resumed: 0, skipped_reason: 'D1_DB_UNAVAILABLE' };
+  }
+  // No production caller supplies provider-verified quota to this path. Health,
+  // endpoint availability, and a configured free-tier limit do not prove spare
+  // quota. Don't probe, claim a durable job, or burn its retry budget without it.
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    return { ok: false, resumed: 0, skipped_reason: 'OMEGA_SPARE_QUOTA_UNVERIFIED' };
   }
   await ensureDualIntelligenceTables(db);
   const ctrl = await getOmegaControlState(db);

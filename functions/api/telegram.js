@@ -47,7 +47,7 @@ import {
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeDualReasoning, resolveDualIntelligenceMode } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -409,11 +409,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS || env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || ''
   ).split(',').map((m) => m.trim()).filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)).slice(0, 2);
   const geminiModel = qualifiedModels[0] || '';
-  const geminiKey = String(
-    env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
-      || (String(env?.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER || '').trim().toLowerCase() === 'true' ? env?.GEMINI_API_KEY : '')
-      || ''
-  ).trim();
+  const geminiKey = resolveTelegramFreeGeminiApiKey(env);
   // Qualification must cover the exact model/config; a low-thinking qualification is not a High qualification.
   const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || 'low').trim();
   const thinkingLevel = configuredThinking === 'high' && qualifiedModels.length === 1 && geminiModel === 'gemini-3.8-flash' ? 'high'
@@ -423,8 +419,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
 
   // Strict Dual Intelligence Mode (Gemini Primary -> DeepSeek V4.1 Flash 1017 :free Secondary ONLY; no Groq / Workers AI)
   if (resolveDualIntelligenceMode(env) === 'active') {
-    const dualEnv = geminiKey && !env?.GEMINI_API_KEY ? { ...env, GEMINI_API_KEY: geminiKey } : env;
-    const dualRes = await executeDualReasoning(env.DB, dualEnv, {
+    const dualRes = await executeDualReasoning(env.DB, env, {
       prompt,
       channelId,
       employeeId,
@@ -448,7 +443,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     });
     if (dualRes.ok) {
       return {
-        calls: dualRes.gemini_skipped_cooldown ? 1 : (dualRes.failover_triggered ? 2 : 1),
+        calls: dualRes.llm_calls ?? 0,
         executionKind: dualRes.failover_triggered ? 'QUALIFIED_FALLBACK' : 'LLM_EXECUTION',
         text: dualRes.text,
         metadata: {
@@ -463,7 +458,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       };
     }
     return {
-      calls: 0,
+      calls: dualRes.llm_calls ?? 0,
       executionKind: dualRes.checkpointed ? 'CHECKPOINTED_AWAITING_RESOURCES' : 'BLOCKED',
       checkpointed: Boolean(dualRes.checkpointed),
       checkpoint_id: dualRes.checkpoint_id || null,
@@ -942,7 +937,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     if (inference.reason) {
       fallbackReason = inference.reason;
       reply = inference.checkpointed && inference.checkpoint_id
-        ? `نموذجا Gemini و DeepSeek غير متاحين حالياً — تم حفظ طلبك في نقطة استرجاع آمنة (${inference.checkpoint_id}) وسيُستكمل تلقائياً فور توفر الموارد بدون أي ردود مصطنعة.`
+        ? `مسار النموذج المجاني مش متاح دلوقتي. طلبك اتحفظ برقم (${inference.checkpoint_id})، لكن الاستئناف التلقائي للمحادثة لسه مش متاح.`
         : (llmCalls
             ? 'حاولت أوصل لمزوّد النموذج، لكن مفيش إجابة وصلت منه.'
             : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.');
