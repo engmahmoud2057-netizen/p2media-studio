@@ -99,6 +99,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       const payload = JSON.parse(init.body);
       assert.equal(payload.reasoning_effort, 'low');
       assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
+      assert.equal(Object.hasOwn(init, 'signal'), false);
       providerInputs.push(payload.messages);
       if (timedOut) throw new DOMException('fixture timeout', 'TimeoutError');
       return Response.json({ id: 'council-proof-01', model,

@@ -58,6 +58,7 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 self.assertEqual(client.main(), 1)
                 post.assert_called_once()
                 self.assertEqual(post.call_args.args[1]["recovery_receipt_id"], receipt)
+                self.assertIsNone(post.call_args.kwargs["timeout"])
                 self.assertFalse(post.call_args.args[1]["strict_hydrogen"])
                 self.assertFalse(post.call_args.args[1]["notify_telegram"])
                 notify.assert_not_called()

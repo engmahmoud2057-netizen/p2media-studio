@@ -1192,8 +1192,9 @@ export async function callDeepSeekProvider(env, prompt, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      // Keep inference plus source, catalog and receipt work inside the scheduler’s 105s client timeout.
-      signal: AbortSignal.timeout(isPublicCouncil ? 60000 : timeoutMs),
+      // The existing cloud Council job owns the outer deadline. A second,
+      // fixed inference timeout cut off a settled free provider response.
+      ...(!isPublicCouncil ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
       body: JSON.stringify(body),
     });
 

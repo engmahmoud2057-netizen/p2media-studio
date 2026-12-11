@@ -27,7 +27,7 @@ from typing import Any
 UA = "Mozilla/5.0 (compatible; P2Media-Hydrogen-Patient-Client/1.0)"
 
 
-def _post_json(url: str, payload: dict[str, Any], bridge_key: str, timeout: int = 105) -> tuple[int, dict[str, Any]]:
+def _post_json(url: str, payload: dict[str, Any], bridge_key: str, timeout: int | None = 105) -> tuple[int, dict[str, Any]]:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -39,7 +39,8 @@ def _post_json(url: str, payload: dict[str, Any], bridge_key: str, timeout: int 
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        connection = urllib.request.urlopen(req) if timeout is None else urllib.request.urlopen(req, timeout=timeout)
+        with connection as r:
             return r.status, json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
@@ -207,8 +208,12 @@ def main() -> int:
             retry_interval_sec=retry_sec, allow_fallback=allow_fallback,
         )
     else:
-        # A side-effecting request with unknown outcome isn't retryable.
-        m_status, m_data = _post_json(f"{base}/api/meeting", {**council_payload, "strict_hydrogen": False}, bridge)
+        # The existing Actions job has its own runtime deadline. Do not let a
+        # competing, fixed socket timeout cut off a reserved Council. A
+        # side-effecting request with unknown outcome remains non-retryable.
+        m_status, m_data = _post_json(
+            f"{base}/api/meeting", {**council_payload, "strict_hydrogen": False}, bridge, timeout=None,
+        )
     meeting = m_data.get("meeting") or m_data
     if meeting.get("status") == "COUNCIL_ALREADY_SAVED" and meeting.get("held_for_production_release") is True:
         print(f"[COUNCIL ALREADY HELD] id={meeting.get('meeting_id')}; no model, delivery, or episode calls.")
