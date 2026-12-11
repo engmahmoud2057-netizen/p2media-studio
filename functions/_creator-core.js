@@ -181,6 +181,27 @@ export function getCanonicalEmployee(idOrName = 'AGT-10') {
   return byName ? CANONICAL_AGENT_BY_ID[byName.id] : CANONICAL_AGENT_BY_ID['AGT-10'];
 }
 
+/**
+ * Strong conversational address: an exact roster ID or a direct Arabic vocative.
+ * Incidental words such as "نور" in a lighting brief are not strong selectors.
+ */
+export function getExplicitlyAddressedEmployeeIds(text = '') {
+  const value = String(text ?? '').normalize('NFKC').replace(/[\u064B-\u065F\u0670]/gu, '')
+    .replace(/[أإآ]/gu, 'ا').replace(/ى/gu, 'ي').replace(/ة/gu, 'ه');
+  const hits = [];
+  for (const match of value.matchAll(/(?<![\p{L}\p{N}_])AGT-(?:0[1-9]|1[0-5])(?![\p{L}\p{N}_])/giu)) {
+    hits.push([match.index, match[0].toUpperCase()]);
+  }
+  const names = new Map(CREATOR_AGENTS_10.map(agent => [
+    agent.name_ar.replace(/[أإآ]/gu, 'ا').replace(/ى/gu, 'ي').replace(/ة/gu, 'ه'), agent.id,
+  ]));
+  for (const match of value.matchAll(/(?<![\p{L}\p{N}_])(?:و)?يا\s*([\p{Script=Arabic}]+)(?![\p{L}\p{N}_])/gu)) {
+    const id = names.get(match[1]);
+    if (id) hits.push([match.index, id]);
+  }
+  return [...new Set(hits.sort((a, b) => a[0] - b[0]).map(hit => hit[1]))];
+}
+
 export function assertCanonicalEmployeeIdentity(employeeId, employeeNameAr = '') {
   const canon = CANONICAL_AGENT_BY_ID[String(employeeId || '').trim()];
   if (!canon) {
