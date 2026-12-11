@@ -1017,8 +1017,9 @@ async function executePublicNumericTask(db, env = {}, {
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
   const isTrends = task === 'trends';
+  const isChallenge = task === 'challenge';
   const numeric = n => Number.isSafeInteger(n) && n >= 0;
-  if (!['audience', 'council', 'trends'].includes(task)
+  if (!['audience', 'council', 'trends', 'challenge'].includes(task)
       || !sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
       || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
       || !/^[a-zA-Z0-9_-]{1,80}$/.test(String(channelId || ''))
@@ -1031,11 +1032,11 @@ async function executePublicNumericTask(db, env = {}, {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   const isCouncil = task === 'council';
-  if (isCouncil && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
+  if ((isCouncil || isChallenge) && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
   const capability = isCouncil ? 'public_youtube_council_decision'
-    : isTrends ? 'public_egypt_trend_analysis' : 'public_youtube_audience_summary';
+    : isTrends ? 'public_egypt_trend_analysis' : isChallenge ? 'public_council_qa_challenge' : 'public_youtube_audience_summary';
   const recovery = isCouncil && recoveryReceiptId
     ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
     : null;
@@ -1062,7 +1063,7 @@ async function executePublicNumericTask(db, env = {}, {
   // Boolean/count adapters exist only as injected transport fixtures; real
   // ingress never treats raw config counts or a bool as verified free quota.
   const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
-  const prompt = isCouncil ? [
+  const prompt = isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? [
     'You are convening an editorial Council. Write in natural Egyptian Arabic.',
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
     'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Role IDs may only be AGT-04 (script), AGT-07 (compliance), AGT-11 (QA), or AGT-15 (direction). Assigning a role is not evidence of participation.',
@@ -1079,7 +1080,7 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
-    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : 'AGT-03', capability,
+    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
     maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
@@ -1115,6 +1116,11 @@ export function executePublicCouncilDecision(db, env = {}, { councilDate, public
     task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
     publicSubscribers, publicVideoCount, recoveryReceiptId,
   });
+}
+
+export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSubscribers, publicVideoCount } = {}) {
+  return executePublicNumericTask(db, env, { task:'challenge', channelId:'tamanina_space', councilDate,
+    idempotencyKey:`council-qa-challenge:${councilDate}`, publicSubscribers, publicVideoCount });
 }
 
 export async function callDeepSeekProvider(env, prompt, {

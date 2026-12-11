@@ -57,6 +57,8 @@ import {
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../_omega-migrations-bundle.js';
 
+import { runFounderCouncilQaPolicy } from '../_omega-founder-planning.js';
+
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
     return jsonResponse(401, {
@@ -177,6 +179,11 @@ export async function onRequest({ request, env }) {
   const action = String(body.action || '').trim().toLowerCase();
   const actor = String(body.actor || 'founder_authenticated').trim().slice(0, 80);
   const correlationId = String(body.correlation_id || createCorrelationId('OMG-CTL')).trim();
+
+  if (['accept_founder_council_qa_risk','revoke_founder_council_qa_risk','run_founder_council_qa_challenge'].includes(action)) {
+    const result = await runFounderCouncilQaPolicy(env.DB, env, request, { ...body, action }, createCorrelationId('OMG-FOUNDER-PLAN'));
+    return jsonResponse(result.ok ? 200 : result.code === 'EXACT_FOUNDER_AUTH_REQUIRED' ? 403 : 409, result);
+  }
 
   if (action === 'emergency_kill_switch' || action === 'kill_switch' || action === 'disable_all') {
     const reason = String(body.reason || 'Founder triggered OMEGA emergency kill switch').trim().slice(0, 260);

@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -78,6 +79,11 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
   const historyCalls = [];
   const calls = t.mock.method(globalThis, 'fetch', async (target, init) => {
     const url = new URL(target);
+    if (url.hostname === 'api.telegram.org' && url.pathname === '/bot123:fixture/sendMessage') {
+      const body = JSON.parse(init.body);
+      assert.equal(String(body.chat_id), '987654321');
+      return Response.json({ok: true, result: {message_id: 10, chat: {id: 987654321, type: 'private'}}});
+    }
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fixture-access' });
     if (url.hostname === 'www.googleapis.com') {
       sourceCalls.push(url);
@@ -107,6 +113,11 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/models/' + model) return Response.json({ name: model, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/chat/completions') {
       const payload = JSON.parse(init.body);
+      if (payload.messages?.[0]?.content?.includes('Act as independent editorial QA')) {
+        providerInputs.push(payload.messages);
+        return Response.json({ id:'qa-proof-01',model,choices:[{message:{content:'اختبر وضوح الفكرة لدى قارئين قبل النشر.'}}],
+          usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0} });
+      }
       assert.equal(payload.reasoning_effort, 'low');
       assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
       assert.equal(Object.hasOwn(init, 'signal'), false);
@@ -425,4 +436,64 @@ test('Dec 11 follow-up admits one distinct consumed unit, preserves both predece
   const debit = f.sql.prepare("SELECT units_actual FROM omega_resource_reservations WHERE idempotency_key = 'shared-sandbase:council-public:2026-12-11:founder-followup'").get();
   assert.equal(debit.units_actual, 1);
   assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_episodes').get().n, 0);
+});
+
+test('direct founder risk admits one independent public numeric QA challenge without changing Council or media authority', async t => {
+  const f=await fixture();
+  const {onRequest:control}=await import('../functions/api/omega-control.js');
+  const {ensureLiveActivationTables}=await import('../functions/_omega-live-orchestrator.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,updated_at) VALUES ('global','SHADOW_LIVE',datetime('now'))");
+  const fetches=intercept(t);
+  assert.equal((await f.post({meeting_slot:'10:15_morning_briefing'})).status,201);
+  const sha='a'.repeat(40);
+  const env={...f.env,CF_PAGES_COMMIT_SHA:sha,FOUNDER_AUTH_TOKEN:'exact-founder-fixture'};
+  const action=async (name,headers={'x-founder-token':'exact-founder-fixture'})=>control({env,
+    request:new Request('https://fixture.invalid/api/omega-control',{method:'POST',headers,
+      body:JSON.stringify({action:name,channel_id:channel,commit_sha:sha,actor:'ignored',private_memory:'DO NOT SEND'})})});
+  const grant='accept_founder_council_qa_risk',run='run_founder_council_qa_challenge';
+  assert.equal((await action(run)).status,409);
+  assert.equal((await action(grant,{authorization:'Bearer bridge-fixture'})).status,403);
+  assert.equal((await action(grant)).status,200);
+  const response=await action(run);
+  const body=await response.json();
+  assert.equal(response.status,200,JSON.stringify(body));
+  assert.equal(body.evidence.employee_id,'AGT-11');
+  assert.equal(body.evidence.response_id,'qa-proof-01');
+  assert.equal(body.production_plan_approved,false);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n,1);
+  assert.equal(fetches.providerInputs.length,2);
+  assert.doesNotMatch(JSON.stringify(fetches.providerInputs[1]), /DO NOT SEND|tamanina_space|NEVER_SEND|خطوات عملية للامتنان/);
+  assert.equal((await action(run)).status,409);
+  assert.equal(fetches.providerInputs.length,2);
+});
+
+test('private founder Telegram can grant and run release-bound public review without waiting for Canary', async t => {
+  const f = await fixture();
+  f.sql.exec(readFileSync(new URL('../migrations/0015_omega_phase6_telegram_executive.sql', import.meta.url), 'utf8'));
+  const {ensureLiveActivationTables} = await import('../functions/_omega-live-orchestrator.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,updated_at) VALUES ('global','SHADOW_LIVE',datetime('now'))");
+  const fetches=intercept(t);
+  assert.equal((await f.post({meeting_slot:'10:15_morning_briefing'})).status,201);
+  const sha='b'.repeat(40);
+  const env={...f.env,CF_PAGES_COMMIT_SHA:sha,CREATOR_TELEGRAM_CHAT_ID:'987654321',CREATOR_TELEGRAM_BOT_TOKEN:'123:fixture',
+    CREATOR_TELEGRAM_WEBHOOK_SECRET:'fixture-hook'};
+  const telegram=(verb,id,opts={})=>onRequestPost({env,request:new Request('https://fixture.invalid/api/telegram',{
+    method:'POST',headers:{'x-telegram-bot-api-secret-token':opts.secret??'fixture-hook'},
+    body:JSON.stringify({update_id:id,message:{chat:{id:987654321,type:opts.type??'private'},
+      from:{id:987654321},date:Math.floor(Date.now()/1000)-(opts.stale?600:0),
+      text:`/founder_qa_${verb} ${opts.sha??sha}`}}),
+  })});
+  assert.equal((await telegram('accept',101,{type:'supergroup'})).status,403);
+  assert.equal((await telegram('accept',102,{secret:'wrong'})).status,401);
+  assert.equal((await telegram('accept',103,{stale:true})).status,400);
+  const grant=await (await telegram('accept',104)).json(); assert.equal(grant.ok,true,JSON.stringify(grant));
+  const run=await (await telegram('run',105)).json();
+  assert.equal(run.executed,true,JSON.stringify(run));
+  assert.equal(run.ok,true,JSON.stringify(run));
+  assert.equal(fetches.providerInputs.length,2);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n,1);
+  assert.equal((await (await telegram('run',105)).json()).ok,false);
+  assert.equal(fetches.providerInputs.length,2);
 });

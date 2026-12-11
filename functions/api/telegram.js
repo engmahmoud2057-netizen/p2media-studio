@@ -47,6 +47,7 @@ import {
   verifyTelegramFounderAndUpdate,
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
+import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
 import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
@@ -1214,7 +1215,11 @@ export async function onRequestPost({ request, env }) {
     const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
-    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
+    if (!founderQa && /^\/founder_qa_/i.test(text)) {
+      return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
+    }
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1230,7 +1235,7 @@ export async function onRequestPost({ request, env }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery) && (messageAge > 300 || messageAge < -60)) {
+      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1242,6 +1247,27 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      if (founderQa) {
+        const verb = founderQa[1].toLowerCase();
+        const action = { accept: 'accept_founder_council_qa_risk', run: 'run_founder_council_qa_challenge',
+          revoke: 'revoke_founder_council_qa_risk' }[verb];
+        const result = await applyVerifiedFounderCouncilQaDecision(env.DB, env, {
+          action, channel_id: 'tamanina_space', commit_sha: founderQa[2].toLowerCase(),
+        }, createCorrelationId('OMG-FOUNDER-QA'));
+        const outcome = result.ok
+          ? (verb === 'run'
+            ? ['ليلى (AGT-11): مراجعة مستقلة للأرقام العامة فقط، بدون مراجعة نص المجلس أو ترخيص النشر.',
+              result.evidence.challenge_ar,
+              `النموذج: ${result.evidence.model} | إيصال: ${result.evidence.response_id} | التكلفة: $0.00`].join('\n\n')
+            : verb === 'accept'
+              ? 'سُجل قرار المؤسس لهذا الإصدار لمراجعة ليلى فقط قبل Canary. لا يعني اعتماد Canary أو تفعيل LIVE_ADAPTIVE العام.'
+              : 'أُلغي قرار تشغيل مراجعة ليلى لهذا الإصدار.')
+          : `لم يكتمل إجراء مراجعة المجلس (${result.code}). لم تُجدول حلقات.`;
+        const delivery = await sendPrivateFounderAcceptanceReport(env, outcome);
+        return jsonResponse(delivery.ok ? 200 : 502, { ok: result.ok && delivery.ok,
+          scope: result.scope || null, executed: result.executed === true,
+          code: result.code || null, telegram_delivery: delivery });
+      }
       if (councilRecovery) {
         const code = await dispatchPrivateCouncilRecovery(env, councilRecovery[1].toLowerCase());
         const accepted = code === 'COUNCIL_RECOVERY_CLOUD_DISPATCH_ACCEPTED';
