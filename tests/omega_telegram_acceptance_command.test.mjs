@@ -37,6 +37,12 @@ function newDb(t, { missingClaimReceipt = false } = {}) {
     CREATE TABLE omega_telegram_updates (update_id INTEGER PRIMARY KEY, chat_id TEXT, message_ts INT, status TEXT, correlation_id TEXT, created_at TEXT);
     CREATE TABLE omega_execution_traces (channel_id TEXT, employee_id TEXT, provenance_class TEXT, actual_model_and_provider_json TEXT, resource_consumption_json TEXT);
   `);
+  sql.exec(`
+    CREATE TABLE omega_idempotency_keys (
+      idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT,
+      status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT
+    );
+  `);
   const insertion = sql.prepare('INSERT INTO omega_execution_traces VALUES (?,?,?,?,?)');
   const receipt = JSON.stringify({ response_id: 'receipt-a', provider_returned: true, provider: 'gemini', model: 'fixture' });
   insertion.run('tamanina_space', 'AGT-01', 'NOT_EXECUTED', receipt, '{"llm_calls":1}');
@@ -53,7 +59,7 @@ function newDb(t, { missingClaimReceipt = false } = {}) {
           async first() { return sql.prepare(query).get(...params); },
           async all() { return { success: true, results: sql.prepare(query).all(...params) }; },
           async run() {
-            assert.match(query, /INSERT OR IGNORE INTO omega_telegram_updates/);
+            assert.match(query, /(?:INSERT OR IGNORE INTO omega_(?:telegram_updates|idempotency_keys)|UPDATE omega_idempotency_keys)/);
             const result = sql.prepare(query).run(...params);
             return missingClaimReceipt ? { success: true } : { success: true, meta: { changes: result.changes } };
           },
@@ -62,7 +68,7 @@ function newDb(t, { missingClaimReceipt = false } = {}) {
       return { ...bound([]), bind: (...params) => bound(params) };
     },
   };
-  return { DB: db, queries };
+  return { DB: db, queries, sql };
 }
 
 test('real webhook entry dispatches a read-only roster report once with canonical identity and scoped distinct receipts', async t => {
@@ -187,4 +193,89 @@ test('quota command fails closed on spoofed webhook and never follows provider r
   assert.match(message, /REDIRECT_BLOCKED/);
   assert.match(message, /NOT_CHECKED/);
   assert.doesNotMatch(message, /not-the-provider|fixture-provider/);
+});
+
+test('a private founder DeepSeek probe proves zero settlement and persists only safe evidence, once per UTC day', async t => {
+  const { DB, sql } = newDb(t);
+  const env = { ...base, DB, SANDBASE_API_KEY: 'fixture-provider-key' };
+  const cmd = { ...update, message: { ...update.message, text: '/omega_deepseek_probe@P2mediabot', unused_private: 'DO_NOT_EGRESS' } };
+  const model = 'deepseek/deepseek-v4.1-flash:free';
+  const send = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === 'api.telegram.org') return Response.json(officialReceipt);
+    assert.equal(u.origin, 'https://api.sandbase.ai');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers.Authorization, 'Bearer fixture-provider-key');
+    if (u.pathname === '/v1/models') return Response.json({ data: [{ id: model }] });
+    if (u.pathname === `/v1/models/${model}`) {
+      return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0.0' } });
+    }
+    if (u.pathname === '/v1/account/history') {
+      assert.equal(init.method, 'GET');
+      if (u.searchParams.get('request_id') === 'opaque-not-in-history') return Response.json({ items: [] });
+      assert.equal(u.searchParams.get('request_id'), 'opaque-exact-1');
+      return Response.json({ items: [{ id: 'opaque-exact-1', model, status: 'completed', user_cost: '0.000000',
+        prompt: 'DO_NOT_EGRESS', api_key_prefix: 'DO_NOT_EGRESS' }] });
+    }
+    assert.equal(u.pathname, '/v1/chat/completions');
+    assert.equal(init.method, 'POST');
+    const current = sql.prepare('SELECT scope,status FROM omega_idempotency_keys').get();
+    assert.equal(current.scope, 'synthetic_public_probe_only');
+    assert.equal(current.status, 'IN_PROGRESS');
+    assert.equal(JSON.parse(init.body).model, model);
+    assert.equal(JSON.parse(init.body).messages.length, 1);
+    assert.match(JSON.parse(init.body).messages[0].content, /Five cards/);
+    assert.equal(JSON.parse(init.body).max_tokens, 768);
+    assert.doesNotMatch(init.body, /DO_NOT_EGRESS|123456789|fixture-provider-key|P2mediabot/);
+    return Response.json({ model, id: 'opaque-exact-1', usage: { prompt_tokens: 45, completion_tokens: 50, total_tokens: 95 },
+      choices: [{ message: { content: '{"cards":["E","C","A"],"total":26}' } }] },
+      { headers: { 'x-request-id': 'opaque-not-in-history' } });
+  });
+  const response = await onRequestPost({ request: request(cmd), env });
+  assert.deepEqual(await response.json(), { ok: true, status: 'SENT_VERIFIED', message_id: 42 });
+  const evidence = sql.prepare('SELECT status,response_json FROM omega_idempotency_keys').get();
+  assert.equal(evidence.status, 'COMPLETED');
+  assert.deepEqual(JSON.parse(evidence.response_json), {
+    verdict: 'PASSED', receipt: 'opaque-exact-1', proved_cost_usd: 0,
+    usage: { prompt_tokens: 45, completion_tokens: 50, total_tokens: 95 }, scope: 'synthetic_public_probe_only',
+  });
+  assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/account/history').length, 2);
+  const message = JSON.parse(send.mock.calls.at(-1).arguments[1].body).text;
+  assert.match(message, /PASSED/);
+  assert.match(message, /\$0\.00/);
+  assert.doesNotMatch(message, /DO_NOT_EGRESS|fixture-provider-key|cards/);
+  await onRequestPost({ request: request({ ...cmd, update_id: cmd.update_id + 1 }), env });
+  assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/chat/completions').length, 1);
+  assert.match(JSON.parse(send.mock.calls.at(-1).arguments[1].body).text, /DAY_ALREADY_CLAIMED/);
+});
+
+test('the DeepSeek probe refuses kill-switch or nonzero catalog and never retries a model 429', async t => {
+  const { DB, sql } = newDb(t);
+  const env = { ...base, DB, SANDBASE_API_KEY: 'fixture-provider-key' };
+  const cmd = { ...update, message: { ...update.message, text: '/omega_deepseek_probe' } };
+  const model = 'deepseek/deepseek-v4.1-flash:free';
+  let cost = '0.001';
+  const send = t.mock.method(globalThis, 'fetch', async (url) => {
+    const u = new URL(url);
+    if (u.hostname === 'api.telegram.org') return Response.json(officialReceipt);
+    if (u.pathname === '/v1/models') return Response.json({ data: [{ id: model }] });
+    if (u.pathname === `/v1/models/${model}`) return Response.json({ enabled: true,
+      model_card: { prompt_token_price: '0', completion_token_price: cost } });
+    assert.equal(u.pathname, '/v1/chat/completions');
+    return new Response(null, { status: 429 });
+  });
+  const run = async (id) => onRequestPost({ request: request({ ...cmd, update_id: id }), env });
+  sql.exec("UPDATE omega_control_state SET kill_switch_active=1 WHERE id='global'");
+  await run(100);
+  assert.equal(send.mock.callCount(), 1);
+  assert.match(JSON.parse(send.mock.calls.at(-1).arguments[1].body).text, /PROTECTION_ACTIVE_OR_UNVERIFIED/);
+  sql.exec("UPDATE omega_control_state SET kill_switch_active=0 WHERE id='global'");
+  await run(101);
+  assert.match(JSON.parse(send.mock.calls.at(-1).arguments[1].body).text, /FREE_CATALOG_UNVERIFIED/);
+  cost = '0';
+  await run(102);
+  assert.match(JSON.parse(send.mock.calls.at(-1).arguments[1].body).text, /RATE_LIMITED_NO_RETRY/);
+  await run(103);
+  assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/chat/completions').length, 1);
+  assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/account/history').length, 0);
 });
