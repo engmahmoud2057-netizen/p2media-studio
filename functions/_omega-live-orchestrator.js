@@ -252,7 +252,8 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
     Number.isFinite(configuredHours) ? configuredHours : 0);
   const canaryValidated = Number(row?.canary_validated) === 1;
   const runtimeSha = /^[a-f0-9]{40}$/.test(env?.CF_PAGES_COMMIT_SHA || '') ? env.CF_PAGES_COMMIT_SHA : null;
-  const sameDeployment = !runtimeSha || row?.deployed_commit_sha === runtimeSha;
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  const sameDeployment = runtimeSha ? row?.deployed_commit_sha === runtimeSha : !production;
   const observationPassed = canaryValidated && sameDeployment && elapsedMs >= requiredHours * 3600000;
   const approved = Boolean(storedMode && String(row?.founder_approval_ref || '').trim() && Number(row?.p0_blockers_cleared) === 1);
   const autoProtection = Number(row?.auto_protection_active) === 1;
@@ -273,6 +274,9 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   } else if (wantsLive && (!approved || !hasCanaryTarget)) {
     effectiveMode = OMEGA_OPERATING_MODES.SHADOW;
     governanceBlock = 'APPROVED_CANARY_SCOPE_REQUIRED';
+  } else if (production && wantsLive && !sameDeployment) {
+    effectiveMode = OMEGA_OPERATING_MODES.SHADOW;
+    governanceBlock = !runtimeSha ? 'CANARY_RUNTIME_RELEASE_UNVERIFIED' : 'CANARY_DEPLOYMENT_MISMATCH';
   } else if (rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE && !observationPassed) {
     effectiveMode = earlyRolloutAuthorized ? OMEGA_OPERATING_MODES.LIVE_CANARY : OMEGA_OPERATING_MODES.SHADOW;
     governanceBlock = !canaryValidated ? 'CANARY_VALIDATION_REQUIRED' : !sameDeployment ? 'CANARY_DEPLOYMENT_MISMATCH' : 'CANARY_OBSERVATION_INCOMPLETE';
@@ -363,6 +367,20 @@ export async function setOmegaOperatingMode(db, env, {
   }
 
   const current = await getOmegaActivationState(db, env);
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  const runtimeSha = /^[a-f0-9]{40}$/.test(env?.CF_PAGES_COMMIT_SHA || '') ? env.CF_PAGES_COMMIT_SHA : null;
+  const wantsLive = [OMEGA_OPERATING_MODES.LIVE_CANARY, OMEGA_OPERATING_MODES.LIVE_ADAPTIVE].includes(mode);
+  if (production && wantsLive && !runtimeSha) {
+    return { ok: false, rejected: true, code: 'CANARY_RUNTIME_RELEASE_UNVERIFIED' };
+  }
+  if (production && mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE && current.deployed_commit_sha !== runtimeSha) {
+    return { ok: false, rejected: true, code: 'CANARY_DEPLOYMENT_MISMATCH' };
+  }
+  // Only starting a new, scoped Canary may move the production release
+  // pointer. A SHADOW/LEGACY transition must not relabel prior evidence.
+  const authorizedRelease = production
+    ? (mode === OMEGA_OPERATING_MODES.LIVE_CANARY ? runtimeSha : current.deployed_commit_sha)
+    : (deployedCommitSha || current.deployed_commit_sha);
   if (current.kill_switch_active && mode !== OMEGA_OPERATING_MODES.LEGACY) {
     return { ok: false, rejected: true, code: 'KILL_SWITCH_ACTIVE_ONLY_LEGACY_ALLOWED' };
   }
@@ -500,7 +518,7 @@ export async function setOmegaOperatingMode(db, env, {
   const resetCanary = mode === OMEGA_OPERATING_MODES.LIVE_CANARY &&
     (!current.canary_started_at || (canaryChannelId && canaryChannelId !== current.canary_channel_id)
       || (canaryEpisodeId && canaryEpisodeId !== current.canary_episode_id)
-      || (deployedCommitSha && deployedCommitSha !== current.deployed_commit_sha));
+      || (authorizedRelease && authorizedRelease !== current.deployed_commit_sha));
   const startedAt = resetCanary ? new Date(nowMs).toISOString() : current.canary_started_at;
 
   await db.prepare(
@@ -538,7 +556,7 @@ export async function setOmegaOperatingMode(db, env, {
     effectiveP0Cleared ? 1 : 0,
     current.last_fallback_reason || null,
     current.last_fallback_at || null,
-    deployedCommitSha || current.deployed_commit_sha || null,
+    authorizedRelease || null,
     now
   ).run();
 
@@ -615,6 +633,8 @@ export async function markCanaryValidated(db, {
   const now = new Date().toISOString();
   const sha = env.CF_PAGES_COMMIT_SHA;
   const deployment = env.CF_VERSION_METADATA?.id || env.CF_PAGES_DEPLOYMENT_ID;
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  if (production && state.deployed_commit_sha !== sha) return reject('CANARY_DEPLOYMENT_MISMATCH');
   if (!doc || doc.kind !== 'INDEPENDENT_LIVE_CANARY_ACCEPTANCE' || !state.p0_blockers_cleared ||
       !state.founder_approval_ref || state.kill_switch_active || state.auto_protection_active ||
       !['LIVE_CANARY', 'LIVE_ADAPTIVE'].includes(state.stored_mode) ||
@@ -645,12 +665,14 @@ export async function markCanaryValidated(db, {
       WHERE id = 'global' AND canary_validated = 0 AND operating_mode = ?
         AND canary_channel_id = ? AND canary_episode_id = ? AND canary_started_at = ?
         AND founder_approval_ref = ? AND p0_blockers_cleared = 1 AND auto_protection_active = 0
+        AND (? = 0 OR deployed_commit_sha = ?)
         AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
         AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
         AND EXISTS (SELECT 1 FROM creator_episodes WHERE id = ? AND channel_id = ? AND youtube_video_id = ?
           AND qa_report_json = ? AND publish_status = 'published_youtube_verified')`
   ).bind(now, now, sha, state.stored_mode, doc.channel_id, doc.episode_id, state.canary_started_at,
-    state.founder_approval_ref, doc.channel_id, doc.episode_id, doc.channel_id, doc.youtube_video_id, target.qa_report_json).run();
+    state.founder_approval_ref, production ? 1 : 0, sha,
+    doc.channel_id, doc.episode_id, doc.channel_id, doc.youtube_video_id, target.qa_report_json).run();
   if (saved?.success !== true || Number(saved.meta?.changes) !== 1) return reject('CANARY_STATE_CHANGED_OR_ALREADY_VALIDATED');
   await writeOmegaAuditLog(db, {
     actor, action: 'OMEGA_CANARY_VALIDATED', channelId: doc.channel_id,
@@ -1654,7 +1676,7 @@ export async function recordLearningProofChain(db, {
       && Date.parse(trace.created_at) > Date.parse(knowledge.observed_at)
       && Date.parse(task.updated_at) >= Date.parse(trace.created_at));
     const signed = applicationVerified && await verifyIndependentExecution(env, evalProv, {
-      purpose: 'learning_transfer', channel_id: channelId, subject_agent_id: employeeId,
+      purpose: 'learning_transfer', environment: 'PRODUCTION', channel_id: channelId, subject_agent_id: employeeId,
       application_task_id: task.id, retrieval_trace_id: laterRetrievalTraceId,
       validated_knowledge_id: validatedKnowledgeId, previous_experience_id: previousExperienceId,
     });

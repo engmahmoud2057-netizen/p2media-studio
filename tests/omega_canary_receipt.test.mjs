@@ -66,3 +66,64 @@ test('stored risk-accepted LIVE_ADAPTIVE remains shadow until signed pinned cana
     assert.equal((await getOmegaActivationState(DB, env)).operating_mode, 'LEGACY');
   } finally { sql.close(); }
 });
+
+test('production cannot relabel prior accepted Canary evidence or its window under a new or missing release', async () => {
+  const sql = new DatabaseSync(':memory:');
+  const DB = { prepare(statement) {
+    const stmt = () => sql.prepare(statement);
+    const bound = (...args) => ({
+      async run() { return { success: true, meta: stmt().run(...args) }; },
+      async first() { return stmt().get(...args) ?? null; },
+      async all() { return { results: stmt().all(...args) }; },
+    });
+    return { ...bound(), bind: bound };
+  } };
+  const release = 'b'.repeat(40);
+  const prior = 'a'.repeat(40);
+  const env = { DB, FOUNDER_AUTH_TOKEN: 'test', P2MEDIA_RUNTIME_ENV: 'production', CF_PAGES_COMMIT_SHA: release };
+  const send = (operating_mode, overrides = {}, overrideEnv = {}) => onRequest({ env: { ...env, ...overrideEnv }, request: new Request('https://example.test/api/omega-control', {
+    method: 'POST', headers: { 'x-founder-token': 'test' }, body: JSON.stringify({
+      action: 'set_operating_mode', operating_mode, founder_approval_ref: 'founder-proof',
+      canary_channel_id: 'tamanina_space', canary_episode_id: 'existing-ep', ...overrides,
+    }),
+  }) });
+  try {
+    await getOmegaActivationState(DB);
+    sql.exec(`CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+      CREATE TABLE creator_episodes (id TEXT, channel_id TEXT, publish_status TEXT);
+      INSERT INTO creator_episodes VALUES ('existing-ep','tamanina_space','ypp_approved_ready_to_render');`);
+    const old = new Date(Date.now() - 48 * 3600_000).toISOString();
+    sql.prepare(`INSERT INTO omega_activation_state (id,operating_mode,canary_channel_id,canary_episode_id,
+      canary_started_at,canary_validated,canary_validated_at,observation_window_hours,founder_approval_ref,
+      p0_blockers_cleared,deployed_commit_sha,updated_at)
+      VALUES ('global','LIVE_ADAPTIVE','tamanina_space','existing-ep',?,1,?,24,'founder-proof',1,?,?)`).run(old, old, prior, old);
+    let read = await getOmegaActivationState(DB, env);
+    assert.equal(read.operating_mode, 'SHADOW');
+    assert.equal(read.observation_gate_passed, false);
+    assert.equal(read.governance_block, 'CANARY_DEPLOYMENT_MISMATCH');
+
+    read = await getOmegaActivationState(DB, { ...env, CF_PAGES_COMMIT_SHA: '' });
+    assert.equal(read.operating_mode, 'SHADOW');
+    assert.equal(read.governance_block, 'CANARY_RUNTIME_RELEASE_UNVERIFIED');
+    assert.equal((await (await send('LIVE_CANARY', {}, { CF_PAGES_COMMIT_SHA: '' })).json()).code,
+      'CANARY_RUNTIME_RELEASE_UNVERIFIED');
+    assert.equal((await (await send('LIVE_ADAPTIVE')).json()).code, 'CANARY_DEPLOYMENT_MISMATCH');
+
+    sql.exec("UPDATE omega_activation_state SET operating_mode='LIVE_CANARY'");
+    read = await getOmegaActivationState(DB, env);
+    assert.equal(read.operating_mode, 'SHADOW');
+    assert.equal(evaluateChannelControlScope(read, { channelId: 'tamanina_space', episodeId: 'existing-ep' }).drives_live, false);
+
+    assert.equal((await send('SHADOW')).status, 200);
+    assert.equal(sql.prepare('SELECT deployed_commit_sha AS sha FROM omega_activation_state').get().sha, prior);
+    assert.equal((await (await send('LIVE_ADAPTIVE')).json()).code, 'CANARY_DEPLOYMENT_MISMATCH');
+    assert.equal((await send('LIVE_CANARY')).status, 200);
+    read = await getOmegaActivationState(DB, env);
+    assert.equal(read.operating_mode, 'LIVE_CANARY');
+    assert.equal(read.deployed_commit_sha, release);
+    assert.equal(read.canary_validated, false);
+    assert.notEqual(read.canary_started_at, old);
+    assert.equal(read.observation_gate_passed, false);
+  } finally { sql.close(); }
+});

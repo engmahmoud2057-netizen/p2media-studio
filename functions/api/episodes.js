@@ -677,20 +677,38 @@ export function sanitizeSpeakerSelfAttribution(scenes = []) {
   return { scenes: cleaned, fixes_count: fixesCount };
 }
 
+const isProduction = env => String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+const productionChannelPaused = () => ({
+  ok: false, skipped: true, status: 'STUDIO_CHANNEL_NOT_ACTIVE', retryable: false, episode: null,
+});
+const councilReleaseBlocked = () => ({
+  ok: false, status: 'COUNCIL_STUDIO_RELEASE_UNVERIFIED', retryable: false, episode: null,
+});
+
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false, strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
+  const production = isProduction(env);
+  // No trustworthy Council-to-Studio release receipt exists in this version.
+  // A saved row, client-supplied ID or fallback template is not authorization.
+  // Existing committed jobs remain readable; a separate, explicit topic-only
+  // manual request (no Council provenance) keeps its original workflow.
+  if (production && channelId === 'zozo_crew') return productionChannelPaused();
+  if (production && (meetingId || fastOnDemand || strictHydrogen || !String(topic || '').trim())) {
+    return councilReleaseBlocked();
+  }
   await ensureCreatorTables(db);
 
   const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
   if (!chRow) throw new Error(`Channel ${channelId} not found`);
+  if (production && Number(chRow.auto_pilot_enabled) !== 1) return productionChannelPaused();
   const bible = JSON.parse(chRow.character_bible_json || '{}');
   const characters = Array.isArray(bible.characters) ? bible.characters : [];
 
   // Universal Free-Creative + Sharia/Shubuhat Compliance Branch for ALL channels EXCEPT zozo_crew (which keeps its dedicated cat-cinema pipeline!)
   if (channelId !== 'zozo_crew' && channelId !== 'p2tech_yt') {
     const isReligiousChannel = channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
-    const latestMtgT = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+    const latestMtgT = production ? null : await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
     let mtgSlot = null;
     let effMtgId = meetingId || latestMtgT?.id || '';
     if (latestMtgT?.decision_json) {
@@ -923,7 +941,7 @@ ${shariaRules}
   let effectiveTopic = String(topic || '').trim();
   let effectiveMeetingId = meetingId;
   let councilSlot = null;
-  const latestMtg = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
+  const latestMtg = production ? null : await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
   if (latestMtg?.decision_json) {
     const dec = JSON.parse(latestMtg.decision_json);
     effectiveMeetingId = effectiveMeetingId || latestMtg.id;
@@ -2051,23 +2069,45 @@ export async function onRequest({ request, env }) {
   if (request.method === 'GET') {
     const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
     if (url.searchParams.get('next_for_studio') === 'true') {
+      const production = isProduction(env);
+      if (production) {
+        const ch = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?')
+          .bind(channelId).first().catch(() => null);
+        if (channelId === 'zozo_crew' || Number(ch?.auto_pilot_enabled) !== 1) return jsonResponse(409, productionChannelPaused());
+      }
       const requestedId = String(url.searchParams.get('episode_id') || '').trim();
       const budgetNow = await getDailyBudgetSummary(env.DB).catch(() => null);
       const canResumePaused = (url.searchParams.get('resume_paused') === 'true') || Number(budgetNow?.remaining_neurons ?? 0) >= 150;
-      let row = requestedId
-        ? await env.DB.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(requestedId).first().catch(() => null)
-        : await env.DB.prepare(
-            canResumePaused
-              ? `SELECT * FROM creator_episodes
-                 WHERE channel_id = ? AND publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
-                   AND COALESCE(production_state, '') != 'CANCELLED'
-                 ORDER BY CASE publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, created_at ASC LIMIT 1`
-              : `SELECT * FROM creator_episodes
-                 WHERE channel_id = ? AND publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
-                   AND COALESCE(production_state, '') != 'CANCELLED'
-                 ORDER BY CASE WHEN publish_status = 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
-          ).bind(channelId).first().catch(() => null);
+      let row;
+      try {
+        const eligibleState = `NOT EXISTS (SELECT 1 FROM creator_production_state ps
+          WHERE ps.episode_id = e.id AND ps.channel_id = e.channel_id AND ps.state = 'CANCELLED')`
+          + (production ? ` AND NULLIF(TRIM(e.youtube_video_id), '') IS NULL
+            AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = e.channel_id AND c.auto_pilot_enabled = 1)` : '');
+        const explicitAllowed = !production ? ''
+          : canResumePaused
+            ? " AND e.publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')"
+            : " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
+        row = requestedId
+          ? await env.DB.prepare(`SELECT e.* FROM creator_episodes e
+              WHERE e.id = ? AND e.channel_id = ? AND ${eligibleState}${explicitAllowed} LIMIT 1`).bind(requestedId, channelId).first()
+          : await env.DB.prepare(
+              canResumePaused
+                ? `SELECT e.* FROM creator_episodes e
+                   WHERE e.channel_id = ? AND e.publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                     AND ${eligibleState}
+                   ORDER BY CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
+                : `SELECT e.* FROM creator_episodes e
+                   WHERE e.channel_id = ? AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                     AND ${eligibleState}
+                   ORDER BY CASE e.publish_status WHEN 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, e.created_at ASC LIMIT 1`
+            ).bind(channelId).first();
+      } catch {
+        return jsonResponse(503, { ok: false, status: 'STUDIO_QUEUE_READ_UNVERIFIED', retryable: false, episode: null });
+      }
+      if (!row && requestedId) return jsonResponse(404, { ok: false, status: 'STUDIO_EPISODE_UNAVAILABLE', episode: null });
       if (!row) {
+        if (isProduction(env)) return jsonResponse(409, councilReleaseBlocked());
         // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
         const today = cairoNow().date;
         const todayMtg = await env.DB.prepare(
@@ -2148,6 +2188,7 @@ export async function onRequest({ request, env }) {
       targetDurationSec: Number(body.target_duration_sec || 0),
       strictHydrogen: Boolean(body.strict_hydrogen),
     });
+    if (['COUNCIL_STUDIO_RELEASE_UNVERIFIED', 'STUDIO_CHANNEL_NOT_ACTIVE'].includes(ep?.status)) return jsonResponse(409, ep);
     if (ep?.status === 'HYDROGEN_BUSY_RETRY') {
       return jsonResponse(503, ep);
     }
