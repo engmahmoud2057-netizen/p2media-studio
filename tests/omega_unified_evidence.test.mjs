@@ -50,10 +50,11 @@ test('configured Gemini 3.8 Flash High sends one exact, reserved provider reques
   const DB = d1(sql);
   const calls = [];
   let available = true;
+  let servedModel = 'gemini-3.8-flash';
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     calls.push({ url, json: JSON.parse(opts.body) });
     if (!available) return new Response(null, { status: 429 });
-    return Response.json({ modelVersion: 'gemini-3.8-flash', responseId: 'fixture-provider-receipt',
+    return Response.json({ modelVersion: servedModel, responseId: 'fixture-provider-receipt',
       candidates: [{ content: { parts: [{ text: '{"intent":"QUESTION","answer":"fixture"}' }] } }] });
   });
   try {
@@ -81,6 +82,13 @@ test('configured Gemini 3.8 Flash High sends one exact, reserved provider reques
     assert.equal(deferred.reason, 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED');
     assert.equal(deferred.text, undefined);
     assert.equal(calls.length, 2);
+    available = true;
+    servedModel = 'gemini-3.8-flash-lite';
+    const substituted = await invoke('provider-substitution');
+    assert.equal(substituted.reason, 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED');
+    assert.equal(substituted.metadata.model, servedModel);
+    assert.equal(substituted.text, undefined);
+    assert.equal(calls.length, 3);
   } finally { sql.close(); }
 });
 

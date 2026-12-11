@@ -561,14 +561,13 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       try {
         reply = await callGeminiCreator({ GEMINI_API_KEY: geminiKey }, prompt, {
           maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
-          fastInteractive: true, preferredModels: qualifiedModels, thinkingLevel,
+          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel,
           onAttempt: () => { calls += 1; },
         });
       } catch {
         reply = null;
       }
       const reconciled = await reconcileOmegaBudget(env.DB, { reservationId: reservation.reservation_id, actualUnits: calls }).catch(() => null);
-      if (!reconciled?.ok) return { calls: primary.calls + calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
       const returned = reply?.provider_response;
       const receipt = {
         provider: 'google_gemini', model: returned?.model || null, requested_model: geminiModel,
@@ -576,7 +575,13 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
         provider_returned: Boolean(returned), reasoning_config: thinkingLevel, started_at: startedAt,
         latency_ms: Date.now() - start, qualification_ref: qualification,
       };
-      if (reply?.text && returned?.model && returned?.response_id) {
+      const persisted = reconciled?.ok && await env.DB.prepare(
+        "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+      ).bind(reservation.reservation_id, calls).first().catch(() => null);
+      if (!persisted?.id) {
+        return { calls: primary.calls + calls, metadata: receipt, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
+      }
+      if (reply?.text && returned?.model === geminiModel && returned?.response_id) {
         return { calls: primary.calls + calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' };
       }
       primary = { calls: primary.calls + calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };
