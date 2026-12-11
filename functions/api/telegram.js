@@ -764,7 +764,18 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       meetingSlot: isReport ? 'on_demand_learning_report' : 'telegram_founder_request',
       notifyTelegram: false,
     });
-    if (!hasOperationalCouncilResult(mtg, channelId)) {
+    if (mtg?.status === 'HOLD_FOR_PRODUCTION_RELEASE' && mtg?.decision?.scope === 'PUBLIC_YOUTUBE_AGGREGATES_ONLY') {
+      executedAction = `council_held:${mtg.id}`;
+      actionSummary = [
+        `اتسجل محضر المجلس (${mtg.id}) بـ ${mtg.model_used} اعتمادًا على أرقام YouTube العامة فقط.`,
+        `المقترح الأول: «${mtg.decision.today_primary_slot.topic_ar}». الثاني: «${mtg.decision.today_secondary_slot.topic_ar}».`,
+        `مرجع تنفيذ النموذج: ${mtg.decision.provenance.response_id}. التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر.`,
+        'المحضر قيد المراجعة قبل التنفيذ. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.',
+      ].join('\n');
+    } else if (mtg?.status === 'COUNCIL_ALREADY_SAVED' && mtg.held_for_production_release === true) {
+      executedAction = `council_already_held:${mtg.meeting_id}`;
+      actionSummary = `محضر النهارده (${mtg.meeting_id}) متسجل وقيد المراجعة قبل التنفيذ. ما كررناش طلب النموذج أو جهزنا حلقات.`;
+    } else if (!hasOperationalCouncilResult(mtg, channelId)) {
       executedAction = 'council_failed';
       actionSummary = `الاجتماع لم يُعتمد (${mtg?.status || 'COUNCIL_RESULT_NOT_VERIFIED'}). لم تُعتمد خطة أو تُجدول حلقات.`;
     } else {
@@ -1076,6 +1087,8 @@ async function buildOperationalPublicAudienceReport(env, updateId) {
 // Only a newly persisted operational Council may authorize downstream work.
 function hasOperationalCouncilResult(meeting, channelId) {
   return meeting?.ok !== false && meeting?.skipped !== true
+    && meeting?.status !== 'HOLD_FOR_PRODUCTION_RELEASE'
+    && meeting?.decision?.studio_state !== 'HOLD_FOR_PRODUCTION_RELEASE'
     && meeting?.channel_id === channelId && typeof meeting?.id === 'string' && Boolean(meeting.id)
     && typeof meeting?.model_used === 'string' && Boolean(meeting.model_used)
     && typeof meeting?.decision?.today_primary_slot?.topic_ar === 'string'
@@ -1194,6 +1207,9 @@ export async function onRequestPost({ request, env }) {
       meetingSlot: String(body.slot || '09:00_morning_briefing'),
       notifyTelegram: true,
     });
+    if (mtg?.status === 'HOLD_FOR_PRODUCTION_RELEASE' || (mtg?.status === 'COUNCIL_ALREADY_SAVED' && mtg.held_for_production_release === true)) {
+      return jsonResponse(200, { ok: true, status: mtg.status, meeting: mtg, prequeued_episodes: [] });
+    }
     if (!hasOperationalCouncilResult(mtg, channelId)) {
       const status = mtg?.status || 'COUNCIL_RESULT_NOT_VERIFIED';
       return jsonResponse(mtg?.skipped === true ? 200 : mtg?.retryable === true ? 503 : 409,

@@ -13,6 +13,11 @@ on:
         description: 'نوع التقرير'
         required: false
         default: '09:00_morning_briefing'
+      strict_hydrogen:
+        description: 'Require the exact pinned Hydrogen model; do not use the public qualified route'
+        required: false
+        type: boolean
+        default: false
       continuation_round:
         description: 'رقم جولة متابعة Hydrogen التلقائية (0 للبداية)'
         required: false
@@ -23,7 +28,7 @@ permissions:
 
 jobs:
   morning_council_telegram:
-    name: Convene Morning Council & Pre-Queue 2 Shorts Strictly on gemini-4-hydrogen (Zero Compromise, 0 EGP)
+    name: Convene the Morning Council through the qualified route
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -33,7 +38,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run Smart Gemini-Only Morning Council & 2-Short Queue Builder (Hydrogen -> 3.8 -> 3.6, Zero Groq)
+      - name: Record the Council without queuing unreleased work
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -42,6 +47,7 @@ jobs:
           CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
+          COUNCIL_STRICT_HYDROGEN: ${{ inputs.strict_hydrogen && 'true' || 'false' }}
           HYDROGEN_MAX_WAIT_MINUTES: '4'
           FALLBACK_RETRY_WINDOW_MINUTES: '15'
           HYDROGEN_RETRY_INTERVAL_SEC: '60'

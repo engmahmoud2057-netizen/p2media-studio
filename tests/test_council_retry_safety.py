@@ -15,6 +15,35 @@ class CouncilRetrySafetyTest(unittest.TestCase):
             self.assertFalse(used)
             post.assert_called_once()
 
+    def test_public_schedule_saves_held_meeting_without_autoqueue_or_repeat_delivery(self):
+        env = {
+            "CREATOR_OS_BASE_URL": "https://fixture.invalid", "STUDIO_BRIDGE_KEY": "offline",
+            "CHANNEL_ID": "tamanina_space", "COUNCIL_STRICT_HYDROGEN": "false",
+        }
+        response = (201, {"status": "HOLD_FOR_PRODUCTION_RELEASE", "id": "MTG", "model_used": "model",
+                          "decision": {"production_plan_approved": False, "independent_employee_deliberation_verified": False,
+                                       "provenance": {"response_id": "receipt-abc", "cost_usd": 0}}})
+        with patch.dict(client.os.environ, env, clear=True), \
+                patch.object(client, "_post_json", return_value=response) as post, \
+                patch.object(client, "_send_telegram") as notify:
+            self.assertEqual(client.main(), 0)
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[0], "https://fixture.invalid/api/meeting")
+            self.assertFalse(post.call_args.args[1]["strict_hydrogen"])
+            self.assertIn("receipt-abc", notify.call_args.args[0])
+            self.assertIn("$0.00", notify.call_args.args[0])
+        for result, expected in [
+            ((409, {"status": "COUNCIL_ALREADY_SAVED", "held_for_production_release": True, "meeting_id": "MTG"}), 0),
+            ((201, {"status": "HOLD_FOR_PRODUCTION_RELEASE", "id": "MTG", "model_used": "model"}), 1),
+            ((599, {}), 1),
+        ]:
+            with patch.dict(client.os.environ, env, clear=True), \
+                    patch.object(client, "_post_json", return_value=result) as post, \
+                    patch.object(client, "_send_telegram") as notify:
+                self.assertEqual(client.main(), expected)
+                post.assert_called_once()
+                notify.assert_not_called()
+
     def test_skip_is_not_counted_as_a_saved_meeting(self):
         with patch.object(client, "_post_json", return_value=(200, {"skipped": True})) as post:
             status, _, _ = client.call_patient_hydrogen(

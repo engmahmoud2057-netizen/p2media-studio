@@ -17,6 +17,9 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
 import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
+import { DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
+import { fetchPublicAudienceCountsDetailed } from '../_omega-telegram-public-report.js';
+import { containsCredentialPattern } from '../_omega-collective-brain.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import {
   buildScheduledPublishAtIso,
@@ -276,6 +279,91 @@ export function describePinnedCouncilFailure({ qualifiedDual, reply, failure }) 
 
 const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_briefing'];
 
+const HOLD_FOR_PRODUCTION_RELEASE = 'HOLD_FOR_PRODUCTION_RELEASE';
+const PUBLIC_COUNCIL_CHANNEL = 'tamanina_space';
+const PUBLIC_COUNCIL_SLOTS = new Set([...MORNING_COUNCIL_SLOTS, '09:00_daily_council', 'manual_1click_council', 'telegram_founder_request']);
+const PUBLIC_COUNCIL_OWNERS = new Set(['AGT-04', 'AGT-07', 'AGT-11', 'AGT-15']);
+
+function alreadySavedCouncil(row) {
+  const decision = extractJsonSafe(row?.decision_json);
+  return { ok: false, skipped: true, retryable: false, status: 'COUNCIL_ALREADY_SAVED', meeting_id: row.id,
+    held_for_production_release: decision?.studio_state === HOLD_FOR_PRODUCTION_RELEASE
+      && decision?.production_plan_approved === false };
+}
+
+function parsePublicCouncilDecision(result) {
+  let raw;
+  try { raw = JSON.parse(result?.text); } catch { return null; }
+  const field = value => typeof value === 'string' && value.trim().length >= 8 && value.length <= 220 && value.trim().split(/\s+/u).length <= 16
+    && !containsCredentialPattern(value) && !/https?:|[\u0000-\u001f]/i.test(value);
+  const textFields = ['meeting_summary_ar', 'limitation_ar', 'pre_release_check_ar'];
+  const plans = ['today_primary_slot', 'today_secondary_slot'];
+  const planFields = ['topic_ar', 'hook_ar', 'why_chosen_ar', 'next_action_ar', 'acceptance_metric_ar'];
+  if (!raw || Object.keys(raw).length !== textFields.length + plans.length || !textFields.every(key => field(raw[key]))) return null;
+  const staged = Object.fromEntries(textFields.map(key => [key, raw[key].trim()]));
+  for (const key of plans) {
+    const plan = raw[key];
+    if (!plan || Object.keys(plan).length !== planFields.length + 1 || !PUBLIC_COUNCIL_OWNERS.has(plan.owner_role_id)
+        || !planFields.every(name => field(plan[name]))) return null;
+    staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
+  }
+  const compact = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\p{M}]/gu, '');
+  if (['topic_ar', 'next_action_ar'].some(key => compact(staged[plans[0]][key]) === compact(staged[plans[1]][key]))) return null;
+  return staged;
+}
+
+async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot }) {
+  const db = env.DB;
+  const blocked = (status) => ({ ok: false, status, retryable: false });
+  const id = `CMTG-PUB:${channelId}:${cairo.date}`;
+  try {
+    const prior = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? LIMIT 1')
+      .bind(channelId, cairo.date).first();
+    if (prior) return alreadySavedCouncil(prior);
+    const [scope, control] = await Promise.all([
+      db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channelId).first(),
+      db.prepare("SELECT kill_switch_active, kill_epoch FROM omega_control_state WHERE id = 'global'").first(),
+    ]);
+    if (!scope || control?.kill_switch_active !== 0) return blocked('COUNCIL_PUBLIC_PROTECTION_UNVERIFIED');
+    const source = await fetchPublicAudienceCountsDetailed(env, channelId, scope.youtube_channel_id);
+    if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
+    if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
+
+    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts });
+    if (!result?.ok) return blocked(result?.status || 'COUNCIL_PUBLIC_MODEL_UNVERIFIED');
+    const receipt = result.provider_response;
+    if (receipt?.provider !== 'sandbase_deepseek_free' || receipt.model !== DEEPSEEK_SANDBASE_FREE_MODEL_ID
+        || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
+        || receipt.response_id === env.SANDBASE_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
+    const proposed = parsePublicCouncilDecision(result);
+    if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
+    if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
+
+    const decision = {
+      ...proposed, studio_state: HOLD_FOR_PRODUCTION_RELEASE, production_plan_approved: false,
+      scope: 'PUBLIC_YOUTUBE_AGGREGATES_ONLY', model_generated: true, independent_employee_deliberation_verified: false,
+      independent_private_analysis_verified: false,
+      source: { platform: 'youtube', fetched_on_cairo_date: cairo.date, ...source.counts },
+      provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
+        trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls },
+    };
+    const saved = await db.prepare(`INSERT OR IGNORE INTO creator_meetings
+      (id,channel_id,meeting_date,meeting_slot,chair_agent_id,live_stats_json,outliers_json,decision_json,model_used,created_at)
+      SELECT ?, ?, ?, ?, 'AGT-01', ?, '[]', ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+        AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0 AND kill_epoch = ?)
+        AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = ? AND meeting_date = ?)
+        AND date('now', ?) = ?`)
+      .bind(id, channelId, cairo.date, meetingSlot, JSON.stringify(decision.source), JSON.stringify(decision),
+        result.model, cairoNow().iso, channelId, control.kill_epoch, channelId, cairo.date, cairo.offset, cairo.date).run();
+    if (saved?.success !== true || saved?.meta?.changes !== 1) return blocked('RECONCILIATION_REQUIRED');
+    return { ok: true, id, channel_id: channelId, meeting_date: cairo.date, meeting_slot: meetingSlot,
+      status: HOLD_FOR_PRODUCTION_RELEASE, model_used: result.model, decision, queued: false, scheduled: false, published: false,
+      notify_telegram: false, retryable: false };
+  } catch { return blocked('COUNCIL_PUBLIC_OUTCOME_UNVERIFIED'); }
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -291,18 +379,24 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   }
   const scheduled = !replayOfMeetingId && MORNING_COUNCIL_SLOTS.includes(meetingSlot);
   const savedMorningCouncil = () => db.prepare(
-    `SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND meeting_slot IN (?, ?)
+    `SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND meeting_slot IN (?, ?)
       ORDER BY created_at ASC LIMIT 1`
   ).bind(channelId, cairo.date, ...MORNING_COUNCIL_SLOTS).first();
-  const alreadySaved = (id) => ({ ok: false, skipped: true, retryable: false, status: 'COUNCIL_ALREADY_SAVED', meeting_id: id });
   if (scheduled) {
     const existing = await savedMorningCouncil();
-    if (existing?.id) return alreadySaved(existing.id);
+    if (existing?.id) return alreadySavedCouncil(existing);
   }
   // This release has no trusted Council-specific ingress for the pinned
   // account or a governor reservation for the dual path. Neither a generic
   // key nor enablement flags establish privacy, model qualification or quota.
   if (requiresTrustedIngress) {
+    if (!strictHydrogen && channelId === PUBLIC_COUNCIL_CHANNEL && PUBLIC_COUNCIL_SLOTS.has(meetingSlot)
+        && !replayOfMeetingId && !directiveAr.trim() && !previousDayOutcomeAr.trim()
+        && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429'
+        && env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true'
+        && env.P2MEDIA_DEEPSEEK_QUALIFIED === 'true') {
+      return runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot });
+    }
     return {
       ok: false,
       status: 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED',
@@ -694,7 +788,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   ).run();
   if (saved?.meta?.changes !== 1) {
     const existing = scheduled ? await savedMorningCouncil() : null;
-    if (existing?.id) return alreadySaved(existing.id);
+    if (existing?.id) return alreadySavedCouncil(existing);
     return { ok: false, retryable: false, status: 'RECONCILIATION_REQUIRED' };
   }
 

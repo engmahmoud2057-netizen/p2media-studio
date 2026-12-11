@@ -189,20 +189,38 @@ def main() -> int:
         f"(channel={channel_id}, round={cont_round}/{max_continuations}, max_wait={max_wait_min}m, interval={retry_sec}s, allow_fallback={allow_fallback}) ==="
     )
 
-    # Phase 1: Convene Morning Executive Council strictly on gemini-4-hydrogen
-    m_status, m_data, m_hydro = call_patient_hydrogen(
-        f"{base}/api/meeting",
-        {
-            "channel_id": channel_id,
-            "meeting_slot": slot,
-            "notify_telegram": True,
-        },
-        bridge,
-        label="Morning Council",
-        deadline_ts=deadline,
-        retry_interval_sec=retry_sec,
-        allow_fallback=allow_fallback,
-    )
+    # The existing workflow may select the qualified public route. Holding a
+    # verified Council is success for this stage, never authorization to queue.
+    strict_council = os.environ.get("COUNCIL_STRICT_HYDROGEN", "true").strip().lower() in ("1", "true", "yes")
+    council_payload = {"channel_id": channel_id, "meeting_slot": slot, "notify_telegram": strict_council}
+    if strict_council:
+        m_status, m_data, _ = call_patient_hydrogen(
+            f"{base}/api/meeting", council_payload, bridge, label="Morning Council", deadline_ts=deadline,
+            retry_interval_sec=retry_sec, allow_fallback=allow_fallback,
+        )
+    else:
+        # A side-effecting request with unknown outcome isn't retryable.
+        m_status, m_data = _post_json(f"{base}/api/meeting", {**council_payload, "strict_hydrogen": False}, bridge)
+    meeting = m_data.get("meeting") or m_data
+    if meeting.get("status") == "COUNCIL_ALREADY_SAVED" and meeting.get("held_for_production_release") is True:
+        print(f"[COUNCIL ALREADY HELD] id={meeting.get('meeting_id')}; no model, delivery, or episode calls.")
+        return 0
+    if 200 <= m_status < 300 and meeting.get("status") == "HOLD_FOR_PRODUCTION_RELEASE":
+        decision = meeting.get("decision") or {}
+        provenance = decision.get("provenance") or {}
+        receipt = provenance.get("response_id")
+        if (not meeting.get("id") or not meeting.get("model_used") or not receipt or provenance.get("cost_usd") != 0
+                or decision.get("production_plan_approved") is not False
+                or decision.get("independent_employee_deliberation_verified") is not False):
+            print("[RECONCILIATION REQUIRED] Held Council response does not prove persistence, release status, or model evidence.")
+            return 1
+        print(f"[COUNCIL HELD] id={meeting['id']} | model={meeting['model_used']} | no episode requests sent")
+        _send_telegram(f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
+                       "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.")
+        return 0
+    if not strict_council:
+        print(f"[COUNCIL NOT CONFIRMED] HTTP {m_status}; no retry, fallback or episode requests sent.")
+        return 1
     if m_data.get("status") == "HYDROGEN_CONTINUE_NEXT_WINDOW":
         if cont_round < max_continuations:
             chained = _dispatch_continuation(base, bridge, channel_id, slot, cont_round + 1)

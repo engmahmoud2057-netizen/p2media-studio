@@ -804,7 +804,8 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
 }
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
-export async function executePublicAudienceSummary(db, env = {}, {
+async function executePublicNumericTask(db, env = {}, {
+  task, councilDate = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -815,8 +816,13 @@ export async function executePublicAudienceSummary(db, env = {}, {
       || ![publicSubscribers, publicVideoCount].every(n => Number.isSafeInteger(n) && n >= 0)) {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
-  const auditKey = `public-audience:${idempotencyKey}`;
-  const claim = await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: 'public_youtube_audience_summary',
+  const isCouncil = task === 'council';
+  if (isCouncil && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
+    return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
+  }
+  const capability = isCouncil ? 'public_youtube_council_decision' : 'public_youtube_audience_summary';
+  const auditKey = isCouncil ? `council-public:${channelId}:${councilDate}` : `public-audience:${idempotencyKey}`;
+  const claim = await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability,
     channelId, correlationId }).catch(() => null);
   if (claim?.claimed !== true) {
     return { ok: false, status: claim?.duplicate ? 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED' : 'PUBLIC_OPERATIONS_CLAIM_UNVERIFIED',
@@ -837,10 +843,18 @@ export async function executePublicAudienceSummary(db, env = {}, {
   // Boolean/count adapters exist only as injected transport fixtures; real
   // ingress never treats raw config counts or a bool as verified free quota.
   const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
+  const prompt = isCouncil ? [
+    'You are convening an editorial Council. Write in natural Egyptian Arabic.',
+    `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
+    'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Role IDs may only be AGT-04 (script), AGT-07 (compliance), AGT-11 (QA), or AGT-15 (direction). Assigning a role is not evidence of participation.',
+    'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
+    'Do not claim any real action or add dates, production instructions, external URLs, quotations, verses or unverified facts. No queue, schedule, runtime commands, or publishing.',
+    'Use at most 12 words per text field; JSON must be complete and unwrapped.',
+    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
+  ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
-    prompt: `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`,
-    channelId, idempotencyKey, correlationId, employeeId: 'AGT-03', capability: 'public_youtube_audience_summary',
-    maxTokens: 256, reserveBudget: productionGeminiBudget || fixtureBudget,
+    prompt, channelId, idempotencyKey, correlationId, employeeId: isCouncil ? 'AGT-01' : 'AGT-03', capability,
+    maxTokens: isCouncil ? 768 : 256, jsonMode: isCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
@@ -853,6 +867,18 @@ export async function executePublicAudienceSummary(db, env = {}, {
       cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
   return done?.success === true && Number(done.meta?.changes) === 1 ? result
     : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };
+}
+
+/** The audience and Council callers cannot supply substitute prompts or extra fields. */
+export function executePublicAudienceSummary(db, env = {}, options = {}) {
+  return executePublicNumericTask(db, env, { ...options, task: 'audience', councilDate: null });
+}
+
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount } = {}) {
+  return executePublicNumericTask(db, env, {
+    task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
+    publicSubscribers, publicVideoCount,
+  });
 }
 
 export async function callDeepSeekProvider(env, prompt, {
@@ -875,6 +901,7 @@ export async function callDeepSeekProvider(env, prompt, {
   db = null,
   publicOperationsToken = null,
   sharedReservation = null,
+  publicCairoDate = null,
 } = {}) {
   const t0 = Date.now();
   if (sharedSandBaseOpsEnabled(env) && resolveDeepSeekProvider(env, { provider }) === 'sandbase'
@@ -1012,7 +1039,7 @@ export async function callDeepSeekProvider(env, prompt, {
              AND julianday(h.cooldown_until) > julianday('now'))`
     ).bind(sharedReservation?.id || '', channelId, OMEGA_SHARED_SANDBASE_CATEGORY, sharedReservation?.epoch ?? -1)
       .first().catch(() => null);
-    if (!admission?.id) {
+    if (!admission?.id || (publicCairoDate && publicCairoDate !== cairoNow().date)) {
       return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_PRE_SEND_ADMISSION_UNVERIFIED' };
     }
   }
@@ -1406,6 +1433,7 @@ export async function executeDualReasoning(db, env = {}, {
   checkpointOnDualFailure = true,
   allowOnPausedChannel = false,
   publicOperationsToken = null,
+  publicCairoDate = null,
 } = {}) {
   const t0 = Date.now();
   const corr = correlationId || createCorrelationId('dual');
@@ -1461,6 +1489,9 @@ export async function executeDualReasoning(db, env = {}, {
   }
 
   const sharedOps = publicOperationsToken === sharedPublicOperationsToken && sharedSandBaseOpsEnabled(env);
+  if (sharedOps && publicCairoDate && publicCairoDate !== cairoNow().date) {
+    return { ok: false, status: 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED', trace_id: traceId, llm_calls: 0 };
+  }
   const geminiHealthKey = sharedOps ? 'gemini_public_audience' : 'gemini';
   // Production must not infer provider quota from a default or bypass the
   // central reservation path. Company-wide work needs its own bounded lease.
@@ -1738,7 +1769,7 @@ export async function executeDualReasoning(db, env = {}, {
       endpointsFixture,
       onInferenceAttempt: () => { deepseekAttempts += 1; },
       db,
-      publicOperationsToken,
+      publicOperationsToken, publicCairoDate,
       sharedReservation: sharedOps ? { id: sharedReservationId, epoch: ctrl.kill_epoch } : null,
     });
     if (dsResult.ok) {
