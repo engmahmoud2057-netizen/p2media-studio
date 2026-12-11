@@ -735,6 +735,7 @@ export async function callDeepSeekProvider(env, prompt, {
   fetchImpl = null,
   endpointsFixture = null,
   timeoutMs = 45000,
+  onInferenceAttempt = null,
   db = null,
 } = {}) {
   const t0 = Date.now();
@@ -851,6 +852,7 @@ export async function callDeepSeekProvider(env, prompt, {
   };
 
   try {
+    onInferenceAttempt?.();
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
@@ -882,11 +884,19 @@ export async function callDeepSeekProvider(env, prompt, {
     }
 
     const data = await resp.json();
-    const returnedModel = String(data?.model || modelId).trim();
-    assertZeroCostDeepSeekModel(returnedModel);
+    const returnedModel = String(data?.model || '').trim();
+    if (returnedModel) assertZeroCostDeepSeekModel(returnedModel);
+    const responseId = String(data?.id || resp.headers.get('x-request-id') || '').trim();
+    if (!responseId || !returnedModel || returnedModel !== modelId) {
+      await recordDeepSeekQuotaTelemetry(db, {
+        provider: activeProviderKey, status: 502, errorCode: 'DEEPSEEK_RECEIPT_UNVERIFIED',
+      }).catch(() => {});
+      return { ok: false, provider: providerLabel, model: modelId,
+        error_code: 'DEEPSEEK_RECEIPT_UNVERIFIED', latency_ms: Date.now() - t0 };
+    }
     const reportedCost = data?.usage?.cost ?? data?.usage?.cost_usd;
     const actualCost = reportedCost == null ? null : Number(reportedCost);
-    if (actualCost > 0) {
+    if (actualCost !== null && (!Number.isFinite(actualCost) || actualCost !== 0)) {
       throw new Error(`DEEPSEEK_PAID_COST_DETECTED: cost=${actualCost}`);
     }
     const rawMsg = data?.choices?.[0]?.message || {};
@@ -939,7 +949,8 @@ export async function callDeepSeekProvider(env, prompt, {
       provider_response: {
         provider: providerLabel,
         model: returnedModel,
-        response_id: data?.id || resp.headers.get('x-request-id') || null,
+        response_id: responseId,
+        provider_returned: true,
         usage: {
           input_tokens: inputTokens,
           output_tokens: outputTokens,
@@ -1106,11 +1117,12 @@ async function writeDualTrace(db, {
   operatingMode,
   correlationId,
   executed,
+  llmCalls = 0,
 }) {
   if (!isDbAvailable(db)) return null;
   await ensureDualIntelligenceTables(db);
   const now = cairoNow().iso;
-  await db.prepare(
+  const persisted = await db.prepare(
     `INSERT INTO omega_execution_traces
      (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,
       actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json, evidence_references_json,
@@ -1126,6 +1138,7 @@ async function writeDualTrace(db, {
       provider,
       model,
       response_id: responseId || null,
+      provider_returned: Boolean(executed && responseId),
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
       capability,
@@ -1136,6 +1149,7 @@ async function writeDualTrace(db, {
     executed ? 1 : 0,
     JSON.stringify({
       latency_ms: latencyMs,
+      llm_calls: llmCalls,
       input_tokens: Number(usage?.input_tokens || 0),
       output_tokens: Number(usage?.output_tokens || 0),
       reasoning_tokens: Number(usage?.reasoning_tokens || 0),
@@ -1149,8 +1163,8 @@ async function writeDualTrace(db, {
     channelId || 'company_wide',
     correlationId,
     now,
-  ).run().catch(() => {});
-  return executionId;
+  ).run().catch(() => null);
+  return persisted?.success === true && Number(persisted.meta?.changes) === 1 ? executionId : null;
 }
 
 /**
@@ -1248,7 +1262,7 @@ export async function executeDualReasoning(db, env = {}, {
     const resv = await reserveOmegaBudget(db, {
       idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
       channelId: cleanChannel,
-      callCategory: reserveBudget.callCategory || 'research',
+      callCategory: reserveBudget.callCategory || 'primary_llm',
       units: String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' ? 2 : 1,
       verifiedSpareQuota: reserveBudget.verifiedSpareQuota,
       spareQuotaRemaining: reserveBudget.spareQuotaRemaining,
@@ -1269,6 +1283,28 @@ export async function executeDualReasoning(db, env = {}, {
     reservationId = resv.reservation_id;
   }
 
+  let geminiAttempts = 0;
+  let deepseekAttempts = 0;
+  const attempts = () => geminiAttempts + deepseekAttempts;
+  const settleReservation = async () => {
+    if (!reservationId) return true;
+    const used = attempts();
+    if (!used) {
+      const released = await releaseOmegaBudget(db, { reservationId }).catch(() => null);
+      return released?.ok === true;
+    }
+    const reconciled = await reconcileOmegaBudget(db, { reservationId, actualUnits: used }).catch(() => null);
+    if (!reconciled?.ok || Number(reconciled.units_actual) !== used) return false;
+    const saved = await db.prepare(
+      "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+    ).bind(reservationId, used).first().catch(() => null);
+    return Boolean(saved?.id);
+  };
+  const settlementFailure = () => ({
+    ok: false, status: 'DUAL_BUDGET_RECONCILIATION_REQUIRED',
+    reason: 'Provider attempts are not settled in the central ledger. No result was accepted.',
+    trace_id: traceId, correlation_id: corr,
+  });
   // 5) Check Gemini cooldown circuit breaker (Req 12: skip redundant retries once exhaustion confirmed)
   const geminiHealth = await getProviderHealth(db, 'gemini');
   let geminiResult = null;
@@ -1296,12 +1332,15 @@ export async function executeDualReasoning(db, env = {}, {
       channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
       geminiOnly: true,
       fetchImpl,
+      onAttempt: () => { geminiAttempts += 1; },
       onFailure: (info) => {
         capturedFailure = info;
       },
     });
     geminiLatencyMs = Date.now() - gStart;
-    if (rawGem?.text) {
+    const returnedGeminiModel = String(rawGem?.provider_response?.model || '').trim();
+    const geminiReceipt = String(rawGem?.provider_response?.response_id || '').trim();
+    if (rawGem?.text && geminiReceipt && returnedGeminiModel === rawGem.model) {
       await clearProviderCooldown(db, 'gemini');
       const gUsage = rawGem.provider_response?.usage || {};
       geminiResult = {
@@ -1313,7 +1352,8 @@ export async function executeDualReasoning(db, env = {}, {
         provider_response: {
           provider: 'google_gemini',
           model: rawGem.provider_response?.model || rawGem.model,
-          response_id: rawGem.provider_response?.response_id || null,
+          response_id: geminiReceipt,
+          provider_returned: true,
           usage: {
             input_tokens: Number(gUsage.promptTokenCount || gUsage.input_tokens || 0),
             output_tokens: Number(gUsage.candidatesTokenCount || gUsage.output_tokens || 0),
@@ -1328,7 +1368,7 @@ export async function executeDualReasoning(db, env = {}, {
       geminiFailure = capturedFailure || {
         status: null,
         quota_exhausted: false,
-        error_code: 'GEMINI_ALL_MODELS_FAILED',
+        error_code: rawGem?.text ? 'GEMINI_RECEIPT_UNVERIFIED' : 'GEMINI_ALL_MODELS_FAILED',
       };
       if (geminiFailure.status === 429) {
         const cdSec = 600;
@@ -1344,10 +1384,8 @@ export async function executeDualReasoning(db, env = {}, {
   }
 
   if (geminiResult) {
-    if (reservationId) {
-      await reconcileOmegaBudget(db, { reservationId, actualUnits: 1 }).catch(() => {});
-    }
-    await writeDualTrace(db, {
+    if (!await settleReservation()) return settlementFailure();
+    const savedTrace = await writeDualTrace(db, {
       executionId: traceId,
       employeeId: canonEmp.id,
       channelId: cleanChannel,
@@ -1363,8 +1401,14 @@ export async function executeDualReasoning(db, env = {}, {
       fallbackReason: null,
       operatingMode: ctrl.operating_mode || 'LEGACY',
       correlationId: corr,
+      llmCalls: attempts(),
       executed: true,
     });
+    if (isDbAvailable(db) && !savedTrace) return {
+      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED',
+      reason: 'Provider execution could not be verified in the application ledger.',
+      trace_id: traceId, correlation_id: corr,
+    };
     return {
       ok: true,
       provider: geminiResult.provider,
@@ -1386,6 +1430,7 @@ export async function executeDualReasoning(db, env = {}, {
   // Only a definite quota rejection, an existing quota cooldown, or a missing key
   // permits another provider request. An ambiguous timeout may still have run.
   if (!geminiSkippedCooldown && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+    if (!await settleReservation()) return settlementFailure();
     return {
       ok: false,
       status: 'GEMINI_OUTCOME_UNCERTAIN',
@@ -1424,6 +1469,7 @@ export async function executeDualReasoning(db, env = {}, {
       correlationId: corr,
       fetchImpl,
       endpointsFixture,
+      onInferenceAttempt: () => { deepseekAttempts += 1; },
       db,
     });
     if (dsResult.ok) {
@@ -1438,11 +1484,9 @@ export async function executeDualReasoning(db, env = {}, {
   }
 
   if (dsResult.ok) {
-    if (reservationId) {
-      await reconcileOmegaBudget(db, { reservationId, actualUnits: 1 }).catch(() => {});
-    }
+    if (!await settleReservation()) return settlementFailure();
     const failoverReason = geminiFailure?.error_code || 'GEMINI_UNAVAILABLE';
-    await writeDualTrace(db, {
+    const savedTrace = await writeDualTrace(db, {
       executionId: traceId,
       employeeId: canonEmp.id,
       channelId: cleanChannel,
@@ -1458,8 +1502,14 @@ export async function executeDualReasoning(db, env = {}, {
       fallbackReason: failoverReason,
       operatingMode: ctrl.operating_mode || 'LEGACY',
       correlationId: corr,
+      llmCalls: attempts(),
       executed: true,
     });
+    if (isDbAvailable(db) && !savedTrace) return {
+      ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED',
+      reason: 'Provider execution could not be verified in the application ledger.',
+      trace_id: traceId, correlation_id: corr,
+    };
     if (isDbAvailable(db)) {
       await writeOmegaAuditLog(db, {
         actor: canonEmp.id,
@@ -1497,10 +1547,8 @@ export async function executeDualReasoning(db, env = {}, {
     };
   }
 
-  // 7) BOTH Qualified Models Unavailable -> Release unused reservation & CHECKPOINT (Zero hardcoded text!)
-  if (reservationId) {
-    await releaseOmegaBudget(db, { reservationId }).catch(() => {});
-  }
+  // 7) Account for any actual attempts before recording a checkpoint.
+  if (!await settleReservation()) return settlementFailure();
   const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.error_code || 'FAILED'}`;
   let chk = null;
   if (checkpointOnDualFailure) {
@@ -1535,6 +1583,7 @@ export async function executeDualReasoning(db, env = {}, {
     fallbackReason: combinedReason,
     operatingMode: ctrl.operating_mode || 'LEGACY',
     correlationId: corr,
+    llmCalls: attempts(),
     executed: false,
   });
 

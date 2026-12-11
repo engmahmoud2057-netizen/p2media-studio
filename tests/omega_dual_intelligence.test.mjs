@@ -759,7 +759,7 @@ test('SandBase quota is reserved atomically before calls and denies requests wit
     if (target.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
     if (target.endsWith('/v1/chat/completions')) {
       chatCalls++;
-      return Response.json({ model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'ok' } }] });
+      return Response.json({ id: 'sb-atomic-fixture', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'ok' } }] });
     }
     throw Error('unexpected request');
   };
@@ -813,5 +813,68 @@ test('DeepSeek providers cannot infer from a public listing without fresh quota 
     }, 'fixture', { provider, fetchImpl });
     assert.equal(privacy.ok, false);
     assert.equal(chatCalls, 0);
+  }
+});
+
+test('Production-shaped dual accounting settles both actual attempts, checks receipts, and fails closed on ledger errors', async () => {
+  for (const variant of ['accepted', 'missing_receipt', 'settlement_failed']) {
+    const DB = createMemoryD1();
+    try {
+      await seedBaseTables(DB);
+      if (variant === 'settlement_failed') {
+        DB.sql.exec(`CREATE TRIGGER fixture_fail_dual_settlement BEFORE UPDATE OF status
+          ON omega_resource_reservations WHEN NEW.status='RECONCILED'
+          BEGIN SELECT RAISE(ABORT, 'fixture: settlement failed'); END`);
+      }
+      const env = { P2MEDIA_RUNTIME_ENV: 'production', GEMINI_API_KEY: 'gemini-test-only',
+        SANDBASE_API_KEY: 'sandbase-test-only', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+        P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+        P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+        P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '10' };
+      const called = [];
+      const result = await executeDualReasoning(DB, env, {
+        channelId: 'tamanina_space', employeeId: 'AGT-03', prompt: 'synthetic bounded fixture',
+        preferredGeminiModels: ['gemini-3-flash-preview'],
+        reserveBudget: { verifiedSpareQuota: true, spareQuotaRemaining: 150 },
+        fetchImpl: async (value) => {
+          const url = String(value);
+          if (url.includes('generativelanguage.googleapis.com')) {
+            called.push('gemini'); return new Response('{}', { status: 429 });
+          }
+          if (url.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
+          if (url.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+          if (url.endsWith('/v1/chat/completions')) {
+            called.push('deepseek');
+            return Response.json({ model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+              ...(variant === 'missing_receipt' ? {} : { id: 'fixture-upstream-id' }),
+              choices: [{ message: { content: 'fixture reply' } }], usage: { prompt_tokens: 5, completion_tokens: 4, cost: 0 } });
+          }
+          throw Error('unexpected endpoint');
+        },
+      });
+      assert.deepEqual(called, ["gemini", "deepseek"], variant + " " + result.status + " " + result.reason);
+      const row = DB.sql.prepare('SELECT status, units_actual FROM omega_resource_reservations').get();
+      if (variant === 'settlement_failed') {
+        assert.equal(result.status, 'DUAL_BUDGET_RECONCILIATION_REQUIRED');
+        assert.equal(result.text, undefined);
+        assert.equal(row.status, 'RESERVED');
+        continue;
+      }
+      assert.equal(row.status, 'RECONCILED');
+      assert.equal(row.units_actual, 2);
+      if (variant === 'missing_receipt') {
+        assert.equal(result.ok, false);
+        assert.equal(result.deepseek_failure.error_code, 'DEEPSEEK_RECEIPT_UNVERIFIED');
+      } else {
+        assert.equal(result.ok, true);
+        assert.equal(result.provider_response.provider_returned, true);
+        const trace = DB.sql.prepare(`SELECT actual_model_and_provider_json AS model, resource_consumption_json AS usage
+            FROM omega_execution_traces WHERE execution_id=?`).get(result.trace_id);
+        assert.equal(JSON.parse(trace.model).response_id, 'fixture-upstream-id');
+        assert.equal(JSON.parse(trace.usage).llm_calls, 2);
+      }
+    } finally {
+      DB.sql.close();
+    }
   }
 });
