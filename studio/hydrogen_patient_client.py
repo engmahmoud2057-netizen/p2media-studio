@@ -199,7 +199,8 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         print("[WORKDAY] Exact deployed workday context not verified.")
         return 1
     opener = urllib.request.build_opener(_NoTelegramRedirect())
-    for stage, expected in (("council", "JOB_ASSIGNED"), ("worker", "PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED")):
+    for stage, expected in (("council", {"JOB_ASSIGNED"}),
+                            ("worker", {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"})):
         request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
         }, data=json.dumps({"action": "run_public_workday_cloud_stage", "workday_id": workday_id,
@@ -210,13 +211,20 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         except Exception:
             print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
             return 1
-        if not outcome.get("ok") or outcome.get("status") != expected or outcome.get("workday_id") != workday_id:
+        if not outcome.get("ok") or outcome.get("status") not in expected or outcome.get("workday_id") != workday_id:
             print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
             return 1
     artifact = outcome.get("artifact") or {}
-    recorded = _send_telegram(f"تمت الوردية النصية {workday_id}. AGT-01 اختار المهمة وAGT-04 سلّم المسودة: "
-                              + str(artifact.get("text_ar", ""))[:900] + "\nلم يتم اعتمادها للنشر.",
-                              verify_private=True)
+    job = outcome.get("job") or {}
+    receipt = artifact.get("receipt") or {}
+    recorded = _send_telegram(
+        f"دورة {workday_id} على إصدار {sha[:8]}\n"
+        f"كريم أسند المهمة إلى {artifact.get('employee_id', '')}\n"
+        + (str(job.get("task_ar", ""))[:240] + "\n" if job else "")
+        + str(artifact.get("text_ar", ""))[:900]
+        + f"\nإيصال التنفيذ {receipt.get('response_id', '')}، التكلفة $0",
+        verify_private=True,
+    )
     print(f"[WORKDAY] Artifact persisted; private report delivery verified: {recorded}")
     return 0
 

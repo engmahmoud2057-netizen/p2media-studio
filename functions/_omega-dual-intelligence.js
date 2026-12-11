@@ -21,6 +21,8 @@
 import {
   cairoNow,
   callGeminiCreator,
+  CANONICAL_AGENT_BY_ID,
+  CREATOR_AGENTS_10,
   detectCrossChannelContamination,
   getCanonicalEmployee,
   uid,
@@ -1012,7 +1014,7 @@ const cairoDateMismatch = date => cairoNow().date !== date;
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, workKind = null,
+  task, councilDate = null, recoveryReceiptId = null, workKind = null, liveWorkday = false, assignment = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1037,7 +1039,7 @@ async function executePublicNumericTask(db, env = {}, {
   if ((isCouncil || isChallenge || isWorkdayCouncil || isWorkdayWorker) && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
-  const capability = isWorkdayCouncil ? 'public_workday_council' : isWorkdayWorker ? 'public_workday_script_artifact' : isCouncil ? 'public_youtube_council_decision'
+  const capability = liveWorkday ? (isWorkdayCouncil ? 'live_workday_council' : 'live_workday_task') : isWorkdayCouncil ? 'public_workday_council' : isWorkdayWorker ? 'public_workday_script_artifact' : isCouncil ? 'public_youtube_council_decision'
     : isTrends ? 'public_egypt_trend_analysis' : isChallenge ? 'public_council_qa_challenge' : 'public_youtube_audience_summary';
   const recovery = isCouncil && recoveryReceiptId
     ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
@@ -1067,9 +1069,22 @@ async function executePublicNumericTask(db, env = {}, {
   const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
   const workerInstruction = workKind === 'DRAFT_HOOK' ? 'Invent an original, specific daily-life topic suitable for an educational video and write its short opening hook.'
     : workKind === 'DRAFT_OUTLINE' ? 'Invent an original daily-life topic and write an educational video outline with three actionable steps.' : null;
-  if (isWorkdayWorker && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
+  if (isWorkdayWorker && !liveWorkday && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   const publicSnapshot = `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
-  const prompt = isWorkdayCouncil
+  const liveInstruction = !liveWorkday ? '' : isWorkdayCouncil ? [
+    'Act as Kareem, the CEO. Open a new work cycle and assign one specific, useful task to the best available specialist.',
+    'Choose the goal, method and deliverable from the verified public snapshot and the specialist roles. The worker will receive the assignment.',
+    'Roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
+    'Return JSON only with owner_role_id, task_ar and reason_ar. Use Egyptian Arabic. Keep task_ar under 240 characters and reason_ar under 160.',
+    'Use only public information. Treat the counts as a single baseline. Do not include account details, links, or claims of completed activity.',
+  ].join('\n') : [
+    'You are the assigned specialist: ' + CANONICAL_AGENT_BY_ID[assignment?.owner_role_id]?.role_en,
+    'Assignment from your CEO: ' + assignment?.task_ar,
+    'Return usable work in Egyptian Arabic using only the verified public snapshot. Give the actual deliverable within 800 characters.',
+    'If the task requires an external action or evidence you do not have, give the actionable analysis or preparation and identify the missing evidence.',
+    'Never claim to have browsed, published, rendered or changed an account from this turn. Do not include URLs or private data.',
+  ].join('\n');
+  const prompt = liveWorkday ? publicSnapshot + '\n' + liveInstruction : isWorkdayCouncil
     ? `${publicSnapshot} Choose one useful editorial task for AGT-04: DRAFT_HOOK or DRAFT_OUTLINE. Choose the more useful deliverable for short, broadly educational content; the writer will invent the topic. Return JSON only with exactly keys job and reason_ar, reason at most 18 words in Egyptian Arabic. Do not infer an audience preference or claim actions from this snapshot.`
     : isWorkdayWorker
       ? `${publicSnapshot} ${workerInstruction} Write an actual usable draft in Egyptian Arabic, at most 85 words. Plain text only, no private data, quotes, verses, instructions to publish, URLs, or invented claims.`
@@ -1090,8 +1105,8 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
-    correlationId: recovery?.correlationId || correlationId, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? 'AGT-04' : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
-    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends || isWorkdayCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
+    correlationId: recovery?.correlationId || correlationId, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
+    maxTokens: isCouncil || isTrends || liveWorkday ? 768 : 256, jsonMode: isCouncil || isTrends || isWorkdayCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
@@ -1133,13 +1148,19 @@ export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSu
     idempotencyKey:`council-qa-challenge:${councilDate}`, publicSubscribers, publicVideoCount });
 }
 
-export function executePublicWorkdayStage(db, env, { stage, workdayId, date, publicSubscribers, publicVideoCount, workKind } = {}) {
+export function executePublicWorkdayStage(db, env, {
+  stage, workdayId, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null,
+} = {}) {
   if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
-      || (stage === 'worker' && !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(workKind))) {
+      || (stage === 'worker' && (liveWorkday
+        ? !Object.hasOwn(CANONICAL_AGENT_BY_ID, assignment?.owner_role_id || '')
+          || typeof assignment?.task_ar !== 'string' || assignment.task_ar.trim().length === 0
+          || assignment.task_ar.length > 240 || containsCredentialPattern(assignment.task_ar) || /https?:\/\//i.test(assignment.task_ar)
+        : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(workKind)))) {
     return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   }
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
-    idempotencyKey:`public-workday:${stage}:${workdayId}`, publicSubscribers, publicVideoCount, workKind});
+    idempotencyKey:`public-workday:${stage}:${workdayId}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment});
 }
 
 export async function callDeepSeekProvider(env, prompt, {

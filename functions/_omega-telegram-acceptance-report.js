@@ -44,6 +44,7 @@ export async function buildTelegramAcceptanceReport(db, env) {
     'تقرير قبول P2Media | قراءة من الإنتاج',
     `نسخة Pages الحالية: ${sha || 'غير متحققة'}`,
     `وضع التشغيل الفعلي: ${state.governance_state_readable ? state.operating_mode : 'غير قابل للتحقق'}`,
+    ...(state.activation_basis ? [`أساس التفعيل: ${state.activation_basis}`] : []),
     `Canary: ${sha && state.canary_validated && sha === state.deployed_commit_sha ? 'معتمد للنسخة الحالية' : 'اعتماد النسخة الحالية غير مثبت'}`,
     `مسار Gemini ثم DeepSeek: ${resolveDualIntelligenceMode(env) === 'active' ? 'مفعّل بالإعدادات دون إثبات انتقال بهذا التقرير' : 'غير مفعّل بالإعدادات'}`,
     `سجلات سابقة تحمل وسم اعتماد قديم وغير مستخدمة كدليل نجاح: SYNAPSE (${synapseArchived ?? 'غير متاح'})، FRACTAL (${fractalArchived ?? 'غير متاح'}). السجلات محفوظة.`,

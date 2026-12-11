@@ -30,8 +30,8 @@ function newDb(t, { missingClaimReceipt = false } = {}) {
   const sql = new DatabaseSync(':memory:');
   t.after(() => sql.close());
   sql.exec(`
-    CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INT);
-    INSERT INTO omega_control_state VALUES ('global', 0);
+    CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INT, kill_epoch INT, omega_enabled INT);
+    INSERT INTO omega_control_state VALUES ('global', 0, 0, 1);
     CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, canary_validated INT, deployed_commit_sha TEXT, founder_approval_ref TEXT, p0_blockers_cleared INT, canary_channel_id TEXT, canary_episode_id TEXT);
     INSERT INTO omega_activation_state VALUES ('global','LIVE_ADAPTIVE',0,'old','approval-fixture',1,'tamanina_space','episode-fixture');
     CREATE TABLE omega_telegram_updates (update_id INTEGER PRIMARY KEY, chat_id TEXT, message_ts INT, status TEXT, correlation_id TEXT, created_at TEXT);

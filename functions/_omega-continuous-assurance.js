@@ -51,6 +51,9 @@ export async function truthfulOmegaStatus(db, env) {
     return {
       stored: state.stored_mode,
       effective,
+      activation_basis: enabled ? state.activation_basis : null,
+      activation_commit_sha: enabled ? state.activation_commit_sha : null,
+      canary_required_for_activation: state.canary_required_for_activation,
       control_enabled: control.omega_enabled,
       feature_enabled: featureEnabled,
       kill_switch_active: Boolean(control.kill_switch_active),

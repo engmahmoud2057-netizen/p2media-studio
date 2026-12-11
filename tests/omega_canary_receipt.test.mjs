@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { onRequest } from '../functions/api/omega-control.js';
-import { evaluateChannelControlScope, getOmegaActivationState } from '../functions/_omega-live-orchestrator.js';
+import { applyFounderLiveRiskDecision, evaluateChannelControlScope, getOmegaActivationState } from '../functions/_omega-live-orchestrator.js';
 
 test('stored risk-accepted LIVE_ADAPTIVE remains shadow until signed pinned canary acceptance and the full measured window', async () => {
   const sql = new DatabaseSync(':memory:');
@@ -109,6 +109,27 @@ test('production cannot relabel prior accepted Canary evidence or its window und
     assert.equal((await (await send('LIVE_CANARY', {}, { CF_PAGES_COMMIT_SHA: '' })).json()).code,
       'CANARY_RUNTIME_RELEASE_UNVERIFIED');
     assert.equal((await (await send('LIVE_ADAPTIVE')).json()).code, 'CANARY_DEPLOYMENT_MISMATCH');
+
+    sql.exec("UPDATE omega_control_state SET omega_enabled=1");
+    const beforeFounder = sql.prepare('SELECT * FROM omega_activation_state').get();
+    assert.equal((await applyFounderLiveRiskDecision(DB, env, { commitSha:prior })).ok, false);
+    const grant = await applyFounderLiveRiskDecision(DB, env, { commitSha:release, correlationId:'private-founder-1' });
+    assert.equal(grant.ok, true);
+    read = await getOmegaActivationState(DB, env);
+    assert.equal(read.operating_mode, 'LIVE_ADAPTIVE');
+    assert.equal(read.activation_basis, 'FOUNDER_RISK_ACCEPTED');
+    assert.equal(read.canary_required_for_activation, false);
+    assert.equal(read.observation_gate_passed, false);
+    assert.equal(evaluateChannelControlScope(read, { channelId:'zozo_crew' }).drives_live, false);
+    assert.deepEqual(sql.prepare('SELECT * FROM omega_activation_state').get(), beforeFounder);
+    assert.equal((await getOmegaActivationState(DB, {...env, CF_PAGES_COMMIT_SHA:'c'.repeat(40)})).operating_mode, 'SHADOW');
+    sql.exec('UPDATE omega_control_state SET kill_switch_active=1,kill_epoch=kill_epoch+1');
+    assert.equal((await getOmegaActivationState(DB, env)).operating_mode, 'LEGACY');
+    sql.exec('UPDATE omega_control_state SET kill_switch_active=0');
+    assert.equal((await getOmegaActivationState(DB, env)).operating_mode, 'SHADOW');
+    assert.equal((await applyFounderLiveRiskDecision(DB, env, { commitSha:release })).ok, true);
+    assert.equal((await send('SHADOW')).status, 200);
+    assert.equal((await getOmegaActivationState(DB, env)).operating_mode, 'SHADOW');
 
     sql.exec("UPDATE omega_activation_state SET operating_mode='LIVE_CANARY'");
     read = await getOmegaActivationState(DB, env);

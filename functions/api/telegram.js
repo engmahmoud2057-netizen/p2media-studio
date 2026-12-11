@@ -65,6 +65,7 @@ import {
   runSandbaseSyntheticProbe,
 } from '../_omega-deepseek-synthetic-probe.js';
 import {
+  applyFounderLiveRiskDecision,
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
   evaluateChannelControlScope,
@@ -1221,10 +1222,11 @@ export async function onRequestPost({ request, env }) {
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
     const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
-    if (!founderQa && /^\/founder_qa_/i.test(text)) {
+    const founderLive = /^\/omega_live_risk_(accept|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
+    if ((!founderQa && /^\/founder_qa_/i.test(text)) || (!founderLive && /^\/omega_live_risk_/i.test(text))) {
       return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
     }
-    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1240,7 +1242,7 @@ export async function onRequestPost({ request, env }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || workday) && (messageAge > 300 || messageAge < -60)) {
+      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1252,9 +1254,20 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      if (founderLive) {
+        const result = await applyFounderLiveRiskDecision(env.DB, env, {
+          commitSha: founderLive[2].toLowerCase(), revoke: founderLive[1].toLowerCase() === 'revoke',
+          correlationId: `FOUNDER-TELEGRAM-LIVE-${body.update_id}`,
+        });
+        const report = result.ok
+          ? `تم تسجيل قرار المؤسس للإصدار ${result.commit_sha}. وضع OMEGA الفعلي ${result.effective_mode}. مرجع التفعيل ${result.activation_basis || 'التفويض المسحوب'}.`
+          : `تعذّر تطبيق قرار المؤسس (${result.code}).`;
+        const delivery = await sendPrivateFounderAcceptanceReport(env, report);
+        return jsonResponse(delivery.ok ? (result.ok ? 200 : 409) : 502, { ...result, telegram_delivery: delivery });
+      }
       if (workday) {
         const result=await queueVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
-        const report=result.ok ? `الوردية النصية ${result.workday_id} اتبعت للمسار السحابي. لم يكتمل عمل المجلس أو تسليم المسودة بعد، ولم يبدأ نشر.`
+        const report=result.ok ? `دورة ${result.workday_id} اتبعت للمسار السحابي لبدء اجتماع كريم.`
           : `الوردية ${result.workday_id || ''} لم يثبت إطلاقها (${result.status}). لا إعادة تلقائية أو نشر.`;
         const delivery=await sendPrivateFounderAcceptanceReport(env,report);
         return jsonResponse(delivery.ok?200:502,{ok:result.ok&&delivery.ok,status:result.status,

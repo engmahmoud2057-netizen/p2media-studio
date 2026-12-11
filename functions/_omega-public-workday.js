@@ -1,8 +1,16 @@
-import { cairoNow } from './_creator-core.js';
-import { createCorrelationId } from './_omega-foundation.js';
+import { cairoNow, CANONICAL_AGENT_BY_ID } from './_creator-core.js';
+import { createCorrelationId, OMEGA_CONTRACT_POLICY } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
+
+const liveGrant = `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
+  g.idempotency_key='founder_live_adaptive_risk:' || ?
+  AND g.scope='founder_live_adaptive_risk' AND g.status='FOUNDER_RISK_ACCEPTED'
+  AND json_extract(g.response_json,'$.kill_epoch')=o.kill_epoch
+  AND json_extract(g.response_json,'$.commit_sha')=?
+  AND json_extract(g.response_json,'$.actor')='founder_authenticated'
+  AND o.omega_enabled=1 AND a.p0_blockers_cleared=1)`;
 
 function proof(result, env) {
   const p = result?.provider_response;
@@ -22,7 +30,8 @@ function proof(result, env) {
 const safeText = (text,max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max
   && !containsCredentialPattern(text) && !/https?:\/\//i.test(text);
 
-const stageKey=(date)=>`founder-public-workday:tamanina_space:${date}`;
+const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
+const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
 
 export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha}) {
   const db=env.DB, date=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
@@ -32,19 +41,23 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha}
   const id=`WD-${commitSha.slice(0,8)}-${updateId}`, corr=createCorrelationId('OMG-WD'), now=new Date().toISOString();
   const fail=status=>({ok:false,status,workday_id:id});
   try {
+    const live = Boolean(await db.prepare(`SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
+      WHERE o.id='global' AND ${liveGrant}`).bind(commitSha,commitSha).first());
+    const scope=live?'founder_live_workday':'founder_public_workday';
     const row=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
       (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
-      SELECT ?,'founder_public_workday',c.id,?,'QUEUED',json_set(?, '$.kill_epoch',o.kill_epoch,'$.youtube_channel_id',c.youtube_channel_id),?,?
+      SELECT ?,?,c.id,?,'QUEUED',json_set(?, '$.kill_epoch',o.kill_epoch,'$.youtube_channel_id',c.youtube_channel_id),?,?
       FROM creator_channels c JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
-      WHERE c.id='tamanina_space' AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND a.auto_protection_active=0`)
-      .bind(stageKey(date),corr,JSON.stringify({workday_id:id,date,commit_sha:commitSha,founder:'direct_private_founder',
-        scope:'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now).run();
+      WHERE c.id='tamanina_space' AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND a.auto_protection_active=0
+        AND (?=0 OR ${liveGrant})`)
+      .bind(stageKey(date,live),scope,corr,JSON.stringify({workday_id:id,date,commit_sha:commitSha,founder:'direct_private_founder',
+        scope:live?'LIVE_ADAPTIVE':'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now,Number(live),commitSha,commitSha).run();
     if (row?.success!==true || Number(row.meta?.changes)!==1) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
     const response=await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
       method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{authorization:`Bearer ${token}`,
         'user-agent':'P2Media-Public-Workday','content-type':'application/json',accept:'application/vnd.github+json'},
       body:JSON.stringify({ref:'main',inputs:{channel_id:'tamanina_space',public_workday_id:id,public_workday_sha:commitSha}})});
-    return [200,204].includes(response.status) ? {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id}
+    return [200,204].includes(response.status) ? {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id,live_workday:live}
       : fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED');
   } catch { return fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED'); }
 }
@@ -57,10 +70,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     return fail('WORKDAY_EXACT_STAGE_RELEASE_REQUIRED');
   }
   const from=stage==='council'?'QUEUED':'JOB_ASSIGNED', active=stage==='council'?'COUNCIL_CLAIMED':'WORKER_CLAIMED';
-  const key=stageKey(date);
   try {
-    const previous=await db.prepare('SELECT response_json,correlation_id FROM omega_idempotency_keys WHERE idempotency_key=? AND scope=? AND status=?')
-      .bind(key,'founder_public_workday',from).first();
+    const previous=await db.prepare(`SELECT idempotency_key,scope,response_json,correlation_id
+      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?) AND status=?
+      AND json_extract(response_json,'$.workday_id')=?`)
+      .bind(stageKey(date,true),stageKey(date),from,workdayId).first();
+    const key=previous?.idempotency_key;
+    const live=previous?.scope==='founder_live_workday';
     const record=JSON.parse(previous?.response_json || 'null');
     // Existing inline records are intentionally not adopted. Their worker can be ambiguous.
     if (!record || record.workday_id!==workdayId || record.date!==date || record.commit_sha!==commitSha
@@ -69,11 +85,11 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       SET status=?,response_json=?,updated_at=? WHERE idempotency_key=? AND status=? AND correlation_id=? AND response_json=?
         AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
           JOIN omega_activation_state a ON a.id='global' WHERE c.id=? AND c.youtube_channel_id=? AND c.auto_pilot_enabled=1
-           AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND o.kill_epoch=?)`).bind(next,data,new Date().toISOString(),
-      key,prior,previous.correlation_id,expected,channel,record.youtube_channel_id,record.kill_epoch).run();
-    const acquired=await write(from,active,previous.response_json,previous.response_json);
+           AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND o.kill_epoch=? AND (?=0 OR ${liveGrant}))`).bind(next,data,new Date().toISOString(),
+      key,prior,previous.correlation_id,expected,channel,record.youtube_channel_id,record.kill_epoch,Number(live),commitSha,commitSha);
+    const acquired=await write(from,active,previous.response_json,previous.response_json).run();
     if (acquired?.success!==true || Number(acquired.meta?.changes)!==1) return fail('WORKDAY_STAGE_NOT_ACQUIRED');
-    const stageArgs={workdayId,date};
+    const stageArgs={workdayId,date,liveWorkday:live};
     if (stage==='council') {
       const source=await fetchPublicAudienceCountsDetailed(env,channel,record.youtube_channel_id);
       if (!source.counts || date!==cairoNow().date) return fail('WORKDAY_PUBLIC_SOURCE_UNVERIFIED');
@@ -81,27 +97,54 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const receipt=proof(result,env);
       let assignment;
       try { assignment=JSON.parse(result?.text || ''); } catch {}
-      if (!receipt || !assignment || Object.keys(assignment).sort().join(',')!=='job,reason_ar'
-          || !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(assignment.job) || !safeText(assignment.reason_ar,220)) {
-        return fail(result?.status || 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED');
-      }
-      const job={...record,public_source:source.counts,council:{employee_id:'AGT-01',receipt},
-        job:{kind:assignment.job,owner_role_id:'AGT-04',reason_ar:assignment.reason_ar}};
-      const saved=await write(active,'JOB_ASSIGNED',JSON.stringify(job),previous.response_json);
-      return saved?.success===true && Number(saved.meta?.changes)===1 ? {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId}
-        : fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
+      const valid=assignment && safeText(assignment.reason_ar,220) && (live
+        ? Object.keys(assignment).sort().join(',')==='owner_role_id,reason_ar,task_ar'
+          && Object.hasOwn(CANONICAL_AGENT_BY_ID,assignment.owner_role_id) && safeText(assignment.task_ar,240)
+        : Object.keys(assignment).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(assignment.job));
+      if (!receipt || !valid) return fail(result?.ok ? 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED' : result?.status || 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED');
+      const job=live ? {...assignment,task_id:`OMG-TSK-${workdayId}`}
+        : {kind:assignment.job,owner_role_id:'AGT-04',reason_ar:assignment.reason_ar};
+      const plan=JSON.stringify({...record,public_source:source.counts,council:{employee_id:'AGT-01',receipt},job});
+      const commitPlan=write(active,'JOB_ASSIGNED',plan,previous.response_json);
+      if (live) {
+        const now=new Date().toISOString();
+        const task=db.prepare(`INSERT INTO omega_tasks
+          (id,channel_id,task_type,status,depth,retry_count,max_retries,correlation_id,checkpoint_json,error_msg,created_at,updated_at)
+          SELECT ?,?,'COUNCIL_ASSIGNMENT','PENDING',0,0,?,?,?,'',?,? FROM omega_idempotency_keys
+          WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=? AND changes()=1`)
+          .bind(job.task_id,channel,OMEGA_CONTRACT_POLICY.max_task_retries,previous.correlation_id,JSON.stringify(job),now,now,key,plan);
+        if (!(await db.batch([commitPlan,task])).every(savedOnce)) return fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
+      } else if (!savedOnce(await commitPlan.run())) return fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
+      return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,...(live?{job}: {})};
     }
-    if (!['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind) || !record.council?.receipt
-       || !record.public_source) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
-    const result=await executePublicWorkdayStage(db,env,{...stageArgs,...record.public_source,stage,workKind:record.job.kind});
+    if (!record.council?.receipt || !record.public_source || (live
+      ? record.job?.task_id!==`OMG-TSK-${workdayId}`
+      : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind))) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
+    const claim = live ? await db.prepare(`UPDATE omega_tasks SET status='RUNNING',updated_at=?
+      WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING'`)
+      .bind(new Date().toISOString(),record.job.task_id,channel,previous.correlation_id).run() : null;
+    if (live && !savedOnce(claim)) return fail('WORKDAY_TASK_NOT_ACQUIRED');
+    const result=await executePublicWorkdayStage(db,env,{
+      ...stageArgs,...record.public_source,stage,workKind:record.job.kind,assignment:live?record.job:null,
+    });
     const receipt=proof(result,env);
     if (!receipt || !safeText(result.text,900) || receipt.response_id===record.council.receipt.response_id) {
-      return fail(result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED');
+      const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
+      if (live) await db.prepare(`UPDATE omega_tasks SET status='FAILED',error_msg=?,updated_at=?
+        WHERE id=? AND correlation_id=? AND status='RUNNING'`).bind(status,new Date().toISOString(),record.job.task_id,previous.correlation_id).run();
+      return fail(status);
     }
-    const artifact={type:'EDITORIAL_DRAFT',employee_id:'AGT-04',text_ar:result.text.trim(),receipt};
-    const saved=await write(active,'COMPLETED',JSON.stringify({...record,artifact,approved_for_release:false}),previous.response_json);
-    return saved?.success===true && Number(saved.meta?.changes)===1
-      ? {ok:true,status:'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',workday_id:workdayId,artifact,council:record.council}
-      : fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
+    const artifact={type:live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',employee_id:record.job.owner_role_id,text_ar:result.text.trim(),receipt};
+    const completion=JSON.stringify({...record,artifact,approved_for_release:false});
+    const settle=write(active,'COMPLETED',completion,previous.response_json);
+    if (live) {
+      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',checkpoint_json=?,updated_at=?
+        WHERE id=? AND correlation_id=? AND status='RUNNING' AND changes()=1 AND EXISTS
+          (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='COMPLETED' AND response_json=?)`)
+        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,completion);
+      if (!(await db.batch([settle,task])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
+    } else if (!savedOnce(await settle.run())) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
+    return {ok:true,status:live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
+      workday_id:workdayId,artifact,council:record.council,...(live?{job:record.job}:{})};
   } catch { return fail('WORKDAY_OUTCOME_UNVERIFIED'); }
 }

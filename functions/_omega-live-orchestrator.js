@@ -12,7 +12,7 @@
  * - `LEGACY`        : Existing production baseline (default fail-closed).
  * - `SHADOW`        : Intelligence runs & logs observations with ZERO external side effects.
  * - `LIVE_CANARY`   : Intelligence controls ONE authorized active channel & existing scheduled episode (requires Founder approval).
- * - `LIVE_ADAPTIVE` : Intelligence controls all eligible active channels (requires Canary validation + mandatory >=24h observation gate + P0 clearance + Founder approval).
+ * - `LIVE_ADAPTIVE` : Controls eligible active channels through signed Canary acceptance or release-bound founder risk acceptance.
  */
 
 import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, getCanonicalEmployee, uid } from './_creator-core.js';
@@ -49,6 +49,45 @@ export const OMEGA_OPERATING_MODES = Object.freeze({
   LIVE_ADAPTIVE: 'LIVE_ADAPTIVE',
 });
 const VALID_MODES = new Set(Object.values(OMEGA_OPERATING_MODES));
+const FOUNDER_LIVE_SCOPE = 'founder_live_adaptive_risk';
+const founderLiveKey = (sha) => `${FOUNDER_LIVE_SCOPE}:${sha}`;
+
+// Caller must authenticate a direct, fresh founder command before issuing or revoking this grant.
+export async function applyFounderLiveRiskDecision(db, env, { commitSha, revoke = false, correlationId } = {}) {
+  if (env.P2MEDIA_RUNTIME_ENV !== 'production' || !/^[a-f0-9]{40}$/.test(commitSha || '')
+      || commitSha !== env.CF_PAGES_COMMIT_SHA) {
+    return { ok: false, code: 'FOUNDER_LIVE_EXACT_PRODUCTION_RELEASE_REQUIRED' };
+  }
+  const key = founderLiveKey(commitSha);
+  const now = new Date().toISOString();
+  try {
+    const saved = revoke
+      ? await db.prepare(`UPDATE omega_idempotency_keys SET status='REVOKED', updated_at=?
+          WHERE idempotency_key=? AND scope=? AND status='FOUNDER_RISK_ACCEPTED'`).bind(now,key,FOUNDER_LIVE_SCOPE).run()
+      : await db.prepare(`INSERT INTO omega_idempotency_keys
+          (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+          SELECT ?,?,'',?,'FOUNDER_RISK_ACCEPTED',
+            json_object('commit_sha',?,'kill_epoch',c.kill_epoch,'actor','founder_authenticated'),?,?
+          FROM omega_control_state c JOIN omega_activation_state a ON a.id='global'
+          WHERE c.id='global' AND c.omega_enabled=1 AND c.kill_switch_active=0 AND a.auto_protection_active=0
+            AND a.p0_blockers_cleared=1
+          ON CONFLICT(idempotency_key) DO UPDATE SET correlation_id=excluded.correlation_id,
+            status=excluded.status,response_json=excluded.response_json,updated_at=excluded.updated_at
+          WHERE omega_idempotency_keys.scope=excluded.scope`)
+        .bind(key,FOUNDER_LIVE_SCOPE,correlationId || createCorrelationId('OMG-FOUNDER-LIVE'),commitSha,now,now).run();
+    if (saved?.success !== true || Number(saved.meta?.changes) !== 1) {
+      return { ok: false, code: 'FOUNDER_LIVE_CONTROL_OR_DECISION_UNVERIFIED' };
+    }
+    const effective = await getOmegaActivationState(db, env, { readOnly: true });
+    const ok = revoke ? effective.activation_basis !== 'FOUNDER_RISK_ACCEPTED'
+      : effective.operating_mode === 'LIVE_ADAPTIVE' && effective.activation_basis === 'FOUNDER_RISK_ACCEPTED';
+    return { ok, code: ok ? (revoke ? 'FOUNDER_LIVE_RISK_REVOKED' : 'FOUNDER_RISK_ACCEPTED') : 'FOUNDER_LIVE_EFFECTIVE_MODE_UNVERIFIED',
+      effective_mode: effective.operating_mode, activation_basis: effective.activation_basis,
+      canary_required_for_activation: effective.canary_required_for_activation, commit_sha: commitSha };
+  } catch {
+    return { ok: false, code: 'FOUNDER_LIVE_DECISION_UNVERIFIED' };
+  }
+}
 
 export const PROTECTION_TRIGGER_TYPES = Object.freeze([
   'SECURITY_VIOLATION',
@@ -226,7 +265,7 @@ export async function ensureLiveActivationTables(db) {
  */
 export async function getOmegaActivationState(db, env = {}, { readOnly = false } = {}) {
   const ctrl = db ? await (readOnly
-    ? db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first()
+    ? db.prepare("SELECT kill_switch_active, kill_epoch, omega_enabled FROM omega_control_state WHERE id = 'global'").first()
     : getOmegaControlState(db)).catch(() => null) : null;
   const killActive = Boolean(ctrl?.kill_switch_active);
 
@@ -257,6 +296,16 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   const observationPassed = canaryValidated && sameDeployment && elapsedMs >= requiredHours * 3600000;
   const approved = Boolean(storedMode && String(row?.founder_approval_ref || '').trim() && Number(row?.p0_blockers_cleared) === 1);
   const autoProtection = Number(row?.auto_protection_active) === 1;
+  let founderRisk = null;
+  if (production && runtimeSha && row && !killActive && !autoProtection && Number(ctrl?.omega_enabled) === 1
+      && Number.isSafeInteger(Number(ctrl?.kill_epoch)) && Number(row.p0_blockers_cleared) === 1) {
+    founderRisk = await db.prepare(`SELECT correlation_id,updated_at FROM omega_idempotency_keys
+      WHERE idempotency_key=? AND scope=? AND status='FOUNDER_RISK_ACCEPTED'
+        AND json_valid(response_json) AND json_extract(response_json,'$.commit_sha')=?
+        AND json_extract(response_json,'$.actor')='founder_authenticated'
+        AND json_extract(response_json,'$.kill_epoch')=?`)
+      .bind(founderLiveKey(runtimeSha),FOUNDER_LIVE_SCOPE,runtimeSha,Number(ctrl.kill_epoch)).first().catch(() => null);
+  }
   const wantsLive = rawMode === OMEGA_OPERATING_MODES.LIVE_CANARY || rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
   const hasCanaryTarget = Boolean(row?.canary_channel_id && row?.canary_episode_id && row.canary_channel_id !== 'zozo_crew');
   const earlyRow = db && row && rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE
@@ -271,6 +320,8 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   if (killActive || autoProtection || (!stateReadable && wantsLive)) {
     effectiveMode = OMEGA_OPERATING_MODES.LEGACY;
     governanceBlock = !stateReadable ? 'GOVERNANCE_STATE_UNAVAILABLE' : 'PROTECTION_ACTIVE';
+  } else if (founderRisk) {
+    effectiveMode = OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
   } else if (wantsLive && (!approved || !hasCanaryTarget)) {
     effectiveMode = OMEGA_OPERATING_MODES.SHADOW;
     governanceBlock = 'APPROVED_CANARY_SCOPE_REQUIRED';
@@ -285,6 +336,11 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   return {
     operating_mode: effectiveMode,
     stored_mode: rawMode,
+    activation_basis: founderRisk ? 'FOUNDER_RISK_ACCEPTED'
+      : effectiveMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE && observationPassed ? 'SIGNED_CANARY' : null,
+    activation_commit_sha: founderRisk ? runtimeSha : null,
+    activation_reference: founderRisk?.correlation_id || null,
+    canary_required_for_activation: !founderRisk,
     ...(readOnly ? { governance_state_readable: stateReadable && Boolean(row) } : {}),
     governance_block: governanceBlock,
     kill_switch_active: killActive,
@@ -515,6 +571,13 @@ export async function setOmegaOperatingMode(db, env, {
   }
 
   const now = nowIso();
+  if ((mode === OMEGA_OPERATING_MODES.LEGACY || mode === OMEGA_OPERATING_MODES.SHADOW)
+      && env.P2MEDIA_RUNTIME_ENV === 'production' && /^[a-f0-9]{40}$/.test(env.CF_PAGES_COMMIT_SHA || '')) {
+    const revoke = await db.prepare(`UPDATE omega_idempotency_keys SET status='REVOKED',updated_at=?
+      WHERE idempotency_key=? AND scope=? AND status='FOUNDER_RISK_ACCEPTED'`)
+      .bind(now,founderLiveKey(env.CF_PAGES_COMMIT_SHA),FOUNDER_LIVE_SCOPE).run();
+    if (revoke?.success !== true) return { ok: false, code: 'FOUNDER_LIVE_REVOCATION_UNVERIFIED' };
+  }
   const resetCanary = mode === OMEGA_OPERATING_MODES.LIVE_CANARY &&
     (!current.canary_started_at || (canaryChannelId && canaryChannelId !== current.canary_channel_id)
       || (canaryEpisodeId && canaryEpisodeId !== current.canary_episode_id)
