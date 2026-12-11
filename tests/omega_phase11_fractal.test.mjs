@@ -57,6 +57,11 @@ function createFractalTestDb({ killSwitchActive = false, failNextInsert = false 
         async first() {
           if (q.includes('FROM omega_control_state')) return { ...store.control };
           if (q.includes('FROM omega_fractal_skill_nodes WHERE id = ?')) return store.skills.get(a[0]) || null;
+          if (q.includes('AS channel_used') && q.includes("call_category NOT LIKE 'operations:%'")) {
+            const rows = store.reservations.filter(r => r.day_key === a[1] && !String(r.call_category || '').startsWith('operations:'));
+            const used = rows => rows.reduce((sum,r) => sum + Number(r.units_actual ?? r.units_reserved ?? r.calls_reserved ?? 0), 0);
+            return { channel_used: used(rows.filter(r => r.channel_id === a[0])), global_used: used(rows) };
+          }
           if (q.includes('SUM(calls_reserved)')) {
             const matching = store.reservations.filter((r) => r.day_key === a[0] && (!a[1] || r.channel_id === a[1]));
             return { total: matching.reduce((s, r) => s + Number(r.calls_reserved || 0), 0) };

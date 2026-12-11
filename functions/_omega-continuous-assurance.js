@@ -1039,16 +1039,17 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
   channelId = 'tamanina_space',
   userText = '',
 } = {}) {
-  const raw = normalizeArabicFuzzy(userText);
-
-  const isWorkingActually = /هل الذكاء الجديد شغال فعلا|الذكاء الجديد شغال/.test(raw);
-  const isVideoOmegaProof = /وريني دليل ان الفيديو ده اتعمل بذكاء|دليل ان الفيديو.*omega|دليل ان الفيديو.*اوميجا/.test(raw);
-  const isCompareTodayYesterday = /قارن ذكاء النهارده بامبارح|ذكاء النهارده بامبارح/.test(raw);
-  const isWhoDevelopedSkill = /مين الموظف اللي طور مهاره جديده|طور مهاره جديده/.test(raw);
-  const isLearnedAndApplied = /ايه الحاجه اللي اتعلمتوها وطبقتوها فعليا|اتعلمتوها وطبقتوها/.test(raw);
-  const isSynapseFractalContributed = /هل synapse وfractal ساهموا|هل synapse و fractal|سينابس وفراكتال ساهموا/.test(raw);
-  const isLearningRateImproving = /هل معدل تعلمكم بيتحسن/.test(raw);
-  const isUnusedCodeCapabilities = /هل فيه قدرات مش شغاله رغم انها موجوده في الكود|قدرات مش شغاله رغم انها موجوده/.test(raw);
+  if (/[\n"«»]/u.test(String(userText || ''))) return { matched: false };
+  const raw = normalizeArabicFuzzy(userText).replace(/[.؟?]+$/u, '').trim();
+  // These are deterministic proof queries, not shortcuts for analytical asks.
+  const isWorkingActually = /^(?:هل )?الذكاء الجديد شغال(?: فعلا)?$/.test(raw);
+  const isVideoOmegaProof = /^(?:وريني )?دليل ان الفيديو ده اتعمل بذكاء(?: omega| اوميجا)?$/.test(raw);
+  const isCompareTodayYesterday = /^قارن ذكاء النهارده بامبارح$/.test(raw);
+  const isWhoDevelopedSkill = /^مين الموظف اللي طور مهاره جديده$/.test(raw);
+  const isLearnedAndApplied = /^(?:ايه الحاجه اللي )?اتعلمتوها وطبقتوها(?: فعليا)?$/.test(raw);
+  const isSynapseFractalContributed = /^هل (?:synapse و\s*fractal|سينابس وفراكتال) ساهموا(?: في القرارات)?$/.test(raw);
+  const isLearningRateImproving = /^هل معدل تعلمكم بيتحسن$/.test(raw);
+  const isUnusedCodeCapabilities = /^(?:هل فيه )?قدرات مش شغاله رغم انها موجوده(?: في الكود)?$/.test(raw);
 
   if (!isWorkingActually && !isVideoOmegaProof && !isCompareTodayYesterday && !isWhoDevelopedSkill && !isLearnedAndApplied && !isSynapseFractalContributed && !isLearningRateImproving && !isUnusedCodeCapabilities) {
     return { matched: false };

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ensureOmegaTables, reserveOmegaBudget } from '../functions/_omega-foundation.js';
+import { ensureOmegaTables, reconcileOmegaBudget, releaseOmegaBudget, reserveOmegaBudget } from '../functions/_omega-foundation.js';
 
 function d1(sql) {
   return { prepare(statement) {
@@ -26,7 +26,7 @@ test('atomic D1 reservation applies global cap across two independent connection
     a.exec(`CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER NOT NULL);
       INSERT INTO creator_channels VALUES ('active-a',1), ('active-b',1), ('zozo_crew',0);
       UPDATE omega_control_state SET global_llm_daily_cap=1 WHERE id='global';`);
-    const params = { verifiedSpareQuota: true, spareQuotaRemaining: 20, callCategory: 'primary_llm', dayKey: '2026-12-10' };
+    const params = { workloadLane: 'operations', verifiedSpareQuota: true, spareQuotaRemaining: 20, callCategory: 'primary_llm', dayKey: '2026-12-10' };
     const res = await Promise.all([
       reserveOmegaBudget(db1, { ...params, idempotencyKey: 'left', channelId: 'active-a' }),
       reserveOmegaBudget(db2, { ...params, idempotencyKey: 'right', channelId: 'active-b' }),
@@ -83,7 +83,7 @@ test('configured Gemini 3.8 Flash High sends one exact, reserved provider reques
   } finally { sql.close(); }
 });
 
-test('Council collaboration reserves each independent call, isolates proposals, and records blocking dissent with receipts', async (t) => {
+test('Council collaboration defers rather than consuming the operational two-attempt reserve', async (t) => {
   const { proposeFromCouncilObservations } = await import('../functions/_omega-collective-brain.js');
   const { recordOmegaEvidence } = await import('../functions/_omega-foundation.js');
   const sql = new DatabaseSync(':memory:');
@@ -113,20 +113,10 @@ test('Council collaboration reserves each independent call, isolates proposals, 
       P2MEDIA_OMEGA_COLLAB_QUOTA_VALID_UNTIL: new Date(Date.now() + 60000).toISOString(),
     };
     const res = await proposeFromCouncilObservations(DB, env, { channelId: 'active', evidenceIds: [ev.id] });
-    assert.equal(res.status, 'NO_DECISION');
-    assert.equal(res.llm_calls, 4);
-    assert.ok(res.proposal_id);
-    assert.equal(prompts.length, 4);
-    assert.ok(prompts[0].includes('لا تتخيل رأي أي مشارك'));
-    assert.ok(prompts[1].includes('لا تتخيل رأي أي مشارك'));
-    assert.ok(!prompts[1].includes('اقتراح تجريبي مستقل رقم 1'));
-    assert.ok(prompts[2].includes('اقتراح تجريبي مستقل رقم 2'));
-    assert.ok(prompts.every((p) => !p.includes('NEVER_EXPORTED')));
-    const receipt = sql.prepare('SELECT units_reserved, units_actual, status FROM omega_resource_reservations').get();
-    assert.equal(receipt.units_reserved, 4);
-    assert.equal(receipt.units_actual, 4);
-    assert.equal(receipt.status, 'RECONCILED');
-    assert.equal(sql.prepare('SELECT approved_for_live FROM omega_collab_proposals').get().approved_for_live, 0);
+    assert.equal(res.status, 'OMEGA_OPTIONAL_YIELDED_TO_OPERATIONS');
+    assert.equal(prompts.length, 0);
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM omega_resource_reservations').get().n, 0);
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM omega_collab_proposals').get().n, 0);
   } finally { sql.close(); }
 });
 
@@ -221,5 +211,41 @@ test('only one measured challenger can atomically replace the same strategy acro
     assert.equal(a.prepare('SELECT status FROM omega_strategy_genomes WHERE id=?').get(champion.id).status, 'SUPERSEDED');
   } finally {
     a.close(); b.close(); rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test('optional research cannot starve operational work or bypass combined caps', async () => {
+  const path = mkdtempSync(join(tmpdir(), 'omega-lanes-'));
+  const a = new DatabaseSync(join(path, 'fixture.sqlite'));
+  const b = new DatabaseSync(join(path, 'fixture.sqlite'));
+  try {
+    const first = d1(a), second = d1(b);
+    await ensureOmegaTables(first);
+    a.exec(`CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER NOT NULL);
+      INSERT INTO creator_channels VALUES ('test_a',1), ('test_b',1), ('test_c',1), ('zozo_crew',0);`);
+    const params = { verifiedSpareQuota: true, spareQuotaRemaining: 30, dayKey: '2026-12-11' };
+    const take = (db, id, channelId, workloadLane, units) => reserveOmegaBudget(db, {
+      ...params, idempotencyKey: id, channelId, workloadLane, units,
+    });
+    assert.equal((await take(first,'historical-a','test_a','optional',2)).reserved,true);
+    const peers = await Promise.all([
+      take(first,'last-a','test_a','optional',1), take(second,'concurrent-a','test_a','optional',1),
+    ]);
+    assert.equal(peers.filter(x=>x.reserved).length,1);
+    const ops = await take(first,'ops-a','test_a','operations',2);
+    assert.equal(ops.reserved,true);
+    assert.equal((await reconcileOmegaBudget(first,{ reservationId: ops.reservation_id, actualUnits: 2 })).ok,true);
+    assert.equal((await releaseOmegaBudget(second,{ reservationId: ops.reservation_id })).reason,'OMEGA_RECONCILED_RESERVATION_IMMUTABLE');
+    assert.equal((await take(first,'over-a','test_a','operations',1)).reason,'OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED');
+    assert.equal((await take(second,'optional-b','test_b','optional',3)).reserved,true);
+    assert.equal((await take(first,'optional-c','test_c','optional',1)).reason,'OMEGA_OPTIONAL_YIELDED_TO_OPERATIONS');
+    assert.equal((await take(second,'ops-b','test_b','operations',2)).reserved,true);
+    assert.equal((await take(first,'over-global','test_c','operations',1)).reason,'OMEGA_GLOBAL_DAILY_CEILING_EXCEEDED');
+    assert.equal((await take(first,'bad-lane','test_c','invented',1)).reason,'OMEGA_INVALID_WORKLOAD_LANE');
+    assert.equal((await take(first,'ops-a','test_a','optional',2)).reason,'OMEGA_RESERVATION_IDEMPOTENCY_MISMATCH');
+    assert.equal((await take(first,'paused','zozo_crew','operations',1)).reason,'OMEGA_PAUSED_CHANNEL_BLOCKED');
+    assert.equal(a.prepare('SELECT SUM(units_reserved) AS n FROM omega_resource_reservations').get().n,10);
+  } finally {
+    a.close(); b.close(); rmSync(path, { force: true, recursive: true });
   }
 });

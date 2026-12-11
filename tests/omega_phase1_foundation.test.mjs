@@ -193,15 +193,16 @@ function createOmegaMockD1() {
           return { success: true };
         }
         if (q.startsWith("UPDATE omega_resource_reservations SET units_actual = 0, status = 'RELEASED'")) {
+          let changes = 0;
           if (q.includes('WHERE id = ?')) {
             const row = state.reservations.find((r) => r.id === a[1]);
-            if (row) { row.units_actual = 0; row.status = 'RELEASED'; row.updated_at = a[0]; }
+            if (row?.status === 'RESERVED') { changes++; row.units_actual = 0; row.status = 'RELEASED'; row.updated_at = a[0]; }
           } else {
             for (const row of state.reservations) {
-              if (row.status === 'RESERVED') { row.units_actual = 0; row.status = 'RELEASED'; row.updated_at = a[0]; }
+              if (row.status === 'RESERVED') { changes++; row.units_actual = 0; row.status = 'RELEASED'; row.updated_at = a[0]; }
             }
           }
-          return { success: true };
+          return { success: true, meta: { changes } };
         }
         if (q.startsWith('INSERT INTO omega_external_reconciliation')) {
           state.reconciliation.push({ id: a[0], idempotency_key: a[1], channel_id: a[2], lease_id: a[3], experiment_id: a[4], external_target: a[5], request_fingerprint: a[6], status: 'PENDING_OUTCOME', external_ref_id: null, reconciliation_note: '', correlation_id: a[7], created_at: a[8], updated_at: a[9] });
@@ -240,6 +241,11 @@ function createOmegaMockD1() {
         if (q.includes('FROM omega_resource_reservations WHERE idempotency_key = ?')) return state.reservations.find((r) => r.idempotency_key === a[0]) || null;
         if (q.includes('FROM omega_resource_reservations WHERE id = ?')) return state.reservations.find((r) => r.id === a[0]) || null;
         if (q.includes('FROM creator_channels WHERE id = ?')) return state.channels.find((c) => c.id === a[0]) || null;
+        if (q.includes('AS channel_used') && q.includes("call_category NOT LIKE 'operations:%'")) {
+          const rows = state.reservations.filter(r => r.day_key === a[1] && !r.call_category.startsWith('operations:') && ['RESERVED', 'RECONCILED'].includes(r.status));
+          const used = rows => rows.reduce((sum,r) => sum + Number(r.units_actual ?? r.units_reserved), 0);
+          return { channel_used: used(rows.filter(r => r.channel_id === a[0])), global_used: used(rows) };
+        }
         if (q.includes('FROM omega_resource_reservations WHERE day_key = ? AND channel_id = ?')) {
           const used = state.reservations
             .filter((r) => r.day_key === a[0] && r.channel_id === a[1] && ['RESERVED', 'RECONCILED'].includes(r.status))
@@ -344,6 +350,7 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
       idempotencyKey: `tam-call-${i}`,
       channelId: 'tamanina_space',
       callCategory: cat,
+      workloadLane: 'operations',
       units: 1,
       verifiedSpareQuota: true,
       spareQuotaRemaining: 50,
@@ -361,6 +368,7 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
     idempotencyKey: 'tam-call-0',
     channelId: 'tamanina_space',
     callCategory: 'primary_llm',
+    workloadLane: 'operations',
     units: 1,
     verifiedSpareQuota: true,
     spareQuotaRemaining: 50,
@@ -374,6 +382,7 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
       idempotencyKey: `ch2-call-${i}`,
       channelId: 'active_ch_2',
       callCategory: 'optimizer',
+      workloadLane: 'operations',
       units: 1,
       verifiedSpareQuota: true,
       spareQuotaRemaining: 50,
@@ -386,6 +395,7 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
     idempotencyKey: 'ch3-call-0',
     channelId: 'active_ch_3',
     callCategory: 'primary_llm',
+    workloadLane: 'operations',
     units: 1,
     verifiedSpareQuota: true,
     spareQuotaRemaining: 50,

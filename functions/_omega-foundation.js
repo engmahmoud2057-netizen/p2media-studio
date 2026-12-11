@@ -706,6 +706,7 @@ export async function reserveOmegaBudget(db, {
   idempotencyKey,
   channelId,
   callCategory = 'primary_llm',
+  workloadLane = 'optional',
   units = 1,
   gpuSeconds = 0,
   estimatedCostUsd = 0,
@@ -722,7 +723,12 @@ export async function reserveOmegaBudget(db, {
   await ensureOmegaTables(db);
   const key = String(idempotencyKey || '').trim();
   const ch = String(channelId || '').trim();
-  const cat = String(callCategory || '').trim().toLowerCase();
+  const category = String(callCategory || '').trim().toLowerCase();
+  const lane = String(workloadLane || '').trim().toLowerCase();
+  if (!['operations', 'optional'].includes(lane)) {
+    return { ok: false, reserved: false, reason: 'OMEGA_INVALID_WORKLOAD_LANE' };
+  }
+  const cat = `${lane}:${category}`;
   const reqUnits = Number(units);
   const quota = Number(spareQuotaRemaining);
   const prodReserve = Number(productionReserveCalls);
@@ -732,8 +738,8 @@ export async function reserveOmegaBudget(db, {
   if (!key || !ch || !Number.isSafeInteger(reqUnits) || reqUnits < 1) {
     return { ok: false, reserved: false, reason: 'OMEGA_INVALID_RESERVATION_ARGS' };
   }
-  if (!ALLOWED_CALL_CATEGORY_SET.has(cat)) {
-    return { ok: false, reserved: false, reason: `OMEGA_UNKNOWN_CALL_CATEGORY:${cat}` };
+  if (!ALLOWED_CALL_CATEGORY_SET.has(category)) {
+    return { ok: false, reserved: false, reason: `OMEGA_UNKNOWN_CALL_CATEGORY:${category}` };
   }
   if (Number(gpuSeconds || 0) > 0) {
     return { ok: false, reserved: false, reason: 'OMEGA_GPU_FORBIDDEN_FOR_RESEARCH' };
@@ -830,6 +836,32 @@ export async function reserveOmegaBudget(db, {
       };
     }
 
+    // All work still shares the existing hard/provider ceilings. Additionally,
+    // optional work cannot consume the two-attempt operational headroom.
+    // Count unclassified historic rows against optional until the UTC rollover.
+    const operationalChannelReserve = 2;
+    const operationalGlobalReserve = 4;
+    if (lane === 'optional') {
+      const usedOptional = await db.prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN channel_id = ? THEN COALESCE(units_actual, units_reserved) ELSE 0 END), 0) AS channel_used,
+           COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS global_used
+         FROM omega_resource_reservations
+         WHERE day_key = ? AND call_category NOT LIKE 'operations:%'
+           AND status IN ('RESERVED', 'RECONCILED')`
+      ).bind(ch, dayKey).first();
+      const optionalChannelUsed = Number(usedOptional?.channel_used);
+      const optionalGlobalUsed = Number(usedOptional?.global_used);
+      if (!Number.isSafeInteger(optionalChannelUsed) || optionalChannelUsed < 0
+          || !Number.isSafeInteger(optionalGlobalUsed) || optionalGlobalUsed < 0
+          || optionalChannelUsed + reqUnits > Math.max(0, chCap - operationalChannelReserve)
+          || optionalGlobalUsed + reqUnits > Math.max(0, glCap - operationalGlobalReserve)) {
+        return { ok: false, reserved: false, reason: 'OMEGA_OPTIONAL_YIELDED_TO_OPERATIONS',
+          channel_optional_cap: Math.max(0, chCap - operationalChannelReserve),
+          global_optional_cap: Math.max(0, glCap - operationalGlobalReserve) };
+      }
+    }
+
     const resId = uid('OMG-RES');
     const now = cairoNow().iso;
     const inserted = await db.prepare(
@@ -850,11 +882,25 @@ export async function reserveOmegaBudget(db, {
           AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
              FROM omega_resource_reservations r WHERE r.day_key = ?
               AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.global_llm_daily_cap), ?)
+          AND (? = 'operations' OR (
+            ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
+                   FROM omega_resource_reservations r
+                  WHERE r.day_key = ? AND r.channel_id = ? AND r.call_category NOT LIKE 'operations:%'
+                    AND r.status IN ('RESERVED', 'RECONCILED'))
+                 <= MAX(0, MIN(?, MAX(1, o.per_channel_llm_daily_cap)) - ?)
+            AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
+                       FROM omega_resource_reservations r
+                      WHERE r.day_key = ? AND r.call_category NOT LIKE 'operations:%'
+                        AND r.status IN ('RESERVED', 'RECONCILED'))
+                     <= MAX(0, MIN(?, MAX(1, o.global_llm_daily_cap)) - ?)
+          ))
        ON CONFLICT(idempotency_key) DO NOTHING`
     ).bind(
       resId, key, dayKey, ch, cat, reqUnits, corr, leaseId, now, now,
       ctrl.kill_epoch, ch, leaseId, leaseId, ch,
       reqUnits, dayKey, ch, chCap, reqUnits, dayKey, glCap, quota - prodReserve,
+      lane, reqUnits, dayKey, ch, chCap, operationalChannelReserve,
+      reqUnits, dayKey, glCap, operationalGlobalReserve,
     ).run();
     if (inserted?.success !== true || inserted?.meta?.changes !== 1) {
       return { ok: false, reserved: false, reason: 'OMEGA_ATOMIC_RESERVATION_NOT_ACQUIRED' };
@@ -866,7 +912,8 @@ export async function reserveOmegaBudget(db, {
       idempotent_replay: false,
       reservation_id: resId,
       channel_id: ch,
-      call_category: cat,
+      call_category: category,
+      workload_lane: lane,
       units_reserved: reqUnits,
       channel_used_after: channelUsed + reqUnits,
       channel_cap: chCap,
@@ -900,10 +947,14 @@ export async function releaseOmegaBudget(db, { reservationId } = {}) {
     const row = await db.prepare('SELECT * FROM omega_resource_reservations WHERE id = ?').bind(String(reservationId)).first();
     if (!row) return { ok: false, reason: 'RESERVATION_NOT_FOUND' };
     if (row.status === 'RELEASED') return { ok: true, idempotent_replay: true, reservation_id: row.id };
+    if (row.status !== 'RESERVED') return { ok: false, reason: 'OMEGA_RECONCILED_RESERVATION_IMMUTABLE', reservation_id: row.id };
     const now = cairoNow().iso;
-    await db.prepare(
-      "UPDATE omega_resource_reservations SET units_actual = 0, status = 'RELEASED', updated_at = ? WHERE id = ?"
+    const released = await db.prepare(
+      "UPDATE omega_resource_reservations SET units_actual = 0, status = 'RELEASED', updated_at = ? WHERE id = ? AND status = 'RESERVED'"
     ).bind(now, row.id).run();
+    if (released?.success !== true || Number(released.meta?.changes) !== 1) {
+      return { ok: false, reason: 'OMEGA_RESERVATION_RELEASE_NOT_APPLIED', reservation_id: row.id };
+    }
     return { ok: true, idempotent_replay: false, reservation_id: row.id, released_units: Number(row.units_reserved) };
   });
 }
@@ -925,7 +976,16 @@ export async function getOmegaBudgetSummary(db, { channelId = '', dayKey = utcDa
     `SELECT call_category, COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS used
      FROM omega_resource_reservations WHERE day_key = ? AND status IN ('RESERVED', 'RECONCILED') GROUP BY call_category`
   ).bind(dayKey).all().catch(() => ({ results: [] }))).results || [];
-  const byCategory = Object.fromEntries(byCatRows.map((r) => [r.call_category, Number(r.used || 0)]));
+  const byCategory = {};
+  const byLane = { operations: 0, optional: 0 };
+  for (const r of byCatRows) {
+    const key = String(r.call_category);
+    const i = key.indexOf(':');
+    const category = i === -1 ? key : key.slice(i + 1);
+    const used = Number(r.used || 0);
+    byCategory[category] = Number(byCategory[category] || 0) + used;
+    byLane[key.startsWith('operations:') ? 'operations' : 'optional'] += used;
+  }
   return {
     day_key: dayKey,
     global_used: Number(gl?.used || 0),
@@ -934,6 +994,7 @@ export async function getOmegaBudgetSummary(db, { channelId = '', dayKey = utcDa
     channel_used: ch ? Number(ch.used || 0) : null,
     per_channel_cap: ctrl.per_channel_llm_daily_cap,
     by_category: byCategory,
+    by_workload_lane: byLane,
     additional_spend_usd: 0,
     research_gpu_seconds: 0,
   };

@@ -352,17 +352,43 @@ function parseFounderCommand(text) {
   return FOUNDER_COMMANDS.has(name) ? name : null;
 }
 
-export function isDirectChannelStatusQuestion(text) {
-  const question = String(text).trim();
-  const normalized = question.normalize('NFKC').replace(/\p{M}/gu, '');
-  // The conditional particle is a word: matching it inside دلوقتي
-  // wrongly sends factual status requests to a model and spends quota.
-  const conditional = /(?<![\p{L}\p{N}_])(?:و?لو|و?[إا]ذا)(?![\p{L}\p{N}_])/u;
-  if (/[\n"«»:؛]/.test(question) || conditional.test(normalized)
-      || /(?:تخيل|افترض|نفترض|محاكاة|سيناريو|اقترح|ابتكر|simulate)/i.test(normalized)) return false;
-  const namedChannelState = /^(?:هل\s+)?قنا[ةه]\s+[^؟?]{1,35}\s+(?:شغال[ةه]|موقوف[ةه]|متوقف[ةه]|مفعل[ةه])(?:\s+(?:ال[آا]ن|دلوقتي|حاليا))?\s*[؟?]?$/u;
-  return question.length <= 100 && /(?:قنا[ةه]|قنوات|طابور|موقوف[ةه] مؤقت|شغالين\s*[عغ]لي)/i.test(question)
-    && (namedChannelState.test(normalized) || CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
+// Recognize only an entire, scoped read-only question. Unknown or compound
+// requests go to qualified reasoning; an incidental word never selects a tool.
+export function isDirectChannelStatusQuestion(text, { channelLabels = [] } = {}) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 130 || /[\n"«»:\u061B]/u.test(raw)) return false;
+  const normalize = (input) => String(input || '').normalize('NFKC')
+    .replace(/\p{M}/gu, '').replace(/[أإآ]/gu, 'ا').replace(/ى/gu, 'ي')
+    .replace(/ة/gu, 'ه').toLowerCase().replace(/\s+/gu, ' ').trim();
+  const escape = (text) => text.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&');
+  const labels = [...new Set(channelLabels.map(normalize).filter(Boolean))]
+    .sort((a, b) => b.length - a.length).map(escape);
+  const label = labels.length ? `(?:${labels.join('|')})` : '(?!)';
+  const subject = `(?:(?:ال)?قناه)(?:\\s+${label})?`;
+  const current = '(?:دلوقتي|الان|حاليا|النهارده|اليوم)';
+  const state = '(?:شغاله|شغالين|مفعله|موقوفه|متوقفه|واقفه|نشطه)(?:\\s+(?:[عغ]ليها|م[وؤ]قتا|موقتا))?';
+  const queue = `(?:حاله\\s+)?طابور\\s+الانتاج(?:\\s+(?:ل(?:قناه\\s+)?)?${label})?`;
+  let q = normalize(raw).replace(/[؟?]\s*(?=ولا\s)/u, ' ').replace(/\s*[؟?]\s*$/u, '');
+  if (/[؟?!\.؛]/u.test(q)) return false;
+  // Strip bounded conversational framing and only a verified roster selector.
+  // Follow-up + vocative works in either order, e.g. "طب يا سلمى".
+  for (let i = 0; i < 3; i += 1) {
+    const framed = q.replace(/^(?:طب|طيب)\s+/u, '');
+    if (framed !== q) { q = framed; continue; }
+    const m = q.match(/^(?:agt-\d{2}|(?:و)?يا\s+[\p{Script=Arabic}]+)(?=\s|[،,]|$)/u);
+    if (!m || !getExplicitlyAddressedEmployeeIds(m[0]).length) break;
+    q = q.slice(m[0].length).replace(/^[،,\s]+/u, '');
+  }
+  q = q
+    .replace(/^(?:ممكن\s+)?(?:(?:تاكد\s+لي|تقول\s+لي|قول\s+لي|قولي)\s+)/u, '')
+    .replace(/^(?:ايه|هل|هي)\s+/u, '')
+    .replace(/^بالنسبه\s+ل\s*/u, '');
+  const forms = [
+    `(?:ايه\\s+)?(?:حاله|وضع)\\s+${subject}`,
+    `${subject}(?:\\s+(?:انتوا|انتم))?\\s+${state}(?:\\s+ولا\\s+${state})?`,
+    queue,
+  ];
+  return forms.some(pattern => new RegExp(`^${pattern}(?:\\s+${current})?$`, 'u').test(q));
 }
 
 export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, endpointsFixture = null } = {}) {
@@ -405,6 +431,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       endpointsFixture,
       reserveBudget: {
         idempotencyKey: `telegram-dual:${corr}`,
+        workloadLane: 'operations',
         callCategory: 'primary_llm',
         // A configured number is not evidence of quota available at the provider.
         verifiedSpareQuota: env?.P2MEDIA_TEST_MOCK_QUOTA === 'true' && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production',
@@ -450,7 +477,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       return null;
     }
     const groqCommon = await reserveOmegaBudget(env.DB, {
-      idempotencyKey: `telegram-groq:${corr}`, channelId, correlationId: corr, callCategory,
+      idempotencyKey: `telegram-groq:${corr}`, workloadLane: 'operations', channelId, correlationId: corr, callCategory,
       verifiedSpareQuota: Date.parse(env?.P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL || '') > Date.now(),
       spareQuotaRemaining: Number(env?.P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS || 0),
     }).catch(() => null);
@@ -519,7 +546,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
   if (qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
     const reservation = await reserveOmegaBudget(env.DB, {
-      idempotencyKey: `telegram-gemini:${corr}`, channelId, correlationId: corr,
+      idempotencyKey: `telegram-gemini:${corr}`, workloadLane: 'operations', channelId, correlationId: corr,
       callCategory: preferGroq && primary.calls > 0 ? 'retry' : 'primary_llm',
       verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
     }).catch(() => null);
@@ -572,7 +599,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   // A qualified alternate must satisfy the same channel, pause, kill switch,
   // idempotency, daily caps and production reserve as the primary.
   const common = await reserveOmegaBudget(env.DB, {
-    idempotencyKey: `telegram-workers-ai:${corr}`, channelId, correlationId: corr, callCategory: 'retry',
+    idempotencyKey: `telegram-workers-ai:${corr}`, workloadLane: 'operations', channelId, correlationId: corr, callCategory: 'retry',
     verifiedSpareQuota: Date.parse(env.P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL || '') > Date.now(),
     spareQuotaRemaining: Number(env.P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS || 0),
   }).catch(() => null);
@@ -692,7 +719,9 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   // Direct deterministic factual tool for channel operational status (auto_pilot, queue, pause reason, mode)
   // and Phase 9 Founder Intelligence Proof prompts (zero wasted LLM quota, honest truthfulOmegaStatus!)
-  if (!command && isDirectChannelStatusQuestion(userText)) {
+  const scopedStatusLabels = [channelId, ch.name, ch.handle,
+    String(ch.name || '').replace(/^(?:مساح[ةه]|عائل[ةه]|قنا[ةه])\s+/u, '')];
+  if (!command && isDirectChannelStatusQuestion(userText, { channelLabels: scopedStatusLabels })) {
     const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, omegaStatus, cairo });
     executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
     executionState = op.ok ? 'VERIFIED' : 'FAILED';
@@ -701,7 +730,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const proofRes = await handleFounderIntelligenceProofPrompt(db, env, { channelId, userText }).catch(() => ({ matched: false }));
     if (proofRes?.matched) {
       executedAction = proofRes.audit_intent;
-      executionState = 'VERIFIED';
+      executionState = 'READ_ONLY';
       actionSummary = proofRes.reply_ar;
     }
   }

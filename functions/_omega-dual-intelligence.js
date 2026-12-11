@@ -1263,6 +1263,7 @@ export async function executeDualReasoning(db, env = {}, {
       idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
       channelId: cleanChannel,
       callCategory: reserveBudget.callCategory || 'primary_llm',
+      workloadLane: reserveBudget.workloadLane || 'optional',
       units: String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' ? 2 : 1,
       verifiedSpareQuota: reserveBudget.verifiedSpareQuota,
       spareQuotaRemaining: reserveBudget.spareQuotaRemaining,

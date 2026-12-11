@@ -151,7 +151,7 @@ test('Direct POST /api/telegram routes Founder intelligence proof prompts determ
       trustedOperator: true,
     });
     assert.equal(res.action_taken, 'proof:live_intelligence_status_proof');
-    assert.equal(res.execution_state, 'VERIFIED');
+    assert.equal(res.execution_state, 'READ_ONLY');
     assert.match(res.reply_ar, /DISABLED/);
   } finally {
     sql.close();
