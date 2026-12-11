@@ -1129,12 +1129,12 @@ export function executePublicAudienceSummary(db, env = {}, options = {}) {
 }
 
 // Numeric projection only: no topic titles, account identifiers, messages, or history.
-export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCount, publicYouTubeViews, updateId } = {}) {
+export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCount, publicYouTubeViews, updateId, hostedCairoDate = null } = {}) {
   if (!Number.isSafeInteger(updateId) || updateId < 0) {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   return executePublicNumericTask(db, env, { task: 'trends', channelId: 'tamanina_space',
-    idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews });
+    idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
 export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId } = {}) {
@@ -1273,7 +1273,7 @@ export async function callDeepSeekProvider(env, prompt, {
     && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
   const isHostedWorkday = activeProviderKey === 'sandbase'
     && publicOperationsToken === sharedPublicOperationsToken && Boolean(publicCairoDate)
-    && ['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact'].includes(capability);
+    && ['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact', 'public_egypt_trend_analysis'].includes(capability);
   const hostedInference = isPublicCouncil || isHostedWorkday;
   const body = activeProviderKey === 'sandbase'
     ? {

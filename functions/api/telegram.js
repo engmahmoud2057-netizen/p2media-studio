@@ -1,3 +1,4 @@
+import { queueHostedTrendAnalysis } from '../_omega-hosted-trend.js';
 import { containsCredentialPattern } from '../_omega-collective-brain.js';
 // AGT-10 (طارق) — Ultra-Human Egyptian Channel General Manager on Telegram & Web Chat.
 // Reads real D1 stats, remembers recent conversation context, executes Founder commands directly,
@@ -50,7 +51,7 @@ import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
-import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -1184,44 +1185,6 @@ async function buildOperationalPublicAudienceReport(env, updateId) {
   return formatPublicAudienceReport(result, counts);
 }
 
-async function buildOperationalPublicTrendAnalysis(env, updateId) {
-  const heading = 'مروان (AGT-02) | تحليل رادار مصر العام';
-  const [scope, control] = await Promise.all([
-    env.DB.prepare("SELECT auto_pilot_enabled FROM creator_channels WHERE id = 'tamanina_space'").first(),
-    env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first(),
-  ]);
-  if (scope?.auto_pilot_enabled !== 1 || control?.kill_switch_active !== 0) {
-    return heading + '\nلم يبدأ التحليل لأن القناة أو ضوابط الحماية غير متاحة.';
-  }
-  const radar = await fetchLiveArabicTrends(env);
-  const ranked = radar.youtube_trending_eg.filter(item => Number.isSafeInteger(item.verified_public_view_count));
-  const publicYouTubeViews = ranked.map(item => item.verified_public_view_count);
-  if (publicYouTubeViews.length < 2) return heading + '\nتعذّر التحقق من عينة يوتيوب عامة كافية للتحليل.';
-  const result = await executePublicTrendAnalysis(env.DB, env, {
-    updateId, publicGoogleResultCount: radar.google_trends_count, publicYouTubeViews,
-  });
-  const receipt = result?.provider_response;
-  const ref = typeof receipt?.response_id === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(receipt.response_id)
-    ? receipt.response_id : null;
-  if (!result?.ok || !ref || receipt.usage?.cost_usd !== 0) {
-    return heading + '\nلم يثبت وصول تحليل من نموذج مؤهّل بتكلفة صفر. لم نكرر الطلب.';
-  }
-  const doc = extractJsonSafe(result.text);
-  const clean = s => typeof s === 'string' && s.trim() && s.length <= 300
-    && !/[\x00-\x1f]|https?:/i.test(s) && !containsCredentialPattern(s);
-  if (!Number.isSafeInteger(doc?.entry) || doc.entry < 1 || doc.entry > publicYouTubeViews.length
-      || !['analysis_ar','limitation_ar','next_check_ar'].every(key => clean(doc[key]))) {
-    return heading + '\nوصل رد من النموذج لكن بنيته غير صالحة للتحليل. لم نعتبره نتيجة.';
-  }
-  return [heading, `العينة: ${publicYouTubeViews.length} فيديو عام و${radar.google_trends_count} نتيجة بحث عامة.`,
-    `الفيديو المقترح للبحث: رقم ${doc.entry} في العينة (${publicYouTubeViews[doc.entry - 1]} مشاهدة عامة).`,
-    `عنوانه في المصدر: ${ranked[doc.entry - 1].title.replace(/[\x00-\x1f]/g, ' ')}`,
-    `التحليل: ${doc.analysis_ar.trim()}`, `الحدود: ${doc.limitation_ar.trim()}`, `التحقق التالي: ${doc.next_check_ar.trim()}`,
-    `النموذج: ${receipt.model} | التكلفة: $0.00 | الإيصال: ${ref}`,
-    'مقترح تحليلي فقط، لم يطلق مهام أو نشرًا. لم تُرسل العناوين أو ذاكرة القناة إلى النموذج.',
-  ].join('\n');
-}
-
 // Hand the new Council attempt to the existing cloud workflow. The caller
 // may only supply an exact opaque prior receipt; the workflow verifies it
 // before any model call. No synchronous fallback on an uncertain dispatch.
@@ -1391,13 +1354,19 @@ export async function onRequestPost({ request, env }) {
           : `تشغيل المجلس الجديد لم يتأكد (${code}). لم نكرر الإرسال.`);
         return jsonResponse(200, { ok: accepted, status: code, telegram_delivery: delivery });
       }
+      if (publicTrendAnalysis) {
+        const result = await queueHostedTrendAnalysis(env, body.update_id);
+        const delivery = await sendPrivateFounderAcceptanceReport(env, result.ok
+          ? 'طلب رادار الترندات اتسجّل للتنفيذ السحابي. النتيجة هتظهر بعد اكتمال التحليل.'
+          : `إطلاق تحليل الترندات لم يتأكد (${result.status}). لم نكرر الطلب.`);
+        return jsonResponse(delivery.ok ? (result.ok ? 202 : 409) : 502, { ...result, telegram_delivery: delivery });
+      }
       const report = await (deepseekProbe
         ? runSandbaseSyntheticProbe(env.DB, env).then(formatSandbaseSyntheticProbe)
         : quotaDiagnostic
           ? buildSandbaseQuotaDiagnostic(env)
           : publicAudienceReport
             ? buildOperationalPublicAudienceReport(env, body.update_id)
-            : publicTrendAnalysis ? buildOperationalPublicTrendAnalysis(env, body.update_id)
             : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);

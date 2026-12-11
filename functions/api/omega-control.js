@@ -8,6 +8,7 @@
  *   releases reserved experimental budget, reconciles pending external requests, and preserves production 100%.
  */
 
+import { executeHostedTrendStage } from '../_omega-hosted-trend.js';
 import { cairoNow, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import {
   assertOmegaContractInvariants,
@@ -92,6 +93,7 @@ export async function onRequest({ request, env }) {
     }
     if (view === 'employee_profiles') {
       const prof = await buildEmployeeIntelligenceProfiles(env.DB, {
+        env,
         channelId: channelId || 'tamanina_space',
       });
       return jsonResponse(200, prof);
@@ -186,6 +188,14 @@ export async function onRequest({ request, env }) {
   if (['accept_founder_council_qa_risk','revoke_founder_council_qa_risk','run_founder_council_qa_challenge'].includes(action)) {
     const result = await runFounderCouncilQaPolicy(env.DB, env, request, { ...body, action }, createCorrelationId('OMG-FOUNDER-PLAN'));
     return jsonResponse(result.ok ? 200 : result.code === 'EXACT_FOUNDER_AUTH_REQUIRED' ? 403 : 409, result);
+  }
+
+  if (action === 'run_hosted_trend_stage') {
+    if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)) {
+      return jsonResponse(403,{ok:false,status:'TREND_EXACT_WORKFLOW_BRIDGE_REQUIRED'});
+    }
+    const result = await executeHostedTrendStage(env,{updateId:body.update_id,sha:body.commit_sha,stage:body.stage});
+    return jsonResponse(result.ok?200:409,result);
   }
 
   if (action === 'run_public_workday_cloud_stage') {

@@ -31,7 +31,7 @@ import {
 } from './_omega-foundation.js';
 import { resolveCairoDstSafeSchedule } from './_omega-chaos-resilience.js';
 import { enforceLongTermLearningHygiene } from './_omega-bounded-recursive.js';
-import { INDEPENDENT_EVIDENCE_CLASS } from './_omega-independent-evidence.js';
+import { INDEPENDENT_EVIDENCE_CLASS, verifyIndependentExecution } from './_omega-independent-evidence.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
@@ -488,11 +488,33 @@ export async function detectLongitudinalRegressions(db, {
   };
 }
 
-function hasVerifiedLearningChain(row) {
-  if (row?.learning_status !== 'SUCCESSFUL' || Number(row.counted_as_intelligence_improvement) !== 1) return false;
-  let evalRecord;
-  try { evalRecord = JSON.parse(row.independent_eval_result_json || 'null'); } catch { return false; }
-  return evalRecord?.provenance_class === INDEPENDENT_EVIDENCE_CLASS && Boolean(evalRecord?.evidence_id);
+// Historical status and embedded summary are not evaluator evidence. Re-read
+// the authoritative scoped receipt and derive before/after from the signed cases.
+async function readVerifiedLearningChains(db, env, channelId, rows) {
+  if (!env?.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || !env?.CF_PAGES_COMMIT_SHA) return [];
+  const seen = new Set(), verified = [];
+  for (const row of rows) {
+    if (row?.learning_status !== 'SUCCESSFUL' || Number(row.counted_as_intelligence_improvement) !== 1) continue;
+    let summary, provenance;
+    try { summary = JSON.parse(row.independent_eval_result_json); } catch { continue; }
+    if (summary?.provenance_class !== INDEPENDENT_EVIDENCE_CLASS || !summary.evidence_id || seen.has(summary.evidence_id)) continue;
+    const evidence = await db.prepare(`SELECT provenance_json FROM omega_evidence_ledger
+      WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_heldout_eval'`)
+      .bind(summary.evidence_id, channelId).first().catch(() => null);
+    try { provenance = JSON.parse(evidence?.provenance_json); } catch { continue; }
+    const signed = await verifyIndependentExecution(env, provenance, {
+      purpose:'learning_transfer', environment:'PRODUCTION', channel_id:channelId, subject_agent_id:row.employee_id,
+      application_task_id:row.new_application_task_id, retrieval_trace_id:row.later_retrieval_trace_id,
+      validated_knowledge_id:row.validated_knowledge_id, previous_experience_id:row.previous_experience_id,
+    });
+    if (!signed || signed.delta_pp <= 0) continue;
+    seen.add(summary.evidence_id);
+    verified.push({ ...row, independent_eval_result_json:JSON.stringify({
+      evidence_id: summary.evidence_id, evaluator_agent_id: signed.doc.evaluator_agent_id,
+      metric_before: signed.before, metric_after: signed.after,
+    }) });
+  }
+  return verified;
 }
 
 /**
@@ -588,9 +610,9 @@ export async function runDailyAutomatedAudit(db, env, {
   const participatedMods = Array.from(new Set(verifiedTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
   const retrievedKnowledgeCount = verifiedTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
   const verifiedLearnChains = (await db.prepare(
-    `SELECT id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
+    `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const verifiedSuccessLearnCount = verifiedLearnChains.filter((l) => hasVerifiedLearningChain(l)).length;
+  const verifiedSuccessLearnCount = (await readVerifiedLearningChains(db, env, channelId, verifiedLearnChains)).length;
 
   // Build concise verified Daily Telegram Report (23:45 Africa/Cairo — Sections 7 & 9)
   const scheduleInfo = resolveCairoDstSafeSchedule(new Date());
@@ -599,7 +621,7 @@ export async function runDailyAutomatedAudit(db, env, {
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
     `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `${liveOperatedCount} سجل برد نموذج له إيصال؛ ليس إثبات تنفيذ مهمة` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة بحسب وسوم السجل (غير مقاسة): ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء حسب السجل (غير مثبتة بمقارنة): ${changedByIntelCount}`,
-    `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة معلّمة بالنجاح (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
+    `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة لها إيصال مقيّم مستقل أعيد التحقق منه (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
     `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,
     `• التتبع: ${traceability.verified_active_count}/${traceability.total_capabilities} قدرة مفعّلة وموثقة${traceability.anomalies_count ? ` | ملاحظات: ${traceability.anomalies.map((a) => `${a.capability}:${a.status}`).join('، ')}` : ''}`,
     `• التراجعات: ${regResult.regressions_detected}${regResult.quarantined_strategy_id ? ` (تم عزل الاستراتيجية ${regResult.quarantined_strategy_id} وحفظ البطل)` : ''} | توافق الإنتاج: ${checkResults.existing_production_workflows}`,
@@ -839,7 +861,7 @@ export async function recordEvolutionRollup(db, {
  * 7. Evidence-Backed Employee Intelligence Profiles for all 15 existing employees (AGT-01..AGT-15).
  *    Strictly ZERO fictional employee IQ scores!
  */
-export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space' } = {}) {
+export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space', env = {} } = {}) {
   const skills = await listVerifiedFractalSkills(db, { channelId });
   const traces = (await db.prepare(
     `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json, actual_model_and_provider_json
@@ -847,9 +869,10 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const transfers = []; // Legacy status alone is not a verified SYNAPSE transfer.
   const learningChains = (await db.prepare(
-    `SELECT employee_id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
+    `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
+  const verifiedLearnings = await readVerifiedLearningChains(db, env, channelId, learningChains);
   const profiles = CREATOR_AGENTS_10.map((agent) => {
     const mySkills = skills.filter((s) => s.owner_agent_id === agent.id && s.status === 'VALIDATED');
     const myTraces = traces.filter((t) => t.employee_id === agent.id);
@@ -858,8 +881,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
       try { return acc + JSON.parse(t.retrieved_knowledge_ids_json || '[]').length; } catch { return acc; }
     }, 0);
     const myTransfers = transfers.filter((x) => (x.source_agent_id === agent.id || x.target_agent_id === agent.id) && x.status === 'VALIDATED_TRANSFER');
-    const myLearnings = learningChains.filter((l) => l.employee_id === agent.id);
-    const independentEvals = myLearnings.filter((l) => hasVerifiedLearningChain(l)).length;
+    const independentEvals = verifiedLearnings.filter((l) => l.employee_id === agent.id).length;
     const repeatedErrors = myLiveTraces.filter((t) => String(t.observed_outcome || '').includes('FAIL') || String(t.observed_outcome || '').includes('ERROR')).length;
     const usefulContribs = myLiveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
     const totalCalls = myLiveTraces.reduce((acc, t) => {
@@ -914,7 +936,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
        FROM omega_video_intelligence_lineage WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 6`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const learnChains = (await db.prepare(
-    `SELECT id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
+    `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
   const compCount = (await listVerifiedFractalSkills(db, { channelId }))
     .filter((skill) => skill.node_kind === 'COMPOSED_SKILL').length;
@@ -925,7 +947,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   const regCount = Number((await db.prepare(
     `SELECT COUNT(*) AS c FROM omega_regression_alerts WHERE channel_id = ?`
   ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
-  const profilesRes = await buildEmployeeIntelligenceProfiles(db, { channelId });
+  const profilesRes = await buildEmployeeIntelligenceProfiles(db, { channelId, env });
 
   const liveTracesCount = traces.filter(hasVerifiedLiveTrace).length;
   const liveCoveragePct = traces.length > 0 ? Math.round((liveTracesCount / traces.length) * 10000) / 100 : null;
@@ -959,7 +981,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     knowledge_acquisition_count: knwCount,
     successful_knowledge_transfers_count: transCount,
     validated_skill_compositions_count: compCount,
-    verified_learning_improvements_count: learnChains.filter((l) => hasVerifiedLearningChain(l)).length,
+    verified_learning_improvements_count: (await readVerifiedLearningChains(db, env, channelId, learnChains)).length,
     pending_learning_chains_count: learnChains.filter((l) => l.learning_status === 'PENDING').length,
     learning_efficiency: latestRollup ? (() => { try { return JSON.parse(latestRollup.metrics_json || '{}').learning_efficiency ?? null; } catch { return null; } })() : null,
     resource_consumption: {
@@ -1036,12 +1058,13 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     }
   } else if (isLearnedAndApplied) {
     intent = 'learned_and_applied_proof';
-    const chain = await db.prepare(
-      `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? AND learning_status = 'SUCCESSFUL' AND counted_as_intelligence_improvement = 1 ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null);
-    reply = hasVerifiedLearningChain(chain)
+    const recent = (await db.prepare(
+      `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? AND learning_status = 'SUCCESSFUL' AND counted_as_intelligence_improvement = 1 ORDER BY created_at DESC LIMIT 20`
+    ).bind(channelId).all().catch(() => null))?.results || [];
+    const [chain] = await readVerifiedLearningChains(db, env, channelId, recent);
+    reply = chain
       ? `سلسلة تعلّم وتطبيق مُثبتة (${chain.id}): الخبرة السابقة (${chain.previous_experience_id}) ← دليل (${chain.supporting_evidence_id}) ← معرفة معتمدة (${chain.validated_knowledge_id}) ← استرجاع (${chain.later_retrieval_trace_id}) ← تطبيق على مهمة جديدة (${chain.new_application_task_id}) ← نتيجة مستقلة: ${chain.independent_eval_result_json}.`
-      : `بصراحة يا محمود: لا توجد سلسلة تعلّم مكتملة النتيجة المستقلة (SUCCESSFUL) على «${channelId}» حتى الآن — أي نتيجة معلقة (PENDING) أو مجرد زيادة ذاكرة لا تُحتسب تحسّناً.`;
+      : `بصراحة يا محمود: لم يثبت مقيّم مستقل في الإصدار الحالي وجود سلسلة تعلّم مكتملة على «${channelId}» حتى الآن — أي نتيجة معلقة (PENDING) أو مجرد زيادة ذاكرة لا تُحتسب تحسّناً.`;
   } else if (isSynapseFractalContributed) {
     intent = 'synapse_fractal_contribution_proof';
     reply = `مفيش مساهمة من SYNAPSE أو FRACTAL معتمدة بتقييم مستقل في قناة «${channelId}» حتى الآن. وجود اسم الوحدة في سجل التنفيذ مش دليل إن الوحدة غيّرت القرار.`;

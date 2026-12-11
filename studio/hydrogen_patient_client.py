@@ -231,11 +231,42 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
     return 0 if recorded else 2
 
 
+def _run_hosted_trend(base: str, bridge: str, update_id: str, sha: str) -> int:
+    if (base != "https://p2media-studio.pages.dev" or not bridge
+            or not re.fullmatch(r"[0-9]{1,16}", update_id) or int(update_id) > 9007199254740991
+            or not re.fullmatch(r"[0-9a-f]{40}", sha) or sha != os.environ.get("GITHUB_SHA")):
+        print("[TREND] Exact deployed context not verified.")
+        return 1
+    opener = urllib.request.build_opener(_NoTelegramRedirect())
+    for stage, expected in (("reason", "TREND_RESULT_SAVED"), ("deliver", "TREND_DELIVERED")):
+        request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
+            "Content-Type":"application/json", "Authorization":"Bearer " + bridge, "User-Agent": UA,
+        }, data=json.dumps({"action":"run_hosted_trend_stage", "update_id":int(update_id),
+                            "commit_sha":sha,"stage":stage}).encode())
+        try:
+            with opener.open(request, timeout=None) as response:
+                outcome = json.loads(response.read())
+        except Exception:
+            print(f"[TREND] {stage}: unverified. No retry.")
+            return 1
+        if outcome.get("ok") is not True or outcome.get("status") != expected:
+            print(f"[TREND] {stage}: unverified. No retry.")
+            return 1
+    if outcome.get("analysis_verified") is not True:
+        print("[TREND] Private status delivered; no verified analysis.")
+        return 2
+    print("[TREND] Verified analysis saved and private Telegram delivery verified.")
+    return 0
+
+
 def main() -> int:
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     workday_id = os.environ.get("PUBLIC_WORKDAY_ID", "").strip()
     workday_sha = os.environ.get("PUBLIC_WORKDAY_SHA", "").strip()
+    trend_update_id = os.environ.get("PUBLIC_TREND_UPDATE_ID", "").strip()
+    if trend_update_id:
+        return _run_hosted_trend(base, bridge, trend_update_id, workday_sha)
     if workday_id or workday_sha:
         return _run_public_workday(base, bridge, workday_id, workday_sha)
 

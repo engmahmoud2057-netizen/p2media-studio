@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { cairoNow, ensureCreatorTables, getCanonicalEmployee } from '../functions/_creator-core.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { executeHostedTrendStage } from '../functions/_omega-hosted-trend.js';
 import { onRequestPost } from '../functions/api/telegram.js';
 
 async function fixture(t, paused = false, additions = {}) {
@@ -37,7 +38,7 @@ async function fixture(t, paused = false, additions = {}) {
         from: { id: 12345 }, chat: { id: 12345, type: 'private' }, ...changes } }),
     }), env,
   });
-  return { send, sql, channel };
+  return { send, sql, channel, env };
 }
 
 test('exact authenticated /trends replies and records canonical AGT-02, overriding previous AGT-10', async t => {
@@ -87,10 +88,16 @@ test('production trend analysis invokes a free model with numeric public evidenc
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429', P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
     SANDBASE_API_KEY: 'fixture-provider', YOUTUBE_CLIENT_ID:'fixture-client', YOUTUBE_CLIENT_SECRET:'fixture-secret',
     YOUTUBE_REFRESH_TOKEN: 'fixture-refresh',
+    GITHUB_DISPATCH_TOKEN:'fixture-dispatch', CF_PAGES_COMMIT_SHA:'a'.repeat(40),
   });
-  let inferences=0, deliveries=0;
+  let inferences=0, deliveries=0, dispatches=0;
   t.mock.method(globalThis, 'fetch', async (raw, init={}) => {
     const u = new URL(raw);
+    if (u.hostname === 'api.github.com') {
+      dispatches++;
+      assert.deepEqual(JSON.parse(init.body),{ref:'main',inputs:{public_trend_update_id:'12',public_workday_sha:'a'.repeat(40)}});
+      return new Response(null,{status:204});
+    }
     if (u.hostname === 'trends.google.com') return new Response('<rss><item><title>UNTRUSTED_SEARCH_TITLE</title></item></rss>');
     if (u.hostname === 'oauth2.googleapis.com') {
       assert.equal(init.redirect,'manual');
@@ -118,6 +125,7 @@ test('production trend analysis invokes a free model with numeric public evidenc
     }
     if (u.hostname === 'api.telegram.org') {
       const msg=JSON.parse(init.body);deliveries++;
+      if (msg.text.includes('اتسجّل للتنفيذ السحابي')) return Response.json({ok:true,result:{message_id:100,chat:{id:12345,type:'private'}}});
       assert.match(msg.text,/^مروان \(AGT-02\)/);assert.doesNotMatch(msg.text,/AGT-10/);
       assert.match(msg.text,/UNTRUSTED_VIDEO_TITLE/);assert.match(msg.text,/trend-fixture-receipt/);
       assert.match(msg.text,/الأول عنده مشاهدات/);
@@ -126,9 +134,22 @@ test('production trend analysis invokes a free model with numeric public evidenc
     assert.fail('unknown fixture route '+u.hostname);
   });
   const response = await f.send();
-  assert.equal((await response.json()).status,'SENT_VERIFIED');
+  assert.equal(response.status,202);
+  assert.equal((await response.json()).status,'TREND_HOSTED_DISPATCH_ACCEPTED');
   assert.equal((await (await f.send()).json()).code,'DUPLICATE_TELEGRAM_UPDATE_IGNORED');
-  assert.deepEqual([inferences,deliveries],[1,1]);
+  assert.deepEqual([dispatches,inferences,deliveries],[1,0,1]);
+  const run=(stage,sha='a'.repeat(40))=>executeHostedTrendStage(f.env,{updateId:12,sha,stage});
+  assert.equal((await run('reason','b'.repeat(40))).status,'TREND_EXACT_RELEASE_REQUIRED');
+  assert.equal((await run('deliver')).status,'TREND_STAGE_NOT_ELIGIBLE');
+  const reasons=await Promise.all([run('reason'),run('reason')]);
+  assert.equal(reasons.filter(x=>x.status==='TREND_RESULT_SAVED').length,1,JSON.stringify(reasons));
+  assert.deepEqual([dispatches,inferences,deliveries],[1,1,1]);
+  const saved=f.sql.prepare("SELECT status,response_json FROM omega_idempotency_keys WHERE idempotency_key='trend-delivery:12'").get();
+  assert.equal(saved.status,'RESULT_SAVED');
+  assert.match(saved.response_json,/trend-fixture-receipt/);
+  const sends=await Promise.all([run('deliver'),run('deliver')]);
+  assert.equal(sends.filter(x=>x.status==='TREND_DELIVERED').length,1,JSON.stringify(sends));
+  assert.deepEqual([dispatches,inferences,deliveries],[1,1,2]);
   const x=f.sql.prepare("SELECT employee_id FROM omega_execution_traces WHERE employee_id='AGT-02'").get();
   assert.equal(x?.employee_id,'AGT-02');
 });

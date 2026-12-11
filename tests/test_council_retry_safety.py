@@ -31,6 +31,25 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 self.assertTrue(all(call.kwargs == {"timeout": None} for call in transport.call_args_list))
                 self.assertEqual(notify.call_count, sent)
 
+    def test_hosted_trend_persists_before_sending_and_distinguishes_status_from_real_analysis(self):
+        sha="f"*40
+        for analysis,expected in [(True,0),(False,2)]:
+            with self.subTest(verified=analysis), patch.dict(client.os.environ,{"GITHUB_SHA":sha},clear=True), \
+                    patch.object(client.urllib.request,"build_opener") as opener:
+                transport=opener.return_value.open
+                transport.return_value.__enter__.return_value.read.side_effect=[
+                    b'{"ok":true,"status":"TREND_RESULT_SAVED"}',
+                    json.dumps({"ok":True,"status":"TREND_DELIVERED","analysis_verified":analysis}).encode()]
+                self.assertEqual(client._run_hosted_trend("https://p2media-studio.pages.dev","fixture","42",sha),expected)
+                self.assertEqual([json.loads(c.args[0].data)["stage"] for c in transport.call_args_list],["reason","deliver"])
+                self.assertTrue(all(c.kwargs=={"timeout":None} for c in transport.call_args_list))
+        with patch.dict(client.os.environ,{"GITHUB_SHA":sha},clear=True), \
+                patch.object(client.urllib.request,"build_opener") as opener:
+            transport=opener.return_value.open
+            transport.side_effect=TimeoutError
+            self.assertEqual(client._run_hosted_trend("https://p2media-studio.pages.dev","fixture","42",sha),1)
+            transport.assert_called_once()
+
     def test_ambiguous_response_does_not_retry_or_fallback(self):
         with patch.object(client, "_post_json", return_value=(599, {"retryable": True})) as post:
             status, data, used = client.call_patient_hydrogen(

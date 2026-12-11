@@ -30,6 +30,10 @@ on:
         description: 'Exact deployed workday release SHA'
         required: false
         type: string
+      public_trend_update_id:
+        description: 'Authenticated private Telegram trend job identifier'
+        required: false
+        type: string
       continuation_round:
         description: 'رقم جولة متابعة Hydrogen التلقائية (0 للبداية)'
         required: false
@@ -61,6 +65,7 @@ jobs:
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
           COUNCIL_STRICT_HYDROGEN: ${{ inputs.strict_hydrogen && 'true' || 'false' }}
           PUBLIC_WORKDAY_ID: ${{ inputs.public_workday_id }}
+          PUBLIC_TREND_UPDATE_ID: ${{ inputs.public_trend_update_id }}
           PUBLIC_WORKDAY_SHA: ${{ inputs.public_workday_sha }}
           COUNCIL_RECOVERY_RECEIPT_ID: ${{ inputs.recovery_receipt_id }}
           HYDROGEN_MAX_WAIT_MINUTES: '4'
