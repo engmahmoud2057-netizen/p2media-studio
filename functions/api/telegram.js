@@ -54,6 +54,7 @@ import {
   configuredPrivateFounderChat,
   sendPrivateFounderAcceptanceReport,
 } from '../_omega-telegram-acceptance-report.js';
+import { buildSandbaseQuotaDiagnostic, QUOTA_DIAGNOSTIC_COMMAND } from '../_omega-sandbase-quota-diagnostic.js';
 import {
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
@@ -1060,7 +1061,8 @@ export async function onRequestPost({ request, env }) {
       return jsonResponse(503, { detail: 'Founder Telegram authentication is not configured' });
     }
     const forwardedMetadata = body.message?.forward_origin || body.message?.forward_from || body.message?.is_automatic_forward || null;
-    if (ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    const quotaDiagnostic = QUOTA_DIAGNOSTIC_COMMAND.test(text);
+    if (quotaDiagnostic || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1081,7 +1083,9 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
-      const report = await buildTelegramAcceptanceReport(env.DB, env).catch(() => null);
+      const report = await (quotaDiagnostic
+        ? buildSandbaseQuotaDiagnostic(env)
+        : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);
       if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? delivery.error_kind ?? null);

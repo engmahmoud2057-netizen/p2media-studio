@@ -970,3 +970,48 @@ test('Telegram dual ingress pins the free credential, ignores channel and unconf
     DB.sql.close();
   }
 });
+
+test('Production SandBase withholds an answer unless the exact provider request settles at zero', async () => {
+  const env = { P2MEDIA_RUNTIME_ENV: 'production', SANDBASE_API_KEY: 'test-key', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
+    P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString() };
+  for (const fixture of [
+    { cost: '0.000000', okay: true }, { cost: '0.000001', okay: false, code: 'DEEPSEEK_PAID_ROUTE_BLOCKED' },
+    { cost: '', okay: false, code: 'SANDBASE_COST_RECEIPT_UNVERIFIED' },
+    { cost: '0', different: true, okay: false, code: 'SANDBASE_COST_RECEIPT_UNVERIFIED' },
+  ]) {
+    const DB = createMemoryD1();
+    try {
+      await seedBaseTables(DB);
+      let calls = 0, receipts = 0;
+      const fetchImpl = async (url, opts) => {
+        const parsed = new URL(url);
+        assert.equal(parsed.hostname, 'api.sandbase.ai');
+        if (parsed.pathname.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
+        if (parsed.pathname.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+        if (parsed.pathname.endsWith('/v1/chat/completions')) {
+          calls++;
+          return Response.json({ id: 'settled-id', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'fixture answer' } }] });
+        }
+        assert.equal(parsed.pathname, '/v1/account/history');
+        assert.equal(parsed.searchParams.get('request_id'), 'settled-id');
+        assert.equal(opts.method, 'GET');
+        assert.equal(opts.redirect, 'manual');
+        receipts++;
+        return Response.json({ items: [{ id: fixture.different ? 'other' : 'settled-id', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, status: 'completed', user_cost: fixture.cost }] });
+      };
+      const r = await callDeepSeekProvider(env, 'synthetic task', { fetchImpl, db: DB });
+      assert.equal(r.ok, fixture.okay, JSON.stringify(r));
+      assert.equal(calls, 1);
+      assert.equal(receipts, 1);
+      if (fixture.okay) {
+        assert.equal(r.provider_response.usage.cost_usd, 0);
+        assert.equal(r.provider_response.usage.cost_evidence_source, 'SANDBASE_SETTLED_ACCOUNT_HISTORY');
+      } else {
+        assert.equal(r.error_code, fixture.code);
+        assert.equal(r.reconcile_before_retry, true);
+        assert.equal(r.text, undefined);
+      }
+    } finally { DB.sql.close(); }
+  }
+});

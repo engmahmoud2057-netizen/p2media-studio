@@ -702,6 +702,49 @@ export async function assertOmegaLeaseActive(db, leaseId, expectedEpoch = null, 
  * - Zero optional research when spare quota cannot be verified.
  * - Zero GPU consumption for intelligence research; zero paid billing; zero circumvention.
  */
+// Internal only: trust must come from server configuration, not an HTTP body.
+// Sign exact UTF-8 JSON bytes using ES256. The issuer attests current free-only
+// remaining calls in a provider/account UTC-day pool, not catalog availability.
+async function verifyProviderBudgetSnapshot(snapshot, trust, dayKey) {
+  // An account shared with uncontrolled clients does not support atomic
+  // headroom protection in this D1. Do not opt an existing shared key in.
+  if (!snapshot || trust?.exclusivePool !== true || !trust?.publicKeyJwk || typeof snapshot.payload !== 'string'
+      || typeof snapshot.signature !== 'string' || snapshot.payload.length > 4096
+      || !/^[A-Za-z0-9_-]{86}$/.test(snapshot.signature)) return null;
+  try {
+    const claims = JSON.parse(snapshot.payload);
+    const issued = Date.parse(claims.issued_at);
+    const expires = Date.parse(claims.expires_at);
+    const now = Date.now();
+    if (claims.version !== 1 || !trust.issuer || claims.issuer !== trust.issuer
+        || !trust.provider || claims.provider !== trust.provider
+        || !trust.accountScope || claims.account_scope !== trust.accountScope
+        || !trust.model || claims.model !== trust.model
+        || claims.utc_day !== dayKey || dayKey !== utcDayKey()
+        || claims.free_only !== true || claims.exclusive_pool !== true
+        || !Number.isSafeInteger(claims.remaining_calls) || claims.remaining_calls < 0
+        || !Number.isSafeInteger(trust.operationsReserveCalls) || trust.operationsReserveCalls < 1
+        || !Number.isFinite(issued) || !Number.isFinite(expires) || issued > now || expires <= now
+        || expires - issued > 5 * 60 * 1000
+        || expires > Date.parse(dayKey + 'T00:00:00Z') + 86400000) return null;
+    const key = await crypto.subtle.importKey('jwk', trust.publicKeyJwk,
+      { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const signature = Uint8Array.from(atob(snapshot.signature.replace(/-/g, '+').replace(/_/g, '/') + '=='), c => c.charCodeAt(0));
+    const encode = value => new TextEncoder().encode(value);
+    if (!await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, signature, encode(snapshot.payload))) return null;
+    const scopeHash = async value => [...new Uint8Array(await crypto.subtle.digest('SHA-256', encode(JSON.stringify(value))))]
+      .map(x => x.toString(16).padStart(2, '0')).join('');
+    // No model or snapshot ID in the shared pool: changing model or refreshing
+    // the snapshot cannot mint a new pool within this UTC day.
+    const pool = await scopeHash([trust.provider, trust.accountScope]);
+    const model = await scopeHash(trust.model);
+    return { pool, model, remaining: claims.remaining_calls, expiresAt: new Date(expires).toISOString(),
+      operationsReserve: trust.operationsReserveCalls };
+  } catch {
+    return null;
+  }
+}
+
 export async function reserveOmegaBudget(db, {
   idempotencyKey,
   channelId,
@@ -713,6 +756,8 @@ export async function reserveOmegaBudget(db, {
   billingActivation = false,
   verifiedSpareQuota = false,
   spareQuotaRemaining = 0,
+  providerBudgetSnapshot = null,
+  providerBudgetTrust = null,
   productionReserveCalls = OMEGA_CONTRACT_POLICY.production_priority_reserve_calls,
   channelAutoPilotEnabled = 1,
   leaseId = null,
@@ -728,7 +773,7 @@ export async function reserveOmegaBudget(db, {
   if (!['operations', 'optional'].includes(lane)) {
     return { ok: false, reserved: false, reason: 'OMEGA_INVALID_WORKLOAD_LANE' };
   }
-  const cat = `${lane}:${category}`;
+  let cat = `${lane}:${category}`;
   const reqUnits = Number(units);
   const quota = Number(spareQuotaRemaining);
   const prodReserve = Number(productionReserveCalls);
@@ -750,8 +795,19 @@ export async function reserveOmegaBudget(db, {
   if (Number(channelAutoPilotEnabled) === 0) {
     return { ok: false, reserved: false, reason: 'OMEGA_PAUSED_CHANNEL_BLOCKED' };
   }
-  if (verifiedSpareQuota !== true || !Number.isSafeInteger(quota) || !Number.isSafeInteger(prodReserve)
-      || prodReserve < 0 || quota < prodReserve + reqUnits) {
+  const providerBudgetRequested = !!providerBudgetSnapshot || !!providerBudgetTrust;
+  const providerBudget = providerBudgetRequested
+    ? await verifyProviderBudgetSnapshot(providerBudgetSnapshot, providerBudgetTrust, dayKey)
+    : null;
+  if (providerBudgetRequested && (Number(estimatedCostUsd) !== 0 || Number(gpuSeconds) !== 0)) {
+    return { ok: false, reserved: false, reason: 'OMEGA_ZERO_SPEND_VIOLATION' };
+  }
+  if (providerBudgetRequested && !providerBudget) {
+    return { ok: false, reserved: false, reason: 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED' };
+  }
+  if (providerBudget) cat += `:provider:${providerBudget.pool}:${providerBudget.model}`;
+  if (!providerBudget && (verifiedSpareQuota !== true || !Number.isSafeInteger(quota) || !Number.isSafeInteger(prodReserve)
+      || prodReserve < 0 || quota < prodReserve + reqUnits)) {
     return {
       ok: false,
       reserved: false,
@@ -794,6 +850,47 @@ export async function reserveOmegaBudget(db, {
     const prodCh = await db.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(ch).first().catch(() => null);
     if (prodCh && Number(prodCh.auto_pilot_enabled) === 0) {
       return { ok: false, reserved: false, reason: 'OMEGA_PAUSED_CHANNEL_BLOCKED' };
+    }
+
+    if (providerBudget) {
+      const resId = uid('OMG-RES');
+      const now = cairoNow().iso;
+      const poolMarker = `:provider:${providerBudget.pool}:`;
+      const protectedUnits = lane === 'optional' ? providerBudget.operationsReserve : 0;
+      // Keep unscoped legacy reservations charged conservatively. Subtract
+      // local reservations even if a refreshed issuer snapshot already saw
+      // them: a pessimistic denial is safe; uncertain double-release is not.
+      const inserted = await db.prepare(
+        `INSERT INTO omega_resource_reservations
+         (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, lease_id, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'RESERVED', ?, ?, ?, ?
+           FROM omega_control_state o
+          WHERE o.id = 'global' AND o.kill_switch_active = 0 AND o.kill_epoch = ?
+            AND date('now') = ? AND julianday(?) > julianday('now')
+            AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = ? AND c.auto_pilot_enabled = 1)
+            AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM omega_execution_leases l
+              WHERE l.id = ? AND l.channel_id = ? AND l.status = 'ACTIVE' AND l.kill_epoch = o.kill_epoch
+                AND julianday(l.expires_at) > julianday('now')
+            ))
+            AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
+               FROM omega_resource_reservations r WHERE r.day_key = ?
+                AND (instr(r.call_category, ':provider:') = 0 OR instr(r.call_category, ?) > 0)
+                AND r.status IN ('RESERVED', 'RECONCILED')) <= ?
+         ON CONFLICT(idempotency_key) DO NOTHING`
+      ).bind(
+        resId, key, dayKey, ch, cat, reqUnits, corr, leaseId, now, now,
+        ctrl.kill_epoch, dayKey, providerBudget.expiresAt, ch, leaseId, leaseId, ch,
+        reqUnits, dayKey, poolMarker, providerBudget.remaining - protectedUnits,
+      ).run().catch(() => null);
+      if (inserted?.success !== true || inserted?.meta?.changes !== 1) {
+        return { ok: false, reserved: false, reason: 'OMEGA_ATOMIC_PROVIDER_RESERVATION_NOT_ACQUIRED' };
+      }
+      return {
+        ok: true, reserved: true, idempotent_replay: false, reservation_id: resId,
+        channel_id: ch, call_category: category, workload_lane: lane, units_reserved: reqUnits,
+        provider_budget_verified: true, correlation_id: corr,
+      };
     }
 
     // Atomic check of BOTH per-channel ceiling (5/day) AND separate shared global ceiling (10/day)
@@ -929,6 +1026,32 @@ export async function reconcileOmegaBudget(db, { reservationId, actualUnits = nu
   return withDbLock(db, async () => {
     const row = await db.prepare('SELECT * FROM omega_resource_reservations WHERE id = ?').bind(String(reservationId)).first();
     if (!row) return { ok: false, reason: 'RESERVATION_NOT_FOUND' };
+    if (String(row.call_category || '').includes(':provider:')) {
+      // Unknown outcome stays reserved. A known overage is recorded, not
+      // clamped to the reservation; subsequent admissions see the full debit.
+      if (!Number.isSafeInteger(actualUnits) || actualUnits < 0) {
+        return { ok: false, reason: 'OMEGA_PROVIDER_ACTUAL_UNITS_UNVERIFIED', reservation_id: row.id };
+      }
+      if (row.status === 'RELEASED') {
+        return { ok: false, reason: 'OMEGA_PROVIDER_RESERVATION_ALREADY_RELEASED', reservation_id: row.id };
+      }
+      if (row.status !== 'RECONCILED') {
+        const updated = await db.prepare(
+          "UPDATE omega_resource_reservations SET units_actual = ?, status = 'RECONCILED', updated_at = ? WHERE id = ? AND status = 'RESERVED'"
+        ).bind(actualUnits, cairoNow().iso, row.id).run().catch(() => null);
+        if (updated?.success === true && Number(updated.meta?.changes) === 1) {
+          return { ok: actualUnits <= Number(row.units_reserved), idempotent_replay: false,
+            reservation_id: row.id, units_actual: actualUnits, overage: actualUnits > Number(row.units_reserved) };
+        }
+      }
+      const settled = row.status === 'RECONCILED' ? row
+        : await db.prepare('SELECT * FROM omega_resource_reservations WHERE id = ?').bind(row.id).first().catch(() => null);
+      const matches = settled?.status === 'RECONCILED' && Number(settled.units_actual) === actualUnits;
+      return { ok: matches && actualUnits <= Number(row.units_reserved), idempotent_replay: matches,
+        reservation_id: row.id, units_actual: settled?.units_actual ?? null,
+        ...(matches ? { overage: actualUnits > Number(row.units_reserved) }
+          : { reason: 'OMEGA_PROVIDER_RESERVATION_SETTLEMENT_UNVERIFIED' }) };
+    }
     if (row.status === 'RECONCILED') {
       return { ok: true, idempotent_replay: true, reservation_id: row.id, units_actual: Number(row.units_actual) };
     }
@@ -981,7 +1104,7 @@ export async function getOmegaBudgetSummary(db, { channelId = '', dayKey = utcDa
   for (const r of byCatRows) {
     const key = String(r.call_category);
     const i = key.indexOf(':');
-    const category = i === -1 ? key : key.slice(i + 1);
+    const category = i === -1 ? key : key.slice(i + 1).split(':provider:')[0];
     const used = Number(r.used || 0);
     byCategory[category] = Number(byCategory[category] || 0) + used;
     byLane[key.startsWith('operations:') ? 'operations' : 'optional'] += used;
