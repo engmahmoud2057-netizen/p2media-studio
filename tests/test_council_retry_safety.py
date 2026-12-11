@@ -52,6 +52,15 @@ class CouncilRetrySafetyTest(unittest.TestCase):
             self.assertEqual(actual, (*response, False))
             post.assert_called_once()
 
+    def test_council_governance_block_does_not_retry_or_fallback(self):
+        response = (409, {"ok": False, "status": "COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED", "retryable": False})
+        with patch.object(client, "_post_json", return_value=response) as post:
+            actual = client.call_patient_hydrogen(
+                "https://fixture.invalid", {}, "fixture", label="Council",
+                deadline_ts=time.time() + 600, allow_fallback=True)
+            self.assertEqual(actual, (*response, False))
+            post.assert_called_once()
+
     def test_gateway_error_cannot_retry_a_side_effecting_post(self):
         with patch.object(client, "_post_json", return_value=(524, {})) as post:
             status, data, _ = client.call_patient_hydrogen(
