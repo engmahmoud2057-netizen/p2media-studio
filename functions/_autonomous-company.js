@@ -137,7 +137,7 @@ export async function recordEmployeeDecision(db, {
   rationaleAr = '',
   evidenceCited = {},
   memoryIdsApplied = [],
-  outcomeStatus = 'EXECUTED',
+  outcomeStatus = 'RECORDED',
 } = {}) {
   if (!db || !String(decisionSummaryAr || '').trim()) return null;
   await ensureAutonomousCompanyTables(db);
@@ -156,7 +156,7 @@ export async function recordEmployeeDecision(db, {
     String(rationaleAr || 'بناءً على بيانات القناة الحية.').slice(0, 360),
     JSON.stringify(evidenceCited || {}),
     JSON.stringify(cleanMemIds),
-    String(outcomeStatus || 'EXECUTED'),
+    String(outcomeStatus || 'RECORDED'),
     cairo.iso,
   ).run().catch(() => {});
 
@@ -398,7 +398,10 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
   const newEmployeeLessons = [];
   let reflectionSummaryAr = '';
 
-  if (env?.GEMINI_API_KEY || env?.GROQ_API_KEY) {
+  // The legacy route includes private history and has no qualified resource
+  // reservation. Preserve the normal evidence report without calling it in production.
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production'
+      && (env?.GEMINI_API_KEY || env?.GROQ_API_KEY)) {
     const factsJson = JSON.stringify({
       date_cairo: cairo.date,
       channel: { name: chRow?.name, subscribers: chRow?.subscribers, views_28d: chRow?.views_28d, watch_hours_28d: chRow?.watch_hours_28d, avg_pct_viewed: chRow?.avg_pct_viewed },
@@ -476,7 +479,7 @@ ${factsJson}
           rationaleAr: reflectionSummaryAr || 'مراجعة نهاية اليوم المبنية على بيانات D1 الحقيقية.',
           evidenceCited: { published_today: todayPublished.length, incidents_today: watchdog.incidents.length, ctr_status: ctrSummary.status },
           memoryIdsApplied: empMems.slice(0, 2).map((m) => m.id),
-          outcomeStatus: 'SCHEDULED_FOR_TOMORROW',
+          outcomeStatus: 'PROPOSED_FOR_TOMORROW',
         });
       }
     }

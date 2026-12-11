@@ -82,7 +82,10 @@ function hasVerifiedLiveTrace(trace) {
     const provenance = JSON.parse(trace.actual_model_and_provider_json || '{}');
     const usage = JSON.parse(trace.resource_consumption_json || '{}');
     return provenance.provider_returned === true && Boolean(provenance.provider && provenance.model)
-      && Number(usage.llm_calls) > 0;
+      && provenance.provider !== 'deterministic'
+      && typeof provenance.response_id === 'string'
+      && /^[A-Za-z0-9_.:-]{1,128}$/.test(provenance.response_id)
+      && Number.isSafeInteger(usage.llm_calls) && usage.llm_calls > 0;
   } catch {
     return false;
   }
@@ -592,7 +595,7 @@ export async function runDailyAutomatedAudit(db, env, {
   const reportText = sanitizeOutgoingExecutiveReply([
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
-    `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `نعم (${liveOperatedCount} تنفيذ حي)` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة: ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء: ${changedByIntelCount}`,
+    `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `${liveOperatedCount} سجل برد نموذج له إيصال؛ ليس إثبات تنفيذ مهمة` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة بحسب وسوم السجل (غير مقاسة): ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء حسب السجل (غير مثبتة بمقارنة): ${changedByIntelCount}`,
     `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة معلّمة بالنجاح (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
     `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,
     `• التتبع: ${traceability.verified_active_count}/${traceability.total_capabilities} قدرة مفعّلة وموثقة${traceability.anomalies_count ? ` | ملاحظات: ${traceability.anomalies.map((a) => `${a.capability}:${a.status}`).join('، ')}` : ''}`,
@@ -958,7 +961,8 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     learning_efficiency: latestRollup ? (() => { try { return JSON.parse(latestRollup.metrics_json || '{}').learning_efficiency ?? null; } catch { return null; } })() : null,
     resource_consumption: {
       total_traced_llm_calls: traces.reduce((acc, t) => { try { return acc + Number(JSON.parse(t.resource_consumption_json || '{}').llm_calls || 0); } catch { return acc; } }, 0),
-      additional_spend_usd: 0,
+      additional_spend_usd: null,
+      spend_status: 'NOT_INDEPENDENTLY_RECONCILED',
     },
     production_outcomes: videos,
     regressions_count: regCount,
@@ -1002,8 +1006,8 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
     const live = traces.filter(hasVerifiedLiveTrace);
     reply = live.length > 0
-      ? `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). توجد ${live.length} سجلات تنفيذ حي موثقة سابقًا على «${channelId}»؛ السجل السابق لا يثبت التشغيل الحالي.`
-      : `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). لا يوجد سجل تنفيذ حي موثق على «${channelId}»؛ الإعداد وحده لا يثبت التشغيل.`;
+      ? `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). توجد ${live.length} سجلات رد نموذج بإيصال سابقًا على «${channelId}»؛ السجل السابق لا يثبت التشغيل الحالي.`
+      : `الوضع الحالي (${act.effective})، والوضع المخزن (${act.stored || 'غير معروف'})، وسبب المنع (${act.governance_block || 'لا يوجد'}). لا يوجد سجل رد نموذج بإيصال على «${channelId}»؛ الإعداد وحده لا يثبت التشغيل.`;
   } else if (isVideoOmegaProof) {
     intent = 'video_omega_proof';
     const vid = await db.prepare(
@@ -1041,12 +1045,7 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
 
   } else if (isLearningRateImproving) {
     intent = 'learning_rate_evolution';
-    const rollups = (await db.prepare(
-      `SELECT period_key, evolution_verdict, validated_capability_score FROM omega_evolution_rollups WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    reply = rollups.length > 0
-      ? `حالة معدل التطور المسجلة لقناة «${channelId}» (عبر ${rollups.length} فترات): الأحدث (${rollups[0].period_key}) = ${rollups[0].evolution_verdict} (درجة موثقة: ${rollups[0].validated_capability_score ?? 'INSUFFICIENT_EVIDENCE'}). لا نُجبر المؤشر على الصعود.`
-      : `لا توجد بيانات طولية كافية للحكم على تحسن معدل التعلم بعد (INSUFFICIENT_EVIDENCE).`;
+    reply = `مفيش قياسات مستقلة قابلة للمقارنة لحسم تحسن معدل التعلم في «${channelId}». السجلات التاريخية غير المعتمدة لا تُعرض كدرجة موثقة.`;
   } else if (isUnusedCodeCapabilities) {
     intent = 'unused_code_capabilities_audit';
     const snaps = (await db.prepare(

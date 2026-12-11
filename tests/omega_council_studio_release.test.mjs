@@ -141,7 +141,10 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
   const accepted=await (await f.request('',{...args,action:'claim_studio_episode'})).json();
   const arm={...args,claim_id:accepted.studio_claim.claim_id,action:'arm_studio_upload'};
   assert.equal((await (await f.request('',arm)).json()).status,'STUDIO_QA_NOT_APPROVED');
-  const approved={...arm,qa_report:{can_export_publish:true}};
+  assert.equal((await (await f.request('',{...arm,qa_report:{can_export_publish:true}})).json()).status,'STUDIO_QA_NOT_APPROVED');
+  const approved={...arm,qa_report:{can_export_publish:true, verdict:'PASS', evidence_scope:'FULL_AUDIOVISUAL_MODEL_REVIEW',
+    model:'gemini-3.8-flash', score:84, lip_sync_ok:true, pronunciation_ok:true, captions_ok:true, issues:[]}};
+  assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,evidence_scope:'CONTACT_SHEET_ONLY'}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   const both=await Promise.all([f.request('',approved),f.request('',approved)]);
   assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
   const second=await f.request('',{...args,run_id:'2005',action:'claim_studio_episode'});
@@ -149,4 +152,46 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
   assert.equal(f.sql.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key=?")
     .get(accepted.studio_claim.claim_id).status,'UPLOAD_ARMED');
   assert.equal(f.sql.prepare("SELECT youtube_video_id FROM creator_episodes WHERE id='EP-ARM-1'").get().youtube_video_id,'');
+});
+
+test('explicit production Tamanina topic without a model cannot write a fixed script or YPP approval', async t => {
+  const f = await fixture();
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('no external provider call expected'));
+  const response = await f.request('', { action:'generate', channel_id:'tamanina_space', topic:'مهمة خاصة بموضوع جديد' });
+  assert.equal((await response.json()).status,'TAMANINA_GENERATION_UNVERIFIED');
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM creator_episodes').get().n,0);
+});
+
+test('unmeasured critics do not claim that the draft is good', async () => {
+  const {roastAndSelectWithKhaled,evaluateAndSharpenComedy} = await import('../functions/api/episodes.js');
+  const input = {channel:{id:'p2tech_yt'},episodeData:{script:{scenes:[{voiceover:'draft'}]}}};
+  const {khaledReport} = await roastAndSelectWithKhaled({},input);
+  const {comedyReport} = await evaluateAndSharpenComedy({},input);
+  assert.equal(khaledReport.critic_score_10,null);
+  assert.equal(khaledReport.status,'NOT_EVALUATED');
+  assert.equal(comedyReport.comedy_score,null);
+  assert.equal(comedyReport.verdict,'NOT_EVALUATED');
+});
+
+test('Vision webhook rejects incomplete or string verdicts with no invented score', async t => {
+  const {onRequestPost} = await import('../functions/api/vision-qa.js');
+  let verdict;
+  t.mock.method(globalThis,'fetch',async()=>Response.json({candidates:[{content:{parts:[{text:JSON.stringify(verdict)}]}}]}));
+  const call = mode => onRequestPost({env:{STUDIO_BRIDGE_KEY:'offline-studio',GEMINI_API_KEY:'fixture'},request:new Request('https://fixture.invalid/api/vision-qa',{
+    method:'POST',headers:{authorization:'Bearer offline-studio'},body:JSON.stringify({mode,contact_sheet_base64:'A'.repeat(1200)}),
+  })});
+  for (const [mode,value] of [
+    ['modern_graphic_art_review',{passed:true}],
+    ['zozo_character_qa',{passed:'false',severity:'none',panel_issues:[]}],
+  ]) {
+    verdict=value;
+    const r=await call(mode);
+    assert.equal(r.status,502);
+    const body=await r.json();
+    assert.equal(body.status,'UNAVAILABLE');
+    assert.equal(body.passed,false);
+    assert.equal(body.art_score,undefined);
+  }
+  verdict={passed:true,severity:'none',art_score:91,needs_art_upgrade:false,panel_issues:[]};
+  assert.equal((await (await call('modern_graphic_art_review')).json()).art_score,91);
 });

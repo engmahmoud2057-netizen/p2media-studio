@@ -2384,8 +2384,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         # Audit #14: NEVER rubber-stamp 88/100 PASS when Vision QA cannot run!
         return {
             "agent": "AGT-11 ليلى (fail_closed_missing_vision_qa)",
-            "score": 0,
-            "verdict": "FAIL",
+            "score": None,
+            "verdict": "QA_UNVERIFIED",
             "can_export_publish": False,
             "summary_ar": "رفض احترازي (Fail-Closed): تعذّر تشغيل فحص Vision QA بسبب غياب مفتاح GEMINI_API_KEY أو فشل استخراج فريمات الفحص.",
             "issues": [*hard_issues, "Vision QA unavailable (missing GEMINI_API_KEY or contact sheet) — fail-closed enforced."],
@@ -2485,14 +2485,18 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     d = json.loads(r.read().decode("utf-8"))
                 txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(txt)
-            raw_score = int(parsed.get("score", 70))
+            if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
+                    or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                    or not isinstance(parsed.get("issues_ar"), list)):
+                continue
+            raw_score = int(parsed["score"])
             score = max(0, min(100, raw_score - hard_penalty))
-            lip_ok = bool(parsed.get("lip_sync_ok", True))
-            pron_ok = bool(parsed.get("pronunciation_ok", True))
+            lip_ok = parsed["lip_sync_ok"]
+            pron_ok = parsed["pronunciation_ok"]
             if not lip_ok or not pron_ok:
                 score = min(score, 68)
             raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
-            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
+            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and file_uri and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
             return {
                 "agent": f"AGT-11 ليلى ({model} {'full_mp4' if file_uri else 'contact_sheet'})",
                 "score": score,
@@ -2500,37 +2504,21 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 "can_export_publish": verdict == "PASS",
                 "lip_sync_ok": lip_ok,
                 "pronunciation_ok": pron_ok,
-                "captions_ok": bool(parsed.get("captions_ok", True)),
+                "captions_ok": parsed["captions_ok"],
+                "model": model,
+                "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if file_uri else "CONTACT_SHEET_ONLY",
                 "issues": hard_issues + list(parsed.get("issues_ar") or []),
                 "summary_ar": str(parsed.get("summary_ar") or ""),
             }
         except Exception as e:
             print(f"[WARN] AGT-11 QA ({model}) failed: {e}")
 
-    # If Gemini Vision LLM failed ONLY due to upstream 429/503 quota outage (and ZERO deterministic hard_issues exist!),
-    # delegate final publish verdict cleanly to the 8 deterministic Hard Quality Gates (ONNX Pet-ID, Audio, Motion, Warp Forensics, Speaker Lint)!
-    if not hard_issues and not frozen_portraits and not edge_scenes:
-        return {
-            "agent": "AGT-11 ليلى (deterministic_8gates_verified)",
-            "score": 86,
-            "verdict": "PASS",
-            "can_export_publish": True,
-            "lip_sync_ok": True,
-            "pronunciation_ok": True,
-            "captions_ok": True,
-            "issues": [],
-            "summary_ar": "معتمد عبر بوابات الجودة الحتمية الـ 8 (تخطى Vision LLM بسبب حد Gemini 429 المؤقت).",
-        }
-    fb_score = max(0, 75 - hard_penalty)
     return {
-        "agent": "AGT-11 ليلى (conservative_fallback)",
-        "score": fb_score,
-        "verdict": "NEEDS_POLISH" if fb_score < 80 else "PASS",
+        "agent": "AGT-11 ليلى (Vision QA unavailable)",
+        "score": None,
+        "verdict": "QA_UNVERIFIED",
         "can_export_publish": False,
-        "lip_sync_ok": not bool(frozen_portraits),
-        "pronunciation_ok": not bool(edge_scenes),
-        "issues": hard_issues + ["تعذّر تشغيل فحص Vision QA الكامل — محجوز للمراجعة"],
-        "summary_ar": "لم يتم الاعتماد التلقائي بسبب وجود عيوب جودة حتمية.",
+        "issues": hard_issues + ["Real audiovisual Vision QA unavailable; publication held."],
     }
 
 
@@ -3146,13 +3134,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
     effective_engine = "engine_d_hybrid" if (used_stock and used_motion) else ("engine_b_stock_footage" if used_stock else "engine_c_motion_board")
 
+    religious_ok = rel_audit.get("can_autonomous_publish") is True
     qa_report = {
-        "agent": f"AGT-05 يارا (Art Director) + AGT-11 ليلى + Religious Content Guard ({effective_engine} CPU)",
-        "score": 96 if rel_audit.get("can_autonomous_publish") else 40,
-        "verdict": "PASS" if rel_audit.get("can_autonomous_publish") else "RELIGIOUS_REVIEW_REQUIRED",
-        "can_export_publish": bool(rel_audit.get("can_autonomous_publish")),
-        "issues": rel_audit.get("issues") or [],
-        "summary_ar": f"إنتاج أصلي على CPU (0s GPU) بمحرك {effective_engine} — ستايل {ep_layout_style} وغلاف {ep_thumb_style} — مراجعة يارا البصرية: {art_review.get('art_score') or 'N/A'}/100.",
+        "agent": "Religious Content Guard (deterministic) + partial Art Director review",
+        "score": None,
+        "verdict": "QA_UNVERIFIED" if religious_ok else "RELIGIOUS_REVIEW_REQUIRED",
+        "can_export_publish": False,
+        "issues": [*(rel_audit.get("issues") or []), "Full audiovisual Vision QA did not run on the final artifact."],
+        "summary_ar": "الرندر تم؛ النشر محجوز حتى التحقق السمعي والبصري من النسخة النهائية.",
         "religious_audit": rel_audit,
         "art_director_review": art_review,
         "verified_quran_source": verified_ayah,
@@ -3254,7 +3243,7 @@ def main() -> int:
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")
         if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
             art_rev = render_meta.get("art_director_review") or {}
-            art_score_str = f"{art_rev.get('art_score')}/100" if art_rev.get("art_score") is not None else "غير متاح (كوتا Vision)"
+            art_score_str = f"{art_rev.get('art_score')}/100" if art_rev.get("art_score") is not None else "غير مقاس"
             art_up_note = " — تم الترقية البصرية تلقائياً ✨" if art_rev.get("upgraded") else ""
             _send_telegram_alert(
                 f"🎞️ [خطوة 4-5/6 — {channel_id} | اكتمل الرندر على CPU بدون GPU]\n"
@@ -3262,7 +3251,7 @@ def main() -> int:
                 f"• التصميم: {render_meta.get('graphic_style')} | الغلاف: {render_meta.get('thumbnail_style')}\n"
                 f"• مراجعة يارا (مصممة الجرافيك AGT-05): {art_score_str}{art_up_note}\n"
                 f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f}ث | الآية: {render_meta.get('verified_quran_citation')}\n"
-                f"• فحص ليلى والضوابط الشرعية: {qa_report.get('score')}/100 ({qa_report.get('verdict')})"
+                f"• اعتماد النسخة النهائية: {qa_report.get('verdict')}"
             )
         studio_receipt = None
         if claim is not None:
@@ -3312,7 +3301,7 @@ def main() -> int:
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         if claim is None or studio_receipt.get("publish_verified") is True:
             notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
-        elif studio_receipt["status"] == "blocked_by_religious_guard":
+        elif studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix"):
             return 1
         return 0
 
@@ -3643,7 +3632,7 @@ def main() -> int:
         "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "render_meta": render_meta,
         "qa_report": qa_report, "remediation_log": remediation_log, "youtube": yt_res, "tiktok": tk_res,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 1 if studio_receipt and studio_receipt["status"] == "blocked_by_religious_guard" else 0
+    return 1 if studio_receipt and studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix") else 0
 
 
 if __name__ == "__main__":

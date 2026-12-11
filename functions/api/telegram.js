@@ -49,6 +49,7 @@ import {
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
+import { executeVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
@@ -788,7 +789,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   } else if (canExecute('quota')) {
     const diag = await probeLiveCapabilities(env);
     executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
-    actionSummary = `فحصنا كل الموارد الحية الآن (خطة Shorts-Only: 2 Shorts/يوم × 5 مشاهد بـ 0 جنيه): Cloudflare FLUX.2 Klein 4B=${diag.probes?.cloudflare_flux_images?.status} (~1,096/9,000 Neurons)، Gemini 3.8 Acting TTS=${diag.probes?.gemini_tts_voices?.status} (10/20 جملة يومياً)، HF ZeroGPU Wan2.2-Fast (~206s/300s فيديو فقط، 0s صوت). الملاحظات: ${diag.credit_bottlenecks_detected.join(' | ') || 'كل الموارد جاهزة بـ 0 جنيه!'}`;
+    const ledger = diag.probes.cloudflare_flux_images.budget;
+    actionSummary = ledger.status === 'LOCAL_LEDGER_ONLY'
+      ? `قراءة دفتر Cloudflare الداخلي: ${ledger.used_neurons} مستخدم، ${ledger.reserved_neurons} محجوز، و${ledger.remaining_neurons} متبقٍ داخل السقف المحلي. ده مش قياس لحصة المزوّد. حصة النماذج وتكلفتها غير متحققة من القراءة دي، ولم نستدعِ نموذجًا.`
+      : 'دفتر حصة Cloudflare مش متاح للقراءة. حصة النماذج والتكلفة غير متحققة، ولم نستدعِ أي نموذج.';
   } else if (canExecute('thumbnail')) {
     const latestEp = await db.prepare('SELECT id, title_ar, script_json FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').bind(channelId).first().catch(() => null);
     if (latestEp) {
@@ -1215,11 +1219,12 @@ export async function onRequestPost({ request, env }) {
     const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
+    const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     if (!founderQa && /^\/founder_qa_/i.test(text)) {
       return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
     }
-    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1235,7 +1240,7 @@ export async function onRequestPost({ request, env }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa) && (messageAge > 300 || messageAge < -60)) {
+      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || workday) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1247,6 +1252,17 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      if (workday) {
+        const result=await executeVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
+        const report=result.ok
+          ? [`وردية نصية جديدة: ${result.workday_id}`,`${getCanonicalEmployee('AGT-01').name_ar} AGT-01 اختار ${result.job.kind}؛ ${getCanonicalEmployee('AGT-04').name_ar} AGT-04 سلّم مسودة منفصلة.`,
+             result.artifact.text_ar,`إيصال المجلس: ${result.council.receipt.response_id} | إيصال المسودة: ${result.artifact.receipt.response_id}`,
+             'التكلفة المثبتة للاستدعاءين: $0.00. المسودة غير معتمدة للإنتاج أو النشر.'].join('\n\n')
+          : `الوردية ${result.workday_id || ''} لم تثبت اكتمالها (${result.status}). لا إعادة تلقائية أو نشر.`;
+        const delivery=await sendPrivateFounderAcceptanceReport(env,report);
+        return jsonResponse(delivery.ok?200:502,{ok:result.ok&&delivery.ok,status:result.status,
+          workday_id:result.workday_id || null,telegram_delivery:delivery});
+      }
       if (founderQa) {
         const verb = founderQa[1].toLowerCase();
         const action = { accept: 'accept_founder_council_qa_risk', run: 'run_founder_council_qa_challenge',

@@ -1469,7 +1469,9 @@ export async function recordIntelligenceExecutionTrace(db, {
     verifiedModelResponse: actualModelAndProvider?.provider_returned === true
       && Boolean(actualModelAndProvider?.provider && actualModelAndProvider?.model)
       && actualModelAndProvider.provider !== 'deterministic'
-      && Number(resourceConsumption?.llm_calls) > 0,
+      && typeof actualModelAndProvider.response_id === 'string'
+      && /^[A-Za-z0-9_.:-]{1,128}$/.test(actualModelAndProvider.response_id)
+      && Number.isSafeInteger(resourceConsumption?.llm_calls) && resourceConsumption.llm_calls > 0,
   });
 
   const now = nowIso();

@@ -284,7 +284,7 @@ test('Proof #4: 12-Metric Multi-Horizon Evolution, 15 Employee Profiles (0 IQ), 
   }
   const nour = profiles.profiles.find((p) => p.employee_id === 'AGT-04');
   assert.equal(nour.validated_skills_count, 0);
-  assert.equal(nour.useful_contributions_count, 1);
+  assert.equal(nour.useful_contributions_count, 0, 'a missing response ID is not verified model evidence');
 
   // Dashboard payload (daily/weekly/monthly/yearly — never invents charts!)
   const dashDaily = await buildEvolutionMonitoringDashboardPayload(db, {}, { channelId: 'tamanina_space', period: 'daily' });
@@ -292,6 +292,8 @@ test('Proof #4: 12-Metric Multi-Horizon Evolution, 15 Employee Profiles (0 IQ), 
   assert.equal(dashDaily.invented_chart_values_present, false);
   assert.equal(dashDaily.historical_trend.length, 0);
   assert.equal(dashDaily.latest_validated_capability_score, null);
+  assert.equal(dashDaily.live_intelligence_execution_coverage_pct, 0);
+  assert.equal(dashDaily.resource_consumption.additional_spend_usd, null);
   const dashYearly = await buildEvolutionMonitoringDashboardPayload(db, {}, { channelId: 'tamanina_space', period: 'yearly' });
   assert.equal(dashYearly.evolution_verdict, 'INSUFFICIENT_EVIDENCE');
   assert.equal(dashYearly.historical_trend.length, 0);

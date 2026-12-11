@@ -333,17 +333,17 @@ function renderResources(res) {
 
   // Home 3 Mini Tiles (Exact Reference Bottom Card)
   const gemOk = String(probes.gemini_text_vision?.status || '').includes('ready');
-  if ($('statusGemini')) $('statusGemini').textContent = gemOk ? 'يعمل' : 'غير متصل';
+  if ($('statusGemini')) $('statusGemini').textContent = gemOk ? 'يعمل' : (probes.gemini_text_vision?.status === 'configured_unverified' ? 'مُعدّ؛ التوفر غير متحقق' : 'غير متحقق');
   if ($('dotGemini')) $('dotGemini').className = `status-dot ${gemOk ? 'ok' : 'warn'}`;
 
-  const remNeurons = Number(fluxBudget.remaining_neurons ?? 0);
-  const fluxOk = String(flux.status || '').includes('ready') && remNeurons > 500;
-  if ($('statusGpu')) $('statusGpu').textContent = fluxOk ? `متاح (${Math.round(remNeurons)}N)` : 'ضغط كوتا';
+  const remNeurons = fluxBudget.remaining_neurons;
+  const fluxOk = fluxBudget.status === 'LOCAL_LEDGER_ONLY' && Number.isFinite(remNeurons);
+  if ($('statusGpu')) $('statusGpu').textContent = fluxOk ? `دفتر محلي (${Math.round(remNeurons)}N)` : 'الحصة غير متحققة';
   if ($('dotGpu')) $('dotGpu').className = `status-dot ${fluxOk ? 'ok' : 'warn'}`;
 
   const qaBlocked = Number(queue.qa_blocked || 0);
   const readyQ = Number(queue.ready_queue ?? 0);
-  if ($('statusQueue')) $('statusQueue').textContent = qaBlocked > 0 ? `${qaBlocked} مرفوض QA` : `طبيعي (${readyQ})`;
+  if ($('statusQueue')) $('statusQueue').textContent = !res?.db_queue ? 'الطابور غير متحقق' : qaBlocked > 0 ? `${qaBlocked} مرفوض QA` : `جاهز في السجل (${readyQ})`;
   if ($('dotQueue')) $('dotQueue').className = `status-dot ${qaBlocked > 0 ? 'warn' : 'ok'}`;
 
   // Resources Tab Detailed List
@@ -766,9 +766,9 @@ function renderCompactOmegaIntel(feed, evo) {
       : '';
     evoBox.textContent =
       `النسخة: ${evo.active_intelligence_version} | الوضع الفعلي: ${evo.current_operating_mode}${blockNote} | النطاق: ${evo.period_type}\n` +
-      `• تغطية التنفيذ الحي: ${covTxt} | أحدث درجة قدرة موثقة: ${scoreTxt} | تغطية المعيار: ${benchTxt} | الاتجاه: ${evo.evolution_verdict}\n` +
+      `• سجلات بعينة لها إيصال نموذج (مش عدد الطبقات): ${covTxt} | أحدث درجة قدرة موثقة: ${scoreTxt} | تغطية المعيار: ${benchTxt} | الاتجاه: ${evo.evolution_verdict}\n` +
       `• المعرفة: ${evo.knowledge_acquisition_count} | النقل الناجح: ${evo.successful_knowledge_transfers_count} | تركيب المهارات: ${evo.validated_skill_compositions_count} | التراجعات: ${evo.regressions_count}\n` +
-      `• كفاءة التعلم: ${evo.learning_efficiency ?? 'INSUFFICIENT_EVIDENCE'} | الموارد: LLM=${evo.resource_consumption?.total_traced_llm_calls ?? 0} ($0.00) | فيديوهات متتبعة: ${(evo.production_outcomes || []).length}\n` +
+      `• كفاءة التعلم: ${evo.learning_efficiency ?? 'INSUFFICIENT_EVIDENCE'} | الموارد: LLM=${evo.resource_consumption?.total_traced_llm_calls ?? 0} (التكلفة: ${evo.resource_consumption?.additional_spend_usd ?? 'غير متحققة'}) | فيديوهات متتبعة: ${(evo.production_outcomes || []).length}\n` +
       `• المسار التاريخي: ${trendTxt}`;
   }
   if (profBox && evo && Array.isArray(evo.employee_profiles)) {

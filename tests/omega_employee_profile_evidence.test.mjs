@@ -25,7 +25,7 @@ test('all 15 employee profiles use canonical names and roles; simulations do not
     put.run('AGT-04', 'fixture', 'test-a', 'SIMULATION', '["not-live"]',
       1, 'ERROR_FIXTURE', '{"llm_calls":30}', '{}', '2026-12-11');
     put.run('AGT-03', 'fixture-live-envelope', 'test-a', 'LIVE_OMEGA', '["example"]',
-      1, 'SUCCESS', '{"llm_calls":2}', '{"provider_returned":true,"provider":"fixture","model":"fixture-model"}', '2026-12-11');
+      1, 'SUCCESS', '{"llm_calls":2}', '{"provider_returned":true,"provider":"fixture","model":"fixture-model","response_id":"fixture-receipt"}', '2026-12-11');
 
     const same = await buildEmployeeIntelligenceProfiles(db, { channelId: 'test-a' });
     const other = await buildEmployeeIntelligenceProfiles(db, { channelId: 'test-b' });

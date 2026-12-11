@@ -75,7 +75,12 @@ export async function onRequest({ request, env }) {
     }
   }
 
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
   if (action === 'record_decision') {
+    const requested = String(body?.outcome_status || 'RECORDED');
+    if (production && !['RECORDED', 'PROPOSED'].includes(requested)) {
+      return jsonResponse(409, { ok: false, code: 'DURABLE_EXECUTION_EVIDENCE_REQUIRED' });
+    }
     const res = await recordEmployeeDecision(db, {
       channelId,
       employeeId: body?.employee_id || 'AGT-01',
@@ -83,13 +88,16 @@ export async function onRequest({ request, env }) {
       decisionSummaryAr: body?.decision_summary_ar || '',
       rationaleAr: body?.rationale_ar || '',
       evidenceCited: body?.evidence_cited || {},
-      memoryIdsApplied: body?.memory_ids_applied || [],
-      outcomeStatus: body?.outcome_status || 'EXECUTED',
+      memoryIdsApplied: production ? [] : body?.memory_ids_applied || [],
+      outcomeStatus: requested,
     });
     return jsonResponse(201, { ok: true, decision: res });
   }
 
   if (action === 'record_employee_memory') {
+    if (production) {
+      return jsonResponse(409, { ok: false, code: 'INDEPENDENT_EMPLOYEE_LEARNING_EVIDENCE_REQUIRED' });
+    }
     const res = await recordIndividualEmployeeMemory(db, {
       channelId,
       employeeId: body?.employee_id || 'AGT-03',

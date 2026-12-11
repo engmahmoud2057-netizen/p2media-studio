@@ -134,7 +134,9 @@ class StudioClaim:
         if youtube is None:
             if self._arm_attempted:
                 raise StudioClaimError('STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION')
-            expected = 'rendered_artifact_ready' if qa_report['can_export_publish'] else 'blocked_by_religious_guard'
+            expected = ('rendered_artifact_ready' if qa_report['can_export_publish'] else
+                        'qa_blocked_needs_fix' if qa_report.get('verdict') == 'QA_UNVERIFIED' else
+                        'blocked_by_religious_guard')
             fields = {'publish_status': expected}
         else:
             video_id = youtube.get('video_id')

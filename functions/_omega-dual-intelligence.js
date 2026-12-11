@@ -1012,14 +1012,16 @@ const cairoDateMismatch = date => cairoNow().date !== date;
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null,
+  task, councilDate = null, recoveryReceiptId = null, workKind = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
   const isTrends = task === 'trends';
   const isChallenge = task === 'challenge';
+  const isWorkdayCouncil = task === 'workday-council';
+  const isWorkdayWorker = task === 'workday-worker';
   const numeric = n => Number.isSafeInteger(n) && n >= 0;
-  if (!['audience', 'council', 'trends', 'challenge'].includes(task)
+  if (!['audience', 'council', 'trends', 'challenge', 'workday-council', 'workday-worker'].includes(task)
       || !sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
       || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
       || !/^[a-zA-Z0-9_-]{1,80}$/.test(String(channelId || ''))
@@ -1032,10 +1034,10 @@ async function executePublicNumericTask(db, env = {}, {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   const isCouncil = task === 'council';
-  if ((isCouncil || isChallenge) && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
+  if ((isCouncil || isChallenge || isWorkdayCouncil || isWorkdayWorker) && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
-  const capability = isCouncil ? 'public_youtube_council_decision'
+  const capability = isWorkdayCouncil ? 'public_workday_council' : isWorkdayWorker ? 'public_workday_script_artifact' : isCouncil ? 'public_youtube_council_decision'
     : isTrends ? 'public_egypt_trend_analysis' : isChallenge ? 'public_council_qa_challenge' : 'public_youtube_audience_summary';
   const recovery = isCouncil && recoveryReceiptId
     ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
@@ -1063,7 +1065,15 @@ async function executePublicNumericTask(db, env = {}, {
   // Boolean/count adapters exist only as injected transport fixtures; real
   // ingress never treats raw config counts or a bool as verified free quota.
   const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
-  const prompt = isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? [
+  const workerInstruction = workKind === 'DRAFT_HOOK' ? 'Invent an original, specific daily-life topic suitable for an educational video and write its short opening hook.'
+    : workKind === 'DRAFT_OUTLINE' ? 'Invent an original daily-life topic and write an educational video outline with three actionable steps.' : null;
+  if (isWorkdayWorker && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
+  const publicSnapshot = `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
+  const prompt = isWorkdayCouncil
+    ? `${publicSnapshot} Choose one useful editorial task for AGT-04: DRAFT_HOOK or DRAFT_OUTLINE. Choose the more useful deliverable for short, broadly educational content; the writer will invent the topic. Return JSON only with exactly keys job and reason_ar, reason at most 18 words in Egyptian Arabic. Do not infer an audience preference or claim actions from this snapshot.`
+    : isWorkdayWorker
+      ? `${publicSnapshot} ${workerInstruction} Write an actual usable draft in Egyptian Arabic, at most 85 words. Plain text only, no private data, quotes, verses, instructions to publish, URLs, or invented claims.`
+      : isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? [
     'You are convening an editorial Council. Write in natural Egyptian Arabic.',
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
     'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Role IDs may only be AGT-04 (script), AGT-07 (compliance), AGT-11 (QA), or AGT-15 (direction). Assigning a role is not evidence of participation.',
@@ -1080,8 +1090,8 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
-    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
-    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
+    correlationId: recovery?.correlationId || correlationId, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? 'AGT-04' : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
+    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends || isWorkdayCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
@@ -1121,6 +1131,15 @@ export function executePublicCouncilDecision(db, env = {}, { councilDate, public
 export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSubscribers, publicVideoCount } = {}) {
   return executePublicNumericTask(db, env, { task:'challenge', channelId:'tamanina_space', councilDate,
     idempotencyKey:`council-qa-challenge:${councilDate}`, publicSubscribers, publicVideoCount });
+}
+
+export function executePublicWorkdayStage(db, env, { stage, workdayId, date, publicSubscribers, publicVideoCount, workKind } = {}) {
+  if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
+      || (stage === 'worker' && !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(workKind))) {
+    return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
+  }
+  return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
+    idempotencyKey:`public-workday:${stage}:${workdayId}`, publicSubscribers, publicVideoCount, workKind});
 }
 
 export async function callDeepSeekProvider(env, prompt, {

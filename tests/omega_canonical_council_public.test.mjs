@@ -113,6 +113,15 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/models/' + model) return Response.json({ name: model, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/chat/completions') {
       const payload = JSON.parse(init.body);
+      const joined=payload.messages.map(m=>m.content).join(' ');
+      if (/Choose one useful editorial task|Invent an original daily-life topic/.test(joined)) {
+        providerInputs.push(payload.messages);
+        const council=joined.includes('Choose one useful editorial task');
+        return Response.json({id:council?'workday-council-01':'workday-worker-01',model,
+          choices:[{message:{content:council?JSON.stringify({job:'DRAFT_OUTLINE',reason_ar:'تصلح لتجربة تعليمية قصيرة.'}):'١. لاحظ شيئًا بسيطًا. ٢. اكتب اسمه. ٣. اشكر من ساعدك.'}}],
+          usage:{prompt_tokens:100,completion_tokens:50,total_tokens:150,cost:0}});
+      }
+
       if (payload.messages?.[0]?.content?.includes('Act as independent editorial QA')) {
         providerInputs.push(payload.messages);
         return Response.json({ id:'qa-proof-01',model,choices:[{message:{content:'اختبر وضوح الفكرة لدى قارئين قبل النشر.'}}],
@@ -127,6 +136,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         choices: [{ finish_reason: finishReason, message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 181, completion_tokens: 139, total_tokens: 320, cost: 0 } });
     }
+    if (url.hostname==='api.telegram.org') return Response.json({ok:true,result:{message_id:740,chat:{id:7788,type:'private'}}});
     assert.fail('unexpected network request: ' + url.origin + url.pathname);
   });
   return { calls, sourceCalls, providerInputs, historyCalls, geminiInputs };
@@ -496,4 +506,36 @@ test('private founder Telegram can grant and run release-bound public review wit
   assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n,1);
   assert.equal((await (await telegram('run',105)).json()).ok,false);
   assert.equal(fetches.providerInputs.length,2);
+});
+
+test('new private founder workday runs unique Council and autonomous AGT-04 draft without replaying canonical Council', async t => {
+  const f=await fixture();
+  const {ensureLiveActivationTables}=await import('../functions/_omega-live-orchestrator.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,updated_at) VALUES ('global','SHADOW_LIVE',datetime('now'))");
+  f.sql.exec("CREATE TABLE omega_telegram_updates (update_id INTEGER PRIMARY KEY, chat_id TEXT,message_ts INTEGER,status TEXT,correlation_id TEXT,created_at TEXT)");
+  const fetches=intercept(t);
+  const sha='c'.repeat(40), date=Math.floor(Date.now()/1000);
+  const env={...f.env,CF_PAGES_COMMIT_SHA:sha,CREATOR_TELEGRAM_CHAT_ID:'7788',
+    CREATOR_TELEGRAM_WEBHOOK_SECRET:'fixture-workday',CREATOR_TELEGRAM_BOT_TOKEN:'7788:fixture-bot'};
+  const post=(meta={},updateId=842)=>onRequestPost({env,request:new Request('https://fixture.invalid/api/telegram',{
+    method:'POST',headers:{'x-telegram-bot-api-secret-token':'fixture-workday'},
+    body:JSON.stringify({update_id:updateId,message:{text:'/workday '+sha,date,chat:{id:7788,type:'private'},from:{id:7788},...meta}})})});
+  assert.equal((await post({forward_origin:{type:'user'}})).status,403);
+  const result=await (await post()).json();
+  assert.equal(result.status,'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',JSON.stringify(result));
+  const row=f.sql.prepare("SELECT status,response_json FROM omega_idempotency_keys WHERE scope='founder_public_workday'").get();
+  const evidence=JSON.parse(row.response_json);
+  assert.equal(row.status,'COMPLETED');
+  assert.equal(evidence.job.owner_role_id,'AGT-04');
+  assert.equal(evidence.council.receipt.response_id,'workday-council-01');
+  assert.equal(evidence.artifact.receipt.response_id,'workday-worker-01');
+  assert.equal(evidence.approved_for_release,false);
+  assert.equal(fetches.providerInputs.length,2);
+  await post();
+  const second=await (await post({},843)).json();
+  assert.equal(second.status,'WORKDAY_CLAIM_NOT_ACQUIRED');
+  assert.equal(fetches.providerInputs.length,2);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n,0);
+  assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/fixture|7788|cccccccc|WD-|tamanina_space/);
 });

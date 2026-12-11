@@ -101,11 +101,20 @@ export async function onRequestPost(context) {
       }
       const data = await resp.json();
       const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      const verdict = JSON.parse(raw);
+      let verdict;
+      try { verdict = JSON.parse(raw); } catch { verdict = null; }
+      const invalid = !verdict || typeof verdict !== 'object'
+        || !Array.isArray(verdict.panel_issues) || !['none', 'minor', 'critical'].includes(verdict.severity)
+        || (isArtDirectorReview
+          ? typeof verdict.art_score !== 'number' || verdict.art_score < 0 || verdict.art_score > 100 || typeof verdict.needs_art_upgrade !== 'boolean'
+          : typeof verdict.passed !== 'boolean');
+      if (invalid) {
+        return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, reason: 'MODEL_QA_VERDICT_UNVERIFIED' });
+      }
       if (isArtDirectorReview) {
-        const score = Math.max(0, Math.min(100, Number(verdict.art_score ?? (verdict.passed ? 88 : 72))));
-        const severity = String(verdict.severity || (score >= 85 ? 'none' : 'minor'));
-        const needsUpgrade = Boolean(verdict.needs_art_upgrade) || score < 85 || severity === 'critical';
+        const score = verdict.art_score;
+        const severity = verdict.severity;
+        const needsUpgrade = Boolean(verdict.needs_art_upgrade) || score < 85 || severity === 'critical' || verdict.panel_issues.length > 0;
         return jsonResponse(200, {
           status: 'SUCCESS',
           mode: 'modern_graphic_art_review',
@@ -128,7 +137,7 @@ export async function onRequestPost(context) {
         agent: 'AGT-11 ليلى (Gemini Vision QA)',
         model,
         episode_id: episodeId,
-        passed: Boolean(verdict.passed) && (!Array.isArray(verdict.panel_issues) || verdict.panel_issues.length === 0),
+        passed: verdict.passed === true && verdict.severity !== 'critical' && verdict.panel_issues.length === 0,
         severity: verdict.severity || 'unknown',
         panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
         summary: verdict.summary || '',

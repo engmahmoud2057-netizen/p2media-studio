@@ -150,16 +150,10 @@ export async function roastAndSelectWithKhaled(env, { channel, episodeData, altD
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-14 خالد (Iterative Critic Loop)',
-    selected_draft: 'draft_a',
-    critic_score_10: 8.5,
-    hook_score_10: 8.5,
-    pacing_score_10: 8.5,
-    curiosity_score_10: 8.5,
-    critic_loop_rounds: 1,
-    street_authenticity_score: 85,
-    cliches_caught: [],
-    rewrote_from_scratch: false,
-    roast_ar: 'تم فحص اللهجة القاهرية والتأكد من خلو الحوار من كليشيهات الـ AI.',
+    status: 'NOT_EVALUATED',
+    critic_score_10: null,
+    critic_loop_rounds: 0,
+    roast_ar: 'لم يُسجَّل تقييم موثوق من خالد.',
   };
   if ((!env?.GEMINI_API_KEY && !env?.GROQ_API_KEY && !env?.OPENROUTER_API_KEY) || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
     return { episodeData, khaledReport: defaultReport };
@@ -232,7 +226,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
 
     const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
     const parsed = extractJsonSafe(g?.text);
-    if (!parsed || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
+    if (!parsed || !['hook_score_10', 'pacing_score_10', 'curiosity_score_10'].every((k) => typeof parsed[k] === 'number' && parsed[k] >= 0 && parsed[k] <= 10) || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
     }
     lastModel = g?.model || lastModel;
@@ -270,9 +264,9 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   if (!lastParsed) {
     return { episodeData: currentOut, khaledReport: { ...defaultReport, cliches_caught: allCliches } };
   }
-  const hookS = Math.max(0, Math.min(10, Number(lastParsed.hook_score_10 ?? 8.8)));
-  const paceS = Math.max(0, Math.min(10, Number(lastParsed.pacing_score_10 ?? 8.8)));
-  const curS = Math.max(0, Math.min(10, Number(lastParsed.curiosity_score_10 ?? 8.8)));
+  const hookS = Math.max(0, Math.min(10, Number(lastParsed.hook_score_10)));
+  const paceS = Math.max(0, Math.min(10, Number(lastParsed.pacing_score_10)));
+  const curS = Math.max(0, Math.min(10, Number(lastParsed.curiosity_score_10)));
   const final10 = Number(Math.max(0, Math.min(10, Number(lastParsed.critic_score_10 ?? ((hookS + paceS + curS) / 3)))).toFixed(1));
 
   return {
@@ -287,7 +281,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
       critic_loop_rounds: roundsRun,
       ...(rejectedRound1 ? { round_1_rejected: rejectedRound1 } : {}),
       street_authenticity_score: Math.max(0, Math.min(100, Number(lastParsed.street_authenticity_score || Math.round(final10 * 10)))),
-      swap_test_passed: lastParsed.swap_test_passed !== false,
+      swap_test_passed: lastParsed.swap_test_passed === true,
       cliches_caught: allCliches,
       rewrote_from_scratch: lastParsed.selected_draft === 'rewritten_from_scratch',
       roast_ar: String(lastParsed.roast_ar || defaultReport.roast_ar),
@@ -300,10 +294,10 @@ export async function evaluateAndSharpenComedy(env, { channel, episodeData, dial
   const scenes = Array.isArray(episodeData?.script?.scenes) ? episodeData.script.scenes : [];
   const defaultReport = {
     agent: 'AGT-12 مازن (Comedy Director & Punchline Critic)',
-    comedy_score: 84,
-    verdict: 'FUNNY_READY',
+    comedy_score: null,
+    verdict: 'NOT_EVALUATED',
     sharpened: false,
-    punchline_note_ar: 'الإيقاع سريع والقفشة خفيفة ومناسبة للجمهور المصري.',
+    punchline_note_ar: 'لم يُسجَّل تقييم موثوق من مازن.',
   };
   if (!env?.GEMINI_API_KEY || scenes.length < 4 || scenes.length > 16 || channel?.id !== 'zozo_crew') {
     return { episodeData, comedyReport: defaultReport };
@@ -341,7 +335,7 @@ ${scriptLines}
 }`;
   const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
   const parsed = extractJsonSafe(g?.text);
-  if (!parsed) return { episodeData, comedyReport: defaultReport };
+  if (!parsed || typeof parsed.comedy_score !== 'number' || parsed.comedy_score < 0 || parsed.comedy_score > 100) return { episodeData, comedyReport: defaultReport };
 
   const out = JSON.parse(JSON.stringify(episodeData));
   let sharpened = false;
@@ -357,14 +351,14 @@ ${scriptLines}
   if (sharpened && typeof parsed.improved_title_ar === 'string' && parsed.improved_title_ar.trim().length >= 10) {
     out.title_ar = parsed.improved_title_ar.trim().slice(0, 74);
   }
-  const finalScore = Math.max(sharpened ? 88 : 0, Math.min(100, Number(parsed.comedy_score || 85)));
+  const finalScore = parsed.comedy_score;
   return {
     episodeData: out,
     comedyReport: {
       agent: `AGT-12 مازن (${g?.model || 'gemini-4-hydrogen'})`,
       helper_pod: TASK_HELPER_PODS.comedy_sharpening.map((h) => `${h.name_ar} (${h.id})`),
       comedy_score: finalScore,
-      verdict: sharpened ? 'SHARPENED_BY_MAZEN' : (finalScore >= 90 ? 'VIRAL_LAUGH' : 'FUNNY_READY'),
+      verdict: sharpened ? 'REWRITE_NOT_REASSESSED' : (finalScore >= 90 ? 'VIRAL_LAUGH' : finalScore >= 80 ? 'FUNNY_READY' : 'NEEDS_REVIEW'),
       sharpened,
       punchline_note_ar: String(parsed.punchline_note_ar || defaultReport.punchline_note_ar),
     },
@@ -687,6 +681,15 @@ const councilReleaseBlocked = () => ({
   ok: false, status: 'COUNCIL_STUDIO_RELEASE_UNVERIFIED', retryable: false, episode: null,
 });
 
+function hasPassingStudioAvQa(qa) {
+  return qa?.can_export_publish === true && qa.verdict === 'PASS'
+    && qa.evidence_scope === 'FULL_AUDIOVISUAL_MODEL_REVIEW'
+    && typeof qa.model === 'string' && /^gemini-[\w.-]+$/.test(qa.model)
+    && typeof qa.score === 'number' && qa.score >= 80 && qa.score <= 100
+    && qa.lip_sync_ok === true && qa.pronunciation_ok === true && qa.captions_ok === true
+    && Array.isArray(qa.issues) && qa.issues.length === 0;
+}
+
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false, strictHydrogen = false } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -746,46 +749,10 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
         palette: { bg: '#07141A', accent: '#E6C27A', text: '#F8FAFC' },
         stock_nature_query: 'calm sunrise over quiet sea golden light',
         recommended_publish_time_cairo: String(mtgSlot?.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30')),
-        scenes: [
-          {
-            scene_role: 'daily_question_hook',
-            character_id: 'tamanina_narrator',
-            character: 'الراوي الهادئ',
-            locked_voice: 'Charon',
-            is_quran_recitation: false,
-            motion_mode: effMode,
-            on_screen_title_ar: 'ليه قلبك دايماً قلقان؟',
-            on_screen_subtitle_ar: 'سؤال بنسأله لنفسنا كل ليلة',
-            voiceover: 'عمرك سألت نفسك ليه قلبك مش بيهدى حتى وإنت عامل كل اللي عليك؟ عشان إحنا أحياناً بنمسك في الأسباب وننسى رب الأسباب.',
-          },
-          {
-            scene_role: 'verified_quran_ayah',
-            character_id: 'quran_reciter',
-            character: 'القارئ المعتمد',
-            locked_voice: 'VERIFIED_HUMAN_RECITER_ONLY',
-            is_quran_recitation: true,
-            surah_ayah_ref: effAyahRef,
-            reciter_edition: effReciter,
-            motion_mode: 'islamic_geometric_patterns',
-            on_screen_title_ar: `آية للتدبّر (${effAyahRef})`,
-            on_screen_subtitle_ar: 'تلاوة موثّقة من القرآن الكريم',
-            voiceover: '',
-          },
-          {
-            scene_role: 'warm_egyptian_reflection',
-            character_id: 'tamanina_narrator',
-            character: 'الراوي الهادئ',
-            locked_voice: 'Charon',
-            is_quran_recitation: false,
-            motion_mode: 'arabic_kinetic_typography',
-            on_screen_title_ar: 'اسعَ وقلبك مطمئن',
-            on_screen_subtitle_ar: 'السعي عليك.. والنتيجة على الله',
-            voiceover: 'السعي مطلوب منك، لكن النتيجة على الله.. صلِّ على النبي في التعليقات، واشترك في مساحة طمأنينة عشان يوصلك كل يوم وقفة تريح قلبك.',
-          },
-        ],
+        scenes: [],
       },
     };
-    let tamModel = 'curated_tamanina_ready';
+    let tamModel = null;
     if (env?.GEMINI_API_KEY) {
       const shariaRules = isReligiousChannel
         ? `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
@@ -870,8 +837,11 @@ ${shariaRules}
             reciter_edition: ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(pTam.script.reciter_edition || '')) ? pTam.script.reciter_edition : effReciter,
           },
         };
-        tamModel = gTam.model || 'gemini';
+        tamModel = gTam.model || null;
       }
+    }
+    if (!tamModel) {
+      return { ok: false, retryable: true, status: 'TAMANINA_GENERATION_UNVERIFIED' };
     }
     const recHhmm = String(tamEp.script.recommended_publish_time_cairo || (slot === 'secondary' ? '21:30' : '18:30'));
     const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: cairo.date, rollToNextDay: true });
@@ -883,17 +853,23 @@ ${shariaRules}
       youtube_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة', '#shorts'],
       tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
     };
-    const yppT = { score: 100, verdict: 'MONETIZATION_SAFE', can_auto_publish: true, original_motion_board: true, issues: [] };
+    const rowsT = (await db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all()).results || [];
+    const yppT = runYppMonetizationAudit({
+      channel: chRow,
+      episode: { ...tamEp, format: 'short', seo: seoT },
+      recentTitles: rowsT.map((r) => r.title_ar),
+    });
+    const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
     await db.prepare(
       `INSERT INTO creator_episodes (
         id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
         script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
         created_at, updated_at
-      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, 100, 'MONETIZATION_SAFE', ?, 'ypp_approved_ready_to_render', ?, ?)`
+      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       epIdT, channelId, effMtgId, tamEp.title_ar, tamEp.hook_ar, tamEp.description_ar,
       JSON.stringify({ ...tamEp.script, generation_model: tamModel, pinned_comment_ar: tamEp.pinned_comment_ar }),
-      JSON.stringify(seoT), JSON.stringify(yppT), cairo.iso, cairo.iso
+      JSON.stringify(seoT), yppT.score, yppT.verdict, JSON.stringify(yppT), publishStatusT, cairo.iso, cairo.iso
     ).run();
     return {
       id: epIdT,
@@ -906,9 +882,9 @@ ${shariaRules}
       description_ar: tamEp.description_ar,
       script: { ...tamEp.script, generation_model: tamModel },
       seo: seoT,
-      ypp_score: 100,
-      ypp_verdict: 'MONETIZATION_SAFE',
-      publish_status: 'ypp_approved_ready_to_render',
+      ypp_score: yppT.score,
+      ypp_verdict: yppT.verdict,
+      publish_status: publishStatusT,
       generation_model: tamModel,
       created_at: cairo.iso,
     };
@@ -2086,7 +2062,7 @@ export async function onRequest({ request, env }) {
     runId: body.run_id, runAttempt: body.run_attempt, deploySha: body.deploy_sha, claimId: body.claim_id,
   };
   if (wantsStudioUpload) {
-    if (body.qa_report?.can_export_publish !== true) {
+    if (!hasPassingStudioAvQa(body.qa_report)) {
       return jsonResponse(409, { ok: false, status: 'STUDIO_QA_NOT_APPROVED' });
     }
     const outcome = await authorizeStudioUpload(env.DB, env, studioInput);
@@ -2225,7 +2201,7 @@ export async function onRequest({ request, env }) {
       strictHydrogen: Boolean(body.strict_hydrogen),
     });
     if (['COUNCIL_STUDIO_RELEASE_UNVERIFIED', 'STUDIO_CHANNEL_NOT_ACTIVE'].includes(ep?.status)) return jsonResponse(409, ep);
-    if (ep?.status === 'HYDROGEN_BUSY_RETRY') {
+    if (ep?.ok === false) {
       return jsonResponse(503, ep);
     }
     return jsonResponse(201, { status: 'episode_ready', episode: ep });
@@ -2519,7 +2495,7 @@ export async function onRequest({ request, env }) {
         return jsonResponse(409, { ok: false, status: 'STUDIO_QA_RECEIPT_REQUIRED' });
       }
       if (ytId) {
-        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || qa.can_export_publish !== true
+        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || !hasPassingStudioAvQa(qa)
             || !['public', 'private', 'unlisted', 'unknown'].includes(body.youtube_privacy_status)) {
           return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_RECEIPT_UNVERIFIED' });
         }
@@ -2535,7 +2511,7 @@ export async function onRequest({ request, env }) {
         return jsonResponse(200, { ok: true, status: verifiedPublic ? 'episode_marked_published' : 'studio_youtube_upload_recorded',
           episode_id: epId, publish_verified: verifiedPublic });
       }
-      if (!['rendered_artifact_ready','blocked_by_religious_guard'].includes(rawStatus) ||
+      if (!['rendered_artifact_ready','blocked_by_religious_guard','qa_blocked_needs_fix'].includes(rawStatus) ||
           (rawStatus === 'rendered_artifact_ready' ? qa.can_export_publish !== true : qa.can_export_publish !== false)) {
         return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_OR_ARTIFACT_RECEIPT_REQUIRED' });
       }
