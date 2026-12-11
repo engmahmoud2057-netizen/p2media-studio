@@ -68,3 +68,62 @@ test('either name of the daily briefing reconciles a saved Council before infere
   assert.deepEqual(calls[1].args.slice(2), ['09:00_morning_briefing', '10:15_morning_briefing']);
   assert.equal(calls.length, 2);
 });
+
+test('production Council requires trusted ingress before analytics or inference, regardless of generic credentials and flags', async () => {
+  const d1Reads = [];
+  let networkCalls = 0;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    networkCalls++;
+    throw new Error('no network calls allowed');
+  };
+  const DB = {
+    async batch() { assert.fail('production governance path cannot initialize or write D1'); },
+    prepare(sql) {
+      return { bind: () => ({
+        async first() {
+          d1Reads.push(sql);
+          if (sql.includes('FROM creator_channels')) return { auto_pilot_enabled: 1 };
+          if (sql.includes('FROM creator_meetings')) return null;
+          throw new Error('unexpected D1 query after Council governance block');
+        },
+      }) };
+    },
+  };
+  try {
+    const env = { DB, FOUNDER_AUTH_TOKEN: 'fixture', GEMINI_API_KEY: 'generic-fixture', P2MEDIA_RUNTIME_ENV: 'production' };
+    for (const [body, flags] of [
+      [{ meeting_slot: '10:15_morning_briefing', strict_hydrogen: true }, {}],
+      [{ meeting_slot: '09:00_morning_briefing', strict_hydrogen: false, replay_of_meeting_id: 'client-input' }, {}],
+      [{ meeting_slot: 'manual_1click_council', strict_hydrogen: true }, { P2MEDIA_COUNCIL_QUALIFIED_DUAL: 'true', P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active' }],
+    ]) {
+      const response = await onRequest({
+        request: new Request('https://fixture.invalid/api/meeting', {
+          method: 'POST', headers: { 'x-founder-token': 'fixture' },
+          body: JSON.stringify({ channel_id: 'tamanina_space', ...body }),
+        }),
+        env: { ...env, ...flags },
+      });
+      assert.equal(response.status, 409);
+      const result = await response.json();
+      assert.equal(result.status, 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED');
+      assert.equal(result.retryable, false);
+      assert.ok(result.blocked_on.includes('SERVER_VERIFIED_CAPACITY_RESERVATION'));
+    }
+    assert.equal(networkCalls, 0);
+    assert.equal(d1Reads.length, 4);
+    const nonprod = await onRequest({
+      request: new Request('https://fixture.invalid/api/meeting', {
+        method: 'POST', headers: { 'x-founder-token': 'fixture' },
+        body: JSON.stringify({ channel_id: 'tamanina_space', strict_hydrogen: true }),
+      }),
+      env: { ...env, DB: { ...DB, batch: async () => {}, prepare: sql => {
+        const stmt = DB.prepare(sql);
+        return { run: async () => ({ success: true }), bind: (...args) => ({ ...stmt.bind(...args), run: async () => ({ success: true }) }) };
+      } }, GEMINI_API_KEY: '', P2MEDIA_RUNTIME_ENV: 'preview' },
+    });
+    assert.equal((await nonprod.json()).status, 'COUNCIL_MODEL_UNAVAILABLE');
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});

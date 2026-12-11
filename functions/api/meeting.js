@@ -279,7 +279,11 @@ const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_briefing
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
-  await ensureCreatorTables(db);
+  const scheduledCouncilSlot = MORNING_COUNCIL_SLOTS.includes(meetingSlot) || meetingSlot === '09:00_daily_council';
+  const isDualRoute = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
+  const requiresTrustedIngress = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production'
+    && (scheduledCouncilSlot || strictHydrogen || isDualRoute);
+  if (!requiresTrustedIngress) await ensureCreatorTables(db);
   const channelState = await db.prepare('SELECT auto_pilot_enabled, updated_at FROM creator_channels WHERE id = ?')
     .bind(channelId).first().catch(() => null);
   if (!channelState) return { ok: false, status: 'COUNCIL_CHANNEL_UNVERIFIED', retryable: false };
@@ -295,6 +299,17 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   if (scheduled) {
     const existing = await savedMorningCouncil();
     if (existing?.id) return alreadySaved(existing.id);
+  }
+  // This release has no trusted Council-specific ingress for the pinned
+  // account or a governor reservation for the dual path. Neither a generic
+  // key nor enablement flags establish privacy, model qualification or quota.
+  if (requiresTrustedIngress) {
+    return {
+      ok: false,
+      status: 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED',
+      retryable: false,
+      blocked_on: ['CURRENT_COUNCIL_MODEL_QUALIFICATION', 'COUNCIL_PROVIDER_PRIVACY_SCOPE', 'SERVER_VERIFIED_CAPACITY_RESERVATION'],
+    };
   }
   if (!env?.GEMINI_API_KEY) return { ok: false, status: 'COUNCIL_MODEL_UNAVAILABLE', retryable: false };
   // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
@@ -885,7 +900,7 @@ export async function onRequest({ request, env }) {
     ) {
       return jsonResponse(503, res);
     }
-    if (res?.skipped === true) return jsonResponse(409, res);
+    if (res?.skipped === true || res?.status === 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED') return jsonResponse(409, res);
     if (res?.ok === false) return jsonResponse(503, res);
     return jsonResponse(201, res);
   }
