@@ -81,7 +81,7 @@ export async function runSandbaseSyntheticProbe(db, env) {
     if (!detail.ok) return outcome(httpVerdict(detail, 'FREE_CATALOG_UNVERIFIED'));
     const model = await detail.json();
     const card = model?.model_card;
-    if (model?.enabled !== true || (model.id != null && model.id !== MODEL) || !card
+    if (model?.enabled !== true || (model.name ?? model.id) !== MODEL || !card
         || priceClass(card.prompt_token_price) !== 'ZERO' || priceClass(card.completion_token_price) !== 'ZERO'
         || Object.entries(card).some(([field, value]) =>
           /(?:price|cost)$/.test(field) && value != null && priceClass(value) !== 'ZERO')) {

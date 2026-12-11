@@ -1015,3 +1015,26 @@ test('Production SandBase withholds an answer unless the exact provider request 
     } finally { DB.sql.close(); }
   }
 });
+
+test('fixture-only SandBase 429 prevents a second local inference reservation', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  const env = { SANDBASE_API_KEY: 'fixture-not-a-real-key', P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001', P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString() };
+  const endpointsFixture = { data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }],
+    model_card: { prompt_token_price: 0, completion_token_price: 0 } };
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return Response.json({ error: 'Free model daily limit reached: fixture' }, { status: 429 });
+  };
+  const options = { provider: 'sandbase', db: DB, endpointsFixture, fetchImpl };
+  const first = await callDeepSeekProvider(env, 'synthetic fixture', options);
+  assert.equal(first.error_code, 'SANDBASE_HTTP_429');
+  const expectedUtcReset = new Date().setUTCHours(24, 0, 0, 0);
+  const second = await callDeepSeekProvider(env, 'synthetic fixture', options);
+  assert.equal(second.error_code, 'SANDBASE_SHARED_FREE_POOL_COOLDOWN');
+  assert.ok(Date.parse(second.retry_after_utc) >= expectedUtcReset);
+  assert.equal(calls, 1);
+  assert.equal(DB.sql.prepare('SELECT requests_reserved FROM omega_deepseek_quota_reservations').get().requests_reserved, 1);
+});

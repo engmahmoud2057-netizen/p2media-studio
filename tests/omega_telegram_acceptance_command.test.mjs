@@ -208,7 +208,7 @@ test('a private founder DeepSeek probe proves zero settlement and persists only 
     assert.equal(init.headers.Authorization, 'Bearer fixture-provider-key');
     if (u.pathname === '/v1/models') return Response.json({ data: [{ id: model }] });
     if (u.pathname === `/v1/models/${model}`) {
-      return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0.0' } });
+      return Response.json({ id: '550e8400-e29b-41d4-a716-446655440000', name: model, enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0.0' } });
     }
     if (u.pathname === '/v1/account/history') {
       assert.equal(init.method, 'GET');
@@ -259,7 +259,7 @@ test('the DeepSeek probe refuses kill-switch or nonzero catalog and never retrie
     const u = new URL(url);
     if (u.hostname === 'api.telegram.org') return Response.json(officialReceipt);
     if (u.pathname === '/v1/models') return Response.json({ data: [{ id: model }] });
-    if (u.pathname === `/v1/models/${model}`) return Response.json({ enabled: true,
+    if (u.pathname === `/v1/models/${model}`) return Response.json({ id: '550e8400-e29b-41d4-a716-446655440000', name: model, enabled: true,
       model_card: { prompt_token_price: '0', completion_token_price: cost } });
     assert.equal(u.pathname, '/v1/chat/completions');
     return new Response(null, { status: 429 });

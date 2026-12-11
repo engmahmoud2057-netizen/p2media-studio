@@ -530,7 +530,7 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
         });
         if (detail.ok) {
           const payload = await detail.json();
-          if (payload?.enabled === true) modelCard = payload.model_card;
+          if (payload?.enabled === true && (payload.name === undefined || payload.name === DEEPSEEK_SANDBASE_FREE_MODEL_ID)) modelCard = payload.model_card;
         }
       } catch { /* fail closed on unknown pricing */ }
     }
@@ -729,17 +729,21 @@ export async function markProviderCooldown(db, provider, {
     return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
   }
   await ensureDualIntelligenceTables(db);
-  await db.prepare(
+  const written = await db.prepare(
     `INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, last_error, updated_at)
      VALUES (?, 'COOLDOWN', ?, 1, ?, ?, ?)
      ON CONFLICT(provider) DO UPDATE SET
        status = 'COOLDOWN',
-       cooldown_until = excluded.cooldown_until,
+       cooldown_until = CASE WHEN julianday(omega_provider_health.cooldown_until) > julianday(excluded.cooldown_until)
+         THEN omega_provider_health.cooldown_until ELSE excluded.cooldown_until END,
        consecutive_failures = omega_provider_health.consecutive_failures + 1,
        last_error_code = excluded.last_error_code,
        last_error = excluded.last_error,
        updated_at = excluded.updated_at`
   ).bind(String(provider), untilIso, String(errorCode), String(reason || '').slice(0, 400), nowIso).run();
+  if (written?.success !== true || Number(written.meta?.changes) !== 1) {
+    throw new Error('OMEGA_PROVIDER_COOLDOWN_NOT_PERSISTED');
+  }
   return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
 }
 
@@ -810,6 +814,11 @@ export async function callDeepSeekProvider(env, prompt, {
     }
     try {
       await ensureDualIntelligenceTables(db);
+      const health = await getProviderHealth(db, 'sandbase');
+      if (health.cooldown_active) {
+        return { ok: false, provider: providerLabel, model: modelId, status: 429, quota_exhausted: true,
+          error_code: 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', retry_after_utc: health.cooldown_until };
+      }
       const usage = await getDeepSeekDailyQuotaUsage(db, 'sandbase');
       if (!usage || usage.requests_count >= dailyCeiling) {
         return { ok: false, provider: providerLabel, model: modelId, status: 429,
@@ -819,7 +828,9 @@ export async function callDeepSeekProvider(env, prompt, {
       // local allowance because its provider-side outcome is unknown.
       const key = `${utcDateKey(Date.now())}:sandbase`;
       const result = await db.prepare(`INSERT INTO omega_deepseek_quota_reservations (usage_key, requests_reserved)
-        VALUES (?, ? + 1) ON CONFLICT(usage_key) DO UPDATE SET requests_reserved = MAX(requests_reserved, ?) + 1
+        SELECT ?, ? + 1 WHERE NOT EXISTS (
+          SELECT 1 FROM omega_provider_health WHERE provider = 'sandbase' AND julianday(cooldown_until) > julianday('now')
+        ) ON CONFLICT(usage_key) DO UPDATE SET requests_reserved = MAX(requests_reserved, ?) + 1
         WHERE MAX(requests_reserved, ?) < ?`).bind(key, usage.requests_count, usage.requests_count, usage.requests_count, dailyCeiling).run();
       if (Number(result?.meta?.changes ?? 0) !== 1) {
         return { ok: false, provider: providerLabel, model: modelId, status: 429,
@@ -908,6 +919,28 @@ export async function callDeepSeekProvider(env, prompt, {
       const errText = await resp.text().catch(() => '');
       const errPrefix = activeProviderKey === 'sandbase' ? 'SANDBASE_HTTP' : 'OPENROUTER_HTTP';
       const errCode = `${errPrefix}_${resp.status}`;
+      if (activeProviderKey === 'sandbase' && resp.status === 429) {
+        const now = Date.now();
+        const nextUtcDay = new Date(now).setUTCHours(24, 0, 0, 0);
+        const retryAfter = resp.headers.get('Retry-After');
+        const trimmed = String(retryAfter || '').trim();
+        const delay = /^\d+$/.test(trimmed) ? Number(trimmed)
+          : Math.ceil((Date.parse(trimmed) - now) / 1000);
+        const untilDayReset = Math.ceil((nextUtcDay - now) / 1000);
+        const dailyExhaustion = /^free model daily limit reached\b/i.test(errText.trim())
+          || /"error"\s*:\s*"free model daily limit reached\b/i.test(errText);
+        const finiteProviderDelay = Number.isFinite(delay) && delay >= 0 ? Math.min(86400, delay) : 60;
+        const cooldownSeconds = Math.max(finiteProviderDelay, dailyExhaustion ? untilDayReset : 0);
+        const recorded = await markProviderCooldown(db, 'sandbase', {
+          errorCode: errCode,
+          reason: dailyExhaustion ? 'free_model_daily_quota_reached' : 'free_model_shared_pool_rate_or_concurrency_limited',
+          cooldownSeconds,
+        }).catch(() => null);
+        if (!recorded) {
+          return { ok: false, provider: providerLabel, model: modelId, status: 429, quota_exhausted: true,
+            error_code: 'SANDBASE_SHARED_FREE_POOL_COOLDOWN_UNVERIFIED' };
+        }
+      }
       await recordDeepSeekQuotaTelemetry(db, {
         provider: activeProviderKey,
         status: resp.status,
