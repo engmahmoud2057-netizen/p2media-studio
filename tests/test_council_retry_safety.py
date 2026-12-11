@@ -51,3 +51,20 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 deadline_ts=time.time() + 60, allow_fallback=True)
             self.assertEqual(actual, (*response, False))
             post.assert_called_once()
+
+    def test_gateway_error_cannot_retry_a_side_effecting_post(self):
+        with patch.object(client, "_post_json", return_value=(524, {})) as post:
+            status, data, _ = client.call_patient_hydrogen(
+                "https://fixture.invalid/api/meeting", {}, "fixture", label="Council",
+                deadline_ts=time.time() + 600, allow_fallback=True)
+            self.assertEqual((status, data["status"]), (599, "RECONCILIATION_REQUIRED"))
+            post.assert_called_once()
+
+    def test_retry_after_cannot_run_past_deadline(self):
+        response = (503, {"ok": False, "status": "HYDROGEN_BUSY_RETRY", "retry_after": "180"})
+        with patch.object(client, "_post_json", return_value=response) as post:
+            _, data, _ = client.call_patient_hydrogen(
+                "https://fixture.invalid/api/meeting", {}, "fixture", label="Council",
+                deadline_ts=time.time() + 120)
+            self.assertEqual(data["status"], "HYDROGEN_CONTINUE_NEXT_WINDOW")
+            post.assert_called_once()

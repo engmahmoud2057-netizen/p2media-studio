@@ -13,6 +13,7 @@ so the channel never misses its daily publish schedule.
 """
 from __future__ import annotations
 
+from email.utils import parsedate_to_datetime
 import json
 import os
 import sys
@@ -89,9 +90,10 @@ def call_patient_hydrogen(
         attempt += 1
         strict_payload = {**payload, "strict_hydrogen": True}
         status, data = _post_json(url, strict_payload, bridge_key)
-        if data.get("status") == "COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE":
+        stage = data.get("status")
+        if stage == "COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE":
             return status, data, False
-        if status == 599:
+        if status == 599 or (status >= 500 and not stage):
             return 599, {"ok": False, "status": "RECONCILIATION_REQUIRED", "retryable": False}, False
         if 200 <= status < 300 and (data.get("ok") is False or data.get("skipped") is True):
             return 409, data, False
@@ -99,24 +101,27 @@ def call_patient_hydrogen(
             print(f"[HYDROGEN OK] {label} succeeded on attempt #{attempt} (HTTP {status})")
             return status, data, True
 
-        retryable = (status == 503 and data.get("status") == "HYDROGEN_BUSY_RETRY") or status in (502, 503, 504, 524, 599)
+        retryable = status == 503 and stage == "HYDROGEN_BUSY_RETRY" and data.get("retryable") is not False
         remaining = deadline_ts - time.time()
         if not retryable:
-            print(f"[HYDROGEN NON-RETRYABLE] {label} HTTP {status}: {str(data)[:220]}")
-            break
-        if remaining <= retry_interval_sec:
-            print(f"[HYDROGEN WINDOW END] {label} still 503 after {attempt} polite attempts — zero downgrade (allow_fallback={allow_fallback}).")
+            return status, data, False
+        wait_sec = retry_interval_sec
+        if retry_after := data.get("retry_after"):
+            try:
+                provider_wait = int(retry_after) if str(retry_after).isdigit() else parsedate_to_datetime(retry_after).timestamp() - time.time()
+                wait_sec = max(wait_sec, provider_wait)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                pass
+        if remaining <= wait_sec:
+            print(f"[HYDROGEN WINDOW END] {label} returned provider HTTP 503; waiting another {wait_sec:g}s exceeds the deadline.")
             if not allow_fallback:
-                return 503, {"ok": False, "status": "HYDROGEN_CONTINUE_NEXT_WINDOW", "attempts": attempt}, False
+                return status, {**data, "status": "HYDROGEN_CONTINUE_NEXT_WINDOW", "attempts": attempt}, False
             break
         print(
-            f"[HYDROGEN WAIT] {label} attempt #{attempt} got HTTP {status} ({data.get('status') or 'busy'}) — "
-            f"sleeping {retry_interval_sec}s politely ({int(remaining / 60)}m left)..."
+            f"[HYDROGEN WAIT] {label} attempt #{attempt}, provider HTTP {data.get('provider_http_status', 'unreported')}; "
+            f"next attempt in {wait_sec:g}s."
         )
-        time.sleep(retry_interval_sec)
-
-    if not allow_fallback:
-        return 503, {"ok": False, "status": "HYDROGEN_STRICT_ABORT", "attempts": attempt}, False
+        time.sleep(wait_sec)
 
     # Keep retrying politely across all Gemini models + Groq safety valve until success or window deadline!
     fb_window_sec = max(120, min(2700, int(os.environ.get("FALLBACK_RETRY_WINDOW_MINUTES", "15")) * 60))
@@ -210,6 +215,10 @@ def main() -> int:
                 )
             return 0
         _send_telegram(f"⚠️ هيدروجين (gemini-4-hydrogen) ما رجّعش نتيجة صالحة في محاولة الاجتماع دي ({cont_round + 1} جولة). الاجتماع ما اتأكدش، وما استخدمناش نموذج غير مؤهّل.")
+        return 1
+
+    if m_data.get("status") == "COUNCIL_ALREADY_SAVED":
+        print(f"[RECONCILIATION REQUIRED] Council {m_data.get('meeting_id')} was already saved; no episode requests sent.")
         return 1
 
     if not (200 <= m_status < 300):

@@ -957,6 +957,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           const intBody = {
             model,
             input: prompt,
+            store: false,
             generation_config: {
               temperature,
               max_output_tokens: Math.min(16384, Math.max(maxTokens, fastInteractive ? 1500 : 6144)),
@@ -980,6 +981,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               quota_exhausted: resp.status === 429 || /limit|quota|resource_exhausted/i.test(errBody),
               error_code: `GEMINI_HTTP_${resp.status}`,
               model,
+              retry_after: resp.headers.get('retry-after'),
               detail: errBody.slice(0, 240),
             };
             if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing|quota/i.test(errBody)) {

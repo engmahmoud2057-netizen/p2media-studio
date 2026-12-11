@@ -260,6 +260,22 @@ export function resolveCouncilModelPolicy(env = {}, strictHydrogen = false) {
   };
 }
 
+export function describePinnedCouncilFailure({ qualifiedDual, reply, failure }) {
+  const providerStatus = failure?.status;
+  const busy = !qualifiedDual && providerStatus === 503;
+  return {
+    ok: false,
+    retryable: busy,
+    status: qualifiedDual ? 'COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE'
+      : busy ? 'HYDROGEN_BUSY_RETRY' : 'COUNCIL_PROVIDER_RESULT_REJECTED',
+    provider_http_status: providerStatus ?? null,
+    provider_error_code: failure?.error_code || (reply ? 'COUNCIL_INVALID_OR_UNVERIFIED_REPLY' : 'COUNCIL_MODEL_UNAVAILABLE'),
+    retry_after: busy ? failure.retry_after ?? null : null,
+  };
+}
+
+const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_briefing'];
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -269,6 +285,16 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   if (!channelState) return { ok: false, status: 'COUNCIL_CHANNEL_UNVERIFIED', retryable: false };
   if (channelId === 'zozo_crew' || Number(channelState.auto_pilot_enabled) !== 1) {
     return { ok: false, skipped: true, status: 'COUNCIL_CHANNEL_PAUSED', retryable: false };
+  }
+  const scheduled = !replayOfMeetingId && MORNING_COUNCIL_SLOTS.includes(meetingSlot);
+  const savedMorningCouncil = () => db.prepare(
+    `SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND meeting_slot IN (?, ?)
+      ORDER BY created_at ASC LIMIT 1`
+  ).bind(channelId, cairo.date, ...MORNING_COUNCIL_SLOTS).first();
+  const alreadySaved = (id) => ({ ok: false, skipped: true, retryable: false, status: 'COUNCIL_ALREADY_SAVED', meeting_id: id });
+  if (scheduled) {
+    const existing = await savedMorningCouncil();
+    if (existing?.id) return alreadySaved(existing.id);
   }
   if (!env?.GEMINI_API_KEY) return { ok: false, status: 'COUNCIL_MODEL_UNAVAILABLE', retryable: false };
   // Guard Cloudflare Pages' 50-subrequest Free-Tier ceiling:
@@ -364,7 +390,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     },
     credit_bottlenecks_detected: ['Zero-Cost Mode ($0): Cloudflare FLUX.2 Klein + HF ZeroGPU + CPU Lip-Sync + Gemini Free Tier'],
   };
-  const liveTrendsStr = (trendRadar.trends || []).map((t) => `[مصر] ${t.topic}`).join(' | ') || 'مواقف يومية مصرية في البيت';
+  const liveTrendsStr = (trendRadar.trends || []).map((t) => `[مصر] ${t.topic}`).join(' | ') || 'غير متاح حالياً';
   const liveYtTrendEgStr = (trendRadar.youtube_trending_eg || []).slice(0, 5).map((v) => `«${v.title.slice(0, 55)}» (${v.views.toLocaleString('en-US')} مشاهدة)`).join(' | ') || 'غير متاح حالياً';
   const liveResourcesStr = JSON.stringify({
     gemini_image_api: sysDiag.probes?.gemini_image_api?.status,
@@ -501,31 +527,32 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "ypp_priority_ar": "..."
 }`;
     const councilPolicy = resolveCouncilModelPolicy(env, strictHydrogen);
-    const acceptsPinnedReply = (reply) => !strictHydrogen || (!councilPolicy.qualifiedDual
-      ? reply?.model === 'gemini-4-hydrogen'
-      : Boolean(reply?.dual_trace_id && reply?.provider_response?.response_id
-          && (reply.model === 'gemini-4-hydrogen'
-              || (reply.failover_triggered && /^deepseek\/deepseek-v4\.1-flash(?:-1017)?:free$/.test(reply.model)))));
-    let g = await callGeminiCreator(env, prompt, {
+    const acceptsPinnedReply = (reply) => !strictHydrogen || Boolean(reply?.provider_response?.response_id
+      && reply.provider_response.model === reply.model
+      && (!councilPolicy.qualifiedDual
+        ? reply.model === 'gemini-4-hydrogen'
+        : reply.dual_trace_id && (reply.model === 'gemini-4-hydrogen'
+            || (reply.failover_triggered && /^deepseek\/deepseek-v4\.1-flash(?:-1017)?:free$/.test(reply.model)))));
+    const validDecision = (parsed, reply) => Boolean(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar
+      && (!strictHydrogen || parsed?.today_secondary_slot?.topic_ar) && acceptsPinnedReply(reply));
+    let failure = null;
+    const askCouncil = (input, capability, temperature) => callGeminiCreator(env, input, {
       maxTokens: 4096,
-      temperature: 0.58,
+      temperature,
       jsonMode: true,
       thinkingLevel: 'low',
       preferredModels: councilPolicy.preferredModels,
       strictHydrogen: councilPolicy.strictHydrogen,
       forbidGroq: councilPolicy.forbidGroq,
-      capability: 'council_planning',
+      geminiOnly: councilPolicy.strictHydrogen,
+      onFailure: (info) => { failure = info; },
+      capability,
       channelId,
     });
+    let g = await askCouncil(prompt, 'council_planning', 0.58);
     let parsed = extractJsonSafe(g?.text);
-    if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && acceptsPinnedReply(g))) {
-      return {
-        ok: false,
-        retryable: true,
-        status: councilPolicy.qualifiedDual ? 'COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE' : 'HYDROGEN_BUSY_RETRY',
-        model_required: 'gemini-4-hydrogen',
-        detail: 'No valid response from the pinned model; provider load, quota and authentication are not established.',
-      };
+    if (strictHydrogen && !validDecision(parsed, g)) {
+      return describePinnedCouncilFailure({ qualifiedDual: councilPolicy.qualifiedDual, reply: g, failure });
     }
 
     // 14-Day Anti-Repetition Enforcement: if AI repeated a verse or topic from the last 14 days, retry ONCE with explicit rejection!
@@ -533,19 +560,9 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       const repCheck1 = detect14DayMeetingRepetition(parsed, recent14d);
       if (repCheck1.repeated) {
         const retryPrompt = `${prompt}\n\n⚠️ تم رفض المسودة السابقة تلقائياً لتكرارها آية أو موضوعاً من آخر 14 يوم (${repCheck1.reasons.join(' | ')}). اختر الآن آيتين وموضوعين جديدين كلياً غير موجودين في قائمة الحظر نهائياً!`;
-        const gRetry = await callGeminiCreator(env, retryPrompt, {
-          maxTokens: 4096,
-          temperature: 0.72,
-          jsonMode: true,
-          thinkingLevel: 'low',
-          preferredModels: councilPolicy.preferredModels,
-          strictHydrogen: councilPolicy.strictHydrogen,
-          forbidGroq: councilPolicy.forbidGroq,
-          capability: 'council_novelty_retry',
-          channelId,
-        });
+        const gRetry = await askCouncil(retryPrompt, 'council_novelty_retry', 0.72);
         const parsedRetry = extractJsonSafe(gRetry?.text);
-        if (parsedRetry?.today_primary_slot?.topic_ar && parsedRetry?.meeting_summary_ar && acceptsPinnedReply(gRetry)) {
+        if (validDecision(parsedRetry, gRetry)) {
           g = gRetry;
           parsed = parsedRetry;
         }
@@ -598,6 +615,13 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
             why_viral_ar: d.rationale_ar || d.credit_workaround_ar || d.topic_ar || '',
           }));
       decision = { autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY', ...parsed, outlier_ideas: derivedOutliers };
+      if (strictHydrogen) {
+        decision.provider_receipt = {
+          model: g.provider_response.model,
+          response_id: g.provider_response.response_id,
+          dual_trace_id: g.dual_trace_id || null,
+        };
+      }
       modelUsed = g.model;
     }
   }
@@ -641,15 +665,24 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   }
 
   const mtgId = uid('CMTG');
-  await db.prepare(
+  const saved = await db.prepare(
     `INSERT INTO creator_meetings (id, channel_id, meeting_date, meeting_slot, chair_agent_id, live_stats_json, outliers_json, decision_json, model_used, created_at)
-     VALUES (?, ?, ?, ?, 'AGT-01', ?, ?, ?, ?, ?)`
+     SELECT ?, ?, ?, ?, 'AGT-01', ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM creator_meetings WHERE ? = 1 AND channel_id = ? AND meeting_date = ? AND meeting_slot IN (?, ?)
+     )`
   ).bind(
     mtgId, channelId, cairo.date, meetingSlot,
     JSON.stringify({ subscribers: chRow.subscribers, views_28d: chRow.views_28d, ctr_percent: chRow.ctr_percent, avg_pct_viewed: chRow.avg_pct_viewed }),
     JSON.stringify(decision.outlier_ideas || []),
-    JSON.stringify(decision), modelUsed, cairo.iso
+    JSON.stringify(decision), modelUsed, cairo.iso,
+    Number(scheduled), channelId, cairo.date, ...MORNING_COUNCIL_SLOTS
   ).run();
+  if (saved?.meta?.changes !== 1) {
+    const existing = scheduled ? await savedMorningCouncil() : null;
+    if (existing?.id) return alreadySaved(existing.id);
+    return { ok: false, retryable: false, status: 'RECONCILIATION_REQUIRED' };
+  }
 
   if (notifyTelegram) {
     const botToken = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
