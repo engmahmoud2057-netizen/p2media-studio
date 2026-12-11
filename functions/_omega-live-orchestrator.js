@@ -15,7 +15,7 @@
  * - `LIVE_ADAPTIVE` : Controls eligible active channels through signed Canary acceptance or release-bound founder risk acceptance.
  */
 
-import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, getCanonicalEmployee, uid } from './_creator-core.js';
+import { cairoNow, detectCrossChannelContamination, getCanonicalEmployee, uid } from './_creator-core.js';
 import {
   createCorrelationId,
   ensureOmegaTables,
@@ -34,9 +34,7 @@ import {
   createCreativeGenome,
   evaluateGenomeIndependently,
   scanFutureRadarSignals,
-  upsertMapElitesArchive,
 } from './_omega-creative-evolution.js';
-import { recordImmutablePrediction } from './_omega-artificial-scientist.js';
 import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, listVerifiedFractalSkills, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
 import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
@@ -388,6 +386,15 @@ export function evaluateChannelControlScope(activationState, { channelId, episod
       return { mode: OMEGA_OPERATING_MODES.LIVE_CANARY, drives_live: true, observes_shadow: false, reason: 'authorized_canary_target' };
     }
     return { mode: OMEGA_OPERATING_MODES.LIVE_CANARY, drives_live: false, observes_shadow: true, reason: 'outside_canary_scope_shadow_only' };
+  }
+  // The founder can start the dedicated live workday without Canary. That
+  // grant is not permission for legacy prompt enrichment/private memory or
+  // generic lifecycle control; those consumers still require their old proof.
+  if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE
+      && activationState.activation_basis === 'FOUNDER_RISK_ACCEPTED'
+      && !(activationState.canary_validated === true && activationState.observation_gate_passed === true)) {
+    return { mode: OMEGA_OPERATING_MODES.SHADOW, drives_live: false, observes_shadow: true,
+      reason: 'founder_risk_requires_explicit_workflow_scope' };
   }
   if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
     return { mode: OMEGA_OPERATING_MODES.LIVE_ADAPTIVE, drives_live: true, observes_shadow: false, reason: 'authorized_live_adaptive' };
@@ -870,7 +877,6 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
 
   const fullBlock = sections.join('\n').slice(0, LIVE_ACTIVATION_CONSTANTS.MAX_INJECTED_INTELLIGENCE_CHARS);
   const execId = uid('OMG-LIVE');
-  const invokedEmployees = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14', 'AGT-15'];
 
   const ev = await recordOmegaEvidence(db, {
     channelId,
@@ -897,9 +903,9 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
      VALUES (?, ?, 'pre_meeting', ?, NULL, ?, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     execId, scope.mode, channelId, replayOfMeetingId || null,
-    JSON.stringify(invokedEmployees),
+    '[]',
     rankedKnowledge.length, playbooks.length + synapseExps.length, composedSkills.length, distilledRules.length,
-    scope.drives_live ? 'EXECUTED' : 'SHADOW_OBSERVED',
+    scope.drives_live ? 'CONTEXT_PREPARED' : 'SHADOW_OBSERVED',
     ev?.id || null, corr,
     JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: metaChoice.method, radar_signals: (radarRes?.signals || []).length }),
     nowIso()
@@ -980,12 +986,12 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
      VALUES (?, ?, 'post_meeting', ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     execId, enrichment.operating_mode, channelId, meetingId, replayOfMeetingId || null, modelUsed,
-    JSON.stringify(CREATOR_AGENTS_10.map((a) => a.id)),
+    '[]',
     enrichment.memories_used_count || 0,
     enrichment.synapse_used_count || 0,
     enrichment.fractal_skills_used || 0,
     enrichment.distilled_rules_used || 0,
-    enrichment.drives_live ? 'EXECUTED' : 'SHADOW_OBSERVED',
+    'DECISION_RECORDED',
     ev?.id || null, corr,
     JSON.stringify({
       primary_topic: decision?.today_primary_slot?.topic_ar || '',
@@ -996,7 +1002,7 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
   ).run().catch(() => {});
 
   const evt = await publishOmegaEvent(db, {
-    eventType: replayOfMeetingId ? 'OMEGA_MORNING_COUNCIL_REPLAY_EXECUTED' : 'OMEGA_MEETING_DECISION_EXECUTED',
+    eventType: replayOfMeetingId ? 'OMEGA_MORNING_COUNCIL_REPLAY_RECORDED' : 'OMEGA_MEETING_DECISION_RECORDED',
     channelId,
     producer: 'AGT-01',
     correlationId: corr,
@@ -1010,9 +1016,8 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     },
   }).catch(() => ({ event_id: null }));
 
-  // Phase 3 Creative Genome + Independent Novelty Critique + Phase 4 Pre-Publish Immutable Prediction (0 extra LLM calls)
+  // Phase 3 telemetry only. A Council proposal is not an episode-level preregistered prediction.
   let creativeEval = null;
-  let predictionId = null;
   const primaryTopic = String(decision?.today_primary_slot?.topic_ar || '').trim();
   if (primaryTopic) {
     try {
@@ -1034,56 +1039,43 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
         creative_constraints: channelId === 'tamanina_space' ? { music_allowed: false, illustrations_allowed: false } : {},
         evidence: ev?.id ? [ev.id] : [meetingId],
       });
-      creativeEval = evaluateGenomeIndependently(genome, {
-        criticAgentId: 'AGT-14',
+      const screen = evaluateGenomeIndependently(genome, {
         historicalTexts: recentRows.map((r) => r.title_ar).filter(Boolean),
       });
-      await upsertMapElitesArchive(db, {
-        genome,
-        scores: { quality: creativeEval.approved ? 0.78 : 0.4, novelty: creativeEval.novelty_score ?? 0.5 },
-        correlationId: corr,
-      }).catch(() => {});
-      const predRes = await recordImmutablePrediction(db, {
-        experimentId: meetingId,
-        channelId,
-        agentId: 'AGT-03',
-        domainKey: 'retention',
-        metricName: 'avg_pct_viewed',
-        predictedValue: 55,
-        uncertaintyLow: 30,
-        uncertaintyHigh: 85,
-        rationaleAr: `توقع سلمى المسبق لمتوسط الاحتفاظ للحلقة المقترحة (${meetingId}) قبل الرندر والنشر.`,
-        correlationId: corr,
-      }).catch(() => null);
-      predictionId = predRes?.prediction_id || predRes?.id || null;
-    } catch { /* non-blocking Phase 3/4 telemetry */ }
+      // The deterministic screen is diagnostic only: no AGT-14 invocation, independent
+      // evidence, or archive ranking can be inferred from rules over one proposal.
+      creativeEval = {
+        evidence_class: 'DETERMINISTIC_SCREEN_ONLY',
+        independent_review: false,
+        heuristic_screen_passed: screen.accepted,
+        rejection_codes: screen.rejection_reasons.map(({ code }) => code),
+      };
+    } catch { /* non-blocking Phase 3 telemetry */ }
   }
 
   const activatedMods = [
     'omega_foundation',
     ...(enrichment.memories_used_count > 0 ? ['collective_brain_memory'] : []),
-    ...(creativeEval ? ['creative_evolution'] : []),
-    ...(predictionId ? ['artificial_scientist'] : []),
     ...(enrichment.synapse_used_count > 0 ? ['synapse'] : []),
     ...((enrichment.fractal_skills_used > 0 || enrichment.distilled_rules_used > 0) ? ['fractal'] : []),
   ];
   const trace = await recordIntelligenceExecutionTrace(db, {
     employeeId: 'AGT-01',
     activatedIntelligenceModules: activatedMods,
-    actualModelAndProvider: { model: modelUsed || null, provider: modelUsed?.startsWith('llama') ? 'groq' : 'gemini' },
+    actualModelAndProvider: { model: null, provider: null, provider_returned: false },
     evidenceReferences: ev?.id ? [ev.id] : [],
     originalDecision: { mode: 'legacy_baseline' },
     finalDecision: {
       meeting_id: meetingId,
       primary_topic: decision?.today_primary_slot?.topic_ar || '',
       secondary_topic: decision?.today_secondary_slot?.topic_ar || '',
-      creative_novelty_approved: creativeEval ? Boolean(creativeEval.approved) : null,
-      prediction_id: predictionId,
+      creative_screen: creativeEval,
+      prediction_id: null,
     },
-    intelligenceChangedDecision: Boolean(enrichment.drives_live && activatedMods.length > 1),
-    decisionActuallyExecuted: Boolean(enrichment.drives_live),
-    resourceConsumption: { llm_calls: 1, spend_usd: 0 },
-    observedOutcome: 'PENDING_OUTCOME',
+    intelligenceChangedDecision: false,
+    decisionActuallyExecuted: false,
+    resourceConsumption: { llm_calls: null, spend_usd: null },
+    observedOutcome: 'DECISION_RECORDED_EXECUTION_UNVERIFIED',
     activeProductionMode: enrichment.operating_mode,
     channelId,
     meetingId,
@@ -1098,7 +1090,7 @@ export async function runPostMeetingIntelligenceRecording(db, env, {
     evidence_id: ev?.id || null,
     event_id: evt?.event_id || null,
     creative_eval: creativeEval,
-    prediction_id: predictionId,
+    prediction_id: null,
     operating_mode: enrichment.operating_mode,
     drives_live: enrichment.drives_live,
   };

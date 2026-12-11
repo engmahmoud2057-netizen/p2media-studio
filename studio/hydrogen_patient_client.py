@@ -206,7 +206,9 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         }, data=json.dumps({"action": "run_public_workday_cloud_stage", "workday_id": workday_id,
                             "commit_sha": sha, "stage": stage}).encode())
         try:
-            with opener.open(request, timeout=105) as response:
+            # The existing hosted job deadline is the outer bound. A shorter socket
+            # timeout can discard a completed provider response before settlement.
+            with opener.open(request, timeout=None) as response:
                 outcome = json.loads(response.read())
         except Exception:
             print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
@@ -226,7 +228,7 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         verify_private=True,
     )
     print(f"[WORKDAY] Artifact persisted; private report delivery verified: {recorded}")
-    return 0
+    return 0 if recorded else 2
 
 
 def main() -> int:

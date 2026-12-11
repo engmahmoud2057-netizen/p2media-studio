@@ -702,6 +702,65 @@ test('V5 syncLiveYouTubeChannelStats ingests YouTube Data v3, Analytics v2 (rete
   }
 });
 
+test('Phase 4 records only measured channel retention and never uses it to settle episode forecasts', async (t) => {
+  const { syncLiveYouTubeChannelStats } = await import('../functions/api/channels.js');
+  const actualChannel = 'UCVoin1SjeWKxNMf4RGuq7PA';
+  for (const item of [
+    { label: 'observed', id: actualChannel, rows: [[72, 55, 12, 84.625, 0]], expectEvidence: true },
+    { label: 'empty', id: actualChannel, rows: [], expectEvidence: false },
+    { label: 'missing retention', id: actualChannel, rows: [[72, 55, 12, null, 0]], expectEvidence: false },
+    { label: 'no observed viewers', id: actualChannel, rows: [[0, 0, 0, 0, 0]], expectEvidence: false },
+    { label: 'no verified channel', id: 'UC_TEST', rows: [[72, 55, 12, 84.625, 0]], expectEvidence: false },
+  ]) {
+    await t.test(item.label, async () => {
+      const originalFetch = globalThis.fetch;
+      const statements = [];
+      const writes = [];
+      const DB = {
+        batch: async () => [],
+        prepare(sql) {
+          statements.push(sql);
+          function bind(...args) {
+            return {
+              run: async () => { writes.push({ sql, args }); return { success: true }; },
+              all: async () => ({ results: [] }),
+              first: async () => null,
+            };
+          }
+          return { ...bind(), bind };
+        },
+      };
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'fixture' });
+        if (u.includes('youtube/v3/channels')) {
+          return Response.json({ items: [{ id: item.id, statistics: { subscriberCount: '20', viewCount: '90', videoCount: '2' } }] });
+        }
+        if (u.includes('metrics=views,estimatedMinutesWatched')) return Response.json({ rows: item.rows });
+        return Response.json({}, { status: 404 });
+      };
+      try {
+        const res = await syncLiveYouTubeChannelStats({
+          DB, YOUTUBE_CLIENT_ID: 'fixture', YOUTUBE_CLIENT_SECRET: 'fixture', YOUTUBE_REFRESH_TOKEN: 'fixture',
+        }, 'zozo_crew');
+        assert.equal(res.ok, true);
+        const evidence = writes.filter(({ sql }) => sql.includes('INSERT INTO omega_evidence_ledger'));
+        assert.equal(evidence.length, Number(item.expectEvidence));
+        assert.equal(statements.some((sql) => /(?:SELECT|UPDATE).*omega_predictions/i.test(sql)), false);
+        if (item.expectEvidence) {
+          assert.deepEqual(evidence[0].args.slice(3, 7), ['youtube_analytics_v2_live', 'avg_pct_viewed_28d', 84.625, 72]);
+          const provenance = JSON.parse(evidence[0].args[7]);
+          assert.equal(provenance.scope, 'channel_window');
+          assert.equal(provenance.youtube_channel_id, actualChannel);
+          assert.ok(provenance.end_date > provenance.start_date);
+        }
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    });
+  }
+});
+
 test('Audit #14 & #15: Immutable quality gates forbid agent weakening and YPP screener never guarantees approval', async () => {
   const {
     IMMUTABLE_QUALITY_GATES,

@@ -8,6 +8,29 @@ from studio import hydrogen_patient_client as client
 
 
 class CouncilRetrySafetyTest(unittest.TestCase):
+    def test_workday_uses_job_deadline_without_replaying_unconfirmed_stage_or_delivery(self):
+        sha = "a" * 40
+        run = "WD-aaaaaaaa-42"
+        council = {"ok": True, "status": "JOB_ASSIGNED", "workday_id": run}
+        worker = {"ok": True, "status": "LIVE_WORKDAY_TASK_COMPLETED", "workday_id": run,
+                  "artifact": {"employee_id": "AGT-13", "text_ar": "draft", "receipt": {"response_id": "receipt"}}}
+        for outcomes, delivery, expected, requests, sent in (
+            ([council, worker], True, 0, 2, 1),
+            ([council, worker], False, 2, 2, 1),
+            ([{"status": "unknown"}], False, 1, 1, 0),
+        ):
+            with self.subTest(expected=expected), patch.dict(client.os.environ, {"GITHUB_SHA": sha}, clear=True), \
+                    patch.object(client.urllib.request, "build_opener") as opener, \
+                    patch.object(client, "_send_telegram", return_value=delivery) as notify:
+                transport = opener.return_value.open
+                transport.return_value.__enter__.return_value.read.side_effect = [
+                    json.dumps(item).encode() for item in outcomes]
+                self.assertEqual(client._run_public_workday(
+                    "https://p2media-studio.pages.dev", "fixture", run, sha), expected)
+                self.assertEqual(transport.call_count, requests)
+                self.assertTrue(all(call.kwargs == {"timeout": None} for call in transport.call_args_list))
+                self.assertEqual(notify.call_count, sent)
+
     def test_ambiguous_response_does_not_retry_or_fallback(self):
         with patch.object(client, "_post_json", return_value=(599, {"retryable": True})) as post:
             status, data, used = client.call_patient_hydrogen(

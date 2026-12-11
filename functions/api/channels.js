@@ -12,7 +12,7 @@ import {
   ZOZO_CANONICAL_CHARACTER_BIBLE,
 } from '../_creator-core.js';
 import { recordOmegaEvidence } from '../_omega-foundation.js';
-import { evaluatePredictionOutcome, upsertChannelWorldModel } from '../_omega-artificial-scientist.js';
+import { upsertChannelWorldModel } from '../_omega-artificial-scientist.js';
 
 function hydrateChannel(row) {
   let bible = {};
@@ -86,6 +86,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     const startDate = startDt.toISOString().slice(0, 10);
     let analyticsV2Synced = false;
     let analytics28d = null;
+    let observedRetention = null;
     let analyticsNote = 'YouTube Analytics v2 synced live.';
     try {
       const aUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=${startDate}&endDate=${endDate}&metrics=views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,likes,comments,shares`;
@@ -98,6 +99,9 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
         const row = (aJson?.rows || [])[0];
         if (Array.isArray(row) && row.length >= 5) {
           analyticsV2Synced = true;
+          if (Number.isSafeInteger(row[0]) && row[0] > 0 && Number.isFinite(row[3]) && row[3] >= 0) {
+            observedRetention = { value: row[3], views: row[0] };
+          }
           analytics28d = {
             start_date: startDate,
             end_date: endDate,
@@ -414,41 +418,30 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       }
     }
 
-    // Phase 4 Artificial Scientist runtime hook: update Channel World Model + evaluate pending predictions cleanly (0 LLM calls)
+    // Channel-window observations can update the world model, but cannot settle episode forecasts.
+    // Missing/empty Analytics rows are not measured zero retention.
     let worldModelRes = null;
     try {
-      const evd = await recordOmegaEvidence(db, {
-        channelId,
-        sourceType: analyticsV2Synced ? 'youtube_analytics_v2_live' : 'youtube_data_v3_live',
-        metricName: analyticsV2Synced ? 'avg_pct_viewed_28d' : 'subscribers',
-        metricValue: analyticsV2Synced ? Number(analytics28d?.avg_pct_viewed ?? 0) : liveSubs,
-        sampleSize: Math.max(1, liveVideoCount),
-        provenance: { youtube_channel_id: ytChannelId, analytics_v2_synced: analyticsV2Synced, subs: liveSubs, total_views: liveTotalViews },
-      }).catch(() => null);
-      if (evd?.id) {
+      if (observedRetention && expectedYtChannelId && ytChannelId === expectedYtChannelId) {
+        const evd = await recordOmegaEvidence(db, {
+          channelId,
+          sourceType: 'youtube_analytics_v2_live',
+          metricName: 'avg_pct_viewed_28d',
+          metricValue: observedRetention.value,
+          sampleSize: observedRetention.views,
+          provenance: { youtube_channel_id: ytChannelId, scope: 'channel_window', start_date: startDate, end_date: endDate },
+        });
         worldModelRes = await upsertChannelWorldModel(db, {
           channelId,
           officialMetrics: {
-            views: analytics28d?.views_28d ?? null,
-            avg_pct_viewed: analytics28d?.avg_pct_viewed ?? null,
+            views: observedRetention.views,
+            avg_pct_viewed: observedRetention.value,
             subscribers_gained: analytics28d?.subscribers_gained_28d ?? null,
           },
           historicalContentPerformance: topVideos.slice(0, 5),
           evidenceIds: [evd.id],
-          publishingConditions: { sync_source: analyticsV2Synced ? 'analytics_v2' : 'data_v3', top_countries: topCountries.slice(0, 5) },
-        }).catch(() => null);
-      }
-      if (analyticsV2Synced && analytics28d?.avg_pct_viewed != null) {
-        const pendingPreds = (await db.prepare(
-          `SELECT id FROM omega_predictions WHERE channel_id = ? AND metric_name = 'avg_pct_viewed' AND outcome_evaluated = 0 ORDER BY created_at DESC LIMIT 5`
-        ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-        for (const p of pendingPreds) {
-          await evaluatePredictionOutcome(db, {
-            predictionId: p.id,
-            actualValue: Number(analytics28d.avg_pct_viewed),
-            evaluatedAtIso: now,
-          }).catch(() => {});
-        }
+          publishingConditions: { sync_source: 'analytics_v2', top_countries: topCountries.slice(0, 5) },
+        });
       }
     } catch (_) {}
 

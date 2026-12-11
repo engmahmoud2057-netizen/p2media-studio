@@ -39,7 +39,7 @@ function makeSqliteDb() {
   return { sql, DB };
 }
 
-test('Phases 2, 3, 4, 5, 8 runtime hooks wire Meta-Controller, Creative Genome/Radar, Scientist Prediction & Shadow Observer cleanly without mock fabrication', async () => {
+test('Council wires Meta-Controller, Creative Genome/Radar and Shadow Observer without fabricating a scientist forecast', async () => {
   const { sql, DB } = makeSqliteDb();
   const env = {
     DB,
@@ -86,7 +86,7 @@ test('Phases 2, 3, 4, 5, 8 runtime hooks wire Meta-Controller, Creative Genome/R
     const shadowSum = await summarize24hShadowWindow(DB, { windowId: 'window_24h_default', channelId: 'tamanina_space' });
     assert.ok(shadowSum.total_observations >= 1);
 
-    // 3. Post-meeting runs Phase 3 Independent Novelty Critic + Phase 4 Immutable Prediction
+    // 3. Post-meeting creative telemetry must not fabricate an episode forecast
     const post = await runPostMeetingIntelligenceRecording(DB, env, {
       channelId: 'tamanina_space',
       meetingId: 'MTG-TEST-1',
@@ -98,9 +98,20 @@ test('Phases 2, 3, 4, 5, 8 runtime hooks wire Meta-Controller, Creative Genome/R
       },
     });
     assert.equal(post.recorded, true);
-    assert.ok(post.creative_eval);
-    assert.ok(post.prediction_id);
-    assert.equal(sql.prepare('SELECT COUNT(*) n FROM omega_predictions WHERE channel_id=?').get('tamanina_space').n, 1);
+    assert.equal(post.creative_eval.evidence_class, 'DETERMINISTIC_SCREEN_ONLY');
+    assert.equal(post.creative_eval.independent_review, false);
+    assert.equal(sql.prepare('SELECT COUNT(*) n FROM omega_creative_genomes WHERE channel_id=?').get('tamanina_space').n, 0);
+    const records = sql.prepare("SELECT stage, employees_invoked_json, outcome_status FROM omega_live_execution_records WHERE stage IN ('pre_meeting', 'post_meeting')").all();
+    assert.equal(records.length, 2);
+    assert.ok(records.every((row) => row.employees_invoked_json === '[]'));
+    assert.equal(records.find((row) => row.stage === 'post_meeting').outcome_status, 'DECISION_RECORDED');
+    const trace = sql.prepare('SELECT * FROM omega_execution_traces WHERE execution_id=?').get(post.trace_id);
+    assert.equal(trace.decision_actually_executed, 0);
+    assert.equal(trace.intelligence_changed_decision, 0);
+    assert.deepEqual(JSON.parse(trace.resource_consumption_json), { llm_calls: null, spend_usd: null });
+    assert.ok(!JSON.parse(trace.activated_intelligence_modules_json).includes('creative_evolution'));
+    assert.equal(post.prediction_id, null);
+    assert.equal(sql.prepare('SELECT COUNT(*) n FROM omega_predictions WHERE channel_id=?').get('tamanina_space').n, 0);
 
     // 4. Daily Automated Audit runs Phase 5 Learning Hygiene without inventing scores
     const aud = await runDailyAutomatedAudit(DB, env, { channelId: 'tamanina_space', spareQuotaAvailable: false });
