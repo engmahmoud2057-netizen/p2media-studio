@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   assertZeroCostDeepSeekModel,
   callDeepSeekProvider,
+  checkpointReasoningTask,
   DEEPSEEK_FREE_MODEL_ID,
   DEEPSEEK_PAID_MODEL_ID,
   DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID,
@@ -26,6 +27,7 @@ import {
   verifyDeepSeekFreeAvailability,
 } from '../functions/_omega-dual-intelligence.js';
 import { callGeminiCreator } from '../functions/_creator-core.js';
+import { encryptCredentialsServerSide } from '../functions/_resource-manager.js';
 import { ensureOmegaTables, recordOmegaEvidence } from '../functions/_omega-foundation.js';
 import { proposeFromCouncilObservations } from '../functions/_omega-collective-brain.js';
 import { handleHumanDirectorMessage, runTelegramReasoning } from '../functions/api/telegram.js';
@@ -372,6 +374,33 @@ test('Requirement 15: Both models unavailable checkpoints durably and auto-resum
   const chkRow = DB.sql.prepare('SELECT status, resumed_trace_id FROM omega_reasoning_checkpoints WHERE id = ?').get(pausedAttempt.checkpoint_id);
   assert.equal(chkRow.status, 'COMPLETED');
   assert.ok(chkRow.resumed_trace_id);
+});
+
+test('Production checkpoints remain pending without verified spare quota, before contacting providers', async () => {
+  const DB = createMemoryD1();
+  const env = { DB, P2MEDIA_RUNTIME_ENV: 'production', P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    GEMINI_API_KEY: 'configured-key-is-not-quota', P2MEDIA_TEST_MOCK_QUOTA: 'true' };
+  const pending = await checkpointReasoningTask(DB, {
+    prompt: 'Draft a private, channel-scoped plan', channelId: 'tamanina_space',
+  });
+  let fetches = 0;
+  for (let i = 0; i < 5; i += 1) {
+    const resumed = await resumeCheckpointedReasoningTasks(DB, env, {
+      fetchImpl: async () => { fetches += 1; throw new Error('Provider contacted without quota'); },
+    });
+    assert.deepEqual(resumed, { ok: false, resumed: 0, skipped_reason: 'OMEGA_SPARE_QUOTA_UNVERIFIED' });
+  }
+  const row = DB.sql.prepare('SELECT status, attempts FROM omega_reasoning_checkpoints WHERE id = ?').get(pending.checkpoint_id);
+  assert.equal(fetches, 0);
+  assert.equal(row.status, 'CHECKPOINTED_AWAITING_RESOURCES');
+  assert.equal(row.attempts, 1);
+});
+
+test('A failed persistence prerequisite does not produce a usable checkpoint ID', async () => {
+  const result = await checkpointReasoningTask(null, { prompt: 'Plan analysis', channelId: 'tamanina_space' });
+  assert.equal(result.persisted, false);
+  assert.equal(result.checkpoint_id, null);
+  assert.equal(result.status, 'D1_DB_UNAVAILABLE');
 });
 
 test('Requirement 6, 14 & 18: Context privacy redaction, P0 cross-channel blocker, and 15-employee identity preservation after DeepSeek failover', async () => {
@@ -876,5 +905,60 @@ test('Production-shaped dual accounting settles both actual attempts, checks rec
     } finally {
       DB.sql.close();
     }
+  }
+});
+
+test('Telegram dual ingress pins the free credential, ignores channel and unconfirmed keys, and counts actual attempts', async () => {
+  const DB = createMemoryD1();
+  try {
+    await seedBaseTables(DB);
+    const env = {
+      DB, P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+      P2MEDIA_TEST_MOCK_QUOTA: 'true',
+      P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'fixture-free-qualification',
+      P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
+      P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'fixture-telegram-free-key',
+      GEMINI_API_KEY: 'fixture-global-billing-unknown',
+      RESOURCE_ENCRYPTION_KEY: 'fixture-account-encryption-key',
+    };
+    DB.sql.exec('CREATE TABLE IF NOT EXISTS studio_resources (provider TEXT, enabled INTEGER, encrypted_credentials TEXT, assigned_channels_json TEXT, assignment_mode TEXT, updated_at TEXT)');
+    const assigned = await encryptCredentialsServerSide(env, { api_key: 'fixture-channel-key' });
+    DB.sql.prepare("INSERT INTO studio_resources (provider, enabled, encrypted_credentials, assigned_channels_json, assignment_mode, updated_at) VALUES ('gemini', 1, ?, ?, 'explicit', ?)").run(assigned, '["tamanina_space"]', new Date().toISOString());
+    const calls = [];
+    const invoke = (overrides, correlationId, fail = false) => runTelegramReasoning({ ...env, ...overrides }, 'اختبار تجريبي بلا بيانات خاصة', {
+      channelId: 'tamanina_space', correlationId,
+      fetchImpl: async (url, opts) => {
+        calls.push(String(opts?.headers?.['x-goog-api-key'] || 'unexpected-provider'));
+        assert.match(String(url), /gemini-3-flash-preview:generateContent$/);
+        if (fail) return Response.json({}, { status: 503 });
+        return Response.json({
+          modelVersion: 'gemini-3-flash-preview', responseId: 'fixture-google-receipt',
+          candidates: [{ content: { parts: [{ text: '{"answer":"fixture"}' }] } }],
+        });
+      },
+    });
+    const dedicated = await invoke({ P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true' }, 'dedicated');
+    assert.deepEqual(calls, ['fixture-telegram-free-key']);
+    assert.equal(dedicated.executionKind, 'LLM_EXECUTION');
+    assert.equal(dedicated.calls, 1);
+
+    const blocked = await invoke({ P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: '' }, 'no-confirmed-key');
+    assert.deepEqual(calls, ['fixture-telegram-free-key']);
+    assert.equal(blocked.calls, 0);
+    assert.match(blocked.reason, /GEMINI_API_KEY_MISSING/);
+
+    const ambiguous = await invoke({
+      P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: '  ', P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    }, 'confirmed-generic', true);
+    assert.deepEqual(calls, ['fixture-telegram-free-key', 'fixture-global-billing-unknown']);
+    assert.equal(ambiguous.calls, 1);
+    assert.match(ambiguous.reason, /did not return a definite quota rejection/);
+
+    const production = await invoke({ P2MEDIA_RUNTIME_ENV: 'production' }, 'production-gated');
+    assert.equal(production.calls, 0);
+    assert.match(production.reason, /verified quota and central reservation/);
+    assert.equal(calls.length, 2);
+  } finally {
+    DB.sql.close();
   }
 });
