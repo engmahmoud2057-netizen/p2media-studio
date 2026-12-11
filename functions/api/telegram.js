@@ -1084,7 +1084,7 @@ export async function onRequestPost({ request, env }) {
       const report = await buildTelegramAcceptanceReport(env.DB, env).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);
-      if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? null);
+      if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? delivery.error_kind ?? null);
       return jsonResponse(delivery.ok ? 200 : 502, delivery);
     }
     const channelId = await resolveChannelFromFounderMessage(env.DB, text);
