@@ -56,6 +56,11 @@ import {
 } from '../_omega-telegram-acceptance-report.js';
 import { buildSandbaseQuotaDiagnostic, QUOTA_DIAGNOSTIC_COMMAND } from '../_omega-sandbase-quota-diagnostic.js';
 import {
+  DEEPSEEK_PROBE_COMMAND,
+  formatSandbaseSyntheticProbe,
+  runSandbaseSyntheticProbe,
+} from '../_omega-deepseek-synthetic-probe.js';
+import {
   buildVerifiedRuntimeIntelligenceSignature,
   getOmegaActivationState,
   evaluateChannelControlScope,
@@ -1062,7 +1067,8 @@ export async function onRequestPost({ request, env }) {
     }
     const forwardedMetadata = body.message?.forward_origin || body.message?.forward_from || body.message?.is_automatic_forward || null;
     const quotaDiagnostic = QUOTA_DIAGNOSTIC_COMMAND.test(text);
-    if (quotaDiagnostic || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    const deepseekProbe = DEEPSEEK_PROBE_COMMAND.test(text);
+    if (deepseekProbe || quotaDiagnostic || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1083,9 +1089,11 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
-      const report = await (quotaDiagnostic
-        ? buildSandbaseQuotaDiagnostic(env)
-        : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
+      const report = await (deepseekProbe
+        ? runSandbaseSyntheticProbe(env.DB, env).then(formatSandbaseSyntheticProbe)
+        : quotaDiagnostic
+          ? buildSandbaseQuotaDiagnostic(env)
+          : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);
       if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? delivery.error_kind ?? null);
