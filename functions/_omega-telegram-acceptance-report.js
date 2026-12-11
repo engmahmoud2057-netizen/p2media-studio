@@ -4,7 +4,7 @@ import { resolveDualIntelligenceMode } from './_omega-dual-intelligence.js';
 
 export const ACCEPTANCE_REPORT_COMMAND = /^\/omega_acceptance(?:@P2mediabot)?$/i;
 const PRIVATE_CHAT_ID = /^[1-9]\d{0,15}$/;
-const BOT_TOKEN = /^\d{1,20}:[A-Za-z0-9_-]{20,200}$/;
+const BOT_TOKEN = /^\d{1,20}:[A-Za-z0-9_-]+$/;
 const REPORT_SCOPE = 'tamanina_space';
 
 export function configuredPrivateFounderChat(env) {
@@ -63,18 +63,22 @@ export async function sendPrivateFounderAcceptanceReport(env, text) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       redirect: 'error',
-      signal: AbortSignal.timeout(10000),
-      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
+      signal: AbortSignal.timeout(7000),
+      body: JSON.stringify({ chat_id: chatId, text }),
     });
     const payload = await response.json().catch(() => null);
-    const message = payload?.result;
-    if (response.ok && payload?.ok === true && message?.chat?.type === 'private'
+    if (!response.ok || payload?.ok !== true) {
+      return { ok: false, code: 'TELEGRAM_PROVIDER_REJECTED', provider_http_status: response.status, retry_safe: false };
+    }
+    const message = payload.result;
+    if (message?.chat?.type === 'private'
         && String(message.chat.id) === chatId
         && Number.isSafeInteger(message.message_id) && message.message_id > 0) {
       return { ok: true, status: 'SENT_VERIFIED', message_id: message.message_id };
     }
   } catch {
     // Never retry an unknown send outcome or expose credentials in an error.
+    return { ok: false, code: 'TELEGRAM_TRANSPORT_UNCONFIRMED', retry_safe: false };
   }
   return { ok: false, code: 'TELEGRAM_DELIVERY_UNVERIFIED', retry_safe: false };
 }

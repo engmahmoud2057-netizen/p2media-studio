@@ -77,7 +77,7 @@ test('real webhook entry dispatches a read-only roster report once with canonica
   assert.match(url, /^https:\/\/api\.telegram\.org\/bot[^/]+\/sendMessage$/);
   const payload = JSON.parse(init.body);
   assert.equal(payload.chat_id, base.CREATOR_TELEGRAM_CHAT_ID);
-  assert.deepEqual(payload.link_preview_options, { is_disabled: true });
+  assert.deepEqual(Object.keys(payload).sort(), ['chat_id', 'text']);
   assert.match(payload.text, new RegExp(base.CF_PAGES_COMMIT_SHA));
   assert.match(payload.text, /وضع التشغيل الفعلي: SHADOW/);
   assert.match(payload.text, /AGT-01.*: 1 إيصال/);
