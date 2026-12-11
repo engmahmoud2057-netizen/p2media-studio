@@ -279,10 +279,9 @@ const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_briefing
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
-  const scheduledCouncilSlot = MORNING_COUNCIL_SLOTS.includes(meetingSlot) || meetingSlot === '09:00_daily_council';
-  const isDualRoute = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
-  const requiresTrustedIngress = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production'
-    && (scheduledCouncilSlot || strictHydrogen || isDualRoute);
+  // The legacy implementation constructs a private prompt regardless of
+  // the meeting label. A manual label must not bypass production checks.
+  const requiresTrustedIngress = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
   if (!requiresTrustedIngress) await ensureCreatorTables(db);
   const channelState = await db.prepare('SELECT auto_pilot_enabled, updated_at FROM creator_channels WHERE id = ?')
     .bind(channelId).first().catch(() => null);

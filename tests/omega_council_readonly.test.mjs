@@ -96,6 +96,9 @@ test('production Council requires trusted ingress before analytics or inference,
       [{ meeting_slot: '10:15_morning_briefing', strict_hydrogen: true }, {}],
       [{ meeting_slot: '09:00_morning_briefing', strict_hydrogen: false, replay_of_meeting_id: 'client-input' }, {}],
       [{ meeting_slot: 'manual_1click_council', strict_hydrogen: true }, { P2MEDIA_COUNCIL_QUALIFIED_DUAL: 'true', P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active' }],
+      [{ meeting_slot: 'telegram_founder_request' }, {}],
+      [{ meeting_slot: 'on_demand_learning_report' }, {}],
+      [{ meeting_slot: 'manual_arbitrary_slot' }, {}],
     ]) {
       const response = await onRequest({
         request: new Request('https://fixture.invalid/api/meeting', {
@@ -111,7 +114,7 @@ test('production Council requires trusted ingress before analytics or inference,
       assert.ok(result.blocked_on.includes('SERVER_VERIFIED_CAPACITY_RESERVATION'));
     }
     assert.equal(networkCalls, 0);
-    assert.equal(d1Reads.length, 4);
+    assert.equal(d1Reads.length, 7);
     const nonprod = await onRequest({
       request: new Request('https://fixture.invalid/api/meeting', {
         method: 'POST', headers: { 'x-founder-token': 'fixture' },

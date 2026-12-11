@@ -47,7 +47,7 @@ import {
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeDualReasoning, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -55,6 +55,7 @@ import {
   sendPrivateFounderAcceptanceReport,
 } from '../_omega-telegram-acceptance-report.js';
 import { buildSandbaseQuotaDiagnostic, QUOTA_DIAGNOSTIC_COMMAND } from '../_omega-sandbase-quota-diagnostic.js';
+import { fetchPublicAudienceCounts, formatPublicAudienceReport } from '../_omega-telegram-public-report.js';
 import {
   DEEPSEEK_PROBE_COMMAND,
   formatSandbaseSyntheticProbe,
@@ -756,20 +757,21 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const eod = await runEndOfDayCompanyReview(env, { channelId, sendTelegram: false });
     executedAction = `eod_founder_report:${eod.date_cairo || cairo.date}`;
     actionSummary = eod.report_preview_ar || 'تعذر تجهيز تقرير المراجعة المسائية.';
-  } else if (canExecute('report')) {
+  } else if (canExecute('report', 'plan', 'meeting')) {
+    const isReport = command === 'report';
     const mtg = await conveneChannelExecutiveMeeting(env, {
       channelId,
-      meetingSlot: 'on_demand_learning_report',
-      notifyTelegram: Boolean(telegramChatId),
+      meetingSlot: isReport ? 'on_demand_learning_report' : 'telegram_founder_request',
+      notifyTelegram: false,
     });
-    executedAction = `daily_learning_report:${mtg.id}`;
-    const p1 = mtg.decision?.today_primary_slot || {};
-    const p2 = mtg.decision?.today_secondary_slot || {};
-    actionSummary = `تم تجهيز وإرسال التقرير اليومي التنفيذي والتعلم الذاتي (${mtg.id}) شاملاً أرقام القناة الحية، توصيات سلمى (AGT-03)، ترندات مصر المستغلة، وخطة النشر المجدولة (${p1.recommended_publish_time_cairo || '18:30'} و${p2.recommended_publish_time_cairo || '21:30'} القاهرة).`;
-  } else if (canExecute('plan', 'meeting')) {
-    const mtg = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: 'telegram_founder_request', notifyTelegram: false });
-    executedAction = `meeting:${mtg.id}`;
-    actionSummary = `عقدنا اجتماع الخبراء (${mtg.id}) واعتمدنا التنفيذ فوراً — الحلقة الأساسية: "${mtg.decision?.today_primary_slot?.topic_ar}" (${mtg.decision?.today_primary_slot?.scene_theme || 'auto'}) بهوك "${mtg.decision?.today_primary_slot?.hook_ar}".`;
+    if (!hasOperationalCouncilResult(mtg, channelId)) {
+      executedAction = 'council_failed';
+      actionSummary = `الاجتماع لم يُعتمد (${mtg?.status || 'COUNCIL_RESULT_NOT_VERIFIED'}). لم تُعتمد خطة أو تُجدول حلقات.`;
+    } else {
+      executedAction = `${isReport ? 'daily_learning_report' : 'meeting'}:${mtg.id}`;
+      const primary = mtg.decision.today_primary_slot;
+      actionSummary = `تم تسجيل نتيجة الاجتماع (${mtg.id}). المقترح الأول: «${primary.topic_ar}».`;
+    }
   } else if (canExecute('quota')) {
     const diag = await probeLiveCapabilities(env);
     executedAction = `resource_probe:${diag.probes?.cloudflare_flux_images?.status}`;
@@ -1046,6 +1048,39 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   };
 }
 
+// Scope is bound on the server, not to webhook captions, chat history or
+// caller flags. The previous /report path cannot be used to override it.
+const PUBLIC_REPORT_CHANNEL = 'tamanina_space';
+async function buildOperationalPublicAudienceReport(env, updateId) {
+  const db = env.DB;
+  const [scope, control] = await Promise.all([
+    db.prepare('SELECT youtube_channel_id, auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(PUBLIC_REPORT_CHANNEL).first(),
+    db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first(),
+  ]);
+  if (scope?.auto_pilot_enabled !== 1 || control?.kill_switch_active !== 0) {
+    return 'تقرير الجمهور العام لم يُنفذ. لم يتم التحقق من إتاحة القناة وضوابط التشغيل.';
+  }
+  const counts = await fetchPublicAudienceCounts(env.YOUTUBE_API_KEY, scope.youtube_channel_id);
+  if (!counts) return formatPublicAudienceReport(null, null);
+  const idempotencyKey = `telegram-public-audience:${updateId}`;
+  const result = await executePublicAudienceSummary(db, env, {
+    channelId: PUBLIC_REPORT_CHANNEL,
+    idempotencyKey,
+    correlationId: `OMG-TG-PUB-${updateId}`,
+    ...counts,
+  });
+  return formatPublicAudienceReport(result, counts);
+}
+
+// Only a newly persisted operational Council may authorize downstream work.
+function hasOperationalCouncilResult(meeting, channelId) {
+  return meeting?.ok !== false && meeting?.skipped !== true
+    && meeting?.channel_id === channelId && typeof meeting?.id === 'string' && Boolean(meeting.id)
+    && typeof meeting?.model_used === 'string' && Boolean(meeting.model_used)
+    && typeof meeting?.decision?.today_primary_slot?.topic_ar === 'string'
+    && Boolean(meeting.decision.today_primary_slot.topic_ar.trim());
+}
+
 export async function onRequestPost({ request, env }) {
   const body = await request.json().catch(() => null);
   if (!body) return jsonResponse(400, { detail: 'JSON required' });
@@ -1068,7 +1103,9 @@ export async function onRequestPost({ request, env }) {
     const forwardedMetadata = body.message?.forward_origin || body.message?.forward_from || body.message?.is_automatic_forward || null;
     const quotaDiagnostic = QUOTA_DIAGNOSTIC_COMMAND.test(text);
     const deepseekProbe = DEEPSEEK_PROBE_COMMAND.test(text);
-    if (deepseekProbe || quotaDiagnostic || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    const publicAudienceReport = /^\/report(?:@P2mediabot)?$/i.test(text)
+      && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1083,6 +1120,10 @@ export async function onRequestPost({ request, env }) {
           || !Number.isSafeInteger(body.message.date) || body.message.date <= 0) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
+      const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
+      if (publicAudienceReport && (messageAge > 300 || messageAge < -60)) {
+        return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
+      }
       const auth = await verifyTelegramFounderAndUpdate(env.DB, env, {
         chatId, updateId: body.update_id, messageTs: body.message.date,
         webhookSecretHeader: request.headers.get('x-telegram-bot-api-secret-token') || '',
@@ -1093,7 +1134,9 @@ export async function onRequestPost({ request, env }) {
         ? runSandbaseSyntheticProbe(env.DB, env).then(formatSandbaseSyntheticProbe)
         : quotaDiagnostic
           ? buildSandbaseQuotaDiagnostic(env)
-          : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
+          : publicAudienceReport
+            ? buildOperationalPublicAudienceReport(env, body.update_id)
+            : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);
       if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? delivery.error_kind ?? null);
@@ -1150,6 +1193,11 @@ export async function onRequestPost({ request, env }) {
       meetingSlot: String(body.slot || '09:00_morning_briefing'),
       notifyTelegram: true,
     });
+    if (!hasOperationalCouncilResult(mtg, channelId)) {
+      const status = mtg?.status || 'COUNCIL_RESULT_NOT_VERIFIED';
+      return jsonResponse(mtg?.skipped === true ? 200 : mtg?.retryable === true ? 503 : 409,
+        { ok: false, status, retryable: mtg?.retryable === true, meeting: mtg, prequeued_episodes: [] });
+    }
     // Autonomous Pre-Queuing: after Morning Council finishes, employees immediately write & queue
     // today's 2 Shorts (primary + secondary) in D1 so 4:00 PM & 7:00 PM studio runs never timeout!
     const prequeued = [];

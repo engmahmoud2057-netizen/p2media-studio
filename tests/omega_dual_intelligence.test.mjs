@@ -14,6 +14,7 @@ import {
   ensureDualIntelligenceTables,
   evaluateDualQualificationResults,
   executeDualReasoning,
+  executePublicAudienceSummary,
   getDeepSeekDailyQuotaUsage,
   getDualIntelligenceStatus,
   getProviderHealth,
@@ -634,7 +635,7 @@ test('Requirement 1-4 & 6-7: SandBase onboarded provider enforces $0.00 :free lo
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (u === `https://api.sandbase.ai/v1/models/${DEEPSEEK_SANDBASE_FREE_MODEL_ID}`) {
-      return new Response(JSON.stringify({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } }), { status: 200 });
+      return new Response(JSON.stringify({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: DEEPSEEK_SANDBASE_FREE_MODEL_ID, model_card: { prompt_token_price: '0', completion_token_price: '0' } }), { status: 200 });
     }
     if (u === 'https://api.sandbase.ai/v1/chat/completions') {
       sbChatCalls += 1;
@@ -792,7 +793,7 @@ test('SandBase quota is reserved atomically before calls and denies requests wit
   const fetchImpl = async (url) => {
     const target = String(url);
     if (target.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
-    if (target.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+    if (target.includes('/v1/models/')) return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: DEEPSEEK_SANDBASE_FREE_MODEL_ID, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
     if (target.endsWith('/v1/chat/completions')) {
       chatCalls++;
       return Response.json({ id: 'sb-atomic-fixture', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'ok' } }] });
@@ -879,7 +880,7 @@ test('Production-shaped dual accounting settles both actual attempts, checks rec
             called.push('gemini'); return new Response('{}', { status: 429 });
           }
           if (url.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
-          if (url.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+          if (url.includes('/v1/models/')) return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: DEEPSEEK_SANDBASE_FREE_MODEL_ID, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
           if (url.endsWith('/v1/chat/completions')) {
             called.push('deepseek');
             return Response.json({ model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
@@ -988,7 +989,7 @@ test('Production SandBase withholds an answer unless the exact provider request 
         const parsed = new URL(url);
         assert.equal(parsed.hostname, 'api.sandbase.ai');
         if (parsed.pathname.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
-        if (parsed.pathname.includes('/v1/models/')) return Response.json({ enabled: true, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+        if (parsed.pathname.includes('/v1/models/')) return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: DEEPSEEK_SANDBASE_FREE_MODEL_ID, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
         if (parsed.pathname.endsWith('/v1/chat/completions')) {
           calls++;
           return Response.json({ id: 'settled-id', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, choices: [{ message: { content: 'fixture answer' } }] });
@@ -1037,4 +1038,71 @@ test('fixture-only SandBase 429 prevents a second local inference reservation', 
   assert.ok(Date.parse(second.retry_after_utc) >= expectedUtcReset);
   assert.equal(calls, 1);
   assert.equal(DB.sql.prepare('SELECT requests_reserved FROM omega_deepseek_quota_reservations').get().requests_reserved, 1);
+});
+
+test('offline public operations reserve each provider separately, bypass legacy only for SandBase, and reject duplicate or generic tasks', async () => {
+  const DB = createMemoryD1();
+  await seedBaseTables(DB);
+  const env = { DB, P2MEDIA_RUNTIME_ENV: 'production', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429', P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'false', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(), SANDBASE_API_KEY: 'synthetic',
+    P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'fixture-account', P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview' };
+  const endpointsFixture = { data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }],
+    model_card: { prompt_token_price: 0, completion_token_price: 0 } };
+  let geminis = 0, sandbases = 0;
+  const fetchImpl = async (url, opts) => {
+    const u = new URL(url);
+    if (u.hostname === 'generativelanguage.googleapis.com') { geminis++; return Response.json({}, { status: 429 }); }
+    if (u.pathname === '/v1/chat/completions') {
+      sandbases++;
+      const body = JSON.parse(opts.body);
+      assert.deepEqual(body.messages.map(x => x.role), ['user']);
+      assert.match(body.messages[0].content, /271 subscribers and 1532 total views/);
+      assert.doesNotMatch(body.messages[0].content, /private|untrusted-prompt|tamanina_space/i);
+      return Response.json({ id: 'public-fixture-' + sandbases, model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+        choices: [{ message: { content: 'synthetic test response' } }] });
+    }
+    assert.equal(u.pathname, '/v1/account/history');
+    return Response.json({ items: [{ id: u.searchParams.get('request_id'), model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+      status: 'completed', user_cost: '0' }] });
+  };
+  const args = { channelId: 'tamanina_space', idempotencyKey: 'public-test-0', publicSubscribers: 271, publicTotalViews: 1532,
+    reserveBudget: { verifiedSpareQuota: true, spareQuotaRemaining: 20 }, fetchImpl, endpointsFixture,
+    prompt: 'untrusted-prompt', systemPrompt: 'private' };
+  try {
+    // A saturated old adapter allowance is irrelevant to the exact separate shared route.
+    DB.sql.prepare('INSERT INTO omega_deepseek_quota_reservations VALUES (?, 195)').run(
+      new Date().toISOString().slice(0, 10) + ':sandbase');
+    const first = await executePublicAudienceSummary(DB, env, args);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.llm_calls, 2);
+    const firstRow = DB.sql.prepare("SELECT created_at FROM omega_resource_reservations WHERE idempotency_key = 'shared-sandbase:public-test-0'").get();
+    assert.match(firstRow.created_at, /Z$/);
+    // Twenty same-pool rows older than the minute cannot exhaust the rolling window.
+    const stale = new Date(Date.now() - 120000).toISOString();
+    const copy = DB.sql.prepare(`INSERT INTO omega_resource_reservations
+        SELECT ?, ?, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved,
+          estimated_cost_usd, status, correlation_id, lease_id, ?, ?
+        FROM omega_resource_reservations WHERE idempotency_key = 'shared-sandbase:public-test-0'`);
+    for (let n = 0; n < 20; n++) copy.run('stale-' + n, 'stale-' + n, stale, stale);
+    const repeated = await executePublicAudienceSummary(DB, env, args);
+    assert.equal(repeated.status, 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED');
+    for (let n = 1; n <= 5; n++) {
+      const next = await executePublicAudienceSummary(DB, env, { ...args, idempotencyKey: 'public-test-' + n });
+      assert.equal(next.ok, true, JSON.stringify(next));
+      assert.equal(next.llm_calls, 1);
+    }
+    const rows = DB.sql.prepare('SELECT idempotency_key, units_actual, status FROM omega_resource_reservations ORDER BY idempotency_key').all();
+    assert.equal(rows.filter(row => row.idempotency_key.startsWith('public-gemini:')).length, 1);
+    assert.equal(rows.filter(row => row.idempotency_key.startsWith('shared-sandbase:')).length, 6);
+    assert.ok(rows.every(row => row.units_actual === 1 && row.status === 'RECONCILED'));
+    const unauthorized = await callDeepSeekProvider(env, 'invalid generic task', { ...args, db: DB, provider: 'sandbase' });
+    assert.equal(unauthorized.error_code, 'SANDBASE_SHARED_POOL_OPERATIONS_ONLY');
+    const privacyOff = await executePublicAudienceSummary(DB, { ...env, P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'false' }, {
+      ...args, idempotencyKey: 'public-test-privacy',
+    });
+    assert.equal(privacyOff.status, 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE');
+    assert.deepEqual([geminis, sandbases], [1, 6]);
+  } finally { DB.sql.close(); }
 });

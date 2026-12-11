@@ -31,6 +31,8 @@ export const OMEGA_CONTRACT_POLICY = Object.freeze({
   live_activation_requires_founder_auth: true,
 });
 
+export const OMEGA_SHARED_SANDBASE_CATEGORY = 'operations:primary_llm:provider:shared-sandbase:deepseek-v4.1-flash-free';
+
 export const OMEGA_DEFAULT_FEATURE_FLAGS = Object.freeze({
   OMEGA_ENABLED: false,
   OMEGA_EVIDENCE_LEDGER: false,
@@ -893,16 +895,17 @@ export async function reserveOmegaBudget(db, {
       };
     }
 
-    // Atomic check of BOTH per-channel ceiling (5/day) AND separate shared global ceiling (10/day)
+    // Legacy caps do not charge an independently admitted SandBase inference.
+    // Both the estimate and the final atomic check use the same scope.
     const chSum = await db.prepare(
       `SELECT COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS used
        FROM omega_resource_reservations
-       WHERE day_key = ? AND channel_id = ? AND status IN ('RESERVED', 'RECONCILED')`
+       WHERE day_key = ? AND channel_id = ? AND status IN ('RESERVED', 'RECONCILED') AND call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'`
     ).bind(dayKey, ch).first();
     const globalSum = await db.prepare(
       `SELECT COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS used
        FROM omega_resource_reservations
-       WHERE day_key = ? AND status IN ('RESERVED', 'RECONCILED')`
+       WHERE day_key = ? AND status IN ('RESERVED', 'RECONCILED') AND call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'`
     ).bind(dayKey).first();
 
     const channelUsed = Number(chSum?.used || 0);
@@ -975,9 +978,11 @@ export async function reserveOmegaBudget(db, {
           ))
           AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
              FROM omega_resource_reservations r WHERE r.day_key = ? AND r.channel_id = ?
+              AND r.call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'
               AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.per_channel_llm_daily_cap))
           AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
              FROM omega_resource_reservations r WHERE r.day_key = ?
+              AND r.call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'
               AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.global_llm_daily_cap), ?)
           AND (? = 'operations' OR (
             ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
