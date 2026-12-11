@@ -974,3 +974,13 @@ test('Meeting Anti-Repetition & No Silent Curated Fallback: blocks 14-day repeat
     globalThis.fetch = origFetch;
   }
 });
+
+
+test('caller-supplied analytics cannot become employee memory or revise the channel in production', async () => {
+  const DB = { prepare() { assert.fail('unverified metrics must not touch production D1'); } };
+  const r=await learnFromEpisodeAnalytics({DB,P2MEDIA_RUNTIME_ENV:'production'}, {
+    channelId:'tamanina_space', episodeId:'EP-UNVERIFIED', views:40000, ctrPercent:11, avgPctViewed:93,
+  });
+  assert.equal(r.status,'ANALYTICS_SOURCE_EVIDENCE_REQUIRED');
+  assert.equal(r.memory_saved,false);
+});

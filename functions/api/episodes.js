@@ -1964,6 +1964,12 @@ export async function learnFromEpisodeAnalytics(env, {
   dropOffSceneIdx = 0,
   topCommentAr = '',
 } = {}) {
+  // This compatibility function accepts numeric claims from its caller. In
+  // production it cannot certify their source or promote them into memory.
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    return { ok: false, status: 'ANALYTICS_SOURCE_EVIDENCE_REQUIRED',
+      channel_id: channelId, episode_id: episodeId || null, memory_saved: false };
+  }
   const db = env?.DB;
   if (!db) throw new Error('DB required');
   await ensureCreatorTables(db);
@@ -2231,7 +2237,7 @@ export async function onRequest({ request, env }) {
       dropOffSceneIdx: Number(body.drop_off_scene_idx || 0),
       topCommentAr: String(body.top_comment_ar || ''),
     });
-    return jsonResponse(200, res);
+    return jsonResponse(res.ok ? 200 : 409, res);
   }
 
   if (action === 'audit_ypp') {

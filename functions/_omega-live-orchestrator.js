@@ -36,7 +36,7 @@ import {
   scanFutureRadarSignals,
 } from './_omega-creative-evolution.js';
 import { recordShadowObservation } from './_omega-shadow-observer.js';
-import { detectStagnationAndRecommend, listVerifiedFractalSkills, recordAndEvaluateGrowthTrajectory } from './_omega-fractal-engine.js';
+import { detectStagnationAndRecommend, listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
 import { INDEPENDENT_EVIDENCE_CLASS, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
@@ -1178,28 +1178,21 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     detail.youtube_video_id = youtubeVideoId;
     detail.youtube_url = youtubeUrl;
   } else if (stage === 'post_analytics_learning') {
-    const hasOfficialData = officialAnalytics && (
-      officialAnalytics.views != null || officialAnalytics.avg_pct_viewed != null || officialAnalytics.ctr_percent != null
+    const measurements = Object.fromEntries(
+      ['views', 'avg_pct_viewed', 'ctr_percent', 'subs_gained']
+        .filter(key => Number.isFinite(officialAnalytics?.[key])
+          && (key === 'subs_gained' || officialAnalytics[key] >= 0))
+        .map(key => [key, officialAnalytics[key]])
     );
-    if (!hasOfficialData) {
+    // An outcome is an observation, not an independently validated lesson,
+    // completed novel task, deployed skill or measured resource improvement.
+    if (!Object.keys(measurements).length) {
       outcomeStatus = 'PENDING_OUTCOME';
       detail.analytics_status = 'PENDING_OUTCOME_DELAYED_OFFICIAL_DATA';
-      detail.fabricated_learning = false;
     } else {
-      outcomeStatus = 'EXECUTED';
-      detail.official_analytics = officialAnalytics;
-      // Feed real verified outcome into FRACTAL Longitudinal Growth Metrics (never imputing missing metrics as 0!)
-      await recordAndEvaluateGrowthTrajectory(db, env, {
-        channelId,
-        metrics: {
-          validated_knowledge_units: 1,
-          validated_reusable_skills: 1,
-          successful_novel_tasks: Number(officialAnalytics.avg_pct_viewed || 0) >= 50 ? 1 : 0,
-          creative_originality_score: null,
-          cost_per_success_usd: 0,
-          production_compatible: true,
-        },
-      }).catch(() => {});
+      outcomeStatus = 'ANALYTICS_OBSERVED_NOT_VALIDATED_LEARNING';
+      detail.analytics_status = outcomeStatus;
+      detail.official_analytics = measurements;
     }
   }
 
@@ -1207,7 +1200,7 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     channelId,
     sourceType: `omega_live_episode_${stage}`,
     metricName: stage,
-    metricValue: yppScore != null ? Number(yppScore) : 1,
+    metricValue: stage === 'post_analytics_learning' ? null : (yppScore != null ? Number(yppScore) : 1),
     sampleSize: 1,
     provenance: { episode_id: episodeId, meeting_id: meetingId, operating_mode: scope.mode, ...detail },
     correlationId: corr,
@@ -1223,7 +1216,7 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   ).bind(
     execId, scope.mode, stage, channelId, meetingId || null, episodeId || null,
     youtubeVideoId || null, youtubeUrl || null, modelUsed || null,
-    JSON.stringify(['AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-11', 'AGT-13', 'AGT-14', 'AGT-15']),
+    '[]',
     Number(detail.skills_count || 0), Number(detail.rules_count || 0),
     outcomeStatus, ev?.id || null, corr, JSON.stringify(detail), nowIso()
   ).run().catch(() => {});
@@ -1232,18 +1225,17 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   const epMods = [
     'omega_foundation',
     ...(Number(detail.skills_count || 0) > 0 || Number(detail.rules_count || 0) > 0 ? ['fractal'] : []),
-    ...(scope.drives_live ? ['synapse'] : []),
   ];
   const epTrace = await recordIntelligenceExecutionTrace(db, {
     employeeId: stage === 'post_qa' ? 'AGT-11' : (stage === 'post_publish_receipt' ? 'AGT-09' : (stage === 'post_analytics_learning' ? 'AGT-03' : 'AGT-04')),
     activatedIntelligenceModules: epMods,
-    actualModelAndProvider: { model: modelUsed || null, provider: modelUsed ? 'gemini' : 'deterministic' },
+    actualModelAndProvider: { model: null, provider: null, provider_returned: false },
     evidenceReferences: ev?.id ? [ev.id] : [],
     originalDecision: { stage, mode: 'legacy_baseline' },
     finalDecision: { stage, episode_id: episodeId, youtube_video_id: youtubeVideoId || null, outcome_status: outcomeStatus },
     intelligenceChangedDecision: Boolean(scope.drives_live && promptHintAr.length > 0),
-    decisionActuallyExecuted: Boolean(scope.drives_live),
-    resourceConsumption: { llm_calls: 0, spend_usd: 0 },
+    decisionActuallyExecuted: false,
+    resourceConsumption: { llm_calls: null, spend_usd: null },
     observedOutcome: outcomeStatus,
     activeProductionMode: scope.mode,
     channelId,
@@ -1257,7 +1249,6 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     post_qa: 'qa',
     pre_publish: 'publishing',
     post_publish_receipt: 'publishing',
-    post_analytics_learning: 'learning',
   };
   let lineageRes = null;
   if (episodeId && stageMapToLineage[stage]) {
@@ -1276,11 +1267,11 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     }).catch(() => null);
   }
 
-  if (scope.observes_shadow && !scope.drives_live) {
+  if (scope.observes_shadow && !scope.drives_live && stage !== 'post_analytics_learning') {
     await recordShadowObservation(db, env, {
       window_id: 'window_24h_default',
       channel_id: channelId,
-      category: stage === 'post_analytics_learning' ? 'validated_lesson' : 'creative_proposal',
+      category: 'creative_proposal',
       ref_id: execId,
       summary_ar: `${stage}: ${outcomeStatus}${episodeId ? ` (${episodeId})` : ''}`,
       baseline_decision_summary: stage,

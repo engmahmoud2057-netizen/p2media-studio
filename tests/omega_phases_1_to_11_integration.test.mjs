@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../functions/_omega-migrations-bundle.js';
 import {
+  runEpisodeLifecycleIntelligenceHook,
   runPreMeetingIntelligenceEnrichment,
   runPostMeetingIntelligenceRecording,
   setOmegaOperatingMode,
@@ -112,6 +113,25 @@ test('Council wires Meta-Controller, Creative Genome/Radar and Shadow Observer w
     assert.ok(!JSON.parse(trace.activated_intelligence_modules_json).includes('creative_evolution'));
     assert.equal(post.prediction_id, null);
     assert.equal(sql.prepare('SELECT COUNT(*) n FROM omega_predictions WHERE channel_id=?').get('tamanina_space').n, 0);
+
+    // The existing episode hook must not promote ordinary analytics or missing
+    // data into a validated lesson, skill, attributed employee, or live gain.
+    for (const [data, expected] of [
+      [{views:113, avg_pct_viewed:82, ctr_percent:0, subs_gained:-1}, 'ANALYTICS_OBSERVED_NOT_VALIDATED_LEARNING'],
+      [{views:null, avg_pct_viewed:'82', ctr_percent:null}, 'PENDING_OUTCOME'],
+    ]) {
+      const observed = await runEpisodeLifecycleIntelligenceHook(DB, env, {
+        stage:'post_analytics_learning', channelId:'tamanina_space', episodeId:'EP-1', officialAnalytics:data,
+      });
+      assert.equal(observed.outcome_status,expected);
+      const hook = sql.prepare('SELECT * FROM omega_live_execution_records WHERE id=?').get(observed.execution_record_id);
+      assert.equal(hook.employees_invoked_json,'[]');
+      const proof = sql.prepare('SELECT * FROM omega_execution_traces WHERE execution_id=?').get(observed.trace_id);
+      assert.equal(proof.decision_actually_executed,0);
+      assert.deepEqual(JSON.parse(proof.resource_consumption_json),{llm_calls:null,spend_usd:null});
+    }
+    assert.equal(sql.prepare('SELECT COUNT(*) n FROM omega_fractal_growth_metrics').get().n,0);
+    assert.equal(sql.prepare("SELECT COUNT(*) n FROM omega_shadow_observations WHERE category='validated_lesson'").get().n,0);
 
     // 4. Daily Automated Audit runs Phase 5 Learning Hygiene without inventing scores
     const aud = await runDailyAutomatedAudit(DB, env, { channelId: 'tamanina_space', spareQuotaAvailable: false });
