@@ -1952,7 +1952,7 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
 
   const guards = {
     evidence_present: Array.isArray(evidenceIds) && evidenceIds.length > 0,
-    zero_additional_spend: Number(estimatedCostUsd || 0) <= Number(auth.policy.additional_spend_usd_max || 0),
+    zero_additional_spend: estimatedCostUsd === 0,
     resource_budget_available: Number(spareResourceBudgetUnits || 0) >= 1,
     within_daily_publish_limit: Number(todayProducedCount) < Number(auth.policy.current_dynamic_frequency || auth.policy.daily_publish_limit),
     duplicate_content_free: true,
@@ -2234,7 +2234,7 @@ export async function authorizeAutonomousPublishExecution(db, env, {
     copyright_cleared: copyrightCleared === true,
     within_daily_publish_limit: Number(todayPublishedCount) < Number(auth.policy.current_dynamic_frequency || auth.policy.daily_publish_limit),
     resource_budget_available: Number(spareResourceBudgetUnits) >= 1,
-    zero_additional_spend: Number(estimatedCostUsd || 0) <= 0,
+    zero_additional_spend: estimatedCostUsd === 0,
     duplicate_content_free: !isDuplicateContent,
     no_uncertain_upload_blind_retry: !uploadOutcomeUncertain,
   };

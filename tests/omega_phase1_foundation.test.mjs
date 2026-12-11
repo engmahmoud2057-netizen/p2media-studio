@@ -414,6 +414,17 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
   const paidAttempt = await reserveOmegaBudget(db, { idempotencyKey: 'p1', channelId: 'active_ch_3', estimatedCostUsd: 0.5, verifiedSpareQuota: true, spareQuotaRemaining: 50, dayKey: '2026-12-11' });
   assert.equal(paidAttempt.reason, 'OMEGA_ZERO_SPEND_VIOLATION');
 
+  // A malformed or negative estimate isn't trusted evidence of zero cost.
+  for (const [i, value] of [-0.01, NaN, Infinity, null, false, '', '0', 'unknown'].entries()) {
+    const admission = {
+      channelId: 'active_ch_3', verifiedSpareQuota: true, spareQuotaRemaining: 50, dayKey,
+    };
+    const cost = await reserveOmegaBudget(db, { ...admission, idempotencyKey: `invalid-cost-${i}`, estimatedCostUsd: value });
+    const gpu = await reserveOmegaBudget(db, { ...admission, idempotencyKey: `invalid-gpu-${i}`, gpuSeconds: value });
+    assert.equal(cost.reason, 'OMEGA_ZERO_SPEND_VIOLATION');
+    assert.equal(gpu.reason, 'OMEGA_GPU_FORBIDDEN_FOR_RESEARCH');
+  }
+
   const pausedAttempt = await reserveOmegaBudget(db, { idempotencyKey: 'z1', channelId: 'zozo_crew', verifiedSpareQuota: true, spareQuotaRemaining: 50, dayKey: '2026-12-11' });
   assert.equal(pausedAttempt.reason, 'OMEGA_PAUSED_CHANNEL_BLOCKED');
 

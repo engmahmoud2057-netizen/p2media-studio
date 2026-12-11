@@ -290,3 +290,21 @@ test('DynPub #4: Policy-bounded autonomous publish without individual approval e
   assert.equal(badCh.code, 'CHANNEL_IDENTITY_VERIFICATION_FAILED');
   assert.equal(db.store.activation.operating_mode, 'LEGACY');
 });
+
+test('Executive production and publishing decisions require actual numeric zero cost', async () => {
+  const db = createDynamicPubTestDb({ operatingMode: 'LIVE_ADAPTIVE' });
+  for (const estimatedCostUsd of [-0.01, NaN, Infinity, null, false, '', '0', 'unknown']) {
+    const production = await evaluateAndTriggerEventDrivenProduction(db, {}, {
+      channelId: 'tamanina_space', opportunityTitleAr: 'فرصة جديدة قيد التحقق',
+      evidenceIds: ['EVD-OPS'], todayProducedCount: 0, spareResourceBudgetUnits: 3, estimatedCostUsd,
+    });
+    assert.equal(production.code, 'ZERO_ADDITIONAL_SPENDING_VIOLATION');
+    const publication = await authorizeAutonomousPublishExecution(db, {}, {
+      channelId: 'tamanina_space', episodeId: 'EP-UNPUB-1', targetYouTubeChannelId: 'UC_TAMANINA_VERIFIED',
+      qaPassed: true, yppScore: 100, copyrightCleared: true, todayPublishedCount: 0,
+      spareResourceBudgetUnits: 3, estimatedCostUsd,
+    });
+    assert.equal(publication.authorized, false);
+    assert.equal(publication.code, 'ZERO_ADDITIONAL_SPENDING_VIOLATION');
+  }
+});

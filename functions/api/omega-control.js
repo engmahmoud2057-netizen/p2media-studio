@@ -461,7 +461,7 @@ export async function onRequest({ request, env }) {
       recentTitles: Array.isArray(body.recent_titles) ? body.recent_titles : [],
       todayProducedCount: Number(body.today_produced_count || 0),
       spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
-      estimatedCostUsd: Number(body.estimated_cost_usd || 0),
+      estimatedCostUsd: body.estimated_cost_usd,
       idempotencyKey: String(body.idempotency_key || ''),
       correlationId,
     });
@@ -503,7 +503,7 @@ export async function onRequest({ request, env }) {
       copyrightCleared: Boolean(body.copyright_cleared),
       todayPublishedCount: Number(body.today_published_count || 0),
       spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
-      estimatedCostUsd: Number(body.estimated_cost_usd || 0),
+      estimatedCostUsd: body.estimated_cost_usd,
       isDuplicateContent: Boolean(body.is_duplicate_content),
       uploadOutcomeUncertain: Boolean(body.upload_outcome_uncertain),
       idempotencyKey: String(body.idempotency_key || ''),

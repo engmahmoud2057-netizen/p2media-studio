@@ -788,10 +788,10 @@ export async function reserveOmegaBudget(db, {
   if (!ALLOWED_CALL_CATEGORY_SET.has(category)) {
     return { ok: false, reserved: false, reason: `OMEGA_UNKNOWN_CALL_CATEGORY:${category}` };
   }
-  if (Number(gpuSeconds || 0) > 0) {
+  if (gpuSeconds !== 0) {
     return { ok: false, reserved: false, reason: 'OMEGA_GPU_FORBIDDEN_FOR_RESEARCH' };
   }
-  if (Number(estimatedCostUsd || 0) > 0 || billingActivation) {
+  if (estimatedCostUsd !== 0 || billingActivation) {
     return { ok: false, reserved: false, reason: 'OMEGA_ZERO_SPEND_VIOLATION' };
   }
   if (Number(channelAutoPilotEnabled) === 0) {
@@ -801,9 +801,6 @@ export async function reserveOmegaBudget(db, {
   const providerBudget = providerBudgetRequested
     ? await verifyProviderBudgetSnapshot(providerBudgetSnapshot, providerBudgetTrust, dayKey)
     : null;
-  if (providerBudgetRequested && (Number(estimatedCostUsd) !== 0 || Number(gpuSeconds) !== 0)) {
-    return { ok: false, reserved: false, reason: 'OMEGA_ZERO_SPEND_VIOLATION' };
-  }
   if (providerBudgetRequested && !providerBudget) {
     return { ok: false, reserved: false, reason: 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED' };
   }
