@@ -26,8 +26,10 @@ import {
   uid,
 } from './_creator-core.js';
 import {
+  claimIdempotencyKey,
   createCorrelationId,
   ensureOmegaTables,
+  OMEGA_SHARED_SANDBASE_CATEGORY,
   getOmegaControlState,
   inspectPreviewIsolation,
   OMEGA_CONTRACT_POLICY,
@@ -77,9 +79,12 @@ async function readSandBaseSettledCost(fetchFn, { apiKey, responseId, modelId })
       method: 'GET', headers: { authorization: `Bearer ${apiKey}` },
       redirect: 'manual', signal: AbortSignal.timeout(5000),
     });
+    if (response.status === 404) return 'NO_MATCH';
     if (!response.ok) return 'UNVERIFIED';
     const { items } = await response.json();
-    if (!Array.isArray(items) || items.length !== 1) return 'UNVERIFIED';
+    if (!Array.isArray(items)) return 'UNVERIFIED';
+    if (items.length === 0) return 'NO_MATCH';
+    if (items.length !== 1) return 'UNVERIFIED';
     const row = items[0];
     if (row?.id !== responseId || row?.model !== modelId || row?.status !== 'completed') return 'UNVERIFIED';
     return parseExactZeroCost(row.user_cost);
@@ -441,6 +446,7 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
   endpointsData = null,
   nowMs = Date.now(),
   timeoutMs = 8000,
+  publicOperationsToken = null,
 } = {}) {
   const t0 = Date.now();
   const activeProvider = resolveDeepSeekProvider(env, { provider });
@@ -449,7 +455,11 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
   const quotaValidUntil = String(env?.P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL || '').trim();
 
   const quotaExpiry = Date.parse(quotaValidUntil);
-  const quotaVerified = Number.isFinite(quotaExpiry) && quotaExpiry > nowMs;
+  const scopedPublicApproval = activeProvider === 'sandbase' && publicOperationsToken === sharedPublicOperationsToken
+    && sharedSandBaseOpsEnabled(env) && env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true';
+  // The exact route is governed by SandBase's free-pool 429. This is not a
+  // quota balance claim, and every request still needs current catalog proof.
+  const quotaVerified = scopedPublicApproval || (Number.isFinite(quotaExpiry) && quotaExpiry > nowMs);
   if (!quotaVerified) {
     blockers.push(Number.isFinite(quotaExpiry) ? 'DEEPSEEK_QUOTA_EXPIRED' : 'DEEPSEEK_QUOTA_UNVERIFIED');
   }
@@ -457,7 +467,7 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
 
   if (activeProvider === 'sandbase') {
     const apiKey = String(env?.SANDBASE_API_KEY || '').trim();
-    const privacyVerified = String(
+    const privacyVerified = scopedPublicApproval || String(
       env?.P2MEDIA_SANDBASE_PRIVACY_VERIFIED || env?.P2MEDIA_DEEPSEEK_PRIVACY_VERIFIED || ''
     ).trim().toLowerCase() === 'true';
     const spendCap = String(env?.P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD ?? '').trim();
@@ -466,10 +476,10 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
     if (!apiKey) blockers.push('SANDBASE_API_KEY_MISSING');
     if (!privacyVerified) blockers.push('SANDBASE_PRIVACY_UNVERIFIED');
     let zeroSpendVerified = true;
-    if (!spendCap || !Number.isFinite(spendCapUsd) || spendCapUsd < 0) {
+    if (!scopedPublicApproval && (!spendCap || !Number.isFinite(spendCapUsd) || spendCapUsd < 0)) {
       zeroSpendVerified = false;
       blockers.push('SANDBASE_SPEND_CAP_UNVERIFIED');
-    } else if (spendCapUsd > DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd) {
+    } else if (!scopedPublicApproval && spendCapUsd > DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd) {
       zeroSpendVerified = false;
       blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
     }
@@ -530,14 +540,13 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
         });
         if (detail.ok) {
           const payload = await detail.json();
-          if (payload?.enabled === true && (payload.name === undefined || payload.name === DEEPSEEK_SANDBASE_FREE_MODEL_ID)) modelCard = payload.model_card;
+          if (payload?.enabled === true && (payload.name ?? payload.id) === DEEPSEEK_SANDBASE_FREE_MODEL_ID) modelCard = payload.model_card;
         }
       } catch { /* fail closed on unknown pricing */ }
     }
-    const zeroPrice = (v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) && Number(v) === 0;
+    const zeroPrice = (v) => parseExactZeroCost(v) === 'ZERO';
     if (!modelCard || !zeroPrice(modelCard.prompt_token_price) || !zeroPrice(modelCard.completion_token_price)
-        || (modelCard.reasoning_price != null && !zeroPrice(modelCard.reasoning_price))
-        || (modelCard.base_price != null && !zeroPrice(modelCard.base_price))) {
+        || Object.entries(modelCard).some(([field, value]) => /(?:price|cost)$/.test(field) && value != null && !zeroPrice(value))) {
       zeroSpendVerified = false;
       blockers.push('SANDBASE_PRICING_UNVERIFIED_OR_PAID');
     }
@@ -766,6 +775,86 @@ export async function clearProviderCooldown(db, provider) {
   return { provider, status: 'HEALTHY', cooldown_active: false, last_success_at: nowIso };
 }
 
+const sharedPublicOperationsToken = Object.freeze({});
+const sharedSandBaseOpsEnabled = env =>
+  env?.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429'
+  && resolveDeepSeekProvider(env) === 'sandbase';
+
+async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId, idempotencyKey }) {
+  const day = utcDateKey(Date.now());
+  const resId = uid('OMG-RES');
+  const now = new Date().toISOString();
+  const cat = OMEGA_SHARED_SANDBASE_CATEGORY;
+  // Exact route for provider-enforced no-charge operations. Keep legacy rows;
+  // this is an atomic, separate reservation with one stable action ID.
+  const claimed = await db.prepare(
+    `INSERT INTO omega_resource_reservations
+     (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, lease_id, created_at, updated_at)
+     SELECT ?, ?, ?, ?, ?, 1, NULL, 0, 0, 'RESERVED', ?, NULL, ?, ? FROM omega_control_state o
+      WHERE o.id = 'global' AND o.kill_switch_active = 0 AND o.kill_epoch = ? AND date('now') = ?
+        AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = ? AND c.auto_pilot_enabled = 1)
+        AND NOT EXISTS (SELECT 1 FROM omega_provider_health h WHERE h.provider IN ('sandbase','deepseek_free')
+          AND julianday(h.cooldown_until) > julianday('now'))
+        AND 20 > (SELECT COUNT(*) FROM omega_resource_reservations r WHERE r.call_category = ?
+          AND julianday(r.created_at) > julianday('now', '-60 seconds'))
+     ON CONFLICT(idempotency_key) DO NOTHING`
+  ).bind(resId, `shared-sandbase:${idempotencyKey}`, day, channelId, cat, correlationId, now, now,
+    ctrl.kill_epoch, day, channelId, cat).run().catch(() => null);
+  return claimed?.success === true && Number(claimed.meta?.changes) === 1 ? resId : null;
+}
+
+/** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
+export async function executePublicAudienceSummary(db, env = {}, {
+  channelId, idempotencyKey, publicSubscribers, publicTotalViews, correlationId,
+  reserveBudget, fetchImpl, endpointsFixture,
+} = {}) {
+  if (!sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
+      || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
+      || !/^[a-zA-Z0-9_-]{1,80}$/.test(String(channelId || ''))
+      || env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED !== 'true'
+      || ![publicSubscribers, publicTotalViews].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
+  }
+  const auditKey = `public-audience:${idempotencyKey}`;
+  const claim = await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: 'public_youtube_audience_summary',
+    channelId, correlationId }).catch(() => null);
+  if (claim?.claimed !== true) {
+    return { ok: false, status: claim?.duplicate ? 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED' : 'PUBLIC_OPERATIONS_CLAIM_UNVERIFIED',
+      llm_calls: 0 };
+  }
+  const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+  const parseConfig = (value) => {
+    try { return typeof value === 'string' && value.length <= 10000 ? JSON.parse(value) : null; }
+    catch { return null; }
+  };
+  const trust = parseConfig(env?.P2MEDIA_PUBLIC_GEMINI_BUDGET_TRUST);
+  const snapshot = parseConfig(env?.P2MEDIA_PUBLIC_GEMINI_BUDGET_SNAPSHOT);
+  const geminiConfigVerified = Boolean(trust?.provider === 'google_gemini' && trust?.model === geminiModel
+    && snapshot && env?.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true'
+    && String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim());
+  const productionGeminiBudget = geminiConfigVerified
+    ? { providerBudgetTrust: trust, providerBudgetSnapshot: snapshot } : null;
+  // Boolean/count adapters exist only as injected transport fixtures; real
+  // ingress never treats raw config counts or a bool as verified free quota.
+  const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
+  const result = await executeDualReasoning(db, env, {
+    prompt: `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicTotalViews} total views. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`,
+    channelId, idempotencyKey, correlationId, employeeId: 'AGT-03', capability: 'public_youtube_audience_summary',
+    maxTokens: 256, reserveBudget: productionGeminiBudget || fixtureBudget,
+    fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
+    preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
+    publicOperationsToken: sharedPublicOperationsToken,
+  }).catch(() => null);
+  // Unknown outcomes remain claimed. Retries cannot re-submit either provider.
+  if (!result) return { ok: false, status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', llm_calls: null };
+  const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
+    WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
+    .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null }),
+      cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
+  return done?.success === true && Number(done.meta?.changes) === 1 ? result
+    : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };
+}
+
 export async function callDeepSeekProvider(env, prompt, {
   provider = null,
   systemPrompt = '',
@@ -784,12 +873,16 @@ export async function callDeepSeekProvider(env, prompt, {
   timeoutMs = 45000,
   onInferenceAttempt = null,
   db = null,
+  publicOperationsToken = null,
+  sharedReservation = null,
 } = {}) {
   const t0 = Date.now();
+  if (sharedSandBaseOpsEnabled(env) && resolveDeepSeekProvider(env, { provider }) === 'sandbase'
+      && publicOperationsToken !== sharedPublicOperationsToken) {
+    return { ok: false, provider: 'sandbase_deepseek_free', error_code: 'SANDBASE_SHARED_POOL_OPERATIONS_ONLY' };
+  }
   const availability = await verifyDeepSeekFreeAvailability(env, {
-    provider,
-    fetchImpl,
-    endpointsData: endpointsFixture,
+    provider, fetchImpl, endpointsData: endpointsFixture, publicOperationsToken,
   });
   const activeProviderKey = availability.provider_key || resolveDeepSeekProvider(env, { provider });
   const providerLabel = activeProviderKey === 'sandbase' ? 'sandbase_deepseek_free' : 'openrouter_deepseek_free';
@@ -808,7 +901,10 @@ export async function callDeepSeekProvider(env, prompt, {
     };
   }
 
-  if (activeProviderKey === 'sandbase') {
+  // The shared lane was already atomically admitted by its provider-specific
+  // operations ledger. Its daily allowance is provider-enforced; a local
+  // estimate (the older 195 guard) cannot override that exact route.
+  if (activeProviderKey === 'sandbase' && publicOperationsToken !== sharedPublicOperationsToken) {
     if (!isDbAvailable(db) || !Number.isSafeInteger(dailyCeiling) || dailyCeiling < 1 || dailyCeiling > 195) {
       return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_QUOTA_LEDGER_UNAVAILABLE' };
     }
@@ -905,6 +1001,22 @@ export async function callDeepSeekProvider(env, prompt, {
         }),
   };
 
+  if (publicOperationsToken === sharedPublicOperationsToken) {
+    const admission = await db.prepare(
+      `SELECT r.id FROM omega_resource_reservations r JOIN omega_control_state o ON o.id = 'global'
+         JOIN creator_channels c ON c.id = r.channel_id
+         WHERE r.id = ? AND r.channel_id = ? AND r.status = 'RESERVED' AND r.call_category = ?
+           AND r.day_key = date('now') AND o.kill_switch_active = 0 AND o.kill_epoch = ?
+           AND c.auto_pilot_enabled = 1
+           AND NOT EXISTS (SELECT 1 FROM omega_provider_health h WHERE h.provider IN ('sandbase', 'deepseek_free')
+             AND julianday(h.cooldown_until) > julianday('now'))`
+    ).bind(sharedReservation?.id || '', channelId, OMEGA_SHARED_SANDBASE_CATEGORY, sharedReservation?.epoch ?? -1)
+      .first().catch(() => null);
+    if (!admission?.id) {
+      return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_PRE_SEND_ADMISSION_UNVERIFIED' };
+    }
+  }
+
   try {
     onInferenceAttempt?.();
     const resp = await fetchFn(chatUrl, {
@@ -962,7 +1074,10 @@ export async function callDeepSeekProvider(env, prompt, {
     const data = await resp.json();
     const returnedModel = String(data?.model || '').trim();
     if (returnedModel) assertZeroCostDeepSeekModel(returnedModel);
-    const responseId = String(data?.id || resp.headers.get('x-request-id') || '').trim();
+    const ids = [...new Set([data?.id, resp.headers.get('x-request-id')].filter(id =>
+      typeof id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(id)
+        && id !== bearerKey && !/^(?:sk[-_]|AIza|ya29\.|gh[pousr]_)/i.test(id)))];
+    let responseId = ids[0];
     if (!responseId || !returnedModel || returnedModel !== modelId) {
       await recordDeepSeekQuotaTelemetry(db, {
         provider: activeProviderKey, status: 502, errorCode: 'DEEPSEEK_RECEIPT_UNVERIFIED',
@@ -970,14 +1085,21 @@ export async function callDeepSeekProvider(env, prompt, {
       return { ok: false, provider: providerLabel, model: modelId,
         error_code: 'DEEPSEEK_RECEIPT_UNVERIFIED', latency_ms: Date.now() - t0 };
     }
-    const reportedCost = data?.usage?.cost ?? data?.usage?.cost_usd;
-    let costClass = parseExactZeroCost(reportedCost);
+    const reportedCosts = [data?.usage?.cost, data?.usage?.cost_usd]
+      .filter(v => v != null).map(parseExactZeroCost);
+    let costClass = reportedCosts.some(v => v !== 'ZERO') ? 'NONZERO_OR_INVALID'
+      : reportedCosts.includes('ZERO') ? 'ZERO' : 'UNVERIFIED';
     const needsPaidCostEvidence = activeProviderKey === 'sandbase'
       && String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
     let costSource = costClass === 'ZERO' ? 'PROVIDER_RESPONSE' : null;
     if (needsPaidCostEvidence && costClass === 'UNVERIFIED') {
-      costClass = await readSandBaseSettledCost(fetchFn, { apiKey: bearerKey, responseId, modelId });
-      if (costClass === 'ZERO') costSource = 'SANDBASE_SETTLED_ACCOUNT_HISTORY';
+      for (const candidate of ids) {
+        costClass = await readSandBaseSettledCost(fetchFn, { apiKey: bearerKey, responseId: candidate, modelId });
+        if (costClass === 'NO_MATCH') continue;
+        responseId = candidate;
+        if (costClass === 'ZERO') costSource = 'SANDBASE_SETTLED_ACCOUNT_HISTORY';
+        break;
+      }
     }
     if (costClass === 'NONZERO_OR_INVALID' || (needsPaidCostEvidence && costClass !== 'ZERO')) {
       const errorCode = costClass === 'NONZERO_OR_INVALID' ? 'DEEPSEEK_PAID_ROUTE_BLOCKED' : 'SANDBASE_COST_RECEIPT_UNVERIFIED';
@@ -1051,7 +1173,9 @@ export async function callDeepSeekProvider(env, prompt, {
               provider: 'sandbase',
               upstream_zdr_guarantee: false,
               retention: 'ROUTE_SPECIFIC_NOT_INFERRED',
-              api_key_spend_cap_usd: DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd,
+              api_key_spend_cap_usd: publicOperationsToken === sharedPublicOperationsToken
+                ? null : DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd,
+              data_scope: publicOperationsToken === sharedPublicOperationsToken ? 'PUBLIC_NUMERIC_ONLY' : null,
               redacted_credentials_count: cleanPrompt.redacted_credentials_count + (cleanSystem?.redacted_credentials_count || 0),
               channel_scope: cleanPrompt.channel_id,
               employee_id: employeeId,
@@ -1281,6 +1405,7 @@ export async function executeDualReasoning(db, env = {}, {
   reserveBudget = null, // { verifiedSpareQuota, spareQuotaRemaining, callCategory, productionReserveCalls, leaseId, expectedEpoch }
   checkpointOnDualFailure = true,
   allowOnPausedChannel = false,
+  publicOperationsToken = null,
 } = {}) {
   const t0 = Date.now();
   const corr = correlationId || createCorrelationId('dual');
@@ -1335,9 +1460,11 @@ export async function executeDualReasoning(db, env = {}, {
     }
   }
 
+  const sharedOps = publicOperationsToken === sharedPublicOperationsToken && sharedSandBaseOpsEnabled(env);
+  const geminiHealthKey = sharedOps ? 'gemini_public_audience' : 'gemini';
   // Production must not infer provider quota from a default or bypass the
   // central reservation path. Company-wide work needs its own bounded lease.
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+  if (!sharedOps && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
       && (!isDbAvailable(db) || cleanChannel === 'company_wide' || !reserveBudget
           || reserveBudget.verifiedSpareQuota !== true)) {
     return { ok: false, status: 'OMEGA_SPARE_QUOTA_UNVERIFIED',
@@ -1347,7 +1474,7 @@ export async function executeDualReasoning(db, env = {}, {
 
   // 4) Optional atomic budget reservation via central OMEGA governor
   let reservationId = null;
-  if (reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
+  if (!sharedOps && reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
     const resv = await reserveOmegaBudget(db, {
       idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
       channelId: cleanChannel,
@@ -1373,21 +1500,25 @@ export async function executeDualReasoning(db, env = {}, {
     reservationId = resv.reservation_id;
   }
 
+  let sharedReservationId = null;
+  let sharedGeminiSettled = false;
+  let sharedGeminiSkip = null;
   let geminiAttempts = 0;
   let deepseekAttempts = 0;
   const attempts = () => geminiAttempts + deepseekAttempts;
   const settleReservation = async () => {
-    if (!reservationId) return true;
-    const used = attempts();
+    const settleId = sharedOps ? (sharedReservationId || (sharedGeminiSettled ? null : reservationId)) : reservationId;
+    if (!settleId) return true;
+    const used = sharedOps ? (sharedReservationId ? deepseekAttempts : geminiAttempts) : attempts();
     if (!used) {
-      const released = await releaseOmegaBudget(db, { reservationId }).catch(() => null);
+      const released = await releaseOmegaBudget(db, { reservationId: settleId }).catch(() => null);
       return released?.ok === true;
     }
-    const reconciled = await reconcileOmegaBudget(db, { reservationId, actualUnits: used }).catch(() => null);
+    const reconciled = await reconcileOmegaBudget(db, { reservationId: settleId, actualUnits: used }).catch(() => null);
     if (!reconciled?.ok || Number(reconciled.units_actual) !== used) return false;
     const saved = await db.prepare(
       "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
-    ).bind(reservationId, used).first().catch(() => null);
+    ).bind(settleId, used).first().catch(() => null);
     return Boolean(saved?.id);
   };
   const settlementFailure = () => ({
@@ -1396,17 +1527,42 @@ export async function executeDualReasoning(db, env = {}, {
     trace_id: traceId, correlation_id: corr,
   });
   // 5) Check Gemini cooldown circuit breaker (Req 12: skip redundant retries once exhaustion confirmed)
-  const geminiHealth = await getProviderHealth(db, 'gemini');
+  const geminiHealth = await getProviderHealth(db, geminiHealthKey);
   let geminiResult = null;
   let geminiFailure = null;
   let geminiSkippedCooldown = false;
   let geminiLatencyMs = 0;
   // Telegram's qualification and budget belong to its selected free account.
   // Do not let the generic D1 channel resource resolver override that account.
-  const geminiEnv = capability === 'telegram_executive_reasoning'
+  const geminiEnv = sharedOps || capability === 'telegram_executive_reasoning'
     ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) }
     : env;
 
+  if (sharedOps && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
+    if (!preferredGeminiModels?.length) {
+      sharedGeminiSkip = 'GEMINI_MODEL_QUALIFICATION_UNAVAILABLE';
+    } else if (reserveBudget?.verifiedSpareQuota !== true
+        && !(reserveBudget?.providerBudgetTrust && reserveBudget?.providerBudgetSnapshot)) {
+      sharedGeminiSkip = 'GEMINI_VERIFIED_QUOTA_UNAVAILABLE';
+    } else {
+      const r = await reserveOmegaBudget(db, {
+        idempotencyKey: `public-gemini:${idempotencyKey}`, channelId: cleanChannel,
+        callCategory: 'primary_llm', workloadLane: 'operations', units: 1,
+        verifiedSpareQuota: reserveBudget.verifiedSpareQuota, spareQuotaRemaining: reserveBudget.spareQuotaRemaining,
+        providerBudgetTrust: reserveBudget.providerBudgetTrust, providerBudgetSnapshot: reserveBudget.providerBudgetSnapshot,
+        correlationId: corr,
+      }).catch(() => null);
+      if (!r?.reserved || r.idempotent_replay) {
+        const boundedDenials = ['OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED', 'OMEGA_GLOBAL_DAILY_CEILING_EXCEEDED',
+          'OMEGA_SPARE_QUOTA_UNVERIFIED', 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED'];
+        if (!boundedDenials.includes(r?.reason)) {
+          return { ok: false, status: r?.reason || 'GEMINI_RESERVATION_UNVERIFIED', llm_calls: 0,
+            trace_id: traceId, correlation_id: corr };
+        }
+        sharedGeminiSkip = r.reason;
+      } else reservationId = r.reservation_id;
+    }
+  }
   if (geminiHealth.cooldown_active) {
     geminiSkippedCooldown = true;
     geminiFailure = {
@@ -1415,7 +1571,7 @@ export async function executeDualReasoning(db, env = {}, {
       error_code: geminiHealth.last_error_code || 'GEMINI_COOLDOWN_ACTIVE',
       detail: `Skipped Gemini retries until ${geminiHealth.cooldown_until}`,
     };
-  } else if (String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
+  } else if (!sharedGeminiSkip && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     const gStart = Date.now();
     let capturedFailure = null;
     const rawGem = await callGeminiCreator(geminiEnv, fullPrompt, {
@@ -1436,7 +1592,7 @@ export async function executeDualReasoning(db, env = {}, {
     const returnedGeminiModel = String(rawGem?.provider_response?.model || '').trim();
     const geminiReceipt = String(rawGem?.provider_response?.response_id || '').trim();
     if (rawGem?.text && geminiReceipt && returnedGeminiModel === rawGem.model) {
-      await clearProviderCooldown(db, 'gemini');
+      await clearProviderCooldown(db, geminiHealthKey);
       const gUsage = rawGem.provider_response?.usage || {};
       geminiResult = {
         ok: true,
@@ -1467,7 +1623,7 @@ export async function executeDualReasoning(db, env = {}, {
       };
       if (geminiFailure.status === 429) {
         const cdSec = 600;
-        await markProviderCooldown(db, 'gemini', {
+        await markProviderCooldown(db, geminiHealthKey, {
           errorCode: geminiFailure.error_code || `GEMINI_HTTP_${geminiFailure.status}`,
           reason: geminiFailure.detail || 'Gemini quota exhausted or temporarily saturated',
           cooldownSeconds: cdSec,
@@ -1475,7 +1631,7 @@ export async function executeDualReasoning(db, env = {}, {
       }
     }
   } else {
-    geminiFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_API_KEY_MISSING' };
+    geminiFailure = { status: null, quota_exhausted: false, error_code: sharedGeminiSkip || 'GEMINI_API_KEY_MISSING' };
   }
 
   if (geminiResult) {
@@ -1525,7 +1681,7 @@ export async function executeDualReasoning(db, env = {}, {
 
   // Only a definite quota rejection, an existing quota cooldown, or a missing key
   // permits another provider request. An ambiguous timeout may still have run.
-  if (!geminiSkippedCooldown && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  if (!sharedGeminiSkip && !geminiSkippedCooldown && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
     return {
       ok: false,
@@ -1536,6 +1692,11 @@ export async function executeDualReasoning(db, env = {}, {
       trace_id: traceId,
       correlation_id: corr,
     };
+  }
+
+  if (sharedOps) {
+    if (!await settleReservation()) return settlementFailure();
+    sharedGeminiSettled = true;
   }
 
   // 6) Direct Secondary Failover -> Qualified DeepSeek V4.1 Flash (:free ONLY; ZERO Groq/Workers AI fallback)
@@ -1553,6 +1714,15 @@ export async function executeDualReasoning(db, env = {}, {
       latency_ms: 0,
     };
   } else {
+    if (sharedOps) {
+      sharedReservationId = await reserveSharedPublicSandBase(db, ctrl, {
+        channelId: cleanChannel, correlationId: corr, idempotencyKey,
+      });
+      if (!sharedReservationId) {
+        return { ok: false, status: 'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED', llm_calls: attempts(),
+          trace_id: traceId, correlation_id: corr };
+      }
+    }
     dsResult = await callDeepSeekProvider(env, cleanPrompt.text, {
       provider: activeProviderKey,
       systemPrompt: cleanSystem?.text || '',
@@ -1568,6 +1738,8 @@ export async function executeDualReasoning(db, env = {}, {
       endpointsFixture,
       onInferenceAttempt: () => { deepseekAttempts += 1; },
       db,
+      publicOperationsToken,
+      sharedReservation: sharedOps ? { id: sharedReservationId, epoch: ctrl.kill_epoch } : null,
     });
     if (dsResult.ok) {
       await clearProviderCooldown(db, 'deepseek_free');
@@ -1617,6 +1789,7 @@ export async function executeDualReasoning(db, env = {}, {
         detail: {
           gemini_error_code: failoverReason,
           gemini_skipped_cooldown: geminiSkippedCooldown,
+          gemini_skipped_reason: sharedOps && geminiAttempts === 0 ? geminiFailure?.error_code || null : null,
           deepseek_model: dsResult.model,
           latency_ms: dsResult.latency_ms,
           tokens: dsResult.provider_response.usage,
@@ -1633,6 +1806,7 @@ export async function executeDualReasoning(db, env = {}, {
       failover_triggered: true,
       failover_reason: failoverReason,
       gemini_skipped_cooldown: geminiSkippedCooldown,
+      gemini_skipped_reason: sharedOps && geminiAttempts === 0 ? geminiFailure?.error_code || null : null,
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
       employee_id: canonEmp.id,
       channel_id: cleanChannel,

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureOmegaTables, getOmegaBudgetSummary, reconcileOmegaBudget, releaseOmegaBudget, reserveOmegaBudget } from '../functions/_omega-foundation.js';
+import { OMEGA_SHARED_SANDBASE_CATEGORY, ensureOmegaTables, getOmegaBudgetSummary, reconcileOmegaBudget, releaseOmegaBudget, reserveOmegaBudget } from '../functions/_omega-foundation.js';
 
 function setup() {
   const sql = new DatabaseSync(':memory:');
@@ -89,4 +89,20 @@ test('missing, spoofed, expired, out-of-scope or paid provider evidence never fa
   assert.equal((await reserveOmegaBudget(db, { ...opts, providerBudgetTrust: { ...trust, exclusivePool: false }, channelId: 'a', idempotencyKey: 'shared' })).reason, 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED');
   assert.equal((await reserveOmegaBudget(db, { ...opts, channelId: 'zozo', idempotencyKey: 'zozo' })).reason, 'OMEGA_PAUSED_CHANNEL_BLOCKED');
   assert.equal((await reserveOmegaBudget(db, { ...opts, channelId: 'a', idempotencyKey: 'pay', estimatedCostUsd: 0.001 })).reason, 'OMEGA_ZERO_SPEND_VIOLATION');
+});
+
+
+test('legacy admission no longer bills separately admitted SandBase work to another provider', async () => {
+  const { sql, db } = setup();
+  await ensureOmegaTables(db);
+  const today = new Date().toISOString().slice(0, 10);
+  sql.prepare(`INSERT INTO omega_resource_reservations
+    (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, created_at, updated_at)
+    VALUES ('separate', 'separate', ?, 'a', ?, 11, 11, 0, 0, 'RECONCILED', 'test', datetime('now'), datetime('now'))`)
+    .run(today, OMEGA_SHARED_SANDBASE_CATEGORY);
+  const options = { channelId: 'a', workloadLane: 'operations', verifiedSpareQuota: true, spareQuotaRemaining: 40, dayKey: today };
+  assert.equal((await reserveOmegaBudget(db, { ...options, idempotencyKey: 'legacy-a', units: 5 })).reserved, true);
+  assert.equal((await reserveOmegaBudget(db, { ...options, idempotencyKey: 'legacy-b', units: 1 })).reason,
+    'OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED');
+  assert.equal((await getOmegaBudgetSummary(db)).global_used, 16); // Total evidence is unchanged.
 });
