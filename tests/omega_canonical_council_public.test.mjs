@@ -53,7 +53,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public' } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false } = {}) {
   const providerInputs = [];
   const sourceCalls = [];
   const calls = t.mock.method(globalThis, 'fetch', async (target, init) => {
@@ -71,9 +71,12 @@ function intercept(t, { response = draft, status = 'public' } = {}) {
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/models/' + model) return Response.json({ name: model, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/chat/completions') {
       const payload = JSON.parse(init.body);
+      assert.equal(payload.reasoning_effort, 'low');
+      assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
       providerInputs.push(payload.messages);
+      if (timedOut) throw new DOMException('fixture timeout', 'TimeoutError');
       return Response.json({ id: 'council-proof-01', model,
-        choices: [{ message: { content: JSON.stringify(response) } }],
+        choices: [{ finish_reason: finishReason, message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 181, completion_tokens: 139, total_tokens: 320, cost: 0 } });
     }
     assert.fail('unexpected network request: ' + url.origin + url.pathname);
@@ -138,5 +141,33 @@ test('public flag cannot stand in for a valid public outcome or cause a second a
   const again = await f.post({ meeting_slot: 'telegram_founder_request' });
   assert.equal((await again.json()).status, 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED');
   assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n, 0);
+  assert.equal(fetches.providerInputs.length, 1);
+});
+
+
+test('Council preserves a verified truncated receipt without counting it as a usable decision', async t => {
+  const f = await fixture();
+  const fetches = intercept(t, { finishReason: 'length' });
+  const result = await f.post({ meeting_slot: '10:15_morning_briefing' });
+  assert.equal((await result.json()).status, 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED');
+  const trace = f.sql.prepare('SELECT actual_model_and_provider_json, resource_consumption_json, decision_actually_executed FROM omega_execution_traces').get();
+  assert.equal(JSON.parse(trace.actual_model_and_provider_json).response_id, 'council-proof-01');
+  assert.equal(JSON.parse(trace.resource_consumption_json).total_tokens, 320);
+  assert.equal(JSON.parse(trace.resource_consumption_json).cost_usd, 0);
+  assert.equal(trace.decision_actually_executed, 0);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM creator_meetings').get().n, 0);
+  await f.post({ meeting_slot: 'telegram_founder_request' });
+  assert.equal(fetches.providerInputs.length, 1);
+});
+
+test('Council provider timeout never asserts settled cost or retries the same uncertain operation', async t => {
+  const f = await fixture();
+  const fetches = intercept(t, { timedOut: true });
+  const result = await f.post({ meeting_slot: '10:15_morning_briefing' });
+  assert.equal((await result.json()).status, 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED');
+  const trace = f.sql.prepare('SELECT resource_consumption_json FROM omega_execution_traces').get();
+  assert.equal(JSON.parse(trace.resource_consumption_json).cost_usd, null);
+  assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM creator_meetings').get().n, 0);
+  await f.post({ meeting_slot: 'telegram_founder_request' });
   assert.equal(fetches.providerInputs.length, 1);
 });

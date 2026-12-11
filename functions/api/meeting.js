@@ -330,7 +330,12 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
     const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts });
-    if (!result?.ok) return blocked(result?.status || 'COUNCIL_PUBLIC_MODEL_UNVERIFIED');
+    if (!result?.ok) {
+      const providerReason = result?.deepseek_failure?.error_code;
+      if (['SANDBASE_COUNCIL_OUTPUT_TRUNCATED', 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
+        'SANDBASE_COST_RECEIPT_UNVERIFIED'].includes(providerReason)) return blocked(providerReason);
+      return blocked(result?.status || 'COUNCIL_PUBLIC_MODEL_UNVERIFIED');
+    }
     const receipt = result.provider_response;
     if (receipt?.provider !== 'sandbase_deepseek_free' || receipt.model !== DEEPSEEK_SANDBASE_FREE_MODEL_ID
         || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id

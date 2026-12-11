@@ -985,13 +985,18 @@ export async function callDeepSeekProvider(env, prompt, {
     : 'low';
   const requireZdr = String(env?.P2MEDIA_OPENROUTER_ZDR || '').trim().toLowerCase() === 'true';
 
+  const isPublicCouncil = activeProviderKey === 'sandbase'
+    && publicOperationsToken === sharedPublicOperationsToken
+    && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
         temperature,
-        // Reserve headroom because DeepSeek V4.1 Flash counts reasoning_tokens toward max_tokens
-        max_tokens: Math.min(16384, Math.max(2048, Number(maxTokens || 2048) * 2)),
+        // The qualified Council leaves the output limit to the exact free
+        // provider route. No paid/alternate route or automatic retry is allowed.
+        ...(isPublicCouncil ? { reasoning_effort: 'low' }
+          : { max_tokens: Math.min(16384, Math.max(2048, Number(maxTokens || 2048) * 2)) }),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }
@@ -1050,7 +1055,8 @@ export async function callDeepSeekProvider(env, prompt, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      // Keep inference plus source, catalog and receipt work inside the scheduler’s 105s client timeout.
+      signal: AbortSignal.timeout(isPublicCouncil ? 60000 : timeoutMs),
       body: JSON.stringify(body),
     });
 
@@ -1138,12 +1144,19 @@ export async function callDeepSeekProvider(env, prompt, {
     const rawMsg = data?.choices?.[0]?.message || {};
     const toolCalls = Array.isArray(rawMsg?.tool_calls) ? rawMsg.tool_calls : [];
     const text = String(rawMsg?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-    if (!text && toolCalls.length === 0) {
-      const emptyCode = activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
+    const usage = data?.usage || {};
+    const inputTokens = Number(usage.prompt_tokens || 0);
+    const outputTokens = Number(usage.completion_tokens || 0);
+    const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0);
+    const totalTokens = Number(usage.total_tokens || inputTokens + outputTokens);
+    const latencyMs = Date.now() - t0;
+    const councilTruncated = isPublicCouncil && data?.choices?.[0]?.finish_reason === 'length';
+    if (councilTruncated || (!text && toolCalls.length === 0)) {
+      const emptyCode = councilTruncated ? 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED' : activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
       await recordDeepSeekQuotaTelemetry(db, {
         provider: activeProviderKey,
         status: 502,
-        latencyMs: Date.now() - t0,
+        latencyMs, tokens: isPublicCouncil ? totalTokens : 0,
         errorCode: emptyCode,
       }).catch(() => {});
       return {
@@ -1151,16 +1164,15 @@ export async function callDeepSeekProvider(env, prompt, {
         provider: providerLabel,
         model: modelId,
         error_code: emptyCode,
-        latency_ms: Date.now() - t0,
+        latency_ms: latencyMs,
+        ...(isPublicCouncil ? { rejected_provider_receipt: {
+          response_id: responseId, provider: providerLabel, model: modelId,
+          usage: { input_tokens: inputTokens, output_tokens: outputTokens,
+            total_tokens: totalTokens, reasoning_tokens: reasoningTokens, cost_usd: actualCost },
+        } } : {}),
       };
     }
 
-    const usage = data?.usage || {};
-    const inputTokens = Number(usage.prompt_tokens || 0);
-    const outputTokens = Number(usage.completion_tokens || 0);
-    const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0);
-    const totalTokens = Number(usage.total_tokens || inputTokens + outputTokens);
-    const latencyMs = Date.now() - t0;
 
     await recordDeepSeekQuotaTelemetry(db, {
       provider: activeProviderKey,
@@ -1224,7 +1236,8 @@ export async function callDeepSeekProvider(env, prompt, {
     };
   } catch (err) {
     const msg = String(err?.message || err);
-    const errCode = msg.includes('DEEPSEEK_PAID')
+    const councilTimedOut = isPublicCouncil && ['TimeoutError', 'AbortError'].includes(err?.name);
+    const errCode = councilTimedOut ? 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' : msg.includes('DEEPSEEK_PAID')
       ? 'DEEPSEEK_PAID_ROUTE_BLOCKED'
       : (activeProviderKey === 'sandbase' ? 'SANDBASE_REQUEST_ERROR' : 'OPENROUTER_REQUEST_ERROR');
     return {
@@ -1232,7 +1245,8 @@ export async function callDeepSeekProvider(env, prompt, {
       provider: providerLabel,
       model: modelId,
       error_code: errCode,
-      error_detail: msg.slice(0, 300),
+      error_detail: councilTimedOut ? undefined : msg.slice(0, 300),
+      ...(councilTimedOut ? { reconcile_before_retry: true } : {}),
       latency_ms: Date.now() - t0,
     };
   }
@@ -1358,6 +1372,7 @@ async function writeDualTrace(db, {
   correlationId,
   executed,
   llmCalls = 0,
+  costUnverified = false,
 }) {
   if (!isDbAvailable(db)) return null;
   await ensureDualIntelligenceTables(db);
@@ -1394,7 +1409,7 @@ async function writeDualTrace(db, {
       output_tokens: Number(usage?.output_tokens || 0),
       reasoning_tokens: Number(usage?.reasoning_tokens || 0),
       total_tokens: Number(usage?.total_tokens || 0),
-      cost_usd: 0,
+      cost_usd: costUnverified ? null : 0,
     }),
     executed ? 'PENDING_OUTCOME' : 'NOT_EXECUTED',
     operatingMode,
@@ -1870,16 +1885,18 @@ export async function executeDualReasoning(db, env = {}, {
       lastError: combinedReason,
     });
   }
+  const rejectedCouncil = sharedOps && Boolean(publicCairoDate) ? dsResult.rejected_provider_receipt : null;
   await writeDualTrace(db, {
     executionId: traceId,
     employeeId: canonEmp.id,
     channelId: cleanChannel,
     capability,
-    provider: 'none',
-    model: 'checkpointed',
-    responseId: chk?.checkpoint_id || null,
+    provider: rejectedCouncil?.provider || 'none',
+    model: rejectedCouncil?.model || 'checkpointed',
+    responseId: rejectedCouncil?.response_id || chk?.checkpoint_id || null,
     latencyMs: Date.now() - t0,
-    usage: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, total_tokens: 0 },
+    usage: rejectedCouncil?.usage || { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, total_tokens: 0 },
+    costUnverified: sharedOps && Boolean(publicCairoDate) && attempts() > 0 && rejectedCouncil?.usage?.cost_usd !== 0,
     failoverTriggered: true,
     geminiSkippedCooldown,
     provenanceClass: 'NOT_EXECUTED',
