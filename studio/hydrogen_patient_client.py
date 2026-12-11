@@ -52,11 +52,16 @@ def _post_json(url: str, payload: dict[str, Any], bridge_key: str, timeout: int 
         return 599, {"ok": False, "retryable": True, "detail": str(e)[:250]}
 
 
-def _send_telegram(text: str) -> None:
+class _NoTelegramRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _send_telegram(text: str, *, verify_private: bool = False) -> bool:
     tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     cid = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_FOUNDER_CHAT_ID") or "").strip()
-    if not tok or not cid:
-        return
+    if not tok or not cid or (verify_private and not re.fullmatch(r"[1-9][0-9]{0,15}", cid)):
+        return False
     try:
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{tok}/sendMessage",
@@ -64,9 +69,26 @@ def _send_telegram(text: str) -> None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=20).read()
+        if not verify_private:
+            urllib.request.urlopen(req, timeout=20).read()
+            return True
+        # One bounded send only. An ambiguous response may already have delivered.
+        with urllib.request.build_opener(_NoTelegramRedirect).open(req, timeout=20) as response:
+            if response.status != 200:
+                return False
+            data = json.loads(response.read(131072))
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            return False
+        result = data.get("result")
+        if not isinstance(result, dict):
+            return False
+        chat = result.get("chat")
+        message_id = result.get("message_id")
+        return (isinstance(chat, dict) and chat.get("type") == "private" and type(chat.get("id")) is int
+                and chat["id"] == int(cid) and type(message_id) is int and message_id > 0)
     except Exception as e:
         print(f"[WARN] Telegram delivery not verified ({type(e).__name__})")
+        return False
 
 
 def call_patient_hydrogen(
@@ -180,7 +202,12 @@ def main() -> int:
     cont_round = max(0, int(os.environ.get("CONTINUATION_ROUND", "0") or "0"))
     max_continuations = max(0, min(16, int(os.environ.get("HYDROGEN_MAX_CONTINUATIONS", "14"))))
 
+    strict_council = os.environ.get("COUNCIL_STRICT_HYDROGEN", "true").strip().lower() in ("1", "true", "yes")
     if not base or not bridge:
+        if not strict_council:
+            missing = ", ".join(name for name, value in (("CREATOR_OS_BASE_URL", base), ("STUDIO_BRIDGE_KEY", bridge)) if not value)
+            print(f"[COUNCIL CONFIGURATION MISSING] {missing}; no Council or Telegram request sent.")
+            return 1
         print("CREATOR_OS_BASE_URL or STUDIO_BRIDGE_KEY secret not set — skipping cleanly.")
         return 0
 
@@ -193,7 +220,6 @@ def main() -> int:
 
     # The existing workflow may select the qualified public route. Holding a
     # verified Council is success for this stage, never authorization to queue.
-    strict_council = os.environ.get("COUNCIL_STRICT_HYDROGEN", "true").strip().lower() in ("1", "true", "yes")
     council_payload = {"channel_id": channel_id, "meeting_slot": slot, "notify_telegram": strict_council}
     recovery_receipt_id = os.environ.get("COUNCIL_RECOVERY_RECEIPT_ID", "").strip()
     if recovery_receipt_id:
@@ -223,13 +249,20 @@ def main() -> int:
         provenance = decision.get("provenance") or {}
         receipt = provenance.get("response_id")
         if (not meeting.get("id") or not meeting.get("model_used") or not receipt or provenance.get("cost_usd") != 0
+                or (not strict_council and isinstance(provenance.get("cost_usd"), bool))
                 or decision.get("production_plan_approved") is not False
                 or decision.get("independent_employee_deliberation_verified") is not False):
             print("[RECONCILIATION REQUIRED] Held Council response does not prove persistence, release status, or model evidence.")
             return 1
         print(f"[COUNCIL HELD] id={meeting['id']} | model={meeting['model_used']} | no episode requests sent")
-        _send_telegram(f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
-                       "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.")
+        delivered = _send_telegram(f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
+                                   "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.",
+                                   verify_private=not strict_council)
+        if not strict_council:
+            if not delivered:
+                print("[COUNCIL SAVED; TELEGRAM UNCONFIRMED] No resend, Council rerun or episode requests sent.")
+                return 1
+            print("[COUNCIL SAVED; PRIVATE TELEGRAM DELIVERY VERIFIED]")
         return 0
     if not strict_council:
         print(f"[COUNCIL NOT CONFIRMED] HTTP {m_status}; no retry, fallback or episode requests sent.")

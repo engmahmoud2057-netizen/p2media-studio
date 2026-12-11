@@ -1,3 +1,6 @@
+import contextlib
+import io
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -43,6 +46,62 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 self.assertEqual(client.main(), expected)
                 post.assert_called_once()
                 notify.assert_not_called()
+
+    def test_missing_public_council_config_fails_without_any_send(self):
+        for missing in ("CREATOR_OS_BASE_URL", "STUDIO_BRIDGE_KEY"):
+            env = {"COUNCIL_STRICT_HYDROGEN": "false", "CREATOR_OS_BASE_URL": "https://fixture.invalid",
+                   "STUDIO_BRIDGE_KEY": "fixture"}
+            del env[missing]
+            with self.subTest(missing=missing), patch.dict(client.os.environ, env, clear=True), \
+                    patch.object(client, "_post_json") as api, patch.object(client, "_send_telegram") as notify, \
+                    contextlib.redirect_stdout(io.StringIO()) as logs:
+                self.assertEqual(client.main(), 1)
+                self.assertIn("[COUNCIL CONFIGURATION MISSING] " + missing, logs.getvalue())
+                api.assert_not_called()
+                notify.assert_not_called()
+
+    def test_public_held_council_requires_exact_telegram_acceptance_no_retries(self):
+        env = {"CREATOR_OS_BASE_URL": "https://fixture.invalid", "STUDIO_BRIDGE_KEY": "offline",
+               "CHANNEL_ID": "tamanina_space", "COUNCIL_STRICT_HYDROGEN": "false",
+               "CREATOR_TELEGRAM_CHAT_ID": "12345", "CREATOR_TELEGRAM_BOT_TOKEN": "bot-fixture-secret"}
+        held = (201, {"status": "HOLD_FOR_PRODUCTION_RELEASE", "id": "MTG", "model_used": "model",
+                      "decision": {"production_plan_approved": False, "independent_employee_deliberation_verified": False,
+                                   "provenance": {"response_id": "new-receipt", "cost_usd": 0}}})
+        correct = {"ok": True, "result": {"message_id": 42, "chat": {"id": 12345, "type": "private"}}}
+        cases = [
+            (200, correct, 0),
+            (201, correct, 1),
+            (200, {"ok": False, "result": correct["result"]}, 1),
+            (200, {"ok": True, "result": {"message_id": 42, "chat": {"id": 12346, "type": "private"}}}, 1),
+            (200, {"ok": True, "result": {"message_id": 42, "chat": {"id": 12345, "type": "group"}}}, 1),
+            (200, {"ok": True, "result": {"message_id": 0, "chat": {"id": 12345, "type": "private"}}}, 1),
+            (200, {"ok": True, "result": {"message_id": True, "chat": {"id": 12345, "type": "private"}}}, 1),
+            (200, None, 1),
+        ]
+        for http, result, outcome in cases:
+            with self.subTest(http=http, result=result), patch.dict(client.os.environ, env, clear=True), \
+                    patch.object(client, "_post_json", return_value=held) as api, \
+                    patch.object(client.urllib.request, "build_opener") as opener, \
+                    contextlib.redirect_stdout(io.StringIO()) as logs:
+                transport = opener.return_value.open
+                response = transport.return_value.__enter__.return_value
+                response.status = http
+                response.read.return_value = json.dumps(result).encode() if result else b"not JSON"
+                self.assertEqual(client.main(), outcome)
+                api.assert_called_once()
+                transport.assert_called_once()
+                request = transport.call_args.args[0]
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(json.loads(request.data)["chat_id"], "12345")
+                self.assertIn("COUNCIL SAVED; PRIVATE TELEGRAM DELIVERY VERIFIED" if outcome == 0
+                              else "COUNCIL SAVED; TELEGRAM UNCONFIRMED", logs.getvalue())
+                self.assertNotIn("bot-fixture-secret", logs.getvalue())
+        with patch.dict(client.os.environ, {**env, "CREATOR_TELEGRAM_CHAT_ID": "-100123"}, clear=True), \
+                patch.object(client, "_post_json", return_value=held) as api, \
+                patch.object(client.urllib.request, "build_opener") as opener:
+            self.assertEqual(client.main(), 1)
+            api.assert_called_once()
+            opener.assert_not_called()
 
     def test_one_time_recovery_passes_exact_workflow_input_and_never_retries(self):
         receipt = "11112222-3333-4444-8888-999999999999"

@@ -7,6 +7,7 @@ GITHUB_OWNER = "engmahmoud2057-netizen"
 GITHUB_REPO = "p2media-studio"
 GITHUB_REF = "main"
 CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
+P2MEDIA_SCHEDULED_OMEGA_AUDIT = "true"
 
 [triggers]
 # 1 single Cloudflare Workers Free account cron slot ($0.00 — respects 5-cron account limit!):
