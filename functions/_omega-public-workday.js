@@ -130,9 +130,27 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const receipt=proof(result,env);
     if (!receipt || !safeText(result.text,900) || receipt.response_id===record.council.receipt.response_id) {
       const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
-      if (live) await db.prepare(`UPDATE omega_tasks SET status='FAILED',error_msg=?,updated_at=?
-        WHERE id=? AND correlation_id=? AND status='RUNNING'`).bind(status,new Date().toISOString(),record.job.task_id,previous.correlation_id).run();
-      return fail(status);
+      const attempted = result?.llm_calls;
+      const deepseekCode = result?.deepseek_failure?.error_code || null;
+      const knownZero = attempted === 0;
+      const knownReject = /^SANDBASE_HTTP_(?:400|401|402|403|404|422|429)$/.test(deepseekCode || '');
+      const knownResponse = Boolean(result?.ok || result?.deepseek_failure?.rejected_provider_receipt?.response_id);
+      const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
+      const outcome = JSON.stringify({ ...record, worker_failure: {
+        status, trace_id: result?.trace_id || null,
+        provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
+        outcome_unverified: state === 'WORKER_OUTCOME_UNVERIFIED',
+      }});
+      const terminal = write(active,state,outcome,previous.response_json);
+      if (live) {
+        const task = db.prepare(`UPDATE omega_tasks SET status=?,error_msg=?,updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND changes()=1
+          AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
+          .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',status,new Date().toISOString(),
+            record.job.task_id,channel,previous.correlation_id,key,state,outcome);
+        if (!(await db.batch([terminal,task])).every(savedOnce)) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
+      } else if (!savedOnce(await terminal.run())) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
+      return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
     const artifact={type:live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',employee_id:record.job.owner_role_id,text_ar:result.text.trim(),receipt};
     const completion=JSON.stringify({...record,artifact,approved_for_release:false});

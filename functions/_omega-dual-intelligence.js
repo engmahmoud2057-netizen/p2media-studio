@@ -1270,6 +1270,10 @@ export async function callDeepSeekProvider(env, prompt, {
   const isPublicCouncil = activeProviderKey === 'sandbase'
     && publicOperationsToken === sharedPublicOperationsToken
     && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
+  const isHostedWorkday = activeProviderKey === 'sandbase'
+    && publicOperationsToken === sharedPublicOperationsToken && Boolean(publicCairoDate)
+    && ['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact'].includes(capability);
+  const hostedInference = isPublicCouncil || isHostedWorkday;
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
@@ -1277,7 +1281,7 @@ export async function callDeepSeekProvider(env, prompt, {
         temperature,
         // The qualified Council leaves the output limit to the exact free
         // provider route. No paid/alternate route or automatic retry is allowed.
-        ...(isPublicCouncil ? { reasoning_effort: 'low' }
+        ...(hostedInference ? { reasoning_effort: 'low' }
           : { max_tokens: Math.min(16384, Math.max(2048, Number(maxTokens || 2048) * 2)) }),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
@@ -1339,7 +1343,7 @@ export async function callDeepSeekProvider(env, prompt, {
       redirect: 'manual',
       // The existing cloud Council job owns the outer deadline. A second,
       // fixed inference timeout cut off a settled free provider response.
-      ...(!isPublicCouncil ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      ...(!hostedInference ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
       body: JSON.stringify(body),
     });
 
@@ -1433,13 +1437,13 @@ export async function callDeepSeekProvider(env, prompt, {
     const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0);
     const totalTokens = Number(usage.total_tokens || inputTokens + outputTokens);
     const latencyMs = Date.now() - t0;
-    const councilTruncated = isPublicCouncil && data?.choices?.[0]?.finish_reason === 'length';
+    const councilTruncated = hostedInference && data?.choices?.[0]?.finish_reason === 'length';
     if (councilTruncated || (!text && toolCalls.length === 0)) {
-      const emptyCode = councilTruncated ? 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED' : activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
+      const emptyCode = councilTruncated ? (isHostedWorkday ? 'SANDBASE_WORKDAY_OUTPUT_TRUNCATED' : 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED') : activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
       await recordDeepSeekQuotaTelemetry(db, {
         provider: activeProviderKey,
         status: 502,
-        latencyMs, tokens: isPublicCouncil ? totalTokens : 0,
+        latencyMs, tokens: hostedInference ? totalTokens : 0,
         errorCode: emptyCode,
       }).catch(() => {});
       return {
@@ -1448,7 +1452,7 @@ export async function callDeepSeekProvider(env, prompt, {
         model: modelId,
         error_code: emptyCode,
         latency_ms: latencyMs,
-        ...(isPublicCouncil ? { rejected_provider_receipt: {
+        ...(hostedInference ? { rejected_provider_receipt: {
           response_id: responseId, provider: providerLabel, model: modelId,
           usage: { input_tokens: inputTokens, output_tokens: outputTokens,
             total_tokens: totalTokens, reasoning_tokens: reasoningTokens, cost_usd: actualCost },
@@ -1519,17 +1523,23 @@ export async function callDeepSeekProvider(env, prompt, {
     };
   } catch (err) {
     const msg = String(err?.message || err);
-    const councilTimedOut = isPublicCouncil && ['TimeoutError', 'AbortError'].includes(err?.name);
-    const errCode = councilTimedOut ? 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' : msg.includes('DEEPSEEK_PAID')
-      ? 'DEEPSEEK_PAID_ROUTE_BLOCKED'
-      : (activeProviderKey === 'sandbase' ? 'SANDBASE_REQUEST_ERROR' : 'OPENROUTER_REQUEST_ERROR');
+    const timeout = ['TimeoutError', 'AbortError'].includes(err?.name);
+    const councilTimedOut = isPublicCouncil && timeout;
+    const paidRoute = msg.includes('DEEPSEEK_PAID');
+    const hostedUnknown = isHostedWorkday && !paidRoute;
+    const errCode = councilTimedOut ? 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED'
+      : paidRoute ? 'DEEPSEEK_PAID_ROUTE_BLOCKED'
+      : hostedUnknown ? (timeout ? 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
+        : err?.name === 'SyntaxError' ? 'SANDBASE_WORKDAY_RESPONSE_UNPARSEABLE'
+        : 'SANDBASE_WORKDAY_TRANSPORT_OUTCOME_UNVERIFIED')
+      : activeProviderKey === 'sandbase' ? 'SANDBASE_REQUEST_ERROR' : 'OPENROUTER_REQUEST_ERROR';
     return {
       ok: false,
       provider: providerLabel,
       model: modelId,
       error_code: errCode,
-      error_detail: councilTimedOut ? undefined : msg.slice(0, 300),
-      ...(councilTimedOut ? { reconcile_before_retry: true } : {}),
+      error_detail: hostedInference ? undefined : msg.slice(0, 300),
+      ...(councilTimedOut || hostedUnknown ? { reconcile_before_retry: true } : {}),
       latency_ms: Date.now() - t0,
     };
   }

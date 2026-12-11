@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -117,6 +117,10 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       if (/Open a new work cycle|Assignment from your CEO/.test(joined)) {
         providerInputs.push(payload.messages);
         const council=joined.includes('Open a new work cycle');
+        assert.equal(Object.hasOwn(init,'signal'),false);
+        assert.equal(Object.hasOwn(payload,'max_tokens'),false);
+        if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
+        if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
         return Response.json({id:council?'live-council-01':'live-worker-01',model,
           choices:[{message:{content:council?JSON.stringify({
             owner_role_id:'AGT-13',task_ar:'اقترحي مقياسًا لتمييز تأثير عنوان الفيديو.',reason_ar:'المهمة تخص فهم الجمهور.',
@@ -588,4 +592,38 @@ test('live release Council selects a different specialist and settles one real t
   assert.equal(JSON.parse(task().checkpoint_json).artifact.receipt.response_id,'live-worker-01');
   assert.equal(fetches.providerInputs.length,2);
   assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/fixture|dddddddd|WD-|tamanina_space/);
+});
+
+
+test('live workday terminal worker failure preserves Council, distinguishes uncertainty and forbids replay', async t => {
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  for (const [workerFailure,parentState,taskState,code] of [
+    ['transport','WORKER_OUTCOME_UNVERIFIED','OUTCOME_UNVERIFIED','SANDBASE_WORKDAY_TRANSPORT_OUTCOME_UNVERIFIED'],
+    ['rejected','WORKER_FAILED','FAILED','SANDBASE_HTTP_422'],
+  ]) await t.test(workerFailure,async sub => {
+    const f=await fixture(), sha='e'.repeat(40);
+    await ensureLiveActivationTables(f.env.DB);
+    f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+    f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+    const fetches=intercept(sub,{workerFailure});
+    const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+    assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+    const queued=await queueVerifiedFounderPublicWorkday(env,{updateId:913,commitSha:sha});
+    assert.equal(queued.ok,true);
+    const hosted=stage=>executePublicWorkdayCloudStage(env,{workdayId:queued.workday_id,commitSha:sha,stage});
+    const council=await hosted('council');
+    assert.equal(council.status,'JOB_ASSIGNED');
+    assert.equal((await hosted('worker')).ok,false);
+    const row=f.sql.prepare("SELECT status,response_json FROM omega_idempotency_keys WHERE scope='founder_live_workday'").get();
+    assert.equal(row.status,parentState);
+    const record=JSON.parse(row.response_json);
+    assert.equal(record.council.receipt.response_id,'live-council-01');
+    assert.equal(record.worker_failure.provider_code,code);
+    assert.equal(record.artifact,undefined);
+    assert.doesNotMatch(row.response_json,/fixture-raw-error|fixture-rejected/);
+    assert.equal(f.sql.prepare('SELECT status FROM omega_tasks WHERE id=?').get(council.job.task_id).status,taskState);
+    assert.equal((await hosted('worker')).status,'WORKDAY_STAGE_NOT_ELIGIBLE');
+    assert.equal(fetches.providerInputs.length,2);
+  });
 });
