@@ -91,7 +91,7 @@ function createAccelTestDb({ emptyHistory = false } = {}) {
 
 test('Accelerated #1: Audited Early-Rollout Policy never falsifies 24h elapsed time, requires Canary validation & keeps Zozo paused', async () => {
   const db = createAccelTestDb();
-  const startMs = Date.parse('2026-12-10T09:35:08.000Z');
+  const startMs = Date.now() - 30 * 60_000;
   await setOmegaOperatingMode(db, {}, {
     nextMode: 'LIVE_CANARY', founderApprovalRef: 'FOUNDER-CANARY', canaryChannelId: 'tamanina_space',
     canaryEpisodeId: 'EP-8B0E3E14', p0BlockersCleared: true, nowMs: startMs,

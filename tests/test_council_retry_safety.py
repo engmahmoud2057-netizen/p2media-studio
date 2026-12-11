@@ -21,3 +21,33 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 "https://fixture.invalid", {}, "fixture", label="Council", deadline_ts=time.time() + 60)
             self.assertEqual(status, 409)
             post.assert_called_once()
+
+    def test_real_runner_exits_after_unavailable_hydrogen_without_queuing_shorts(self):
+        env = {
+            "CREATOR_OS_BASE_URL": "https://fixture.invalid",
+            "STUDIO_BRIDGE_KEY": "offline-fixture",
+            "CHANNEL_ID": "tamanina_space",
+            "HYDROGEN_MAX_WAIT_MINUTES": "1",
+            "HYDROGEN_RETRY_INTERVAL_SEC": "75",
+            "HYDROGEN_MAX_CONTINUATIONS": "0",
+            "HYDROGEN_ALLOW_FALLBACK": "false",
+        }
+        response = (503, {"ok": False, "status": "HYDROGEN_BUSY_RETRY"})
+        with patch.dict(client.os.environ, env, clear=True), \
+                patch.object(client, "_post_json", return_value=response) as post, \
+                patch.object(client, "_send_telegram") as notify:
+            self.assertEqual(client.main(), 1)
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[0], "https://fixture.invalid/api/meeting")
+            self.assertTrue(post.call_args.args[1]["strict_hydrogen"])
+            notify.assert_called_once()
+            self.assertNotIn("طوال اليوم", notify.call_args.args[0])
+
+    def test_guarded_dual_block_does_not_downgrade_or_repeat(self):
+        response = (503, {"ok": False, "status": "COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE"})
+        with patch.object(client, "_post_json", return_value=response) as post:
+            actual = client.call_patient_hydrogen(
+                "https://fixture.invalid/api/meeting", {}, "fixture", label="Council",
+                deadline_ts=time.time() + 60, allow_fallback=True)
+            self.assertEqual(actual, (*response, False))
+            post.assert_called_once()

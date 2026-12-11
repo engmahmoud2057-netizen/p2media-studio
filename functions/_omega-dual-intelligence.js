@@ -409,12 +409,12 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
   const qualificationVerified = String(env?.P2MEDIA_DEEPSEEK_QUALIFIED || '').trim().toLowerCase() === 'true';
   const quotaValidUntil = String(env?.P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL || '').trim();
 
-  if (quotaValidUntil) {
-    const expMs = Date.parse(quotaValidUntil);
-    if (Number.isFinite(expMs) && expMs <= nowMs) {
-      blockers.push('DEEPSEEK_QUOTA_EXPIRED');
-    }
+  const quotaExpiry = Date.parse(quotaValidUntil);
+  const quotaVerified = Number.isFinite(quotaExpiry) && quotaExpiry > nowMs;
+  if (!quotaVerified) {
+    blockers.push(Number.isFinite(quotaExpiry) ? 'DEEPSEEK_QUOTA_EXPIRED' : 'DEEPSEEK_QUOTA_UNVERIFIED');
   }
+  if (!qualificationVerified) blockers.push('DEEPSEEK_QUALIFICATION_UNVERIFIED');
 
   if (activeProvider === 'sandbase') {
     const apiKey = String(env?.SANDBASE_API_KEY || '').trim();
@@ -517,7 +517,7 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
       apiKey
       && activeFreeEndpoints.length > 0
       && zeroSpendVerified
-      && !uniqueBlockers.includes('DEEPSEEK_QUOTA_EXPIRED')
+      && quotaVerified
     );
     const productionEligible = Boolean(canExecuteFreeCall && privacyVerified && qualificationVerified);
 
@@ -624,7 +624,7 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
 
   const uniqueBlockers = [...new Set(blockers)];
   const endpointsAvailable = Boolean(parsed && activeFreeEndpoints.length > 0 && zeroSpendVerified);
-  const canExecuteFreeCall = Boolean(apiKey && endpointsAvailable && !uniqueBlockers.includes('DEEPSEEK_QUOTA_EXPIRED'));
+  const canExecuteFreeCall = Boolean(apiKey && endpointsAvailable && quotaVerified);
   const productionEligible = Boolean(canExecuteFreeCall && privacyVerified && qualificationVerified);
 
   return {
@@ -748,7 +748,7 @@ export async function callDeepSeekProvider(env, prompt, {
   const modelId = availability.model_id || (activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_FREE_MODEL_ID : DEEPSEEK_FREE_MODEL_ID);
   const dailyCeiling = Number(env?.P2MEDIA_SANDBASE_SAFE_DAILY_CEILING || 195);
 
-  if (!availability.available || (activeProviderKey === 'sandbase' && !availability.production_eligible)) {
+  if (!availability.production_eligible) {
     return {
       ok: false,
       provider: providerLabel,
@@ -939,7 +939,7 @@ export async function callDeepSeekProvider(env, prompt, {
       provider_response: {
         provider: providerLabel,
         model: returnedModel,
-        response_id: data?.id || resp.headers.get('x-request-id') || uid(activeProviderKey === 'sandbase' ? 'sb' : 'or'),
+        response_id: data?.id || resp.headers.get('x-request-id') || null,
         usage: {
           input_tokens: inputTokens,
           output_tokens: outputTokens,

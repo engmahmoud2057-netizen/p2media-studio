@@ -135,7 +135,7 @@ test('Requirement 2 & 14: verifyDeepSeekFreeAvailability rejects 0 active endpoi
     {
       OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
       P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
-      P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+      P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
     },
     { fetchImpl: async () => fakeFreeEndpointsResponse(1) },
   );
@@ -192,7 +192,7 @@ test('Requirement 1, 4, 12, 13 & 17: Gemini 429 triggers cooldown, avoids redund
     GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
     OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
     P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
-    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
   };
 
   // First call: tries Gemini -> hits 429 -> sets cooldown -> fails over directly to DeepSeek
@@ -342,7 +342,7 @@ test('Requirement 15: Both models unavailable checkpoints durably and auto-resum
     P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
     GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
     OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
-    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
   };
 
   const pausedAttempt = await executeDualReasoning(DB, env, {
@@ -422,7 +422,7 @@ test('Requirement 6, 14 & 18: Context privacy redaction, P0 cross-channel blocke
       OMEGA_ENABLED: 'true',
       GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
       OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
-      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
       P2MEDIA_TEST_MOCK_QUOTA: 'true',
       P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-TEST',
       P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
@@ -489,7 +489,7 @@ test('Requirement 7, 8, 9 & 10: Phases 1-11 capabilities route cleanly, reject u
       P2MEDIA_OMEGA_COLLAB_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
       P2MEDIA_OMEGA_COLLAB_SPARE_CALLS: '20',
       OPENROUTER_API_KEY: 'sk-or-v1-test0000000000000000000',
-      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
       P2MEDIA_SCHEDULED_OMEGA_AUDIT: 'false',
     };
 
@@ -655,7 +655,7 @@ test('Requirement 1-4 & 6-7: SandBase onboarded provider enforces $0.00 :free lo
     GEMINI_API_KEY: 'AIzaSyFakeKeyForTesting1234567890123456',
     SANDBASE_API_KEY: 'sk-test1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab',
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
-    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
     P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
     STUDIO_BRIDGE_KEY: 'test-bridge-secret-123456',
   };
@@ -732,7 +732,7 @@ test('Unknown Gemini outcome does not retry another model or invoke DeepSeek', a
   let otherCalls = 0;
   const result = await executeDualReasoning(DB, {
     GEMINI_API_KEY: 'test-key', OPENROUTER_API_KEY: 'test-key',
-    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
   }, {
     prompt: 'Test request', channelId: 'tamanina_space',
     preferredGeminiModels: ['gemini-3-flash-preview', 'gemini-3.8-flash'],
@@ -751,7 +751,7 @@ test('SandBase quota is reserved atomically before calls and denies requests wit
   await seedBaseTables(DB);
   let chatCalls = 0;
   const env = { SANDBASE_API_KEY: 'test-key', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
-    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
     P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '1' };
   const fetchImpl = async (url) => {
     const target = String(url);
@@ -783,4 +783,35 @@ test('Production dual execution fails before provider calls without verified cen
   });
   assert.equal(result.status, 'OMEGA_SPARE_QUOTA_UNVERIFIED');
   assert.equal(calls, 0);
+});
+
+test('DeepSeek providers cannot infer from a public listing without fresh quota and privacy qualification', async () => {
+  const sandbaseFixture = {
+    data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID, enabled: true }],
+    model_card: { prompt_token_price: '0', completion_token_price: '0' },
+  };
+  for (const provider of ['sandbase', 'openrouter']) {
+    let chatCalls = 0;
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/chat/completions')) { chatCalls++; throw new Error('must not call inference'); }
+      return provider === 'sandbase' ? Response.json(sandbaseFixture) : fakeFreeEndpointsResponse(1);
+    };
+    const env = {
+      SANDBASE_API_KEY: 'testing-fixture', OPENROUTER_API_KEY: 'testing-fixture',
+      P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'true',
+      P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    };
+    for (const [expiry, code] of [['', 'DEEPSEEK_QUOTA_UNVERIFIED'], ['invalid', 'DEEPSEEK_QUOTA_UNVERIFIED'],
+      ['2000-01-01T00:00:00Z', 'DEEPSEEK_QUOTA_EXPIRED']]) {
+      const result = await callDeepSeekProvider({ ...env, P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: expiry }, 'fixture', { provider, fetchImpl });
+      assert.equal(result.ok, false);
+      assert.ok(result.blockers.includes(code));
+    }
+    const privacy = await callDeepSeekProvider({
+      ...env, P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+      P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'false', P2MEDIA_OPENROUTER_PRIVACY_VERIFIED: 'false',
+    }, 'fixture', { provider, fetchImpl });
+    assert.equal(privacy.ok, false);
+    assert.equal(chatCalls, 0);
+  }
 });
