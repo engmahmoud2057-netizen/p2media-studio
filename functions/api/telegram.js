@@ -1,3 +1,4 @@
+import { containsCredentialPattern } from '../_omega-collective-brain.js';
 // AGT-10 (طارق) — Ultra-Human Egyptian Channel General Manager on Telegram & Web Chat.
 // Reads real D1 stats, remembers recent conversation context, executes Founder commands directly,
 // and talks like a genuine smart Egyptian Creative Producer leading the channel — NEVER robotic!
@@ -47,7 +48,7 @@ import {
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -868,7 +869,11 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   const prevAgentRow = (history.results || []).find((m) => m.sender_role === 'agent_gm' && /^AGT-\d{2}/.test(String(m.action_taken || '')));
   const recentEmployeeId = prevAgentRow ? String(prevAgentRow.action_taken).slice(0, 6) : null;
-  const specialist = lockedEmployeeId ? buildCanonicalSpecialist(lockedEmployeeId) : routeQuestionToResponsibleEmployee(userText, { recentEmployeeId });
+  // Exact, authenticated commands have their own operational owner. A
+  // conversational handoff or prior speaker must not relabel a trend report.
+  const specialist = canExecute('trends') ? buildCanonicalSpecialist('AGT-02')
+    : lockedEmployeeId ? buildCanonicalSpecialist(lockedEmployeeId)
+      : routeQuestionToResponsibleEmployee(userText, { recentEmployeeId });
 
   const identity = `معاك ${specialist.name_ar} (${specialist.id})`;
   let reply = '';
@@ -1084,6 +1089,44 @@ async function buildOperationalPublicAudienceReport(env, updateId) {
   return formatPublicAudienceReport(result, counts);
 }
 
+async function buildOperationalPublicTrendAnalysis(env, updateId) {
+  const heading = 'مروان (AGT-02) | تحليل رادار مصر العام';
+  const [scope, control] = await Promise.all([
+    env.DB.prepare("SELECT auto_pilot_enabled FROM creator_channels WHERE id = 'tamanina_space'").first(),
+    env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first(),
+  ]);
+  if (scope?.auto_pilot_enabled !== 1 || control?.kill_switch_active !== 0) {
+    return heading + '\nلم يبدأ التحليل لأن القناة أو ضوابط الحماية غير متاحة.';
+  }
+  const radar = await fetchLiveArabicTrends(env);
+  const ranked = radar.youtube_trending_eg.filter(item => Number.isSafeInteger(item.verified_public_view_count));
+  const publicYouTubeViews = ranked.map(item => item.verified_public_view_count);
+  if (publicYouTubeViews.length < 2) return heading + '\nتعذّر التحقق من عينة يوتيوب عامة كافية للتحليل.';
+  const result = await executePublicTrendAnalysis(env.DB, env, {
+    updateId, publicGoogleResultCount: radar.google_trends_count, publicYouTubeViews,
+  });
+  const receipt = result?.provider_response;
+  const ref = typeof receipt?.response_id === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(receipt.response_id)
+    ? receipt.response_id : null;
+  if (!result?.ok || !ref || receipt.usage?.cost_usd !== 0) {
+    return heading + '\nلم يثبت وصول تحليل من نموذج مؤهّل بتكلفة صفر. لم نكرر الطلب.';
+  }
+  const doc = extractJsonSafe(result.text);
+  const clean = s => typeof s === 'string' && s.trim() && s.length <= 300
+    && !/[\x00-\x1f]|https?:/i.test(s) && !containsCredentialPattern(s);
+  if (!Number.isSafeInteger(doc?.entry) || doc.entry < 1 || doc.entry > publicYouTubeViews.length
+      || !['analysis_ar','limitation_ar','next_check_ar'].every(key => clean(doc[key]))) {
+    return heading + '\nوصل رد من النموذج لكن بنيته غير صالحة للتحليل. لم نعتبره نتيجة.';
+  }
+  return [heading, `العينة: ${publicYouTubeViews.length} فيديو عام و${radar.google_trends_count} نتيجة بحث عامة.`,
+    `الفيديو المقترح للبحث: رقم ${doc.entry} في العينة (${publicYouTubeViews[doc.entry - 1]} مشاهدة عامة).`,
+    `عنوانه في المصدر: ${ranked[doc.entry - 1].title.replace(/[\x00-\x1f]/g, ' ')}`,
+    `التحليل: ${doc.analysis_ar.trim()}`, `الحدود: ${doc.limitation_ar.trim()}`, `التحقق التالي: ${doc.next_check_ar.trim()}`,
+    `النموذج: ${receipt.model} | التكلفة: $0.00 | الإيصال: ${ref}`,
+    'مقترح تحليلي فقط، لم يطلق مهام أو نشرًا. لم تُرسل العناوين أو ذاكرة القناة إلى النموذج.',
+  ].join('\n');
+}
+
 // Hand the new Council attempt to the existing cloud workflow. The caller
 // may only supply an exact opaque prior receipt; the workflow verifies it
 // before any model call. No synchronous fallback on an uncertain dispatch.
@@ -1168,8 +1211,10 @@ export async function onRequestPost({ request, env }) {
     const deepseekProbe = DEEPSEEK_PROBE_COMMAND.test(text);
     const publicAudienceReport = /^\/report(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
+    const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
+      && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
-    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || councilRecovery || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1185,7 +1230,7 @@ export async function onRequestPost({ request, env }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((publicAudienceReport || councilRecovery) && (messageAge > 300 || messageAge < -60)) {
+      if ((publicAudienceReport || publicTrendAnalysis || councilRecovery) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1211,11 +1256,25 @@ export async function onRequestPost({ request, env }) {
           ? buildSandbaseQuotaDiagnostic(env)
           : publicAudienceReport
             ? buildOperationalPublicAudienceReport(env, body.update_id)
+            : publicTrendAnalysis ? buildOperationalPublicTrendAnalysis(env, body.update_id)
             : buildTelegramAcceptanceReport(env.DB, env)).catch(() => null);
       if (!report) return jsonResponse(503, { ok: false, code: 'ACCEPTANCE_EVIDENCE_UNAVAILABLE' });
       const delivery = await sendPrivateFounderAcceptanceReport(env, report);
       if (!delivery.ok) console.warn('OMEGA_TELEGRAM_ACCEPTANCE_DELIVERY', delivery.code, delivery.provider_http_status ?? delivery.error_kind ?? null);
       return jsonResponse(delivery.ok ? 200 : 502, delivery);
+    }
+    if (parseFounderCommand(text) === 'trends') {
+      const privateFounderChat = configuredPrivateFounderChat(env);
+      if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
+          || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
+          || forwardedMetadata || body.message.forward_date || body.message.forward_from_chat
+          || body.message.forward_sender_name) {
+        return jsonResponse(403, { ok: false, code: 'DIRECT_PRIVATE_FOUNDER_COMMAND_REQUIRED' });
+      }
+      const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
+      if (!Number.isSafeInteger(body.message.date) || messageAge > 300 || messageAge < -60) {
+        return jsonResponse(400, { ok: false, code: 'TREND_UPDATE_STALE' });
+      }
     }
     const channelId = await resolveChannelFromFounderMessage(env.DB, text);
     const omegaGate = await isTelegramExecutiveEnabled(env.DB, env).catch(() => ({ enabled: false }));
@@ -1229,6 +1288,7 @@ export async function onRequestPost({ request, env }) {
         chatId, updateId: body.update_id ?? null,
         messageTs: Number(body.message?.date || 0),
         webhookSecretHeader: request.headers.get('x-telegram-bot-api-secret-token') || '',
+        requirePersistedClaim: command === 'trends',
       });
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
     } else if (omegaGate.enabled || liveExecutiveActive) {

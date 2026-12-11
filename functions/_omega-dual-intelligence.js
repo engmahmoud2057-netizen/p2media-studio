@@ -1013,26 +1013,34 @@ const cairoDateMismatch = date => cairoNow().date !== date;
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
   task, councilDate = null, recoveryReceiptId = null,
-  channelId, idempotencyKey, publicSubscribers, publicVideoCount, correlationId,
+  channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
-  if (!sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
+  const isTrends = task === 'trends';
+  const numeric = n => Number.isSafeInteger(n) && n >= 0;
+  if (!['audience', 'council', 'trends'].includes(task)
+      || !sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
       || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
       || !/^[a-zA-Z0-9_-]{1,80}$/.test(String(channelId || ''))
       || env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED !== 'true'
-      || ![publicSubscribers, publicVideoCount].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      || (isTrends ? channelId !== 'tamanina_space'
+        || !numeric(publicGoogleResultCount) || publicGoogleResultCount > 12
+        || !Array.isArray(publicYouTubeViews) || publicYouTubeViews.length < 2 || publicYouTubeViews.length > 8
+        || !publicYouTubeViews.every(numeric)
+        : ![publicSubscribers, publicVideoCount].every(numeric))) {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   const isCouncil = task === 'council';
   if (isCouncil && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
-  const capability = isCouncil ? 'public_youtube_council_decision' : 'public_youtube_audience_summary';
+  const capability = isCouncil ? 'public_youtube_council_decision'
+    : isTrends ? 'public_egypt_trend_analysis' : 'public_youtube_audience_summary';
   const recovery = isCouncil && recoveryReceiptId
     ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
     : null;
   if (recovery && !recovery.ok) return recovery;
-  const auditKey = recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `public-audience:${idempotencyKey}`);
+  const auditKey = recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
   const claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   if (claim?.claimed !== true) {
@@ -1062,11 +1070,17 @@ async function executePublicNumericTask(db, env = {}, {
     'Do not claim any real action or add dates, production instructions, external URLs, quotations, verses or unverified facts. No queue, schedule, runtime commands, or publishing.',
     'Use at most 12 words per text field; JSON must be complete and unwrapped.',
     'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
+  ].join('\n') : isTrends ? [
+    'You are the Egyptian public trend analyst. Give actionable editorial analysis from this one public observation, no actions or claims of execution.',
+    `Verified data ONLY: ${publicGoogleResultCount} Google Trends Egypt items; sampled YouTube Egypt entries with cumulative public views:`,
+    ...publicYouTubeViews.map((n, i) => `Entry ${i + 1}: ${n} views.`),
+    'Select one numbered YouTube entry to investigate, compare it with another using the given views, and name a test needed before generalizing. Be aware that cumulative views say nothing about speed, normalized performance, channel fit, or what drove popularity. No titles, links, invented numbers or audience data. Reply in Egyptian Arabic.',
+    'Return one JSON object, unwrapped, with integer entry, and strings analysis_ar, limitation_ar, and next_check_ar, each at most 18 words.',
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
-    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : 'AGT-03', capability,
-    maxTokens: isCouncil ? 768 : 256, jsonMode: isCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
+    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : 'AGT-03', capability,
+    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
@@ -1085,6 +1099,15 @@ async function executePublicNumericTask(db, env = {}, {
 /** The audience and Council callers cannot supply substitute prompts or extra fields. */
 export function executePublicAudienceSummary(db, env = {}, options = {}) {
   return executePublicNumericTask(db, env, { ...options, task: 'audience', councilDate: null });
+}
+
+// Numeric projection only: no topic titles, account identifiers, messages, or history.
+export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCount, publicYouTubeViews, updateId } = {}) {
+  if (!Number.isSafeInteger(updateId) || updateId < 0) {
+    return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
+  }
+  return executePublicNumericTask(db, env, { task: 'trends', channelId: 'tamanina_space',
+    idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews });
 }
 
 export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId } = {}) {

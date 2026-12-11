@@ -1167,9 +1167,9 @@ export async function fetchLiveArabicTrends(env = null) {
       try {
         const r = await fetch('https://trends.google.com/trending/rss?geo=EG', {
           headers: { 'User-Agent': 'Mozilla/5.0 (compatible; P2Media-TrendRadar/1.0)' },
-          signal: AbortSignal.timeout(6000),
+          signal: AbortSignal.timeout(6000), redirect: 'manual',
         });
-        if (!r.ok) {
+        if (!r.ok || r.redirected) {
           sourcesStatus.google_trends_eg = `http_${r.status}`;
           return;
         }
@@ -1204,7 +1204,7 @@ export async function fetchLiveArabicTrends(env = null) {
         const tokResp = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          signal: AbortSignal.timeout(7000),
+          signal: AbortSignal.timeout(7000), redirect: 'manual',
           body: new URLSearchParams({
             client_id: cid,
             client_secret: csec,
@@ -1212,7 +1212,7 @@ export async function fetchLiveArabicTrends(env = null) {
             grant_type: 'refresh_token',
           }).toString(),
         });
-        if (!tokResp.ok) {
+        if (!tokResp.ok || tokResp.redirected) {
           sourcesStatus.youtube_trending_eg = `oauth_http_${tokResp.status}`;
           return;
         }
@@ -1225,9 +1225,9 @@ export async function fetchLiveArabicTrends(env = null) {
         const ytUrl = 'https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&chart=mostPopular&regionCode=EG&maxResults=8';
         const yr = await fetch(ytUrl, {
           headers: { Authorization: `Bearer ${accessToken}` },
-          signal: AbortSignal.timeout(7000),
+          signal: AbortSignal.timeout(7000), redirect: 'manual',
         });
-        if (!yr.ok) {
+        if (!yr.ok || yr.redirected) {
           sourcesStatus.youtube_trending_eg = `yt_http_${yr.status}`;
           return;
         }
@@ -1235,12 +1235,16 @@ export async function fetchLiveArabicTrends(env = null) {
         for (const v of (yj?.items || [])) {
           const title = String(v?.snippet?.title || '').trim();
           if (!title) continue;
-          const views = Number(v?.statistics?.viewCount || 0);
+          const count = v?.statistics?.viewCount;
+          const measured = typeof count === 'string' && /^\d+$/.test(count) && Number.isSafeInteger(Number(count))
+            ? Number(count) : null;
+          const views = measured ?? 0;
           const item = {
             video_id: String(v.id || ''),
             title: title.slice(0, 90),
             channel: String(v?.snippet?.channelTitle || '').slice(0, 40),
             views,
+            verified_public_view_count: measured,
             comedy_safe: !NON_COMEDY_NEWS_RE.test(title),
           };
           youtubeTrendingEg.push(item);
