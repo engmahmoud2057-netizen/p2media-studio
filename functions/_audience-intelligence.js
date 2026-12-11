@@ -40,14 +40,6 @@ export const DEFAULT_PORTFOLIO_ALLOCATION = Object.freeze({
   experimental_pct: 10,
 });
 
-export const DEFAULT_PUBLISH_WINDOWS_CAIRO = Object.freeze({
-  primary_hhmm: '18:30',
-  secondary_hhmm: '21:30',
-  allowed_min_hour_cairo: 0,
-  allowed_max_hour_cairo: 23,
-  candidate_slots_cairo: ['05:30', '08:30', '13:00', '16:30', '18:30', '20:30', '21:30', '23:00'],
-});
-
 /**
  * Resolves an agent-chosen Cairo HH:MM time (any hour across 00:00..23:59) into a safe RFC-3339 timestamp
  * for YouTube Data API v3 `status.publishAt` (always future +10m..+48h, or null for immediate publish).
@@ -102,71 +94,78 @@ export function buildScheduledPublishAtIso(hhmmCairo, { baseDateCairo = '', nowM
   };
 }
 
-/**
- * Salma (AGT-03) Publish-Time Optimizer:
- * Aggregates historical published episodes by Cairo publish hour and recommends data-driven
- * primary/secondary publish slots (using controlled exploration when sample size < 3 per slot).
- */
-export async function computeOptimalPublishSchedule(db, { channelId = 'zozo_crew' } = {}) {
-  const fallback = {
-    agent: 'AGT-03 سلمى (Autonomous Publish-Time Optimizer)',
-    mode: 'controlled_exploration',
+export function unavailablePublishSchedule(mode = 'insufficient_measured_evidence') {
+  return {
+    method: 'deterministic_matched_public_observations',
+    responsible_role_id: 'AGT-03',
+    independent_employee_review: false,
+    mode,
     sample_size: 0,
     min_sample_per_slot: MIN_SAMPLE_PER_COHORT,
-    recommended_primary_cairo: DEFAULT_PUBLISH_WINDOWS_CAIRO.primary_hhmm,
-    recommended_secondary_cairo: DEFAULT_PUBLISH_WINDOWS_CAIRO.secondary_hhmm,
+    recommended_primary_cairo: null,
+    recommended_secondary_cairo: null,
     slot_performance: [],
-    rationale_ar: 'عينة أوقات النشر لسه صغيرة (< 3 حلقات لكل ميعاد) — سلمى بتختبر ذروة المساء المصرية (18:30 و21:30 القاهرة) بجدولة YouTube publishAt وتقارن الأداء بعد 24 و72 ساعة.',
+    rationale_ar: 'لا توجد مقارنة كافية بين مواعيد نشر عامة موثقة ومشاهدات في عمر متقارب للفيديو. لم نغيّر جدول التشغيل.',
   };
+}
+
+// Use only OAuth/YouTube-observed public publication times and views; never
+// interpret a planned slot or a local D1 record creation time as publication.
+export async function computeOptimalPublishSchedule(db, { channelId = 'zozo_crew' } = {}) {
+  const fallback = unavailablePublishSchedule();
   if (!db) return fallback;
-  await ensureAudienceIntelligenceTables(db);
-  const rows = (await db.prepare(
-    `SELECT id, created_at, script_json, views_count, avg_pct_viewed
-     FROM creator_episodes
-     WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
-     ORDER BY created_at DESC LIMIT 40`
-  ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
-
-  const buckets = new Map();
-  for (const r of rows) {
-    let sc = {};
-    try { sc = JSON.parse(r.script_json || '{}'); } catch (_) {}
-    const slotStr = String(sc.recommended_publish_time_cairo || String(r.created_at || '').slice(11, 16) || '');
-    const hourMatch = /^(\d{2}):/.exec(slotStr);
-    if (!hourMatch) continue;
-    const hourKey = `${hourMatch[1]}:00`;
-    const cur = buckets.get(hourKey) || { slot_cairo: hourKey, count: 0, total_views: 0, total_avp: 0 };
-    cur.count += 1;
-    cur.total_views += Number(r.views_count || 0);
-    cur.total_avp += Number(r.avg_pct_viewed || 0);
-    buckets.set(hourKey, cur);
+  const result = await db.prepare(
+    `SELECT o.metric_value, o.measured_at, o.provenance_json, c.youtube_channel_id
+      FROM omega_evidence_ledger o JOIN creator_channels c ON c.id = o.channel_id
+      WHERE o.channel_id = ? AND o.source_type = 'youtube_public_cumulative_view_snapshot'
+        AND o.metric_name = 'cumulative_views_since_publication' AND o.sample_size = 1
+      ORDER BY o.measured_at DESC, o.id DESC LIMIT 300`
+  ).bind(channelId).all().catch(() => null);
+  if (!result) return unavailablePublishSchedule('observation_read_unavailable');
+  const cairoHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23' });
+  const parseUtc = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(v) ? Date.parse(v) : NaN;
+  const cohorts = new Map();
+  for (const r of result.results || []) {
+    let p;
+    try { p = JSON.parse(r.provenance_json); } catch { continue; }
+    const published = parseUtc(p?.published_at), measured = parseUtc(r.measured_at);
+    const ageH = (measured - published) / 3600000;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(p?.video_id ?? '') || !/^UC[A-Za-z0-9_-]{22}$/.test(r.youtube_channel_id ?? '')
+        || p.youtube_channel_id !== r.youtube_channel_id || !['short','long'].includes(p.format)
+        || measured > Date.now() || !Number.isSafeInteger(r.metric_value) || r.metric_value < 0) continue;
+    const horizon = [24, 72].find(h => Math.abs(ageH - h) <= h * 0.05);
+    if (!horizon) continue;
+    const key = `${p.format}:${horizon}`;
+    const c = cohorts.get(key) || { format:p.format, horizon, videos:new Map() };
+    const previous = c.videos.get(p.video_id);
+    if (!previous || Math.abs(ageH - horizon) < Math.abs(previous.ageH - horizon)) {
+      c.videos.set(p.video_id, { ageH, slot:`${cairoHour.format(published)}:00`, views:r.metric_value });
+    }
+    cohorts.set(key, c);
   }
-
-  const slotPerf = [...buckets.values()].map((b) => ({
-    slot_cairo: b.slot_cairo,
-    videos: b.count,
-    avg_views: Number((b.total_views / b.count).toFixed(1)),
-    avg_pct_viewed: Number((b.total_avp / b.count).toFixed(1)),
-    sample_adequate: b.count >= MIN_SAMPLE_PER_COHORT,
-  })).sort((a, b) => (b.avg_pct_viewed * 0.6 + Math.min(100, b.avg_views / 20) * 0.4) - (a.avg_pct_viewed * 0.6 + Math.min(100, a.avg_views / 20) * 0.4));
-
-  const provenSlots = slotPerf.filter((s) => s.sample_adequate);
-  if (provenSlots.length >= 2) {
-    return {
-      agent: 'AGT-03 سلمى (Autonomous Publish-Time Optimizer)',
-      mode: 'evidence_driven',
-      sample_size: rows.length,
-      min_sample_per_slot: MIN_SAMPLE_PER_COHORT,
-      recommended_primary_cairo: provenSlots[0].slot_cairo,
-      recommended_secondary_cairo: provenSlots[1].slot_cairo,
-      slot_performance: slotPerf,
-      rationale_ar: `بناءً على بيانات ${rows.length} حلقة مكتملة، أفضل ميعادين للجمهور المصري هما ${provenSlots[0].slot_cairo} (احتفاظ ${provenSlots[0].avg_pct_viewed}%) و${provenSlots[1].slot_cairo} (احتفاظ ${provenSlots[1].avg_pct_viewed}%).`,
-    };
-  }
+  const ranked = [...cohorts.values()].map(c => {
+    const buckets = new Map();
+    for (const v of c.videos.values()) {
+      const b = buckets.get(v.slot) || { slot_cairo:v.slot, videos:0, totalViews:0 };
+      b.videos++;
+      b.totalViews += v.views;
+      buckets.set(v.slot, b);
+    }
+    return { ...c, slots: [...buckets.values()].map(b => ({
+      slot_cairo:b.slot_cairo, videos:b.videos, avg_views:Number((b.totalViews / b.videos).toFixed(1)),
+      sample_adequate:b.videos >= MIN_SAMPLE_PER_COHORT,
+    })).sort((a,b) => b.avg_views - a.avg_views || a.slot_cairo.localeCompare(b.slot_cairo)) };
+  });
+  const best = ranked.filter(c => c.slots.filter(x => x.sample_adequate).length >= 2)
+    .sort((a,b) => b.videos.size - a.videos.size || a.horizon - b.horizon || a.format.localeCompare(b.format))[0];
+  if (!best) return { ...fallback, sample_size:Math.max(0, ...ranked.map(c => c.videos.size)) };
+  const [primary, secondary] = best.slots.filter(x => x.sample_adequate);
   return {
-    ...fallback,
-    sample_size: rows.length,
-    slot_performance: slotPerf,
+    ...fallback, mode:'evidence_driven', sample_size:best.videos.size,
+    source:'youtube_public_cumulative_view_snapshot', comparison_format:best.format, comparison_age_hours:best.horizon,
+    recommended_primary_cairo:primary.slot_cairo, recommended_secondary_cairo:secondary.slot_cairo,
+    slot_performance:best.slots,
+    rationale_ar:`مقارنة رصدية لمشاهدات فيديوهات من نفس النوع عند نحو ${best.horizon} ساعة من النشر العام الفعلي بتوقيت القاهرة. لا تثبت أن وقت النشر سبب الفرق.`,
   };
 }
 

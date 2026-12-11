@@ -1,4 +1,5 @@
 import {
+  CANONICAL_AGENT_BY_ID,
   CREATIVE_WRITER_MODELS,
   TASK_HELPER_PODS,
   cairoNow,
@@ -25,6 +26,7 @@ import {
   buildScheduledPublishAtIso,
   collectOfficialShortsIntelligence,
   computeOptimalPublishSchedule,
+  unavailablePublishSchedule,
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
   runSalmaAudienceLearningEngine,
@@ -32,8 +34,6 @@ import {
 } from '../_audience-intelligence.js';
 import {
   loadIndividualEmployeeMemories,
-  proposeAutonomousInitiative,
-  recordEmployeeDecision,
 } from '../_autonomous-company.js';
 import {
   runPostMeetingIntelligenceRecording,
@@ -282,7 +282,6 @@ const MORNING_COUNCIL_SLOTS = ['09:00_morning_briefing', '10:15_morning_briefing
 const HOLD_FOR_PRODUCTION_RELEASE = 'HOLD_FOR_PRODUCTION_RELEASE';
 const PUBLIC_COUNCIL_CHANNEL = 'tamanina_space';
 const PUBLIC_COUNCIL_SLOTS = new Set([...MORNING_COUNCIL_SLOTS, '09:00_daily_council', 'manual_1click_council', 'telegram_founder_request']);
-const PUBLIC_COUNCIL_OWNERS = new Set(['AGT-04', 'AGT-07', 'AGT-11', 'AGT-15']);
 
 function alreadySavedCouncil(row) {
   const decision = extractJsonSafe(row?.decision_json);
@@ -303,7 +302,7 @@ function parsePublicCouncilDecision(result) {
   const staged = Object.fromEntries(textFields.map(key => [key, raw[key].trim()]));
   for (const key of plans) {
     const plan = raw[key];
-    if (!plan || Object.keys(plan).length !== planFields.length + 1 || !PUBLIC_COUNCIL_OWNERS.has(plan.owner_role_id)
+    if (!plan || Object.keys(plan).length !== planFields.length + 1 || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
         || !planFields.every(name => field(plan[name]))) return null;
     staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
   }
@@ -440,12 +439,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     videos_collected: Number((await db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d'").bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
-  const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => ({
-    recommended_primary_cairo: '18:30',
-    recommended_secondary_cairo: '21:30',
-    mode: 'controlled_exploration',
-    rationale_ar: 'الجدولة الذكية عبر YouTube publishAt.',
-  }));
+  const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => unavailablePublishSchedule('observation_read_unavailable'));
   const portfolioStrategy = await getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 }));
   const salmaFeedbackList = await loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []);
   const salmaFeedbackStr = salmaFeedbackList.map((f) => `[${f.target_agent_id}] ${f.actionable_recommendation_ar}`).join(' | ') || 'قيد جمع العينات';
@@ -592,8 +586,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   "algorithm_cohesion_note_ar": "توجيه نادية AGT-13",
   "credit_crisis_solution_ar": "تشغيل 100% على CPU بدون GPU ($0.00)",
   "autonomous_actions": ["قرار 1", "قرار 2"],
-  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية جديدة تماماً غير موجودة في قائمة الآيات الممنوعة أعلاه", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "أي ساعة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة مثل 05:30 أو 14:00 أو 19:00 أو 23:00 (توصية البيانات الحالية: ${publishOptimizer.recommended_primary_cairo})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية مختلفة تماماً وغير مكررة من آخر 14 يوم", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "ساعة مختلفة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة (توصية البيانات الحالية: ${publishOptimizer.recommended_secondary_cairo})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
+  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية جديدة تماماً غير موجودة في قائمة الآيات الممنوعة أعلاه", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "أي ساعة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة مثل 05:30 أو 14:00 أو 19:00 أو 23:00 (توصية البيانات الحالية: ${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
+  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية مختلفة تماماً وغير مكررة من آخر 14 يوم", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "ساعة مختلفة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة (توصية البيانات الحالية: ${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
   "autonomous_initiative": {"proposed_by_agent_id": "AGT-15 أو AGT-05 أو AGT-04", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
   "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
   "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
@@ -623,7 +617,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 بيانات القناة الحية الآن من YouTube Data v3 + Analytics v2 + Reporting API v1 (صفر أرقام ثابتة!):
 - المشتركون: ${chRow.subscribers} من 1,000 | مشاهدات آخر 28 يوم: ${chRow.views_28d} | ساعات المشاهدة: ${chRow.watch_hours_28d} من 4,000 | الاحتفاظ الحقيقي (AVP): ${chRow.avg_pct_viewed}% | CTR الرسمي المرجّح بالانطباعات: ${liveCtrDisplay}
 - استراتيجية محفظة المحتوى التكيفية الحالية (توزيع مرن قابل لتعديل المجلس حسب الأداء بدون تقييد إبداع الموظفين!): **${portfolioStrategy.proven_pct}% قوالب ناجحة مثبتة بالبيانات / ${portfolioStrategy.variation_pct}% تنويعات على القوالب الناجحة / ${portfolioStrategy.experimental_pct}% أفكار تجريبية جديدة** (يمكن للمجلس اقتراح تعديل النسب في حقل portfolio_allocation_adjustment إذا أثبتت البيانات ضرورة ذلك).
-- ميزة تغيير مواعيد النشر التلقائي (YouTube Native publishAt): للمجلس الحرية الكاملة في اختيار أفضل ساعتي نشر للجمهور المصري اليوم بين 16:30 و23:30 القاهرة عبر حقل recommended_publish_time_cairo (بصيغة HH:MM) داخل today_primary_slot وtoday_secondary_slot! توصية سلمى الحالية (${publishOptimizer.mode}): الأساسي **${publishOptimizer.recommended_primary_cairo}** والثانوي **${publishOptimizer.recommended_secondary_cairo}** (${publishOptimizer.rationale_ar}).
+- ميزة تغيير مواعيد النشر التلقائي (YouTube Native publishAt): للمجلس الحرية الكاملة في اختيار أفضل ساعتي نشر للجمهور المصري اليوم بين 16:30 و23:30 القاهرة عبر حقل recommended_publish_time_cairo (بصيغة HH:MM) داخل today_primary_slot وtoday_secondary_slot! توصية سلمى الحالية (${publishOptimizer.mode}): الأساسي **${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'}** والثانوي **${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'}** (${publishOptimizer.rationale_ar}).
 - توصيات سلمى (AGT-03) الموجهة للموظفين (AGT-01/04/05/08/12/15 — بناءً على عينات حقيقية وفصل الارتباط عن السببية): ${salmaFeedbackStr.slice(0, 650)}
 - أعلى الدول الحية (28 يوم): ${liveCountriesStr}
 - أنجح فيديوهات القناة حالياً (ابنوا على نفس الروح بدون تكرار!): ${liveTopVideosStr}
@@ -649,8 +643,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     {"decision_no": 3, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."},
     {"decision_no": 4, "title_ar": "...", "format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "credit_workaround_ar": "...", "topic_ar": "...", "hook_ar": "...", "rationale_ar": "..."}
   ],
-  "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
-  "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
+  "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "helper_pod_contributions": ["د. سيف: ...", "رنا: ...", "طه: ..."],
   "autonomous_initiative": {"proposed_by_agent_id": "AGT-03 أو AGT-04 أو AGT-15", "scope_category": "hook_technique | pacing_style | comedy_craft | visual_direction | thumbnail_experiment | seo_packaging | publish_time_experiment | portfolio_rebalance | creative_method", "title_ar": "مبادرة ذاتية ضمن الصلاحيات المسموحة بدون مساس بالميزانية ($0) أو الجودة أو السياسات", "rationale_ar": "سبب اقتراحها بناءً على أرقام اليوم", "evidence_basis_ar": "المصدر أو الدليل الفعلي من القناة"},
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
@@ -759,6 +753,10 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   if (!decision || !modelUsed) return { ok: false, status: 'COUNCIL_RESULT_NOT_VERIFIED', retryable: false };
   const allowLongOverride = /\ballow_long_form\b|فيديو طويل إجباري/i.test(String(directiveAr || ''));
   decision = enforceShortsOnly2PerDayPolicy(decision, { allowLongOverride });
+  decision.employee_execution_evidence = {
+    evidence_class: 'SINGLE_COUNCIL_MODEL_PROPOSAL', independently_receipted_employee_ids: [],
+    verified_memory_application_ids: [],
+  };
   // Resolve agent-chosen Cairo publish times (full 24h freedom: 00:00..23:59) into safe YouTube `publishAt` timestamps!
   const attachSlotSchedule = (slotObj, fallbackHhmm) => {
     if (!slotObj || typeof slotObj !== 'object') return;
@@ -790,7 +788,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       variationPct: decision.portfolio_allocation_adjustment.variation_pct,
       experimentalPct: decision.portfolio_allocation_adjustment.experimental_pct,
       rationaleAr: decision.portfolio_allocation_adjustment.rationale_ar || 'تحديث تكيفي بواسطة المجلس التنفيذي',
-      updatedBy: 'AGT-01+AGT-03',
+      updatedBy: 'council_model_proposal',
     }).catch(() => portfolioStrategy);
   }
 
@@ -893,51 +891,8 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
 
   // Keep proposed lessons in the decision record; they are not independent observations.
 
-  // Record Decision-to-Execution Traceability + Causal Memory Application + Safe-Scope Initiatives
-  await Promise.all([
-    recordEmployeeDecision(db, {
-      channelId,
-      employeeId: 'AGT-01',
-      decisionType: 'daily_council_production_plan',
-      decisionSummaryAr: `اعتماد موضوعي اليوم (${mtgId}): #1 «${decision.today_primary_slot?.topic_ar || ''}» و#2 «${decision.today_secondary_slot?.topic_ar || ''}»`,
-      rationaleAr: decision.growth_diagnosis_ar || decision.meeting_summary_ar || 'خطة المجلس التنفيذي اليومية.',
-      evidenceCited: {
-        meeting_id: mtgId,
-        subscribers: chRow.subscribers,
-        views_28d: chRow.views_28d,
-        avg_pct_viewed: chRow.avg_pct_viewed,
-        portfolio: decision.portfolio_allocation,
-      },
-      memoryIdsApplied: individualMemories.filter((m) => m.employee_id === 'AGT-01' || m.employee_id === 'AGT-03').map((m) => m.id),
-      outcomeStatus: 'APPROVED_FOR_STUDIO',
-    }).catch(() => {}),
-    recordEmployeeDecision(db, {
-      channelId,
-      employeeId: 'AGT-13',
-      decisionType: 'algorithm_publish_timing',
-      decisionSummaryAr: `تحديد مواعيد النشر التلقائية ${decision.today_primary_slot?.recommended_publish_time_cairo || '18:30'} و${decision.today_secondary_slot?.recommended_publish_time_cairo || '21:30'} القاهرة + العامية المصرية 100%`,
-      rationaleAr: publishOptimizer.rationale_ar || decision.algorithm_cohesion_note_ar || 'تحسين وقت النشر بالبيانات.',
-      evidenceCited: {
-        publish_mode: publishOptimizer.mode,
-        primary_cairo: decision.today_primary_slot?.recommended_publish_time_cairo,
-        secondary_cairo: decision.today_secondary_slot?.recommended_publish_time_cairo,
-      },
-      memoryIdsApplied: individualMemories.filter((m) => m.employee_id === 'AGT-13').map((m) => m.id),
-      outcomeStatus: 'PROPOSED_PUBLISH_AT',
-    }).catch(() => {}),
-  ]);
-
-  if (decision.autonomous_initiative?.title_ar && decision.autonomous_initiative?.scope_category) {
-    await proposeAutonomousInitiative(db, {
-      channelId,
-      proposedByAgentId: decision.autonomous_initiative.proposed_by_agent_id || 'AGT-03',
-      titleAr: decision.autonomous_initiative.title_ar,
-      rationaleAr: decision.autonomous_initiative.rationale_ar || 'تحسين ذاتي ضمن الصلاحيات المعتمدة.',
-      evidenceBasisAr: decision.autonomous_initiative.evidence_basis_ar || mtgId,
-      scopeCategory: decision.autonomous_initiative.scope_category,
-    }).catch(() => {});
-  }
-
+  // One Council model can suggest a role or initiative. Without independent
+  // employee receipts, those remain proposals in this meeting's decision JSON.
   const omegaPostRec = await runPostMeetingIntelligenceRecording(db, env, {
     channelId,
     meetingId: mtgId,

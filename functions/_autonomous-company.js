@@ -19,6 +19,7 @@ import {
 import {
   computeImpressionWeightedCtr,
   computeOptimalPublishSchedule,
+  unavailablePublishSchedule,
   ensureAudienceIntelligenceTables,
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
@@ -380,7 +381,7 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
     db.prepare(`SELECT * FROM company_initiatives WHERE channel_id = ? AND proposal_date = ? ORDER BY created_at DESC LIMIT 10`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
     loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []),
     getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 })),
-    computeOptimalPublishSchedule(db, { channelId }).catch(() => ({ recommended_primary_cairo: '18:30', recommended_secondary_cairo: '21:30', mode: 'controlled_exploration' })),
+    computeOptimalPublishSchedule(db, { channelId }).catch(() => unavailablePublishSchedule('observation_read_unavailable')),
     db.prepare(`SELECT video_thumbnail_impressions, video_thumbnail_impressions_ctr FROM yt_reach_daily_metrics WHERE channel_id = ? AND report_type_id = 'channel_reach_basic_a1'`).bind(channelId).all().catch(() => ({ results: [] })),
     loadIndividualEmployeeMemories(db, { channelId, limit: 10 }).catch(() => []),
     runProactiveProblemDetection(env, { channelId }),
@@ -545,7 +546,7 @@ ${factsJson}
     ``,
     `7️⃣ خطة الغد ولماذا:`,
     `• محفظة المحتوى التكيفية: ${portfolio.proven_pct}% قوالب ناجحة | ${portfolio.variation_pct}% تنويعات | ${portfolio.experimental_pct}% تجارب`,
-    `• مواعيد النشر المجدولة تلقائياً (publishAt): ${publishOpt.recommended_primary_cairo} و${publishOpt.recommended_secondary_cairo} القاهرة (وضع ${publishOpt.mode})`,
+    `• تحليل أوقات النشر (لا يغيّر الجدول): ${publishOpt.recommended_primary_cairo && publishOpt.recommended_secondary_cairo ? `${publishOpt.recommended_primary_cairo} و${publishOpt.recommended_secondary_cairo} القاهرة` : 'لا توجد توصية مقاسة'} (وضع ${publishOpt.mode})`,
     `• الموعد القادم: 09:00 ص اجتماع المجلس → 04:00 م و07:00 م الرندر → 11:00 م التقرير الإداري.`,
   ].join('\n');
 

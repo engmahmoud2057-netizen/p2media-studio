@@ -514,7 +514,10 @@ test('Phase 11.4: Bounded Compounding Loop, Reinvestment Cap, Curriculum, Distil
 
   // Anti-Stagnation Engine: all 9 signals + clean NO_CHANGE_REQUIRED
   const healthy = detectStagnationAndRecommend({ channelId: 'tamanina_space' });
-  assert.equal(healthy.decision, 'NO_CHANGE_REQUIRED');
+  assert.equal(healthy.decision, 'NOT_EVALUATED');
+  assert.equal(healthy.stagnation_detected, null);
+  assert.deepEqual(detectStagnationAndRecommend({recentIdeaSimilarityAvg:0.2}).observed_signals,['recentIdeaSimilarityAvg']);
+  assert.equal(detectStagnationAndRecommend({recentIdeaSimilarityAvg:0.2}).decision,'PARTIAL_NO_SIGNAL');
   const stagnant = detectStagnationAndRecommend({
     channelId: 'tamanina_space',
     recentIdeaSimilarityAvg: 0.86,

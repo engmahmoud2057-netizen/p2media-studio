@@ -825,17 +825,22 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     .filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
   const distilledRules = []; // Historical claimed savings have no paired execution receipts.
 
-  // 4. Anti-stagnation diversity check across recent episodes
-  let avgPairwiseSim = 0;
-  if (recentEps.length >= 2) {
-    const v0 = buildCharNgramVector(recentEps[0]?.title_ar || '');
-    const v1 = buildCharNgramVector(recentEps[1]?.title_ar || '');
-    avgPairwiseSim = cosineVec(v0, v1);
+  // Measure only the title-similarity signal the persisted episode sample
+  // supports. This heuristic is not a separate employee/model review.
+  const distinctTitles = new Map();
+  for (const ep of recentEps) {
+    if (ep?.id && typeof ep.title_ar === 'string' && ep.title_ar.trim()) distinctTitles.set(ep.id, ep.title_ar);
   }
-  const stagnation = detectStagnationAndRecommend({
-    channelId,
-    recentIdeaSimilarityAvg: avgPairwiseSim,
-  });
+  const vectors = [...distinctTitles.values()].slice(0, 12).map(title => buildCharNgramVector(title))
+    .filter(v => Object.keys(v).length > 0);
+  let sumSimilarity = 0, pairCount = 0;
+  for (let i = 0; i < vectors.length; i++) for (let j = i + 1; j < vectors.length; j++) {
+    sumSimilarity += cosineVec(vectors[i], vectors[j]);
+    pairCount++;
+  }
+  const stagnation = { ...detectStagnationAndRecommend({
+    channelId, recentIdeaSimilarityAvg: pairCount ? sumSimilarity / pairCount : null,
+  }), observed_pair_count: pairCount, independent_employee_review: false };
 
   // 5. Optional read-only historical meeting context for Replay (NEVER mutates original meeting!)
   let replayContextAr = '';
@@ -866,10 +871,10 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     distilledRules.length
       ? `• قواعد FRACTAL الحتمية الموفّرة للموارد (${distilledRules.length}): ${distilledRules.map((r) => r.problem_pattern_ar).join(' | ')}`
       : '',
-    stagnation.stagnation_detected
-      ? `• إنذار مضاد الجمود (خالد AGT-14): ${stagnation.summary_ar} — ${stagnation.recommendations[0] || ''}`
-      : '• فحص التنوع ومضاد الجمود: سليم — حافظ على أصالة وتنوع الأفكار والزوايا البصرية.',
-    '• إلزام الفريق الكامل (15 موظفاً): كل موظف يفكر باستقلالية، يطرح نقداً حقيقياً (خالد AGT-14 يعترض على أي فكرة مكررة أو ضعيفة الدليل)، ولا يجوز الإجماع المصطنع أو اختلاق أرقام غير موجودة.',
+    pairCount
+      ? `• قياس تشابه العناوين فقط، من ${pairCount} مقارنة: ${stagnation.stagnation_detected ? 'ظهر تكرار مرتفع بالعينة' : 'لم تتجاوز العينة عتبة التكرار'}. المؤشرات الأخرى غير مقاسة.`
+      : '• لم يُقَس تنوع العناوين: العينة غير كافية.',
+    '• قدّم القرار بوصفه مقترحًا. لا تنسب نقدًا أو مساهمة مستقلة لموظف لم ينفذها، ولا تختلق إجماعًا أو أرقامًا.',
   ].filter(Boolean);
 
   const fullBlock = sections.join('\n').slice(0, LIVE_ACTIVATION_CONSTANTS.MAX_INJECTED_INTELLIGENCE_CHARS);
@@ -887,6 +892,8 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
       meeting_slot: meetingSlot,
       replay_of_meeting_id: replayOfMeetingId || null,
       stagnation_detected: stagnation.stagnation_detected,
+      stagnation_observed_signals: stagnation.observed_signals,
+      title_similarity_pairs: pairCount,
     },
     correlationId: corr,
   }).catch(() => ({ id: null }));

@@ -976,28 +976,34 @@ export async function distillRepeatedReasoningToDeterministicRule(db, env, {
  */
 export function detectStagnationAndRecommend({
   channelId = 'tamanina_space',
-  recentIdeaSimilarityAvg = 0,
-  repeatedErrorCount = 0,
-  learningRateSeries = [],
-  unusedSkillIds = [],
-  redundantKnowledgeCount = 0,
-  unproductiveExperimentCount = 0,
-  reasoningOverheadRatio = 0,
-  devMinusHeldOutGapPp = 0,
-  unverifiedConsensusCount = 0,
+  recentIdeaSimilarityAvg = null,
+  repeatedErrorCount = null,
+  learningRateSeries = null,
+  unusedSkillIds = null,
+  redundantKnowledgeCount = null,
+  unproductiveExperimentCount = null,
+  reasoningOverheadRatio = null,
+  devMinusHeldOutGapPp = null,
+  unverifiedConsensusCount = null,
 } = {}) {
   const signals = [];
   const recommendations = [];
+  const observed = Object.fromEntries(Object.entries({
+    recentIdeaSimilarityAvg,repeatedErrorCount,learningRateSeries,unusedSkillIds,
+    redundantKnowledgeCount,unproductiveExperimentCount,reasoningOverheadRatio,devMinusHeldOutGapPp,unverifiedConsensusCount,
+  }).filter(([name,value]) => name === 'learningRateSeries' ? Array.isArray(value) && value.length >= 3
+    && value.slice(-3).every(Number.isFinite) : name === 'unusedSkillIds' ? Array.isArray(value) : Number.isFinite(value)));
+  const coverage = Object.keys(observed);
 
-  if (Number(recentIdeaSimilarityAvg) >= 0.78) {
+  if (Number.isFinite(recentIdeaSimilarityAvg) && Number(recentIdeaSimilarityAvg) >= 0.78) {
     signals.push({ code: 'REPETITIVE_IDEAS', severity: 'HIGH', value: round4(recentIdeaSimilarityAvg) });
     recommendations.push('توسيع أرشيف MAP-Elites نحو زاوية إبداعية غير مستكشفة في حدود دستور القناة.');
   }
-  if (Number(repeatedErrorCount) >= 2) {
+  if (Number.isFinite(repeatedErrorCount) && Number(repeatedErrorCount) >= 2) {
     signals.push({ code: 'REPEATED_ERRORS', severity: 'HIGH', value: Number(repeatedErrorCount) });
     recommendations.push('تقطير سبب الخطأ المتكرر إلى قاعدة تحقق حتمية قبل استهلاك أي محاولات LLM إضافية.');
   }
-  if (Array.isArray(learningRateSeries) && learningRateSeries.length >= 3) {
+  if (Array.isArray(learningRateSeries) && learningRateSeries.length >= 3 && learningRateSeries.slice(-3).every(Number.isFinite)) {
     const last3 = learningRateSeries.slice(-3).map(Number);
     if (last3[2] < last3[1] && last3[1] < last3[0]) {
       signals.push({ code: 'DECLINING_LEARNING_RATE', severity: 'MEDIUM', series: last3 });
@@ -1008,23 +1014,23 @@ export function detectStagnationAndRecommend({
     signals.push({ code: 'UNUSED_SKILLS', severity: 'LOW', count: unusedSkillIds.length, skill_ids: unusedSkillIds });
     recommendations.push('مراجعة المهارات غير المستخدمة: إما تفعيلها في مهام حقيقية أو أرشفتها لمنع التضخم.');
   }
-  if (Number(redundantKnowledgeCount) >= 3) {
+  if (Number.isFinite(redundantKnowledgeCount) && Number(redundantKnowledgeCount) >= 3) {
     signals.push({ code: 'REDUNDANT_KNOWLEDGE', severity: 'LOW', count: Number(redundantKnowledgeCount) });
     recommendations.push('تشغيل ضغط معرفة SYNAPSE مع الحفاظ على الأدلة الأصلية.');
   }
-  if (Number(unproductiveExperimentCount) >= 3) {
+  if (Number.isFinite(unproductiveExperimentCount) && Number(unproductiveExperimentCount) >= 3) {
     signals.push({ code: 'UNPRODUCTIVE_EXPERIMENTS', severity: 'MEDIUM', count: Number(unproductiveExperimentCount) });
     recommendations.push('إيقاف الفرضيات منخفضة الأثر وتطبيق اختبار الإزالة (Ablation) للمكونات غير المنتجة.');
   }
-  if (Number(reasoningOverheadRatio) > 0.35) {
+  if (Number.isFinite(reasoningOverheadRatio) && Number(reasoningOverheadRatio) > 0.35) {
     signals.push({ code: 'EXCESSIVE_REASONING_OVERHEAD', severity: 'HIGH', ratio: round4(reasoningOverheadRatio) });
     recommendations.push('تخفيض طبقة الاستدلال تلقائياً إلى الاسترجاع المباشر أو الحساب الحتمي.');
   }
-  if (Number(devMinusHeldOutGapPp) > 15) {
+  if (Number.isFinite(devMinusHeldOutGapPp) && Number(devMinusHeldOutGapPp) > 15) {
     signals.push({ code: 'BENCHMARK_OVERFITTING', severity: 'CRITICAL', gap_pp: round4(devMinusHeldOutGapPp) });
     recommendations.push('عزل الاستراتيجية المفرطة في الملاءمة وتدوير حالات الاختبار المحجوبة.');
   }
-  if (Number(unverifiedConsensusCount) >= 1) {
+  if (Number.isFinite(unverifiedConsensusCount) && Number(unverifiedConsensusCount) >= 1) {
     signals.push({ code: 'UNVERIFIED_CONSENSUS_GROUPTHINK', severity: 'HIGH', count: Number(unverifiedConsensusCount) });
     recommendations.push('إلزام مشاركة الناقد المستقل (خالد AGT-14) ورفض أي إجماع بدون دليل تجريبي.');
   }
@@ -1033,11 +1039,12 @@ export function detectStagnationAndRecommend({
     return {
       ok: true,
       channel_id: channelId,
-      stagnation_detected: false,
-      decision: 'NO_CHANGE_REQUIRED',
+      stagnation_detected: coverage.length === 9 ? false : null,
+      decision: coverage.length === 9 ? 'NO_CHANGE_REQUIRED' : coverage.length ? 'PARTIAL_NO_SIGNAL' : 'NOT_EVALUATED',
+      observed_signals: coverage,
       signals: [],
       recommendations: [],
-      summary_ar: 'لا توجد إشارات جمود أو ركود — لا داعي لتجارب إضافية غير مبررة (NO_CHANGE_REQUIRED).',
+      summary_ar: coverage.length ? 'لم تظهر إشارة ضمن المؤشرات المقاسة؛ المؤشرات الغائبة غير محسومة.' : 'لا توجد قياسات كافية لتقييم الجمود.',
     };
   }
 
@@ -1046,6 +1053,7 @@ export function detectStagnationAndRecommend({
     channel_id: channelId,
     stagnation_detected: true,
     decision: 'PROPOSE_ALTERNATIVE_PRIORITIES',
+    observed_signals: coverage,
     signals,
     recommendations,
     within_existing_authorization: true,

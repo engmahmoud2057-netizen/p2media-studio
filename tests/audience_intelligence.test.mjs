@@ -20,6 +20,7 @@ function createMockD1() {
     reachRows: [],
     shortsRows: [],
     episodes: [],
+    publishObservations: [],
     findings: [],
     memories: [],
     portfolio: { channel_id: 'zozo_crew', proven_pct: 60, variation_pct: 30, experimental_pct: 10 },
@@ -84,6 +85,9 @@ function createMockD1() {
           }
           if (sql.includes('FROM yt_shorts_intelligence')) {
             return { results: state.shortsRows };
+          }
+          if (sql.includes('FROM omega_evidence_ledger')) {
+            return { results: state.publishObservations.filter(r => r.channel_id === args[0]) };
           }
           if (sql.includes('FROM creator_episodes')) {
             return { results: state.episodes };
@@ -269,18 +273,37 @@ test('Audience Intel #5: Autonomous publishAt scheduler validates safe future wi
   assert.equal(dhuhrRoll.scheduled_publish_at_utc, '2026-12-09T11:00:00Z');
   assert.equal(dhuhrRoll.scheduled_cairo, '2026-12-09 13:00 EET');
 
-  // Salma optimizer: with >= 3 videos in 19:00 & 22:00, picks empirical winners!
+  // Planned and created timestamps are not publication evidence.
   const db = createMockD1();
-  db._state.episodes = [
-    { id: 'e1', created_at: '2026-12-01T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 900, avg_pct_viewed: 82 },
-    { id: 'e2', created_at: '2026-12-02T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 1100, avg_pct_viewed: 85 },
-    { id: 'e3', created_at: '2026-12-03T19:00:00', script_json: '{"recommended_publish_time_cairo":"19:30"}', views_count: 950, avg_pct_viewed: 80 },
-    { id: 'e4', created_at: '2026-12-01T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 600, avg_pct_viewed: 74 },
-    { id: 'e5', created_at: '2026-12-02T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 650, avg_pct_viewed: 76 },
-    { id: 'e6', created_at: '2026-12-03T22:00:00', script_json: '{"recommended_publish_time_cairo":"22:30"}', views_count: 700, avg_pct_viewed: 75 },
-  ];
-  const opt = await computeOptimalPublishSchedule(db, { channelId: 'zozo_crew' });
+  const channelId = 'tamanina_space';
+  db._state.episodes = Array.from({length:6}, (_, i) => ({
+    id:`e${i}`, created_at:'2026-12-03T22:00:00',
+    script_json:'{"recommended_publish_time_cairo":"18:30"}', views_count:900,
+  }));
+  const missing = await computeOptimalPublishSchedule(db, {channelId});
+  assert.equal(missing.mode, 'insufficient_measured_evidence');
+  assert.equal(missing.recommended_primary_cairo, null);
+  assert.equal(missing.recommended_secondary_cairo, null);
+  const youtubeChannel = 'UC' + 'A'.repeat(22);
+  const samples = Array.from({length:6}, (_, i) => {
+    const utcHour = i < 3 ? 17 : 20;
+    return {channel_id:channelId, youtube_channel_id:youtubeChannel, metric_value:i < 3 ? 1000 : 600,
+      measured_at:`2026-12-04T${utcHour}:00:00Z`, provenance_json:JSON.stringify({
+        youtube_channel_id:youtubeChannel, video_id:`Fixture000${i}`, format:'short',
+        published_at:`2026-12-03T${utcHour}:00:00Z`,
+      })};
+  });
+  db._state.publishObservations = [...samples.slice(0,5), {...samples[4]}, {...samples[5],channel_id:'other'},
+    {...samples[5],youtube_channel_id:'UC'+'B'.repeat(22)}, {...samples[5],measured_at:'2026-12-10T20:00:00Z'}];
+  const sparse = await computeOptimalPublishSchedule(db, {channelId});
+  assert.equal(sparse.sample_size,5);
+  assert.equal(sparse.recommended_primary_cairo,null);
+  db._state.publishObservations.push(samples[5]);
+  const opt = await computeOptimalPublishSchedule(db, {channelId});
   assert.equal(opt.mode, 'evidence_driven');
+  assert.equal(opt.source, 'youtube_public_cumulative_view_snapshot');
+  assert.equal(opt.sample_size,6);
+  assert.equal(opt.comparison_age_hours,24);
   assert.equal(opt.recommended_primary_cairo, '19:00');
   assert.equal(opt.recommended_secondary_cairo, '22:00');
 });

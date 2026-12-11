@@ -15,7 +15,7 @@ const topic = 'خطوات عملية للامتنان في يوم شغل طوي�
 const idea = {
   topic_ar: topic, hook_ar: 'لو اليوم كان تقيل، إيه الحاجة الصغيرة اللي فرقت؟',
   why_chosen_ar: 'السؤال مفتوح ويسمح بفكرة قصيرة قابلة للمراجعة.',
-  owner_role_id: 'AGT-04', next_action_ar: 'اكتب ٣ أمثلة قصيرة من يوم عادي.', acceptance_metric_ar: 'المسودة تتضمن ٣ أمثلة وفي أقل من ٤٠ كلمة.',
+  owner_role_id: 'AGT-13', next_action_ar: 'اقترح قياسًا للفهم من ثلاثة أمثلة قصيرة.', acceptance_metric_ar: 'المسودة تتضمن ٣ أمثلة وفي أقل من ٤٠ كلمة.',
 };
 const draft = {
   meeting_summary_ar: 'اختيار فكرتين فاعلتين من غير افتراضات عن الجمهور.',
@@ -170,11 +170,13 @@ test('existing production Council writes exactly one real, model-grounded held r
   assert.equal(body.decision.production_plan_approved, false);
   assert.equal(body.decision.independent_employee_deliberation_verified, false);
   assert.equal(body.decision.today_primary_slot.topic_ar, topic);
+  assert.equal(body.decision.today_primary_slot.owner_role_id, 'AGT-13');
   assert.equal(body.decision.provenance.response_id, 'council-proof-01');
   assert.equal(body.decision.provenance.cost_usd, 0);
   assert.deepEqual([body.queued, body.scheduled, body.published], [false, false, false]);
   const prompt = JSON.stringify(fetches.providerInputs[0]);
   assert.match(prompt, /1200 public subscribers and 75 public videos/);
+  assert.match(prompt, /Canonical roster:.*AGT-13/);
   assert.doesNotMatch(prompt, /NEVER_SEND|fixture|tamanina_space|private founder|"role":"system"/);
   assert.equal(fetches.providerInputs.length, 1);
   assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_episodes').get().n, 0);
