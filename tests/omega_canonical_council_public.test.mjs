@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { onRequest } from '../functions/api/meeting.js';
 import { onRequestPost } from '../functions/api/telegram.js';
 import { cairoNow, ensureCreatorTables, resolveYouTubeOAuthCredentials } from '../functions/_creator-core.js';
-import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { ensureOmegaTables, OMEGA_SHARED_SANDBASE_CATEGORY } from '../functions/_omega-foundation.js';
 import { DEEPSEEK_SANDBASE_FREE_MODEL_ID as model } from '../functions/_omega-dual-intelligence.js';
 
 const channel = 'tamanina_space';
@@ -26,16 +27,32 @@ const draft = {
 async function fixture() {
   const sql = new DatabaseSync(':memory:');
   const DB = {
-    async batch(stmts) { await Promise.all(stmts.map(s => s.run())); },
+    async batch(stmts) {
+      return stmts[0]?.__testSql?.includes("SET status = 'FENCED_RECONCILED'")
+        ? transaction(stmts) : Promise.all(stmts.map(s => s.run()));
+    },
     prepare(query) {
       const bind = (...args) => ({
         async first() { return sql.prepare(query).get(...args); },
         async all() { return { results: sql.prepare(query).all(...args) }; },
         async run() { return { success: true, meta: sql.prepare(query).run(...args) }; },
+        __testRun() { return { success: true, meta: sql.prepare(query).run(...args) }; },
+        __testSql: query,
       });
       return { ...bind(), bind };
     },
   };
+  function transaction(stmts) {
+    sql.exec('BEGIN');
+    try {
+      const result = stmts.map(s => s.__testRun());
+      sql.exec('COMMIT');
+      return result;
+    } catch (err) {
+      sql.exec('ROLLBACK');
+      throw err;
+    }
+  }
   await ensureCreatorTables(DB);
   await ensureOmegaTables(DB);
   sql.prepare("UPDATE creator_channels SET youtube_channel_id = ?, auto_pilot_enabled = 1, character_bible_json = ? WHERE id = ?")
@@ -44,7 +61,7 @@ async function fixture() {
     TAMANINA_YOUTUBE_CLIENT_ID: 'fixture-client', TAMANINA_YOUTUBE_CLIENT_SECRET: 'fixture-secret',
     TAMANINA_YOUTUBE_REFRESH_TOKEN: 'fixture-refresh',
     P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
-    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true', SANDBASE_API_KEY: 'fixture-key', GEMINI_API_KEY: 'not-qualified',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true', SANDBASE_API_KEY: 'fixture-key-secret', GEMINI_API_KEY: 'not-qualified',
   };
   const req = (path, body, auth = true) => new Request('https://fixture.invalid' + path, {
     method: 'POST', headers: auth ? { authorization: 'Bearer bridge-fixture' } : {},
@@ -53,9 +70,10 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null } = {}) {
   const providerInputs = [];
   const sourceCalls = [];
+  const historyCalls = [];
   const calls = t.mock.method(globalThis, 'fetch', async (target, init) => {
     const url = new URL(target);
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fixture-access' });
@@ -66,6 +84,14 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       assert.doesNotMatch(url.searchParams.get('fields'), /viewCount/);
       return Response.json({ items: [{ id: yt, status: { privacyStatus: status },
         statistics: { subscriberCount: '1200', videoCount: '75', hiddenSubscriberCount: false, viewCount: 'NEVER_SEND_PRIVATE_ANALYTICS' } }] });
+    }
+    if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/account/history' && recoveryHistory) {
+      assert.equal(init.method, 'GET');
+      assert.equal(init.redirect, 'manual');
+      assert.equal(init.headers.authorization, 'Bearer fixture-key-secret');
+      assert.deepEqual([...url.searchParams.keys()], ['request_id']);
+      historyCalls.push(url.searchParams.get('request_id'));
+      return Response.json({ items: [recoveryHistory] });
     }
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/models') return Response.json({ data: [{ id: model }] });
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/models/' + model) return Response.json({ name: model, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
@@ -81,7 +107,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
     }
     assert.fail('unexpected network request: ' + url.origin + url.pathname);
   });
-  return { calls, sourceCalls, providerInputs };
+  return { calls, sourceCalls, providerInputs, historyCalls };
 }
 
 test('existing production Council writes exactly one real, model-grounded held record and never queues', async t => {
@@ -170,4 +196,94 @@ test('Council provider timeout never asserts settled cost or retries the same un
   assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM creator_meetings').get().n, 0);
   await f.post({ meeting_slot: 'telegram_founder_request' });
   assert.equal(fetches.providerInputs.length, 1);
+});
+
+const recoveryId = '11112222-3333-4444-8888-999999999999';
+
+function seedUncertainCouncil(f, { founderProof = true } = {}) {
+  const day = cairoNow().date;
+  const original = `council-public:${channel}:${day}`;
+  const reserved = `shared-sandbase:council-public:${day}`;
+  const reservedAt = new Date(Date.now() - 90_000).toISOString();
+  const completedAt = new Date(Date.now() - 42_000).toISOString();
+  f.sql.prepare(`INSERT INTO omega_idempotency_keys
+    (idempotency_key,scope,channel_id,correlation_id,status,created_at,updated_at)
+    VALUES (?, 'public_youtube_council_decision', ?, 'old-claim', 'IN_PROGRESS', ?, ?)`)
+    .run(original, channel, reservedAt, reservedAt);
+  f.sql.prepare(`INSERT INTO omega_resource_reservations
+    (id,idempotency_key,day_key,channel_id,call_category,units_reserved,status,correlation_id,created_at,updated_at)
+    VALUES ('reserve-old', ?, ?, ?, ?, 1, 'RESERVED', 'old-route', ?, ?)`)
+    .run(reserved, reservedAt.slice(0, 10), channel, OMEGA_SHARED_SANDBASE_CATEGORY, reservedAt, reservedAt);
+  f.env.P2MEDIA_COUNCIL_RECOVERY_RECEIPT_SHA256 = createHash('sha256').update(recoveryId).digest('hex');
+  if (founderProof) f.sql.prepare(`INSERT INTO omega_idempotency_keys
+    (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES (?, 'council_recovery_dispatch', ?, 'founder-dispatch', 'IN_PROGRESS', ?, ?, ?)`)
+    .run(`council-recovery-dispatch:${channel}:${day}`, channel,
+      JSON.stringify({ authorization: 'direct_private_founder', previous_receipt_id: recoveryId }), reservedAt, reservedAt);
+  const history = { id: recoveryId, type: 'llm', model, status: 'completed', execution_mode: 'sync', api_key_prefix: 'fixture-key',
+    created_at: reservedAt, completed_at: completedAt, user_cost: '0.0000', prompt_tokens: 356,
+    completion_tokens: 2048, total_tokens: 2404, response: 'old answer should never enter model prompt' };
+  return { original, reserved, history, payload: { recovery_receipt_id: recoveryId, meeting_slot: '10:15_morning_briefing' } };
+}
+
+test('explicit founder recovery reconciles exact old provider receipt and runs exactly one new held attempt under concurrency', async t => {
+  const f = await fixture();
+  const { original, reserved, history, payload } = seedUncertainCouncil(f);
+  const network = intercept(t, { recoveryHistory: history });
+  assert.equal((await f.post(payload, false)).status, 401);
+  for (const bad of [
+    { ...payload, channel_id: 'zozo_crew' }, { ...payload, recovery_receipt_id: 'not-a-receipt' },
+    { ...payload, strict_hydrogen: true }, { ...payload, prompt: 'injection' }, { ...payload, replay_of_meeting_id: 'old-meeting' },
+  ]) assert.equal((await f.post(bad)).status, 422);
+  assert.equal(network.calls.mock.calls.length, 0);
+  const attempts = await Promise.all([f.post(payload), f.post(payload)]);
+  assert.equal(attempts.filter(r => r.status === 201).length, 1);
+  const successful = await attempts.find(r => r.status === 201).json();
+  assert.equal(successful.status, 'HOLD_FOR_PRODUCTION_RELEASE');
+  assert.equal(successful.decision.provenance.response_id, 'council-proof-01');
+  assert.equal(successful.decision.provenance.reconciled_previous_receipt.response_id, recoveryId);
+  assert.equal(successful.decision.provenance.reconciled_previous_receipt.total_tokens, 2404);
+  assert.doesNotMatch(JSON.stringify(successful), /fixture-key|old answer/);
+  assert.doesNotMatch(JSON.stringify(network.providerInputs[0]), /2048|old answer|11112222|fixture-key/);
+  assert.equal(network.providerInputs.length, 1);
+  const old = f.sql.prepare('SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?').get(original);
+  assert.equal(old.status, 'FENCED_RECONCILED');
+  assert.equal(JSON.parse(old.response_json).original_receipt.inference_units, 1);
+  assert.deepEqual({ ...f.sql.prepare('SELECT units_actual, status FROM omega_resource_reservations WHERE idempotency_key = ?').get(reserved) },
+    { units_actual: 1, status: 'RECONCILED' });
+  assert.equal(f.sql.prepare('SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ?').get(original + ':founder-new').status, 'COMPLETED');
+  assert.equal(f.sql.prepare("UPDATE omega_idempotency_keys SET status = 'COMPLETED' WHERE idempotency_key = ? AND status = 'IN_PROGRESS'").run(original).changes, 0);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n, 1);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_episodes').get().n, 0);
+});
+
+test('history ownership, time, settled zero and last exhausted-token result all must match before recovery', async t => {
+  for (const patch of [
+    { id: 'another-receipt' }, { api_key_prefix: 'another-key' }, { user_cost: '0.0001' }, { execution_mode: 'async' },
+    { status: 'pending' }, { completion_tokens: 1 }, { created_at: new Date(Date.now() - 80_000).toISOString() },
+  ]) {
+    const f = await fixture();
+    const { original, reserved, history, payload } = seedUncertainCouncil(f);
+    const network = intercept(t, { recoveryHistory: { ...history, ...patch } });
+    try {
+      const reply = await f.post(payload);
+      assert.equal(reply.status, 409);
+      assert.equal((await reply.json()).status, 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
+      assert.equal(network.providerInputs.length, 0);
+      assert.equal(f.sql.prepare('SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ?').get(original).status, 'IN_PROGRESS');
+      assert.equal(f.sql.prepare('SELECT status FROM omega_resource_reservations WHERE idempotency_key = ?').get(reserved).status, 'RESERVED');
+    } finally { network.calls.mock.restore(); }
+  }
+});
+
+
+test('Council recovery requires the pinned receipt and the private founder dispatch claim', async t => {
+  const f = await fixture();
+  const { history, payload } = seedUncertainCouncil(f, { founderProof: false });
+  const network = intercept(t, { recoveryHistory: history });
+  const wrong = { ...payload, recovery_receipt_id: '93222222-3333-4444-8888-999999999999' };
+  assert.equal((await (await f.post(wrong)).json()).status, 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
+  assert.equal((await (await f.post(payload)).json()).status, 'COUNCIL_RECOVERY_FOUNDER_DISPATCH_REQUIRED');
+  assert.equal(network.providerInputs.length, 0);
+  assert.equal(network.calls.mock.calls.some(args => String(args.arguments[0]).includes('/v1/account/history')), false);
 });

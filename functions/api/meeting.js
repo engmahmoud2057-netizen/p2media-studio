@@ -17,7 +17,7 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
 import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
-import { DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
+import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
 import { fetchPublicAudienceCountsDetailed } from '../_omega-telegram-public-report.js';
 import { containsCredentialPattern } from '../_omega-collective-brain.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
@@ -312,7 +312,7 @@ function parsePublicCouncilDecision(result) {
   return staged;
 }
 
-async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot }) {
+async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot, recoveryReceiptId }) {
   const db = env.DB;
   const blocked = (status) => ({ ok: false, status, retryable: false });
   const id = `CMTG-PUB:${channelId}:${cairo.date}`;
@@ -329,7 +329,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
-    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts });
+    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId });
     if (!result?.ok) {
       const providerReason = result?.deepseek_failure?.error_code;
       if (['SANDBASE_COUNCIL_OUTPUT_TRUNCATED', 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
@@ -351,7 +351,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       independent_private_analysis_verified: false,
       source: { platform: 'youtube', fetched_on_cairo_date: cairo.date, ...source.counts },
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
-        trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls },
+        trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
+        ...(result.reconciled_previous_receipt ? { reconciled_previous_receipt: result.reconciled_previous_receipt } : {}) },
     };
     const saved = await db.prepare(`INSERT OR IGNORE INTO creator_meetings
       (id,channel_id,meeting_date,meeting_slot,chair_agent_id,live_stats_json,outliers_json,decision_json,model_used,created_at)
@@ -369,12 +370,16 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
   } catch { return blocked('COUNCIL_PUBLIC_OUTCOME_UNVERIFIED'); }
 }
 
-export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
+export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null, recoveryReceiptId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   // The legacy implementation constructs a private prompt regardless of
   // the meeting label. A manual label must not bypass production checks.
   const requiresTrustedIngress = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+  if (recoveryReceiptId && (!requiresTrustedIngress || channelId !== PUBLIC_COUNCIL_CHANNEL
+      || !COUNCIL_RECEIPT_UUID.test(recoveryReceiptId))) {
+    return { ok: false, status: 'COUNCIL_RECOVERY_NOT_AUTHORIZED', retryable: false };
+  }
   if (!requiresTrustedIngress) await ensureCreatorTables(db);
   const channelState = await db.prepare('SELECT auto_pilot_enabled, updated_at FROM creator_channels WHERE id = ?')
     .bind(channelId).first().catch(() => null);
@@ -400,7 +405,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
         && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429'
         && env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true'
         && env.P2MEDIA_DEEPSEEK_QUALIFIED === 'true') {
-      return runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot });
+      return runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot, recoveryReceiptId });
     }
     return {
       ok: false,
@@ -989,8 +994,16 @@ export async function onRequest({ request, env }) {
     const directiveAr = String(body.directive_ar || '');
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');
     const strictHydrogen = body.strict_hydrogen === true;
+    const hasRecovery = Object.hasOwn(body || {}, 'recovery_receipt_id');
+    const recoveryReceiptId = hasRecovery && typeof body.recovery_receipt_id === 'string' ? body.recovery_receipt_id : null;
+    if (hasRecovery && (!recoveryReceiptId || !COUNCIL_RECEIPT_UUID.test(recoveryReceiptId)
+        || channelId !== PUBLIC_COUNCIL_CHANNEL || strictHydrogen || notify || directiveAr || previousDayOutcomeAr
+        || body.replay_of_meeting_id || !PUBLIC_COUNCIL_SLOTS.has(slot)
+        || Object.keys(body).some(key => !['channel_id', 'meeting_slot', 'strict_hydrogen', 'notify_telegram', 'recovery_receipt_id'].includes(key)))) {
+      return jsonResponse(422, { ok: false, status: 'COUNCIL_RECOVERY_SCOPE_REJECTED', retryable: false });
+    }
     const replayOfMeetingId = body.replay_of_meeting_id ? String(body.replay_of_meeting_id).trim().slice(0, 64) : null;
-    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen, replayOfMeetingId });
+    const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen, replayOfMeetingId, recoveryReceiptId });
     if (
       res?.status === 'HYDROGEN_BUSY_RETRY' ||
       res?.status === 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT' ||
@@ -998,7 +1011,7 @@ export async function onRequest({ request, env }) {
     ) {
       return jsonResponse(503, res);
     }
-    if (res?.skipped === true || res?.status === 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED') return jsonResponse(409, res);
+    if (res?.skipped === true || res?.status === 'COUNCIL_PROVIDER_GOVERNANCE_UNVERIFIED' || res?.status?.startsWith('COUNCIL_RECOVERY_')) return jsonResponse(409, res);
     if (res?.ok === false) return jsonResponse(503, res);
     return jsonResponse(201, res);
   }

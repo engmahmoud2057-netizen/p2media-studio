@@ -44,6 +44,28 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 post.assert_called_once()
                 notify.assert_not_called()
 
+    def test_one_time_recovery_passes_exact_workflow_input_and_never_retries(self):
+        receipt = "11112222-3333-4444-8888-999999999999"
+        env = {
+            "CREATOR_OS_BASE_URL": "https://fixture.invalid", "STUDIO_BRIDGE_KEY": "offline",
+            "CHANNEL_ID": "tamanina_space", "SLOT": "10:15_morning_briefing",
+            "COUNCIL_STRICT_HYDROGEN": "false", "COUNCIL_RECOVERY_RECEIPT_ID": receipt,
+        }
+        for response in [(599, {}), (409, {"status": "COUNCIL_RECOVERY_ALREADY_CLAIMED"})]:
+            with patch.dict(client.os.environ, env, clear=True), \
+                    patch.object(client, "_post_json", return_value=response) as post, \
+                    patch.object(client, "_send_telegram") as notify:
+                self.assertEqual(client.main(), 1)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[1]["recovery_receipt_id"], receipt)
+                self.assertFalse(post.call_args.args[1]["strict_hydrogen"])
+                self.assertFalse(post.call_args.args[1]["notify_telegram"])
+                notify.assert_not_called()
+        with patch.dict(client.os.environ, {**env, "COUNCIL_STRICT_HYDROGEN": "true"}, clear=True), \
+                patch.object(client, "_post_json") as post:
+            self.assertEqual(client.main(), 1)
+            post.assert_not_called()
+
     def test_skip_is_not_counted_as_a_saved_meeting(self):
         with patch.object(client, "_post_json", return_value=(200, {"skipped": True})) as post:
             status, _, _ = client.call_patient_hydrogen(

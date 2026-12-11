@@ -17,6 +17,7 @@ from email.utils import parsedate_to_datetime
 import json
 import os
 import sys
+import re
 import time
 import urllib.error
 import urllib.request
@@ -193,6 +194,13 @@ def main() -> int:
     # verified Council is success for this stage, never authorization to queue.
     strict_council = os.environ.get("COUNCIL_STRICT_HYDROGEN", "true").strip().lower() in ("1", "true", "yes")
     council_payload = {"channel_id": channel_id, "meeting_slot": slot, "notify_telegram": strict_council}
+    recovery_receipt_id = os.environ.get("COUNCIL_RECOVERY_RECEIPT_ID", "").strip()
+    if recovery_receipt_id:
+        if (strict_council or cont_round != 0 or channel_id != "tamanina_space"
+                or not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", recovery_receipt_id)):
+            print("[COUNCIL RECOVERY REJECTED] Invalid receipt, scope, or workflow mode; no request sent.")
+            return 1
+        council_payload["recovery_receipt_id"] = recovery_receipt_id
     if strict_council:
         m_status, m_data, _ = call_patient_hydrogen(
             f"{base}/api/meeting", council_payload, bridge, label="Morning Council", deadline_ts=deadline,

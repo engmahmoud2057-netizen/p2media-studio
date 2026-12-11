@@ -18,6 +18,10 @@ on:
         required: false
         type: boolean
         default: false
+      recovery_receipt_id:
+        description: 'Exact prior SandBase request UUID for the founder-authorized, one-time reconciliation and new Council'
+        required: false
+        type: string
       continuation_round:
         description: 'رقم جولة متابعة Hydrogen التلقائية (0 للبداية)'
         required: false
@@ -48,6 +52,7 @@ jobs:
           SLOT: ${{ github.event.inputs.slot || '09:00_morning_briefing' }}
           CONTINUATION_ROUND: ${{ github.event.inputs.continuation_round || '0' }}
           COUNCIL_STRICT_HYDROGEN: ${{ inputs.strict_hydrogen && 'true' || 'false' }}
+          COUNCIL_RECOVERY_RECEIPT_ID: ${{ inputs.recovery_receipt_id }}
           HYDROGEN_MAX_WAIT_MINUTES: '4'
           FALLBACK_RETRY_WINDOW_MINUTES: '15'
           HYDROGEN_RETRY_INTERVAL_SEC: '60'

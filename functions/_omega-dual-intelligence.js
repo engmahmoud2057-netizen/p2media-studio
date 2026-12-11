@@ -803,9 +803,141 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
   return claimed?.success === true && Number(claimed.meta?.changes) === 1 ? resId : null;
 }
 
+const COUNCIL_RECOVERY_SCOPE = 'public_youtube_council_decision';
+// Only the observed 11 December incident is enabled by default. Store a
+// digest, not the account's raw receipt identifier, in public source.
+const OBSERVED_COUNCIL_INCIDENT = Object.freeze({
+  day: '2026-12-11', receiptSha256: 'c3329a25d856083667f7b426bd8ac0d28418010da73fa2c536542dab34241c07',
+  promptTokens: 356,
+});
+export const COUNCIL_RECEIPT_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+export async function isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId) {
+  if (!COUNCIL_RECEIPT_UUID.test(receiptId || '')) return false;
+  const override = String(env.P2MEDIA_COUNCIL_RECOVERY_RECEIPT_SHA256 || '').trim();
+  const allowedHash = /^[a-f0-9]{64}$/.test(override) ? override
+    : councilDate === OBSERVED_COUNCIL_INCIDENT.day ? OBSERVED_COUNCIL_INCIDENT.receiptSha256 : null;
+  if (!allowedHash) return false;
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(receiptId.toLowerCase())))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return allowedHash === digest;
+}
+
+async function readCouncilRecoveryReceipt(env, receiptId, reservedAt, expectedPromptTokens) {
+  const key = String(env?.SANDBASE_API_KEY || '').trim();
+  if (!key || !COUNCIL_RECEIPT_UUID.test(receiptId)) return null;
+  try {
+    const url = new URL(SANDBASE_ACCOUNT_HISTORY_URL);
+    url.searchParams.set('request_id', receiptId);
+    const response = await fetch(url.toString(), {
+      method: 'GET', headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+      redirect: 'manual', signal: AbortSignal.timeout(7000),
+    });
+    if (!response.ok || response.redirected) return null;
+    const { items } = await response.json();
+    const row = Array.isArray(items) && items.length === 1 ? items[0] : null;
+    const stamp = row?.created_at;
+    const prefix = row?.api_key_prefix;
+    if (row?.id !== receiptId || row?.type !== 'llm' || row?.model !== DEEPSEEK_SANDBASE_FREE_MODEL_ID
+        || row?.status !== 'completed' || row?.execution_mode !== 'sync' || parseExactZeroCost(row?.user_cost) !== 'ZERO'
+        || typeof prefix !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(prefix)
+        || prefix.length >= key.length || !key.startsWith(prefix)
+        || typeof stamp !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)) return null;
+    const created = Date.parse(stamp);
+    const completed = Date.parse(row.completed_at);
+    // The old capped call consumed all 2048 output tokens. Persist measured
+    // history usage, not guessed text, rationale, or reasoning-token counts.
+    if (!Number.isFinite(completed) || completed <= created || completed > Date.now() || completed - created > 180000
+        || row.prompt_tokens !== expectedPromptTokens || row.completion_tokens !== 2048
+        || row.total_tokens !== row.prompt_tokens + row.completion_tokens) return null;
+    // UTC seconds on the provider receipt can be rounded; never match broad account history.
+    if (!Number.isFinite(created) || !Number.isFinite(Date.parse(reservedAt)) || Math.abs(created - Date.parse(reservedAt)) > 2000) return null;
+    return { response_id: receiptId, model: row.model, completed: true, cost_usd: 0,
+      matched_credential: true, created_at: new Date(created).toISOString(), completed_at: new Date(completed).toISOString(),
+      prompt_tokens: row.prompt_tokens, completion_tokens: row.completion_tokens, total_tokens: row.total_tokens, inference_units: 1 };
+  } catch { return null; }
+}
+
+async function authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId }) {
+  const channelId = 'tamanina_space';
+  const original = `council-public:${channelId}:${councilDate}`;
+  const nextKey = `${original}:founder-new`;
+  const originalReservation = `shared-sandbase:council-public:${councilDate}`;
+  const blocked = status => ({ ok: false, status, llm_calls: 0 });
+  if (env.P2MEDIA_RUNTIME_ENV !== 'production' || !sharedSandBaseOpsEnabled(env)
+      || !COUNCIL_RECEIPT_UUID.test(receiptId) || cairoDateMismatch(councilDate)
+      || typeof db.batch !== 'function') return blocked('COUNCIL_RECOVERY_NOT_AUTHORIZED');
+  try {
+    if (!await isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId)) {
+      return blocked('COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
+    }
+    const dispatchKey = `council-recovery-dispatch:${channelId}:${councilDate}`;
+    const dispatch = await db.prepare(`SELECT response_json FROM omega_idempotency_keys
+      WHERE idempotency_key = ? AND scope = 'council_recovery_dispatch' AND channel_id = ?
+        AND (status IN ('IN_PROGRESS', 'COMPLETED') OR (status = 'FAILED'
+          AND json_extract(response_json, '$.status') = 'COUNCIL_RECOVERY_DISPATCH_OUTCOME_UNVERIFIED'))`)
+      .bind(dispatchKey, channelId).first();
+    const authorization = JSON.parse(dispatch?.response_json || 'null');
+    if (authorization?.authorization !== 'direct_private_founder' || authorization.previous_receipt_id !== receiptId) {
+      return blocked('COUNCIL_RECOVERY_FOUNDER_DISPATCH_REQUIRED');
+    }
+    const [old, res, next] = await Promise.all([
+      db.prepare('SELECT status, correlation_id FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = ? AND channel_id = ?')
+        .bind(original, COUNCIL_RECOVERY_SCOPE, channelId).first(),
+      db.prepare(`SELECT id, created_at FROM omega_resource_reservations WHERE idempotency_key = ? AND channel_id = ?
+        AND call_category = ? AND status = 'RESERVED' AND units_reserved = 1 AND units_actual IS NULL
+        AND estimated_cost_usd = 0`).bind(originalReservation, channelId, OMEGA_SHARED_SANDBASE_CATEGORY).first(),
+      db.prepare('SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ?').bind(nextKey).first(),
+    ]);
+    if (next) return blocked('COUNCIL_RECOVERY_ALREADY_CLAIMED');
+    if (old?.status !== 'IN_PROGRESS' || !old?.correlation_id || !res?.id) return blocked('COUNCIL_RECOVERY_ORIGINAL_NOT_UNCERTAIN');
+    const receipt = await readCouncilRecoveryReceipt(env, receiptId, res.created_at, OBSERVED_COUNCIL_INCIDENT.promptTokens);
+    if (!receipt || cairoDateMismatch(councilDate)) return blocked('COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED');
+    const now = new Date().toISOString();
+    const corr = createCorrelationId('OMG-CNL');
+    const evidence = JSON.stringify({ original_receipt: receipt, new_attempt_correlation: corr });
+    const cairo = cairoNow();
+    // D1 batch is atomic. Every later statement is fenced by the first
+    // statement's unique evidence token; simultaneous callers cannot start twice.
+    const statements = [
+      db.prepare(`UPDATE omega_idempotency_keys SET status = 'FENCED_RECONCILED', response_json = ?, updated_at = ?
+        WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND scope = ? AND channel_id = ? AND correlation_id = ?
+         AND date('now', ?) = ? AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = ? AND meeting_date = ?)
+         AND EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
+         AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
+         AND EXISTS (SELECT 1 FROM omega_resource_reservations WHERE id = ? AND idempotency_key = ? AND channel_id = ?
+           AND call_category = ? AND created_at = ? AND status = 'RESERVED' AND units_reserved = 1 AND units_actual IS NULL AND estimated_cost_usd = 0)
+         AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ?
+           AND scope = 'council_recovery_dispatch' AND channel_id = ?
+           AND json_extract(response_json, '$.authorization') = 'direct_private_founder'
+           AND json_extract(response_json, '$.previous_receipt_id') = ?)
+         AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ?)`)
+        .bind(evidence, now, original, COUNCIL_RECOVERY_SCOPE, channelId, old.correlation_id, cairo.offset, councilDate,
+          channelId, councilDate, channelId, res.id, originalReservation, channelId, OMEGA_SHARED_SANDBASE_CATEGORY, res.created_at, dispatchKey, channelId, receiptId, nextKey),
+      db.prepare(`UPDATE omega_resource_reservations SET status = 'RECONCILED', units_actual = 1, updated_at = ?
+        WHERE id = ? AND status = 'RESERVED' AND EXISTS (SELECT 1 FROM omega_idempotency_keys
+          WHERE idempotency_key = ? AND status = 'FENCED_RECONCILED' AND response_json = ?)`)
+        .bind(now, res.id, original, evidence),
+      db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+        SELECT ?, ?, ?, ?, 'IN_PROGRESS', NULL, ?, ?
+        WHERE EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ? AND status = 'FENCED_RECONCILED' AND response_json = ?)
+          AND EXISTS (SELECT 1 FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = 1)`)
+        .bind(nextKey, COUNCIL_RECOVERY_SCOPE, channelId, corr, now, now, original, evidence, res.id),
+    ];
+    const saved = await db.batch(statements);
+    if (!Array.isArray(saved) || saved.length !== 3 || !saved.every(row => row?.success === true && row?.meta?.changes === 1)) {
+      return blocked('COUNCIL_RECOVERY_RECONCILIATION_REQUIRED');
+    }
+    return { ok: true, auditKey: nextKey, correlationId: corr, originalReceipt: receipt };
+  } catch { return blocked('COUNCIL_RECOVERY_RECONCILIATION_REQUIRED'); }
+}
+
+const cairoDateMismatch = date => cairoNow().date !== date;
+
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null,
+  task, councilDate = null, recoveryReceiptId = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -821,9 +953,13 @@ async function executePublicNumericTask(db, env = {}, {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
   const capability = isCouncil ? 'public_youtube_council_decision' : 'public_youtube_audience_summary';
-  const auditKey = isCouncil ? `council-public:${channelId}:${councilDate}` : `public-audience:${idempotencyKey}`;
-  const claim = await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability,
-    channelId, correlationId }).catch(() => null);
+  const recovery = isCouncil && recoveryReceiptId
+    ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
+    : null;
+  if (recovery && !recovery.ok) return recovery;
+  const auditKey = recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `public-audience:${idempotencyKey}`);
+  const claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
+    : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   if (claim?.claimed !== true) {
     return { ok: false, status: claim?.duplicate ? 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED' : 'PUBLIC_OPERATIONS_CLAIM_UNVERIFIED',
       llm_calls: 0 };
@@ -853,7 +989,8 @@ async function executePublicNumericTask(db, env = {}, {
     'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
-    prompt, channelId, idempotencyKey, correlationId, employeeId: isCouncil ? 'AGT-01' : 'AGT-03', capability,
+    prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:founder-new` : idempotencyKey,
+    correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : 'AGT-03', capability,
     maxTokens: isCouncil ? 768 : 256, jsonMode: isCouncil, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
@@ -865,7 +1002,7 @@ async function executePublicNumericTask(db, env = {}, {
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null }),
       cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
-  return done?.success === true && Number(done.meta?.changes) === 1 ? result
+  return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
     : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };
 }
 
@@ -874,10 +1011,10 @@ export function executePublicAudienceSummary(db, env = {}, options = {}) {
   return executePublicNumericTask(db, env, { ...options, task: 'audience', councilDate: null });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId } = {}) {
   return executePublicNumericTask(db, env, {
     task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
-    publicSubscribers, publicVideoCount,
+    publicSubscribers, publicVideoCount, recoveryReceiptId,
   });
 }
 

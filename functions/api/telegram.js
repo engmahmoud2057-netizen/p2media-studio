@@ -47,7 +47,7 @@ import {
 } from '../_omega-telegram-executive.js';
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeDualReasoning, executePublicAudienceSummary, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, isAuthorizedCouncilRecoveryReceipt, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -1084,6 +1084,53 @@ async function buildOperationalPublicAudienceReport(env, updateId) {
   return formatPublicAudienceReport(result, counts);
 }
 
+// Hand the new Council attempt to the existing cloud workflow. The caller
+// may only supply an exact opaque prior receipt; the workflow verifies it
+// before any model call. No synchronous fallback on an uncertain dispatch.
+async function dispatchPrivateCouncilRecovery(env, receiptId) {
+  const token = String(env.GITHUB_DISPATCH_TOKEN || '').trim();
+  const configuredRef = String(env.GITHUB_WORKFLOW_REF || 'main').trim();
+  if (!token || configuredRef !== 'main') return 'COUNCIL_RECOVERY_CLOUD_DISPATCH_UNAVAILABLE';
+  const db = env.DB;
+  const day = cairoNow().date;
+  if (!await isAuthorizedCouncilRecoveryReceipt(env, day, receiptId)) return 'COUNCIL_RECOVERY_EXACT_RECEIPT_UNVERIFIED';
+  const stamp = new Date().toISOString();
+  const dispatchKey = `council-recovery-dispatch:tamanina_space:${day}`;
+  const correlation = createCorrelationId('OMG-COUNCIL-DISPATCH');
+  const result = await db.prepare(`
+    INSERT OR IGNORE INTO omega_idempotency_keys
+      (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    SELECT ?, 'council_recovery_dispatch', 'tamanina_space', ?, 'IN_PROGRESS', ?, ?, ?
+     WHERE EXISTS (SELECT 1 FROM creator_channels WHERE id = 'tamanina_space' AND auto_pilot_enabled = 1)
+       AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0)
+       AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key = ?
+          AND scope = 'public_youtube_council_decision' AND channel_id = 'tamanina_space' AND status = 'IN_PROGRESS')
+       AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = 'tamanina_space' AND meeting_date = ?)
+  `).bind(dispatchKey, correlation, JSON.stringify({ authorization: 'direct_private_founder', previous_receipt_id: receiptId }),
+    stamp, stamp, `council-public:tamanina_space:${day}`, day).run().catch(() => null);
+  if (result?.success !== true || !Number.isSafeInteger(result?.meta?.changes)) return 'COUNCIL_RECOVERY_DISPATCH_UNVERIFIED';
+  if (result.meta.changes !== 1) return 'COUNCIL_RECOVERY_DISPATCH_NOT_ACQUIRED';
+
+  let status = 'COUNCIL_RECOVERY_DISPATCH_OUTCOME_UNVERIFIED';
+  try {
+    const response = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches', {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        'user-agent': 'P2Media-Founder-Council-Recovery', 'content-type': 'application/json' },
+      body: JSON.stringify({ ref: 'main', inputs: { channel_id: 'tamanina_space', slot: '10:15_morning_briefing', recovery_receipt_id: receiptId } }),
+    });
+    if (response.status === 204 || response.status === 200) status = 'COUNCIL_RECOVERY_CLOUD_DISPATCH_ACCEPTED';
+    else if ([400, 401, 403, 404, 422].includes(response.status)) status = 'COUNCIL_RECOVERY_CLOUD_DISPATCH_REJECTED';
+  } catch { /* The dispatch may have reached GitHub. Never retry here. */ }
+
+  const recorded = await db.prepare(`
+    UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
+     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?
+  `).bind(status === 'COUNCIL_RECOVERY_CLOUD_DISPATCH_ACCEPTED' ? 'COMPLETED' : 'FAILED',
+    JSON.stringify({ authorization: 'direct_private_founder', status, previous_receipt_id: receiptId }), new Date().toISOString(), dispatchKey, correlation).run().catch(() => null);
+  return recorded?.success === true && recorded?.meta?.changes === 1 ? status : 'COUNCIL_RECOVERY_DISPATCH_OUTCOME_UNVERIFIED';
+}
+
 // Only a newly persisted operational Council may authorize downstream work.
 function hasOperationalCouncilResult(meeting, channelId) {
   return meeting?.ok !== false && meeting?.skipped !== true
@@ -1119,7 +1166,8 @@ export async function onRequestPost({ request, env }) {
     const deepseekProbe = DEEPSEEK_PROBE_COMMAND.test(text);
     const publicAudienceReport = /^\/report(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
-    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
+    if (deepseekProbe || quotaDiagnostic || publicAudienceReport || councilRecovery || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1135,8 +1183,11 @@ export async function onRequestPost({ request, env }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if (publicAudienceReport && (messageAge > 300 || messageAge < -60)) {
+      if ((publicAudienceReport || councilRecovery) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
+      }
+      if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
+        return jsonResponse(400, { ok: false, code: 'COUNCIL_RECOVERY_RECEIPT_REQUIRED' });
       }
       const auth = await verifyTelegramFounderAndUpdate(env.DB, env, {
         chatId, updateId: body.update_id, messageTs: body.message.date,
@@ -1144,6 +1195,14 @@ export async function onRequestPost({ request, env }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      if (councilRecovery) {
+        const code = await dispatchPrivateCouncilRecovery(env, councilRecovery[1].toLowerCase());
+        const accepted = code === 'COUNCIL_RECOVERY_CLOUD_DISPATCH_ACCEPTED';
+        const delivery = await sendPrivateFounderAcceptanceReport(env, accepted
+          ? 'تشغيل المجلس الجديد اتبعت للمسار السحابي. المحضر مش معتمد لحد ما يوصل ردّ موثّق، ومفيش حلقات اتجدولت.'
+          : `تشغيل المجلس الجديد لم يتأكد (${code}). لم نكرر الإرسال.`);
+        return jsonResponse(200, { ok: accepted, status: code, telegram_delivery: delivery });
+      }
       const report = await (deepseekProbe
         ? runSandbaseSyntheticProbe(env.DB, env).then(formatSandbaseSyntheticProbe)
         : quotaDiagnostic
