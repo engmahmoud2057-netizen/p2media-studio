@@ -25,6 +25,7 @@ import {
   loadLatestSalmaFeedbackForAgents,
 } from './_audience-intelligence.js';
 import { probeLiveCapabilities } from './api/resources.js';
+import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
 
 export const ALLOWED_AUTONOMOUS_IMPROVEMENT_SCOPES = Object.freeze([
   'creative_method',
@@ -268,9 +269,9 @@ export async function runProactiveProblemDetection(env, { channelId = 'zozo_crew
       owner_agent_id: 'AGT-04',
       severity: 'medium',
       problem_ar: `رصد ${quotaWaiting.length} حلقة اليوم توقفت بحالة quota_wait_retry (${quotaWaiting.map((e) => e.id).join('، ')}) بسبب ضغط كوتا نماذج التوليد.`,
-      root_cause_ar: 'ضغط مؤقت (503/429) على واجهة التوليد المجانية وقت المحاولة — النظام منع نشر أي سكريبت Fallback تلقائياً.',
-      remediation_action_ar: 'تم تفعيل التوجيه الذكي fail-fast (Hydrogen → gemini-3-flash-preview → 3.6-flash → Groq llama-3.3-70b) ومنع نشر أي سكريبت احتياطي.',
-      status: 'MITIGATED_PROTECTED',
+      root_cause_ar: 'حالة الانتظار وحدها لا تحدد المزوّد أو رمز الخطأ؛ يلزم ربطها بإيصال المحاولة.',
+      remediation_action_ar: 'راجع إيصال المحاولة والحصة قبل الاستئناف؛ المراقب لم يشغّل بديلًا.',
+      status: 'OBSERVED_QUOTA_WAIT',
     });
   }
 
@@ -284,7 +285,7 @@ export async function runProactiveProblemDetection(env, { channelId = 'zozo_crew
       severity: 'high',
       problem_ar: `الحلقة ${b.id} («${String(b.title_ar || '').slice(0, 45)}») مرفوضة في بوابة جودة ليلى (score=${qa.score ?? '?'}/100).`,
       root_cause_ar: Array.isArray(qa.issues) && qa.issues.length ? qa.issues.slice(0, 2).join(' | ') : 'فشل في أحد معايير الجودة الحتمية.',
-      remediation_action_ar: `تم حظر النشر (Fail-Closed) وإرسال ملاحظات الإصلاح لمالك (AGT-15) ويارا (AGT-05) لإعادة الإخراج (محاولات إصلاح: ${b.remediation_count || 0}).`,
+      remediation_action_ar: `سجل الحلقة يحمل حالة حظر النشر؛ إرسال ملاحظات الإصلاح غير مثبت هنا (محاولات إصلاح: ${b.remediation_count || 0}).`,
       status: 'BLOCKED_AWAITING_RERENDER',
     });
   }
@@ -314,9 +315,9 @@ export async function runProactiveProblemDetection(env, { channelId = 'zozo_crew
       owner_agent_id: 'AGT-01',
       severity: 'low',
       problem_ar: `ملاحظات موارد مجانية مرصودة: ${bottlenecks.slice(0, 2).join(' | ')}`,
-      root_cause_ar: 'قيود الباقات المجانية ($0.00).',
-      remediation_action_ar: 'الالتزام الصارم بسياسة 2 Shorts × 5 مشاهد يومياً وتفعيل الحماية المالية Fail-Closed.',
-      status: 'MANAGED_WITHIN_ZERO_BUDGET',
+      root_cause_ar: 'راجع حالة الخدمة في نتيجة الفحص؛ السجل لا يثبت استنفاد الحصة أو تكلفة الحساب.',
+      remediation_action_ar: 'تحقق من إعدادات الخدمة والحصة قبل الاستئناف.',
+      status: 'RESOURCE_SIGNALS_OBSERVED',
     });
   }
 
@@ -359,6 +360,7 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
   await ensureAutonomousCompanyTables(db);
   const cairo = cairoNow();
   const todayPrefix = `${cairo.date}%`;
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
 
   const [
     chRow,
@@ -380,7 +382,7 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
     db.prepare(`SELECT * FROM company_decision_ledger WHERE channel_id = ? AND decision_date = ? ORDER BY created_at DESC LIMIT 20`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT * FROM company_initiatives WHERE channel_id = ? AND proposal_date = ? ORDER BY created_at DESC LIMIT 10`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
     loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []),
-    getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 })),
+    getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => null),
     computeOptimalPublishSchedule(db, { channelId }).catch(() => unavailablePublishSchedule('observation_read_unavailable')),
     db.prepare(`SELECT video_thumbnail_impressions, video_thumbnail_impressions_ctr FROM yt_reach_daily_metrics WHERE channel_id = ? AND report_type_id = 'channel_reach_basic_a1'`).bind(channelId).all().catch(() => ({ results: [] })),
     loadIndividualEmployeeMemories(db, { channelId, limit: 10 }).catch(() => []),
@@ -401,7 +403,7 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
 
   // The legacy route includes private history and has no qualified resource
   // reservation. Preserve the normal evidence report without calling it in production.
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production'
+  if (!production
       && (env?.GEMINI_API_KEY || env?.GROQ_API_KEY)) {
     const factsJson = JSON.stringify({
       date_cairo: cairo.date,
@@ -503,27 +505,30 @@ ${factsJson}
 
   const decisionsBlock = finalDecs.length
     ? finalDecs.slice(0, 4).map((d) => `• [${d.employee_id}] ${String(d.decision_summary_ar).slice(0, 95)}\n  السبب: ${String(d.rationale_ar).slice(0, 95)}`).join('\n')
-    : (latestMtg ? `• [AGT-01..AGT-15] اجتماع ${latestMtg.id}: ${String(latestDec?.meeting_summary_ar || '').slice(0, 140)}` : '• لا توجد قرارات مسجلة اليوم.');
+    : (latestMtg ? `• محضر اجتماع ${latestMtg.id}: ${String(latestDec?.meeting_summary_ar || '').slice(0, 140)}` : '• لا توجد قرارات مسجلة اليوم.');
 
   const initiativesBlock = finalInits.length
     ? finalInits.slice(0, 3).map((i) => `• [${i.proposed_by_agent_id} | ${i.scope_category}]: ${i.title_ar} — ${String(i.rationale_ar).slice(0, 90)}`).join('\n')
     : '• لا توجد مبادرات مستقلة جديدة مسجلة اليوم.';
 
   const incidentsBlock = watchdog.incidents.length
-    ? watchdog.incidents.slice(0, 4).map((inc) => `• [${inc.detected_by_agent_id} → مسؤول: ${inc.owner_agent_id} | ${inc.status}]: ${String(inc.problem_ar).slice(0, 100)}\n  الإجراء: ${String(inc.remediation_action_ar).slice(0, 100)}`).join('\n')
-    : '• صفر أعطال أو حلقات مرفوضة مرصودة اليوم.';
+    ? watchdog.incidents.slice(0, 4).map((inc) => `• [فحص آلي → مسؤول: ${inc.owner_agent_id} | ${inc.status}]: ${String(inc.problem_ar).slice(0, 100)}\n  الإجراء: ${String(inc.remediation_action_ar).slice(0, 100)}`).join('\n')
+    : '• لم يتضمن نتيجة الفحص حوادث؛ لا يثبت ذلك سلامة كل المسارات.';
 
-  const lessonsBlock = finalEmpMems.length
-    ? finalEmpMems.slice(0, 4).map((m) => `• [${m.employee_id} | طُبّق ${m.times_applied}×]: ${String(m.lesson_ar).slice(0, 105)} (المصدر: ${m.evidence_source})`).join('\n')
-    : '• لم تتشكل دروس فردية جديدة ناضجة بعد (بانتظار نوافذ 24h/72h/7d).';
+  const lessonsBlock = production
+    ? '• سجلات الذاكرة وحدها لا تثبت التعلّم أو تحسّن الأداء؛ التقرير ده لا يجري تقييمًا مستقلًا.'
+    : finalEmpMems.length
+      ? finalEmpMems.slice(0, 4).map((m) => `• [${m.employee_id} | ذاكرة مسجلة]: ${String(m.lesson_ar).slice(0, 105)} (المصدر: ${m.evidence_source})`).join('\n')
+      : '• لا توجد سجلات ذاكرة في العينة.';
+
 
   const ctrLine = ctrSummary.impression_weighted_ctr_pct !== null
     ? `${ctrSummary.impression_weighted_ctr_pct}% (${ctrSummary.total_impressions} انطباع رسمي)`
-    : 'PENDING_DATA (مهام Reporting API نشطة — لم يُحتسب 0%)';
+    : 'لا توجد بيانات كافية لقياس CTR';
 
   const founderReportText = [
-    `🌙 التقرير الإداري اليومي للمؤسس (11:00 مساءً القاهرة) — شركة P2Media`,
-    `القناة: ${chRow?.name || 'عائلة زوزو'} (${chRow?.handle || '@ZozoAndCrew'}) | التاريخ: ${cairo.date} | التكلفة الفعلية: $0.00`,
+    `🌙 التقرير الإداري اليومي للمؤسس — شركة P2Media`,
+    `القناة: ${chRow?.name || channelId}${chRow?.handle ? ` (${chRow.handle})` : ''} | التاريخ: ${cairo.date} | التكلفة الإجمالية غير مقاسة هنا`,
     ``,
     `1️⃣ إنجازات الشركة اليوم (حقائق D1 فقط):`,
     achievementsBlock,
@@ -535,35 +540,66 @@ ${factsJson}
     `3️⃣ المبادرات المستقلة المقترحة من الموظفين (ضمن الصلاحيات المعتمدة):`,
     initiativesBlock,
     ``,
-    `4️⃣ المشكلات المرصودة استباقياً + المساءلة والإجراءات المتخذة:`,
+    `4️⃣ المشكلات رصدها الفحص الآلي والمسؤول عن المتابعة:`,
     incidentsBlock,
     ``,
-    `5️⃣ ماذا تعلم كل موظف وكيف أثّر على قراراته:`,
+    `5️⃣ أدلة التعلّم:`,
     lessonsBlock,
     ``,
-    `6️⃣ الموارد المتبقية والالتزام بميزانية $0.00:`,
-    `• FLUX: ${watchdog.sys_diagnostics?.probes?.cloudflare_flux_images?.status || 'READY'} | Gemini TTS: ${watchdog.sys_diagnostics?.probes?.gemini_tts_voices?.status || 'READY'} | ZeroGPU: 300s/يوم (2 Shorts × 5 مشاهد ≈ 206s) | Modal مدفوع: مقفل (Fail-Closed $0).`,
+    `6️⃣ حالة الموارد المرصودة:`,
+    '• الفحص لا يقيس الحصة المتبقية أو التكلفة الفعلية للحساب.',
     ``,
     `7️⃣ خطة الغد ولماذا:`,
-    `• محفظة المحتوى التكيفية: ${portfolio.proven_pct}% قوالب ناجحة | ${portfolio.variation_pct}% تنويعات | ${portfolio.experimental_pct}% تجارب`,
+    `• محفظة المحتوى التكيفية: ${portfolio && [portfolio.proven_pct, portfolio.variation_pct, portfolio.experimental_pct].every(Number.isFinite) ? `${portfolio.proven_pct}% أساليب مثبتة | ${portfolio.variation_pct}% تنويعات | ${portfolio.experimental_pct}% تجارب` : 'لا توجد قراءة موثقة'}`,
     `• تحليل أوقات النشر (لا يغيّر الجدول): ${publishOpt.recommended_primary_cairo && publishOpt.recommended_secondary_cairo ? `${publishOpt.recommended_primary_cairo} و${publishOpt.recommended_secondary_cairo} القاهرة` : 'لا توجد توصية مقاسة'} (وضع ${publishOpt.mode})`,
-    `• الموعد القادم: 09:00 ص اجتماع المجلس → 04:00 م و07:00 م الرندر → 11:00 م التقرير الإداري.`,
   ].join('\n');
 
-  let telegramDelivery = { sent: false };
+  let telegramDelivery = { sent: false, status: 'NOT_REQUESTED' };
   if (sendTelegram) {
-    const botToken = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
-    const chatId = env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID;
-    if (botToken && chatId) {
-      const tgResp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({ chat_id: chatId, text: founderReportText.slice(0, 3950) }),
-      }).catch(() => null);
-      telegramDelivery = { sent: Boolean(tgResp?.ok), http_status: tgResp?.status || 0 };
-      await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(uid('MSG'), channelId, 'agent_gm', founderReportText.slice(0, 3950), `eod_founder_report:${cairo.date}`, cairo.iso).run().catch(() => {});
+    const reportText = founderReportText.length <= 3800 ? founderReportText
+      : founderReportText.slice(0, 3760).replace(/[\uD800-\uDBFF]$/, '') + '\n[اختُصر التقرير لحد الرسالة]';
+    const action = `eod_founder_report:${cairo.date}`;
+    const claimId = `EOD:${channelId}:${cairo.date}`;
+    let claim;
+    try {
+      const existing = await db.prepare(
+        'SELECT id FROM creator_telegram_chat WHERE channel_id = ? AND action_taken = ? LIMIT 1'
+      ).bind(channelId, action).first();
+      if (existing) {
+        return { ok: false, code: 'EOD_LEGACY_DELIVERY_UNVERIFIED', telegram_delivery: { sent: false, retry_safe: false } };
+      }
+      claim = await db.prepare(
+        `INSERT OR IGNORE INTO omega_idempotency_keys
+         (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+         SELECT ?, 'evening_founder_report', ?, ?, 'IN_PROGRESS', '{}', ?, ? FROM creator_channels c
+         JOIN omega_control_state o ON o.id='global' AND o.kill_switch_active=0
+         WHERE c.id=? AND c.auto_pilot_enabled=1`
+      ).bind(claimId, channelId, claimId, cairo.iso, cairo.iso, channelId).run();
+    } catch {
+      return { ok: false, code: 'EOD_DELIVERY_CLAIM_UNVERIFIED' };
+    }
+    if (claim?.success !== true || claim.meta?.changes !== 1) {
+      const prior = await db.prepare(
+        "SELECT status,response_json FROM omega_idempotency_keys WHERE idempotency_key=? AND scope='evening_founder_report' AND channel_id=?"
+      ).bind(claimId, channelId).first().catch(() => null);
+      let receipt;
+      try { receipt = JSON.parse(prior?.response_json || '{}'); } catch {}
+      if (prior?.status === 'DELIVERED' && Number.isSafeInteger(receipt?.message_id) && receipt.message_id > 0) {
+        return { ok: true, code: 'EOD_ALREADY_DELIVERED', telegram_delivery: { ...receipt, sent: true } };
+      }
+      return { ok: false, code: 'EOD_DELIVERY_NOT_ADMITTED_OR_ALREADY_CLAIMED', telegram_delivery: { sent: false, retry_safe: false } };
+    }
+    const delivery = await sendPrivateFounderAcceptanceReport(env, reportText);
+    telegramDelivery = { ...delivery, sent: delivery.ok === true };
+    const persisted = await db.prepare(
+      "UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=? WHERE idempotency_key=? AND status='IN_PROGRESS'"
+    ).bind(delivery.ok ? 'DELIVERED' : 'DELIVERY_UNVERIFIED', JSON.stringify(delivery), new Date().toISOString(), claimId)
+      .run().catch(() => null);
+    if (persisted?.success !== true || persisted.meta?.changes !== 1) {
+      return { ok: false, code: 'EOD_DELIVERY_LEDGER_UNVERIFIED', telegram_delivery: { ...telegramDelivery, retry_safe: false } };
+    }
+    if (!delivery.ok) {
+      return { ok: false, code: 'EOD_TELEGRAM_UNVERIFIED', telegram_delivery: telegramDelivery };
     }
   }
 

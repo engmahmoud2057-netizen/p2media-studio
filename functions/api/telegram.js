@@ -1496,7 +1496,10 @@ export async function onRequestPost({ request, env }) {
       channelId,
       sendTelegram: body.send_telegram !== false,
     });
-    return jsonResponse(200, { status: 'evening_founder_report_sent', ...eod });
+    return jsonResponse(eod.ok ? 200 : 503, {
+      ...eod, status: eod.telegram_delivery?.sent ? 'evening_founder_report_sent'
+        : eod.ok ? 'evening_founder_report_preview' : 'evening_founder_report_unverified',
+    });
   }
 
   const userText = String(body.message || body.text || '').trim();

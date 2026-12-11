@@ -9,7 +9,7 @@
  *   never claiming AGI/superintelligence or sustained improvement from a single day.
  */
 
-import { cairoNow, uid } from './_creator-core.js';
+import { uid } from './_creator-core.js';
 import {
   createCorrelationId,
   getOmegaControlState,
@@ -31,8 +31,7 @@ export const SHADOW_OBSERVATION_CATEGORIES = Object.freeze([
 const VALID_CAT_SET = new Set(SHADOW_OBSERVATION_CATEGORIES);
 
 function nowIso() {
-  const c = cairoNow();
-  return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
+  return new Date().toISOString();
 }
 
 async function ensureShadowObserverTable(db) {
@@ -131,7 +130,7 @@ export async function recordShadowObservation(db, env, input = {}) {
 /**
  * Summarize a 24-hour shadow observation window strictly from real DB records (zero fabricated activity).
  */
-export async function summarize24hShadowWindow(db, { windowId, channelId, elapsedHours = 0 } = {}) {
+export async function summarize24hShadowWindow(db, { windowId, channelId } = {}) {
   const rows = (await db.prepare(
     `SELECT * FROM omega_shadow_observations WHERE window_id = ? AND channel_id = ? ORDER BY created_at ASC`
   ).bind(String(windowId || ''), String(channelId || '')).all().catch(() => ({ results: [] }))).results || [];
@@ -144,6 +143,7 @@ export async function summarize24hShadowWindow(db, { windowId, channelId, elapse
     skill_improvements: [],
     predictions: [],
     validated_lessons: [],
+    unverified_lesson_observations: [],
     baseline_decision_diffs: [],
     deferred_quota_events: [],
   };
@@ -164,19 +164,29 @@ export async function summarize24hShadowWindow(db, { windowId, channelId, elapse
     else if (r.category === 'rejected_hypothesis') buckets.rejected_hypotheses.push(item);
     else if (r.category === 'skill_improvement') buckets.skill_improvements.push(item);
     else if (r.category === 'prediction') buckets.predictions.push(item);
-    else if (r.category === 'validated_lesson') buckets.validated_lessons.push(item);
+    else if (r.category === 'validated_lesson') buckets.unverified_lesson_observations.push(item);
     else if (r.category === 'baseline_decision_diff') buckets.baseline_decision_diffs.push(item);
     else if (r.category === 'deferred_quota_unavailable') buckets.deferred_quota_events.push(item);
   }
 
-  const full24hCompleted = Number(elapsedHours) >= 24;
+  // Wall-clock claims and timezone-less legacy timestamps are not evidence.
+  // Even observations on two sides of 24h do not prove continuous coverage.
+  const now = Date.now();
+  const observedTimes = [...new Set(rows
+    .filter(r => r.shadow_mode === 1 && r.category !== 'deferred_quota_unavailable'
+      && r.ref_id && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(r.created_at || ''))
+    .map(r => Date.parse(r.created_at)).filter(ts => Number.isFinite(ts) && ts <= now))].sort((a,b) => a - b);
+  const span = observedTimes.length >= 2 ? (observedTimes.at(-1) - observedTimes[0]) / 3600000 : null;
   return {
     ok: true,
     window_id: windowId,
     channel_id: channelId,
-    elapsed_hours: Number(elapsedHours),
-    full_24h_window_completed: full24hCompleted,
-    window_status: full24hCompleted ? 'VERIFIED_24H_SHADOW' : 'SHADOW_MODE_PENDING_24H_WALL_CLOCK',
+    elapsed_hours: span,
+    observed_distinct_timestamps: observedTimes.length,
+    full_24h_window_completed: false,
+    continuous_coverage_verified: false,
+    window_status: span !== null && span >= 24 ? 'OBSERVED_SPAN_24H_CONTINUITY_UNVERIFIED'
+      : observedTimes.length ? 'OBSERVED_SPAN_INSUFFICIENT' : 'NO_TIMESTAMPED_OBSERVATIONS',
     sustained_improvement_claimed: false,
     production_decisions_preserved: true,
     counts: Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, v.length])),

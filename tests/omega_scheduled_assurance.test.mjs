@@ -9,6 +9,7 @@ const winter = Date.UTC(2026, 11, 10, 21, 45);
 const summer = Date.UTC(2026, 6, 10, 20, 45);
 const envFlags = {
   STUDIO_BRIDGE_KEY: 'mock-bridge',
+  CREATOR_TELEGRAM_CHAT_ID: '123', CREATOR_TELEGRAM_BOT_TOKEN: '10:mock',
   P2MEDIA_SCHEDULED_OMEGA_AUDIT: 'true',
   P2MEDIA_FF_OMEGA_ENABLED: 'true',
   P2MEDIA_FF_OMEGA_CONTINUOUS_AUDIT: 'true',
@@ -76,6 +77,11 @@ test('actual audit entry point rejects untrusted inputs and preserves paused cha
     assert.equal((await onRequestPost({ env, request: request(winter, 'wrong') })).status, 401);
     assert.equal((await onRequestPost({ env, request: request(winter, 'mock-bridge', { channels: ['zozo_crew'] }) })).status, 400);
     assert.equal((await onRequestPost({ env, request: request(winter - 24 * 3600000) })).status, 400);
+    const outbound = t.mock.method(globalThis, 'fetch', async (url) => {
+      assert.equal(new URL(url).hostname, 'api.telegram.org');
+      assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM omega_audit_runs').get().n, 1);
+      return Response.json({ ok: true, result: { message_id: 88, chat: { id: 123, type: 'private' } } });
+    });
     const [one, two] = await Promise.all([onRequestPost({ env, request: request(winter) }), onRequestPost({ env, request: request(winter) })]);
     assert.equal(one.status, 200);
     assert.equal(two.status, 200);
@@ -83,7 +89,10 @@ test('actual audit entry point rejects untrusted inputs and preserves paused cha
     assert.equal(rows.length, 1);
     assert.equal(rows[0].channel_id, 'tamanina_space');
     assert.equal(rows[0].sample_size, 0);
-    assert.equal(rows[0].report_delivery_status, 'NOT_SENT');
+    assert.equal(rows[0].report_delivery_status, 'SENT_VERIFIED');
+    assert.equal(outbound.mock.calls.length, 1);
+    const results = await Promise.all([one.json(), two.json()]);
+    assert.equal(results.find(x => x.results[0].report_message_id)?.results[0].report_message_id, 88);
     assert.equal(sql.prepare("SELECT status FROM omega_idempotency_keys WHERE scope='omega_scheduled_audit'").get().status, 'COMPLETED');
   } finally { sql.close(); }
 });
@@ -101,5 +110,25 @@ test('scheduler honors kill state and checkpoints persistence failure without re
     assert.equal((await onRequestPost({ env, request: request(winter) })).status, 503);
     assert.equal(sql.prepare('SELECT status FROM omega_idempotency_keys').get().status, 'FAILED');
     assert.equal((await (await onRequestPost({ env, request: request(winter) })).json()).results[0].status, 'NOT_CLAIMED');
+  } finally { sql.close(); }
+});
+
+test('unverified delivery cannot complete the audit or trigger a repeat send', async (t) => {
+  t.mock.method(Date, 'now', () => winter + 2000);
+  const { DB, sql } = makeDb();
+  const env = { ...envFlags, DB };
+  const outbound = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ ok: true, result: { message_id: 88, chat: { id: 999, type: 'private' } } }));
+  try {
+    const response = await onRequestPost({ env, request: request(winter) });
+    assert.equal(response.status, 503);
+    const { results: [result] } = await response.json();
+    assert.ok(result.audit_run_id);
+    assert.equal(result.report_delivery_status, 'DELIVERY_FAILED');
+    assert.equal(result.report_message_id, undefined);
+    assert.equal(sql.prepare('SELECT report_delivery_status FROM omega_audit_runs').get().report_delivery_status, 'DELIVERY_FAILED');
+    assert.equal(sql.prepare('SELECT status FROM omega_idempotency_keys').get().status, 'FAILED');
+    await onRequestPost({ env, request: request(winter) });
+    assert.equal(outbound.mock.calls.length, 1);
   } finally { sql.close(); }
 });

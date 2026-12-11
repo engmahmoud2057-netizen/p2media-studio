@@ -3,7 +3,7 @@
  * GET  /api/company-ops?channel_id=zozo_crew
  * POST /api/company-ops { action: "evening_founder_report" | "proactive_watchdog" | "propose_initiative" | "record_decision" | "record_employee_memory" }
  */
-import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { isAuthorizedRequest, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import {
   ensureAutonomousCompanyTables,
   loadIndividualEmployeeMemories,
@@ -15,7 +15,9 @@ import {
 } from '../_autonomous-company.js';
 
 export async function onRequest({ request, env }) {
-  if (!(await isAuthorizedRequest(request, env))) {
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  const authorize = production ? isStrictFounderAuthorized : isAuthorizedRequest;
+  if (!(await authorize(request, env))) {
     return jsonResponse(401, { ok: false, detail: 'Unauthorized' });
   }
   const db = env?.DB;
@@ -75,7 +77,6 @@ export async function onRequest({ request, env }) {
     }
   }
 
-  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
   if (action === 'record_decision') {
     const requested = String(body?.outcome_status || 'RECORDED');
     if (production && !['RECORDED', 'PROPOSED'].includes(requested)) {

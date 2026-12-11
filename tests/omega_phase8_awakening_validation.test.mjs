@@ -70,12 +70,28 @@ test('Phase 8.1: Shadow observation records all buckets, defers on scarce quota,
   await recordShadowObservation(db, SHADOW_ENV, { window_id: 'w1', channel_id: 'tamanina_space', category: 'independent_discovery', ref_id: 'D1', summary_ar: 'اكتشاف حقيقي', cpu_ms: 1.2 });
   const sum = await summarize24hShadowWindow(db, { windowId: 'w1', channelId: 'tamanina_space', elapsedHours: 2 });
   assert.equal(sum.full_24h_window_completed, false);
-  assert.equal(sum.window_status, 'SHADOW_MODE_PENDING_24H_WALL_CLOCK');
+  assert.equal(sum.window_status, 'NO_TIMESTAMPED_OBSERVATIONS');
   assert.equal(sum.sustained_improvement_claimed, false);
   assert.equal(sum.production_decisions_preserved, true);
   assert.equal(sum.counts.deferred_quota_events, 1);
   assert.equal(sum.counts.independent_discoveries, 1);
   assert.equal(sum.actual_resource_usage.additional_cost_usd, 0);
+});
+
+test('shadow summary requires persisted UTC observations and does not certify a sparse 24h span', async () => {
+  const db=createPhase8MockDb();
+  const row=(id,created_at,extras={})=>({id,created_at,shadow_mode:1,ref_id:id,window_id:'test',
+    channel_id:'scope',category:'creative_proposal',...extras});
+  db.store.obs.push(row('legacy','2026-12-01T14:00:00'),row('unrelated','2026-12-01T01:00:00Z',{channel_id:'wrong'}));
+  const summarize=()=>summarize24hShadowWindow(db,{windowId:'test',channelId:'scope',elapsedHours:100});
+  assert.equal((await summarize()).observed_distinct_timestamps,0);
+  db.store.obs.push(row('first','2026-12-01T01:00:00Z'),row('last','2026-12-02T03:00:00Z',{category:'validated_lesson'}));
+  const r=await summarize();
+  assert.equal(r.elapsed_hours,26);
+  assert.equal(r.window_status,'OBSERVED_SPAN_24H_CONTINUITY_UNVERIFIED');
+  assert.equal(r.full_24h_window_completed,false);
+  assert.equal(r.counts.validated_lessons,0);
+  assert.equal(r.counts.unverified_lesson_observations,1);
 });
 
 test('Phase 8.2: Evidence report answers all 9 questions honestly, rejects AGI claims & Activation Recommendation blocks on open P0s', () => {

@@ -1,6 +1,7 @@
 import { cairoNow, constantTimeEq, jsonResponse } from '../_creator-core.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
+import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   resolveDualIntelligenceMode,
   resumeCheckpointedReasoningTasks,
@@ -62,14 +63,31 @@ export async function onRequestPost({ request, env }) {
       } catch {
         audit = { ok: false, status: 'AUDIT_EXECUTION_FAILED' };
       }
+      let reportStatus = 'NOT_SENT';
+      let messageId = null;
+      if (audit.ok && audit.audit_run_id) {
+        const allowed = await env.DB.prepare(
+          "SELECT c.id FROM creator_channels c JOIN omega_control_state o ON o.id = 'global' WHERE c.id = ? AND c.auto_pilot_enabled = 1 AND o.kill_switch_active = 0"
+        ).bind(id).first();
+        const sent = allowed ? await sendPrivateFounderAcceptanceReport(env, audit.report_text_ar) : null;
+        const next = sent?.ok === true ? 'SENT_VERIFIED' : allowed ? 'DELIVERY_FAILED' : 'NOT_SENT';
+        const updated = await env.DB.prepare(
+          "UPDATE omega_audit_runs SET report_delivery_status = ? WHERE id = ? AND channel_id = ? AND correlation_id = ? AND report_delivery_status = 'NOT_SENT'"
+        ).bind(next, audit.audit_run_id, id, corr).run();
+        if (updated?.success !== true || updated?.meta?.changes !== 1) throw new Error('AUDIT_DELIVERY_CHECKPOINT_UNVERIFIED');
+        reportStatus = next;
+        messageId = sent?.ok === true ? sent.message_id : null;
+      }
+      const completed = audit.ok && Boolean(audit.audit_run_id) && reportStatus === 'SENT_VERIFIED';
       const result = {
         channel_id: id, status: audit.ok ? audit.overall_status : audit.status || 'AUDIT_UNVERIFIED',
-        audit_run_id: audit.audit_run_id || null, report_delivery_status: audit.report_delivery_status || 'NOT_SENT',
+        audit_run_id: audit.audit_run_id || null, report_delivery_status: reportStatus,
+        ...(messageId ? { report_message_id: messageId } : {}),
       };
       const completion = await env.DB.prepare(
         `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
           WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`
-      ).bind(audit.ok ? 'COMPLETED' : 'FAILED', JSON.stringify(result), stamp, key, corr).run();
+      ).bind(completed ? 'COMPLETED' : 'FAILED', JSON.stringify(result), stamp, key, corr).run();
       if (completion?.success !== true || completion?.meta?.changes !== 1) throw new Error('AUDIT_CHECKPOINT_UNVERIFIED');
       results.push(result);
       // FAILED or incomplete claims require reconciliation and will not be retried blindly.
@@ -82,7 +100,7 @@ export async function onRequestPost({ request, env }) {
     if (resolveDualIntelligenceMode(env) === 'active' || String(env?.P2MEDIA_SCHEDULED_PROVIDER_DISCOVERY || '').trim().toLowerCase() === 'true') {
       providerDiscovery = await runContinuousDeepSeekProviderDiscovery(env.DB, env, { recordEvidence: true }).catch(() => null);
     }
-    const failed = results.some((x) => !x.audit_run_id && x.status !== 'NOT_CLAIMED');
+    const failed = results.some((x) => x.status !== 'NOT_CLAIMED' && x.report_delivery_status !== 'SENT_VERIFIED');
     return jsonResponse(failed ? 503 : 200, {
       ok: !failed,
       cairo_date: scheduled.date,

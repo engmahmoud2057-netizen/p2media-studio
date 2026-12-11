@@ -10,6 +10,7 @@ import {
   runProactiveProblemDetection,
   validateAutonomousImprovementScope,
 } from '../functions/_autonomous-company.js';
+import { onRequest as companyOps } from '../functions/api/company-ops.js';
 import { resolveCronJob } from '../cron_dispatcher/src/index.js';
 
 function createStatefulMockDb({ todayEpisodes = [], qaBlocked = [], jobs = [], dlCount = 0 } = {}) {
@@ -18,13 +19,14 @@ function createStatefulMockDb({ todayEpisodes = [], qaBlocked = [], jobs = [], d
   const mems = [];
   const incidents = [];
   const telegramChat = [];
+  const claims = new Map();
 
   return {
     decisions,
     initiatives,
     mems,
     incidents,
-    telegramChat,
+    telegramChat, claims,
     async batch() { return []; },
     prepare(sql) {
       const s = String(sql || '');
@@ -33,7 +35,14 @@ function createStatefulMockDb({ todayEpisodes = [], qaBlocked = [], jobs = [], d
         bind(...args) {
           return {
             async run() {
-              if (s.includes('INSERT INTO company_decision_ledger')) {
+              if (s.includes('INSERT OR IGNORE INTO omega_idempotency_keys')) {
+                if (claims.has(args[0])) return { success: true, meta: { changes: 0 } };
+                claims.set(args[0], { status: 'IN_PROGRESS', response_json: '{}' });
+                return { success: true, meta: { changes: 1 } };
+              } else if (s.includes('UPDATE omega_idempotency_keys')) {
+                claims.set(args[3], { status: args[0], response_json: args[1] });
+                return { success: true, meta: { changes: 1 } };
+              } else if (s.includes('INSERT INTO company_decision_ledger')) {
                 decisions.push({
                   id: args[0], channel_id: args[1], decision_date: args[2], employee_id: args[3],
                   decision_type: args[4], decision_summary_ar: args[5], rationale_ar: args[6],
@@ -71,6 +80,8 @@ function createStatefulMockDb({ todayEpisodes = [], qaBlocked = [], jobs = [], d
               return { success: true };
             },
             async first() {
+              if (s.includes('FROM omega_idempotency_keys')) return claims.get(args[0]) || null;
+              if (s.includes('FROM creator_telegram_chat')) return telegramChat.find(x => x.action === args[1]) || null;
               if (s.includes('FROM creator_channels')) {
                 return { id: 'zozo_crew', name: 'عائلة زوزو', handle: '@ZozoAndCrew', subscribers: 16, views_28d: 1840, watch_hours_28d: 8.4, avg_pct_viewed: 81.2 };
               }
@@ -158,7 +169,7 @@ test('Proactive Problem Watchdog detects real quota_wait & QA blocks with accoun
   });
   const dirtyRes = await runProactiveProblemDetection({ DB: dirtyDb }, { channelId: 'zozo_crew' });
   assert.equal(dirtyRes.ok, true);
-  assert.ok(dirtyRes.incidents.some((i) => i.owner_agent_id === 'AGT-04' && i.status === 'MITIGATED_PROTECTED'));
+  assert.ok(dirtyRes.incidents.some((i) => i.owner_agent_id === 'AGT-04' && i.status === 'OBSERVED_QUOTA_WAIT'));
   assert.ok(dirtyRes.incidents.some((i) => i.owner_agent_id === 'AGT-15' && i.status === 'BLOCKED_AWAITING_RERENDER'));
 
   const cleanDb = createStatefulMockDb({ todayEpisodes: [], qaBlocked: [] });
@@ -168,7 +179,7 @@ test('Proactive Problem Watchdog detects real quota_wait & QA blocks with accoun
   assert.equal(cleanRes.incidents.some((i) => i.owner_agent_id === 'AGT-04' || i.owner_agent_id === 'AGT-15'), false);
 });
 
-test('11:00 PM Cairo EOD Founder Report tells brutal truth when 0 videos published and enforces $0.00 cost', async () => {
+test('11:00 PM Cairo EOD Founder Report does not claim actual costs without usage evidence', async () => {
   const db = createStatefulMockDb({ todayEpisodes: [] });
   await proposeAutonomousInitiative(db, {
     channelId: 'zozo_crew',
@@ -182,7 +193,8 @@ test('11:00 PM Cairo EOD Founder Report tells brutal truth when 0 videos publish
   assert.equal(eod.ok, true);
   assert.equal(eod.published_today_count, 0);
   assert.ok(eod.report_preview_ar.includes('لم يتم نشر فيديوهات جديدة على يوتيوب اليوم بعد'));
-  assert.ok(eod.report_preview_ar.includes('$0.00'));
+  assert.ok(eod.report_preview_ar.includes('التكلفة الإجمالية غير مقاسة'));
+  assert.ok(!eod.report_preview_ar.includes('التكلفة الفعلية: $0.00'));
   assert.ok(eod.report_preview_ar.includes('مقارنة هوك الصدمة'));
 });
 
@@ -200,4 +212,40 @@ test('Cloudflare Cron Dispatcher routes 21:00 UTC (11:00 PM Cairo) directly to T
   assert.equal(short1?.workflow, 'creator_os_studio.yml');
   const short2 = resolveCronJob('0 7,14,17,21 * * *', Date.UTC(2026, 11, 8, 17, 0, 0));
   assert.equal(short2?.workflow, 'creator_os_studio.yml');
+});
+
+test('actual company-ops report entrypoint requires a verified private Telegram receipt and never replays', async (t) => {
+  let sends = 0;
+  let correctChat = false;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).hostname, 'api.telegram.org');
+    assert.equal(JSON.parse(init.body).chat_id, '12345');
+    sends += 1;
+    return Response.json({ ok: true, result: { message_id: 123, chat: { id: correctChat ? 12345 : 1, type: 'private' } } });
+  });
+  const call = (DB) => companyOps({
+    request: new Request('https://example.test/api/company-ops', {
+      method: 'POST', headers: { Authorization: 'Bearer fixture-bridge' },
+      body: JSON.stringify({ action: 'evening_founder_report', channel_id: 'tamanina_space' }),
+    }),
+    env: { DB, P2MEDIA_RUNTIME_ENV: 'production', TELEGRAM_FOUNDER_CHAT_ID: '12345',
+      TELEGRAM_BOT_TOKEN: '12345678:' + 'a'.repeat(36), STUDIO_BRIDGE_KEY: 'fixture-bridge' },
+  });
+  const failed = createStatefulMockDb();
+  assert.equal((await call(failed)).status, 500);
+  assert.equal([...failed.claims.values()][0].status, 'DELIVERY_UNVERIFIED');
+  assert.equal((await call(failed)).status, 500);
+  assert.equal(sends, 1);
+  assert.equal(failed.telegramChat.length, 0);
+  correctChat = true;
+  const passed = createStatefulMockDb();
+  const [one, duplicate] = await Promise.all([call(passed), call(passed)]);
+  assert.equal(sends, 2);
+  assert.equal([one.status, duplicate.status].includes(200), true);
+  const replay = await call(passed);
+  assert.equal(replay.status, 200);
+  const data = await replay.json();
+  assert.equal(data.code, 'EOD_ALREADY_DELIVERED');
+  assert.equal(data.telegram_delivery.message_id, 123);
+  assert.equal(sends, 2);
 });
