@@ -62,7 +62,6 @@ export async function sendPrivateFounderAcceptanceReport(env, text) {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      redirect: 'error',
       signal: AbortSignal.timeout(7000),
       body: JSON.stringify({ chat_id: chatId, text }),
     });
@@ -76,9 +75,10 @@ export async function sendPrivateFounderAcceptanceReport(env, text) {
         && Number.isSafeInteger(message.message_id) && message.message_id > 0) {
       return { ok: true, status: 'SENT_VERIFIED', message_id: message.message_id };
     }
-  } catch {
+  } catch (err) {
     // Never retry an unknown send outcome or expose credentials in an error.
-    return { ok: false, code: 'TELEGRAM_TRANSPORT_UNCONFIRMED', retry_safe: false };
+    const error_kind = ['AbortError','TimeoutError','TypeError','NetworkError'].includes(err?.name) ? err.name : 'Unknown';
+    return { ok: false, code: 'TELEGRAM_TRANSPORT_UNCONFIRMED', error_kind, retry_safe: false };
   }
   return { ok: false, code: 'TELEGRAM_DELIVERY_UNVERIFIED', retry_safe: false };
 }
