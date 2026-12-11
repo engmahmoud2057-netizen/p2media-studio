@@ -352,11 +352,17 @@ function parseFounderCommand(text) {
   return FOUNDER_COMMANDS.has(name) ? name : null;
 }
 
-function isDirectChannelStatusQuestion(text) {
+export function isDirectChannelStatusQuestion(text) {
   const question = String(text).trim();
-  if (/[\n"«»:؛]/.test(question) || /(?:تخيل|تخيّل|افترض|نفترض|لو|إذا|محاكاة|سيناريو|اقترح|ابتكر|simulate)/i.test(question)) return false;
+  const normalized = question.normalize('NFKC').replace(/\p{M}/gu, '');
+  // The conditional particle is a word: matching it inside دلوقتي
+  // wrongly sends factual status requests to a model and spends quota.
+  const conditional = /(?<![\p{L}\p{N}_])(?:و?لو|و?[إا]ذا)(?![\p{L}\p{N}_])/u;
+  if (/[\n"«»:؛]/.test(question) || conditional.test(normalized)
+      || /(?:تخيل|افترض|نفترض|محاكاة|سيناريو|اقترح|ابتكر|simulate)/i.test(normalized)) return false;
+  const namedChannelState = /^(?:هل\s+)?قنا[ةه]\s+[^؟?]{1,35}\s+(?:شغال[ةه]|موقوف[ةه]|متوقف[ةه]|مفعل[ةه])(?:\s+(?:ال[آا]ن|دلوقتي|حاليا))?\s*[؟?]?$/u;
   return question.length <= 100 && /(?:قنا[ةه]|قنوات|طابور|موقوف[ةه] مؤقت|شغالين\s*[عغ]لي)/i.test(question)
-    && (CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
+    && (namedChannelState.test(normalized) || CHANNEL_OPERATIONAL_STATUS_REGEX.test(question) || /(?:وضع|حالة)\s*(?:ال)?قنا[ةه]/i.test(question));
 }
 
 export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, endpointsFixture = null } = {}) {
