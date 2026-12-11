@@ -10,6 +10,7 @@ import {
   ensureCreatorTables,
   fetchLiveArabicTrends,
   getCanonicalEmployee,
+  getExplicitlyAddressedEmployeeIds,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -178,14 +179,16 @@ export function routeQuestionToResponsibleEmployee(userText = '', { recentEmploy
   const t = String(userText || '').trim();
   const low = t.toLowerCase();
 
-  // Priority 1: Explicit canonical employee name or ID (ALWAYS wins — Salma=AGT-03, Nour=AGT-04, Jana=AGT-09!)
-  for (const rule of EXPLICIT_EMPLOYEE_NAME_RULES) {
-    if (rule.re.test(t)) return buildCanonicalSpecialist(rule.id);
-  }
-
-  // Priority 2: Follow-up continuity inherits the previous canonical employee
+  // Strong addresses win; otherwise continue the existing conversation before
+  // treating bare aliases inside the subject as a requested employee switch.
+  const addressed = getExplicitlyAddressedEmployeeIds(t);
+  if (addressed.length) return buildCanonicalSpecialist(addressed[0]);
   if (recentEmployeeId && /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|ومين|وهل\s*ده)/i.test(t)) {
     return buildCanonicalSpecialist(recentEmployeeId);
+  }
+
+  for (const rule of EXPLICIT_EMPLOYEE_NAME_RULES) {
+    if (rule.re.test(t)) return buildCanonicalSpecialist(rule.id);
   }
 
   // Priority 3: Topic routing strictly backed by canonical AGT-01..AGT-15 registry

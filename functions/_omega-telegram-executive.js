@@ -20,7 +20,7 @@
  *    explicitly ZERO fictional IQ scores).
  */
 
-import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, uid } from './_creator-core.js';
+import { cairoNow, CREATOR_AGENTS_10, detectCrossChannelContamination, getExplicitlyAddressedEmployeeIds, uid } from './_creator-core.js';
 import {
   createCorrelationId,
   getOmegaControlState,
@@ -242,12 +242,14 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
  */
 export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTurn = null, defaultChannelId = 'tamanina_space' } = {}) {
   const raw = String(text || '').trim();
-  const matchedAgents = [];
-  for (const entry of EMPLOYEE_NAME_ALIASES) {
-    if (entry.patterns.some((re) => re.test(raw))) {
-      matchedAgents.push(AGENT_BY_ID.get(entry.id));
-    }
-  }
+  const isFollowUp = /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|قصدي|استنى|تصحيح)/i.test(raw);
+  const addressed = getExplicitlyAddressedEmployeeIds(raw);
+  const weakAliasesCanSelect = !isFollowUp || !AGENT_BY_ID.has(recentTurn?.employee_id);
+  const matchedAgents = addressed.length
+    ? addressed.map(id => AGENT_BY_ID.get(id))
+    : weakAliasesCanSelect
+      ? EMPLOYEE_NAME_ALIASES.filter(entry => entry.patterns.some(re => re.test(raw))).map(entry => AGENT_BY_ID.get(entry.id))
+      : [];
 
   // Channel detection & ambiguity check
   const mentionsTamanina = /طم[أا]نين[ةه]|tamen94|tamanina/i.test(raw);
@@ -279,7 +281,6 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
   }
 
   // Follow-up detection ("كمّل", "ليه؟", "طب وإيه تاني", "اشرح أكتر") inherits prior employee + channel
-  const isFollowUp = /^(?:طب|ليه|ازاي|إزاي|كمل|كمّل|اشرح|وضح|وضّح|وإيه|وايه|وبعدين|التفاصيل|قصدي|استنى|تصحيح)/i.test(raw);
   let targetAgent = matchedAgents[0] || null;
   if (!targetAgent && isFollowUp && recentTurn?.employee_id && AGENT_BY_ID.has(recentTurn.employee_id)) {
     targetAgent = AGENT_BY_ID.get(recentTurn.employee_id);
