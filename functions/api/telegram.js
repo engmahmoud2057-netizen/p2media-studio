@@ -55,7 +55,7 @@ import {
   sendPrivateFounderAcceptanceReport,
 } from '../_omega-telegram-acceptance-report.js';
 import { buildSandbaseQuotaDiagnostic, QUOTA_DIAGNOSTIC_COMMAND } from '../_omega-sandbase-quota-diagnostic.js';
-import { fetchPublicAudienceCounts, formatPublicAudienceReport } from '../_omega-telegram-public-report.js';
+import { fetchPublicAudienceCountsDetailed, formatPublicAudienceReport } from '../_omega-telegram-public-report.js';
 import {
   DEEPSEEK_PROBE_COMMAND,
   formatSandbaseSyntheticProbe,
@@ -1060,8 +1060,9 @@ async function buildOperationalPublicAudienceReport(env, updateId) {
   if (scope?.auto_pilot_enabled !== 1 || control?.kill_switch_active !== 0) {
     return 'تقرير الجمهور العام لم يُنفذ. لم يتم التحقق من إتاحة القناة وضوابط التشغيل.';
   }
-  const counts = await fetchPublicAudienceCounts(env.YOUTUBE_API_KEY, scope.youtube_channel_id);
-  if (!counts) return formatPublicAudienceReport(null, null);
+  const source = await fetchPublicAudienceCountsDetailed(env, PUBLIC_REPORT_CHANNEL, scope.youtube_channel_id);
+  if (!source.counts) return formatPublicAudienceReport(null, null, source);
+  const counts = source.counts;
   const idempotencyKey = `telegram-public-audience:${updateId}`;
   const result = await executePublicAudienceSummary(db, env, {
     channelId: PUBLIC_REPORT_CHANNEL,

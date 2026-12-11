@@ -1058,7 +1058,7 @@ test('offline public operations reserve each provider separately, bypass legacy 
       sandbases++;
       const body = JSON.parse(opts.body);
       assert.deepEqual(body.messages.map(x => x.role), ['user']);
-      assert.match(body.messages[0].content, /271 subscribers and 1532 total views/);
+      assert.match(body.messages[0].content, /271 subscribers and 1532 public videos/);
       assert.doesNotMatch(body.messages[0].content, /private|untrusted-prompt|tamanina_space/i);
       return Response.json({ id: 'public-fixture-' + sandbases, model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
         choices: [{ message: { content: 'synthetic test response' } }] });
@@ -1067,7 +1067,7 @@ test('offline public operations reserve each provider separately, bypass legacy 
     return Response.json({ items: [{ id: u.searchParams.get('request_id'), model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
       status: 'completed', user_cost: '0' }] });
   };
-  const args = { channelId: 'tamanina_space', idempotencyKey: 'public-test-0', publicSubscribers: 271, publicTotalViews: 1532,
+  const args = { channelId: 'tamanina_space', idempotencyKey: 'public-test-0', publicSubscribers: 271, publicVideoCount: 1532,
     reserveBudget: { verifiedSpareQuota: true, spareQuotaRemaining: 20 }, fetchImpl, endpointsFixture,
     prompt: 'untrusted-prompt', systemPrompt: 'private' };
   try {

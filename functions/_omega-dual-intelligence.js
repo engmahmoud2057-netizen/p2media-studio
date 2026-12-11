@@ -805,14 +805,14 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 export async function executePublicAudienceSummary(db, env = {}, {
-  channelId, idempotencyKey, publicSubscribers, publicTotalViews, correlationId,
+  channelId, idempotencyKey, publicSubscribers, publicVideoCount, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
   if (!sharedSandBaseOpsEnabled(env) || !isDbAvailable(db)
       || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
       || !/^[a-zA-Z0-9_-]{1,80}$/.test(String(channelId || ''))
       || env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED !== 'true'
-      || ![publicSubscribers, publicTotalViews].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      || ![publicSubscribers, publicVideoCount].every(n => Number.isSafeInteger(n) && n >= 0)) {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   const auditKey = `public-audience:${idempotencyKey}`;
@@ -838,7 +838,7 @@ export async function executePublicAudienceSummary(db, env = {}, {
   // ingress never treats raw config counts or a bool as verified free quota.
   const fixtureBudget = typeof fetchImpl === 'function' && endpointsFixture ? reserveBudget : null;
   const result = await executeDualReasoning(db, env, {
-    prompt: `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicTotalViews} total views. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`,
+    prompt: `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`,
     channelId, idempotencyKey, correlationId, employeeId: 'AGT-03', capability: 'public_youtube_audience_summary',
     maxTokens: 256, reserveBudget: productionGeminiBudget || fixtureBudget,
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
