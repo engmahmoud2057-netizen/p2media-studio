@@ -910,32 +910,32 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
     const mySkills = skills.filter((s) => s.owner_agent_id === agent.id && s.status === 'VALIDATED');
     const myTraces = traces.filter((t) => t.employee_id === agent.id);
     const myLiveTraces = myTraces.filter(hasVerifiedLiveTrace);
-    const appliedKnowledgeCount = myTraces.reduce((acc, t) => {
+    const appliedKnowledgeCount = myLiveTraces.reduce((acc, t) => {
       try { return acc + JSON.parse(t.retrieved_knowledge_ids_json || '[]').length; } catch { return acc; }
     }, 0);
     const myTransfers = transfers.filter((x) => (x.source_agent_id === agent.id || x.target_agent_id === agent.id) && x.status === 'VALIDATED_TRANSFER');
     const myLearnings = learningChains.filter((l) => l.employee_id === agent.id);
     const independentEvals = myLearnings.filter((l) => hasVerifiedLearningChain(l)).length;
-    const repeatedErrors = myTraces.filter((t) => String(t.observed_outcome || '').includes('FAIL') || String(t.observed_outcome || '').includes('ERROR')).length;
+    const repeatedErrors = myLiveTraces.filter((t) => String(t.observed_outcome || '').includes('FAIL') || String(t.observed_outcome || '').includes('ERROR')).length;
     const usefulContribs = myLiveTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
-    const totalCalls = myTraces.reduce((acc, t) => {
+    const totalCalls = myLiveTraces.reduce((acc, t) => {
       try { return acc + Number(JSON.parse(t.resource_consumption_json || '{}').llm_calls || 0); } catch { return acc; }
     }, 0);
 
     return {
       employee_id: agent.id,
-      name_ar: agent.name,
-      role_ar: agent.role,
+      name_ar: agent.name_ar,
+      role_ar: agent.role_ar,
       validated_skills_count: mySkills.length,
       validated_skill_ids: mySkills.map((s) => s.id),
-      successful_discoveries_count: myLearnings.filter((l) => hasVerifiedLearningChain(l)).length,
+      successful_discoveries_count: independentEvals,
       applied_knowledge_count: appliedKnowledgeCount,
       learning_transfers_count: myTransfers.length,
       independent_evaluations_count: independentEvals,
       repeated_errors_count: repeatedErrors,
       useful_contributions_count: usefulContribs,
       resource_efficiency: totalCalls > 0 ? Math.round((usefulContribs / totalCalls) * 10000) / 10000 : null,
-      evidence_status: (mySkills.length + myTraces.length + myTransfers.length + myLearnings.length) > 0 ? 'EVIDENCE_BACKED' : 'INSUFFICIENT_EVIDENCE',
+      evidence_status: (mySkills.length + myLiveTraces.length + myTransfers.length + independentEvals) > 0 ? 'EVIDENCE_BACKED' : 'INSUFFICIENT_EVIDENCE',
     };
   });
 
