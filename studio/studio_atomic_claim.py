@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import urllib.parse
@@ -50,6 +51,10 @@ class StudioClaim:
         self._armed = False
         self.external_upload_started = False
         self._settlement_attempted = False
+        self.final_qa_model = None
+        gemini_key = str(env.get('GEMINI_API_KEY') or '').strip()
+        proof_context = f'studio-final-qa:{channel}:{run_id}:{int(attempt)}:{deploy_sha}'
+        self._qa_key_proof = hmac.new(gemini_key.encode(), proof_context.encode(), 'sha256').hexdigest() if gemini_key else None
 
     def _post(self, action, **fields):
         req = urllib.request.Request(
@@ -75,7 +80,8 @@ class StudioClaim:
         if self._claim_attempted:
             raise StudioClaimError('STUDIO_CLAIM_ALREADY_ATTEMPTED')
         self._claim_attempted = True
-        result = self._post('claim_studio_episode')
+        fields = {'qa_key_proof': self._qa_key_proof} if self._qa_key_proof else {}
+        result = self._post('claim_studio_episode', **fields)
         claim, episode = result.get('studio_claim'), result.get('episode')
         if not isinstance(claim, dict) or not isinstance(episode, dict):
             raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')
@@ -101,6 +107,8 @@ class StudioClaim:
             raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')
         self._tuple['episode_id'] = episode_id
         self._tuple['claim_id'] = claim['claim_id']
+        if self._qa_key_proof and claim.get('final_qa_model') == 'gemini-3.8-flash':
+            self.final_qa_model = claim['final_qa_model']
         return episode
 
     def arm_upload(self, qa_report):
@@ -135,8 +143,8 @@ class StudioClaim:
             if self._arm_attempted:
                 raise StudioClaimError('STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION')
             expected = ('rendered_artifact_ready' if qa_report['can_export_publish'] else
-                        'qa_blocked_needs_fix' if qa_report.get('verdict') == 'QA_UNVERIFIED' else
-                        'blocked_by_religious_guard')
+                        'blocked_by_religious_guard' if qa_report.get('verdict') == 'RELIGIOUS_REVIEW_REQUIRED'
+                        else 'qa_blocked_needs_fix')
             fields = {'publish_status': expected}
         else:
             video_id = youtube.get('video_id')

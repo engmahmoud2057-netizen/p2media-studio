@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { claimStudioEpisode, checkStudioClaim, authorizeStudioUpload, completeStudioReceipt } from '../functions/_studio-atomic-claim.js';
 
@@ -82,5 +83,29 @@ test('shared episode admission and upload arm are one-time, and kill/release cha
   assert.equal((await claimStudioEpisode(worker(),recoverEnv,{...next,runAttempt:3})).ok,false);
   assert.equal(reads,readsAfterArm,'an armed upload is never handed off');
   transport.mock.restore();
+
+  sql.exec(`INSERT INTO creator_episodes VALUES
+    ('EP-QA-MISSED','tamanina_space','{}','ypp_approved_ready_to_render',NULL,NULL,NULL,NULL,NULL)`);
+  const missed = {...args,episodeId:'EP-QA-MISSED'};
+  const past = await claimStudioEpisode(worker(),env,missed);
+  const blocked = {status:'qa_blocked_needs_fix',qaJson:JSON.stringify({
+    verdict:'QA_UNVERIFIED', issues:['Full audiovisual Vision QA did not run on the final artifact.'],
+  })};
+  assert.equal((await completeStudioReceipt(worker(),env,{...missed,claimId:past.studio_claim.claim_id},blocked)).ok,true);
+  const newRelease = 'c'.repeat(40);
+  const newEnv = {...env,CF_PAGES_COMMIT_SHA:newRelease,GEMINI_API_KEY:'free-credential-fixture',P2MEDIA_GEMINI_CONFIRMED_FREE_TIER:'true'};
+  const keyProof = createHmac('sha256', newEnv.GEMINI_API_KEY)
+    .update(`studio-final-qa:tamanina_space:55:1:${newRelease}`).digest('hex');
+  const retry = {...missed,runId:'55',deploySha:newRelease,keyProof,explicitEpisode:true};
+  assert.equal((await claimStudioEpisode(worker(),newEnv,{...retry,keyProof:'0'.repeat(64)})).ok,false);
+  assert.equal((await claimStudioEpisode(worker(),newEnv,{...retry,explicitEpisode:false})).ok,false);
+  const retryAttempts = await Promise.all([worker(),worker()].map(db=>claimStudioEpisode(db,newEnv,retry)));
+  assert.equal(retryAttempts.filter(x=>x.ok).length,1);
+  const retryProof = retryAttempts.find(x=>x.ok).studio_claim;
+  assert.equal(retryProof.final_qa_model,'gemini-3.8-flash');
+  assert.equal(retryProof.qa_recovery.prior_run_id,missed.runId);
+  const retried = {...retry,claimId:retryProof.claim_id};
+  assert.equal((await completeStudioReceipt(worker(),newEnv,retried,blocked)).ok,true);
+  assert.equal((await claimStudioEpisode(worker(),newEnv,retry)).ok,false);
   sql.close();
 });

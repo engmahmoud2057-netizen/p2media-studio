@@ -143,7 +143,9 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
   assert.equal((await (await f.request('',arm)).json()).status,'STUDIO_QA_NOT_APPROVED');
   assert.equal((await (await f.request('',{...arm,qa_report:{can_export_publish:true}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   const approved={...arm,qa_report:{can_export_publish:true, verdict:'PASS', evidence_scope:'FULL_AUDIOVISUAL_MODEL_REVIEW',
-    model:'gemini-3.8-flash', score:84, lip_sync_ok:true, pronunciation_ok:true, captions_ok:true, issues:[]}};
+    model:'gemini-3.8-flash', response_id:'provider-fixture', artifact_sha256:'b'.repeat(64),
+    score:84, lip_sync_ok:true, pronunciation_ok:true, captions_ok:true, issues:[]}};
+  assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,response_id:null}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,evidence_scope:'CONTACT_SHEET_ONLY'}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   const both=await Promise.all([f.request('',approved),f.request('',approved)]);
   assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);

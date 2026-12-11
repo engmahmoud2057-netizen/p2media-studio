@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime
+import hashlib
 import html as html_lib
 import io
 import json
@@ -2292,7 +2293,7 @@ def notify_tarek_telegram(
         ], check=False)
 
 
-def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None, *, qualified_model: str | None = None) -> dict[str, Any]:
     """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
     # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
     meta = render_meta or {}
@@ -2360,7 +2361,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
 
     # 2. Extract 6-frame visual QA contact sheet across all scenes (capturing peak talking moments)
     qa_frames: list[Path] = []
-    for i in range(6):
+    for i in range(0 if qualified_model else 6):
         ts = round(max(0.4, min(dur - 0.4, (i + 0.5) * (dur / 6.0))), 2)
         fp = work_dir / f"qa_frame_{i}.jpg"
         subprocess.run(
@@ -2380,7 +2381,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         sheet.save(sheet_path, format="JPEG", quality=88)
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not (api_key and sheet_path.exists()):
+    if not api_key or (not qualified_model and not sheet_path.exists()):
         # Audit #14: NEVER rubber-stamp 88/100 PASS when Vision QA cannot run!
         return {
             "agent": "AGT-11 ليلى (fail_closed_missing_vision_qa)",
@@ -2404,51 +2405,85 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         f"5. YPP AD-SAFETY: Zero watermarks, zero glitches.\n"
         f'Return STRICT JSON ONLY: {{"score":0-100,"verdict":"PASS"|"NEEDS_POLISH"|"FAIL","lip_sync_ok":true/false,"pronunciation_ok":true/false,"captions_ok":true/false,"issues_ar":["..."],"summary_ar":"تقييم صريح وقاسي بالعربي"}}'
     )
+    if qualified_model:
+        qa_prompt = (
+            f"Act as P2Media's final audiovisual quality reviewer. Review the complete attached {dur:.1f}s "
+            "short for مساحة طمأنينة. Watch and listen together. Inspect intelligibility, dropped or clipped audio, "
+            "pronunciation, timing, readable Arabic captions, safe margins, clean visual cuts, and synchronization "
+            "where someone visibly speaks. Human Quran recitation is not Egyptian dialogue; do not require lip sync "
+            "for voiceover or off-screen recitation. Do not infer licensing from the footage. Describe concrete "
+            "problems and timestamps in issues_ar. Use NEEDS_POLISH or FAIL if any quality check fails. "
+            "If you cannot see and hear the full clip, do not give PASS. "
+            'Return JSON only: {"score":0,"verdict":"PASS|NEEDS_POLISH|FAIL","lip_sync_ok":true,'
+            '"pronunciation_ok":true,"captions_ok":true,"issues_ar":[],"summary_ar":""}'
+        )
+
     file_uri = None
+    inline_video = None
+    artifact_sha256 = None
     try:
         mp4_bytes = mp4_path.read_bytes()
-        sreq = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}",
-            data=json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8"),
-            headers={
-                "X-Goog-Upload-Protocol": "resumable",
-                "X-Goog-Upload-Command": "start",
-                "X-Goog-Upload-Header-Content-Length": str(len(mp4_bytes)),
-                "X-Goog-Upload-Header-Content-Type": "video/mp4",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(sreq, timeout=25) as sr:
-            up_url = sr.headers["X-Goog-Upload-URL"]
-        ureq = urllib.request.Request(
-            up_url, data=mp4_bytes,
-            headers={"Content-Length": str(len(mp4_bytes)), "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
-            method="POST",
-        )
-        with urllib.request.urlopen(ureq, timeout=90) as ur:
-            fmeta = json.loads(ur.read().decode("utf-8"))
-        fobj = fmeta.get("file", fmeta)
-        fname = fobj["name"]
-        import time as _time
-        for _ in range(25):
-            with urllib.request.urlopen(urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/{fname}?key={api_key}"), timeout=15) as pr:
-                pmeta = json.loads(pr.read().decode("utf-8"))
-            if pmeta.get("state") == "ACTIVE":
-                file_uri = fobj["uri"]
-                break
-            _time.sleep(1.2)
+        if qualified_model and mp4_bytes:
+            artifact_sha256 = hashlib.sha256(mp4_bytes).hexdigest()
+            if len(mp4_bytes) <= 14_000_000:
+                inline_video = {"inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(mp4_bytes).decode("ascii")}}
+        if not inline_video:
+            sreq = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/upload/v1beta/files",
+                data=json.dumps({"file": {"display_name": mp4_path.name}}).encode("utf-8"),
+                headers={
+                    "X-Goog-Upload-Protocol": "resumable",
+                    "X-Goog-Upload-Command": "start",
+                    "X-Goog-Upload-Header-Content-Length": str(len(mp4_bytes)),
+                    "X-Goog-Upload-Header-Content-Type": "video/mp4",
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                },
+                method="POST",
+            )
+            opener = urllib.request.build_opener(_NoRedirects)
+            with opener.open(sreq, timeout=25) as sr:
+                up_url = sr.headers["X-Goog-Upload-URL"]
+            upload_url = urllib.parse.urlsplit(up_url)
+            if upload_url.scheme != "https" or upload_url.netloc != "generativelanguage.googleapis.com":
+                raise ValueError("unverified Gemini upload destination")
+            ureq = urllib.request.Request(
+                up_url, data=mp4_bytes,
+                headers={"Content-Length": str(len(mp4_bytes)), "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize"},
+                method="POST",
+            )
+            with opener.open(ureq, timeout=90) as ur:
+                fmeta = json.loads(ur.read().decode("utf-8"))
+            fobj = fmeta.get("file", fmeta)
+            fname = fobj["name"]
+            if not re.fullmatch(r"files/[\w-]+", fname):
+                raise ValueError("unverified Gemini file reference")
+            file_endpoint = f"https://generativelanguage.googleapis.com/v1beta/{fname}"
+            for _ in range(12 if qualified_model else 25):
+                req = urllib.request.Request(file_endpoint, headers={"x-goog-api-key": api_key})
+                with opener.open(req, timeout=10) as pr:
+                    pmeta = json.loads(pr.read().decode("utf-8"))
+                if pmeta.get("state") == "ACTIVE":
+                    file_uri = file_endpoint
+                    break
+                if pmeta.get("state") == "FAILED":
+                    break
+                time.sleep(1.2)
     except Exception as e:
-        print(f"[WARN] AGT-11 full-MP4 upload fallback to contact sheet: {e}")
+        print(f"[WARN] AGT-11 full-MP4 preparation failed ({type(e).__name__})")
 
-    media_part = (
+    full_video = bool(file_uri or inline_video)
+    if qualified_model and not full_video:
+        return {"agent": "AGT-11 ليلى", "score": None, "verdict": "QA_UNVERIFIED",
+                "can_export_publish": False, "issues": ["Full video could not be sent for audiovisual review."]}
+    media_part = inline_video or (
         {"fileData": {"mimeType": "video/mp4", "fileUri": file_uri}}
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
     # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
     # Primary QA brain: gemini-4-hydrogen -> gemini-3-flash-preview -> gemini-3.6-flash -> gemini-3.8-flash
-    for model in ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]:
+    for model in ([qualified_model] if qualified_model else ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]):
         try:
             if model.startswith("gemini-4"):
                 int_media = (
@@ -2474,15 +2509,23 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                     for b in (st.get("content") or []) if b.get("type") == "text"
                 ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
             else:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 gcfg: dict[str, Any] = {"temperature": 0.15, "maxOutputTokens": 4096, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
                 body = {
                     "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
                     "generationConfig": gcfg,
                 }
-                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=85) as r:
+                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                             headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
+                open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                with open_request(req, timeout=85) as r:
                     d = json.loads(r.read().decode("utf-8"))
+                    response_id = d.get("responseId") or r.headers.get("x-request-id")
+                if qualified_model and (d.get("modelVersion") != model
+                        or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
+                        or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
+                    print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                    break
                 txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
             parsed = extract_json_obj(txt)
             if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
@@ -2496,9 +2539,9 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             if not lip_ok or not pron_ok:
                 score = min(score, 68)
             raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
-            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and file_uri and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
+            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and full_video and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
             return {
-                "agent": f"AGT-11 ليلى ({model} {'full_mp4' if file_uri else 'contact_sheet'})",
+                "agent": f"AGT-11 ليلى ({model} {'full_mp4' if full_video else 'contact_sheet'})",
                 "score": score,
                 "verdict": verdict,
                 "can_export_publish": verdict == "PASS",
@@ -2506,12 +2549,15 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                 "pronunciation_ok": pron_ok,
                 "captions_ok": parsed["captions_ok"],
                 "model": model,
-                "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if file_uri else "CONTACT_SHEET_ONLY",
+                "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if full_video else "CONTACT_SHEET_ONLY",
+                **({"response_id": response_id, "artifact_sha256": artifact_sha256,
+                    "usage": d.get("usageMetadata")} if qualified_model else {}),
                 "issues": hard_issues + list(parsed.get("issues_ar") or []),
                 "summary_ar": str(parsed.get("summary_ar") or ""),
             }
         except Exception as e:
-            print(f"[WARN] AGT-11 QA ({model}) failed: {e}")
+            provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
+            print(f"[WARN] AGT-11 QA ({model}) failed: {type(e).__name__} ({provider_status})")
 
     return {
         "agent": "AGT-11 ليلى (Vision QA unavailable)",
@@ -3241,6 +3287,14 @@ def main() -> int:
             raise
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")
+        if qa_report.get("verdict") == "QA_UNVERIFIED" and claim is not None:
+            if claim.final_qa_model:
+                verdict = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work",
+                                                  render_meta=render_meta, qualified_model=claim.final_qa_model)
+                qa_report = {**qa_report, **verdict}
+            else:
+                qa_report["issues"] = ["Studio Gemini key could not be matched to the production free-tier binding."]
+            print(f"[TAMANINA FINAL QA] {qa_report['verdict']} | provider receipt: {qa_report.get('response_id', 'unavailable')}")
         if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
             art_rev = render_meta.get("art_director_review") or {}
             art_score_str = f"{art_rev.get('art_score')}/100" if art_rev.get("art_score") is not None else "غير مقاس"

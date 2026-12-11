@@ -684,7 +684,9 @@ const councilReleaseBlocked = () => ({
 function hasPassingStudioAvQa(qa) {
   return qa?.can_export_publish === true && qa.verdict === 'PASS'
     && qa.evidence_scope === 'FULL_AUDIOVISUAL_MODEL_REVIEW'
-    && typeof qa.model === 'string' && /^gemini-[\w.-]+$/.test(qa.model)
+    && qa.model === 'gemini-3.8-flash'
+    && typeof qa.response_id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(qa.response_id)
+    && typeof qa.artifact_sha256 === 'string' && /^[a-f0-9]{64}$/.test(qa.artifact_sha256)
     && typeof qa.score === 'number' && qa.score >= 80 && qa.score <= 100
     && qa.lip_sync_ok === true && qa.pronunciation_ok === true && qa.captions_ok === true
     && Array.isArray(qa.issues) && qa.issues.length === 0;
@@ -2090,7 +2092,9 @@ export async function onRequest({ request, env }) {
         const explicitAllowed = !production ? ''
           : canResumePaused
             ? " AND e.publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')"
-            : " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
+            : wantsStudioClaim
+              ? " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render', 'qa_blocked_needs_fix')"
+              : " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
         row = requestedId
           ? await env.DB.prepare(`SELECT e.* FROM creator_episodes e
               WHERE e.id = ? AND e.channel_id = ? AND ${eligibleState}${explicitAllowed} LIMIT 1`).bind(requestedId, channelId).first()
@@ -2142,7 +2146,7 @@ export async function onRequest({ request, env }) {
       let claim = null;
       if (wantsStudioClaim) {
         claim = await claimStudioEpisode(env.DB, env, { ...studioInput, episodeId: row.id, expectedScriptJson: row.script_json,
-          allowPausedQuota: canResumePaused });
+          keyProof: body.qa_key_proof, explicitEpisode: Boolean(requestedId) });
         if (!claim.ok) return jsonResponse(409, { ...claim, episode: null, retryable: false });
       }
       return jsonResponse(200, {

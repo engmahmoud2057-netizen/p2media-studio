@@ -50,6 +50,32 @@ class Response:
 
 
 class StudioAtomicRuntime(unittest.TestCase):
+    def test_final_review_checks_entire_render_and_requires_exact_receipt(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'GEMINI_API_KEY': 'offline-key'}):
+            folder = Path(root)
+            video = folder / 'output.mp4'
+            video.write_bytes(b'fixture-video')
+            verdict = {'score': 90, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                       'captions_ok': True, 'issues_ar': [], 'summary_ar': 'fixture only'}
+            response = {'modelVersion': 'gemini-3.8-flash', 'responseId': 'real-response-fixture',
+                        'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                send = opener.return_value.open
+                send.return_value = Response(response)
+                result = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertTrue(result['can_export_publish'])
+                self.assertEqual(result['artifact_sha256'], hashlib.sha256(video.read_bytes()).hexdigest())
+                self.assertEqual(result['evidence_scope'], 'FULL_AUDIOVISUAL_MODEL_REVIEW')
+                request = send.call_args.args[0]
+                media = json.loads(request.data)['contents'][0]['parts'][0]['inlineData']
+                self.assertEqual(media['mimeType'], 'video/mp4')
+                self.assertEqual(renderer.base64.b64decode(media['data']), video.read_bytes())
+                send.assert_called_once()
+                send.return_value = Response({**response, 'modelVersion': 'different-model'})
+                result = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertFalse(result['can_export_publish'])
+
     def setup_run(self, dir, stack, *, env=ENV):
         stack.enter_context(patch.dict(os.environ, env, clear=True))
         stack.enter_context(patch.object(renderer, 'OUT_DIR', dir))
