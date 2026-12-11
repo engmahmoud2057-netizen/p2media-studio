@@ -337,10 +337,18 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       return blocked(result?.status || 'COUNCIL_PUBLIC_MODEL_UNVERIFIED');
     }
     const receipt = result.provider_response;
-    if (receipt?.provider !== 'sandbase_deepseek_free' || receipt.model !== DEEPSEEK_SANDBASE_FREE_MODEL_ID
+    const qualifiedGeminiModel = String(env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+    const geminiPrimary = !recoveryReceiptId && receipt?.provider === 'google_gemini'
+      && /^gemini-[a-z0-9.-]+$/.test(qualifiedGeminiModel)
+      && receipt.model === qualifiedGeminiModel && receipt.provider_returned === true
+      && result.failover_triggered === false && result.llm_calls === 1;
+    const deepseekSecondary = receipt?.provider === 'sandbase_deepseek_free'
+      && receipt.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID;
+    if ((!geminiPrimary && !deepseekSecondary) || result.provider !== receipt.provider
         || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
-        || receipt.response_id === env.SANDBASE_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
+        || receipt.response_id === env.SANDBASE_API_KEY
+        || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
     const proposed = parsePublicCouncilDecision(result);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
@@ -352,6 +360,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       source: { platform: 'youtube', fetched_on_cairo_date: cairo.date, ...source.counts },
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
+        routing: geminiPrimary ? 'GEMINI_PRIMARY'
+          : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
+            : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
+        ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
         ...(result.reconciled_previous_receipt ? { reconciled_previous_receipt: result.reconciled_previous_receipt } : {}) },
     };
     const saved = await db.prepare(`INSERT OR IGNORE INTO creator_meetings

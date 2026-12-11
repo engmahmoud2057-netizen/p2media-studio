@@ -1080,7 +1080,7 @@ async function executePublicNumericTask(db, env = {}, {
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
     correlationId: recovery?.correlationId || correlationId, employeeId: isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : 'AGT-03', capability,
-    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends, publicCairoDate: councilDate, reserveBudget: isCouncil ? null : productionGeminiBudget || fixtureBudget,
+    maxTokens: isCouncil || isTrends ? 768 : 256, jsonMode: isCouncil || isTrends, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,

@@ -5,6 +5,7 @@ import {
   TASK_HELPER_PODS,
   cairoNow,
   callGeminiCreator,
+  constantTimeEq,
   detectCrossChannelContamination,
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
@@ -29,6 +30,7 @@ import {
   recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
 import { runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
+import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt } from '../_studio-atomic-claim.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -2063,21 +2065,46 @@ export async function learnFromEpisodeAnalytics(env, {
 export async function onRequest({ request, env }) {
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
-  await ensureCreatorTables(env.DB);
   const url = new URL(request.url);
+  const body = request.method === 'POST' ? (await request.json().catch(() => null) || {}) : {};
+  const wantsStudioClaim = request.method === 'POST' && body.action === 'claim_studio_episode';
+  const wantsStudioUpload = request.method === 'POST' && body.action === 'arm_studio_upload';
+  const productionStudioWrite = isProduction(env) && request.method === 'POST'
+    && ['claim_studio_episode','arm_studio_upload','mark_published'].includes(body.action);
+  const studioBridgeValid = Boolean(env.STUDIO_BRIDGE_KEY
+    && await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`));
+  if (productionStudioWrite && !studioBridgeValid) {
+    return jsonResponse(401, { ok: false, status: 'STUDIO_BRIDGE_AUTHORIZATION_REQUIRED' });
+  }
+  if ((wantsStudioClaim || wantsStudioUpload) && (!isProduction(env) || !studioBridgeValid)) {
+    return jsonResponse(409, { ok: false, status: 'STUDIO_CLAIM_REQUIRES_PRODUCTION' });
+  }
+  await ensureCreatorTables(env.DB);
+  const studioInput = {
+    channelId: typeof body.channel_id === 'string' ? body.channel_id : '',
+    episodeId: typeof body.episode_id === 'string' ? body.episode_id : '',
+    runId: body.run_id, runAttempt: body.run_attempt, deploySha: body.deploy_sha, claimId: body.claim_id,
+  };
+  if (wantsStudioUpload) {
+    if (body.qa_report?.can_export_publish !== true) {
+      return jsonResponse(409, { ok: false, status: 'STUDIO_QA_NOT_APPROVED' });
+    }
+    const outcome = await authorizeStudioUpload(env.DB, env, studioInput);
+    return jsonResponse(outcome.ok ? 200 : 409, outcome);
+  }
 
-  if (request.method === 'GET') {
-    const channelId = url.searchParams.get('channel_id') || 'zozo_crew';
-    if (url.searchParams.get('next_for_studio') === 'true') {
+  if (request.method === 'GET' || wantsStudioClaim) {
+    const channelId = wantsStudioClaim ? studioInput.channelId : url.searchParams.get('channel_id') || 'zozo_crew';
+    if (wantsStudioClaim || url.searchParams.get('next_for_studio') === 'true') {
       const production = isProduction(env);
       if (production) {
         const ch = await env.DB.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?')
           .bind(channelId).first().catch(() => null);
         if (channelId === 'zozo_crew' || Number(ch?.auto_pilot_enabled) !== 1) return jsonResponse(409, productionChannelPaused());
       }
-      const requestedId = String(url.searchParams.get('episode_id') || '').trim();
+      const requestedId = (wantsStudioClaim ? studioInput.episodeId : String(url.searchParams.get('episode_id') || '')).trim();
       const budgetNow = await getDailyBudgetSummary(env.DB).catch(() => null);
-      const canResumePaused = (url.searchParams.get('resume_paused') === 'true') || Number(budgetNow?.remaining_neurons ?? 0) >= 150;
+      const canResumePaused = !production && (url.searchParams.get('resume_paused') === 'true' || Number(budgetNow?.remaining_neurons ?? 0) >= 150);
       let row;
       try {
         const eligibleState = `NOT EXISTS (SELECT 1 FROM creator_production_state ps
@@ -2133,7 +2160,17 @@ export async function onRequest({ request, env }) {
         }
         return jsonResponse(200, { episode: fresh, generated_on_demand: true, autonomy_mode: 'FULL_EXECUTIVE_AUTONOMY' });
       }
+      if (production && !wantsStudioClaim) {
+        return jsonResponse(409, { ok: false, status: 'STUDIO_ATOMIC_CLAIM_REQUIRED', episode: null, retryable: false });
+      }
+      let claim = null;
+      if (wantsStudioClaim) {
+        claim = await claimStudioEpisode(env.DB, env, { ...studioInput, episodeId: row.id, expectedScriptJson: row.script_json,
+          allowPausedQuota: canResumePaused });
+        if (!claim.ok) return jsonResponse(409, { ...claim, episode: null, retryable: false });
+      }
       return jsonResponse(200, {
+        ...(claim || {}),
         episode: {
           ...row,
           script: JSON.parse(row.script_json || '{}'),
@@ -2155,7 +2192,6 @@ export async function onRequest({ request, env }) {
   }
 
   if (request.method !== 'POST') return jsonResponse(405, { detail: 'Method not allowed' });
-  const body = await request.json().catch(() => ({}));
   const action = String(body.action || 'generate');
   const now = cairoNow().iso;
 
@@ -2471,6 +2507,42 @@ export async function onRequest({ request, env }) {
     const epId = String(body.episode_id || '');
     if (!epId) return jsonResponse(400, { detail: 'episode_id required' });
     const epChannelId = String(body.channel_id || 'zozo_crew');
+    if (isProduction(env)) {
+      if (!studioInput.claimId || studioInput.channelId !== 'tamanina_space' || body.tiktok_publish_id) {
+        return jsonResponse(409, { ok: false, status: 'STUDIO_CLAIM_OR_SCOPE_REQUIRED' });
+      }
+      const ytId = typeof body.youtube_video_id === 'string' ? body.youtube_video_id : '';
+      const qa = body.qa_report;
+      const rawStatus = String(body.publish_status || '');
+      const qaJson = qa && typeof qa === 'object' && !Array.isArray(qa) ? JSON.stringify(qa) : null;
+      if (!qaJson || qaJson.length > 50000) {
+        return jsonResponse(409, { ok: false, status: 'STUDIO_QA_RECEIPT_REQUIRED' });
+      }
+      if (ytId) {
+        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || qa.can_export_publish !== true
+            || !['public', 'private', 'unlisted', 'unknown'].includes(body.youtube_privacy_status)) {
+          return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_RECEIPT_UNVERIFIED' });
+        }
+        const notYetPublic = Boolean(body.scheduled_publish_at_utc) || body.youtube_privacy_status !== 'public'
+          || body.youtube_publicly_verified !== true;
+        const verifiedPublic = !notYetPublic;
+        const status = verifiedPublic ? 'published_youtube_verified' : body.scheduled_publish_at_utc
+          ? 'youtube_upload_scheduled' : 'youtube_upload_not_public_verified';
+        const result = await completeStudioReceipt(env.DB, env, studioInput, {
+          status, externalId: ytId, youtubeUrl: `https://youtube.com/shorts/${ytId}`, qaJson, verifiedPublic,
+        });
+        if (!result.ok) return jsonResponse(409, result);
+        return jsonResponse(200, { ok: true, status: verifiedPublic ? 'episode_marked_published' : 'studio_youtube_upload_recorded',
+          episode_id: epId, publish_verified: verifiedPublic });
+      }
+      if (!['rendered_artifact_ready','blocked_by_religious_guard'].includes(rawStatus) ||
+          (rawStatus === 'rendered_artifact_ready' ? qa.can_export_publish !== true : qa.can_export_publish !== false)) {
+        return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_OR_ARTIFACT_RECEIPT_REQUIRED' });
+      }
+      const result = await completeStudioReceipt(env.DB, env, studioInput, { status: rawStatus, qaJson });
+      if (!result.ok) return jsonResponse(409, result);
+      return jsonResponse(200, { ok: true, status: rawStatus, episode_id: epId, publish_verified: false });
+    }
     const prePubCheck = await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
       stage: 'pre_publish',
       channelId: epChannelId,
@@ -2504,14 +2576,14 @@ export async function onRequest({ request, env }) {
     await env.DB.prepare(
       `UPDATE creator_episodes SET publish_status = ?, youtube_video_id = COALESCE(?, youtube_video_id),
        youtube_url = COALESCE(?, youtube_url), tiktok_publish_id = COALESCE(?, tiktok_publish_id),
-       qa_report_json = COALESCE(?, qa_report_json), updated_at = ? WHERE id = ?`
+       qa_report_json = COALESCE(?, qa_report_json), updated_at = ? WHERE id = ? AND channel_id = ?`
     ).bind(
       String(body.publish_status || 'published_youtube_verified'),
       body.youtube_video_id || null,
       body.youtube_url || null,
       body.tiktok_publish_id || null,
       qaJson,
-      now, epId
+      now, epId, epChannelId
     ).run();
     await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
       stage: 'post_publish_receipt',

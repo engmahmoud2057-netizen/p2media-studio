@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { cairoNow, ensureCreatorTables } from '../functions/_creator-core.js';
 import { generateEpisodeWithAgents, onRequest } from '../functions/api/episodes.js';
+import { ensureBudgetAndStateTables } from '../functions/_budget-controller.js';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 
 async function fixture() {
   const sql = new DatabaseSync(':memory:');
   const DB = {
-    async batch(statements) { for (const statement of statements) await statement.run(); },
+    async batch(statements) { const out=[]; for (const statement of statements) out.push(await statement.run()); return out; },
     prepare(query) {
       const bind = (...args) => ({
         async first() { return sql.prepare(query).get(...args); },
@@ -18,6 +20,8 @@ async function fixture() {
     },
   };
   await ensureCreatorTables(DB);
+  await ensureOmegaTables(DB);
+  await ensureBudgetAndStateTables(DB);
   const { date, iso } = cairoNow();
   // Existing legacy, same-day D1 record appears executable but has no receipt.
   sql.prepare(`INSERT INTO creator_meetings
@@ -28,10 +32,10 @@ async function fixture() {
     return onRequest({
       request: new Request('https://fixture.invalid/api/episodes' + path, {
         method: body ? 'POST' : 'GET',
-        headers: { 'x-founder-token': 'offline' },
+        headers: { authorization: 'Bearer offline-studio' },
         ...(body ? { body: JSON.stringify(body) } : {}),
       }),
-      env: { DB, FOUNDER_AUTH_TOKEN: 'offline', P2MEDIA_RUNTIME_ENV: 'production' },
+      env: { DB, STUDIO_BRIDGE_KEY: 'offline-studio', CF_PAGES_COMMIT_SHA: 'a'.repeat(40), P2MEDIA_RUNTIME_ENV: 'production' },
     });
   }
   return { DB, sql, request };
@@ -68,25 +72,81 @@ test('a previously queued production episode still reaches Studio without a new 
   const { iso } = cairoNow();
   f.sql.prepare(`INSERT INTO creator_episodes
     (id,channel_id,meeting_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
-    VALUES ('CSEP-existing','tamanina_space','CMTG-existing','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`)
+    VALUES ('EP-existing','tamanina_space','CMTG-existing','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`)
     .run(iso, iso);
-  const get = await f.request('?next_for_studio=true&channel_id=tamanina_space');
-  assert.equal(get.status, 200);
-  assert.equal((await get.json()).episode.id, 'CSEP-existing');
+  const read = await f.request('?next_for_studio=true&channel_id=tamanina_space');
+  assert.equal((await read.json()).status, 'STUDIO_ATOMIC_CLAIM_REQUIRED');
+  const base = {action:'claim_studio_episode', channel_id:'tamanina_space', run_attempt:1, deploy_sha:'a'.repeat(40)};
+  const [scheduled, manual] = await Promise.all([
+    f.request('', {...base, run_id:'2001'}),
+    f.request('', {...base, run_id:'2002', episode_id:'EP-existing'}),
+  ]);
+  assert.deepEqual([scheduled.status,manual.status].sort(),[200,409]);
+  const winner = await (scheduled.ok ? scheduled : manual).json();
+  assert.equal(winner.episode.id, 'EP-existing');
+  const replay = await f.request('', {...base, episode_id:'EP-existing',run_id:winner.studio_claim.run_id});
+  assert.equal((await replay.json()).status,'STUDIO_EPISODE_ALREADY_CLAIMED');
   assert.equal(f.sql.prepare('SELECT COUNT(*) AS n FROM creator_episodes').get().n, 1);
   f.sql.exec("UPDATE creator_channels SET auto_pilot_enabled = 1 WHERE id = 'p2tech_yt'");
-  const wrongChannel = await f.request('?next_for_studio=true&channel_id=p2tech_yt&episode_id=CSEP-existing');
+  const wrongChannel = await f.request('?next_for_studio=true&channel_id=p2tech_yt&episode_id=EP-existing');
   assert.equal(wrongChannel.status, 404);
-  const pausedZozo = await f.request('?next_for_studio=true&channel_id=zozo_crew&episode_id=CSEP-existing');
+  const pausedZozo = await f.request('?next_for_studio=true&channel_id=zozo_crew&episode_id=EP-existing');
   assert.equal((await pausedZozo.json()).status, 'STUDIO_CHANNEL_NOT_ACTIVE');
-  f.sql.exec("UPDATE creator_episodes SET youtube_video_id = 'already-published' WHERE id = 'CSEP-existing'");
-  const alreadyPublished = await f.request('?next_for_studio=true&channel_id=tamanina_space&episode_id=CSEP-existing');
+  f.sql.exec("UPDATE creator_episodes SET youtube_video_id = 'already-published' WHERE id = 'EP-existing'");
+  const alreadyPublished = await f.request('?next_for_studio=true&channel_id=tamanina_space&episode_id=EP-existing');
   assert.equal(alreadyPublished.status, 404);
-  f.sql.exec("UPDATE creator_episodes SET youtube_video_id = NULL WHERE id = 'CSEP-existing'");
+  f.sql.exec("UPDATE creator_episodes SET youtube_video_id = NULL WHERE id = 'EP-existing'");
   f.sql.prepare("INSERT INTO creator_production_state (episode_id, channel_id, state, updated_at) VALUES (?, ?, 'CANCELLED', ?)")
-    .run('CSEP-existing', 'tamanina_space', iso);
-  const cancelled = await f.request('?next_for_studio=true&channel_id=tamanina_space&episode_id=CSEP-existing');
+    .run('EP-existing', 'tamanina_space', iso);
+  const cancelled = await f.request('?next_for_studio=true&channel_id=tamanina_space&episode_id=EP-existing');
   assert.equal(cancelled.status, 404);
   const noEligible = await f.request('?next_for_studio=true&channel_id=tamanina_space');
   assert.equal((await noEligible.json()).status, 'COUNCIL_STUDIO_RELEASE_UNVERIFIED');
+});
+
+test('Studio artifact receipt never claims publication or mutates another channel', async t => {
+  const f = await fixture();
+  await ensureBudgetAndStateTables(f.DB);
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('no external provider calls allowed'));
+  const { iso } = cairoNow();
+  f.sql.prepare(`INSERT INTO creator_episodes
+    (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
+    VALUES ('EP-ART-1','tamanina_space','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`)
+    .run(iso, iso);
+  const core = {episode_id:'EP-ART-1', channel_id:'tamanina_space', run_id:'2003', run_attempt:1, deploy_sha:'a'.repeat(40)};
+  const claim = await (await f.request('', {...core,action:'claim_studio_episode'})).json();
+  assert.equal(claim.status,'STUDIO_EPISODE_CLAIMED');
+  const base = {...core,action:'mark_published',claim_id:claim.studio_claim.claim_id,qa_report:{verdict:'PASS',can_export_publish:true}};
+  let r=await f.request('', {...base, channel_id:'p2tech_yt', publish_status:'rendered_artifact_ready'});
+  assert.equal((await r.json()).status,'STUDIO_CLAIM_OR_SCOPE_REQUIRED');
+  r=await f.request('', {...base,publish_status:'published_youtube_verified'});
+  assert.equal((await r.json()).status,'STUDIO_EXTERNAL_OR_ARTIFACT_RECEIPT_REQUIRED');
+  r=await f.request('', {...base,publish_status:'rendered_artifact_ready'});
+  const result=await r.json();
+  assert.equal(r.status,200,JSON.stringify(result));
+  assert.equal(result.publish_verified,false);
+  assert.deepEqual({...f.sql.prepare("SELECT publish_status, youtube_video_id FROM creator_episodes WHERE id='EP-ART-1'").get()},
+    {publish_status:'rendered_artifact_ready', youtube_video_id:''});
+  assert.equal(f.sql.prepare("SELECT COUNT(*) AS n FROM creator_production_state WHERE episode_id='EP-ART-1'").get().n,0);
+});
+
+test('arm requires QA and timeout or replay cannot issue a second upload admission', async t => {
+  const f=await fixture();
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('no external calls'));
+  const {iso}=cairoNow();
+  f.sql.prepare(`INSERT INTO creator_episodes
+    (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
+     VALUES ('EP-ARM-1','tamanina_space','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`).run(iso,iso);
+  const args={channel_id:'tamanina_space',episode_id:'EP-ARM-1',run_id:'2004',run_attempt:1,deploy_sha:'a'.repeat(40)};
+  const accepted=await (await f.request('',{...args,action:'claim_studio_episode'})).json();
+  const arm={...args,claim_id:accepted.studio_claim.claim_id,action:'arm_studio_upload'};
+  assert.equal((await (await f.request('',arm)).json()).status,'STUDIO_QA_NOT_APPROVED');
+  const approved={...arm,qa_report:{can_export_publish:true}};
+  const both=await Promise.all([f.request('',approved),f.request('',approved)]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
+  const second=await f.request('',{...args,run_id:'2005',action:'claim_studio_episode'});
+  assert.equal((await second.json()).status,'STUDIO_EPISODE_ALREADY_CLAIMED');
+  assert.equal(f.sql.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key=?")
+    .get(accepted.studio_claim.claim_id).status,'UPLOAD_ARMED');
+  assert.equal(f.sql.prepare("SELECT youtube_video_id FROM creator_episodes WHERE id='EP-ARM-1'").get().youtube_video_id,'');
 });

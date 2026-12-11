@@ -1,0 +1,164 @@
+"""One-shot client for the existing Studio claim and settlement bridge."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import urllib.parse
+import urllib.request
+
+
+class StudioClaimError(RuntimeError):
+    """The operation did not return a verifiable receipt; never retry."""
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def studio_production_required(env, publish_youtube=False):
+    return publish_youtube or any(str(env.get(name) or '').strip() for name in (
+        'GITHUB_RUN_ID', 'STUDIO_BRIDGE_KEY', 'CREATOR_OS_BASE_URL',
+    )) or env.get('P2MEDIA_STUDIO_RUNTIME') == 'production'
+
+
+class StudioClaim:
+    def __init__(self, env, channel, episode_id):
+        base = str(env.get('CREATOR_OS_BASE_URL') or '').strip().rstrip('/')
+        key = str(env.get('STUDIO_BRIDGE_KEY') or '').strip()
+        run_id = str(env.get('GITHUB_RUN_ID') or '').strip()
+        attempt = str(env.get('GITHUB_RUN_ATTEMPT') or '').strip()
+        deploy_sha = str(env.get('GITHUB_SHA') or '').strip()
+        url = urllib.parse.urlparse(base)
+        if (url.scheme != 'https' or url.netloc != 'p2media-studio.pages.dev' or url.path or url.query or url.fragment
+                or not key or not re.fullmatch(r'[1-9][0-9]{0,19}', run_id)
+                or not re.fullmatch(r'[1-9][0-9]{0,6}', attempt)
+                or not re.fullmatch(r'[a-f0-9]{40}', deploy_sha)
+                or not re.fullmatch(r'[a-z0-9_-]{1,64}', channel) or channel == 'zozo_crew'
+                or (episode_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', episode_id))):
+            raise StudioClaimError('STUDIO_CLAIM_CONFIGURATION_UNVERIFIED')
+        self._endpoint = base + '/api/episodes'
+        self._key = key
+        self._opener = urllib.request.build_opener(_NoRedirects)
+        self._tuple = {
+            'channel_id': channel, 'episode_id': episode_id, 'run_id': run_id,
+            'run_attempt': int(attempt), 'deploy_sha': deploy_sha,
+        }
+        self._claim_attempted = False
+        self._arm_attempted = False
+        self._armed = False
+        self.external_upload_started = False
+        self._settlement_attempted = False
+
+    def _post(self, action, **fields):
+        req = urllib.request.Request(
+            self._endpoint, method='POST',
+            headers={'Authorization': 'Bearer ' + self._key, 'Content-Type': 'application/json',
+                     'Accept': 'application/json', 'User-Agent': 'P2Media-Studio-Atomic/1.0'},
+            data=json.dumps({'action': action, **self._tuple, **fields}, ensure_ascii=False, allow_nan=False).encode(),
+        )
+        try:
+            with self._opener.open(req, timeout=45) as response:
+                if response.status not in (200, 201):
+                    raise ValueError('unexpected status')
+                body = json.loads(response.read(2_000_000))
+            if not isinstance(body, dict) or body.get('ok') is not True:
+                raise ValueError('unverified acknowledgement')
+            return body
+        except Exception:
+            # Do not log body, URL, credentials, or retry an operation that may
+            # already be committed. A durable claim/arm is resolved server-side.
+            raise StudioClaimError('STUDIO_' + action.upper() + '_ACK_UNVERIFIED') from None
+
+    def claim(self):
+        if self._claim_attempted:
+            raise StudioClaimError('STUDIO_CLAIM_ALREADY_ATTEMPTED')
+        self._claim_attempted = True
+        result = self._post('claim_studio_episode')
+        claim, episode = result.get('studio_claim'), result.get('episode')
+        if not isinstance(claim, dict) or not isinstance(episode, dict):
+            raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')
+        episode_id = episode.get('id')
+        deployment = claim.get('deployment_id')
+        raw_script = episode.get('script_json')
+        try:
+            script_verified = (isinstance(raw_script,str)
+                and hashlib.sha256(raw_script.encode()).hexdigest() == claim.get('script_sha256')
+                and json.loads(raw_script) == episode.get('script'))
+        except (TypeError, ValueError):
+            script_verified = False
+        if (not isinstance(episode_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', episode_id)
+                or (self._tuple['episode_id'] and self._tuple['episode_id'] != episode_id)
+                or not script_verified or episode.get('channel_id') != self._tuple['channel_id']
+                or claim.get('run_id') != self._tuple['run_id']
+                or type(claim.get('run_attempt')) is not int or claim['run_attempt'] != self._tuple['run_attempt']
+                or claim.get('deploy_sha') != self._tuple['deploy_sha']
+                or not isinstance(claim.get('claim_id'), str) or not re.fullmatch(r'[A-Za-z0-9_:-]{8,140}', claim['claim_id'])
+                or type(claim.get('kill_epoch')) is not int or claim['kill_epoch'] < 0
+                or (deployment is not None and (not isinstance(deployment, str) or
+                    not re.fullmatch(r'[A-Za-z0-9_.:-]{1,140}', deployment)))):
+            raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')
+        self._tuple['episode_id'] = episode_id
+        self._tuple['claim_id'] = claim['claim_id']
+        return episode
+
+    def arm_upload(self, qa_report):
+        if 'claim_id' not in self._tuple or self._arm_attempted or self._settlement_attempted:
+            raise StudioClaimError('STUDIO_UPLOAD_NOT_ELIGIBLE')
+        if not isinstance(qa_report, dict) or qa_report.get('can_export_publish') is not True:
+            raise StudioClaimError('STUDIO_QA_RELEASE_UNVERIFIED')
+        self._arm_attempted = True
+        result = self._post('arm_studio_upload', qa_report=qa_report)
+        if result.get('status') != 'STUDIO_UPLOAD_ARMED':
+            raise StudioClaimError('STUDIO_UPLOAD_ARM_RECEIPT_INVALID')
+        self._armed = True
+
+    def begin_external_upload(self):
+        if not self._armed or self.external_upload_started or self._settlement_attempted:
+            raise StudioClaimError('STUDIO_UPLOAD_NOT_ELIGIBLE')
+        self.external_upload_started = True
+
+    def failure_stage(self):
+        if self.external_upload_started:
+            return 'STUDIO UPLOAD OR SETTLEMENT UNVERIFIED'
+        if self._arm_attempted:
+            return 'STUDIO ARM UNVERIFIED; NO EXTERNAL UPLOAD'
+        return 'STUDIO PRE-UPLOAD OUTCOME UNVERIFIED'
+
+    def settle(self, qa_report, youtube=None):
+        if 'claim_id' not in self._tuple or self._settlement_attempted:
+            raise StudioClaimError('STUDIO_SETTLEMENT_NOT_ELIGIBLE')
+        if not isinstance(qa_report, dict) or type(qa_report.get('can_export_publish')) is not bool:
+            raise StudioClaimError('STUDIO_QA_RELEASE_UNVERIFIED')
+        if youtube is None:
+            if self._arm_attempted:
+                raise StudioClaimError('STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION')
+            expected = 'rendered_artifact_ready' if qa_report['can_export_publish'] else 'blocked_by_religious_guard'
+            fields = {'publish_status': expected}
+        else:
+            video_id = youtube.get('video_id')
+            video_url = youtube.get('youtube_url')
+            privacy = youtube.get('privacy')
+            scheduled = youtube.get('scheduled_publish_at_utc')
+            if (not self.external_upload_started or qa_report['can_export_publish'] is not True
+                    or not isinstance(video_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id)
+                    or video_url not in (f'https://youtube.com/shorts/{video_id}', f'https://www.youtube.com/watch?v={video_id}')
+                    or privacy not in ('public', 'unlisted', 'private') or (scheduled and privacy != 'private')):
+                raise StudioClaimError('STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION')
+            fields = {'publish_status': 'published_youtube_verified',
+                      'youtube_video_id': video_id, 'youtube_url': video_url,
+                      'youtube_privacy_status': privacy, 'scheduled_publish_at_utc': scheduled or None,
+                      'youtube_publicly_verified': youtube.get('publicly_verified') is True}
+            expected = None
+        self._settlement_attempted = True
+        result = self._post('mark_published', qa_report=qa_report, **fields)
+        status, published = result.get('status'), result.get('publish_verified')
+        if (expected and (status != expected or published is not False)
+                or not expected and not (
+                    (status == 'episode_marked_published' and published is True and privacy == 'public' and not scheduled
+                      and youtube.get('publicly_verified') is True)
+                    or (status == 'studio_youtube_upload_recorded' and published is False)
+                )):
+            raise StudioClaimError('STUDIO_SETTLEMENT_RECEIPT_INVALID')
+        return result

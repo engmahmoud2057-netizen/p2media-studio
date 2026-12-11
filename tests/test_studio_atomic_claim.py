@@ -1,0 +1,150 @@
+import contextlib
+import importlib
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+# Import the real runner without requiring any media dependencies.
+animate = types.ModuleType('animate_zozo_scene')
+animate.QuotaExhaustedPauseError = type('QuotaExhaustedPauseError', (Exception,), {})
+animate.SceneGenerationRequiredError = type('SceneGenerationRequiredError', (Exception,), {})
+animate.render_animated_zozo_scene = lambda *args, **kwargs: None
+quality = types.ModuleType('quality_gates')
+quality.run_all_six_hard_gates = lambda *args, **kwargs: None
+pil = types.ModuleType('PIL')
+pil.Image = types.SimpleNamespace()
+pil.ImageDraw = types.SimpleNamespace()
+with patch.dict(sys.modules, {'animate_zozo_scene': animate, 'quality_gates': quality, 'PIL': pil}):
+    renderer = importlib.import_module('studio.render_episode')
+
+ENV = {
+    'CREATOR_OS_BASE_URL': 'https://p2media-studio.pages.dev', 'STUDIO_BRIDGE_KEY': 'not-a-real-secret',
+    'GITHUB_RUN_ID': '71', 'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_SHA': 'a' * 40,
+    'P2MEDIA_STUDIO_RUNTIME': 'production', 'CREATOR_CHANNEL_ID': 'tamanina_space', 'EPISODE_ID': 'EP-claimed',
+    'PUBLISH_YOUTUBE': 'true',
+}
+EP = {'id': 'EP-claimed', 'channel_id': 'tamanina_space', 'title_ar': 'عنوان تجريبي', 'format': 'short',
+      'script': {'scenes': []}, 'script_json': '{"scenes": []}'}
+PROOF = {'claim_id': 'claim-opaque-01', 'run_id': '71', 'run_attempt': 2, 'deployment_id': None,
+         'deploy_sha': 'a' * 40, 'kill_epoch': 7, 'script_sha256': hashlib.sha256(EP['script_json'].encode()).hexdigest()}
+QA = {'can_export_publish': True, 'score': 99, 'verdict': 'APPROVED'}
+
+class Response:
+    status = 200
+    def __init__(self, body=None, headers=None):
+        self.body = body or {}
+        self.headers = headers or {}
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        return False
+    def read(self, limit=None):
+        return json.dumps(self.body).encode()
+
+
+class StudioAtomicRuntime(unittest.TestCase):
+    def setup_run(self, dir, stack, *, env=ENV):
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
+        stack.enter_context(patch.object(renderer, 'OUT_DIR', dir))
+        stack.enter_context(patch.object(renderer, '_send_telegram_alert'))
+        self.notify = stack.enter_context(patch.object(renderer, 'notify_tarek_telegram'))
+        self.render = stack.enter_context(patch.object(renderer, 'build_tamanina_motion_episode_mp4'))
+        self.legacy_fetch = stack.enter_context(patch.object(renderer, 'fetch_episode_from_cloud'))
+        self.tiktok = stack.enter_context(patch.object(renderer, 'upload_to_tiktok_v2'))
+        self.oauth = stack.enter_context(patch.object(renderer, 'refresh_youtube_access_token', return_value='oauth-fixture'))
+        stack.enter_context(patch.object(renderer, 'assert_youtube_upload_channel_match', return_value='UC-demo'))
+        media = dir / 'fixture.mp4'
+        media.write_bytes(b'not a media file')
+        self.render.return_value = (media, dir / 'not-present.jpg', 1, [], {}, QA)
+        self.requests = []
+        self.log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self.opener = stack.enter_context(patch.object(renderer.urllib.request, 'build_opener')).return_value.open
+
+    def responder(self, request, upload_status='public', arm_failure=False, wrong_target=False, put_failure=False, **_):
+        body = json.loads(request.data) if request.get_method() == 'POST' else None
+        self.requests.append((request.get_method(), request.full_url, body))
+        if '/api/episodes' in request.full_url:
+            action = body['action']
+            if action == 'claim_studio_episode':
+                return Response({'ok': True, 'episode': EP, 'studio_claim': PROOF})
+            for key in ('run_id', 'run_attempt', 'deploy_sha', 'claim_id'):
+                self.assertEqual(body[key], PROOF[key])
+            self.assertEqual(body['qa_report'], QA)
+            if action == 'arm_studio_upload':
+                if arm_failure:
+                    raise TimeoutError('uncertain arm')
+                return Response({'ok': True, 'status': 'STUDIO_UPLOAD_ARMED'})
+            if action == 'mark_published':
+                if body['publish_status'] == 'rendered_artifact_ready':
+                    self.assertNotIn('youtube_video_id', body)
+                    return Response({'ok': True, 'status': 'rendered_artifact_ready', 'publish_verified': False})
+                self.assertEqual(body['youtube_video_id'], 'abcDE123456')
+                self.assertEqual(body['youtube_privacy_status'], upload_status)
+                self.assertEqual(body['youtube_publicly_verified'], upload_status == 'public')
+                if upload_status == 'private':
+                    self.assertEqual(body['scheduled_publish_at_utc'], '2026-12-12T18:00:00Z')
+                    return Response({'ok': True, 'status': 'studio_youtube_upload_recorded', 'publish_verified': False})
+                return Response({'ok': True, 'status': 'episode_marked_published', 'publish_verified': True})
+            self.fail('unexpected bridge action')
+        if request.get_method() == 'POST':
+            return Response(headers={'Location': ('https://not-provider.invalid/upload' if wrong_target else
+                                                  'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=fake')})
+        if put_failure:
+            raise TimeoutError('uncertain upload')
+        status = {'privacyStatus': upload_status, 'uploadStatus':'processed'}
+        if upload_status == 'private':
+            status['publishAt'] = '2026-12-12T18:00:00Z'
+        return Response({'id': 'abcDE123456', 'snippet': {'channelId': 'UC-demo'}, 'status': status})
+
+    def test_missing_or_mismatched_claim_stops_before_media_even_if_manual(self):
+        for config in ({**ENV, 'GITHUB_SHA': ''}, {**ENV, 'EPISODE_ID': 'different'},
+                       {**ENV, 'CREATOR_CHANNEL_ID': 'zozo_crew'}):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+                self.setup_run(Path(root), stack, env=config)
+                self.opener.side_effect = self.responder
+                self.assertEqual(renderer.main(), 1)
+                self.render.assert_not_called()
+                self.oauth.assert_not_called()
+                self.legacy_fetch.assert_not_called()
+                self.assertLessEqual(len(self.requests), 1)
+
+    def test_render_only_claims_and_records_one_artifact_without_upload(self):
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+            self.setup_run(Path(root), stack, env={**ENV, 'EPISODE_ID': '', 'PUBLISH_YOUTUBE': 'false'})
+            self.opener.side_effect = self.responder
+            self.assertEqual(renderer.main(), 0)
+            self.assertEqual([x[2]['action'] for x in self.requests], ['claim_studio_episode', 'mark_published'])
+            self.assertEqual(self.requests[0][2]['episode_id'], '')
+            self.tiktok.assert_not_called()
+            self.notify.assert_not_called()
+            self.oauth.assert_not_called()
+
+    def test_only_attested_public_upload_notifies_as_public_and_private_is_not_public(self):
+        for upload_status in ('public', 'private'):
+            with self.subTest(privacy=upload_status), tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+                self.setup_run(Path(root), stack)
+                self.opener.side_effect = lambda request, **_: self.responder(request, upload_status=upload_status)
+                self.assertEqual(renderer.main(), 0)
+                self.assertEqual([x[2]['action'] if x[2] and 'action' in x[2] else x[0] for x in self.requests],
+                                 ['claim_studio_episode', 'arm_studio_upload', 'POST', 'PUT', 'mark_published'])
+                self.assertEqual(self.notify.call_count, 1 if upload_status == 'public' else 0)
+                self.tiktok.assert_not_called()
+
+    def test_unknown_arm_or_upload_never_retries_or_claims_success(self):
+        for mode in ('arm_failure', 'put_failure', 'wrong_target'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+                self.setup_run(Path(root), stack)
+                self.opener.side_effect = lambda request, **_: self.responder(request, **{mode: True})
+                self.assertEqual(renderer.main(), 1)
+                self.notify.assert_not_called()
+                self.tiktok.assert_not_called()
+                self.assertEqual(len(self.requests), {'arm_failure': 2, 'wrong_target': 3, 'put_failure': 4}[mode])
+                self.assertIn('NO EXTERNAL UPLOAD' if mode == 'arm_failure' else 'UPLOAD OR SETTLEMENT UNVERIFIED',
+                              self.log.getvalue())

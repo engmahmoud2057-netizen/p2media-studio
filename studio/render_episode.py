@@ -39,6 +39,7 @@ from animate_zozo_scene import (
     render_animated_zozo_scene,
 )
 from quality_gates import run_all_six_hard_gates
+from studio_atomic_claim import StudioClaim, StudioClaimError, _NoRedirects, studio_production_required
 
 ROOT = Path(__file__).resolve().parents[1]
 CHARACTERS_DIR = ROOT / "studio" / "characters"
@@ -1676,6 +1677,8 @@ def pause_episode_for_quota_d1(
     reason: str,
 ) -> dict[str, Any]:
     """Persists PAUSED_QUOTA state & resume checkpoint to CreatorOS D1 so the episode resumes cleanly later."""
+    if studio_production_required(os.environ):
+        return {"synced": False, "reason": "guarded_claim_requires_reconciliation"}
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     if not (base and episode_id and episode_id != "EP-LOCAL"):
@@ -1812,6 +1815,8 @@ def sync_episode_state_d1(
     error_msg: str = "",
 ) -> None:
     """Persists V4 production state transitions cleanly to CreatorOS D1 (non-fatal if offline)."""
+    if studio_production_required(os.environ):
+        return
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
     if not (base and episode_id and episode_id != "EP-LOCAL"):
@@ -2013,8 +2018,10 @@ def assert_youtube_upload_channel_match(
     return actual_yt_id
 
 
-def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
+def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[str, Any], *, studio_claim=None, qa_report=None) -> dict[str, Any]:
     """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Autonomous publishAt Scheduling + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
+    if studio_production_required(os.environ) and studio_claim is None:
+        raise StudioClaimError("STUDIO_UPLOAD_REQUIRES_ATOMIC_CLAIM")
     ch_id = str(episode.get("channel_id") or "zozo_crew").strip()
     token = refresh_youtube_access_token(channel_id=ch_id)
     if not token:
@@ -2031,6 +2038,11 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         privacy = "public"
 
     sched = resolve_youtube_publish_schedule(episode, default_privacy=privacy)
+    planned = episode.get("script") or {}
+    if (studio_claim is not None
+            and (episode.get("scheduled_publish_at") or planned.get("scheduled_publish_at") or planned.get("recommended_publish_time_cairo"))
+            and not sched["publish_at_utc"]):
+        raise StudioClaimError("STUDIO_EXPECTED_SCHEDULE_UNVERIFIED")
     status_block: dict[str, Any] = {
         "privacyStatus": sched["privacy_status"],
         "selfDeclaredMadeForKids": False,  # Protects 25-44 adult ad revenue & comments!
@@ -2063,10 +2075,20 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         },
         method="POST",
     )
-    with urllib.request.urlopen(init_req, timeout=30) as r:
+    open_upload = urllib.request.urlopen
+    if studio_claim is not None:
+        open_upload = urllib.request.build_opener(_NoRedirects).open
+        studio_claim.arm_upload(qa_report)
+        studio_claim.begin_external_upload()
+    with open_upload(init_req, timeout=30) as r:
         upload_url = r.headers.get("Location")
     if not upload_url:
         return {"status": "youtube_init_missing_location"}
+    if studio_claim is not None:
+        target = urllib.parse.urlparse(upload_url)
+        if (target.scheme != "https" or target.netloc != "www.googleapis.com"
+                or target.path != "/upload/youtube/v3/videos" or not target.query or target.fragment):
+            raise StudioClaimError("STUDIO_UPLOAD_SESSION_TARGET_UNVERIFIED")
 
     up_req = urllib.request.Request(
         upload_url,
@@ -2074,13 +2096,29 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         headers={"Authorization": f"Bearer {token}", "Content-Type": "video/mp4", "Content-Length": str(len(mp4_bytes))},
         method="PUT",
     )
-    with urllib.request.urlopen(up_req, timeout=180) as r:
+    with open_upload(up_req, timeout=180) as r:
         res = json.loads(r.read().decode("utf-8"))
     vid_id = str(res.get("id") or "")
     yt_url = f"https://youtube.com/shorts/{vid_id}" if episode.get("format") == "short" else f"https://www.youtube.com/watch?v={vid_id}"
 
+    actual_status = res.get("status") if isinstance(res.get("status"), dict) else {}
+    actual_snippet = res.get("snippet") if isinstance(res.get("snippet"), dict) else {}
+    if studio_claim is not None:
+        # Required metadata came from the video insert receipt, never from
+        # requested privacy/publishAt. No extra writes on a malformed receipt.
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid_id)
+                or actual_snippet.get("channelId") != verified_yt_channel_id
+                or actual_status.get("privacyStatus") not in ("public", "private", "unlisted")
+                or (actual_status.get("publishAt") and actual_status.get("privacyStatus") != "private")
+                or (status_block.get("publishAt") and (
+                    actual_status.get("privacyStatus") != "private" or not actual_status.get("publishAt")))
+                or (status_block["privacyStatus"] in ("private", "unlisted")
+                    and actual_status.get("privacyStatus") == "public")):
+            raise StudioClaimError("STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION")
     # Wait for YouTube video processing to complete BEFORE calling thumbnails.set (Audit #10!)
     proc_status = "unknown"
+    publicly_verified = bool(studio_claim is not None and actual_status.get("privacyStatus") == "public"
+        and not actual_status.get("publishAt") and actual_status.get("uploadStatus") == "processed")
     if vid_id and thumb_path.exists():
         for _poll in range(15):
             try:
@@ -2089,10 +2127,14 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
                     headers={"Authorization": f"Bearer {token}"},
                     method="GET",
                 )
-                with urllib.request.urlopen(p_req, timeout=15) as pr:
+                with open_upload(p_req, timeout=15) as pr:
                     p_json = json.loads(pr.read().decode("utf-8"))
                 p_item = (p_json.get("items") or [{}])[0]
                 proc_status = str((p_item.get("processingDetails") or {}).get("processingStatus") or "unknown")
+                checked_status = p_item.get("status") or {}
+                if (studio_claim is not None and p_item.get("id") == vid_id and proc_status == "succeeded"
+                        and checked_status.get("privacyStatus") == "public" and not checked_status.get("publishAt")):
+                    publicly_verified = True
                 if proc_status in ("succeeded", "failed", "terminated"):
                     break
             except Exception:
@@ -2110,7 +2152,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "image/jpeg", "Content-Length": str(len(t_bytes))},
                 method="POST",
             )
-            urllib.request.urlopen(t_req, timeout=30).read()
+            open_upload(t_req, timeout=30).read()
             thumb_status = "uploaded_custom_thumbnail"
             print(f"[YT THUMB OK] Custom thumbnail set for video {vid_id} after processing={proc_status} ({len(t_bytes)} bytes)")
         except Exception as e:
@@ -2119,7 +2161,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
 
     # Post Zozo's first engagement comment automatically!
     pinned_comment = str((episode.get("script") or {}).get("pinned_comment_ar") or "").strip()
-    if vid_id and pinned_comment:
+    if vid_id and pinned_comment and studio_claim is None:
         try:
             c_body = {"snippet": {"videoId": vid_id, "topLevelComment": {"snippet": {"textOriginal": pinned_comment}}}}
             c_req = urllib.request.Request(
@@ -2128,7 +2170,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 method="POST",
             )
-            urllib.request.urlopen(c_req, timeout=20).read()
+            open_upload(c_req, timeout=20).read()
         except Exception as e:
             print(f"[WARN] First comment skipped: {e}")
 
@@ -2136,18 +2178,21 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         "status": "published_youtube_verified",
         "video_id": vid_id,
         "youtube_url": yt_url,
-        "privacy": sched["privacy_status"],
+        "privacy": actual_status.get("privacyStatus") if studio_claim is not None else sched["privacy_status"],
         "publish_mode": sched["publish_mode"],
-        "scheduled_publish_at_utc": sched["publish_at_utc"],
+        "scheduled_publish_at_utc": actual_status.get("publishAt") if studio_claim is not None else sched["publish_at_utc"],
         "scheduled_publish_at_cairo": sched["publish_at_cairo"],
         "tags_count": len(tags),
         "processing_status_before_thumb": proc_status,
+        "publicly_verified": publicly_verified,
         "thumbnail_status": thumb_status,
     }
 
 
 def upload_to_tiktok_v2(mp4_path: Path, episode: dict[str, Any]) -> dict[str, Any]:
     """AGT-09 (جنى): TikTok Content Posting API v2 (SELF_ONLY before Audit, PUBLIC_TO_EVERYONE after Audit)."""
+    if studio_production_required(os.environ):
+        return {"status": "skipped_atomic_scope_youtube_only"}
     token = os.environ.get("TIKTOK_ACCESS_TOKEN", "").strip()
     if not token:
         return {"status": "skipped_missing_tiktok_token"}
@@ -3136,6 +3181,19 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     return out_mp4, thumb_jpg, total_dur, [], render_meta, qa_report
 
 
+def settle_guarded_studio(claim, publish_youtube, qa_report, mp4, thumb, episode):
+    """No public success notification until a terminal bridge receipt."""
+    youtube = None
+    if publish_youtube and qa_report.get("can_export_publish") is True:
+        youtube = upload_to_youtube_resumable(mp4, thumb, episode, studio_claim=claim, qa_report=qa_report)
+    receipt = claim.settle(qa_report, youtube)
+    if youtube is None:
+        youtube = {"status": receipt["status"]}
+    elif receipt["publish_verified"] is not True:
+        youtube = {**youtube, "status": "studio_youtube_upload_recorded"}
+    return youtube, {"status": "skipped_atomic_scope_youtube_only"}, receipt
+
+
 def main() -> int:
     channel_id = os.environ.get("CREATOR_CHANNEL_ID", "zozo_crew").strip()
     fmt = os.environ.get("EPISODE_FORMAT", "short").strip()
@@ -3144,16 +3202,21 @@ def main() -> int:
     publish_yt = os.environ.get("PUBLISH_YOUTUBE", "true").strip().lower() in ("1", "true", "yes")
 
     print(f"=== CreatorOS 4K Multi-Character Studio (channel={channel_id}, format={fmt}, episode_id={episode_id or 'auto'}) ===")
-    episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id)
-    if not episode:
-        allow_local = os.environ.get("ALLOW_LOCAL_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
-        if publish_yt or not allow_local:
-            print("[FAIL-CLOSED] Cloud episode fetch returned None — refusing to render/publish hardcoded fallback_zozo_episode!")
-            _send_telegram_alert(
-                f"⚠️ تعذّر سحب أو توليد الحلقة الحية لقناة ({channel_id}) من Cloudflare D1 — تم إيقاف النشر تلقائياً (ممنوع نشر أي سكريبت احتياطي ثابت). سيتم المحاولة في الموعد التالي أو عبر /render."
-            )
+    claim = None
+    if studio_production_required(os.environ, publish_yt):
+        try:
+            claim = StudioClaim(os.environ, channel_id, episode_id)
+            episode = claim.claim()
+        except StudioClaimError as exc:
+            print(f"[STUDIO CLAIM UNVERIFIED] {exc}; no render/upload; no retry.")
             return 1
-        episode = fallback_zozo_episode(dialect)
+    else:
+        episode = fetch_episode_from_cloud(channel_id, fmt, episode_id=episode_id)
+        if not episode:
+            if os.environ.get("ALLOW_LOCAL_FALLBACK", "0").strip().lower() not in ("1", "true", "yes"):
+                print("[FAIL-CLOSED] No offline episode; no render or upload.")
+                return 1
+            episode = fallback_zozo_episode(dialect)
     print(f"[EPISODE] id={episode.get('id')} | title={episode.get('title_ar')}")
 
     # Pre-Render Sanity Gate: never let a 4-line (~16s) script render as 16:9 cropped 'long'!
@@ -3180,7 +3243,13 @@ def main() -> int:
 
     # Universal Free-Creative Studio Branch for ALL channels EXCEPT zozo_crew (which preserves its dedicated Engine A Cat Cinema pipeline!)
     if channel_id != "zozo_crew" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
-        mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
+        try:
+            mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
+        except Exception as exc:
+            if claim is not None:
+                print(f"[STUDIO PRE-UPLOAD RENDER FAILED] {type(exc).__name__}; no upload or retry.")
+                return 1
+            raise
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")
         if publish_yt or os.environ.get("GITHUB_RUN_ID", "").strip():
@@ -3195,16 +3264,22 @@ def main() -> int:
                 f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f}ث | الآية: {render_meta.get('verified_quran_citation')}\n"
                 f"• فحص ليلى والضوابط الشرعية: {qa_report.get('score')}/100 ({qa_report.get('verdict')})"
             )
-        if qa_report.get("can_export_publish"):
-            yt_res = upload_to_youtube_resumable(mp4, thumb, episode) if publish_yt else {"status": "publish_disabled"}
+        studio_receipt = None
+        if claim is not None:
+            try:
+                yt_res, tk_res, studio_receipt = settle_guarded_studio(claim, publish_yt, qa_report, mp4, thumb, episode)
+            except Exception as exc:
+                print(f"[{claim.failure_stage()}] {type(exc).__name__}; no retry or public-success notification.")
+                return 1
+        elif qa_report.get("can_export_publish"):
+            yt_res, tk_res = {"status": "publish_disabled"}, {"status": "skipped_tamanina_youtube_first"}
         else:
-            yt_res = {"status": "blocked_by_religious_guard", "issues": qa_report.get("issues")}
-        tk_res = {"status": "skipped_tamanina_youtube_first"}
+            yt_res, tk_res = {"status": "blocked_by_religious_guard", "issues": qa_report.get("issues")}, {"status": "skipped_tamanina_youtube_first"}
         print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
         # Sync published/rendered receipt back to Cloudflare D1 so Dashboard updates & queue never re-renders the same episode!
         base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
         key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
-        if base and episode.get("id") and episode.get("id") != "EP-LOCAL":
+        if claim is None and base and episode.get("id") and episode.get("id") != "EP-LOCAL":
             final_status = (
                 yt_res.get("status") if yt_res.get("video_id")
                 else ("blocked_by_religious_guard" if not qa_report.get("can_export_publish", True) else "rendered_artifact_ready")
@@ -3235,12 +3310,18 @@ def main() -> int:
             "size_mb": round(size_mb, 2), "render_meta": render_meta,
             "qa_report": qa_report, "youtube": yt_res, "tiktok": tk_res,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-        notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
+        if claim is None or studio_receipt.get("publish_verified") is True:
+            notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
+        elif studio_receipt["status"] == "blocked_by_religious_guard":
+            return 1
         return 0
 
     try:
         mp4, thumb, dur, vid_ids, render_meta = build_episode_mp4(episode)
     except QuotaExhaustedPauseError as qerr:
+        if claim is not None:
+            print("[STUDIO RENDER HELD] Guarded claim requires reconciliation; no upload or retry.")
+            return 1
         ep_id_str = str(episode.get("id") or "EP-LOCAL")
         comp = list(getattr(qerr, "completed_scene_indices", []) or [])
         d1_pause = pause_episode_for_quota_d1(
@@ -3266,6 +3347,9 @@ def main() -> int:
         }, ensure_ascii=False))
         return 0
     except SceneGenerationRequiredError as serr:
+        if claim is not None:
+            print("[STUDIO RENDER HELD] Guarded claim requires reconciliation; no upload or retry.")
+            return 1
         ep_id_str = str(episode.get("id") or "EP-LOCAL")
         sync_episode_state_d1(
             ep_id_str,
@@ -3493,15 +3577,22 @@ def main() -> int:
                 f"• بوابات الجودة الـ6: ✅ ناجحة\n"
                 f"• القرار: ✅ معتمدة — جاري الرفع والنشر على يوتيوب الآن..."
             )
-        yt_res = upload_to_youtube_resumable(mp4, thumb, episode) if publish_yt else {"status": "publish_disabled"}
-        tk_res = upload_to_tiktok_v2(mp4, episode)
+        yt_res = {"status": "publish_disabled"}
+        tk_res = {"status": "skipped_atomic_scope_youtube_only" if claim is not None else "disabled_in_offline_mode"}
+    studio_receipt = None
+    if claim is not None:
+        try:
+            yt_res, tk_res, studio_receipt = settle_guarded_studio(claim, publish_yt, qa_report, mp4, thumb, episode)
+        except Exception as exc:
+            print(f"[{claim.failure_stage()}] {type(exc).__name__}; no retry or public-success notification.")
+            return 1
     print("[YOUTUBE]", json.dumps(yt_res, ensure_ascii=False))
     print("[TIKTOK]", json.dumps(tk_res, ensure_ascii=False))
 
     # Sync rendered/published receipt AND AGT-11 QA feedback back to CreatorOS D1 (closes the feedback loop!)
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
-    if base and episode.get("id") and episode.get("id") != "EP-LOCAL":
+    if claim is None and base and episode.get("id") and episode.get("id") != "EP-LOCAL":
         final_status = (
             "qa_blocked_needs_fix"
             if not qa_report.get("can_export_publish", True)
@@ -3544,14 +3635,15 @@ def main() -> int:
         except Exception as e:
             print(f"[WARN] Could not sync receipt to D1: {e}")
 
-    notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
+    if claim is None or studio_receipt.get("publish_verified") is True:
+        notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
     (OUT_DIR / "manifest.json").write_text(json.dumps({
         "rendered_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "episode_id": episode.get("id"), "channel_id": channel_id, "duration_sec": dur,
         "size_mb": round(size_mb, 2), "vision_video_ids": vid_ids, "render_meta": render_meta,
         "qa_report": qa_report, "remediation_log": remediation_log, "youtube": yt_res, "tiktok": tk_res,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    return 0
+    return 1 if studio_receipt and studio_receipt["status"] == "blocked_by_religious_guard" else 0
 
 
 if __name__ == "__main__":

@@ -71,8 +71,9 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null } = {}) {
   const providerInputs = [];
+  const geminiInputs = [];
   const sourceCalls = [];
   const historyCalls = [];
   const calls = t.mock.method(globalThis, 'fetch', async (target, init) => {
@@ -85,6 +86,14 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       assert.doesNotMatch(url.searchParams.get('fields'), /viewCount/);
       return Response.json({ items: [{ id: yt, status: { privacyStatus: status },
         statistics: { subscriberCount: '1200', videoCount: '75', hiddenSubscriberCount: false, viewCount: 'NEVER_SEND_PRIVATE_ANALYTICS' } }] });
+    }
+    if (url.hostname === 'generativelanguage.googleapis.com' && geminiStatus !== null) {
+      assert.match(url.pathname, /gemini-3[.]8-flash:generateContent$/);
+      geminiInputs.push(JSON.parse(init.body));
+      if (geminiStatus !== 200) return Response.json({error: {message: 'fixture'}}, {status: geminiStatus});
+      return Response.json({responseId: 'gemini-council-receipt', modelVersion: 'gemini-3.8-flash',
+        candidates: [{content: {parts: [{text: JSON.stringify(response)}]}}],
+        usageMetadata: {promptTokenCount: 117, candidatesTokenCount: 162, totalTokenCount: 279}});
     }
     if (url.hostname === 'api.sandbase.ai' && url.pathname === '/v1/account/history' && recoveryHistory) {
       assert.equal(init.method, 'GET');
@@ -109,7 +118,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
     }
     assert.fail('unexpected network request: ' + url.origin + url.pathname);
   });
-  return { calls, sourceCalls, providerInputs, historyCalls };
+  return { calls, sourceCalls, providerInputs, historyCalls, geminiInputs };
 }
 
 test('existing production Council writes exactly one real, model-grounded held record and never queues', async t => {
@@ -145,6 +154,49 @@ test('existing production Council writes exactly one real, model-grounded held r
   assert.equal(fetches.sourceCalls.length, 1);
   assert.equal(fetches.providerInputs.length, 1);
 });
+
+async function installSignedGeminiBudget(env) {
+  const keypair = await crypto.subtle.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, true, ['sign', 'verify']);
+  const model = 'gemini-3.8-flash';
+  const now = Date.now();
+  const day = new Date(now).toISOString().slice(0, 10);
+  const payload = JSON.stringify({version: 1, issuer: 'fixture', provider: 'google_gemini',
+    model, account_scope: 'fixture-free-pool', utc_day: day, free_only: true, exclusive_pool: true,
+    remaining_calls: 10, issued_at: new Date(now - 1000).toISOString(),
+    expires_at: new Date(Math.min(now + 10000, Date.parse(day + 'T00:00:00Z') + 86400000)).toISOString() });
+  const signed = await crypto.subtle.sign({name: 'ECDSA', hash: 'SHA-256'}, keypair.privateKey, new TextEncoder().encode(payload));
+  Object.assign(env, {P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: model, P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'fixture-dedicated-gemini',
+    P2MEDIA_PUBLIC_GEMINI_BUDGET_TRUST: JSON.stringify({model, provider: 'google_gemini', issuer: 'fixture',
+      accountScope: 'fixture-free-pool', exclusivePool: true, operationsReserveCalls: 2,
+      publicKeyJwk: await crypto.subtle.exportKey('jwk', keypair.publicKey)}),
+    P2MEDIA_PUBLIC_GEMINI_BUDGET_SNAPSHOT: JSON.stringify({payload, signature: Buffer.from(signed).toString('base64url')}),
+  });
+}
+
+for (const status of [200, 429, 503]) {
+  test(`canonical Council: qualified Gemini ${status}, only definite quota rejection can fall back`, async t => {
+    const f = await fixture();
+    await installSignedGeminiBudget(f.env);
+    const fetches = intercept(t, {geminiStatus: status});
+    const response = await f.post({meeting_slot: '10:15_morning_briefing'});
+    const body = await response.json();
+    assert.equal(fetches.geminiInputs.length, 1, JSON.stringify(body));
+    assert.match(JSON.stringify(fetches.geminiInputs[0]), /1200 public subscribers/);
+    assert.doesNotMatch(JSON.stringify(fetches.geminiInputs[0]), /NEVER_SEND|tamanina_space/);
+    assert.equal(fetches.providerInputs.length, status === 429 ? 1 : 0);
+    if (status === 503) {
+      assert.equal(body.status, 'GEMINI_OUTCOME_UNCERTAIN');
+      assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n, 0);
+      return;
+    }
+    assert.equal(response.status, 201, JSON.stringify(body));
+    assert.equal(body.decision.provenance.provider, status === 200 ? 'google_gemini' : 'sandbase_deepseek_free');
+    assert.equal(body.decision.provenance.routing, status === 200 ? 'GEMINI_PRIMARY' : 'GEMINI_TO_DEEPSEEK');
+    assert.equal(body.decision.provenance.llm_calls, status === 200 ? 1 : 2);
+    assert.equal(body.queued, false);
+  });
+}
 
 test('dashboard daily briefing returns a held Council without attempting prequeue', async t => {
   const f = await fixture();

@@ -127,8 +127,9 @@ jobs:
           pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle six
           which google-chrome || playwright install chromium
 
-      - name: Render Multi-Character Episode, YPP-Safe & Upload to YouTube/TikTok
+      - name: Claim and render the Studio episode, then only upload if attested
         env:
+          P2MEDIA_STUDIO_RUNTIME: production
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -202,7 +203,7 @@ jobs:
               f"🚨 تنبيه فوري من استوديو P2Media:\n"
               f"فشل تشغيل رندر/نشر حلقة قناة ({ch}) على GitHub Actions.\n"
               f"🔗 رابط التشغيل للتفاصيل:\n{url}\n"
-              f"يمكنك إعادة التشغيل فوراً بإرسال /render هنا."
+              f"راجع سجل المطالبة والرفع أولاً. لا تعد التشغيل حتى تتأكد من عدم بدء الرفع أو تكرار النشر."
           )
           try:
               req = urllib.request.Request(
