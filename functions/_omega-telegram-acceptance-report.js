@@ -1,0 +1,80 @@
+import { CREATOR_AGENTS_10 } from './_creator-core.js';
+import { getOmegaActivationState } from './_omega-live-orchestrator.js';
+import { resolveDualIntelligenceMode } from './_omega-dual-intelligence.js';
+
+export const ACCEPTANCE_REPORT_COMMAND = /^\/omega_acceptance(?:@P2mediabot)?$/i;
+const PRIVATE_CHAT_ID = /^[1-9]\d{0,15}$/;
+const BOT_TOKEN = /^\d{1,20}:[A-Za-z0-9_-]{20,200}$/;
+const REPORT_SCOPE = 'tamanina_space';
+
+export function configuredPrivateFounderChat(env) {
+  const value = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
+  return PRIVATE_CHAT_ID.test(value) ? value : null;
+}
+
+export async function buildTelegramAcceptanceReport(db, env) {
+  const state = await getOmegaActivationState(db, env, { readOnly: true });
+  const sha = /^[a-f0-9]{40}$/i.test(String(env?.CF_PAGES_COMMIT_SHA || '')) ? env.CF_PAGES_COMMIT_SHA : null;
+  const traces = await db.prepare(`
+    SELECT employee_id, COUNT(DISTINCT json_extract(actual_model_and_provider_json, '$.response_id')) AS receipts
+    FROM omega_execution_traces
+    WHERE channel_id = ?
+      -- A returned, receipted model reply need not have executed a business decision.
+      AND provenance_class IN ('LIVE_OMEGA', 'PARTIAL_OMEGA', 'NOT_EXECUTED')
+      AND CASE WHEN json_valid(actual_model_and_provider_json) AND json_valid(resource_consumption_json)
+        THEN json_extract(actual_model_and_provider_json, '$.provider_returned') = 1
+          AND length(trim(json_extract(actual_model_and_provider_json, '$.response_id'))) > 0
+          AND length(trim(json_extract(actual_model_and_provider_json, '$.model'))) > 0
+          AND length(trim(json_extract(actual_model_and_provider_json, '$.provider'))) > 0
+          AND json_extract(resource_consumption_json, '$.llm_calls') > 0
+        ELSE 0 END
+    GROUP BY employee_id
+  `).bind(REPORT_SCOPE).all();
+  if (traces?.success !== true || !Array.isArray(traces.results)) throw new Error('RECEIPTS_UNAVAILABLE');
+  const byEmployee = new Map(traces.results.map(r => [r.employee_id, Number(r.receipts)]));
+  const readCount = async (query) => {
+    const row = await db.prepare(query).bind(REPORT_SCOPE).first().catch(() => null);
+    return Number.isSafeInteger(row?.n) ? row.n : null;
+  };
+  const [synapseArchived, fractalArchived] = await Promise.all([
+    readCount("SELECT COUNT(*) AS n FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'VALIDATED'"),
+    readCount("SELECT COUNT(*) AS n FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'"),
+  ]);
+  return [
+    'تقرير قبول P2Media | قراءة من الإنتاج',
+    `نسخة Pages الحالية: ${sha || 'غير متحققة'}`,
+    `وضع التشغيل الفعلي: ${state.governance_state_readable ? state.operating_mode : 'غير قابل للتحقق'}`,
+    `Canary: ${sha && state.canary_validated && sha === state.deployed_commit_sha ? 'معتمد للنسخة الحالية' : 'اعتماد النسخة الحالية غير مثبت'}`,
+    `مسار Gemini ثم DeepSeek: ${resolveDualIntelligenceMode(env) === 'active' ? 'مفعّل بالإعدادات دون إثبات انتقال بهذا التقرير' : 'غير مفعّل بالإعدادات'}`,
+    `سجلات سابقة تحمل وسم اعتماد قديم وغير مستخدمة كدليل نجاح: SYNAPSE (${synapseArchived ?? 'غير متاح'})، FRACTAL (${fractalArchived ?? 'غير متاح'}). السجلات محفوظة.`,
+    'نطاق الموظفين: قناة طمأنينة فقط. الأعداد إيصالات نموذج مميزة في السجل وقد تخص إصدارات سابقة، وليست درجات أداء.',
+    ...CREATOR_AGENTS_10.map(a => `• ${a.id} ${a.name_ar} — ${a.role_ar.split(' (')[0]}: ${byEmployee.get(a.id) || 0} إيصال`),
+    'هذا فحص أدلة فقط. لم يشغّل اختبار المحادثة للموظفين أو يقس الجودة والسرعة أو يعتمد المراحل 1–11 أو يثبت التعلّم. لم يستدعِ نموذجًا أو يطلق إنتاجًا.',
+  ].join('\n');
+}
+
+export async function sendPrivateFounderAcceptanceReport(env, text) {
+  const chatId = configuredPrivateFounderChat(env);
+  const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+  if (!chatId || !BOT_TOKEN.test(token)) return { ok: false, code: 'PRIVATE_FOUNDER_TELEGRAM_NOT_CONFIGURED' };
+  if (typeof text !== 'string' || !text.trim() || text.length > 3800) return { ok: false, code: 'INVALID_REPORT_TEXT' };
+  try {
+    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
+    });
+    const payload = await response.json().catch(() => null);
+    const message = payload?.result;
+    if (response.ok && payload?.ok === true && message?.chat?.type === 'private'
+        && String(message.chat.id) === chatId
+        && Number.isSafeInteger(message.message_id) && message.message_id > 0) {
+      return { ok: true, status: 'SENT_VERIFIED', message_id: message.message_id };
+    }
+  } catch {
+    // Never retry an unknown send outcome or expose credentials in an error.
+  }
+  return { ok: false, code: 'TELEGRAM_DELIVERY_UNVERIFIED', retry_safe: false };
+}

@@ -1,3 +1,4 @@
+import { makeIndependentEvaluationFixture, strategyFixtureFields } from './helpers/independent-evaluation-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -67,7 +68,7 @@ function createPhase5MockDb({ killSwitchActive = false } = {}) {
               && ['CHAMPION_FROZEN', 'PROMOTED_AUTHORIZED'].includes(parent?.status);
             if (eligible) {
               challenger.status = 'PROMOTED_AUTHORIZED';
-              challenger.founder_authorized_by = a[6];
+              challenger.founder_authorized_by = a[8];
               parent.status = 'SUPERSEDED';
             }
             return { success: true, meta: { changes: eligible ? 2 : 0 } };
@@ -283,10 +284,13 @@ test('Phase 5.3: Champion vs Challenger — equal budget, independent eval, unse
   // This is a test fixture, not a measured provider result.
   db.store.strategies.get(chall.id).status = 'PENDING_FOUNDER_AUTH';
   db.store.evidence.push({ id: 'fixture-independent-eval', channel_id: 'tamanina_space', provenance_json: JSON.stringify({
-    challenger_strategy_id: chall.id, champion_strategy_id: champ.id, evaluator_agent_id: 'AGT-13',
-    independent_safety_pass: true, matched_budget: true, measured_delta_pp: 12, protected_test_set_digest: 'fixture-digest',
+    challenger_strategy_id: chall.id, champion_strategy_id: champ.id, evaluator_agent_id: 'AGT-13', measured_delta_pp: 100,
   }) });
-  const authOk = await authorizeStrategyPromotion(db, SHADOW_ENV, { ...approval, evaluation_evidence_id: 'fixture-independent-eval' });
+  const approvalWithId = { ...approval, evaluation_evidence_id: 'fixture-independent-eval' };
+  assert.equal((await authorizeStrategyPromotion(db, SHADOW_ENV, approvalWithId)).code, 'INDEPENDENT_STRATEGY_COMPARISON_REQUIRED');
+  const signed = await makeIndependentEvaluationFixture();
+  db.store.evidence.at(-1).provenance_json = JSON.stringify(await signed.attest(await strategyFixtureFields(champ, chall, champSpec, challGoodSpec)));
+  const authOk = await authorizeStrategyPromotion(db, { ...SHADOW_ENV, ...signed.env }, approvalWithId);
   assert.equal(authOk.ok, true);
   assert.equal(authOk.status, 'PROMOTED_AUTHORIZED');
   assert.equal(authOk.prior_strategy_preserved_id, champ.id);
@@ -359,15 +363,16 @@ test('Phase 5.4: Skill Builder isolation, Ablation disablement, and Long-Term Le
   });
   assert.equal(hygiene.is_foundation_model_training, false);
   assert.equal(hygiene.accepted_count, 1);
-  assert.equal(hygiene.accepted[0].id, 'U-GOOD-1');
+  assert.equal(hygiene.accepted[0].evidence_status, 'UNVERIFIED_DRAFT_ONLY');
+  assert.equal(hygiene.validated_update_count, 0);
   assert.equal(hygiene.rejected_count, 5);
   assert.deepEqual(
     hygiene.rejected.map((r) => r.reason),
     [
       'POISONING_OR_CREDENTIAL_BLOCKED',
-      'DEGRADATION_BELOW_QUALITY_FLOOR',
       'VALIDATED_LESSON_PROTECTED',
       'CONTRADICTORY_STRATEGY_UPDATE_BLOCKED',
+      'MEMORY_GROWTH_CAP_EXCEEDED',
       'MEMORY_GROWTH_CAP_EXCEEDED',
     ],
   );

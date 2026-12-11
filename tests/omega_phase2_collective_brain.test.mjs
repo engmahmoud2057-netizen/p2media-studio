@@ -181,7 +181,7 @@ function createPhase2MockD1() {
         if (q.includes('FROM omega_knowledge WHERE scope_type = ? AND scope_id = ? AND channel_id = ? AND topic_key = ?')) {
           return { results: state.knowledge.filter((k) => k.scope_type === a[0] && k.scope_id === a[1] && k.channel_id === a[2] && k.topic_key === a[3] && k.quarantined === 0 && k.knowledge_class !== 'INVALIDATED' && k.source_deleted_at === null) };
         }
-        if (q.includes("FROM omega_knowledge WHERE quarantined = 0 AND knowledge_class != 'INVALIDATED'")) {
+        if (q.includes("FROM omega_knowledge WHERE quarantined = 0 AND knowledge_class NOT IN ('INVALIDATED','VALIDATED_LESSON')")) {
           return { results: state.knowledge.filter((k) => k.quarantined === 0 && k.knowledge_class !== 'INVALIDATED' && k.source_deleted_at === null) };
         }
         if (q.includes('FROM omega_knowledge WHERE source_ref_id = ?')) {
@@ -240,10 +240,19 @@ test('OMEGA Phase 2 Gate #1: Institutional Knowledge enforces scopes, taxonomy, 
     /OMEGA_CORRUPTED_KNOWLEDGE_REJECTED/,
   );
 
-  // 5) Record VALIDATED_LESSON on tamanina_space & zozo_crew (cross-channel isolation!)
-  const vTam = await recordInstitutionalKnowledge(db, {
+  // 5) Caller confidence cannot promote an institutional lesson.
+  const unsupported = await recordInstitutionalKnowledge(db, {
     scopeType: 'CHANNEL', scopeId: 'tamanina_space', channelId: 'tamanina_space',
     knowledgeClass: 'VALIDATED_LESSON', topicKey: 'arabic_font_fix',
+    titleAr: 'إصلاح كلمة سورة الرعد على لينكس',
+    contentAr: 'استخدام خط أميري وإزالة السكون العثماني من شارة السورة يمنع تقطيع حروف كلمة الرعد.',
+    provenance: { run_id: '48355025162', verified: true }, confidence: 0.95, sourceRefId: 'SRC-RUN56',
+  });
+  assert.equal(unsupported.code, 'INDEPENDENT_LESSON_EVIDENCE_REQUIRED');
+
+  const vTam = await recordInstitutionalKnowledge(db, {
+    scopeType: 'CHANNEL', scopeId: 'tamanina_space', channelId: 'tamanina_space',
+    knowledgeClass: 'FACT', topicKey: 'arabic_font_fix',
     titleAr: 'إصلاح كلمة سورة الرعد على لينكس',
     contentAr: 'استخدام خط أميري وإزالة السكون العثماني من شارة السورة يمنع تقطيع حروف كلمة الرعد.',
     provenance: { run_id: '48355025162', verified: true }, confidence: 0.95, sourceRefId: 'SRC-RUN56',
@@ -253,14 +262,14 @@ test('OMEGA Phase 2 Gate #1: Institutional Knowledge enforces scopes, taxonomy, 
   // Duplicate deduplication
   const vTamDup = await recordInstitutionalKnowledge(db, {
     scopeType: 'CHANNEL', scopeId: 'tamanina_space', channelId: 'tamanina_space',
-    knowledgeClass: 'VALIDATED_LESSON', topicKey: 'arabic_font_fix',
+    knowledgeClass: 'FACT', topicKey: 'arabic_font_fix',
     titleAr: 'إصلاح كلمة سورة الرعد على لينكس',
     contentAr: 'استخدام خط أميري وإزالة السكون العثماني من شارة السورة يمنع تقطيع حروف كلمة الرعد.',
     provenance: { run_id: '48355025162' }, confidence: 0.95,
   });
   assert.equal(vTamDup.deduplicated, true);
 
-  // Contradiction check: unverified HYPOTHESIS CANNOT overwrite VALIDATED_LESSON!
+  // Contradiction check: unverified HYPOTHESIS CANNOT overwrite a factual source!
   const contra = await recordInstitutionalKnowledge(db, {
     scopeType: 'CHANNEL', scopeId: 'tamanina_space', channelId: 'tamanina_space',
     knowledgeClass: 'HYPOTHESIS', topicKey: 'arabic_font_fix',
@@ -271,14 +280,14 @@ test('OMEGA Phase 2 Gate #1: Institutional Knowledge enforces scopes, taxonomy, 
   assert.equal(contra.contradiction_detected, true);
   assert.equal(contra.contradicts_id, vTam.id);
   assert.equal(contra.validated_knowledge_preserved, true);
-  // Original validated lesson still untouched as VALIDATED_LESSON!
+  // Original validated lesson still untouched as FACT!
   const origRow = db._state.knowledge.find((k) => k.id === vTam.id);
-  assert.equal(origRow.knowledge_class, 'VALIDATED_LESSON');
+  assert.equal(origRow.knowledge_class, 'FACT');
 
   // Record zozo_crew lesson & stale record & old embedding_version record
   await recordInstitutionalKnowledge(db, {
     scopeType: 'CHANNEL', scopeId: 'zozo_crew', channelId: 'zozo_crew',
-    knowledgeClass: 'VALIDATED_LESSON', topicKey: 'sambo_fur_color',
+    knowledgeClass: 'FACT', topicKey: 'sambo_fur_color',
     titleAr: 'ثبات لون سمبو الأسود',
     contentAr: 'سمبو القط الأسود طلع برتقالي في توليد فلوكس لازم نكتب فراء أسود فاحم بدون برتقالي.',
     provenance: { qa_agent: 'AGT-11' }, confidence: 0.96,

@@ -368,7 +368,7 @@ test('Phase 11.3: Autonomous Composition, Independent Unseen Eval, Cascading Inv
     componentSkillIds: ['SKL-STORY', 'SKL-AUD'], unseenTaskSetId: 'UNSEEN-4',
     baselineScore: 0.6, composedScore: 0.99, factualGatePassed: false,
   });
-  assert.equal(hack.code, 'REWARD_HACKING_REJECTED');
+  assert.equal(hack.code, 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED');
 
   // 6. Negative transfer / no measurable value rejected
   const neg = await proposeAndEvaluateSkillComposition(db, SHADOW_ENV, {
@@ -377,10 +377,10 @@ test('Phase 11.3: Autonomous Composition, Independent Unseen Eval, Cascading Inv
     baselineScore: 0.72, composedScore: 0.65,
   });
   assert.equal(neg.accepted, false);
-  assert.equal(neg.status, 'REJECTED_NO_MEASURABLE_VALUE');
-  assert.equal(neg.rejection_reason, 'negative_transfer_detected');
+  assert.equal(neg.status, 'BLOCKED');
+  assert.equal(neg.evidence_id, null);
 
-  // 7. Validated composition succeeds -> creates COMPOSED_SKILL
+  // 7. Caller claims cannot create validated skills or evidence.
   const valid = await proposeAndEvaluateSkillComposition(db, SHADOW_ENV, {
     channelScope: 'tamanina_space', proposerAgentId: 'AGT-04', evaluatorAgentId: 'AGT-13',
     componentSkillIds: ['SKL-STORY', 'SKL-AUD'],
@@ -388,10 +388,23 @@ test('Phase 11.3: Autonomous Composition, Independent Unseen Eval, Cascading Inv
     capabilitySummaryAr: 'استراتيجية احتفاظ سردي مبنية على أسئلة الجمهور',
     unseenTaskSetId: 'UNSEEN-6', baselineScore: 0.62, composedScore: 0.81,
   });
-  assert.equal(valid.ok, true);
-  assert.equal(valid.accepted, true);
-  assert.equal(valid.status, 'VALIDATED_COMPOSITION');
-  assert.ok(valid.composed_skill_id);
+  assert.equal(valid.ok, false);
+  assert.equal(valid.accepted, false);
+  assert.equal(valid.status, 'BLOCKED');
+  assert.equal(valid.composed_skill_id, null);
+  assert.equal(db.store.compositions.size, 0);
+
+  // Load legacy graph records directly as a maintenance-only cascade fixture.
+  const historicalSkillId = 'SKL-LEGACY-COMP';
+  const historicalCompositionId = 'CMP-LEGACY';
+  db.store.skills.set(historicalSkillId, {
+    ...db.store.skills.get('SKL-STORY'), id: historicalSkillId, node_kind: 'COMPOSED_SKILL',
+    prerequisite_skill_ids_json: JSON.stringify(['SKL-STORY']),
+  });
+  db.store.compositions.set(historicalCompositionId, {
+    id: historicalCompositionId, channel_scope: 'tamanina_space', status: 'VALIDATED_COMPOSITION',
+    composed_skill_id: historicalSkillId, component_skill_ids_json: JSON.stringify(['SKL-STORY']),
+  });
 
   // 8. Cascading Knowledge Error Propagation: invalidating EVD-ROOT-BAD invalidates SKL-STORY AND its dependent COMPOSED_SKILL AND composition!
   const cascade = await propagateEvidenceInvalidationCascade(db, SHADOW_ENV, {
@@ -400,9 +413,9 @@ test('Phase 11.3: Autonomous Composition, Independent Unseen Eval, Cascading Inv
   });
   assert.equal(cascade.ok, true);
   assert.equal(cascade.invalidated_skills.includes('SKL-STORY'), true);
-  assert.equal(cascade.invalidated_skills.includes(valid.composed_skill_id), true);
-  assert.equal(cascade.invalidated_compositions.includes(valid.composition_id), true);
-  assert.equal(db.store.skills.get(valid.composed_skill_id).status, 'INVALIDATED_CASCADE');
+  assert.equal(cascade.invalidated_skills.includes(historicalSkillId), true);
+  assert.equal(cascade.invalidated_compositions.includes(historicalCompositionId), true);
+  assert.equal(db.store.skills.get(historicalSkillId).status, 'INVALIDATED_CASCADE');
 });
 
 test('Phase 11.4: Bounded Compounding Loop, Reinvestment Cap, Curriculum, Distillation & Anti-Stagnation', async () => {
@@ -419,7 +432,7 @@ test('Phase 11.4: Bounded Compounding Loop, Reinvestment Cap, Curriculum, Distil
   });
   assert.equal(tooDeep.code, 'UNCONTROLLED_RECURSION_BLOCKED');
 
-  // Valid bounded compounding loop (all 9 stages)
+  // Unverified resource and accuracy values cannot advance the loop.
   const loop = await runBoundedCompoundingLoop(db, SHADOW_ENV, {
     channelScope: 'tamanina_space', proposerAgentId: 'AGT-04', evaluatorAgentId: 'AGT-13',
     experienceId: 'EXP-1', supportingEvidenceId: 'EVD-E2',
@@ -430,8 +443,10 @@ test('Phase 11.4: Bounded Compounding Loop, Reinvestment Cap, Curriculum, Distil
     priorAcquisitionTimeMs: 1400, currentAcquisitionTimeMs: 850,
     priorResourceUnits: 3, currentResourceUnits: 1.5, loopDepth: 1,
   });
-  assert.equal(loop.ok, true);
-  assert.equal(loop.stages.prior_knowledge_accelerated_acquisition, true);
+  assert.equal(loop.ok, false);
+  assert.equal(loop.executed, false);
+  assert.equal(loop.code, 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED');
+  assert.equal(db.store.skills.size, 1);
   assert.equal(loop.autonomous_code_modified, false);
 
   // Intelligence reinvestment: autonomous acquisition blocked, prod reserve protected, bounded allocation works
@@ -535,7 +550,7 @@ test('Phase 11.5: Cross-Employee Specialization, Longitudinal Growth Honesty, Da
   assert.equal(xemp.specialization_preserved, true);
 
   const db = createFractalTestDb();
-  // Seed one validated composition, one distillation, one daily event, and growth metrics
+  // Stage unverified input and verify legacy monitoring does not claim learning.
   await registerCompositionalSkillNode(db, SHADOW_ENV, {
     id: 'SKL-A', skillKey: 'story', titleAr: 'سرد', domain: 'storytelling',
     ownerAgentId: 'AGT-12', channelScope: 'tamanina_space', supportingEvidenceIds: ['EVD-1'],
@@ -588,6 +603,8 @@ test('Phase 11.5: Cross-Employee Specialization, Longitudinal Growth Honesty, Da
     channelId: 'tamanina_space', meetingId: 'CMTG-1', observedWeaknesses: { reasoning: 0.6 },
   });
   assert.equal(ran.executed, true);
+  assert.equal(ran.learning_executed, false);
+  assert.equal(ran.retrieved_validated_skills_count, 0);
   assert.equal(ran.additional_cron_triggers, 0);
 
   // Test all 6 Egyptian Arabic Telegram Founder Prompts
@@ -603,6 +620,8 @@ test('Phase 11.5: Cross-Employee Specialization, Longitudinal Growth Honesty, Da
     const resp = await handleFounderFractalPrompt(db, SHADOW_ENV, { text: q, channelId: 'tamanina_space' });
     assert.equal(resp.matched, true, `Failed to match prompt: ${q}`);
     assert.equal(resp.intent, expectedIntent);
+    assert.equal(resp.evidence_status, 'UNVERIFIED');
+    assert.deepEqual(resp.evidence_ids, []);
     assert.ok(resp.reply_ar.length > 20);
   }
 });

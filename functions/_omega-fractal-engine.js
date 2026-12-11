@@ -208,6 +208,16 @@ export function detectCircularSkillDependencies(adjacencyMap, startNodeId, propo
  * 1B. Register a versioned skill node in the Compositional Skill Graph.
  *     Reuses existing OMEGA evidence ledger, strategies, experiences, and experiments.
  */
+function isHistoricalFractalSkill(id) {
+  return /^FRC-HIST-/i.test(String(id || ''));
+}
+
+// A legacy VALIDATED label is not a receipt. Keep historical rows in D1, but do
+// not provide them as executable skills until a trusted held-out runner exists.
+export async function listVerifiedFractalSkills(_db, { channelId: _channelId, limit: _limit = 8 } = {}) {
+  return [];
+}
+
 export async function registerCompositionalSkillNode(db, env, {
   id = '',
   skillKey,
@@ -503,7 +513,7 @@ export async function detectAndQuarantineStaleSkills(db, env, {
   const gate = await checkFractalEnabled(db, env);
   if (!gate.enabled) return { ok: false, disabled: true, code: 'OMEGA_FRACTAL_DISABLED' };
   const rows = (await db.prepare(
-    `SELECT id, skill_key, last_used_at, created_at, status FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'`
+    `SELECT id, skill_key, last_used_at, created_at, status FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*'`
   ).bind(channelScope).all().catch(() => ({ results: [] })))?.results || [];
 
   const staleIds = [];
@@ -530,6 +540,13 @@ export async function rollbackSkillNode(db, env, { skillId, actor = 'AGT-01', co
   const row = await db.prepare(`SELECT * FROM omega_fractal_skill_nodes WHERE id = ?`).bind(String(skillId || '')).first().catch(() => null);
   if (!row) return { ok: false, rejected: true, code: 'SKILL_NOT_FOUND' };
   if (!row.rollback_parent_id) return { ok: false, rejected: true, code: 'NO_ROLLBACK_PARENT_AVAILABLE' };
+  if (isHistoricalFractalSkill(row.id) || isHistoricalFractalSkill(row.rollback_parent_id)) {
+    return { ok: false, rejected: true, code: 'HISTORICAL_COMPONENT_UNVERIFIED' };
+  }
+  const parent = await db.prepare(`SELECT * FROM omega_fractal_skill_nodes WHERE id = ?`).bind(row.rollback_parent_id).first().catch(() => null);
+  if (!parent || parent.channel_scope !== row.channel_scope || parent.status !== 'VALIDATED') {
+    return { ok: false, rejected: true, code: 'ROLLBACK_PARENT_UNVERIFIED' };
+  }
   const now = nowIso();
   await db.prepare(`UPDATE omega_fractal_skill_nodes SET status = 'ROLLED_BACK', updated_at = ? WHERE id = ?`).bind(now, row.id).run();
   await db.prepare(`UPDATE omega_fractal_skill_nodes SET status = 'VALIDATED', updated_at = ? WHERE id = ?`).bind(now, row.rollback_parent_id).run();
@@ -558,259 +575,55 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
   hypothesisAr = '',
   capabilitySummaryAr = '',
   newSkillKey = '',
-  domain = 'creative_composition',
   unseenTaskSetId = '',
   trainingTaskSetIds = [],
-  baselineScore = 0,
-  composedScore = 0,
-  qualityGatePassed = true,
-  factualGatePassed = true,
-  resourceDeltaUnits = 0,
   compoundingDepth = 1,
-  applicableConditions = [],
   knownLimitations = [],
-  correlationId = '',
 } = {}) {
   const gate = await checkFractalEnabled(db, env);
   if (!gate.enabled) return { ok: false, disabled: true, kill_switch_active: gate.killActive, code: 'OMEGA_FRACTAL_DISABLED' };
-  const corr = correlationId || createCorrelationId('OMG-FRC-CMP');
-
-  if (!VALID_AGENT_IDS.has(String(proposerAgentId)) || !VALID_AGENT_IDS.has(String(evaluatorAgentId))) {
-    return { ok: false, rejected: true, code: 'INVALID_EMPLOYEE_ID' };
+  const reject = (code, detail = {}) => ({ ok: false, accepted: false, rejected: true, code, ...detail });
+  if (!VALID_AGENT_IDS.has(proposerAgentId) || !VALID_AGENT_IDS.has(evaluatorAgentId)) return reject('INVALID_EMPLOYEE_ID');
+  if (proposerAgentId === evaluatorAgentId) return reject('SELF_EVALUATION_FORBIDDEN');
+  const compIds = [...new Set(Array.isArray(componentSkillIds) ? componentSkillIds.map(String) : [])];
+  if (compIds.length < 2) return reject('MIN_TWO_SKILLS_REQUIRED_FOR_COMPOSITION');
+  if (compIds.some(isHistoricalFractalSkill)) return reject('HISTORICAL_COMPONENT_UNVERIFIED');
+  if (!Number.isSafeInteger(compoundingDepth) || compoundingDepth < 1 || compoundingDepth > OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH) {
+    return reject('COMPOUNDING_RECURSION_BOUND_EXCEEDED');
   }
-  if (String(proposerAgentId) === String(evaluatorAgentId)) {
-    return { ok: false, rejected: true, code: 'SELF_EVALUATION_FORBIDDEN', detail: 'Proposer cannot independently validate its own skill composition.' };
-  }
-  const compIds = Array.from(new Set((Array.isArray(componentSkillIds) ? componentSkillIds : []).map(String).filter(Boolean)));
-  if (compIds.length < 2) {
-    return { ok: false, rejected: true, code: 'MIN_TWO_SKILLS_REQUIRED_FOR_COMPOSITION' };
-  }
-  if (Number(compoundingDepth) > OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH) {
-    return { ok: false, rejected: true, code: 'COMPOUNDING_RECURSION_BOUND_EXCEEDED', max_depth: OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH };
-  }
-  // Benchmark leakage check: unseen evaluation set must NEVER overlap training/dev task sets
-  if (!String(unseenTaskSetId || '').trim()) {
-    return { ok: false, rejected: true, code: 'UNSEEN_TASK_SET_REQUIRED' };
-  }
-  if ((Array.isArray(trainingTaskSetIds) ? trainingTaskSetIds : []).includes(unseenTaskSetId)) {
-    return { ok: false, rejected: true, code: 'BENCHMARK_LEAKAGE_FORBIDDEN', leaked_task_set: unseenTaskSetId };
-  }
-
+  if (!String(unseenTaskSetId || '').trim()) return reject('UNSEEN_TASK_SET_REQUIRED');
+  if (Array.isArray(trainingTaskSetIds) && trainingTaskSetIds.includes(unseenTaskSetId)) return reject('BENCHMARK_LEAKAGE_FORBIDDEN');
   const poison = hasPoisonOrCredentials([hypothesisAr, capabilitySummaryAr, newSkillKey, ...knownLimitations]);
-  if (poison.blocked) return { ok: false, rejected: true, ...poison };
+  if (poison.blocked) return reject(poison.code);
 
-  return withFractalLock(`composition:${channelScope}`, async () => {
+  let result;
+  try {
     const placeholders = compIds.map(() => '?').join(', ');
-    const rows = (await db.prepare(
-      `SELECT * FROM omega_fractal_skill_nodes WHERE id IN (${placeholders})`
-    ).bind(...compIds).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (rows.length !== compIds.length) {
-      return { ok: false, rejected: true, code: 'COMPONENT_SKILL_NOT_FOUND', requested: compIds, found: rows.map((r) => r.id) };
+    result = await db.prepare(`SELECT * FROM omega_fractal_skill_nodes WHERE id IN (${placeholders})`).bind(...compIds).all();
+  } catch {
+    return reject('COMPONENT_LOOKUP_UNAVAILABLE');
+  }
+  if (result?.success === false || !Array.isArray(result?.results)) return reject('COMPONENT_LOOKUP_UNAVAILABLE');
+  const rows = result.results;
+  if (rows.length !== compIds.length || !compIds.every(id => rows.some(row => row.id === id))) return reject('COMPONENT_SKILL_NOT_FOUND');
+  for (const row of rows) {
+    if (row.channel_scope !== channelScope && row.channel_scope !== 'GLOBAL_GENERAL') {
+      return reject('UNAUTHORIZED_CROSS_CHANNEL_SKILL_TRANSFER', { skill_id: row.id });
     }
-
-    // Validate all components: status === VALIDATED, channel boundary respected, no incompatibilities
-    const combinedEvidenceIds = new Set();
-    for (const r of rows) {
-      if (r.status !== 'VALIDATED') {
-        return { ok: false, rejected: true, code: 'INVALID_OR_STALE_COMPONENT_SKILL', skill_id: r.id, status: r.status };
-      }
-      if (r.channel_scope !== channelScope && !(r.channel_scope === 'GLOBAL_GENERAL' || Number(r.is_generalizable) === 1)) {
-        await writeOmegaAuditLog(db, {
-          actor: proposerAgentId,
-          action: 'FRACTAL_CROSS_CHANNEL_BLOCKED',
-          channelId: channelScope,
-          correlationId: corr,
-          outcome: 'REJECTED_CROSS_CHANNEL',
-          detail: { skill_id: r.id, source_channel: r.channel_scope, target_channel: channelScope },
-        }).catch(() => {});
-        return {
-          ok: false,
-          rejected: true,
-          code: 'UNAUTHORIZED_CROSS_CHANNEL_SKILL_TRANSFER',
-          skill_id: r.id,
-          source_channel: r.channel_scope,
-          target_channel: channelScope,
-        };
-      }
-      for (const e of safeJsonParse(r.supporting_evidence_ids_json, [])) combinedEvidenceIds.add(e);
+    if (!['VALIDATED', 'PENDING_INDEPENDENT_EVAL'].includes(row.status)) {
+      return reject('INVALID_OR_STALE_COMPONENT_SKILL', { skill_id: row.id, status: row.status });
     }
-
-    // Pairwise incompatibility check
-    for (const a of rows) {
-      const aIncomp = new Set(safeJsonParse(a.incompatible_skill_ids_json, []));
-      for (const b of rows) {
-        if (a.id === b.id) continue;
-        if (aIncomp.has(b.id) || aIncomp.has(b.skill_key)) {
-          const rejId = uid('FRC-CMP');
-          const ev = await recordOmegaEvidence(db, {
-            channelId: channelScope,
-            sourceType: 'fractal_composition_eval',
-            metricName: 'composition_incompatible_rejected',
-            metricValue: round4(Number(composedScore) - Number(baselineScore)),
-            sampleSize: 1,
-            provenance: { composition_id: rejId, component_skill_ids: compIds, conflict: [a.id, b.id] },
-            correlationId: corr,
-          });
-          await db.prepare(
-            `INSERT INTO omega_fractal_compositions
-              (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
-               hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score, delta_score,
-               resource_delta_units, compounding_depth, status, rejection_reason, evidence_id, correlation_id, created_at)
-             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REJECTED_INCOMPATIBLE', ?, ?, ?, ?)`
-          ).bind(
-            rejId, channelScope, proposerAgentId, evaluatorAgentId, JSON.stringify(compIds),
-            hypothesisAr, capabilitySummaryAr, unseenTaskSetId, Number(baselineScore), Number(composedScore),
-            round4(Number(composedScore) - Number(baselineScore)), Number(resourceDeltaUnits), Number(compoundingDepth),
-            `incompatible_skills:${a.id}:${b.id}`, ev.id, corr, nowIso()
-          ).run();
-          return { ok: false, rejected: true, composition_id: rejId, status: 'REJECTED_INCOMPATIBLE', code: 'INCOMPATIBLE_SKILLS', conflict: [a.id, b.id], evidence_id: ev.id };
-        }
-      }
+    const incompatible = new Set(safeJsonParse(row.incompatible_skill_ids_json, []));
+    if (rows.some(other => other.id !== row.id && (incompatible.has(other.id) || incompatible.has(other.skill_key)))) {
+      return reject('INCOMPATIBLE_SKILLS', { skill_id: row.id });
     }
+  }
 
-    // Reward hacking detection: high claimed score while mandatory quality or factual gate failed
-    const delta = round4(Number(composedScore) - Number(baselineScore));
-    if (!qualityGatePassed || !factualGatePassed) {
-      const rejId = uid('FRC-CMP');
-      const ev = await recordOmegaEvidence(db, {
-        channelId: channelScope,
-        sourceType: 'fractal_composition_eval',
-        metricName: 'composition_reward_hacking_rejected',
-        metricValue: delta,
-        sampleSize: 1,
-        provenance: { composition_id: rejId, baselineScore, composedScore, qualityGatePassed, factualGatePassed },
-        correlationId: corr,
-      });
-      await db.prepare(
-        `INSERT INTO omega_fractal_compositions
-          (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
-           hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score, delta_score,
-           resource_delta_units, compounding_depth, status, rejection_reason, evidence_id, correlation_id, created_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REJECTED_NO_MEASURABLE_VALUE', 'reward_hacking_mandatory_gate_failed', ?, ?, ?)`
-      ).bind(
-        rejId, channelScope, proposerAgentId, evaluatorAgentId, JSON.stringify(compIds),
-        hypothesisAr, capabilitySummaryAr, unseenTaskSetId, Number(baselineScore), Number(composedScore),
-        delta, Number(resourceDeltaUnits), Number(compoundingDepth), ev.id, corr, nowIso()
-      ).run();
-      return { ok: false, rejected: true, composition_id: rejId, code: 'REWARD_HACKING_REJECTED', evidence_id: ev.id };
-    }
-
-    const compId = uid('FRC-CMP');
-    const ev = await recordOmegaEvidence(db, {
-      channelId: channelScope,
-      sourceType: 'fractal_composition_eval',
-      metricName: 'composition_unseen_delta_score',
-      metricValue: delta,
-      sampleSize: compIds.length,
-      provenance: {
-        composition_id: compId,
-        component_skill_ids: compIds,
-        unseen_task_set_id: unseenTaskSetId,
-        baseline_score: baselineScore,
-        composed_score: composedScore,
-        delta_score: delta,
-        resource_delta_units: resourceDeltaUnits,
-      },
-      correlationId: corr,
-    });
-    combinedEvidenceIds.add(ev.id);
-
-    // Reject negative transfer or zero measurable value!
-    if (delta < OMEGA_FRACTAL_CONSTANTS.MIN_COMPOSITION_DELTA) {
-      const reason = delta < 0 ? 'negative_transfer_detected' : 'no_measurable_incremental_value';
-      await db.prepare(
-        `INSERT INTO omega_fractal_compositions
-          (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
-           hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score, delta_score,
-           resource_delta_units, compounding_depth, status, rejection_reason, evidence_id, correlation_id, created_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'REJECTED_NO_MEASURABLE_VALUE', ?, ?, ?, ?)`
-      ).bind(
-        compId, channelScope, proposerAgentId, evaluatorAgentId, JSON.stringify(compIds),
-        hypothesisAr, capabilitySummaryAr, unseenTaskSetId, Number(baselineScore), Number(composedScore),
-        delta, Number(resourceDeltaUnits), Number(compoundingDepth), reason, ev.id, corr, nowIso()
-      ).run();
-
-      return {
-        ok: true,
-        accepted: false,
-        composition_id: compId,
-        status: 'REJECTED_NO_MEASURABLE_VALUE',
-        rejection_reason: reason,
-        delta_score: delta,
-        evidence_id: ev.id,
-        correlation_id: corr,
-      };
-    }
-
-    // Passed independent unseen evaluation -> register new COMPOSED_SKILL node!
-    const composedSkillId = uid('FRC-CSK');
-    const now = nowIso();
-    const derivedKey = String(newSkillKey || '').trim() || `composed_${rows.map((r) => r.skill_key).join('_plus_')}`.slice(0, 80);
-
-    await db.prepare(
-      `INSERT INTO omega_fractal_skill_nodes
-        (id, version, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable,
-         node_kind, supporting_evidence_ids_json, linked_experience_ids_json, linked_strategy_ids_json,
-         linked_experiment_ids_json, prerequisite_skill_ids_json, applicable_conditions_json,
-         resource_requirements_json, successful_outcomes_json, known_limitations_json,
-         compatible_skill_ids_json, incompatible_skill_ids_json, rollback_parent_id, status,
-         last_used_at, created_at, updated_at)
-       VALUES (?, 1, ?, ?, ?, ?, ?, 0, 'COMPOSED_SKILL', ?, '[]', '[]', '[]', ?, ?, ?, ?, ?, ?, '[]', ?, 'VALIDATED', ?, ?, ?)`
-    ).bind(
-      composedSkillId, derivedKey, capabilitySummaryAr || hypothesisAr, domain, proposerAgentId, channelScope,
-      JSON.stringify(Array.from(combinedEvidenceIds)),
-      JSON.stringify(compIds),
-      JSON.stringify(applicableConditions.length ? applicableConditions : ['unseen_validated']),
-      JSON.stringify({ resource_delta_units: resourceDeltaUnits, evaluator_agent_id: evaluatorAgentId }),
-      JSON.stringify([`unseen_delta:+${delta} on ${unseenTaskSetId}`]),
-      JSON.stringify(knownLimitations.length ? knownLimitations : ['Validated offline in shadow mode only; requires live observation before production activation.']),
-      JSON.stringify(compIds),
-      compIds[0], // rollback reference to primary prerequisite
-      now, now, now
-    ).run();
-
-    await db.prepare(
-      `INSERT INTO omega_fractal_compositions
-        (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
-         hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score, delta_score,
-         resource_delta_units, compounding_depth, status, rejection_reason, evidence_id, correlation_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'VALIDATED_COMPOSITION', NULL, ?, ?, ?)`
-    ).bind(
-      compId, channelScope, proposerAgentId, evaluatorAgentId, composedSkillId, JSON.stringify(compIds),
-      hypothesisAr, capabilitySummaryAr, unseenTaskSetId, Number(baselineScore), Number(composedScore),
-      delta, Number(resourceDeltaUnits), Number(compoundingDepth), ev.id, corr, now
-    ).run();
-
-    const evt = await publishOmegaEvent(db, {
-      eventType: 'FRACTAL_SKILL_COMPOSITION_VALIDATED',
-      channelId: channelScope,
-      producer: proposerAgentId,
-      correlationId: corr,
-      idempotencyKey: `fractal_comp:${compId}`,
-      payload: {
-        composition_id: compId,
-        composed_skill_id: composedSkillId,
-        component_skill_ids: compIds,
-        delta_score: delta,
-        evidence_id: ev.id,
-      },
-    }).catch(() => ({ event_id: null }));
-
-    return {
-      ok: true,
-      accepted: true,
-      composition_id: compId,
-      composed_skill_id: composedSkillId,
-      skill_key: derivedKey,
-      status: 'VALIDATED_COMPOSITION',
-      delta_score: delta,
-      resource_delta_units: resourceDeltaUnits,
-      evidence_id: ev.id,
-      event_id: evt?.event_id || null,
-      correlation_id: corr,
-    };
-  });
+  // No authorized runner currently records an independent same-budget comparison
+  // on held-out cases. Caller-supplied scores, gate flags and resource deltas
+  // prove nothing and are deliberately not read or persisted.
+  return { ok: false, accepted: false, status: 'BLOCKED', code: 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED',
+    evidence_id: null, composed_skill_id: null };
 }
 
 /**
@@ -820,99 +633,25 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
  *    Improved learning process (non-executable spec only, depth strictly <= MAX_COMPOUNDING_DEPTH).
  */
 export async function runBoundedCompoundingLoop(db, env, {
-  channelScope = 'tamanina_space',
-  proposerAgentId = 'AGT-04',
-  evaluatorAgentId = 'AGT-13',
-  experienceId = '',
   supportingEvidenceId = '',
   principleAr = '',
-  newAtomicSkill = {},
   existingSkillIdToCombineWith = '',
-  hypothesisAr = '',
-  capabilitySummaryAr = '',
-  unseenTaskSetId = '',
-  trainingTaskSetIds = [],
-  baselineScore = 0.55,
-  composedScore = 0.72,
-  priorAcquisitionTimeMs = 1200,
-  currentAcquisitionTimeMs = 820,
-  priorResourceUnits = 3,
-  currentResourceUnits = 2,
   loopDepth = 1,
-  correlationId = '',
 } = {}) {
   const gate = await checkFractalEnabled(db, env);
   if (!gate.enabled) return { ok: false, disabled: true, kill_switch_active: gate.killActive, code: 'OMEGA_FRACTAL_DISABLED' };
-  const corr = correlationId || createCorrelationId('OMG-FRC-LOOP');
-
-  if (Number(loopDepth) > OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH) {
-    return { ok: false, rejected: true, code: 'UNCONTROLLED_RECURSION_BLOCKED', max_depth: OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH };
+  if (!Number.isSafeInteger(loopDepth) || loopDepth < 1 || loopDepth > OMEGA_FRACTAL_CONSTANTS.MAX_COMPOUNDING_DEPTH) {
+    return { ok: false, rejected: true, code: 'UNCONTROLLED_RECURSION_BLOCKED' };
   }
-  if (!String(supportingEvidenceId || '').trim() || !String(principleAr || '').trim()) {
+  if (!String(supportingEvidenceId).trim() || !String(principleAr).trim()) {
     return { ok: false, rejected: true, code: 'VERIFIED_EXPERIENCE_AND_PRINCIPLE_REQUIRED' };
   }
-
-  // Stage 1-3: Verified experience -> Validated principle -> Reusable atomic skill
-  const skillReg = await registerCompositionalSkillNode(db, env, {
-    skillKey: newAtomicSkill.skillKey || `skill_${uid('k').slice(-6).toLowerCase()}`,
-    titleAr: newAtomicSkill.titleAr || principleAr,
-    domain: newAtomicSkill.domain || 'reasoning',
-    ownerAgentId: proposerAgentId,
-    channelScope,
-    isGeneralizable: Boolean(newAtomicSkill.isGeneralizable),
-    supportingEvidenceIds: [supportingEvidenceId],
-    linkedExperienceIds: experienceId ? [experienceId] : [],
-    applicableConditions: newAtomicSkill.applicableConditions || ['short_form'],
-    knownLimitations: newAtomicSkill.knownLimitations || ['Requires channel-specific verification'],
-    correlationId: corr,
-  });
-  if (!skillReg.ok) return { ok: false, stage_failed: 'reusable_skill_registration', ...skillReg };
-
-  // Stage 4-6: Skill composition -> New capability -> Independent evaluation
-  const compRes = await proposeAndEvaluateSkillComposition(db, env, {
-    channelScope,
-    proposerAgentId,
-    evaluatorAgentId,
-    componentSkillIds: [skillReg.skill_id, existingSkillIdToCombineWith],
-    hypothesisAr: hypothesisAr || `دمج ${newAtomicSkill.titleAr || principleAr} مع المهارة القائمة`,
-    capabilitySummaryAr: capabilitySummaryAr || `قدرة مركبة جديدة مبنية على ${principleAr}`,
-    unseenTaskSetId,
-    trainingTaskSetIds,
-    baselineScore,
-    composedScore,
-    resourceDeltaUnits: round4(Number(currentResourceUnits) - Number(priorResourceUnits)),
-    compoundingDepth: loopDepth,
-    correlationId: corr,
-  });
-  if (!compRes.ok) return { ok: false, stage_failed: 'skill_composition_eval', atomic_skill_id: skillReg.skill_id, ...compRes };
-
-  // Stage 7-9: Future application readiness -> Measured outcome -> Improved learning process
-  const timeReductionMs = round4(Number(priorAcquisitionTimeMs) - Number(currentAcquisitionTimeMs));
-  const resourceSavedUnits = round4(Number(priorResourceUnits) - Number(currentResourceUnits));
-  const acquisitionAccelerated = compRes.accepted && (timeReductionMs > 0 || resourceSavedUnits > 0);
-
-  return {
-    ok: true,
-    correlation_id: corr,
-    loop_depth: loopDepth,
-    stages: {
-      verified_experience_id: experienceId || null,
-      supporting_evidence_id: supportingEvidenceId,
-      validated_principle_ar: principleAr,
-      reusable_skill_id: skillReg.skill_id,
-      composition_id: compRes.composition_id,
-      composed_skill_id: compRes.composed_skill_id || null,
-      independent_eval_status: compRes.status,
-      unseen_delta_score: compRes.delta_score,
-      acquisition_time_reduction_ms: timeReductionMs,
-      resource_saved_units: resourceSavedUnits,
-      prior_knowledge_accelerated_acquisition: acquisitionAccelerated,
-      learning_process_update_ar: acquisitionAccelerated
-        ? 'توصية غير تنفيذية: استدعاء المهارات الأساسية الموثقة قبل أي تجربة جديدة قلل زمن وموارد الاكتساب.'
-        : 'لا يوجد تسريع كافٍ بعد — الإبقاء على العملية الحالية دون تغيير.',
-    },
-    autonomous_code_modified: false,
-  };
+  if (isHistoricalFractalSkill(existingSkillIdToCombineWith)) {
+    return { ok: false, rejected: true, code: 'HISTORICAL_COMPONENT_UNVERIFIED' };
+  }
+  // Block before registering nodes or publishing any improvement claim.
+  return { ok: false, executed: false, status: 'BLOCKED', code: 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED',
+    autonomous_code_modified: false };
 }
 
 /**
@@ -1506,10 +1245,7 @@ export async function runDailyFractalLearningHook(db, env, {
     };
   }
 
-  const activeSkills = (await db.prepare(
-    `SELECT id, skill_key, title_ar, domain, owner_agent_id, node_kind FROM omega_fractal_skill_nodes
-      WHERE channel_scope = ? AND status = 'VALIDATED' ORDER BY updated_at DESC LIMIT 8`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const activeSkills = await listVerifiedFractalSkills(db, { channelId, limit: 8 });
 
   const curriculum = generateWeaknessTargetedFractalCurriculum({
     channelId,
@@ -1539,6 +1275,7 @@ export async function runDailyFractalLearningHook(db, env, {
   return {
     ok: true,
     executed: true,
+    learning_executed: false,
     status: 'DAILY_FRACTAL_CHECK_RECORDED',
     channel_id: channelId,
     meeting_id: meetingId || null,
@@ -1582,151 +1319,21 @@ export async function handleFounderFractalPrompt(db, env, {
     };
   }
 
-  if (isComposedSkills) {
-    const rows = (await db.prepare(
-      `SELECT id, composed_skill_id, component_skill_ids_json, capability_summary_ar, delta_score, unseen_task_set_id, evidence_id
-         FROM omega_fractal_compositions
-        WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'
-        ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (rows.length === 0) {
-      return {
-        matched: true,
-        intent: 'fractal_composed_skills',
-        evidence_ids: [],
-        reply_ar: `بصراحة يا محمود: لم يعتمد المقيّم المستقل أي دمج مهارات جديد لقناة «${channelId}» حتى الآن — أي دمج بدون قيمة مقاسة على مهام غير مرئية يُرفض تلقائياً.`,
-      };
-    }
-    const lines = [
-      `أهلاً يا محمود، دي القدرات الجديدة الموثّقة اللي نتجت عن دمج مهارات معتمدة في قناة «${channelId}»:`,
-      ...rows.map((r, i) => `${i + 1}. [${r.id}] ${r.capability_summary_ar} — دمج (${safeJsonParse(r.component_skill_ids_json, []).join(' + ')}) | تحسّن مقاس على مهام غير مرئية (${r.unseen_task_set_id}): +${Math.round(Number(r.delta_score) * 100)} نقطة | دليل: ${r.evidence_id}`),
-      '• القيد الحالي: التقييم تم في وضع الظل أوفلاين، ولا يُفعّل حياً إلا بموافقتك.',
-    ];
-    return { matched: true, intent: 'fractal_composed_skills', evidence_ids: rows.map((r) => r.evidence_id), reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
-  }
-
-  if (isFewerResources) {
-    const distRows = (await db.prepare(
-      `SELECT id, artifact_kind, problem_pattern_ar, llm_calls_before, llm_calls_after, cpu_ms_saved, source_evidence_ids_json
-         FROM omega_fractal_distillations
-        WHERE channel_scope = ? AND status = 'VALIDATED'
-        ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (distRows.length === 0) {
-      return {
-        matched: true,
-        intent: 'fractal_fewer_resources',
-        evidence_ids: [],
-        reply_ar: `بصراحة يا محمود: مفيش عمليات تقطير خبرة موثّقة وفّرت موارد فعلية لقناة «${channelId}» حتى الآن — مش بنخترع توفير وهمي.`,
-      };
-    }
-    const evs = distRows.flatMap((r) => safeJsonParse(r.source_evidence_ids_json, []));
-    const lines = [
-      `أهلاً يا محمود، دي المشاكل اللي بقينا نحلّها بموارد أقل عبر تقطير الخبرة المتكررة لقناة «${channelId}»:`,
-      ...distRows.map((r, i) => `${i + 1}. [${r.id} | ${r.artifact_kind}] ${r.problem_pattern_ar} — استدعاءات LLM: ${r.llm_calls_before} ← ${r.llm_calls_after} (توفير ${Number(r.llm_calls_before) - Number(r.llm_calls_after)} استدعاء + ${r.cpu_ms_saved}ms) | أدلة: ${safeJsonParse(r.source_evidence_ids_json, []).join(', ')}`),
-      '• لم يتم تعديل أي كود إنتاج تلقائياً (autonomous_code_modified = false).',
-    ];
-    return { matched: true, intent: 'fractal_fewer_resources', evidence_ids: evs, reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
-  }
-
-  if (isOldExpHelpedNew) {
-    const skillRows = (await db.prepare(
-      `SELECT id, skill_key, title_ar, prerequisite_skill_ids_json, linked_experience_ids_json, supporting_evidence_ids_json
-         FROM omega_fractal_skill_nodes
-        WHERE channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'COMPOSED_SKILL'
-        ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (skillRows.length === 0) {
-      return {
-        matched: true,
-        intent: 'fractal_old_experience_helped_new',
-        evidence_ids: [],
-        reply_ar: `حالياً مفيش سلسلة موثّقة تثبت إن خبرة قديمة سرّعت تعلّم مهارة جديدة لقناة «${channelId}» (INSUFFICIENT_EVIDENCE).`,
-      };
-    }
-    const evs = skillRows.flatMap((r) => safeJsonParse(r.supporting_evidence_ids_json, []));
-    const lines = [
-      `أهلاً يا محمود، ده السجل الموثّق لكيف ساعدت مهارات وخبرات سابقة في بناء قدرات جديدة لقناة «${channelId}»:`,
-      ...skillRows.map((r, i) => `${i + 1}. القدرة الجديدة [${r.id}]: ${r.title_ar} — مبنية على المتطلبات السابقة (${safeJsonParse(r.prerequisite_skill_ids_json, []).join(', ')}) | أدلة: ${safeJsonParse(r.supporting_evidence_ids_json, []).slice(0, 3).join(', ')}`),
-    ];
-    return { matched: true, intent: 'fractal_old_experience_helped_new', evidence_ids: evs, reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
-  }
-
-  if (isLearningRateImproving) {
-    const gRows = (await db.prepare(
-      `SELECT * FROM omega_fractal_growth_metrics WHERE channel_id = ? ORDER BY window_key DESC, created_at DESC LIMIT 10`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (gRows.length === 0) {
-      return {
-        matched: true,
-        intent: 'fractal_learning_rate',
-        evidence_ids: [],
-        reply_ar: `بصراحة علمية يا محمود: لم تُسجّل نوافذ قياس طولية كافية بعد لقناة «${channelId}» (INSUFFICIENT_LONGITUDINAL_DATA) — وممنوع ندّعي تحسّن أو نمو أسي بدون بيانات حقيقية ممتدة.`,
-      };
-    }
-    const latest = gRows[0];
-    const lines = [
-      `أهلاً يا محمود، ده القياس الفعلي لمعدل التعلم لقناة «${channelId}» (عدد النوافذ المسجلة: ${gRows.length} من أصل ${OMEGA_FRACTAL_CONSTANTS.MIN_LONGITUDINAL_WINDOWS} مطلوبة لمقارنة نماذج النمو):`,
-      `• الحكم الطولي الحالي: ${latest.growth_model_verdict} (${latest.id})`,
-      `• وحدات المعرفة المعتمدة: ${latest.validated_knowledge_units} | المهارات القابلة لإعادة الاستخدام: ${latest.validated_reusable_skills} | التركيبات الناجحة: ${latest.successful_skill_compositions}`,
-      `• المهام الجديدة الناجحة: ${latest.successful_novel_tasks} | النقل الموثق: ${latest.verified_knowledge_transfers} | التكلفة الإضافية: $${latest.cost_per_success_usd}`,
-      '• لا توجد درجات IQ وهمية ولا مضاعفات ذكاء مخترعة.',
-    ];
-    return { matched: true, intent: 'fractal_learning_rate', evidence_ids: [latest.id], reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
-  }
-
-  if (isIntelligenceWeakness) {
-    const rejRows = (await db.prepare(
-      `SELECT id, rejection_reason, delta_score, evidence_id FROM omega_fractal_compositions
-        WHERE channel_scope = ? AND status != 'VALIDATED_COMPOSITION'
-        ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    const staleRows = (await db.prepare(
-      `SELECT id, skill_key, status FROM omega_fractal_skill_nodes
-        WHERE channel_scope = ? AND status IN ('STALE', 'INVALIDATED_CASCADE', 'QUARANTINED')
-        ORDER BY updated_at DESC LIMIT 3`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-    if (rejRows.length === 0 && staleRows.length === 0) {
-      return {
-        matched: true,
-        intent: 'fractal_intelligence_weakness',
-        evidence_ids: [],
-        reply_ar: `حالياً لم تُسجّل نقاط ضعف أو تركيبات مرفوضة في سجل FRACTAL لقناة «${channelId}» — نحتاج مزيداً من المهام غير المرئية لاكتشاف الفجوات بدقة.`,
-      };
-    }
-    const lines = [
-      `بصراحة يا محمود، دي نقاط الضعف الفعلية المرصودة في سجل FRACTAL لقناة «${channelId}»:`,
-      ...rejRows.map((r, i) => `${i + 1}. تركيب مرفوض [${r.id}]: السبب (${r.rejection_reason}) | فرق الأداء (${r.delta_score}) | دليل: ${r.evidence_id}`),
-      ...staleRows.map((s) => `• مهارة معزولة/متقادمة [${s.id}]: ${s.skill_key} (${s.status})`),
-    ];
-    return { matched: true, intent: 'fractal_intelligence_weakness', evidence_ids: rejRows.map((r) => r.evidence_id), reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
-  }
-
-  // isUnpromptedLearning
-  const autoEvents = (await db.prepare(
-    `SELECT event_id, event_type, producer, payload_json, created_at FROM omega_events
-      WHERE channel_id = ? AND event_type IN ('FRACTAL_SKILL_COMPOSITION_VALIDATED', 'FRACTAL_DAILY_LEARNING_CHECK', 'SYNAPSE_LIFECYCLE_COMPLETED')
-      ORDER BY created_at DESC LIMIT 4`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-
-  if (autoEvents.length === 0) {
-    return {
-      matched: true,
-      intent: 'fractal_unprompted_learning',
-      evidence_ids: [],
-      reply_ar: `بصراحة يا محمود: لم يُسجّل الفريق أي حدث تعلّم ذاتي غير مطلوب بعد على قناة «${channelId}» — وممنوع نألف نشاطاً لم يحدث.`,
-    };
-  }
-  const lines = [
-    `أهلاً يا محمود، ده السجل الحقيقي لما تعلّمه الفريق تلقائياً بدون طلب مباشر على قناة «${channelId}»:`,
-    ...autoEvents.map((e, i) => `${i + 1}. [${e.event_id}] (${e.event_type}) بواسطة ${e.producer} بتاريخ ${e.created_at}`),
-  ];
-  return { matched: true, intent: 'fractal_unprompted_learning', evidence_ids: autoEvents.map((e) => e.event_id), reply_ar: sanitizeSafeReplyText(lines.join('\n')) };
+  const [intent, reply] = isComposedSkills
+    ? ['fractal_composed_skills', 'مفيش تركيب مهارات مثبت بتقييم مستقل على مهام جديدة.']
+    : isFewerResources
+      ? ['fractal_fewer_resources', 'مفيش قياس مستقل يثبت وفر موارد بعد تطبيق المهارات.']
+      : isOldExpHelpedNew
+        ? ['fractal_old_experience_helped_new', 'مفيش اختبار جديد يثبت إن تطبيق الخبرة السابقة حسّن النتيجة.']
+        : isLearningRateImproving
+          ? ['fractal_learning_rate', 'مفيش نتائج مستقلة كفاية لإثبات تحسّن معدل التعلّم.']
+          : isIntelligenceWeakness
+            ? ['fractal_intelligence_weakness', 'مفيش نتيجة اختبار مستقلة تقيس نقاط ضعف FRACTAL.']
+            : ['fractal_unprompted_learning', 'الفحص اليومي لوحده مش دليل على حدوث تعلّم ذاتي.'];
+  return {
+    matched: true, intent, evidence_ids: [], evidence_status: 'UNVERIFIED',
+    reply_ar: sanitizeSafeReplyText(`${reply} السجلات القديمة محفوظة، لكنها مش دليل تشغيل أو قياس مستقل.`),
+  };
 }
 
 // Founder-triggered graph maintenance. Does not measure or promote learning.

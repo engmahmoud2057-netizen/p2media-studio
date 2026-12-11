@@ -184,6 +184,7 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
   updateId = null,
   messageTs = 0,
   correlationId = '',
+  requirePersistedClaim = false,
 } = {}) {
   const expectedSecret = String(env?.CREATOR_TELEGRAM_WEBHOOK_SECRET || '').trim();
   if (expectedSecret && String(webhookSecretHeader || '') !== expectedSecret) {
@@ -202,6 +203,9 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
   }
 
   // Duplicate & out-of-order protection when update_id is present
+  if (requirePersistedClaim && (!db || !Number.isSafeInteger(updateId) || updateId < 0)) {
+    return { ok: false, status_code: 400, code: 'TELEGRAM_UPDATE_ID_REQUIRED' };
+  }
   if (db && updateId != null) {
     const numUpd = Number(updateId);
     const existing = await db.prepare(`SELECT update_id, status FROM omega_telegram_updates WHERE update_id = ?`).bind(numUpd).first().catch(() => null);
@@ -231,6 +235,9 @@ export async function verifyTelegramFounderAndUpdate(db, env, {
     ).bind(numUpd, cid, Number(messageTs || 0), correlationId || createCorrelationId('OMG-TG'), nowIso()).run();
     if (claim?.meta?.changes === 0) {
       return { ok: false, status_code: 200, duplicate: true, code: 'DUPLICATE_TELEGRAM_UPDATE_IGNORED', update_id: numUpd };
+    }
+    if (requirePersistedClaim && (claim?.success !== true || claim?.meta?.changes !== 1)) {
+      return { ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' };
     }
   }
 
@@ -312,23 +319,17 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
   const [
     personalMem,
     channelKnowledge,
-    approvedStrategies,
-    validatedSkills,
     evidenceLedger,
     realTasks,
     realExperiments,
-    champRuns,
     discoveries,
     recentHistory,
   ] = await Promise.all([
     db.prepare(`SELECT id, title_ar, lesson_ar, created_at FROM agent_memories WHERE channel_id = ? AND (agent_id = ? OR agent_id = 'FOUNDER') ORDER BY created_at DESC LIMIT 4`).bind(channelId, employee.id).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, knowledge_class, title_ar, content_ar, confidence, updated_at FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 ORDER BY updated_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, domain, version, status, strategy_spec_json FROM omega_strategy_genomes WHERE channel_id = ? AND status IN ('CHAMPION_FROZEN', 'PROMOTED_AUTHORIZED', 'PENDING_FOUNDER_AUTH') ORDER BY version DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, category, name, execution_mode, status FROM omega_proposed_skills WHERE channel_id = ? AND status IN ('APPROVED_SHADOW', 'PROPOSED_SHADOW') ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, knowledge_class, title_ar, content_ar, confidence, updated_at FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? AND source_type NOT IN ('champion_vs_challenger_simulation') ORDER BY created_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, task_type, status, correlation_id, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, question_ar, verdict, stage, limitations_ar FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, domain, held_out_champion_score, held_out_challenger_score, held_out_delta_pp, verdict FROM omega_champion_challenger_runs WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, discovery_type, observation_ar, prediction_ar, evidence_ids_json, created_at FROM omega_curiosity_discoveries WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4`).bind(channelId).all().catch(() => ({ results: [] })),
     chatId
       ? db.prepare(`SELECT employee_id, sender_role, message_text, created_at FROM omega_telegram_conversations WHERE chat_id = ? AND channel_id = ? ORDER BY created_at DESC LIMIT 4`).bind(chatId, channelId).all().catch(() => ({ results: [] }))
@@ -348,12 +349,12 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
     authorized_tools: EMPLOYEE_AUTHORIZED_TOOLS[employee.id] || [],
     individual_memory: cleanPersonalMem,
     channel_knowledge: cleanKnowledge,
-    approved_strategies: (approvedStrategies?.results || []).slice(0, 3),
-    validated_skills: (validatedSkills?.results || []).slice(0, 3),
+    approved_strategies: [], // Archived labels are not independent approval evidence.
+    validated_skills: [], // Standalone specs are proposals, not verified executable skills.
     evidence_ledger: (evidenceLedger?.results || []).slice(0, 5),
     real_tasks: (realTasks?.results || []).slice(0, 4),
     real_experiments: (realExperiments?.results || []).slice(0, 3),
-    champion_challenger_runs: (champRuns?.results || []).slice(0, 3),
+    champion_challenger_runs: [], // Historical simulations are not observed test results.
     independent_discoveries: cleanDiscoveries,
     recent_turns: (recentHistory?.results || []).reverse(),
     missing_memory_notice: cleanPersonalMem.length === 0 && cleanKnowledge.length === 0,
@@ -716,10 +717,10 @@ export async function buildCompactFounderIntelligenceFeed(db, env, { channelId =
   const [discoveries, experiments, evidence, lessons, pendingApprovals, pendingStrategies] = await Promise.all([
     db.prepare(`SELECT id, discovery_type, observation_ar, evidence_ids_json, created_at FROM omega_curiosity_discoveries WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, question_ar, stage, verdict, updated_at FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, title_ar, content_ar, confidence, updated_at FROM omega_knowledge WHERE channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0 ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? AND source_type NOT IN ('champion_vs_challenger_simulation') ORDER BY created_at DESC LIMIT 4`).bind(channelId).all().catch(() => ({ results: [] })),
+    Promise.resolve({ results: [] }), // No independently validated lesson producer is connected.
     db.prepare(`SELECT approval_token, task_id, action_type, expires_at FROM omega_telegram_action_approvals WHERE channel_id = ? AND status = 'PENDING_AUTH' ORDER BY created_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, agent_id, domain, version, status FROM omega_strategy_genomes WHERE channel_id = ? AND status = 'PENDING_FOUNDER_AUTH' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
+    Promise.resolve({ results: [] }), // Legacy status does not qualify a challenger for founder approval.
   ]);
 
   return {

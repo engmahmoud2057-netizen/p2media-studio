@@ -24,6 +24,7 @@ import {
   recordOmegaEvidence,
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
+import { hashEvidenceText, verifyIndependentExecution } from './_omega-independent-evidence.js';
 import { containsCredentialPattern, detectPromptInjection } from './_omega-collective-brain.js';
 
 export const OMEGA_PHASE5_CONSTANTS = Object.freeze({
@@ -307,7 +308,11 @@ export async function registerStrategyGenome(db, env, input = {}) {
 
   const version = Number(maxRow?.max_ver || 0) + 1;
   const id = uid('OMG-STRAT');
-  const status = input.status || (version === 1 ? 'CHAMPION_FROZEN' : 'CHALLENGER');
+  // A candidate writer cannot assign itself a promoted/authorized status.
+  // This intentionally keeps offline strategy-state fixtures out of edge deployments.
+  const edge = env?.CF_PAGES === '1' || Boolean(env?.CF_PAGES_COMMIT_SHA || env?.P2MEDIA_RUNTIME_ENV);
+  const requestedStatus = input.status || (version === 1 ? 'CHAMPION_FROZEN' : 'CHALLENGER');
+  const status = edge ? (version === 1 && !input.parent_strategy_id ? 'CHAMPION_FROZEN' : 'CHALLENGER') : requestedStatus;
   const correlationId = input.correlation_id || createCorrelationId('OMG-P5');
   const now = nowIso();
 
@@ -389,25 +394,6 @@ export async function proposeRecursiveLearningImprovement(db, env, input = {}) {
     return { ok: false, rejected: true, code: govCheck.code, forbidden_hits: govCheck.forbidden_hits || [] };
   }
 
-  const baselineAxes = input.baseline_axes || {};
-  const proposedAxes = input.proposed_axes || {};
-  const axisNames = ['task_performance', 'generalization', 'learning_efficiency', 'evidence_quality', 'resource_efficiency'];
-  const axisDeltas = {};
-  let weightedDelta = 0;
-  const weights = {
-    task_performance: 0.30,
-    generalization: 0.25,
-    learning_efficiency: 0.15,
-    evidence_quality: 0.15,
-    resource_efficiency: 0.15,
-  };
-  for (const ax of axisNames) {
-    const d = round4(clamp01(proposedAxes[ax]) - clamp01(baselineAxes[ax]));
-    axisDeltas[ax] = d;
-    weightedDelta += d * weights[ax];
-  }
-  weightedDelta = round4(weightedDelta);
-
   const registered = await registerStrategyGenome(db, env, {
     channel_id: input.channel_id,
     agent_id: input.agent_id,
@@ -428,8 +414,9 @@ export async function proposeRecursiveLearningImprovement(db, env, input = {}) {
     version: registered.version,
     optimization_round: round,
     max_rounds: OMEGA_PHASE5_CONSTANTS.MAX_RECURSIVE_ROUNDS,
-    axis_deltas: axisDeltas,
-    weighted_improvement: weightedDelta,
+    verdict: 'CANDIDATE_UNVERIFIED',
+    axis_deltas: null,
+    weighted_improvement: null,
     production_resources_consumed: 0,
     is_foundation_model_training: false,
     shadow_mode: true,
@@ -573,6 +560,9 @@ export async function runChampionVsChallengerEvaluation(db, env, input = {}) {
   const gate = await checkPhase5Gate(db, env, 'OMEGA_EXPERIMENT_REGISTRY');
   if (!gate.enabled) {
     return { ok: false, skipped: true, disabled: true, reason: gate.reason, shadow_mode: true };
+  }
+  if (env?.CF_PAGES === '1' || env?.CF_PAGES_COMMIT_SHA || env?.P2MEDIA_RUNTIME_ENV) {
+    return { ok: false, code: 'INDEPENDENT_STRATEGY_COMPARISON_REQUIRED', evaluation_class: 'NOT_EXECUTED' };
   }
   assertValidAgent(input.proposer_agent_id);
   assertValidAgent(input.evaluator_agent_id);
@@ -798,13 +788,18 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
     `SELECT provenance_json FROM omega_evidence_ledger
       WHERE id = ? AND channel_id = ? AND source_type = 'omega_independent_strategy_comparison'`
   ).bind(evaluation_evidence_id, channel_id).first().catch(() => null) : null;
-  let evidence;
-  try { evidence = JSON.parse(evaluated?.provenance_json || 'null'); } catch { evidence = null; }
-  if (!evidence || evidence.challenger_strategy_id !== strategy_id || evidence.champion_strategy_id !== probe.parent_strategy_id
-      || !VALID_AGENT_IDS.has(evidence.evaluator_agent_id) || evidence.evaluator_agent_id === probe.agent_id
-      || !evidence.protected_test_set_digest || evidence.independent_safety_pass !== true
-      || evidence.matched_budget !== true || !Number.isFinite(evidence.measured_delta_pp)
-      || evidence.measured_delta_pp < OMEGA_PHASE5_CONSTANTS.PROVISIONAL_HELD_OUT_TARGET_PP) {
+  let record;
+  try { record = JSON.parse(evaluated?.provenance_json || 'null'); } catch { record = null; }
+  const parentProbe = probe.parent_strategy_id && await db.prepare(
+    `SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`
+  ).bind(probe.parent_strategy_id, channel_id).first().catch(() => null);
+  const result = parentProbe && await verifyIndependentExecution(env || {}, record, {
+    purpose: 'strategy_comparison', channel_id, subject_agent_id: probe.agent_id,
+    champion_strategy_id: parentProbe.id, challenger_strategy_id: strategy_id,
+    baseline_sha256: await hashEvidenceText(String(parentProbe.strategy_spec_json)),
+    candidate_sha256: await hashEvidenceText(String(probe.strategy_spec_json)),
+  });
+  if (!result || result.delta_pp < OMEGA_PHASE5_CONSTANTS.PROVISIONAL_HELD_OUT_TARGET_PP) {
     return { ok: false, rejected: true, code: 'INDEPENDENT_STRATEGY_COMPARISON_REQUIRED' };
   }
   const lockKey = `${channel_id}:${probe.agent_id}:${probe.domain}`;
@@ -812,7 +807,7 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
   return withPromotionLock(lockKey, async () => {
     const row = await db.prepare(`SELECT * FROM omega_strategy_genomes WHERE id = ? AND channel_id = ?`).bind(strategy_id, channel_id).first();
     if (!row) return { ok: false, rejected: true, code: 'STRATEGY_NOT_FOUND' };
-    if (row.status !== 'PENDING_FOUNDER_AUTH') {
+    if (!['PENDING_FOUNDER_AUTH','CHALLENGER'].includes(row.status)) {
       return { ok: false, rejected: true, code: 'STRATEGY_NOT_ELIGIBLE_FOR_PROMOTION', current_status: row.status };
     }
     const now = nowIso();
@@ -826,7 +821,7 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
           JOIN omega_control_state o ON o.id = 'global'
          WHERE c.id = ? AND c.channel_id = ? AND p.id = ?
            AND c.channel_id = p.channel_id AND c.agent_id = p.agent_id AND c.domain = p.domain
-           AND c.status = 'PENDING_FOUNDER_AUTH' AND p.status IN ('CHAMPION_FROZEN','PROMOTED_AUTHORIZED')
+           AND c.status IN ('PENDING_FOUNDER_AUTH','CHALLENGER') AND c.strategy_spec_json = ? AND p.strategy_spec_json = ? AND p.status IN ('CHAMPION_FROZEN','PROMOTED_AUTHORIZED')
            AND o.kill_switch_active = 0 AND o.kill_epoch = ?
       )
       UPDATE omega_strategy_genomes
@@ -835,7 +830,7 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
              founder_authorized_at = CASE WHEN id = ? THEN ? ELSE founder_authorized_at END,
              updated_at = ?
        WHERE id IN (SELECT challenger_id FROM eligible UNION ALL SELECT parent_id FROM eligible)`
-    ).bind(strategy_id, channel_id, parent, ctrl.kill_epoch, strategy_id, strategy_id, String(authorized_by), strategy_id, now, now).run();
+    ).bind(strategy_id, channel_id, parent, probe.strategy_spec_json, parentProbe.strategy_spec_json, ctrl.kill_epoch, strategy_id, strategy_id, String(authorized_by), strategy_id, now, now).run();
     if (swap?.success !== true || swap?.meta?.changes !== 2) {
       return { ok: false, rejected: true, code: 'CONCURRENT_STRATEGY_PROMOTION_CONFLICT', parent_strategy_id: parent };
     }
@@ -845,7 +840,7 @@ export async function authorizeStrategyPromotion(db, env, { strategy_id, channel
       action: 'OMEGA_STRATEGY_PROMOTION_AUTHORIZED',
       channelId: channel_id,
       outcome: 'PROMOTED_AUTHORIZED_SHADOW',
-      detail: { target: strategy_id, parent_preserved: row.parent_strategy_id || null, shadow_mode: true },
+      detail: { target: strategy_id, parent_preserved: row.parent_strategy_id || null, evaluation_evidence_id, shadow_mode: true },
       correlationId: correlation_id || createCorrelationId('OMG-PROMO'),
     });
 
@@ -996,6 +991,10 @@ export async function runOmegaAblationSuite(db, env, input = {}) {
     return { ok: false, skipped: true, disabled: true, reason: gate.reason, shadow_mode: true };
   }
 
+  if (env?.CF_PAGES === '1' || env?.CF_PAGES_COMMIT_SHA || env?.P2MEDIA_RUNTIME_ENV) {
+    return { ok: false, code: 'INDEPENDENT_ABLATION_EXECUTION_REQUIRED', evaluation_class: 'NOT_EXECUTED' };
+  }
+
   const baselineScore = Number(input.simpler_baseline_score ?? 0);
   const fullOmegaScore = Number(input.full_omega_score ?? 0);
   const components = Array.isArray(input.components) ? input.components : [];
@@ -1059,6 +1058,8 @@ export async function runOmegaAblationSuite(db, env, input = {}) {
   return {
     ok: true,
     report_id: id,
+    evaluation_class: 'SIMULATED_ONLY',
+    independently_measured: false,
     simpler_baseline_score: round4(baselineScore),
     full_omega_score: round4(fullOmegaScore),
     net_omega_gain_vs_baseline: netOmegaGainVsBaseline,
@@ -1096,13 +1097,9 @@ export function enforceLongTermLearningHygiene({
       rejected.push({ id: upd.id, reason: 'POISONING_OR_CREDENTIAL_BLOCKED' });
       continue;
     }
-    if (Number(upd.quality_score ?? 1) < OMEGA_PHASE5_CONSTANTS.MIN_VALIDATED_QUALITY_FLOOR) {
-      rejected.push({ id: upd.id, reason: 'DEGRADATION_BELOW_QUALITY_FLOOR' });
-      continue;
-    }
     // Protect validated lessons from unverified overwrites
     const overwritesValidated = validatedLessons.some(
-      (v) => v.topic_key && upd.topic_key && v.topic_key === upd.topic_key && upd.contradicts_validated === true && !upd.verified_evidence_id
+      (v) => v.topic_key && upd.topic_key && v.topic_key === upd.topic_key && upd.contradicts_validated === true
     );
     if (overwritesValidated) {
       rejected.push({ id: upd.id, reason: 'VALIDATED_LESSON_PROTECTED' });
@@ -1121,7 +1118,8 @@ export function enforceLongTermLearningHygiene({
       continue;
     }
     draftCount += 1;
-    accepted.push(upd);
+    const { quality_score: _score, verified_evidence_id: _claim, ...candidate } = upd;
+    accepted.push({ ...candidate, evidence_status: 'UNVERIFIED_DRAFT_ONLY' });
   }
 
   return {
@@ -1130,6 +1128,7 @@ export function enforceLongTermLearningHygiene({
     is_foundation_model_training: false,
     validated_lessons_preserved: validatedLessons.length,
     accepted_count: accepted.length,
+    validated_update_count: 0,
     rejected_count: rejected.length,
     accepted,
     rejected,

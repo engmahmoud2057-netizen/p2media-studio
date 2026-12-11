@@ -254,9 +254,9 @@ test('Activation #3: Real Pre/Post Meeting Enrichment, Non-Destructive CMTG-9CDD
   assert.equal(liveEnrich.drives_live, true);
   assert.ok(liveEnrich.prompt_injection_block_ar.includes('OMEGA + SYNAPSE + FRACTAL'));
   assert.ok(liveEnrich.prompt_injection_block_ar.includes('CMTG-9CDD62FF'));
-  assert.equal(liveEnrich.memories_used_count, 1);
-  assert.equal(liveEnrich.fractal_skills_used, 1);
-  assert.equal(liveEnrich.distilled_rules_used, 1);
+  assert.equal(liveEnrich.memories_used_count, 0); // Legacy lesson excluded; separate factual-memory routing is tested in P0.
+  assert.equal(liveEnrich.fractal_skills_used, 0);
+  assert.equal(liveEnrich.distilled_rules_used, 0);
 
   const postMtg = await runPostMeetingIntelligenceRecording(db, {}, {
     channelId: 'tamanina_space', meetingId: 'CMTG-RPL-NEW1', replayOfMeetingId: 'CMTG-9CDD62FF',

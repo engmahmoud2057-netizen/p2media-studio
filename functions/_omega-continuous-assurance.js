@@ -31,6 +31,8 @@ import {
 } from './_omega-foundation.js';
 import { resolveCairoDstSafeSchedule } from './_omega-chaos-resilience.js';
 import { enforceLongTermLearningHygiene } from './_omega-bounded-recursive.js';
+import { INDEPENDENT_EVIDENCE_CLASS } from './_omega-independent-evidence.js';
+import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
 export async function truthfulOmegaStatus(db, env) {
@@ -484,7 +486,7 @@ function hasVerifiedLearningChain(row) {
   if (row?.learning_status !== 'SUCCESSFUL' || Number(row.counted_as_intelligence_improvement) !== 1) return false;
   let evalRecord;
   try { evalRecord = JSON.parse(row.independent_eval_result_json || 'null'); } catch { return false; }
-  return evalRecord?.provenance_class === 'VERIFIED_LEDGER_V1' && Boolean(evalRecord?.evidence_id);
+  return evalRecord?.provenance_class === INDEPENDENT_EVIDENCE_CLASS && Boolean(evalRecord?.evidence_id);
 }
 
 /**
@@ -822,69 +824,9 @@ export async function recordEvolutionRollup(db, {
   previousComparableScore = null,
   auditRunId = null,
 } = {}) {
-  const pType = EVOLUTION_PERIOD_SET.has(String(periodType)) ? String(periodType) : 'daily';
-  const pKey = String(periodKey || nowIso().slice(0, 10));
-  const sanitizedMetrics = {};
-  let nonNullMetrics = 0;
-  for (const k of EVOLUTION_METRIC_KEYS) {
-    const v = metrics && Object.prototype.hasOwnProperty.call(metrics, k) ? metrics[k] : null;
-    if (v === null || v === undefined || !Number.isFinite(Number(v))) {
-      sanitizedMetrics[k] = null; // Strictly null -> displayed as INSUFFICIENT_EVIDENCE (never invented!)
-    } else {
-      sanitizedMetrics[k] = Math.round(Number(v) * 10000) / 10000;
-      nonNullMetrics += 1;
-    }
-  }
-  const coverage = benchmarkCoveragePct !== null && benchmarkCoveragePct !== undefined
-    ? Number(benchmarkCoveragePct)
-    : Math.round((nonNullMetrics / EVOLUTION_METRIC_KEYS.length) * 10000) / 100;
+  return { ok: false, evolution_verdict: 'INSUFFICIENT_EVIDENCE',
+    code: 'INDEPENDENT_EVOLUTION_MEASUREMENT_REQUIRED', validated_capability_score: null };
 
-  const verdict = evaluateEvolutionVerdict({
-    currentScore: validatedCapabilityScore,
-    previousScore: previousComparableScore,
-    coveragePct: coverage,
-  });
-
-  const recId = uid('OMG-EVO');
-  const now = nowIso();
-  await db.prepare(
-    `INSERT INTO omega_evolution_rollups
-      (id, channel_id, period_type, period_key, metrics_json, benchmark_coverage_pct,
-       uncertainty_margin_pts, validated_capability_score, live_execution_coverage_pct,
-       evolution_verdict, audit_run_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(channel_id, period_type, period_key) DO UPDATE SET
-       metrics_json = excluded.metrics_json,
-       benchmark_coverage_pct = excluded.benchmark_coverage_pct,
-       uncertainty_margin_pts = excluded.uncertainty_margin_pts,
-       validated_capability_score = excluded.validated_capability_score,
-       live_execution_coverage_pct = excluded.live_execution_coverage_pct,
-       evolution_verdict = excluded.evolution_verdict,
-       audit_run_id = COALESCE(excluded.audit_run_id, omega_evolution_rollups.audit_run_id)`
-  ).bind(
-    recId, channelId, pType, pKey, JSON.stringify(sanitizedMetrics),
-    coverage,
-    uncertaintyMarginPts != null ? Number(uncertaintyMarginPts) : null,
-    validatedCapabilityScore != null ? Number(validatedCapabilityScore) : null,
-    liveExecutionCoveragePct != null ? Number(liveExecutionCoveragePct) : null,
-    verdict, auditRunId || null, now
-  ).run();
-
-  return {
-    ok: true,
-    id: recId,
-    channel_id: channelId,
-    period_type: pType,
-    period_key: pKey,
-    metrics: sanitizedMetrics,
-    metrics_populated: nonNullMetrics,
-    metrics_total: EVOLUTION_METRIC_KEYS.length,
-    benchmark_coverage_pct: coverage,
-    validated_capability_score: validatedCapabilityScore != null ? Number(validatedCapabilityScore) : null,
-    live_execution_coverage_pct: liveExecutionCoveragePct != null ? Number(liveExecutionCoveragePct) : null,
-    evolution_verdict: verdict,
-    scores_forced_upward: false,
-  };
 }
 
 /**
@@ -892,16 +834,12 @@ export async function recordEvolutionRollup(db, {
  *    Strictly ZERO fictional employee IQ scores!
  */
 export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space' } = {}) {
-  const skills = (await db.prepare(
-    `SELECT owner_agent_id, id, skill_key, status FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND id NOT GLOB 'FRC-HIST-*'`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const skills = await listVerifiedFractalSkills(db, { channelId });
   const traces = (await db.prepare(
     `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json, actual_model_and_provider_json
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const transfers = (await db.prepare(
-    `SELECT source_agent_id, target_agent_id, status FROM omega_synapse_transfers WHERE target_channel_id = ?`
-  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const transfers = []; // Legacy status alone is not a verified SYNAPSE transfer.
   const learningChains = (await db.prepare(
     `SELECT employee_id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
@@ -972,12 +910,9 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   const learnChains = (await db.prepare(
     `SELECT id, learning_status, counted_as_intelligence_improvement, independent_eval_result_json FROM omega_learning_proof_chains WHERE channel_id = ?`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const compCount = Number((await db.prepare(
-    `SELECT COUNT(*) AS c FROM omega_fractal_compositions WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'`
-  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
-  const transCount = Number((await db.prepare(
-    `SELECT COUNT(*) AS c FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'VALIDATED_TRANSFER'`
-  ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+  const compCount = (await listVerifiedFractalSkills(db, { channelId }))
+    .filter((skill) => skill.node_kind === 'COMPOSED_SKILL').length;
+  const transCount = 0; // No independently attested transfer producer is connected.
   const knwCount = Number((await db.prepare(
     `SELECT COUNT(*) AS c FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`
   ).bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
@@ -988,7 +923,8 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
 
   const liveTracesCount = traces.filter(hasVerifiedLiveTrace).length;
   const liveCoveragePct = traces.length > 0 ? Math.round((liveTracesCount / traces.length) * 10000) / 100 : null;
-  const latestRollup = rollups[0] || null;
+  // Historical rollups were fed caller scores; preserve them without publishing them as measured growth.
+  const latestRollup = null;
 
   return {
     ok: true,
@@ -1010,9 +946,9 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     evolution_verdict: latestRollup?.evolution_verdict || 'INSUFFICIENT_EVIDENCE',
     historical_trend: rollups.reverse().map((r) => ({
       period_key: r.period_key,
-      validated_capability_score: r.validated_capability_score,
-      live_execution_coverage_pct: r.live_execution_coverage_pct,
-      evolution_verdict: r.evolution_verdict,
+      validated_capability_score: null,
+      live_execution_coverage_pct: null,
+      evolution_verdict: 'HISTORICAL_UNVERIFIED',
     })),
     knowledge_acquisition_count: knwCount,
     successful_knowledge_transfers_count: transCount,
@@ -1081,20 +1017,10 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     }
   } else if (isCompareTodayYesterday) {
     intent = 'compare_today_vs_yesterday';
-    const rollups = (await db.prepare(
-      `SELECT period_key, validated_capability_score, benchmark_coverage_pct, evolution_verdict FROM omega_evolution_rollups WHERE channel_id = ? AND period_type = 'daily' ORDER BY period_key DESC LIMIT 2`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    if (rollups.length < 2 || rollups[0].validated_capability_score == null || rollups[1].validated_capability_score == null) {
-      reply = `بصراحة علمية يا محمود: لا توجد قياسات يومية مكتملة وقابلة للمقارنة لليوم وأمس بعد على «${channelId}» (INSUFFICIENT_EVIDENCE) — ممنوع اختراع أرقام مقارنة.`;
-    } else {
-      const diff = Math.round((Number(rollups[0].validated_capability_score) - Number(rollups[1].validated_capability_score)) * 100) / 100;
-      reply = `مقارنة ذكاء «${channelId}»: أمس (${rollups[1].period_key}) = ${rollups[1].validated_capability_score} ← اليوم (${rollups[0].period_key}) = ${rollups[0].validated_capability_score} (الفرق ${diff >= 0 ? '+' : ''}${diff} | التغطية ${rollups[0].benchmark_coverage_pct}% | الاتجاه: ${rollups[0].evolution_verdict}).`;
-    }
+    reply = `مفيش قياسين مستقلين قابلين للمقارنة لليوم وأمس لقناة «${channelId}». الأرقام التاريخية محفوظة، لكنها مش دليل تحسّن.`;
   } else if (isWhoDevelopedSkill) {
     intent = 'employee_developed_new_skill';
-    const sk = await db.prepare(
-      `SELECT id, owner_agent_id, title_ar, node_kind, supporting_evidence_ids_json FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED' AND id NOT GLOB 'FRC-HIST-*' ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null);
+    const [sk] = await listVerifiedFractalSkills(db, { channelId, limit: 1 });
     if (!sk) {
       reply = `لم يعتمد المقيّم المستقل مهارة جديدة لأي موظف في سجل «${channelId}» حتى الآن (INSUFFICIENT_EVIDENCE).`;
     } else {
@@ -1111,15 +1037,8 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
       : `بصراحة يا محمود: لا توجد سلسلة تعلّم مكتملة النتيجة المستقلة (SUCCESSFUL) على «${channelId}» حتى الآن — أي نتيجة معلقة (PENDING) أو مجرد زيادة ذاكرة لا تُحتسب تحسّناً.`;
   } else if (isSynapseFractalContributed) {
     intent = 'synapse_fractal_contribution_proof';
-    const traces = (await db.prepare(
-      `SELECT execution_id, activated_intelligence_modules_json, intelligence_changed_decision FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 30`
-    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-    const synHits = traces.filter((t) => String(t.activated_intelligence_modules_json || '').includes('synapse'));
-    const frcHits = traces.filter((t) => String(t.activated_intelligence_modules_json || '').includes('fractal'));
-    const changed = traces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1 && (String(t.activated_intelligence_modules_json || '').includes('synapse') || String(t.activated_intelligence_modules_json || '').includes('fractal')));
-    reply = (synHits.length > 0 || frcHits.length > 0)
-      ? `السجل الفعلي لقناة «${channelId}»: ساهمت SYNAPSE في ${synHits.length} تنفيذ، وFRACTAL في ${frcHits.length} تنفيذ، وغيّرت فعلياً ${changed.length} قرار (أحدث أثر: ${(changed[0] || synHits[0] || frcHits[0]).execution_id}).`
-      : `لا — حتى الآن لم تُسجّل أي مساهمة فعلية لـ SYNAPSE أو FRACTAL في قرارات قناة «${channelId}» (0 آثار تنفيذية).`;
+    reply = `مفيش مساهمة من SYNAPSE أو FRACTAL معتمدة بتقييم مستقل في قناة «${channelId}» حتى الآن. وجود اسم الوحدة في سجل التنفيذ مش دليل إن الوحدة غيّرت القرار.`;
+
   } else if (isLearningRateImproving) {
     intent = 'learning_rate_evolution';
     const rollups = (await db.prepare(
