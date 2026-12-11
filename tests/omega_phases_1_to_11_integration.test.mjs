@@ -82,7 +82,7 @@ test('Council wires Meta-Controller, Creative Genome/Radar and Shadow Observer w
     });
     assert.equal(pre.active, true);
     assert.equal(pre.meta_method, 'BOUNDED_COLLABORATION');
-    assert.ok(pre.future_radar_signals_count >= 1);
+    assert.equal(pre.future_radar_signals_count, 0);
 
     const shadowSum = await summarize24hShadowWindow(DB, { windowId: 'window_24h_default', channelId: 'tamanina_space' });
     assert.ok(shadowSum.total_observations >= 1);

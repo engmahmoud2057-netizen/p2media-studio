@@ -805,20 +805,14 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     .sort((a, b) => b.sim - a.sim)
     .slice(0, 3);
 
-  // 1B. Phase 3 Future Radar weak-signal check on existing episode catalog (0 extra LLM calls)
-  const radarRes = recentEps.length
-    ? await scanFutureRadarSignals(db, {
-        env,
-        channelId,
-        observedItems: recentEps.slice(0, 6).map((ep) => ({
-          topic_ar: ep.title_ar || '',
-          views: Number(ep.views_count || 0),
-          age_hours: 24,
-          source_type: 'channel_episode_metrics',
-        })),
-        correlationId: corr,
-      }).catch(() => ({ signals: [] }))
-    : { signals: [] };
+  // Episode catalog counters are not time-matched cumulative observations.
+  const radarEvidence = (await db.prepare(`SELECT id FROM omega_evidence_ledger
+    WHERE channel_id = ? AND source_type = 'youtube_public_cumulative_view_snapshot'
+    AND metric_name = 'cumulative_views_since_publication' ORDER BY measured_at DESC LIMIT 20`).
+    bind(channelId).all().catch(() => ({results:[]})))?.results || [];
+  const radarRes = await scanFutureRadarSignals(db, {
+    env, channelId, correlationId: corr, observationEvidenceIds: radarEvidence.map(row => row.id),
+  }).catch(() => ({ signals: [] }));
 
   // Archived model claims are not approved context; only the domain gates may return trusted items.
   const trustedSynapse = await readTrustedSynapseScope(db, { channelId });

@@ -681,85 +681,61 @@ export async function runIndependentCreativeCompetition(db, {
 // 4. Future Radar (Age-Adjusted Weak Signals — Early Evidence vs Speculation, Zero Certainty!)
 // ---------------------------------------------------------------------------
 export async function scanFutureRadarSignals(db, {
-  env = {},
-  channelId,
-  observedItems = [],
-  channelBaselineViewsPerHour = 20,
-  minVelocityLiftRatio = 1.8,
-  correlationId = '',
+  env = {}, channelId, observationEvidenceIds = [], minVelocityLiftRatio = 1.8, correlationId = '',
 } = {}) {
-  await ensureOmegaPhase3Tables(db);
   const ctrl = await getOmegaControlState(db);
   if (ctrl.kill_switch_active) return { ok: false, status: 'BLOCKED_KILL_SWITCH', signals: [], shadow_mode: true };
   if (!isOmegaFeatureEnabled(env, 'OMEGA_RESEARCH_OPTIMIZER', { killSwitchActive: ctrl.kill_switch_active })) {
     return { ok: true, status: 'DISABLED_BY_FEATURE_FLAG', signals: [], shadow_mode: true };
   }
-
-  const corr = correlationId || createCorrelationId('OMG-RAD');
-  const baseVph = Math.max(1, Number(channelBaselineViewsPerHour || 20));
-  const signals = [];
-  const now = cairoNow().iso;
-
-  for (const item of (Array.isArray(observedItems) ? observedItems : [])) {
-    const san = sanitizeUntrustedExternalText(item?.topic_ar || item?.title || '', { maxLen: 140 });
-    if (!san.raw_safe || san.text.length < 4) continue;
-    const views = Math.max(0, Number(item?.views || 0));
-    const ageHours = Math.max(1, Number(item?.age_hours || 24));
-    // Age-adjusted velocity: normalizes newer uploads fairly against older catalog videos!
-    const vph = Number((views / ageHours).toFixed(2));
-    const ageDecayFactor = ageHours <= 24 ? 1.0 : Math.pow(ageHours / 24, 0.35);
-    const adjustedVph = Number((vph * ageDecayFactor).toFixed(2));
-    const velocityRatio = Number((adjustedVph / baseVph).toFixed(2));
-
-    if (velocityRatio < minVelocityLiftRatio || views < 50) continue;
-
-    const evd = await recordOmegaEvidence(db, {
-      channelId,
-      sourceType: String(item?.source_type || 'authorized_public_video_metrics'),
-      metricName: 'age_adjusted_velocity_ratio',
-      metricValue: velocityRatio,
-      sampleSize: Math.max(1, Number(item?.comparable_sample || 1)),
-      provenance: { topic: san.text, views, age_hours: ageHours, views_per_hour: vph, baseline_vph: baseVph },
-      correlationId: corr,
-    });
-
-    // Confidence strictly capped <= 0.75 and certainty_claimed ALWAYS 0 (never claim certainty about future trends!)
-    const boundedConf = Number(Math.min(0.75, 0.35 + Math.min(0.35, (velocityRatio - 1) * 0.12)).toFixed(2));
-    const earlyEvidenceAr = `دليل مبكر مُقاس: «${san.text}» حقق ${views} مشاهدة خلال ${ageHours} ساعة (${vph} مشاهدة/ساعة — معدل سرعة معدّل بالعمر ${velocityRatio}x مقابل المتوسط ${baseVph}/ساعة).`;
-    const speculationAr = `تخمين أولي غير مؤكد: قد يشير هذا التسارع لاهتمام صاعد قابل للاختبار في حلقة ظل واحدة، لكن لا يمكن الجزم باستمرار الترند قبل متابعة 72 ساعة.`;
-
-    const sigId = uid('OMG-RAD');
-    await db.prepare(
-      `INSERT INTO omega_future_radar_signals
-       (id, channel_id, detected_by_agent_id, topic_ar, video_age_hours, views_per_hour, age_adjusted_velocity_ratio, early_evidence_ar, speculation_ar, confidence, certainty_claimed, evidence_ids_json, shadow_mode, correlation_id, created_at)
-       VALUES (?, ?, 'AGT-02', ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)`
-    ).bind(
-      sigId, String(channelId), san.text, ageHours, vph, velocityRatio,
-      earlyEvidenceAr, speculationAr, boundedConf, JSON.stringify([evd.id]), corr, now,
-    ).run();
-
-    signals.push({
-      id: sigId,
-      topic_ar: san.text,
-      video_age_hours: ageHours,
-      views_per_hour: vph,
-      age_adjusted_velocity_ratio: velocityRatio,
-      early_evidence_ar: earlyEvidenceAr,
-      speculation_ar: speculationAr,
-      confidence: boundedConf,
-      certainty_claimed: false,
-      evidence_ids: [evd.id],
-      shadow_mode: true,
-    });
+  const unknown = { ok: true, status: 'MATCHED_RADAR_OBSERVATIONS_UNAVAILABLE', signals: [], shadow_mode: true };
+  const ids = [...new Set(Array.isArray(observationEvidenceIds) ? observationEvidenceIds : [])];
+  if (!channelId || ids.length < 3 || ids.length > 20 || !ids.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{3,120}$/.test(id))
+      || !Number.isFinite(minVelocityLiftRatio) || minVelocityLiftRatio <= 1) return unknown;
+  const parseUtc = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value) ? Date.parse(value) : NaN;
+  const samples = [], uniqueSubjects = new Set();
+  for (const id of ids) {
+    const row = await db.prepare(`SELECT id, metric_value, measured_at, provenance_json
+      FROM omega_evidence_ledger WHERE id = ? AND channel_id = ? AND source_type = 'youtube_public_cumulative_view_snapshot'
+      AND metric_name = 'cumulative_views_since_publication'`).bind(id, channelId).first();
+    let p;
+    try { p = JSON.parse(row?.provenance_json || ''); } catch { return unknown; }
+    const youtubeId = p?.video_id, sampledMs = parseUtc(row?.measured_at);
+    const age = (sampledMs - parseUtc(p?.published_at)) / 3600000, views = row?.metric_value;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(youtubeId ?? '') || uniqueSubjects.has(youtubeId) || !['short','long'].includes(p?.format)
+      || !Number.isFinite(age) || age < 1 || sampledMs > Date.now() || !Number.isSafeInteger(views) || views < 0) return unknown;
+    uniqueSubjects.add(youtubeId);
+    samples.push({ id, label: p.title_ar, format: p.format, age, sampledMs, views, vph: views / age });
   }
-
-  return {
-    ok: true,
-    status: signals.length ? 'WEAK_SIGNALS_RECORDED_SHADOW' : 'NO_SIGNAL_ABOVE_THRESHOLD',
-    signals,
-    shadow_mode: true,
-    correlation_id: corr,
-  };
+  const groups = samples.map(item => ({ item, peers: samples.filter(p => p.id !== item.id && p.format === item.format
+      && p.sampledMs === item.sampledMs && Math.abs(p.age - item.age) <= 0.1 * item.age) })).filter(g => g.peers.length >= 2);
+  if (!groups.length) return unknown;
+  await ensureOmegaPhase3Tables(db);
+  const corr = correlationId || createCorrelationId('OMG-RAD'), signals = [], now = cairoNow().iso;
+  for (const { item, peers } of groups) {
+    const san = sanitizeUntrustedExternalText(item.label || '', { maxLen: 140 });
+    if (!san.raw_safe || san.text.length < 4 || item.views < 50) continue;
+    const base = peers.reduce((sum,p) => sum + p.vph,0) / peers.length;
+    if (!(base > 0) || item.vph / base < minVelocityLiftRatio) continue;
+    const ratio = Number((item.vph / base).toFixed(2)), vph = Number(item.vph.toFixed(2));
+    const evd = await recordOmegaEvidence(db, { channelId, sourceType:'same_age_cumulative_views_comparison',
+      metricName:'age_adjusted_velocity_ratio',metricValue:ratio,sampleSize:peers.length+1,provenance:{
+        observation_id:item.id,baseline_evidence_ids:peers.map(p=>p.id),views:item.views,
+        age_hours:item.age,views_per_hour:vph,baseline_vph:base,comparable_age_tolerance_pct:10,calibration:'NONE',
+      },correlationId:corr });
+    const earlyEvidenceAr = `إشارة رصدية: «${san.text}» حقق ${item.views} مشاهدة في ${item.age.toFixed(2)} ساعة، بنسبة ${ratio} إلى متوسط ${peers.length} من المقارنات المتقاربة في العمر.`;
+    const speculationAr = 'الرصد لا يثبت سبب الاختلاف أو استمرار الاهتمام.';
+    const sigId = uid('OMG-RAD'), refs=[evd.id,item.id,...peers.map(p=>p.id)];
+    // Legacy SQL requires a numeric sentinel. It is not a confidence estimate.
+    await db.prepare(`INSERT INTO omega_future_radar_signals
+      (id,channel_id,detected_by_agent_id,topic_ar,video_age_hours,views_per_hour,age_adjusted_velocity_ratio,
+       early_evidence_ar,speculation_ar,confidence,certainty_claimed,evidence_ids_json,shadow_mode,correlation_id,created_at)
+       VALUES (?,?,'AGT-02',?,?,?,?,?,?,?,0,?,1,?,?)`).bind(sigId,channelId,san.text,item.age,vph,ratio,
+       earlyEvidenceAr,speculationAr,0,JSON.stringify(refs),corr,now).run();
+    signals.push({id:sigId,topic_ar:san.text,video_age_hours:item.age,views_per_hour:vph,age_adjusted_velocity_ratio:ratio,
+      early_evidence_ar:earlyEvidenceAr,speculation_ar:speculationAr,confidence:null,certainty_claimed:false,evidence_ids:refs,shadow_mode:true});
+  }
+  return {ok:true,status:signals.length?'WEAK_SIGNALS_RECORDED_SHADOW':'NO_SIGNAL_ABOVE_THRESHOLD',signals,shadow_mode:true,correlation_id:corr};
 }
 
 // ---------------------------------------------------------------------------

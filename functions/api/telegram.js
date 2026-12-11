@@ -50,7 +50,7 @@ import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
-import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -410,6 +410,73 @@ export function isDirectChannelStatusQuestion(text, { channelLabels = [] } = {})
   return forms.some(pattern => new RegExp(`^${pattern}(?:\\s+${current})?$`, 'u').test(q));
 }
 
+// A checkout flag cannot qualify a routing decision. Production conversational
+// Gemini uses an exact private-use and free-account attestation, signed by the
+// same trusted issuer as the provider-budget reservation. The public
+// SandBase pool is deliberately not eligible for an ordinary Telegram prompt.
+export async function runProductionTelegramGemini(env, prompt, {
+  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification,
+} = {}) {
+  const deny = reason => ({ calls: 0, reason, executionKind: 'BLOCKED' });
+  const parse = value => {
+    try { return typeof value === 'string' && value.length < 10000 ? JSON.parse(value) : null; }
+    catch { return null; }
+  };
+  const key = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  const trust = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST);
+  const snapshot = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT);
+  const claims = parse(snapshot?.payload);
+  if (!model || !thinking || !qualification || !key || !trust || !snapshot || !claims) {
+    return deny('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
+  }
+  const keyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  if (trust.provider !== 'google_gemini' || trust.model !== model
+      || claims.scope !== 'private_telegram' || claims.qualification_ref !== qualification
+      || claims.key_sha256 !== keyHash || claims.thinking_level !== thinking) {
+    return deny('TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH');
+  }
+  let clean;
+  try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
+  catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
+  const reserved = await reserveOmegaBudget(env.DB, {
+    providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
+    idempotencyKey: `telegram-signed-gemini:${correlationId}`,
+    channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
+  }).catch(() => null);
+  if (!reserved?.reserved || reserved.idempotent_replay) {
+    return deny(reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
+      : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED');
+  }
+  let calls = 0, failure, answer;
+  const start = Date.now();
+  try {
+    answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
+      maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
+      preferredModels: [model], thinkingLevel: thinking, channelId, employeeId, fetchImpl,
+      onAttempt: () => { calls++; }, onFailure: v => { failure = v; },
+    });
+  } catch {}
+  const settled = await reconcileOmegaBudget(env.DB, { reservationId: reserved.reservation_id, actualUnits: calls }).catch(() => null);
+  const readback = settled?.ok && await env.DB.prepare(
+    "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+  ).bind(reserved.reservation_id, calls).first().catch(() => null);
+  if (!readback?.id) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
+  const receipt = answer?.provider_response;
+  if (!answer?.text || receipt?.model !== model || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '')
+      || receipt.response_id === key || containsCredentialPattern(receipt.response_id)) {
+    // Never treat a preflight skip as an observed fallback, nor forward private
+    // Telegram context to the independently admitted public SandBase pool.
+    return { calls, reason: failure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
+      : 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED', executionKind: 'BLOCKED' };
+  }
+  return { calls, text: answer.text, executionKind: 'LLM_EXECUTION', metadata: {
+    provider: 'google_gemini', model, requested_model: model, response_id: receipt.response_id,
+    provider_returned: true, usage: receipt.usage || null, reasoning_config: thinking,
+    qualification_ref: qualification, latency_ms: Date.now() - start,
+  } };
+}
+
 export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, endpointsFixture = null } = {}) {
   const previewGate = inspectPreviewIsolation(env);
   if (previewGate.unsafe_shared_preview) {
@@ -428,8 +495,22 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
   const corr = correlationId || createCorrelationId('OMG-TG-REASON');
 
-  // Strict Dual Intelligence Mode (Gemini Primary -> DeepSeek V4.1 Flash 1017 :free Secondary ONLY; no Groq / Workers AI)
-  if (resolveDualIntelligenceMode(env) === 'active') {
+  const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+  const dualActive = resolveDualIntelligenceMode(env) === 'active';
+  let productionPrimary = null;
+  if (production) {
+    productionPrimary = await runProductionTelegramGemini(env, prompt, {
+      channelId, correlationId: corr, employeeId, fetchImpl,
+      model: qualifiedModels.length === 1 ? geminiModel : null,
+      thinking: thinkingLevel, qualification,
+    });
+    if (productionPrimary.calls !== 0 || productionPrimary.text || dualActive
+        || !['TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED','TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH'].includes(productionPrimary.reason)) {
+      return productionPrimary;
+    }
+  }
+
+  if (dualActive && !production) {
     const dualRes = await executeDualReasoning(env.DB, env, {
       prompt,
       channelId,
@@ -482,7 +563,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     };
   }
 
-  let primary = { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
+  let primary = productionPrimary || { calls: 0, reason: 'NO_QUALIFIED_FREE_MODEL' };
   const invokeGroq = async (callCategory = 'primary_llm', priorMeta = null, priorCalls = 0) => {
     const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
     const groqKey = String(env?.GROQ_API_KEY || '').trim();
@@ -558,7 +639,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
 
   const quotaExpiration = Date.parse(env?.P2MEDIA_TELEGRAM_GEMINI_QUOTA_VALID_UNTIL || '');
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
-  if (qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
+  if (!production && qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
     const reservation = await reserveOmegaBudget(env.DB, {
       idempotencyKey: `telegram-gemini:${corr}`, workloadLane: 'operations', channelId, correlationId: corr,
       callCategory: preferGroq && primary.calls > 0 ? 'retry' : 'primary_llm',
@@ -622,7 +703,11 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     verifiedSpareQuota: Date.parse(env.P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL || '') > Date.now(),
     spareQuotaRemaining: Number(env.P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS || 0),
   }).catch(() => null);
-  if (!common?.reserved || common.idempotent_replay) return { ...primary, reason: 'FALLBACK_OMEGA_RESERVE_UNVERIFIED' };
+  if (!common?.reserved || common.idempotent_replay) {
+    const fallback = common?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
+      : /^[A-Z0-9_]{1,100}$/.test(common?.reason || '') ? common.reason : 'FALLBACK_OMEGA_RESERVE_UNVERIFIED';
+    return { ...primary, reason: production ? `${primary.reason}|WORKERS_AI:${fallback}` : 'FALLBACK_OMEGA_RESERVE_UNVERIFIED' };
+  }
 
   // This account uses Workers Free. Reserve in the existing shared Workers AI ledger as well.
   // The estimator uses the UTF-8 byte length as a conservative input token bound.

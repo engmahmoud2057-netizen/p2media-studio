@@ -965,7 +965,7 @@ test('Telegram dual ingress pins the free credential, ignores channel and unconf
 
     const production = await invoke({ P2MEDIA_RUNTIME_ENV: 'production' }, 'production-gated');
     assert.equal(production.calls, 0);
-    assert.match(production.reason, /verified quota and central reservation/);
+    assert.equal(production.reason, 'TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
     assert.equal(calls.length, 2);
   } finally {
     DB.sql.close();
@@ -1105,4 +1105,47 @@ test('offline public operations reserve each provider separately, bypass legacy 
     assert.equal(privacyOff.status, 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE');
     assert.deepEqual([geminis, sandbases], [1, 6]);
   } finally { DB.sql.close(); }
+});
+
+test('production private Telegram Gemini reserves signed scope instead of using legacy channel caps or a generic key', async () => {
+  const DB = createMemoryD1();
+  try {
+    await seedBaseTables(DB);
+    DB.sql.exec("UPDATE omega_control_state SET per_channel_llm_daily_cap=0,global_llm_daily_cap=0 WHERE id='global'");
+    const key='fixture-exact-free-project',model='gemini-3.8-flash',qualification='fixture-private-only';
+    const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+    const trust={exclusivePool:true,provider:'google_gemini',accountScope:'test-project',model,issuer:'fixture',operationsReserveCalls:2,
+      publicKeyJwk:await crypto.subtle.exportKey('jwk',keys.publicKey)};
+    const sign=async (extra={})=>{
+      const now=Date.now(), day=new Date(now).toISOString().slice(0,10);
+      const keyHash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key))).toString('hex');
+      const payload=JSON.stringify({version:1,provider:trust.provider,issuer:trust.issuer,model,account_scope:trust.accountScope,
+        free_only:true,exclusive_pool:true,remaining_calls:4,utc_day:day,issued_at:new Date(now-500).toISOString(),
+        expires_at:new Date(Math.min(now+30000,Date.parse(day+'T00:00:00Z')+86400000)).toISOString(),
+        scope:'private_telegram',qualification_ref:qualification,key_sha256:keyHash,thinking_level:'low',...extra});
+      const signature=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,new TextEncoder().encode(payload))).toString('base64url');
+      return JSON.stringify({payload,signature});
+    };
+    const env={DB,P2MEDIA_RUNTIME_ENV:'production',P2MEDIA_DUAL_INTELLIGENCE_MODE:'active',
+      P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY:key,GEMINI_API_KEY:'wrong-global',
+      P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL:model,P2MEDIA_TELEGRAM_QUALIFICATION_REF:qualification,
+      P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST:JSON.stringify(trust),P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT:await sign()};
+    let calls=0;
+    const invoke=(settings,id,status=200)=>runTelegramReasoning(settings,'offline test prompt',{
+      channelId:'tamanina_space',employeeId:'AGT-10',correlationId:id,fetchImpl:async (url,opts)=>{
+        assert.match(String(url),/generativelanguage\.googleapis\.com/);
+        assert.equal(opts.headers['x-goog-api-key'],key);
+        calls++;
+        if(status!==200)return Response.json({}, {status});
+        return Response.json({responseId:'fixture-private-request',modelVersion:model,
+          candidates:[{content:{parts:[{text:'{"intent":"QUESTION","answer":"اختبار."}'}]}}]});
+      },
+    });
+    assert.equal((await invoke({...env,P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT:await sign({scope:'public'})},'bad')).calls,0);
+    assert.equal((await invoke({...env,P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY:'rotated'},'bad-key')).calls,0);
+    assert.equal((await invoke(env,'qualified')).metadata?.response_id,'fixture-private-request');
+    assert.equal((await invoke(env,'qualified')).calls,0);
+    assert.equal((await invoke(env,'rate-limited',429)).reason,'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED');
+    assert.equal(calls,2);
+  } finally {DB.sql.close();}
 });
