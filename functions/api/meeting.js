@@ -246,6 +246,20 @@ export async function recordMeetingCuriosityObservations(env, { channel, sync })
   };
 }
 
+// The scheduled workflow pins Hydrogen. Only an explicitly enabled, already
+// qualified dual route may satisfy that request via DeepSeek, not legacy fallback.
+export function resolveCouncilModelPolicy(env = {}, strictHydrogen = false) {
+  const qualifiedDual = strictHydrogen === true
+    && env.P2MEDIA_COUNCIL_QUALIFIED_DUAL === 'true'
+    && env.P2MEDIA_DUAL_INTELLIGENCE_MODE === 'active';
+  return {
+    qualifiedDual,
+    strictHydrogen: strictHydrogen === true && !qualifiedDual,
+    preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
+    forbidGroq: strictHydrogen === true,
+  };
+}
+
 export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_crew', meetingSlot = '09:00_daily_council', notifyTelegram = false, directiveAr = '', previousDayOutcomeAr = '', strictHydrogen = false, replayOfMeetingId = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
@@ -486,22 +500,29 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
+    const councilPolicy = resolveCouncilModelPolicy(env, strictHydrogen);
+    const acceptsPinnedReply = (reply) => !strictHydrogen || (!councilPolicy.qualifiedDual
+      ? reply?.model === 'gemini-4-hydrogen'
+      : Boolean(reply?.dual_trace_id && reply?.provider_response?.response_id
+          && (reply.model === 'gemini-4-hydrogen'
+              || (reply.failover_triggered && /^deepseek\/deepseek-v4\.1-flash(?:-1017)?:free$/.test(reply.model)))));
     let g = await callGeminiCreator(env, prompt, {
       maxTokens: 4096,
       temperature: 0.58,
       jsonMode: true,
       thinkingLevel: 'low',
-      preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
-      strictHydrogen: Boolean(strictHydrogen),
-      forbidGroq: Boolean(strictHydrogen),
+      preferredModels: councilPolicy.preferredModels,
+      strictHydrogen: councilPolicy.strictHydrogen,
+      forbidGroq: councilPolicy.forbidGroq,
+      capability: 'council_planning',
       channelId,
     });
     let parsed = extractJsonSafe(g?.text);
-    if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && g?.model === 'gemini-4-hydrogen')) {
+    if (strictHydrogen && !(parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar && acceptsPinnedReply(g))) {
       return {
         ok: false,
         retryable: true,
-        status: 'HYDROGEN_BUSY_RETRY',
+        status: councilPolicy.qualifiedDual ? 'COUNCIL_QUALIFIED_ROUTE_UNAVAILABLE' : 'HYDROGEN_BUSY_RETRY',
         model_required: 'gemini-4-hydrogen',
         detail: 'No valid response from the pinned model; provider load, quota and authentication are not established.',
       };
@@ -517,13 +538,14 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
           temperature: 0.72,
           jsonMode: true,
           thinkingLevel: 'low',
-          preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
-          strictHydrogen: Boolean(strictHydrogen),
-          forbidGroq: Boolean(strictHydrogen),
+          preferredModels: councilPolicy.preferredModels,
+          strictHydrogen: councilPolicy.strictHydrogen,
+          forbidGroq: councilPolicy.forbidGroq,
+          capability: 'council_novelty_retry',
           channelId,
         });
         const parsedRetry = extractJsonSafe(gRetry?.text);
-        if (parsedRetry?.today_primary_slot?.topic_ar && parsedRetry?.meeting_summary_ar) {
+        if (parsedRetry?.today_primary_slot?.topic_ar && parsedRetry?.meeting_summary_ar && acceptsPinnedReply(gRetry)) {
           g = gRetry;
           parsed = parsedRetry;
         }
