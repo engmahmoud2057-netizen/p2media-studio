@@ -1815,6 +1815,7 @@ export async function executeDualReasoning(db, env = {}, {
   let reservationId = null;
   if (!sharedOps && reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
     const resv = await reserveOmegaBudget(db, {
+      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
       channelId: cleanChannel,
       callCategory: reserveBudget.callCategory || 'primary_llm',
@@ -1885,6 +1886,7 @@ export async function executeDualReasoning(db, env = {}, {
       sharedGeminiSkip = 'GEMINI_VERIFIED_QUOTA_UNAVAILABLE';
     } else {
       const r = await reserveOmegaBudget(db, {
+        runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
         idempotencyKey: `public-gemini:${idempotencyKey}`, channelId: cleanChannel,
         callCategory: 'primary_llm', workloadLane: 'operations', units: 1,
         verifiedSpareQuota: reserveBudget.verifiedSpareQuota, spareQuotaRemaining: reserveBudget.spareQuotaRemaining,
@@ -1892,8 +1894,8 @@ export async function executeDualReasoning(db, env = {}, {
         correlationId: corr,
       }).catch(() => null);
       if (!r?.reserved || r.idempotent_replay) {
-        const boundedDenials = ['OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED', 'OMEGA_GLOBAL_DAILY_CEILING_EXCEEDED',
-          'OMEGA_SPARE_QUOTA_UNVERIFIED', 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED'];
+        const boundedDenials = ['OMEGA_VERIFIED_POOL_EXHAUSTED', 'OMEGA_SPARE_QUOTA_UNVERIFIED',
+          'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED'];
         if (!boundedDenials.includes(r?.reason)) {
           return { ok: false, status: r?.reason || 'GEMINI_RESERVATION_UNVERIFIED', llm_calls: 0,
             trace_id: traceId, correlation_id: corr };

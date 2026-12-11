@@ -440,6 +440,7 @@ export async function runProductionTelegramGemini(env, prompt, {
   try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
   catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
   const reserved = await reserveOmegaBudget(env.DB, {
+    runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
     providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
     idempotencyKey: `telegram-signed-gemini:${correlationId}`,
     channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
@@ -572,6 +573,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       return null;
     }
     const groqCommon = await reserveOmegaBudget(env.DB, {
+      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       idempotencyKey: `telegram-groq:${corr}`, workloadLane: 'operations', channelId, correlationId: corr, callCategory,
       verifiedSpareQuota: Date.parse(env?.P2MEDIA_TELEGRAM_GROQ_QUOTA_VALID_UNTIL || '') > Date.now(),
       spareQuotaRemaining: Number(env?.P2MEDIA_TELEGRAM_GROQ_SPARE_CALLS || 0),
@@ -641,6 +643,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   const callsRemaining = Number(env?.P2MEDIA_TELEGRAM_GEMINI_SPARE_CALLS || 0);
   if (!production && qualification && geminiKey && thinkingLevel && qualifiedModels.length > 0 && quotaExpiration > Date.now()) {
     const reservation = await reserveOmegaBudget(env.DB, {
+      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       idempotencyKey: `telegram-gemini:${corr}`, workloadLane: 'operations', channelId, correlationId: corr,
       callCategory: preferGroq && primary.calls > 0 ? 'retry' : 'primary_llm',
       verifiedSpareQuota: true, spareQuotaRemaining: callsRemaining,
@@ -699,6 +702,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   // A qualified alternate must satisfy the same channel, pause, kill switch,
   // idempotency, daily caps and production reserve as the primary.
   const common = await reserveOmegaBudget(env.DB, {
+    runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
     idempotencyKey: `telegram-workers-ai:${corr}`, workloadLane: 'operations', channelId, correlationId: corr, callCategory: 'retry',
     verifiedSpareQuota: Date.parse(env.P2MEDIA_TELEGRAM_WORKERS_AI_QUOTA_VALID_UNTIL || '') > Date.now(),
     spareQuotaRemaining: Number(env.P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS || 0),

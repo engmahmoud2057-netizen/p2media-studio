@@ -808,8 +808,11 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   // Episode catalog counters are not time-matched cumulative observations.
   const radarEvidence = (await db.prepare(`SELECT id FROM omega_evidence_ledger
     WHERE channel_id = ? AND source_type = 'youtube_public_cumulative_view_snapshot'
-    AND metric_name = 'cumulative_views_since_publication' ORDER BY measured_at DESC LIMIT 20`).
-    bind(channelId).all().catch(() => ({results:[]})))?.results || [];
+    AND metric_name = 'cumulative_views_since_publication' AND measured_at = (
+      SELECT MAX(e.measured_at) FROM omega_evidence_ledger e WHERE e.channel_id = ?
+        AND e.source_type = 'youtube_public_cumulative_view_snapshot' AND e.metric_name = 'cumulative_views_since_publication'
+    ) ORDER BY id LIMIT 20`).
+    bind(channelId, channelId).all().catch(() => ({results:[]})))?.results || [];
   const radarRes = await scanFutureRadarSignals(db, {
     env, channelId, correlationId: corr, observationEvidenceIds: radarEvidence.map(row => row.id),
   }).catch(() => ({ signals: [] }));

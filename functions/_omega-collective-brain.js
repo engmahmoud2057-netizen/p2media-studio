@@ -937,13 +937,14 @@ export async function runBoundedCollaboration(db, {
   if (typeof independentProposerFn !== 'function' || (Number(roundsRequested) >= 2 && typeof critiqueFn !== 'function')) {
     return { ok: false, status: 'INDEPENDENT_COLLABORATION_UNAVAILABLE', shadow_mode: true };
   }
-  const safeBudgetCap = Math.min(OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day, Math.max(1, Number(budgetCallsCap || 1)));
+  const safeBudgetCap = Number.isSafeInteger(budgetCallsCap) && budgetCallsCap > 0 ? budgetCallsCap : 0;
   let reservationId = null;
   let attempts = 0;
   const expectedCalls = participants.length * (Number(roundsRequested) >= 2 ? 2 : 1);
   if (useOptionalLlm) {
     if (expectedCalls > safeBudgetCap) return { ok: false, status: 'COLLAB_PROVIDER_BUDGET_INSUFFICIENT', shadow_mode: true };
     const resv = await reserveOmegaBudget(db, {
+      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       idempotencyKey: `collab-budget:${effKey}`,
       channelId: String(channelScope),
       callCategory: 'optimizer',

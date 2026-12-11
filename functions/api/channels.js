@@ -176,7 +176,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
 
     // Step 3: Sync live per-video views_count + per-video retention (avg_pct_viewed) for published episodes!
     const pubEps = (await db.prepare(
-      `SELECT id, youtube_video_id FROM creator_episodes
+      `SELECT id, youtube_video_id, format FROM creator_episodes
        WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND youtube_video_id != ''
        ORDER BY created_at DESC LIMIT 10`
     ).bind(channelId).all().catch(() => ({ results: [] }))).results || [];
@@ -186,16 +186,45 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
     if (pubEps.length) {
       const vidIds = pubEps.map((e) => e.youtube_video_id).filter(Boolean);
       const vResp = await fetch(
-        `https://www.googleapis.com/youtube/v3/videos?part=statistics&id=${encodeURIComponent(vidIds.join(','))}`,
+        `https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet,status&fields=items(id,statistics(viewCount),snippet(channelId,publishedAt,title),status(privacyStatus))&id=${encodeURIComponent(vidIds.join(','))}`,
         { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10000) },
       );
       if (vResp.ok) {
         const vJson = await vResp.json();
+        const observationsAt = new Date().toISOString();
+        const active = channelId !== 'zozo_crew' && expectedYtChannelId === ytChannelId && Boolean(ytChannelId)
+          && await db.prepare('SELECT id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1')
+            .bind(channelId).first().catch(() => null);
+        const byId = new Map();
+        for (const ep of pubEps) {
+          const id = ep.youtube_video_id;
+          // Duplicate local bindings cannot supply an unambiguous format.
+          byId.set(id, byId.has(id) ? null : ep);
+        }
+        const seen = new Set();
         for (const v of (vJson?.items || [])) {
-          const vc = Number(v?.statistics?.viewCount || 0);
-          await db.prepare('UPDATE creator_episodes SET views_count = ?, updated_at = ? WHERE youtube_video_id = ?')
-            .bind(vc, now, String(v.id)).run().catch(() => {});
+          const ep = byId.get(v?.id);
+          const count = String(v?.statistics?.viewCount ?? '');
+          if (!ep || seen.has(v.id) || !/^\d+$/.test(count) || !Number.isSafeInteger(Number(count))) continue;
+          if (v.snippet?.channelId && ytChannelId !== v.snippet.channelId) continue;
+          seen.add(v.id);
+          const vc = Number(count);
+          await db.prepare('UPDATE creator_episodes SET views_count = ?, updated_at = ? WHERE id = ? AND channel_id = ? AND youtube_video_id = ?')
+            .bind(vc, now, ep.id, channelId, v.id).run().catch(() => {});
           videosSynced += 1;
+          const publish = v.snippet?.publishedAt;
+          if (active?.id === channelId && /^[A-Za-z0-9_-]{11}$/.test(v.id) && v.status?.privacyStatus === 'public'
+              && v.snippet?.channelId === ytChannelId && ['short','long'].includes(ep.format)
+              && typeof v.snippet.title === 'string' && v.snippet.title.trim()
+              && typeof publish === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(publish)
+              && Date.parse(publish) < Date.parse(observationsAt)) {
+            await recordOmegaEvidence(db, {
+              channelId, sourceType:'youtube_public_cumulative_view_snapshot', metricName:'cumulative_views_since_publication',
+              metricValue:vc, sampleSize:1, measuredAt:observationsAt, provenance:{
+                youtube_channel_id:ytChannelId,video_id:v.id,published_at:publish,format:ep.format,title_ar:v.snippet.title.slice(0,140),
+              },
+            }).catch(() => null);
+          }
         }
       }
       if (analyticsV2Synced && vidIds.length) {

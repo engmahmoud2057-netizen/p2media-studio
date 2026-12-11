@@ -984,3 +984,38 @@ test('caller-supplied analytics cannot become employee memory or revise the chan
   assert.equal(r.status,'ANALYTICS_SOURCE_EVIDENCE_REQUIRED');
   assert.equal(r.memory_saved,false);
 });
+
+test('scheduled analytics collects only exact public episode snapshots for radar cohorts', async (t) => {
+  const {syncLiveYouTubeChannelStats} = await import('../functions/api/channels.js');
+  const youtubeChannel = 'UCoB5AoiEPpWCSI0IWZ9b3IA';
+  const ids = ['AAAAAAAAAA1','AAAAAAAAAA2','AAAAAAAAAA3','AAAAAAAAAA4','AAAAAAAAAA5','AAAAAAAAAA6'];
+  const rows=ids.map((id,i)=>({id, status:{privacyStatus:i===2?'private':'public'},
+    snippet:{title:'عنوان عام',channelId:i===3?'DIFFERENT_CHANNEL':youtubeChannel,
+      publishedAt:i===4?'invalid':'2026-12-01T00:00:00Z'},statistics:{viewCount:i===5? undefined:String(600+i)}}));
+  const writes=[];
+  const DB={batch:async()=>[],prepare(sql) {
+    const bind=(...args)=>({
+      async first(){return sql.includes('auto_pilot_enabled = 1')?{id:'tamanina_space'}:null;},
+      async all(){return {results:sql.includes('SELECT id, youtube_video_id, format FROM creator_episodes')
+        ? ids.map((id,i)=>({id:`EP-${i}`,youtube_video_id:id,format:'short'})):[]};},
+      async run(){writes.push({sql,args});return {success:true};},
+    });return {...bind(),bind};
+  }};
+  t.mock.method(globalThis,'fetch',async url=>{
+    const u=new URL(url);
+    if(u.hostname==='oauth2.googleapis.com')return Response.json({access_token:'fixture'});
+    if(u.pathname==='/youtube/v3/channels')return Response.json({items:[{id:youtubeChannel,statistics:{videoCount:'6'}}]});
+    if(u.pathname==='/youtube/v3/videos'&&u.searchParams.get('part')==='statistics,snippet,status'){
+      return Response.json({items:[...rows, {...rows[0]}, {...rows[0],id:'ZZZZZZZZZZ0'}]});
+    }
+    return Response.json({}, {status:404});
+  });
+  const out=await syncLiveYouTubeChannelStats({DB,YOUTUBE_CLIENT_ID:'fixture',YOUTUBE_CLIENT_SECRET:'fixture',
+    TAMANINA_YOUTUBE_REFRESH_TOKEN:'fixture'},'tamanina_space');
+  assert.equal(out.ok,true);
+  const evidence=writes.filter(w=>w.sql.includes('INSERT INTO omega_evidence_ledger')&&w.args[3]==='youtube_public_cumulative_view_snapshot');
+  assert.deepEqual(evidence.map(w=>[w.args[5],JSON.parse(w.args[7]).video_id]),[[600,ids[0]],[601,ids[1]]]);
+  assert.equal(evidence[0].args[9],evidence[1].args[9]);
+  assert.match(evidence[0].args[9],/Z$/);
+  assert.ok(writes.filter(w=>w.sql.includes('SET views_count =')).every(w=>w.args[3]==='tamanina_space'));
+});

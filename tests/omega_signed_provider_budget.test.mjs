@@ -102,7 +102,6 @@ test('legacy admission no longer bills separately admitted SandBase work to anot
     .run(today, OMEGA_SHARED_SANDBASE_CATEGORY);
   const options = { channelId: 'a', workloadLane: 'operations', verifiedSpareQuota: true, spareQuotaRemaining: 40, dayKey: today };
   assert.equal((await reserveOmegaBudget(db, { ...options, idempotencyKey: 'legacy-a', units: 5 })).reserved, true);
-  assert.equal((await reserveOmegaBudget(db, { ...options, idempotencyKey: 'legacy-b', units: 1 })).reason,
-    'OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED');
-  assert.equal((await getOmegaBudgetSummary(db)).global_used, 16); // Total evidence is unchanged.
+  assert.equal((await reserveOmegaBudget(db, { ...options, idempotencyKey: 'legacy-b', units: 1 })).reserved, true);
+  assert.equal((await getOmegaBudgetSummary(db)).global_used, 17); // Historic SandBase and both new units are still visible.
 });

@@ -23,8 +23,6 @@ export const OMEGA_CONTRACT_POLICY = Object.freeze({
   billing_activation_allowed: false,
   autonomous_code_modification_allowed: false,
   research_gpu_seconds_max: 0,
-  max_llm_calls_per_active_channel_day: 5,
-  max_global_llm_calls_day: 10,
   max_task_depth: 3,
   max_task_retries: 2,
   production_priority_reserve_calls: 15,
@@ -212,8 +210,8 @@ export async function ensureOmegaTables(db) {
       kill_reason TEXT NOT NULL DEFAULT '',
       killed_by TEXT NOT NULL DEFAULT '',
       killed_at TEXT,
-      global_llm_daily_cap INTEGER NOT NULL DEFAULT 10,
-      per_channel_llm_daily_cap INTEGER NOT NULL DEFAULT 5,
+      global_llm_daily_cap INTEGER NOT NULL DEFAULT 0,
+      per_channel_llm_daily_cap INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS omega_evidence_ledger (
@@ -251,7 +249,7 @@ export async function ensureOmegaTables(db) {
       strategy_id TEXT,
       hypothesis_ar TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'DRAFT',
-      budget_cap_calls INTEGER NOT NULL DEFAULT 5,
+      budget_cap_calls INTEGER NOT NULL DEFAULT 0,
       calls_consumed INTEGER NOT NULL DEFAULT 0,
       checkpoint_json TEXT NOT NULL DEFAULT '{}',
       correlation_id TEXT NOT NULL,
@@ -359,8 +357,7 @@ export async function ensureOmegaTables(db) {
      (id, omega_enabled, kill_switch_active, kill_epoch, kill_reason, killed_by, killed_at, global_llm_daily_cap, per_channel_llm_daily_cap, updated_at)
      VALUES ('global', 0, 0, 0, '', '', NULL, ?, ?, ?)`
   ).bind(
-    OMEGA_CONTRACT_POLICY.max_global_llm_calls_day,
-    OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day,
+    0, 0, // Retired schema slots; no runtime model quota comes from these columns.
     now,
   ).run();
 }
@@ -375,14 +372,9 @@ export async function getOmegaControlState(db) {
     kill_reason: String(row?.kill_reason || ''),
     killed_by: String(row?.killed_by || ''),
     killed_at: row?.killed_at || null,
-    global_llm_daily_cap: Math.min(
-      OMEGA_CONTRACT_POLICY.max_global_llm_calls_day,
-      Math.max(1, Number(row?.global_llm_daily_cap ?? OMEGA_CONTRACT_POLICY.max_global_llm_calls_day)),
-    ),
-    per_channel_llm_daily_cap: Math.min(
-      OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day,
-      Math.max(1, Number(row?.per_channel_llm_daily_cap ?? OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day)),
-    ),
+    global_llm_daily_cap: null,
+    per_channel_llm_daily_cap: null,
+    provider_quota_controls_admission: true,
     updated_at: row?.updated_at || null,
   };
 }
@@ -547,7 +539,7 @@ export async function createOmegaExperiment(db, {
   channelId,
   strategyId = null,
   hypothesisAr,
-  budgetCapCalls = OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day,
+  budgetCapCalls = 0,
   correlationId = '',
   env = {},
 } = {}) {
@@ -559,7 +551,7 @@ export async function createOmegaExperiment(db, {
   if (!isOmegaFeatureEnabled(env, 'OMEGA_EXPERIMENT_REGISTRY', { killSwitchActive: ctrl.kill_switch_active }) && !ctrl.omega_enabled) {
     throw new Error('OMEGA_DISABLED: experimental registry is disabled by default (OMEGA-INV-10)');
   }
-  const safeCap = Math.min(OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day, Math.max(1, Number(budgetCapCalls || 1)));
+  const safeCap = Number.isSafeInteger(budgetCapCalls) && budgetCapCalls >= 0 ? budgetCapCalls : 0;
   const id = uid('OMG-EXP');
   const corr = correlationId || createCorrelationId();
   const now = cairoNow().iso;
@@ -697,9 +689,8 @@ export async function assertOmegaLeaseActive(db, leaseId, expectedEpoch = null, 
 }
 
 /**
- * Atomic Resource Reservation & Hard Experimental Budget Enforcement (Section 6 of Phase 1 Spec):
- * - Max 5 additional LLM calls per active channel per day.
- * - Separate shared global daily ceiling enforced atomically.
+ * Atomic Resource Reservation, with provider allowance replacing the retired Phase 1 daily ceilings.
+ * - Verified provider pools are enforced atomically; old schema columns remain for compatibility.
  * - Counts ALL categories: primary_llm, retry, evaluator, tool_mediated, optimizer.
  * - Zero optional research when spare quota cannot be verified.
  * - Zero GPU consumption for intelligence research; zero paid billing; zero circumvention.
@@ -766,6 +757,7 @@ export async function reserveOmegaBudget(db, {
   expectedEpoch = null,
   correlationId = '',
   dayKey = utcDayKey(),
+  runtimeEnv = '',
 } = {}) {
   await ensureOmegaTables(db);
   const key = String(idempotencyKey || '').trim();
@@ -803,6 +795,9 @@ export async function reserveOmegaBudget(db, {
     : null;
   if (providerBudgetRequested && !providerBudget) {
     return { ok: false, reserved: false, reason: 'OMEGA_PROVIDER_BUDGET_SNAPSHOT_UNVERIFIED' };
+  }
+  if (!providerBudget && String(runtimeEnv).toLowerCase() === 'production') {
+    return { ok: false, reserved: false, reason: 'OMEGA_PROVIDER_BUDGET_EVIDENCE_REQUIRED' };
   }
   if (providerBudget) cat += `:provider:${providerBudget.pool}:${providerBudget.model}`;
   if (!providerBudget && (verifiedSpareQuota !== true || !Number.isSafeInteger(quota) || !Number.isSafeInteger(prodReserve)
@@ -892,73 +887,19 @@ export async function reserveOmegaBudget(db, {
       };
     }
 
-    // Legacy caps do not charge an independently admitted SandBase inference.
-    // Both the estimate and the final atomic check use the same scope.
-    const chSum = await db.prepare(
+    // Numeric allowance is retained for isolated legacy/fixture workflows.
+    // In production only signed provider pools (or the separately admitted
+    // exact SandBase free route) can consume model capacity.
+    const usable = quota - prodReserve;
+    const usedRow = await db.prepare(
       `SELECT COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS used
-       FROM omega_resource_reservations
-       WHERE day_key = ? AND channel_id = ? AND status IN ('RESERVED', 'RECONCILED') AND call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'`
-    ).bind(dayKey, ch).first();
-    const globalSum = await db.prepare(
-      `SELECT COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS used
-       FROM omega_resource_reservations
-       WHERE day_key = ? AND status IN ('RESERVED', 'RECONCILED') AND call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'`
+       FROM omega_resource_reservations WHERE day_key = ? AND status IN ('RESERVED', 'RECONCILED')
+         AND instr(call_category, ':provider:') = 0`
     ).bind(dayKey).first();
-
-    const channelUsed = Number(chSum?.used || 0);
-    const globalUsed = Number(globalSum?.used || 0);
-    const chCap = ctrl.per_channel_llm_daily_cap;
-    const glCap = ctrl.global_llm_daily_cap;
-
-    if (channelUsed + reqUnits > chCap) {
-      return {
-        ok: false,
-        reserved: false,
-        reason: 'OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED',
-        channel_used: channelUsed,
-        channel_cap: chCap,
-        global_used: globalUsed,
-        global_cap: glCap,
-      };
+    const used = Number(usedRow?.used || 0);
+    if (!Number.isSafeInteger(used) || used < 0 || used + reqUnits > usable) {
+      return { ok: false, reserved: false, reason: 'OMEGA_VERIFIED_POOL_EXHAUSTED' };
     }
-    if (globalUsed + reqUnits > glCap) {
-      return {
-        ok: false,
-        reserved: false,
-        reason: 'OMEGA_GLOBAL_DAILY_CEILING_EXCEEDED',
-        channel_used: channelUsed,
-        channel_cap: chCap,
-        global_used: globalUsed,
-        global_cap: glCap,
-      };
-    }
-
-    // All work still shares the existing hard/provider ceilings. Additionally,
-    // optional work cannot consume the two-attempt operational headroom.
-    // Count unclassified historic rows against optional until the UTC rollover.
-    const operationalChannelReserve = 2;
-    const operationalGlobalReserve = 4;
-    if (lane === 'optional') {
-      const usedOptional = await db.prepare(
-        `SELECT
-           COALESCE(SUM(CASE WHEN channel_id = ? THEN COALESCE(units_actual, units_reserved) ELSE 0 END), 0) AS channel_used,
-           COALESCE(SUM(COALESCE(units_actual, units_reserved)), 0) AS global_used
-         FROM omega_resource_reservations
-         WHERE day_key = ? AND call_category NOT LIKE 'operations:%'
-           AND status IN ('RESERVED', 'RECONCILED')`
-      ).bind(ch, dayKey).first();
-      const optionalChannelUsed = Number(usedOptional?.channel_used);
-      const optionalGlobalUsed = Number(usedOptional?.global_used);
-      if (!Number.isSafeInteger(optionalChannelUsed) || optionalChannelUsed < 0
-          || !Number.isSafeInteger(optionalGlobalUsed) || optionalGlobalUsed < 0
-          || optionalChannelUsed + reqUnits > Math.max(0, chCap - operationalChannelReserve)
-          || optionalGlobalUsed + reqUnits > Math.max(0, glCap - operationalGlobalReserve)) {
-        return { ok: false, reserved: false, reason: 'OMEGA_OPTIONAL_YIELDED_TO_OPERATIONS',
-          channel_optional_cap: Math.max(0, chCap - operationalChannelReserve),
-          global_optional_cap: Math.max(0, glCap - operationalGlobalReserve) };
-      }
-    }
-
     const resId = uid('OMG-RES');
     const now = cairoNow().iso;
     const inserted = await db.prepare(
@@ -974,33 +915,11 @@ export async function reserveOmegaBudget(db, {
                AND julianday(l.expires_at) > julianday('now')
           ))
           AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
-             FROM omega_resource_reservations r WHERE r.day_key = ? AND r.channel_id = ?
-              AND r.call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'
-              AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.per_channel_llm_daily_cap))
-          AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
-             FROM omega_resource_reservations r WHERE r.day_key = ?
-              AND r.call_category != '${OMEGA_SHARED_SANDBASE_CATEGORY}'
-              AND r.status IN ('RESERVED', 'RECONCILED')) <= MIN(?, MAX(1, o.global_llm_daily_cap), ?)
-          AND (? = 'operations' OR (
-            ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
-                   FROM omega_resource_reservations r
-                  WHERE r.day_key = ? AND r.channel_id = ? AND r.call_category NOT LIKE 'operations:%'
-                    AND r.status IN ('RESERVED', 'RECONCILED'))
-                 <= MAX(0, MIN(?, MAX(1, o.per_channel_llm_daily_cap)) - ?)
-            AND ? + (SELECT COALESCE(SUM(COALESCE(r.units_actual, r.units_reserved)), 0)
-                       FROM omega_resource_reservations r
-                      WHERE r.day_key = ? AND r.call_category NOT LIKE 'operations:%'
-                        AND r.status IN ('RESERVED', 'RECONCILED'))
-                     <= MAX(0, MIN(?, MAX(1, o.global_llm_daily_cap)) - ?)
-          ))
+             FROM omega_resource_reservations r WHERE r.day_key = ? AND instr(r.call_category, ':provider:') = 0
+              AND r.status IN ('RESERVED', 'RECONCILED')) <= ?
        ON CONFLICT(idempotency_key) DO NOTHING`
-    ).bind(
-      resId, key, dayKey, ch, cat, reqUnits, corr, leaseId, now, now,
-      ctrl.kill_epoch, ch, leaseId, leaseId, ch,
-      reqUnits, dayKey, ch, chCap, reqUnits, dayKey, glCap, quota - prodReserve,
-      lane, reqUnits, dayKey, ch, chCap, operationalChannelReserve,
-      reqUnits, dayKey, glCap, operationalGlobalReserve,
-    ).run();
+    ).bind(resId,key,dayKey,ch,cat,reqUnits,corr,leaseId,now,now,
+      ctrl.kill_epoch,ch,leaseId,leaseId,ch,reqUnits,dayKey,usable).run();
     if (inserted?.success !== true || inserted?.meta?.changes !== 1) {
       return { ok: false, reserved: false, reason: 'OMEGA_ATOMIC_RESERVATION_NOT_ACQUIRED' };
     }
@@ -1014,10 +933,8 @@ export async function reserveOmegaBudget(db, {
       call_category: category,
       workload_lane: lane,
       units_reserved: reqUnits,
-      channel_used_after: channelUsed + reqUnits,
-      channel_cap: chCap,
-      global_used_after: globalUsed + reqUnits,
-      global_cap: glCap,
+      verified_pool_used_after: used + reqUnits,
+      verified_pool_cap: usable,
       correlation_id: corr,
     };
   });
@@ -1118,6 +1035,7 @@ export async function getOmegaBudgetSummary(db, { channelId = '', dayKey = utcDa
     channel_id: channelId || null,
     channel_used: ch ? Number(ch.used || 0) : null,
     per_channel_cap: ctrl.per_channel_llm_daily_cap,
+    admission_basis: 'provider_quota',
     by_category: byCategory,
     by_workload_lane: byLane,
     additional_spend_usd: 0,

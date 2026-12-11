@@ -694,8 +694,11 @@ export async function allocateGenuineSavingsReinvestment(db, env, {
   }
 
   const dayKey = todayKey();
-  const channelCap = OMEGA_CONTRACT_POLICY.max_llm_calls_per_active_channel_day; // 5
-  const globalCap = OMEGA_CONTRACT_POLICY.max_global_llm_calls_day; // 10
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    return {ok:true,allocated_calls:0,status:'DEFERRED_PRODUCTION_PRIORITY',code:'INDEPENDENT_SAVINGS_AND_PROVIDER_BUDGET_REQUIRED'};
+  }
+  const channelCap = Math.max(0, Number(spareQuotaRemaining) || 0);
+  const globalCap = channelCap;
   const prodReserve = OMEGA_CONTRACT_POLICY.production_priority_reserve_calls; // 15
 
   // Genuine savings must exist before any reinvestment
@@ -759,6 +762,7 @@ export async function allocateGenuineSavingsReinvestment(db, env, {
   if (allocated > 0) {
     // Route through Phase 1 atomic reservation governor so global/channel counters stay authoritative!
     const resv = await reserveOmegaBudget(db, {
+      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       channelId,
       callCategory: 'optimizer',
       units: allocated,

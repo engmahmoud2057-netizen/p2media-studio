@@ -853,68 +853,17 @@ test('DeepSeek providers cannot infer from a public listing without fresh quota 
   }
 });
 
-test('Production-shaped dual accounting settles both actual attempts, checks receipts, and fails closed on ledger errors', async () => {
-  for (const variant of ['accepted', 'missing_receipt', 'settlement_failed']) {
-    const DB = createMemoryD1();
-    try {
-      await seedBaseTables(DB);
-      if (variant === 'settlement_failed') {
-        DB.sql.exec(`CREATE TRIGGER fixture_fail_dual_settlement BEFORE UPDATE OF status
-          ON omega_resource_reservations WHEN NEW.status='RECONCILED'
-          BEGIN SELECT RAISE(ABORT, 'fixture: settlement failed'); END`);
-      }
-      const env = { P2MEDIA_RUNTIME_ENV: 'production', GEMINI_API_KEY: 'gemini-test-only',
-        SANDBASE_API_KEY: 'sandbase-test-only', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
-        P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
-        P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
-        P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
-        P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '10' };
-      const called = [];
-      const result = await executeDualReasoning(DB, env, {
-        channelId: 'tamanina_space', employeeId: 'AGT-03', prompt: 'synthetic bounded fixture',
-        preferredGeminiModels: ['gemini-3-flash-preview'],
-        reserveBudget: { verifiedSpareQuota: true, spareQuotaRemaining: 150 },
-        fetchImpl: async (value) => {
-          const url = String(value);
-          if (url.includes('generativelanguage.googleapis.com')) {
-            called.push('gemini'); return new Response('{}', { status: 429 });
-          }
-          if (url.endsWith('/v1/models')) return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }] });
-          if (url.includes('/v1/models/')) return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: DEEPSEEK_SANDBASE_FREE_MODEL_ID, model_card: { prompt_token_price: '0', completion_token_price: '0' } });
-          if (url.endsWith('/v1/chat/completions')) {
-            called.push('deepseek');
-            return Response.json({ model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
-              ...(variant === 'missing_receipt' ? {} : { id: 'fixture-upstream-id' }),
-              choices: [{ message: { content: 'fixture reply' } }], usage: { prompt_tokens: 5, completion_tokens: 4, cost: 0 } });
-          }
-          throw Error('unexpected endpoint');
-        },
-      });
-      assert.deepEqual(called, ["gemini", "deepseek"], variant + " " + result.status + " " + result.reason);
-      const row = DB.sql.prepare('SELECT status, units_actual FROM omega_resource_reservations').get();
-      if (variant === 'settlement_failed') {
-        assert.equal(result.status, 'DUAL_BUDGET_RECONCILIATION_REQUIRED');
-        assert.equal(result.text, undefined);
-        assert.equal(row.status, 'RESERVED');
-        continue;
-      }
-      assert.equal(row.status, 'RECONCILED');
-      assert.equal(row.units_actual, 2);
-      if (variant === 'missing_receipt') {
-        assert.equal(result.ok, false);
-        assert.equal(result.deepseek_failure.error_code, 'DEEPSEEK_RECEIPT_UNVERIFIED');
-      } else {
-        assert.equal(result.ok, true);
-        assert.equal(result.provider_response.provider_returned, true);
-        const trace = DB.sql.prepare(`SELECT actual_model_and_provider_json AS model, resource_consumption_json AS usage
-            FROM omega_execution_traces WHERE execution_id=?`).get(result.trace_id);
-        assert.equal(JSON.parse(trace.model).response_id, 'fixture-upstream-id');
-        assert.equal(JSON.parse(trace.usage).llm_calls, 2);
-      }
-    } finally {
-      DB.sql.close();
-    }
-  }
+test('Production legacy dual cannot infer or reserve from a configured numeric allowance', async () => {
+  const DB=createMemoryD1();
+  try {
+    await seedBaseTables(DB);
+    const result=await executeDualReasoning(DB,{P2MEDIA_RUNTIME_ENV:'production',GEMINI_API_KEY:'fixture'},{
+      prompt:'fixture',channelId:'tamanina_space',reserveBudget:{verifiedSpareQuota:true,spareQuotaRemaining:150},
+      fetchImpl:async()=>assert.fail('unsigned legacy allowance may not send inference'),
+    });
+    assert.equal(result.status,'OMEGA_PROVIDER_BUDGET_EVIDENCE_REQUIRED');
+    assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM omega_resource_reservations').get().n,0);
+  } finally {DB.sql.close();}
 });
 
 test('Telegram dual ingress pins the free credential, ignores channel and unconfirmed keys, and counts actual attempts', async () => {
@@ -1048,6 +997,17 @@ test('offline public operations reserve each provider separately, bypass legacy 
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'false', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
     P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(), SANDBASE_API_KEY: 'synthetic',
     P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'fixture-account', P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview' };
+  const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  const trust={provider:'google_gemini',issuer:'fixture',accountScope:'public-test',model:env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,
+    publicKeyJwk:await crypto.subtle.exportKey('jwk',keys.publicKey),exclusivePool:true,operationsReserveCalls:2};
+  const now=Date.now(),day=new Date(now).toISOString().slice(0,10);
+  const signed=JSON.stringify({version:1,issuer:trust.issuer,provider:trust.provider,account_scope:trust.accountScope,model:trust.model,
+    utc_day:day,free_only:true,exclusive_pool:true,remaining_calls:12,issued_at:new Date(now-200).toISOString(),
+    expires_at:new Date(Math.min(now+60000,Date.parse(day+'T00:00:00Z')+86400000)).toISOString()});
+  env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER='true';
+  env.P2MEDIA_PUBLIC_GEMINI_BUDGET_TRUST=JSON.stringify(trust);
+  env.P2MEDIA_PUBLIC_GEMINI_BUDGET_SNAPSHOT=JSON.stringify({payload:signed,signature:Buffer.from(
+    await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,new TextEncoder().encode(signed))).toString('base64url')});
   const endpointsFixture = { data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID }],
     model_card: { prompt_token_price: 0, completion_token_price: 0 } };
   let geminis = 0, sandbases = 0;

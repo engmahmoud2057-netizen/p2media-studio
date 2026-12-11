@@ -52,7 +52,7 @@ test('Workers AI fallback respects Omega scope/cap and withholds a plausible res
     const blocked = await invoke('unsettled');
     assert.equal(blocked.reason, 'FALLBACK_QUOTA_CHECKPOINT_UNVERIFIED');
     assert.equal(blocked.text, undefined);
-    assert.equal((await invoke('cap')).reason, 'FALLBACK_OMEGA_RESERVE_UNVERIFIED');
+    assert.equal((await invoke('cap', 'active', {P2MEDIA_TELEGRAM_WORKERS_AI_SPARE_CALLS:'17'})).reason, 'FALLBACK_OMEGA_RESERVE_UNVERIFIED');
     assert.equal(calls, 2);
     assert.equal(sql.prepare("SELECT COUNT(*) n FROM creator_budget_ledger WHERE status='RESERVED'").get().n, 1);
   } finally { sql.close(); }

@@ -338,7 +338,7 @@ test('OMEGA Gate #2: Disabled OMEGA blocks experimental creation and leaves base
   assert.equal(db._state.channels.find((c) => c.id === 'tamanina_space').auto_pilot_enabled, 1);
 });
 
-test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separate global ceiling under concurrency & count all call categories', async () => {
+test('OMEGA Gate #3: Atomic resource reservations follow verified pool under concurrency instead of former 5/10 ceilings & count all call categories', async () => {
   const db = createOmegaMockD1();
   await ensureOmegaTables(db);
   const dayKey = '2026-12-10';
@@ -359,9 +359,8 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
   );
   const ch1Ok = ch1Results.filter((r) => r.reserved);
   const ch1Blocked = ch1Results.filter((r) => !r.reserved);
-  assert.equal(ch1Ok.length, 5, 'Per-channel ceiling MUST allow strictly 5 calls/day under concurrency');
-  assert.equal(ch1Blocked.length, 7);
-  assert.ok(ch1Blocked.every((r) => r.reason === 'OMEGA_CHANNEL_DAILY_CEILING_EXCEEDED'));
+  assert.equal(ch1Ok.length, 12);
+  assert.equal(ch1Blocked.length, 0);
 
   // Replaying an existing idempotency key does NOT double-charge
   const replay = await reserveOmegaBudget(db, {
@@ -376,7 +375,7 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
   });
   assert.equal(replay.idempotent_replay, true);
 
-  // Fill remaining global ceiling (10 total) with active_ch_2 (5 calls) -> then active_ch_3 MUST be blocked by GLOBAL ceiling even though active_ch_3 used 0!
+  // Other channels share the same verified pool, not a configured global cap.
   const ch2Results = await Promise.all(
     [0, 1, 2, 3, 4].map((i) => reserveOmegaBudget(db, {
       idempotencyKey: `ch2-call-${i}`,
@@ -392,17 +391,16 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
   assert.equal(ch2Results.filter((r) => r.reserved).length, 5);
 
   const ch3Attempt = await reserveOmegaBudget(db, {
-    idempotencyKey: 'ch3-call-0',
-    channelId: 'active_ch_3',
-    callCategory: 'primary_llm',
-    workloadLane: 'operations',
-    units: 1,
-    verifiedSpareQuota: true,
-    spareQuotaRemaining: 50,
-    dayKey,
+    idempotencyKey:'ch3-call-0',channelId:'active_ch_3',callCategory:'primary_llm',workloadLane:'operations',
+    verifiedSpareQuota:true,spareQuotaRemaining:32,dayKey,
   });
-  assert.equal(ch3Attempt.reserved, false);
-  assert.equal(ch3Attempt.reason, 'OMEGA_GLOBAL_DAILY_CEILING_EXCEEDED');
+  assert.equal(ch3Attempt.reserved,false);
+  assert.equal(ch3Attempt.reason,'OMEGA_VERIFIED_POOL_EXHAUSTED');
+  const unsignedProduction = await reserveOmegaBudget(db, {
+    idempotencyKey:'prod-unsigned',channelId:'active_ch_3',runtimeEnv:'production',
+    verifiedSpareQuota:true,spareQuotaRemaining:1000,dayKey,
+  });
+  assert.equal(unsignedProduction.reason,'OMEGA_PROVIDER_BUDGET_EVIDENCE_REQUIRED');
 
   // Verify hard safety rejections: unverified spare quota, GPU for research, $0 spend, paused channel (zozo_crew)
   const unverified = await reserveOmegaBudget(db, { idempotencyKey: 'u1', channelId: 'active_ch_3', verifiedSpareQuota: false, spareQuotaRemaining: 0, dayKey: '2026-12-11' });
@@ -434,8 +432,8 @@ test('OMEGA Gate #3: Atomic resource reservations enforce 5/channel/day + separa
   const rel = await releaseOmegaBudget(db, { reservationId: ch1Ok[1].reservation_id });
   assert.equal(rel.ok, true);
   const summary = await getOmegaBudgetSummary(db, { channelId: 'tamanina_space', dayKey });
-  assert.equal(summary.channel_used, 4);
-  assert.equal(summary.global_used, 9);
+  assert.equal(summary.channel_used, 11);
+  assert.equal(summary.global_used, 16);
   assert.equal(summary.additional_spend_usd, 0);
   assert.equal(summary.research_gpu_seconds, 0);
 });
