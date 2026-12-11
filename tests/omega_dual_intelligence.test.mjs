@@ -705,7 +705,13 @@ test('Requirement 1-4 & 6-7: SandBase onboarded provider enforces $0.00 :free lo
   assert.equal(unverified.ok, false);
   assert.equal(sbChatCalls, 0);
 
-  // Rejects unverified spend cap > $0.001
+  for (const spendCap of [undefined, '', '-1']) {
+    const missingCap = await callDeepSeekProvider({ ...env, P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: spendCap }, 'test', { fetchImpl });
+    assert.equal(missingCap.ok, false);
+    assert.equal(missingCap.error_code, 'SANDBASE_SPEND_CAP_UNVERIFIED');
+    assert.equal(sbChatCalls, 0);
+  }
+
   const badCap = await verifyDeepSeekFreeAvailability({ ...env, P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '10' }, { fetchImpl });
   assert.equal(badCap.available, false);
   assert.ok(badCap.blockers.includes('DEEPSEEK_PAID_ROUTE_DETECTED'));
@@ -781,6 +787,7 @@ test('SandBase quota is reserved atomically before calls and denies requests wit
   let chatCalls = 0;
   const env = { SANDBASE_API_KEY: 'test-key', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true', P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+    P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
     P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '1' };
   const fetchImpl = async (url) => {
     const target = String(url);
@@ -859,6 +866,7 @@ test('Production-shaped dual accounting settles both actual attempts, checks rec
         SANDBASE_API_KEY: 'sandbase-test-only', P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
         P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true', P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
         P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL: new Date(Date.now() + 600000).toISOString(),
+        P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD: '0.000001',
         P2MEDIA_SANDBASE_SAFE_DAILY_CEILING: '10' };
       const called = [];
       const result = await executeDualReasoning(DB, env, {

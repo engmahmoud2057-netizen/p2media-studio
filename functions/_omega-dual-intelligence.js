@@ -430,12 +430,16 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
     const privacyVerified = String(
       env?.P2MEDIA_SANDBASE_PRIVACY_VERIFIED || env?.P2MEDIA_DEEPSEEK_PRIVACY_VERIFIED || ''
     ).trim().toLowerCase() === 'true';
-    const spendCapUsd = Number(env?.P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD ?? 0.000001);
+    const spendCap = String(env?.P2MEDIA_SANDBASE_KEY_SPEND_CAP_USD ?? '').trim();
+    const spendCapUsd = Number(spendCap);
 
     if (!apiKey) blockers.push('SANDBASE_API_KEY_MISSING');
     if (!privacyVerified) blockers.push('SANDBASE_PRIVACY_UNVERIFIED');
     let zeroSpendVerified = true;
-    if (!Number.isFinite(spendCapUsd) || spendCapUsd > 0.001) {
+    if (!spendCap || !Number.isFinite(spendCapUsd) || spendCapUsd < 0) {
+      zeroSpendVerified = false;
+      blockers.push('SANDBASE_SPEND_CAP_UNVERIFIED');
+    } else if (spendCapUsd > DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd) {
       zeroSpendVerified = false;
       blockers.push('DEEPSEEK_PAID_ROUTE_DETECTED');
     }
