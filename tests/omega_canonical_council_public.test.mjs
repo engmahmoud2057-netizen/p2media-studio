@@ -136,6 +136,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         choices: [{ finish_reason: finishReason, message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 181, completion_tokens: 139, total_tokens: 320, cost: 0 } });
     }
+    if (url.hostname==='api.github.com' && url.pathname.endsWith('/dispatches')) return new Response(null,{status:204});
     if (url.hostname==='api.telegram.org') return Response.json({ok:true,result:{message_id:740,chat:{id:7788,type:'private'}}});
     assert.fail('unexpected network request: ' + url.origin + url.pathname);
   });
@@ -516,14 +517,25 @@ test('new private founder workday runs unique Council and autonomous AGT-04 draf
   f.sql.exec("CREATE TABLE omega_telegram_updates (update_id INTEGER PRIMARY KEY, chat_id TEXT,message_ts INTEGER,status TEXT,correlation_id TEXT,created_at TEXT)");
   const fetches=intercept(t);
   const sha='c'.repeat(40), date=Math.floor(Date.now()/1000);
-  const env={...f.env,CF_PAGES_COMMIT_SHA:sha,CREATOR_TELEGRAM_CHAT_ID:'7788',
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha,CREATOR_TELEGRAM_CHAT_ID:'7788',
     CREATOR_TELEGRAM_WEBHOOK_SECRET:'fixture-workday',CREATOR_TELEGRAM_BOT_TOKEN:'7788:fixture-bot'};
   const post=(meta={},updateId=842)=>onRequestPost({env,request:new Request('https://fixture.invalid/api/telegram',{
     method:'POST',headers:{'x-telegram-bot-api-secret-token':'fixture-workday'},
     body:JSON.stringify({update_id:updateId,message:{text:'/workday '+sha,date,chat:{id:7788,type:'private'},from:{id:7788},...meta}})})});
   assert.equal((await post({forward_origin:{type:'user'}})).status,403);
   const result=await (await post()).json();
-  assert.equal(result.status,'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',JSON.stringify(result));
+  assert.equal(result.status,'WORKDAY_CLOUD_DISPATCH_ACCEPTED',JSON.stringify(result));
+  assert.equal(fetches.providerInputs.length,0);
+  const {onRequest:control}=await import('../functions/api/omega-control.js');
+  const hosted=async(stage)=> (await control({env,request:new Request('https://fixture.invalid/api/omega-control',{
+    method:'POST',headers:{authorization:'Bearer bridge-fixture'},body:JSON.stringify({action:'run_public_workday_cloud_stage',
+    workday_id:result.workday_id,commit_sha:sha,stage})})})).json();
+  assert.equal((await hosted('worker')).status,'WORKDAY_STAGE_NOT_ELIGIBLE');
+  assert.equal((await hosted('council')).status,'JOB_ASSIGNED');
+  assert.equal(fetches.providerInputs.length,1);
+  assert.equal((await hosted('council')).status,'WORKDAY_STAGE_NOT_ELIGIBLE');
+  assert.equal((await hosted('worker')).status,'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED');
+  assert.equal((await hosted('worker')).status,'WORKDAY_STAGE_NOT_ELIGIBLE');
   const row=f.sql.prepare("SELECT status,response_json FROM omega_idempotency_keys WHERE scope='founder_public_workday'").get();
   const evidence=JSON.parse(row.response_json);
   assert.equal(row.status,'COMPLETED');

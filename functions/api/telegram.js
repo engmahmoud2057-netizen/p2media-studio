@@ -49,7 +49,7 @@ import {
 import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
-import { executeVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
+import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import { executeDualReasoning, executePublicAudienceSummary, executePublicTrendAnalysis, classifyAuthorizedCouncilRecovery, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
@@ -1253,12 +1253,9 @@ export async function onRequestPost({ request, env }) {
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
       if (workday) {
-        const result=await executeVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
-        const report=result.ok
-          ? [`وردية نصية جديدة: ${result.workday_id}`,`${getCanonicalEmployee('AGT-01').name_ar} AGT-01 اختار ${result.job.kind}؛ ${getCanonicalEmployee('AGT-04').name_ar} AGT-04 سلّم مسودة منفصلة.`,
-             result.artifact.text_ar,`إيصال المجلس: ${result.council.receipt.response_id} | إيصال المسودة: ${result.artifact.receipt.response_id}`,
-             'التكلفة المثبتة للاستدعاءين: $0.00. المسودة غير معتمدة للإنتاج أو النشر.'].join('\n\n')
-          : `الوردية ${result.workday_id || ''} لم تثبت اكتمالها (${result.status}). لا إعادة تلقائية أو نشر.`;
+        const result=await queueVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
+        const report=result.ok ? `الوردية النصية ${result.workday_id} اتبعت للمسار السحابي. لم يكتمل عمل المجلس أو تسليم المسودة بعد، ولم يبدأ نشر.`
+          : `الوردية ${result.workday_id || ''} لم يثبت إطلاقها (${result.status}). لا إعادة تلقائية أو نشر.`;
         const delivery=await sendPrivateFounderAcceptanceReport(env,report);
         return jsonResponse(delivery.ok?200:502,{ok:result.ok&&delivery.ok,status:result.status,
           workday_id:result.workday_id || null,telegram_delivery:delivery});

@@ -59,6 +59,9 @@ import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../_omega-migrations-bundle
 
 import { runFounderCouncilQaPolicy } from '../_omega-founder-planning.js';
 
+import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
+import { constantTimeEq } from '../_creator-core.js';
+
 export async function onRequest({ request, env }) {
   if (!(await isStrictFounderAuthorized(request, env))) {
     return jsonResponse(401, {
@@ -183,6 +186,14 @@ export async function onRequest({ request, env }) {
   if (['accept_founder_council_qa_risk','revoke_founder_council_qa_risk','run_founder_council_qa_challenge'].includes(action)) {
     const result = await runFounderCouncilQaPolicy(env.DB, env, request, { ...body, action }, createCorrelationId('OMG-FOUNDER-PLAN'));
     return jsonResponse(result.ok ? 200 : result.code === 'EXACT_FOUNDER_AUTH_REQUIRED' ? 403 : 409, result);
+  }
+
+  if (action === 'run_public_workday_cloud_stage') {
+    if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)) {
+      return jsonResponse(403,{ok:false,status:'WORKDAY_EXACT_WORKFLOW_BRIDGE_REQUIRED'});
+    }
+    const result=await executePublicWorkdayCloudStage(env,{workdayId:body.workday_id,commitSha:body.commit_sha,stage:body.stage});
+    return jsonResponse(result.ok?200:409,result);
   }
 
   if (action === 'emergency_kill_switch' || action === 'kill_switch' || action === 'disable_all') {

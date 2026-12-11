@@ -191,9 +191,44 @@ def _dispatch_continuation(base: str, bridge: str, channel_id: str, slot: str, n
     return ok
 
 
+def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> int:
+    if (base != "https://p2media-studio.pages.dev" or not bridge
+            or not re.fullmatch(r"WD-[0-9a-f]{8}-[0-9]{1,16}", workday_id)
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            or sha != os.environ.get("GITHUB_SHA") or not workday_id.startswith("WD-" + sha[:8] + "-")):
+        print("[WORKDAY] Exact deployed workday context not verified.")
+        return 1
+    opener = urllib.request.build_opener(_NoTelegramRedirect())
+    for stage, expected in (("council", "JOB_ASSIGNED"), ("worker", "PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED")):
+        request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
+        }, data=json.dumps({"action": "run_public_workday_cloud_stage", "workday_id": workday_id,
+                            "commit_sha": sha, "stage": stage}).encode())
+        try:
+            with opener.open(request, timeout=105) as response:
+                outcome = json.loads(response.read())
+        except Exception:
+            print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
+            return 1
+        if not outcome.get("ok") or outcome.get("status") != expected or outcome.get("workday_id") != workday_id:
+            print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
+            return 1
+    artifact = outcome.get("artifact") or {}
+    recorded = _send_telegram(f"تمت الوردية النصية {workday_id}. AGT-01 اختار المهمة وAGT-04 سلّم المسودة: "
+                              + str(artifact.get("text_ar", ""))[:900] + "\nلم يتم اعتمادها للنشر.",
+                              verify_private=True)
+    print(f"[WORKDAY] Artifact persisted; private report delivery verified: {recorded}")
+    return 0
+
+
 def main() -> int:
     base = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    workday_id = os.environ.get("PUBLIC_WORKDAY_ID", "").strip()
+    workday_sha = os.environ.get("PUBLIC_WORKDAY_SHA", "").strip()
+    if workday_id or workday_sha:
+        return _run_public_workday(base, bridge, workday_id, workday_sha)
+
     channel_id = os.environ.get("CHANNEL_ID", "zozo_crew").strip() or "zozo_crew"
     slot = os.environ.get("SLOT", "09:00_morning_briefing").strip() or "09:00_morning_briefing"
     max_wait_min = max(1, min(52, int(os.environ.get("HYDROGEN_MAX_WAIT_MINUTES", "50"))))
