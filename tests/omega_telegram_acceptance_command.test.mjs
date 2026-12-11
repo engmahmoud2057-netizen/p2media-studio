@@ -118,3 +118,73 @@ test('webhook report records no successful send for an unverified Telegram recei
   await onRequestPost({ request: request(update), env });
   assert.equal(send.mock.callCount(), 1);
 });
+
+test('quota command reads only official account history and delivers sanitized counts via the private bot', async t => {
+  const { DB, queries } = newDb(t);
+  const env = { ...base, DB, SANDBASE_API_KEY: 'fixture-provider-secret-not-reportable' };
+  const cmd = { ...update, message: { ...update.message, text: '/omega_quota@P2mediabot' } };
+  const send = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === 'api.telegram.org') return Response.json(officialReceipt);
+    assert.equal(u.origin, 'https://api.sandbase.ai');
+    assert.equal(u.pathname, '/v1/account/history');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers.Authorization, 'Bearer ' + env.SANDBASE_API_KEY);
+    assert.equal(init.body, undefined);
+    assert.equal(u.searchParams.get('type'), 'llm');
+    assert.equal(u.searchParams.get('time_basis'), 'created_at');
+    assert.equal(u.searchParams.get('page_size'), '1');
+    assert.match(u.searchParams.get('start_at'), /T00:00:00.000Z$/);
+    const end = u.searchParams.get('end_at');
+    assert.equal(end.slice(0, 10), u.searchParams.get('start_at').slice(0, 10));
+    assert.ok(Date.parse(end) > Date.parse(u.searchParams.get('start_at')));
+    const model = u.searchParams.get('model');
+    if (model) assert.equal(model, 'deepseek/deepseek-v4.1-flash:free');
+    return Response.json({
+      total: model ? 2 : 6,
+      items: [{
+        type: 'llm', model: model || 'other', status: 'completed', user_cost: '0.000000',
+        id: 'opaque-private-request-id', api_key_prefix: 'PRIVATE-PREFIX',
+        account_id: 'PRIVATE-ACCOUNT', prompt: 'PRIVATE-PROMPT', output: 'PRIVATE-OUTPUT',
+      }],
+    });
+  });
+  const res = await onRequestPost({ request: request(cmd), env });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, status: 'SENT_VERIFIED', message_id: 42 });
+  assert.equal(send.mock.callCount(), 3);
+  const message = JSON.parse(send.mock.calls[2].arguments[1].body).text;
+  assert.match(message, /سجل LLM: 6/);
+  assert.match(message, /سجل DeepSeek V4.1 Flash Free: 2/);
+  assert.match(message, /صفر حسب السجل/);
+  assert.match(message, /ليست الرصيد المتبقي أو إثبات التأهيل أو الخصوصية/);
+  assert.doesNotMatch(message, /PRIVATE|opaque-private|fixture-provider|PROMPT|OUTPUT/);
+  assert.ok(queries.every(q => q.includes('omega_telegram_updates')));
+  const duplicate = await onRequestPost({ request: request(cmd), env });
+  assert.equal((await duplicate.json()).duplicate, true);
+  assert.equal(send.mock.callCount(), 3);
+});
+
+test('quota command fails closed on spoofed webhook and never follows provider redirects', async t => {
+  const { DB } = newDb(t);
+  const env = { ...base, DB, SANDBASE_API_KEY: 'fixture-provider-secret-not-reportable' };
+  const cmd = { ...update, message: { ...update.message, text: '/omega_quota' } };
+  const send = t.mock.method(globalThis, 'fetch', async url => {
+    const u = new URL(url);
+    if (u.hostname === 'api.telegram.org') return Response.json(officialReceipt);
+    assert.equal(u.hostname, 'api.sandbase.ai');
+    return new Response(null, { status: 302, headers: { Location: 'https://not-the-provider.invalid' } });
+  });
+  assert.equal((await onRequestPost({ request: request(cmd, 'wrong'), env })).status, 401);
+  assert.equal((await onRequestPost({ request: request(cmd), env: { ...env, P2MEDIA_RUNTIME_ENV: 'preview' } })).status, 403);
+  assert.equal((await onRequestPost({ request: request({ ...cmd, message: { ...cmd.message, forward_origin: {} } }), env })).status, 403);
+  assert.equal(send.mock.callCount(), 0);
+  const res = await onRequestPost({ request: request(cmd), env });
+  assert.equal(res.status, 200);
+  assert.equal(send.mock.callCount(), 2);
+  const message = JSON.parse(send.mock.calls[1].arguments[1].body).text;
+  assert.match(message, /REDIRECT_BLOCKED/);
+  assert.match(message, /NOT_CHECKED/);
+  assert.doesNotMatch(message, /not-the-provider|fixture-provider/);
+});

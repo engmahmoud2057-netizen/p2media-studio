@@ -58,6 +58,36 @@ export const DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID = 'deepseek/deepseek-v4.1-flash-
 export const DEEPSEEK_SANDBASE_MODELS_URL = 'https://api.sandbase.ai/v1/models';
 export const DEEPSEEK_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
 
+const SANDBASE_ACCOUNT_HISTORY_URL = 'https://api.sandbase.ai/v1/account/history';
+
+function parseExactZeroCost(value) {
+  if (typeof value === 'number') return value === 0 ? 'ZERO' : 'NONZERO_OR_INVALID';
+  if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value)) return 'UNVERIFIED';
+  return /^0+(?:\.0+)?$/.test(value) ? 'ZERO' : 'NONZERO_OR_INVALID';
+}
+
+async function readSandBaseSettledCost(fetchFn, { apiKey, responseId, modelId }) {
+  // Restrict the read to a single opaque receipt. No history content is logged,
+  // returned, or reused as model context. This GET is not another inference.
+  if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(responseId)) return 'UNVERIFIED';
+  try {
+    const url = new URL(SANDBASE_ACCOUNT_HISTORY_URL);
+    url.searchParams.set('request_id', responseId);
+    const response = await fetchFn(url.toString(), {
+      method: 'GET', headers: { authorization: `Bearer ${apiKey}` },
+      redirect: 'manual', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return 'UNVERIFIED';
+    const { items } = await response.json();
+    if (!Array.isArray(items) || items.length !== 1) return 'UNVERIFIED';
+    const row = items[0];
+    if (row?.id !== responseId || row?.model !== modelId || row?.status !== 'completed') return 'UNVERIFIED';
+    return parseExactZeroCost(row.user_cost);
+  } catch {
+    return 'UNVERIFIED';
+  }
+}
+
 export const DEEPSEEK_ORCAROUTER_PUBLIC_PACKAGE_URL = 'https://www.orcarouter.ai/api/free-package/public';
 export const DEEPSEEK_ORCAROUTER_ENDPOINTS_URL = 'https://www.orcarouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-free/endpoints';
 export const DEEPSEEK_OFFICIAL_RELEASES_URL = 'https://api-docs.deepseek.com/updates';
@@ -75,8 +105,8 @@ export const DEEPSEEK_SANDBASE_ACCOUNT_POLICY = Object.freeze({
   paid_model_id_blocked: DEEPSEEK_SANDBASE_PAID_MODEL_ID,
   license: 'MIT',
   commercial_use_allowed: true,
-  default_prompt_logging: false,
-  live_console_note: 'User input and output are not recorded for LLM requests.',
+  default_prompt_logging: null,
+  live_console_note: 'Retention depends on the exact route and agreement.',
   upstream_zdr_guarantee: false,
   requires_client_context_scoping: true,
   no_credit_card_required: true,
@@ -908,10 +938,21 @@ export async function callDeepSeekProvider(env, prompt, {
         error_code: 'DEEPSEEK_RECEIPT_UNVERIFIED', latency_ms: Date.now() - t0 };
     }
     const reportedCost = data?.usage?.cost ?? data?.usage?.cost_usd;
-    const actualCost = reportedCost == null ? null : Number(reportedCost);
-    if (actualCost !== null && (!Number.isFinite(actualCost) || actualCost !== 0)) {
-      throw new Error(`DEEPSEEK_PAID_COST_DETECTED: cost=${actualCost}`);
+    let costClass = parseExactZeroCost(reportedCost);
+    const needsPaidCostEvidence = activeProviderKey === 'sandbase'
+      && String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+    let costSource = costClass === 'ZERO' ? 'PROVIDER_RESPONSE' : null;
+    if (needsPaidCostEvidence && costClass === 'UNVERIFIED') {
+      costClass = await readSandBaseSettledCost(fetchFn, { apiKey: bearerKey, responseId, modelId });
+      if (costClass === 'ZERO') costSource = 'SANDBASE_SETTLED_ACCOUNT_HISTORY';
     }
+    if (costClass === 'NONZERO_OR_INVALID' || (needsPaidCostEvidence && costClass !== 'ZERO')) {
+      const errorCode = costClass === 'NONZERO_OR_INVALID' ? 'DEEPSEEK_PAID_ROUTE_BLOCKED' : 'SANDBASE_COST_RECEIPT_UNVERIFIED';
+      await recordDeepSeekQuotaTelemetry(db, { provider: activeProviderKey, status: 502, errorCode }).catch(() => {});
+      return { ok: false, provider: providerLabel, model: modelId, error_code: errorCode,
+        reconcile_before_retry: true, latency_ms: Date.now() - t0 };
+    }
+    const actualCost = costClass === 'ZERO' ? 0 : null;
     const rawMsg = data?.choices?.[0]?.message || {};
     const toolCalls = Array.isArray(rawMsg?.tool_calls) ? rawMsg.tool_calls : [];
     const text = String(rawMsg?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
@@ -970,12 +1011,13 @@ export async function callDeepSeekProvider(env, prompt, {
           reasoning_tokens: reasoningTokens,
           total_tokens: totalTokens,
           cost_usd: actualCost,
+          cost_evidence_source: costSource,
         },
         privacy_controls_enforced: activeProviderKey === 'sandbase'
           ? {
               provider: 'sandbase',
               upstream_zdr_guarantee: false,
-              sandbase_console_request_body_logging: 'User input and output are not recorded for LLM requests',
+              retention: 'ROUTE_SPECIFIC_NOT_INFERRED',
               api_key_spend_cap_usd: DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd,
               redacted_credentials_count: cleanPrompt.redacted_credentials_count + (cleanSystem?.redacted_credentials_count || 0),
               channel_scope: cleanPrompt.channel_id,
@@ -1574,7 +1616,7 @@ export async function executeDualReasoning(db, env = {}, {
   if (!await settleReservation()) return settlementFailure();
   const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.error_code || 'FAILED'}`;
   let chk = null;
-  if (checkpointOnDualFailure) {
+  if (checkpointOnDualFailure && dsResult.reconcile_before_retry !== true) {
     chk = await checkpointReasoningTask(db, {
       idempotencyKey,
       channelId: cleanChannel,
