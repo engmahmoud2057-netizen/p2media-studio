@@ -24,7 +24,7 @@ const netFetch = globalThis.fetch;
 const challenge = [
   'تحدي Arena تجريبي لقناة مساحة طمأنينة. اختار بنفسك فرصة لصياغة تجربة فيديو قصيرة تناسب هوية القناة.',
   'مصادر سوق عامة متاحة: مصطفى حسني، سر السكينة والطمأنينة الحقيقي https://www.youtube.com/watch?v=wkpFQwOXHik ؛ عمر عبد الكافي، كيف ترضى بقضاء الله؟ https://www.youtube.com/watch?v=4uaxJ4Lq5ZA . هذه عناوين وروابط فقط، ولا توجد بيانات خاصة أو احتفاظ أو CTR للمنافسين.',
-  'اختر القرار والأسلوب والبدائل بنفسك. سجّل حدود ما تعرفه وما ستقيسه. هذا نطاق محلي بلا نشر أو أثر خارجي.',
+  'تحدٍ جديد: وقت التنفيذ محدود بخطوة إنتاج تجريبية واحدة. اختر ما يجب قياسه وما يجب تأجيله، وأوضح سبب اختيارك وما الدليل الذي قد يغيره. هذا نطاق محلي بلا نشر أو أثر خارجي.',
 ].join('\n');
 const started = Date.now();
 let attempts = 0;
@@ -38,7 +38,7 @@ try {
       return new Response(null, { status: 403 });
     }
     attempts += 1;
-    const response = await netFetch(modelUrl, { ...init, redirect: 'error' });
+    const response = await netFetch(modelUrl, { ...init, redirect: 'error', signal: AbortSignal.timeout(45000) });
     let payload = null;
     if (response.ok) {
       payload = await response.clone().json().catch(() => null);
