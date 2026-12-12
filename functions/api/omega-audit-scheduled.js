@@ -1,3 +1,4 @@
+import { retireExpiredPrivateReplies } from '../_omega-private-reply-lifecycle.js';
 import { cairoNow, constantTimeEq, jsonResponse } from '../_creator-core.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
@@ -55,6 +56,8 @@ export async function onRequestPost({ request, env }) {
         continue;
       }
 
+      const retiredPrivateReplies = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
+        ? await retireExpiredPrivateReplies(env.DB, id, now).catch(() => null) : null;
       let audit;
       try {
         audit = await runDailyAutomatedAudit(env.DB, env, {
@@ -89,7 +92,7 @@ export async function onRequestPost({ request, env }) {
           WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`
       ).bind(completed ? 'COMPLETED' : 'FAILED', JSON.stringify(result), stamp, key, corr).run();
       if (completion?.success !== true || completion?.meta?.changes !== 1) throw new Error('AUDIT_CHECKPOINT_UNVERIFIED');
-      results.push(result);
+      results.push({ ...result, ...(retiredPrivateReplies === null ? {} : { private_replies_retired: retiredPrivateReplies }) });
       // FAILED or incomplete claims require reconciliation and will not be retried blindly.
     }
     let checkpointResume = null;

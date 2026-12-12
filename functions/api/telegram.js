@@ -1,3 +1,4 @@
+import { retireExpiredPrivateReplies } from '../_omega-private-reply-lifecycle.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { reserveStudioGemini, markProviderCooldown } from '../_omega-dual-intelligence.js';
 import { queueHostedTrendAnalysis } from '../_omega-hosted-trend.js';
@@ -881,8 +882,8 @@ async function resumePrivateReply(request, env, body) {
   const health = await db.prepare("SELECT cooldown_until FROM omega_provider_health WHERE provider='gemini_public_audience' AND status='COOLDOWN'").first();
   const until = Date.parse(health?.cooldown_until || '');
   if (!(ctx.expires>Date.now())) {
-    await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_EXPIRED' WHERE id=? AND status='TG_WAITING'").bind(row.id).run();
-    return deny();
+    await retireExpiredPrivateReplies(db, row.channel_id);
+    return jsonResponse(200, { ok: false, status: 'TG_EXPIRED' });
   }
   if (until>Date.now() && until<ctx.expires) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
   const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=attempts+1,updated_at=datetime('now')
