@@ -1960,9 +1960,9 @@ export async function executeDualReasoning(db, env = {}, {
   }
   if (geminiHealth.cooldown_active) {
     geminiSkippedCooldown = true;
-    const serviceUnavailable = geminiHealth.last_error_code === 'GEMINI_HTTP_503';
+    const serviceUnavailable = /^GEMINI_HTTP_50[34]$/.test(geminiHealth.last_error_code || '');
     geminiFailure = {
-      status: serviceUnavailable ? 503 : 429,
+      status: serviceUnavailable ? Number(geminiHealth.last_error_code.slice(-3)) : 429,
       quota_exhausted: !serviceUnavailable,
       error_code: geminiHealth.last_error_code || 'GEMINI_COOLDOWN_ACTIVE',
       detail: `Skipped Gemini retries until ${geminiHealth.cooldown_until}`,
@@ -2017,12 +2017,16 @@ export async function executeDualReasoning(db, env = {}, {
         quota_exhausted: false,
         error_code: rawGem?.text ? 'GEMINI_RECEIPT_UNVERIFIED' : 'GEMINI_ALL_MODELS_FAILED',
       };
-      if (geminiFailure.status === 429 || (sharedOps && geminiFailure.status === 503)) {
-        const unavailable = geminiFailure.status === 503;
+      if (geminiFailure.status === 429 || (sharedOps && [503, 504].includes(geminiFailure.status))) {
+        const unavailable = geminiFailure.status !== 429;
+        const value = geminiFailure.retry_after;
+        const retrySeconds = /^\d+$/.test(value || '') ? Number(value)
+          : Math.ceil((Date.parse(value || '') - Date.now()) / 1000);
         await markProviderCooldown(db, geminiHealthKey, {
           errorCode: `GEMINI_HTTP_${geminiFailure.status}`,
           reason: unavailable ? 'Provider returned service unavailable' : 'Provider returned rate limited',
-          cooldownSeconds: unavailable ? 60 : 600,
+          cooldownSeconds: Number.isSafeInteger(retrySeconds) && retrySeconds > 0
+            ? Math.min(retrySeconds, 86400) : (unavailable ? 60 : 600),
         });
       }
     }
@@ -2075,9 +2079,10 @@ export async function executeDualReasoning(db, env = {}, {
     };
   }
 
-  // Only a definite quota rejection, an existing quota cooldown, or a missing key
-  // permits another provider request. An ambiguous timeout may still have run.
-  if (!sharedGeminiSkip && !geminiSkippedCooldown && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  // A definitive public-path HTTP rejection can be handed to the qualified
+  // public alternate. A transport timeout still has an unknown remote outcome.
+  const publicProviderRejection = sharedOps && [401, 403, 404, 503, 504].includes(geminiFailure?.status);
+  if (!sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
     return {
       ok: false,

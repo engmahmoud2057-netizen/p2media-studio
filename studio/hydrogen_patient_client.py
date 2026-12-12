@@ -338,6 +338,16 @@ def main() -> int:
             f"{base}/api/meeting", {**council_payload, "strict_hydrogen": False}, bridge, timeout=None,
         )
     meeting = m_data.get("meeting") or m_data
+    if slot == "arena_public_council" and not (200 <= m_status < 300):
+        status = str(meeting.get("status") or "ARENA_OUTCOME_UNVERIFIED")
+        if not re.fullmatch(r"[A-Z0-9_]{1,100}", status):
+            status = "ARENA_OUTCOME_UNVERIFIED"
+        if status == "COUNCIL_ALREADY_SAVED":
+            print("[ARENA COUNCIL] Already saved. No further calls or delivery.")
+            return 0
+        print(f"[ARENA COUNCIL] {status}")
+        _send_telegram(f"مجلس Arena المعزول توقف عند {status}. لم يُعَد الطلب.", verify_private=True)
+        return 1
     if meeting.get("status") == "COUNCIL_ALREADY_SAVED" and meeting.get("held_for_production_release") is True:
         print(f"[COUNCIL ALREADY HELD] id={meeting.get('meeting_id')}; no model, delivery, or episode calls.")
         return 0
@@ -352,6 +362,15 @@ def main() -> int:
             print("[RECONCILIATION REQUIRED] Held Council response does not prove persistence, release status, or model evidence.")
             return 1
         print(f"[COUNCIL HELD] id={meeting['id']} | model={meeting['model_used']} | no episode requests sent")
+        if slot == "arena_public_council":
+            topics = "\n".join(str((decision.get(key) or {}).get("topic_ar") or "")[:220]
+                               for key in ("today_primary_slot", "today_secondary_slot"))
+            delivered = _send_telegram(
+                f"مجلس Arena المعزول · {meeting['id']}\n{meeting['model_used']} · إيصال {receipt} · $0\n{topics}",
+                verify_private=True,
+            )
+            print(f"[ARENA COUNCIL] Held and isolated. Telegram verified: {delivered}")
+            return 0 if delivered else 2
         delivered = _send_telegram(f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
                                    "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.",
                                    verify_private=not strict_council)

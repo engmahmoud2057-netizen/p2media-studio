@@ -1,3 +1,4 @@
+import { ensureOmegaTables } from '../_omega-foundation.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import {
   CANONICAL_AGENT_BY_ID,
@@ -6,6 +7,7 @@ import {
   cairoNow,
   callGeminiCreator,
   ensureCreatorTables,
+  constantTimeEq,
   extractJsonSafe,
   fetchLiveArabicTrends,
   formatHelperPodBrief,
@@ -310,6 +312,35 @@ function parsePublicCouncilDecision(result) {
   const compact = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\p{M}]/gu, '');
   if (['topic_ar', 'next_action_ar'].some(key => compact(staged[plans[0]][key]) === compact(staged[plans[1]][key]))) return null;
   return staged;
+}
+
+// Use the public Council entry with a separate ledger. Keep dispatch and
+// publication credentials out of the experimental environment entirely.
+export async function runIsolatedPublicCouncil(env) {
+  const isolated = env.ARENA_DB;
+  if (env.P2MEDIA_RUNTIME_ENV !== 'production' || !isolated || isolated === env.DB) {
+    return { ok: false, status: 'ARENA_DATABASE_UNAVAILABLE' };
+  }
+  const marker = await isolated.prepare("SELECT purpose FROM arena_isolation WHERE id=1").first().catch(() => null);
+  if (marker?.purpose !== 'p2media-public-arena') return { ok: false, status: 'ARENA_ISOLATION_UNVERIFIED' };
+  const production = await env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first();
+  if (production?.kill_switch_active !== 0) return { ok: false, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
+  await ensureCreatorTables(isolated);
+  await ensureOmegaTables(isolated);
+  const sandbox = {
+    DB: isolated, P2MEDIA_RUNTIME_ENV: 'preview', P2MEDIA_PREVIEW_ISOLATED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: env.P2MEDIA_DEEPSEEK_PROVIDER,
+    P2MEDIA_DEEPSEEK_QUALIFIED: env.P2MEDIA_DEEPSEEK_QUALIFIED,
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS,
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED,
+    SANDBASE_API_KEY: env.SANDBASE_API_KEY,
+    TAMANINA_YOUTUBE_CLIENT_ID: env.TAMANINA_YOUTUBE_CLIENT_ID,
+    TAMANINA_YOUTUBE_CLIENT_SECRET: env.TAMANINA_YOUTUBE_CLIENT_SECRET,
+    TAMANINA_YOUTUBE_REFRESH_TOKEN: env.TAMANINA_YOUTUBE_REFRESH_TOKEN,
+  };
+  return runPublicCouncilOnExistingPath(sandbox, {
+    channelId: 'tamanina_space', cairo: cairoNow(), meetingSlot: 'arena_public_council',
+  });
 }
 
 async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot, recoveryReceiptId }) {
@@ -963,6 +994,15 @@ export async function onRequest({ request, env }) {
     const body = await request.json().catch(() => ({}));
     const channelId = String(body.channel_id || 'zozo_crew');
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
+    if (slot === 'arena_public_council') {
+      if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)
+          || channelId !== 'tamanina_space' || body.notify_telegram || body.strict_hydrogen
+          || Object.keys(body).some(key => !['channel_id','meeting_slot','notify_telegram','strict_hydrogen'].includes(key))) {
+        return jsonResponse(403, { ok: false, status: 'ARENA_EXACT_WORKFLOW_BRIDGE_REQUIRED' });
+      }
+      const result = await runIsolatedPublicCouncil(env).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED' }));
+      return jsonResponse(result.ok ? 201 : 409, result);
+    }
     const notify = Boolean(body.notify_telegram);
     const directiveAr = String(body.directive_ar || '');
     const previousDayOutcomeAr = String(body.previous_day_outcome_ar || '');

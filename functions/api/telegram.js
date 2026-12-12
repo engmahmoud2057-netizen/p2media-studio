@@ -1294,6 +1294,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
     const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
+    const arenaCouncil = /^\/arena_council(?:@P2mediabot)?$/i.test(text);
     const dailyAudit=/^\/omega_audit(?:@P2mediabot)?$/i.test(text);
     const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
@@ -1301,7 +1302,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
     if ((!founderQa && /^\/founder_qa_/i.test(text)) || (!founderLive && /^\/omega_live_risk_/i.test(text))) {
       return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
     }
-    if (dailyAudit || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (arenaCouncil || dailyAudit || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1317,7 +1318,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((dailyAudit || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday) && (messageAge > 300 || messageAge < -60)) {
+      if ((arenaCouncil || dailyAudit || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1329,6 +1330,22 @@ export async function onRequestPost({ request, env, waitUntil }) {
         requirePersistedClaim: true,
       }).catch(() => ({ ok: false, status_code: 503, code: 'TELEGRAM_UPDATE_CLAIM_UNVERIFIED' }));
       if (!auth.ok) return jsonResponse(auth.status_code, auth);
+      if (arenaCouncil) {
+        const token = String(env.GITHUB_DISPATCH_TOKEN || '').trim();
+        if (!token || String(env.GITHUB_WORKFLOW_REF || 'main') !== 'main') {
+          return jsonResponse(503, { ok: false, status: 'ARENA_WORKFLOW_UNAVAILABLE' });
+        }
+        const dispatched = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches', {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'P2Media-Arena' },
+          body: JSON.stringify({ ref: 'main', inputs: { channel_id: 'tamanina_space', slot: 'arena_public_council' } }),
+        }).catch(() => null);
+        const accepted = dispatched?.status === 204 || dispatched?.status === 200;
+        const delivery = await sendPrivateFounderAcceptanceReport(env, accepted
+          ? 'تم إطلاق محاولة المجلس المعزول عبر GitHub Actions. النتيجة بعد وصول الإيصال.'
+          : 'لم يتأكد إطلاق مجلس Arena السحابي.');
+        return jsonResponse(accepted ? 202 : 503, { ok: accepted, telegram_delivery: delivery });
+      }
       if (dailyAudit) {
         const result=await runDailyAutomatedAudit(env.DB,env,{channelId:'tamanina_space',spareQuotaAvailable:false,
           correlationId:'FOUNDER-TG-AUDIT-'+body.update_id,sendTelegramFn:msg=>sendPrivateFounderAcceptanceReport(env,msg)});

@@ -18,6 +18,11 @@ binding = "DB"
 database_name = "p2media-db"
 database_id = "0e420379-3593-4c72-a51c-5c8c70f661e5"
 
+[[env.production.d1_databases]]
+binding = "ARENA_DB"
+database_name = "p2media-rebirth-preview"
+database_id = "21342024-39bd-4f54-a73a-76edfcef2fc7"
+
 [env.production.ai]
 binding = "AI"
 

@@ -235,8 +235,8 @@ async function installSignedGeminiBudget(env) {
   });
 }
 
-for (const status of [200, 429, 503]) {
-  test(`canonical Council: qualified Gemini ${status}, only definite quota rejection can fall back`, async t => {
+for (const status of [200, 429, 503, 504]) {
+  test(`canonical Council: qualified Gemini ${status}, definitive public model rejection falls back within the same task`, async t => {
     const f = await fixture();
     await installSignedGeminiBudget(f.env);
     const fetches = intercept(t, {geminiStatus: status});
@@ -245,21 +245,7 @@ for (const status of [200, 429, 503]) {
     assert.equal(fetches.geminiInputs.length, 1, JSON.stringify(body));
     assert.match(JSON.stringify(fetches.geminiInputs[0]), /1200 public subscribers/);
     assert.doesNotMatch(JSON.stringify(fetches.geminiInputs[0]), /NEVER_SEND|tamanina_space/);
-    assert.equal(fetches.providerInputs.length, status === 429 ? 1 : 0);
-    if (status === 503) {
-      assert.equal(body.status, 'GEMINI_OUTCOME_UNCERTAIN');
-      assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n, 0);
-      const { executePublicAudienceSummary } = await import('../functions/_omega-dual-intelligence.js');
-      const later = await executePublicAudienceSummary(f.env.DB, f.env, {
-        channelId: channel, publicSubscribers: 1200, publicVideoCount: 75, idempotencyKey: 'new-public-task-after-503',
-      });
-      assert.equal(later.ok, true, JSON.stringify(later));
-      assert.equal(later.provider, 'sandbase_deepseek_free');
-      assert.equal(later.gemini_skipped_cooldown, true);
-      assert.equal(fetches.geminiInputs.length, 1);
-      assert.equal(fetches.providerInputs.length, 1);
-      return;
-    }
+    assert.equal(fetches.providerInputs.length, status === 200 ? 0 : 1);
     assert.equal(response.status, 201, JSON.stringify(body));
     assert.equal(body.decision.provenance.provider, status === 200 ? 'google_gemini' : 'sandbase_deepseek_free');
     assert.equal(body.decision.provenance.routing, status === 200 ? 'GEMINI_PRIMARY' : 'GEMINI_TO_DEEPSEEK');
@@ -749,4 +735,28 @@ test('completed legacy work receives one review without replacing or re-running 
   assert.equal((await next('worker')).ok,true);
   assert.equal((await queueVerifiedFounderPublicWorkday(env,{updateId:502,commitSha:env.CF_PAGES_COMMIT_SHA})).ok,false);
   assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_tasks WHERE status='COMPLETED'").get().n,3);
+});
+
+test('Arena Council requires the hosted bridge and persists only in the marked isolated database', async t => {
+  const production = await fixture();
+  const arena = await fixture();
+  const fetches = intercept(t);
+  const request = () => production.req('/api/meeting', { meeting_slot: 'arena_public_council' });
+  const invoke = env => onRequest({ request: request(), env });
+  const productionMeetings = () => production.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n;
+  const arenaMeetings = () => arena.sql.prepare('SELECT COUNT(*) n FROM creator_meetings').get().n;
+  assert.equal((await invoke(production.env)).status, 409);
+  assert.equal((await invoke({ ...production.env, ARENA_DB: production.env.DB })).status, 409);
+  assert.equal((await invoke({ ...production.env, ARENA_DB: arena.env.DB })).status, 409);
+  assert.equal(fetches.providerInputs.length, 0);
+  arena.sql.exec("CREATE TABLE arena_isolation(id INTEGER PRIMARY KEY, purpose TEXT); INSERT INTO arena_isolation VALUES(1,'p2media-public-arena')");
+  const response = await invoke({ ...production.env, ARENA_DB: arena.env.DB });
+  const body = await response.json();
+  assert.equal(response.status, 201, JSON.stringify(body));
+  assert.deepEqual([body.queued, body.scheduled, body.published], [false, false, false]);
+  assert.equal(body.decision.provenance.provider, 'sandbase_deepseek_free');
+  assert.equal(productionMeetings(), 0);
+  assert.equal(arenaMeetings(), 1);
+  assert.equal((await invoke({ ...production.env, ARENA_DB: arena.env.DB })).status, 409);
+  assert.equal(fetches.providerInputs.length, 1);
 });
