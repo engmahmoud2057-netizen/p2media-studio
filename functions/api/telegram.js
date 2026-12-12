@@ -1014,7 +1014,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const [semKnw, oKnwFallback, oSyn, oSkl] = await Promise.all([
       retrieveInstitutionalKnowledge(db, { channelId, queryText: userText, limit: 3, includeCompanyWide: false }).catch(() => null),
       db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
-      readTrustedSynapseScope(db, { channelId }),
+      readTrustedSynapseScope(db, { env, channelId, employeeId: specialist.id }),
       listVerifiedFractalSkills(db, { channelId, limit: 3 }),
     ]);
     const rawKnw = semKnw?.items?.length ? semKnw.items : (oKnwFallback?.results || []);

@@ -1706,7 +1706,7 @@ export async function recordLearningProofChain(db, {
   if (['VALIDATED', 'APPLIED', 'SUCCESSFUL'].includes(status)) {
     const get = (query, id) => id ? db.prepare(query).bind(id, channelId).first().catch(() => null) : null;
     const [trusted, source, knowledge, trace, task, evaluation] = await Promise.all([
-      readTrustedSynapseScope(db, { channelId }),
+      readTrustedSynapseScope(db, { env, channelId, employeeId }),
       get('SELECT id, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?', supportingEvidenceId),
       get("SELECT source_ref_id, observed_at, provenance_json FROM omega_knowledge WHERE id = ? AND channel_id = ? AND knowledge_class = 'VALIDATED_LESSON' AND quarantined = 0", validatedKnowledgeId),
       get('SELECT employee_id, retrieved_knowledge_ids_json, final_decision_json, created_at FROM omega_execution_traces WHERE execution_id = ? AND channel_id = ?', laterRetrievalTraceId),

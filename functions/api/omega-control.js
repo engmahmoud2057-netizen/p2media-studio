@@ -33,7 +33,7 @@ import {
 import { checkClockDriftAndLeaseRenewal } from '../_omega-chaos-resilience.js';
 import { summarize24hShadowWindow } from '../_omega-shadow-observer.js';
 import { runStoredAudienceReplay } from '../_omega-audience-replay.js';
-import { runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
+import { evaluateTransferredKnowledgeIndependently, runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { quarantineStaleFractalSkillsForChannel, runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
   getDualIntelligenceStatus,
@@ -321,6 +321,14 @@ export async function onRequest({ request, env }) {
       code: 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED',
       status: 'BLOCKED',
     });
+  }
+
+  if (action === 'evaluate_synapse_transfer') {
+    const result = await evaluateTransferredKnowledgeIndependently(env.DB, env, {
+      channelId: String(body.channel_id || ''), transferId: String(body.transfer_id || ''),
+      record: { receipt: body.signed_receipt, signature: body.detached_signature },
+    });
+    return jsonResponse(result.ok ? 200 : 409, result);
   }
 
   if (action === 'stage_synapse_candidate') {
