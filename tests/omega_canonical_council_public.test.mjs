@@ -595,7 +595,15 @@ test('live release Council settles distinct specialist assignments once under co
   const completed=runs.find(run=>run.ok);
   assert.equal(completed?.status,'JOB_ASSIGNED',JSON.stringify(runs));
   assert.equal(council.task_count,2);
-  const second=await hosted('worker');
+  const nextSha='e'.repeat(40);
+  const nextEnv={...env,CF_PAGES_COMMIT_SHA:nextSha};
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,nextEnv,{commitSha:nextSha})).ok,true);
+  const resume=await queueVerifiedFounderPublicWorkday(nextEnv,{updateId:915,commitSha:nextSha});
+  assert.equal(resume.resumed,true,JSON.stringify(resume));
+  const resumeStage=stage=>executePublicWorkdayCloudStage(nextEnv,{workdayId:resume.workday_id,commitSha:nextSha,stage});
+  assert.equal((await resumeStage('council')).task_count,1);
+  assert.equal((await hosted('worker')).ok,false);
+  const second=await resumeStage('worker');
   assert.equal(second.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(second));
   assert.equal(second.artifact.employee_id,'AGT-05');
   assert.equal((await hosted('worker')).ok,false);
@@ -603,6 +611,7 @@ test('live release Council settles distinct specialist assignments once under co
   assert.equal(task().status,'COMPLETED');
   assert.equal(JSON.parse(task().checkpoint_json).artifact.receipt.response_id,'live-worker-01');
   assert.equal(fetches.providerInputs.length,3);
+  for (const messages of fetches.providerInputs) assert.match(JSON.stringify(messages), /خواطر إيمانية/);
   assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/fixture|dddddddd|WD-|tamanina_space/);
 });
 

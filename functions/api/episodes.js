@@ -226,7 +226,8 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
 
     const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
     const parsed = extractJsonSafe(g?.text);
-    if (!parsed || !['hook_score_10', 'pacing_score_10', 'curiosity_score_10'].every((k) => typeof parsed[k] === 'number' && parsed[k] >= 0 && parsed[k] <= 10) || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
+    if (!parsed || (parsed.critic_score_10 != null && (!Number.isFinite(parsed.critic_score_10)
+        || parsed.critic_score_10 < 0 || parsed.critic_score_10 > 10)) || !['hook_score_10', 'pacing_score_10', 'curiosity_score_10'].every((k) => typeof parsed[k] === 'number' && parsed[k] >= 0 && parsed[k] <= 10) || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
       break;
     }
     lastModel = g?.model || lastModel;
@@ -280,7 +281,9 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
       curiosity_score_10: curS,
       critic_loop_rounds: roundsRun,
       ...(rejectedRound1 ? { round_1_rejected: rejectedRound1 } : {}),
-      street_authenticity_score: Math.max(0, Math.min(100, Number(lastParsed.street_authenticity_score || Math.round(final10 * 10)))),
+      street_authenticity_score: Number.isFinite(lastParsed.street_authenticity_score)
+        && lastParsed.street_authenticity_score >= 0 && lastParsed.street_authenticity_score <= 100
+        ? lastParsed.street_authenticity_score : null,
       swap_test_passed: lastParsed.swap_test_passed === true,
       cliches_caught: allCliches,
       rewrote_from_scratch: lastParsed.selected_draft === 'rewritten_from_scratch',
@@ -786,7 +789,7 @@ ${shariaRules}
   "hook_ar": "البداية القوية في أول ثانيتين اللي توقف الإبهام فوراً",
   "description_ar": "وصف قصير دافئ مع هاشتاجات مناسبة",
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
-  "sharia_review": {"reviewer": "AGT-07 هاجر", "passed": true, "notes_ar": "خالي من الشبهات والفتاوى الخلافية والأحاديث غير الموثقة"},
+  "sharia_review": {"passed": true/false/null, "notes_ar": "اذكر الدليل والمخاطر الفعلية، واستخدم null إذا تعذر التحقق. هذه مراجعة أولية وليست موافقة مستقلة."},
   "script": {
     "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic",
     "voice_acting_style_en": "English voice acting direction matching this channel's content & emotion (e.g. calm warm spiritual reflection / energetic automotive documentary / captivating storyteller)",
@@ -1250,7 +1253,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
   // Stage 2 — AGT-14 (خالد): Skip critic rewrite if Stage 1 hit offline_fallback (preserve clean quota_wait_retry!)
   const altDraftLines = Array.isArray(episodeData?.alt_dialogue_draft) ? episodeData.alt_dialogue_draft : [];
   const khaledEval = generationModel === 'offline_fallback'
-    ? { episodeData, khaledReport: { agent: 'AGT-14 خالد (skipped_offline_fallback)', critic_score_10: 0, roast_ar: 'تم إيقاف المراجعة لأن السكريبت بانتظار تجديد الكوتا.' } }
+    ? { episodeData, khaledReport: { agent: 'AGT-14 خالد (skipped_offline_fallback)', critic_score_10: null, roast_ar: 'تم إيقاف المراجعة لأن السكريبت بانتظار تجديد الكوتا.' } }
     : await roastAndSelectWithKhaled(env, {
         channel: chRow,
         episodeData,

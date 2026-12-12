@@ -279,3 +279,15 @@ test('the DeepSeek probe refuses kill-switch or nonzero catalog and never retrie
   assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/chat/completions').length, 1);
   assert.equal(send.mock.calls.filter(call => new URL(call.arguments[0]).pathname === '/v1/account/history').length, 0);
 });
+
+test('founder report binds an external assessment to the exact release and keeps resolver status independent', async t => {
+  const { DB, sql } = newDb(t);
+  sql.exec('CREATE TABLE omega_audit_log (actor TEXT, action TEXT, channel_id TEXT, correlation_id TEXT, detail_json TEXT, created_at TEXT)');
+  sql.prepare("INSERT INTO omega_audit_log VALUES ('codex','PRODUCTION_OPERATIONAL_REVIEW','tamanina_space',?,?,datetime('now'))")
+    .run(base.CF_PAGES_COMMIT_SHA, JSON.stringify({ report_ar: 'independent assessment' }));
+  const { buildTelegramAcceptanceReport } = await import('../functions/_omega-telegram-acceptance-report.js');
+  const report = await buildTelegramAcceptanceReport(DB, base);
+  assert.match(report, /independent assessment/);
+  assert.match(report, /SHADOW/);
+  assert.doesNotMatch(await buildTelegramAcceptanceReport(DB, { ...base, CF_PAGES_COMMIT_SHA: 'a'.repeat(40) }), /independent assessment/);
+});

@@ -52,12 +52,33 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha}
         AND (?=0 OR ${liveGrant})`)
       .bind(stageKey(date,live),scope,corr,JSON.stringify({workday_id:id,date,commit_sha:commitSha,founder:'direct_private_founder',
         scope:live?'LIVE_ADAPTIVE':'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now,Number(live),commitSha,commitSha).run();
-    if (row?.success!==true || Number(row.meta?.changes)!==1) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+    let resumed=false;
+    if (!savedOnce(row)) {
+      if (!live) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      // A replacement release can continue only an unstarted task. Fence the
+      // old host atomically and retain the original Council and task IDs.
+      const recovery=await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
+        response_json=json_set(response_json,
+          '$.origin_workday_id',coalesce(json_extract(response_json,'$.origin_workday_id'),json_extract(response_json,'$.workday_id')),
+          '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
+        updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='JOB_ASSIGNED'
+        AND json_extract(response_json,'$.commit_sha')<>?
+        AND json_extract(response_json,'$.council.receipt.response_id') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
+          JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
+          WHERE t.id=json_extract(w.response_json,'$.job.task_id') AND t.status='PENDING'
+          AND t.correlation_id=w.correlation_id AND t.channel_id=w.channel_id AND c.auto_pilot_enabled=1
+          AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
+          AND a.auto_protection_active=0 AND ${liveGrant})`)
+        .bind(id,commitSha,now,stageKey(date,true),commitSha,commitSha,commitSha).run();
+      if (!savedOnce(recovery)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      resumed=true;
+    }
     const response=await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
       method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{authorization:`Bearer ${token}`,
         'user-agent':'P2Media-Public-Workday','content-type':'application/json',accept:'application/vnd.github+json'},
       body:JSON.stringify({ref:'main',inputs:{channel_id:'tamanina_space',public_workday_id:id,public_workday_sha:commitSha}})});
-    return [200,204].includes(response.status) ? {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id,live_workday:live}
+    return [200,204].includes(response.status) ? {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id,live_workday:live,resumed}
       : fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED');
   } catch { return fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED'); }
 }
@@ -91,6 +112,11 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (acquired?.success!==true || Number(acquired.meta?.changes)!==1) return fail('WORKDAY_STAGE_NOT_ACQUIRED');
     const stageArgs={workdayId,date,liveWorkday:live};
     if (stage==='council') {
+      if (live && record.origin_workday_id) {
+        const ready=await write(active,'JOB_ASSIGNED',previous.response_json,previous.response_json).run();
+        if (!savedOnce(ready)) return fail('WORKDAY_RESUME_UNVERIFIED');
+        return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,resumed:true,task_count:1+record.pending.length};
+      }
       const source=await fetchPublicAudienceCountsDetailed(env,channel,record.youtube_channel_id);
       if (!source.counts || date!==cairoNow().date) return fail('WORKDAY_PUBLIC_SOURCE_UNVERIFIED');
       const result=await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts});
@@ -126,14 +152,14 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,...(live?{job,task_count:jobs.length}: {})};
     }
     if (!record.council?.receipt || !record.public_source || (live
-      ? record.job?.task_id!==`OMG-TSK-${workdayId}-${record.job?.owner_role_id}`
+      ? record.job?.task_id!==`OMG-TSK-${record.origin_workday_id || workdayId}-${record.job?.owner_role_id}`
       : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind))) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
     const claim = live ? await db.prepare(`UPDATE omega_tasks SET status='RUNNING',updated_at=?
       WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING'`)
       .bind(new Date().toISOString(),record.job.task_id,channel,previous.correlation_id).run() : null;
     if (live && !savedOnce(claim)) return fail('WORKDAY_TASK_NOT_ACQUIRED');
     const result=await executePublicWorkdayStage(db,env,{
-      ...stageArgs,...record.public_source,stage,workKind:record.job.kind,assignment:live?record.job:null,
+      ...stageArgs,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,
     });
     const [nextJob,...pending]=record.pending || [];
     const history=record.history || [];

@@ -1,3 +1,4 @@
+import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { CREATOR_AGENTS_10 } from './_creator-core.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 import { resolveDualIntelligenceMode } from './_omega-dual-intelligence.js';
@@ -15,6 +16,24 @@ export function configuredPrivateFounderChat(env) {
 export async function buildTelegramAcceptanceReport(db, env) {
   const state = await getOmegaActivationState(db, env, { readOnly: true });
   const sha = /^[a-f0-9]{40}$/i.test(String(env?.CF_PAGES_COMMIT_SHA || '')) ? env.CF_PAGES_COMMIT_SHA : null;
+  // Attach a dated operator assessment only to its reviewed production release.
+  // The live status always comes from the resolver, never from the assessment.
+  if (sha && env.P2MEDIA_RUNTIME_ENV === 'production' && state.governance_state_readable) {
+    const review = await db.prepare(`SELECT created_at,json_extract(detail_json,'$.report_ar') AS report
+      FROM omega_audit_log WHERE channel_id=? AND action='PRODUCTION_OPERATIONAL_REVIEW'
+      AND actor='codex' AND correlation_id=? AND json_valid(detail_json)
+      AND julianday(created_at) BETWEEN julianday('now','-1 day') AND julianday('now')
+      ORDER BY created_at DESC LIMIT 1`).bind(REPORT_SCOPE,sha).first().catch(()=>null);
+    if (typeof review?.report==='string' && review.report.trim() && review.report.length<=3400
+        && !containsCredentialPattern(review.report)) {
+      return [
+        `P2Media · ${sha}`,
+        `وضع التشغيل الفعلي: ${state.operating_mode} · ${state.activation_basis || 'غير محدد'}`,
+        `تقرير المراجعة الخارجية · ${review.created_at}`,
+        review.report,
+      ].join('\n');
+    }
+  }
   const traces = await db.prepare(`
     SELECT employee_id, COUNT(DISTINCT json_extract(actual_model_and_provider_json, '$.response_id')) AS receipts
     FROM omega_execution_traces

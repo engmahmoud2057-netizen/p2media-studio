@@ -1319,7 +1319,8 @@ export async function onRequestPost({ request, env }) {
       }
       if (workday) {
         const result=await queueVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
-        const report=result.ok ? `دورة ${result.workday_id} اتبعت للمسار السحابي لبدء اجتماع كريم.`
+        const report=result.resumed ? `استئناف المهام المتبقية في ${result.workday_id} من آخر قرار محفوظ لكريم.`
+          : result.ok ? `دورة ${result.workday_id} اتبعت للمسار السحابي لبدء اجتماع كريم.`
           : `الوردية ${result.workday_id || ''} لم يثبت إطلاقها (${result.status}). لا إعادة تلقائية أو نشر.`;
         const delivery=await sendPrivateFounderAcceptanceReport(env,report);
         return jsonResponse(delivery.ok?200:502,{ok:result.ok&&delivery.ok,status:result.status,

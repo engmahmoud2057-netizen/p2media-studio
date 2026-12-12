@@ -1092,24 +1092,9 @@ def select_viral_hero_frame(
         except Exception:
             pass
 
-    # Auto-score scenes by comedic/shock hook intensity (exclamation, surprise words, climax position)
-    best_idx = 0
-    best_score = -1.0
-    shock_words = ("يا لهوي", "قفشت", "اتدلق", "فضيحة", "عاجل", "السر", "كارثة", "خيانة", "مصيبة", "إيه ده", "بص")
-    for idx, sc in enumerate(scenes[: len(imgs)]):
-        vo = str(sc.get("voiceover") or "")
-        score = 0.0
-        if "!" in vo or "؟" in vo:
-            score += 2.0
-        score += sum(1.5 for w in shock_words if w in vo)
-        if idx == 0:
-            score += 1.2  # Opening hook face is naturally high-CTR
-        elif idx == len(imgs) - 2:
-            score += 0.8  # Peak twist before outro
-        if score > best_score:
-            best_score = score
-            best_idx = idx
-    return imgs[best_idx][1], imgs[best_idx][0], best_idx
+    # Preserve continuity when no usable art direction is supplied.
+    print("[THUMBNAIL] No valid hero_scene_index. Using first available frame as an unranked preview.")
+    return imgs[0][1], imgs[0][0], 0
 
 
 def build_viral_thumbnail_html(
@@ -2267,11 +2252,13 @@ def notify_tarek_telegram(
             f"{yt_line}"
         )[:1000]
     else:
+        ypp = episode.get("ypp_score")
+        ypp_label = f"{ypp}/100" if type(ypp) in (int, float) and 0 <= ypp <= 100 else "غير مقاس"
         caption = (
             f"يا محمود! 👋 أنا طارق — خلّصنا ريندر الشورت الجديد لقناة «عائلة زوزو»!\n\n"
             f"🎬 {episode.get('title_ar')}\n"
             f"⏱ المدة: {dur:.1f} ثانية • قطط 1:1 طبيعية + تمثيل Gemini 3.8 + تحريك GPU\n"
-            f"💰 فحص هاجر (YPP): {episode.get('ypp_score', 100)}/100 ({episode.get('ypp_verdict', 'MONETIZATION_SAFE')})\n"
+            f"💰 فحص هاجر (YPP): {ypp_label} ({episode.get('ypp_verdict') or 'غير مؤكد'})\n"
             f"{yt_line}"
             f"🎵 تيك توك: {tk_res.get('status')}"
         )[:1000]

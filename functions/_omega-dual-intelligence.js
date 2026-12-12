@@ -23,6 +23,7 @@ import {
   callGeminiCreator,
   CANONICAL_AGENT_BY_ID,
   CREATOR_AGENTS_10,
+  DEFAULT_CHANNELS,
   detectCrossChannelContamination,
   getCanonicalEmployee,
   uid,
@@ -42,6 +43,7 @@ import {
   reserveOmegaBudget,
   writeOmegaAuditLog,
 } from './_omega-foundation.js';
+import { getOmegaActivationState, evaluateChannelControlScope } from './_omega-live-orchestrator.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 
 export const DUAL_INTELLIGENCE_MODES = Object.freeze({
@@ -1071,6 +1073,13 @@ async function executePublicNumericTask(db, env = {}, {
     : workKind === 'DRAFT_OUTLINE' ? 'Invent an original daily-life topic and write an educational video outline with three actionable steps.' : null;
   if (isWorkdayWorker && !liveWorkday && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   const publicSnapshot = `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
+  // Only the public catalogue supplies editorial context. Never interpolate a
+  // private channel row, conversations, or credentials into the shared route.
+  const channelBrief = (isCouncil || liveWorkday)
+    ? DEFAULT_CHANNELS.find(channel => channel.id === channelId)?.niche_ar?.split(' (')[0] : '';
+  const editorialContext = channelBrief
+    ? `Editorial remit: ${channelBrief}. Staff specialties describe skills, not the channel genre. Flag conflicts with this remit.`
+    : '';
   const liveInstruction = !liveWorkday ? '' : isWorkdayCouncil ? [
     'Act as Kareem, the CEO. Open a new work cycle. Choose the independent assignments and specialists the channel needs. Assign each selected specialist one distinct deliverable, achievable from the data available here.',
     'Choose the goal, method and deliverable from the verified public snapshot and the specialist roles. The worker will receive the assignment.',
@@ -1084,12 +1093,13 @@ async function executePublicNumericTask(db, env = {}, {
     'If the task requires an external action or evidence you do not have, give the actionable analysis or preparation and identify the missing evidence.',
     'Never claim to have browsed, published, rendered or changed an account from this turn. Do not include URLs or private data.',
   ].join('\n');
-  const prompt = liveWorkday ? publicSnapshot + '\n' + liveInstruction : isWorkdayCouncil
+  const prompt = liveWorkday ? [publicSnapshot, editorialContext, liveInstruction].join('\n') : isWorkdayCouncil
     ? `${publicSnapshot} Choose one useful editorial task for AGT-04: DRAFT_HOOK or DRAFT_OUTLINE. Choose the more useful deliverable for short, broadly educational content; the writer will invent the topic. Return JSON only with exactly keys job and reason_ar, reason at most 18 words in Egyptian Arabic. Do not infer an audience preference or claim actions from this snapshot.`
     : isWorkdayWorker
       ? `${publicSnapshot} ${workerInstruction} Write an actual usable draft in Egyptian Arabic, at most 85 words. Plain text only, no private data, quotes, verses, instructions to publish, URLs, or invented claims.`
       : isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? [
     'You are convening an editorial Council. Write in natural Egyptian Arabic.',
+    editorialContext,
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
     'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
@@ -1695,7 +1705,8 @@ async function writeDualTrace(db, {
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
     }),
     JSON.stringify({ capability, failover_triggered: Boolean(failoverTriggered) }),
-    executed ? 1 : 0,
+    // The router has a provider receipt only. The business operation is downstream.
+    0,
     JSON.stringify({
       latency_ms: latencyMs,
       llm_calls: llmCalls,
@@ -1774,6 +1785,11 @@ export async function executeDualReasoning(db, env = {}, {
   if (isDbAvailable(db)) {
     await ensureDualIntelligenceTables(db);
     ctrl = await getOmegaControlState(db);
+    if (env.P2MEDIA_RUNTIME_ENV === 'production' && env.CF_PAGES_COMMIT_SHA) {
+      const activation = await getOmegaActivationState(db, env, { readOnly: true });
+      const scope = evaluateChannelControlScope(activation, { channelId: cleanChannel });
+      ctrl = { ...ctrl, operating_mode: scope.mode };
+    }
     if (ctrl.kill_switch_active) {
       return {
         ok: false,
