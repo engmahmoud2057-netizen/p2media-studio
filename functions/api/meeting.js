@@ -21,9 +21,9 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
 import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
-import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
+import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilQaChallenge, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
 import { fetchPublicAudienceCountsDetailed } from '../_omega-telegram-public-report.js';
-import { containsCredentialPattern } from '../_omega-collective-brain.js';
+import { containsCredentialPattern, sanitizeUntrustedExternalText } from '../_omega-collective-brain.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
 import {
   buildScheduledPublishAtIso,
@@ -316,7 +316,7 @@ function parsePublicCouncilDecision(result) {
 
 // Use the public Council entry with a separate ledger. Keep dispatch and
 // publication credentials out of the experimental environment entirely.
-export async function runIsolatedPublicCouncil(env) {
+export async function runIsolatedPublicCouncil(env, { independentQa = false } = {}) {
   const isolated = env.ARENA_DB;
   if (env.P2MEDIA_RUNTIME_ENV !== 'production' || !isolated || isolated === env.DB) {
     return { ok: false, status: 'ARENA_DATABASE_UNAVAILABLE' };
@@ -338,6 +338,38 @@ export async function runIsolatedPublicCouncil(env) {
     TAMANINA_YOUTUBE_CLIENT_SECRET: env.TAMANINA_YOUTUBE_CLIENT_SECRET,
     TAMANINA_YOUTUBE_REFRESH_TOKEN: env.TAMANINA_YOUTUBE_REFRESH_TOKEN,
   };
+  if (independentQa) {
+    const day = cairoNow().date;
+    const prior = await isolated.prepare(`SELECT id, live_stats_json FROM creator_meetings
+      WHERE channel_id='tamanina_space' AND meeting_date=? AND meeting_slot='arena_public_council'
+        AND json_valid(decision_json)
+        AND json_extract(decision_json,'$.provenance.cost_usd')=0`).bind(day).first();
+    if (!prior) return { ok: false, status: 'ARENA_COUNCIL_CHECKPOINT_REQUIRED' };
+    const source = JSON.parse(prior.live_stats_json);
+    const result = await executePublicCouncilQaChallenge(isolated, sandbox, {
+      councilDate: day, publicSubscribers: source.publicSubscribers, publicVideoCount: source.publicVideoCount,
+    });
+    const receipt = result?.provider_response;
+    if (!result?.ok || receipt?.provider !== 'sandbase_deepseek_free' || receipt.model !== DEEPSEEK_SANDBASE_FREE_MODEL_ID
+        || receipt.usage?.cost_usd !== 0 || !COUNCIL_RECEIPT_UUID.test(receipt.response_id || '') || !result.trace_id) {
+      return { ok: false, status: result?.status || 'ARENA_QA_RECEIPT_UNVERIFIED' };
+    }
+    const response = sanitizeUntrustedExternalText(result.text, { maxLen: 1000 });
+    if (!response?.raw_safe || !response.text?.trim() || containsCredentialPattern(response.text)) {
+      return { ok: false, status: 'ARENA_QA_OUTPUT_INVALID' };
+    }
+    const stillActive = await env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first();
+    if (stillActive?.kill_switch_active !== 0) return { ok: false, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
+    const artifact = { employee_id: 'AGT-11', text_ar: response.text, council_id: prior.id,
+      trace_id: result.trace_id, model: receipt.model, response_id: receipt.response_id, cost_usd: 0 };
+    const saved = await isolated.prepare(`INSERT INTO omega_audit_log
+      (id,actor,action,channel_id,correlation_id,outcome,detail_json,created_at)
+      VALUES (?, 'AGT-11', 'ARENA_INDEPENDENT_QA', 'tamanina_space', ?, 'RECORDED', ?, datetime('now'))`)
+      .bind('ARENA-QA-' + result.trace_id, result.trace_id, JSON.stringify(artifact)).run();
+    return saved?.success && saved.meta?.changes === 1
+      ? { ok: true, status: 'ARENA_QA_RECORDED', artifact }
+      : { ok: false, status: 'ARENA_QA_SETTLEMENT_UNVERIFIED' };
+  }
   return runPublicCouncilOnExistingPath(sandbox, {
     channelId: 'tamanina_space', cairo: cairoNow(), meetingSlot: 'arena_public_council',
   });
@@ -994,13 +1026,13 @@ export async function onRequest({ request, env }) {
     const body = await request.json().catch(() => ({}));
     const channelId = String(body.channel_id || 'zozo_crew');
     const slot = String(body.meeting_slot || 'manual_1click_council').slice(0, 40);
-    if (slot === 'arena_public_council') {
+    if (['arena_public_council', 'arena_public_qa'].includes(slot)) {
       if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)
           || channelId !== 'tamanina_space' || body.notify_telegram || body.strict_hydrogen
           || Object.keys(body).some(key => !['channel_id','meeting_slot','notify_telegram','strict_hydrogen'].includes(key))) {
         return jsonResponse(403, { ok: false, status: 'ARENA_EXACT_WORKFLOW_BRIDGE_REQUIRED' });
       }
-      const result = await runIsolatedPublicCouncil(env).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED' }));
+      const result = await runIsolatedPublicCouncil(env, { independentQa: slot === 'arena_public_qa' }).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED' }));
       return jsonResponse(result.ok ? 201 : 409, result);
     }
     const notify = Boolean(body.notify_telegram);
