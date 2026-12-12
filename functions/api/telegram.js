@@ -1,4 +1,3 @@
-import { retireExpiredPrivateReplies } from '../_omega-private-reply-lifecycle.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { queueHostedTrendAnalysis } from '../_omega-hosted-trend.js';
 // AGT-10 (طارق) — Ultra-Human Egyptian Channel General Manager on Telegram & Web Chat.
@@ -816,7 +815,7 @@ async function resumePrivateReply(request, env, body) {
     JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
       AND c.channel_id=p.channel_id AND c.employee_id=p.employee_id AND c.sender_role='founder'
     WHERE p.id=? AND p.capability='private_telegram' AND p.channel_id='tamanina_space'
-      AND p.status='TG_WAITING' AND p.attempts<?`).bind(chat,body.checkpoint_id,PRIVATE_ATTEMPT_LIMIT).first();
+      AND (p.status='TG_EXPIRED' OR (p.status='TG_WAITING' AND p.attempts<?))`).bind(chat,body.checkpoint_id,PRIVATE_ATTEMPT_LIMIT).first();
   if (!row) return deny();
   const ctx = JSON.parse(row.payload_json);
   // Validate the originating workflow's SHA against its stored checkpoint. A
@@ -825,10 +824,26 @@ async function resumePrivateReply(request, env, body) {
       || ctx.employee!==row.employee_id || !CREATOR_EMPLOYEE_IDS.includes(ctx.employee)) return deny();
   const health = await readPrivateTelegramProviderCooldown(db, env);
   const until = Date.parse(health?.cooldown_until || '');
-  if (!(ctx.expires>Date.now())) {
-    await retireExpiredPrivateReplies(db, row.channel_id);
-    return jsonResponse(200, { ok: false, status: 'TG_EXPIRED' });
+  if (!Number.isSafeInteger(ctx.expires)) return deny();
+  if (ctx.expires <= Date.now()) {
+    // A Telegram send without a receipt can still have succeeded. Claim the
+    // expiry notice once and never replay an unconfirmed delivery.
+    const claim = await db.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_EXPIRED', last_error='REQUEST_EXPIRED_DELIVERY_UNKNOWN', updated_at=datetime('now')
+      WHERE id=? AND status IN ('TG_WAITING','TG_EXPIRED') AND payload_json=?
+        AND COALESCE(last_error, '') NOT IN ('REQUEST_EXPIRED_DELIVERY_UNKNOWN','REQUEST_EXPIRED_NOTICE_SENT')`)
+      .bind(row.id, row.payload_json).run();
+    if (claim?.meta?.changes !== 1) return deny();
+    const specialist = getCanonicalEmployee(row.employee_id);
+    const notice = await sendPrivateFounderAcceptanceReport(env,
+      'معاك ' + specialist.name_ar + ' (' + specialist.id + ')\nالطلب ' + row.id + ' انتهت صلاحيته قبل وصول رد موثّق من النموذج.');
+    if (notice.ok) {
+      await db.prepare("UPDATE omega_reasoning_checkpoints SET last_error='REQUEST_EXPIRED_NOTICE_SENT', updated_at=datetime('now') WHERE id=? AND last_error='REQUEST_EXPIRED_DELIVERY_UNKNOWN'")
+        .bind(row.id).run();
+    }
+    return jsonResponse(200, { ok: false, status: 'TG_EXPIRED', delivery: notice.ok });
   }
+  if (row.status === 'TG_EXPIRED') return deny();
   if (until>Date.now() && until<ctx.expires) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
   const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=attempts+1,updated_at=datetime('now')
     WHERE id=? AND status='TG_WAITING' AND attempts=? AND payload_json=?
