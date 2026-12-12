@@ -215,6 +215,114 @@ export async function reserveStudioGemini(env,{model,channelId,key,correlationId
   return old ? {reserved:true,idempotent_replay:true} : deny('STUDIO_FREE_ROUTE_UNAVAILABLE');
 }
 
+const PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS = 1200;
+const privateTelegramHealthKey = env => env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY?.trim()
+  ? 'gemini_private_telegram' : 'gemini_public_audience';
+
+export async function readPrivateTelegramProviderCooldown(db, env) {
+  return getProviderHealth(db, privateTelegramHealthKey(env));
+}
+
+// Studio and signed private admission are separate. Public SandBase cannot receive private chat.
+export async function runPrivateTelegramGemini(env, prompt, {
+  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false,
+} = {}) {
+  const deny = reason => ({ calls: 0, reason, executionKind: 'BLOCKED' });
+  const parse = value => {
+    try { return typeof value === 'string' && value.length < 10000 ? JSON.parse(value) : null; }
+    catch { return null; }
+  };
+  const studio=env.P2MEDIA_GEMINI_PROVIDER_METERED==='free-studio-only'
+    && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT
+    && !env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && model===env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL;
+  const key = String(studio ? env.GEMINI_API_KEY || '' : env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  const trust = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST);
+  const snapshot = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT);
+  const claims = parse(snapshot?.payload);
+  if (!model || !thinking || !key || (!studio && (!qualification || !trust || !snapshot || !claims))) {
+    return deny('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
+  }
+  const keyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  if (!studio && (trust.provider !== 'google_gemini' || trust.model !== model
+      || claims.scope !== 'private_telegram' || claims.qualification_ref !== qualification
+      || claims.key_sha256 !== keyHash || claims.thinking_level !== thinking)) {
+    return deny('TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH');
+  }
+  let clean;
+  try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
+  catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
+  if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
+  if (!studio) {
+    const health = await readPrivateTelegramProviderCooldown(env.DB, env);
+    if (health.cooldown_active) return deny('GEMINI_COOLDOWN_ACTIVE');
+  }
+  const reserved = studio ? await reserveStudioGemini(env,{model,channelId,key:'telegram-studio:'+correlationId,correlationId}).catch(()=>null)
+    : await reserveOmegaBudget(env.DB, {
+    runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
+    providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
+    idempotencyKey: `telegram-signed-gemini:${correlationId}`,
+    channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
+  }).catch(() => null);
+  if (!reserved?.reserved || reserved.idempotent_replay) {
+    return deny(reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
+      : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED');
+  }
+  let calls = 0, failure, answer, transportError;
+  // Enforce the interactive ceiling even if the shared long-form writer raises it.
+  // One request only, never retry an unknown remote outcome.
+  const interactiveFetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (body.generationConfig) body.generationConfig.maxOutputTokens = PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS;
+    if (body.generation_config) body.generation_config.max_output_tokens = PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS;
+    const signal = AbortSignal.timeout(hosted ? 90000 : thinking === 'high' ? 22000 : 17000);
+    try {
+      return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
+    } catch (err) {
+      transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
+      throw err;
+    }
+  };
+  const start = Date.now();
+  try {
+    answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
+      maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
+      preferredModels: [model], thinkingLevel: thinking, channelId, employeeId, fetchImpl: interactiveFetch,
+      onAttempt: () => { calls++; }, onFailure: v => { failure = v; },
+    });
+  } catch {}
+  const settled = await reconcileOmegaBudget(env.DB, { reservationId: reserved.reservation_id, actualUnits: calls }).catch(() => null);
+  const readback = settled?.ok && await env.DB.prepare(
+    "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+  ).bind(reserved.reservation_id, calls).first().catch(() => null);
+  if (!readback?.id) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
+  if ([429, 503, 504].includes(failure?.status)) {
+    const unavailable = failure.status !== 429;
+    const retry = failure.retry_after;
+    const delay = /^\d+$/.test(retry || '') ? Number(retry) : Math.ceil((Date.parse(retry || '') - Date.now()) / 1000);
+    await markProviderCooldown(env.DB, privateTelegramHealthKey(env), {
+      errorCode: `GEMINI_HTTP_${failure.status}`,
+      reason: unavailable ? 'Provider returned service unavailable' : 'Provider returned rate limited',
+      cooldownSeconds: Number.isSafeInteger(delay) && delay > 0 ? Math.min(delay, 86400) : unavailable ? 60 : 600,
+    });
+  }
+  const receipt = answer?.provider_response;
+  if (!answer?.text || receipt?.model !== model || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '')
+      || receipt.response_id === key || containsCredentialPattern(receipt.response_id)) {
+    // Never treat a preflight skip as an observed fallback, nor forward private
+    // Telegram context to the independently admitted public SandBase pool.
+    return { calls, reason: failure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
+      : transportError || failure?.error_code || 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED',
+      metadata: { requested_model: model, attempted_provider: 'google_gemini', provider_returned: false,
+        latency_ms: Date.now() - start, http_status: failure?.status ?? null }, executionKind: 'BLOCKED' };
+  }
+  return { calls, text: answer.text, executionKind: 'LLM_EXECUTION', metadata: {
+    provider: 'google_gemini', model, requested_model: model, response_id: receipt.response_id,
+    provider_returned: true, usage: receipt.usage || null, reasoning_config: thinking,
+    qualification_ref: studio?'studio_atomic_claim':qualification, latency_ms: Date.now() - start,
+  } };
+}
+
 export function resolveDualIntelligenceMode(env = {}) {
   const raw = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase();
   if (raw === DUAL_INTELLIGENCE_MODES.ACTIVE) return DUAL_INTELLIGENCE_MODES.ACTIVE;
@@ -1321,7 +1429,8 @@ export async function callDeepSeekProvider(env, prompt, {
     && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
   const isHostedWorkday = activeProviderKey === 'sandbase'
     && publicOperationsToken === sharedPublicOperationsToken && Boolean(publicCairoDate)
-    && ['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact', 'public_egypt_trend_analysis'].includes(capability);
+    && (['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact', 'public_egypt_trend_analysis'].includes(capability)
+      || (capability === 'public_council_qa_challenge' && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
   const hostedInference = isPublicCouncil || isHostedWorkday;
   const body = activeProviderKey === 'sandbase'
     ? {
