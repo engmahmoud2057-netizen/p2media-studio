@@ -226,6 +226,10 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             stage = "worker"
             continue
         remaining -= 1
+        if "additional_tasks" in outcome:
+            if remaining != 0 or outcome["additional_tasks"] != 1 or (outcome.get("job") or {}).get("review") is not True:
+                return 1
+            remaining += 1
         if remaining and status != "JOB_ASSIGNED":
             return 1
         if not remaining and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:

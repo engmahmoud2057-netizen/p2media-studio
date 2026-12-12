@@ -125,6 +125,9 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
           return Response.json({id:'invalid-work',model,choices:[{message:{content:'https://example.invalid'}}],
             usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
         }
+        if (joined.includes('Evaluate objections against evidence')) return Response.json({id:'review-proof',model,
+          choices:[{message:{content:JSON.stringify({decision_ar:'نحتاج توضيحا.',follow_up:{owner_role_id:'AGT-13',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'}})}}],
+          usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
         if (multiple && council) return Response.json({id:'live-council-01',model,
           choices:[{message:{content:JSON.stringify({assignments:[
             {owner_role_id:'AGT-13',task_ar:'اقترحي مقياسا.',reason_ar:'فهم الجمهور.'},
@@ -664,4 +667,64 @@ test('live workday terminal worker failure preserves Council, distinguishes unce
       assert.equal(f.sql.prepare('SELECT retry_count FROM omega_tasks WHERE id=?').get(council.job.task_id).retry_count,1);
     }
   });
+});
+
+test('natural handoff, CEO review and repeated owner preserve separate tasks and reject false receipts',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  const {inspectCouncilEvidence}=await import('../functions/_omega-continuous-assurance.js');
+  const f=await fixture(),sha='a'.repeat(40);
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  Object.assign(f.env,{GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha});
+  assert.equal((await applyFounderLiveRiskDecision(f.env.DB,f.env,{commitSha:sha})).ok,true);
+  const fetches=intercept(t);
+  const meeting=await (await f.post({meeting_slot:'10:15_morning_briefing'})).json();
+  assert.equal(meeting.workday_status,'WORKDAY_CLOUD_DISPATCH_ACCEPTED',JSON.stringify(meeting));
+  const rec=f.sql.prepare("SELECT response_json FROM omega_idempotency_keys WHERE scope='founder_live_workday'").get();
+  const workdayId=JSON.parse(rec.response_json).workday_id;
+  const run=stage=>executePublicWorkdayCloudStage(f.env,{workdayId,commitSha:sha,stage});
+  const plan=await run('council');
+  assert.equal(plan.task_count,2,JSON.stringify(plan));
+  const first=await run('worker'), review=await run('worker'), second=await run('worker');
+  assert.equal(review.additional_tasks,1,JSON.stringify(review));
+  assert.equal(second.job.owner_role_id,first.job.owner_role_id);
+  assert.notEqual(first.job.task_id,second.job.task_id);
+  assert.match(JSON.stringify(fetches.providerInputs),/Earlier public work excerpts/);
+  const check=()=>inspectCouncilEvidence(f.env.DB,channel);
+  assert.equal((await check()).verified.length,3,JSON.stringify(await check()));
+  f.sql.prepare("UPDATE omega_tasks SET checkpoint_json=json_set(checkpoint_json,'$.artifact.receipt.total_tokens',0) WHERE id=?").run(first.job.task_id);
+  assert.deepEqual((await check()).failed,[first.job.task_id]);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_episodes').get().n,0);
+});
+
+test('completed legacy work receives one review without replacing or re-running prior tasks',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  const f=await fixture(),sha='b'.repeat(40);
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+  const calls=intercept(t);
+  const start=async (commitSha,updateId)=>{
+    env.CF_PAGES_COMMIT_SHA=commitSha;
+    await applyFounderLiveRiskDecision(env.DB,env,{commitSha});
+    const {workday_id}=await queueVerifiedFounderPublicWorkday(env,{updateId,commitSha});
+    return stage=>executePublicWorkdayCloudStage(env,{workdayId:workday_id,commitSha,stage});
+  };
+  const initial=await start(sha,500);
+  await initial('council');
+  assert.equal((await initial('worker')).ok,true);
+  f.sql.exec("UPDATE omega_idempotency_keys SET response_json=json_remove(response_json,'$.job.ordinal') WHERE scope='founder_live_workday'");
+  const next=await start('c'.repeat(40),501);
+  const plan=await next('council');
+  assert.equal(plan.job?.review,true,JSON.stringify(plan));
+  assert.equal(calls.providerInputs.length,2);
+  const review=await next('worker');
+  assert.equal(review.additional_tasks,1,JSON.stringify(review));
+  assert.equal((await next('worker')).ok,true);
+  assert.equal((await queueVerifiedFounderPublicWorkday(env,{updateId:502,commitSha:env.CF_PAGES_COMMIT_SHA})).ok,false);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_tasks WHERE status='COMPLETED'").get().n,3);
 });

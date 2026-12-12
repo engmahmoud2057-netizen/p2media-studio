@@ -1,3 +1,4 @@
+import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import {
   CANONICAL_AGENT_BY_ID,
   CREATIVE_WRITER_MODELS,
@@ -375,8 +376,13 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       .bind(id, channelId, cairo.date, meetingSlot, JSON.stringify(decision.source), JSON.stringify(decision),
         result.model, cairoNow().iso, channelId, control.kill_epoch, channelId, cairo.date, cairo.offset, cairo.date).run();
     if (saved?.success !== true || saved?.meta?.changes !== 1) return blocked('RECONCILIATION_REQUIRED');
+    // Only a newly persisted scheduled Council may hand off public work.
+    // The daily claim is shared with Telegram. No production release is implied.
+    const handoff = meetingSlot==='10:15_morning_briefing' && !recoveryReceiptId
+      ? await queueVerifiedFounderPublicWorkday(env,{updateId:Number(cairo.date.replaceAll('-','')),commitSha:env.CF_PAGES_COMMIT_SHA,scheduledMeeting:id})
+      : null;
     return { ok: true, id, channel_id: channelId, meeting_date: cairo.date, meeting_slot: meetingSlot,
-      status: HOLD_FOR_PRODUCTION_RELEASE, model_used: result.model, decision, queued: false, scheduled: false, published: false,
+      workday_status:handoff?.status, status: HOLD_FOR_PRODUCTION_RELEASE, model_used: result.model, decision, queued: false, scheduled: false, published: false,
       notify_telegram: false, retryable: false };
   } catch { return blocked('COUNCIL_PUBLIC_OUTCOME_UNVERIFIED'); }
 }

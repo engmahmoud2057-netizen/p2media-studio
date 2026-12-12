@@ -521,6 +521,39 @@ async function readVerifiedLearningChains(db, env, channelId, rows) {
  * 3 & 7. Resource-Aware Daily Automated Audit + Verified 23:45 Cairo Telegram Report.
  *        NEVER treats NOT_EXECUTED as PASS; delivery failure NEVER produces a fake successful report!
  */
+// Only score receipt integrity. It cannot establish quality or learning.
+export async function inspectCouncilEvidence(db,channelId) {
+  const query=`SELECT t.id,t.status,t.checkpoint_json,e.employee_id,e.execution_id,e.provenance_class,
+    e.actual_model_and_provider_json,e.resource_consumption_json
+    FROM omega_tasks t LEFT JOIN omega_execution_traces e ON e.channel_id=t.channel_id
+      AND e.execution_id=json_extract(CASE WHEN json_valid(t.checkpoint_json) THEN t.checkpoint_json ELSE '{}' END,'$.artifact.receipt.trace_id')
+    WHERE t.channel_id=? AND t.task_type='COUNCIL_ASSIGNMENT'
+      AND datetime(t.updated_at) BETWEEN datetime('now','-1 day') AND datetime('now')
+    ORDER BY t.updated_at DESC LIMIT 100`;
+  const {results}=await db.prepare(query).bind(channelId).all();
+  const receipts=new Set(), verified=[], failed=[], pending=[];
+  for(const row of results) {
+    if(['PENDING','RUNNING'].includes(row.status)) {pending.push(row.id);continue;}
+    try {
+      const task=JSON.parse(row.checkpoint_json), a=task.artifact, r=a.receipt;
+      const model=JSON.parse(row.actual_model_and_provider_json), usage=JSON.parse(row.resource_consumption_json);
+      if(row.status==='COMPLETED' && task.task_id===row.id && task.task_ar?.trim() && task.reason_ar?.trim()
+        && a.employee_id===task.owner_role_id && row.employee_id===a.employee_id && a.text_ar?.trim()
+        && hasVerifiedLiveTrace(row) && model.capability==='live_workday_task'
+        && r.trace_id===row.execution_id && model.response_id===r.response_id && !receipts.has(r.response_id)
+        && model.model===r.model && model.provider===r.provider && r.cost_usd===0 && usage.cost_usd===0
+        && Number.isSafeInteger(r.total_tokens) && r.total_tokens>0 && usage.total_tokens===r.total_tokens
+        && (task.tool!=='public_trends'||a.observation?.views?.length>=2)) {
+        receipts.add(r.response_id);
+        verified.push(row.id);
+        continue;
+      }
+    } catch { /* A malformed checkpoint fails its own check only. */ }
+    failed.push(row.id);
+  }
+  return {verified,failed,pending};
+}
+
 export async function runDailyAutomatedAudit(db, env, {
   channelId = 'tamanina_space',
   auditMode = 'DAILY_LIGHTWEIGHT',
@@ -566,12 +599,21 @@ export async function runDailyAutomatedAudit(db, env, {
     if (st === 'FAIL' && key === 'resource_accounting') autoCritical.push({ type: 'RESOURCE_BUDGET_VIOLATION' });
   }
 
+  const sample=await inspectCouncilEvidence(db,channelId).catch(()=>null);
+  const count=sample ? sample.verified.length+sample.failed.length : 0;
+  if(count && !categoryEvidence.production_and_resource_protection) {
+    categoryEvidence={...categoryEvidence,production_and_resource_protection:{
+      ratio:sample.verified.length/count,status:sample.failed.length?'FAIL':'PASS',
+      evidence_refs:[...sample.verified,...sample.failed]
+    }};
+  }
+  checkResults.council_task_integrity=sample || {status:'READ_FAILED'};
   const benchSlice = selectDailyBenchmarkSlice({ mode: auditMode, spareQuotaAvailable });
   const scorecard = computeDailyPerformanceScorecard({
     categoryEvidence,
     criticalFailures: autoCritical,
     // Selecting candidate cases does not run them.
-    sampleSize: 0,
+    sampleSize: count,
   });
 
   const traceability = runRequirementTraceabilityMonitor(capabilities);
@@ -620,6 +662,7 @@ export async function runDailyAutomatedAudit(db, env, {
   const reportText = sanitizeOutgoingExecutiveReply([
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
+    sample ? `• آخر 24 ساعة من مهام المجلس | أدلة متطابقة ${sample.verified.length} من ${count} | معلقة ${sample.pending.length} | غير مثبتة أو فاشلة ${sample.failed.join('، ') || 'لا يوجد'} | القياس لسلامة التنفيذ فقط.` : '• تعذر فحص مهام المجلس.',
     `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `${liveOperatedCount} سجل برد نموذج له إيصال؛ ليس إثبات تنفيذ مهمة` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة بحسب وسوم السجل (غير مقاسة): ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء حسب السجل (غير مثبتة بمقارنة): ${changedByIntelCount}`,
     `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة لها إيصال مقيّم مستقل أعيد التحقق منه (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
     `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,
