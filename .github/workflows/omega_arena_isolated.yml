@@ -1,0 +1,29 @@
+name: P2Media Arena — existing protected Council bridge
+on:
+  push:
+    branches:
+      - arena/e99018c-protected-council
+permissions:
+  contents: read
+jobs:
+  isolated_council:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Execute the existing Council client on the Arena slot
+        env:
+          CREATOR_OS_BASE_URL: https://p2media-studio.pages.dev
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+          CHANNEL_ID: tamanina_space
+          SLOT: arena_public_council
+          COUNCIL_STRICT_HYDROGEN: 'false'
+          HYDROGEN_MAX_CONTINUATIONS: '0'
+        run: python studio/hydrogen_patient_client.py
