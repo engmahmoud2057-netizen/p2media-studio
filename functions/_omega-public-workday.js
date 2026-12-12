@@ -97,28 +97,36 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const receipt=proof(result,env);
       let assignment;
       try { assignment=JSON.parse(result?.text || ''); } catch {}
-      const valid=assignment && safeText(assignment.reason_ar,220) && (live
-        ? Object.keys(assignment).sort().join(',')==='owner_role_id,reason_ar,task_ar'
-          && Object.hasOwn(CANONICAL_AGENT_BY_ID,assignment.owner_role_id) && safeText(assignment.task_ar,240)
-        : Object.keys(assignment).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(assignment.job));
-      if (!receipt || !valid) return fail(result?.ok ? 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED' : result?.status || 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED');
-      const job=live ? {...assignment,task_id:`OMG-TSK-${workdayId}`}
-        : {kind:assignment.job,owner_role_id:'AGT-04',reason_ar:assignment.reason_ar};
-      const plan=JSON.stringify({...record,public_source:source.counts,council:{employee_id:'AGT-01',receipt},job});
+      const entries=live && Array.isArray(assignment?.assignments) ? assignment.assignments : [assignment];
+      const valid=entries.length && entries.every(item=>item && safeText(item.reason_ar,220) && (live
+        ? Object.keys(item).sort().join(',')==='owner_role_id,reason_ar,task_ar'
+          && typeof item.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,item.owner_role_id)
+          && safeText(item.task_ar,240)
+        : Object.keys(item).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(item.job)))
+        && new Set(entries.map(item=>item.owner_role_id)).size===entries.length
+        && new Set(entries.map(item=>item.task_ar?.trim())).size===entries.length;
+      if (!receipt || !valid) {
+        await write(active,'COUNCIL_UNVERIFIED',JSON.stringify({...record,receipt}),previous.response_json).run();
+        return fail(result?.ok ? 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED' : result?.status || 'WORKDAY_COUNCIL_ASSIGNMENT_UNVERIFIED');
+      }
+      const jobs=live ? entries.map(item=>({...item,task_id:`OMG-TSK-${workdayId}-${item.owner_role_id}`}))
+        : [{kind:assignment.job,owner_role_id:'AGT-04',reason_ar:assignment.reason_ar}];
+      const [job,...pending]=jobs;
+      const plan=JSON.stringify({...record,public_source:source.counts,council:{employee_id:'AGT-01',receipt},job,pending});
       const commitPlan=write(active,'JOB_ASSIGNED',plan,previous.response_json);
       if (live) {
         const now=new Date().toISOString();
-        const task=db.prepare(`INSERT INTO omega_tasks
+        const tasks=jobs.map(item=>db.prepare(`INSERT INTO omega_tasks
           (id,channel_id,task_type,status,depth,retry_count,max_retries,correlation_id,checkpoint_json,error_msg,created_at,updated_at)
           SELECT ?,?,'COUNCIL_ASSIGNMENT','PENDING',0,0,?,?,?,'',?,? FROM omega_idempotency_keys
           WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=? AND changes()=1`)
-          .bind(job.task_id,channel,OMEGA_CONTRACT_POLICY.max_task_retries,previous.correlation_id,JSON.stringify(job),now,now,key,plan);
-        if (!(await db.batch([commitPlan,task])).every(savedOnce)) return fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
+          .bind(item.task_id,channel,OMEGA_CONTRACT_POLICY.max_task_retries,previous.correlation_id,JSON.stringify(item),now,now,key,plan));
+        if (!(await db.batch([commitPlan,...tasks])).every(savedOnce)) return fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
       } else if (!savedOnce(await commitPlan.run())) return fail('WORKDAY_JOB_PERSISTENCE_UNVERIFIED');
-      return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,...(live?{job}: {})};
+      return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,...(live?{job,task_count:jobs.length}: {})};
     }
     if (!record.council?.receipt || !record.public_source || (live
-      ? record.job?.task_id!==`OMG-TSK-${workdayId}`
+      ? record.job?.task_id!==`OMG-TSK-${workdayId}-${record.job?.owner_role_id}`
       : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind))) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
     const claim = live ? await db.prepare(`UPDATE omega_tasks SET status='RUNNING',updated_at=?
       WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING'`)
@@ -127,8 +135,11 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const result=await executePublicWorkdayStage(db,env,{
       ...stageArgs,...record.public_source,stage,workKind:record.job.kind,assignment:live?record.job:null,
     });
+    const [nextJob,...pending]=record.pending || [];
+    const history=record.history || [];
+    const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
     const receipt=proof(result,env);
-    if (!receipt || !safeText(result.text,900) || receipt.response_id===record.council.receipt.response_id) {
+    if (history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,900) || receipt.response_id===record.council.receipt.response_id) {
       const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
       const attempted = result?.llm_calls;
       const deepseekCode = result?.deepseek_failure?.error_code || null;
@@ -136,33 +147,37 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const knownReject = /^SANDBASE_HTTP_(?:400|401|402|403|404|422|429)$/.test(deepseekCode || '');
       const knownResponse = Boolean(result?.ok || result?.deepseek_failure?.rejected_provider_receipt?.response_id);
       const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
-      const outcome = JSON.stringify({ ...record, worker_failure: {
+      const worker_failure = {
         status, trace_id: result?.trace_id || null,
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
         outcome_unverified: state === 'WORKER_OUTCOME_UNVERIFIED',
-      }});
-      const terminal = write(active,state,outcome,previous.response_json);
+      };
+      const outcome=JSON.stringify(nextJob ? advance({worker_failure}) : {...record,worker_failure});
+      const nextState=nextJob?'JOB_ASSIGNED':state;
+      const terminal = write(active,nextState,outcome,previous.response_json);
       if (live) {
         const task = db.prepare(`UPDATE omega_tasks SET status=?,error_msg=?,updated_at=?
           WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
           .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',status,new Date().toISOString(),
-            record.job.task_id,channel,previous.correlation_id,key,state,outcome);
+            record.job.task_id,channel,previous.correlation_id,key,nextState,outcome);
         if (!(await db.batch([terminal,task])).every(savedOnce)) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
       } else if (!savedOnce(await terminal.run())) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
+      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
     const artifact={type:live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',employee_id:record.job.owner_role_id,text_ar:result.text.trim(),receipt};
-    const completion=JSON.stringify({...record,artifact,approved_for_release:false});
-    const settle=write(active,'COMPLETED',completion,previous.response_json);
+    const completion=JSON.stringify(nextJob ? advance({artifact}) : {...record,artifact,approved_for_release:false});
+    const finalState=nextJob?'JOB_ASSIGNED':history.some(item=>item.worker_failure)?'PARTIAL':'COMPLETED';
+    const settle=write(active,finalState,completion,previous.response_json);
     if (live) {
       const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',checkpoint_json=?,updated_at=?
         WHERE id=? AND correlation_id=? AND status='RUNNING' AND changes()=1 AND EXISTS
-          (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='COMPLETED' AND response_json=?)`)
-        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,completion);
+          (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
+        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,finalState,completion);
       if (!(await db.batch([settle,task])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
     } else if (!savedOnce(await settle.run())) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
-    return {ok:true,status:live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
+    return {ok:true,status:nextJob?'JOB_ASSIGNED':live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
       workday_id:workdayId,artifact,council:record.council,...(live?{job:record.job}:{})};
   } catch { return fail('WORKDAY_OUTCOME_UNVERIFIED'); }
 }

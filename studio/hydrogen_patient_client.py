@@ -199,8 +199,11 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         print("[WORKDAY] Exact deployed workday context not verified.")
         return 1
     opener = urllib.request.build_opener(_NoTelegramRedirect())
-    for stage, expected in (("council", {"JOB_ASSIGNED"}),
-                            ("worker", {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"})):
+    stage = "council"
+    remaining = 0
+    reports = []
+    failed = False
+    while True:
         request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
         }, data=json.dumps({"action": "run_public_workday_cloud_stage", "workday_id": workday_id,
@@ -213,22 +216,36 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         except Exception:
             print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
             return 1
-        if not outcome.get("ok") or outcome.get("status") not in expected or outcome.get("workday_id") != workday_id:
-            print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
+        if not outcome.get("ok") or outcome.get("workday_id") != workday_id:
             return 1
-    artifact = outcome.get("artifact") or {}
-    job = outcome.get("job") or {}
-    receipt = artifact.get("receipt") or {}
-    recorded = _send_telegram(
-        f"دورة {workday_id} على إصدار {sha[:8]}\n"
-        f"كريم أسند المهمة إلى {artifact.get('employee_id', '')}\n"
-        + (str(job.get("task_ar", ""))[:240] + "\n" if job else "")
-        + str(artifact.get("text_ar", ""))[:900]
-        + f"\nإيصال التنفيذ {receipt.get('response_id', '')}، التكلفة $0",
-        verify_private=True,
-    )
-    print(f"[WORKDAY] Artifact persisted; private report delivery verified: {recorded}")
-    return 0 if recorded else 2
+        status = outcome.get("status")
+        if stage == "council":
+            remaining = outcome.get("task_count", 1)
+            if status != "JOB_ASSIGNED" or type(remaining) is not int or remaining < 1:
+                return 1
+            stage = "worker"
+            continue
+        remaining -= 1
+        if remaining and status != "JOB_ASSIGNED":
+            return 1
+        if not remaining and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:
+            return 1
+        if outcome.get("failed_task"):
+            failed = True
+            reports.append(f"تعذر تنفيذ {outcome['failed_task']}")
+        else:
+            artifact = outcome.get("artifact") or {}
+            receipt = artifact.get("receipt") or {}
+            if not receipt.get("response_id") or not artifact.get("text_ar"):
+                return 1
+            reports.append(f"{artifact['employee_id']} · {receipt['response_id']}\n"
+                           + str(artifact["text_ar"])[:900])
+        if not remaining:
+            break
+    message = f"نتائج دورة كريم {workday_id} على الإصدار {sha[:8]}\n" + "\n".join(reports)
+    recorded = _send_telegram(message[:3900], verify_private=True)
+    print(f"[WORKDAY] Persisted outcomes: {len(reports)}. Private delivery verified: {recorded}")
+    return 2 if not recorded else int(failed)
 
 
 def _run_hosted_trend(base: str, bridge: str, update_id: str, sha: str) -> int:

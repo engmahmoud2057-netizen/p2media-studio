@@ -119,6 +119,7 @@ test('production cannot relabel prior accepted Canary evidence or its window und
     assert.equal(read.operating_mode, 'LIVE_ADAPTIVE');
     assert.equal(read.activation_basis, 'FOUNDER_RISK_ACCEPTED');
     assert.equal(read.canary_required_for_activation, false);
+    assert.equal(evaluateChannelControlScope(read, {channelId:'tamanina_space'}).drives_live, true);
     assert.equal(read.observation_gate_passed, false);
     assert.equal(evaluateChannelControlScope(read, { channelId:'zozo_crew' }).drives_live, false);
     assert.deepEqual(sql.prepare('SELECT * FROM omega_activation_state').get(), beforeFounder);

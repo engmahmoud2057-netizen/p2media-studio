@@ -943,7 +943,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     } else {
       const ep = await generateEpisodeWithAgents(env, { channelId, slot: 'primary' });
       executedAction = `episode_queued_for_studio:${ep.id}`;
-      actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${ep.comedy_report?.comedy_score ?? 85}/100 + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
+      actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${Number.isFinite(ep.comedy_report?.comedy_score) ? ep.comedy_report.comedy_score + '/100' : 'غير مقاس'} + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
     }
   }
 

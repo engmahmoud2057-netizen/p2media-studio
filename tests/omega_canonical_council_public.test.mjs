@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -121,7 +121,12 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
         if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
-        return Response.json({id:council?'live-council-01':'live-worker-01',model,
+        if (multiple && council) return Response.json({id:'live-council-01',model,
+          choices:[{message:{content:JSON.stringify({assignments:[
+            {owner_role_id:'AGT-13',task_ar:'اقترحي مقياسا.',reason_ar:'فهم الجمهور.'},
+            {owner_role_id:'AGT-05',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'},
+          ]})}}],usage:{prompt_tokens:120,completion_tokens:50,total_tokens:170,cost:0}});
+        return Response.json({id:council?'live-council-01':joined.includes('راجعي التصميم')?'live-worker-02':'live-worker-01',model,
           choices:[{message:{content:council?JSON.stringify({
             owner_role_id:'AGT-13',task_ar:'اقترحي مقياسًا لتمييز تأثير عنوان الفيديو.',reason_ar:'المهمة تخص فهم الجمهور.',
           }):'قارني معدل النقر قبل تعديل العنوان وبعده في فترتين متساويتين.'}}],
@@ -567,14 +572,14 @@ test('new private founder workday runs unique Council and autonomous AGT-04 draf
   assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/fixture|7788|cccccccc|WD-|tamanina_space/);
 });
 
-test('live release Council selects a different specialist and settles one real task record', async t => {
+test('live release Council settles distinct specialist assignments once under concurrency', async t => {
   const f=await fixture();
   const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
   const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
   await ensureLiveActivationTables(f.env.DB);
   f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
   f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
-  const fetches=intercept(t), sha='d'.repeat(40);
+  const fetches=intercept(t,{multiple:true}), sha='d'.repeat(40);
   const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
   const grant=await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha});
   assert.equal(grant.effective_mode,'LIVE_ADAPTIVE',JSON.stringify(grant));
@@ -588,11 +593,16 @@ test('live release Council selects a different specialist and settles one real t
   assert.equal(JSON.parse(task().checkpoint_json).owner_role_id,'AGT-13');
   const runs=await Promise.all([hosted('worker'),hosted('worker')]);
   const completed=runs.find(run=>run.ok);
-  assert.equal(completed?.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(runs));
+  assert.equal(completed?.status,'JOB_ASSIGNED',JSON.stringify(runs));
+  assert.equal(council.task_count,2);
+  const second=await hosted('worker');
+  assert.equal(second.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(second));
+  assert.equal(second.artifact.employee_id,'AGT-05');
+  assert.equal((await hosted('worker')).ok,false);
   assert.equal(completed.artifact.employee_id,'AGT-13');
   assert.equal(task().status,'COMPLETED');
   assert.equal(JSON.parse(task().checkpoint_json).artifact.receipt.response_id,'live-worker-01');
-  assert.equal(fetches.providerInputs.length,2);
+  assert.equal(fetches.providerInputs.length,3);
   assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/fixture|dddddddd|WD-|tamanina_space/);
 });
 

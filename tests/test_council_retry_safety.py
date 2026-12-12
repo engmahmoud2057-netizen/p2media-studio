@@ -16,6 +16,7 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                   "artifact": {"employee_id": "AGT-13", "text_ar": "draft", "receipt": {"response_id": "receipt"}}}
         for outcomes, delivery, expected, requests, sent in (
             ([council, worker], True, 0, 2, 1),
+            ([dict(council, task_count=2), dict(council, failed_task="one"), worker], True, 1, 3, 1),
             ([council, worker], False, 2, 2, 1),
             ([{"status": "unknown"}], False, 1, 1, 0),
         ):

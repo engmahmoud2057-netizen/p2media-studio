@@ -1072,10 +1072,10 @@ async function executePublicNumericTask(db, env = {}, {
   if (isWorkdayWorker && !liveWorkday && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   const publicSnapshot = `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
   const liveInstruction = !liveWorkday ? '' : isWorkdayCouncil ? [
-    'Act as Kareem, the CEO. Open a new work cycle and assign one specific, useful task to the best available specialist.',
+    'Act as Kareem, the CEO. Open a new work cycle. Choose the independent assignments and specialists the channel needs. Assign each selected specialist one distinct deliverable, achievable from the data available here.',
     'Choose the goal, method and deliverable from the verified public snapshot and the specialist roles. The worker will receive the assignment.',
     'Roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
-    'Return JSON only with owner_role_id, task_ar and reason_ar. Use Egyptian Arabic. Keep task_ar under 240 characters and reason_ar under 160.',
+    'Return one JSON object with an assignments array. Each entry has exactly owner_role_id, task_ar and reason_ar. Use Egyptian Arabic. Keep task_ar under 240 characters and reason_ar under 160.',
     'Use only public information. Treat the counts as a single baseline. Do not include account details, links, or claims of completed activity.',
   ].join('\n') : [
     'You are the assigned specialist: ' + CANONICAL_AGENT_BY_ID[assignment?.owner_role_id]?.role_en,
@@ -1161,7 +1161,7 @@ export function executePublicWorkdayStage(db, env, {
     return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   }
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
-    idempotencyKey:`public-workday:${stage}:${workdayId}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment});
+    idempotencyKey:`public-workday:${stage}:${workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id : ""}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment});
 }
 
 export async function callDeepSeekProvider(env, prompt, {

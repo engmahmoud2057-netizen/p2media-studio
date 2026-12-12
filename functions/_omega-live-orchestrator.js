@@ -387,14 +387,12 @@ export function evaluateChannelControlScope(activationState, { channelId, episod
     }
     return { mode: OMEGA_OPERATING_MODES.LIVE_CANARY, drives_live: false, observes_shadow: true, reason: 'outside_canary_scope_shadow_only' };
   }
-  // The founder can start the dedicated live workday without Canary. That
-  // grant is not permission for legacy prompt enrichment/private memory or
-  // generic lifecycle control; those consumers still require their old proof.
-  if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE
-      && activationState.activation_basis === 'FOUNDER_RISK_ACCEPTED'
-      && !(activationState.canary_validated === true && activationState.observation_gate_passed === true)) {
+  // Only the resolver can bind a founder grant to the current release and kill epoch.
+  if (activationState.activation_basis === 'FOUNDER_RISK_ACCEPTED'
+      && (!activationState.activation_reference || !/^[a-f0-9]{40}$/.test(activationState.activation_commit_sha || '')
+          || !activationState.p0_blockers_cleared || !channelId)) {
     return { mode: OMEGA_OPERATING_MODES.SHADOW, drives_live: false, observes_shadow: true,
-      reason: 'founder_risk_requires_explicit_workflow_scope' };
+      reason: 'founder_release_unverified' };
   }
   if (mode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE) {
     return { mode: OMEGA_OPERATING_MODES.LIVE_ADAPTIVE, drives_live: true, observes_shadow: false, reason: 'authorized_live_adaptive' };

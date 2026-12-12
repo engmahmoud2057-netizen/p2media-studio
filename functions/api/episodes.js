@@ -247,9 +247,9 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
       allCliches = [...new Set([...allCliches, ...parsed.cliches_caught])];
     }
 
-    const hookS = Math.max(0, Math.min(10, Number(parsed.hook_score_10 ?? 8.5)));
-    const paceS = Math.max(0, Math.min(10, Number(parsed.pacing_score_10 ?? 8.5)));
-    const curS = Math.max(0, Math.min(10, Number(parsed.curiosity_score_10 ?? 8.5)));
+    const hookS = Math.max(0, Math.min(10, Number(parsed.hook_score_10)));
+    const paceS = Math.max(0, Math.min(10, Number(parsed.pacing_score_10)));
+    const curS = Math.max(0, Math.min(10, Number(parsed.curiosity_score_10)));
     const avg10 = Number(((hookS + paceS + curS) / 3).toFixed(1));
     const score10 = Number(parsed.critic_score_10 ?? avg10);
 
