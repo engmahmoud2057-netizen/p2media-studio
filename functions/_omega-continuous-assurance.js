@@ -650,7 +650,48 @@ export async function runDailyAutomatedAudit(db, env, {
   const liveOperatedCount = verifiedTraces.length;
   const changedByIntelCount = verifiedTraces.filter((t) => Number(t.intelligence_changed_decision || 0) === 1).length;
   const participatedMods = Array.from(new Set(verifiedTraces.flatMap((t) => { try { return JSON.parse(t.activated_intelligence_modules_json || '[]'); } catch { return []; } })));
-  const retrievedKnowledgeCount = verifiedTraces.reduce((acc, t) => { try { return acc + (JSON.parse(t.retrieved_knowledge_ids_json || '[]').length); } catch { return acc; } }, 0);
+  // Inspect actual references, without treating retrieval as a learning gain.
+  const references=verifiedTraces.flatMap(t=>{
+    try {
+      const ids=JSON.parse(t.retrieved_knowledge_ids_json || '[]');
+      return Array.isArray(ids) ? ids : [null];
+    } catch { return [null]; }
+  });
+  if (references.length) {
+    const rows=await db.prepare(`SELECT DISTINCT k.id FROM omega_knowledge k JOIN json_each(?) r ON k.id=r.value
+      WHERE k.channel_id=? AND k.quarantined=0 AND k.source_deleted_at IS NULL
+        AND (k.expires_at IS NULL OR datetime(k.expires_at)>datetime('now'))`)
+      .bind(JSON.stringify(references),channelId).all().catch(()=>null);
+    const available=new Set(rows?.results?.map(r=>r.id));
+    checkResults.memory_integrity=!rows ? 'INSUFFICIENT_EVIDENCE' : references.every(id=>available.has(id))?'PASS':'FAIL';
+  }
+  const meeting=await db.prepare(`SELECT m.id,m.decision_json,e.provenance_class,e.actual_model_and_provider_json,e.resource_consumption_json
+    FROM creator_meetings m LEFT JOIN omega_execution_traces e ON e.channel_id=m.channel_id AND e.employee_id=m.chair_agent_id
+      AND e.execution_id=json_extract(m.decision_json,'$.provenance.trace_id')
+    WHERE m.channel_id=? AND m.id LIKE 'CMTG-PUB:%' AND m.meeting_date=? LIMIT 1`)
+    .bind(channelId,new Intl.DateTimeFormat('sv-SE',{timeZone:'Africa/Cairo'}).format(new Date())).first().catch(()=>null);
+  let decisionStatus='NOT_EXECUTED';
+  if (meeting) {
+    decisionStatus='FAIL';
+    try {
+      const d=JSON.parse(meeting.decision_json), provider=JSON.parse(meeting.actual_model_and_provider_json);
+      const plans=[d.today_primary_slot,d.today_secondary_slot];
+      if(hasVerifiedLiveTrace(meeting) && d.provenance.response_id===provider.response_id
+          && d.provenance.model===provider.model && d.provenance.provider===provider.provider
+          && plans.every(p=>p.topic_ar.trim() && p.next_action_ar.trim() && CREATOR_AGENTS_10.some(a=>a.id===p.owner_role_id))
+          && plans[0].topic_ar.trim()!==plans[1].topic_ar.trim()) decisionStatus='PASS';
+    } catch { /* Missing or malformed decision evidence remains failed. */ }
+  }
+  checkResults.council_decision_integrity=decisionStatus;
+  const previousSample=await db.prepare(`SELECT json_extract(checks_json,'$.council_task_integrity') AS sample
+    FROM omega_audit_runs WHERE channel_id=? AND json_valid(checks_json)
+    AND json_type(checks_json,'$.council_task_integrity.verified')='array'
+    ORDER BY created_at DESC LIMIT 1`).bind(channelId).first().catch(()=>null);
+  const last=JSON.parse(previousSample?.sample || 'null');
+  const previousCount=last?.verified?.length+last?.failed?.length;
+  const decline=previousCount>0 && count>0 && sample.verified.length/count<last.verified.length/previousCount;
+  checkResults.previous_sample_comparison=previousCount>0 && count>0 ? (decline?'DECLINE':'NO_DECLINE') : 'INSUFFICIENT_EVIDENCE';
+  const retrievedKnowledgeCount = references.length;
   const verifiedLearnChains = (await db.prepare(
     `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
@@ -663,6 +704,7 @@ export async function runDailyAutomatedAudit(db, env, {
     `📋 التدقيق اليومي المستقل لـ OMEGA (${channelId} • ${OMEGA_PHASE9_CONSTANTS.DAILY_REPORT_SCHEDULE_CAIRO} • ${auditRunId}):`,
     `• الحالة: ${finalStatus} | التغطية: ${scorecard.evaluation_coverage_pct}% | النتيجة: ${scorecard.score_awarded ?? 'غير مكتمل'}/${scorecard.score_possible} (نسخة: ${scorecard.benchmark_version})`,
     sample ? `• آخر 24 ساعة من مهام المجلس | أدلة متطابقة ${sample.verified.length} من ${count} | معلقة ${sample.pending.length} | غير مثبتة أو فاشلة ${sample.failed.join('، ') || 'لا يوجد'} | القياس لسلامة التنفيذ فقط.` : '• تعذر فحص مهام المجلس.',
+    `• تطابق قرار المجلس مع الإيصال ${decisionStatus} | سلامة مراجع الذاكرة ${checkResults.memory_integrity} | مقارنة نسبة التطابق بالتدقيق السابق ${checkResults.previous_sample_comparison}`,
     `• التشغيل الحي الفعلي: ${liveOperatedCount > 0 ? `${liveOperatedCount} سجل برد نموذج له إيصال؛ ليس إثبات تنفيذ مهمة` : 'لم يظهر تنفيذ موثّق في السجلات المقروءة'} | الوحدات المشاركة بحسب وسوم السجل (غير مقاسة): ${participatedMods.length ? participatedMods.join(', ') : 'لا يوجد'} | قرارات تغيّرت بالذكاء حسب السجل (غير مثبتة بمقارنة): ${changedByIntelCount}`,
     `• التعلّم الموثّق وإعادة الاستخدام: ${verifiedSuccessLearnCount} سلسلة لها إيصال مقيّم مستقل أعيد التحقق منه (من ${verifiedLearnChains.length} سلسلة) | مراجع استُرجعت: ${retrievedKnowledgeCount}`,
     `• اتجاه التطور: ${evolutionStatusLabel} — يلزم قياس مستقل عبر فترتين لإثبات التحسّن.`,

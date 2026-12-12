@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -125,6 +125,13 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
           return Response.json({id:'invalid-work',model,choices:[{message:{content:'https://example.invalid'}}],
             usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
         }
+        if (multiReview && joined.includes('Evaluate objections against evidence')) return Response.json({id:'review-many',model,
+          choices:[{message:{content:JSON.stringify({decision_ar:'اعتراض الفريق يقتضي مراجعتين.',follow_ups:[
+            {owner_role_id:'AGT-13',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'},
+            {owner_role_id:'AGT-13',task_ar:'افحصي التباين.',reason_ar:'اختلاف اللون.'}]})}}],
+          usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
+        if (joined.includes('افحصي التباين') && !joined.includes('Assignment from your CEO: راجعي التصميم')) return Response.json({id:'second-correction',model,
+          choices:[{message:{content:'التباين يحتاج قياسا.'}}],usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
         if (joined.includes('Evaluate objections against evidence')) return Response.json({id:'review-proof',model,
           choices:[{message:{content:JSON.stringify({decision_ar:'نحتاج توضيحا.',follow_up:{owner_role_id:'AGT-13',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'}})}}],
           usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
@@ -679,7 +686,7 @@ test('natural handoff, CEO review and repeated owner preserve separate tasks and
   f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
   Object.assign(f.env,{GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha});
   assert.equal((await applyFounderLiveRiskDecision(f.env.DB,f.env,{commitSha:sha})).ok,true);
-  const fetches=intercept(t);
+  const fetches=intercept(t,{multiReview:true});
   const meeting=await (await f.post({meeting_slot:'10:15_morning_briefing'})).json();
   assert.equal(meeting.workday_status,'WORKDAY_CLOUD_DISPATCH_ACCEPTED',JSON.stringify(meeting));
   const rec=f.sql.prepare("SELECT response_json FROM omega_idempotency_keys WHERE scope='founder_live_workday'").get();
@@ -688,12 +695,13 @@ test('natural handoff, CEO review and repeated owner preserve separate tasks and
   const plan=await run('council');
   assert.equal(plan.task_count,2,JSON.stringify(plan));
   const first=await run('worker'), review=await run('worker'), second=await run('worker');
-  assert.equal(review.additional_tasks,1,JSON.stringify(review));
+  assert.equal(review.additional_tasks,2,JSON.stringify(review));
+  assert.equal((await run('worker')).status,'LIVE_WORKDAY_TASK_COMPLETED');
   assert.equal(second.job.owner_role_id,first.job.owner_role_id);
   assert.notEqual(first.job.task_id,second.job.task_id);
   assert.match(JSON.stringify(fetches.providerInputs),/Earlier public work excerpts/);
   const check=()=>inspectCouncilEvidence(f.env.DB,channel);
-  assert.equal((await check()).verified.length,3,JSON.stringify(await check()));
+  assert.equal((await check()).verified.length,4,JSON.stringify(await check()));
   f.sql.prepare("UPDATE omega_tasks SET checkpoint_json=json_set(checkpoint_json,'$.artifact.receipt.total_tokens',0) WHERE id=?").run(first.job.task_id);
   assert.deepEqual((await check()).failed,[first.job.task_id]);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_episodes').get().n,0);

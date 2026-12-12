@@ -259,11 +259,21 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (live && record.job.review) {
       try { review=JSON.parse(result?.text || ''); } catch {}
     }
-    const action=review?.follow_up;
-    const validReview=!record.job.review || (safeText(review?.decision_ar,2000) && (action===null ||
-      (typeof action?.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
-       && safeText(action.task_ar,240) && safeText(action.reason_ar,220) && ['none','public_trends'].includes(action.tool ?? 'none')
-       && !history.some(e=>e.job.task_ar.normalize('NFKC').trim().replace(/\s+/g,' ')===action.task_ar.normalize('NFKC').trim().replace(/\s+/g,' ')))));
+    const actions=Array.isArray(review?.follow_ups) ? review.follow_ups
+      : review?.follow_up===null ? [] : [review?.follow_up];
+    const normalize=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ');
+    const seen=new Set(history.map(e=>normalize(e.job.task_ar)));
+    const validReview=!record.job.review || (safeText(review?.decision_ar,2000) && !nextJob
+      && !(Object.hasOwn(review,'follow_ups') && Object.hasOwn(review,'follow_up'))
+      && actions.every(action=>{
+        if (typeof action?.owner_role_id!=='string' || !Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
+          || !safeText(action.task_ar,240) || !safeText(action.reason_ar,220)
+          || !['none','public_trends'].includes(action.tool ?? 'none')) return false;
+        const key=normalize(action.task_ar);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }));
     if (!validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
       const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
       const attempted = result?.llm_calls;
@@ -293,16 +303,20 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
     const artifact={...(record.job.tool==='public_trends'?{observation:observation || null}:{}),type:live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',employee_id:record.job.owner_role_id,text_ar:result.text.trim(),receipt};
-    let correction;
-    if (live && record.job.review && action) {
-        const ordinal=record.job.ordinal+1;
-        nextJob={ordinal,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',
+    const corrections=[];
+    if (live && record.job.review && actions.length) {
+      const now=new Date().toISOString();
+      const jobs=actions.map((action,index)=>{
+        const ordinal=record.job.ordinal+index+1;
+        const job={ordinal,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',
           task_id:`OMG-TSK-${record.origin_workday_id || workdayId}-${action.owner_role_id}-${ordinal}`};
-        const now=new Date().toISOString();
-        correction=db.prepare(`INSERT INTO omega_tasks
+        corrections.push(db.prepare(`INSERT INTO omega_tasks
           (id,channel_id,task_type,status,depth,retry_count,max_retries,correlation_id,checkpoint_json,error_msg,created_at,updated_at)
           SELECT ?,?,'COUNCIL_ASSIGNMENT','PENDING',1,0,?,?,?,'',?,? WHERE changes()=1`)
-          .bind(nextJob.task_id,channel,OMEGA_CONTRACT_POLICY.max_task_retries,previous.correlation_id,JSON.stringify(nextJob),now,now);
+          .bind(job.task_id,channel,OMEGA_CONTRACT_POLICY.max_task_retries,previous.correlation_id,JSON.stringify(job),now,now));
+        return job;
+      });
+      [nextJob,...pending]=jobs;
     }
     const completion=JSON.stringify(nextJob ? advance({artifact}) : {...record,artifact,approved_for_release:false});
     const finalState=nextJob?'JOB_ASSIGNED':history.some(item=>item.worker_failure)?'PARTIAL':'COMPLETED';
@@ -312,9 +326,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         WHERE id=? AND correlation_id=? AND status='RUNNING' AND changes()=1 AND EXISTS
           (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
         .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,finalState,completion);
-      if (!(await db.batch(correction?[settle,task,correction]:[settle,task])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
+      if (!(await db.batch([settle,task,...corrections])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
     } else if (!savedOnce(await settle.run())) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
     return {ok:true,status:nextJob?'JOB_ASSIGNED':live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
-      workday_id:workdayId,artifact,...(correction?{additional_tasks:1}:{}),council:record.council,...(live?{job:record.job}:{})};
+      workday_id:workdayId,artifact,...(corrections.length?{additional_tasks:corrections.length}:{}),council:record.council,...(live?{job:record.job}:{})};
   } catch { return fail('WORKDAY_OUTCOME_UNVERIFIED'); }
 }
