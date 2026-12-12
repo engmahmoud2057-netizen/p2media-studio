@@ -5,11 +5,11 @@ import { onRequest } from '../functions/api/meeting.js';
 const db = new DatabaseSync(':memory:');
 const DB = {
   prepare(sql) {
-    const stmt = db.prepare(sql);
+    const stmt = () => db.prepare(sql);
     const bind = (...args) => ({
-      first: async () => stmt.get(...args) ?? null,
-      all: async () => ({ success: true, results: stmt.all(...args) }),
-      run: async () => ({ success: true, meta: stmt.run(...args) }),
+      first: async () => stmt().get(...args) ?? null,
+      all: async () => ({ success: true, results: stmt().all(...args) }),
+      run: async () => ({ success: true, meta: stmt().run(...args) }),
     });
     return { ...bind(), bind };
   },
