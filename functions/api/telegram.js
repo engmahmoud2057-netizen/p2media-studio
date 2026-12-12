@@ -459,9 +459,9 @@ export async function runProductionTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = TELEGRAM_MAX_OUTPUT_TOKENS;
     if (body.generation_config) body.generation_config.max_output_tokens = TELEGRAM_MAX_OUTPUT_TOKENS;
-    const signal = AbortSignal.timeout(45000);
+    const signal = AbortSignal.timeout(24000);
     try {
-      return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'error' });
+      return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {
       transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
       throw err;
@@ -1247,7 +1247,7 @@ function hasOperationalCouncilResult(meeting, channelId) {
     && Boolean(meeting.decision.today_primary_slot.topic_ar.trim());
 }
 
-export async function onRequestPost({ request, env }) {
+export async function onRequestPost({ request, env, waitUntil }) {
   const body = await request.json().catch(() => null);
   if (!body) return jsonResponse(400, { detail: 'JSON required' });
 
@@ -1426,7 +1426,7 @@ export async function onRequestPost({ request, env }) {
       }
       if (result.requires_llm_reasoning) routed = result;
     }
-    const res = await handleHumanDirectorMessage(env, {
+    const processing = handleHumanDirectorMessage(env, {
       channelId: routed?.channel_id || channelId,
       userText: routed?.user_text || text,
       telegramChatId: chatId,
@@ -1434,6 +1434,13 @@ export async function onRequestPost({ request, env }) {
       trustedOperator: Boolean(command),
       telegramExecutive: routed,
     });
+    // Once authenticated and routed, disconnect provider latency from the
+    // webhook deadline. Commands still wait for actual tool settlement.
+    if (routed && !command && typeof waitUntil === 'function') {
+      waitUntil(processing.catch(() => console.error('TELEGRAM_REASONING_FAILED')));
+      return jsonResponse(200, { accepted: true });
+    }
+    const res = await processing;
     return jsonResponse(200, { ok: true, ...res });
   }
 
