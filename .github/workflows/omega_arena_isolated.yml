@@ -18,7 +18,7 @@ jobs:
           node-version: '24'
       - name: Run existing Council entry point with isolated storage
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
         run: node benchmarks/arena_public_baseline.mjs
