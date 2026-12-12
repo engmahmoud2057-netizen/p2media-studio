@@ -366,6 +366,22 @@ def main() -> int:
             f"{base}/api/meeting", {**council_payload, "strict_hydrogen": False}, bridge, timeout=None,
         )
     meeting = m_data.get("meeting") or m_data
+    if slot == "arena_public_qa":
+        artifact = meeting.get("artifact") or {}
+        response_id = str(artifact.get("response_id") or "")
+        if not (200 <= m_status < 300 and meeting.get("status") == "ARENA_QA_RECORDED"
+                and artifact.get("employee_id") == "AGT-11"
+                and artifact.get("model") == "deepseek/deepseek-v4.1-flash:free"
+                and type(artifact.get("cost_usd")) in (int, float) and artifact["cost_usd"] == 0
+                and re.fullmatch(r"[a-fA-F0-9-]{36}", response_id) and artifact.get("text_ar")):
+            print("[ARENA QA] No new verified artifact.")
+            return 1
+        delivered = _send_telegram(
+            f"ليلى (AGT-11) · مراجعة Arena المعزولة\n{artifact['text_ar']}\nإيصال {response_id} · $0",
+            verify_private=True,
+        )
+        print(f"[ARENA QA] Recorded in Arena. Telegram verified: {delivered}")
+        return 0 if delivered else 2
     if slot == "arena_public_council" and not (200 <= m_status < 300):
         status = str(meeting.get("status") or "ARENA_OUTCOME_UNVERIFIED")
         if not re.fullmatch(r"[A-Z0-9_]{1,100}", status):
