@@ -1089,7 +1089,7 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : [
     'You are the assigned specialist: ' + CANONICAL_AGENT_BY_ID[assignment?.owner_role_id]?.role_en,
     'Assignment from your CEO: ' + assignment?.task_ar,
-    'Return usable work in Egyptian Arabic using only the verified public snapshot. Give the actual deliverable within 800 characters.',
+    'Return usable work in Egyptian Arabic using only the verified public snapshot. Give the actual deliverable concisely.',
     'If the task requires an external action or evidence you do not have, give the actionable analysis or preparation and identify the missing evidence.',
     'Never claim to have browsed, published, rendered or changed an account from this turn. Do not include URLs or private data.',
   ].join('\n');
@@ -1171,7 +1171,7 @@ export function executePublicWorkdayStage(db, env, {
     return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   }
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
-    idempotencyKey:`public-workday:${stage}:${workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id : ""}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment});
+    idempotencyKey:`public-workday:${stage}:${workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment});
 }
 
 export async function callDeepSeekProvider(env, prompt, {

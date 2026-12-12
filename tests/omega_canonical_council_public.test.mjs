@@ -121,6 +121,10 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
         if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
+        if (!council && workerFailure==='invalid' && providerInputs.length===2) {
+          return Response.json({id:'invalid-work',model,choices:[{message:{content:'https://example.invalid'}}],
+            usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
+        }
         if (multiple && council) return Response.json({id:'live-council-01',model,
           choices:[{message:{content:JSON.stringify({assignments:[
             {owner_role_id:'AGT-13',task_ar:'اقترحي مقياسا.',reason_ar:'فهم الجمهور.'},
@@ -622,6 +626,7 @@ test('live workday terminal worker failure preserves Council, distinguishes unce
   for (const [workerFailure,parentState,taskState,code] of [
     ['transport','WORKER_OUTCOME_UNVERIFIED','OUTCOME_UNVERIFIED','SANDBASE_WORKDAY_TRANSPORT_OUTCOME_UNVERIFIED'],
     ['rejected','WORKER_FAILED','FAILED','SANDBASE_HTTP_422'],
+    ['invalid','WORKER_FAILED','FAILED',null],
   ]) await t.test(workerFailure,async sub => {
     const f=await fixture(), sha='e'.repeat(40);
     await ensureLiveActivationTables(f.env.DB);
@@ -646,5 +651,17 @@ test('live workday terminal worker failure preserves Council, distinguishes unce
     assert.equal(f.sql.prepare('SELECT status FROM omega_tasks WHERE id=?').get(council.job.task_id).status,taskState);
     assert.equal((await hosted('worker')).status,'WORKDAY_STAGE_NOT_ELIGIBLE');
     assert.equal(fetches.providerInputs.length,2);
+    const commitSha='f'.repeat(40);
+    const next={...env,CF_PAGES_COMMIT_SHA:commitSha};
+    assert.equal((await applyFounderLiveRiskDecision(next.DB,next,{commitSha})).ok,true);
+    const resume=await queueVerifiedFounderPublicWorkday(next,{updateId:996,commitSha});
+    assert.equal(resume.ok,workerFailure==='invalid',JSON.stringify(resume));
+    if (resume.ok) {
+      const stageRequest=stage=>executePublicWorkdayCloudStage(next,{workdayId:resume.workday_id,commitSha,stage});
+      assert.equal((await stageRequest('council')).task_count,1);
+      assert.equal((await stageRequest('worker')).status,'LIVE_WORKDAY_TASK_COMPLETED');
+      assert.equal(fetches.providerInputs.length,3);
+      assert.equal(f.sql.prepare('SELECT retry_count FROM omega_tasks WHERE id=?').get(council.job.task_id).retry_count,1);
+    }
   });
 });

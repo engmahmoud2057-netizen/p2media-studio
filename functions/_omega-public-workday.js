@@ -33,6 +33,48 @@ const safeText = (text,max) => typeof text === 'string' && text.trim().length > 
 const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
 const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
 
+// A failed content check after a settled inference may be retried on a
+// corrected release. Unknown provider outcomes remain fenced.
+async function restoreRejectedDeliverables(db,key,commitSha,now) {
+  const prior=await db.prepare(`SELECT response_json,correlation_id FROM omega_idempotency_keys
+    WHERE idempotency_key=? AND scope='founder_live_workday' AND status IN ('PARTIAL','WORKER_FAILED')
+    AND json_extract(response_json,'$.commit_sha')<>?`).bind(key,commitSha).first();
+  if (!prior) return;
+  const record=JSON.parse(prior.response_json);
+  const entries=[...(record.history || []),{job:record.job,artifact:record.artifact,worker_failure:record.worker_failure}];
+  const retry=[],history=[],updates=[];
+  for (const entry of entries) {
+    const failure=entry.worker_failure;
+    if (failure?.status!=='WORKDAY_ARTIFACT_UNVERIFIED' || failure.outcome_unverified!==false) {
+      history.push(entry);
+      continue;
+    }
+    const task=await db.prepare(`SELECT t.retry_count FROM omega_tasks t JOIN omega_execution_traces e
+      ON e.channel_id=t.channel_id AND e.employee_id=? AND e.execution_id=?
+      WHERE t.id=? AND t.correlation_id=? AND t.status='FAILED' AND t.error_msg='WORKDAY_ARTIFACT_UNVERIFIED'
+      AND t.retry_count<t.max_retries AND json_extract(e.actual_model_and_provider_json,'$.provider_returned')=1
+      AND json_extract(e.actual_model_and_provider_json,'$.capability')='live_workday_task'
+      AND json_extract(e.resource_consumption_json,'$.cost_usd')=0`)
+      .bind(entry.job.owner_role_id,failure.trace_id,entry.job.task_id,prior.correlation_id).first();
+    if (!task) { history.push(entry); continue; }
+    retry.push({...entry.job,retry:task.retry_count+1});
+    updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg='',updated_at=?
+      WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(now,entry.job.task_id,task.retry_count));
+  }
+  if (!retry.length) return;
+  const restored={...record,history,job:retry[0],pending:retry.slice(1),
+    prior_failures:[...(record.prior_failures||[]),...entries.filter(e=>!history.includes(e))]};
+  delete restored.artifact;
+  delete restored.worker_failure;
+  const first=db.prepare(`UPDATE omega_idempotency_keys SET status='JOB_ASSIGNED',response_json=?,updated_at=?
+    WHERE idempotency_key=? AND status IN ('PARTIAL','WORKER_FAILED') AND response_json=?
+    AND EXISTS (SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
+      JOIN creator_channels c ON c.id='tamanina_space' WHERE o.id='global' AND o.kill_switch_active=0
+      AND o.kill_epoch=? AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1 AND ${liveGrant})`)
+    .bind(JSON.stringify(restored),now,key,prior.response_json,record.kill_epoch,commitSha,commitSha);
+  await db.batch([first,...updates]);
+}
+
 export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha}) {
   const db=env.DB, date=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
   if (env.P2MEDIA_RUNTIME_ENV!=='production' || !/^[a-f0-9]{40}$/.test(commitSha || '')
@@ -55,6 +97,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha}
     let resumed=false;
     if (!savedOnce(row)) {
       if (!live) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      await restoreRejectedDeliverables(db,stageKey(date,true),commitSha,now);
       // A replacement release can continue only an unstarted task. Fence the
       // old host atomically and retain the original Council and task IDs.
       const recovery=await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
@@ -165,7 +208,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const history=record.history || [];
     const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
     const receipt=proof(result,env);
-    if (history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,900) || receipt.response_id===record.council.receipt.response_id) {
+    if (history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
       const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
       const attempted = result?.llm_calls;
       const deepseekCode = result?.deepseek_failure?.error_code || null;
@@ -175,6 +218,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
       const worker_failure = {
         status, trace_id: result?.trace_id || null,
+        receipt_verified:Boolean(receipt),text_length:typeof result?.text==='string'?result.text.length:null,
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
         outcome_unverified: state === 'WORKER_OUTCOME_UNVERIFIED',
       };
