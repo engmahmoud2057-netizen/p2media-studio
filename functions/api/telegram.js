@@ -8,6 +8,7 @@ import { containsCredentialPattern } from '../_omega-collective-brain.js';
 import {
   assertCanonicalEmployeeIdentity,
   callGeminiCreator,
+  constantTimeEq,
   cairoNow,
   extractJsonSafe,
   detectCrossChannelContamination,
@@ -413,7 +414,7 @@ export function isDirectChannelStatusQuestion(text, { channelLabels = [] } = {})
 
 // Studio and signed private admission are separate. Public SandBase cannot receive private chat.
 export async function runProductionTelegramGemini(env, prompt, {
-  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification,
+  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false,
 } = {}) {
   const deny = reason => ({ calls: 0, reason, executionKind: 'BLOCKED' });
   const parse = value => {
@@ -459,7 +460,7 @@ export async function runProductionTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = TELEGRAM_MAX_OUTPUT_TOKENS;
     if (body.generation_config) body.generation_config.max_output_tokens = TELEGRAM_MAX_OUTPUT_TOKENS;
-    const signal = AbortSignal.timeout(thinking === 'high' ? 25000 : 23000);
+    const signal = AbortSignal.timeout(hosted ? 90000 : thinking === 'high' ? 22000 : 17000);
     try {
       return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {
@@ -507,7 +508,7 @@ export async function runProductionTelegramGemini(env, prompt, {
   } };
 }
 
-export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, endpointsFixture = null } = {}) {
+export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, hosted = false, endpointsFixture = null } = {}) {
   const previewGate = inspectPreviewIsolation(env);
   if (previewGate.unsafe_shared_preview) {
     return { calls: 0, reason: 'UNSAFE_SHARED_PREVIEW_BLOCKED', executionKind: 'BLOCKED' };
@@ -532,7 +533,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     productionPrimary = await runProductionTelegramGemini(env, prompt, {
       channelId, correlationId: corr, employeeId, fetchImpl,
       model: qualifiedModels.length === 1 ? geminiModel : null,
-      thinking: thinkingLevel, qualification,
+      thinking: thinkingLevel, qualification, hosted,
     });
     if (productionPrimary.calls !== 0 || productionPrimary.text || dualActive
         || !['TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED','TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH'].includes(productionPrimary.reason)) {
@@ -825,7 +826,74 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   };
 }
 
-export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null, lockedEmployeeId = null, trustedOperator = false, telegramExecutive = null, onReasoningReady = null } = {}) {
+// A private discussion can resume once. The runner carries only a reference.
+// Keep the prompt, original employee, context and delivery fence inside D1.
+async function deferPrivateReply(env, ctx, reason) {
+  const { DB: db, CF_PAGES_COMMIT_SHA: sha, GITHUB_DISPATCH_TOKEN: token } = env;
+  if (!token || !/^[a-f0-9]{40}$/.test(sha || '') || (env.GITHUB_WORKFLOW_REF || 'main') !== 'main') return false;
+  const clean = sanitizeScopedReasoningContext(ctx.prompt, { channelId: ctx.channelId });
+  if (clean.truncated) return false;
+  const id = uid('OMG-CHK'), now = Date.now();
+  const payload = JSON.stringify({ ...ctx, prompt: clean.text, sha, expires: now + 1200000 });
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload)))]
+    .map(x => x.toString(16).padStart(2,'0')).join('');
+  const written = await db.prepare(`INSERT OR IGNORE INTO omega_reasoning_checkpoints
+    (id,idempotency_key,channel_id,employee_id,capability,status,prompt_hash,payload_json,correlation_id,attempts,last_error,created_at,updated_at)
+    SELECT ?,?,channel_id,employee_id,'private_telegram','TG_WAITING',?,?,correlation_id,1,?,datetime('now'),datetime('now')
+    FROM omega_telegram_conversations WHERE correlation_id=? AND chat_id=? AND employee_id=? AND channel_id=?
+      AND sender_role='founder' AND intent_type='incoming' LIMIT 1`)
+    .bind(id,'private:'+ctx.corr,hash,payload,reason,ctx.corr,configuredPrivateFounderChat(env),ctx.employee,ctx.channelId).run();
+  if (written?.meta?.changes !== 1) return false;
+  const sent = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
+    method:'POST',redirect:'manual',signal:AbortSignal.timeout(4500),
+    headers:{authorization:'Bearer '+token,'user-agent':'P2Media-Telegram','content-type':'application/json'},
+    body:JSON.stringify({ref:'main',inputs:{channel_id:ctx.channelId,slot:'private-reason:'+id}}),
+  }).catch(()=>null);
+  if (sent && [200,204].includes(sent.status)) return true;
+  // Fence unknown dispatch before emitting any error message.
+  const fenced = await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_DISPATCH_UNVERIFIED' WHERE id=? AND status='TG_WAITING'").bind(id).run();
+  return fenced?.meta?.changes !== 1;
+}
+
+async function resumePrivateReply(request, env, body) {
+  const { DB: db, STUDIO_BRIDGE_KEY: bridge } = env;
+  const chat = configuredPrivateFounderChat(env);
+  const deny = () => jsonResponse(409,{ok:false,status:'PRIVATE_CHECKPOINT_UNAVAILABLE'});
+  if (!chat || !bridge || env.P2MEDIA_RUNTIME_ENV !== 'production'
+      || !await constantTimeEq(request.headers.get('authorization'),'Bearer '+bridge)
+      || !/^OMG-CHK-[A-F0-9]{8}$/.test(body.checkpoint_id || '') || !body.commit_sha
+      || body.commit_sha !== env.CF_PAGES_COMMIT_SHA) return deny();
+  const row = await db.prepare(`SELECT p.* FROM omega_reasoning_checkpoints p
+    JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
+      AND c.channel_id=p.channel_id AND c.employee_id=p.employee_id AND c.sender_role='founder'
+    WHERE p.id=? AND p.capability='private_telegram' AND p.channel_id='tamanina_space'
+      AND p.status='TG_WAITING' AND p.attempts=1`).bind(chat,body.checkpoint_id).first();
+  if (!row) return deny();
+  const ctx = JSON.parse(row.payload_json);
+  if (ctx.sha!==body.commit_sha || ctx.corr!==row.correlation_id || ctx.channelId!==row.channel_id
+      || ctx.employee!==row.employee_id || !CREATOR_EMPLOYEE_IDS.includes(ctx.employee)) return deny();
+  const health = await db.prepare("SELECT cooldown_until FROM omega_provider_health WHERE provider='gemini_public_audience' AND status='COOLDOWN'").first();
+  const until = Date.parse(health?.cooldown_until || '');
+  if (!(ctx.expires>Date.now()) || until>=ctx.expires) {
+    await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_EXPIRED' WHERE id=? AND status='TG_WAITING'").bind(row.id).run();
+    return deny();
+  }
+  if (until>Date.now()) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
+  const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=2,updated_at=datetime('now')
+    WHERE id=? AND status='TG_WAITING' AND attempts=1 AND payload_json=?
+    AND EXISTS(SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
+    AND EXISTS(SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0 AND omega_enabled=1)`)
+    .bind(row.id,row.payload_json,row.channel_id).run();
+  if (claimed?.meta?.changes!==1) return deny();
+  const result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
+    telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},resume:ctx});
+  const status=result.telegram_delivery?.ok?'SENT_VERIFIED':'TG_DELIVERY_UNVERIFIED';
+  const saved=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status=?,resumed_trace_id=?,updated_at=datetime('now'),
+      last_error=? WHERE id=? AND status='TG_RUNNING'`).bind(status,result.trace_id,result.model_verified?null:'MODEL_UNVERIFIED',row.id).run();
+  return saved?.meta?.changes===1 ? jsonResponse(200,{status,model_verified:result.model_verified}) : deny();
+}
+
+export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null, lockedEmployeeId = null, trustedOperator = false, telegramExecutive = null, onReasoningReady = null, resume = null } = {}) {
   const db = env?.DB;
   const cairo = cairoNow();
   const privateRead = Boolean(telegramExecutive && !trustedOperator && env.P2MEDIA_RUNTIME_ENV === 'production');
@@ -835,7 +903,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   if (!ch) throw new Error('Channel not found');
   const bible = JSON.parse(ch.character_bible_json || '{}');
 
-  await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+  if (!resume) await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(uid('MSG'), channelId, 'founder', userText.slice(0, 1500), '', cairo.iso).run();
 
   // An exact command from the authenticated transport is the only conversation write authorization.
@@ -1012,7 +1080,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let retrievedKnwIds = [];
   let retrievedSkillIds = [];
   let activeMods = [];
-  if (hasScopedLiveContext && db && !actionSummary) {
+  if (hasScopedLiveContext && db && !actionSummary && !resume) {
     const [semKnw, oKnwFallback, oSyn, oSkl] = await Promise.all([
       retrieveInstitutionalKnowledge(db, { channelId, queryText: userText, limit: 3, includeCompanyWide: false }).catch(() => null),
       db.prepare(`SELECT id, title_ar, content_ar FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
@@ -1081,9 +1149,23 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         AND message_text=?`).bind(telegramExecutive.correlation_id,String(telegramChatId),channelId,specialist.id,userText).first();
       if (saved?.id) onReasoningReady();
     } else onReasoningReady?.();
+    if (resume) {
+      retrievedKnwIds = resume.knowledge;
+      retrievedSkillIds = resume.skills;
+      activeMods = resume.modules;
+    }
+    const corr = telegramExecutive?.correlation_id;
     const inference = liveActState.kill_switch_active
       ? { calls: 0, reason: 'OMEGA_KILL_SWITCH_ACTIVE' }
-      : await runTelegramReasoning(env, prompt, { channelId, employeeId: specialist.id, correlationId: telegramExecutive?.correlation_id });
+      : await runTelegramReasoning(env, resume?.prompt || prompt, { channelId, employeeId: specialist.id,
+        correlationId: resume ? corr + ':resume' : corr, hosted: Boolean(resume) });
+    if (privateRead && !resume && corr && channelId==='tamanina_space' && configuredPrivateFounderChat(env)===telegramChatId
+        && ['GEMINI_TIMEOUT_UNKNOWN','GEMINI_TRANSPORT_UNKNOWN','GEMINI_HTTP_503','GEMINI_HTTP_504',
+          'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED','GEMINI_SERVICE_COOLDOWN_ACTIVE','GEMINI_COOLDOWN_ACTIVE'].includes(inference.reason)) {
+      const deferred=await deferPrivateReply(env,{prompt,channelId,corr,employee:specialist.id,knowledge:retrievedKnwIds,
+        skills:retrievedSkillIds,modules:activeMods,initialCalls:inference.calls},inference.reason);
+      if (deferred) return { accepted:true, pending:true };
+    }
     executionKind = inference.executionKind || (inference.reason ? 'BLOCKED' : 'LLM_EXECUTION');
     llmCalls = inference.calls;
     if (inference.metadata) modelMetadata = inference.metadata;
@@ -1173,7 +1255,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
 
   let tgDelivery = null;
   if (telegramChatId) {
-    tgDelivery = await sendTelegramReply(env, telegramChatId, reply);
+    tgDelivery = resume ? await sendPrivateFounderAcceptanceReport(env, reply)
+      : await sendTelegramReply(env, telegramChatId, reply);
   }
 
   return {
@@ -1186,6 +1269,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     trace_id: omegaTraceRes?.execution_id || null,
     reply_ar: reply,
     telegram_delivery: tgDelivery,
+    model_verified: Boolean(!fallbackReason && modelMetadata.provider_returned && omegaTraceRes?.execution_id),
   };
 }
 
@@ -1277,6 +1361,8 @@ function hasOperationalCouncilResult(meeting, channelId) {
 export async function onRequestPost({ request, env, waitUntil }) {
   const body = await request.json().catch(() => null);
   if (!body) return jsonResponse(400, { detail: 'JSON required' });
+
+  if (body.action==='resume_private_reasoning') return resumePrivateReply(request,env,body);
 
   // 1. Live Telegram Webhook path (secured by X-Telegram-Bot-Api-Secret-Token when set)
   if (body.message?.chat?.id && body.message?.text) {
