@@ -293,6 +293,33 @@ def main() -> int:
 
     channel_id = os.environ.get("CHANNEL_ID", "zozo_crew").strip() or "zozo_crew"
     slot = os.environ.get("SLOT", "09:00_morning_briefing").strip() or "09:00_morning_briefing"
+    if slot.startswith("private-reason:"):
+        # Only an opaque reference crosses the bridge. No prompts, replies or
+        # provider credentials enter Actions. Never replay a failed POST.
+        sha = os.environ.get("GITHUB_SHA", "")
+        if (not re.fullmatch(r"private-reason:OMG-CHK-[A-F0-9]{8}", slot)
+                or not re.fullmatch(r"[a-f0-9]{40}", sha) or not bridge
+                or base != "https://p2media-studio.pages.dev" or channel_id != "tamanina_space"):
+            return 1
+        opener = urllib.request.build_opener(_NoTelegramRedirect())
+        for _ in range(3):
+            request = urllib.request.Request(base + "/api/telegram", method="POST", headers={
+                "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
+            }, data=json.dumps({"action":"resume_private_reasoning", "checkpoint_id":slot.split(":")[1],
+                                "commit_sha":sha}).encode())
+            try:
+                with opener.open(request, timeout=135) as response:
+                    outcome = json.loads(response.read())
+            except Exception:
+                print("[TELEGRAM] Unverified outcome; no retry.")
+                return 1
+            if outcome.get("status") == "SENT_VERIFIED":
+                return 0 if outcome.get("model_verified") is True else 1
+            delay = outcome.get("retry_after")
+            if outcome.get("status") != "WAITING" or type(delay) is not int or not 1 <= delay <= 1200:
+                return 1
+            time.sleep(delay)
+        return 1
     max_wait_min = max(1, min(52, int(os.environ.get("HYDROGEN_MAX_WAIT_MINUTES", "50"))))
     retry_sec = max(30, min(180, int(os.environ.get("HYDROGEN_RETRY_INTERVAL_SEC", "75"))))
     allow_fallback = os.environ.get("HYDROGEN_ALLOW_FALLBACK", "false").strip().lower() in ("1", "true", "yes")
