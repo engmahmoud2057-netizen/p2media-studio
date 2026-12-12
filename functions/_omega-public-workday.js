@@ -94,15 +94,38 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
         AND json_extract(response_json,'$.kill_epoch')=(SELECT kill_epoch FROM omega_control_state WHERE id='global')
         AND json_extract(response_json,'$.commit_sha')<>?
         AND json_extract(response_json,'$.job.ordinal') IS NULL`).bind(stageKey(date,true),commitSha).first() : null;
-    const reviewOf=prior ? JSON.parse(prior.response_json).workday_id : null;
-    const claimKey=stageKey(date,live)+(reviewOf?':review':'');
+    let reviewOf=prior ? JSON.parse(prior.response_json).workday_id : null;
+    // Older adjudication stored one follow_up even when the decision covered
+    // multiple corrections. Reconcile it once, without replaying settled work.
+    const legacy=reviewOf && !scheduledMeeting && await db.prepare(`SELECT response_json FROM omega_idempotency_keys
+      WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COMPLETED'
+        AND channel_id='tamanina_space' AND json_extract(response_json,'$.reviewOf')=?
+        AND json_extract(response_json,'$.commit_sha')<>?
+        AND json_extract(response_json,'$.kill_epoch')=(SELECT kill_epoch FROM omega_control_state WHERE id='global')`)
+      .bind(stageKey(date,true)+':review',reviewOf,commitSha).first();
+    let reconcile=false;
+    if (legacy) {
+      const priorReview=JSON.parse(legacy.response_json);
+      const last=priorReview.history?.at(-1);
+      if (last?.job?.review && last.artifact?.employee_id==='AGT-01' && last.artifact.receipt?.response_id
+          && priorReview.artifact?.receipt?.response_id && !priorReview.pending?.length) {
+        const decision=JSON.parse(last.artifact.text_ar);
+        if (decision.follow_up && !Object.hasOwn(decision,'follow_ups')
+            && decision.follow_up.task_ar===priorReview.job.task_ar
+            && decision.follow_up.owner_role_id===priorReview.artifact.employee_id) {
+          reconcile=true;
+          reviewOf=priorReview.workday_id;
+        }
+      }
+    }
+    const claimKey=stageKey(date,live)+(reconcile?':review:reconcile':reviewOf?':review':'');
     const row=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
       (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
       SELECT ?,?,c.id,?,'QUEUED',json_set(?, '$.kill_epoch',o.kill_epoch,'$.youtube_channel_id',c.youtube_channel_id),?,?
       FROM creator_channels c JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
       WHERE c.id='tamanina_space' AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND a.auto_protection_active=0
         AND (?=0 OR ${liveGrant})`)
-      .bind(claimKey,scope,corr,JSON.stringify({workday_id:id,reviewOf,date,commit_sha:commitSha,founder:scheduledMeeting?null:'direct_private_founder',scheduledMeeting,
+      .bind(claimKey,scope,corr,JSON.stringify({workday_id:id,reviewOf,reconcile,date,commit_sha:commitSha,founder:scheduledMeeting?null:'direct_private_founder',scheduledMeeting,
         scope:live?'LIVE_ADAPTIVE':'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now,Number(live),commitSha,commitSha).run();
     let resumed=false;
     if (!savedOnce(row)) {
@@ -146,9 +169,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
   const from=stage==='council'?'QUEUED':'JOB_ASSIGNED', active=stage==='council'?'COUNCIL_CLAIMED':'WORKER_CLAIMED';
   try {
     const previous=await db.prepare(`SELECT idempotency_key,scope,response_json,correlation_id
-      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?) AND status=?
+      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?,?) AND status=?
       AND json_extract(response_json,'$.workday_id')=?`)
-      .bind(stageKey(date,true),stageKey(date),stageKey(date,true)+':review',from,workdayId).first();
+      .bind(stageKey(date,true),stageKey(date),stageKey(date,true)+':review',stageKey(date,true)+':review:reconcile',from,workdayId).first();
     const key=previous?.idempotency_key;
     const live=previous?.scope==='founder_live_workday';
     const record=JSON.parse(previous?.response_json || 'null');
@@ -187,7 +210,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         const original=await db.prepare(`SELECT response_json FROM omega_idempotency_keys
           WHERE idempotency_key=? AND status='COMPLETED' AND channel_id=?
             AND json_extract(response_json,'$.workday_id')=? AND json_extract(response_json,'$.kill_epoch')=?
-            AND json_extract(response_json,'$.youtube_channel_id')=?`).bind(stageKey(date,true),channel,record.reviewOf,record.kill_epoch,record.youtube_channel_id).first();
+            AND json_extract(response_json,'$.youtube_channel_id')=?`).bind(stageKey(date,true)+(record.reconcile?':review':''),channel,record.reviewOf,record.kill_epoch,record.youtube_channel_id).first();
         const previousDay=JSON.parse(original?.response_json || '{}');
         if (!previousDay.council?.receipt || !previousDay.artifact?.receipt) return fail('REVIEW_SOURCE_UNVERIFIED');
         record.history=[...(previousDay.history || []),{job:previousDay.job,artifact:previousDay.artifact}];
@@ -214,7 +237,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       if (live && (record.reviewOf || record.scheduledMeeting)) {
         const ordinal=jobs.length+1;
         jobs.push({owner_role_id:'AGT-01',ordinal,review:true,task_id:`OMG-TSK-${workdayId}-AGT-01-${ordinal}`,
-          task_ar:'راجع نتائج الفريق واعتراضاته واحسم التعارضات وقرر ما يستدعي إعادة التكليف.',
+          task_ar:record.reconcile
+            ? 'قارن قرار المراجعة السابق بمخرجات التصحيح المستلمة. كلف فقط بما بقي دون تنفيذ من قرارك. لا تكرر أي عمل مكتمل. إن لم يتبق عمل فاشرح ذلك.'
+            :'راجع نتائج الفريق واعتراضاته واحسم التعارضات وقرر ما يستدعي إعادة التكليف.',
           reason_ar:'مسؤولية رئيس المجلس عن مراجعة القرار قبل التنفيذ.'});
       }
       const [job,...pending]=jobs;
