@@ -480,7 +480,14 @@ export async function runProductionTelegramGemini(env, prompt, {
     "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
   ).bind(reserved.reservation_id, calls).first().catch(() => null);
   if (!readback?.id) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
-  if (studio && failure?.status===429) await markProviderCooldown(env.DB,'gemini_public_audience',{errorCode:'GEMINI_HTTP_429'});
+  if (studio && [429, 503].includes(failure?.status)) {
+    const unavailable = failure.status === 503;
+    await markProviderCooldown(env.DB, 'gemini_public_audience', {
+      errorCode: `GEMINI_HTTP_${failure.status}`,
+      reason: unavailable ? 'Provider returned service unavailable' : 'Provider returned rate limited',
+      cooldownSeconds: unavailable ? 60 : 600,
+    });
+  }
   const receipt = answer?.provider_response;
   if (!answer?.text || receipt?.model !== model || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '')
       || receipt.response_id === key || containsCredentialPattern(receipt.response_id)) {

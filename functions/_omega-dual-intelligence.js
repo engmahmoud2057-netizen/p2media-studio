@@ -200,7 +200,7 @@ export async function reserveStudioGemini(env,{model,channelId,key,correlationId
       ||!model||model!==env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL||!key||!correlationId) return deny('STUDIO_FREE_ROUTE_UNAVAILABLE');
   const db=env.DB;
   const health=await getProviderHealth(db,'gemini_public_audience');
-  if(health.cooldown_active) return deny('GEMINI_COOLDOWN_ACTIVE');
+  if(health.cooldown_active) return deny(health.last_error_code === 'GEMINI_HTTP_503' ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE');
   const id='OMG-RES-'+crypto.randomUUID(), now=cairoNow().iso;
   const row=await db.prepare(`INSERT INTO omega_resource_reservations
     (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,gpu_seconds_reserved,estimated_cost_usd,status,correlation_id,created_at,updated_at)
@@ -1960,9 +1960,10 @@ export async function executeDualReasoning(db, env = {}, {
   }
   if (geminiHealth.cooldown_active) {
     geminiSkippedCooldown = true;
+    const serviceUnavailable = geminiHealth.last_error_code === 'GEMINI_HTTP_503';
     geminiFailure = {
-      status: 429,
-      quota_exhausted: true,
+      status: serviceUnavailable ? 503 : 429,
+      quota_exhausted: !serviceUnavailable,
       error_code: geminiHealth.last_error_code || 'GEMINI_COOLDOWN_ACTIVE',
       detail: `Skipped Gemini retries until ${geminiHealth.cooldown_until}`,
     };
@@ -2016,12 +2017,12 @@ export async function executeDualReasoning(db, env = {}, {
         quota_exhausted: false,
         error_code: rawGem?.text ? 'GEMINI_RECEIPT_UNVERIFIED' : 'GEMINI_ALL_MODELS_FAILED',
       };
-      if (geminiFailure.status === 429) {
-        const cdSec = 600;
+      if (geminiFailure.status === 429 || (sharedOps && geminiFailure.status === 503)) {
+        const unavailable = geminiFailure.status === 503;
         await markProviderCooldown(db, geminiHealthKey, {
-          errorCode: geminiFailure.error_code || `GEMINI_HTTP_${geminiFailure.status}`,
-          reason: geminiFailure.detail || 'Gemini quota exhausted or temporarily saturated',
-          cooldownSeconds: cdSec,
+          errorCode: `GEMINI_HTTP_${geminiFailure.status}`,
+          reason: unavailable ? 'Provider returned service unavailable' : 'Provider returned rate limited',
+          cooldownSeconds: unavailable ? 60 : 600,
         });
       }
     }

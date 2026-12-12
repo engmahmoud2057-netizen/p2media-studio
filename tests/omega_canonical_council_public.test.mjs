@@ -159,6 +159,11 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         return Response.json({ id:'qa-proof-01',model,choices:[{message:{content:'اختبر وضوح الفكرة لدى قارئين قبل النشر.'}}],
           usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0} });
       }
+      if (joined.includes('Summarize in Arabic the public YouTube channel figures:')) {
+        providerInputs.push(payload.messages);
+        return Response.json({ id:'audience-after-outage', model, choices:[{message:{content:'البيانات لقطة واحدة.'}}],
+          usage:{prompt_tokens:20,completion_tokens:10,total_tokens:30,cost:0}});
+      }
       assert.equal(payload.reasoning_effort, 'low');
       assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
       assert.equal(Object.hasOwn(init, 'signal'), false);
@@ -244,6 +249,15 @@ for (const status of [200, 429, 503]) {
     if (status === 503) {
       assert.equal(body.status, 'GEMINI_OUTCOME_UNCERTAIN');
       assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n, 0);
+      const { executePublicAudienceSummary } = await import('../functions/_omega-dual-intelligence.js');
+      const later = await executePublicAudienceSummary(f.env.DB, f.env, {
+        channelId: channel, publicSubscribers: 1200, publicVideoCount: 75, idempotencyKey: 'new-public-task-after-503',
+      });
+      assert.equal(later.ok, true, JSON.stringify(later));
+      assert.equal(later.provider, 'sandbase_deepseek_free');
+      assert.equal(later.gemini_skipped_cooldown, true);
+      assert.equal(fetches.geminiInputs.length, 1);
+      assert.equal(fetches.providerInputs.length, 1);
       return;
     }
     assert.equal(response.status, 201, JSON.stringify(body));
