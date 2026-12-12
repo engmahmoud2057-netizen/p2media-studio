@@ -1109,3 +1109,31 @@ test('production private Telegram Gemini reserves signed scope instead of using 
     assert.equal(calls,2);
   } finally {DB.sql.close();}
 });
+
+test('studio free admission requires a completed matching studio proof and respects 429 across requests',async()=>{
+  const DB=createMemoryD1();
+  try {
+    await seedBaseTables(DB);
+    DB.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+    const model='gemini-3.8-flash';
+    const env={DB,P2MEDIA_RUNTIME_ENV:'production',GEMINI_API_KEY:'only-free-studio',
+      P2MEDIA_GEMINI_PROVIDER_METERED:'free-studio-only',P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL:model,
+      P2MEDIA_GEMINI_CONFIRMED_FREE_TIER:'true',P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL:model};
+    let calls=0;
+    const invoke=(id,code=200)=>runTelegramReasoning(env,'توضيح القرار السابق',{channelId:'tamanina_space',employeeId:'AGT-01',correlationId:id,
+      fetchImpl:async(url,opts)=>{
+        assert.equal(opts.headers['x-goog-api-key'],env.GEMINI_API_KEY);
+        calls++;
+        return code===429?Response.json({}, {status:429}):Response.json({modelVersion:model,responseId:'private-01',candidates:[{content:{parts:[{text:'answer'}]}}]});
+      }});
+    assert.equal((await invoke('missing')).calls,0);
+    DB.sql.exec(`INSERT INTO omega_idempotency_keys(idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+      VALUES('studio-test','studio_atomic_claim','tamanina_space','test','COMPLETED','{"final_qa_model":"gemini-3.8-flash"}',datetime('now'),datetime('now'))`);
+    const res=await invoke('studio-success');
+    assert.equal(res.text,'answer',JSON.stringify(res));
+    assert.equal((await invoke('studio-success')).calls,0);
+    assert.equal((await invoke('limited',429)).calls,1);
+    assert.equal((await invoke('later')).calls,0);
+    assert.equal(calls,2);
+  } finally { DB.sql.close(); }
+});
