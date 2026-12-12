@@ -974,16 +974,17 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             signal: AbortSignal.timeout(fastInteractive ? 5000 : (model === 'gemini-4-hydrogen' ? 8500 : (isLastModel ? 22000 : 12000))),
             body: JSON.stringify(intBody),
           });
-          if (resp.status === 429 || resp.status === 503) {
+          if ([429, 503, 504].includes(resp.status)) {
             const errBody = await resp.text().catch(() => '');
             lastFailure = {
               status: resp.status,
-              quota_exhausted: resp.status === 429 || /limit|quota|resource_exhausted/i.test(errBody),
+              quota_exhausted: resp.status === 429,
               error_code: `GEMINI_HTTP_${resp.status}`,
               model,
               retry_after: resp.headers.get('retry-after'),
               detail: errBody.slice(0, 240),
             };
+            if (lastFailure.retry_after) { onFailure?.(lastFailure); return null; }
             if (resp.status === 429 && /limit:\s*0|free_tier|not available|billing|quota/i.test(errBody)) {
               break;
             }
@@ -1038,7 +1039,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
-        if (([429, 503, 504].includes(resp.status))) {
+        if ([429, 503, 504].includes(resp.status)) {
           const errBody = await resp.text().catch(() => '');
           lastFailure = {
             status: resp.status,
@@ -1048,6 +1049,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             retry_after: resp.headers.get('retry-after'),
             detail: errBody.slice(0, 240),
           };
+          if (lastFailure.retry_after) { onFailure?.(lastFailure); return null; }
           if (attempt < maxAttempts - 1 && !(resp.status === 429 && /limit|quota/i.test(errBody))) {
             await new Promise((r) => setTimeout(r, 2500));
             continue;

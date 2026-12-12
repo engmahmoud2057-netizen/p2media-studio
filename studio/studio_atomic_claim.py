@@ -82,6 +82,8 @@ class StudioClaim:
         self._claim_attempted = True
         fields = {'qa_key_proof': self._qa_key_proof} if self._qa_key_proof else {}
         result = self._post('claim_studio_episode', **fields)
+        if not self._tuple['episode_id'] and result.get('status') == 'STUDIO_QUEUE_EMPTY' and result.get('episode') is None and 'studio_claim' not in result:
+            return None
         claim, episode = result.get('studio_claim'), result.get('episode')
         if not isinstance(claim, dict) or not isinstance(episode, dict):
             raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')

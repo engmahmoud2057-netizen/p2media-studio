@@ -826,7 +826,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   };
 }
 
-// A private discussion can resume once. The runner carries only a reference.
+// A private discussion can resume with a bounded attempt budget. The runner carries only a reference.
 // Keep the prompt, original employee, context and delivery fence inside D1.
 async function deferPrivateReply(env, ctx, reason) {
   const { DB: db, CF_PAGES_COMMIT_SHA: sha, GITHUB_DISPATCH_TOKEN: token } = env;
@@ -855,6 +855,12 @@ async function deferPrivateReply(env, ctx, reason) {
   return fenced?.meta?.changes !== 1;
 }
 
+const PRIVATE_RETRYABLE_REJECTION = new Set([
+  'GEMINI_HTTP_503', 'GEMINI_HTTP_504', 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED',
+  'GEMINI_SERVICE_COOLDOWN_ACTIVE', 'GEMINI_COOLDOWN_ACTIVE',
+]);
+const PRIVATE_ATTEMPT_LIMIT = 4;
+
 async function resumePrivateReply(request, env, body) {
   const { DB: db, STUDIO_BRIDGE_KEY: bridge } = env;
   const chat = configuredPrivateFounderChat(env);
@@ -867,27 +873,40 @@ async function resumePrivateReply(request, env, body) {
     JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
       AND c.channel_id=p.channel_id AND c.employee_id=p.employee_id AND c.sender_role='founder'
     WHERE p.id=? AND p.capability='private_telegram' AND p.channel_id='tamanina_space'
-      AND p.status='TG_WAITING' AND p.attempts=1`).bind(chat,body.checkpoint_id).first();
+      AND p.status='TG_WAITING' AND p.attempts<?`).bind(chat,body.checkpoint_id,PRIVATE_ATTEMPT_LIMIT).first();
   if (!row) return deny();
   const ctx = JSON.parse(row.payload_json);
   if (ctx.sha!==body.commit_sha || ctx.corr!==row.correlation_id || ctx.channelId!==row.channel_id
       || ctx.employee!==row.employee_id || !CREATOR_EMPLOYEE_IDS.includes(ctx.employee)) return deny();
   const health = await db.prepare("SELECT cooldown_until FROM omega_provider_health WHERE provider='gemini_public_audience' AND status='COOLDOWN'").first();
   const until = Date.parse(health?.cooldown_until || '');
-  if (!(ctx.expires>Date.now()) || until>=ctx.expires) {
+  if (!(ctx.expires>Date.now())) {
     await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_EXPIRED' WHERE id=? AND status='TG_WAITING'").bind(row.id).run();
     return deny();
   }
-  if (until>Date.now()) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
-  const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=2,updated_at=datetime('now')
-    WHERE id=? AND status='TG_WAITING' AND attempts=1 AND payload_json=?
+  if (until>Date.now() && until<ctx.expires) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
+  const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=attempts+1,updated_at=datetime('now')
+    WHERE id=? AND status='TG_WAITING' AND attempts=? AND payload_json=?
     AND EXISTS(SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
     AND EXISTS(SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0 AND omega_enabled=1)`)
-    .bind(row.id,row.payload_json,row.channel_id).run();
+    .bind(row.id,row.attempts,row.payload_json,row.channel_id).run();
   if (claimed?.meta?.changes!==1) return deny();
+  const attempt = row.attempts + 1;
+  const start = Date.now();
   const result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
-    telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},resume:ctx});
-  const status=result.telegram_delivery?.ok?'SENT_VERIFIED':'TG_DELIVERY_UNVERIFIED';
+    telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},resume:{...ctx, attempt,
+      canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && !(until >= ctx.expires)}});
+  if (result.retry_reason) {
+    const provider = await db.prepare("SELECT cooldown_until FROM omega_provider_health WHERE provider='gemini_public_audience' AND status='COOLDOWN'").first();
+    const next = Date.parse(provider?.cooldown_until || '');
+    const delay = Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now()+30000)-Date.now())/1000)));
+    const saved = await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING',last_error=?,updated_at=datetime('now') WHERE id=? AND status='TG_RUNNING' AND attempts=?")
+      .bind(result.retry_reason,row.id,attempt).run();
+    return saved?.meta?.changes === 1 ? jsonResponse(200,{status:'WAITING',retry_after:delay}) : deny();
+  }
+  const status = result.telegram_delivery?.ok
+    ? (result.model_verified ? 'SENT_VERIFIED' : 'TG_FAILURE_NOTICE_SENT')
+    : 'TG_DELIVERY_UNVERIFIED';
   const saved=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status=?,resumed_trace_id=?,updated_at=datetime('now'),
       last_error=? WHERE id=? AND status='TG_RUNNING'`).bind(status,result.trace_id,result.model_verified?null:'MODEL_UNVERIFIED',row.id).run();
   return saved?.meta?.changes===1 ? jsonResponse(200,{status,model_verified:result.model_verified}) : deny();
@@ -1158,13 +1177,16 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const inference = liveActState.kill_switch_active
       ? { calls: 0, reason: 'OMEGA_KILL_SWITCH_ACTIVE' }
       : await runTelegramReasoning(env, resume?.prompt || prompt, { channelId, employeeId: specialist.id,
-        correlationId: resume ? corr + ':resume' : corr, hosted: Boolean(resume) });
+        correlationId: resume ? corr + ':resume:' + resume.attempt : corr, hosted: Boolean(resume) });
     if (privateRead && !resume && corr && channelId==='tamanina_space' && configuredPrivateFounderChat(env)===telegramChatId
         && ['GEMINI_TIMEOUT_UNKNOWN','GEMINI_TRANSPORT_UNKNOWN','GEMINI_HTTP_503','GEMINI_HTTP_504',
           'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED','GEMINI_SERVICE_COOLDOWN_ACTIVE','GEMINI_COOLDOWN_ACTIVE'].includes(inference.reason)) {
       const deferred=await deferPrivateReply(env,{prompt,channelId,corr,employee:specialist.id,knowledge:retrievedKnwIds,
         skills:retrievedSkillIds,modules:activeMods,initialCalls:inference.calls},inference.reason);
       if (deferred) return { accepted:true, pending:true };
+    }
+    if (resume?.canRetry && PRIVATE_RETRYABLE_REJECTION.has(inference.reason)) {
+      return { retry_reason: inference.reason };
     }
     executionKind = inference.executionKind || (inference.reason ? 'BLOCKED' : 'LLM_EXECUTION');
     llmCalls = inference.calls;

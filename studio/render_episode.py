@@ -3229,6 +3229,9 @@ def main() -> int:
         try:
             claim = StudioClaim(os.environ, channel_id, episode_id)
             episode = claim.claim()
+            if episode is None:
+                print("[STUDIO IDLE] No released episode in the queue. No render or upload.")
+                return 0
         except StudioClaimError as exc:
             print(f"[STUDIO CLAIM UNVERIFIED] {exc}; no render/upload; no retry.")
             return 1

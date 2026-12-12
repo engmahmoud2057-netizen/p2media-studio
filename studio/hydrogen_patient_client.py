@@ -302,7 +302,8 @@ def main() -> int:
                 or base != "https://p2media-studio.pages.dev" or channel_id != "tamanina_space"):
             return 1
         opener = urllib.request.build_opener(_NoTelegramRedirect())
-        for _ in range(3):
+        deadline = time.monotonic() + 1200
+        while time.monotonic() < deadline:
             request = urllib.request.Request(base + "/api/telegram", method="POST", headers={
                 "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
             }, data=json.dumps({"action":"resume_private_reasoning", "checkpoint_id":slot.split(":")[1],
@@ -318,7 +319,7 @@ def main() -> int:
             delay = outcome.get("retry_after")
             if outcome.get("status") != "WAITING" or type(delay) is not int or not 1 <= delay <= 1200:
                 return 1
-            time.sleep(delay)
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
         return 1
     max_wait_min = max(1, min(52, int(os.environ.get("HYDROGEN_MAX_WAIT_MINUTES", "50"))))
     retry_sec = max(30, min(180, int(os.environ.get("HYDROGEN_RETRY_INTERVAL_SEC", "75"))))

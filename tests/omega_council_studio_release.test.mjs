@@ -102,6 +102,9 @@ test('a previously queued production episode still reaches Studio without a new 
   assert.equal(cancelled.status, 404);
   const noEligible = await f.request('?next_for_studio=true&channel_id=tamanina_space');
   assert.equal((await noEligible.json()).status, 'COUNCIL_STUDIO_RELEASE_UNVERIFIED');
+  const idle = await f.request('', { ...base, run_id: '2010' });
+  assert.equal(idle.status, 200);
+  assert.deepEqual(await idle.json(), { ok: true, status: 'STUDIO_QUEUE_EMPTY', episode: null });
 });
 
 test('Studio artifact receipt never claims publication or mutates another channel', async t => {

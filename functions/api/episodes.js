@@ -2123,6 +2123,9 @@ export async function onRequest({ request, env }) {
       }
       if (!row && requestedId) return jsonResponse(404, { ok: false, status: 'STUDIO_EPISODE_UNAVAILABLE', episode: null });
       if (!row) {
+        if (wantsStudioClaim && production) {
+          return jsonResponse(200, { ok: true, status: 'STUDIO_QUEUE_EMPTY', episode: null });
+        }
         if (isProduction(env)) return jsonResponse(409, councilReleaseBlocked());
         // Full Executive Autonomy: convene fresh daily council if today has none, then generate & self-heal!
         const today = cairoNow().date;
