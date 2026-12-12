@@ -200,7 +200,7 @@ export async function reserveStudioGemini(env,{model,channelId,key,correlationId
       ||!model||model!==env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL||!key||!correlationId) return deny('STUDIO_FREE_ROUTE_UNAVAILABLE');
   const db=env.DB;
   const health=await getProviderHealth(db,'gemini_public_audience');
-  if(health.cooldown_active) return deny(health.last_error_code === 'GEMINI_HTTP_503' ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE');
+  if(health.cooldown_active) return deny(['GEMINI_HTTP_503','GEMINI_HTTP_504'].includes(health.last_error_code) ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE');
   const id='OMG-RES-'+crypto.randomUUID(), now=cairoNow().iso;
   const row=await db.prepare(`INSERT INTO omega_resource_reservations
     (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,gpu_seconds_reserved,estimated_cost_usd,status,correlation_id,created_at,updated_at)
@@ -1072,7 +1072,13 @@ async function executePublicNumericTask(db, env = {}, {
     ? await authorizeOneNewCouncilAttempt(db, env, { councilDate, receiptId: recoveryReceiptId })
     : null;
   if (recovery && !recovery.ok) return recovery;
-  const auditKey = recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
+  // Separate the hosted Arena's settled route from prior preview attempts.
+  // Reuse the same daily key across releases. Never touch production claims.
+  const arena = isCouncil && !recovery && env.P2MEDIA_RUNTIME_ENV === 'preview'
+    && env.P2MEDIA_PREVIEW_ISOLATED === 'true' && env.DB === db
+    && (await db.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first().catch(() => null))?.purpose === 'p2media-public-arena';
+  if (arena) idempotencyKey = 'arena-settled:' + idempotencyKey;
+  const auditKey = arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
   const claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   if (claim?.claimed !== true) {
@@ -1452,8 +1458,11 @@ export async function callDeepSeekProvider(env, prompt, {
       .filter(v => v != null).map(parseExactZeroCost);
     let costClass = reportedCosts.some(v => v !== 'ZERO') ? 'NONZERO_OR_INVALID'
       : reportedCosts.includes('ZERO') ? 'ZERO' : 'UNVERIFIED';
+    // The hosted Arena runs with preview isolation but uses real SandBase
+    // inference. Its responses can omit cost just like production responses.
     const needsPaidCostEvidence = activeProviderKey === 'sandbase'
-      && String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+      && (String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production'
+        || (publicOperationsToken === sharedPublicOperationsToken && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
     let costSource = costClass === 'ZERO' ? 'PROVIDER_RESPONSE' : null;
     if (needsPaidCostEvidence && costClass === 'UNVERIFIED') {
       for (const candidate of ids) {
@@ -1746,7 +1755,7 @@ async function writeDualTrace(db, {
       output_tokens: Number(usage?.output_tokens || 0),
       reasoning_tokens: Number(usage?.reasoning_tokens || 0),
       total_tokens: Number(usage?.total_tokens || 0),
-      cost_usd: costUnverified ? null : 0,
+      cost_usd: costUnverified || usage?.cost_usd !== 0 ? null : 0,
     }),
     executed ? 'PENDING_OUTCOME' : 'NOT_EXECUTED',
     operatingMode,
