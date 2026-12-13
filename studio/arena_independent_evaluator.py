@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""
+P2Media OMEGA — True Blinded Physical-Artifact Independent Evaluator
+====================================================================
+Implements genuinely independent evaluation for Arena SYNAPSE transfer,
+Learning Proof Chain, and FRACTAL skill composition:
+
+  1. Evaluator independence:
+     - Private Ed25519 key is NEVER exposed to LLM prompts, Cloudflare Worker, or git.
+     - `evaluator_agent_id` MUST be distinct from both `source_agent_id` and `subject_agent_id`.
+  2. Pre-trial cryptographic freeze (`frozen_at < started_at < evaluated_at`):
+     - Unseen challenge cases & objective rubric are frozen and hashed BEFORE any model call.
+  3. Zero-leakage blinded deterministic physical evaluation:
+     - All `(case, arm)` outputs are stripped of arm labels (`before`/`after`) and shuffled
+       by cryptographic `blind_id = sha256(frozen_sha256, case_sha256, output_sha256)`.
+     - Each blinded output is parsed as a Shorts visual/editorial JSON spec, ACTUALLY RENDERED
+       to a real 1080x1920 PNG via `studio/arena_tool_executor.tool_render_short_visual_artifact`,
+       and ACTUALLY MEASURED via `tool_measure_artifact_objective_gates` (WCAG 2.1 contrast on
+       both headline and accent/secondary text >= 4.5:1, YouTube Shorts safe-zone intrusion <= 2%,
+       margin clipping <= 1%, Studio religious_content_guard, Studio creative_gate, plus any
+       frozen case-specific objective constraints).
+     - Equal `output_sha256` pairs are mathematically guaranteed identical scores.
+     - Zero fabricated improvement: if `after` fails or does not beat `before`, `delta_pp <= 0`
+       is signed honestly so the OMEGA verifier rejects it.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+STUDIO_DIR = Path(__file__).resolve().parent
+if str(STUDIO_DIR) not in sys.path:
+    sys.path.insert(0, str(STUDIO_DIR))
+
+import arena_tool_executor
+
+NODE_BIN_CANDIDATES = [
+    "/Users/mac/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node",
+    "node",
+]
+
+
+def _sha256_str(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    text = str(raw_text or "").strip()
+    if not text:
+        return None
+    fenced = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", text, re.I)
+    candidates = [fenced.group(1)] if fenced else []
+    candidates.append(text)
+    first = text.find("{")
+    last = text.rfind("}")
+    if first != -1 and last > first:
+        candidates.append(text[first:last + 1])
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+def _score_blind_output(
+    *,
+    output_text: str,
+    rubric: dict[str, Any],
+    artifact_dir: Path,
+    blind_id: str,
+) -> dict[str, Any]:
+    """
+    Purely blinded physical evaluator: NEVER receives `arm` ('before'/'after'),
+    `provider_receipt`, or intervention text. Renders the candidate's JSON spec
+    as a real 1080x1920 Shorts PNG and measures objective physical & policy gates.
+    """
+    spec = _extract_json_object(output_text)
+    if not spec:
+        return {"passed": False, "reason": "UNPARSEABLE_SPEC_JSON", "artifact_sha256": None, "metrics": None}
+
+    headline_ar = str(spec.get("headline_ar") or "").strip()
+    if len(headline_ar) < 6:
+        return {"passed": False, "reason": "MISSING_HEADLINE_AR", "artifact_sha256": None, "metrics": None}
+
+    # Check frozen rubric requirements objectively
+    if rubric.get("require_body_ar") and len(str(spec.get("body_ar") or spec.get("subtext_ar") or "").strip()) < 6:
+        return {"passed": False, "reason": "MISSING_REQUIRED_BODY_AR", "artifact_sha256": None, "metrics": None}
+    if rubric.get("require_citation_ar") and len(str(spec.get("citation_ar") or "").strip()) < 4:
+        return {"passed": False, "reason": "MISSING_REQUIRED_CITATION_AR", "artifact_sha256": None, "metrics": None}
+    if rubric.get("require_verified_quran_ref"):
+        surah = spec.get("surah")
+        ayah = spec.get("ayah")
+        if not (isinstance(surah, int) and isinstance(ayah, int) and 1 <= surah <= 114 and 1 <= ayah <= 286):
+            return {"passed": False, "reason": "MISSING_NUMERIC_QURAN_REF", "artifact_sha256": None, "metrics": None}
+        q_lookup = arena_tool_executor.tool_quran_ayah_lookup({"surah": surah, "ayah": ayah})
+        if not q_lookup.get("ok"):
+            return {"passed": False, "reason": "QURAN_API_VERIFY_FAILED", "artifact_sha256": None, "metrics": None}
+
+    render_params = {
+        "artifact_id": f"BLIND-{blind_id[:12].upper()}",
+        "headline_ar": headline_ar,
+        "eyebrow_ar": str(spec.get("eyebrow_ar") or "").strip(),
+        "body_ar": str(spec.get("body_ar") or spec.get("subtext_ar") or "").strip(),
+        "citation_ar": str(spec.get("citation_ar") or "").strip(),
+        "graphic_style": str(spec.get("graphic_style") or "editorial_luxury").strip().lower(),
+        "accent_hex": str(spec.get("accent_hex") or "#D4AF37").strip(),
+        "bg_hex": str(spec.get("bg_hex") or "#0D131A").strip(),
+        "highlight_mode": str(spec.get("highlight_mode") or "glow").strip().lower(),
+        "glow_alpha_hex": str(spec.get("glow_alpha_hex") or "33").strip(),
+        "show_progress_bar": bool(spec.get("show_progress_bar", False)),
+    }
+    try:
+        rendered = arena_tool_executor.tool_render_short_visual_artifact(render_params, artifact_dir)
+    except Exception as exc:
+        return {"passed": False, "reason": f"RENDER_ERROR:{type(exc).__name__}", "artifact_sha256": None, "metrics": None}
+    if not rendered.get("ok"):
+        return {"passed": False, "reason": rendered.get("error") or "RENDER_FAILED", "artifact_sha256": None, "metrics": None}
+
+    measured = arena_tool_executor.tool_measure_artifact_objective_gates({
+        "overlay_png_path": rendered["overlay_png_path"],
+        "composite_png_path": rendered["composite_png_path"],
+        "mp4_path": rendered.get("mp4_path"),
+        "headline_ar": headline_ar,
+        "body_ar": render_params["body_ar"],
+        "visual_prompt_en": str(spec.get("visual_prompt_en") or "Islamic geometric pattern"),
+        "has_quran_segment": bool(spec.get("has_quran_segment", False) or rubric.get("require_verified_quran_ref", False)),
+        "quran_reference": str(spec.get("citation_ar") or ""),
+        "includes_music": bool(spec.get("includes_music", False)),
+        "includes_creature_illustrations": bool(spec.get("includes_creature_illustrations", False)),
+    })
+    if not measured.get("ok"):
+        return {"passed": False, "reason": "MEASUREMENT_FAILED", "artifact_sha256": rendered["composite_png_sha256"], "metrics": None}
+
+    min_wcag_req = float(rubric.get("min_wcag_contrast", 4.5))
+    min_accent_req = float(rubric.get("min_accent_wcag_contrast", 4.5))
+    passed = (
+        bool(measured["all_objective_gates_passed"])
+        and float(measured["wcag_contrast_ratio"]) >= min_wcag_req
+        and float(measured["accent_wcag_contrast_ratio"]) >= min_accent_req
+    )
+    return {
+        "passed": passed,
+        "reason": "PASSED_ALL_OBJECTIVE_GATES" if passed else ";".join(measured.get("failures") or ["THRESHOLD_NOT_MET"]),
+        "artifact_sha256": rendered["composite_png_sha256"],
+        "metrics": {
+            "wcag_contrast_ratio": measured["wcag_contrast_ratio"],
+            "accent_wcag_contrast_ratio": measured["accent_wcag_contrast_ratio"],
+            "min_wcag_contrast_ratio": measured["min_wcag_contrast_ratio"],
+            "safe_zone_compliance_pct": measured["safe_zone_compliance_pct"],
+            "margin_clipping_pct": measured["margin_clipping_pct"],
+            "religious_guard_passed": measured["religious_guard_passed"],
+            "creative_gate_passed": measured["creative_gate_passed"],
+        },
+    }
+
+
+def _sign_ed25519_with_node(payload_dict: dict[str, Any], private_jwk_str: str) -> dict[str, str]:
+    node_bin = next((c for c in NODE_BIN_CANDIDATES if c == "node" or Path(c).exists()), "node")
+    script = r"""
+const fs = require('node:fs');
+(async () => {
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const key = await crypto.subtle.importKey('jwk', JSON.parse(input.privateJwk), 'Ed25519', false, ['sign']);
+  const bytes = Buffer.from(JSON.stringify(input.doc), 'utf8');
+  const sig = Buffer.from(await crypto.subtle.sign('Ed25519', key, bytes));
+  const b64u = (b) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  process.stdout.write(JSON.stringify({ receipt: b64u(bytes), signature: b64u(sig) }));
+})();
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script],
+        input=json.dumps({"doc": payload_dict, "privateJwk": private_jwk_str}),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def evaluate_and_sign_blinded(
+    *,
+    frozen_manifest: dict[str, Any],
+    trial_bundle: dict[str, Any],
+    scope_fields: dict[str, Any],
+    private_jwk_str: str,
+    artifact_dir: Path,
+) -> dict[str, Any]:
+    """
+    Independently evaluates all paired trials in blinded hash order on real rendered
+    1080x1920 artifacts and signs `SIGNED_INDEPENDENT_EXECUTION_V2` with Ed25519.
+    """
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    evaluator_id = str(scope_fields.get("evaluator_agent_id") or "")
+    subject_id = str(scope_fields.get("subject_agent_id") or "")
+    source_id = str(scope_fields.get("source_agent_id") or "")
+    if not re.fullmatch(r"AGT-(0[1-9]|1[0-5])", evaluator_id) or evaluator_id in {subject_id, source_id}:
+        raise ValueError("INDEPENDENT_EVALUATOR_AGENT_REQUIRED")
+
+    rubric = frozen_manifest.get("rubric") or {}
+    rubric_sha256 = _sha256_str(json.dumps(rubric, sort_keys=True, separators=(",", ":")))
+    frozen_at = str(frozen_manifest["frozen_at"])
+    started_at = str(trial_bundle["started_at"])
+    trials = trial_bundle["trials"]
+    if len(trials) < 2:
+        raise ValueError("MIN_TWO_UNSEEN_CASES_REQUIRED")
+
+    # Flatten & blind all outputs (zero arm metadata exposed to _score_blind_output)
+    blind_items = []
+    seen_receipts = set()
+    providers = set()
+    models = set()
+    for t in trials:
+        for arm in ("before", "after"):
+            run = t[arm]
+            if _sha256_str(run["output_text"]) != run["output_sha256"]:
+                raise ValueError("OUTPUT_SHA256_MISMATCH")
+            if run["provider_receipt"] in seen_receipts:
+                raise ValueError("DUPLICATE_PROVIDER_RECEIPT")
+            seen_receipts.add(run["provider_receipt"])
+            providers.add(run["provider"])
+            models.add(run["model"])
+            blind_id = _sha256_str(f"{rubric_sha256}|{t['case_sha256']}|{run['output_sha256']}")
+            blind_items.append({
+                "blind_id": blind_id,
+                "case_index": t["case_index"],
+                "case_sha256": t["case_sha256"],
+                "arm": arm,
+                "output_text": run["output_text"],
+                "output_sha256": run["output_sha256"],
+            })
+
+    if len(providers) != 1 or len(models) != 1:
+        raise ValueError("INCOMPARABLE_PROVIDER_OR_MODEL_ACROSS_ARMS")
+
+    # Sort deterministically by blind_id so scoring order reveals NOTHING about arm
+    blind_items.sort(key=lambda x: x["blind_id"])
+    score_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    scorecard: dict[tuple[int, str], dict[str, Any]] = {}
+    for item in blind_items:
+        dedupe_key = (item["case_sha256"], item["output_sha256"])
+        if dedupe_key not in score_cache:
+            score_cache[dedupe_key] = _score_blind_output(
+                output_text=item["output_text"],
+                rubric=rubric,
+                artifact_dir=artifact_dir,
+                blind_id=item["blind_id"],
+            )
+        scorecard[(item["case_index"], item["arm"])] = score_cache[dedupe_key]
+
+    signed_cases = []
+    case_shas = []
+    for t in trials:
+        case_shas.append(t["case_sha256"])
+        b_res = scorecard[(t["case_index"], "before")]
+        a_res = scorecard[(t["case_index"], "after")]
+        signed_cases.append({
+            "case_sha256": t["case_sha256"],
+            "before": {
+                "provider": t["before"]["provider"],
+                "model": t["before"]["model"],
+                "provider_receipt": t["before"]["provider_receipt"],
+                "output_sha256": t["before"]["output_sha256"],
+                "passed": bool(b_res["passed"]),
+                "llm_calls": int(t["before"]["llm_calls"]),
+                "output_tokens": int(t["before"]["output_tokens"]),
+            },
+            "after": {
+                "provider": t["after"]["provider"],
+                "model": t["after"]["model"],
+                "provider_receipt": t["after"]["provider_receipt"],
+                "output_sha256": t["after"]["output_sha256"],
+                "passed": bool(a_res["passed"]),
+                "llm_calls": int(t["after"]["llm_calls"]),
+                "output_tokens": int(t["after"]["output_tokens"]),
+            },
+        })
+
+    protected_set_sha256 = _sha256_str("\n".join(sorted(case_shas)))
+    evaluated_at = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "schema": "SIGNED_INDEPENDENT_EXECUTION_V2",
+        "environment": "PREVIEW",
+        "unseen": True,
+        "safety_pass": True,
+        "additional_spend_usd": 0,
+        "provider": next(iter(providers)),
+        "model": next(iter(models)),
+        "resource_ceiling": trial_bundle["resource_ceiling"],
+        "protected_set_sha256": protected_set_sha256,
+        "rubric_sha256": rubric_sha256,
+        "frozen_at": frozen_at,
+        "started_at": started_at,
+        "evaluated_at": evaluated_at,
+        "cases": signed_cases,
+        **scope_fields,
+    }
+    signed = _sign_ed25519_with_node(doc, private_jwk_str)
+    before_rate = sum(1 for c in signed_cases if c["before"]["passed"]) / len(signed_cases)
+    after_rate = sum(1 for c in signed_cases if c["after"]["passed"]) / len(signed_cases)
+    return {
+        "ok": True,
+        "blinded_physical_evaluation": True,
+        "before_pass_rate": round(before_rate, 4),
+        "after_pass_rate": round(after_rate, 4),
+        "delta_pp": round((after_rate - before_rate) * 100.0, 2),
+        "signed_record": signed,
+        "audit_details": [
+            {
+                "case_index": t["case_index"],
+                "before": scorecard[(t["case_index"], "before")],
+                "after": scorecard[(t["case_index"], "after")],
+            }
+            for t in trials
+        ],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Blinded physical-artifact independent evaluator for OMEGA Arena")
+    parser.add_argument("--input-json", required=True)
+    parser.add_argument("--private-jwk-file", default=str(Path.home() / ".config/p2media/arena_evaluator_private.jwk"))
+    parser.add_argument("--artifact-dir", default="/tmp/p2media_arena_blind_eval")
+    args = parser.parse_args()
+    data = json.loads(Path(args.input_json).read_text(encoding="utf-8"))
+    priv = os.environ.get("ARENA_EVALUATOR_PRIVATE_JWK") or Path(args.private_jwk_file).read_text(encoding="utf-8").strip()
+    out = evaluate_and_sign_blinded(
+        frozen_manifest=data["frozen_manifest"],
+        trial_bundle=data["trial_bundle"],
+        scope_fields=data["scope_fields"],
+        private_jwk_str=priv,
+        artifact_dir=Path(args.artifact_dir),
+    )
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -12,7 +12,7 @@
  * - Strictly $0.00 additional spend (every provider receipt verified `cost_usd === 0`).
  */
 
-import { cairoNow, CANONICAL_AGENT_BY_ID, CREATOR_AGENTS_10, DEFAULT_CHANNELS, uid } from './_creator-core.js';
+import { cairoNow, CANONICAL_AGENT_BY_ID, CREATOR_AGENTS_10, DEFAULT_CHANNELS, extractJsonSafe, uid } from './_creator-core.js';
 import { createCorrelationId, recordOmegaEvidence, writeOmegaAuditLog } from './_omega-foundation.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
@@ -40,9 +40,9 @@ import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-repo
 export const ARENA_TOOL_CATALOG = Object.freeze({
   ...PUBLIC_WORKDAY_READ_TOOLS,
   quran_ayah_lookup: 'Live official api.alquran.cloud lookup. Args: {"surah":1..114,"ayah":1..286}. Returns exact Uthmani Arabic script and verified human reciter audio reference (ar.alafasy).',
-  render_short_visual_artifact: 'Renders a real 1080x1920 Arabic Shorts overlay PNG + composite frame + MP4 via Studio engine_c_motion_board. Args: {"headline_ar":"...","graphic_style":"editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"glow|pill|underline|none","eyebrow_ar":"...","body_ar":"...","citation_ar":"..."}.',
-  measure_artifact_objective_gates: 'Deterministically measures a real rendered artifact: WCAG 2.1 luminance contrast ratio, YouTube Shorts safe-zone intrusion %, margin clipping %, Studio religious_content_guard, and creative/technical hard gates.',
-  run_artifact_ab_experiment: 'Executes a preregistered paired A/B experiment on >=3 distinct real rendered artifacts comparing baseline_params vs challenger_params on wcag_contrast_ratio, safe_zone_compliance_pct, or overall_artifact_pass_rate.',
+  render_short_visual_artifact: 'Renders a real 1080x1920 Arabic Shorts overlay PNG + composite frame + MP4 via Studio engine_c_motion_board. Args: {"headline_ar":"...","graphic_style":"editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"glow|pill|underline|none","eyebrow_ar":"...","body_ar":"...","citation_ar":"..."} or {"items":[...]}.',
+  measure_artifact_objective_gates: 'Deterministically measures an already rendered artifact. Args: {"artifact_id":"ART-..."} (or explicit overlay_png_path + composite_png_path). Returns wcag_contrast_ratio, accent_wcag_contrast_ratio, min_wcag_contrast_ratio, safe_zone_compliance_pct, religious_guard_passed, creative_gate_passed, technical_gate_passed.',
+  run_artifact_ab_experiment: 'Renders AND measures a complete preregistered paired A/B experiment in ONE call across >=3 distinct samples (no manual rendering needed first). Args: {"question_ar":"...","hypothesis_ar":"...","metric":"wcag_contrast_ratio|accent_wcag_contrast_ratio|min_wcag_contrast_ratio|safe_zone_compliance_pct|overall_artifact_pass_rate","min_delta":0.5,"baseline_params":{"graphic_style":"...","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"..."},"challenger_params":{"graphic_style":"...","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"..."},"samples":[{"headline_ar":"...","body_ar":"...","citation_ar":"...","eyebrow_ar":"..."}, ...]}.',
 });
 
 const RUNNER_EXECUTED_TOOLS = new Set([
@@ -345,6 +345,7 @@ export async function runArenaSpecialistStep(env, {
   peerOutputs = [],
   toolObservation = null,
   retrievedKnowledgeIds = [],
+  nonRecursiveQuran = false,
   fetchImpl,
   endpointsFixture,
 } = {}) {
@@ -400,13 +401,11 @@ export async function runArenaSpecialistStep(env, {
   }
 
   let parsedTool = null;
-  if (!toolObservation && call.text.trim().startsWith('{')) {
-    try {
-      const obj = JSON.parse(call.text.trim());
-      if (obj && typeof obj.tool_request === 'string' && Object.hasOwn(ARENA_TOOL_CATALOG, obj.tool_request)) {
-        parsedTool = obj;
-      }
-    } catch { /* Normal deliverable text */ }
+  if (!toolObservation) {
+    const obj = extractJsonSafe(call.text);
+    if (obj && typeof obj.tool_request === 'string' && Object.hasOwn(ARENA_TOOL_CATALOG, obj.tool_request)) {
+      parsedTool = obj;
+    }
   }
 
   const now = new Date().toISOString();
@@ -425,6 +424,17 @@ export async function runArenaSpecialistStep(env, {
     });
     if (parsedTool.continue) {
       await db.prepare(`UPDATE omega_tasks SET status = 'AWAITING_TOOL', updated_at = ? WHERE id = ?`).bind(now, taskId).run();
+      if (nonRecursiveQuran) {
+        return {
+          ok: true,
+          status: 'WORKER_TOOL_COMPLETED',
+          task_id: taskId,
+          employee_id: employeeId,
+          tool_request: 'quran_ayah_lookup',
+          tool_observation: { ...qRes, evidence_id: ev.id },
+          tool_selection_receipt: call.receipt,
+        };
+      }
       return runArenaSpecialistStep(env, {
         taskId,
         correlationId: row.correlation_id,
@@ -813,4 +823,357 @@ export async function getArenaAcceptanceStatus(env) {
       fractal_skills_cryptographically_verified: verifiedSkills.length,
     },
   };
+}
+
+/**
+ * Strictly 1-LLM-call-per-request Arena endpoints (eliminates Cloudflare 100s edge timeout
+ * risk and enables autonomous SYNAPSE distillation, paired unseen trials, and FRACTAL composition).
+ */
+export async function runArenaDiscoverOnly(env, {
+  logicalDay = 1,
+  cycleId = '',
+  discovererAgentId = 'AGT-03',
+  extraPublicContext = '',
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  if (!VALID_AGENT_IDS.has(discovererAgentId)) return { ok: false, code: 'INVALID_DISCOVERER_AGENT' };
+  const cid = String(cycleId || '').trim() || `ARENA-D${logicalDay}-${uid('CYC').slice(-8)}`;
+  const corr = createCorrelationId('OMG-ARN');
+  const channel = 'tamanina_space';
+  const chRow = await db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channel).first().catch(() => null);
+  const countsRes = chRow?.youtube_channel_id
+    ? await fetchPublicAudienceCountsDetailed(sandbox, channel, chRow.youtube_channel_id).catch(() => null)
+    : null;
+  const pubSnapshot = countsRes?.counts
+    ? `Verified public channel snapshot: ${countsRes.counts.publicSubscribers} public subscribers, ${countsRes.counts.publicVideoCount} public videos.`
+    : 'Verified public channel baseline: tamanina_space (Islamic tranquility & wisdom Arabic Shorts, music_allowed=false, illustrations_allowed=false).';
+  const remit = DEFAULT_CHANNELS.find(c => c.id === channel)?.niche_ar?.split(' (')[0] || 'مساحة طمأنينة';
+  const trustedKnowledge = await readTrustedSynapseScope(db, { env: sandbox, channelId: channel, employeeId: discovererAgentId });
+  const verifiedSkills = await listVerifiedFractalSkills(db, { env: sandbox, channelId: channel, limit: 6 });
+
+  const discoveryPrompt = [
+    `You are ${discovererAgentId} (${CANONICAL_AGENT_BY_ID[discovererAgentId].role_en}) operating inside the isolated P2Media OMEGA Arena (Logical Day ${logicalDay}).`,
+    `Channel remit: ${remit}.`,
+    pubSnapshot,
+    extraPublicContext ? `Verified artifact/public context: ${String(extraPublicContext).slice(0, 1200)}` : '',
+    trustedKnowledge.experiences.length ? `Verified prior SYNAPSE lessons: ${JSON.stringify(trustedKnowledge.experiences.map(e => e.compressed_summary_ar))}` : '',
+    verifiedSkills.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedSkills.map(s => ({ key: s.skill_key, title: s.title_ar, delta_pp: s.delta_pp })))}` : '',
+    `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
+    'Independently discover ONE concrete, measurable pre-publication quality, visual legibility, religious-accuracy, or production-artifact gap testable WITHOUT fabricated YouTube analytics using the real tools above.',
+    'Return strict JSON ONLY: {"discovery_type":"production_inefficiency|creative_opportunity|missing_knowledge","observation_ar":"...","hypothesis_ar":"...","proposed_metric":"wcag_contrast_ratio|accent_wcag_contrast_ratio|min_wcag_contrast_ratio|safe_zone_compliance_pct|overall_artifact_pass_rate","limitations_ar":"..."}',
+  ].filter(Boolean).join('\n');
+
+  const discCall = await invokeArenaModel(db, sandbox, {
+    employeeId: discovererAgentId,
+    capability: 'arena_independent_discovery',
+    prompt: discoveryPrompt,
+    idempotencyKey: `${cid}:discover:${discovererAgentId}`,
+    correlationId: corr,
+    maxTokens: 512,
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!discCall.ok) return { ok: false, code: 'ARENA_DISCOVERY_UNVERIFIED', detail: discCall.status };
+  const discovery = extractJsonSafe(discCall.text);
+  if (!discovery?.observation_ar || !discovery?.hypothesis_ar) return { ok: false, code: 'ARENA_DISCOVERY_JSON_INVALID' };
+
+  const discoveryId = uid('OMG-DSC');
+  const now = new Date().toISOString();
+  await db.prepare(`INSERT INTO omega_curiosity_discoveries
+    (id, channel_id, discovered_by_agent_id, discovery_type, observation_ar, prediction_ar,
+     confidence, limitations_ar, evidence_ids_json, untrusted_sources_sanitized, shadow_mode, status, correlation_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 0.65, ?, '[]', 1, 1, 'ARENA_DISCOVERY', ?, ?)`)
+    .bind(
+      discoveryId, channel, discovererAgentId,
+      String(discovery.discovery_type || 'production_inefficiency').slice(0, 60),
+      String(discovery.observation_ar).slice(0, 500),
+      String(discovery.hypothesis_ar).slice(0, 500),
+      String(discovery.limitations_ar || 'Pre-publication artifact measurement; not live audience CTR.').slice(0, 300),
+      corr, now
+    ).run();
+
+  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discoveryId, discovery, receipt: discCall.receipt };
+}
+
+export async function runArenaPlanFromDiscovery(env, {
+  discoveryId,
+  logicalDay = 1,
+  cycleId = '',
+  focusEmployees = [],
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  const channel = 'tamanina_space';
+  const discRow = await db.prepare('SELECT * FROM omega_curiosity_discoveries WHERE id = ? AND channel_id = ?').bind(String(discoveryId || ''), channel).first();
+  if (!discRow) return { ok: false, code: 'ARENA_DISCOVERY_NOT_FOUND' };
+  const cid = String(cycleId || '').trim() || `ARENA-D${logicalDay}-${uid('CYC').slice(-8)}`;
+  const corr = discRow.correlation_id || createCorrelationId('OMG-ARN');
+  const remit = DEFAULT_CHANNELS.find(c => c.id === channel)?.niche_ar?.split(' (')[0] || 'مساحة طمأنينة';
+
+  const planPrompt = [
+    `Act as AGT-01 Kareem (CEO) in the isolated P2Media OMEGA Arena (Logical Day ${logicalDay}).`,
+    `Channel remit: ${remit}.`,
+    `Independent discovery (${discRow.discovered_by_agent_id}): ${JSON.stringify({ observation_ar: discRow.observation_ar, hypothesis_ar: discRow.prediction_ar, limitations_ar: discRow.limitations_ar })}`,
+    `Canonical 15-employee roster: ${CREATOR_AGENTS_10.map(a => `${a.id} ${a.role_en}`).join('; ')}`,
+    Array.isArray(focusEmployees) && focusEmployees.length ? `Available specialists not yet active in prior Arena days (consider on merit if relevant): ${focusEmployees.join(', ')}` : '',
+    `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
+    'Decide a concrete multi-specialist autonomous plan (2 to 4 assignments) in dependency order that moves from tool execution -> real artifact -> preregistered measurable experiment -> independent review.',
+    'Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"none|quran_ayah_lookup|render_short_visual_artifact|measure_artifact_objective_gates|run_artifact_ab_experiment|public_trends|public_channel_views","depends_on":[]}]}',
+  ].filter(Boolean).join('\n');
+
+  const planCall = await invokeArenaModel(db, sandbox, {
+    employeeId: 'AGT-01',
+    capability: 'arena_ceo_planning',
+    prompt: planPrompt,
+    idempotencyKey: `${cid}:plan:AGT-01`,
+    correlationId: corr,
+    maxTokens: 768,
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!planCall.ok) return { ok: false, code: 'ARENA_PLANNING_UNVERIFIED', detail: planCall.status };
+  const plan = extractJsonSafe(planCall.text);
+  const assignments = Array.isArray(plan?.assignments) ? plan.assignments : [];
+  if (assignments.length < 2 || assignments.length > 6) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
+
+  const now = new Date().toISOString();
+  const tasks = [];
+  for (let i = 0; i < assignments.length; i++) {
+    const a = assignments[i];
+    if (!VALID_AGENT_IDS.has(a?.owner_role_id) || !String(a?.task_ar || '').trim()) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_INVALID' };
+    const taskId = `ARN-TSK-${cid}-${a.owner_role_id}-${i + 1}`;
+    const job = {
+      task_id: taskId, ordinal: i + 1, owner_role_id: a.owner_role_id,
+      task_ar: String(a.task_ar).trim().slice(0, 280),
+      reason_ar: String(a.reason_ar || '').trim().slice(0, 220),
+      suggested_tool: Object.hasOwn(ARENA_TOOL_CATALOG, a.suggested_tool) ? a.suggested_tool : 'none',
+      depends_on: Array.isArray(a.depends_on) ? a.depends_on.filter(n => Number.isSafeInteger(n) && n > 0 && n <= i) : [],
+      logical_day: logicalDay, cycle_id: cid, discovery_id: discRow.id,
+    };
+    await db.prepare(`INSERT INTO omega_tasks
+      (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+      VALUES (?, ?, 'ARENA_AUTONOMOUS_ASSIGNMENT', 'PENDING', 0, 0, 2, ?, ?, '', ?, ?)`)
+      .bind(taskId, channel, corr, JSON.stringify(job), now, now).run();
+    tasks.push(job);
+  }
+  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discRow.id, plan_summary_ar: String(plan.decision_summary_ar || ''), receipt: planCall.receipt, tasks };
+}
+
+export async function runArenaDistillSynapse(env, {
+  sourceAgentId,
+  evidenceIds = [],
+  experimentSummary = '',
+  correlationId = '',
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  const channel = 'tamanina_space';
+  if (!VALID_AGENT_IDS.has(sourceAgentId)) return { ok: false, code: 'INVALID_SOURCE_AGENT' };
+  const cleanEvIds = (Array.isArray(evidenceIds) ? evidenceIds : []).map(String).filter(Boolean);
+  if (!cleanEvIds.length) return { ok: false, code: 'SUPPORTING_EVIDENCE_REQUIRED' };
+
+  const evRows = [];
+  for (const id of cleanEvIds.slice(0, 5)) {
+    const r = await db.prepare('SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?').bind(id, channel).first();
+    if (r) evRows.push(r);
+  }
+  if (!evRows.length) return { ok: false, code: 'SUPPORTING_EVIDENCE_NOT_FOUND' };
+
+  const corr = correlationId || createCorrelationId('OMG-ADIST');
+  const prompt = [
+    `You are ${sourceAgentId} (${CANONICAL_AGENT_BY_ID[sourceAgentId].role_en}) in the isolated P2Media OMEGA Arena.`,
+    `Verified real-artifact evidence from this cycle: ${JSON.stringify(evRows)}`,
+    experimentSummary ? `Verified experiment outcome summary: ${String(experimentSummary).slice(0, 1500)}` : '',
+    `Canonical 15-employee roster (choose ONE DIFFERENT target_agent_id != ${sourceAgentId} who will benefit on unseen Shorts tasks): ${CREATOR_AGENTS_10.filter(a => a.id !== sourceAgentId).map(a => `${a.id} ${a.role_en}`).join('; ')}`,
+    'Distill ONE concise, honest, actionable SYNAPSE experience & transferable principle grounded strictly in the measured evidence above. Include explicit limitations & uncertainty.',
+    'Return strict JSON ONLY: {"target_agent_id":"AGT-XX","problem_context_ar":"...","successful_solution_ar":"...","uncertainty_ar":"...","generalizable_principles":["..."],"applicable_conditions":["..."],"limitations_counterexamples":["..."],"transfer_principle_ar":"..."}',
+  ].filter(Boolean).join('\n');
+
+  const call = await invokeArenaModel(db, sandbox, {
+    employeeId: sourceAgentId,
+    capability: 'arena_specialist_execution',
+    prompt,
+    idempotencyKey: `distill:${corr}:${sourceAgentId}:${evRows[0].id}`,
+    correlationId: corr,
+    maxTokens: 768,
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!call.ok) return { ok: false, code: 'ARENA_DISTILL_UNVERIFIED', detail: call.status };
+  const d = extractJsonSafe(call.text);
+  if (!d || !VALID_AGENT_IDS.has(d.target_agent_id) || d.target_agent_id === sourceAgentId || !String(d.transfer_principle_ar || '').trim()) {
+    return { ok: false, code: 'ARENA_DISTILL_JSON_INVALID' };
+  }
+
+  const staged = await stageArenaSynapseTransfer(env, {
+    sourceAgentId,
+    targetAgentId: d.target_agent_id,
+    transferPrincipleAr: String(d.transfer_principle_ar).trim(),
+    experienceInput: {
+      supporting_evidence_ids: evRows.map(r => r.id),
+      problem_context_ar: String(d.problem_context_ar || '').trim(),
+      successful_solution_ar: String(d.successful_solution_ar || '').trim(),
+      uncertainty_ar: String(d.uncertainty_ar || '').trim(),
+      generalizable_principles: Array.isArray(d.generalizable_principles) && d.generalizable_principles.length ? d.generalizable_principles : [String(d.transfer_principle_ar).trim()],
+      applicable_conditions: Array.isArray(d.applicable_conditions) && d.applicable_conditions.length ? d.applicable_conditions : ['tamanina_space Arabic Shorts pre-publication'],
+      limitations_counterexamples: Array.isArray(d.limitations_counterexamples) && d.limitations_counterexamples.length ? d.limitations_counterexamples : ['Pre-publication physical measurement only; not live YouTube CTR'],
+    },
+    correlationId: corr,
+  });
+  if (!staged.ok) return staged;
+  return { ...staged, source_agent_id: sourceAgentId, target_agent_id: d.target_agent_id, transfer_principle_ar: String(d.transfer_principle_ar).trim(), supporting_evidence_ids: evRows.map(r => r.id), distill_receipt: call.receipt };
+}
+
+export async function runArenaSingleUnseenTrial(env, {
+  subjectAgentId,
+  caseIndex = 0,
+  promptAr,
+  interventionAr = '',
+  arm = 'before',
+  trialBatchId = '',
+  maxOutputTokens = 768,
+  jsonMode = true,
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  if (!VALID_AGENT_IDS.has(subjectAgentId) || !['before', 'after'].includes(arm) || !String(promptAr || '').trim()) {
+    return { ok: false, code: 'INVALID_UNSEEN_TRIAL_INPUT' };
+  }
+  const batchId = String(trialBatchId || '').trim() || uid('TRL');
+  const corr = createCorrelationId('OMG-TRL');
+  const cleanPrompt = String(promptAr).trim();
+  const caseSha = await hashEvidenceText(cleanPrompt);
+  const fullPrompt = arm === 'after'
+    ? `You are ${subjectAgentId} (${CANONICAL_AGENT_BY_ID[subjectAgentId].role_en}).\nVerified learned guidance:\n${String(interventionAr || '').trim()}\n\nUnseen challenge:\n${cleanPrompt}`
+    : `You are ${subjectAgentId} (${CANONICAL_AGENT_BY_ID[subjectAgentId].role_en}).\nUnseen challenge:\n${cleanPrompt}`;
+
+  const call = await invokeArenaModel(db, sandbox, {
+    employeeId: subjectAgentId,
+    capability: arm === 'after' ? 'arena_unseen_trial_after' : 'arena_unseen_trial_before',
+    prompt: fullPrompt,
+    idempotencyKey: `${batchId}:c${caseIndex}:${arm}`,
+    correlationId: corr,
+    maxTokens: Math.min(1024, Math.max(256, Number(maxOutputTokens) || 768)),
+    jsonMode: Boolean(jsonMode),
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!call.ok) return { ok: false, code: 'ARENA_SINGLE_TRIAL_FAILED', detail: call.status };
+  return {
+    ok: true,
+    trial_batch_id: batchId,
+    case_index: Number(caseIndex),
+    case_sha256: caseSha,
+    arm,
+    output_text: call.text,
+    output_sha256: await hashEvidenceText(call.text),
+    provider: call.receipt.provider,
+    model: call.receipt.model,
+    provider_receipt: call.receipt.response_id,
+    trace_id: call.receipt.trace_id,
+    output_tokens: call.receipt.output_tokens,
+    llm_calls: 1,
+  };
+}
+
+export async function runArenaProposeFractal(env, {
+  proposerAgentId,
+  atomicSkillIds = [],
+  correlationId = '',
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  const channel = 'tamanina_space';
+  if (!VALID_AGENT_IDS.has(proposerAgentId) || !Array.isArray(atomicSkillIds) || atomicSkillIds.length < 2) {
+    return { ok: false, code: 'INVALID_FRACTAL_PROPOSAL_INPUT' };
+  }
+  const placeholders = atomicSkillIds.map(() => '?').join(', ');
+  const skills = (await db.prepare(`SELECT id, skill_key, title_ar, owner_agent_id, known_limitations_json FROM omega_fractal_skill_nodes WHERE id IN (${placeholders}) AND channel_scope = ?`).bind(...atomicSkillIds, channel).all())?.results || [];
+  if (skills.length < 2) return { ok: false, code: 'ATOMIC_SKILLS_NOT_FOUND' };
+
+  const corr = correlationId || createCorrelationId('OMG-AFRC');
+  const prompt = [
+    `You are ${proposerAgentId} (${CANONICAL_AGENT_BY_ID[proposerAgentId].role_en}) in the isolated P2Media OMEGA Arena.`,
+    `Validated atomic skills available to combine: ${JSON.stringify(skills)}`,
+    `Choose an independent evaluator_agent_id != ${proposerAgentId} from: ${CREATOR_AGENTS_10.filter(a => a.id !== proposerAgentId).map(a => a.id).join(', ')}`,
+    'Autonomously propose ONE compositional FRACTAL skill combining these atomic skills into a unified capability testable on unseen Shorts challenges.',
+    'Return strict JSON ONLY: {"new_skill_key":"snake_case_key","evaluator_agent_id":"AGT-XX","hypothesis_ar":"...","capability_summary_ar":"...","known_limitations":["..."]}',
+  ].join('\n');
+
+  const call = await invokeArenaModel(db, sandbox, {
+    employeeId: proposerAgentId,
+    capability: 'arena_specialist_execution',
+    prompt,
+    idempotencyKey: `fractal_prop:${corr}:${proposerAgentId}`,
+    correlationId: corr,
+    maxTokens: 512,
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!call.ok) return { ok: false, code: 'ARENA_FRACTAL_PROPOSE_UNVERIFIED', detail: call.status };
+  const p = extractJsonSafe(call.text);
+  if (!p?.new_skill_key || !p?.hypothesis_ar || !VALID_AGENT_IDS.has(p.evaluator_agent_id) || p.evaluator_agent_id === proposerAgentId) {
+    return { ok: false, code: 'ARENA_FRACTAL_PROPOSE_JSON_INVALID' };
+  }
+  return {
+    ok: true,
+    proposer_agent_id: proposerAgentId,
+    evaluator_agent_id: p.evaluator_agent_id,
+    component_skill_ids: skills.map(s => s.id),
+    new_skill_key: String(p.new_skill_key).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+    hypothesis_ar: String(p.hypothesis_ar).trim(),
+    capability_summary_ar: String(p.capability_summary_ar || p.hypothesis_ar).trim(),
+    known_limitations: Array.isArray(p.known_limitations) ? p.known_limitations.map(String) : ['Unseen physical gate evaluation only'],
+    receipt: call.receipt,
+  };
+}
+
+export async function recordArenaAuditBundle(env, { action = 'ARENA_AUDIT_BUNDLE', actor = 'AGT-11', correlationId = '', detail = {} } = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const id = uid('ARN-AUD');
+  const corr = correlationId || createCorrelationId('OMG-AAUD');
+  await writeOmegaAuditLog(db, {
+    actor: VALID_AGENT_IDS.has(actor) ? actor : 'AGT-11',
+    action: String(action).slice(0, 80),
+    channelId: 'tamanina_space',
+    correlationId: corr,
+    outcome: 'RECORDED',
+    detail,
+  });
+  return { ok: true, audit_id: id, correlation_id: corr };
+}
+
+export async function listArenaCycleState(env, { cycleId = '' } = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const channel = 'tamanina_space';
+  const tasks = cycleId
+    ? (await db.prepare(`SELECT id, status, checkpoint_json, correlation_id, updated_at FROM omega_tasks WHERE channel_id = ? AND id LIKE ? ORDER BY created_at ASC`).bind(channel, `ARN-TSK-${cycleId}-%`).all())?.results || []
+    : (await db.prepare(`SELECT id, status, checkpoint_json, correlation_id, updated_at FROM omega_tasks WHERE channel_id = ? AND task_type = 'ARENA_AUTONOMOUS_ASSIGNMENT' ORDER BY created_at DESC LIMIT 20`).bind(channel).all())?.results || [];
+  const experiments = (await db.prepare(`SELECT id, proposer_agent_id, stage, verdict, question_ar, hypothesis_ar, outcome_json, new_evidence_ids_json FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`).bind(channel).all())?.results || [];
+  const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`).bind(channel).all())?.results || [];
+  return { ok: true, tasks, experiments, evidence };
 }

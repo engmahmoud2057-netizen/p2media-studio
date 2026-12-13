@@ -42,6 +42,8 @@ VALID_LAYOUTS = {"editorial_luxury", "editorial_minimal", "modern_bento_glass", 
 VALID_HIGHLIGHT_MODES = {"glow", "pill", "underline", "none"}
 VALID_METRICS = {
     "wcag_contrast_ratio",
+    "accent_wcag_contrast_ratio",
+    "min_wcag_contrast_ratio",
     "safe_zone_compliance_pct",
     "overall_artifact_pass_rate",
 }
@@ -139,6 +141,15 @@ def _render_overlay_with_params(spec: dict[str, Any], overlay_png: Path) -> Path
 
 
 def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+    if isinstance(params.get("items"), list) and params["items"]:
+        results = []
+        for idx, item in enumerate(params["items"][:8]):
+            if not isinstance(item, dict):
+                continue
+            r = tool_render_short_visual_artifact(item, out_dir)
+            results.append(r)
+        ok_all = bool(results) and all(r.get("ok") for r in results)
+        return {"ok": ok_all, "tool": "render_short_visual_artifact", "batch": True, "count": len(results), "items": results}
     out_dir.mkdir(parents=True, exist_ok=True)
     artifact_id = re.sub(r"[^A-Za-z0-9_-]", "", str(params.get("artifact_id") or ""))[:48]
     if not artifact_id:
@@ -195,6 +206,19 @@ def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> 
             mp4_rendered = mp4_path.exists() and mp4_path.stat().st_size > 0
             mp4_encoder = "opencv_mp4v"
 
+    meta_path = out_dir / f"{artifact_id}_meta.json"
+    meta_path.write_text(json.dumps({
+        "artifact_id": artifact_id,
+        "headline_ar": str(params.get("headline_ar") or ""),
+        "body_ar": str(params.get("body_ar") or params.get("subtext_ar") or ""),
+        "eyebrow_ar": str(params.get("eyebrow_ar") or ""),
+        "citation_ar": str(params.get("citation_ar") or ""),
+        "visual_prompt_en": str(params.get("visual_prompt_en") or "Islamic geometric pattern"),
+        "has_quran_segment": bool(params.get("has_quran_segment", False)),
+        "includes_music": bool(params.get("includes_music", False)),
+        "includes_creature_illustrations": bool(params.get("includes_creature_illustrations", False)),
+    }, ensure_ascii=False), encoding="utf-8")
+
     return {
         "ok": True,
         "tool": "render_short_visual_artifact",
@@ -214,11 +238,33 @@ def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> 
     }
 
 
-def tool_measure_artifact_objective_gates(params: dict[str, Any]) -> dict[str, Any]:
-    overlay_path = Path(str(params.get("overlay_png_path") or ""))
-    composite_path = Path(str(params.get("composite_png_path") or ""))
-    if not overlay_path.exists() or not composite_path.exists():
-        return {"ok": False, "tool": "measure_artifact_objective_gates", "error": "ARTIFACT_FILES_NOT_FOUND"}
+def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path | None = None) -> dict[str, Any]:
+    artifact_id = re.sub(r"[^A-Za-z0-9_-]", "", str(params.get("artifact_id") or ""))[:48]
+    overlay_raw = str(params.get("overlay_png_path") or "").strip()
+    composite_raw = str(params.get("composite_png_path") or "").strip()
+    mp4_raw = str(params.get("mp4_path") or "").strip()
+    meta: dict[str, Any] = {}
+    if artifact_id and out_dir is not None:
+        if not overlay_raw:
+            overlay_raw = str(out_dir / f"{artifact_id}_overlay.png")
+        if not composite_raw:
+            composite_raw = str(out_dir / f"{artifact_id}_frame.png")
+        if not mp4_raw and (out_dir / f"{artifact_id}.mp4").exists():
+            mp4_raw = str(out_dir / f"{artifact_id}.mp4")
+        meta_path = out_dir / f"{artifact_id}_meta.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+    merged_params = {**meta, **{k: v for k, v in params.items() if v not in (None, "")}}
+    if mp4_raw:
+        merged_params["mp4_path"] = mp4_raw
+    params = merged_params
+    overlay_path = Path(overlay_raw)
+    composite_path = Path(composite_raw)
+    if not overlay_raw or not composite_raw or not overlay_path.is_file() or not composite_path.is_file():
+        return {"ok": False, "tool": "measure_artifact_objective_gates", "error": "ARTIFACT_FILES_NOT_FOUND", "artifact_id": artifact_id or None}
 
     rgba = cv2.imread(str(overlay_path), cv2.IMREAD_UNCHANGED)
     comp = cv2.imread(str(composite_path), cv2.IMREAD_COLOR)
@@ -259,6 +305,25 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any]) -> dict[str, A
     l_bg = float(np.median(lum[ring]))
     lighter, darker = max(l_fg, l_bg), min(l_fg, l_bg)
     wcag_contrast = round((lighter + 0.05) / (darker + 0.05), 3)
+
+    # 1b. Accent / colored secondary text WCAG contrast (chroma > 28, alpha > 180) vs local backdrop ring
+    b_ch = comp[:, :, 0].astype(np.int16)
+    g_ch = comp[:, :, 1].astype(np.int16)
+    r_ch = comp[:, :, 2].astype(np.int16)
+    chroma = np.maximum(np.maximum(r_ch, g_ch), b_ch) - np.minimum(np.minimum(r_ch, g_ch), b_ch)
+    accent_mask = ((alpha > 180) & (chroma > 28)).astype(np.uint8)
+    if int(accent_mask.sum()) >= 40:
+        a_outer = cv2.dilate(accent_mask, np.ones((25, 25), np.uint8)) > 0
+        a_inner = cv2.dilate(accent_mask, np.ones((9, 9), np.uint8)) > 0
+        a_ring = a_outer & (~a_inner) & (accent_mask == 0) & (ink_mask == 0)
+        if int(a_ring.sum()) < 40:
+            a_ring = ring
+        a_fg = float(np.median(lum[accent_mask > 0]))
+        a_bg = float(np.median(lum[a_ring]))
+        accent_wcag_contrast = round((max(a_fg, a_bg) + 0.05) / (min(a_fg, a_bg) + 0.05), 3)
+    else:
+        accent_wcag_contrast = wcag_contrast
+    min_wcag_contrast = round(min(wcag_contrast, accent_wcag_contrast), 3)
 
     # 2. Exact YouTube Shorts Safe-Zone compliance (engine_c_motion_board.py: top >= 145px, bottom >= 305px, right >= 110px)
     unsafe_mask = np.zeros((h, w), dtype=bool)
@@ -318,6 +383,8 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any]) -> dict[str, A
     failures = []
     if wcag_contrast < 4.5:
         failures.append(f"WCAG_CONTRAST_BELOW_AA:{wcag_contrast}")
+    if accent_wcag_contrast < 4.5:
+        failures.append(f"ACCENT_WCAG_CONTRAST_BELOW_AA:{accent_wcag_contrast}")
     if safe_zone_intrusion_pct > 2.0:
         failures.append(f"YOUTUBE_SHORTS_SAFE_ZONE_INTRUSION:{safe_zone_intrusion_pct}%")
     if margin_clip_pct > 1.0:
@@ -337,6 +404,8 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any]) -> dict[str, A
         "composite_png_sha256": sha256_file(composite_path),
         "text_pixels": text_pixels,
         "wcag_contrast_ratio": wcag_contrast,
+        "accent_wcag_contrast_ratio": accent_wcag_contrast,
+        "min_wcag_contrast_ratio": min_wcag_contrast,
         "safe_zone_intrusion_pct": safe_zone_intrusion_pct,
         "safe_zone_compliance_pct": safe_zone_compliance_pct,
         "margin_clipping_pct": margin_clip_pct,
@@ -383,14 +452,19 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
 
     pairs = []
     for idx, sample in enumerate(samples):
-        headline = str(sample.get("headline_ar") if isinstance(sample, dict) else sample).strip()
-        subtext = str(sample.get("subtext_ar", "") if isinstance(sample, dict) else "").strip()
+        s_dict = sample if isinstance(sample, dict) else {"headline_ar": str(sample)}
+        headline = str(s_dict.get("headline_ar") or baseline_cfg.get("headline_ar") or "").strip()
+        body_ar = str(s_dict.get("body_ar") or s_dict.get("subtext_ar") or baseline_cfg.get("body_ar") or "").strip()
+        eyebrow_ar = str(s_dict.get("eyebrow_ar") or baseline_cfg.get("eyebrow_ar") or "").strip()
+        citation_ar = str(s_dict.get("citation_ar") or baseline_cfg.get("citation_ar") or "").strip()
         arm_out = {}
         for arm_name, cfg in (("baseline", baseline_cfg), ("challenger", challenger_cfg)):
             render_spec = {
                 **cfg,
                 "headline_ar": headline,
-                "subtext_ar": subtext,
+                "body_ar": body_ar,
+                "eyebrow_ar": eyebrow_ar,
+                "citation_ar": citation_ar,
                 "artifact_id": f"{prereg_hash[:8]}_{arm_name}_{idx}",
             }
             rendered = tool_render_short_visual_artifact(render_spec, exp_dir)
@@ -401,7 +475,7 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
                 "composite_png_path": rendered["composite_png_path"],
                 "mp4_path": rendered["mp4_path"],
                 "headline_ar": headline,
-                "subtext_ar": subtext,
+                "body_ar": body_ar,
             })
             if not measured.get("ok"):
                 return {"ok": False, "tool": "run_artifact_ab_experiment", "error": f"MEASURE_FAILED:{arm_name}:{idx}"}
@@ -417,6 +491,8 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
                 "metric_value": val,
                 "all_objective_gates_passed": measured["all_objective_gates_passed"],
                 "wcag_contrast_ratio": measured["wcag_contrast_ratio"],
+                "accent_wcag_contrast_ratio": measured["accent_wcag_contrast_ratio"],
+                "min_wcag_contrast_ratio": measured["min_wcag_contrast_ratio"],
                 "safe_zone_compliance_pct": measured["safe_zone_compliance_pct"],
                 "failures": measured["failures"],
             }
@@ -457,7 +533,7 @@ def dispatch_tool(tool_name: str, params: dict[str, Any], out_dir: Path) -> dict
     if tool_name == "render_short_visual_artifact":
         return tool_render_short_visual_artifact(params, out_dir)
     if tool_name == "measure_artifact_objective_gates":
-        return tool_measure_artifact_objective_gates(params)
+        return tool_measure_artifact_objective_gates(params, out_dir=out_dir)
     if tool_name == "run_artifact_ab_experiment":
         return tool_run_artifact_ab_experiment(params, out_dir)
     return {"ok": False, "error": f"UNKNOWN_TOOL:{tool_name}"}

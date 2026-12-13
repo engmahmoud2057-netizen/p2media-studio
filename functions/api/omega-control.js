@@ -64,9 +64,16 @@ import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
 import {
   ARENA_TOOL_CATALOG,
   getArenaAcceptanceStatus,
+  listArenaCycleState,
+  recordArenaAuditBundle,
   registerAndComposeArenaFractal,
   runArenaDiscoverAndPlan,
+  runArenaDiscoverOnly,
+  runArenaDistillSynapse,
   runArenaPairedUnseenTrials,
+  runArenaPlanFromDiscovery,
+  runArenaProposeFractal,
+  runArenaSingleUnseenTrial,
   runArenaSpecialistStep,
   settleArenaArtifactExperiment,
   stageArenaSynapseTransfer,
@@ -619,6 +626,67 @@ export async function onRequest({ request, env }) {
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
+  if (action === 'arena_cycle_discover') {
+    const res = await runArenaDiscoverOnly(env, {
+      logicalDay: Number(body.logical_day || 1),
+      cycleId: body.cycle_id,
+      discovererAgentId: body.discoverer_agent_id || 'AGT-03',
+      extraPublicContext: body.extra_public_context || '',
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_plan') {
+    const res = await runArenaPlanFromDiscovery(env, {
+      discoveryId: body.discovery_id,
+      logicalDay: Number(body.logical_day || 1),
+      cycleId: body.cycle_id,
+      focusEmployees: Array.isArray(body.focus_employees) ? body.focus_employees : [],
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_distill_synapse') {
+    const res = await runArenaDistillSynapse(env, {
+      sourceAgentId: body.source_agent_id,
+      evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
+      experimentSummary: body.experiment_summary || '',
+      correlationId: body.correlation_id,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_single_unseen_trial') {
+    const res = await runArenaSingleUnseenTrial(env, {
+      subjectAgentId: body.subject_agent_id,
+      caseIndex: Number(body.case_index || 0),
+      promptAr: body.prompt_ar,
+      interventionAr: body.intervention_ar || '',
+      arm: body.arm || 'before',
+      trialBatchId: body.trial_batch_id || '',
+      maxOutputTokens: Math.min(1024, Math.max(256, Number(body.max_output_tokens || 768))),
+      jsonMode: body.json_mode !== false,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_propose_fractal') {
+    const res = await runArenaProposeFractal(env, {
+      proposerAgentId: body.proposer_agent_id,
+      atomicSkillIds: Array.isArray(body.atomic_skill_ids) ? body.atomic_skill_ids : [],
+      correlationId: body.correlation_id,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_record_audit') {
+    const res = await recordArenaAuditBundle(env, {
+      action: body.audit_action || 'ARENA_AUDIT_BUNDLE',
+      actor: body.actor || 'AGT-11',
+      correlationId: body.correlation_id,
+      detail: body.detail || {},
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_list_state') {
+    const res = await listArenaCycleState(env, { cycleId: body.cycle_id || '' });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
   if (action === 'arena_cycle_specialist_step') {
     const res = await runArenaSpecialistStep(env, {
       taskId: body.task_id,
@@ -626,6 +694,7 @@ export async function onRequest({ request, env }) {
       peerOutputs: Array.isArray(body.peer_outputs) ? body.peer_outputs : [],
       toolObservation: body.tool_observation || null,
       retrievedKnowledgeIds: Array.isArray(body.retrieved_knowledge_ids) ? body.retrieved_knowledge_ids : [],
+      nonRecursiveQuran: Boolean(body.non_recursive_quran),
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
