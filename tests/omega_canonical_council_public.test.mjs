@@ -630,6 +630,53 @@ test('live release Council settles distinct specialist assignments once under co
 });
 
 
+test('scheduled workday resumes the original tool-free planning request without replaying Gemini', async t => {
+  const f=await fixture();
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  const fetches=intercept(t,{multiple:true,geminiStatus:200}), oldSha='d'.repeat(40), sha='e'.repeat(40);
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:oldSha,
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER:'true',P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL:'gemini-3.8-flash'};
+  const date=cairoNow().date, meetingId='CMTG-PUB:'+channel+':'+date;
+  const canon=await f.post({meeting_slot:'10:15_morning_briefing'});
+  assert.equal(canon.status,201);
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:oldSha})).ok,true);
+  const initial=await queueVerifiedFounderPublicWorkday(env,{updateId:920,commitSha:oldSha,scheduledMeeting:meetingId});
+  assert.equal(initial.ok,true,JSON.stringify(initial));
+  const workdayKey='founder-live-workday:'+channel+':'+date;
+  const lookup=()=>f.sql.prepare('SELECT * FROM omega_idempotency_keys WHERE idempotency_key=?').get(workdayKey);
+  const before=lookup();
+  f.sql.prepare("UPDATE omega_idempotency_keys SET status='COUNCIL_UNVERIFIED' WHERE idempotency_key=?").run(workdayKey);
+  const modelKey='public-workday:council:'+initial.workday_id, now=cairoNow().iso;
+  f.sql.prepare(`INSERT INTO omega_idempotency_keys
+    (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES (?,'live_workday_council',?,'old-planning','FAILED',?, ?, ?)`)
+    .run('public-audience:'+modelKey,channel,JSON.stringify({status:'GEMINI_OUTCOME_UNCERTAIN',trace_id:'old-trace'}),now,now);
+  f.sql.prepare(`INSERT INTO omega_resource_reservations
+    (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,estimated_cost_usd,status,correlation_id,created_at,updated_at)
+    VALUES ('old-primary',?,?,?,'operations:primary_llm:provider:studio-free:gemini-3.8-flash',1,1,0,'RECONCILED','old-provider',?,?)`)
+    .run('public-gemini:'+modelKey,date,channel,now,now);
+  const next={...env,CF_PAGES_COMMIT_SHA:sha};
+  assert.equal((await applyFounderLiveRiskDecision(next.DB,next,{commitSha:sha})).ok,true);
+  const resumes=await Promise.all([921,922].map(updateId=>queueVerifiedFounderPublicWorkday(next,{updateId,commitSha:sha})));
+  assert.equal(resumes.filter(r=>r.ok).length,1,JSON.stringify(resumes));
+  const workdayId=resumes.find(r=>r.ok).workday_id;
+  assert.equal((await executePublicWorkdayCloudStage(env,{workdayId:initial.workday_id,commitSha:oldSha,stage:'council'})).ok,false);
+  const results=await Promise.all([1,2].map(()=>executePublicWorkdayCloudStage(next,{workdayId,commitSha:sha,stage:'council'})));
+  assert.equal(results.filter(r=>r.status==='JOB_ASSIGNED').length,1,JSON.stringify(results));
+  assert.equal(fetches.geminiInputs.length,0);
+  assert.equal(fetches.providerInputs.length,2);
+  assert.equal(lookup().correlation_id,before.correlation_id);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM creator_meetings').get().n,1);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM omega_tasks').get().n,3);
+  const modelClaim=f.sql.prepare('SELECT * FROM omega_idempotency_keys WHERE idempotency_key=?').get('public-audience:'+modelKey);
+  assert.equal(modelClaim.status,'COMPLETED');
+  assert.equal(JSON.parse(modelClaim.response_json).primary_uncertain.trace_id,'old-trace');
+});
+
 test('live workday terminal worker failure preserves Council, distinguishes uncertainty and forbids replay', async t => {
   const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
   const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');

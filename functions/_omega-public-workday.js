@@ -147,7 +147,37 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
           AND a.auto_protection_active=0 AND ${liveGrant})`)
         .bind(id,commitSha,now,claimKey,commitSha,commitSha,commitSha).run();
-      if (!savedOnce(recovery)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      if (!savedOnce(recovery)) {
+        // Recover planning only: the provider had no tools and no plan reached the task table.
+        // Rebind the cloud host while retaining the original inference key and workday claim.
+        const planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
+          response_json=json_set(response_json,
+            '$.planning_resume_id',json_extract(response_json,'$.workday_id'),
+            '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
+          updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COUNCIL_UNVERIFIED'
+          AND json_extract(response_json,'$.commit_sha')<>?
+          AND json_extract(response_json,'$.scheduledMeeting')=?
+          AND json_extract(response_json,'$.receipt') IS NULL
+          AND json_extract(response_json,'$.planning_resume_id') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
+          AND NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=
+            'shared-sandbase:public-workday:council:' || json_extract(w.response_json,'$.workday_id'))
+          AND EXISTS (SELECT 1 FROM omega_idempotency_keys r JOIN omega_resource_reservations b ON b.idempotency_key=
+            'public-gemini:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+            WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+              AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
+              AND json_extract(r.response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
+              AND b.channel_id=w.channel_id AND b.status='RECONCILED' AND b.units_actual=1 AND b.units_reserved=1
+              AND b.estimated_cost_usd=0 AND b.call_category=?)
+          AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+            JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
+            AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
+            AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
+            AND a.auto_protection_active=0 AND ${liveGrant})`)
+          .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,
+            'operations:primary_llm:provider:studio-free:'+env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,commitSha,commitSha).run();
+        if (!savedOnce(planning)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      }
       resumed=true;
     }
     const response=await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches',{
@@ -216,7 +246,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         record.history=[...(previousDay.history || []),{job:previousDay.job,artifact:previousDay.artifact}];
         record.council=previousDay.council;
       }
-      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda});
+      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id});
       const receipt=proof(result,env);
       let assignment;
       try { assignment=JSON.parse(result?.text || ''); } catch {}

@@ -1149,7 +1149,7 @@ const cairoDateMismatch = date => cairoNow().date !== date;
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation,
+  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1190,7 +1190,8 @@ async function executePublicNumericTask(db, env = {}, {
   let claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
-  if (resumeScheduledCouncil && isCouncil && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
+  if (((resumeScheduledCouncil && isCouncil) || (resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday))
+      && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
       && claim?.duplicate && claim.response?.status === 'GEMINI_OUTCOME_UNCERTAIN'
       && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true') {
     // Continue the same daily claim once, following one settled free Google
@@ -1207,12 +1208,12 @@ async function executePublicNumericTask(db, env = {}, {
         WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
           AND json_extract(response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
           AND NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=?)
-          AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
+          AND (?=0 OR NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?))
           AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
           AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
         RETURNING correlation_id`)
         .bind(cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, 'shared-sandbase:' + idempotencyKey,
-          channelId, councilDate, channelId).first();
+          Number(isCouncil), channelId, councilDate, channelId).first();
       if (resumed?.correlation_id) {
         resumedPrimary = { correlationId: primary.correlation_id, previous };
         claim = { claimed: true, correlation_id: resumed.correlation_id };
@@ -1338,9 +1339,10 @@ export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSu
 }
 
 export function executePublicWorkdayStage(db, env, {
-  stage, workdayId, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation,
+  stage, workdayId, planningResumeId, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation,
 } = {}) {
   if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
+      || (planningResumeId && (stage !== 'council' || !liveWorkday || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(planningResumeId)))
       || (stage === 'worker' && (liveWorkday
         ? !Object.hasOwn(CANONICAL_AGENT_BY_ID, assignment?.owner_role_id || '')
           || typeof assignment?.task_ar !== 'string' || assignment.task_ar.trim().length === 0
@@ -1349,7 +1351,8 @@ export function executePublicWorkdayStage(db, env, {
     return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   }
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
-    idempotencyKey:`public-workday:${stage}:${workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation});
+    resumeWorkdayPlanning:Boolean(planningResumeId),
+    idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation});
 }
 
 export async function callDeepSeekProvider(env, prompt, {
@@ -2002,9 +2005,9 @@ export async function executeDualReasoning(db, env = {}, {
   if (sharedOps && publicCairoDate && publicCairoDate !== cairoNow().date) {
     return { ok: false, status: 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED', trace_id: traceId, llm_calls: 0 };
   }
-  const publicCouncilInference = sharedOps && cleanChannel === 'tamanina_space'
-    && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
-  const resumedPrimary = publicCouncilInference && resumedPublicCouncilPrimary;
+  const publicPlanningInference = sharedOps && cleanChannel === 'tamanina_space'
+    && ['public_youtube_council_decision', 'live_workday_council'].includes(capability) && Boolean(publicCairoDate);
+  const resumedPrimary = publicPlanningInference && resumedPublicCouncilPrimary;
   const geminiHealthKey = sharedOps ? 'gemini_public_audience' : 'gemini';
   // Production must not infer provider quota from a default or bypass the
   // central reservation path. Company-wide work needs its own bounded lease.
@@ -2236,12 +2239,12 @@ export async function executeDualReasoning(db, env = {}, {
     };
   }
 
-  // An unknown model response cannot commit a tool-free public Council.
+  // A tool-free Council or workday proposal performs no writes.
   // It can consume one free request. Do not repeat the primary inference.
   const publicProviderRejection = sharedOps && [401, 403, 404, 503, 504].includes(geminiFailure?.status);
-  const uncertainCouncilInference = publicCouncilInference && geminiAttempts === 1
+  const uncertainPlanningInference = publicPlanningInference && geminiAttempts === 1
     && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED'].includes(geminiFailure?.error_code);
-  if (!uncertainCouncilInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  if (!uncertainPlanningInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
     const errorCode = /^[A-Z0-9_]{1,100}$/.test(geminiFailure?.error_code || '')
       ? geminiFailure.error_code : 'GEMINI_OUTCOME_UNCERTAIN';
@@ -2338,7 +2341,7 @@ export async function executeDualReasoning(db, env = {}, {
       geminiSkippedCooldown,
       provenanceClass: 'PARTIAL_OMEGA',
       fallbackReason: failoverReason,
-      costUnverified: uncertainCouncilInference || resumedPrimary,
+      costUnverified: uncertainPlanningInference || resumedPrimary,
       operatingMode: ctrl.operating_mode || 'LEGACY',
       correlationId: corr,
       llmCalls: attempts(),
