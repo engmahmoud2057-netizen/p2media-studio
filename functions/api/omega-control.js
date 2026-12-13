@@ -1,4 +1,5 @@
 import { checkpointArena } from '../_omega-arena-journal.js';
+import { auditWorkersAiModels } from '../_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Authenticated Emergency Kill Switch & Control Plane (GET/POST /api/omega-control)
  *
@@ -630,6 +631,14 @@ export async function onRequest({ request, env }) {
 }
 
 async function arenaAction(action,env,body) {
+  if (action === 'omega_audit_workers_ai') {
+    const res = await auditWorkersAiModels(env, {
+      models: Array.isArray(body.models) ? body.models : undefined,
+      budgetDb: env.DB,
+      arenaDb: env.ARENA_DB || null,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
   if (action === 'arena_cycle_status') {
     const res = await getArenaAcceptanceStatus(env);
     return jsonResponse(res.ok ? 200 : 409, { ...res, tool_catalog: ARENA_TOOL_CATALOG });

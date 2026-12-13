@@ -1,4 +1,5 @@
 import { isFreeCandidate } from './_omega-free-providers.js';
+import { isWorkersAiCandidate } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Isolated Arena Autonomous Execution, Real-Artifact Experimentation,
  * SYNAPSE Transfer, Learning Proof Chain, and FRACTAL Composition Orchestrator.
@@ -84,6 +85,8 @@ async function openVerifiedArenaSandbox(env) {
 
   const sandbox = {
     DB: isolated,
+    AI: env.AI,
+    PRODUCTION_BUDGET_DB: env.DB,
     ORCAROUTER_API_KEY: env.ORCAROUTER_API_KEY,
     RUNCRATE_API_KEY: env.RUNCRATE_API_KEY,
     ZAI_API_KEY: env.ZAI_API_KEY,
@@ -144,6 +147,7 @@ function verifyZeroCostReceipt(result, sandbox) {
       || !result.trace_id
       || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
         || (isFreeCandidate(p.provider,p.model) && ![sandbox.ORCAROUTER_API_KEY,sandbox.RUNCRATE_API_KEY,sandbox.ZAI_API_KEY,sandbox.OPENROUTER_API_KEY,sandbox.AIHUBMIX_API_KEY].includes(p.response_id))
+        || (p.provider === 'cloudflare_workers_ai' && isWorkersAiCandidate(p.model))
         || (p.provider === 'google_gemini' && p.model === sandbox.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL))) {
     return null;
   }

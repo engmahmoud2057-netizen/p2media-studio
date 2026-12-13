@@ -1,4 +1,5 @@
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
+import { executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -1502,18 +1503,30 @@ export async function executeArenaPublicReasoning(db, env = {}, {
   const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
   // Keep shared Gemini capacity for Production until Arena has a measured spare pool.
   // Routine execution tries benchmarked standard routes before consuming DeepSeek.
-  const alternate=()=>freeProviderFallback(db, env, {
-    employeeId, capability, prompt:sanitizeScopedReasoningContext(prompt,{channelId:"tamanina_space"}).text, maxTokens:Math.min(1024,Math.max(128,Number(maxTokens)||768)),
+  const sanitizedPrompt = sanitizeScopedReasoningContext(prompt, { channelId: 'tamanina_space' }).text;
+  const boundedMaxTokens = Math.min(1024, Math.max(128, Number(maxTokens) || 768));
+  const alternate = () => freeProviderFallback(db, env, {
+    employeeId, capability, prompt: sanitizedPrompt, maxTokens: boundedMaxTokens,
     jsonMode, correlationId, idempotencyKey, fetchImpl,
-  }, writeDualTrace).catch(() => ({ok:false,status:'FREE_PROVIDER_OUTCOME_UNVERIFIED'}));
-  const kind=arenaWorkClass(capability,idempotencyKey);
-  const routine=kind==='routine';
-  const sandbase=sharedSandBaseOpsEnabled(env) && env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED==='true';
-  if ((routine || !sandbase) && kind!=='matched' && env.OMEGA_FREE_PROVIDER_PROFILES) {
-    const result=await alternate();
+  }, writeDualTrace).catch(() => ({ ok: false, status: 'FREE_PROVIDER_OUTCOME_UNVERIFIED' }));
+  const workersAiAlternate = () => executeWorkersAiArenaFallback(db, env, {
+    employeeId, capability, prompt: sanitizedPrompt, maxTokens: boundedMaxTokens,
+    jsonMode, correlationId, idempotencyKey,
+  }, writeDualTrace).catch(() => null);
+  const kind = arenaWorkClass(capability, idempotencyKey);
+  const routine = kind === 'routine';
+  const sandbase = sharedSandBaseOpsEnabled(env) && env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true';
+  if ((routine || !sandbase) && kind !== 'matched' && env.OMEGA_FREE_PROVIDER_PROFILES) {
+    const result = await alternate();
     if (result) return result;
   }
-  if (!sandbase) return {ok:false,status:'ARENA_PUBLIC_ROUTE_UNAVAILABLE',llm_calls:0};
+  if (!sandbase) {
+    if (kind !== 'matched') {
+      const wai = await workersAiAlternate();
+      if (wai?.ok) return wai;
+    }
+    return { ok: false, status: 'ARENA_PUBLIC_ROUTE_UNAVAILABLE', llm_calls: 0 };
+  }
   const primary = await executeDualReasoning(db, env, {
     prompt,
     channelId: 'tamanina_space',
@@ -1521,7 +1534,7 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     correlationId,
     employeeId,
     capability,
-    maxTokens: Math.min(1024, Math.max(128, Number(maxTokens) || 768)),
+    maxTokens: boundedMaxTokens,
     jsonMode: Boolean(jsonMode),
     publicCairoDate: cairoNow().date,
     fetchImpl,
@@ -1531,11 +1544,19 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     publicOperationsToken: sharedPublicOperationsToken,
   }).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED', llm_calls: null }));
   // Never repeat an uncertain inference. Only definitive unavailability is eligible.
-  if (kind==='complex' && !primary.ok && ((primary.status === 'DUAL_PROVIDERS_UNAVAILABLE' &&
-      primary.deepseek_failure?.status === 429 && (primary.llm_calls===1 || primary.gemini_failure?.status===429)) ||
-      (primary.status === 'ARENA_RESERVED_FOR_PRODUCTION' && primary.llm_calls === 0))) {
-    const alternative = await alternate();
-    if (alternative) return {...alternative,llm_calls:(primary.llm_calls||0)+(alternative.llm_calls||0)};
+  const definitiveUnavailable = !primary.ok && (
+    (primary.status === 'DUAL_PROVIDERS_UNAVAILABLE'
+      && (primary.deepseek_failure?.status === 429 || primary.deepseek_failure?.error_code === 'SANDBASE_HTTP_429' || primary.deepseek_skipped_cooldown === true)
+      && (primary.llm_calls === 0 || primary.llm_calls === 1 || primary.gemini_failure?.status === 429 || primary.gemini_skipped_cooldown === true))
+    || (primary.status === 'ARENA_RESERVED_FOR_PRODUCTION' && primary.llm_calls === 0)
+  );
+  if (kind !== 'matched' && definitiveUnavailable) {
+    if (kind === 'complex') {
+      const alternative = await alternate();
+      if (alternative) return { ...alternative, llm_calls: (primary.llm_calls || 0) + (alternative.llm_calls || 0) };
+    }
+    const wai = await workersAiAlternate();
+    if (wai?.ok) return { ...wai, llm_calls: (primary.llm_calls || 0) + (wai.llm_calls || 0) };
   }
   return primary;
 }

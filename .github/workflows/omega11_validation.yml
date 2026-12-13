@@ -42,7 +42,7 @@ jobs:
           df -B1 .
           ffmpeg -version | head -1
           cat /sys/fs/cgroup/{cpu.max,memory.max} || true
-      - run: node --test tests/omega_arena_resources.test.mjs
+      - run: node --test tests/omega_arena_resources.test.mjs tests/omega_workers_ai_qualification.test.mjs
       - run: python tests/test_arena_wasm.py
       - run: python tests/test_arena_diagnostic_controls.py
       - run: node --test tests/omega_arena_autonomous_cycle.test.mjs

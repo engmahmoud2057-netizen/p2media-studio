@@ -64,6 +64,14 @@ jobs:
             sleep 10
           done
           exit 1
+      - name: Live Cloudflare Workers AI free-capacity audit (GPT-OSS 120B, GLM-4.7 Flash, Nemotron 120B, Gemma 4)
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"omega_audit_workers_ai"}' | jq '{ok, qualified_models, budget_after, results: [.results[] | {model, ok, qualified, tool_mode, reasoning_passed, arabic_passed, tool_execution_passed, actual_neurons, latency_ms, error}]}'
       - name: Matched causal diagnostics (Tools-only vs SYNAPSE vs Adapt + Persistent Tools + FRACTAL)
         id: diagnostic
         if: ${{ github.event.inputs.mode != 'week_only' }}
