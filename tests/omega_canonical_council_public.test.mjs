@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false, workerRead = false } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false, workerRead = false, analyzeRead = false, peerDependency = false } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -119,8 +119,15 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         const council=joined.includes('Open a new work cycle');
         assert.equal(Object.hasOwn(init,'signal'),false);
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
+        if (!council && analyzeRead && joined.includes('A public read has already completed')) {
+          assert.match(joined,/"views":\[34\]/);
+          assert.doesNotMatch(joined,/evidence-public|DO_NOT_SEND_TITLE/);
+          return Response.json({id:'worker-analysis-after-read',model,
+            choices:[{message:{content:'اللقطة تسجّل ٣٤ مشاهدة تراكمية فقط.'}}],
+            usage:{prompt_tokens:80,completion_tokens:20,total_tokens:100,cost:0}});
+        }
         if (!council && workerRead) return Response.json({id:'worker-selected-read',model,
-          choices:[{message:{content:JSON.stringify({tool_request:'public_channel_views'})}}],
+          choices:[{message:{content:JSON.stringify({tool_request:'public_channel_views',...(analyzeRead?{continue:true}:{})})}}],
           usage:{prompt_tokens:50,completion_tokens:10,total_tokens:60,cost:0}});
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
         if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
@@ -138,10 +145,14 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         if (joined.includes('Evaluate objections against evidence')) return Response.json({id:'review-proof',model,
           choices:[{message:{content:JSON.stringify({decision_ar:'نحتاج توضيحا.',follow_up:{owner_role_id:'AGT-13',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'}})}}],
           usage:{prompt_tokens:20,completion_tokens:12,total_tokens:32,cost:0}});
+        if (peerDependency && !council && joined.includes('Assignment from your CEO: اقترحي مقياسا.')) {
+          return Response.json({id:'peer-source',model,choices:[{message:{content:'اقتراح قابل للمراجعة. '.repeat(49)+'الخلاصة: افصلي أثر العنوان عن مصدر الزيارة.'}}],
+            usage:{prompt_tokens:100,completion_tokens:210,total_tokens:310,cost:0}});
+        }
         if (multiple && council) return Response.json({id:'live-council-01',model,
           choices:[{message:{content:JSON.stringify({assignments:[
             {owner_role_id:'AGT-13',task_ar:'اقترحي مقياسا.',reason_ar:'فهم الجمهور.'},
-            {owner_role_id:'AGT-05',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.'},
+            {owner_role_id:'AGT-05',task_ar:'راجعي التصميم.',reason_ar:'وضوح النص.',...(peerDependency?{depends_on:[1]}:{})},
           ]})}}],usage:{prompt_tokens:120,completion_tokens:50,total_tokens:170,cost:0}});
         return Response.json({id:council?'live-council-01':joined.includes('راجعي التصميم')?'live-worker-02':'live-worker-01',model,
           choices:[{message:{content:council?JSON.stringify({
@@ -749,7 +760,7 @@ test('natural handoff, CEO review and repeated owner preserve separate tasks and
   assert.equal((await run('worker')).status,'LIVE_WORKDAY_TASK_COMPLETED');
   assert.equal(second.job.owner_role_id,first.job.owner_role_id);
   assert.notEqual(first.job.task_id,second.job.task_id);
-  assert.match(JSON.stringify(fetches.providerInputs),/Earlier public work excerpts/);
+  assert.match(JSON.stringify(fetches.providerInputs),/Prior public work with task numbers/);
   const check=()=>inspectCouncilEvidence(f.env.DB,channel);
   assert.equal((await check()).verified.length,4,JSON.stringify(await check()));
   f.sql.prepare("UPDATE omega_tasks SET checkpoint_json=json_set(checkpoint_json,'$.artifact.receipt.total_tokens',0) WHERE id=?").run(first.job.task_id);
@@ -811,14 +822,15 @@ test('Arena Council requires the hosted bridge and persists only in the marked i
   assert.equal(fetches.providerInputs.length, 1);
 });
 
-test('a specialist can select an unassigned public read and get only scoped source observations', async t => {
+for (const analyzeRead of [false,true]) {
+test(`a specialist selects an unassigned scoped public read (analysis: ${analyzeRead})`, async t => {
   const f=await fixture();
   const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
   const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
   await ensureLiveActivationTables(f.env.DB);
   f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
   f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
-  const fetches=intercept(t,{workerRead:true}), sha='d'.repeat(40);
+  const fetches=intercept(t,{workerRead:true,analyzeRead}), sha='d'.repeat(40);
   const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
   const observed=new Date(Date.now()-3600000).toISOString();
   const published=new Date(Date.now()-7200000).toISOString();
@@ -838,9 +850,35 @@ test('a specialist can select an unassigned public read and get only scoped sour
   assert.equal(council.job.tool,undefined);
   const worker=await run('worker');
   assert.equal(worker.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(worker));
-  assert.equal(worker.artifact.type,'PUBLIC_SOURCE_READ');
+  assert.equal(worker.artifact.type,analyzeRead?'SPECIALIST_WORK_PRODUCT':'PUBLIC_SOURCE_READ');
+  assert.equal(worker.artifact.external_mutation_executed,false);
+  assert.equal(worker.artifact.tool_selection_receipt.response_id,'worker-selected-read');
+  assert.equal(worker.artifact.receipt.response_id,analyzeRead?'worker-analysis-after-read':'worker-selected-read');
+  assert.equal(fetches.providerInputs.length,analyzeRead?3:2);
   assert.deepEqual(worker.artifact.selected_read.views,[34]);
   assert.deepEqual(worker.artifact.selected_read.evidence_ids,['evidence-public']);
   assert.match(JSON.stringify(fetches.providerInputs.at(-1)),/public_channel_views/);
   assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/DO_NOT_SEND_TITLE|evidence-public|evidence-private/);
+});
+}
+
+test('a declared workday dependency gives the reviewer the full earlier work product', async t => {
+  const f=await fixture();
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  const fetches=intercept(t,{multiple:true,peerDependency:true}), sha='d'.repeat(40);
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+  const queued=await queueVerifiedFounderPublicWorkday(env,{updateId:925,commitSha:sha});
+  const run=stage=>executePublicWorkdayCloudStage(env,{workdayId:queued.workday_id,commitSha:sha,stage});
+  assert.equal((await run('council')).status,'JOB_ASSIGNED');
+  const first=(await run('worker')).artifact;
+  assert.ok(first.text_ar.length>650);
+  const review=await run('worker');
+  assert.equal(review.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(review));
+  assert.deepEqual(review.artifact.peer_readback,[{task:1,role:'AGT-13',status:'COMPLETE'}]);
+  assert.match(fetches.providerInputs.at(-1)[0].content,/الخلاصة: افصلي أثر العنوان عن مصدر الزيارة/);
 });

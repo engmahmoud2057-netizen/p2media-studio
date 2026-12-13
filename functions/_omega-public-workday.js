@@ -36,6 +36,45 @@ const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 
 
 const validToolHint = key => key === undefined || key === 'none' || Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,key);
 
+const validDependencies = (ordinals, before) => ordinals === undefined || (
+  Array.isArray(ordinals) && new Set(ordinals).size === ordinals.length
+  && ordinals.every(n => Number.isSafeInteger(n) && n > 0 && n < before)
+);
+
+function workdayPeerContext(history, job) {
+  const prior = history.filter(entry => entry.job).map((entry,index) => ({
+    ...entry, taskNumber: Number.isSafeInteger(entry.job.ordinal) ? entry.job.ordinal : index+1,
+  }));
+  const requested = new Set(job.depends_on);
+  const ranked = job.depends_on ? prior.filter(entry => requested.has(entry.taskNumber)) : prior.slice().reverse();
+  const results = new Map();
+  let remaining = 9600;
+  for (const entry of ranked) {
+    const product = entry.artifact;
+    const text = product?.text_ar;
+    if (!product?.receipt?.response_id || !safeText(text,16384)) {
+      results.set(entry.taskNumber,{status:'UNAVAILABLE'});
+      continue;
+    }
+    const serializedLength = JSON.stringify(text).length;
+    if (serializedLength > remaining) {
+      results.set(entry.taskNumber,{status:'OMITTED_CONTEXT_LIMIT'});
+      continue;
+    }
+    results.set(entry.taskNumber,{status:'COMPLETE',output:text});
+    remaining -= serializedLength;
+  }
+  const manifest = prior.map(entry => ({
+    task:entry.taskNumber,
+    role:entry.job.owner_role_id,
+    ...(results.get(entry.taskNumber) || {status:'NOT_REQUESTED'}),
+  }));
+  for (const ordinal of requested) {
+    if (!prior.some(entry => entry.taskNumber === ordinal)) manifest.push({task:ordinal,status:'UNAVAILABLE'});
+  }
+  return manifest;
+}
+
 async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId}) {
   try {
     if (tool==='public_trends') {
@@ -307,8 +346,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       let assignment;
       try { assignment=JSON.parse(result?.text || ''); } catch {}
       const entries=live && Array.isArray(assignment?.assignments) ? assignment.assignments : [assignment];
-      const valid=entries.length && entries.every(item=>item && safeText(item.reason_ar,220) && (live
-        ? ['owner_role_id,reason_ar,task_ar','owner_role_id,reason_ar,task_ar,tool'].includes(Object.keys(item).sort().join(','))
+      const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,220) && (live
+        ? Object.keys(item).every(key=>['owner_role_id','reason_ar','task_ar','tool','depends_on'].includes(key))
+          && validDependencies(item.depends_on,index+1)
           && validToolHint(item.tool)
           && typeof item.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,item.owner_role_id)
           && safeText(item.task_ar,240)
@@ -351,26 +391,37 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (live && !savedOnce(claim)) return fail('WORKDAY_TASK_NOT_ACQUIRED');
     const readEvidence=tool=>readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId:record.youtube_channel_id});
     const observation=live && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
-    const peers=live ? (record.history || []).filter(x=>x.artifact?.receipt && safeText(x.artifact.text_ar,16384))
-      .map(x=>({role:x.artifact.employee_id,output:x.artifact.text_ar.slice(0,650)})) : [];
-    const result=await executePublicWorkdayStage(db,env,{
+    const peers=live ? workdayPeerContext(record.history || [],record.job) : [];
+    const peerReadback=peers.map(({output,...source})=>source);
+    const workerArgs={
       ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,
-    });
+    };
+    let result=await executePublicWorkdayStage(db,env,workerArgs);
     let [nextJob,...pending]=record.pending || [];
     const history=record.history || [];
     const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
-    const receipt=proof(result,env);
+    let receipt=proof(result,env);
     let readRequest;
-    if (live && !record.job.review && receipt && result.text?.trim().startsWith('{')) {
+    const freshReceipt=receipt && receipt.response_id!==record.council.receipt.response_id
+      && !history.some(entry=>entry.artifact?.receipt.response_id===receipt.response_id);
+    if (live && !record.job.review && freshReceipt && result.text?.trim().startsWith('{')) {
       try {
         const response=JSON.parse(result.text);
         if (response && Object.hasOwn(response,'tool_request')) readRequest=response;
       } catch { /* Normal work products may contain raw text. */ }
     }
-    const selectedTool=typeof readRequest?.tool_request==='string' && Object.keys(readRequest).length===1
+    const selectedTool=typeof readRequest?.tool_request==='string'
+      && Object.keys(readRequest).every(key=>key==='tool_request' || key==='continue')
+      && (readRequest.continue===undefined || readRequest.continue===true)
       && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,readRequest.tool_request) ? readRequest.tool_request : null;
     const selectedEvidence=selectedTool
       ? (selectedTool===observation?.tool ? observation : await readEvidence(selectedTool)) : null;
+    const toolSelectionReceipt=selectedEvidence ? receipt : null;
+    const analyzeRead=Boolean(selectedEvidence && readRequest.continue);
+    if (analyzeRead) {
+      result=await executePublicWorkdayStage(db,env,{...workerArgs,observation:selectedEvidence,afterPublicRead:true});
+      receipt=proof(result,env);
+    }
     let review;
     if (live && record.job.review) {
       try { review=JSON.parse(result?.text || ''); } catch {}
@@ -381,16 +432,18 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const seen=new Set(history.map(e=>normalize(e.job.task_ar)));
     const validReview=!record.job.review || (safeText(review?.decision_ar,2000) && !nextJob
       && !(Object.hasOwn(review,'follow_ups') && Object.hasOwn(review,'follow_up'))
-      && actions.every(action=>{
+      && actions.every((action,index)=>{
         if (typeof action?.owner_role_id!=='string' || !Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
           || !safeText(action.task_ar,240) || !safeText(action.reason_ar,220)
-          || !validToolHint(action.tool)) return false;
+          || !validToolHint(action.tool) || !validDependencies(action.depends_on,record.job.ordinal+index+1)) return false;
         const key=normalize(action.task_ar);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       }));
-    if ((readRequest && !selectedEvidence) || !validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
+    const nestedRead=analyzeRead && (receipt?.response_id===toolSelectionReceipt.response_id
+      || /\{\s*["']tool_request["']\s*:/.test(result?.text || ''));
+    if ((readRequest && !selectedEvidence) || nestedRead || !validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
       const status=readRequest && !selectedEvidence ? 'WORKDAY_PUBLIC_READ_UNVERIFIED' : result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
       const attempted = result?.llm_calls;
       const deepseekCode = result?.deepseek_failure?.error_code || null;
@@ -399,6 +452,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const knownResponse = Boolean(result?.ok || result?.deepseek_failure?.rejected_provider_receipt?.response_id);
       const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
       const worker_failure = {
+        ...(toolSelectionReceipt ? {tool_selection_receipt:toolSelectionReceipt,selected_read:selectedEvidence} : {}),
         status, trace_id: result?.trace_id || null,
         receipt_verified:Boolean(receipt),text_length:typeof result?.text==='string'?result.text.length:null,
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
@@ -419,12 +473,14 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
     const artifact={
+      ...(peerReadback.length ? {peer_readback:peerReadback} : {}),
       ...(observation ? {observation} : {}),
       ...(Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) && !observation ? {requested_read_status:'UNAVAILABLE'} : {}),
-      ...(selectedEvidence ? {selected_read:selectedEvidence} : {}),
-      type:selectedEvidence?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
+      ...(selectedEvidence ? {selected_read:selectedEvidence,tool_selection_receipt:toolSelectionReceipt} : {}),
+      type:selectedEvidence && !analyzeRead?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
       employee_id:record.job.owner_role_id,
-      text_ar:selectedEvidence
+      external_mutation_executed:false,
+      text_ar:selectedEvidence && !analyzeRead
         ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
         : result.text.trim(),
       receipt,
@@ -434,7 +490,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const now=new Date().toISOString();
       const jobs=actions.map((action,index)=>{
         const ordinal=record.job.ordinal+index+1;
-        const job={ordinal,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',
+        const job={ordinal,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',depends_on:action.depends_on,
           task_id:`OMG-TSK-${record.origin_workday_id || workdayId}-${action.owner_role_id}-${ordinal}`};
         corrections.push(db.prepare(`INSERT INTO omega_tasks
           (id,channel_id,task_type,status,depth,retry_count,max_retries,correlation_id,checkpoint_json,error_msg,created_at,updated_at)
