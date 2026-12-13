@@ -535,6 +535,7 @@ def day_run(day: int) -> bool:
         prior_failures=list(scores.values()),
         current_context={"day": day, "day_mode": summary["day_mode"], "brief": plan["plan_summary_ar"]},
         correlation_id=f"{WEEK}-D{day}-review",
+        **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
     )
     audit(day, "REVIEW", {
         "day": day,

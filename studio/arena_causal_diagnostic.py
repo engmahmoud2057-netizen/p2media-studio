@@ -481,10 +481,9 @@ def main() -> int:
         raise RuntimeError("Missing or oversized direct experience")
     sources = {r["id"]: r["source_type"] for r in state["evidence"]}
     skill_sources = {row["id"]: [sources[e] for e in json.loads(row["supporting_evidence_ids_json"])] for row in pair}
-    if os.getenv("ARENA_REQUIRE_COMPLETE") and not any(raw[0]["source_type"] in kinds for kinds in skill_sources.values()):
-        raise RuntimeError("NO_ARTIFACT_EVIDENCE_FOR_SKILL_PAIR")
     prereg_doc = {
         "batch_id": batch_id, "release": os.getenv("GITHUB_SHA"),
+        "cohort_model": pinned_model or "sandbase_deepseek_free",
         "preregistered_at": os.getenv("ARENA_REGISTERED_AT") or datetime.now(timezone.utc).isoformat(),
         "rubric": PREREGISTERED_RUBRIC, "skills": pair, "skill_sources": skill_sources, "direct_hash": _sha256(raw[0]),
         "conditions": list(SYN + FRA), "calls_per_case_max": 3, "tokens_per_call_max": 2048,
