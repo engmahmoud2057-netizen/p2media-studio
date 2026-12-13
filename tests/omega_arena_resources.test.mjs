@@ -230,3 +230,15 @@ test('preserve the original reasoning budget and reserve final video capacity',a
   assert.equal(protectedArenaNeurons('W11-49165149325-resume:WEEK_baseline:c2:t0'),3400);
   assert.equal(protectedArenaNeurons('arena:W11-49165149325:WEEK_history:c5:t0'),3400);
 });
+
+test('only an opening week arm may select a qualified fallback',async()=>{
+  const {opensWeekPair}=await import('../functions/_omega-workers-ai.js');
+  for (const day of [2,3,4,5,6]) {
+    for (const arm of ['history','baseline']) {
+      const key = `arena:W11-123-resume:WEEK_${arm}:c${day}:t`;
+      assert.equal(opensWeekPair(key+'0'),arm === (day%2 ? 'baseline' : 'history'));
+      assert.equal(opensWeekPair(key+'1'),false);
+    }
+  }
+  assert.equal(opensWeekPair('arena:CAUSAL-123:A_BASELINE:c2:t0'),false);
+});

@@ -383,6 +383,13 @@ export function adaptiveWorkersAiOutCap(capability, idempotencyKey, requestedMax
   return Math.min(4096, Math.max(2048, Number(requestedMaxTokens) || 2048));
 }
 
+// Only the first turn of a fresh week pair can select a different route.
+// The runner pins its verified receipt for the other arm.
+export function opensWeekPair(key) {
+  const match = /^arena:W11-\d+(?:-resume)?:WEEK_(history|baseline):c([2-6]):t0$/.exec(key);
+  return Boolean(match && match[1] === (Number(match[2]) % 2 ? 'baseline' : 'history'));
+}
+
 export function protectedArenaNeurons(operation) {
   const key = String(operation || '');
   const beforeFinal = /W11-\d+-D[2-5]\b/.test(key)

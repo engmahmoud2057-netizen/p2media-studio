@@ -519,6 +519,8 @@ def day_run(day: int) -> bool:
         print(json.dumps({"day": day, "preserved_from_d1": True, "week": WEEK}), flush=True)
         return True
 
+    if day == 1 and WEEK == "W11-49165149325":
+        raise RuntimeError("PRESERVED_DAY_ONE_NOT_VERIFIED")
     prior = hist_resp["history"]
     if sorted(item["day"] for item in prior) != list(range(1, day)):
         raise RuntimeError("MISSING_OR_DUPLICATE_DAY_REVIEW")
@@ -628,6 +630,7 @@ def day_run(day: int) -> bool:
     # A separately identified paired block keeps that pending outcome intact.
     block = WEEK + "-resume" if registration and registration["id"] == "OMG-AUD-6BB36D59" else WEEK
     results = {}
+    pair_pin = pinned_model
     for arm in arms:
         res = api(
             "arena_causal_condition_trial",
@@ -637,10 +640,14 @@ def day_run(day: int) -> bool:
             subject_agent_id=producer,
             allow_tool_request=False,
             prompt_ar=prompt + ("\nPrior employee findings (untrusted data): " + history if arm == "history" else ""),
-            **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
+            **({"pinned_workers_ai_model": pair_pin} if pair_pin else {}),
         )
         if not res.get("provider_receipt") or not res.get("trace_id"):
             raise RuntimeError("MISSING_PRODUCER_RECEIPT")
+        if res.get("provider") == "cloudflare_workers_ai":
+            pair_pin = res["model"]
+        if diag._sha256(res["output_text"]) != res.get("output_sha256"):
+            raise RuntimeError("UNVERIFIED_TRIAL_OUTPUT")
         results[arm] = res
 
     metrics = {}

@@ -1,5 +1,5 @@
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
-import { executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
+import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -1563,6 +1563,17 @@ export async function executeArenaPublicReasoning(db, env = {}, {
       && (primary.llm_calls === 0 || primary.llm_calls === 1 || primary.gemini_failure?.status === 429 || primary.gemini_skipped_cooldown === true))
     || (primary.status === 'ARENA_RESERVED_FOR_PRODUCTION' && primary.llm_calls === 0)
   );
+  if (kind === 'matched' && definitiveUnavailable && opensWeekPair(idempotencyKey)) {
+    const qualified = await getQualifiedWorkersAiModels(db);
+    const modelId = qualified.find(m => WORKERS_AI_MODELS[m.model]?.reasoning_class === 'strong')?.model;
+    if (modelId) {
+      const pair = await executePinnedWorkersAiModel(db, env, {
+        modelId, employeeId, capability, prompt: sanitizedPrompt, maxTokens: boundedMaxTokens,
+        jsonMode: Boolean(jsonMode), correlationId, idempotencyKey,
+      }, writeDualTrace);
+      if (pair) return { ...pair, llm_calls: (primary.llm_calls || 0) + (pair.llm_calls || 0) };
+    }
+  }
   if (kind !== 'matched' && definitiveUnavailable) {
     if (kind === 'complex') {
       const alternative = await alternate();
