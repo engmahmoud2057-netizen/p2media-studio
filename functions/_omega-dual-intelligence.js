@@ -1827,6 +1827,7 @@ async function writeDualTrace(db, {
   executed,
   llmCalls = 0,
   costUnverified = false,
+  providerHttpStatus = null,
 }) {
   if (!isDbAvailable(db)) return null;
   await ensureDualIntelligenceTables(db);
@@ -1848,6 +1849,7 @@ async function writeDualTrace(db, {
       model,
       response_id: responseId || null,
       provider_returned: Boolean(executed && responseId),
+      ...(Number.isInteger(providerHttpStatus) ? { provider_http_status: providerHttpStatus } : {}),
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
       capability,
@@ -2202,6 +2204,15 @@ export async function executeDualReasoning(db, env = {}, {
   const publicProviderRejection = sharedOps && [401, 403, 404, 503, 504].includes(geminiFailure?.status);
   if (!sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
+    const errorCode = /^[A-Z0-9_]{1,100}$/.test(geminiFailure?.error_code || '')
+      ? geminiFailure.error_code : 'GEMINI_OUTCOME_UNCERTAIN';
+    const savedTrace = await writeDualTrace(db, {
+      executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel, capability,
+      provider: 'google_gemini', model: geminiFailure?.model || preferredGeminiModels?.[0] || null,
+      latencyMs: geminiLatencyMs, providerHttpStatus: geminiFailure?.status,
+      provenanceClass: 'NOT_EXECUTED', fallbackReason: errorCode, operatingMode: ctrl.operating_mode || 'LEGACY',
+      correlationId: corr, llmCalls: attempts(), executed: false, costUnverified: true,
+    }).catch(() => null);
     return {
       ok: false,
       status: 'GEMINI_OUTCOME_UNCERTAIN',
