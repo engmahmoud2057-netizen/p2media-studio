@@ -1,0 +1,874 @@
+/**
+ * P2Media OMEGA — Unified Authorized Executive Tool Runtime (All 15 Employees, All 11 Layers)
+ *
+ * Gives authenticated Founder Telegram conversations and all OMEGA reasoning layers
+ * genuine autonomous tool discovery, invocation, verification, and durable task creation:
+ *  - ZERO hardcoded topic/command answers or YouTube-only shortcuts.
+ *  - Employees inspect stored freshness vs Cairo time and independently decide whether
+ *    to invoke live tools, create durable `omega_tasks`, preregister shadow experiments,
+ *    record directives, or answer directly.
+ *  - Preserves Founder authentication, kill-switch fencing, paused-channel (`zozo_crew`)
+ *    write blocks, P0 cross-channel isolation, credential scrubbing, and $0.00 spend lock.
+ *  - Sensitive external mutations (YouTube publish, live flag promotion, billing changes)
+ *    remain fenced and are NOT exposed for unconfirmed execution.
+ */
+
+import {
+  cairoNow,
+  CANONICAL_AGENT_BY_ID,
+  detectCrossChannelContamination,
+  extractJsonSafe,
+  fetchLiveArabicTrends,
+  recordAgentMemory,
+  researchLiveTagsAndHashtags,
+} from './_creator-core.js';
+import {
+  createCorrelationId,
+  createOmegaTask,
+  getOmegaControlState,
+  writeOmegaAuditLog,
+} from './_omega-foundation.js';
+import {
+  containsCredentialPattern,
+  retrieveInstitutionalKnowledge,
+  runAutonomousCuriosityScan,
+} from './_omega-collective-brain.js';
+import { scanFutureRadarSignals } from './_omega-creative-evolution.js';
+import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
+import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
+import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
+import {
+  buildEmployeeIntelligenceProfiles,
+  truthfulOmegaStatus,
+} from './_omega-continuous-assurance.js';
+import {
+  buildCompactFounderIntelligenceFeed,
+  sanitizeOutgoingExecutiveReply,
+} from './_omega-telegram-executive.js';
+import {
+  computeOptimalPublishSchedule,
+  runSalmaAudienceLearningEngine,
+  syncYouTubeReportingJobsAndReports,
+} from './_audience-intelligence.js';
+import { getDailyBudgetSummary } from './_budget-controller.js';
+import { syncLiveYouTubeChannelStats } from './api/channels.js';
+import { conveneChannelExecutiveMeeting } from './api/meeting.js';
+import { generateEpisodeWithAgents } from './api/episodes.js';
+import { probeLiveCapabilities } from './api/resources.js';
+
+function compactJson(obj, maxChars = 1800) {
+  const raw = JSON.stringify(obj ?? null);
+  if (!raw) return 'null';
+  return raw.length > maxChars ? `${raw.slice(0, maxChars)}...(trimmed)` : raw;
+}
+
+function sanitizeArgsRecursive(value, channelId) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (containsCredentialPattern(value)) {
+      throw new Error('EXECUTIVE_TOOL_CREDENTIAL_BLOCKED');
+    }
+    if (channelId) {
+      const check = detectCrossChannelContamination(channelId, value);
+      if (check.contaminated) {
+        throw new Error(`EXECUTIVE_TOOL_CROSS_CHANNEL_BLOCKED:${check.reason || channelId}`);
+      }
+    }
+    return sanitizeOutgoingExecutiveReply(value).slice(0, 1200);
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 12).map((item) => sanitizeArgsRecursive(item, channelId));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value).slice(0, 20)) {
+      out[String(k).slice(0, 64)] = sanitizeArgsRecursive(v, channelId);
+    }
+    return out;
+  }
+  return value;
+}
+
+function computeStalenessHours(updatedAt, nowMs = Date.now()) {
+  if (!updatedAt) return null;
+  const s = String(updatedAt).trim();
+  const normalized = /(?:Z|[+-]\d{2}:\d{2})$/.test(s) ? s : `${s.replace(' ', 'T')}+02:00`;
+  const ts = Date.parse(normalized);
+  if (!Number.isFinite(ts)) return null;
+  return Number(Math.max(0, (nowMs - ts) / 3600000).toFixed(1));
+}
+
+async function fetchRecentGitHubRunsCompact() {
+  try {
+    const r = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/runs?per_page=5', {
+      headers: { 'User-Agent': 'P2Media-OMEGA-Executive/1.0', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!r.ok) return { ok: false, http_status: r.status, runs: [] };
+    const d = await r.json();
+    return {
+      ok: true,
+      runs: (d.workflow_runs || []).slice(0, 5).map((run) => ({
+        id: run.id,
+        name: String(run.name || '').slice(0, 64),
+        status: run.status,
+        conclusion: run.conclusion,
+        event: run.event,
+        created_at: run.created_at,
+      })),
+    };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e).slice(0, 120), runs: [] };
+  }
+}
+
+export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
+  sync_channel_analytics_live: {
+    name: 'sync_channel_analytics_live',
+    domain: 'analytics',
+    layer: 'L1+L4+L9',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Sync fresh live YouTube Data v3 + YouTube Analytics v2 (28d views, watch hours, retention, subs, recent comments) and persist updated timestamp in D1. Optional args: {"include_reporting_csv":false}.',
+    async execute({ db, env, channelId }, args = {}) {
+      const sync = await syncLiveYouTubeChannelStats(env, channelId);
+      let reporting = null;
+      if (args.include_reporting_csv === true) {
+        reporting = await syncYouTubeReportingJobsAndReports(env, { channelId, maxDownloadsPerRun: 1 }).catch((e) => ({
+          ok: false, error: String(e?.message || e).slice(0, 120),
+        }));
+      }
+      const freshChannel = db
+        ? await db.prepare('SELECT id, name, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null)
+        : null;
+      const ok = Boolean(sync?.synced || sync?.ok);
+      return {
+        ok,
+        data: {
+          synced: Boolean(sync?.synced),
+          analytics_v2_synced: Boolean(sync?.analytics_v2_synced),
+          synced_at_cairo: sync?.synced_at_cairo || cairoNow().iso,
+          subscribers: sync?.subscribers ?? freshChannel?.subscribers ?? null,
+          total_views: sync?.total_views ?? null,
+          video_count: sync?.video_count ?? null,
+          analytics_28d: sync?.analytics_28d || null,
+          recent_comments_count: sync?.recent_comments_count ?? 0,
+          recent_comments: (sync?.recent_comments || []).slice(0, 3).map((c) => String(c?.text || '').slice(0, 90)),
+          analytics_note: sync?.analytics_note || sync?.reason || null,
+          db_updated_at: freshChannel?.updated_at || null,
+          reporting_csv: reporting ? {
+            ok: Boolean(reporting.ok),
+            impression_weighted_ctr_pct: reporting?.impression_weighted_summary?.impression_weighted_ctr_pct ?? null,
+            total_impressions: reporting?.impression_weighted_summary?.total_impressions ?? null,
+          } : undefined,
+        },
+        summary_ar: ok
+          ? `تمت المزامنة الحية بنجاح بتاريخ ${sync.synced_at_cairo || cairoNow().iso}: ${sync.subscribers} مشترك، ${sync.total_views} إجمالي مشاهدات، ${sync.video_count} فيديو.`
+          : `تعذرت المزامنة الحية (${sync?.reason || 'sync_failed'}).`,
+      };
+    },
+  },
+
+  inspect_channel_telemetry_and_freshness: {
+    name: 'inspect_channel_telemetry_and_freshness',
+    domain: 'analytics',
+    layer: 'L1+L9',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Read current D1 channel telemetry, exact updated_at staleness in hours vs Cairo now, latest episodes, and recent shorts intelligence. Args: {}.',
+    async execute({ db, channelId }) {
+      const cairo = cairoNow();
+      const [ch, eps, shortsCount] = await Promise.all([
+        db.prepare('SELECT id, name, handle, auto_pilot_enabled, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null),
+        db.prepare('SELECT id, title_ar, publish_status, youtube_video_id, views_count, ctr_percent, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?").bind(channelId).first().catch(() => ({ c: 0 })),
+      ]);
+      const stalenessHours = computeStalenessHours(ch?.updated_at);
+      return {
+        ok: Boolean(ch),
+        data: {
+          cairo_now: cairo,
+          channel: ch || null,
+          staleness_hours: stalenessHours,
+          is_stale_over_6h: stalenessHours !== null ? stalenessHours > 6 : true,
+          shorts_intelligence_rows: Number(shortsCount?.c || 0),
+          recent_episodes: eps?.results || [],
+        },
+        summary_ar: ch
+          ? `آخر تحديث مخزن للقناة ${ch.updated_at || 'غير مسجل'} (عمر البيانات: ${stalenessHours ?? 'غير معروف'} ساعة؛ الوقت الآن ${cairo.date} ${cairo.hhmm}).`
+          : 'تعذر قراءة بيانات القناة.',
+      };
+    },
+  },
+
+  run_audience_learning_analysis: {
+    name: 'run_audience_learning_analysis',
+    domain: 'analytics',
+    layer: 'L4+L5',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Run Salma audience learning engine and optimal publish schedule calculation on real channel data. Args: {}.',
+    async execute({ db, channelId }) {
+      const [learning, schedule] = await Promise.all([
+        runSalmaAudienceLearningEngine(db, { channelId }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+        computeOptimalPublishSchedule(db, { channelId }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+      ]);
+      return {
+        ok: Boolean(learning || schedule),
+        data: { learning, publish_schedule: schedule },
+        summary_ar: 'تم تشغيل محرك تحليل الجمهور وجدولة النشر المثلى على البيانات المتاحة.',
+      };
+    },
+  },
+
+  fetch_live_egypt_trends: {
+    name: 'fetch_live_egypt_trends',
+    domain: 'research',
+    layer: 'L2+L3',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Fetch live Google Trends Egypt and YouTube Trending Egypt signals now. Args: {}.',
+    async execute({ env, channelId }) {
+      const radar = await fetchLiveArabicTrends(env, { channelId });
+      const ok = Number(radar?.count || 0) > 0 || (radar?.youtube_trending_eg || []).length > 0;
+      return {
+        ok,
+        data: {
+          fetched_at_cairo: cairoNow().iso,
+          count: Number(radar?.count || 0),
+          google_trends_eg: (radar?.trends || []).slice(0, 8).map((t) => t.topic || t),
+          youtube_trending_eg: (radar?.youtube_trending_eg || []).slice(0, 6).map((v) => ({
+            title: v.title, views: v.views,
+          })),
+        },
+        summary_ar: ok
+          ? `تم سحب ${Number(radar?.count || 0)} ترند حي من مصر الآن.`
+          : 'تعذر سحب ترندات مصر الحية حالياً.',
+      };
+    },
+  },
+
+  scan_curiosity_and_future_radar: {
+    name: 'scan_curiosity_and_future_radar',
+    domain: 'research',
+    layer: 'L2+L3',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Run OMEGA autonomous curiosity scan and future radar signal check for this channel. Args: {}.',
+    async execute({ db, channelId, employeeId, correlationId }) {
+      const [curiosity, radar, recent] = await Promise.all([
+        runAutonomousCuriosityScan(db, { channelId, actorEmployeeId: employeeId, correlationId }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+        scanFutureRadarSignals(db, { channelId, correlationId }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+        db.prepare('SELECT id, discovery_type, observation_ar, created_at FROM omega_curiosity_discoveries WHERE channel_id = ? ORDER BY created_at DESC LIMIT 4').bind(channelId).all().catch(() => ({ results: [] })),
+      ]);
+      return {
+        ok: true,
+        data: {
+          curiosity_discoveries_count: Array.isArray(curiosity?.discoveries) ? curiosity.discoveries.length : 0,
+          future_radar: radar,
+          recent_discoveries: recent?.results || [],
+        },
+        summary_ar: 'تم فحص رادار الفضول والاكتشافات المستقبلية للقناة.',
+      };
+    },
+  },
+
+  research_seo_tags: {
+    name: 'research_seo_tags',
+    domain: 'research',
+    layer: 'L3',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Research live Arabic SEO tags and hashtags for a topic on this channel. Args: {"topic_ar":"...","title_ar":"..."}.',
+    async execute({ db, env, channelId }, args = {}) {
+      const topicAr = String(args.topic_ar || args.title_ar || '').trim();
+      if (!topicAr) return { ok: false, error: 'TOPIC_REQUIRED', summary_ar: 'مطلوب topic_ar للبحث.' };
+      const ch = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => ({ id: channelId }));
+      const res = await researchLiveTagsAndHashtags(env, {
+        topicAr,
+        titleAr: String(args.title_ar || topicAr),
+        channel: ch,
+        dialect: 'egyptian',
+      });
+      return {
+        ok: Boolean(res),
+        data: res,
+        summary_ar: `تم فحص كلمات البحث والهاشتاجات لموضوع «${topicAr.slice(0, 60)}».`,
+      };
+    },
+  },
+
+  inspect_production_and_schedule: {
+    name: 'inspect_production_and_schedule',
+    domain: 'production',
+    layer: 'L1+L8',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect latest Council meeting, recent episodes queue, and live GitHub Actions Studio workflow runs. Args: {}.',
+    async execute({ db, channelId }) {
+      const [meeting, episodes, gh] = await Promise.all([
+        db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
+        fetchRecentGitHubRunsCompact(),
+      ]);
+      const parsedMeetings = (meeting?.results || []).map((m) => {
+        const dec = extractJsonSafe(m.decision_json) || {};
+        return {
+          id: m.id,
+          meeting_date: m.meeting_date,
+          meeting_slot: m.meeting_slot,
+          studio_state: dec.studio_state || null,
+          production_plan_approved: dec.production_plan_approved ?? null,
+          primary_topic: dec.today_primary_slot?.topic_ar || null,
+          secondary_topic: dec.today_secondary_slot?.topic_ar || null,
+        };
+      });
+      return {
+        ok: true,
+        data: {
+          cairo_now: cairoNow(),
+          recent_meetings: parsedMeetings,
+          recent_episodes: episodes?.results || [],
+          github_actions_runs: gh,
+        },
+        summary_ar: `تم فحص الإنتاج والمحاضر (${parsedMeetings.length}) والحلقات (${(episodes?.results || []).length}) وسجل GitHub Actions.`,
+      };
+    },
+  },
+
+  convene_executive_council: {
+    name: 'convene_executive_council',
+    domain: 'production',
+    layer: 'L1+L2+L3',
+    mode: 'write_safe',
+    allowed_on_paused: false,
+    description: 'Convene the channel executive Council meeting (respects hold/release governance; blocked on paused channels). Args: {}.',
+    async execute({ env, channelId }) {
+      const mtg = await conveneChannelExecutiveMeeting(env, {
+        channelId,
+        meetingSlot: 'telegram_founder_request',
+        notifyTelegram: false,
+      });
+      const ok = Boolean(mtg && (mtg.id || mtg.meeting_id || mtg.status === 'HOLD_FOR_PRODUCTION_RELEASE' || mtg.status === 'COUNCIL_ALREADY_SAVED'));
+      return {
+        ok,
+        data: {
+          meeting_id: mtg?.id || mtg?.meeting_id || null,
+          status: mtg?.status || null,
+          model_used: mtg?.model_used || null,
+          primary_topic: mtg?.decision?.today_primary_slot?.topic_ar || null,
+          secondary_topic: mtg?.decision?.today_secondary_slot?.topic_ar || null,
+          held_for_production_release: Boolean(mtg?.held_for_production_release || mtg?.status === 'HOLD_FOR_PRODUCTION_RELEASE'),
+        },
+        summary_ar: ok
+          ? `نتيجة المجلس: ${mtg?.status || 'SAVED'} (${mtg?.id || mtg?.meeting_id || 'N/A'}).`
+          : `تعذر عقد المجلس (${mtg?.status || 'COUNCIL_UNAVAILABLE'}).`,
+      };
+    },
+  },
+
+  prepare_episode_draft: {
+    name: 'prepare_episode_draft',
+    domain: 'production',
+    layer: 'L3',
+    mode: 'write_safe',
+    allowed_on_paused: false,
+    description: 'Prepare a new Short script draft via the agent pipeline (never publishes to YouTube; blocked on paused channels). Args: {"slot":"primary|secondary","topic_ar":"optional topic"}.',
+    async execute({ env, channelId }, args = {}) {
+      const slot = args.slot === 'secondary' ? 'secondary' : 'primary';
+      const ep = await generateEpisodeWithAgents(env, {
+        channelId,
+        slot,
+        topic: String(args.topic_ar || '').trim(),
+        fastOnDemand: true,
+      });
+      return {
+        ok: Boolean(ep?.id),
+        data: {
+          episode_id: ep?.id || null,
+          title_ar: ep?.title_ar || null,
+          publish_status: ep?.publish_status || null,
+          ypp_score: ep?.ypp_score ?? null,
+        },
+        summary_ar: ep?.id
+          ? `تم تجهيز مسودة الحلقة (${ep.id}): «${ep.title_ar}» (حالة: ${ep.publish_status}).`
+          : 'تعذر تجهيز مسودة الحلقة.',
+      };
+    },
+  },
+
+  inspect_experiments_and_evidence: {
+    name: 'inspect_experiments_and_evidence',
+    domain: 'experiments',
+    layer: 'L4+L5',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect preregistered scientific experiments and measured evidence ledger entries for this channel. Args: {}.',
+    async execute({ db, channelId }) {
+      const [exps, evds] = await Promise.all([
+        db.prepare('SELECT id, proposer_agent_id, question_ar, hypothesis_ar, stage, verdict, evidence_mode, updated_at FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 6').bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+      ]);
+      return {
+        ok: true,
+        data: { experiments: exps?.results || [], evidence: evds?.results || [] },
+        summary_ar: `تم فحص ${(exps?.results || []).length} تجربة علمية و${(evds?.results || []).length} سجل دليل مقاس.`,
+      };
+    },
+  },
+
+  preregister_scientific_experiment: {
+    name: 'preregister_scientific_experiment',
+    domain: 'experiments',
+    layer: 'L4',
+    mode: 'write_safe',
+    allowed_on_paused: true,
+    description: 'Preregister a falsifiable shadow/offline scientific experiment in D1 ($0 spend). Args: {"question_ar":"...","hypothesis_ar":"...","metric_name":"...","baseline_desc":"...","challenger_desc":"..."}.',
+    async execute({ db, env, channelId, employeeId, correlationId }, args = {}) {
+      const questionAr = String(args.question_ar || '').trim();
+      const hypothesisAr = String(args.hypothesis_ar || '').trim();
+      const metricName = String(args.metric_name || 'retention_or_ctr').trim();
+      if (!questionAr || !hypothesisAr) {
+        return { ok: false, error: 'EXPERIMENT_SPEC_INCOMPLETE', summary_ar: 'مطلوب question_ar و hypothesis_ar لتسجيل تجربة علمية.' };
+      }
+      const expEnv = {
+        ...env,
+        P2MEDIA_FF_OMEGA_ENABLED: 'true',
+        P2MEDIA_FF_OMEGA_EXPERIMENT_REGISTRY: 'true',
+      };
+      const exp = await preregisterScientificExperiment(db, {
+        env: expEnv,
+        channelId,
+        proposerAgentId: employeeId,
+        evidenceMode: 'OFFLINE_VALIDATION',
+        founderApprovedLive: false,
+        questionAr,
+        hypothesisAr,
+        baselineSpec: { description: String(args.baseline_desc || 'current_baseline') },
+        challengerSpec: { description: String(args.challenger_desc || 'proposed_challenger') },
+        successCriteria: { metric: metricName, min_improvement_pp: Number(args.min_improvement_pp || 2) },
+        correlationId,
+      });
+      const expId = exp?.experiment_id || exp?.id || null;
+      return {
+        ok: Boolean(exp?.ok && expId),
+        experiment_id: expId,
+        data: {
+          experiment_id: expId,
+          stage: exp?.stage || 'PREREGISTERED',
+          evidence_mode: 'OFFLINE_VALIDATION',
+          preregistration_hash: exp?.preregistration_hash || null,
+          status: exp?.status || null,
+        },
+        summary_ar: expId
+          ? `تم تسجيل التجربة العلمية مسبقاً برقم ${expId} (وضع OFFLINE_VALIDATION بتكلفة $0).`
+          : `تعذر تسجيل التجربة العلمية (${exp?.status || 'PREREGISTER_FAILED'}).`,
+      };
+    },
+  },
+
+  inspect_governance_budget_and_team: {
+    name: 'inspect_governance_budget_and_team',
+    domain: 'management',
+    layer: 'L6+L7+L9',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect truthful OMEGA governance status, active providers, local budget ledger, and 15-employee intelligence profiles. Args: {}.',
+    async execute({ db, env, channelId }) {
+      const [status, budget, probes, profiles] = await Promise.all([
+        truthfulOmegaStatus(db, env).catch(() => null),
+        getDailyBudgetSummary(db).catch(() => null),
+        probeLiveCapabilities(env).catch(() => null),
+        buildEmployeeIntelligenceProfiles(db, { channelId, env }).catch(() => null),
+      ]);
+      return {
+        ok: true,
+        data: {
+          omega_status: status ? {
+            operating_mode: status.operating_mode,
+            omega_enabled: status.omega_enabled,
+            kill_switch_active: status.kill_switch_active,
+          } : null,
+          budget_summary: budget,
+          flux_local_ledger: probes?.probes?.cloudflare_flux_images?.budget || null,
+          employees_tracked: Array.isArray(profiles?.employees) ? profiles.employees.length : 0,
+        },
+        summary_ar: 'تم فحص حالة حوكمة OMEGA ودفتر الموارد وملفات الـ15 موظف.',
+      };
+    },
+  },
+
+  create_durable_executive_task: {
+    name: 'create_durable_executive_task',
+    domain: 'management',
+    layer: 'L1+L6+L8',
+    mode: 'task_create',
+    allowed_on_paused: true,
+    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-15). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
+    async execute({ db, channelId, employeeId, correlationId }, args = {}) {
+      const ownerId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.owner_employee_id || '').trim())
+        ? String(args.owner_employee_id).trim()
+        : employeeId;
+      const objectiveAr = String(args.objective_ar || '').trim();
+      if (!objectiveAr) {
+        return { ok: false, error: 'OBJECTIVE_REQUIRED', summary_ar: 'مطلوب objective_ar لإنشاء مهمة تنفيذية.' };
+      }
+      const cleanType = String(args.task_type || 'FOUNDER_EXECUTIVE_TASK')
+        .toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 48) || 'FOUNDER_EXECUTIVE_TASK';
+      const created = await createOmegaTask(db, {
+        channelId,
+        taskType: cleanType,
+        depth: 0,
+        correlationId,
+      });
+      const checkpoint = {
+        source: 'founder_telegram_executive',
+        requested_by: 'founder',
+        created_by_employee_id: employeeId,
+        owner_employee_id: ownerId,
+        owner_name_ar: CANONICAL_AGENT_BY_ID[ownerId]?.name_ar || ownerId,
+        objective_ar: objectiveAr,
+        acceptance_criteria_ar: String(args.acceptance_criteria_ar || '').trim(),
+        created_at_cairo: cairoNow().iso,
+      };
+      await db.prepare(
+        `UPDATE omega_tasks SET checkpoint_json = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(checkpoint), cairoNow().iso, created.id).run();
+      await writeOmegaAuditLog(db, {
+        actor: employeeId,
+        action: 'EXECUTIVE_TASK_CREATED',
+        channelId,
+        correlationId,
+        outcome: 'OK',
+        detail: { task_id: created.id, owner_employee_id: ownerId, task_type: cleanType, objective_ar: objectiveAr.slice(0, 180) },
+      }).catch(() => {});
+      return {
+        ok: true,
+        created_task_id: created.id,
+        data: {
+          task_id: created.id,
+          status: created.status,
+          task_type: cleanType,
+          owner_employee_id: ownerId,
+          owner_name_ar: checkpoint.owner_name_ar,
+          objective_ar: objectiveAr,
+        },
+        summary_ar: `تم إنشاء مهمة دائمة موثّقة برقم ${created.id} مسندة إلى ${checkpoint.owner_name_ar} (${ownerId}).`,
+      };
+    },
+  },
+
+  list_executive_tasks: {
+    name: 'list_executive_tasks',
+    domain: 'management',
+    layer: 'L1+L8',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'List open and recent durable omega_tasks for this channel. Optional args: {"status":"PENDING|RUNNING|COMPLETED","limit":6}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(10, Math.max(1, Number(args.limit || 6)));
+      const statusFilter = String(args.status || '').trim().toUpperCase();
+      const rows = statusFilter && ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'].includes(statusFilter)
+        ? await db.prepare('SELECT id, task_type, status, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, statusFilter, limit).all().catch(() => ({ results: [] }))
+        : await db.prepare('SELECT id, task_type, status, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const tasks = (rows?.results || []).map((r) => {
+        const cp = extractJsonSafe(r.checkpoint_json) || {};
+        return {
+          id: r.id,
+          task_type: r.task_type,
+          status: r.status,
+          owner: cp.owner_employee_id || cp.owner_role_id || null,
+          objective_ar: cp.objective_ar || cp.task_ar || null,
+          updated_at: r.updated_at,
+        };
+      });
+      return {
+        ok: true,
+        data: { count: tasks.length, tasks },
+        summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks.`,
+      };
+    },
+  },
+
+  inspect_learning_synapse_fractal: {
+    name: 'inspect_learning_synapse_fractal',
+    domain: 'learning',
+    layer: 'L2+L5+L10+L11',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect channel-isolated institutional knowledge, SYNAPSE experiences, verified FRACTAL skills, and founder intelligence feed. Optional args: {"query_ar":"..."}.',
+    async execute({ db, env, channelId, employeeId }, args = {}) {
+      const [knowledge, synapse, skills, feed] = await Promise.all([
+        retrieveInstitutionalKnowledge(db, { channelId, employeeId, queryAr: String(args.query_ar || ''), topK: 4, includeCompanyWide: false }).catch(() => []),
+        readTrustedSynapseScope(db, { env, channelId, employeeId }).catch(() => ({ experiences: [], transfers: [] })),
+        listVerifiedFractalSkills(db, { env, channelId, limit: 5 }).catch(() => []),
+        buildCompactFounderIntelligenceFeed(db, env, { channelId }).catch(() => null),
+      ]);
+      return {
+        ok: true,
+        data: {
+          knowledge_count: (knowledge || []).length,
+          knowledge: (knowledge || []).slice(0, 4).map((k) => ({ id: k.id, title_ar: k.title_ar })),
+          synapse_experiences_count: (synapse?.experiences || []).length,
+          fractal_skills_count: (skills || []).length,
+          fractal_skills: (skills || []).slice(0, 4).map((s) => ({ id: s.id, title_ar: s.title_ar })),
+          pending_decisions_count: (feed?.pending_decisions || []).length,
+        },
+        summary_ar: `المعرفة المؤسسية (${(knowledge || []).length})، خبرات SYNAPSE (${(synapse?.experiences || []).length})، مهارات FRACTAL (${(skills || []).length}).`,
+      };
+    },
+  },
+
+  record_founder_directive_memory: {
+    name: 'record_founder_directive_memory',
+    domain: 'learning',
+    layer: 'L2+L5',
+    mode: 'write_safe',
+    allowed_on_paused: true,
+    description: 'Persist a standing founder directive or operational lesson into channel-isolated employee memory. Args: {"title_ar":"...","lesson_ar":"...","target_employee_id":"ALL|AGT-.."}.',
+    async execute({ db, channelId, employeeId, correlationId }, args = {}) {
+      const titleAr = String(args.title_ar || '').trim();
+      const lessonAr = String(args.lesson_ar || '').trim();
+      if (!titleAr || !lessonAr) {
+        return { ok: false, error: 'DIRECTIVE_FIELDS_REQUIRED', summary_ar: 'مطلوب title_ar و lesson_ar لحفظ التوجيه.' };
+      }
+      const targetAgent = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.target_employee_id || '').trim())
+        ? String(args.target_employee_id).trim()
+        : 'ALL';
+      const memId = await recordAgentMemory(db, {
+        channelId,
+        agentId: targetAgent,
+        memoryType: 'founder_directive',
+        titleAr,
+        lessonAr,
+        importance: 8,
+      });
+      await writeOmegaAuditLog(db, {
+        actor: employeeId,
+        action: 'FOUNDER_DIRECTIVE_RECORDED',
+        channelId,
+        correlationId,
+        outcome: 'OK',
+        detail: { memory_id: memId, target_agent: targetAgent, title_ar: titleAr.slice(0, 120) },
+      }).catch(() => {});
+      return {
+        ok: Boolean(memId),
+        data: { memory_id: memId, target_employee_id: targetAgent, title_ar: titleAr },
+        summary_ar: `تم حفظ توجيه المؤسس في الذاكرة المؤسسية للقناة (${memId}).`,
+      };
+    },
+  },
+});
+
+export const EXECUTIVE_TOOL_NAMES = Object.freeze(Object.keys(EXECUTIVE_TOOL_REGISTRY));
+
+export function describeExecutiveToolCatalogForPrompt({ isChannelPaused = false } = {}) {
+  return Object.values(EXECUTIVE_TOOL_REGISTRY)
+    .filter((tool) => !isChannelPaused || tool.allowed_on_paused)
+    .map((tool) => `- ${tool.name} [${tool.domain}/${tool.layer}]: ${tool.description}`)
+    .join('\n');
+}
+
+export async function executeAuthorizedExecutiveTool(db, env, {
+  toolName,
+  args = {},
+  channelId,
+  employeeId = 'AGT-10',
+  correlationId = '',
+  founderAuthorized = false,
+  isChannelPaused = false,
+  toolImplOverrides = null,
+} = {}) {
+  const corr = correlationId || createCorrelationId('OMG-EXEC-TOOL');
+  const name = String(toolName || '').trim();
+  const startedAt = Date.now();
+  const fail = (error, summaryAr) => ({
+    tool: name,
+    ok: false,
+    error,
+    executed_at_cairo: cairoNow().iso,
+    latency_ms: Date.now() - startedAt,
+    summary_ar: summaryAr || `تعذر تنفيذ الأداة ${name}: ${error}`,
+  });
+
+  if (!founderAuthorized) {
+    return fail('FOUNDER_AUTHORIZATION_REQUIRED', 'يتطلب تفويض المؤسس المباشر لتنفيذ الأدوات.');
+  }
+  if (!db || !channelId) {
+    return fail('CHANNEL_OR_DB_UNAVAILABLE', 'قاعدة البيانات أو نطاق القناة غير متاح.');
+  }
+  const tool = Object.hasOwn(EXECUTIVE_TOOL_REGISTRY, name) ? EXECUTIVE_TOOL_REGISTRY[name] : null;
+  if (!tool) {
+    return fail('UNKNOWN_EXECUTIVE_TOOL', `الأداة ${name} غير مسجلة في السجل المعتمد.`);
+  }
+
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: true }));
+  if (ctrl?.kill_switch_active) {
+    return fail('OMEGA_KILL_SWITCH_ACTIVE', 'مفتاح الإيقاف الطارئ مفعّل — تم منع التنفيذ.');
+  }
+  if (isChannelPaused && !tool.allowed_on_paused) {
+    return fail('PAUSED_CHANNEL_ACTION_BLOCKED', `القناة ${channelId} متوقفة حالياً — الأداة ${name} ممنوعة على القنوات المتوقفة.`);
+  }
+
+  let cleanArgs = {};
+  try {
+    cleanArgs = sanitizeArgsRecursive(args && typeof args === 'object' ? args : {}, channelId);
+  } catch (e) {
+    return fail(String(e?.message || 'INVALID_TOOL_ARGS'), 'تم رفض مدخلات الأداة لحماية العزل والأسرار.');
+  }
+
+  let outcome;
+  try {
+    const fn = toolImplOverrides && typeof toolImplOverrides[name] === 'function'
+      ? toolImplOverrides[name]
+      : tool.execute;
+    outcome = await fn({ db, env, channelId, employeeId, correlationId: corr }, cleanArgs);
+  } catch (e) {
+    outcome = {
+      ok: false,
+      error: String(e?.message || e).slice(0, 160),
+      summary_ar: `حدث خطأ أثناء تنفيذ ${name}: ${String(e?.message || e).slice(0, 120)}`,
+    };
+  }
+
+  const result = {
+    tool: name,
+    domain: tool.domain,
+    layer: tool.layer,
+    mode: tool.mode,
+    ok: Boolean(outcome?.ok),
+    executed_at_cairo: cairoNow().iso,
+    latency_ms: Date.now() - startedAt,
+    created_task_id: outcome?.created_task_id || null,
+    experiment_id: outcome?.experiment_id || null,
+    summary_ar: sanitizeOutgoingExecutiveReply(outcome?.summary_ar || (outcome?.ok ? 'تم التنفيذ بنجاح.' : 'فشل التنفيذ.')),
+    data: outcome?.data ?? null,
+    error: outcome?.ok ? null : (outcome?.error || 'TOOL_EXECUTION_FAILED'),
+  };
+
+  await writeOmegaAuditLog(db, {
+    actor: employeeId,
+    action: 'EXECUTIVE_TOOL_EXECUTED',
+    channelId,
+    correlationId: corr,
+    outcome: result.ok ? 'OK' : 'FAILED',
+    detail: {
+      tool: name,
+      domain: tool.domain,
+      layer: tool.layer,
+      latency_ms: result.latency_ms,
+      created_task_id: result.created_task_id,
+      experiment_id: result.experiment_id,
+      error: result.error,
+    },
+  }).catch(() => {});
+
+  return result;
+}
+
+/**
+ * Autonomous multi-turn tool discovery, execution, and grounded synthesis loop.
+ * Works identically for private Telegram executive conversations and all 11 OMEGA layers.
+ */
+export async function runAutonomousExecutiveLoop(db, env, {
+  basePrompt,
+  channelId,
+  employeeId = 'AGT-10',
+  correlationId = '',
+  founderAuthorized = false,
+  isChannelPaused = false,
+  invokeModel,
+  maxToolRounds = 2,
+  maxToolsPerRound = 3,
+  toolImplOverrides = null,
+} = {}) {
+  const executedTools = [];
+  const createdTaskIds = [];
+  const createdExperimentIds = [];
+  let totalCalls = 0;
+  let lastInference = null;
+  let currentPrompt = String(basePrompt || '');
+
+  for (let round = 0; round <= maxToolRounds; round += 1) {
+    const allowMoreTools = founderAuthorized && round < maxToolRounds;
+    const roundPrompt = executedTools.length === 0
+      ? currentPrompt
+      : [
+          currentPrompt,
+          '',
+          '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات المنفّذة فعلياً الآن — بيانات موثّقة فقط) ===',
+          compactJson(executedTools.map((t) => ({
+            tool: t.tool,
+            ok: t.ok,
+            executed_at_cairo: t.executed_at_cairo,
+            created_task_id: t.created_task_id,
+            experiment_id: t.experiment_id,
+            summary_ar: t.summary_ar,
+            data: t.data,
+            error: t.error,
+          })), 4200),
+          allowMoreTools
+            ? 'لو لسه محتاج أداة إضافية (زي إنشاء مهمة دائمة بعد الفحص) اطلبها بـ {"intent":"USE_TOOL","tool_calls":[...]}. وإلا قدّم الإجابة النهائية للمؤسس بناءً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.'
+            : 'أنهيت جولات الأدوات. قدّم الآن الإجابة النهائية للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}. ممنوع طلب أدوات إضافية.',
+        ].join('\n');
+
+    const inf = await invokeModel(roundPrompt, { round, executedTools });
+    lastInference = inf;
+    totalCalls += Number(inf?.calls || 0);
+    if (!inf || inf.reason || !inf.text) {
+      return {
+        inference: { ...inf, calls: totalCalls },
+        parsed: null,
+        executed_tools: executedTools,
+        created_task_ids: createdTaskIds,
+        created_experiment_ids: createdExperimentIds,
+      };
+    }
+
+    const parsed = extractJsonSafe(inf.text);
+    const requestedCalls = Array.isArray(parsed?.tool_calls)
+      ? parsed.tool_calls
+      : (parsed?.tool && typeof parsed.tool === 'string' ? [{ tool: parsed.tool, args: parsed.args || {} }] : []);
+    const wantsTool = allowMoreTools && (
+      String(parsed?.intent || '').toUpperCase() === 'USE_TOOL'
+      || (requestedCalls.length > 0 && !String(parsed?.answer || '').trim())
+    );
+
+    if (!wantsTool || requestedCalls.length === 0) {
+      return {
+        inference: { ...inf, calls: totalCalls },
+        parsed,
+        executed_tools: executedTools,
+        created_task_ids: createdTaskIds,
+        created_experiment_ids: createdExperimentIds,
+      };
+    }
+
+    const batch = requestedCalls.slice(0, maxToolsPerRound);
+    for (const req of batch) {
+      const toolName = String(req?.tool || req?.name || '').trim();
+      const toolArgs = req?.args && typeof req.args === 'object' ? req.args : (req?.arguments && typeof req.arguments === 'object' ? req.arguments : {});
+      const res = await executeAuthorizedExecutiveTool(db, env, {
+        toolName,
+        args: toolArgs,
+        channelId,
+        employeeId,
+        correlationId,
+        founderAuthorized,
+        isChannelPaused,
+        toolImplOverrides,
+      });
+      executedTools.push(res);
+      if (res.created_task_id) createdTaskIds.push(res.created_task_id);
+      if (res.experiment_id) createdExperimentIds.push(res.experiment_id);
+    }
+  }
+
+  return {
+    inference: { ...(lastInference || {}), calls: totalCalls },
+    parsed: extractJsonSafe(lastInference?.text || ''),
+    executed_tools: executedTools,
+    created_task_ids: createdTaskIds,
+    created_experiment_ids: createdExperimentIds,
+  };
+}

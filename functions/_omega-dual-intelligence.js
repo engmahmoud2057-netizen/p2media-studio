@@ -3025,6 +3025,7 @@ export async function runDualIntelligenceCapability(db, env = {}, {
   jsonMode = false,
   thinkingLevel = 'low',
   maxTokens = 2048,
+  preferredGeminiModels = null,
   correlationId = '',
   fetchImpl = null,
   endpointsFixture = null,
@@ -3035,6 +3036,10 @@ export async function runDualIntelligenceCapability(db, env = {}, {
   if (!DUAL_CAPABILITY_SET.has(cap)) {
     throw new Error(`DUAL_UNSUPPORTED_CAPABILITY: ${cap}`);
   }
+  const qualifiedDefault = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+  const models = Array.isArray(preferredGeminiModels) && preferredGeminiModels.length
+    ? preferredGeminiModels
+    : (/^gemini-[a-z0-9.-]+$/.test(qualifiedDefault) ? [qualifiedDefault] : null);
   return executeDualReasoning(db, env, {
     prompt,
     systemPrompt,
@@ -3044,10 +3049,90 @@ export async function runDualIntelligenceCapability(db, env = {}, {
     maxTokens,
     jsonMode,
     thinkingLevel,
+    preferredGeminiModels: models,
     correlationId,
     fetchImpl,
     endpointsFixture,
     reserveBudget,
     checkpointOnDualFailure,
   });
+}
+
+/**
+ * Unified tool-capable OMEGA reasoning entry point for all 15 employees and all 11 layers.
+ * Enables autonomous tool discovery & execution over Gemini primary -> SandBase DeepSeek fallback.
+ */
+export async function runDualIntelligenceCapabilityWithTools(db, env = {}, {
+  capability = 'collective_brain',
+  channelId = '',
+  employeeId = 'AGT-01',
+  prompt,
+  systemPrompt = '',
+  thinkingLevel = 'low',
+  maxTokens = 2048,
+  correlationId = '',
+  founderAuthorized = false,
+  isChannelPaused = false,
+  fetchImpl = null,
+  endpointsFixture = null,
+  reserveBudget = null,
+  toolImplOverrides = null,
+} = {}) {
+  const { describeExecutiveToolCatalogForPrompt, runAutonomousExecutiveLoop } = await import('./_omega-executive-tools.js');
+  const cap = String(capability || '').trim();
+  if (!DUAL_CAPABILITY_SET.has(cap)) {
+    throw new Error(`DUAL_UNSUPPORTED_CAPABILITY: ${cap}`);
+  }
+  const corr = correlationId || createCorrelationId('dual-tool');
+  const toolsBlock = founderAuthorized
+    ? `\nAuthorized Executive Tools:\n${describeExecutiveToolCatalogForPrompt({ isChannelPaused })}\nTo invoke tools return JSON: {"intent":"USE_TOOL","tool_calls":[{"tool":"<name>","args":{}}]}. Otherwise return final JSON: {"intent":"DIRECT_ANSWER|EXECUTED|TASK_CREATED|DISCUSS","answer":"..."}.`
+    : '';
+  const loop = await runAutonomousExecutiveLoop(db, env, {
+    basePrompt: `${String(prompt || '')}${toolsBlock}`,
+    channelId,
+    employeeId,
+    correlationId: corr,
+    founderAuthorized,
+    isChannelPaused,
+    toolImplOverrides,
+    invokeModel: async (turnPrompt, { round }) => {
+      const res = await runDualIntelligenceCapability(db, env, {
+        capability: cap,
+        channelId,
+        employeeId,
+        prompt: turnPrompt,
+        systemPrompt,
+        jsonMode: true,
+        thinkingLevel,
+        maxTokens,
+        correlationId: round === 0 ? corr : `${corr}:r${round}`,
+        fetchImpl,
+        endpointsFixture,
+        reserveBudget,
+        checkpointOnDualFailure: false,
+      });
+      if (!res?.ok) return { calls: res?.llm_calls ?? 0, reason: res?.status || 'DUAL_UNAVAILABLE' };
+      return {
+        calls: res.llm_calls ?? 1,
+        text: res.text,
+        executionKind: res.failover_triggered ? 'QUALIFIED_FALLBACK' : 'LLM_EXECUTION',
+        metadata: res.provider_response,
+      };
+    },
+  });
+  return {
+    ok: Boolean(loop.inference && !loop.inference.reason && loop.parsed),
+    capability: cap,
+    employee_id: employeeId,
+    channel_id: channelId,
+    correlation_id: corr,
+    llm_calls: loop.inference?.calls ?? 0,
+    provider_response: loop.inference?.metadata || null,
+    answer: loop.parsed?.answer || null,
+    intent: loop.parsed?.intent || null,
+    executed_tools: loop.executed_tools || [],
+    created_task_ids: loop.created_task_ids || [],
+    created_experiment_ids: loop.created_experiment_ids || [],
+    error: loop.inference?.reason || null,
+  };
 }

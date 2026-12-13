@@ -99,23 +99,24 @@ function simpleHash(text) {
   return `h${(h >>> 0).toString(16)}`;
 }
 
-// Authorized tools per canonical employee (15 preserved employees AGT-01..AGT-15)
-const EMPLOYEE_AUTHORIZED_TOOLS = Object.freeze({
-  'AGT-01': ['channel_governance_read', 'bounded_collaboration_convene', 'budget_summary_read'],
-  'AGT-02': ['trend_radar_read', 'future_radar_signal_scan'],
-  'AGT-03': ['analytics_world_model_read', 'experiment_evidence_audit', 'prediction_calibration_read'],
-  'AGT-04': ['creative_genome_propose', 'original_ip_draft', 'script_memory_read'],
-  'AGT-05': ['visual_identity_audit', 'thumbnail_rubric_review'],
-  'AGT-06': ['voice_casting_read', 'pacing_spec_propose'],
-  'AGT-07': ['ypp_policy_audit', 'sharia_constitution_guard'],
-  'AGT-08': ['seo_metadata_audit', 'title_ctr_hypothesis'],
-  'AGT-09': ['publish_schedule_read', 'upload_reconciliation_read'],
-  'AGT-10': ['founder_executive_brief', 'task_status_dispatch'],
-  'AGT-11': ['qa_defect_ledger_read', 'quality_gate_verify'],
-  'AGT-12': ['comedy_rubric_review', 'punchline_critique'],
-  'AGT-13': ['algorithm_cluster_audit', 'independent_challenger_eval'],
-  'AGT-14': ['adversarial_company_critique', 'cliche_detection_audit'],
-  'AGT-15': ['storyboard_spec_propose', 'motion_feasibility_check'],
+// Authorized executable tools per canonical employee (15 preserved employees AGT-01..AGT-15),
+// backed by real handlers in `_omega-executive-tools.js` (`EXECUTIVE_TOOL_REGISTRY`).
+export const EMPLOYEE_AUTHORIZED_TOOLS = Object.freeze({
+  'AGT-01': ['inspect_governance_budget_and_team', 'convene_executive_council', 'create_durable_executive_task', 'list_executive_tasks', 'sync_channel_analytics_live'],
+  'AGT-02': ['fetch_live_egypt_trends', 'scan_curiosity_and_future_radar', 'research_seo_tags', 'create_durable_executive_task'],
+  'AGT-03': ['sync_channel_analytics_live', 'inspect_channel_telemetry_and_freshness', 'run_audience_learning_analysis', 'inspect_experiments_and_evidence', 'preregister_scientific_experiment'],
+  'AGT-04': ['prepare_episode_draft', 'inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
+  'AGT-05': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task', 'record_founder_directive_memory'],
+  'AGT-06': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
+  'AGT-07': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'record_founder_directive_memory', 'create_durable_executive_task'],
+  'AGT-08': ['research_seo_tags', 'sync_channel_analytics_live', 'inspect_experiments_and_evidence', 'preregister_scientific_experiment'],
+  'AGT-09': ['inspect_production_and_schedule', 'sync_channel_analytics_live', 'run_audience_learning_analysis', 'list_executive_tasks'],
+  'AGT-10': ['sync_channel_analytics_live', 'inspect_channel_telemetry_and_freshness', 'inspect_production_and_schedule', 'inspect_governance_budget_and_team', 'create_durable_executive_task', 'list_executive_tasks', 'record_founder_directive_memory'],
+  'AGT-11': ['inspect_production_and_schedule', 'inspect_experiments_and_evidence', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
+  'AGT-12': ['inspect_production_and_schedule', 'prepare_episode_draft', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
+  'AGT-13': ['sync_channel_analytics_live', 'run_audience_learning_analysis', 'fetch_live_egypt_trends', 'preregister_scientific_experiment'],
+  'AGT-14': ['inspect_experiments_and_evidence', 'inspect_governance_budget_and_team', 'inspect_learning_synapse_fractal', 'preregister_scientific_experiment'],
+  'AGT-15': ['inspect_production_and_schedule', 'prepare_episode_draft', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
 });
 
 // Egyptian Arabic name / nickname aliases mapped to canonical AGT-01..AGT-15
