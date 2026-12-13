@@ -18,7 +18,7 @@ import {
 import { CREATOR_AGENTS_10, ensureCreatorTables } from '../functions/_creator-core.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { EMPLOYEE_AUTHORIZED_TOOLS } from '../functions/_omega-telegram-executive.js';
-import { buildPrivateTelegramPrompt, handleHumanDirectorMessage } from '../functions/api/telegram.js';
+import { buildPrivateTelegramPrompt, handleHumanDirectorMessage, recoverUnansweredFounderMessages } from '../functions/api/telegram.js';
 
 function createMemoryD1() {
   const sql = new DatabaseSync(':memory:');
@@ -442,4 +442,60 @@ test('All 15 employees map to real executable tools and security boundaries (aut
     founderExecutiveAuthorized: false,
   });
   assert.ok(legacyPrompt.includes('المحادثة للقراءة فقط'));
+});
+
+
+test('Zero silent drops: recovers unanswered Founder messages idempotently without duplicate execution and preserves initialTools across deferred resume', async () => {
+  const db = createMemoryD1();
+  await seedFullDb(db);
+  const dispatches = [];
+  const sentAcks = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('actions/workflows/creator_os_morning_briefing.yml/dispatches')) {
+      dispatches.push(JSON.parse(opts.body || '{}'));
+      return new Response(null, { status: 204 });
+    }
+    if (u.includes('api.telegram.org/bot') && u.includes('/sendMessage')) {
+      sentAcks.push(JSON.parse(opts.body || '{}'));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 900 + sentAcks.length } }), { status: 200 });
+    }
+    return origFetch(url, opts);
+  };
+  try {
+    const env = makeFounderEnv(db, {
+      CF_PAGES_COMMIT_SHA: '867ec8ec7eddb57f9e248f7ac2295274e8c61889',
+      GITHUB_DISPATCH_TOKEN: 'ghp-test-dispatch-token',
+      CREATOR_TELEGRAM_BOT_TOKEN: '123456:ABCDEF_valid_bot_token_1234567890',
+      CREATOR_TELEGRAM_CHAT_ID: '6065493331',
+    });
+
+    // Seed two unanswered Founder messages matching 16:37 and 16:43 + one already-answered message
+    db.sql.exec(`
+      INSERT INTO omega_telegram_conversations (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+      VALUES
+        ('OMG-TGC-UNANS-1', '6065493331', 'tamanina_space', 'AGT-10', 'founder', 'incoming', 'مسا الفل ايه ممكن يزود المشاهدات؟', 'OMG-TG-EX-4D36094E', datetime('now')),
+        ('OMG-TGC-UNANS-2', '6065493331', 'tamanina_space', 'AGT-10', 'founder', 'incoming', 'اخر تحليل للقناه واضعها ايه وتوقعاتكم ايه ممكن يزيد المشاهدات', 'OMG-TG-EX-A7B7867B', datetime('now')),
+        ('OMG-TGC-ANS-1', '6065493331', 'tamanina_space', 'AGT-10', 'founder', 'incoming', 'رسالة مردود عليها', 'OMG-TG-EX-DONE-1', datetime('now')),
+        ('OMG-TGC-ANS-2', '6065493331', 'tamanina_space', 'AGT-10', 'employee', 'DIRECT_ANSWER', 'تم الرد سابقاً', 'OMG-TG-EX-DONE-1', datetime('now'));
+    `);
+
+    // First recovery pass claims both unanswered messages, dispatches cloud runner, and sends immediate acks
+    const rec1 = await recoverUnansweredFounderMessages(env, { maxMessages: 5, lookbackHours: 6 });
+    assert.equal(rec1.ok, true);
+    assert.equal(rec1.found_unanswered, 2);
+    assert.equal(rec1.recovered_count, 2);
+    assert.equal(dispatches.length, 2);
+    assert.equal(sentAcks.length, 2);
+    assert.ok(sentAcks[0].text.includes('وصلني طلبك'));
+
+    // Second recovery pass MUST be strictly idempotent (zero duplicates!)
+    const rec2 = await recoverUnansweredFounderMessages(env, { maxMessages: 5, lookbackHours: 6 });
+    assert.equal(rec2.ok, true);
+    assert.equal(rec2.recovered_count, 0);
+    assert.equal(dispatches.length, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

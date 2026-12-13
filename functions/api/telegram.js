@@ -837,7 +837,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
 
 // A private discussion can resume with a bounded attempt budget. The runner carries only a reference.
 // Keep the prompt, original employee, context and delivery fence inside D1.
-async function deferPrivateReply(env, ctx, reason) {
+async function deferPrivateReply(env, ctx, reason, { sendImmediateAck = true } = {}) {
   const { DB: db, CF_PAGES_COMMIT_SHA: sha, GITHUB_DISPATCH_TOKEN: token } = env;
   if (!token || !/^[a-f0-9]{40}$/.test(sha || '') || (env.GITHUB_WORKFLOW_REF || 'main') !== 'main') return false;
   const clean = sanitizeScopedReasoningContext(ctx.prompt, { channelId: ctx.channelId });
@@ -858,17 +858,92 @@ async function deferPrivateReply(env, ctx, reason) {
     headers:{authorization:'Bearer '+token,'user-agent':'P2Media-Telegram','content-type':'application/json'},
     body:JSON.stringify({ref:'main',inputs:{channel_id:ctx.channelId,slot:'private-reason:'+id}}),
   }).catch(()=>null);
-  if (sent && [200,204].includes(sent.status)) return true;
+  if (sent && [200,204].includes(sent.status)) {
+    if (sendImmediateAck) {
+      const sp = getCanonicalEmployee(ctx.employee || 'AGT-10');
+      const toolsNote = Array.isArray(ctx.initialTools) && ctx.initialTools.length
+        ? ` (نفّذت ${ctx.initialTools.map((t) => t.tool).join('، ')} وجاري تجهيز الخلاصة)`
+        : '';
+      await sendPrivateFounderAcceptanceReport(
+        env,
+        `معاك ${sp.name_ar} (${sp.id})\nوصلني طلبك وشغال عليه في الخلفية الآن${toolsNote}، وهبعتلك الرد الموثّق فور اكتماله (مرجع: ${id}).`
+      ).catch(() => {});
+    }
+    return id;
+  }
   // Fence unknown dispatch before emitting any error message.
   const fenced = await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_DISPATCH_UNVERIFIED' WHERE id=? AND status='TG_WAITING'").bind(id).run();
-  return fenced?.meta?.changes !== 1;
+  return fenced?.meta?.changes !== 1 ? id : false;
 }
 
 const PRIVATE_RETRYABLE_REJECTION = new Set([
   'GEMINI_HTTP_503', 'GEMINI_HTTP_504', 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED',
   'GEMINI_SERVICE_COOLDOWN_ACTIVE', 'GEMINI_COOLDOWN_ACTIVE',
+  'GEMINI_TIMEOUT_UNKNOWN', 'GEMINI_TRANSPORT_UNKNOWN',
+  'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED', 'SANDBASE_REQUEST_ERROR',
+  'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED',
 ]);
 const PRIVATE_ATTEMPT_LIMIT = 4;
+
+/**
+ * Safely recovers recent authenticated Founder Telegram messages that received no employee
+ * reply and have no existing checkpoint (strictly idempotent per `private:<correlation_id>`).
+ */
+export async function recoverUnansweredFounderMessages(env, { maxMessages = 5, lookbackHours = 6 } = {}) {
+  const db = env?.DB;
+  const chat = configuredPrivateFounderChat(env);
+  if (!db || !chat) return { ok: false, code: 'RECOVERY_NOT_CONFIGURED', recovered: [] };
+  const rows = (await db.prepare(
+    `SELECT c.id, c.channel_id, c.employee_id, c.message_text, c.correlation_id, c.created_at
+     FROM omega_telegram_conversations c
+     WHERE c.chat_id = ?
+       AND c.sender_role = 'founder'
+       AND c.intent_type = 'incoming'
+       AND replace(c.created_at, 'T', ' ') >= datetime('now', ?)
+       AND NOT EXISTS (
+         SELECT 1 FROM omega_telegram_conversations r
+         WHERE r.correlation_id = c.correlation_id AND r.sender_role = 'employee'
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM omega_reasoning_checkpoints p
+         WHERE p.idempotency_key = 'private:' || c.correlation_id
+       )
+     ORDER BY c.created_at ASC
+     LIMIT ?`
+  ).bind(chat, `-${Math.max(1, Math.min(24, Number(lookbackHours || 6)))} hours`, Math.max(1, Math.min(10, Number(maxMessages || 5)))).all().catch(() => ({ results: [] })))?.results || [];
+
+  const recovered = [];
+  const cairo = cairoNow();
+  for (const row of rows) {
+    const ch = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(row.channel_id).first().catch(() => null);
+    if (!ch || Number(ch.auto_pilot_enabled) === 0) continue;
+    const sp = buildCanonicalSpecialist(row.employee_id || 'AGT-10');
+    const prompt = buildPrivateTelegramPrompt({
+      channel: ch,
+      channelId: row.channel_id,
+      specialist: sp,
+      userText: row.message_text,
+      founderExecutiveAuthorized: true,
+      cairo,
+      context: { recovered_unanswered_at_cairo: cairo.iso, original_received_at: row.created_at },
+    });
+    const chkId = await deferPrivateReply(env, {
+      prompt,
+      channelId: row.channel_id,
+      corr: row.correlation_id,
+      employee: sp.id,
+      knowledge: [],
+      skills: [],
+      modules: ['omega_foundation', 'executive_tools'],
+      initialCalls: 0,
+      founderExecutiveAuthorized: true,
+    }, 'UNANSWERED_FOUNDER_MESSAGE_RECOVERY', { sendImmediateAck: true });
+    if (chkId) {
+      recovered.push({ correlation_id: row.correlation_id, employee_id: sp.id, checkpoint_id: chkId, created_at: row.created_at });
+    }
+  }
+  return { ok: true, found_unanswered: rows.length, recovered_count: recovered.length, recovered };
+}
 
 async function resumePrivateReply(request, env, body) {
   const { DB: db, STUDIO_BRIDGE_KEY: bridge } = env;
@@ -1248,12 +1323,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       retrievedSkillIds = resume.skills;
       activeMods = resume.modules;
     }
+    const reqStartMs = Date.now();
     const corr = telegramExecutive?.correlation_id;
     const canDefer = privateRead && !resume && corr && channelId === 'tamanina_space'
       && configuredPrivateFounderChat(env) === telegramChatId && !liveActState.kill_switch_active;
-    const defer = (reason, initialCalls) => deferPrivateReply(env, {
+    const defer = (reason, initialCalls, initialTools = []) => deferPrivateReply(env, {
       prompt, channelId, corr, employee: specialist.id, knowledge: retrievedKnwIds,
       skills: retrievedSkillIds, modules: activeMods, initialCalls,
+      initialTools,
       founderExecutiveAuthorized: execAuthorized,
     }, reason);
     // Long requests start in the existing cloud runner and save the prompt before making a provider call.
@@ -1282,6 +1359,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         founderAuthorized: true,
         isChannelPaused,
         toolImplOverrides,
+        initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
+        shouldDeferBeforeNextRound: canDefer ? () => (Date.now() - reqStartMs) > 13000 : null,
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
           channelId,
           employeeId: specialist.id,
@@ -1295,6 +1374,9 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       executedTools = loopRes.executed_tools || [];
       createdTaskIds = loopRes.created_task_ids || [];
       createdExperimentIds = loopRes.created_experiment_ids || [];
+      if (canDefer && loopRes.deferred_with_tools && await defer('INTERACTIVE_TOOL_SYNTHESIS_DEFERRED', inference.calls, executedTools)) {
+        return { accepted: true, pending: true, deferred_with_tools: true };
+      }
     } else {
       inference = await runTelegramReasoning(env, prompt, {
         channelId,
@@ -1305,9 +1387,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       });
       answer = extractJsonSafe(inference.text);
     }
-    if (canDefer && executedTools.length === 0 && (PRIVATE_RETRYABLE_REJECTION.has(inference.reason)
-        || ['GEMINI_TIMEOUT_UNKNOWN','GEMINI_TRANSPORT_UNKNOWN'].includes(inference.reason))
-        && await defer(inference.reason, inference.calls)) return { accepted:true, pending:true };
+    if (canDefer && PRIVATE_RETRYABLE_REJECTION.has(inference.reason)
+        && await defer(inference.reason, inference.calls, executedTools)) return { accepted:true, pending:true };
     if (resume?.canRetry && executedTools.length === 0 && PRIVATE_RETRYABLE_REJECTION.has(inference.reason)) {
       return { retry_reason: inference.reason };
     }
@@ -1565,13 +1646,14 @@ export async function onRequestPost({ request, env, waitUntil }) {
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
     const arenaCommand = /^\/arena_(council|qa|cycle|diagnostic)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
     const dailyAudit=/^\/omega_audit(?:@P2mediabot)?$/i.test(text);
+    const recoverUnanswered = /^\/recover_unanswered(?:@P2mediabot)?$/i.test(text);
     const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderLive = /^\/omega_live_risk_(accept|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     if ((!founderQa && /^\/founder_qa_/i.test(text)) || (!founderLive && /^\/omega_live_risk_/i.test(text))) {
       return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
     }
-    if (arenaCommand || dailyAudit || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (arenaCommand || dailyAudit || recoverUnanswered || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1614,6 +1696,14 @@ export async function onRequestPost({ request, env, waitUntil }) {
           ? 'تم إطلاق خطوة Arena المعزولة عبر GitHub Actions. النتيجة بعد التحقق من الإيصال.'
           : 'لم يتأكد إطلاق مجلس Arena السحابي. ' + (dispatched?.status || 'تعذر الاتصال'));
         return jsonResponse(accepted ? 202 : 503, { ok: accepted, telegram_delivery: delivery });
+      }
+      if (recoverUnanswered) {
+        const rec = await recoverUnansweredFounderMessages(env, { maxMessages: 5, lookbackHours: 6 });
+        const msg = rec.recovered_count > 0
+          ? `تم استئناف ${rec.recovered_count} رسالة لم يُرد عليها في المسار السحابي بدون تكرار: ${rec.recovered.map((r) => `${r.employee_id} (${r.checkpoint_id})`).join('، ')}. الردود هتوصل تلقائياً.`
+          : 'لا توجد رسائل معلّقة بدون رد خلال آخر 6 ساعات.';
+        const delivery = await sendPrivateFounderAcceptanceReport(env, msg);
+        return jsonResponse(delivery.ok ? 200 : 502, { ...rec, telegram_delivery: delivery });
       }
       if (dailyAudit) {
         const result=await runDailyAutomatedAudit(env.DB,env,{channelId:'tamanina_space',spareQuotaAvailable:false,
@@ -1756,7 +1846,16 @@ export async function onRequestPost({ request, env, waitUntil }) {
     if (routed && !command && typeof waitUntil === 'function') {
       const done = await Promise.race([ready.then(() => false), processing.then(() => true)]);
       if (!done) {
-        waitUntil(processing.catch(() => console.error('TELEGRAM_REASONING_FAILED')));
+        waitUntil(processing.catch(async (err) => {
+          console.error('TELEGRAM_REASONING_FAILED', String(err?.message || err));
+          if (directPrivateFounder) {
+            const sp = getCanonicalEmployee(routed?.employee_id || 'AGT-10');
+            await sendPrivateFounderAcceptanceReport(
+              env,
+              `معاك ${sp.name_ar} (${sp.id})\nتعذّر إكمال معالجة رسالتك فورياً بسبب عطل مؤقت. الرسالة محفوظة في السجل وتقدر تستكملها بأمر /recover_unanswered.`
+            ).catch(() => {});
+          }
+        }));
         return jsonResponse(200, { accepted: true });
       }
     }
@@ -1766,6 +1865,13 @@ export async function onRequestPost({ request, env, waitUntil }) {
 
   // 2. Direct Dashboard / Cron invocation (auth-protected)
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
+  if (body.action === 'recover_unanswered_founder_messages') {
+    const rec = await recoverUnansweredFounderMessages(env, {
+      maxMessages: Number(body.max_messages || 5),
+      lookbackHours: Number(body.lookback_hours || 6),
+    });
+    return jsonResponse(rec.ok ? 200 : 409, rec);
+  }
   const channelId = String(body.channel_id || 'zozo_crew');
 
   if (body.action === 'daily_briefing') {

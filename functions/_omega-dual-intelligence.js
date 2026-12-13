@@ -247,6 +247,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
   const canFallbackDeepSeek = isFounderAuthorizedSandBaseFallback(env);
   const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
     if (!canFallbackDeepSeek) return null;
+    // Interactive Cloudflare Pages `waitUntil` has a hard 30s wall-clock ceiling.
+    // Never start a slow SandBase call when remaining interactive budget is < 7s —
+    // return early so `telegram.js` checkpoints durably and defers to the hosted runner!
+    let deepseekTimeoutMs = 120000;
+    if (!hosted) {
+      const remainingInteractiveMs = 19000 - (Date.now() - startedMs);
+      if (remainingInteractiveMs < 7000) return null;
+      deepseekTimeoutMs = Math.min(9000, remainingInteractiveMs);
+    }
     const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false }));
     if (dsHealth.cooldown_active) return null;
     const dsRes = await callDeepSeekProvider(env, clean.text, {
@@ -260,7 +269,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
       capability: 'private_telegram_conversation',
       correlationId,
       fetchImpl,
-      timeoutMs: hosted ? 90000 : 22000,
+      timeoutMs: deepseekTimeoutMs,
       db: env.DB,
     }).catch(() => null);
     if (!dsRes?.ok) {
@@ -367,7 +376,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS;
     if (body.generation_config) body.generation_config.max_output_tokens = PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS;
-    const signal = AbortSignal.timeout(hosted ? 90000 : thinking === 'high' ? 22000 : 17000);
+    const signal = AbortSignal.timeout(hosted ? 60000 : thinking === 'high' ? 12000 : 10000);
     try {
       return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {

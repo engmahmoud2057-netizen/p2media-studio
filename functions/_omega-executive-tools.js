@@ -781,16 +781,18 @@ export async function runAutonomousExecutiveLoop(db, env, {
   maxToolRounds = 2,
   maxToolsPerRound = 3,
   toolImplOverrides = null,
+  initialTools = [],
+  shouldDeferBeforeNextRound = null,
 } = {}) {
-  const executedTools = [];
-  const createdTaskIds = [];
-  const createdExperimentIds = [];
+  const executedTools = Array.isArray(initialTools) ? [...initialTools] : [];
+  const createdTaskIds = executedTools.map((t) => t?.created_task_id).filter(Boolean);
+  const createdExperimentIds = executedTools.map((t) => t?.experiment_id).filter(Boolean);
   let totalCalls = 0;
   let lastInference = null;
   let currentPrompt = String(basePrompt || '');
 
   for (let round = 0; round <= maxToolRounds; round += 1) {
-    const allowMoreTools = founderAuthorized && round < maxToolRounds;
+    const allowMoreTools = founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0);
     const roundPrompt = executedTools.length === 0
       ? currentPrompt
       : [
@@ -861,6 +863,17 @@ export async function runAutonomousExecutiveLoop(db, env, {
       executedTools.push(res);
       if (res.created_task_id) createdTaskIds.push(res.created_task_id);
       if (res.experiment_id) createdExperimentIds.push(res.experiment_id);
+    }
+
+    if (typeof shouldDeferBeforeNextRound === 'function' && shouldDeferBeforeNextRound({ round, executedTools })) {
+      return {
+        deferred_with_tools: true,
+        inference: { calls: totalCalls, reason: 'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED' },
+        parsed: null,
+        executed_tools: executedTools,
+        created_task_ids: createdTaskIds,
+        created_experiment_ids: createdExperimentIds,
+      };
     }
   }
 

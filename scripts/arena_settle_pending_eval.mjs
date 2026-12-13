@@ -13,7 +13,7 @@
  * or REJECTED_NO_MEASURABLE_VALUE.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hashEvidenceText, verifyIndependentExecution } from '../functions/_omega-independent-evidence.js';
@@ -70,22 +70,20 @@ async function main() {
       continue;
     }
 
-    // 2. Run true blinded physical-artifact evaluator (real 1080x1920 PNG render & pixel/policy gates)
-    const tmp = mkdtempSync(join(tmpdir(), 'p2media-local-blind-'));
-    let evalOut;
-    try {
-      const inPath = join(tmp, 'in.json');
-      writeFileSync(inPath, JSON.stringify({ frozen_manifest, trial_bundle, scope_fields }));
-      const raw = execFileSync('python3', [
-        'studio/arena_independent_evaluator.py',
-        '--input-json', inPath,
-        '--private-jwk-file', privFile,
-        '--artifact-dir', join(tmp, 'renders'),
-      ], { encoding: 'utf8' });
-      evalOut = JSON.parse(raw);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
+    // 2. Run true blinded physical-artifact evaluator and PRESERVE rendered PNGs permanently for Founder inspection
+    const archiveDir = join(homedir(), '.config/p2media/arena_eval_artifacts', row.id);
+    const rendersDir = join(archiveDir, 'renders');
+    mkdirSync(rendersDir, { recursive: true });
+    const inPath = join(archiveDir, 'eval_input.json');
+    writeFileSync(inPath, JSON.stringify({ frozen_manifest, trial_bundle, scope_fields }, null, 2));
+    const raw = execFileSync('python3', [
+      'studio/arena_independent_evaluator.py',
+      '--input-json', inPath,
+      '--private-jwk-file', privFile,
+      '--artifact-dir', rendersDir,
+    ], { encoding: 'utf8' });
+    const evalOut = JSON.parse(raw);
+    writeFileSync(join(archiveDir, 'eval_output.json'), JSON.stringify(evalOut, null, 2));
 
     // 3. Cryptographically verify through exact OMEGA verifier
     const verifyEnv = {
