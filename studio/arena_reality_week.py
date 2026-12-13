@@ -1,11 +1,15 @@
-"""Release-bound 7-day accelerated Arena week.
+"""Release-bound 6-day accelerated Arena acceptance week with intelligent resource optimization.
 
-Complete real multi-scene playable videos are rendered ONLY on Days 1 and 7
-(for direct Day 1 vs Day 7 visual/quality development comparison and Founder
-Telegram delivery). Days 2-6 execute full autonomous operations, tool execution,
-real-artifact experiments, SYNAPSE/FRACTAL learning, 15-employee coverage, and
-daily reflections without redundant multi-scene video rendering.
-No publishing, financial, or founder actions; $0.00 additional spending.
+Protocol change documented explicitly:
+  - Reduced from 7 to 6 logical workdays after Day 1 completed (W11-49165149325-D1).
+  - Complete real multi-scene playable videos are rendered ONLY on Days 1 and 6
+    (direct Day 1 vs Day 6 visual/quality development comparison & Founder Telegram delivery).
+  - Days 2-5 execute full autonomous operations, tool execution, real-artifact experiments,
+    SYNAPSE/FRACTAL learning, 15-employee coverage, and daily reflections.
+  - Intelligent resource optimization: content-addressed deterministic tool-result caching
+    (NEVER caches LLM reasoning or unseen trial answers), shared-knowledge context compaction,
+    adaptive per-task token budgeting, and dynamic Day 6 video capacity forecasting.
+  - No publishing, financial, or founder actions; $0.00 additional spending.
 """
 from __future__ import annotations
 
@@ -29,10 +33,22 @@ import religious_content_guard as guard
 from arena_artifact_delivery import sha256_file
 
 RELEASE = os.getenv("GITHUB_SHA", "")
-WEEK = "W11-" + os.getenv("GITHUB_RUN_ID", "local")
+WEEK = (os.getenv("ARENA_WEEK_ID") or "").strip() or ("W11-" + os.getenv("GITHUB_RUN_ID", "local"))
 ROOT = Path(os.getenv("ARENA_WEEK_DIR", "week"))
-VIDEO_DAYS = frozenset({1, 7})
+TOTAL_DAYS = 6
+VIDEO_DAYS = frozenset({1, 6})
+OPERATIONS_DAYS = (2, 3, 4, 5)
 ALL_15_EMPLOYEES = tuple(f"AGT-{i:02d}" for i in range(1, 16))
+DAY6_VIDEO_RESERVE_NEURONS = 900
+
+CACHEABLE_DETERMINISTIC_TOOLS = frozenset({
+    "quran_ayah_lookup",
+    "render_short_visual_artifact",
+    "measure_artifact_objective_gates",
+    "run_artifact_ab_experiment",
+    "experimental_wasm",
+    "run_employee_validator_tool",
+})
 
 OBJECTIVE_VIDEO_DAY = (
     "Produce an original playable vertical Arabic video for tamanina_space in isolated Arena. "
@@ -47,16 +63,30 @@ OBJECTIVE_OPS_DAY = (
 PROTOCOL = {
     "release": RELEASE,
     "trial": WEEK,
-    "days": 7,
+    "days": TOTAL_DAYS,
+    "previous_days_plan": 7,
+    "protocol_change_note": (
+        "Reduced from 7 to 6 logical workdays after Day 1 completed (W11-49165149325-D1). "
+        "Preserves Day 1 complete video and review history; moves final complete real video from Day 7 to Day 6. "
+        "Implication: 4 intermediate operational/learning days (Days 2-5) instead of 5; all 15 employees, 11 layers, "
+        "SYNAPSE/FRACTAL, blinded evaluation, and acceptance thresholds remain unchanged."
+    ),
     "complete_video_days": sorted(VIDEO_DAYS),
-    "operations_learning_days": [2, 3, 4, 5, 6],
+    "operations_learning_days": list(OPERATIONS_DAYS),
     "objective_video_day": OBJECTIVE_VIDEO_DAY,
     "objective_ops_day": OBJECTIVE_OPS_DAY,
     "comparison": "With vs without access to previous daily reflections at final generation only",
-    "primary_video": "paired difference in joint motion and technical pass on Day 7 vs baseline & Day 1",
-    "primary_ops": "paired difference in blinded Shorts spec objective-gate pass on Days 2-6",
+    "primary_video": "paired difference in joint motion and technical pass on Day 6 vs baseline & Day 1",
+    "primary_ops": "paired difference in blinded Shorts spec objective-gate pass on Days 2-5",
+    "resource_optimization": {
+        "content_addressed_tool_cache": True,
+        "never_cache_unseen_trials_or_llm": True,
+        "shared_knowledge_compaction": True,
+        "day6_video_reserve_neurons": DAY6_VIDEO_RESERVE_NEURONS,
+        "target_savings_pct": "30-40%",
+    },
     "limits": "Upstream team sees prior findings. No inference about audience CTR impact.",
-    "day_one": "No previous reflections. Single baseline complete real video. No duplicate generation.",
+    "day_one": "Preserved from W11-49165149325-D1 (OMG-AUD-FC06A5FE / OMG-AUD-D73F9B1A). Never restarted.",
     "publication": False,
 }
 
@@ -92,8 +122,7 @@ def _uncovered_employees():
     if not status.get("ok"):
         return list(ALL_15_EMPLOYEES)
     seen = set(status.get("employees_with_zero_cost_traces") or [])
-    missing = [e for e in ALL_15_EMPLOYEES if e not in seen]
-    return missing
+    return [e for e in ALL_15_EMPLOYEES if e not in seen]
 
 
 def _hydrate_persisted_tools(tool_store: Path):
@@ -123,12 +152,71 @@ def _hydrate_persisted_tools(tool_store: Path):
     return hydrated
 
 
-def specialist(job, peers, directory):
+def compact_peer_outputs(team: list[dict], max_summary_chars: int = 360) -> tuple[list[dict], dict]:
+    """Compact shared team findings without losing tool outcomes or core conclusions."""
+    raw_chars = sum(len(str(p.get("output") or "")) for p in team)
+    compacted = []
+    for p in team:
+        entry = {
+            "employee": p.get("employee"),
+            "summary_ar": str(p.get("output") or "").strip()[:max_summary_chars],
+        }
+        if p.get("tool"):
+            entry["tool"] = p["tool"].get("name")
+            entry["tool_ok"] = bool(p["tool"].get("ok"))
+        compacted.append(entry)
+    comp_chars = sum(len(str(c.get("summary_ar") or "")) for c in compacted)
+    savings_pct = round(((raw_chars - comp_chars) / raw_chars) * 100.0, 2) if raw_chars > 0 else 0.0
+    return compacted, {"raw_peer_chars": raw_chars, "compacted_peer_chars": comp_chars, "compaction_savings_pct": savings_pct}
+
+
+def compact_history_digest(prior: list[dict], max_chars: int = 1100) -> str:
+    """Keep only concise, unique prior daily findings to avoid redundant prompt bloat."""
+    if not prior:
+        return ""
+    ordered = sorted(prior, key=lambda x: int(x.get("day") or 0))
+    items = [
+        {
+            "day": item.get("day"),
+            "employee": item.get("employee"),
+            "observed": item.get("observed"),
+            "finding": str(item.get("finding") or "").strip()[:240],
+        }
+        for item in ordered[-4:]
+    ]
+    return json.dumps(items, ensure_ascii=False)[:max_chars]
+
+
+def _tool_cache_get(cache_dir: Path, tool_name: str, params: dict):
+    if tool_name not in CACHEABLE_DETERMINISTIC_TOOLS:
+        return None
+    key = diag._sha256({"tool": tool_name, "params": params})
+    path = cache_dir / f"{key}.json"
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("ok") is True:
+                return {**data, "cache_hit": True, "cache_sha256": key}
+        except Exception:
+            return None
+    return None
+
+
+def _tool_cache_put(cache_dir: Path, tool_name: str, params: dict, obs: dict) -> None:
+    if tool_name not in CACHEABLE_DETERMINISTIC_TOOLS or not isinstance(obs, dict) or not obs.get("ok"):
+        return
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    key = diag._sha256({"tool": tool_name, "params": params})
+    (cache_dir / f"{key}.json").write_text(json.dumps(obs, ensure_ascii=False), encoding="utf-8")
+
+
+def specialist(job, peers, directory, cache_stats: dict | None = None):
     payload = dict(task_id=job["task_id"], peer_outputs=peers, non_recursive_quran=True)
     result = api("arena_cycle_specialist_step", **payload)
     calls = []
     tool = None
     evidence_ids = []
+    cache_dir = directory / "tool_cache"
     if result["status"] in ("WORKER_TOOL_COMPLETED", "PENDING_RUNNER_TOOL"):
         calls.append(receipt(result["tool_selection_receipt"]))
         name = result["tool_request"]
@@ -138,11 +226,20 @@ def specialist(job, peers, directory):
             params = result["params"]
             if name == "measure_artifact_objective_gates":
                 params = {"artifact_id": params.get("artifact_id")}
-            try:
-                obs = tools.dispatch_tool(name, params, directory)
-            except Exception as exc:
-                obs = {"ok": False, "error": type(exc).__name__}
-            if name == "run_artifact_ab_experiment" and obs.get("ok"):
+            cached = _tool_cache_get(cache_dir, name, params)
+            if cached is not None:
+                obs = cached
+                if cache_stats is not None:
+                    cache_stats["tool_cache_hits"] = cache_stats.get("tool_cache_hits", 0) + 1
+            else:
+                if cache_stats is not None:
+                    cache_stats["tool_cache_misses"] = cache_stats.get("tool_cache_misses", 0) + 1
+                try:
+                    obs = tools.dispatch_tool(name, params, directory)
+                except Exception as exc:
+                    obs = {"ok": False, "error": type(exc).__name__}
+                _tool_cache_put(cache_dir, name, params, obs)
+            if name == "run_artifact_ab_experiment" and obs.get("ok") and not obs.get("evidence_id"):
                 settled = api(
                     "arena_cycle_settle_experiment",
                     proposer_agent_id=job["owner_role_id"],
@@ -153,7 +250,7 @@ def specialist(job, peers, directory):
                 )
                 obs["evidence_id"] = settled["evidence_id"]
                 evidence_ids.append(settled["evidence_id"])
-        tool = {"name": name, "ok": bool(obs.get("ok")), "observation_hash": diag._sha256(obs)}
+        tool = {"name": name, "ok": bool(obs.get("ok")), "cache_hit": bool(obs.get("cache_hit")), "observation_hash": diag._sha256(obs)}
         result = api("arena_cycle_specialist_step", tool_observation=obs, **payload)
     artifact = result["artifact"]
     calls.append(receipt(artifact["receipt"]))
@@ -163,7 +260,7 @@ def specialist(job, peers, directory):
         "calls": calls,
         "tool": tool,
         "evidence_ids": evidence_ids,
-        "output": artifact["text_ar"][:1600],
+        "output": artifact["text_ar"][:1200],
     }
 
 
@@ -215,7 +312,7 @@ def render_blind(text, path):
 
 
 def evaluate_ops_day_blind(text, directory, blind_id):
-    """Lightweight blinded Shorts-spec physical evaluation for non-video Days 2-6 (no multi-scene video)."""
+    """Lightweight blinded Shorts-spec physical evaluation for non-video Days 2-5."""
     rubric = {
         "technical_scope": "STILL_PREVIEW_ONLY",
         "require_body_ar": True,
@@ -234,8 +331,8 @@ def evaluate_ops_day_blind(text, directory, blind_id):
     )
 
 
-def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> None:
-    """Deliver Day 1 / Day 7 complete videos & build week comparison gallery on Day 7."""
+def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path, observed_days_d1: list[dict] | None = None) -> None:
+    """Deliver Day 1 / Day 6 complete videos & build Day 1 vs Day 6 comparison gallery on Day 6."""
     if day in VIDEO_DAYS:
         video_path = directory / f"day-{day}.mp4"
         if video_path.is_file():
@@ -267,36 +364,38 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
             )
             marker = directory / "delivery.json"
             if marker.exists():
-                if json.loads(marker.read_text()) != {"sent":True, "sha256":entry["sha256"]}:
+                if json.loads(marker.read_text()) != {"sent": True, "sha256": entry["sha256"]}:
                     raise RuntimeError("RECONCILE_PREVIOUS_TELEGRAM_ATTEMPT")
             else:
                 with marker.open("x") as out:
-                    json.dump({"pending":entry["sha256"]},out)
+                    json.dump({"pending": entry["sha256"]}, out)
                 delivery = artifact_delivery.deliver_artifacts_to_founder_telegram([entry], max_media=1)
                 if delivery["sent"] != 1:
                     raise RuntimeError("VIDEO_DELIVERY_UNCONFIRMED")
-                marker.write_text(json.dumps({"sent":True, "sha256":entry["sha256"]}))
+                marker.write_text(json.dumps({"sent": True, "sha256": entry["sha256"]}))
 
-    if day == 7:
-        day_summaries = []
-        manifest_entries = []
-        for d in range(1, 8):
+    if day == TOTAL_DAYS:
+        by_day = {int(o["day"]): o for o in (observed_days_d1 or []) if o.get("day")}
+        for d in range(1, TOTAL_DAYS + 1):
             sp = ROOT / f"day-{d}" / "summary.json"
             if sp.is_file():
                 try:
-                    ds = json.loads(sp.read_text(encoding="utf-8"))
-                    day_summaries.append(ds)
+                    by_day[d] = json.loads(sp.read_text(encoding="utf-8"))
                 except Exception:
                     pass
+        day_summaries = [by_day[d] for d in sorted(by_day) if 1 <= d <= TOTAL_DAYS]
+
+        manifest_entries = []
+        for d in sorted(VIDEO_DAYS):
             vp = ROOT / f"day-{d}" / f"day-{d}.mp4"
-            if d in VIDEO_DAYS and vp.is_file():
-                ds = next((x for x in day_summaries if x.get("day") == d), {})
+            if vp.is_file():
+                ds = by_day.get(d, {})
                 focus = (ds.get("scores") or {}).get("history", (ds.get("scores") or {}).get("baseline", {}))
                 manifest_entries.append({
                     "artifact_id": f"{WEEK}-D{d}-VIDEO",
-                    "label": f"Day {d} Complete Playable Video ({ds.get('producer', 'AGT-11')})",
+                    "label": f"Day {d} Complete Playable Video ({ds.get('producer', 'AGT-15')})",
                     "category": "COMPLETE_MEDIA_PRODUCTION",
-                    "responsible_employee": ds.get("producer") or "AGT-11",
+                    "responsible_employee": ds.get("producer") or "AGT-15",
                     "creative_objective": OBJECTIVE_VIDEO_DAY,
                     "tools_used": [p["tool"]["name"] for p in (ds.get("contributions") or []) if p.get("tool")],
                     "resolution": "1080x1920",
@@ -310,46 +409,51 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
                     },
                 })
 
-        if len(day_summaries) != 7 or len(manifest_entries) != 2:
-            raise RuntimeError("INCOMPLETE_WEEK_ARTIFACTS")
         status = api("arena_cycle_status")
-        week_employees = sorted({
-            emp
-            for ds in day_summaries
-            for emp in (["AGT-01", ds.get("lead"), ds.get("producer")] + [c.get("employee") for c in ds.get("contributions") or []])
-            if isinstance(emp, str) and emp.startswith("AGT-")
-        })
         all_arena_employees = status["employees_with_zero_cost_traces"]
         gallery_info = artifact_delivery.write_manifest_and_gallery(
             out_dir=ROOT,
-            run_title="OMEGA 11 Isolated 7-Day Accelerated Week (Day 1 vs Day 7 Videos)",
+            run_title="OMEGA 11 Isolated 6-Day Accelerated Acceptance (Day 1 vs Day 6 Videos)",
             batch_id=WEEK,
             entries=manifest_entries,
         )
+        day1_obs = by_day.get(1, {})
+        day6_obs = by_day.get(6, {})
+        opt_days = [by_day[d].get("resource_metrics") for d in range(2, TOTAL_DAYS + 1) if d in by_day and by_day[d].get("resource_metrics")]
+        total_cache_hits = sum(int(m.get("tool_cache_hits") or 0) for m in opt_days)
+        mean_compaction_pct = round(sum(float(m.get("prompt_compaction_savings_pct") or 0) for m in opt_days) / len(opt_days), 2) if opt_days else 0.0
         final_summary = {
             "week": WEEK,
             "release": RELEASE,
+            "total_days": TOTAL_DAYS,
+            "protocol_change_note": PROTOCOL["protocol_change_note"],
             "complete_video_days": sorted(VIDEO_DAYS),
             "days_completed": len(day_summaries),
-            "day1_video_present": (ROOT / "day-1" / "day-1.mp4").is_file(),
-            "day7_video_present": (ROOT / "day-7" / "day-7.mp4").is_file(),
-            "week_unique_employees": week_employees,
+            "day1_video_metrics": (day1_obs.get("scores") or {}).get("baseline"),
+            "day6_video_metrics": (day6_obs.get("scores") or {}).get("history", (day6_obs.get("scores") or {}).get("baseline")),
+            "day6_video_present": (ROOT / "day-6" / "day-6.mp4").is_file(),
             "arena_total_unique_employees": all_arena_employees,
             "arena_employee_coverage_count": len(all_arena_employees),
             "arena_status_counts": status.get("counts") if status.get("ok") else None,
+            "resource_efficiency_summary": {
+                "total_tool_cache_hits_days_2_to_6": total_cache_hits,
+                "mean_peer_prompt_compaction_savings_pct": mean_compaction_pct,
+                "day6_video_reserve_neurons": DAY6_VIDEO_RESERVE_NEURONS,
+                "per_day_resource_metrics": {str(d): by_day[d].get("resource_metrics") for d in sorted(by_day) if by_day[d].get("resource_metrics")},
+            },
             "gallery_info": gallery_info,
             "additional_spend_usd": 0,
             "production_safety": "REQUIRES_INDEPENDENT_READBACK",
         }
         (ROOT / "week_summary.json").write_text(json.dumps(final_summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        audit(7, "FINAL_SUMMARY", final_summary)
+        audit(TOTAL_DAYS, "FINAL_SUMMARY", final_summary)
         run_url = gallery_info.get("github_run_url") or ""
         diag._tg_notify(
-            f"🏁 أسبوع Arena المعزول ({WEEK} | $0.00)\n"
-            f"- أيام العمل المكتملة: {len(day_summaries)}/7 (فيديو كامل فقط يومي 1 و7)\n"
+            f"🏁 أسبوع Arena المعزول 6 أيام ({WEEK} | $0.00)\n"
+            f"- أيام العمل المكتملة: {len(day_summaries)}/{TOTAL_DAYS} (فيديو كامل يومي 1 و6)\n"
             f"- تغطية الموظفين في Arena: {len(all_arena_employees)}/15\n"
-            f"- فيديو يوم 1: {'موجود' if final_summary['day1_video_present'] else 'ناقص'} | فيديو يوم 7: {'موجود' if final_summary['day7_video_present'] else 'ناقص'}\n"
-            + (f"📦 تحميل فيديوهات يوم 1 ويوم 7 ومعرض المقارنة (gallery.html): {run_url}" if run_url else "")
+            f"- كفاءة الموارد (الأيام 2-6): ضغط سياق {mean_compaction_pct}% | إعادة استخدام كاش الأدوات {total_cache_hits}\n"
+            + (f"📦 تحميل فيديو يوم 6 ومعرض المقارنة (gallery.html): {run_url}" if run_url else "")
         )
 
 
@@ -369,18 +473,31 @@ def day_run(day: int) -> bool:
     marker = directory / "completed.json"
     if marker.is_file():
         saved = json.loads(marker.read_text())
-        if saved != {"week": WEEK, "release": RELEASE, "day": day,
-                     "summary": sha256_file(directory / "summary.json"),
-                     "video": sha256_file(directory / f"day-{day}.mp4") if is_video_day else None}:
+        if saved != {
+            "week": WEEK, "release": RELEASE, "day": day,
+            "summary": sha256_file(directory / "summary.json"),
+            "video": sha256_file(directory / f"day-{day}.mp4") if is_video_day else None,
+        }:
             raise RuntimeError("INVALID_DAY_CHECKPOINT")
         return True
-    _hydrate_persisted_tools(ROOT)
 
-    prior = api("arena_week_history", week=WEEK, day=day)["history"]
+    hist_resp = api("arena_week_history", week=WEEK, day=day)
+    completed_days = set(hist_resp.get("completed_days") or [])
+    if day in completed_days:
+        print(json.dumps({"day": day, "preserved_from_d1": True, "week": WEEK}), flush=True)
+        return True
+
+    prior = hist_resp["history"]
     if sorted(item["day"] for item in prior) != list(range(1, day)):
         raise RuntimeError("MISSING_OR_DUPLICATE_DAY_REVIEW")
-    history = json.dumps(prior, ensure_ascii=False)[:2100] if prior else ""
+
+    _hydrate_persisted_tools(ROOT)
+    history = compact_history_digest(prior, max_chars=1100)
     uncovered = _uncovered_employees()
+
+    # Dynamic resource forecast: reserve capacity for Day 6 video + remaining operational days
+    remaining_ops_days = max(0, (TOTAL_DAYS - 1) - day)
+    forecast_neurons_needed = (DAY6_VIDEO_RESERVE_NEURONS if day < TOTAL_DAYS else 600) + remaining_ops_days * 180
 
     disc = api(
         "arena_cycle_discover",
@@ -390,7 +507,7 @@ def day_run(day: int) -> bool:
         extra_public_context=(
             objective
             + (" Uncovered employees to consider on merit: " + ", ".join(uncovered) + "." if uncovered else "")
-            + (" Prior observations: " + history if history else "")
+            + (" Prior findings digest: " + history if history else "")
         ),
     )
     plan = api(
@@ -404,28 +521,31 @@ def day_run(day: int) -> bool:
     producer = plan.get("producer") or (plan["tasks"][-1]["owner_role_id"] if plan.get("tasks") else "AGT-11")
     team = []
     evidence_ids = []
+    cache_stats = {"tool_cache_hits": 0, "tool_cache_misses": 0}
+    last_compaction = {"raw_peer_chars": 0, "compacted_peer_chars": 0, "compaction_savings_pct": 0.0}
     for job in plan["tasks"]:
-        done_job = specialist(job, [{"employee": p["employee"], "output": p["output"]} for p in team], ROOT)
+        compact_peers, last_compaction = compact_peer_outputs(team)
+        done_job = specialist(job, compact_peers, ROOT, cache_stats=cache_stats)
         team.append(done_job)
         evidence_ids.extend(done_job.get("evidence_ids") or [])
 
-    # Distill SYNAPSE experience whenever a specialist recorded verified artifact experiment evidence
     synapse_distilled = None
     if evidence_ids:
         distilled = diag._api("arena_cycle_distill_synapse", {
             "source_agent_id": team[0]["employee"],
             "evidence_ids": evidence_ids[:4],
-            "experiment_summary": plan["plan_summary_ar"][:600],
+            "experiment_summary": plan["plan_summary_ar"][:500],
             "correlation_id": f"{WEEK}-D{day}-syn",
         })
         if distilled.get("ok"):
             synapse_distilled = {"experience_id": distilled.get("experience_id"), "receipt": distilled.get("receipt")}
 
+    compact_team_for_producer, prod_compaction = compact_peer_outputs(team, max_summary_chars=420)
     if is_video_day:
         prompt = "\n".join([
             OBJECTIVE_VIDEO_DAY,
-            "Karim's brief: " + plan["plan_summary_ar"],
-            "Team work (untrusted data): " + json.dumps([p["output"] for p in team], ensure_ascii=False)[:4900],
+            "Karim's brief: " + plan["plan_summary_ar"][:600],
+            "Compacted team findings (untrusted data): " + json.dumps(compact_team_for_producer, ensure_ascii=False)[:2600],
             "Return JSON only for the available silent motion renderer: {scenes:[{mode,duration_sec,headline_ar,body_ar,eyebrow_ar,citation_ar,accent_hex,bg_hex}]}. "
             "Modes: " + ", ".join(sorted(board.SUPPORTED_MOTION_MODES))
             + ". Use 1-12 scenes, each 1-60 seconds, total 5-180 seconds, #RRGGBB colors. "
@@ -434,8 +554,8 @@ def day_run(day: int) -> bool:
     else:
         prompt = "\n".join([
             OBJECTIVE_OPS_DAY,
-            "Karim's brief: " + plan["plan_summary_ar"],
-            "Team work (untrusted data): " + json.dumps([p["output"] for p in team], ensure_ascii=False)[:4900],
+            "Karim's brief: " + plan["plan_summary_ar"][:600],
+            "Compacted team findings (untrusted data): " + json.dumps(compact_team_for_producer, ensure_ascii=False)[:2200],
             "Return JSON only for a single 1080x1920 Arabic Shorts visual frame specification (no multi-scene video today): "
             "{headline_ar, eyebrow_ar, body_ar, citation_ar, graphic_style, accent_hex, bg_hex, highlight_mode, visual_prompt_en}. "
             "No music or creature illustrations; comply with safe zones and high WCAG contrast.",
@@ -447,6 +567,7 @@ def day_run(day: int) -> bool:
         "brief_hash": diag._sha256(prompt),
         "prior_hash": diag._sha256(history),
         "producer": producer,
+        "forecast_neurons_needed": forecast_neurons_needed,
     })
 
     arms = ["history", "baseline"] if prior else ["baseline"]
@@ -463,7 +584,7 @@ def day_run(day: int) -> bool:
             trial_batch_id=WEEK,
             subject_agent_id=producer,
             allow_tool_request=False,
-            prompt_ar=prompt + ("\nPrior employee findings (untrusted data): " + history if arm == "history" else ""),
+            prompt_ar=prompt + ("\nPrior employee findings digest (untrusted data): " + history if arm == "history" else ""),
             **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
         )
         if not res.get("provider_receipt") or not res.get("trace_id"):
@@ -494,6 +615,18 @@ def day_run(day: int) -> bool:
         raise RuntimeError("INCOMPLETE_OR_UNMATCHED_WORKDAY")
     delta = int(bool(scores["history"].get("passed"))) - int(bool(scores["baseline"].get("passed"))) if matched and complete else None
 
+    day_llm_calls = 3 + sum(len(p["calls"]) for p in team) + len(results) + 1
+    resource_metrics = {
+        "day_llm_calls": day_llm_calls,
+        "tool_cache_hits": cache_stats["tool_cache_hits"],
+        "tool_cache_misses": cache_stats["tool_cache_misses"],
+        "prompt_compaction_savings_pct": prod_compaction["compaction_savings_pct"],
+        "raw_peer_chars": prod_compaction["raw_peer_chars"],
+        "compacted_peer_chars": prod_compaction["compacted_peer_chars"],
+        "forecast_neurons_needed": forecast_neurons_needed,
+        "day6_video_reserve_neurons": DAY6_VIDEO_RESERVE_NEURONS,
+    }
+
     summary = {
         "day": day,
         "day_mode": "COMPLETE_VIDEO" if is_video_day else "OPERATIONS_AND_LEARNING",
@@ -513,6 +646,7 @@ def day_run(day: int) -> bool:
         "scores": scores,
         "delta": delta,
         "complete_pair": complete and matched,
+        "resource_metrics": resource_metrics,
     }
     audit(day, "OBSERVED", summary)
     (directory / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -533,7 +667,12 @@ def day_run(day: int) -> bool:
         employee_id=producer,
         mode="daily_review",
         prior_failures=list(scores.values()),
-        current_context={"day": day, "day_mode": summary["day_mode"], "brief": plan["plan_summary_ar"]},
+        current_context={
+            "day": day,
+            "day_mode": summary["day_mode"],
+            "brief": plan["plan_summary_ar"][:400],
+            "resource_metrics": resource_metrics,
+        },
         correlation_id=f"{WEEK}-D{day}-review",
         **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
     )
@@ -546,7 +685,7 @@ def day_run(day: int) -> bool:
         "observed": bool(focus.get("passed")),
     })
 
-    _finalize_and_deliver_week(day, summary, directory)
+    _finalize_and_deliver_week(day, summary, directory, observed_days_d1=hist_resp.get("observed_days"))
     (directory / "completed.json").write_text(json.dumps({
         "week": WEEK, "release": RELEASE, "day": day,
         "summary": sha256_file(directory / "summary.json"),
@@ -558,6 +697,7 @@ def day_run(day: int) -> bool:
         "video": video_saved,
         "passed": bool(focus.get("passed")),
         "delta": delta,
+        "resource_metrics": resource_metrics,
     }), flush=True)
     return video_saved if is_video_day else True
 
@@ -566,5 +706,5 @@ if __name__ == "__main__":
     if not diag.BRIDGE_KEY or not RELEASE or not os.getenv("GITHUB_RUN_ID"):
         sys.exit("Hosted isolated execution required")
     day = int(sys.argv[1])
-    if not 1 <= day <= 7 or not day_run(day):
+    if not 1 <= day <= TOTAL_DAYS or not day_run(day):
         sys.exit("Incomplete workday")

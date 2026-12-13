@@ -1538,13 +1538,37 @@ export async function arenaWeekHistory(env, week, day) {
     WHERE action = 'ARENA_WEEK_REVIEW' AND actor = 'arena_runner' AND channel_id = 'tamanina_space'
     AND correlation_id LIKE ? ORDER BY created_at DESC`).bind(week + '-D%').all()).results;
   const history = [];
+  const completedDays = new Set();
   for (const row of rows) {
     const item = JSON.parse(row.detail_json);
-    if (item.day >= day || row.correlation_id !== week + '-D' + item.day ||
+    if (row.correlation_id !== week + '-D' + item.day ||
         !item.receipt?.response_id || item.receipt.cost_usd !== 0 || !VALID_AGENT_IDS.has(item.employee)) continue;
+    completedDays.add(item.day);
+    if (item.day >= day) continue;
     history.push({day:item.day, employee:item.employee, finding:item.finding, observed:item.observed});
   }
-  return {ok:true, history};
+  const obsRows = (await opened.db.prepare(`SELECT correlation_id,detail_json FROM omega_audit_log
+    WHERE action = 'ARENA_WEEK_OBSERVED' AND actor = 'arena_runner' AND channel_id = 'tamanina_space'
+    AND correlation_id LIKE ? ORDER BY created_at ASC`).bind(week + '-D%').all().catch(() => ({ results: [] }))).results || [];
+  const observedDays = [];
+  for (const row of obsRows) {
+    try {
+      const d = JSON.parse(row.detail_json);
+      if (Number.isInteger(d.day) && row.correlation_id === week + '-D' + d.day) {
+        observedDays.push({
+          day: d.day,
+          day_mode: d.day_mode || (d.day === 1 || d.day === 6 ? 'COMPLETE_VIDEO' : 'OPERATIONS_AND_LEARNING'),
+          lead: d.lead,
+          producer: d.producer,
+          contributors: (d.contributions || []).map((c) => c.employee),
+          scores: d.scores,
+          delta: d.delta ?? null,
+          resource_metrics: d.resource_metrics || null,
+        });
+      }
+    } catch {}
+  }
+  return { ok: true, history, completed_days: [...completedDays].sort((a, b) => a - b), observed_days: observedDays };
 }
 
 export async function listArenaPersistentTools(env, { batchId = '' } = {}) {

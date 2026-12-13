@@ -378,6 +378,15 @@ export async function getQualifiedWorkersAiModels(arenaDb) {
     });
 }
 
+export function adaptiveWorkersAiOutCap(capability, idempotencyKey, requestedMaxTokens) {
+  const op = String(idempotencyKey || '');
+  if (op.includes('discovery-lead')) return 512;
+  if (capability === 'arena_independent_discovery') return Math.min(1280, Math.max(768, Number(requestedMaxTokens) || 1024));
+  if (capability === 'arena_ceo_planning') return Math.min(2048, Math.max(1536, Number(requestedMaxTokens) || 1792));
+  if (capability === 'arena_specialist_execution') return Math.min(1536, Math.max(768, Number(requestedMaxTokens) || 1024));
+  return Math.min(2560, Math.max(1536, Number(requestedMaxTokens) || 2048));
+}
+
 /**
  * Safe Cloudflare Workers AI fallback for non-matched isolated Arena work.
  * - NEVER runs on `matched` causal comparison trials (zero causal contamination).
@@ -403,7 +412,7 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
   const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
   for (const candidate of eligible) {
     const modelId = candidate.model;
-    const outCap = Math.min(3072, Math.max(2048, Number(maxTokens) || 2048));
+    const outCap = adaptiveWorkersAiOutCap(capability, idempotencyKey, maxTokens);
     const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
     const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
     if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {

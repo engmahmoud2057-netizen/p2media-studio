@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution scope: full (diagnostic + 7 days), diagnostic_only, or week_only'
+        description: 'Execution scope: full (diagnostic + 6 days), diagnostic_only, or week_only'
         required: false
         default: 'full'
         type: choice
@@ -29,8 +29,8 @@ jobs:
     timeout-minutes: 350
     env:
       ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
-      ARENA_PINNED_WORKERS_AI_MODEL: '@cf/openai/gpt-oss-120b'
-      ARENA_COHORT_LABEL: gpt-oss-120b-week-1-to-7-v4
+      ARENA_WEEK_ID: W11-49165149325
+      ARENA_COHORT_LABEL: omega11-6day-optimized-v1
       ARENA_RUN_WEEK_NOW: '1'
       ARENA_REQUIRE_COMPLETE: '1'
     steps:
@@ -99,7 +99,7 @@ jobs:
           compression-level: 0
           retention-days: 30
           overwrite: true
-      - name: Logical day 1 (Complete real video)
+      - name: Logical day 1 (Preserved complete real video — skip if already completed)
         id: day1
         if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
@@ -145,35 +145,29 @@ jobs:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
-      - name: Logical day 6 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
-        env:
-          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
-          ARENA_WEEK_DIR: week
-        run: python studio/arena_reality_week.py 6
-      - name: Logical day 7 (Complete real video & Day 1 vs Day 7 comparison)
-        id: day7
+      - name: Logical day 6 (Final complete real video & Day 1 vs Day 6 comparison)
+        id: day6
         if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
-        run: python studio/arena_reality_week.py 7
-      - name: Preserve day 7 complete video & week comparison gallery
-        if: ${{ !cancelled() && hashFiles('week/day-7/day-7.mp4') != '' }}
+        run: python studio/arena_reality_week.py 6
+      - name: Preserve day 6 complete video & Day 1 vs Day 6 comparison gallery
+        if: ${{ !cancelled() && hashFiles('week/day-6/day-6.mp4') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: omega11-day-7-video
+          name: omega11-day-6-video
           path: |
-            week/day-7/day-7.mp4
-            week/day-7/manifest.json
-            week/day-7/gallery.html
-            week/day-7/summary.json
+            week/day-6/day-6.mp4
+            week/day-6/manifest.json
+            week/day-6/gallery.html
+            week/day-6/summary.json
           compression-level: 0
           retention-days: 30
           overwrite: true
-      - name: Preserve 7-day week summary, manifests & comparison gallery
+      - name: Preserve 6-day week summary, manifests & comparison gallery
         if: ${{ always() && hashFiles('week/**') != '' }}
         uses: actions/upload-artifact@v4
         with:
