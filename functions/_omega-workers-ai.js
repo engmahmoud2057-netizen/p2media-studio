@@ -403,7 +403,7 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
   const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
   for (const candidate of eligible) {
     const modelId = candidate.model;
-    const outCap = Math.min(2048, Math.max(512, Number(maxTokens) || 1024));
+    const outCap = Math.min(3072, Math.max(2048, Number(maxTokens) || 2048));
     const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
     const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
     if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
