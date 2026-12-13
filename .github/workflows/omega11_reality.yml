@@ -30,7 +30,8 @@ jobs:
     env:
       ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
       ARENA_PINNED_WORKERS_AI_MODEL: '@cf/openai/gpt-oss-120b'
-      ARENA_COHORT_LABEL: gpt-oss-120b-controlled
+      ARENA_COHORT_LABEL: gpt-oss-120b-week-1-to-7
+      ARENA_RUN_WEEK_NOW: '1'
       ARENA_REQUIRE_COMPLETE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +79,7 @@ jobs:
             -d '{"action":"omega_audit_workers_ai"}' | jq '{ok, qualified_models, budget_after, results: [.results[] | {model, ok, qualified, tool_mode, reasoning_passed, arabic_passed, tool_execution_passed, actual_neurons, latency_ms, error}]}'
       - name: Matched causal diagnostics (Tools-only vs SYNAPSE vs Adapt + Persistent Tools + FRACTAL)
         id: diagnostic
-        if: ${{ github.event.inputs.mode != 'week_only' }}
+        if: ${{ github.event.inputs.mode != 'week_only' && env.ARENA_RUN_WEEK_NOW != '1' }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_ARTIFACT_OUT_DIR: arena_artifacts_out
@@ -100,7 +101,7 @@ jobs:
           overwrite: true
       - name: Logical day 1 (Complete real video)
         id: day1
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -121,38 +122,38 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Logical day 2 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 6
       - name: Logical day 7 (Complete real video & Day 1 vs Day 7 comparison)
         id: day7
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
