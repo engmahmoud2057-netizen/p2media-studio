@@ -187,13 +187,13 @@ def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> 
     if ffmpeg:
         cmd = [
             ffmpeg, "-loglevel", "error", "-y",
-            "-loop", "1", "-i", str(composite_png),
-            "-t", "2.0", "-r", "30",
+            "-loop", "1", "-framerate", "30", "-i", str(composite_png),
+            "-frames:v", "60", "-r", "30",
             "-vf", "scale=1080:1920,format=yuv420p",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
             str(mp4_path),
         ]
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
         mp4_rendered = mp4_path.exists() and mp4_path.stat().st_size > 0
         mp4_encoder = "ffmpeg_libx264"
     else:
@@ -559,10 +559,199 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
     }
 
 
+def _hex_luminance(hex_color: str) -> float | None:
+    s = str(hex_color or "").strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", s):
+        return None
+    rgb = [int(s[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _wcag_hex_ratio(fg_hex: str, bg_hex: str) -> float | None:
+    l1 = _hex_luminance(fg_hex)
+    l2 = _hex_luminance(bg_hex)
+    if l1 is None or l2 is None:
+        return None
+    hi, lo = max(l1, l2), min(l1, l2)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+
+SUPPORTED_VALIDATOR_RULES = {
+    "non_empty",
+    "min_length",
+    "int_range",
+    "hex_color",
+    "no_regex",
+    "allowed_values",
+    "wcag_contrast_min",
+    "required_fields",
+}
+
+
+def validate_employee_validator_spec(tool_spec: dict[str, Any]) -> dict[str, Any]:
+    """Validate and canonicalize an employee-authored declarative validator spec."""
+    if not isinstance(tool_spec, dict):
+        return {"ok": False, "error": "INVALID_TOOL_SPEC"}
+    tool_name = re.sub(r"[^a-z0-9_]", "_", str(tool_spec.get("tool_name") or "").strip().lower()).strip("_")[:48]
+    if not tool_name:
+        return {"ok": False, "error": "MISSING_TOOL_NAME"}
+    raw_checks = tool_spec.get("checks")
+    if not isinstance(raw_checks, list) or not (1 <= len(raw_checks) <= 24):
+        return {"ok": False, "error": "CHECKS_LIST_REQUIRED"}
+    clean_checks = []
+    for chk in raw_checks:
+        if not isinstance(chk, dict):
+            continue
+        rule = str(chk.get("rule") or "").strip().lower()
+        if rule not in SUPPORTED_VALIDATOR_RULES:
+            continue
+        item: dict[str, Any] = {"rule": rule}
+        if chk.get("field"):
+            item["field"] = str(chk["field"]).strip()[:48]
+        if rule == "min_length":
+            item["min"] = max(1, min(2000, int(chk.get("min", 1))))
+        elif rule == "int_range":
+            item["min"] = int(chk.get("min", 0))
+            item["max"] = int(chk.get("max", 1000))
+        elif rule == "no_regex":
+            pat = str(chk.get("pattern") or "")[:120]
+            if not pat:
+                continue
+            try:
+                re.compile(pat)
+            except re.error:
+                continue
+            item["pattern"] = pat
+        elif rule == "allowed_values":
+            vals = [str(v)[:64] for v in (chk.get("values") or []) if v is not None][:24]
+            if not vals:
+                continue
+            item["values"] = vals
+        elif rule == "wcag_contrast_min":
+            item["fg_hex"] = str(chk.get("fg_hex") or "").strip()
+            item["fg_field"] = str(chk.get("fg_field") or "").strip()[:48]
+            item["bg_hex"] = str(chk.get("bg_hex") or "").strip()
+            item["bg_field"] = str(chk.get("bg_field") or "bg_hex").strip()[:48]
+            item["min_ratio"] = round(max(1.0, min(21.0, float(chk.get("min_ratio", 4.5)))), 2)
+        elif rule == "required_fields":
+            fields = [str(f).strip()[:48] for f in (chk.get("fields") or []) if str(f).strip()][:24]
+            if not fields:
+                continue
+            item["fields"] = fields
+        clean_checks.append(item)
+    if not clean_checks:
+        return {"ok": False, "error": "NO_EXECUTABLE_CHECKS"}
+    canonical = {
+        "tool_kind": "declarative_validator",
+        "tool_name": tool_name,
+        "purpose_ar": str(tool_spec.get("purpose_ar") or "")[:240],
+        "checks": clean_checks,
+    }
+    digest = sha256_json(canonical)
+    return {"ok": True, "sha256": digest, "spec": canonical}
+
+
+def persist_employee_validator_tool(tool_spec: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+    checked = validate_employee_validator_spec(tool_spec)
+    if not checked.get("ok"):
+        return checked
+    root = Path(out_dir) / "persistent_tools"
+    root.mkdir(parents=True, exist_ok=True)
+    digest = checked["sha256"]
+    payload = {**checked["spec"], "sha256": digest}
+    (root / f"{digest}.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "sha256": digest, "tool_name": payload["tool_name"], "spec": payload}
+
+
+def tool_run_employee_validator_tool(params: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+    """Execute a previously persisted employee-authored declarative validator against a candidate JSON spec."""
+    root = Path(out_dir) / "persistent_tools"
+    digest = str(params.get("sha256") or "").strip().lower()
+    tool_name = str(params.get("tool_name") or "").strip().lower()
+    candidate = params.get("candidate_spec") if isinstance(params.get("candidate_spec"), dict) else params.get("spec")
+    if not isinstance(candidate, dict):
+        return {"ok": False, "tool": "run_employee_validator_tool", "error": "CANDIDATE_SPEC_OBJECT_REQUIRED"}
+
+    loaded = None
+    if re.fullmatch(r"[0-9a-f]{64}", digest):
+        p = root / f"{digest}.json"
+        if p.is_file():
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+    elif tool_name and root.is_dir():
+        for p in sorted(root.glob("*.json")):
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+                if str(doc.get("tool_name") or "").lower() == tool_name:
+                    loaded = doc
+                    break
+            except Exception:
+                continue
+    if not loaded:
+        return {"ok": False, "tool": "run_employee_validator_tool", "error": "PERSISTED_TOOL_NOT_FOUND"}
+
+    results = []
+    failures = []
+    for chk in loaded.get("checks") or []:
+        rule = chk.get("rule")
+        field = chk.get("field")
+        passed = False
+        detail: dict[str, Any] = {"rule": rule, "field": field}
+        if rule == "non_empty":
+            val = candidate.get(field)
+            passed = val is not None and bool(str(val).strip())
+        elif rule == "min_length":
+            val = str(candidate.get(field) or "").strip()
+            passed = len(val) >= int(chk.get("min", 1))
+            detail["length"] = len(val)
+        elif rule == "int_range":
+            val = candidate.get(field)
+            passed = type(val) is int and int(chk["min"]) <= val <= int(chk["max"])
+            detail["value"] = val
+        elif rule == "hex_color":
+            val = str(candidate.get(field) or "").strip()
+            passed = bool(re.fullmatch(r"#[0-9A-Fa-f]{6}", val))
+        elif rule == "no_regex":
+            val = str(candidate.get(field) or "")
+            passed = not bool(re.search(chk["pattern"], val, re.I))
+        elif rule == "allowed_values":
+            val = str(candidate.get(field) or "")
+            passed = val in chk.get("values", [])
+        elif rule == "wcag_contrast_min":
+            fg = chk.get("fg_hex") or str(candidate.get(chk.get("fg_field") or "") or "#FFFFFF")
+            bg = chk.get("bg_hex") or str(candidate.get(chk.get("bg_field") or "bg_hex") or "")
+            ratio = _wcag_hex_ratio(fg, bg)
+            detail["ratio"] = ratio
+            detail["min_ratio"] = chk.get("min_ratio", 4.5)
+            passed = ratio is not None and ratio >= float(chk.get("min_ratio", 4.5))
+        elif rule == "required_fields":
+            missing = [f for f in chk.get("fields", []) if candidate.get(f) is None or not str(candidate.get(f)).strip()]
+            detail["missing"] = missing
+            passed = len(missing) == 0
+        detail["passed"] = passed
+        results.append(detail)
+        if not passed:
+            failures.append(f"{rule}:{field or 'spec'}")
+
+    return {
+        "ok": True,
+        "tool": "run_employee_validator_tool",
+        "tool_name": loaded["tool_name"],
+        "sha256": loaded["sha256"],
+        "all_checks_passed": len(failures) == 0,
+        "checks_passed": sum(1 for r in results if r["passed"]),
+        "checks_total": len(results),
+        "failures": failures,
+        "results": results,
+    }
+
+
 def dispatch_tool(tool_name: str, params: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     if tool_name == "experimental_wasm":
         from arena_wasm import run_utility
         return run_utility(params, out_dir)
+    if tool_name == "run_employee_validator_tool":
+        return tool_run_employee_validator_tool(params, out_dir)
     if tool_name == "quran_ayah_lookup":
         return tool_quran_ayah_lookup(params)
     if tool_name == "render_short_visual_artifact":

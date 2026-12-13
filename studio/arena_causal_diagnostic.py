@@ -98,7 +98,7 @@ def _cases(prefix, themes):
 
 CALIBRATION = _cases("cal", ["الرفق في القول", "فضل الإنفاق"])
 PHASE2_UNSEEN_CASES = _cases("p2", ["حفظ الأمانات", "العدل في الشهادة", "الصلح بين المؤمنين", "التواضع في المشي"])
-PHASE4_FRACTAL_UNSEEN_CASES = _cases("p4", ["التثبت من الأخبار", "آداب الاستئذان"])
+PHASE4_FRACTAL_UNSEEN_CASES = _cases("p4", ["التثبت من الأخبار", "آداب الاستئذان", "بر الوالدين والإحسان", "الإصلاح والعدل في القول"])
 SYN = ("A_BASELINE", "B_DIRECT_EXPERIENCE", "C_SYNAPSE_RETRIEVAL", "D_SYNAPSE_TOOLS_ADAPT")
 FRA = ("F0_BASELINE", "F1_SKILL_A", "F2_SKILL_B", "F3_COMPOSED_AB", "F4_ADAPTED_COMPOSITION")
 
@@ -114,16 +114,109 @@ PREREGISTERED_RUBRIC = {
 }
 
 
-def _execute_local_arena_tool(tool_req: dict[str, Any], directory: Path) -> dict[str, Any]:
+def _execute_local_arena_tool(tool_req: dict[str, Any], directory: Path, persistent_root: Path | None = None) -> dict[str, Any]:
     name = str(tool_req.get("tool") or "").strip()
     args = tool_req.get("args") if isinstance(tool_req.get("args"), dict) else {}
+    tool_store = persistent_root or directory
     if name == "quran_ayah_lookup":
         return tool_exec.tool_quran_ayah_lookup(args)
     if name == "render_short_visual_artifact":
         return tool_exec.tool_render_short_visual_artifact(args, directory)
     if name == "measure_artifact_objective_gates":
         return tool_exec.tool_measure_artifact_objective_gates({"artifact_id": args.get("artifact_id")}, directory)
+    if name == "experimental_wasm":
+        return tool_exec.dispatch_tool("experimental_wasm", args, tool_store)
+    if name == "run_employee_validator_tool":
+        return tool_exec.tool_run_employee_validator_tool(args, tool_store)
     return {"ok": False, "error": f"UNSUPPORTED_DIAGNOSTIC_TOOL:{name}"}
+
+
+def _register_and_reload_persistent_tool(
+    adapt_result: dict[str, Any],
+    *,
+    batch_id: str,
+    employee_id: str,
+    tool_store: Path,
+) -> dict[str, Any]:
+    """Validate an employee-authored tool, persist it in Arena D1, and reload it fresh from Arena D1."""
+    raw_tool = adapt_result.get("reusable_tool")
+    if not adapt_result.get("ok") or not isinstance(raw_tool, dict):
+        return {"registered": False, "reason": "NO_TOOL_AUTHORED", "reloaded_tools": []}
+
+    receipt = adapt_result.get("receipt") or {}
+    if not receipt.get("response_id") or receipt.get("cost_usd") != 0:
+        return {"registered": False, "reason": "NO_FREE_RECEIPT", "reloaded_tools": []}
+
+    kind = str(raw_tool.get("tool_kind") or ("experimental_wasm" if raw_tool.get("wat") else "declarative_validator")).strip()
+    record_detail: dict[str, Any] | None = None
+    if kind == "experimental_wasm" and isinstance(raw_tool.get("wat"), str):
+        sample_args = raw_tool.get("sample_args") if isinstance(raw_tool.get("sample_args"), list) else []
+        probe = tool_exec.dispatch_tool("experimental_wasm", {"wat": raw_tool["wat"], "args": sample_args}, tool_store)
+        if not probe.get("ok") or not probe.get("sha256"):
+            return {"registered": False, "reason": f"WASM_VALIDATION_FAILED:{probe.get('error')}", "reloaded_tools": []}
+        record_detail = {
+            "batch_id": batch_id,
+            "author_agent_id": employee_id,
+            "tool_kind": "experimental_wasm",
+            "tool_name": str(raw_tool.get("tool_name") or "wasm_utility")[:48],
+            "purpose_ar": str(raw_tool.get("purpose_ar") or "")[:240],
+            "sha256": probe["sha256"],
+            "wat": raw_tool["wat"],
+            "receipt": receipt,
+        }
+    else:
+        persisted = tool_exec.persist_employee_validator_tool(raw_tool, tool_store)
+        if not persisted.get("ok"):
+            return {"registered": False, "reason": f"VALIDATOR_INVALID:{persisted.get('error')}", "reloaded_tools": []}
+        record_detail = {
+            "batch_id": batch_id,
+            "author_agent_id": employee_id,
+            "tool_kind": "declarative_validator",
+            "tool_name": persisted["tool_name"],
+            "purpose_ar": persisted["spec"].get("purpose_ar", ""),
+            "sha256": persisted["sha256"],
+            "spec": persisted["spec"],
+            "receipt": receipt,
+        }
+
+    saved = _api("arena_cycle_record_audit", {
+        "audit_action": "ARENA_PERSISTENT_TOOL_REGISTERED",
+        "actor": employee_id,
+        "correlation_id": f"{batch_id}-tool-{record_detail['sha256'][:10]}",
+        "detail": record_detail,
+    })
+    if not saved.get("ok") or not saved.get("audit_id"):
+        return {"registered": False, "reason": "ARENA_TOOL_PERSISTENCE_UNCONFIRMED", "reloaded_tools": []}
+
+    # Reload strictly from Arena D1 to prove cross-turn persistence (not in-memory carryover)
+    listed = _api("arena_list_persistent_tools", {"batch_id": batch_id})
+    reloaded = listed.get("tools") if listed.get("ok") and isinstance(listed.get("tools"), list) else []
+    # Hydrate reloaded specs/wat into a fresh tool_store for deterministic execution
+    for t in reloaded:
+        if t.get("tool_kind") == "declarative_validator" and isinstance(t.get("spec"), dict):
+            tool_exec.persist_employee_validator_tool(t["spec"], tool_store)
+        elif t.get("tool_kind") == "experimental_wasm" and isinstance(t.get("wat"), str):
+            wasm_dir = tool_store / "experimental_wasm"
+            wasm_dir.mkdir(parents=True, exist_ok=True)
+            (wasm_dir / f"{t['sha256']}.wat").write_text(t["wat"], encoding="utf-8")
+
+    return {
+        "registered": True,
+        "audit_id": saved["audit_id"],
+        "sha256": record_detail["sha256"],
+        "tool_kind": record_detail["tool_kind"],
+        "tool_name": record_detail["tool_name"],
+        "reloaded_tools": [
+            {
+                "tool_kind": t["tool_kind"],
+                "tool_name": t["tool_name"],
+                "purpose_ar": t["purpose_ar"],
+                "sha256": t["sha256"],
+                "author_agent_id": t["author_agent_id"],
+            }
+            for t in reloaded
+        ],
+    }
 
 
 def _run_condition_on_cases(
@@ -139,28 +232,33 @@ def _run_condition_on_cases(
     allow_tools: bool = True,
 ) -> list[dict[str, Any]]:
     runs = []
+    persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
+    persisted_names = {str(t.get("tool_name") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("tool_name")}
+    persistent_root = ARTIFACT_DIR / "reloaded_tools" / batch_id
     for idx, c in enumerate(cases):
         tool_obs: list[dict[str, Any]] = []
+        persistent_reused: list[str] = []
         total_llm_calls = 0
         total_tokens = 0
         receipts: list[str] = []
         last_res: dict[str, Any] = {}
         routes = []
-        max_rounds = 2 if allow_tools else 1
+        max_rounds = 3 if allow_tools else 1
         for r_idx in range(max_rounds):
+            can_call_tool = allow_tools and r_idx < (max_rounds - 1)
             res = _api("arena_causal_condition_trial", {
                 "condition": condition,
                 "subject_agent_id": subject_agent_id,
                 "case_index": idx,
                 "prompt_ar": c["prompt_ar"],
-                "query_ar": c["theme"],
+                "query_ar": c["prompt_ar"],
                 "trial_batch_id": batch_id,
                 "raw_original_experience": raw_original_experience,
                 "skill_texts": skill_texts or [],
                 "tool_observations": tool_obs,
                 "adapted_strategy_ar": adapted_strategy_ar,
                 "reusable_tools": reusable_tools or [],
-                "allow_tool_request": allow_tools and r_idx == 0,
+                "allow_tool_request": can_call_tool,
                 "max_output_tokens": 2048,
             })
             last_res = res
@@ -171,13 +269,20 @@ def _run_condition_on_cases(
             total_tokens += int(res.get("output_tokens") or 0)
             if res.get("provider_receipt"):
                 receipts.append(res["provider_receipt"])
-            if allow_tools and r_idx == 0 and res.get("tool_request"):
+            if can_call_tool and res.get("tool_request"):
                 directory = ARTIFACT_DIR / "tools" / batch_id / condition / str(idx)
                 directory.mkdir(parents=True, exist_ok=True)
                 try:
-                    obs = _execute_local_arena_tool(res["tool_request"], directory)
+                    obs = _execute_local_arena_tool(res["tool_request"], directory, persistent_root=persistent_root)
                 except Exception as exc:
                     obs = {"ok": False, "error": type(exc).__name__}
+                req_tool = str(res["tool_request"].get("tool") or "").strip()
+                req_args = res["tool_request"].get("args") if isinstance(res["tool_request"].get("args"), dict) else {}
+                req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").lower()
+                req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").lower()
+                if obs.get("ok") and req_tool in ("run_employee_validator_tool", "experimental_wasm"):
+                    if (req_sha and req_sha in persisted_shas) or (req_name and req_name in persisted_names):
+                        persistent_reused.append(req_sha or req_name)
                 tool_obs.append({"request": res["tool_request"], "observation": obs})
                 continue
             break
@@ -200,6 +305,7 @@ def _run_condition_on_cases(
             "output_tokens": total_tokens,
             "retrieved_experience_ids": last_res.get("retrieved_experience_ids") or [],
             "tools_executed": [o["request"]["tool"] for o in tool_obs],
+            "persistent_tools_reused": persistent_reused,
             "error": None if last_res.get("ok") else last_res.get("detail") or last_res.get("code"),
         })
         checkpoint = ARTIFACT_DIR / f"{batch_id}_{condition}_{idx}.json"
@@ -262,6 +368,8 @@ def _summarize_condition(condition: str, runs: list[dict[str, Any]], scores: dic
         "total_llm_calls": sum(r["llm_calls"] for r in cond_runs),
         "total_output_tokens": sum(r["output_tokens"] for r in cond_runs),
         "tools_used": tools_used,
+        "persistent_tools_reused": [t for r in cond_runs for t in r.get("persistent_tools_reused", [])],
+        "persistent_tool_reuse_executions": sum(len(r.get("persistent_tools_reused") or []) for r in cond_runs),
         "providers": sorted({r["provider"] for r in cond_runs if r.get("provider")}),
         "models": sorted({r["model"] for r in cond_runs if r.get("model")}),
         "receipts": [rc for r in cond_runs for rc in r.get("receipts", [])],
@@ -313,9 +421,10 @@ def main() -> int:
         "batch_id": batch_id, "release": os.getenv("GITHUB_SHA"),
         "preregistered_at": datetime.now(timezone.utc).isoformat(),
         "rubric": PREREGISTERED_RUBRIC, "skills": pair, "skill_sources": skill_sources, "direct_hash": _sha256(raw[0]),
-        "conditions": SYN + FRA, "calls_per_case_max": 2, "tokens_per_call_max": 2048,
+        "conditions": SYN + FRA, "calls_per_case_max": 3, "tokens_per_call_max": 2048,
+        "matched_tool_access_across_all_conditions": True,
         "cases": {c["id"]: _sha256(c["prompt_ar"]) for c in CALIBRATION + PHASE2_UNSEEN_CASES + PHASE4_FRACTAL_UNSEEN_CASES},
-        "endpoint": "paired all-gates pass rates, descriptive only",
+        "endpoint": "paired all-gates pass rates (tools-only vs tools+SYNAPSE vs tools+adapt & FRACTAL vs strongest single skill), descriptive only",
     }
     prereg_hash = _sha256(prereg_doc)
     registration = _api("arena_cycle_record_audit", {
@@ -343,15 +452,27 @@ def main() -> int:
     adapt_p3 = adapt(0, SYN[2], "synapse_adaptation", [])
     adapt_p4 = adapt(1, FRA[3], "fractal_composition_adaptation", skills)
 
-    def adapted(result):
+    tool_store = ARTIFACT_DIR / "reloaded_tools" / batch_id
+    tool_store.mkdir(parents=True, exist_ok=True)
+    tool_reg_p3 = _register_and_reload_persistent_tool(adapt_p3, batch_id=f"{batch_id}-P3", employee_id="AGT-11", tool_store=tool_store)
+    tool_reg_p4 = _register_and_reload_persistent_tool(adapt_p4, batch_id=f"{batch_id}-P4", employee_id="AGT-11", tool_store=tool_store)
+
+    def adapted(result, tool_reg):
         if not result.get("ok"):
             return {}
-        return {"adapted_strategy_ar": result["adapted_strategy_ar"],
-                "reusable_tools": [result["reusable_tool"]] if result.get("reusable_tool") else []}
+        return {
+            "adapted_strategy_ar": result["adapted_strategy_ar"],
+            "reusable_tools": tool_reg.get("reloaded_tools") or [],
+        }
 
-    treatments = {SYN[1]: {"raw_original_experience": raw[0]}, SYN[3]: adapted(adapt_p3),
-                  FRA[1]: {"skill_texts": skills[:1]}, FRA[2]: {"skill_texts": skills[1:]},
-                  FRA[3]: {"skill_texts": skills}, FRA[4]: {"skill_texts": skills, **adapted(adapt_p4)}}
+    treatments = {
+        SYN[1]: {"raw_original_experience": raw[0]},
+        SYN[3]: adapted(adapt_p3, tool_reg_p3),
+        FRA[1]: {"skill_texts": skills[:1]},
+        FRA[2]: {"skill_texts": skills[1:]},
+        FRA[3]: {"skill_texts": skills},
+        FRA[4]: {"skill_texts": skills, **adapted(adapt_p4, tool_reg_p4)},
+    }
 
     def compare(arms, cases):
         runs = []
@@ -366,6 +487,38 @@ def main() -> int:
     issues = _issues(runs_p2 + runs_p4, {**scores_p2, **scores_p4}, [adapt_p3, adapt_p4])
     if not any(raw[0]["source_type"] in kinds for kinds in skill_sources.values()):
         issues.append("NO_ARTIFACT_EVIDENCE_FOR_SKILL_PAIR")
+
+    a_rate = p2_summary[SYN[0]]["pass_rate_pct"]
+    b_rate = p2_summary[SYN[1]]["pass_rate_pct"]
+    c_rate = p2_summary[SYN[2]]["pass_rate_pct"]
+    d_rate = p2_summary[SYN[3]]["pass_rate_pct"]
+    f0_rate = p4_summary[FRA[0]]["pass_rate_pct"]
+    f1_rate = p4_summary[FRA[1]]["pass_rate_pct"]
+    f2_rate = p4_summary[FRA[2]]["pass_rate_pct"]
+    f3_rate = p4_summary[FRA[3]]["pass_rate_pct"]
+    f4_rate = p4_summary[FRA[4]]["pass_rate_pct"]
+    strongest_single_name = FRA[1] if f1_rate >= f2_rate else FRA[2]
+    strongest_single_rate = max(f1_rate, f2_rate)
+    causal_contrasts = {
+        "matched_tool_access": True,
+        "phase2_tools_only_pass_rate_pct": a_rate,
+        "phase2_tools_plus_direct_vs_tools_only_pp": round(b_rate - a_rate, 2),
+        "phase2_tools_plus_synapse_vs_tools_only_pp": round(c_rate - a_rate, 2),
+        "phase2_tools_plus_adapt_vs_tools_only_pp": round(d_rate - a_rate, 2),
+        "phase2_tools_plus_adapt_vs_tools_synapse_pp": round(d_rate - c_rate, 2),
+        "phase2_persistent_tool_registered": bool(tool_reg_p3.get("registered")),
+        "phase2_persistent_tool_reuse_executions": p2_summary[SYN[3]]["persistent_tool_reuse_executions"],
+        "phase4_baseline_pass_rate_pct": f0_rate,
+        "phase4_strongest_single_skill": strongest_single_name,
+        "phase4_strongest_single_skill_pass_rate_pct": strongest_single_rate,
+        "phase4_fractal_composed_vs_strongest_single_pp": round(f3_rate - strongest_single_rate, 2),
+        "phase4_fractal_adapted_vs_strongest_single_pp": round(f4_rate - strongest_single_rate, 2),
+        "phase4_interference_detected": f3_rate < strongest_single_rate,
+        "phase4_incremental_value_beyond_strongest_single": (f3_rate > strongest_single_rate) or (f4_rate > strongest_single_rate),
+        "phase4_persistent_tool_registered": bool(tool_reg_p4.get("registered")),
+        "phase4_persistent_tool_reuse_executions": p4_summary[FRA[4]]["persistent_tool_reuse_executions"],
+    }
+
     report = {
         "status": "INCONCLUSIVE" if issues else "DESCRIPTIVE_ONLY",
         "issues": issues, "preregistration_id": registration["audit_id"],
@@ -373,12 +526,14 @@ def main() -> int:
         "preregistration_hash": prereg_hash,
         "completed_at": datetime.now(timezone.utc).isoformat(),
         "additional_spend_usd": 0,
+        "causal_contrasts": causal_contrasts,
         "phase2_causal_synapse": p2_summary,
         "phase3_autonomous_adaptation": {
             "ok": bool(adapt_p3.get("ok")),
             "diagnosis_ar": adapt_p3.get("diagnosis_ar"),
             "adapted_strategy_ar": adapt_p3.get("adapted_strategy_ar"),
             "reusable_tool": adapt_p3.get("reusable_tool"),
+            "persistent_tool_registration": tool_reg_p3,
             "receipt": adapt_p3.get("receipt"),
         },
         "phase4_fractal_composition": p4_summary,
@@ -388,6 +543,7 @@ def main() -> int:
             "diagnosis_ar": adapt_p4.get("diagnosis_ar"),
             "adapted_strategy_ar": adapt_p4.get("adapted_strategy_ar"),
             "reusable_tool": adapt_p4.get("reusable_tool"),
+            "persistent_tool_registration": tool_reg_p4,
             "receipt": adapt_p4.get("receipt"),
         },
     }
@@ -479,9 +635,11 @@ def main() -> int:
     }, ensure_ascii=False, indent=2), flush=True)
 
     _tg_notify(
-        f"{report['status']} 🧪 OMEGA Causal Diagnostic ({batch_id} | $0.00)\n"
-        f"Phase 2 (SYNAPSE): A={p2_summary['A_BASELINE']['pass_rate_pct']}% | B={p2_summary['B_DIRECT_EXPERIENCE']['pass_rate_pct']}% | C={p2_summary['C_SYNAPSE_RETRIEVAL']['pass_rate_pct']}% | D={p2_summary['D_SYNAPSE_TOOLS_ADAPT']['pass_rate_pct']}%\n"
-        f"Phase 4 (FRACTAL): F0={p4_summary['F0_BASELINE']['pass_rate_pct']}% | F1={p4_summary['F1_SKILL_A']['pass_rate_pct']}% | F2={p4_summary['F2_SKILL_B']['pass_rate_pct']}% | F3={p4_summary['F3_COMPOSED_AB']['pass_rate_pct']}% | F4={p4_summary['F4_ADAPTED_COMPOSITION']['pass_rate_pct']}%\n"
+        f"{report['status']} 🧪 OMEGA Matched Causal Diagnostic ({batch_id} | $0.00)\n"
+        f"Phase 2 (Matched Tools): A(ToolsOnly)={a_rate}% | B(+Direct)={b_rate}% | C(+SYNAPSE)={c_rate}% | D(+Adapt)={d_rate}%\n"
+        f"Δ(C-A)={causal_contrasts['phase2_tools_plus_synapse_vs_tools_only_pp']:+.1f}pp | Δ(D-A)={causal_contrasts['phase2_tools_plus_adapt_vs_tools_only_pp']:+.1f}pp | Δ(D-C)={causal_contrasts['phase2_tools_plus_adapt_vs_tools_synapse_pp']:+.1f}pp | PersistentToolReuse={causal_contrasts['phase2_persistent_tool_reuse_executions']}\n"
+        f"Phase 4 (FRACTAL): F0={f0_rate}% | F1={f1_rate}% | F2={f2_rate}% | F3={f3_rate}% | F4={f4_rate}%\n"
+        f"FRACTAL vs BestSingle({strongest_single_name}={strongest_single_rate}%): ΔF3={causal_contrasts['phase4_fractal_composed_vs_strongest_single_pp']:+.1f}pp | ΔF4={causal_contrasts['phase4_fractal_adapted_vs_strongest_single_pp']:+.1f}pp | ToolReuse={causal_contrasts['phase4_persistent_tool_reuse_executions']}\n"
         f"🖼️ مخرجات محفوظة: {gallery_info['artifact_count']} ملف (أُرسل {tg_delivery['sent']} نماذج مباشرة هنا)\n"
         + (f"📦 تحميل الأرشيف الكامل + معرض المقارنة (gallery.html): {run_link}" if run_link else "")
     )

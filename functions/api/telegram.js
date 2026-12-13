@@ -1644,7 +1644,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
     const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
-    const arenaCommand = /^\/arena_(council|qa|cycle|diagnostic)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
+    const arenaCommand = /^\/arena_(council|qa|cycle|diagnostic|week)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
     const dailyAudit=/^\/omega_audit(?:@P2mediabot)?$/i.test(text);
     const recoverUnanswered = /^\/recover_unanswered(?:@P2mediabot)?$/i.test(text);
     const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
@@ -1686,14 +1686,22 @@ export async function onRequestPost({ request, env, waitUntil }) {
         if (!token || String(env.GITHUB_WORKFLOW_REF || 'main') !== 'main') {
           return jsonResponse(503, { ok: false, status: 'ARENA_WORKFLOW_UNAVAILABLE' });
         }
-        const dispatched = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches', {
+        const subCmd = arenaCommand[1].toLowerCase();
+        const isWeek = subCmd === 'week';
+        const workflowUrl = isWeek
+          ? 'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/omega11_reality.yml/dispatches'
+          : 'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches';
+        const dispatchBody = isWeek
+          ? { ref: 'main', inputs: { mode: 'full' } }
+          : { ref: 'main', inputs: { channel_id: 'tamanina_space', slot: subCmd === 'qa' ? 'arena_public_qa' : subCmd === 'cycle' ? 'arena_autonomous_cycle' : subCmd === 'diagnostic' ? 'arena_causal_diagnostic' : 'arena_public_council', ...(arenaCommand[2] ? { continuation_round: arenaCommand[2] } : {}) } };
+        const dispatched = await fetch(workflowUrl, {
           method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'P2Media-Arena' },
-          body: JSON.stringify({ ref: 'main', inputs: { channel_id: 'tamanina_space', slot: arenaCommand[1].toLowerCase() === 'qa' ? 'arena_public_qa' : arenaCommand[1].toLowerCase() === 'cycle' ? 'arena_autonomous_cycle' : arenaCommand[1].toLowerCase() === 'diagnostic' ? 'arena_causal_diagnostic' : 'arena_public_council', ...(arenaCommand[2] ? { continuation_round: arenaCommand[2] } : {}) } }),
+          body: JSON.stringify(dispatchBody),
         }).catch(() => null);
         const accepted = dispatched?.status === 204 || dispatched?.status === 200;
         const delivery = await sendPrivateFounderAcceptanceReport(env, accepted
-          ? 'تم إطلاق خطوة Arena المعزولة عبر GitHub Actions. النتيجة بعد التحقق من الإيصال.'
+          ? (isWeek ? 'تم إطلاق أسبوع Arena المعزول (التشخيص السببي + 7 أيام عمل متسارعة بفيديو كامل يومي 1 و7) عبر GitHub Actions.' : 'تم إطلاق خطوة Arena المعزولة عبر GitHub Actions. النتيجة بعد التحقق من الإيصال.')
           : 'لم يتأكد إطلاق مجلس Arena السحابي. ' + (dispatched?.status || 'تعذر الاتصال'));
         return jsonResponse(accepted ? 202 : 503, { ok: accepted, telegram_delivery: delivery });
       }

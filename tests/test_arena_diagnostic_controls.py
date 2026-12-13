@@ -51,15 +51,72 @@ class Controls(unittest.TestCase):
              patch.object(diag.artifact_delivery, "deliver_artifacts_to_founder_telegram", return_value={"sent":0}), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(diag.main(), 0)
         self.assertEqual(calls[1][1]["audit_action"], "ARENA_CAUSAL_PREREGISTRATION")
-        trials = [p for action,p in calls if action == "arena_causal_condition_trial"]
-        self.assertEqual(len(trials),28)
-        self.assertTrue(all(p["allow_tool_request"] and p["max_output_tokens"]==2048 for p in trials))
+        trials = [p for action, p in calls if action == "arena_causal_condition_trial"]
+        self.assertEqual(len(trials), 38)
+        self.assertTrue(all(p["allow_tool_request"] and p["max_output_tokens"] == 2048 for p in trials))
+        self.assertTrue(all(p["query_ar"] == p["prompt_ar"] for p in trials))
         self.assertFalse({p["prompt_ar"] for p in trials[:2]} & {p["prompt_ar"] for p in trials[2:]})
-        self.assertEqual({p["condition"] for p in trials[2:]}, set(diag.SYN+diag.FRA))
-        self.assertEqual(calls[-1][1]["detail"]["phase2_causal_synapse"][diag.SYN[0]]["passed"],0)
+        self.assertEqual({p["condition"] for p in trials[2:]}, set(diag.SYN + diag.FRA))
+        final_report = calls[-1][1]["detail"]
+        self.assertEqual(final_report["phase2_causal_synapse"][diag.SYN[0]]["passed"], 0)
+        cc = final_report["causal_contrasts"]
+        self.assertTrue(cc["matched_tool_access"])
+        for key in (
+            "phase2_tools_only_pass_rate_pct",
+            "phase2_tools_plus_synapse_vs_tools_only_pp",
+            "phase2_tools_plus_adapt_vs_tools_only_pp",
+            "phase2_tools_plus_adapt_vs_tools_synapse_pp",
+            "phase4_strongest_single_skill_pass_rate_pct",
+            "phase4_fractal_composed_vs_strongest_single_pp",
+            "phase4_fractal_adapted_vs_strongest_single_pp",
+            "phase4_incremental_value_beyond_strongest_single",
+        ):
+            self.assertIn(key, cc)
         for action, payload in calls:
             if action == "arena_autonomous_adapt":
                 self.assertNotIn("condition", payload["prior_failures"][0])
+
+    def test_persistent_employee_validator_tool_registration_reload_and_execution(self):
+        stored_tools = []
+        def api(action, payload):
+            if action == "arena_cycle_record_audit" and payload.get("audit_action") == "ARENA_PERSISTENT_TOOL_REGISTERED":
+                stored_tools.append(payload["detail"])
+                return {"ok": True, "audit_id": "OMG-AUD-TOOL-1"}
+            if action == "arena_list_persistent_tools":
+                return {"ok": True, "tools": stored_tools}
+            return {"ok": True}
+
+        adapt_out = {
+            "ok": True,
+            "receipt": {"response_id": "rcpt-1", "cost_usd": 0},
+            "reusable_tool": {
+                "tool_kind": "declarative_validator",
+                "tool_name": "tamanina_contrast_and_ref_check",
+                "purpose_ar": "فحص تباين الألوان والمرجع القرآني قبل الرندر",
+                "checks": [
+                    {"rule": "wcag_contrast_min", "fg_hex": "#FFFFFF", "bg_field": "bg_hex", "min_ratio": 7.0},
+                    {"rule": "wcag_contrast_min", "fg_field": "accent_hex", "bg_field": "bg_hex", "min_ratio": 5.5},
+                    {"rule": "int_range", "field": "surah", "min": 1, "max": 114},
+                ],
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory, patch.object(diag, "_api", api):
+            store = Path(directory) / "reloaded"
+            reg = diag._register_and_reload_persistent_tool(adapt_out, batch_id="B1", employee_id="AGT-11", tool_store=store)
+            self.assertTrue(reg["registered"])
+            self.assertEqual(len(reg["reloaded_tools"]), 1)
+            sha = reg["sha256"]
+            good = executor.tool_run_employee_validator_tool({
+                "sha256": sha,
+                "candidate_spec": {"bg_hex": "#0D131A", "accent_hex": "#F5D061", "surah": 13},
+            }, store)
+            self.assertTrue(good["ok"] and good["all_checks_passed"], good)
+            bad = executor.tool_run_employee_validator_tool({
+                "sha256": sha,
+                "candidate_spec": {"bg_hex": "#EEEEEE", "accent_hex": "#CCCCCC", "surah": 999},
+            }, store)
+            self.assertTrue(bad["ok"] and not bad["all_checks_passed"], bad)
+            self.assertEqual(len(bad["failures"]), 3)
 
     def test_failure_before_registration_never_calls_model(self):
         with patch.object(diag, "BRIDGE_KEY", "test"), patch.object(diag, "_api", return_value={"ok":False}) as api:

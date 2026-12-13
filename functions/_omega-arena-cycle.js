@@ -41,6 +41,7 @@ import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-repo
 export const ARENA_TOOL_CATALOG = Object.freeze({
   ...PUBLIC_WORKDAY_READ_TOOLS,
   experimental_wasm: 'Arena-only: create and run an import-free WebAssembly text module exporting run with numeric parameters/results. Args: {"wat":"(module ...)","args":[...]}. Reuse by replacing wat with sha256 within this run. Returns result, fuel, duration and digest. Experimental only. No file/network access.',
+  run_employee_validator_tool: 'Arena-only: execute a previously persisted employee-authored declarative JSON validator tool against a candidate spec. Args: {"sha256":"<64-hex>" or "tool_name":"...","candidate_spec":{...}}. Returns deterministic per-check pass/fail diagnostics.',
   quran_ayah_lookup: 'Live official api.alquran.cloud lookup. Args: {"surah":1..114,"ayah":1..286}. Returns exact Uthmani Arabic script and verified human reciter audio reference (ar.alafasy).',
   render_short_visual_artifact: 'Renders a real 1080x1920 Arabic Shorts overlay PNG + composite frame + MP4 via Studio engine_c_motion_board. Args: {"headline_ar":"...","graphic_style":"editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"glow|pill|underline|none","eyebrow_ar":"...","body_ar":"...","citation_ar":"..."} or {"items":[...]}.',
   measure_artifact_objective_gates: 'Deterministically measures an already rendered artifact. Args: {"artifact_id":"ART-..."} (or explicit overlay_png_path + composite_png_path). Returns wcag_contrast_ratio, accent_wcag_contrast_ratio, min_wcag_contrast_ratio, safe_zone_compliance_pct, religious_guard_passed, creative_gate_passed, technical_gate_passed.',
@@ -49,6 +50,7 @@ export const ARENA_TOOL_CATALOG = Object.freeze({
 
 const RUNNER_EXECUTED_TOOLS = new Set([
   'experimental_wasm',
+  'run_employee_validator_tool',
   'render_short_visual_artifact',
   'measure_artifact_objective_gates',
   'run_artifact_ab_experiment',
@@ -1337,21 +1339,29 @@ export async function runArenaCausalConditionTrial(env, {
     sections.push(`Your own prior autonomously derived adaptation strategy:\n${String(adaptedStrategyAr).slice(0, 1200)}`);
   }
   if (Array.isArray(reusableTools) && reusableTools.length > 0) {
-    sections.push(`Your proposed tool specifications (unexecuted, not validation results):\n${JSON.stringify(reusableTools).slice(0, 1200)}`);
+    sections.push(`Persisted employee-authored Arena tools reloaded from Arena storage (executable via run_employee_validator_tool or experimental_wasm by sha256/tool_name):\n${JSON.stringify(reusableTools).slice(0, 1600)}`);
   }
   if (allowToolRequest) {
+    const trialTools = {
+      quran_ayah_lookup: ARENA_TOOL_CATALOG.quran_ayah_lookup,
+      render_short_visual_artifact: ARENA_TOOL_CATALOG.render_short_visual_artifact,
+      measure_artifact_objective_gates: ARENA_TOOL_CATALOG.measure_artifact_objective_gates,
+      experimental_wasm: ARENA_TOOL_CATALOG.experimental_wasm,
+      ...(Array.isArray(reusableTools) && reusableTools.length > 0
+        ? { run_employee_validator_tool: ARENA_TOOL_CATALOG.run_employee_validator_tool }
+        : {}),
+    };
+    const toolNames = Object.keys(trialTools).join('|');
     sections.push(
-      `Available real executable Arena tools: ${JSON.stringify({
-        quran_ayah_lookup: ARENA_TOOL_CATALOG.quran_ayah_lookup,
-        render_short_visual_artifact: ARENA_TOOL_CATALOG.render_short_visual_artifact,
-        measure_artifact_objective_gates: ARENA_TOOL_CATALOG.measure_artifact_objective_gates,
-      })}`,
-      'If you need to verify an exact Quranic verse or render/measure a candidate artifact BEFORE finalizing your output, return ONLY: {"tool_request":{"tool":"quran_ayah_lookup|render_short_visual_artifact|measure_artifact_objective_gates","args":{...}}}. Otherwise return the final requested JSON object directly.'
+      `Available real executable Arena tools: ${JSON.stringify(trialTools)}`,
+      `If you want to invoke an executable tool BEFORE finalizing your output, return ONLY: {"tool_request":{"tool":"${toolNames}","args":{...}}}. Otherwise return the final requested JSON object directly.`
     );
   }
   if (Array.isArray(toolObservations) && toolObservations.length > 0) {
-    sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(toolObservations).slice(0, 2400)}`);
-    sections.push('Now return the final requested JSON object directly (no more tool_request).');
+    sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(toolObservations).slice(0, 2600)}`);
+    sections.push(allowToolRequest
+      ? 'You may invoke ONE more tool via {"tool_request":{...}} if needed, or return the final requested JSON object directly.'
+      : 'Now return the final requested JSON object directly (no more tool_request).');
   }
   sections.push(`Unseen challenge:\n${cleanPrompt}`);
 
@@ -1370,7 +1380,7 @@ export async function runArenaCausalConditionTrial(env, {
   if (!call.ok) return { ok: false, code: 'ARENA_CAUSAL_TRIAL_FAILED', condition: cleanCond, detail: call.status };
 
   const parsed = extractJsonSafe(call.text);
-  const toolReq = allowToolRequest && !(Array.isArray(toolObservations) && toolObservations.length > 0) && parsed?.tool_request?.tool
+  const toolReq = allowToolRequest && parsed?.tool_request?.tool
     ? { tool: String(parsed.tool_request.tool).trim(), args: parsed.tool_request.args && typeof parsed.tool_request.args === 'object' ? parsed.tool_request.args : {} }
     : null;
 
@@ -1420,7 +1430,8 @@ export async function runArenaAutonomousAdaptation(env, {
     `Your own observed objective evaluation metrics from prior unseen trials (NO answers supplied):\n${JSON.stringify(priorFailures).slice(0, 2600)}`,
     currentContext && Object.keys(currentContext).length ? `Current skills/experiences context:\n${JSON.stringify(currentContext).slice(0, 1400)}` : '',
     'Independently inspect the observed failures and metrics above.',
-    'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Tool proposals are optional and do not count as executed.',
+    'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Authoring a reusable tool is optional and never counts as executed until verified, persisted, and invoked on a later task.',
+    'If you choose to author a reusable tool, set reusable_tool to EITHER: (1) {"tool_kind":"declarative_validator","tool_name":"snake_case","purpose_ar":"...","checks":[{"rule":"non_empty|min_length|int_range|hex_color|no_regex|allowed_values|wcag_contrast_min|required_fields",...}]} OR (2) {"tool_kind":"experimental_wasm","tool_name":"snake_case","purpose_ar":"...","wat":"(module (func (export \\"run\\") ...))","sample_args":[...]}. Otherwise set reusable_tool to null.',
     'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
@@ -1486,4 +1497,41 @@ export async function arenaWeekHistory(env, week, day) {
     history.push({day:item.day, employee:item.employee, finding:item.finding, observed:item.observed});
   }
   return {ok:true, history};
+}
+
+export async function listArenaPersistentTools(env, { batchId = '' } = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const rows = (await opened.db.prepare(
+    `SELECT id, actor, correlation_id, detail_json, created_at FROM omega_audit_log
+     WHERE action = 'ARENA_PERSISTENT_TOOL_REGISTERED' AND channel_id = 'tamanina_space'
+     ORDER BY created_at DESC LIMIT 40`
+  ).all().catch(() => ({ results: [] })))?.results || [];
+  const tools = [];
+  const seen = new Set();
+  const cleanBatch = String(batchId || '').trim();
+  for (const row of rows) {
+    let item = null;
+    try { item = JSON.parse(row.detail_json || '{}'); } catch { continue; }
+    if (cleanBatch && item.batch_id !== cleanBatch && !String(row.correlation_id || '').startsWith(cleanBatch)) continue;
+    const sha = String(item.sha256 || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sha) || seen.has(sha)) continue;
+    if (!VALID_AGENT_IDS.has(String(item.author_agent_id || ''))) continue;
+    if (!item.receipt?.response_id || item.receipt.cost_usd !== 0) continue;
+    if (!['declarative_validator', 'experimental_wasm'].includes(item.tool_kind)) continue;
+    seen.add(sha);
+    tools.push({
+      audit_id: row.id,
+      batch_id: item.batch_id || null,
+      author_agent_id: item.author_agent_id,
+      tool_kind: item.tool_kind,
+      tool_name: String(item.tool_name || '').slice(0, 48),
+      purpose_ar: String(item.purpose_ar || '').slice(0, 240),
+      sha256: sha,
+      spec: item.spec || null,
+      wat: item.wat || null,
+      created_at: row.created_at,
+    });
+  }
+  return { ok: true, tools };
 }

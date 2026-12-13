@@ -1,7 +1,16 @@
 name: OMEGA 11 isolated validation
 on:
   push:
-    branches: [omega11-validation]
+    branches: [omega11-validation, main]
+    paths:
+      - 'studio/arena_*.py'
+      - 'functions/_omega-arena-cycle.js'
+      - 'functions/api/omega-control.js'
+      - 'tests/test_arena_*.py'
+      - 'tests/omega_arena_*.mjs'
+      - 'tests/omega_learning_causal_diagnostic.test.mjs'
+      - '.github/workflows/omega11_validation.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

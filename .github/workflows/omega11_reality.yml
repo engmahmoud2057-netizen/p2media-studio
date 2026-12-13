@@ -1,0 +1,146 @@
+name: OMEGA 11 isolated reality test
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/omega11_reality.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution scope: full (diagnostic + 7 days), diagnostic_only, or week_only'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - diagnostic_only
+          - week_only
+permissions:
+  contents: read
+concurrency:
+  group: omega11-isolated-week
+  cancel-in-progress: false
+jobs:
+  trial:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare isolated Studio
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
+          playwright install chromium --with-deps
+      - name: Confirm deployed SHA
+        run: |
+          for attempt in {1..60}; do
+            if curl -fsS --max-time 10 https://p2media-studio.pages.dev/api/health | jq -e --arg sha "$GITHUB_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: Matched causal diagnostics (Tools-only vs SYNAPSE vs Adapt + Persistent Tools + FRACTAL)
+        id: diagnostic
+        if: ${{ github.event.inputs.mode != 'week_only' }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_ARTIFACT_OUT_DIR: arena_artifacts_out
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python studio/arena_causal_diagnostic.py
+      - name: Preserve causal diagnostic artifacts & comparison gallery
+        if: ${{ !cancelled() && hashFiles('arena_artifacts_out/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-causal-diagnostic-artifacts
+          path: arena_artifacts_out
+          compression-level: 0
+          retention-days: 30
+      - name: Logical day 1 (Complete real video)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python studio/arena_reality_week.py 1
+      - name: Preserve day 1 complete video & gallery
+        if: ${{ !cancelled() && hashFiles('week/day-1/day-1.mp4') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-day-1-video
+          path: |
+            week/day-1/day-1.mp4
+            week/day-1/manifest.json
+            week/day-1/gallery.html
+            week/day-1/summary.json
+          compression-level: 0
+          retention-days: 30
+      - name: Logical day 2 (Operations, experiments & learning)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+        run: python studio/arena_reality_week.py 2
+      - name: Logical day 3 (Operations, experiments & learning)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+        run: python studio/arena_reality_week.py 3
+      - name: Logical day 4 (Operations, experiments & learning)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+        run: python studio/arena_reality_week.py 4
+      - name: Logical day 5 (Operations, experiments & learning)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+        run: python studio/arena_reality_week.py 5
+      - name: Logical day 6 (Operations, experiments & learning)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+        run: python studio/arena_reality_week.py 6
+      - name: Logical day 7 (Complete real video & Day 1 vs Day 7 comparison)
+        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python studio/arena_reality_week.py 7
+      - name: Preserve day 7 complete video & week comparison gallery
+        if: ${{ !cancelled() && hashFiles('week/day-7/day-7.mp4') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-day-7-video
+          path: |
+            week/day-7/day-7.mp4
+            week/day-7/manifest.json
+            week/day-7/gallery.html
+            week/day-7/summary.json
+          compression-level: 0
+          retention-days: 30
+      - name: Preserve 7-day week summary, manifests & comparison gallery
+        if: ${{ always() && hashFiles('week/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-week-evidence
+          path: |
+            week/manifest.json
+            week/gallery.html
+            week/week_summary.json
+            week/day-*/summary.json
+          retention-days: 30

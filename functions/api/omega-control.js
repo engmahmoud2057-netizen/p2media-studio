@@ -64,7 +64,7 @@ import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
 import {
   ARENA_TOOL_CATALOG,
   getArenaAcceptanceStatus,
-  listArenaCycleState, diagnosticInputs, arenaWeekHistory,
+  listArenaCycleState, listArenaPersistentTools, diagnosticInputs, arenaWeekHistory,
   recordArenaAuditBundle,
   registerAndComposeArenaFractal,
   runArenaAutonomousAdaptation,
@@ -724,6 +724,10 @@ export async function onRequest({ request, env }) {
   }
   if (action === 'arena_diagnostic_inputs') {
     const res = await diagnosticInputs(env);
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_list_persistent_tools') {
+    const res = await listArenaPersistentTools(env, { batchId: body.batch_id || '' });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
   if (action === 'arena_cycle_list_state') {

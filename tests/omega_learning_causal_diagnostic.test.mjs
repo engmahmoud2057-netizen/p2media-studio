@@ -266,3 +266,46 @@ test('Week reviews read back only earlier free, isolated receipts from the same 
   assert.equal((await arenaWeekHistory(env,'W11-2',2)).history.length,0);
   assert.equal((await arenaWeekHistory({...env,ARENA_DB:env.DB},'W11-1',2)).ok,false);
 });
+
+test('Persistent employee-authored tools persist & reload strictly from isolated Arena with free receipts', async () => {
+  const { listArenaPersistentTools, recordArenaAuditBundle } = await import('../functions/_omega-arena-cycle.js');
+  const env = { DB: createArenaMemoryD1(), ARENA_DB: createArenaMemoryD1() };
+  await seedArenaDb(env.DB);
+  await seedArenaDb(env.ARENA_DB);
+  const sha = 'a'.repeat(64);
+  const badSha = 'b'.repeat(64);
+  await recordArenaAuditBundle(env, {
+    actor: 'AGT-11',
+    action: 'ARENA_PERSISTENT_TOOL_REGISTERED',
+    correlationId: 'CAUSAL-1-P3-tool',
+    detail: {
+      batch_id: 'CAUSAL-1-P3',
+      author_agent_id: 'AGT-11',
+      tool_kind: 'declarative_validator',
+      tool_name: 'contrast_gate_v1',
+      purpose_ar: 'فحص تباين قبل الرندر',
+      sha256: sha,
+      spec: { tool_name: 'contrast_gate_v1', checks: [{ rule: 'non_empty', field: 'body_ar' }] },
+      receipt: { response_id: 'free-1', cost_usd: 0 },
+    },
+  });
+  await recordArenaAuditBundle(env, {
+    actor: 'AGT-11',
+    action: 'ARENA_PERSISTENT_TOOL_REGISTERED',
+    correlationId: 'CAUSAL-1-P3-paid',
+    detail: {
+      batch_id: 'CAUSAL-1-P3',
+      author_agent_id: 'AGT-11',
+      tool_kind: 'declarative_validator',
+      tool_name: 'paid_tool_rejected',
+      sha256: badSha,
+      receipt: { response_id: 'paid-1', cost_usd: 0.05 },
+    },
+  });
+  const listed = await listArenaPersistentTools(env, { batchId: 'CAUSAL-1-P3' });
+  assert.equal(listed.ok, true);
+  assert.equal(listed.tools.length, 1);
+  assert.equal(listed.tools[0].sha256, sha);
+  assert.equal(listed.tools[0].tool_name, 'contrast_gate_v1');
+  assert.equal((await listArenaPersistentTools({ ...env, ARENA_DB: env.DB })).ok, false);
+});
