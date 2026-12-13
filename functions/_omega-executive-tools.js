@@ -491,9 +491,14 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           } : null,
           budget_summary: budget,
           flux_local_ledger: probes?.probes?.cloudflare_flux_images?.budget || null,
-          employees_tracked: Array.isArray(profiles?.employees) ? profiles.employees.length : 0,
+          observed_at_utc: new Date().toISOString(),
+          employees_tracked: profiles?.profiles?.length ?? null,
+          employees_with_live_receipts: profiles?.profiles?.filter(p=>p.verified_live_traces > 0).length ?? null,
+          daily_provider_usage: await db.prepare(`SELECT provider,usage_date_utc,requests_count,total_tokens,
+            error_429_count,updated_at FROM omega_deepseek_quota_daily WHERE usage_date_utc=date('now')`)
+            .all().then(r=>r.results).catch(()=>null),
         },
-        summary_ar: 'تم فحص حالة حوكمة OMEGA ودفتر الموارد وملفات الـ15 موظف.',
+        summary_ar: profiles?.profiles ? `تمت قراءة ${profiles.profiles.length} ملفًا. عدد الملفات لا يثبت التنفيذ.` : 'تعذرت قراءة ملفات الموظفين.',
       };
     },
   },

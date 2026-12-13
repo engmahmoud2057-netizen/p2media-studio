@@ -1,3 +1,4 @@
+import { munitoFallback } from './_omega-munito.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -1024,7 +1025,7 @@ const sharedSandBaseOpsEnabled = env =>
   env?.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429'
   && resolveDeepSeekProvider(env) === 'sandbase';
 
-async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId, idempotencyKey }) {
+async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId, idempotencyKey, arenaLimit }) {
   const day = utcDateKey(Date.now());
   const resId = uid('OMG-RES');
   const now = new Date().toISOString();
@@ -1039,11 +1040,13 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
         AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = ? AND c.auto_pilot_enabled = 1)
         AND NOT EXISTS (SELECT 1 FROM omega_provider_health h WHERE h.provider IN ('sandbase','deepseek_free')
           AND julianday(h.cooldown_until) > julianday('now'))
+        AND (? IS NULL OR ? > (SELECT COUNT(*) FROM omega_resource_reservations
+          WHERE day_key = ? AND call_category = ?))
         AND 20 > (SELECT COUNT(*) FROM omega_resource_reservations r WHERE r.call_category = ?
           AND julianday(r.created_at) > julianday('now', '-60 seconds'))
      ON CONFLICT(idempotency_key) DO NOTHING`
   ).bind(resId, `shared-sandbase:${idempotencyKey}`, day, channelId, cat, correlationId, now, now,
-    ctrl.kill_epoch, day, channelId, cat).run().catch(() => null);
+    ctrl.kill_epoch, day, channelId, arenaLimit ?? null, arenaLimit ?? null, day, cat, cat).run().catch(() => null);
   return claimed?.success === true && Number(claimed.meta?.changes) === 1 ? resId : null;
 }
 
@@ -1498,7 +1501,7 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     return { ok: false, status: 'ARENA_ISOLATION_UNVERIFIED', llm_calls: 0 };
   }
   const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
-  return executeDualReasoning(db, env, {
+  const primary = await executeDualReasoning(db, env, {
     prompt,
     channelId: 'tamanina_space',
     idempotencyKey: `arena-settled:${idempotencyKey}`,
@@ -1511,9 +1514,20 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     fetchImpl,
     endpointsFixture,
     checkpointOnDualFailure: false,
-    preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
+    preferredGeminiModels: env.ARENA_PIN_SANDBASE && (capability.startsWith('arena_unseen_trial') || idempotencyKey.startsWith('adapt:CAUSAL-')) ? [] : /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
   }).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED', llm_calls: null }));
+  // Never repeat an uncertain inference. Only definitive unavailability is eligible.
+  if (!idempotencyKey.startsWith('adapt:CAUSAL-') && !primary.ok && ((primary.status === 'DUAL_PROVIDERS_UNAVAILABLE' &&
+      primary.deepseek_failure?.status === 429 && (!primary.gemini_failure?.status || primary.gemini_failure.status === 429)) ||
+      (primary.status === 'ARENA_RESERVED_FOR_PRODUCTION' && primary.llm_calls === 0))) {
+    const alternative = await munitoFallback(db, env, {
+      employeeId, capability, prompt, maxTokens:Math.min(1024,Math.max(128,Number(maxTokens)||768)),
+      jsonMode, correlationId, idempotencyKey, fetchImpl,
+    }, writeDualTrace).catch(() => ({ok:false,status:'MUNITO_OUTCOME_UNVERIFIED'}));
+    if (alternative) return {...alternative,llm_calls:(primary.llm_calls||0)+(alternative.llm_calls||0)};
+  }
+  return primary;
 }
 
 export async function callDeepSeekProvider(env, prompt, {
@@ -1716,7 +1730,8 @@ export async function callDeepSeekProvider(env, prompt, {
         const delay = /^\d+$/.test(trimmed) ? Number(trimmed)
           : Math.ceil((Date.parse(trimmed) - now) / 1000);
         const untilDayReset = Math.ceil((nextUtcDay - now) / 1000);
-        const dailyExhaustion = /^free model daily limit reached\b/i.test(errText.trim())
+        const dailyExhaustion = /"message"\s*:\s*"free model daily limit reached\b/i.test(errText)
+          || /^free model daily limit reached\b/i.test(errText.trim())
           || /"error"\s*:\s*"free model daily limit reached\b/i.test(errText);
         const finiteProviderDelay = Number.isFinite(delay) && delay >= 0 ? Math.min(86400, delay) : 60;
         const cooldownSeconds = Math.max(finiteProviderDelay, dailyExhaustion ? untilDayReset : 0);
@@ -2054,7 +2069,7 @@ async function writeDualTrace(db, {
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
       capability,
-      strict_two_model_chain: true,
+      strict_two_model_chain: provider !== 'munito',
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
     }),
     JSON.stringify({ capability, failover_triggered: Boolean(failoverTriggered) }),
@@ -2461,7 +2476,18 @@ export async function executeDualReasoning(db, env = {}, {
     };
   } else {
     if (sharedOps) {
+      let arenaLimit = null;
+      if (env.ARENA_PRODUCTION_USAGE && capability.startsWith('arena_')) {
+        const usage = await env.ARENA_PRODUCTION_USAGE().catch(() => null);
+        if (!usage || usage.day !== utcDateKey(Date.now()) || usage.exhausted) {
+          return {ok:false,status:'ARENA_RESERVED_FOR_PRODUCTION',llm_calls:attempts()};
+        }
+        // Keep at least the highest recorded production day, plus the observed
+        // 200 - 191 reconciliation gap. Never interpret a missing meter as spare.
+        arenaLimit = Math.max(0, 200 - Math.max(39, usage.peak, usage.today) - 9);
+      }
       sharedReservationId = await reserveSharedPublicSandBase(db, ctrl, {
+        arenaLimit,
         channelId: cleanChannel, correlationId: corr, idempotencyKey,
       });
       if (!sharedReservationId) {

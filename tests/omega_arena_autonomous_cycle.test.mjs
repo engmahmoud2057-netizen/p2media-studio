@@ -28,7 +28,8 @@ function buildIsolatedArenaDb() {
     INSERT INTO creator_channels VALUES ('tamanina_space', 1, 'UCoB5AoiEPpWCSI0IWZ9b3IA');
     INSERT INTO creator_channels VALUES ('zozo_crew', 0, 'UCVoin1SjeWKxNMf4RGuq7PA');
     CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT, meeting_slot TEXT, decision_json TEXT, live_stats_json TEXT, created_at TEXT);
-    CREATE TABLE omega_deepseek_quota_daily (day_key TEXT PRIMARY KEY, used_calls INTEGER DEFAULT 0, updated_at TEXT);
+    CREATE TABLE omega_deepseek_quota_daily (usage_date_utc TEXT PRIMARY KEY, provider TEXT, requests_count INTEGER DEFAULT 0, updated_at TEXT);
+    INSERT INTO omega_deepseek_quota_daily VALUES(date('now','-1 day'),'sandbase',39,NULL);
     CREATE TABLE omega_deepseek_quota_reservations (id TEXT PRIMARY KEY, day_key TEXT, status TEXT, created_at TEXT, updated_at TEXT);
   `);
   for (const name of [
@@ -236,12 +237,13 @@ test('full autonomous Arena cycle: discovery -> decision -> real studio artifact
     assert.equal(staged.status, 'PENDING_INDEPENDENT_EVAL');
 
     // Freeze unseen cases BEFORE running paired trials
-    const frozenAt = new Date(Date.now() - 5000).toISOString();
+    const frozenAt = new Date().toISOString();
     await new Promise(r => setTimeout(r, 15));
     const unseenCases = [
       { prompt_ar: 'اقترح مواصفات إطار بصري لحلقة عن السكينة في الأزمات.' },
       { prompt_ar: 'اقترح مواصفات بطاقة اقتباس عربية قصيرة لليوتيوب شورتس.' },
     ];
+    const startedAt = new Date().toISOString();
     const synapseTrials = await runArenaPairedUnseenTrials(env, {
       subjectAgentId: 'AGT-05',
       cases: unseenCases,
@@ -252,9 +254,7 @@ test('full autonomous Arena cycle: discovery -> decision -> real studio artifact
     assert.equal(synapseTrials.ok, true, JSON.stringify(synapseTrials));
 
     // Independent Evaluator (AGT-11 != AGT-15 source & != AGT-05 target) signs paired outcomes using Arena Ed25519 key
-    const startedAt = new Date(Date.now() + 20).toISOString();
-    const evaluatedAt = new Date(Date.now() + 40).toISOString();
-    await new Promise(r => setTimeout(r, 60));
+    const evaluatedAt = new Date().toISOString();
     const buildSignedCases = (trials) => trials.map(t => ({
       case_sha256: t.case_sha256,
       before: {

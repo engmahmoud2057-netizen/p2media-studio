@@ -1,3 +1,4 @@
+import { MUNITO_LIMITS } from './_omega-munito.js';
 /**
  * P2Media OMEGA — Isolated Arena Autonomous Execution, Real-Artifact Experimentation,
  * SYNAPSE Transfer, Learning Proof Chain, and FRACTAL Composition Orchestrator.
@@ -83,6 +84,18 @@ async function openVerifiedArenaSandbox(env) {
 
   const sandbox = {
     DB: isolated,
+    MUNITO_API_KEY: env.MUNITO_API_KEY,
+    MUNITO_VERIFIED_PROFILE: env.MUNITO_VERIFIED_PROFILE,
+    ARENA_PIN_SANDBASE: Boolean(env.CF_PAGES_COMMIT_SHA),
+    ARENA_PRODUCTION_USAGE: env.CF_PAGES_COMMIT_SHA ? async () => {
+      const usage = await env.DB.prepare(`SELECT date('now') day, max(requests_count) peak,
+        max(CASE WHEN usage_date_utc=date('now') THEN requests_count ELSE 0 END) today
+        FROM omega_deepseek_quota_daily WHERE provider='sandbase'`).first();
+      if (!Number.isSafeInteger(usage?.peak)) return null;
+      const blocked = await isolated.prepare(`SELECT 1 FROM omega_provider_health
+        WHERE provider IN ('sandbase','deepseek_free') AND julianday(cooldown_until)>julianday('now')`).first();
+      return {...usage,exhausted:Boolean(blocked)};
+    } : null,
     P2MEDIA_RUNTIME_ENV: 'preview',
     P2MEDIA_PREVIEW_ISOLATED: 'true',
     P2MEDIA_FF_OMEGA_ENABLED: 'true',
@@ -122,6 +135,7 @@ function verifyZeroCostReceipt(result, sandbox) {
       || (sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && p.response_id === sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY)
       || !result.trace_id
       || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
+        || (p.provider === 'munito' && Object.hasOwn(MUNITO_LIMITS,p.model) && p.response_id !== sandbox.MUNITO_API_KEY)
         || (p.provider === 'google_gemini' && p.model === sandbox.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL))) {
     return null;
   }
@@ -811,14 +825,18 @@ export async function getArenaAcceptanceStatus(env) {
   const channel = 'tamanina_space';
   const count = async (sql, ...args) => Number((await db.prepare(sql).bind(...args).first().catch(() => null))?.n || 0);
   const distinctStaff = (await db.prepare(`SELECT DISTINCT employee_id FROM omega_execution_traces
-    WHERE channel_id = ? AND json_extract(resource_consumption_json, '$.cost_usd') = 0 ORDER BY employee_id`).bind(channel).all().catch(() => ({ results: [] })))?.results || [];
+    WHERE channel_id = ? AND json_extract(resource_consumption_json, '$.cost_usd') = 0
+    AND json_extract(actual_model_and_provider_json, '$.provider_returned') = 1
+    AND length(json_extract(actual_model_and_provider_json, '$.response_id')) > 0
+    AND json_extract(resource_consumption_json,'$.llm_calls') > 0 ORDER BY employee_id`).bind(channel).all().catch(() => ({ results: [] })))?.results || [];
+  const staff = distinctStaff.map(r => r.employee_id).filter(id => VALID_AGENT_IDS.has(id));
   const verifiedSkills = await listVerifiedFractalSkills(db, { env: sandbox, channelId: channel, limit: 16 });
   return {
     ok: true,
     arena_isolated: true,
     channel_id: channel,
-    employees_with_zero_cost_traces: distinctStaff.map(r => r.employee_id),
-    employees_covered_count: distinctStaff.length,
+    employees_with_zero_cost_traces: staff,
+    employees_covered_count: staff.length,
     counts: {
       meetings: await count('SELECT COUNT(*) AS n FROM creator_meetings WHERE channel_id = ?', channel),
       discoveries: await count('SELECT COUNT(*) AS n FROM omega_curiosity_discoveries WHERE channel_id = ?', channel),
@@ -1243,7 +1261,7 @@ export async function listArenaCycleState(env, { cycleId = '' } = {}) {
 
 // Read-only treatment inputs for the isolated experiment. Atomic titles are
 // observations, never proof that a composition or a transfer has succeeded.
-export async function diagnosticInputs(env) {
+export async function diagnosticInputs(env, resumeId = null) {
   const opened = await openVerifiedArenaSandbox(env);
   if (!opened.ok) return opened;
   const { db } = opened;
@@ -1260,7 +1278,18 @@ export async function diagnosticInputs(env) {
     const refs = JSON.parse(s.supporting_evidence_ids_json);
     return Array.isArray(refs) && refs.length && refs.every(id => ids.has(id));
   });
-  return { ok: true, skills: supported, evidence };
+  let resume = null;
+  if (resumeId) {
+    const saved = await db.prepare(`SELECT r.detail_json report,p.detail_json registration
+      FROM omega_audit_log r JOIN omega_audit_log p
+      ON p.id=json_extract(r.detail_json,'$.preregistration_id') AND p.correlation_id=r.correlation_id
+      WHERE r.id=? AND r.actor='arena_runner' AND p.actor=r.actor AND r.channel_id=? AND p.channel_id=r.channel_id
+      AND r.action='ARENA_CAUSAL_DIAGNOSTIC_REPORT' AND p.action='ARENA_CAUSAL_PREREGISTRATION'`)
+      .bind(resumeId,channel).first();
+    if (!saved) return {ok:false,code:'UNKNOWN_DIAGNOSTIC_CHECKPOINT'};
+    resume = {report:JSON.parse(saved.report),registration:JSON.parse(saved.registration)};
+  }
+  return { ok: true, skills: supported, evidence, resume };
 }
 
 /**

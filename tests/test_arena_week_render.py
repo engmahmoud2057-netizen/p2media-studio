@@ -14,6 +14,7 @@ class Render(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = render_blind(json.dumps({"scenes":[{"headline_ar":"اختبار مسار الرندر","duration_sec":6}]}),
                                   Path(tmp) / "fixture.mp4")
+            print("fixture_6s_1080x1920_bytes", result["bytes"])
             self.assertEqual(result["frames"],180)
             self.assertFalse(result["publication"])
             self.assertTrue(result["technical"]["passed"], result["technical"])

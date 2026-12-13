@@ -4,7 +4,11 @@ on:
     branches: [omega11-validation, main]
     paths:
       - 'studio/arena_*.py'
-      - 'functions/_omega-arena-cycle.js'
+      - 'functions/_omega-arena*.js'
+      - 'functions/_omega-dual-intelligence.js'
+      - 'functions/_omega-munito.js'
+      - 'functions/_omega-synapse-layer.js'
+      - 'functions/_omega-fractal-engine.js'
       - 'functions/api/omega-control.js'
       - 'tests/test_arena_*.py'
       - 'tests/omega_arena_*.mjs'
@@ -32,6 +36,13 @@ jobs:
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
           python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
           playwright install chromium --with-deps
+      - run: |
+          nproc
+          free -b
+          df -B1 .
+          ffmpeg -version | head -1
+          cat /sys/fs/cgroup/{cpu.max,memory.max} || true
+      - run: node --test tests/omega_arena_resources.test.mjs
       - run: python tests/test_arena_wasm.py
       - run: python tests/test_arena_diagnostic_controls.py
       - run: node --test tests/omega_arena_autonomous_cycle.test.mjs
@@ -40,5 +51,5 @@ jobs:
         if: always()
       - run: node --test tests/omega_learning_causal_diagnostic.test.mjs tests/omega_executive_tool_interface.test.mjs
         if: always()
-      - run: python tests/test_arena_week_render.py
+      - run: /usr/bin/time -v python tests/test_arena_week_render.py
         if: always()

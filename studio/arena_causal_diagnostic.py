@@ -45,6 +45,16 @@ def _sha256(obj: Any) -> str:
 
 def _api(action: str, payload: dict[str, Any], timeout: int = 240, max_attempts: int = 3) -> dict[str, Any]:
     last_err: dict[str, Any] = {"ok": False, "code": "UNAVAILABLE"}
+    # Same operation across retries, even after a 524. Reject changed input server-side.
+    if action in {'arena_cycle_discover','arena_cycle_plan','arena_cycle_specialist_step',
+                  'arena_causal_condition_trial','arena_autonomous_adapt','arena_cycle_distill_synapse',
+                  'arena_cycle_settle_experiment','arena_cycle_record_audit'}:
+        identity = {k: payload.get(k) for k in ('cycle_id','task_id','trial_batch_id','case_index',
+                    'condition','correlation_id','audit_action','proposer_agent_id')}
+        identity['turn'] = len(payload.get('tool_observations', [])) + int('tool_observation' in payload)
+        if action == 'arena_cycle_settle_experiment':
+            identity['experiment'] = payload.get('question_ar')
+        payload = {**payload, 'checkpoint_id': _sha256([action,identity])}
     for attempt in range(max_attempts):
         req = urllib.request.Request(
             f"{BASE_URL}/api/omega-control",
@@ -242,12 +252,16 @@ def _run_condition_on_cases(
     adapted_strategy_ar: str = "",
     reusable_tools: list[dict[str, Any]] | None = None,
     allow_tools: bool = True,
+    restored=None,
 ) -> list[dict[str, Any]]:
     runs = []
     persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
     persisted_names = {str(t.get("tool_name") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("tool_name")}
     persistent_root = ARTIFACT_DIR / "reloaded_tools" / batch_id
     for idx, c in enumerate(cases):
+        if (condition, idx) in (restored or {}):
+            runs.append(restored[condition, idx])
+            continue
         tool_obs: list[dict[str, Any]] = []
         persistent_reused: list[str] = []
         total_llm_calls = 0
@@ -275,6 +289,8 @@ def _run_condition_on_cases(
             })
             last_res = res
             if not res.get("ok"):
+                if os.getenv("ARENA_REQUIRE_COMPLETE"):
+                    raise RuntimeError("TRIAL_PAUSED/" + str(res.get("detail") or res.get("code"))[:80])
                 break
             routes.append([res.get("provider"), res.get("model")])
             total_llm_calls += int(res.get("llm_calls") or 1)
@@ -337,6 +353,9 @@ def _blind_score_all(runs: list[dict[str, Any]], rubric: dict[str, Any]) -> dict
     scores: dict[tuple[str, int], dict[str, Any]] = {}
     for blind_id, r in items:
         key = (r["case_sha256"], r["output_sha256"])
+        if r.get("restored_from"):
+            scores[r["condition"], r["case_index"]] = {k:r[k] for k in ("passed","reason","artifact_sha256")}
+            continue
         if not r["ok"]:
             scores[(r["condition"], r["case_index"])] = {"passed": False, "reason": "TRIAL_UNAVAILABLE"}
             continue
@@ -375,6 +394,7 @@ def _summarize_condition(condition: str, runs: list[dict[str, Any]], scores: dic
         "cases": len(cond_runs),
         "passed": passed,
         "pass_rate_pct": round((passed / n) * 100.0, 2),
+        "metrics_cases": len(wcag_vals),
         "mean_wcag_contrast": round(sum(wcag_vals) / len(wcag_vals), 2) if wcag_vals else None,
         "mean_accent_wcag": round(sum(acc_vals) / len(acc_vals), 2) if acc_vals else None,
         "total_llm_calls": sum(r["llm_calls"] for r in cond_runs),
@@ -394,6 +414,10 @@ def _issues(runs, scores, adaptations):
     if not all(a.get("ok") and a.get("adapted_strategy_ar") for a in adaptations):
         issues.add("ADAPTATION_UNAVAILABLE")
     routes = {tuple(pair) for r in runs for pair in r["routes"]}
+    for adaptation in adaptations:
+        receipt = adaptation.get("receipt")
+        if receipt:
+            routes.add((receipt.get("provider"), receipt.get("model")))
     if len(routes) != 1 or not all(all(pair) for pair in routes):
         issues.add("UNMATCHED_MODEL")
     for r in runs:
@@ -412,13 +436,37 @@ def _issues(runs, scores, adaptations):
     return sorted(issues)
 
 
+def restore_trials(saved, protocol, resume_id):
+    registration, report = saved["registration"], saved["report"]
+    old = registration["protocol"]
+    if (_sha256({**old, "rubric": protocol["rubric"]}) != registration["hash"] or registration["hash"] != report["preregistration_hash"]
+            or old["batch_id"] != report["batch_id"] or any(old[k] != protocol[k] for k in
+                ("conditions","rubric","calls_per_case_max","tokens_per_call_max",
+                 "matched_tool_access_across_all_conditions","direct_hash","cases"))):
+        raise RuntimeError("INCOMPATIBLE_CHECKPOINT")
+    restored = {}
+    for arm in SYN:
+        for row in report["phase2_causal_synapse"][arm]["case_details"]:
+            if not row["ok"] or not row.get("artifact_sha256") or not all(row["tool_success"]):
+                continue
+            idx = row["case_index"]
+            if (row["condition"] != arm or row["case_sha256"] != protocol["cases"][row["case_id"]]
+                    or row["case_id"] != PHASE2_UNSEEN_CASES[idx]["id"]
+                    or not row["receipts"] or len(row["receipts"]) != row["llm_calls"]
+                    or row["routes"] != [["sandbase_deepseek_free","deepseek/deepseek-v4.1-flash:free"]]*row["llm_calls"]):
+                raise RuntimeError("UNVERIFIED_CHECKPOINT_RECEIPT")
+            restored[arm, idx] = {**row, "restored_from":resume_id}
+    return restored
+
+
 def main() -> int:
     if not BRIDGE_KEY:
         print("ERROR: STUDIO_BRIDGE_KEY is required", file=sys.stderr)
         return 1
 
-    batch_id = f"CAUSAL-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    state = _api("arena_diagnostic_inputs", {})
+    batch_id = ("CAUSAL-" + os.environ["GITHUB_RUN_ID"]) if os.getenv("GITHUB_RUN_ID") else f"CAUSAL-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    resume_id = os.getenv("ARENA_RESUME_REPORT")
+    state = _api("arena_diagnostic_inputs", {"resume_id":resume_id} if resume_id else {})
     if not state.get("ok") or len(state.get("skills", [])) != 2:
         raise RuntimeError("Unambiguous evidence-linked atomic skill pair required")
     pair = state["skills"]
@@ -429,15 +477,24 @@ def main() -> int:
         raise RuntimeError("Missing or oversized direct experience")
     sources = {r["id"]: r["source_type"] for r in state["evidence"]}
     skill_sources = {row["id"]: [sources[e] for e in json.loads(row["supporting_evidence_ids_json"])] for row in pair}
+    if os.getenv("ARENA_REQUIRE_COMPLETE") and not any(raw[0]["source_type"] in kinds for kinds in skill_sources.values()):
+        raise RuntimeError("NO_ARTIFACT_EVIDENCE_FOR_SKILL_PAIR")
     prereg_doc = {
         "batch_id": batch_id, "release": os.getenv("GITHUB_SHA"),
-        "preregistered_at": datetime.now(timezone.utc).isoformat(),
+        "preregistered_at": os.getenv("ARENA_REGISTERED_AT") or datetime.now(timezone.utc).isoformat(),
         "rubric": PREREGISTERED_RUBRIC, "skills": pair, "skill_sources": skill_sources, "direct_hash": _sha256(raw[0]),
-        "conditions": SYN + FRA, "calls_per_case_max": 3, "tokens_per_call_max": 2048,
+        "conditions": list(SYN + FRA), "calls_per_case_max": 3, "tokens_per_call_max": 2048,
         "matched_tool_access_across_all_conditions": True,
         "cases": {c["id"]: _sha256(c["prompt_ar"]) for c in CALIBRATION + PHASE2_UNSEEN_CASES + PHASE4_FRACTAL_UNSEEN_CASES},
         "endpoint": "paired all-gates pass rates (tools-only vs tools+SYNAPSE vs tools+adapt & FRACTAL vs strongest single skill), descriptive only",
     }
+    restored = {}
+    previous = {}
+    if resume_id:
+        restored = restore_trials(state["resume"], prereg_doc, resume_id)
+        previous = state["resume"]["report"]
+        prereg_doc["restored_from"] = resume_id
+        prereg_doc["retained_outputs"] = sorted(r["output_sha256"] for r in restored.values())
     prereg_hash = _sha256(prereg_doc)
     registration = _api("arena_cycle_record_audit", {
         "audit_action": "ARENA_CAUSAL_PREREGISTRATION", "actor": "arena_runner", "correlation_id": batch_id,
@@ -461,13 +518,14 @@ def main() -> int:
             "correlation_id": f"{batch_id}-P{index+3}",
         })
 
-    adapt_p3 = adapt(0, SYN[2], "synapse_adaptation", [])
-    adapt_p4 = adapt(1, FRA[3], "fractal_composition_adaptation", skills)
+    adapt_p3 = previous.get("phase3_autonomous_adaptation") or adapt(0, SYN[2], "synapse_adaptation", [])
+    same_pair = resume_id and state["resume"]["registration"]["protocol"]["skills"] == pair
+    adapt_p4 = (previous.get("phase4_autonomous_adaptation") if same_pair else None) or adapt(1, FRA[3], "fractal_composition_adaptation", skills)
 
     tool_store = ARTIFACT_DIR / "reloaded_tools" / batch_id
     tool_store.mkdir(parents=True, exist_ok=True)
-    tool_reg_p3 = _register_and_reload_persistent_tool(adapt_p3, batch_id=f"{batch_id}-P3", employee_id="AGT-11", tool_store=tool_store)
-    tool_reg_p4 = _register_and_reload_persistent_tool(adapt_p4, batch_id=f"{batch_id}-P4", employee_id="AGT-11", tool_store=tool_store)
+    tool_reg_p3 = adapt_p3.get("persistent_tool_registration") or _register_and_reload_persistent_tool(adapt_p3, batch_id=f"{batch_id}-P3", employee_id="AGT-11", tool_store=tool_store)
+    tool_reg_p4 = adapt_p4.get("persistent_tool_registration") or _register_and_reload_persistent_tool(adapt_p4, batch_id=f"{batch_id}-P4", employee_id="AGT-11", tool_store=tool_store)
 
     def adapted(result, tool_reg):
         if not result.get("ok"):
@@ -490,7 +548,7 @@ def main() -> int:
         runs = []
         for arm in arms:
             runs.extend(_run_condition_on_cases(condition=arm, cases=cases, batch_id=batch_id,
-                                                **treatments.get(arm, {})))
+                                                restored=restored, **treatments.get(arm, {})))
         scores = _blind_score_all(runs, PREREGISTERED_RUBRIC)
         return runs, scores, {arm: _summarize_condition(arm, runs, scores) for arm in arms}
 
@@ -655,7 +713,7 @@ def main() -> int:
         f"🖼️ مخرجات محفوظة: {gallery_info['artifact_count']} ملف (أُرسل {tg_delivery['sent']} نماذج مباشرة هنا)\n"
         + (f"📦 تحميل الأرشيف الكامل + معرض المقارنة (gallery.html): {run_link}" if run_link else "")
     )
-    return 0
+    return 2 if issues and os.getenv("ARENA_REQUIRE_COMPLETE") else 0
 
 
 if __name__ == "__main__":
