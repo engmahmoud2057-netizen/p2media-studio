@@ -977,6 +977,7 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
       employee_id: agent.id,
       name_ar: agent.name_ar,
       role_ar: agent.role_ar,
+      verified_live_traces: myLiveTraces.length,
       validated_skills_count: mySkills.length,
       validated_skill_ids: mySkills.map((s) => s.id),
       successful_discoveries_count: independentEvals,

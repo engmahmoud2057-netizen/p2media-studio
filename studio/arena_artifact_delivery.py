@@ -160,7 +160,12 @@ def _send_telegram_multipart(endpoint: str, field_name: str, file_path: Path, ca
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return 200 <= resp.status < 300
+            result = json.load(resp)
+            message = result.get("result") or {}
+            chat = message.get("chat") or {}
+            return (result.get("ok") is True and isinstance(message.get("message_id"), int)
+                    and str(chat.get("id")) == chat_id and chat.get("type") == "private"
+                    and bool(message.get(field_name)))
     except Exception:
         return False
 

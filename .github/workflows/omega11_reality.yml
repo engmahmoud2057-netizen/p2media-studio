@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/omega11_reality.yml']
+  schedule:
+    - cron: '15 0 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -16,14 +18,18 @@ on:
           - week_only
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: omega11-isolated-week
   cancel-in-progress: false
 jobs:
   trial:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week'))
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week'))
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    env:
+      ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
+      ARENA_REQUIRE_COMPLETE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +37,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Inspect runner and restore this run's durable checkpoints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nproc
+          free -b
+          df -B1 .
+          cat /sys/fs/cgroup/{cpu.max,memory.max} || true
+          echo "ARENA_REGISTERED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)" >> "$GITHUB_ENV"
+          if (( GITHUB_RUN_ATTEMPT > 1 )); then
+            gh run download "$GITHUB_RUN_ID" --name omega11-recovery --dir .
+          fi
       - name: Prepare isolated Studio
         run: |
           sudo apt-get update -qq
@@ -54,18 +72,23 @@ jobs:
           ARENA_ARTIFACT_OUT_DIR: arena_artifacts_out
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
-        run: python studio/arena_causal_diagnostic.py
+        run: |
+          if [[ ! -f arena_artifacts_out/complete ]]; then
+            python studio/arena_causal_diagnostic.py
+            touch arena_artifacts_out/complete
+          fi
       - name: Preserve causal diagnostic artifacts & comparison gallery
-        if: ${{ !cancelled() && hashFiles('arena_artifacts_out/**') != '' }}
+        if: ${{ !cancelled() && hashFiles('arena_artifacts_out/*.json') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: omega11-causal-diagnostic-artifacts
           path: arena_artifacts_out
           compression-level: 0
           retention-days: 30
+          overwrite: true
       - name: Logical day 1 (Complete real video)
         id: day1
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -84,44 +107,40 @@ jobs:
             week/day-1/summary.json
           compression-level: 0
           retention-days: 30
+          overwrite: true
       - name: Logical day 2 (Operations, experiments & learning)
-        continue-on-error: true
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
-        continue-on-error: true
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
-        continue-on-error: true
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
-        continue-on-error: true
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Operations, experiments & learning)
-        continue-on-error: true
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 6
       - name: Logical day 7 (Complete real video & Day 1 vs Day 7 comparison)
         id: day7
-        if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -140,6 +159,7 @@ jobs:
             week/day-7/summary.json
           compression-level: 0
           retention-days: 30
+          overwrite: true
       - name: Preserve 7-day week summary, manifests & comparison gallery
         if: ${{ always() && hashFiles('week/**') != '' }}
         uses: actions/upload-artifact@v4
@@ -151,3 +171,19 @@ jobs:
             week/week_summary.json
             week/day-*/summary.json
           retention-days: 30
+          overwrite: true
+
+      - name: Preserve resumable state for this run
+        if: ${{ always() && (hashFiles('week/**') != '' || hashFiles('arena_artifacts_out/**') != '') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-recovery
+          path: |
+            week/day-*/completed.json
+            week/day-*/summary.json
+            week/day-*/delivery.json
+            week/day-*/day-*.mp4
+            arena_artifacts_out/complete
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: warn

@@ -265,7 +265,17 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
                 batch_id=f"{WEEK}-D{day}",
                 entries=[entry],
             )
-            artifact_delivery.deliver_artifacts_to_founder_telegram([entry], max_media=1)
+            marker = directory / "delivery.json"
+            if marker.exists():
+                if json.loads(marker.read_text()) != {"sent":True, "sha256":entry["sha256"]}:
+                    raise RuntimeError("RECONCILE_PREVIOUS_TELEGRAM_ATTEMPT")
+            else:
+                with marker.open("x") as out:
+                    json.dump({"pending":entry["sha256"]},out)
+                delivery = artifact_delivery.deliver_artifacts_to_founder_telegram([entry], max_media=1)
+                if delivery["sent"] != 1:
+                    raise RuntimeError("VIDEO_DELIVERY_UNCONFIRMED")
+                marker.write_text(json.dumps({"sent":True, "sha256":entry["sha256"]}))
 
     if day == 7:
         day_summaries = []
@@ -300,14 +310,16 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
                     },
                 })
 
-        status = diag._api("arena_cycle_status", {})
+        if len(day_summaries) != 7 or len(manifest_entries) != 2:
+            raise RuntimeError("INCOMPLETE_WEEK_ARTIFACTS")
+        status = api("arena_cycle_status")
         week_employees = sorted({
             emp
             for ds in day_summaries
-            for emp in ([ds.get("lead"), ds.get("producer")] + [c.get("employee") for c in ds.get("contributions") or []])
+            for emp in (["AGT-01", ds.get("lead"), ds.get("producer")] + [c.get("employee") for c in ds.get("contributions") or []])
             if isinstance(emp, str) and emp.startswith("AGT-")
         })
-        all_arena_employees = status.get("employees_with_zero_cost_traces") or week_employees
+        all_arena_employees = status["employees_with_zero_cost_traces"]
         gallery_info = artifact_delivery.write_manifest_and_gallery(
             out_dir=ROOT,
             run_title="OMEGA 11 Isolated 7-Day Accelerated Week (Day 1 vs Day 7 Videos)",
@@ -327,9 +339,7 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
             "arena_status_counts": status.get("counts") if status.get("ok") else None,
             "gallery_info": gallery_info,
             "additional_spend_usd": 0,
-            "production_mutated": False,
-            "zozo_paused": True,
-            "genesis_frozen": True,
+            "production_safety": "REQUIRES_INDEPENDENT_READBACK",
         }
         (ROOT / "week_summary.json").write_text(json.dumps(final_summary, ensure_ascii=False, indent=2), encoding="utf-8")
         audit(7, "FINAL_SUMMARY", final_summary)
@@ -356,9 +366,19 @@ def day_run(day: int) -> bool:
     objective = OBJECTIVE_VIDEO_DAY if is_video_day else OBJECTIVE_OPS_DAY
     directory = ROOT / f"day-{day}"
     directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / "completed.json"
+    if marker.is_file():
+        saved = json.loads(marker.read_text())
+        if saved != {"week": WEEK, "release": RELEASE, "day": day,
+                     "summary": sha256_file(directory / "summary.json"),
+                     "video": sha256_file(directory / f"day-{day}.mp4") if is_video_day else None}:
+            raise RuntimeError("INVALID_DAY_CHECKPOINT")
+        return True
     _hydrate_persisted_tools(ROOT)
 
     prior = api("arena_week_history", week=WEEK, day=day)["history"]
+    if sorted(item["day"] for item in prior) != list(range(1, day)):
+        raise RuntimeError("MISSING_OR_DUPLICATE_DAY_REVIEW")
     history = json.dumps(prior, ensure_ascii=False)[:2100] if prior else ""
     uncovered = _uncovered_employees()
 
@@ -468,6 +488,8 @@ def day_run(day: int) -> bool:
         if is_video_day
         else all(sc.get("reason") not in ("TRIAL_UNAVAILABLE", "MEASUREMENT_FAILED") for sc in scores.values())
     )
+    if not complete or (day > 1 and not matched) or any(sc.get("error") for sc in scores.values()):
+        raise RuntimeError("INCOMPLETE_OR_UNMATCHED_WORKDAY")
     delta = int(bool(scores["history"].get("passed"))) - int(bool(scores["baseline"].get("passed"))) if matched and complete else None
 
     summary = {
@@ -502,6 +524,8 @@ def day_run(day: int) -> bool:
             src_mp4.rename(directory / f"day-{day}.mp4")
             video_saved = True
 
+    if is_video_day and not video_saved:
+        raise RuntimeError("MISSING_VIDEO")
     reflection = api(
         "arena_autonomous_adapt",
         employee_id=producer,
@@ -520,6 +544,11 @@ def day_run(day: int) -> bool:
     })
 
     _finalize_and_deliver_week(day, summary, directory)
+    (directory / "completed.json").write_text(json.dumps({
+        "week": WEEK, "release": RELEASE, "day": day,
+        "summary": sha256_file(directory / "summary.json"),
+        "video": sha256_file(directory / f"day-{day}.mp4") if video_saved else None,
+    }))
     print(json.dumps({
         "day": day,
         "day_mode": summary["day_mode"],

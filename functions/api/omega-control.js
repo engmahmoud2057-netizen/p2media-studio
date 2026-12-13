@@ -1,3 +1,4 @@
+import { checkpointArena } from '../_omega-arena-journal.js';
 /**
  * P2Media OMEGA — Authenticated Emergency Kill Switch & Control Plane (GET/POST /api/omega-control)
  *
@@ -618,6 +619,17 @@ export async function onRequest({ request, env }) {
     });
   }
 
+  if (body.checkpoint_id && action.startsWith('arena_')) {
+    if (!/^[a-f0-9]{64}$/.test(body.checkpoint_id) || !env.ARENA_DB || env.ARENA_DB === env.DB ||
+        (await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first())?.purpose !== 'p2media-public-arena') {
+      return jsonResponse(409,{ok:false,code:'INVALID_ARENA_CHECKPOINT'});
+    }
+    return checkpointArena(env.ARENA_DB,body.checkpoint_id,body,()=>arenaAction(action,env,body));
+  }
+  return arenaAction(action,env,body);
+}
+
+async function arenaAction(action,env,body) {
   if (action === 'arena_cycle_status') {
     const res = await getArenaAcceptanceStatus(env);
     return jsonResponse(res.ok ? 200 : 409, { ...res, tool_catalog: ARENA_TOOL_CATALOG });
@@ -723,7 +735,7 @@ export async function onRequest({ request, env }) {
     return jsonResponse(res.ok ? 200 : 409, res);
   }
   if (action === 'arena_diagnostic_inputs') {
-    const res = await diagnosticInputs(env);
+    const res = await diagnosticInputs(env, body.resume_id);
     return jsonResponse(res.ok ? 200 : 409, res);
   }
   if (action === 'arena_list_persistent_tools') {

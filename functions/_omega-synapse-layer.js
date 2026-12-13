@@ -101,8 +101,8 @@ async function withSynapseLock(key, fn) {
 }
 
 function nowIso() {
-  const c = cairoNow();
-  return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
+  // Signed evaluator timestamps are UTC. Never compare against naive Cairo wall time.
+  return new Date().toISOString();
 }
 
 function round4(n) {
