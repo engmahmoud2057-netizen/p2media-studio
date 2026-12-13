@@ -181,6 +181,7 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
         ...(provider==='orcarouter'?{'X-OrcaRouter-Include-Cost':'true'}:{}),
         ...(provider==='openrouter'?{'X-Title':'P2Media-OMEGA-Arena'}:{})},
       body:JSON.stringify({model,stream:false,max_tokens:maxTokens,messages:[{role:'user',content:prompt}],
+        ...(provider==='openrouter'?{provider:{allow_fallbacks:false}}:{}),
         ...(jsonMode?{response_format:{type:'json_object'}}:{})}),
     });
     const failure=[400,429,503].includes(response.status)
