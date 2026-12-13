@@ -1149,7 +1149,7 @@ const cairoDateMismatch = date => cairoNow().date !== date;
 
 /** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation,
+  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1187,8 +1187,38 @@ async function executePublicNumericTask(db, env = {}, {
     && (await db.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first().catch(() => null))?.purpose === 'p2media-public-arena';
   if (arena) idempotencyKey = 'arena-settled:' + idempotencyKey;
   const auditKey = arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
-  const claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
+  let claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
+  let resumedPrimary = null;
+  if (resumeScheduledCouncil && isCouncil && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
+      && claim?.duplicate && claim.response?.status === 'GEMINI_OUTCOME_UNCERTAIN'
+      && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true') {
+    // Continue the same daily claim once, following one settled free Google
+    // attempt. Exclude any Council that might already have reached SandBase.
+    const primary = await db.prepare(`SELECT correlation_id FROM omega_resource_reservations
+      WHERE idempotency_key=? AND channel_id=? AND status='RECONCILED' AND units_actual=1 AND units_reserved=1
+        AND estimated_cost_usd=0 AND call_category=?`)
+      .bind('public-gemini:' + idempotencyKey, channelId,
+        'operations:primary_llm:provider:studio-free:' + env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL).first();
+    if (primary?.correlation_id) {
+      const previous = claim.response;
+      const resumed = await db.prepare(`UPDATE omega_idempotency_keys
+        SET status='IN_PROGRESS', response_json=json_object('primary_uncertain',json(response_json)), updated_at=?
+        WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
+          AND json_extract(response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
+          AND NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=?)
+          AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
+          AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
+          AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
+        RETURNING correlation_id`)
+        .bind(cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, 'shared-sandbase:' + idempotencyKey,
+          channelId, councilDate, channelId).first();
+      if (resumed?.correlation_id) {
+        resumedPrimary = { correlationId: primary.correlation_id, previous };
+        claim = { claimed: true, correlation_id: resumed.correlation_id };
+      }
+    }
+  }
   if (claim?.claimed !== true) {
     return { ok: false, status: claim?.duplicate ? 'PUBLIC_OPERATIONS_REQUEST_ALREADY_CLAIMED' : 'PUBLIC_OPERATIONS_CLAIM_UNVERIFIED',
       llm_calls: 0 };
@@ -1262,20 +1292,22 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : `Summarize in Arabic the public YouTube channel figures: ${publicSubscribers} subscribers and ${publicVideoCount} public videos. Give one cautious next step. Do not infer trends or historical changes from this single snapshot.`;
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: recovery ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}` : idempotencyKey,
-    correlationId: recovery?.correlationId || correlationId, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
+    correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
     maxTokens: isCouncil || isTrends || liveWorkday ? 768 : 256, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
+    resumedPublicCouncilPrimary: Boolean(resumedPrimary),
   }).catch(() => null);
   // Unknown outcomes remain claimed. Retries cannot re-submit either provider.
   if (!result) return { ok: false, status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', llm_calls: null };
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
+      ...(resumedPrimary ? { primary_uncertain: resumedPrimary.previous, refreshed_public_snapshot: { publicSubscribers, publicVideoCount } } : {}),
       ...(recovery?.retrySuffix ? { predecessor_receipt: recovery.originalReceipt, authorization: 'direct_private_founder' } : {}) }),
       cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
-  return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
+  return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, resumed_public_council: Boolean(resumedPrimary), ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
     : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };
 }
 
@@ -1293,10 +1325,10 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil = false } = {}) {
   return executePublicNumericTask(db, env, {
     task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
-    publicSubscribers, publicVideoCount, recoveryReceiptId,
+    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil,
   });
 }
 
@@ -1906,6 +1938,7 @@ export async function executeDualReasoning(db, env = {}, {
   allowOnPausedChannel = false,
   publicOperationsToken = null,
   publicCairoDate = null,
+  resumedPublicCouncilPrimary = false,
 } = {}) {
   const t0 = Date.now();
   const corr = correlationId || createCorrelationId('dual');
@@ -1969,6 +2002,9 @@ export async function executeDualReasoning(db, env = {}, {
   if (sharedOps && publicCairoDate && publicCairoDate !== cairoNow().date) {
     return { ok: false, status: 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED', trace_id: traceId, llm_calls: 0 };
   }
+  const publicCouncilInference = sharedOps && cleanChannel === 'tamanina_space'
+    && capability === 'public_youtube_council_decision' && Boolean(publicCairoDate);
+  const resumedPrimary = publicCouncilInference && resumedPublicCouncilPrimary;
   const geminiHealthKey = sharedOps ? 'gemini_public_audience' : 'gemini';
   // Production must not infer provider quota from a default or bypass the
   // central reservation path. Company-wide work needs its own bounded lease.
@@ -2014,7 +2050,7 @@ export async function executeDualReasoning(db, env = {}, {
   let sharedGeminiSkip = null;
   let geminiAttempts = 0;
   let deepseekAttempts = 0;
-  const attempts = () => geminiAttempts + deepseekAttempts;
+  const attempts = () => Number(resumedPrimary) + geminiAttempts + deepseekAttempts;
   const settleReservation = async () => {
     const settleId = sharedOps ? (sharedReservationId || (sharedGeminiSettled ? null : reservationId)) : reservationId;
     if (!settleId) return true;
@@ -2047,7 +2083,8 @@ export async function executeDualReasoning(db, env = {}, {
     ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) }
     : env;
 
-  if (sharedOps && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
+  if (resumedPrimary) sharedGeminiSkip = 'GEMINI_OUTCOME_UNCERTAIN';
+  if (sharedOps && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     if (!preferredGeminiModels?.length) {
       sharedGeminiSkip = 'GEMINI_MODEL_QUALIFICATION_UNAVAILABLE';
     } else if (reserveBudget?.studioMetered && sharedOps) {
@@ -2078,7 +2115,7 @@ export async function executeDualReasoning(db, env = {}, {
       } else reservationId = r.reservation_id;
     }
   }
-  if (geminiHealth.cooldown_active) {
+  if (!resumedPrimary && geminiHealth.cooldown_active) {
     geminiSkippedCooldown = true;
     const serviceUnavailable = /^GEMINI_HTTP_50[34]$/.test(geminiHealth.last_error_code || '');
     geminiFailure = {
@@ -2199,10 +2236,12 @@ export async function executeDualReasoning(db, env = {}, {
     };
   }
 
-  // A definitive public-path HTTP rejection can be handed to the qualified
-  // public alternate. A transport timeout still has an unknown remote outcome.
+  // An unknown model response cannot commit a tool-free public Council.
+  // It can consume one free request. Do not repeat the primary inference.
   const publicProviderRejection = sharedOps && [401, 403, 404, 503, 504].includes(geminiFailure?.status);
-  if (!sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  const uncertainCouncilInference = publicCouncilInference && geminiAttempts === 1
+    && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED'].includes(geminiFailure?.error_code);
+  if (!uncertainCouncilInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
     const errorCode = /^[A-Z0-9_]{1,100}$/.test(geminiFailure?.error_code || '')
       ? geminiFailure.error_code : 'GEMINI_OUTCOME_UNCERTAIN';
@@ -2299,6 +2338,7 @@ export async function executeDualReasoning(db, env = {}, {
       geminiSkippedCooldown,
       provenanceClass: 'PARTIAL_OMEGA',
       fallbackReason: failoverReason,
+      costUnverified: uncertainCouncilInference || resumedPrimary,
       operatingMode: ctrl.operating_mode || 'LEGACY',
       correlationId: corr,
       llmCalls: attempts(),
