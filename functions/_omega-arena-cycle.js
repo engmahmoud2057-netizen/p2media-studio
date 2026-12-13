@@ -22,6 +22,7 @@ import {
   promoteValidatedTransferToKnowledge,
   proposeCrossEmployeeKnowledgeTransfer,
   readTrustedSynapseScope,
+  retrieveRelevantSynapseExperiences,
 } from './_omega-synapse-layer.js';
 import {
   listVerifiedFractalSkills,
@@ -991,19 +992,31 @@ export async function runArenaDistillSynapse(env, {
 
   const evRows = [];
   for (const id of cleanEvIds.slice(0, 5)) {
-    const r = await db.prepare('SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?').bind(id, channel).first();
-    if (r) evRows.push(r);
+    const r = await db.prepare('SELECT id, source_type, metric_name, metric_value, sample_size, provenance_json, measured_at FROM omega_evidence_ledger WHERE id = ? AND channel_id = ?').bind(id, channel).first();
+    if (r) {
+      let parsedProv = null;
+      try { parsedProv = r.provenance_json ? JSON.parse(r.provenance_json) : null; } catch {}
+      evRows.push({
+        id: r.id,
+        source_type: r.source_type,
+        metric_name: r.metric_name,
+        metric_value: r.metric_value,
+        sample_size: r.sample_size,
+        measured_at: r.measured_at,
+        provenance_summary: parsedProv ? JSON.stringify(parsedProv).slice(0, 600) : null,
+      });
+    }
   }
   if (!evRows.length) return { ok: false, code: 'SUPPORTING_EVIDENCE_NOT_FOUND' };
 
   const corr = correlationId || createCorrelationId('OMG-ADIST');
   const prompt = [
     `You are ${sourceAgentId} (${CANONICAL_AGENT_BY_ID[sourceAgentId].role_en}) in the isolated P2Media OMEGA Arena.`,
-    `Verified real-artifact evidence from this cycle: ${JSON.stringify(evRows)}`,
+    `Verified real-artifact evidence WITH provenance from this cycle: ${JSON.stringify(evRows)}`,
     experimentSummary ? `Verified experiment outcome summary: ${String(experimentSummary).slice(0, 1500)}` : '',
     `Canonical 15-employee roster (choose ONE DIFFERENT target_agent_id != ${sourceAgentId} who will benefit on unseen Shorts tasks): ${CREATOR_AGENTS_10.filter(a => a.id !== sourceAgentId).map(a => `${a.id} ${a.role_en}`).join('; ')}`,
-    'Distill ONE concise, honest, actionable SYNAPSE experience & transferable principle grounded strictly in the measured evidence above. Include explicit limitations & uncertainty.',
-    'Return strict JSON ONLY: {"target_agent_id":"AGT-XX","problem_context_ar":"...","successful_solution_ar":"...","uncertainty_ar":"...","generalizable_principles":["..."],"applicable_conditions":["..."],"limitations_counterexamples":["..."],"transfer_principle_ar":"..."}',
+    'Distill ONE concrete, operational, honest SYNAPSE experience & transferable principle grounded strictly in the measured evidence & failure provenance above (preserve exact concrete technical parameters/constraints that mattered, failed alternatives, and explicit limitations).',
+    'Return strict JSON ONLY: {"target_agent_id":"AGT-XX","problem_context_ar":"...","successful_solution_ar":"...","failed_alternatives":["..."],"uncertainty_ar":"...","generalizable_principles":["..."],"applicable_conditions":["..."],"limitations_counterexamples":["..."],"transfer_principle_ar":"..."}',
   ].filter(Boolean).join('\n');
 
   const call = await invokeArenaModel(db, sandbox, {
@@ -1028,9 +1041,14 @@ export async function runArenaDistillSynapse(env, {
     targetAgentId: d.target_agent_id,
     transferPrincipleAr: String(d.transfer_principle_ar).trim(),
     experienceInput: {
+      original_experience: {
+        evidence_rows: evRows,
+        experiment_summary: String(experimentSummary || '').slice(0, 1500),
+      },
       supporting_evidence_ids: evRows.map(r => r.id),
       problem_context_ar: String(d.problem_context_ar || '').trim(),
       successful_solution_ar: String(d.successful_solution_ar || '').trim(),
+      failed_alternatives: Array.isArray(d.failed_alternatives) ? d.failed_alternatives.map(String).slice(0, 5) : [],
       uncertainty_ar: String(d.uncertainty_ar || '').trim(),
       generalizable_principles: Array.isArray(d.generalizable_principles) && d.generalizable_principles.length ? d.generalizable_principles : [String(d.transfer_principle_ar).trim()],
       applicable_conditions: Array.isArray(d.applicable_conditions) && d.applicable_conditions.length ? d.applicable_conditions : ['tamanina_space Arabic Shorts pre-publication'],
@@ -1181,4 +1199,214 @@ export async function listArenaCycleState(env, { cycleId = '' } = {}) {
   const experiments = (await db.prepare(`SELECT id, proposer_agent_id, stage, verdict, question_ar, hypothesis_ar, outcome_json, new_evidence_ids_json FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`).bind(channel).all())?.results || [];
   const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`).bind(channel).all())?.results || [];
   return { ok: true, tasks, experiments, evidence };
+}
+
+/**
+ * Controlled Causal Diagnostic Trial Endpoint (Phases 2, 3, and 4 inside Isolated Arena):
+ * Executes ONE matched trial under any condition:
+ *   - A_BASELINE           : No prior experience, no tools
+ *   - B_DIRECT_EXPERIENCE  : Direct un-distilled original experience context, no tools
+ *   - C_SYNAPSE_RETRIEVAL  : Autonomous semantic retrieval from `omega_synapse_experiences`
+ *   - D_SYNAPSE_TOOLS_ADAPT: Autonomous SYNAPSE retrieval + real Arena tools + employee-authored validator tools
+ *   - F0..F4               : Controlled FRACTAL skill isolation & composition conditions
+ * Zero expected solutions or hardcoded decisions supplied by harness.
+ */
+export async function runArenaCausalConditionTrial(env, {
+  condition = 'A_BASELINE',
+  subjectAgentId = 'AGT-11',
+  caseIndex = 0,
+  promptAr,
+  queryAr = '',
+  trialBatchId = '',
+  rawOriginalExperience = null,
+  skillTexts = [],
+  toolObservations = [],
+  adaptedStrategyAr = '',
+  reusableTools = [],
+  allowToolRequest = false,
+  includeCandidateExperiences = true,
+  maxOutputTokens = 2048,
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  if (!VALID_AGENT_IDS.has(subjectAgentId) || !String(promptAr || '').trim()) {
+    return { ok: false, code: 'INVALID_CAUSAL_TRIAL_INPUT' };
+  }
+  const channel = 'tamanina_space';
+  const cleanCond = String(condition || 'A_BASELINE').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+  const batchId = String(trialBatchId || '').trim() || uid('CAUSAL');
+  const corr = createCorrelationId('OMG-CSL');
+  const cleanPrompt = String(promptAr).trim();
+  const caseSha = await hashEvidenceText(cleanPrompt);
+
+  let retrievedExperiences = [];
+  if (['C_SYNAPSE_RETRIEVAL', 'D_SYNAPSE_TOOLS_ADAPT'].includes(cleanCond)) {
+    retrievedExperiences = await retrieveRelevantSynapseExperiences(db, {
+      channelId: channel,
+      queryAr: String(queryAr || cleanPrompt).slice(0, 600),
+      includeCandidates: Boolean(includeCandidateExperiences),
+      topK: 2,
+    });
+  }
+
+  const sections = [
+    `You are ${subjectAgentId} (${CANONICAL_AGENT_BY_ID[subjectAgentId].role_en}) operating in isolated P2Media OMEGA Arena.`,
+  ];
+  if (cleanCond === 'B_DIRECT_EXPERIENCE' && rawOriginalExperience) {
+    sections.push(`Direct raw original experience record (un-distilled):\n${JSON.stringify(rawOriginalExperience).slice(0, 2200)}`);
+  }
+  if (retrievedExperiences.length > 0) {
+    sections.push(`Autonomously retrieved SYNAPSE structured experience units:\n${JSON.stringify(retrievedExperiences.map((e) => ({
+      id: e.id,
+      similarity_score: e.similarity_score,
+      problem_context_ar: e.problem_context_ar,
+      successful_solution_ar: e.successful_solution_ar,
+      failed_alternatives: e.failed_alternatives,
+      generalizable_principles: e.generalizable_principles,
+      applicable_conditions: e.applicable_conditions,
+      limitations_counterexamples: e.limitations_counterexamples,
+    }))).slice(0, 2400)}`);
+  }
+  if (Array.isArray(skillTexts) && skillTexts.length > 0) {
+    sections.push(`Available FRACTAL skill modules:\n${skillTexts.map((s, i) => `${i + 1}. ${String(s).slice(0, 500)}`).join('\n')}`);
+  }
+  if (adaptedStrategyAr) {
+    sections.push(`Your own prior autonomously derived adaptation strategy:\n${String(adaptedStrategyAr).slice(0, 1200)}`);
+  }
+  if (Array.isArray(reusableTools) && reusableTools.length > 0) {
+    sections.push(`Employee-created reusable declarative pre-render validator tools:\n${JSON.stringify(reusableTools).slice(0, 1200)}`);
+  }
+  if (allowToolRequest) {
+    sections.push(
+      `Available real executable Arena tools: ${JSON.stringify({
+        quran_ayah_lookup: ARENA_TOOL_CATALOG.quran_ayah_lookup,
+        render_short_visual_artifact: ARENA_TOOL_CATALOG.render_short_visual_artifact,
+        measure_artifact_objective_gates: ARENA_TOOL_CATALOG.measure_artifact_objective_gates,
+      })}`,
+      'If you need to verify an exact Quranic verse or render/measure a candidate artifact BEFORE finalizing your output, return ONLY: {"tool_request":{"tool":"quran_ayah_lookup|render_short_visual_artifact|measure_artifact_objective_gates","args":{...}}}. Otherwise return the final requested JSON object directly.'
+    );
+  }
+  if (Array.isArray(toolObservations) && toolObservations.length > 0) {
+    sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(toolObservations).slice(0, 2400)}`);
+    sections.push('Now return the final requested JSON object directly (no more tool_request).');
+  }
+  sections.push(`Unseen challenge:\n${cleanPrompt}`);
+
+  const turnTag = Array.isArray(toolObservations) && toolObservations.length > 0 ? `t${toolObservations.length}` : 't0';
+  const call = await invokeArenaModel(db, sandbox, {
+    employeeId: subjectAgentId,
+    capability: cleanCond === 'A_BASELINE' || cleanCond === 'F0_BASELINE' ? 'arena_unseen_trial_before' : 'arena_unseen_trial_after',
+    prompt: sections.join('\n\n'),
+    idempotencyKey: `${batchId}:${cleanCond}:c${caseIndex}:${turnTag}`,
+    correlationId: corr,
+    maxTokens: Math.min(4096, Math.max(512, Number(maxOutputTokens) || 2048)),
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!call.ok) return { ok: false, code: 'ARENA_CAUSAL_TRIAL_FAILED', condition: cleanCond, detail: call.status };
+
+  const parsed = extractJsonSafe(call.text);
+  const toolReq = allowToolRequest && !(Array.isArray(toolObservations) && toolObservations.length > 0) && parsed?.tool_request?.tool
+    ? { tool: String(parsed.tool_request.tool).trim(), args: parsed.tool_request.args && typeof parsed.tool_request.args === 'object' ? parsed.tool_request.args : {} }
+    : null;
+
+  return {
+    ok: true,
+    condition: cleanCond,
+    trial_batch_id: batchId,
+    case_index: Number(caseIndex),
+    case_sha256: caseSha,
+    retrieved_experience_ids: retrievedExperiences.map((e) => e.id),
+    tool_request: toolReq,
+    output_text: call.text,
+    output_sha256: await hashEvidenceText(call.text),
+    provider: call.receipt.provider,
+    model: call.receipt.model,
+    provider_receipt: call.receipt.response_id,
+    trace_id: call.receipt.trace_id,
+    output_tokens: call.receipt.output_tokens,
+    llm_calls: 1,
+  };
+}
+
+/**
+ * Phase 3 & Phase 4 Autonomous Adaptation Endpoint:
+ * Gives an employee ONLY its own blinded objective failure metrics (ZERO Codex hints/solutions).
+ * The employee independently diagnoses causes, formulates an improved strategy (or refined
+ * FRACTAL skill composition), and optionally authors a reusable declarative validator tool spec.
+ */
+export async function runArenaAutonomousAdaptation(env, {
+  employeeId = 'AGT-11',
+  mode = 'synapse_adaptation', // 'synapse_adaptation' | 'fractal_composition_adaptation'
+  priorFailures = [],
+  currentContext = {},
+  correlationId = '',
+  fetchImpl,
+  endpointsFixture,
+} = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db, sandbox } = opened;
+  if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, code: 'INVALID_EMPLOYEE' };
+  const corr = correlationId || createCorrelationId('OMG-ADPT');
+
+  const prompt = [
+    `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in isolated P2Media OMEGA Arena.`,
+    `Mode: ${mode}.`,
+    `Your own observed objective evaluation metrics from prior unseen trials (NO answers supplied):\n${JSON.stringify(priorFailures).slice(0, 2600)}`,
+    currentContext && Object.keys(currentContext).length ? `Current skills/experiences context:\n${JSON.stringify(currentContext).slice(0, 1400)}` : '',
+    'Independently inspect the observed failures and metrics above.',
+    '1) Diagnose the root cause(s) of failure or interference strictly from the metrics.',
+    '2) Formulate a concrete, generalizable strategy adaptation (without memorizing specific answers).',
+    '3) Optionally author ONE reusable declarative pre-render validator tool spec that checks objective constraints on any future Shorts JSON spec before finalizing.',
+    'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":{"tool_name":"snake_case","purpose_ar":"...","required_checks":["..."]}}',
+  ].filter(Boolean).join('\n\n');
+
+  const call = await invokeArenaModel(db, sandbox, {
+    employeeId,
+    capability: 'arena_specialist_execution',
+    prompt,
+    idempotencyKey: `adapt:${corr}:${employeeId}:${mode}`,
+    correlationId: corr,
+    maxTokens: 1024,
+    jsonMode: true,
+    fetchImpl,
+    endpointsFixture,
+  });
+  if (!call.ok) return { ok: false, code: 'ARENA_ADAPTATION_UNVERIFIED', detail: call.status };
+  const parsed = extractJsonSafe(call.text);
+  if (!parsed?.diagnosis_ar || !parsed?.adapted_strategy_ar) {
+    return { ok: false, code: 'ARENA_ADAPTATION_JSON_INVALID' };
+  }
+  await writeOmegaAuditLog(db, {
+    actor: employeeId,
+    action: 'ARENA_AUTONOMOUS_ADAPTATION',
+    channelId: 'tamanina_space',
+    correlationId: corr,
+    outcome: 'RECORDED',
+    detail: {
+      mode,
+      diagnosis_ar: String(parsed.diagnosis_ar).slice(0, 400),
+      adapted_strategy_ar: String(parsed.adapted_strategy_ar).slice(0, 600),
+      interference_detected: Boolean(parsed.interference_detected),
+      reusable_tool: parsed.reusable_tool || null,
+      receipt: call.receipt,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    employee_id: employeeId,
+    mode,
+    correlation_id: corr,
+    diagnosis_ar: String(parsed.diagnosis_ar),
+    adapted_strategy_ar: String(parsed.adapted_strategy_ar),
+    interference_detected: Boolean(parsed.interference_detected),
+    reusable_tool: parsed.reusable_tool || null,
+    receipt: call.receipt,
+  };
 }

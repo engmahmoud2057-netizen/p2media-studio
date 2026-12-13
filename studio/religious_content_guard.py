@@ -30,25 +30,51 @@ DISPUTED_FIQH_PATTERNS = re.compile(
 )
 
 CREATURE_PROMPT_RE = re.compile(
-    r"\b(?:person|people|human|man|woman|child|boy|girl|face|portrait|hand|silhouette\s+of\s+a\s+man|"
-    r"animal|cat|dog|bird|eagle|horse|lion|wolf|creature|angel|prophet|character)\b",
+    r"\b(?:person|persons|people|human|humans|man|men|woman|women|child|children|boy|boys|girl|girls|"
+    r"face|faces|portrait|portraits|hand|hands|silhouette\s+of\s+a\s+man|"
+    r"animal|animals|cat|cats|dog|dogs|bird|birds|eagle|eagles|horse|horses|lion|lions|wolf|wolves|"
+    r"creature|creatures|angel|angels|prophet|prophets|character|characters)\b",
     re.I,
 )
+
+# Explicit negative prohibition clauses (e.g. "no humans, no animals, without creature illustrations")
+# are stripped ONLY before checking for positive creature depictions; any positive depiction
+# anywhere in the full prompt (before OR after a negation) still triggers a hard block.
+NEGATED_CREATURE_CLAUSE_RE = re.compile(
+    r"(?:\b(?:strictly|explicitly|completely|absolutely)\s+)?"
+    r"\b(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+"
+    r"(?:any\s+|depictions?\s+of\s+|images?\s+of\s+|illustrations?\s+of\s+|visuals?\s+of\s+|representations?\s+of\s+)?"
+    r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
+    r"(?:humans?|people|persons?|men|man|women|woman|children|child|boys?|girls?|faces?|portraits?|hands?|"
+    r"animals?|cats?|dogs?|birds?|eagles?|horses?|lions?|wolves|wolf|creatures?|beings?|figures?|characters?|"
+    r"angels?|prophets?|personalities?|forms?)"
+    r"(?:\s*(?:,|and|or)\s*(?:no\s+|without\s+)?(?:depictions?\s+of\s+|images?\s+of\s+|illustrations?\s+of\s+)?"
+    r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
+    r"(?:humans?|people|persons?|men|man|women|woman|children|child|boys?|girls?|faces?|portraits?|hands?|"
+    r"animals?|cats?|dogs?|birds?|eagles?|horses?|lions?|wolves|wolf|creatures?|beings?|figures?|characters?|"
+    r"angels?|prophets?|personalities?|illustrations?|depictions?|forms?))*",
+    re.I,
+)
+
+CANONICAL_SURAH_NAME_SAFE_RE = re.compile(r"سورة\s+الطلاق")
 
 
 def assert_flux_scenic_prompt_safe(prompt_en: str, illustrations_allowed: bool = False) -> str:
     """Validates/sanitizes AI scenic prompts for non-Zozo channels: when illustrations_allowed=False,
-    strictly forbids living-creature depictions and appends explicit scenic-only negative lock."""
-    clean = str(prompt_en or "").strip()[:360]
-    if not clean:
-        clean = "serene golden sunrise over misty mountains and quiet sea, atmospheric cinematic photography"
+    strictly forbids positive living-creature depictions across the ENTIRE prompt (ignoring only
+    explicit negative compliance clauses like 'no humans, no animals') and appends explicit scenic lock."""
+    raw_full = str(prompt_en or "").strip()
+    if not raw_full:
+        raw_full = "serene golden sunrise over misty mountains and quiet sea, atmospheric cinematic photography"
     if not illustrations_allowed:
-        if CREATURE_PROMPT_RE.search(clean):
+        positive_only = NEGATED_CREATURE_CLAUSE_RE.sub(" ", raw_full)
+        if CREATURE_PROMPT_RE.search(positive_only):
             raise ValueError(
                 "CHANNEL_ILLUSTRATION_RESTRICTION_VIOLATION: living-creature token detected in FLUX prompt while illustrations_allowed=false"
             )
-        clean = f"{clean}, pure serene landscape and architecture only, strictly NO humans, NO faces, NO animals, NO birds, NO living creatures, clean textless cinematic art"
-    return clean
+        clean = raw_full[:360]
+        return f"{clean}, pure serene landscape and architecture only, strictly NO humans, NO faces, NO animals, NO birds, NO living creatures, clean textless cinematic art"
+    return raw_full[:360]
 
 FORBIDDEN_QURAN_TTS_ENGINES = frozenset({
     "gemini-3.8-flash-tts",
@@ -143,7 +169,8 @@ def audit_religious_content(
     if re.search(r"قال\s+رسول\s+الله|حديث|رواه", script_text_ar or "") and not str(hadith_reference or "").strip():
         issues.append("HADITH_REFERENCE_MISSING: verified collection, book/number, and grading required.")
 
-    if DISPUTED_FIQH_PATTERNS.search(script_text_ar or ""):
+    fiqh_scan_text = CANONICAL_SURAH_NAME_SAFE_RE.sub(" ", script_text_ar or "")
+    if DISPUTED_FIQH_PATTERNS.search(fiqh_scan_text):
         requires_specialist_review = True
         issues.append("SPECIALIST_SCHOLAR_REVIEW_REQUIRED: detected fiqh/disputed religious ruling topic — autonomous publishing blocked.")
 

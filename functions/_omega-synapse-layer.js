@@ -1029,3 +1029,59 @@ export async function handleFounderSynapsePrompt(db, env, { channelId = 'tamanin
     production_quota_consumed: 0,
   };
 }
+
+/**
+ * Autonomous Semantic Retrieval over persisted SYNAPSE experiences (`vector_json`).
+ * Returns FULL structured experience units (problem_context_ar, successful_solution_ar,
+ * failed_alternatives, generalizable_principles, applicable_conditions, limitations_counterexamples,
+ * original_experience) — never a lossy 1-line slogan — strictly isolated to `channelId`.
+ */
+export async function retrieveRelevantSynapseExperiences(db, {
+  channelId,
+  queryAr = '',
+  includeCandidates = false,
+  topK = 3,
+} = {}) {
+  if (!db || !channelId) return [];
+  const statuses = includeCandidates ? "('VALIDATED', 'CANDIDATE')" : "('VALIDATED')";
+  const rows = (await db.prepare(
+    `SELECT id, source_agent_id, status, original_experience_json, problem_context_ar,
+            supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
+            generalizable_principles_json, applicable_conditions_json,
+            limitations_counterexamples_json, confidence, uncertainty_ar,
+            compressed_summary_ar, vector_json, created_at
+     FROM omega_synapse_experiences
+     WHERE channel_scope = ?
+       AND status IN ${statuses}
+       AND id NOT LIKE 'SYN-HIST-%'
+       AND (expires_at IS NULL OR expires_at > datetime('now'))
+     ORDER BY created_at DESC LIMIT 40`
+  ).bind(String(channelId)).all().catch(() => ({ results: [] })))?.results || [];
+
+  const qVec = buildCharNgramVector(String(queryAr || ''));
+  const safeParse = (s, fb) => { try { return JSON.parse(s); } catch { return fb; } };
+  const scored = rows.map((row) => {
+    const rVec = safeParse(row.vector_json, {});
+    const similarity = Object.keys(qVec).length > 0 ? cosineVec(qVec, rVec) : 0;
+    return {
+      id: row.id,
+      source_agent_id: row.source_agent_id,
+      status: row.status,
+      similarity_score: Number(similarity.toFixed(4)),
+      problem_context_ar: row.problem_context_ar,
+      successful_solution_ar: row.successful_solution_ar,
+      failed_alternatives: safeParse(row.failed_alternatives_json, []),
+      generalizable_principles: safeParse(row.generalizable_principles_json, []),
+      applicable_conditions: safeParse(row.applicable_conditions_json, []),
+      limitations_counterexamples: safeParse(row.limitations_counterexamples_json, []),
+      original_experience: safeParse(row.original_experience_json, {}),
+      supporting_evidence_ids: safeParse(row.supporting_evidence_ids_json, []),
+      confidence: Number(row.confidence || 0),
+      uncertainty_ar: row.uncertainty_ar,
+      compressed_summary_ar: row.compressed_summary_ar,
+      created_at: row.created_at,
+    };
+  });
+  scored.sort((a, b) => b.similarity_score - a.similarity_score || String(b.created_at).localeCompare(String(a.created_at)));
+  return scored.slice(0, Math.max(1, Math.min(8, Number(topK || 3))));
+}

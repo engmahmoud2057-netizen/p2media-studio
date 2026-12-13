@@ -1563,7 +1563,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
     const publicTrendAnalysis = /^\/trends(?:@P2mediabot)?$/i.test(text)
       && env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429';
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
-    const arenaCommand = /^\/arena_(council|qa|cycle)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
+    const arenaCommand = /^\/arena_(council|qa|cycle|diagnostic)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
     const dailyAudit=/^\/omega_audit(?:@P2mediabot)?$/i.test(text);
     const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
@@ -1607,7 +1607,7 @@ export async function onRequestPost({ request, env, waitUntil }) {
         const dispatched = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/dispatches', {
           method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
           headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'user-agent': 'P2Media-Arena' },
-          body: JSON.stringify({ ref: 'main', inputs: { channel_id: 'tamanina_space', slot: arenaCommand[1].toLowerCase() === 'qa' ? 'arena_public_qa' : arenaCommand[1].toLowerCase() === 'cycle' ? 'arena_autonomous_cycle' : 'arena_public_council', ...(arenaCommand[2] ? { continuation_round: arenaCommand[2] } : {}) } }),
+          body: JSON.stringify({ ref: 'main', inputs: { channel_id: 'tamanina_space', slot: arenaCommand[1].toLowerCase() === 'qa' ? 'arena_public_qa' : arenaCommand[1].toLowerCase() === 'cycle' ? 'arena_autonomous_cycle' : arenaCommand[1].toLowerCase() === 'diagnostic' ? 'arena_causal_diagnostic' : 'arena_public_council', ...(arenaCommand[2] ? { continuation_round: arenaCommand[2] } : {}) } }),
         }).catch(() => null);
         const accepted = dispatched?.status === 204 || dispatched?.status === 200;
         const delivery = await sendPrivateFounderAcceptanceReport(env, accepted

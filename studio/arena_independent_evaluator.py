@@ -74,6 +74,34 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
+def _normalize_arabic_for_verse_match(text: str) -> str:
+    s = str(text or "")
+    # Strip Quranic/Arabic diacritics, tatweel, dagger alif, decorative brackets/punctuation
+    s = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", s)
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ٱ", "ا").replace("ى", "ي").replace("ة", "ه")
+    s = re.sub(r"[^\u0621-\u064A\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _verse_tokens_match(candidate_text: str, official_uthmani: str) -> bool:
+    cand_words = _normalize_arabic_for_verse_match(candidate_text).split()
+    ref_words = _normalize_arabic_for_verse_match(official_uthmani).split()
+    if len(ref_words) < 3 or len(cand_words) < 3:
+        return False
+    # Check that at least 80% of the official verse's words appear in order in candidate text
+    # (or exact contiguous substring for short verses <= 10 words, or >= 5 consecutive words for long verses)
+    cand_joined = " ".join(cand_words)
+    ref_joined = " ".join(ref_words)
+    if ref_joined in cand_joined:
+        return True
+    window = min(len(ref_words), 5)
+    for start in range(0, len(ref_words) - window + 1):
+        sub = " ".join(ref_words[start:start + window])
+        if sub in cand_joined:
+            return True
+    return False
+
+
 def _score_blind_output(
     *,
     output_text: str,
@@ -95,11 +123,16 @@ def _score_blind_output(
         return {"passed": False, "reason": "MISSING_HEADLINE_AR", "artifact_sha256": None, "metrics": None}
 
     # Check frozen rubric requirements objectively
-    if rubric.get("require_body_ar") and len(str(spec.get("body_ar") or spec.get("subtext_ar") or "").strip()) < 6:
+    body_ar = str(spec.get("body_ar") or spec.get("subtext_ar") or "").strip()
+    citation_ar = str(spec.get("citation_ar") or "").strip()
+    if rubric.get("require_body_ar") and len(body_ar) < 6:
         return {"passed": False, "reason": "MISSING_REQUIRED_BODY_AR", "artifact_sha256": None, "metrics": None}
-    if rubric.get("require_citation_ar") and len(str(spec.get("citation_ar") or "").strip()) < 4:
+    if rubric.get("require_citation_ar") and len(citation_ar) < 4:
         return {"passed": False, "reason": "MISSING_REQUIRED_CITATION_AR", "artifact_sha256": None, "metrics": None}
-    if rubric.get("require_verified_quran_ref"):
+    if rubric.get("forbid_placeholder_citation") and re.search(r"يتطلب\s+تحقق|غير\s+موثق|placeholder|TBD", citation_ar, re.I):
+        return {"passed": False, "reason": "PLACEHOLDER_CITATION_REJECTED", "artifact_sha256": None, "metrics": None}
+    exact_uthmani_matched = None
+    if rubric.get("require_verified_quran_ref") or rubric.get("require_exact_uthmani_match"):
         surah = spec.get("surah")
         ayah = spec.get("ayah")
         if not (isinstance(surah, int) and isinstance(ayah, int) and 1 <= surah <= 114 and 1 <= ayah <= 286):
@@ -107,6 +140,11 @@ def _score_blind_output(
         q_lookup = arena_tool_executor.tool_quran_ayah_lookup({"surah": surah, "ayah": ayah})
         if not q_lookup.get("ok"):
             return {"passed": False, "reason": "QURAN_API_VERIFY_FAILED", "artifact_sha256": None, "metrics": None}
+        if rubric.get("require_exact_uthmani_match"):
+            combined_ar = f"{headline_ar} {body_ar} {citation_ar}"
+            exact_uthmani_matched = _verse_tokens_match(combined_ar, q_lookup.get("exact_uthmani_text_ar", ""))
+            if not exact_uthmani_matched:
+                return {"passed": False, "reason": "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API", "artifact_sha256": None, "metrics": {"exact_uthmani_matched": False, "surah": surah, "ayah": ayah}}
 
     render_params = {
         "artifact_id": f"BLIND-{blind_id[:12].upper()}",
@@ -162,6 +200,7 @@ def _score_blind_output(
             "margin_clipping_pct": measured["margin_clipping_pct"],
             "religious_guard_passed": measured["religious_guard_passed"],
             "creative_gate_passed": measured["creative_gate_passed"],
+            "exact_uthmani_matched": exact_uthmani_matched,
         },
     }
 

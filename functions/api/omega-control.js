@@ -67,6 +67,8 @@ import {
   listArenaCycleState,
   recordArenaAuditBundle,
   registerAndComposeArenaFractal,
+  runArenaAutonomousAdaptation,
+  runArenaCausalConditionTrial,
   runArenaDiscoverAndPlan,
   runArenaDiscoverOnly,
   runArenaDistillSynapse,
@@ -663,6 +665,35 @@ export async function onRequest({ request, env }) {
       trialBatchId: body.trial_batch_id || '',
       maxOutputTokens: Math.min(4096, Math.max(256, Number(body.max_output_tokens || 4096))),
       jsonMode: body.json_mode !== false,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_causal_condition_trial') {
+    const res = await runArenaCausalConditionTrial(env, {
+      condition: body.condition || 'A_BASELINE',
+      subjectAgentId: body.subject_agent_id || 'AGT-11',
+      caseIndex: Number(body.case_index || 0),
+      promptAr: body.prompt_ar,
+      queryAr: body.query_ar || '',
+      trialBatchId: body.trial_batch_id || '',
+      rawOriginalExperience: body.raw_original_experience || null,
+      skillTexts: Array.isArray(body.skill_texts) ? body.skill_texts : [],
+      toolObservations: Array.isArray(body.tool_observations) ? body.tool_observations : [],
+      adaptedStrategyAr: body.adapted_strategy_ar || '',
+      reusableTools: Array.isArray(body.reusable_tools) ? body.reusable_tools : [],
+      allowToolRequest: Boolean(body.allow_tool_request),
+      includeCandidateExperiences: body.include_candidate_experiences !== false,
+      maxOutputTokens: Math.min(4096, Math.max(512, Number(body.max_output_tokens || 2048))),
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_autonomous_adapt') {
+    const res = await runArenaAutonomousAdaptation(env, {
+      employeeId: body.employee_id || 'AGT-11',
+      mode: body.mode || 'synapse_adaptation',
+      priorFailures: Array.isArray(body.prior_failures) ? body.prior_failures : [],
+      currentContext: body.current_context || {},
+      correlationId: body.correlation_id || '',
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
