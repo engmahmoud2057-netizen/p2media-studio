@@ -427,7 +427,7 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
         temperature: 0.25,
         reasoning_effort: 'low',
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      }, { rejectIfBusy: true });
+      });
     } catch {
       try {
         raw = await env.AI.run(modelId, {
@@ -435,7 +435,7 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
           max_tokens: outCap,
           temperature: 0.25,
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-        }, { rejectIfBusy: true });
+        });
       } catch {
         raw = null;
       }
@@ -549,7 +549,7 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
       temperature: 0.25,
       reasoning_effort: 'low',
       ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-    }, { rejectIfBusy: true });
+    });
   } catch {
     try {
       raw = await env.AI.run(modelId, {
@@ -557,7 +557,7 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
         max_tokens: outCap,
         temperature: 0.25,
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      }, { rejectIfBusy: true });
+      });
     } catch {
       raw = null;
     }
