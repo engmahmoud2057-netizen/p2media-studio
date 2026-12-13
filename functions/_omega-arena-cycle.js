@@ -930,6 +930,7 @@ export async function runArenaPlanFromDiscovery(env, {
   logicalDay = 1,
   cycleId = '',
   focusEmployees = [],
+  realityWeek = false,
   fetchImpl,
   endpointsFixture,
 } = {}) {
@@ -951,6 +952,8 @@ export async function runArenaPlanFromDiscovery(env, {
     Array.isArray(focusEmployees) && focusEmployees.length ? `Available specialists not yet active in prior Arena days (consider on merit if relevant): ${focusEmployees.join(', ')}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
     'Choose the work, contributors, methods and collaboration needed. Roles describe expertise only. Order any dependencies before their consumers. Preregister experiments before measuring outcomes and keep evaluation independent.',
+    realityWeek ? 'The deliverable is an original playable vertical video in isolated Arena. Name its producer in producer_agent_id. Assign research, experiments, other tasks and responsibilities as you decide. A final rendering step will take the producer’s scene specifications.' : '',
+    realityWeek ? 'Return strict JSON ONLY: {"producer_agent_id":"AGT-XX","decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","depends_on":[]}]}' :
     'Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"tool name or none","depends_on":[]}]}',
   ].filter(Boolean).join('\n');
 
@@ -967,6 +970,9 @@ export async function runArenaPlanFromDiscovery(env, {
   });
   if (!planCall.ok) return { ok: false, code: 'ARENA_PLANNING_UNVERIFIED', detail: planCall.status };
   const plan = extractJsonSafe(planCall.text);
+  if (realityWeek && !VALID_AGENT_IDS.has(plan?.producer_agent_id)) {
+    return { ok: false, code: 'ARENA_PRODUCER_UNVERIFIED' };
+  }
   const assignments = Array.isArray(plan?.assignments) ? plan.assignments : [];
   if (assignments.length === 0) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
 
@@ -990,7 +996,7 @@ export async function runArenaPlanFromDiscovery(env, {
       .bind(taskId, channel, corr, JSON.stringify(job), now, now).run();
     tasks.push(job);
   }
-  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discRow.id, plan_summary_ar: String(plan.decision_summary_ar || ''), receipt: planCall.receipt, tasks };
+  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discRow.id, producer: plan.producer_agent_id, plan_summary_ar: String(plan.decision_summary_ar || ''), receipt: planCall.receipt, tasks };
 }
 
 export async function runArenaDistillSynapse(env, {
@@ -1210,7 +1216,7 @@ export async function recordArenaAuditBundle(env, { action = 'ARENA_AUDIT_BUNDLE
   const { db } = opened;
   const corr = correlationId || createCorrelationId('OMG-AAUD');
   const audit = await writeOmegaAuditLog(db, {
-    actor: VALID_AGENT_IDS.has(actor) ? actor : 'AGT-11',
+    actor: VALID_AGENT_IDS.has(actor) ? actor : 'arena_runner',
     action: String(action).slice(0, 80),
     channelId: 'tamanina_space',
     correlationId: corr,
@@ -1461,4 +1467,23 @@ export async function runArenaAutonomousAdaptation(env, {
     reusable_tool: parsed.reusable_tool || null,
     receipt: call.receipt,
   };
+}
+
+export async function arenaWeekHistory(env, week, day) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  if (!/^W11-[0-9]+$/.test(week) || !Number.isInteger(day) || day < 1 || day > 7) {
+    return { ok: false, code: 'INVALID_WEEK' };
+  }
+  const rows = (await opened.db.prepare(`SELECT correlation_id,detail_json FROM omega_audit_log
+    WHERE action = 'ARENA_WEEK_REVIEW' AND actor = 'arena_runner' AND channel_id = 'tamanina_space'
+    AND correlation_id LIKE ? ORDER BY created_at DESC`).bind(week + '-D%').all()).results;
+  const history = [];
+  for (const row of rows) {
+    const item = JSON.parse(row.detail_json);
+    if (item.day >= day || row.correlation_id !== week + '-D' + item.day ||
+        !item.receipt?.response_id || item.receipt.cost_usd !== 0 || !VALID_AGENT_IDS.has(item.employee)) continue;
+    history.push({day:item.day, employee:item.employee, finding:item.finding, observed:item.observed});
+  }
+  return {ok:true, history};
 }

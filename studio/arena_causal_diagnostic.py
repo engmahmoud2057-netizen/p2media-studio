@@ -319,7 +319,7 @@ def main() -> int:
     }
     prereg_hash = _sha256(prereg_doc)
     registration = _api("arena_cycle_record_audit", {
-        "audit_action": "ARENA_CAUSAL_PREREGISTRATION", "correlation_id": batch_id,
+        "audit_action": "ARENA_CAUSAL_PREREGISTRATION", "actor": "arena_runner", "correlation_id": batch_id,
         "detail": {"protocol": prereg_doc, "hash": prereg_hash},
     })
     if not registration.get("ok") or not registration.get("audit_id"):
@@ -394,7 +394,7 @@ def main() -> int:
 
     stored = _api("arena_cycle_record_audit", {
         "audit_action": "ARENA_CAUSAL_DIAGNOSTIC_REPORT",
-        "actor": "AGT-14",
+        "actor": "arena_runner",
         "correlation_id": batch_id,
         "detail": report,
     })

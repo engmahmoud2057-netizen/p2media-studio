@@ -70,7 +70,7 @@ async function seedArenaDb(db) {
 test('Phase 1 & 5 Guard Repair: fixes negation and Surah At-Talaq false positives WITHOUT weakening creature, music, or fiqh blocks (including past char 360)', () => {
   const py = `
 import json, sys
-sys.path.insert(0, '/Users/mac/Documents/Codex/P2Media/studio')
+sys.path.insert(0, 'studio')
 import religious_content_guard as g
 import arena_independent_evaluator as ev
 
@@ -245,4 +245,24 @@ test('Phase 2, 3 & 4 Infrastructure: semantic SYNAPSE retrieval, original_experi
   assert.equal(resD0.ok, true);
   assert.equal(resD0.tool_request.tool, 'quran_ayah_lookup');
   assert.deepEqual(resD0.tool_request.args, { surah: 13, ayah: 28 });
+});
+
+test('Week reviews read back only earlier free, isolated receipts from the same run', async () => {
+  const { arenaWeekHistory, recordArenaAuditBundle, diagnosticInputs } = await import('../functions/_omega-arena-cycle.js');
+  const env = {DB:createArenaMemoryD1(), ARENA_DB:createArenaMemoryD1()};
+  await seedArenaDb(env.DB);
+  await seedArenaDb(env.ARENA_DB);
+  const db = env.ARENA_DB;
+  db.sql.exec(`CREATE TABLE IF NOT EXISTS omega_fractal_skill_nodes (
+    id TEXT, version INTEGER, title_ar TEXT, owner_agent_id TEXT, supporting_evidence_ids_json TEXT,
+    channel_scope TEXT, status TEXT, node_kind TEXT);
+    INSERT INTO omega_fractal_skill_nodes VALUES ('S',1,'title','AGT-04','["OMG-EVD-DIAG-1"]','tamanina_space','VALIDATED','ATOMIC_SKILL');`);
+  assert.equal((await diagnosticInputs(env)).skills.length,1);
+  const logged = await recordArenaAuditBundle(env, {actor:'arena_runner', action:'ARENA_WEEK_REVIEW',
+    correlationId:'W11-1-D1', detail:{day:1, employee:'AGT-05', finding:'test', receipt:{response_id:'fixture',cost_usd:0}}});
+  assert.equal(db.sql.prepare('SELECT id FROM omega_audit_log WHERE id=?').get(logged.audit_id).id,logged.audit_id);
+  assert.equal((await arenaWeekHistory(env,'W11-1',2)).history.length,1);
+  assert.equal((await arenaWeekHistory(env,'W11-1',1)).history.length,0);
+  assert.equal((await arenaWeekHistory(env,'W11-2',2)).history.length,0);
+  assert.equal((await arenaWeekHistory({...env,ARENA_DB:env.DB},'W11-1',2)).ok,false);
 });

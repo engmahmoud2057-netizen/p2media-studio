@@ -23,7 +23,13 @@ jobs:
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
           python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
           playwright install chromium --with-deps
-      - run: |
-          python tests/test_arena_wasm.py
-          python tests/test_arena_diagnostic_controls.py
-          node --test tests/omega_arena*.test.mjs tests/omega_learning_causal_diagnostic.test.mjs tests/omega_executive_tool_interface.test.mjs
+      - run: python tests/test_arena_wasm.py
+      - run: python tests/test_arena_diagnostic_controls.py
+      - run: node --test tests/omega_arena_autonomous_cycle.test.mjs
+        if: always()
+      - run: node --test tests/omega_arena_blind_evaluator.test.mjs
+        if: always()
+      - run: node --test tests/omega_learning_causal_diagnostic.test.mjs tests/omega_executive_tool_interface.test.mjs
+        if: always()
+      - run: python tests/test_arena_week_render.py
+        if: always()

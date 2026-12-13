@@ -64,7 +64,7 @@ import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
 import {
   ARENA_TOOL_CATALOG,
   getArenaAcceptanceStatus,
-  listArenaCycleState, diagnosticInputs,
+  listArenaCycleState, diagnosticInputs, arenaWeekHistory,
   recordArenaAuditBundle,
   registerAndComposeArenaFractal,
   runArenaAutonomousAdaptation,
@@ -640,8 +640,13 @@ export async function onRequest({ request, env }) {
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
+  if (action === 'arena_week_history') {
+    const res = await arenaWeekHistory(env, body.week, body.day);
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
   if (action === 'arena_cycle_plan') {
     const res = await runArenaPlanFromDiscovery(env, {
+      realityWeek: body.reality_week === true,
       discoveryId: body.discovery_id,
       logicalDay: Number(body.logical_day || 1),
       cycleId: body.cycle_id,
