@@ -315,7 +315,7 @@ def main() -> int:
                 print("[TELEGRAM] Unverified outcome; no retry.")
                 return 1
             if outcome.get("status") == "SENT_VERIFIED":
-                return 0 if outcome.get("model_verified") is True else 1
+                return 0 if outcome.get("model_verified") is True or outcome.get("deterministic_verified") is True else 1
             delay = outcome.get("retry_after")
             if outcome.get("status") != "WAITING" or type(delay) is not int or not 1 <= delay <= 1200:
                 return 1
