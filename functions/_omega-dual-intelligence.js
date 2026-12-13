@@ -1,4 +1,4 @@
-import { munitoFallback } from './_omega-munito.js';
+import { freeProviderFallback } from './_omega-free-providers.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -1521,10 +1521,10 @@ export async function executeArenaPublicReasoning(db, env = {}, {
   if (!idempotencyKey.startsWith('adapt:CAUSAL-') && !primary.ok && ((primary.status === 'DUAL_PROVIDERS_UNAVAILABLE' &&
       primary.deepseek_failure?.status === 429 && (!primary.gemini_failure?.status || primary.gemini_failure.status === 429)) ||
       (primary.status === 'ARENA_RESERVED_FOR_PRODUCTION' && primary.llm_calls === 0))) {
-    const alternative = await munitoFallback(db, env, {
+    const alternative = await freeProviderFallback(db, env, {
       employeeId, capability, prompt, maxTokens:Math.min(1024,Math.max(128,Number(maxTokens)||768)),
       jsonMode, correlationId, idempotencyKey, fetchImpl,
-    }, writeDualTrace).catch(() => ({ok:false,status:'MUNITO_OUTCOME_UNVERIFIED'}));
+    }, writeDualTrace).catch(() => ({ok:false,status:'FREE_PROVIDER_OUTCOME_UNVERIFIED'}));
     if (alternative) return {...alternative,llm_calls:(primary.llm_calls||0)+(alternative.llm_calls||0)};
   }
   return primary;
@@ -2069,7 +2069,7 @@ async function writeDualTrace(db, {
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
       capability,
-      strict_two_model_chain: provider !== 'munito',
+      strict_two_model_chain: !['orcarouter','runcrate','zai'].includes(provider),
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
     }),
     JSON.stringify({ capability, failover_triggered: Boolean(failoverTriggered) }),

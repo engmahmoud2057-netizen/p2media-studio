@@ -1,4 +1,4 @@
-import { MUNITO_LIMITS } from './_omega-munito.js';
+import { isFreeCandidate } from './_omega-free-providers.js';
 /**
  * P2Media OMEGA — Isolated Arena Autonomous Execution, Real-Artifact Experimentation,
  * SYNAPSE Transfer, Learning Proof Chain, and FRACTAL Composition Orchestrator.
@@ -84,8 +84,10 @@ async function openVerifiedArenaSandbox(env) {
 
   const sandbox = {
     DB: isolated,
-    MUNITO_API_KEY: env.MUNITO_API_KEY,
-    MUNITO_VERIFIED_PROFILE: env.MUNITO_VERIFIED_PROFILE,
+    ORCAROUTER_API_KEY: env.ORCAROUTER_API_KEY,
+    RUNCRATE_API_KEY: env.RUNCRATE_API_KEY,
+    ZAI_API_KEY: env.ZAI_API_KEY,
+    OMEGA_FREE_PROVIDER_PROFILES: env.OMEGA_FREE_PROVIDER_PROFILES,
     ARENA_PIN_SANDBASE: Boolean(env.CF_PAGES_COMMIT_SHA),
     ARENA_PRODUCTION_USAGE: env.CF_PAGES_COMMIT_SHA ? async () => {
       const usage = await env.DB.prepare(`SELECT date('now') day, max(requests_count) peak,
@@ -135,7 +137,7 @@ function verifyZeroCostReceipt(result, sandbox) {
       || (sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && p.response_id === sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY)
       || !result.trace_id
       || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
-        || (p.provider === 'munito' && Object.hasOwn(MUNITO_LIMITS,p.model) && p.response_id !== sandbox.MUNITO_API_KEY)
+        || (isFreeCandidate(p.provider,p.model) && ![sandbox.ORCAROUTER_API_KEY,sandbox.RUNCRATE_API_KEY,sandbox.ZAI_API_KEY].includes(p.response_id))
         || (p.provider === 'google_gemini' && p.model === sandbox.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL))) {
     return null;
   }

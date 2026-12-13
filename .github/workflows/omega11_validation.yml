@@ -6,7 +6,7 @@ on:
       - 'studio/arena_*.py'
       - 'functions/_omega-arena*.js'
       - 'functions/_omega-dual-intelligence.js'
-      - 'functions/_omega-munito.js'
+      - 'functions/_omega-free-providers.js'
       - 'functions/_omega-synapse-layer.js'
       - 'functions/_omega-fractal-engine.js'
       - 'functions/api/omega-control.js'
