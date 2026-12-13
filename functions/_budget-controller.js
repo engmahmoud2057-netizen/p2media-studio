@@ -199,6 +199,7 @@ export async function reserveProviderBudget(db, {
   episodeId = '',
   sceneIndex = -1,
   isRetry = false,
+  protectedNeurons = 0,
   dayUtc = utcDayKey(),
 } = {}) {
   const now = new Date().toISOString();
@@ -225,7 +226,7 @@ export async function reserveProviderBudget(db, {
          updated_at = ?
      WHERE day_utc = ? AND provider = ?
        AND (used_neurons + reserved_neurons + ?) <= ceiling_neurons`
-  ).bind(est, isRetry ? 1 : 0, now, dayUtc, provider, est).run();
+  ).bind(est, isRetry ? 1 : 0, now, dayUtc, provider, est + Math.max(0, Number(protectedNeurons) || 0)).run();
 
   const changes = Number(upd?.meta?.changes ?? (upd?.success ? 1 : 0));
   const summary = await getDailyBudgetSummary(db, { provider, dayUtc });

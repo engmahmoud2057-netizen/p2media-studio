@@ -220,3 +220,13 @@ test('Adaptive cooldown skips transiently rate-limited free route without exhaus
   const third = await freeProviderFallback(db, env, { capability, prompt: 't3', maxTokens: 20, idempotencyKey: 'op-cd-3', fetchImpl }, async () => 'tr3');
   assert.equal(third.provider, 'openrouter');
 });
+
+test('preserve the original reasoning budget and reserve final video capacity',async()=>{
+  const {adaptiveWorkersAiOutCap,protectedArenaNeurons}=await import('../functions/_omega-workers-ai.js');
+  assert.equal(adaptiveWorkersAiOutCap('arena_specialist_execution','x',768),2048);
+  assert.equal(adaptiveWorkersAiOutCap('arena_ceo_planning','x',3072),3072);
+  assert.equal(protectedArenaNeurons('arena:ARN-TSK-W11-49165149325-D3-AGT-11-1'),3400);
+  assert.equal(protectedArenaNeurons('arena:W11-49165149325-D6:plan'),2500);
+  assert.equal(protectedArenaNeurons('W11-49165149325-resume:WEEK_baseline:c2:t0'),3400);
+  assert.equal(protectedArenaNeurons('arena:W11-49165149325:WEEK_history:c5:t0'),3400);
+});

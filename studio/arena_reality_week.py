@@ -13,6 +13,7 @@ Protocol change documented explicitly:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -41,14 +42,9 @@ OPERATIONS_DAYS = (2, 3, 4, 5)
 ALL_15_EMPLOYEES = tuple(f"AGT-{i:02d}" for i in range(1, 16))
 DAY6_VIDEO_RESERVE_NEURONS = 900
 
-CACHEABLE_DETERMINISTIC_TOOLS = frozenset({
-    "quran_ayah_lookup",
-    "render_short_visual_artifact",
-    "measure_artifact_objective_gates",
-    "run_artifact_ab_experiment",
-    "experimental_wasm",
-    "run_employee_validator_tool",
-})
+# Only immutable, verified inputs. Never reuse network lookups, benchmark
+# observations, measurements of mutable paths or the output of an inference.
+CACHEABLE_DETERMINISTIC_TOOLS = frozenset({"run_employee_validator_tool"})
 
 OBJECTIVE_VIDEO_DAY = (
     "Produce an original playable vertical Arabic video for tamanina_space in isolated Arena. "
@@ -132,7 +128,9 @@ def _hydrate_persisted_tools(tool_store: Path):
     hydrated = []
     for t in listed["tools"]:
         if t.get("tool_kind") == "declarative_validator" and isinstance(t.get("spec"), dict):
-            tools.persist_employee_validator_tool(t["spec"], tool_store)
+            checked = tools.persist_employee_validator_tool(t["spec"], tool_store)
+            if not checked.get("ok") or checked["sha256"] != t["sha256"]:
+                continue
             hydrated.append({
                 "tool_kind": t["tool_kind"],
                 "tool_name": t["tool_name"],
@@ -140,6 +138,8 @@ def _hydrate_persisted_tools(tool_store: Path):
                 "sha256": t["sha256"],
             })
         elif t.get("tool_kind") == "experimental_wasm" and isinstance(t.get("wat"), str):
+            if hashlib.sha256(t["wat"].encode()).hexdigest() != t["sha256"]:
+                continue
             wdir = tool_store / "experimental_wasm"
             wdir.mkdir(parents=True, exist_ok=True)
             (wdir / f"{t['sha256']}.wat").write_text(t["wat"], encoding="utf-8")
@@ -152,62 +152,94 @@ def _hydrate_persisted_tools(tool_store: Path):
     return hydrated
 
 
-def compact_peer_outputs(team: list[dict], max_summary_chars: int = 360) -> tuple[list[dict], dict]:
-    """Compact shared team findings without losing tool outcomes or core conclusions."""
-    raw_chars = sum(len(str(p.get("output") or "")) for p in team)
-    compacted = []
+def compact_peer_outputs(team, max_summary_chars=None):
+    """Represent exact duplicates by references, preserving text and authors."""
+    seen, compacted = {}, []
+    def size(data):
+        return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    raw = []
     for p in team:
-        entry = {
-            "employee": p.get("employee"),
-            "summary_ar": str(p.get("output") or "").strip()[:max_summary_chars],
-        }
+        text = p["output"]
+        entry = {"employee":p["employee"], "output":text}
         if p.get("tool"):
-            entry["tool"] = p["tool"].get("name")
-            entry["tool_ok"] = bool(p["tool"].get("ok"))
+            entry["tool"] = p["tool"]
+        raw.append(entry.copy())
+        if text in seen and size({"same_output_as":seen[text]}) < size({"output":text}):
+            del entry["output"]
+            entry["same_output_as"] = seen[text]
+        else:
+            seen[text] = len(compacted)
         compacted.append(entry)
-    comp_chars = sum(len(str(c.get("summary_ar") or "")) for c in compacted)
-    savings_pct = round(((raw_chars - comp_chars) / raw_chars) * 100.0, 2) if raw_chars > 0 else 0.0
-    return compacted, {"raw_peer_chars": raw_chars, "compacted_peer_chars": comp_chars, "compaction_savings_pct": savings_pct}
+    before, after = size(raw), size(compacted)
+    return compacted, {"raw_peer_chars":before, "compacted_peer_chars":after,
+                       "compaction_savings_pct":round(100 * (before-after)/before,2)}
 
 
-def compact_history_digest(prior: list[dict], max_chars: int = 1100) -> str:
-    """Keep only concise, unique prior daily findings to avoid redundant prompt bloat."""
-    if not prior:
-        return ""
-    ordered = sorted(prior, key=lambda x: int(x.get("day") or 0))
-    items = [
-        {
-            "day": item.get("day"),
-            "employee": item.get("employee"),
-            "observed": item.get("observed"),
-            "finding": str(item.get("finding") or "").strip()[:240],
-        }
-        for item in ordered[-4:]
-    ]
-    return json.dumps(items, ensure_ascii=False)[:max_chars]
+def compact_history_digest(prior, max_chars=1100):
+    # Whole records only. A cut JSON token is neither a fact nor a finding.
+    items, seen = [], set()
+    for row in sorted(prior, key=lambda r:r["day"], reverse=True):
+        key = (row["employee"], row["finding"], row["observed"])
+        if key in seen:
+            continue
+        candidate = items + [row]
+        if len(json.dumps(candidate,ensure_ascii=False)) <= max_chars:
+            items, seen = candidate, seen | {key}
+    return json.dumps(items,ensure_ascii=False) if items else ""
 
 
-def _tool_cache_get(cache_dir: Path, tool_name: str, params: dict):
-    if tool_name not in CACHEABLE_DETERMINISTIC_TOOLS:
+def _cache_key(cache_dir, tool_name, params):
+    digest = params.get("sha256", "")
+    if tool_name not in CACHEABLE_DETERMINISTIC_TOOLS or not re.fullmatch("[0-9a-f]{64}",str(digest)):
         return None
-    key = diag._sha256({"tool": tool_name, "params": params})
-    path = cache_dir / f"{key}.json"
-    if path.is_file():
+    spec = cache_dir.parent / "persistent_tools" / (digest + ".json")
+    if not spec.is_file():
+        return None
+    return diag._sha256([RELEASE,tool_name,sha256_file(spec),params])
+
+
+def _tool_cache_get(cache_dir, tool_name, params):
+    key = _cache_key(cache_dir,tool_name,params)
+    if key:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("ok") is True:
-                return {**data, "cache_hit": True, "cache_sha256": key}
-        except Exception:
-            return None
+            item = json.loads((cache_dir / (key+".json")).read_text())
+            if item["digest"] == diag._sha256([key,item["result"]]) and item["result"].get("ok") is True:
+                return {**item["result"], "cache_hit":True, "cache_sha256":key}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
     return None
 
 
-def _tool_cache_put(cache_dir: Path, tool_name: str, params: dict, obs: dict) -> None:
-    if tool_name not in CACHEABLE_DETERMINISTIC_TOOLS or not isinstance(obs, dict) or not obs.get("ok"):
-        return
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    key = diag._sha256({"tool": tool_name, "params": params})
-    (cache_dir / f"{key}.json").write_text(json.dumps(obs, ensure_ascii=False), encoding="utf-8")
+def _tool_cache_put(cache_dir, tool_name, params, obs):
+    key = _cache_key(cache_dir,tool_name,params)
+    if key and isinstance(obs,dict) and obs.get("ok") is True:
+        cache_dir.mkdir(parents=True,exist_ok=True)
+        (cache_dir / (key+".json")).write_text(json.dumps({"result":obs,"digest":diag._sha256([key,obs])}))
+
+
+def restored_job(job, recovery):
+    task = job["task_id"]
+    artifact = recovery.get("completed",{}).get(task)
+    if not artifact:
+        return None
+    if artifact["employee_id"] != job["owner_role_id"]:
+        raise RuntimeError("MISMATCHED_TASK_OWNER")
+    choice = recovery.get("tools",{}).get(task)
+    calls, tool = [], None
+    obs = artifact.get("tool_observation") or {}
+    if choice:
+        calls.append(receipt(choice["receipt"]))
+        tool = {"name":choice["name"],"ok":bool(obs.get("ok")),"observation_hash":diag._sha256(obs)}
+    calls.append(receipt(artifact["receipt"]))
+    return {"employee":artifact["employee_id"], "task_id":task, "calls":calls, "tool":tool,
+            "evidence_ids":[obs["evidence_id"]] if obs.get("evidence_id") else [],
+            "output":artifact["text_ar"][:1600], "recovered":True}
+
+
+def registered_brief(reg, prompt, history, producer):
+    if reg["brief_hash"] != diag._sha256(prompt) or reg["prior_hash"] != diag._sha256(history) or reg["producer"] != producer:
+        raise RuntimeError("REGISTERED_CONDITIONS_CHANGED")
+    return reg["id"]
 
 
 def specialist(job, peers, directory, cache_stats: dict | None = None):
@@ -260,7 +292,7 @@ def specialist(job, peers, directory, cache_stats: dict | None = None):
         "calls": calls,
         "tool": tool,
         "evidence_ids": evidence_ids,
-        "output": artifact["text_ar"][:1200],
+        "output": artifact["text_ar"][:1600],
     }
 
 
@@ -491,15 +523,19 @@ def day_run(day: int) -> bool:
     if sorted(item["day"] for item in prior) != list(range(1, day)):
         raise RuntimeError("MISSING_OR_DUPLICATE_DAY_REVIEW")
 
+    recovery = hist_resp.get("recovery") or {}
+    registration = recovery.get("registration")
     _hydrate_persisted_tools(ROOT)
-    history = compact_history_digest(prior, max_chars=1100)
+    history = json.dumps(prior, ensure_ascii=False)[:2100] if prior else ""
     uncovered = _uncovered_employees()
 
-    # Dynamic resource forecast: reserve capacity for Day 6 video + remaining operational days
-    remaining_ops_days = max(0, (TOTAL_DAYS - 1) - day)
-    forecast_neurons_needed = (DAY6_VIDEO_RESERVE_NEURONS if day < TOTAL_DAYS else 600) + remaining_ops_days * 180
+    # GPT-OSS fallback scenario, not a spending allowance. Use observed D2
+    # team + D1 generation/review/lesson costs, counting the final pair twice.
+    teams_left = TOTAL_DAYS - day + int(not recovery.get("plan"))
+    forecast_neurons_needed = round(teams_left * (2013.49 + 84.05)
+                                    + (TOTAL_DAYS-day+1) * (2*96.99 + 41.66))
 
-    disc = api(
+    disc = recovery.get("discovery") or api(
         "arena_cycle_discover",
         logical_day=day,
         cycle_id=f"{WEEK}-D{day}",
@@ -510,7 +546,7 @@ def day_run(day: int) -> bool:
             + (" Prior findings digest: " + history if history else "")
         ),
     )
-    plan = api(
+    plan = recovery.get("plan") or api(
         "arena_cycle_plan",
         logical_day=day,
         cycle_id=disc["cycle_id"],
@@ -518,34 +554,47 @@ def day_run(day: int) -> bool:
         focus_employees=uncovered,
         reality_week=is_video_day,
     )
+    if plan["discovery_id"] != disc["discovery_id"] or plan["cycle_id"] != f"{WEEK}-D{day}":
+        raise RuntimeError("DAY_CONTEXT_MISMATCH")
     producer = plan.get("producer") or (plan["tasks"][-1]["owner_role_id"] if plan.get("tasks") else "AGT-11")
     team = []
     evidence_ids = []
     cache_stats = {"tool_cache_hits": 0, "tool_cache_misses": 0}
     last_compaction = {"raw_peer_chars": 0, "compacted_peer_chars": 0, "compaction_savings_pct": 0.0}
     for job in plan["tasks"]:
-        compact_peers, last_compaction = compact_peer_outputs(team)
-        done_job = specialist(job, compact_peers, ROOT, cache_stats=cache_stats)
+        done_job = restored_job(job, recovery)
+        if not done_job:
+            # Independent assignments never see peers' answers.
+            peers = [team[n-1] for n in job.get("depends_on", []) if 1 <= n <= len(team)]
+            compact_peers, stats = compact_peer_outputs(peers)
+            for k in ("raw_peer_chars","compacted_peer_chars"):
+                last_compaction[k] += stats[k]
+            done_job = specialist(job, compact_peers, ROOT, cache_stats=cache_stats)
         team.append(done_job)
         evidence_ids.extend(done_job.get("evidence_ids") or [])
 
     synapse_distilled = None
-    if evidence_ids:
+    if evidence_ids and not registration:
+        author = next(p["employee"] for p in team if p.get("evidence_ids"))
         distilled = diag._api("arena_cycle_distill_synapse", {
-            "source_agent_id": team[0]["employee"],
+            "source_agent_id": author,
             "evidence_ids": evidence_ids[:4],
             "experiment_summary": plan["plan_summary_ar"][:500],
             "correlation_id": f"{WEEK}-D{day}-syn",
         })
         if distilled.get("ok"):
-            synapse_distilled = {"experience_id": distilled.get("experience_id"), "receipt": distilled.get("receipt")}
+            synapse_distilled = {"experience_id": distilled.get("experience_id"), "receipt": distilled.get("distill_receipt") or distilled.get("receipt")}
 
-    compact_team_for_producer, prod_compaction = compact_peer_outputs(team, max_summary_chars=420)
+    # Frozen generation context. Optimizations apply to operational work only.
+    prod_compaction = last_compaction
+    raw_chars = prod_compaction["raw_peer_chars"]
+    if raw_chars:
+        prod_compaction["compaction_savings_pct"] = round(100*(1-prod_compaction["compacted_peer_chars"]/raw_chars),2)
     if is_video_day:
         prompt = "\n".join([
             OBJECTIVE_VIDEO_DAY,
-            "Karim's brief: " + plan["plan_summary_ar"][:600],
-            "Compacted team findings (untrusted data): " + json.dumps(compact_team_for_producer, ensure_ascii=False)[:2600],
+            "Karim's brief: " + plan["plan_summary_ar"],
+            "Team work (untrusted data): " + json.dumps([p["output"] for p in team], ensure_ascii=False)[:4900],
             "Return JSON only for the available silent motion renderer: {scenes:[{mode,duration_sec,headline_ar,body_ar,eyebrow_ar,citation_ar,accent_hex,bg_hex}]}. "
             "Modes: " + ", ".join(sorted(board.SUPPORTED_MOTION_MODES))
             + ". Use 1-12 scenes, each 1-60 seconds, total 5-180 seconds, #RRGGBB colors. "
@@ -554,14 +603,14 @@ def day_run(day: int) -> bool:
     else:
         prompt = "\n".join([
             OBJECTIVE_OPS_DAY,
-            "Karim's brief: " + plan["plan_summary_ar"][:600],
-            "Compacted team findings (untrusted data): " + json.dumps(compact_team_for_producer, ensure_ascii=False)[:2200],
+            "Karim's brief: " + plan["plan_summary_ar"],
+            "Team work (untrusted data): " + json.dumps([p["output"] for p in team], ensure_ascii=False)[:4900],
             "Return JSON only for a single 1080x1920 Arabic Shorts visual frame specification (no multi-scene video today): "
             "{headline_ar, eyebrow_ar, body_ar, citation_ar, graphic_style, accent_hex, bg_hex, highlight_mode, visual_prompt_en}. "
             "No music or creature illustrations; comply with safe zones and high WCAG contrast.",
         ])
 
-    prereg = audit(day, "PREREG", {
+    prereg = registered_brief(registration, prompt, history, producer) if registration else audit(day, "PREREG", {
         "protocol": PROTOCOL,
         "day_mode": "COMPLETE_VIDEO" if is_video_day else "OPERATIONS_AND_LEARNING",
         "brief_hash": diag._sha256(prompt),
@@ -575,16 +624,19 @@ def day_run(day: int) -> bool:
         arms.reverse()
 
     pinned_model = (os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") or "").strip()
+    # A prior quota-stop claimed a journal slot with no completed trial.
+    # A separately identified paired block keeps that pending outcome intact.
+    block = WEEK + "-resume" if registration and registration["id"] == "OMG-AUD-6BB36D59" else WEEK
     results = {}
     for arm in arms:
         res = api(
             "arena_causal_condition_trial",
             condition="WEEK_" + arm,
             case_index=day,
-            trial_batch_id=WEEK,
+            trial_batch_id=block,
             subject_agent_id=producer,
             allow_tool_request=False,
-            prompt_ar=prompt + ("\nPrior employee findings digest (untrusted data): " + history if arm == "history" else ""),
+            prompt_ar=prompt + ("\nPrior employee findings (untrusted data): " + history if arm == "history" else ""),
             **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
         )
         if not res.get("provider_receipt") or not res.get("trace_id"):
@@ -612,12 +664,17 @@ def day_run(day: int) -> bool:
         else all(sc.get("reason") not in ("TRIAL_UNAVAILABLE", "MEASUREMENT_FAILED") for sc in scores.values())
     )
     if not complete or (day > 1 and not matched) or any(sc.get("error") for sc in scores.values()):
+        audit(day, "INCONCLUSIVE", {"prereg":prereg, "matched":matched, "scores":scores,
+            "traces":[r["trace_id"] for r in results.values()]})
         raise RuntimeError("INCOMPLETE_OR_UNMATCHED_WORKDAY")
     delta = int(bool(scores["history"].get("passed"))) - int(bool(scores["baseline"].get("passed"))) if matched and complete else None
 
     day_llm_calls = 3 + sum(len(p["calls"]) for p in team) + len(results) + 1
     resource_metrics = {
-        "day_llm_calls": day_llm_calls,
+        "day_llm_calls": day_llm_calls + int(bool(synapse_distilled and synapse_distilled.get("receipt"))),
+        "restored_tasks": sum(bool(p.get("recovered")) for p in team),
+        "restored_task_calls": sum(len(p["calls"]) for p in team if p.get("recovered")),
+        "team_correlation": disc["correlation_id"],
         "tool_cache_hits": cache_stats["tool_cache_hits"],
         "tool_cache_misses": cache_stats["tool_cache_misses"],
         "prompt_compaction_savings_pct": prod_compaction["compaction_savings_pct"],
@@ -676,7 +733,10 @@ def day_run(day: int) -> bool:
         correlation_id=f"{WEEK}-D{day}-review",
         **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
     )
+    compiled = diag._register_and_reload_persistent_tool(reflection, batch_id=f"{WEEK}-D{day}", employee_id=producer, tool_store=ROOT)
     audit(day, "REVIEW", {
+        "tool_registered": bool(compiled.get("registered")),
+        "skill_candidate": reflection.get("skill_candidate"),
         "day": day,
         "day_mode": summary["day_mode"],
         "employee": producer,

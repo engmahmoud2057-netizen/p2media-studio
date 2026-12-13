@@ -31,15 +31,44 @@ class Render(unittest.TestCase):
             {"employee": "AGT-05", "output": "ب" * 1200, "tool": None},
         ])
         self.assertEqual(len(compacted), 2)
-        self.assertGreaterEqual(stats["compaction_savings_pct"], 60.0)
+        self.assertEqual(stats["compaction_savings_pct"], 0.0)
+        self.assertEqual(len(compacted[1]["output"]),1200)
+        repeated, stats = week.compact_peer_outputs([{"employee":e,"output":"x"*1200} for e in ("AGT-01","AGT-02")])
+        self.assertEqual(repeated[1]["same_output_as"],0)
+        self.assertGreater(stats["compaction_savings_pct"],40)
         with tempfile.TemporaryDirectory() as tmp:
             cache_dir = Path(tmp) / "tool_cache"
             week._tool_cache_put(cache_dir, "quran_ayah_lookup", {"surah": 13, "ayah": 28}, {"ok": True, "exact": "آية"})
             hit = week._tool_cache_get(cache_dir, "quran_ayah_lookup", {"surah": 13, "ayah": 28})
-            self.assertTrue(hit and hit["cache_hit"] and hit["exact"] == "آية")
+            self.assertIsNone(hit)
+            params = {"sha256":"a"*64,"candidate_spec":{"headline_ar":"اختبار"}}
+            spec = Path(tmp)/"persistent_tools"/("a"*64+".json")
+            spec.parent.mkdir()
+            spec.write_text("{}")
+            week._tool_cache_put(cache_dir,"run_employee_validator_tool",params,{"ok":True,"passed":False})
+            hit = week._tool_cache_get(cache_dir,"run_employee_validator_tool",params)
+            self.assertTrue(hit["cache_hit"])
+            self.assertFalse(hit["passed"])
+            spec.write_text('{"version":2}')
+            self.assertIsNone(week._tool_cache_get(cache_dir,"run_employee_validator_tool",params))
+            self.assertNotIn("run_artifact_ab_experiment", week.CACHEABLE_DETERMINISTIC_TOOLS)
             # Non-deterministic / unknown tool is never cached
             week._tool_cache_put(cache_dir, "unseen_llm_answer", {"p": 1}, {"ok": True, "text": "x"})
             self.assertIsNone(week._tool_cache_get(cache_dir, "unseen_llm_answer", {"p": 1}))
+
+
+    def test_exact_recovery(self):
+        reg = {"id":"id","producer":"AGT-13","brief_hash":week.diag._sha256("a"),"prior_hash":week.diag._sha256("b")}
+        self.assertEqual(week.registered_brief(reg,"a","b","AGT-13"),"id")
+        with self.assertRaises(RuntimeError):
+            week.registered_brief(reg,"a","changed","AGT-13")
+        job = {"task_id":"t","owner_role_id":"AGT-15"}
+        artifact = {"employee_id":"AGT-15","receipt":{"response_id":"r","cost_usd":0},"text_ar":"x"*1600}
+        saved = {"completed":{"t":artifact}}
+        self.assertEqual(week.restored_job(job,saved)["output"],artifact["text_ar"])
+        artifact["receipt"]["cost_usd"] = None
+        with self.assertRaises(RuntimeError):
+            week.restored_job(job,saved)
 
 
 if __name__ == "__main__":

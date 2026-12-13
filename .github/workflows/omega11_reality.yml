@@ -121,6 +121,18 @@ jobs:
           compression-level: 0
           retention-days: 30
           overwrite: true
+      - name: Restore the verified opening video for the comparison gallery only
+        continue-on-error: true
+        if: success() && github.event.inputs.mode != 'diagnostic_only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49165149325 --name omega11-day-1-video --dir prior
+          video=$(find prior -type f -name day-1.mp4 -print -quit)
+          test -n "$video"
+          echo "b639d1583e10e4745148438868882f785f3863da84063dc6ba833f06f48a194f  $video" | sha256sum --check -
+          mkdir -p week/day-1
+          cp "$video" week/day-1/
       - name: Logical day 2 (Operations, experiments & learning)
         if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || env.ARENA_RUN_WEEK_NOW == '1' || steps.diagnostic.outcome == 'success') }}
         env:
@@ -173,6 +185,8 @@ jobs:
         with:
           name: omega11-week-evidence
           path: |
+            week/day-1/day-1.mp4
+            week/day-6/day-6.mp4
             week/manifest.json
             week/gallery.html
             week/week_summary.json

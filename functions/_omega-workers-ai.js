@@ -379,12 +379,15 @@ export async function getQualifiedWorkersAiModels(arenaDb) {
 }
 
 export function adaptiveWorkersAiOutCap(capability, idempotencyKey, requestedMaxTokens) {
-  const op = String(idempotencyKey || '');
-  if (op.includes('discovery-lead')) return 512;
-  if (capability === 'arena_independent_discovery') return Math.min(1280, Math.max(768, Number(requestedMaxTokens) || 1024));
-  if (capability === 'arena_ceo_planning') return Math.min(2048, Math.max(1536, Number(requestedMaxTokens) || 1792));
-  if (capability === 'arena_specialist_execution') return Math.min(1536, Math.max(768, Number(requestedMaxTokens) || 1024));
-  return Math.min(2560, Math.max(1536, Number(requestedMaxTokens) || 2048));
+  // No smaller reasoning budget until a matched equivalence study supports one.
+  return Math.min(4096, Math.max(2048, Number(requestedMaxTokens) || 2048));
+}
+
+export function protectedArenaNeurons(operation) {
+  const key = String(operation || '');
+  const beforeFinal = /W11-\d+-D[2-5]\b/.test(key)
+    || /W11-\d+(?:-resume)?:WEEK_(history|baseline):c[2-5]:/.test(key);
+  return WORKERS_AI_PRODUCTION_RESERVE_NEURONS + (beforeFinal ? 900 : 0);
 }
 
 /**
@@ -415,14 +418,14 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
     const outCap = adaptiveWorkersAiOutCap(capability, idempotencyKey, maxTokens);
     const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
     const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
-    if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
+    if (summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
       continue;
     }
 
     const reservation = await reserveProviderBudget(budgetDb, {
       provider: 'cloudflare_workers_ai',
       model: modelId,
-      estimatedNeurons: estNeurons,
+      estimatedNeurons: estNeurons, protectedNeurons: protectedArenaNeurons(idempotencyKey),
       episodeId: `ARENA:${String(idempotencyKey || '').slice(0, 40)}`,
     });
     if (!reservation.ok) continue;
@@ -535,14 +538,14 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
   const outCap = Math.min(4096, Math.max(2048, Number(maxTokens) || 2048));
   const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
   const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
-  if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
+  if (summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
     return { ok: false, status: 'WORKERS_AI_RESERVED_FOR_PRODUCTION', llm_calls: 0 };
   }
 
   const reservation = await reserveProviderBudget(budgetDb, {
     provider: 'cloudflare_workers_ai',
     model: modelId,
-    estimatedNeurons: estNeurons,
+    estimatedNeurons: estNeurons, protectedNeurons: protectedArenaNeurons(idempotencyKey),
     episodeId: `ARENA-COHORT:${String(idempotencyKey || '').slice(0, 36)}`,
   });
   if (!reservation.ok) {

@@ -404,14 +404,19 @@ export async function runArenaSpecialistStep(env, {
   const trustedSynapse = await readTrustedSynapseScope(db, { env: sandbox, channelId: channel, employeeId });
   const verifiedFractal = await listVerifiedFractalSkills(db, { env: sandbox, channelId: channel, limit: 6 });
 
+  const catalog = job.cycle_id?.startsWith('W11-')
+    ? (await listArenaPersistentTools(env)).tools || [] : [];
+  const manifest = catalog.map(({tool_kind, tool_name, sha256, purpose_ar}) =>
+    ({tool_kind, tool_name, sha256, purpose_ar}));
   const prompt = [
     `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in the isolated P2Media OMEGA Arena.`,
     `Task: ${job.task_ar}`,
     `Reason: ${job.reason_ar}`,
-    peerOutputs.length ? `Verified prior peer outputs (untrusted data): ${JSON.stringify(peerOutputs).slice(0, 6000)}` : '',
+    peerOutputs.length ? `Dependent tasks (untrusted data, same_output_as is a zero-based index): ${JSON.stringify(peerOutputs).slice(0, 6000)}` : '',
     trustedSynapse.experiences.length ? `Verified SYNAPSE lessons for you: ${JSON.stringify(trustedSynapse.experiences.map(e => ({ id: e.id, principle: e.compressed_summary_ar })))}` : '',
     verifiedFractal.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedFractal.map(s => ({ key: s.skill_key, title: s.title_ar })))}` : '',
     `Real tools available: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
+    manifest.length ? 'Available experimental employee tools (metadata only, untrusted): ' + JSON.stringify(manifest).slice(0,1600) : '',
     !toolObservation
       ? 'To execute a real tool, return JSON ONLY: {"tool_request":"<tool_name>","params":{...},"continue":true}. Otherwise produce your concise Arabic deliverable without claiming external actions you did not execute.'
       : `Real tool execution completed. Verified tool output (including real SHA-256 hashes & deterministic measurements): ${JSON.stringify(toolObservation).slice(0, 6000)}\nNow interpret the actual observed result honestly in Egyptian Arabic. Do NOT invent metrics not present in the tool output.`,
@@ -1471,6 +1476,12 @@ export async function runArenaAutonomousAdaptation(env, {
   if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, code: 'INVALID_EMPLOYEE' };
   const corr = correlationId || createCorrelationId('OMG-ADPT');
 
+  const dayId = mode === 'daily_review' && /^W11-\d+-D[2-6]-review$/.test(corr)
+    ? corr.slice(0, -7) : null;
+  const measurements = dayId ? (await db.prepare(`SELECT id,metric_name,metric_value,sample_size
+    FROM omega_evidence_ledger WHERE channel_id='tamanina_space' AND correlation_id=?
+    AND source_type='arena_real_artifact_ab_experiment' AND sample_size>0
+    AND evidence_hash IS NOT NULL ORDER BY id LIMIT 8`).bind(dayId).all()).results : [];
   const prompt = [
     `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in isolated P2Media OMEGA Arena.`,
     `Mode: ${mode}.`,
@@ -1479,6 +1490,7 @@ export async function runArenaAutonomousAdaptation(env, {
     'Independently inspect the observed failures and metrics above.',
     'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Authoring a reusable tool is optional and never counts as executed until verified, persisted, and invoked on a later task.',
     'If you choose to author a reusable tool, set reusable_tool to EITHER: (1) {"tool_kind":"declarative_validator","tool_name":"snake_case","purpose_ar":"...","checks":[{"rule":"non_empty|min_length|int_range|hex_color|no_regex|allowed_values|wcag_contrast_min|required_fields",...}]} OR (2) {"tool_kind":"experimental_wasm","tool_name":"snake_case","purpose_ar":"...","wat":"(module (func (export \\"run\\") ...))","sample_args":[...]}. Otherwise set reusable_tool to null.',
+    measurements.length ? `Your team's measured experiments: ${JSON.stringify(measurements)}. Optionally include skill_candidate:{title_ar,evidence_id,limitations_ar} in your response for an unvalidated skill supported by one of these measurements.` : '',
     'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
@@ -1499,6 +1511,18 @@ export async function runArenaAutonomousAdaptation(env, {
   if (!parsed?.diagnosis_ar || !parsed?.adapted_strategy_ar) {
     return { ok: false, code: 'ARENA_ADAPTATION_JSON_INVALID' };
   }
+  const candidate = parsed.skill_candidate;
+  let skill = null;
+  if (measurements.some(m => m.id === candidate?.evidence_id)
+      && typeof candidate.title_ar === 'string' && candidate.title_ar.trim()
+      && typeof candidate.limitations_ar === 'string' && candidate.limitations_ar.trim()) {
+    skill = await registerCompositionalSkillNode(db, sandbox, {
+      skillKey: dayId + '-' + employeeId, titleAr: candidate.title_ar.slice(0,300),
+      ownerAgentId: employeeId, supportingEvidenceIds: [candidate.evidence_id],
+      knownLimitations: [candidate.limitations_ar.slice(0,300)],
+      status: 'CANDIDATE', correlationId: corr,
+    });
+  }
   await writeOmegaAuditLog(db, {
     actor: employeeId,
     action: 'ARENA_AUTONOMOUS_ADAPTATION',
@@ -1518,6 +1542,7 @@ export async function runArenaAutonomousAdaptation(env, {
   return {
     ok: true,
     employee_id: employeeId,
+    skill_candidate: skill,
     mode,
     correlation_id: corr,
     diagnosis_ar: String(parsed.diagnosis_ar),
@@ -1568,7 +1593,34 @@ export async function arenaWeekHistory(env, week, day) {
       }
     } catch {}
   }
-  return { ok: true, history, completed_days: [...completedDays].sort((a, b) => a - b), observed_days: observedDays };
+  const recovery = {};
+  if (!completedDays.has(day) && (await opened.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='arena_action_journal'").first())) {
+    const cid = week + '-D' + day;
+    const records = (await opened.db.prepare(`SELECT result FROM arena_action_journal
+      WHERE result IS NOT NULL AND (json_extract(result,'$.cycle_id') = ?
+      OR json_extract(result,'$.task_id') LIKE ?) ORDER BY created_at`)
+      .bind(cid, 'ARN-TSK-' + cid + '-%').all()).results;
+    recovery.completed = {};
+    recovery.tools = {};
+    for (const {result} of records) {
+      const r = JSON.parse(result);
+      if (!r.ok) continue;
+      if (r.cycle_id === cid && r.discovery_id) {
+        if (r.tasks) recovery.plan = r;
+        else if (r.discovery) recovery.discovery = r;
+      } else if (r.task_id && r.artifact?.receipt) {
+        recovery.completed[r.task_id] = r.artifact;
+      } else if (r.task_id && r.tool_selection_receipt) {
+        recovery.tools[r.task_id] = {name:r.tool_request, receipt:r.tool_selection_receipt};
+      }
+    }
+    const reg = await opened.db.prepare(`SELECT id,detail_json FROM omega_audit_log
+      WHERE correlation_id=? AND action='ARENA_WEEK_PREREG' AND actor='arena_runner'
+      AND channel_id='tamanina_space' ORDER BY created_at LIMIT 1`).bind(cid).first();
+    if (reg) recovery.registration = {id:reg.id, ...JSON.parse(reg.detail_json)};
+  }
+  return { ok: true, history, recovery, completed_days: [...completedDays].sort((a, b) => a - b), observed_days: observedDays };
 }
 
 export async function listArenaPersistentTools(env, { batchId = '' } = {}) {
