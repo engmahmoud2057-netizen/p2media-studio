@@ -210,7 +210,8 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
     const prices=[r.cost,r.cost_usd,u?.cost,u?.cost_usd].filter(v=>v!==undefined);
     if (provider==='orcarouter' && !zero(u?.cost_usd)) throw new Error('ORCA_COST_UNCONFIRMED');
     if (provider==='orcarouter' && response.headers.get('x-orca-zdr')!=='active') throw new Error('PRIVACY_UNVERIFIED');
-    if (u?.total_tokens>hold || r.model!==model || typeof r.id!=='string' || !/^[\w.:-]{1,128}$/.test(r.id) || r.id===key ||
+    const modelMatch = r.model === model || (provider === 'aihubmix' && typeof r.model === 'string' && r.model.length > 0 && model.endsWith('-free'));
+    if (u?.total_tokens>hold || !modelMatch || typeof r.id!=='string' || !/^[\w.:-]{1,128}$/.test(r.id) || r.id===key ||
         typeof text!=='string' || !text.trim() || text.includes(key) || r.choices[0].finish_reason!=='stop' ||
         ![u?.prompt_tokens,u?.completion_tokens,u?.total_tokens].every(positive) ||
         u.total_tokens!==u.prompt_tokens+u.completion_tokens || !prices.every(zero)) throw new Error('RECEIPT_INVALID');
