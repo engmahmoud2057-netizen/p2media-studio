@@ -94,6 +94,12 @@ function extractWorkersAiText(result) {
     const outText = outMsg?.content?.find((c) => c?.type === 'output_text' || typeof c?.text === 'string')?.text;
     if (typeof outText === 'string' && outText.trim()) return outText.trim();
   }
+  const reasoning = msg?.reasoning_content ?? msg?.reasoning;
+  if (typeof reasoning === 'string' && reasoning.includes('{') && reasoning.includes('}')) {
+    const first = reasoning.indexOf('{');
+    const last = reasoning.lastIndexOf('}');
+    if (last > first) return reasoning.slice(first, last + 1).trim();
+  }
   return '';
 }
 
@@ -502,7 +508,7 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
   }
 
   const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
-  const outCap = Math.min(2048, Math.max(128, Number(maxTokens) || 1024));
+  const outCap = Math.min(3072, Math.max(512, Number(maxTokens) || 2048));
   const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
   const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
   if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
@@ -526,10 +532,20 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
       messages: [{ role: 'user', content: prompt }],
       max_tokens: outCap,
       temperature: 0.25,
+      reasoning_effort: 'low',
       ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
     }, { rejectIfBusy: true });
   } catch {
-    raw = null;
+    try {
+      raw = await env.AI.run(modelId, {
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: outCap,
+        temperature: 0.25,
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }, { rejectIfBusy: true });
+    } catch {
+      raw = null;
+    }
   }
 
   const usage = raw?.usage || {};

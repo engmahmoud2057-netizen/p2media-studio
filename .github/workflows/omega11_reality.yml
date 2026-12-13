@@ -30,7 +30,7 @@ jobs:
     env:
       ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
       ARENA_PINNED_WORKERS_AI_MODEL: '@cf/google/gemma-4-26b-a4b-it'
-      ARENA_COHORT_LABEL: gemma4-26b-controlled
+      ARENA_COHORT_LABEL: gemma4-26b-low-effort-v2
       ARENA_REQUIRE_COMPLETE: '1'
     steps:
       - uses: actions/checkout@v4
