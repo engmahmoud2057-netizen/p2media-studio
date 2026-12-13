@@ -392,7 +392,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
-    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId });
+    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
+      resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing' });
     if (!result?.ok) {
       const providerReason = result?.deepseek_failure?.error_code;
       if (['SANDBASE_COUNCIL_OUTPUT_TRUNCATED', 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
@@ -423,7 +424,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       source: { platform: 'youtube', fetched_on_cairo_date: cairo.date, ...source.counts },
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
-        routing: geminiPrimary ? 'GEMINI_PRIMARY'
+        ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
+        routing: result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
