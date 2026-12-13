@@ -64,7 +64,7 @@ import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
 import {
   ARENA_TOOL_CATALOG,
   getArenaAcceptanceStatus,
-  listArenaCycleState,
+  listArenaCycleState, diagnosticInputs,
   recordArenaAuditBundle,
   registerAndComposeArenaFractal,
   runArenaAutonomousAdaptation,
@@ -510,7 +510,7 @@ export async function onRequest({ request, env }) {
     const res = await evaluateAndTriggerEventDrivenProduction(env.DB, env, {
       channelId: String(body.channel_id || ''),
       initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-01'),
-      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
+      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : [],
       opportunityTitleAr: String(body.opportunity_title_ar || ''),
       opportunitySummaryAr: String(body.opportunity_summary_ar || ''),
       evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
@@ -530,6 +530,7 @@ export async function onRequest({ request, env }) {
       verifiedPerformanceSamples: Array.isArray(body.verified_performance_samples) ? body.verified_performance_samples : [],
       spareResourceBudgetUnits: Number(body.spare_resource_budget_units || 0),
       initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-03'),
+      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : [],
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
@@ -543,6 +544,7 @@ export async function onRequest({ request, env }) {
       justificationAr: String(body.justification_ar || ''),
       evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
       initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-13'),
+      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : [],
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
@@ -565,6 +567,7 @@ export async function onRequest({ request, env }) {
       idempotencyKey: String(body.idempotency_key || ''),
       evidenceIds: Array.isArray(body.evidence_ids) ? body.evidence_ids : [],
       initiatedByAgentId: String(body.initiated_by_agent_id || 'AGT-09'),
+      participatingAgents: Array.isArray(body.participating_agents) ? body.participating_agents : [],
       correlationId,
     });
     return jsonResponse(res.ok ? 200 : 403, res);
@@ -712,6 +715,10 @@ export async function onRequest({ request, env }) {
       correlationId: body.correlation_id,
       detail: body.detail || {},
     });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_diagnostic_inputs') {
+    const res = await diagnosticInputs(env);
     return jsonResponse(res.ok ? 200 : 409, res);
   }
   if (action === 'arena_cycle_list_state') {

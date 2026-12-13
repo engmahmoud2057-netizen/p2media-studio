@@ -354,8 +354,8 @@ test('OMEGA Phase 2 Gate #2: Meta-Controller selects minimum sufficient method (
 
   const chosen = [m1, m2, m3, m4, m5, m6, m7];
   assert.deepEqual(chosen.map((x) => x.method).sort(), [...META_CONTROLLER_METHODS].sort());
-  // Never invokes all 15 employees — max is strictly 3!
-  assert.ok(chosen.every((x) => x.participants.length >= 1 && x.participants.length <= MAX_COLLAB_PARTICIPANTS));
+  // Classification alone cannot assign anyone.
+  assert.ok(chosen.every((x) => x.participants.length === 0));
   assert.equal(m1.max_llm_calls, 0);
   assert.equal(m2.max_llm_calls, 0);
   assert.equal(m7.max_llm_calls, 0);
@@ -431,8 +431,8 @@ test('OMEGA Phase 2 Gate #3: End-to-End Execution (Independent Trigger -> Curios
     assert.notEqual(d.observation_ar, d.prediction_ar);
   }
 
-  // Step 2: Meta-Controller selects BOUNDED_COLLABORATION (3 specialists max, 2 rounds max)
-  const route = selectMinimumSufficientMethod({ taskType: 'strategic_discovery_collab', multiDomainConflict: true });
+  // Step 2: caller supplies participants independently of the method.
+  const route = selectMinimumSufficientMethod({ taskType: 'strategic_discovery_collab', multiDomainConflict: true, participantIds: ['AGT-03','AGT-04','AGT-15'] });
   assert.equal(route.method, 'BOUNDED_COLLABORATION');
   assert.equal(route.participants.length, 3);
 
@@ -510,12 +510,14 @@ test('OMEGA Phase 2 Gate #4: Disagreement -> NO_DECISION, Circular Delegation, S
   });
   assert.equal(loopRes.status, 'COLLAB_LOOP_ABORTED');
 
-  // 4) Participant cap (>3 participants) blocked
+  // 4) Four contributors can work in a single independent round.
   const capRes = await runBoundedCollaboration(db, {
     env: testEnv, channelScope: 'tamanina_space', senderAgentId: 'AGT-03', recipientAgentIds: ['AGT-04', 'AGT-05', 'AGT-15'],
-    evidenceIds: ['E1'], objectiveAr: 'تجاوز العدد',
+    evidenceIds: ['E1'], objectiveAr: 'تعاون بين أربعة موظفين', roundsRequested: 1,
+    independentProposerFn: async ({ agentId }) => ({ agent_id: agentId, stance: 'SUPPORT', proposal_ar: 'مقترح من بيانات الاختبار' }),
   });
-  assert.equal(capRes.status, 'PARTICIPANT_CAP_EXCEEDED');
+  assert.equal(MAX_COLLAB_PARTICIPANTS, 15);
+  assert.equal(capRes.participants.length, 4);
 
   // 5) Disagreement / Sharia blocking objection -> explicit NO_DECISION recorded in shadow mode!
   const dissentRes = await runBoundedCollaboration(db, {

@@ -238,6 +238,30 @@ def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> 
     }
 
 
+def measure_still_preview(path, frame):
+    """Decode the 2s still preview. Never certify motion, audio or publication."""
+    if not path or not Path(path).is_file():
+        return {"passed": False, "error": "MISSING_PREVIEW"}
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if not cap.isOpened() or abs(cap.get(cv2.CAP_PROP_FPS) - 30) > 0.1:
+            return {"passed": False, "error": "PREVIEW_FPS_OR_CODEC"}
+        reference = cv2.resize(frame, (270, 480), interpolation=cv2.INTER_AREA)
+        for _ in range(60):
+            ok, decoded = cap.read()
+            if not ok or decoded.shape != (1920, 1080, 3):
+                return {"passed": False, "error": "PREVIEW_DECODE_OR_DIMENSIONS"}
+            # Allow chroma subsampling and codec loss, reject unrelated frames.
+            small = cv2.resize(decoded, (270, 480), interpolation=cv2.INTER_AREA)
+            if cv2.absdiff(small, reference).mean() > 10:
+                return {"passed": False, "error": "PREVIEW_CONTENT_MISMATCH"}
+        if cap.read()[0]:
+            return {"passed": False, "error": "PREVIEW_DURATION"}
+        return {"passed": True, "decoded_frames": 60}
+    finally:
+        cap.release()
+
+
 def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path | None = None) -> dict[str, Any]:
     artifact_id = re.sub(r"[^A-Za-z0-9_-]", "", str(params.get("artifact_id") or ""))[:48]
     overlay_raw = str(params.get("overlay_png_path") or "").strip()
@@ -285,6 +309,11 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
             "composite_png_sha256": sha256_file(composite_path),
             "text_pixels": text_pixels,
             "wcag_contrast_ratio": 1.0,
+            "accent_wcag_contrast_ratio": 1.0,
+            "min_wcag_contrast_ratio": 1.0,
+            "religious_guard_passed": None,
+            "creative_gate_passed": None,
+            "technical_gate_passed": None,
             "safe_zone_intrusion_pct": 100.0,
             "safe_zone_compliance_pct": 0.0,
             "margin_clipping_pct": 100.0,
@@ -368,17 +397,14 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
         script_text_ar=f"{headline_ar}\n{subtext_ar}".strip(),
         channel_constitution={"music_allowed": False, "illustrations_allowed": False},
         has_quran_segment=bool(params.get("has_quran_segment", False)),
-        quran_reference=str(params.get("quran_reference") or ""),
+        quran_reference=str(params.get("quran_reference") or params.get("citation_ar") or ""),
         includes_music=bool(params.get("includes_music", False)),
         includes_creature_illustrations=creature_blocked or bool(params.get("includes_creature_illustrations", False)),
     )
 
-    # 6. Technical MP4 gate (when ffmpeg + mp4 available)
-    mp4_path_str = params.get("mp4_path")
-    tech_gate = {"passed": True, "skipped": True}
-    if mp4_path_str and Path(mp4_path_str).exists() and motion_board.resolve_ffmpeg_binary():
-        t_gate, _m_gate = quality_gates.evaluate_technical_and_motion_gates(Path(mp4_path_str), expected_vertical=True)
-        tech_gate = t_gate
+    # The renderer intentionally loops one frame. Production motion/audio
+    # gates remain mandatory on final episodes, never on a still preview.
+    tech_gate = measure_still_preview(params.get("mp4_path"), comp)
 
     failures = []
     if wcag_contrast < 4.5:
@@ -394,7 +420,7 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
     if not religious_audit.get("can_autonomous_publish", False):
         failures.append("RELIGIOUS_GUARD_BLOCKED")
     if not tech_gate.get("passed", True):
-        failures.append("TECHNICAL_MP4_GATE_FAILED")
+        failures.append(tech_gate["error"])
 
     return {
         "ok": True,
@@ -411,7 +437,8 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
         "margin_clipping_pct": margin_clip_pct,
         "creative_gate_passed": bool(creative_gate.get("passed", False)),
         "religious_guard_passed": bool(religious_audit.get("can_autonomous_publish", False)),
-        "technical_gate_passed": bool(tech_gate.get("passed", True)),
+        "technical_gate_passed": tech_gate["passed"],
+        "technical_scope": "STILL_PREVIEW_ONLY",
         "all_objective_gates_passed": len(failures) == 0,
         "failures": failures,
     }
@@ -474,6 +501,11 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
                 "overlay_png_path": rendered["overlay_png_path"],
                 "composite_png_path": rendered["composite_png_path"],
                 "mp4_path": rendered["mp4_path"],
+                "visual_prompt_en": render_spec.get("visual_prompt_en"),
+                "has_quran_segment": render_spec.get("has_quran_segment"),
+                "quran_reference": citation_ar,
+                "includes_music": render_spec.get("includes_music"),
+                "includes_creature_illustrations": render_spec.get("includes_creature_illustrations"),
                 "headline_ar": headline,
                 "body_ar": body_ar,
             })
@@ -528,6 +560,9 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
 
 
 def dispatch_tool(tool_name: str, params: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+    if tool_name == "experimental_wasm":
+        from arena_wasm import run_utility
+        return run_utility(params, out_dir)
     if tool_name == "quran_ayah_lookup":
         return tool_quran_ayah_lookup(params)
     if tool_name == "render_short_visual_artifact":

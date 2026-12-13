@@ -1083,5 +1083,5 @@ export async function retrieveRelevantSynapseExperiences(db, {
     };
   });
   scored.sort((a, b) => b.similarity_score - a.similarity_score || String(b.created_at).localeCompare(String(a.created_at)));
-  return scored.slice(0, Math.max(1, Math.min(8, Number(topK || 3))));
+  return scored.filter(unit => unit.similarity_score > 0).slice(0, Math.max(1, Math.min(8, Number(topK || 3))));
 }

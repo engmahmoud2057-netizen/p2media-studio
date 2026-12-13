@@ -14,7 +14,7 @@
  *    untrusted external data sanitization, strict Observation vs Prediction separation,
  *    and zero fabricated discoveries when no valuable signal exists.
  * 4) Bounded Collective Intelligence: structured employee-to-employee collaboration events,
- *    max 3 relevant participants, max 2 rounds, independent proposals before shared discussion,
+ *    canonical participants, max 2 rounds, independent proposals before shared discussion,
  *    explicit disagreement & NO_DECISION support, and circular/duplicate/stale/loop detection.
  * 5) Meta-Controller: selects the minimum sufficient method among 7 tiers (never invokes all 15 employees).
  */
@@ -35,7 +35,7 @@ import {
 } from './_omega-foundation.js';
 
 export const OMEGA_EMBEDDING_VERSION = 'char_ngram_v1';
-export const MAX_COLLAB_PARTICIPANTS = 3;
+export const MAX_COLLAB_PARTICIPANTS = CREATOR_AGENTS_10.length;
 export const MAX_COLLAB_ROUNDS = 2;
 
 export const KNOWLEDGE_SCOPES = Object.freeze(['EMPLOYEE', 'CHANNEL', 'COMPANY_WIDE']);
@@ -591,11 +591,11 @@ export async function reindexStaleEmbeddingVersions(db, { targetVersion = OMEGA_
 }
 
 // ---------------------------------------------------------------------------
-// 4. Meta-Controller (Minimum Sufficient Method Selection — Never All 15!)
+// 4. Meta-Controller (Method metadata, not an assignment or a provider reservation)
 // ---------------------------------------------------------------------------
 export function selectMinimumSufficientMethod({
   taskType = 'general',
-  userText = '',
+  participantIds = [],
   hasExistingVerifiedMemory = false,
   requiresNumericMathOnly = false,
   requiresRedTeamReview = false,
@@ -603,34 +603,18 @@ export function selectMinimumSufficientMethod({
   creativeIdeationNeeded = false,
   externalSignalScanNeeded = false,
 } = {}) {
-  const t = String(userText || '').toLowerCase();
-
-  // 1) Deterministic computation (0 LLM calls, 1 specialist)
-  if (requiresNumericMathOnly || /احسب|حساب|نسبة|ctr|كوتا|ميزانية|سقف|schedule|publishat/i.test(t) || taskType === 'math_check') {
-    return { method: 'DETERMINISTIC_COMPUTATION', participants: ['AGT-01'], max_rounds: 0, max_llm_calls: 0, rationale_ar: 'حساب حتمي مباشر بدون استدعاء LLM.' };
-  }
-  // 2) Memory retrieval (0 extra LLM calls, 1 specialist)
-  if (hasExistingVerifiedMemory && !multiDomainConflict && !creativeIdeationNeeded) {
-    return { method: 'MEMORY_RETRIEVAL', participants: ['AGT-03'], max_rounds: 0, max_llm_calls: 0, rationale_ar: 'الإجابة موجودة بالفعل في الذاكرة المؤسسية الموثّقة.' };
-  }
-  // 3) Adversarial criticism (2 specialists max)
-  if (requiresRedTeamReview || /شبهة|شرعي|رفض|مخالف|مراجعة جودة|ypp|حقوق/i.test(t) || taskType === 'adversarial_audit') {
-    return { method: 'ADVERSARIAL_CRITICISM', participants: ['AGT-07', 'AGT-11'], max_rounds: 1, max_llm_calls: 1, rationale_ar: 'فحص نقدي مضاد بواسطة هاجر وليلى فقط.' };
-  }
-  // 4) Bounded collaboration (max 3 specialists, max 2 rounds — ONLY for multi-domain strategic discoveries)
-  if (multiDomainConflict || taskType === 'strategic_discovery_collab') {
-    return { method: 'BOUNDED_COLLABORATION', participants: ['AGT-03', 'AGT-04', 'AGT-15'], max_rounds: MAX_COLLAB_ROUNDS, max_llm_calls: 3, rationale_ar: 'موضوع متعدد الأبعاد يتطلب تعاوناً محدوداً لـ 3 متخصصين بحد أقصى جولتين.' };
-  }
-  // 5) Creative exploration (2 specialists max)
-  if (creativeIdeationNeeded || /ابتكر|تصميم|غلاف|ثامبنيل|فكرة جديدة|هوك/i.test(t) || taskType === 'creative_exploration') {
-    return { method: 'CREATIVE_EXPLORATION', participants: ['AGT-04', 'AGT-05'], max_rounds: 1, max_llm_calls: 1, rationale_ar: 'استكشاف إبداعي مركز بين نور ويارا فقط.' };
-  }
-  // 6) Independent research (1 specialist)
-  if (externalSignalScanNeeded || taskType === 'curiosity_scan') {
-    return { method: 'INDEPENDENT_RESEARCH', participants: ['AGT-02'], max_rounds: 1, max_llm_calls: 1, rationale_ar: 'بحث مستقل لموظف واحد فقط قبل أي نقاش.' };
-  }
-  // 7) Direct response (minimum default — 1 specialist, 0 extra calls)
-  return { method: 'DIRECT_RESPONSE', participants: ['AGT-10'], max_rounds: 0, max_llm_calls: 0, rationale_ar: 'رد مباشر من المسؤول المختص بدون حرق كوتا إضافية.' };
+  const participants = [...new Set(participantIds)].filter(id => CANONICAL_AGENT_IDS.has(id));
+  // Classify explicit task properties only. An incidental word like CTR
+  // in a creative brief cannot establish that the task is arithmetic.
+  let method = 'DIRECT_RESPONSE';
+  if (requiresNumericMathOnly || taskType === 'math_check') method = 'DETERMINISTIC_COMPUTATION';
+  else if (requiresRedTeamReview || taskType === 'adversarial_audit') method = 'ADVERSARIAL_CRITICISM';
+  else if (multiDomainConflict || taskType === 'strategic_discovery_collab') method = 'BOUNDED_COLLABORATION';
+  else if (creativeIdeationNeeded || taskType === 'creative_exploration') method = 'CREATIVE_EXPLORATION';
+  else if (externalSignalScanNeeded || taskType === 'curiosity_scan') method = 'INDEPENDENT_RESEARCH';
+  else if (hasExistingVerifiedMemory) method = 'MEMORY_RETRIEVAL';
+  const local = ['DIRECT_RESPONSE', 'DETERMINISTIC_COMPUTATION', 'MEMORY_RETRIEVAL'].includes(method);
+  return { method, participants, max_rounds: local ? 0 : null, max_llm_calls: local ? 0 : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -906,7 +890,7 @@ export async function runBoundedCollaboration(db, {
     return { ok: false, status: 'COLLAB_LOOP_ABORTED', max_rounds: MAX_COLLAB_ROUNDS, shadow_mode: true };
   }
 
-  // 4) Strict participant cap (conservative max 3 relevant canonical employees — NEVER all 15!)
+  // 4) The roster defines valid identities. Actual calls require budget below.
   const participants = [...new Set([senderAgentId, ...recipientAgentIds].filter((id) => CANONICAL_AGENT_IDS.has(id)))];
   if (participants.length === 0 || participants.length > MAX_COLLAB_PARTICIPANTS) {
     return {

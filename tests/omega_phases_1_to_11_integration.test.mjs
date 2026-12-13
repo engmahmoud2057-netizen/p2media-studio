@@ -81,7 +81,7 @@ test('Council wires Meta-Controller, Creative Genome/Radar and Shadow Observer w
       chRow: { name: 'مساحة طمأنينة' },
     });
     assert.equal(pre.active, true);
-    assert.equal(pre.meta_method, 'BOUNDED_COLLABORATION');
+    assert.equal(pre.meta_method, null, 'preparation alone cannot establish employee strategy');
     assert.equal(pre.future_radar_signals_count, 0);
     assert.equal(pre.stagnation.decision,'NOT_EVALUATED');
     assert.doesNotMatch(pre.shadow_brief_ar,/خالد AGT-14|مضاد الجمود: سليم/);

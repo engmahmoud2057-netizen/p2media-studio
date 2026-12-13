@@ -36,7 +36,7 @@ import {
 
 export const OMEGA_PHASE6_CONSTANTS = Object.freeze({
   MAX_CONTEXT_CHARS: 2400,
-  MAX_COLLAB_PARTICIPANTS: 3,
+  MAX_COLLAB_PARTICIPANTS: CREATOR_AGENTS_10.length,
   MAX_COLLAB_ROUNDS: 2,
   MAX_PROACTIVE_PER_HOUR: 3,
   MAX_PROACTIVE_PER_DAY: 8,
@@ -99,25 +99,14 @@ function simpleHash(text) {
   return `h${(h >>> 0).toString(16)}`;
 }
 
-// Authorized executable tools per canonical employee (15 preserved employees AGT-01..AGT-15),
-// backed by real handlers in `_omega-executive-tools.js` (`EXECUTIVE_TOOL_REGISTRY`).
-export const EMPLOYEE_AUTHORIZED_TOOLS = Object.freeze({
-  'AGT-01': ['inspect_governance_budget_and_team', 'convene_executive_council', 'create_durable_executive_task', 'list_executive_tasks', 'sync_channel_analytics_live'],
-  'AGT-02': ['fetch_live_egypt_trends', 'scan_curiosity_and_future_radar', 'research_seo_tags', 'create_durable_executive_task'],
-  'AGT-03': ['sync_channel_analytics_live', 'inspect_channel_telemetry_and_freshness', 'run_audience_learning_analysis', 'inspect_experiments_and_evidence', 'preregister_scientific_experiment'],
-  'AGT-04': ['prepare_episode_draft', 'inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
-  'AGT-05': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task', 'record_founder_directive_memory'],
-  'AGT-06': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
-  'AGT-07': ['inspect_production_and_schedule', 'inspect_learning_synapse_fractal', 'record_founder_directive_memory', 'create_durable_executive_task'],
-  'AGT-08': ['research_seo_tags', 'sync_channel_analytics_live', 'inspect_experiments_and_evidence', 'preregister_scientific_experiment'],
-  'AGT-09': ['inspect_production_and_schedule', 'sync_channel_analytics_live', 'run_audience_learning_analysis', 'list_executive_tasks'],
-  'AGT-10': ['sync_channel_analytics_live', 'inspect_channel_telemetry_and_freshness', 'inspect_production_and_schedule', 'inspect_governance_budget_and_team', 'create_durable_executive_task', 'list_executive_tasks', 'record_founder_directive_memory'],
-  'AGT-11': ['inspect_production_and_schedule', 'inspect_experiments_and_evidence', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
-  'AGT-12': ['inspect_production_and_schedule', 'prepare_episode_draft', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
-  'AGT-13': ['sync_channel_analytics_live', 'run_audience_learning_analysis', 'fetch_live_egypt_trends', 'preregister_scientific_experiment'],
-  'AGT-14': ['inspect_experiments_and_evidence', 'inspect_governance_budget_and_team', 'inspect_learning_synapse_fractal', 'preregister_scientific_experiment'],
-  'AGT-15': ['inspect_production_and_schedule', 'prepare_episode_draft', 'inspect_learning_synapse_fractal', 'create_durable_executive_task'],
-});
+// Read lazily because the registry also imports the task handlers in this module.
+// Discovery is shared. Founder, paused-channel and kill-switch checks remain at invocation.
+import { EXECUTIVE_TOOL_NAMES, EXECUTIVE_TOOL_REGISTRY } from './_omega-executive-tools.js';
+export const EMPLOYEE_AUTHORIZED_TOOLS = Object.freeze(Object.defineProperties({},
+  Object.fromEntries(CREATOR_AGENTS_10.map(({ id }) => [id, {
+    enumerable: true, get: () => EXECUTIVE_TOOL_NAMES,
+  }]))
+));
 
 // Egyptian Arabic name / nickname aliases mapped to canonical AGT-01..AGT-15
 const EMPLOYEE_NAME_ALIASES = Object.freeze([
@@ -347,7 +336,8 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
     identity: { id: employee.id, name_ar: employee.name_ar, role_ar: employee.role_ar, role_en: employee.role_en },
     channel_id: channelId,
     channel_status: Number(chMeta?.auto_pilot_enabled ?? 1) === 0 ? 'PAUSED' : 'ACTIVE',
-    authorized_tools: EMPLOYEE_AUTHORIZED_TOOLS[employee.id] || [],
+    authorized_tools: EMPLOYEE_AUTHORIZED_TOOLS[employee.id].filter(name =>
+      Number(chMeta?.auto_pilot_enabled) === 1 || EXECUTIVE_TOOL_REGISTRY[name].allowed_on_paused),
     individual_memory: cleanPersonalMem,
     channel_knowledge: cleanKnowledge,
     approved_strategies: [], // Archived labels are not independent approval evidence.

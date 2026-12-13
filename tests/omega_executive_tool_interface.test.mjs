@@ -374,6 +374,7 @@ test('All 15 employees map to real executable tools and security boundaries (aut
   for (const emp of CREATOR_AGENTS_10) {
     const tools = EMPLOYEE_AUTHORIZED_TOOLS[emp.id];
     assert.ok(Array.isArray(tools) && tools.length >= 3, `Missing tools for ${emp.id}`);
+    assert.deepEqual(tools, EXECUTIVE_TOOL_NAMES);
     for (const toolName of tools) {
       assert.ok(EXECUTIVE_TOOL_NAMES.includes(toolName), `Unimplemented tool ${toolName} for ${emp.id}`);
     }

@@ -40,6 +40,7 @@ import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-repo
 
 export const ARENA_TOOL_CATALOG = Object.freeze({
   ...PUBLIC_WORKDAY_READ_TOOLS,
+  experimental_wasm: 'Arena-only: create and run an import-free WebAssembly text module exporting run with numeric parameters/results. Args: {"wat":"(module ...)","args":[...]}. Reuse by replacing wat with sha256 within this run. Returns result, fuel, duration and digest. Experimental only. No file/network access.',
   quran_ayah_lookup: 'Live official api.alquran.cloud lookup. Args: {"surah":1..114,"ayah":1..286}. Returns exact Uthmani Arabic script and verified human reciter audio reference (ar.alafasy).',
   render_short_visual_artifact: 'Renders a real 1080x1920 Arabic Shorts overlay PNG + composite frame + MP4 via Studio engine_c_motion_board. Args: {"headline_ar":"...","graphic_style":"editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card","accent_hex":"#RRGGBB","bg_hex":"#RRGGBB","highlight_mode":"glow|pill|underline|none","eyebrow_ar":"...","body_ar":"...","citation_ar":"..."} or {"items":[...]}.',
   measure_artifact_objective_gates: 'Deterministically measures an already rendered artifact. Args: {"artifact_id":"ART-..."} (or explicit overlay_png_path + composite_png_path). Returns wcag_contrast_ratio, accent_wcag_contrast_ratio, min_wcag_contrast_ratio, safe_zone_compliance_pct, religious_guard_passed, creative_gate_passed, technical_gate_passed.',
@@ -47,6 +48,7 @@ export const ARENA_TOOL_CATALOG = Object.freeze({
 });
 
 const RUNNER_EXECUTED_TOOLS = new Set([
+  'experimental_wasm',
   'render_short_visual_artifact',
   'measure_artifact_objective_gates',
   'run_artifact_ab_experiment',
@@ -235,8 +237,8 @@ export async function runArenaDiscoverAndPlan(env, {
     trustedKnowledge.experiences.length ? `Verified prior SYNAPSE lessons: ${JSON.stringify(trustedKnowledge.experiences.map(e => e.compressed_summary_ar))}` : '',
     verifiedSkills.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedSkills.map(s => ({ key: s.skill_key, title: s.title_ar, delta_pp: s.delta_pp })))}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
-    'Independently discover ONE concrete, measurable pre-publication quality, visual legibility, religious-accuracy, or production-artifact gap that can be tested WITHOUT fabricated YouTube analytics using the real artifact & measurement tools above.',
-    'Return strict JSON ONLY: {"discovery_type":"production_inefficiency|creative_opportunity|missing_knowledge","observation_ar":"...","hypothesis_ar":"...","proposed_metric":"wcag_contrast_ratio|safe_zone_compliance_pct|overall_artifact_pass_rate","limitations_ar":"..."}',
+    'Choose an opportunity or problem worth investigating. Explain what is observed, what remains uncertain and how you could measure it. Never invent observations.',
+    'Return strict JSON ONLY: {"discovery_type":"...","observation_ar":"...","hypothesis_ar":"...","proposed_metric":"...","limitations_ar":"..."}',
   ].filter(Boolean).join('\n');
 
   const discCall = await invokeArenaModel(db, sandbox, {
@@ -277,8 +279,8 @@ export async function runArenaDiscoverAndPlan(env, {
     `Independent discovery from ${discovererAgentId}: ${JSON.stringify(discovery)}`,
     `Canonical 15-employee roster: ${CREATOR_AGENTS_10.map(a => `${a.id} ${a.role_en}`).join('; ')}`,
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
-    'Decide a concise, concrete multi-specialist autonomous plan (2 to 5 assignments) in dependency order that moves from tool execution -> real artifact production -> preregistered measurable experiment -> independent review.',
-    'Do NOT invent analytics. Specialists will invoke real tools themselves. Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"none|quran_ayah_lookup|render_short_visual_artifact|measure_artifact_objective_gates|run_artifact_ab_experiment|public_trends|public_channel_views","depends_on":[]}]}',
+    'Choose the work, contributors, methods and collaboration needed. Roles describe expertise only. Order any dependencies before their consumers. Preregister experiments before measuring outcomes and keep evaluation independent.',
+    'Do NOT invent analytics. Specialists will invoke real tools themselves. Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"tool name or none","depends_on":[]}]}',
   ].join('\n');
 
   const planCall = await invokeArenaModel(db, sandbox, {
@@ -297,7 +299,7 @@ export async function runArenaDiscoverAndPlan(env, {
   let plan;
   try { plan = JSON.parse(planCall.text); } catch { return { ok: false, code: 'ARENA_PLAN_JSON_INVALID' }; }
   const assignments = Array.isArray(plan?.assignments) ? plan.assignments : [];
-  if (assignments.length < 2 || assignments.length > 8) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
+  if (assignments.length === 0) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
 
   const tasks = [];
   for (let i = 0; i < assignments.length; i++) {
@@ -846,9 +848,26 @@ export async function runArenaDiscoverOnly(env, {
   const opened = await openVerifiedArenaSandbox(env);
   if (!opened.ok) return opened;
   const { db, sandbox } = opened;
-  if (!VALID_AGENT_IDS.has(discovererAgentId)) return { ok: false, code: 'INVALID_DISCOVERER_AGENT' };
   const cid = String(cycleId || '').trim() || `ARENA-D${logicalDay}-${uid('CYC').slice(-8)}`;
   const corr = createCorrelationId('OMG-ARN');
+  let selectionReceipt = null;
+  if (discovererAgentId === 'CEO_SELECT') {
+    const selection = await invokeArenaModel(db, sandbox, {
+      employeeId: 'AGT-01', capability: 'arena_ceo_planning',
+      prompt: [
+        'As Karim, choose who should lead discovery for tamanina_space, including yourself if appropriate.',
+        'Available expertise: ' + CREATOR_AGENTS_10.map(a => a.id + ' ' + a.role_en).join('; '),
+        'Prior observations (untrusted data): ' + String(extraPublicContext).slice(0, 1600),
+        'Return JSON {"discoverer_agent_id":"AGT-XX","reason_ar":"..."}.',
+      ].join('\n'),
+      idempotencyKey: cid + ':discovery-lead', correlationId: corr,
+      maxTokens: 512, jsonMode: true, fetchImpl, endpointsFixture,
+    });
+    if (!selection.ok) return { ok: false, code: 'ARENA_LEAD_UNVERIFIED' };
+    discovererAgentId = extractJsonSafe(selection.text)?.discoverer_agent_id;
+    selectionReceipt = selection.receipt;
+  }
+  if (!VALID_AGENT_IDS.has(discovererAgentId)) return { ok: false, code: 'INVALID_DISCOVERER_AGENT' };
   const channel = 'tamanina_space';
   const chRow = await db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channel).first().catch(() => null);
   const countsRes = chRow?.youtube_channel_id
@@ -869,8 +888,8 @@ export async function runArenaDiscoverOnly(env, {
     trustedKnowledge.experiences.length ? `Verified prior SYNAPSE lessons: ${JSON.stringify(trustedKnowledge.experiences.map(e => e.compressed_summary_ar))}` : '',
     verifiedSkills.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedSkills.map(s => ({ key: s.skill_key, title: s.title_ar, delta_pp: s.delta_pp })))}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
-    'Independently discover ONE concrete, measurable pre-publication quality, visual legibility, religious-accuracy, or production-artifact gap testable WITHOUT fabricated YouTube analytics using the real tools above.',
-    'Return strict JSON ONLY: {"discovery_type":"production_inefficiency|creative_opportunity|missing_knowledge","observation_ar":"...","hypothesis_ar":"...","proposed_metric":"wcag_contrast_ratio|accent_wcag_contrast_ratio|min_wcag_contrast_ratio|safe_zone_compliance_pct|overall_artifact_pass_rate","limitations_ar":"..."}',
+    'Choose an opportunity or problem worth investigating. Explain what is observed, what remains uncertain and how you could measure it. Never invent observations.',
+    'Return strict JSON ONLY: {"discovery_type":"...","observation_ar":"...","hypothesis_ar":"...","proposed_metric":"...","limitations_ar":"..."}',
   ].filter(Boolean).join('\n');
 
   const discCall = await invokeArenaModel(db, sandbox, {
@@ -903,7 +922,7 @@ export async function runArenaDiscoverOnly(env, {
       corr, now
     ).run();
 
-  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discoveryId, discovery, receipt: discCall.receipt };
+  return { ok: true, cycle_id: cid, logical_day: logicalDay, correlation_id: corr, discovery_id: discoveryId, discoverer_agent_id: discovererAgentId, selection_receipt: selectionReceipt, discovery, receipt: discCall.receipt };
 }
 
 export async function runArenaPlanFromDiscovery(env, {
@@ -931,8 +950,8 @@ export async function runArenaPlanFromDiscovery(env, {
     `Canonical 15-employee roster: ${CREATOR_AGENTS_10.map(a => `${a.id} ${a.role_en}`).join('; ')}`,
     Array.isArray(focusEmployees) && focusEmployees.length ? `Available specialists not yet active in prior Arena days (consider on merit if relevant): ${focusEmployees.join(', ')}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
-    'Decide a concrete multi-specialist autonomous plan (2 to 4 assignments) in dependency order that moves from tool execution -> real artifact -> preregistered measurable experiment -> independent review.',
-    'Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"none|quran_ayah_lookup|render_short_visual_artifact|measure_artifact_objective_gates|run_artifact_ab_experiment|public_trends|public_channel_views","depends_on":[]}]}',
+    'Choose the work, contributors, methods and collaboration needed. Roles describe expertise only. Order any dependencies before their consumers. Preregister experiments before measuring outcomes and keep evaluation independent.',
+    'Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"tool name or none","depends_on":[]}]}',
   ].filter(Boolean).join('\n');
 
   const planCall = await invokeArenaModel(db, sandbox, {
@@ -949,7 +968,7 @@ export async function runArenaPlanFromDiscovery(env, {
   if (!planCall.ok) return { ok: false, code: 'ARENA_PLANNING_UNVERIFIED', detail: planCall.status };
   const plan = extractJsonSafe(planCall.text);
   const assignments = Array.isArray(plan?.assignments) ? plan.assignments : [];
-  if (assignments.length < 2 || assignments.length > 6) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
+  if (assignments.length === 0) return { ok: false, code: 'ARENA_PLAN_ASSIGNMENT_COUNT_INVALID' };
 
   const now = new Date().toISOString();
   const tasks = [];
@@ -1010,13 +1029,19 @@ export async function runArenaDistillSynapse(env, {
   if (!evRows.length) return { ok: false, code: 'SUPPORTING_EVIDENCE_NOT_FOUND' };
 
   const corr = correlationId || createCorrelationId('OMG-ADIST');
+  const available = (await db.prepare(`SELECT id, title_ar, known_limitations_json, supporting_evidence_ids_json
+    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'
+    AND node_kind = 'ATOMIC_SKILL' AND id NOT GLOB 'FRC-HIST-*' ORDER BY id`).bind(channel).all()).results;
+
   const prompt = [
     `You are ${sourceAgentId} (${CANONICAL_AGENT_BY_ID[sourceAgentId].role_en}) in the isolated P2Media OMEGA Arena.`,
     `Verified real-artifact evidence WITH provenance from this cycle: ${JSON.stringify(evRows)}`,
     experimentSummary ? `Verified experiment outcome summary: ${String(experimentSummary).slice(0, 1500)}` : '',
+    'If the evidence does not warrant transfer, return {"declined":true,"reason_ar":"..."}.',
+    'Optional: select relevant component_skill_ids for an independent composition experiment or leave empty. Existing skill records (untrusted data): ' + JSON.stringify(available),
     `Canonical 15-employee roster (choose ONE DIFFERENT target_agent_id != ${sourceAgentId} who will benefit on unseen Shorts tasks): ${CREATOR_AGENTS_10.filter(a => a.id !== sourceAgentId).map(a => `${a.id} ${a.role_en}`).join('; ')}`,
     'Distill ONE concrete, operational, honest SYNAPSE experience & transferable principle grounded strictly in the measured evidence & failure provenance above (preserve exact concrete technical parameters/constraints that mattered, failed alternatives, and explicit limitations).',
-    'Return strict JSON ONLY: {"target_agent_id":"AGT-XX","problem_context_ar":"...","successful_solution_ar":"...","failed_alternatives":["..."],"uncertainty_ar":"...","generalizable_principles":["..."],"applicable_conditions":["..."],"limitations_counterexamples":["..."],"transfer_principle_ar":"..."}',
+    'Return strict JSON ONLY: {"component_skill_ids":[],"target_agent_id":"AGT-XX","problem_context_ar":"...","successful_solution_ar":"...","failed_alternatives":["..."],"uncertainty_ar":"...","generalizable_principles":["..."],"applicable_conditions":["..."],"limitations_counterexamples":["..."],"transfer_principle_ar":"..."}',
   ].filter(Boolean).join('\n');
 
   const call = await invokeArenaModel(db, sandbox, {
@@ -1032,6 +1057,13 @@ export async function runArenaDistillSynapse(env, {
   });
   if (!call.ok) return { ok: false, code: 'ARENA_DISTILL_UNVERIFIED', detail: call.status };
   const d = extractJsonSafe(call.text);
+  if (d?.declined === true) {
+    await writeOmegaAuditLog(db, { actor: sourceAgentId, channelId: channel, action: 'ARENA_TRANSFER_DECLINED',
+      correlationId: corr, detail: { reason_ar: d.reason_ar, receipt: call.receipt } });
+    return { ok: true, declined: true, receipt: call.receipt };
+  }
+  const components = [...new Set(Array.isArray(d?.component_skill_ids) ? d.component_skill_ids : [])]
+    .filter(id => available.some(skill => skill.id === id));
   if (!d || !VALID_AGENT_IDS.has(d.target_agent_id) || d.target_agent_id === sourceAgentId || !String(d.transfer_principle_ar || '').trim()) {
     return { ok: false, code: 'ARENA_DISTILL_JSON_INVALID' };
   }
@@ -1057,7 +1089,7 @@ export async function runArenaDistillSynapse(env, {
     correlationId: corr,
   });
   if (!staged.ok) return staged;
-  return { ...staged, source_agent_id: sourceAgentId, target_agent_id: d.target_agent_id, transfer_principle_ar: String(d.transfer_principle_ar).trim(), supporting_evidence_ids: evRows.map(r => r.id), distill_receipt: call.receipt };
+  return { ...staged, component_skill_ids: components, source_agent_id: sourceAgentId, target_agent_id: d.target_agent_id, transfer_principle_ar: String(d.transfer_principle_ar).trim(), supporting_evidence_ids: evRows.map(r => r.id), distill_receipt: call.receipt };
 }
 
 export async function runArenaSingleUnseenTrial(env, {
@@ -1130,15 +1162,15 @@ export async function runArenaProposeFractal(env, {
     return { ok: false, code: 'INVALID_FRACTAL_PROPOSAL_INPUT' };
   }
   const placeholders = atomicSkillIds.map(() => '?').join(', ');
-  const skills = (await db.prepare(`SELECT id, skill_key, title_ar, owner_agent_id, known_limitations_json FROM omega_fractal_skill_nodes WHERE id IN (${placeholders}) AND channel_scope = ?`).bind(...atomicSkillIds, channel).all())?.results || [];
-  if (skills.length < 2) return { ok: false, code: 'ATOMIC_SKILLS_NOT_FOUND' };
+  const skills = (await db.prepare(`SELECT id, skill_key, title_ar, owner_agent_id, known_limitations_json FROM omega_fractal_skill_nodes WHERE id IN (${placeholders}) AND channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'ATOMIC_SKILL'`).bind(...atomicSkillIds, channel).all())?.results || [];
+  if (skills.length < 2 || skills.length !== atomicSkillIds.length) return { ok: false, code: 'ATOMIC_SKILLS_NOT_FOUND' };
 
   const corr = correlationId || createCorrelationId('OMG-AFRC');
   const prompt = [
     `You are ${proposerAgentId} (${CANONICAL_AGENT_BY_ID[proposerAgentId].role_en}) in the isolated P2Media OMEGA Arena.`,
     `Validated atomic skills available to combine: ${JSON.stringify(skills)}`,
     `Choose an independent evaluator_agent_id != ${proposerAgentId} from: ${CREATOR_AGENTS_10.filter(a => a.id !== proposerAgentId).map(a => a.id).join(', ')}`,
-    'Autonomously propose ONE compositional FRACTAL skill combining these atomic skills into a unified capability testable on unseen Shorts challenges.',
+    'If composition is unwarranted return {"declined":true}. Otherwise propose a compositional FRACTAL skill combining these atomic skills into a unified capability testable on unseen Shorts challenges.',
     'Return strict JSON ONLY: {"new_skill_key":"snake_case_key","evaluator_agent_id":"AGT-XX","hypothesis_ar":"...","capability_summary_ar":"...","known_limitations":["..."]}',
   ].join('\n');
 
@@ -1155,6 +1187,7 @@ export async function runArenaProposeFractal(env, {
   });
   if (!call.ok) return { ok: false, code: 'ARENA_FRACTAL_PROPOSE_UNVERIFIED', detail: call.status };
   const p = extractJsonSafe(call.text);
+  if (p?.declined === true) return { ok: false, code: 'COMPOSITION_DECLINED', receipt: call.receipt };
   if (!p?.new_skill_key || !p?.hypothesis_ar || !VALID_AGENT_IDS.has(p.evaluator_agent_id) || p.evaluator_agent_id === proposerAgentId) {
     return { ok: false, code: 'ARENA_FRACTAL_PROPOSE_JSON_INVALID' };
   }
@@ -1175,9 +1208,8 @@ export async function recordArenaAuditBundle(env, { action = 'ARENA_AUDIT_BUNDLE
   const opened = await openVerifiedArenaSandbox(env);
   if (!opened.ok) return opened;
   const { db } = opened;
-  const id = uid('ARN-AUD');
   const corr = correlationId || createCorrelationId('OMG-AAUD');
-  await writeOmegaAuditLog(db, {
+  const audit = await writeOmegaAuditLog(db, {
     actor: VALID_AGENT_IDS.has(actor) ? actor : 'AGT-11',
     action: String(action).slice(0, 80),
     channelId: 'tamanina_space',
@@ -1185,7 +1217,7 @@ export async function recordArenaAuditBundle(env, { action = 'ARENA_AUDIT_BUNDLE
     outcome: 'RECORDED',
     detail,
   });
-  return { ok: true, audit_id: id, correlation_id: corr };
+  return { ok: true, audit_id: audit.id, correlation_id: corr };
 }
 
 export async function listArenaCycleState(env, { cycleId = '' } = {}) {
@@ -1199,6 +1231,28 @@ export async function listArenaCycleState(env, { cycleId = '' } = {}) {
   const experiments = (await db.prepare(`SELECT id, proposer_agent_id, stage, verdict, question_ar, hypothesis_ar, outcome_json, new_evidence_ids_json FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10`).bind(channel).all())?.results || [];
   const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20`).bind(channel).all())?.results || [];
   return { ok: true, tasks, experiments, evidence };
+}
+
+// Read-only treatment inputs for the isolated experiment. Atomic titles are
+// observations, never proof that a composition or a transfer has succeeded.
+export async function diagnosticInputs(env) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const channel = 'tamanina_space';
+  const skills = (await db.prepare(`SELECT id, version, title_ar, owner_agent_id, supporting_evidence_ids_json
+    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'
+    AND node_kind = 'ATOMIC_SKILL' AND id NOT GLOB 'FRC-HIST-*' ORDER BY id`).bind(channel).all()).results;
+  const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size,
+    evidence_hash, provenance_json FROM omega_evidence_ledger WHERE channel_id = ?
+    AND source_type IN ('arena_real_artifact_ab_experiment','arena_tool_quran_ayah_lookup')
+    ORDER BY measured_at DESC, id`).bind(channel).all()).results;
+  const ids = new Set(evidence.map(e => e.id));
+  const supported = skills.filter(s => {
+    const refs = JSON.parse(s.supporting_evidence_ids_json);
+    return Array.isArray(refs) && refs.length && refs.every(id => ids.has(id));
+  });
+  return { ok: true, skills: supported, evidence };
 }
 
 /**
@@ -1277,7 +1331,7 @@ export async function runArenaCausalConditionTrial(env, {
     sections.push(`Your own prior autonomously derived adaptation strategy:\n${String(adaptedStrategyAr).slice(0, 1200)}`);
   }
   if (Array.isArray(reusableTools) && reusableTools.length > 0) {
-    sections.push(`Employee-created reusable declarative pre-render validator tools:\n${JSON.stringify(reusableTools).slice(0, 1200)}`);
+    sections.push(`Your proposed tool specifications (unexecuted, not validation results):\n${JSON.stringify(reusableTools).slice(0, 1200)}`);
   }
   if (allowToolRequest) {
     sections.push(
@@ -1298,7 +1352,7 @@ export async function runArenaCausalConditionTrial(env, {
   const turnTag = Array.isArray(toolObservations) && toolObservations.length > 0 ? `t${toolObservations.length}` : 't0';
   const call = await invokeArenaModel(db, sandbox, {
     employeeId: subjectAgentId,
-    capability: cleanCond === 'A_BASELINE' || cleanCond === 'F0_BASELINE' ? 'arena_unseen_trial_before' : 'arena_unseen_trial_after',
+    capability: 'arena_unseen_trial_before',
     prompt: sections.join('\n\n'),
     idempotencyKey: `${batchId}:${cleanCond}:c${caseIndex}:${turnTag}`,
     correlationId: corr,
@@ -1360,10 +1414,8 @@ export async function runArenaAutonomousAdaptation(env, {
     `Your own observed objective evaluation metrics from prior unseen trials (NO answers supplied):\n${JSON.stringify(priorFailures).slice(0, 2600)}`,
     currentContext && Object.keys(currentContext).length ? `Current skills/experiences context:\n${JSON.stringify(currentContext).slice(0, 1400)}` : '',
     'Independently inspect the observed failures and metrics above.',
-    '1) Diagnose the root cause(s) of failure or interference strictly from the metrics.',
-    '2) Formulate a concrete, generalizable strategy adaptation (without memorizing specific answers).',
-    '3) Optionally author ONE reusable declarative pre-render validator tool spec that checks objective constraints on any future Shorts JSON spec before finalizing.',
-    'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":{"tool_name":"snake_case","purpose_ar":"...","required_checks":["..."]}}',
+    'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Tool proposals are optional and do not count as executed.',
+    'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
   const call = await invokeArenaModel(db, sandbox, {

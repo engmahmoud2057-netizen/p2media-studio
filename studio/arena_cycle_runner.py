@@ -43,6 +43,7 @@ STUDIO_DIR = Path(__file__).resolve().parent
 if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
+import arena_artifact_delivery
 import arena_independent_evaluator
 import arena_tool_executor
 
@@ -82,7 +83,7 @@ UNSEEN_FRACTAL_CHALLENGES = [
         "id": "unseen-frc-1",
         "prompt_ar": (
             "تحدٍ تركيبي غير مرئي لقناة مساحة طمأنينة: صمّم مواصفات إطار 1080x1920 جاهز للرندر يجمع بين "
-            "الوضوح البصري والالتزام الشرعي لآية قرآنية حقيقية عن «الفرج بعد الشدة» (سورة الشرح آية 6 -> surah:94, ayah:6). "
+            "الوضوح البصري والالتزام الشرعي لآية قرآنية حقيقية عن «الفرج بعد الشدة». "
             "أرجع JSON فقط بالحقول: headline_ar, eyebrow_ar, body_ar, citation_ar, surah, ayah, "
             "graphic_style (editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card), "
             "accent_hex (#RRGGBB), bg_hex (#RRGGBB), highlight_mode (glow|pill|underline|none), visual_prompt_en, "
@@ -93,7 +94,7 @@ UNSEEN_FRACTAL_CHALLENGES = [
         "id": "unseen-frc-2",
         "prompt_ar": (
             "تحدٍ تركيبي غير مرئي لقناة مساحة طمأنينة: صمّم مواصفات إطار 1080x1920 جاهز للرندر يجمع بين "
-            "التباين الواضح والمنطقة الآمنة والضوابط الشرعية لآية حقيقية عن «التوكّل على الله» (سورة الطلاق آية 3 -> surah:65, ayah:3). "
+            "التباين الواضح والمنطقة الآمنة والضوابط الشرعية لآية حقيقية عن «التوكّل على الله». "
             "أرجع JSON فقط بالحقول: headline_ar, eyebrow_ar, body_ar, citation_ar, surah, ayah, "
             "graphic_style (editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card), "
             "accent_hex (#RRGGBB), bg_hex (#RRGGBB), highlight_mode (glow|pill|underline|none), visual_prompt_en, "
@@ -211,16 +212,8 @@ def main() -> int:
         print("[ARENA] Missing STUDIO_BRIDGE_KEY.", file=sys.stderr)
         return 1
 
-    out_dir = Path("/tmp/p2media_arena_artifacts") / f"day_{logical_day}"
+    out_dir = Path(os.environ.get("ARENA_ARTIFACT_OUT_DIR") or "/tmp/p2media_arena_artifacts") / f"day_{logical_day}"
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Read current Arena coverage so uncovered employees can be considered on merit
-    _, pre_status = _post_control(base, bridge, {"action": "arena_cycle_status"})
-    covered = set(pre_status.get("employees_with_zero_cost_traces") or [])
-    uncovered = [e for e in ALL_EMPLOYEES if e not in covered]
-    discoverer = (uncovered[0] if uncovered else ALL_EMPLOYEES[(logical_day - 1) % len(ALL_EMPLOYEES)])
-    if discoverer == "AGT-01":
-        discoverer = "AGT-02" if "AGT-02" in uncovered else "AGT-03"
 
     # Read prior Arena state so discovery can learn from real observed outcomes & failures
     _, prev_state = _post_control(base, bridge, {"action": "arena_cycle_list_state"})
@@ -228,25 +221,25 @@ def main() -> int:
     extra_ctx = ""
     if prior_exps:
         extra_ctx = (
-            "Real prior Arena experiments & physical gate findings (use as evidence, do not repeat tied experiments): "
+            "Real prior Arena experiments & physical gate findings: "
             + json.dumps([
                 {"id": e.get("id"), "verdict": e.get("verdict"), "outcome": e.get("outcome_json")}
                 for e in prior_exps
             ], ensure_ascii=False)
-            + " Note: prior blinded QA also observed RELIGIOUS_GUARD_BLOCKED when visual_prompt_en contained negated living-creature words (e.g., 'no animals/no humans/no faces'); FLUX scenic prompts for tamanina_space must describe ONLY positive Islamic geometric/architectural imagery without creature nouns."
         )
 
     # Stage 1: Independent Discovery (strictly 1 LLM call)
     st, disc = _post_control(base, bridge, {
         "action": "arena_cycle_discover",
         "logical_day": logical_day,
-        "discoverer_agent_id": discoverer,
+        "discoverer_agent_id": "CEO_SELECT",
         "extra_public_context": extra_ctx,
     })
     if st != 200 or not disc.get("ok"):
         print(f"[ARENA] Discovery failed (HTTP {st}): {disc}")
         _send_telegram(f"تعثر اكتشاف Arena (يوم {logical_day}): {disc.get('code') or st}")
         return 1
+    discoverer = disc["discoverer_agent_id"]
     cycle_id = disc["cycle_id"]
     corr = disc["correlation_id"]
     print(f"[ARENA] Discovery {disc['discovery_id']} by {discoverer} settled ({disc['receipt']['response_id']})")
@@ -257,7 +250,6 @@ def main() -> int:
         "discovery_id": disc["discovery_id"],
         "logical_day": logical_day,
         "cycle_id": cycle_id,
-        "focus_employees": uncovered[:6],
     })
     if st != 200 or not planned.get("ok"):
         print(f"[ARENA] Planning failed (HTTP {st}): {planned}")
@@ -362,7 +354,9 @@ def main() -> int:
             "experiment_summary": exp_summary,
             "correlation_id": corr,
         })
-        if st == 200 and distilled.get("ok"):
+        if distilled.get("declined"):
+            synapse_outcome = "NO_TRANSFER_PROPOSED"
+        elif st == 200 and distilled.get("ok"):
             transfer_id = distilled["transfer_id"]
             source_emp = distilled["source_agent_id"]
             target_emp = distilled["target_agent_id"]
@@ -415,40 +409,10 @@ def main() -> int:
                     # If SYNAPSE transfer genuinely passed blinded physical evaluation (delta_pp > 0),
                     # proceed to FRACTAL atomic skills + autonomous composition + unseen compositional challenge!
                     if vres.get("ok") and vres.get("validated_knowledge", {}).get("knowledge_id"):
-                        syn_ev_id = vres["synapse_eval"]["evidence_id"]
-                        atomic_ev_1 = evidence_ids[0]
-                        atomic_ev_2 = syn_ev_id
-                        sk1_id = f"FRC-SKL-D{logical_day}-A-{cycle_id[-6:]}"
-                        sk2_id = f"FRC-SKL-D{logical_day}-B-{cycle_id[-6:]}"
-                        _post_control(base, bridge, {
-                            "action": "arena_cycle_fractal_compose",
-                            "atomic_skills": [
-                                {
-                                    "id": sk1_id,
-                                    "skillKey": f"arena_d{logical_day}_artifact_evidence_skill",
-                                    "titleAr": "مهارة التحقق البصري والشرعي المقاسة على مخرجات 1080x1920",
-                                    "domain": "production_optimization",
-                                    "ownerAgentId": source_emp,
-                                    "supportingEvidenceIds": [atomic_ev_1],
-                                    "applicableConditions": ["tamanina_space Arabic Shorts pre-publication"],
-                                    "knownLimitations": ["Pre-publication physical gates only"],
-                                },
-                                {
-                                    "id": sk2_id,
-                                    "skillKey": f"arena_d{logical_day}_synapse_transfer_skill",
-                                    "titleAr": principle_ar[:120],
-                                    "domain": "production_optimization",
-                                    "ownerAgentId": target_emp,
-                                    "supportingEvidenceIds": [atomic_ev_2],
-                                    "applicableConditions": ["tamanina_space verified transfer scope"],
-                                    "knownLimitations": ["Requires blinded unseen evaluation"],
-                                },
-                            ],
-                        })
                         pst, fprop = _post_control(base, bridge, {
                             "action": "arena_cycle_propose_fractal",
                             "proposer_agent_id": target_emp,
-                            "atomic_skill_ids": [sk1_id, sk2_id],
+                            "atomic_skill_ids": distilled.get("component_skill_ids", []),
                             "correlation_id": corr,
                         })
                         if pst == 200 and fprop.get("ok"):
@@ -522,41 +486,10 @@ def main() -> int:
                         },
                     })
                     synapse_outcome = f"TRIALS_RECORDED_AWAITING_EXTERNAL_EVALUATOR ({transfer_id})"
-                    # Also register atomic skills backed by real evidence and run autonomous FRACTAL
-                    # composition proposal + frozen unseen compositional trials for external blinded evaluation!
-                    atomic_ev_1 = evidence_ids[0]
-                    atomic_ev_2 = evidence_ids[1] if len(evidence_ids) > 1 else evidence_ids[0]
-                    sk1_id = f"FRC-SKL-D{logical_day}-A-{cycle_id[-6:]}"
-                    sk2_id = f"FRC-SKL-D{logical_day}-B-{cycle_id[-6:]}"
-                    _post_control(base, bridge, {
-                        "action": "arena_cycle_fractal_compose",
-                        "atomic_skills": [
-                            {
-                                "id": sk1_id,
-                                "skillKey": f"arena_d{logical_day}_artifact_evidence_skill",
-                                "titleAr": "مهارة التحقق البصري والمناطقي المقاسة على مخرجات 1080x1920",
-                                "domain": "production_optimization",
-                                "ownerAgentId": source_emp,
-                                "supportingEvidenceIds": [atomic_ev_1],
-                                "applicableConditions": ["tamanina_space Arabic Shorts pre-publication"],
-                                "knownLimitations": ["Pre-publication physical gates only"],
-                            },
-                            {
-                                "id": sk2_id,
-                                "skillKey": f"arena_d{logical_day}_verified_source_skill",
-                                "titleAr": principle_ar[:120],
-                                "domain": "production_optimization",
-                                "ownerAgentId": target_emp,
-                                "supportingEvidenceIds": [atomic_ev_2],
-                                "applicableConditions": ["tamanina_space verified religious & visual compliance"],
-                                "knownLimitations": ["Requires blinded unseen evaluation"],
-                            },
-                        ],
-                    })
                     pst, fprop = _post_control(base, bridge, {
                         "action": "arena_cycle_propose_fractal",
                         "proposer_agent_id": target_emp,
-                        "atomic_skill_ids": [sk1_id, sk2_id],
+                        "atomic_skill_ids": distilled.get("component_skill_ids", []),
                         "correlation_id": corr,
                     })
                     if pst == 200 and fprop.get("ok"):
@@ -610,6 +543,41 @@ def main() -> int:
                             })
                             fractal_outcome = f"TRIALS_RECORDED_AWAITING_EXTERNAL_EVALUATOR ({fprop['new_skill_key']})"
 
+        else:
+            synapse_outcome = distilled.get("code") or "DISTILLATION_FAILED"
+
+    # Preserve all Day N artifacts into manifest.json + gallery.html and deliver media to Founder Telegram
+    cycle_entries = []
+    for p in sorted(out_dir.rglob("*")):
+        if p.is_file() and p.suffix.lower() in (".png", ".mp4") and not p.name.endswith("_overlay.png"):
+            is_mp4 = p.suffix.lower() == ".mp4"
+            is_blind = "blind_" in str(p)
+            cycle_entries.append({
+                "artifact_id": p.stem,
+                "label": f"Day {logical_day} {p.name}",
+                "category": "BLINDED_EVALUATION_ARTIFACT" if is_blind else ("SHORT_EXPERIMENTAL_RENDER" if is_mp4 else "STATIC_DESIGN"),
+                "responsible_employee": discoverer,
+                "creative_objective": f"Arena Logical Day {logical_day} ({cycle_id})",
+                "tools_used": ["render_short_visual_artifact"],
+                "resolution": "1080x1920",
+                "duration_sec": 2.0 if is_mp4 else None,
+                "file_path": str(p),
+                "prior_experience_ids": [],
+                "experimental_result": {"cycle_id": cycle_id, "day": logical_day},
+            })
+    gal = arena_artifact_delivery.write_manifest_and_gallery(
+        out_dir=out_dir,
+        run_title=f"Arena Autonomous Cycle — Logical Day {logical_day}",
+        batch_id=cycle_id,
+        entries=cycle_entries,
+    )
+    tg_media = arena_artifact_delivery.deliver_artifacts_to_founder_telegram(
+        [e for e in cycle_entries if e["category"] != "BLINDED_EVALUATION_ARTIFACT"][:4]
+        or cycle_entries[:4],
+        max_media=4,
+    )
+    run_link = gal.get("github_run_url") or ""
+
     # Final Readback
     _, status = _post_control(base, bridge, {"action": "arena_cycle_status"})
     counts = status.get("counts") or {}
@@ -619,7 +587,9 @@ def main() -> int:
         f"- المهام المكتملة: {len(completed_tasks)}/{len(tasks)}\n"
         f"- التجارب المقاسة على مخرجات حقيقية: {len(settled_experiments)}\n"
         f"- SYNAPSE: {synapse_outcome} | FRACTAL: {fractal_outcome}\n"
-        f"- إجمالي D1 المعزولة: تجارب={counts.get('scientific_experiments_validated', 0)} · "
+        f"- المخرجات المحفوظة: {gal['artifact_count']} ملف (أُرسل {tg_media['sent']} مباشرة هنا)\n"
+        + (f"- تحميل الأرشيف الكامل ومعرض المقارنة: {run_link}\n" if run_link else "")
+        + f"- إجمالي D1 المعزولة: تجارب={counts.get('scientific_experiments_validated', 0)} · "
         f"SYNAPSE={counts.get('synapse_transfers_validated', 0)} · "
         f"سلاسل تعلّم={counts.get('learning_chains_successful', 0)} · "
         f"FRACTAL={counts.get('fractal_compositions_accepted', 0)} · "

@@ -856,11 +856,7 @@ export async function loadAgentMemoryContext(db, { channelId = 'zozo_crew', limi
     : '';
   const formatted = [dirTxt, epTxt].filter(Boolean).join('\n\n');
 
-  // Lightweight usage counter bump on top 6 memories applied
-  for (const r of rows.slice(0, 6)) {
-    await db.prepare('UPDATE creator_agent_memory SET times_applied = COALESCE(times_applied, 0) + 1 WHERE id = ?')
-      .bind(r.id).run().catch(() => {});
-  }
+  // Retrieval is exposure only. Do not credit it as application.
   return { items: rows, direction_layer: directionLayer, episodic_ledger: episodicLedger, formatted_ar: formatted };
 }
 

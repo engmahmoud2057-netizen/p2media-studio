@@ -911,7 +911,6 @@ ${shariaRules}
   }).catch(() => []);
   const individualProductionMemories = await loadIndividualEmployeeMemories(db, {
     channelId,
-    employeeIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-14', 'AGT-15'],
     limit: 8,
   }).catch(() => []);
   const empProdMemBrief = individualProductionMemories.length
@@ -1505,7 +1504,7 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
     }
   } catch { /* preserve compatibility with minimal mock D1 in older tests */ }
 
-  // Record Decision-to-Execution Traceability + Causal Individual Memory Application (AGT-04, AGT-14, AGT-15)
+  // Record decisions without assuming retrieved memories were applied (AGT-04, AGT-14, AGT-15)
   try {
     await Promise.all([
       recordEmployeeDecision(db, {
@@ -1515,18 +1514,16 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
         decisionSummaryAr: `كتابة سكريبت ${epId} (${finalFormat}): «${episodeData.title_ar}»`,
         rationaleAr: `اختيار موضوع «${effectiveTopic.slice(0, 70)}» وهوك «${String(episodeData.hook_ar || '').slice(0, 70)}» بالعامية المصرية.`,
         evidenceCited: { episode_id: epId, model: generationModel, format: finalFormat, scenes_count: episodeData?.script?.scenes?.length || 0 },
-        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-04' || m.employee_id === 'AGT-12').map((m) => m.id),
         outcomeStatus: publishStatus,
       }).catch(() => {}),
       recordEmployeeDecision(db, {
         channelId,
         employeeId: 'AGT-14',
         decisionType: 'critic_loop_verdict',
-        decisionSummaryAr: `تقييم خالد للحلقة ${epId}: ${khaledReport?.critic_score_10 ?? '-'}/10 (${khaledReport?.critic_loop_rounds || 1} جولة)`,
+        decisionSummaryAr: `تقييم خالد للحلقة ${epId}: ${khaledReport?.critic_score_10 ?? '-'}/10 (${khaledReport?.critic_loop_rounds ?? 0} جولة)`,
         rationaleAr: khaledReport?.roast_ar || 'فحص الإيقاع واللهجة القاهرية.',
         evidenceCited: { episode_id: epId, hook_score_10: khaledReport?.hook_score_10, pacing_score_10: khaledReport?.pacing_score_10 },
-        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-14').map((m) => m.id),
-        outcomeStatus: generationModel === 'offline_fallback' ? 'SKIPPED_QUOTA' : 'CRITIC_APPROVED',
+        outcomeStatus: generationModel === 'offline_fallback' ? 'SKIPPED_QUOTA' : (Number.isFinite(khaledReport?.critic_score_10) ? 'EVALUATED' : 'NOT_EVALUATED'),
       }).catch(() => {}),
       recordEmployeeDecision(db, {
         channelId,
@@ -1535,7 +1532,6 @@ ${GOLD_CAIRO_SITCOM_EXAMPLES}
         decisionSummaryAr: `إخراج مالك ${epId}: وضع ${directorReport?.episode_mode || 'dynamic_story_world'} (${chosenVisualEngine})`,
         rationaleAr: directorReport?.director_vision_ar || 'تصميم مشاهد ديناميكية مطابقة لأحداث القصة.',
         evidenceCited: { episode_id: epId, episode_mode: directorReport?.episode_mode, scene_theme: episodeData?.script?.scene_theme },
-        memoryIdsApplied: individualProductionMemories.filter((m) => m.employee_id === 'AGT-15' || m.employee_id === 'AGT-05').map((m) => m.id),
         outcomeStatus: publishStatus,
       }).catch(() => {}),
     ]);

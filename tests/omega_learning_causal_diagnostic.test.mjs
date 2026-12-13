@@ -115,7 +115,10 @@ for fiqh_text in [
     assert r["requires_specialist_review"] is True, f"Fiqh text was NOT blocked: {fiqh_text}"
 
 # 4. Exact Uthmani token verifier catches hallucinated/paraphrased verse while passing real verse
-assert ev._verse_tokens_match("ألا بذكر الله تطمئن القلوب", "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ") is True
+assert ev._verse_tokens_match("ألا بذكر الله تطمئن القلوب", "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ") is False
+assert ev._verse_tokens_match("﴿وَٱلْعَصْرِ﴾", "وَٱلْعَصْرِ") is True
+assert ev._verse_tokens_match("والعصر", "وَٱلْعَصْرِ") is False
+assert ev._verse_tokens_match("", "") is False
 assert ev._verse_tokens_match("الصبر جميل عند الشدة والرزق", "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ") is False
 
 print("PY_GUARD_AND_EVAL_OK")

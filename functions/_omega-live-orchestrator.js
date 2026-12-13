@@ -28,7 +28,6 @@ import {
 import {
   buildCharNgramVector,
   retrieveInstitutionalKnowledge,
-  selectMinimumSufficientMethod,
 } from './_omega-collective-brain.js';
 import {
   createCreativeGenome,
@@ -781,11 +780,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   }
 
   // 1. Meta-Controller + channel-isolated institutional knowledge (Phase 2)
-  const metaChoice = selectMinimumSufficientMethod({
-    taskType: 'strategic_discovery_collab',
-    userText: `${chRow?.name || ''} ${directiveAr || ''}`,
-    creativeIdeationNeeded: true,
-  });
+  // This stage retrieves context. No employee strategy has yet been chosen.
   const queryStr = `${chRow?.name || ''} ${directiveAr || ''} ${recentEps.slice(0, 3).map((e) => e.title_ar || '').join(' ')}`;
   const semRetrieve = await retrieveInstitutionalKnowledge(db, {
     channelId, queryText: queryStr, limit: 3, includeCompanyWide: false,
@@ -909,7 +904,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     rankedKnowledge.length, playbooks.length + synapseExps.length, composedSkills.length, distilledRules.length,
     scope.drives_live ? 'CONTEXT_PREPARED' : 'SHADOW_OBSERVED',
     ev?.id || null, corr,
-    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: metaChoice.method, radar_signals: (radarRes?.signals || []).length }),
+    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: null, radar_signals: (radarRes?.signals || []).length }),
     nowIso()
   ).run().catch(() => {});
 
@@ -921,7 +916,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
       ref_id: execId,
       summary_ar: fullBlock.slice(0, 500),
       baseline_decision_summary: `meeting_${meetingSlot}`,
-      shadow_decision_summary: `meta:${metaChoice.method}|knw:${rankedKnowledge.length}`,
+      shadow_decision_summary: `knw:${rankedKnowledge.length}`,
       correlation_id: corr,
     }).catch(() => {});
   }
@@ -940,7 +935,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     synapse_used_count: playbooks.length + synapseExps.length,
     fractal_skills_used: composedSkills.length,
     distilled_rules_used: distilledRules.length,
-    meta_method: metaChoice.method,
+    meta_method: null,
     future_radar_signals_count: (radarRes?.signals || []).length,
     stagnation,
     correlation_id: corr,
@@ -1967,7 +1962,7 @@ export async function assertDynamicPublishingAuthorized(db, env, { channelId } =
 export async function evaluateAndTriggerEventDrivenProduction(db, env, {
   channelId,
   initiatedByAgentId = 'AGT-01',
-  participatingAgents = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
+  participatingAgents = [],
   opportunityTitleAr = '',
   opportunitySummaryAr = '',
   evidenceIds = [],
@@ -2055,7 +2050,7 @@ export async function evaluateAndTriggerEventDrivenProduction(db, env, {
     correlationId: corr,
   }).catch(() => null);
 
-  const exp = `بادر ${initiatedByAgentId} والفريق (${participatingAgents.join(', ')}) بإنتاج محتوى فوري خارج موعد الاجتماع المجدول لفرصة زمنية موثّقة (${evidenceIds.join(', ')}): «${opportunityTitleAr}» — اجتاز كل ضوابط الميزانية ($0) والحد اليومي وعدم التكرار.`;
+  const exp = `بادر ${initiatedByAgentId}${participatingAgents.length ? ' والفريق (' + participatingAgents.join(', ') + ')' : ''} بإنتاج محتوى فوري خارج موعد الاجتماع المجدول لفرصة زمنية موثّقة (${evidenceIds.join(', ')}): «${opportunityTitleAr}» — اجتاز كل ضوابط الميزانية ($0) والحد اليومي وعدم التكرار.`;
   await persistDynamicDecision(db, {
     id: decId, channel_id: channelId, decision_kind: 'EVENT_DRIVEN_PRODUCTION',
     operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
@@ -2094,6 +2089,7 @@ export async function computeDynamicPublishingScheduleAndFrequency(db, env, {
   verifiedPerformanceSamples = [], // [{ publish_hour_cairo, avg_pct_viewed, ctr_percent, views, evidence_id }]
   spareResourceBudgetUnits = 0,
   initiatedByAgentId = 'AGT-03',
+  participatingAgents = [],
   correlationId = '',
 } = {}) {
   const corr = correlationId || createCorrelationId('OMG-DYN-FREQ');
@@ -2155,7 +2151,7 @@ export async function computeDynamicPublishingScheduleAndFrequency(db, env, {
   await persistDynamicDecision(db, {
     id: decId, channel_id: channelId, decision_kind: 'FREQUENCY_ADJUSTMENT',
     operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
-    participating_agents: ['AGT-01', 'AGT-03', 'AGT-13'],
+    participating_agents: participatingAgents,
     trigger_evidence_ids: samples.map((s) => s.evidence_id).filter(Boolean),
     analytics_basis: { sample_size: samples.length, mean_avp: Math.round(meanAvp * 100) / 100, mean_ctr: Math.round(meanCtr * 100) / 100 },
     previous_value: { daily_frequency: prevFreq },
@@ -2185,6 +2181,7 @@ export async function rescheduleUnpublishedEpisodeAutonomously(db, env, {
   justificationAr = '',
   evidenceIds = [],
   initiatedByAgentId = 'AGT-13',
+  participatingAgents = [],
   correlationId = '',
 } = {}) {
   const corr = correlationId || createCorrelationId('OMG-RESCH');
@@ -2217,7 +2214,7 @@ export async function rescheduleUnpublishedEpisodeAutonomously(db, env, {
   await persistDynamicDecision(db, {
     id: decId, channel_id: channelId, episode_id: ep.id, decision_kind: 'RESCHEDULE_UNPUBLISHED',
     operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
-    participating_agents: ['AGT-01', 'AGT-13'], trigger_evidence_ids: evidenceIds,
+    participating_agents: participatingAgents, trigger_evidence_ids: evidenceIds,
     previous_value: { recommended_publish_time_cairo: oldTime },
     new_value: { recommended_publish_time_cairo: newPublishTimeCairo },
     verdict: 'APPROVED_EXECUTED', explanation_ar: exp, correlation_id: corr,
@@ -2254,6 +2251,7 @@ export async function authorizeAutonomousPublishExecution(db, env, {
   idempotencyKey = '',
   evidenceIds = [],
   initiatedByAgentId = 'AGT-09',
+  participatingAgents = [],
   correlationId = '',
 } = {}) {
   const corr = correlationId || createCorrelationId('OMG-APUB');
@@ -2342,7 +2340,7 @@ export async function authorizeAutonomousPublishExecution(db, env, {
   await persistDynamicDecision(db, {
     id: decId, channel_id: channelId, episode_id: episodeId, decision_kind: 'AUTONOMOUS_PUBLISH_EXECUTION',
     operating_mode: auth.operating_mode, initiated_by_agent_id: initiatedByAgentId,
-    participating_agents: ['AGT-01', 'AGT-07', 'AGT-09', 'AGT-11', 'AGT-13'],
+    participating_agents: participatingAgents,
     idempotency_key: idempotencyKey || null, trigger_evidence_ids: evidenceIds,
     guard_checks: guards, verdict: 'APPROVED_EXECUTED', explanation_ar: exp,
     execution_trace_id: trace?.execution_id || null, correlation_id: corr,

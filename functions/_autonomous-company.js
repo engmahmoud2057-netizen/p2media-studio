@@ -145,9 +145,9 @@ export async function recordEmployeeDecision(db, {
   await ensureAutonomousCompanyTables(db);
   const cairo = cairoNow();
   const id = uid('DEC');
-  const cleanMemIds = Array.isArray(memoryIdsApplied) ? memoryIdsApplied.filter(Boolean).slice(0, 8) : [];
+  const cleanMemIds = Array.isArray(memoryIdsApplied) ? [...new Set(memoryIdsApplied.filter(Boolean))] : [];
 
-  await db.prepare(
+  const recorded = await db.prepare(
     `INSERT INTO company_decision_ledger (
       id, channel_id, decision_date, employee_id, decision_type, decision_summary_ar,
       rationale_ar, evidence_cited_json, memory_ids_applied_json, outcome_status, created_at
@@ -160,15 +160,16 @@ export async function recordEmployeeDecision(db, {
     JSON.stringify(cleanMemIds),
     String(outcomeStatus || 'RECORDED'),
     cairo.iso,
-  ).run().catch(() => {});
+  ).run();
+  if (!recorded?.success) return null;
 
   // Explicitly trace how individual employee memories influenced this decision!
   for (const memId of cleanMemIds) {
     await db.prepare(
       `UPDATE employee_individual_memory
        SET times_applied = times_applied + 1, last_applied_decision_id = ?, last_applied_at = ?
-       WHERE id = ?`
-    ).bind(id, cairo.iso, String(memId)).run().catch(() => {});
+       WHERE id = ? AND channel_id = ?`
+    ).bind(id, cairo.iso, String(memId), channelId).run().catch(() => {});
   }
   return { id, employee_id: employeeId, decision_date: cairo.date, memory_ids_applied: cleanMemIds };
 }
@@ -184,11 +185,12 @@ export async function recordIndividualEmployeeMemory(db, {
   const cairo = cairoNow();
   const id = uid('EMEM');
   const cleanLesson = String(lessonAr).trim().slice(0, 320);
-  await db.prepare(
+  const inserted = await db.prepare(
     `INSERT OR IGNORE INTO employee_individual_memory (
       id, channel_id, employee_id, lesson_date, lesson_ar, evidence_source, times_applied, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
-  ).bind(id, channelId, String(employeeId), cairo.date, cleanLesson, String(evidenceSource).slice(0, 180), cairo.iso).run().catch(() => {});
+  ).bind(id, channelId, String(employeeId), cairo.date, cleanLesson, String(evidenceSource).slice(0, 180), cairo.iso).run();
+  if (!inserted?.success || inserted.meta?.changes === 0) return null;
   return { id, employee_id: employeeId, lesson_ar: cleanLesson, evidence_source: evidenceSource };
 }
 
@@ -218,7 +220,7 @@ export async function proposeAutonomousInitiative(db, {
   validateAutonomousImprovementScope({ title_ar: titleAr, rationale_ar: rationaleAr, scope_category: scopeCategory });
   const cairo = cairoNow();
   const id = uid('INIT');
-  await db.prepare(
+  const saved = await db.prepare(
     `INSERT INTO company_initiatives (
       id, channel_id, proposal_date, proposed_by_agent_id, title_ar, rationale_ar,
       evidence_basis_ar, scope_category, governance_approved, status, created_at
@@ -227,10 +229,11 @@ export async function proposeAutonomousInitiative(db, {
     id, channelId, cairo.date, String(proposedByAgentId),
     String(titleAr).slice(0, 140),
     String(rationaleAr).slice(0, 320),
-    String(evidenceBasisAr || 'استناداً لبيانات القناة الحية').slice(0, 260),
+    String(evidenceBasisAr || '').slice(0, 260),
     String(scopeCategory),
     cairo.iso,
-  ).run().catch(() => {});
+  ).run();
+  if (!saved?.success) return null;
   return { id, proposed_by_agent_id: proposedByAgentId, title_ar: titleAr, scope_category: scopeCategory, status: 'APPROVED_WITHIN_SCOPE' };
 }
 
@@ -420,12 +423,12 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
       publish_optimizer: publishOpt,
     });
 
-    const reflectPrompt = `أنت اجتماع المراجعة المسائية المستقل لشركة P2Media (الساعة 11 مساءً بتوقيت القاهرة) بمشاركة الموظفين المعتمدين فقط (AGT-01 كريم، AGT-02 مروان، AGT-03 سلمى، AGT-04 نور، AGT-05 يارا، AGT-11 ليلى، AGT-15 مالك).
+    const reflectPrompt = `أنت اجتماع المراجعة المسائية المستقل لشركة P2Media (الساعة 11 مساءً بتوقيت القاهرة) الموظفون المتاحون حسب الحاجة: ${CREATOR_AGENTS_10.map(a => a.id + ' ' + a.name_ar).join('، ')}.
 قواعد صارمة لا تقبل التهاون:
 1. ممنوع اختلاق أي إنجاز أو درس مستفاد أو أرقام غير موجودة في بيانات اليوم الحقيقية أدناه!
 2. لو لم توجد بيانات ناضجة لدرس جديد، اكتب بصراحة أن الدرس بانتظار اكتمال نوافذ 24h/72h/7d.
 3. إذا كانت توصية سلمى تحمل met=false أو عينة صغيرة (n<3)، ممنوع تماماً القول إنها «أثبتت» — اكتب صراحةً أنها «فرضية قيد الاختبار حتى اكتمال العينة».
-4. اقترح مبادرة واحدة أو مبادرتين مستقلتين فقط ضمن الصلاحيات المسموحة (${ALLOWED_AUTONOMOUS_IMPROVEMENT_SCOPES.join(', ')}) — ممنوع تماماً المساس بالميزانية ($0) أو السياسات أو معايير الجودة الحتمية أو نشر كود.
+4. اقترح ما تدعمه الأدلة من مبادرات أو أعد قائمة فارغة ضمن الصلاحيات المسموحة (${ALLOWED_AUTONOMOUS_IMPROVEMENT_SCOPES.join(', ')}) — ممنوع تماماً المساس بالميزانية ($0) أو السياسات أو معايير الجودة الحتمية أو نشر كود.
 
 البيانات الحقيقية لليوم من D1:
 ${factsJson}
@@ -434,10 +437,10 @@ ${factsJson}
 {
   "reflection_summary_ar": "خلاصة صادقة لمراجعة اليوم الذاتية في جملتين (مبنية فقط على الأرقام والأحداث فوق)",
   "initiatives": [
-    {"proposed_by_agent_id": "AGT-03 أو AGT-04 أو AGT-15", "scope_category": "hook_technique | pacing_style | thumbnail_experiment | publish_time_experiment | creative_method | seo_packaging | comedy_craft | visual_direction | portfolio_rebalance", "title_ar": "عنوان مبادرة عملية قصيرة", "rationale_ar": "لماذا يقترحها الموظف؟", "evidence_basis_ar": "الدليل الفعلي من بيانات اليوم"}
+    {"proposed_by_agent_id": "معرّف الموظف المعني من القائمة", "scope_category": "hook_technique | pacing_style | thumbnail_experiment | publish_time_experiment | creative_method | seo_packaging | comedy_craft | visual_direction | portfolio_rebalance", "title_ar": "عنوان مبادرة عملية قصيرة", "rationale_ar": "لماذا يقترحها الموظف؟", "evidence_basis_ar": "الدليل الفعلي من بيانات اليوم"}
   ],
   "employee_lessons": [
-    {"employee_id": "AGT-03 أو AGT-04 أو AGT-15", "lesson_ar": "درس حقيقي مستخلص من واقعة اليوم فقط", "evidence_source": "معرف الحلقة أو التقرير أو الواقعة الحقيقية"}
+    {"employee_id": "معرّف الموظف المعني من القائمة", "lesson_ar": "درس حقيقي مستخلص من واقعة اليوم فقط", "evidence_source": "معرف الحلقة أو التقرير أو الواقعة الحقيقية"}
   ],
   "tomorrow_focus_ar": "خطة الغد التنفيذية ولماذا (مربوطة بمحفظة 60/30/10 ومواعيد publishAt)"
 }`;
@@ -445,12 +448,13 @@ ${factsJson}
     const parsed = extractJsonSafe(g?.text);
     if (parsed) {
       reflectionSummaryAr = String(parsed.reflection_summary_ar || '').trim();
-      if (Array.isArray(parsed.initiatives) && (todayInitsRes.results || []).length < 3) {
-        for (const item of parsed.initiatives.slice(0, 2)) {
+      if (Array.isArray(parsed.initiatives)) {
+        for (const item of parsed.initiatives) {
+          if (!CREATOR_AGENTS_10.some(a => a.id === item?.proposed_by_agent_id) || !item.evidence_basis_ar) continue;
           try {
             const savedInit = await proposeAutonomousInitiative(db, {
               channelId,
-              proposedByAgentId: item.proposed_by_agent_id || 'AGT-03',
+              proposedByAgentId: item.proposed_by_agent_id,
               titleAr: item.title_ar,
               rationaleAr: item.rationale_ar,
               evidenceBasisAr: item.evidence_basis_ar,
@@ -463,12 +467,13 @@ ${factsJson}
         }
       }
       if (Array.isArray(parsed.employee_lessons)) {
-        for (const l of parsed.employee_lessons.slice(0, 3)) {
+        for (const l of parsed.employee_lessons) {
+          if (!CREATOR_AGENTS_10.some(a => a.id === l?.employee_id)) continue;
           const savedMem = await recordIndividualEmployeeMemory(db, {
             channelId,
-            employeeId: l.employee_id || 'AGT-03',
+            employeeId: l.employee_id,
             lessonAr: l.lesson_ar,
-            evidenceSource: l.evidence_source || `EOD_${cairo.date}`,
+            evidenceSource: l.evidence_source,
           });
           if (savedMem) newEmployeeLessons.push(savedMem);
         }
@@ -481,7 +486,6 @@ ${factsJson}
           decisionSummaryAr: String(parsed.tomorrow_focus_ar),
           rationaleAr: reflectionSummaryAr || 'مراجعة نهاية اليوم المبنية على بيانات D1 الحقيقية.',
           evidenceCited: { published_today: todayPublished.length, incidents_today: watchdog.incidents.length, ctr_status: ctrSummary.status },
-          memoryIdsApplied: empMems.slice(0, 2).map((m) => m.id),
           outcomeStatus: 'PROPOSED_FOR_TOMORROW',
         });
       }

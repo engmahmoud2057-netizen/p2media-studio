@@ -547,7 +547,6 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   });
   const individualMemories = await loadIndividualEmployeeMemories(db, {
     channelId,
-    employeeIds: ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-13'],
     limit: 6,
   }).catch(() => []);
   const individualMemoryBrief = individualMemories.length
@@ -659,7 +658,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   "autonomous_actions": ["قرار 1", "قرار 2"],
   "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية جديدة تماماً غير موجودة في قائمة الآيات الممنوعة أعلاه", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "أي ساعة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة مثل 05:30 أو 14:00 أو 19:00 أو 23:00 (توصية البيانات الحالية: ${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
   "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية مختلفة تماماً وغير مكررة من آخر 14 يوم", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "ساعة مختلفة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة (توصية البيانات الحالية: ${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
-  "autonomous_initiative": {"proposed_by_agent_id": "AGT-15 أو AGT-05 أو AGT-04", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
+  "autonomous_initiative": {"proposed_by_agent_id": "معرّف صاحب المبادرة الفعلي من ${Object.keys(CANONICAL_AGENT_BY_ID).join(', ')}", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
   "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
   "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
 }`
@@ -717,7 +716,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
   "today_primary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "today_secondary_slot": {"format": "...", "dialect": "egyptian", "scene_theme": "...", "directing_style_ar": "...", "hud_badge_ar": "", "visual_engine": "...", "use_lip_sync": false, "motion_reference_style": "...", "target_duration_sec": 24, "recommended_publish_time_cairo": "${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'}", "topic_ar": "...", "hook_ar": "...", "why_chosen_ar": "..."},
   "helper_pod_contributions": ["د. سيف: ...", "رنا: ...", "طه: ..."],
-  "autonomous_initiative": {"proposed_by_agent_id": "AGT-03 أو AGT-04 أو AGT-15", "scope_category": "hook_technique | pacing_style | comedy_craft | visual_direction | thumbnail_experiment | seo_packaging | publish_time_experiment | portfolio_rebalance | creative_method", "title_ar": "مبادرة ذاتية ضمن الصلاحيات المسموحة بدون مساس بالميزانية ($0) أو الجودة أو السياسات", "rationale_ar": "سبب اقتراحها بناءً على أرقام اليوم", "evidence_basis_ar": "المصدر أو الدليل الفعلي من القناة"},
+  "autonomous_initiative": {"proposed_by_agent_id": "معرّف صاحب المبادرة الفعلي من ${Object.keys(CANONICAL_AGENT_BY_ID).join(', ')}", "scope_category": "hook_technique | pacing_style | comedy_craft | visual_direction | thumbnail_experiment | seo_packaging | publish_time_experiment | portfolio_rebalance | creative_method", "title_ar": "مبادرة ذاتية ضمن الصلاحيات المسموحة بدون مساس بالميزانية ($0) أو الجودة أو السياسات", "rationale_ar": "سبب اقتراحها بناءً على أرقام اليوم", "evidence_basis_ar": "المصدر أو الدليل الفعلي من القناة"},
   "memory_lesson_to_save_ar": "درس واحد مهم يتعلمه الفريق ويُحفظ في الذاكرة الدائمة للأيام الجاية",
   "ypp_priority_ar": "..."
 }`;
@@ -897,7 +896,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       const egTopTrends = (trendRadar.trends || []).slice(0, 4).map((t) => t.topic).join(' • ') || 'غير متاح';
       const ytTopTrends = (trendRadar.youtube_trending_eg || []).slice(0, 2).map((v) => v.title.slice(0, 38)).join(' • ') || 'غير متاح';
       const salmaTopBullets = (salmaFeedbackList || [])
-        .filter((f) => ['AGT-01', 'AGT-04', 'AGT-08', 'AGT-15'].includes(f.target_agent_id))
+        .filter((f) => Object.hasOwn(CANONICAL_AGENT_BY_ID, f.target_agent_id))
         .slice(0, 3)
         .map((f) => `• [${f.target_agent_id} | n=${f.sample_size}]: ${String(f.actionable_recommendation_ar || '').slice(0, 110)}`)
         .join('\n') || '• جاري جمع العينات الكافية (نوافذ 24h/72h/7d/30d).';
