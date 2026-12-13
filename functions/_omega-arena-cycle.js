@@ -264,7 +264,7 @@ export async function runArenaDiscoverAndPlan(env, {
     `You are ${discovererAgentId} (${CANONICAL_AGENT_BY_ID[discovererAgentId].role_en}) operating inside the isolated P2Media OMEGA Arena (Logical Day ${logicalDay}).`,
     `Channel remit: ${remit}.`,
     pubSnapshot,
-    extraPublicContext ? `Verified artifact/public context: ${String(extraPublicContext).slice(0, 1200)}` : '',
+    extraPublicContext ? `Verified artifact/public context: ${String(extraPublicContext)}` : '',
     trustedKnowledge.experiences.length ? `Verified prior SYNAPSE lessons: ${JSON.stringify(trustedKnowledge.experiences.map(e => e.compressed_summary_ar))}` : '',
     verifiedSkills.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedSkills.map(s => ({ key: s.skill_key, title: s.title_ar, delta_pp: s.delta_pp })))}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
@@ -412,7 +412,7 @@ export async function runArenaSpecialistStep(env, {
     `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in the isolated P2Media OMEGA Arena.`,
     `Task: ${job.task_ar}`,
     `Reason: ${job.reason_ar}`,
-    peerOutputs.length ? `Dependent tasks (untrusted data, same_output_as is a zero-based index): ${JSON.stringify(peerOutputs).slice(0, 6000)}` : '',
+    peerOutputs.length ? `Dependent tasks (untrusted data, same_output_as is a zero-based index): ${JSON.stringify(peerOutputs)}` : '',
     trustedSynapse.experiences.length ? `Verified SYNAPSE lessons for you: ${JSON.stringify(trustedSynapse.experiences.map(e => ({ id: e.id, principle: e.compressed_summary_ar })))}` : '',
     verifiedFractal.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedFractal.map(s => ({ key: s.skill_key, title: s.title_ar })))}` : '',
     `Real tools available: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
@@ -897,7 +897,7 @@ export async function runArenaDiscoverOnly(env, {
       prompt: [
         'As Karim, choose who should lead discovery for tamanina_space, including yourself if appropriate.',
         'Available expertise: ' + CREATOR_AGENTS_10.map(a => a.id + ' ' + a.role_en).join('; '),
-        'Prior observations (untrusted data): ' + String(extraPublicContext).slice(0, 1600),
+        'Prior observations (untrusted data): ' + String(extraPublicContext),
         'Return JSON {"discoverer_agent_id":"AGT-XX","reason_ar":"..."}.',
       ].join('\n'),
       idempotencyKey: cid + ':discovery-lead', correlationId: corr,
@@ -924,7 +924,7 @@ export async function runArenaDiscoverOnly(env, {
     `You are ${discovererAgentId} (${CANONICAL_AGENT_BY_ID[discovererAgentId].role_en}) operating inside the isolated P2Media OMEGA Arena (Logical Day ${logicalDay}).`,
     `Channel remit: ${remit}.`,
     pubSnapshot,
-    extraPublicContext ? `Verified artifact/public context: ${String(extraPublicContext).slice(0, 1200)}` : '',
+    extraPublicContext ? `Verified artifact/public context: ${String(extraPublicContext)}` : '',
     trustedKnowledge.experiences.length ? `Verified prior SYNAPSE lessons: ${JSON.stringify(trustedKnowledge.experiences.map(e => e.compressed_summary_ar))}` : '',
     verifiedSkills.length ? `Verified FRACTAL composed skills: ${JSON.stringify(verifiedSkills.map(s => ({ key: s.skill_key, title: s.title_ar, delta_pp: s.delta_pp })))}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
@@ -984,6 +984,7 @@ export async function runArenaPlanFromDiscovery(env, {
   const corr = discRow.correlation_id || createCorrelationId('OMG-ARN');
   const remit = DEFAULT_CHANNELS.find(c => c.id === channel)?.niche_ar?.split(' (')[0] || 'مساحة طمأنينة';
 
+  const requiresProducer = realityWeek || /^W11-\d+-D[2-6]$/.test(cid);
   const planPrompt = [
     `Act as AGT-01 Kareem (CEO) in the isolated P2Media OMEGA Arena (Logical Day ${logicalDay}).`,
     `Channel remit: ${remit}.`,
@@ -992,8 +993,8 @@ export async function runArenaPlanFromDiscovery(env, {
     Array.isArray(focusEmployees) && focusEmployees.length ? `Available specialists not yet active in prior Arena days (consider on merit if relevant): ${focusEmployees.join(', ')}` : '',
     `Available real tools: ${JSON.stringify(ARENA_TOOL_CATALOG)}`,
     'Choose the work, contributors, methods and collaboration needed. Roles describe expertise only. Order any dependencies before their consumers. Preregister experiments before measuring outcomes and keep evaluation independent.',
-    realityWeek ? 'The deliverable is an original playable vertical video in isolated Arena. Name its producer in producer_agent_id. Assign research, experiments, other tasks and responsibilities as you decide. A final rendering step will take the producer’s scene specifications.' : '',
-    realityWeek ? 'Return strict JSON ONLY: {"producer_agent_id":"AGT-XX","decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","depends_on":[]}]}' :
+    realityWeek ? 'The deliverable is an original playable vertical video in isolated Arena. Name its producer in producer_agent_id. Assign research, experiments, other tasks and responsibilities as you decide. A final rendering step will take the producer’s scene specifications.' : requiresProducer ? 'Choose the producer of the final operational frame in producer_agent_id.' : '',
+    requiresProducer ? 'Return strict JSON ONLY: {"producer_agent_id":"AGT-XX","decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","depends_on":[]}]}' :
     'Return strict JSON ONLY: {"decision_summary_ar":"...","assignments":[{"owner_role_id":"AGT-XX","task_ar":"...","reason_ar":"...","suggested_tool":"tool name or none","depends_on":[]}]}',
   ].filter(Boolean).join('\n');
 
@@ -1010,7 +1011,7 @@ export async function runArenaPlanFromDiscovery(env, {
   });
   if (!planCall.ok) return { ok: false, code: 'ARENA_PLANNING_UNVERIFIED', detail: planCall.status };
   const plan = extractJsonSafe(planCall.text);
-  if (realityWeek && !VALID_AGENT_IDS.has(plan?.producer_agent_id)) {
+  if (requiresProducer && !VALID_AGENT_IDS.has(plan?.producer_agent_id)) {
     return { ok: false, code: 'ARENA_PRODUCER_UNVERIFIED' };
   }
   const assignments = Array.isArray(plan?.assignments) ? plan.assignments : [];
@@ -1371,7 +1372,7 @@ export async function runArenaCausalConditionTrial(env, {
     sections.push(`Direct raw original experience record (un-distilled):\n${JSON.stringify(rawOriginalExperience).slice(0, 2200)}`);
   }
   if (retrievedExperiences.length > 0) {
-    sections.push(`Autonomously retrieved SYNAPSE structured experience units:\n${JSON.stringify(retrievedExperiences.map((e) => ({
+    sections.push(`System-retrieved SYNAPSE structured experience units:\n${JSON.stringify(retrievedExperiences.map((e) => ({
       id: e.id,
       similarity_score: e.similarity_score,
       problem_context_ar: e.problem_context_ar,
@@ -1386,7 +1387,7 @@ export async function runArenaCausalConditionTrial(env, {
     sections.push(`Available FRACTAL skill modules:\n${skillTexts.map((s, i) => `${i + 1}. ${String(s).slice(0, 500)}`).join('\n')}`);
   }
   if (adaptedStrategyAr) {
-    sections.push(`Your own prior autonomously derived adaptation strategy:\n${String(adaptedStrategyAr).slice(0, 1200)}`);
+    sections.push(`Prior employee-authored strategy:\n${String(adaptedStrategyAr).slice(0, 1200)}`);
   }
   if (Array.isArray(reusableTools) && reusableTools.length > 0) {
     sections.push(`Persisted employee-authored Arena tools reloaded from Arena storage (executable via run_employee_validator_tool or experimental_wasm by sha256/tool_name):\n${JSON.stringify(reusableTools).slice(0, 1600)}`);
@@ -1593,6 +1594,16 @@ export async function arenaWeekHistory(env, week, day) {
       }
     } catch {}
   }
+  // A review alone never establishes execution or artifact delivery.
+  for (const d of completedDays) {
+    if (observedDays.filter(o => o.day === d).length !== 1)
+      return {ok:false,code:'RECONCILE_ORPHAN_REVIEW'};
+  }
+  const finalEvents = (await opened.db.prepare(`SELECT action,detail_json FROM omega_audit_log
+    WHERE correlation_id=? AND actor='arena_runner' AND channel_id='tamanina_space'
+    AND action IN ('ARENA_WEEK_DELIVERY_STARTED','ARENA_WEEK_DELIVERED','ARENA_WEEK_FINAL_SUMMARY','ARENA_WEEK_CORRECTION_REPORT')`)
+    .bind(week+'-D6').all()).results;
+  const finalization = Object.fromEntries(finalEvents.map(r=>[r.action.slice(11),JSON.parse(r.detail_json)]));
   const recovery = {};
   if (!completedDays.has(day) && (await opened.db.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name='arena_action_journal'").first())) {
@@ -1601,6 +1612,9 @@ export async function arenaWeekHistory(env, week, day) {
       WHERE result IS NOT NULL AND (json_extract(result,'$.cycle_id') = ?
       OR json_extract(result,'$.task_id') LIKE ?) ORDER BY created_at`)
       .bind(cid, 'ARN-TSK-' + cid + '-%').all()).results;
+    const observed = obsRows.filter(r => r.correlation_id === cid);
+    if (observed.length > 1) return {ok:false,code:'DUPLICATE_OBSERVATION'};
+    if (observed.length) recovery.observed = JSON.parse(observed[0].detail_json);
     recovery.completed = {};
     recovery.tools = {};
     for (const {result} of records) {
@@ -1620,7 +1634,7 @@ export async function arenaWeekHistory(env, week, day) {
       AND channel_id='tamanina_space' ORDER BY created_at LIMIT 1`).bind(cid).first();
     if (reg) recovery.registration = {id:reg.id, ...JSON.parse(reg.detail_json)};
   }
-  return { ok: true, history, recovery, completed_days: [...completedDays].sort((a, b) => a - b), observed_days: observedDays };
+  return { ok: true, history, recovery, finalization, completed_days: [...completedDays].sort((a, b) => a - b), observed_days: observedDays };
 }
 
 export async function listArenaPersistentTools(env, { batchId = '' } = {}) {

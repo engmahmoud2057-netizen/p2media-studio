@@ -239,7 +239,7 @@ test('Phase 2, 3 & 4 Infrastructure: semantic SYNAPSE retrieval, original_experi
   assert.ok(promptsByCall[1].includes('Direct raw original experience'));
   assert.equal(resC.ok, true);
   assert.deepEqual(resC.retrieved_experience_ids, [compiled.id]);
-  assert.ok(promptsByCall[2].includes('Autonomously retrieved SYNAPSE'));
+  assert.ok(promptsByCall[2].includes('System-retrieved SYNAPSE'));
   assert.equal(adapt.ok, true);
   assert.equal(adapt.reusable_tool.tool_name, 'pre_render_quran_contrast_check');
   assert.equal(resD0.ok, true);
@@ -261,6 +261,11 @@ test('Week reviews read back only earlier free, isolated receipts from the same 
   const logged = await recordArenaAuditBundle(env, {actor:'arena_runner', action:'ARENA_WEEK_REVIEW',
     correlationId:'W11-1-D1', detail:{day:1, employee:'AGT-05', finding:'test', receipt:{response_id:'fixture',cost_usd:0}}});
   assert.equal(db.sql.prepare('SELECT id FROM omega_audit_log WHERE id=?').get(logged.audit_id).id,logged.audit_id);
+  const orphan = await arenaWeekHistory(env,'W11-1',2);
+  assert.equal(orphan.ok, false);
+  assert.equal(orphan.code, 'RECONCILE_ORPHAN_REVIEW');
+  await recordArenaAuditBundle(env, {actor:'arena_runner', action:'ARENA_WEEK_OBSERVED',
+    correlationId:'W11-1-D1', detail:{day:1, scores:{baseline:{passed:true}}}});
   assert.equal((await arenaWeekHistory(env,'W11-1',2)).history.length,1);
   assert.equal((await arenaWeekHistory(env,'W11-1',1)).history.length,0);
   assert.equal((await arenaWeekHistory(env,'W11-2',2)).history.length,0);

@@ -27,6 +27,7 @@ if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
 import arena_artifact_delivery as artifact_delivery
+import arena_evidence_index as evidence_index
 import arena_independent_evaluator as evaluator
 import arena_tool_executor as tool_exec
 
@@ -253,12 +254,13 @@ def _run_condition_on_cases(
     reusable_tools: list[dict[str, Any]] | None = None,
     allow_tools: bool = True,
     restored=None,
+    index_offset=0,
 ) -> list[dict[str, Any]]:
     runs = []
     persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
     persisted_names = {str(t.get("tool_name") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("tool_name")}
     persistent_root = ARTIFACT_DIR / "reloaded_tools" / batch_id
-    for idx, c in enumerate(cases):
+    for idx, c in enumerate(cases, start=index_offset):
         if (condition, idx) in (restored or {}):
             runs.append(restored[condition, idx])
             continue
@@ -293,6 +295,11 @@ def _run_condition_on_cases(
                 if os.getenv("ARENA_REQUIRE_COMPLETE"):
                     raise RuntimeError("TRIAL_PAUSED/" + str(res.get("detail") or res.get("code"))[:80])
                 break
+            if condition in {"R0","R1","R2","R3"} and (
+                    res.get("output_sha256") != _sha256(res["output_text"])
+                    or res.get("case_sha256") != _sha256(c["prompt_ar"])
+                    or not res.get("trace_id")):
+                raise RuntimeError("UNVERIFIED_TURN")
             routes.append([res.get("provider"), res.get("model")])
             total_llm_calls += int(res.get("llm_calls") or 1)
             total_tokens += int(res.get("output_tokens") or 0)
@@ -445,18 +452,46 @@ def restore_trials(saved, protocol, resume_id):
                 ("conditions","rubric","calls_per_case_max","tokens_per_call_max",
                  "matched_tool_access_across_all_conditions","direct_hash","cases"))):
         raise RuntimeError("INCOMPATIBLE_CHECKPOINT")
-    restored = {}
-    for arm in SYN:
-        for row in report["phase2_causal_synapse"][arm]["case_details"]:
-            if not row["ok"] or not row.get("artifact_sha256") or not all(row["tool_success"]):
-                continue
-            idx = row["case_index"]
-            if (row["condition"] != arm or row["case_sha256"] != protocol["cases"][row["case_id"]]
-                    or row["case_id"] != PHASE2_UNSEEN_CASES[idx]["id"]
-                    or not row["receipts"] or len(row["receipts"]) != row["llm_calls"]
-                    or row["routes"] != [["sandbase_deepseek_free","deepseek/deepseek-v4.1-flash:free"]]*row["llm_calls"]):
-                raise RuntimeError("UNVERIFIED_CHECKPOINT_RECEIPT")
-            restored[arm, idx] = {**row, "restored_from":resume_id}
+    # Resume only within an unchanged implementation and treatment set.
+    if old.get("cohort_model") != "sandbase_deepseek_free" or not protocol.get("release") or any(old.get(k) != protocol.get(k) for k in
+            ("release", "cohort_model", "skills", "skill_sources", "endpoint")):
+        raise RuntimeError("INCOMPATIBLE_CHECKPOINT")
+    restored, seen = {}, set()
+    for phase, arms, cases in (("phase2_causal_synapse", SYN, PHASE2_UNSEEN_CASES),
+                               ("phase4_fractal_composition", FRA, PHASE4_FRACTAL_UNSEEN_CASES)):
+        for arm in arms:
+            for row in report.get(phase, {}).get(arm, {}).get("case_details", []):
+                if (not row["ok"] or not all(row["tool_success"]) or
+                        row.get("reason") in ("MEASUREMENT_FAILED", "TRIAL_UNAVAILABLE", "QURAN_API_VERIFY_FAILED")):
+                    continue
+                # Negative pre-render measurements have no PNG by design.
+                pre_render = row.get("passed") is False and row.get("reason") in {
+                    "UNPARSEABLE_SPEC_JSON", "MISSING_HEADLINE_AR", "MISSING_REQUIRED_BODY_AR",
+                    "MISSING_REQUIRED_CITATION_AR", "PLACEHOLDER_CITATION_REJECTED",
+                    "MISSING_NUMERIC_QURAN_REF", "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API"}
+                if not pre_render and not row.get("artifact_sha256"):
+                    continue
+                idx = row["case_index"]
+                receipts = row["receipts"]
+                if (type(idx) is not int or not 0 <= idx < len(cases) or (arm, idx) in restored
+                        or row["condition"] != arm or row["case_id"] != cases[idx]["id"]
+                        or row["case_sha256"] != protocol["cases"][row["case_id"]]
+                        or not receipts or len(receipts) != row["llm_calls"]
+                        or not all(isinstance(r, str) and r.strip() for r in receipts)
+                        or len(set(receipts)) != len(receipts) or seen.intersection(receipts)
+                        or type(row.get("passed")) is not bool or not row.get("reason")
+                        or not all(isinstance(row.get(k), str) and len(row[k]) == 64
+                                   and all(c in "0123456789abcdef" for c in row[k])
+                                   for k in (("output_sha256",) if pre_render else ("output_sha256", "artifact_sha256")))
+                        or row["routes"] != [["sandbase_deepseek_free","deepseek/deepseek-v4.1-flash:free"]]*row["llm_calls"]):
+                    raise RuntimeError("UNVERIFIED_CHECKPOINT_RECEIPT")
+                if arm in (SYN[3], FRA[4]):
+                    key = "phase3_autonomous_adaptation" if arm == SYN[3] else "phase4_autonomous_adaptation"
+                    adaptation = report.get(key) or {}
+                    if not adaptation.get("ok") or not adaptation.get("adapted_strategy_ar"):
+                        raise RuntimeError("MISSING_ADAPTATION_CHECKPOINT")
+                seen.update(receipts)
+                restored[arm, idx] = {**row, "restored_from":resume_id}
     return restored
 
 
@@ -498,6 +533,19 @@ def main() -> int:
         previous = state["resume"]["report"]
         prereg_doc["restored_from"] = resume_id
         prereg_doc["retained_outputs"] = sorted(r["output_sha256"] for r in restored.values())
+    blocks = [("synapse", SYN, PHASE2_UNSEEN_CASES), ("fractal", FRA, PHASE4_FRACTAL_UNSEEN_CASES)]
+    plan = evidence_index.missing_blocks(blocks, restored, prereg_doc["calls_per_case_max"])
+    # Preserve the original block order for an in-progress preregistration.
+    if resume_id:
+        prior_order = state["resume"]["registration"]["protocol"].get("block_order", ["synapse", "fractal"])
+        if sorted(prior_order) != ["fractal", "synapse"]:
+            raise RuntimeError("INVALID_BLOCK_ORDER")
+        plan.sort(key=lambda b: prior_order.index(b["block"]))
+    prereg_doc["block_order"] = [b["block"] for b in plan]
+    indexed = dict(evidence=state["evidence"], skills=pair, plan=plan)
+    print(f"[GAPS] registered cells={sum(len(a)*len(c) for _,a,c in blocks)} "
+          f"restored={len(restored)} remaining={sum(len(b['missing']) for b in plan)}", flush=True)
+    evidence_index.publish(ARTIFACT_DIR, batch_id, trials=restored.values(), **indexed)
     prereg_hash = _sha256(prereg_doc)
     registration = _api("arena_cycle_record_audit", {
         "audit_action": "ARENA_CAUSAL_PREREGISTRATION", "actor": "arena_runner", "correlation_id": batch_id,
@@ -556,8 +604,18 @@ def main() -> int:
         scores = _blind_score_all(runs, PREREGISTERED_RUBRIC)
         return runs, scores, {arm: _summarize_condition(arm, runs, scores) for arm in arms}
 
-    runs_p2, scores_p2, p2_summary = compare(SYN, PHASE2_UNSEEN_CASES)
-    runs_p4, scores_p4, p4_summary = compare(FRA, PHASE4_FRACTAL_UNSEEN_CASES)
+    by_name = {name: (arms, cases) for name, arms, cases in blocks}
+    outcomes = {}
+    indexed_trials = dict(restored)
+    for block in plan:
+        name = block["block"]
+        outcomes[name] = compare(*by_name[name])
+        for arm, summary in outcomes[name][2].items():
+            for trial in summary["case_details"]:
+                indexed_trials[arm, trial["case_index"]] = trial
+        evidence_index.publish(ARTIFACT_DIR, batch_id, trials=indexed_trials.values(), **indexed)
+    runs_p2, scores_p2, p2_summary = outcomes["synapse"]
+    runs_p4, scores_p4, p4_summary = outcomes["fractal"]
     issues = _issues(runs_p2 + runs_p4, {**scores_p2, **scores_p4}, [adapt_p3, adapt_p4])
     if not any(raw[0]["source_type"] in kinds for kinds in skill_sources.values()):
         issues.append("NO_ARTIFACT_EVIDENCE_FOR_SKILL_PAIR")

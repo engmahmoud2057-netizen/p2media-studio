@@ -10,6 +10,51 @@ from arena_reality_week import render_blind
 
 
 class Render(unittest.TestCase):
+    def test_reports(self):
+        self.assertIsNone(week.peer_reduction([]))
+        self.assertEqual(week.peer_reduction([
+            dict(raw_peer_chars=100, compacted_peer_chars=50),
+            dict(raw_peer_chars=900, compacted_peer_chars=900)]), 5)
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = {d:{} for d in range(1, 7)}
+            for d, arm in [(1, "baseline"), (6, "history")]:
+                path = Path(tmp) / f"day-{d}" / f"day-{d}.mp4"
+                path.parent.mkdir()
+                path.write_bytes(bytes([d]))
+                rows[d]["scores"] = {arm: {"sha256": week.sha256_file(path)}}
+            self.assertTrue(week.comparison_ready(rows, Path(tmp)))
+            path.write_bytes(b"changed")
+            self.assertFalse(week.comparison_ready(rows, Path(tmp)))
+            path.unlink()
+            self.assertFalse(week.comparison_ready(rows, Path(tmp)))
+
+    def test_hydration(self):
+        from unittest.mock import patch
+        spec = {"tool_name":"sample","checks":[{"rule":"min_length","field":"title"}]}
+        valid = week.tools.validate_employee_validator_spec(spec)
+        item = dict(tool_kind="declarative_validator", tool_name="sample", purpose_ar="", spec=spec, sha256="0"*64)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(week.diag, "_api", return_value={"ok":True,"tools":[item]}):
+            root = Path(tmp)
+            self.assertEqual(week._hydrate_persisted_tools(root), [])
+            self.assertEqual(list(root.rglob("*.json")), [])
+            item["sha256"] = valid["sha256"]
+            self.assertEqual(len(week._hydrate_persisted_tools(root)), 1)
+            with patch.object(week.tools, "persist_employee_validator_tool") as write:
+                week._hydrate_persisted_tools(root)
+                write.assert_not_called()
+
+    def test_controls(self):
+        import arena_week_correction as follow
+        self.assertEqual(week.selected_producer({}, {"producer":"AGT-13"}), "AGT-13")
+        with self.assertRaises(RuntimeError):
+            week.selected_producer({"tasks":[{"owner_role_id":"AGT-10"}]}, None)
+        included, omitted = week.whole_records(["a"*80,"ب"],10)
+        self.assertEqual(omitted, [0])
+        self.assertEqual(included, '["ب"]')
+        for order in [*follow.ORDERS,*zip(*follow.ORDERS)]:
+            self.assertEqual(sorted(order),[0,1,2,3])
+        self.assertEqual(follow.blind_score("{}",week.diag.PREREGISTERED_RUBRIC)["reason"],"UNPARSEABLE_SPEC_JSON")
+
     def test_movie(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = render_blind(json.dumps({"scenes":[{"headline_ar":"اختبار مسار الرندر","duration_sec":6}]}),

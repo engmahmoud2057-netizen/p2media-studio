@@ -394,7 +394,7 @@ export function protectedArenaNeurons(operation) {
   const key = String(operation || '');
   const beforeFinal = /W11-\d+-D[2-5]\b/.test(key)
     || /W11-\d+(?:-resume)?:WEEK_(history|baseline):c[2-5]:/.test(key);
-  return WORKERS_AI_PRODUCTION_RESERVE_NEURONS + (beforeFinal ? 900 : 0);
+  return WORKERS_AI_PRODUCTION_RESERVE_NEURONS + (beforeFinal ? 1900 : 0);
 }
 
 /**

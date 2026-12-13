@@ -118,6 +118,76 @@ class Controls(unittest.TestCase):
             self.assertTrue(bad["ok"] and not bad["all_checks_passed"], bad)
             self.assertEqual(len(bad["failures"]), 3)
 
+    def test_projection_preserves_failures_and_does_not_count_cache_as_execution(self):
+        index = diag.evidence_index
+        day = dict(day=2, contributions=[dict(task_id="t", employee="AGT-10", calls=[{"response_id":"secret"}],
+                   evidence_ids=["ab"], tool=dict(name="run_employee_validator_tool", ok=True,
+                   observation_hash="hash", cache_hit=True))],
+                   synapse_distilled=[dict(author="AGT-10", experience_id="exp-1")],
+                   scores={"baseline":{"passed":False}})
+        graph = index.project("week", days=[day, day])
+        self.assertEqual(len(graph["candidate_links"]), 22)
+        self.assertEqual(len(graph["nodes"]), 4)
+        links = graph["candidate_links"]
+        self.assertEqual(links["participation"], links["scientist"])
+        self.assertEqual(links["tool_evolution"], [])
+        self.assertEqual(len(links["synapse"]), 1)
+        self.assertIsNone(graph["independent_sample_count"])
+        self.assertIsNone(graph["measured_inference_savings_pct"])
+        self.assertNotIn("secret", json.dumps(graph))
+        self.assertFalse(graph["nodes"][links["creative_evolution"][0]]["passed"])
+        day["contributions"][0]["tool"]["cache_hit"] = False
+        self.assertTrue(index.project("week", days=[day])["candidate_links"]["tool_evolution"])
+
+    def test_restored_share_requires_complete_nonoverlapping_receipts(self):
+        row = dict(condition="F0", case_sha256="c", ok=True, reason="PASSED_ALL_OBJECTIVE_GATES",
+                   receipts=["a"], llm_calls=1, routes=[["p", "m"]], restored_from="saved")
+        other = dict(row, condition="F1", restored_from=None, receipts=["b"])
+        def share(*trials):
+            return diag.evidence_index.project("b", trials=trials, plan=[dict(missing=[("F1",0)])])[
+                "diagnostic_restored_call_share_pct"]
+        self.assertIsNone(share(row))
+        self.assertEqual(share(row, other), 50)
+        self.assertIsNone(share(row, dict(other, receipts=["a"])))
+        self.assertIsNone(share(row, dict(other, routes=[["p","different"]])))
+
+    def test_gap_plan_keeps_frozen_sample_and_only_skips_verified_cells(self):
+        blocks = [("synapse", diag.SYN, diag.PHASE2_UNSEEN_CASES),
+                  ("fractal", diag.FRA, diag.PHASE4_FRACTAL_UNSEEN_CASES)]
+        plan = diag.evidence_index.missing_blocks(blocks, {}, 3)
+        self.assertEqual(plan[0]["block"], "fractal")
+        self.assertEqual(sum(len(b["missing"]) for b in plan), 31)
+        restored = {(a,i):{} for a in diag.SYN for i in range(4) if i != 2}
+        plan = diag.evidence_index.missing_blocks(blocks, restored, 3)
+        self.assertEqual(plan[0]["block"], "synapse")
+        self.assertEqual(plan[0]["calls_ceiling"], 12)
+        self.assertEqual(len(plan[1]["missing"]), 15)
+
+    def test_fractal_resume_negative_and_isolation(self):
+        case = diag.PHASE4_FRACTAL_UNSEEN_CASES[0]
+        protocol = dict(batch_id="b", release="r", cohort_model="sandbase_deepseek_free",
+            rubric={}, conditions=list(diag.SYN+diag.FRA), calls_per_case_max=3, tokens_per_call_max=2048,
+            matched_tool_access_across_all_conditions=True, direct_hash="d",
+            cases={case["id"]:diag._sha256(case["prompt_ar"])})
+        row = dict(ok=True, passed=False, reason="MISSING_HEADLINE_AR", artifact_sha256=None,
+                   condition=diag.FRA[0], case_id=case["id"], case_index=0,
+                   case_sha256=protocol["cases"][case["id"]], llm_calls=1,
+                   receipts=["receipt"], tool_success=[], output_sha256="a"*64,
+                   routes=[["sandbase_deepseek_free","deepseek/deepseek-v4.1-flash:free"]])
+        arms = {diag.FRA[0]:dict(case_details=[row])}
+        saved = dict(registration=dict(protocol=protocol, hash=diag._sha256(protocol)),
+                     report=dict(batch_id="b", preregistration_hash=diag._sha256(protocol),
+                                 phase4_fractal_composition=arms))
+        restored = diag.restore_trials(saved, protocol, "audit")
+        with patch.object(diag, "_api", side_effect=AssertionError("unexpected inference")):
+            runs = diag._run_condition_on_cases(condition=diag.FRA[0], cases=[case], batch_id="b", restored=restored)
+            self.assertFalse(diag._blind_score_all(runs, {})[diag.FRA[0],0]["passed"])
+        with self.assertRaisesRegex(RuntimeError, "INCOMPATIBLE"):
+            diag.restore_trials(saved, dict(protocol, release="changed"), "audit")
+        arms[diag.FRA[1]] = dict(case_details=[dict(row, condition=diag.FRA[1])])
+        with self.assertRaisesRegex(RuntimeError, "UNVERIFIED"):
+            diag.restore_trials(saved, protocol, "audit")
+
     def test_failure_before_registration_never_calls_model(self):
         with patch.object(diag, "BRIDGE_KEY", "test"), patch.object(diag, "_api", return_value={"ok":False}) as api:
             with self.assertRaises(RuntimeError):

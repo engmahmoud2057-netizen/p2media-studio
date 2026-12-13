@@ -122,7 +122,6 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Restore the verified opening video for the comparison gallery only
-        continue-on-error: true
         if: success() && github.event.inputs.mode != 'diagnostic_only'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -190,9 +189,19 @@ jobs:
             week/manifest.json
             week/gallery.html
             week/week_summary.json
+            week/evidence_index.json
             week/day-*/summary.json
           retention-days: 30
           overwrite: true
+
+      - name: Separate preregistered strategy withdrawal and portability trials
+        if: success() && github.event.inputs.mode != 'diagnostic_only'
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_WEEK_DIR: week
+          ARENA_PINNED_WORKERS_AI_MODEL: '@cf/openai/gpt-oss-120b'
+          ARENA_ARTIFACT_OUT_DIR: arena_artifacts_out
+        run: python studio/arena_week_correction.py
 
       - name: Preserve resumable state for this run
         if: ${{ always() && (hashFiles('week/**') != '' || hashFiles('arena_artifacts_out/**') != '') }}
