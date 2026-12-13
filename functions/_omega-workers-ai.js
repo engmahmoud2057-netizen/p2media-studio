@@ -370,7 +370,12 @@ export async function getQualifiedWorkersAiModels(arenaDb) {
       && r.cost_usd === 0
       && isWorkersAiCandidate(r.model)
     )
-    .sort((a, b) => (Number(a.actual_neurons) || 999) - (Number(b.actual_neurons) || 999));
+    .sort((a, b) => {
+      // Prefer GPT-OSS 120B first (respects reasoning_effort:low cleanly on short JSON prompts)
+      if (a.model === '@cf/openai/gpt-oss-120b' && b.model !== '@cf/openai/gpt-oss-120b') return -1;
+      if (b.model === '@cf/openai/gpt-oss-120b' && a.model !== '@cf/openai/gpt-oss-120b') return 1;
+      return (Number(a.actual_neurons) || 999) - (Number(b.actual_neurons) || 999);
+    });
 }
 
 /**
@@ -398,7 +403,7 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
   const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
   for (const candidate of eligible) {
     const modelId = candidate.model;
-    const outCap = Math.min(1024, Math.max(128, Number(maxTokens) || 768));
+    const outCap = Math.min(2048, Math.max(512, Number(maxTokens) || 1024));
     const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
     const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
     if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
@@ -420,10 +425,20 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
         messages: [{ role: 'user', content: prompt }],
         max_tokens: outCap,
         temperature: 0.25,
+        reasoning_effort: 'low',
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }, { rejectIfBusy: true });
     } catch {
-      raw = null;
+      try {
+        raw = await env.AI.run(modelId, {
+          messages: [{ role: 'user', content: prompt }],
+          max_tokens: outCap,
+          temperature: 0.25,
+          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        }, { rejectIfBusy: true });
+      } catch {
+        raw = null;
+      }
     }
 
     const usage = raw?.usage || {};
