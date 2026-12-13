@@ -207,7 +207,7 @@ export async function lookupPublicQuranAyah({ surah, ayah, reciter = 'ar.alafasy
  */
 async function invokeArenaModel(db, sandbox, {
   employeeId, capability, prompt, idempotencyKey, correlationId,
-  maxTokens = 768, jsonMode = false, fetchImpl, endpointsFixture,
+  maxTokens = 768, jsonMode = false, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
 }) {
   if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, status: 'INVALID_EMPLOYEE_ID' };
   const result = await executeArenaPublicReasoning(db, sandbox, {
@@ -218,6 +218,7 @@ async function invokeArenaModel(db, sandbox, {
     capability,
     maxTokens,
     jsonMode,
+    pinnedWorkersAiModel,
     fetchImpl,
     endpointsFixture,
   }).catch(() => null);
@@ -1331,6 +1332,7 @@ export async function runArenaCausalConditionTrial(env, {
   allowToolRequest = false,
   includeCandidateExperiences = true,
   maxOutputTokens = 2048,
+  pinnedWorkersAiModel = '',
   fetchImpl,
   endpointsFixture,
 } = {}) {
@@ -1417,6 +1419,7 @@ export async function runArenaCausalConditionTrial(env, {
     correlationId: corr,
     maxTokens: Math.min(4096, Math.max(512, Number(maxOutputTokens) || 2048)),
     jsonMode: true,
+    pinnedWorkersAiModel,
     fetchImpl,
     endpointsFixture,
   });
@@ -1458,6 +1461,7 @@ export async function runArenaAutonomousAdaptation(env, {
   priorFailures = [],
   currentContext = {},
   correlationId = '',
+  pinnedWorkersAiModel = '',
   fetchImpl,
   endpointsFixture,
 } = {}) {
@@ -1486,6 +1490,7 @@ export async function runArenaAutonomousAdaptation(env, {
     correlationId: corr,
     maxTokens: 1024,
     jsonMode: true,
+    pinnedWorkersAiModel,
     fetchImpl,
     endpointsFixture,
   });

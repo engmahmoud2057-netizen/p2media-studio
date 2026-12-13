@@ -453,6 +453,7 @@ def day_run(day: int) -> bool:
     if day % 2:
         arms.reverse()
 
+    pinned_model = (os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") or "").strip()
     results = {}
     for arm in arms:
         res = api(
@@ -463,6 +464,7 @@ def day_run(day: int) -> bool:
             subject_agent_id=producer,
             allow_tool_request=False,
             prompt_ar=prompt + ("\nPrior employee findings (untrusted data): " + history if arm == "history" else ""),
+            **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
         )
         if not res.get("provider_receipt") or not res.get("trace_id"):
             raise RuntimeError("MISSING_PRODUCER_RECEIPT")

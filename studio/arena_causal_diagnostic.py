@@ -286,6 +286,7 @@ def _run_condition_on_cases(
                 "reusable_tools": reusable_tools or [],
                 "allow_tool_request": can_call_tool,
                 "max_output_tokens": 2048,
+                **({"pinned_workers_ai_model": os.environ["ARENA_PINNED_WORKERS_AI_MODEL"]} if os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") else {}),
             })
             last_res = res
             if not res.get("ok"):
@@ -464,9 +465,12 @@ def main() -> int:
         print("ERROR: STUDIO_BRIDGE_KEY is required", file=sys.stderr)
         return 1
 
-    batch_id = ("CAUSAL-" + os.environ["GITHUB_RUN_ID"]) if os.getenv("GITHUB_RUN_ID") else f"CAUSAL-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    resume_id = os.getenv("ARENA_RESUME_REPORT")
-    state = _api("arena_diagnostic_inputs", {"resume_id":resume_id} if resume_id else {})
+    pinned_model = (os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") or "").strip()
+    cohort_tag = "WAI-" if pinned_model else ""
+    batch_id = (f"CAUSAL-{cohort_tag}" + os.environ["GITHUB_RUN_ID"]) if os.getenv("GITHUB_RUN_ID") else f"CAUSAL-{cohort_tag}{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    # Never mix a new Workers AI cohort with a prior SandBase checkpoint!
+    resume_id = None if pinned_model else os.getenv("ARENA_RESUME_REPORT")
+    state = _api("arena_diagnostic_inputs", {"resume_id": resume_id} if resume_id else {})
     if not state.get("ok") or len(state.get("skills", [])) != 2:
         raise RuntimeError("Unambiguous evidence-linked atomic skill pair required")
     pair = state["skills"]
@@ -516,6 +520,7 @@ def main() -> int:
             "prior_failures": [{"passed": score["passed"], "reason": score["reason"], "metrics": metrics}],
             "current_context": {"skills": modules} if modules else {},
             "correlation_id": f"{batch_id}-P{index+3}",
+            **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
         })
 
     adapt_p3 = previous.get("phase3_autonomous_adaptation") or adapt(0, SYN[2], "synapse_adaptation", [])

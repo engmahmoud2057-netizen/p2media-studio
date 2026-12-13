@@ -1,5 +1,5 @@
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
-import { executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
+import { executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -1479,7 +1479,7 @@ export function executePublicWorkdayStage(db, env, {
 /** Strictly isolated Arena reasoning on the qualified public free route. Never runs on Production DB. */
 export async function executeArenaPublicReasoning(db, env = {}, {
   employeeId, capability, prompt, idempotencyKey, correlationId,
-  maxTokens = 768, jsonMode = false, fetchImpl, endpointsFixture,
+  maxTokens = 768, jsonMode = false, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
 } = {}) {
   const validCaps = new Set([
     'arena_independent_discovery',
@@ -1501,10 +1501,23 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     return { ok: false, status: 'ARENA_ISOLATION_UNVERIFIED', llm_calls: 0 };
   }
   const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+  const sanitizedPrompt = sanitizeScopedReasoningContext(prompt, { channelId: 'tamanina_space' }).text;
+  const boundedMaxTokens = Math.min(2048, Math.max(128, Number(maxTokens) || 768));
+  if (pinnedWorkersAiModel) {
+    const pinnedRes = await executePinnedWorkersAiModel(db, env, {
+      modelId: pinnedWorkersAiModel,
+      employeeId,
+      capability,
+      prompt: sanitizedPrompt,
+      maxTokens: boundedMaxTokens,
+      jsonMode: Boolean(jsonMode),
+      correlationId,
+      idempotencyKey,
+    }, writeDualTrace).catch(() => ({ ok: false, status: 'WORKERS_AI_COHORT_ERROR', llm_calls: 0 }));
+    return pinnedRes || { ok: false, status: 'WORKERS_AI_COHORT_UNAVAILABLE', llm_calls: 0 };
+  }
   // Keep shared Gemini capacity for Production until Arena has a measured spare pool.
   // Routine execution tries benchmarked standard routes before consuming DeepSeek.
-  const sanitizedPrompt = sanitizeScopedReasoningContext(prompt, { channelId: 'tamanina_space' }).text;
-  const boundedMaxTokens = Math.min(1024, Math.max(128, Number(maxTokens) || 768));
   const alternate = () => freeProviderFallback(db, env, {
     employeeId, capability, prompt: sanitizedPrompt, maxTokens: boundedMaxTokens,
     jsonMode, correlationId, idempotencyKey, fetchImpl,

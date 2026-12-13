@@ -715,6 +715,7 @@ async function arenaAction(action,env,body) {
       allowToolRequest: Boolean(body.allow_tool_request),
       includeCandidateExperiences: body.include_candidate_experiences !== false,
       maxOutputTokens: Math.min(4096, Math.max(512, Number(body.max_output_tokens || 2048))),
+      pinnedWorkersAiModel: String(body.pinned_workers_ai_model || '').trim(),
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
@@ -725,6 +726,7 @@ async function arenaAction(action,env,body) {
       priorFailures: Array.isArray(body.prior_failures) ? body.prior_failures : [],
       currentContext: body.current_context || {},
       correlationId: body.correlation_id || '',
+      pinnedWorkersAiModel: String(body.pinned_workers_ai_model || '').trim(),
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }

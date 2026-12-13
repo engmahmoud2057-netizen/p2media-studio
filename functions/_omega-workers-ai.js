@@ -468,21 +468,135 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
     });
     if (!traceId) continue;
 
-    return {
-      ok: true,
-      text,
+  return {
+    ok: true,
+    text,
+    provider: 'cloudflare_workers_ai',
+    model: modelId,
+    trace_id: traceId,
+    llm_calls: 1,
+    provider_response: {
       provider: 'cloudflare_workers_ai',
       model: modelId,
-      trace_id: traceId,
-      llm_calls: 1,
-      provider_response: {
-        provider: 'cloudflare_workers_ai',
-        model: modelId,
-        response_id: responseId,
-        provider_returned: true,
-        usage: usageRecord,
-      },
-    };
+      response_id: responseId,
+      provider_returned: true,
+      usage: usageRecord,
+    },
+  };
   }
   return null;
+}
+
+/**
+ * Executes a pinned live-qualified Cloudflare Workers AI model for a controlled
+ * matched cohort (identical provider, model, temperature, and ceiling across all arms).
+ * Preserves shared 10,000 daily neuron cap and 2,500 Production neuron reserve.
+ */
+export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTrace) {
+  const { modelId, employeeId, capability, prompt, maxTokens, jsonMode, correlationId, idempotencyKey } = options;
+  if (!isWorkersAiCandidate(modelId) || !env?.AI || typeof env.AI.run !== 'function') return null;
+
+  const qualified = await getQualifiedWorkersAiModels(arenaDb);
+  if (!qualified.some((m) => m.model === modelId)) {
+    return { ok: false, status: 'PINNED_WORKERS_AI_MODEL_NOT_QUALIFIED', llm_calls: 0 };
+  }
+
+  const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
+  const outCap = Math.min(2048, Math.max(128, Number(maxTokens) || 1024));
+  const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
+  const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
+  if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
+    return { ok: false, status: 'WORKERS_AI_RESERVED_FOR_PRODUCTION', llm_calls: 0 };
+  }
+
+  const reservation = await reserveProviderBudget(budgetDb, {
+    provider: 'cloudflare_workers_ai',
+    model: modelId,
+    estimatedNeurons: estNeurons,
+    episodeId: `ARENA-COHORT:${String(idempotencyKey || '').slice(0, 36)}`,
+  });
+  if (!reservation.ok) {
+    return { ok: false, status: 'WORKERS_AI_NEURON_RESERVATION_REJECTED', llm_calls: 0 };
+  }
+
+  const start = Date.now();
+  let raw = null;
+  try {
+    raw = await env.AI.run(modelId, {
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: outCap,
+      temperature: 0.25,
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    }, { rejectIfBusy: true });
+  } catch {
+    raw = null;
+  }
+
+  const usage = raw?.usage || {};
+  const inTok = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
+  const outTok = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
+  const hasUsage = Number.isFinite(inTok) && Number.isFinite(outTok) && (inTok + outTok) > 0;
+  const actualNeurons = raw
+    ? (hasUsage ? calculateWorkersAiNeurons(modelId, inTok, outTok) : estNeurons)
+    : 0;
+
+  await reconcileProviderBudget(budgetDb, {
+    reservationId: reservation.reservation_id,
+    actualNeurons,
+    succeeded: Boolean(raw),
+    note: raw ? `arena_cohort:${modelId}` : `arena_cohort_failed:${modelId}`,
+  }).catch(() => null);
+
+  const text = extractWorkersAiText(raw);
+  if (!raw || !text) {
+    return { ok: false, status: 'WORKERS_AI_COHORT_CALL_FAILED', llm_calls: 1 };
+  }
+
+  const responseId = String(raw?.id || `cf-wai-${crypto.randomUUID().slice(0, 12)}`);
+  const usageRecord = {
+    input_tokens: hasUsage ? inTok : Math.ceil(prompt.length / 4),
+    output_tokens: hasUsage ? outTok : Math.ceil(text.length / 4),
+    total_tokens: hasUsage ? (inTok + outTok) : Math.ceil((prompt.length + text.length) / 4),
+    actual_neurons: actualNeurons,
+    cost_usd: 0,
+    cost_evidence_source: 'CLOUDFLARE_WORKERS_AI_FREE_10K_NEURONS_LEDGER',
+  };
+
+  const traceId = await writeTrace(arenaDb, {
+    executionId: 'OMG-TRC-' + crypto.randomUUID(),
+    employeeId,
+    channelId: 'tamanina_space',
+    capability,
+    provider: 'cloudflare_workers_ai',
+    model: modelId,
+    responseId,
+    latencyMs: Date.now() - start,
+    usage: usageRecord,
+    failoverTriggered: false,
+    geminiSkippedCooldown: false,
+    provenanceClass: 'QUALIFIED_WORKERS_AI_CONTROLLED_COHORT',
+    operatingMode: 'preview',
+    correlationId,
+    executed: true,
+    llmCalls: 1,
+  });
+  if (!traceId) {
+    return { ok: false, status: 'WORKERS_AI_TRACE_UNVERIFIED', llm_calls: 1 };
+  }
+
+  return {
+    ok: true,
+    text,
+    provider: 'cloudflare_workers_ai',
+    model: modelId,
+    trace_id: traceId,
+    llm_calls: 1,
+    provider_response: {
+      provider: 'cloudflare_workers_ai',
+      model: modelId,
+      response_id: responseId,
+      provider_returned: true,
+      usage: usageRecord,
+    },
+  };
 }
