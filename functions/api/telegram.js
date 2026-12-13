@@ -51,7 +51,7 @@ import { readTrustedSynapseScope } from '../_omega-synapse-layer.js';
 import { applyVerifiedFounderCouncilQaDecision } from '../_omega-founder-planning.js';
 import { listVerifiedFractalSkills } from '../_omega-fractal-engine.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
-import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, runPrivateTelegramGemini, readPrivateTelegramProviderCooldown, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
+import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, isFounderAuthorizedSandBaseFallback, runPrivateTelegramGemini, readPrivateTelegramProviderCooldown, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -877,7 +877,8 @@ async function resumePrivateReply(request, env, body) {
   }
   if (row.status === 'TG_EXPIRED') return deny();
   const deterministic = getSimpleTelegramAnswer(row.founder_text, getCanonicalEmployee(row.employee_id), {}) !== null;
-  if (!deterministic && until>Date.now() && until<ctx.expires) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
+  const hasDeepSeekFallback = isFounderAuthorizedSandBaseFallback(env);
+  if (!deterministic && !hasDeepSeekFallback && until>Date.now() && until<ctx.expires) return jsonResponse(200,{status:'WAITING',retry_after:Math.max(1,Math.ceil((until-Date.now())/1000))});
   const claimed=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status='TG_RUNNING',attempts=attempts+1,updated_at=datetime('now')
     WHERE id=? AND status='TG_WAITING' AND attempts=? AND payload_json=?
     AND EXISTS(SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
@@ -888,8 +889,8 @@ async function resumePrivateReply(request, env, body) {
   const start = Date.now();
   const result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
     userText:row.founder_text,telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},resume:{...ctx, attempt,
-      providerUnavailable: until >= ctx.expires,
-      canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && !(until >= ctx.expires)}});
+      providerUnavailable: !hasDeepSeekFallback && until >= ctx.expires,
+      canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && (hasDeepSeekFallback || !(until >= ctx.expires))}});
   if (result.retry_reason) {
     const provider = await readPrivateTelegramProviderCooldown(db, env);
     const next = Date.parse(provider?.cooldown_until || '');

@@ -223,7 +223,14 @@ export async function readPrivateTelegramProviderCooldown(db, env) {
   return getProviderHealth(db, privateTelegramHealthKey(env));
 }
 
-// Studio and signed private admission are separate. Public SandBase cannot receive private chat.
+export function isFounderAuthorizedSandBaseFallback(env = {}) {
+  return sharedSandBaseOpsEnabled(env)
+    && String(env?.P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED || '').trim().toLowerCase() === 'true';
+}
+
+// Gemini is primary for private Telegram; when Founder explicitly authorizes SandBase
+// DeepSeek free for private/operational context, same-task automatic fallback preserves
+// employee identity, conversation context, memory, and JSON contract at $0.
 export async function runPrivateTelegramGemini(env, prompt, {
   channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false,
 } = {}) {
@@ -232,14 +239,98 @@ export async function runPrivateTelegramGemini(env, prompt, {
     try { return typeof value === 'string' && value.length < 10000 ? JSON.parse(value) : null; }
     catch { return null; }
   };
-  const studio=env.P2MEDIA_GEMINI_PROVIDER_METERED==='free-studio-only'
+  let clean;
+  try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
+  catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
+  if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
+
+  const canFallbackDeepSeek = isFounderAuthorizedSandBaseFallback(env);
+  const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
+    if (!canFallbackDeepSeek) return null;
+    const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false }));
+    if (dsHealth.cooldown_active) return null;
+    const dsRes = await callDeepSeekProvider(env, clean.text, {
+      provider: 'sandbase',
+      maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS,
+      temperature: 0.3,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      channelId,
+      employeeId: employeeId || 'AGT-10',
+      capability: 'private_telegram_conversation',
+      correlationId,
+      fetchImpl,
+      timeoutMs: hosted ? 90000 : 22000,
+      db: env.DB,
+    }).catch(() => null);
+    if (!dsRes?.ok) {
+      if (dsRes?.quota_exhausted || dsRes?.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+        await markProviderCooldown(env.DB, 'deepseek_free', {
+          errorCode: dsRes.error_code,
+          reason: dsRes.error_detail || 'DeepSeek free pool unavailable',
+          cooldownSeconds: dsRes.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
+        }).catch(() => {});
+      }
+      return null;
+    }
+    const dsReceipt = dsRes.provider_response;
+    if (!dsRes.text || dsReceipt?.usage?.cost_usd !== 0
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(dsReceipt?.response_id || '')
+        || dsReceipt.response_id === env.SANDBASE_API_KEY
+        || containsCredentialPattern(dsReceipt.response_id)) {
+      return null;
+    }
+    await clearProviderCooldown(env.DB, 'deepseek_free').catch(() => {});
+    if (isDbAvailable(env.DB)) {
+      await writeOmegaAuditLog(env.DB, {
+        actor: employeeId || 'AGT-10',
+        action: 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
+        channelId: channelId || 'tamanina_space',
+        correlationId: correlationId || createCorrelationId('OMG-TG-FB'),
+        outcome: 'OK',
+        detail: {
+          route: 'private_telegram_conversation',
+          gemini_error_code: primaryReason,
+          deepseek_model: dsRes.model,
+          response_id: dsReceipt.response_id,
+          tokens: dsReceipt.usage,
+          cost_usd: 0,
+        },
+      }).catch(() => {});
+    }
+    return {
+      calls: priorCalls + 1,
+      text: dsRes.text,
+      executionKind: 'QUALIFIED_FALLBACK',
+      metadata: {
+        provider: dsRes.provider,
+        model: dsRes.model,
+        requested_model: dsRes.model,
+        response_id: dsReceipt.response_id,
+        provider_returned: true,
+        usage: dsReceipt.usage || null,
+        reasoning_config: 'low',
+        qualification_ref: 'founder_authorized_sandbase_free_fallback',
+        failover_triggered: true,
+        failover_reason: primaryReason,
+        primary_attempt: primaryMeta || null,
+        cost_usd: 0,
+        latency_ms: Date.now() - startedMs,
+      },
+    };
+  };
+
+  const start = Date.now();
+  const studio = env.P2MEDIA_GEMINI_PROVIDER_METERED === 'free-studio-only'
     && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT
-    && !env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && model===env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL;
+    && !env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && model === env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL;
   const key = String(studio ? env.GEMINI_API_KEY || '' : env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
   const trust = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST);
   const snapshot = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT);
   const claims = parse(snapshot?.payload);
   if (!model || !thinking || !key || (!studio && (!qualification || !trust || !snapshot || !claims))) {
+    const fb = await tryDeepSeekPrivateFallback('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED', { attempted_provider: 'google_gemini', skipped: true }, 0, start);
+    if (fb) return fb;
     return deny('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
   }
   const keyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))]
@@ -249,15 +340,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
       || claims.key_sha256 !== keyHash || claims.thinking_level !== thinking)) {
     return deny('TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH');
   }
-  let clean;
-  try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
-  catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
-  if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
-  if (!studio) {
-    const health = await readPrivateTelegramProviderCooldown(env.DB, env);
-    if (health.cooldown_active) return deny('GEMINI_COOLDOWN_ACTIVE');
+  const health = await readPrivateTelegramProviderCooldown(env.DB, env).catch(() => ({ cooldown_active: false }));
+  if (health.cooldown_active) {
+    const fb = await tryDeepSeekPrivateFallback('GEMINI_COOLDOWN_ACTIVE', { requested_model: model, attempted_provider: 'google_gemini', skipped_cooldown: true }, 0, start);
+    if (fb) return fb;
+    if (!studio) return deny('GEMINI_COOLDOWN_ACTIVE');
   }
-  const reserved = studio ? await reserveStudioGemini(env,{model,channelId,key:'telegram-studio:'+correlationId,correlationId}).catch(()=>null)
+  const reserved = studio ? await reserveStudioGemini(env, { model, channelId, key: 'telegram-studio:' + correlationId, correlationId }).catch(() => null)
     : await reserveOmegaBudget(env.DB, {
     runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
     providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
@@ -265,12 +354,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
     channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
   }).catch(() => null);
   if (!reserved?.reserved || reserved.idempotent_replay) {
-    return deny(reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
-      : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED');
+    const reason = reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
+      : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED';
+    if (!reserved?.idempotent_replay) {
+      const fb = await tryDeepSeekPrivateFallback(reason, { requested_model: model, attempted_provider: 'google_gemini', skipped: true }, 0, start);
+      if (fb) return fb;
+    }
+    return deny(reason);
   }
   let calls = 0, failure, answer, transportError;
-  // Enforce the interactive ceiling even if the shared long-form writer raises it.
-  // One request only, never retry an unknown remote outcome.
   const interactiveFetch = async (url, opts) => {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS;
@@ -283,7 +375,6 @@ export async function runPrivateTelegramGemini(env, prompt, {
       throw err;
     }
   };
-  const start = Date.now();
   try {
     answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
       maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
@@ -309,17 +400,23 @@ export async function runPrivateTelegramGemini(env, prompt, {
   const receipt = answer?.provider_response;
   if (!answer?.text || receipt?.model !== model || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '')
       || receipt.response_id === key || containsCredentialPattern(receipt.response_id)) {
-    // Never treat a preflight skip as an observed fallback, nor forward private
-    // Telegram context to the independently admitted public SandBase pool.
-    return { calls, reason: failure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
-      : transportError || failure?.error_code || 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED',
-      metadata: { requested_model: model, attempted_provider: 'google_gemini', provider_returned: false,
-        latency_ms: Date.now() - start, http_status: failure?.status ?? null }, executionKind: 'BLOCKED' };
+    const primaryReason = failure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
+      : transportError || failure?.error_code || 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED';
+    const primaryMeta = {
+      requested_model: model, attempted_provider: 'google_gemini', provider_returned: false,
+      latency_ms: Date.now() - start, http_status: failure?.status ?? null,
+    };
+    const fb = await tryDeepSeekPrivateFallback(
+      failure?.status ? `GEMINI_HTTP_${failure.status}` : primaryReason,
+      primaryMeta, calls, start
+    );
+    if (fb) return fb;
+    return { calls, reason: primaryReason, metadata: primaryMeta, executionKind: 'BLOCKED' };
   }
   return { calls, text: answer.text, executionKind: 'LLM_EXECUTION', metadata: {
     provider: 'google_gemini', model, requested_model: model, response_id: receipt.response_id,
     provider_returned: true, usage: receipt.usage || null, reasoning_config: thinking,
-    qualification_ref: studio?'studio_atomic_claim':qualification, latency_ms: Date.now() - start,
+    qualification_ref: studio ? 'studio_atomic_claim' : qualification, latency_ms: Date.now() - start,
   } };
 }
 
@@ -592,8 +689,9 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
   const quotaValidUntil = String(env?.P2MEDIA_DEEPSEEK_QUOTA_VALID_UNTIL || '').trim();
 
   const quotaExpiry = Date.parse(quotaValidUntil);
-  const scopedPublicApproval = activeProvider === 'sandbase' && publicOperationsToken === sharedPublicOperationsToken
-    && sharedSandBaseOpsEnabled(env) && env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true';
+  const founderAuthorized = activeProvider === 'sandbase' && isFounderAuthorizedSandBaseFallback(env);
+  const scopedPublicApproval = founderAuthorized || (activeProvider === 'sandbase' && publicOperationsToken === sharedPublicOperationsToken
+    && sharedSandBaseOpsEnabled(env) && env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED === 'true');
   // The exact route is governed by SandBase's free-pool 429. This is not a
   // quota balance claim, and every request still needs current catalog proof.
   const quotaVerified = scopedPublicApproval || (Number.isFinite(quotaExpiry) && quotaExpiry > nowMs);
@@ -1432,8 +1530,9 @@ export async function callDeepSeekProvider(env, prompt, {
   publicCairoDate = null,
 } = {}) {
   const t0 = Date.now();
+  const founderAuthorizedSandBase = isFounderAuthorizedSandBaseFallback(env);
   if (sharedSandBaseOpsEnabled(env) && resolveDeepSeekProvider(env, { provider }) === 'sandbase'
-      && publicOperationsToken !== sharedPublicOperationsToken) {
+      && !founderAuthorizedSandBase && publicOperationsToken !== sharedPublicOperationsToken) {
     return { ok: false, provider: 'sandbase_deepseek_free', error_code: 'SANDBASE_SHARED_POOL_OPERATIONS_ONLY' };
   }
   const availability = await verifyDeepSeekFreeAvailability(env, {
@@ -1456,10 +1555,9 @@ export async function callDeepSeekProvider(env, prompt, {
     };
   }
 
-  // The shared lane was already atomically admitted by its provider-specific
-  // operations ledger. Its daily allowance is provider-enforced; a local
-  // estimate (the older 195 guard) cannot override that exact route.
-  if (activeProviderKey === 'sandbase' && publicOperationsToken !== sharedPublicOperationsToken) {
+  // The shared lane and founder-authorized SandBase free pool are provider-enforced
+  // (HTTP 429 on exhaustion, verified $0 catalog pricing); local 195-count cap applies only to legacy mode.
+  if (activeProviderKey === 'sandbase' && !founderAuthorizedSandBase && publicOperationsToken !== sharedPublicOperationsToken) {
     if (!isDbAvailable(db) || !Number.isSafeInteger(dailyCeiling) || dailyCeiling < 1 || dailyCeiling > 195) {
       return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_QUOTA_LEDGER_UNAVAILABLE' };
     }
@@ -1523,14 +1621,15 @@ export async function callDeepSeekProvider(env, prompt, {
         'arena_specialist_execution', 'arena_unseen_trial_before', 'arena_unseen_trial_after'].includes(capability)
         && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
   const hostedInference = isPublicCouncil || isHostedWorkday;
+  const sandbaseReasoningLow = hostedInference || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
         temperature,
-        // The qualified Council leaves the output limit to the exact free
-        // provider route. No paid/alternate route or automatic retry is allowed.
-        ...(hostedInference ? { reasoning_effort: 'low' }
+        // Use reasoning_effort='low' on SandBase hosted/founder-authorized routes so
+        // free-pool responses complete reliably with zero paid fallback.
+        ...(sandbaseReasoningLow ? { reasoning_effort: 'low' }
           : { max_tokens: Math.min(16384, Math.max(2048, Number(maxTokens || 2048) * 2)) }),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
@@ -1751,9 +1850,11 @@ export async function callDeepSeekProvider(env, prompt, {
               provider: 'sandbase',
               upstream_zdr_guarantee: false,
               retention: 'ROUTE_SPECIFIC_NOT_INFERRED',
-              api_key_spend_cap_usd: publicOperationsToken === sharedPublicOperationsToken
+              api_key_spend_cap_usd: (publicOperationsToken === sharedPublicOperationsToken || founderAuthorizedSandBase)
                 ? null : DEEPSEEK_SANDBASE_ACCOUNT_POLICY.api_key_spend_cap_usd,
-              data_scope: publicOperationsToken === sharedPublicOperationsToken ? 'PUBLIC_NUMERIC_ONLY' : null,
+              data_scope: founderAuthorizedSandBase
+                ? 'FOUNDER_AUTHORIZED_OPERATIONAL_AND_PRIVATE'
+                : (publicOperationsToken === sharedPublicOperationsToken ? 'PUBLIC_NUMERIC_ONLY' : null),
               redacted_credentials_count: cleanPrompt.redacted_credentials_count + (cleanSystem?.redacted_credentials_count || 0),
               channel_scope: cleanPrompt.channel_id,
               employee_id: employeeId,
@@ -1987,6 +2088,8 @@ export async function executeDualReasoning(db, env = {}, {
   temperature = 0.45,
   jsonMode = false,
   thinkingLevel = 'low',
+  tools = null,
+  toolChoice = null,
   preferredGeminiModels = null,
   correlationId = '',
   idempotencyKey = '',
@@ -2058,6 +2161,8 @@ export async function executeDualReasoning(db, env = {}, {
   }
 
   const sharedOps = publicOperationsToken === sharedPublicOperationsToken && sharedSandBaseOpsEnabled(env);
+  const founderAuthorized = isFounderAuthorizedSandBaseFallback(env);
+  const founderDualDirect = !sharedOps && founderAuthorized;
   if (sharedOps && publicCairoDate && publicCairoDate !== cairoNow().date) {
     return { ok: false, status: 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED', trace_id: traceId, llm_calls: 0 };
   }
@@ -2066,8 +2171,8 @@ export async function executeDualReasoning(db, env = {}, {
   const resumedPrimary = publicPlanningInference && resumedPublicCouncilPrimary;
   const geminiHealthKey = sharedOps ? 'gemini_public_audience' : 'gemini';
   // Production must not infer provider quota from a default or bypass the
-  // central reservation path. Company-wide work needs its own bounded lease.
-  if (!sharedOps && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
+  // central reservation path unless founder explicitly authorized the dual free route.
+  if (!sharedOps && !founderDualDirect && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production'
       && (!isDbAvailable(db) || cleanChannel === 'company_wide' || !reserveBudget
           || reserveBudget.verifiedSpareQuota !== true)) {
     return { ok: false, status: 'OMEGA_SPARE_QUOTA_UNVERIFIED',
@@ -2077,7 +2182,7 @@ export async function executeDualReasoning(db, env = {}, {
 
   // 4) Optional atomic budget reservation via central OMEGA governor
   let reservationId = null;
-  if (!sharedOps && reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
+  if (!sharedOps && !founderDualDirect && reserveBudget && isDbAvailable(db) && cleanChannel !== 'company_wide') {
     const resv = await reserveOmegaBudget(db, {
       runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
       idempotencyKey: reserveBudget.idempotencyKey || `dual:${corr}:${traceId}`,
@@ -2139,7 +2244,7 @@ export async function executeDualReasoning(db, env = {}, {
   // Telegram's qualification and budget belong to its selected free account.
   // Do not let the generic D1 channel resource resolver override that account.
   const geminiEnv = sharedOps || capability === 'telegram_executive_reasoning'
-    ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) }
+    ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) || (founderAuthorized ? String(env?.GEMINI_API_KEY || '').trim() : '') }
     : env;
 
   if (resumedPrimary) sharedGeminiSkip = 'GEMINI_OUTCOME_UNCERTAIN';
@@ -2151,6 +2256,9 @@ export async function executeDualReasoning(db, env = {}, {
       if(permit.idempotent_replay) return {ok:false,status:'GEMINI_ALREADY_CLAIMED',llm_calls:0};
       if(permit.reserved) reservationId=permit.reservation_id;
       else sharedGeminiSkip=permit.reason;
+    } else if (founderAuthorized) {
+      // Founder explicitly authorized Gemini primary -> DeepSeek automatic fallback across Arena and Production.
+      // Attempt qualified Gemini primary directly; on any Gemini unavailability, auto-failover to SandBase DeepSeek.
     } else if (reserveBudget?.verifiedSpareQuota !== true
         && !(reserveBudget?.providerBudgetTrust && reserveBudget?.providerBudgetSnapshot)) {
       sharedGeminiSkip = 'GEMINI_VERIFIED_QUOTA_UNAVAILABLE';
@@ -2297,10 +2405,11 @@ export async function executeDualReasoning(db, env = {}, {
 
   // A tool-free Council or workday proposal performs no writes.
   // It can consume one free request. Do not repeat the primary inference.
-  const publicProviderRejection = sharedOps && [401, 403, 404, 503, 504].includes(geminiFailure?.status);
+  const publicProviderRejection = (sharedOps || founderDualDirect) && [401, 403, 404, 500, 502, 503, 504].includes(geminiFailure?.status);
+  const founderFallbackEligible = founderAuthorized && Boolean(geminiFailure);
   const uncertainPlanningInference = publicPlanningInference && geminiAttempts === 1
     && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED'].includes(geminiFailure?.error_code);
-  if (!uncertainPlanningInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  if (!founderFallbackEligible && !uncertainPlanningInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
     if (!await settleReservation()) return settlementFailure();
     const errorCode = /^[A-Z0-9_]{1,100}$/.test(geminiFailure?.error_code || '')
       ? geminiFailure.error_code : 'GEMINI_OUTCOME_UNCERTAIN';
@@ -2358,6 +2467,8 @@ export async function executeDualReasoning(db, env = {}, {
       temperature,
       jsonMode,
       thinkingLevel,
+      tools,
+      toolChoice,
       channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
       employeeId: canonEmp.id,
       capability,
@@ -2736,6 +2847,7 @@ export async function getDualIntelligenceStatus(db, env = {}, {
   return {
     architecture: 'DUAL_GEMINI_DEEPSEEK',
     mode,
+    founder_private_fallback_authorized: isFounderAuthorizedSandBaseFallback(env),
     fail_closed_default: DUAL_INTELLIGENCE_MODES.DISABLED,
     primary: {
       provider: 'google_gemini',
