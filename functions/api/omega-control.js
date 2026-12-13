@@ -61,6 +61,17 @@ import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../_omega-migrations-bundle
 import { runFounderCouncilQaPolicy } from '../_omega-founder-planning.js';
 
 import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
+import {
+  ARENA_TOOL_CATALOG,
+  getArenaAcceptanceStatus,
+  registerAndComposeArenaFractal,
+  runArenaDiscoverAndPlan,
+  runArenaPairedUnseenTrials,
+  runArenaSpecialistStep,
+  settleArenaArtifactExperiment,
+  stageArenaSynapseTransfer,
+  verifyArenaSynapseAndLearningChain,
+} from '../_omega-arena-cycle.js';
 import { constantTimeEq } from '../_creator-core.js';
 
 export async function onRequest({ request, env }) {
@@ -593,6 +604,77 @@ export async function onRequest({ request, env }) {
       ok: false,
       error: 'OMEGA_LIVE_ACTIVATION_FORBIDDEN_IN_PHASE_1: experimental OMEGA features remain strictly disabled by default until Founder authorization.',
     });
+  }
+
+  if (action === 'arena_cycle_status') {
+    const res = await getArenaAcceptanceStatus(env);
+    return jsonResponse(res.ok ? 200 : 409, { ...res, tool_catalog: ARENA_TOOL_CATALOG });
+  }
+  if (action === 'arena_cycle_discover_plan') {
+    const res = await runArenaDiscoverAndPlan(env, {
+      logicalDay: Number(body.logical_day || 1),
+      cycleId: body.cycle_id,
+      discovererAgentId: body.discoverer_agent_id || 'AGT-03',
+      extraPublicContext: body.extra_public_context || '',
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_specialist_step') {
+    const res = await runArenaSpecialistStep(env, {
+      taskId: body.task_id,
+      correlationId: body.correlation_id,
+      peerOutputs: Array.isArray(body.peer_outputs) ? body.peer_outputs : [],
+      toolObservation: body.tool_observation || null,
+      retrievedKnowledgeIds: Array.isArray(body.retrieved_knowledge_ids) ? body.retrieved_knowledge_ids : [],
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_settle_experiment') {
+    const res = await settleArenaArtifactExperiment(env, {
+      proposerAgentId: body.proposer_agent_id,
+      questionAr: body.question_ar,
+      hypothesisAr: body.hypothesis_ar,
+      experimentResult: body.experiment_result,
+      correlationId: body.correlation_id,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_paired_trials') {
+    const res = await runArenaPairedUnseenTrials(env, {
+      subjectAgentId: body.subject_agent_id,
+      cases: Array.isArray(body.cases) ? body.cases : [],
+      interventionAr: body.intervention_ar || '',
+      trialBatchId: body.trial_batch_id || '',
+      maxOutputTokens: Math.min(1024, Math.max(128, Number(body.max_output_tokens || 512))),
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_stage_synapse') {
+    const res = await stageArenaSynapseTransfer(env, {
+      sourceAgentId: body.source_agent_id,
+      targetAgentId: body.target_agent_id,
+      experienceInput: body.experience_input || {},
+      transferPrincipleAr: body.transfer_principle_ar || '',
+      correlationId: body.correlation_id,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_verify_synapse_learning') {
+    const res = await verifyArenaSynapseAndLearningChain(env, {
+      transferId: body.transfer_id,
+      synapseSignedRecord: body.synapse_signed_record,
+      learningEvalRecord: body.learning_eval_record || null,
+      applicationTaskId: body.application_task_id || null,
+      retrievalTraceId: body.retrieval_trace_id || null,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_cycle_fractal_compose') {
+    const res = await registerAndComposeArenaFractal(env, {
+      atomicSkills: Array.isArray(body.atomic_skills) ? body.atomic_skills : [],
+      composition: body.composition || null,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
   }
 
   return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });

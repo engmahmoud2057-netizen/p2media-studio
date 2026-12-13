@@ -38,7 +38,7 @@ import {
 import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
-import { INDEPENDENT_EVIDENCE_CLASS, verifyIndependentExecution } from './_omega-independent-evidence.js';
+import { INDEPENDENT_EVIDENCE_CLASS, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
   LEGACY: 'LEGACY',
@@ -1725,8 +1725,9 @@ export async function recordLearningProofChain(db, {
       && Array.isArray(retrieved) && retrieved.includes(validatedKnowledgeId) && decision?.task_id === task.id
       && Date.parse(trace.created_at) > Date.parse(knowledge.observed_at)
       && Date.parse(task.updated_at) >= Date.parse(trace.created_at));
-    const signed = applicationVerified && await verifyIndependentExecution(env, evalProv, {
-      purpose: 'learning_transfer', environment: 'PRODUCTION', channel_id: channelId, subject_agent_id: employeeId,
+    const expectedEnv = applicationVerified ? await resolveVerifiedLearningEnvironment(db, env) : null;
+    const signed = expectedEnv && await verifyIndependentExecution(env, evalProv, {
+      purpose: 'learning_transfer', environment: expectedEnv, channel_id: channelId, subject_agent_id: employeeId,
       application_task_id: task.id, retrieval_trace_id: laterRetrievalTraceId,
       validated_knowledge_id: validatedKnowledgeId, previous_experience_id: previousExperienceId,
     });

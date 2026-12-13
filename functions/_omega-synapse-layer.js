@@ -27,7 +27,7 @@ import {
   containsCredentialPattern,
   detectPromptInjection,
 } from './_omega-collective-brain.js';
-import { hashEvidenceText, verifyIndependentExecution } from './_omega-independent-evidence.js';
+import { hashEvidenceText, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 import { IMMUTABLE_GOVERNANCE_MODULES } from './_omega-bounded-recursive.js';
 
 export const OMEGA_SYNAPSE_CONSTANTS = Object.freeze({
@@ -406,8 +406,9 @@ export async function readTrustedSynapseScope(db, { env, channelId, employeeId }
     ok: scoped, channel_id: scoped ? channelId : null, experiences: [], playbooks: [],
     status: scoped ? 'INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED' : 'CHANNEL_SCOPE_REQUIRED',
   };
-  if (!scoped || !VALID_AGENT_IDS.has(employeeId) || env?.P2MEDIA_RUNTIME_ENV !== 'production'
-      || !env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || !(await checkSynapseGate(db, env)).enabled) return result;
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env);
+  if (!scoped || !VALID_AGENT_IDS.has(employeeId) || !expectedEnv
+      || !(await checkSynapseGate(db, env)).enabled) return result;
 
   const rows = await db.prepare(`SELECT t.*, e.supporting_evidence_ids_json, l.provenance_json
     FROM omega_synapse_transfers t
@@ -423,7 +424,7 @@ export async function readTrustedSynapseScope(db, { env, channelId, employeeId }
   for (const row of rows?.results || []) {
     let record;
     try { record = JSON.parse(row.provenance_json); } catch { continue; }
-    const signed = await verifyTransferReceipt(env, row, record);
+    const signed = await verifyTransferReceipt(env, row, record, expectedEnv);
     if (!signed || signed.delta_pp <= 0 || !checkGovernanceAndPoisoning({ transferredPrincipleAr: row.transferred_principle_ar }).ok) continue;
     result.experiences.push({
       id: row.experience_id, supporting_evidence_ids_json: row.supporting_evidence_ids_json,
@@ -520,9 +521,9 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
  * Independent Evaluation of Transferred Knowledge on Genuinely Unseen Target Tasks.
  * Detects and REJECTS negative transfer (`transferredScore <= baselineScore`) and benchmark contamination!
  */
-async function verifyTransferReceipt(env, transfer, record) {
+async function verifyTransferReceipt(env, transfer, record, expectedEnv = 'PRODUCTION') {
   const signed = await verifyIndependentExecution(env, record, {
-    purpose: 'synapse_transfer', environment: 'PRODUCTION', channel_id: transfer.target_channel_id,
+    purpose: 'synapse_transfer', environment: expectedEnv, channel_id: transfer.target_channel_id,
     subject_agent_id: transfer.target_agent_id, source_agent_id: transfer.source_agent_id,
     transfer_id: transfer.id, previous_experience_id: transfer.experience_id,
     principle_sha256: await hashEvidenceText(transfer.transferred_principle_ar),
@@ -537,8 +538,8 @@ export async function evaluateTransferredKnowledgeIndependently(db, env, { chann
   const gate = await checkSynapseGate(db, env);
   if (!gate.enabled) return { ok: false, disabled: true, reason: gate.reason };
   const reject = code => ({ ok: false, rejected: true, code });
-  if (env?.P2MEDIA_RUNTIME_ENV !== 'production' || !channelId || !transferId || !record
-      || !env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK) return reject('INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env);
+  if (!expectedEnv || !channelId || !transferId || !record) return reject('INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
 
   const transfer = await db.prepare(`SELECT t.* FROM omega_synapse_transfers t
     JOIN creator_channels c ON c.id=t.target_channel_id AND c.auto_pilot_enabled=1
@@ -548,7 +549,7 @@ export async function evaluateTransferredKnowledgeIndependently(db, env, { chann
     WHERE t.id=? AND t.target_channel_id=? AND t.source_channel_id=? AND t.status='PENDING_INDEPENDENT_EVAL'`)
     .bind(transferId, channelId, channelId).first();
   if (!transfer) return reject('PENDING_TRANSFER_NOT_FOUND');
-  const signed = await verifyTransferReceipt(env, transfer, record);
+  const signed = await verifyTransferReceipt(env, transfer, record, expectedEnv);
   if (!signed) return reject('INVALID_INDEPENDENT_TRANSFER_RECEIPT');
 
   const verdict = signed.delta_pp > 0 ? 'VALIDATED_TRANSFER' : 'NEGATIVE_TRANSFER_REJECTED';
@@ -573,6 +574,82 @@ export async function evaluateTransferredKnowledgeIndependently(db, env, { chann
   ]);
   if (!write.every(row => row?.success === true && row.meta?.changes === 1)) return reject('TRANSFER_SETTLEMENT_UNVERIFIED');
   return { ok: true, status: verdict, transfer_id: transfer.id, evidence_id: evidenceId, delta_pp: signed.delta_pp };
+}
+
+/**
+ * Promote an already cryptographically verified VALIDATED_TRANSFER into `omega_knowledge`
+ * as a `VALIDATED_LESSON` linked to its supporting evidence and experience, enabling
+ * downstream retrieval and causal learning-proof-chain verification.
+ */
+export async function promoteValidatedTransferToKnowledge(db, env, { channelId, transferId } = {}) {
+  const gate = await checkSynapseGate(db, env);
+  if (!gate.enabled) return { ok: false, disabled: true, reason: gate.reason };
+  const reject = code => ({ ok: false, rejected: true, code });
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env);
+  if (!expectedEnv || !channelId || !transferId) return reject('INDEPENDENT_TRANSFER_EVIDENCE_REQUIRED');
+
+  const row = await db.prepare(`SELECT t.*, e.supporting_evidence_ids_json, e.limitations_counterexamples_json,
+      e.confidence, l.provenance_json, l.measured_at
+    FROM omega_synapse_transfers t
+    JOIN omega_synapse_experiences e ON e.id = t.experience_id AND e.channel_scope = t.target_channel_id
+      AND e.source_agent_id = t.source_agent_id
+    JOIN omega_evidence_ledger l ON l.id = 'SYN-EVAL-' || t.id
+      AND l.channel_id = t.target_channel_id AND l.source_type = 'omega_independent_synapse_comparison'
+    JOIN creator_channels c ON c.id = t.target_channel_id AND c.auto_pilot_enabled = 1
+    WHERE t.id = ? AND t.target_channel_id = ? AND t.source_channel_id = ? AND t.status = 'VALIDATED_TRANSFER'`)
+    .bind(transferId, channelId, channelId).first().catch(() => null);
+  if (!row) return reject('VALIDATED_TRANSFER_NOT_FOUND');
+
+  let record;
+  try { record = JSON.parse(row.provenance_json || 'null'); } catch { return reject('INVALID_INDEPENDENT_TRANSFER_RECEIPT'); }
+  const signed = await verifyTransferReceipt(env, row, record, expectedEnv);
+  if (!signed || signed.delta_pp <= 0) return reject('INVALID_INDEPENDENT_TRANSFER_RECEIPT');
+
+  let evidenceIds = [];
+  try { evidenceIds = JSON.parse(row.supporting_evidence_ids_json || '[]'); } catch { evidenceIds = []; }
+  const primaryEvidenceId = Array.isArray(evidenceIds) && evidenceIds.length ? String(evidenceIds[0]) : '';
+  if (!primaryEvidenceId) return reject('SUPPORTING_EVIDENCE_REQUIRED');
+
+  const knowledgeId = 'OMG-KNW-' + row.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+  const existing = await db.prepare(`SELECT id FROM omega_knowledge WHERE id = ? AND channel_id = ?`).bind(knowledgeId, channelId).first().catch(() => null);
+  if (existing) {
+    return { ok: true, deduplicated: true, knowledge_id: knowledgeId, transfer_id: row.id, experience_id: row.experience_id, supporting_evidence_id: primaryEvidenceId };
+  }
+
+  let limits = [];
+  try { limits = JSON.parse(row.limitations_counterexamples_json || '[]'); } catch { limits = []; }
+  const contentAr = String(row.transferred_principle_ar || '').trim();
+  const contentHash = await hashEvidenceText(`${channelId}|${row.target_agent_id}|${contentAr}`);
+  const vector = buildCharNgramVector(contentAr);
+  const observedAt = signed.doc.evaluated_at || row.measured_at || new Date().toISOString();
+  const now = new Date().toISOString();
+  const provenance = {
+    experience_id: row.experience_id,
+    transfer_id: row.id,
+    eval_evidence_id: 'SYN-EVAL-' + row.id,
+    source_agent_id: row.source_agent_id,
+    target_agent_id: row.target_agent_id,
+    evaluator_agent_id: signed.doc.evaluator_agent_id,
+    delta_pp: signed.delta_pp,
+    environment: expectedEnv,
+  };
+  const saved = await db.prepare(`INSERT INTO omega_knowledge
+    (id, scope_type, scope_id, channel_id, knowledge_class, topic_key, title_ar, content_ar, content_hash,
+     provenance_json, confidence, limitations_ar, source_ref_id, quarantined, embedding_version, vector_json,
+     observed_at, created_at, updated_at)
+    VALUES (?, 'EMPLOYEE', ?, ?, 'VALIDATED_LESSON', ?, ?, ?, ?, ?, ?, ?, ?, 0, 'char_ngram_v1', ?, ?, ?, ?)`)
+    .bind(
+      knowledgeId, row.target_agent_id, channelId, `synapse_transfer:${row.id}`,
+      contentAr.slice(0, 120), contentAr, contentHash, JSON.stringify(provenance),
+      clamp01(row.confidence ?? 0.75), Array.isArray(limits) ? limits.join('؛ ').slice(0, 300) : '',
+      primaryEvidenceId, JSON.stringify(vector), observedAt, now, now
+    ).run();
+  if (saved?.success !== true || Number(saved.meta?.changes) !== 1) return reject('KNOWLEDGE_PROMOTION_UNVERIFIED');
+  return {
+    ok: true, deduplicated: false, knowledge_id: knowledgeId, transfer_id: row.id,
+    experience_id: row.experience_id, supporting_evidence_id: primaryEvidenceId,
+    observed_at: observedAt, delta_pp: signed.delta_pp,
+  };
 }
 
 /**

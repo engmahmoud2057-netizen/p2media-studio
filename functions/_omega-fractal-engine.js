@@ -34,6 +34,7 @@ import {
   detectPromptInjection,
 } from './_omega-collective-brain.js';
 import { IMMUTABLE_GOVERNANCE_MODULES } from './_omega-bounded-recursive.js';
+import { hashEvidenceText, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
 export const OMEGA_FRACTAL_CONSTANTS = Object.freeze({
   VERSION: '11.0.0-fractal-shadow',
@@ -214,8 +215,52 @@ function isHistoricalFractalSkill(id) {
 
 // A legacy VALIDATED label is not a receipt. Keep historical rows in D1, but do
 // not provide them as executable skills until a trusted held-out runner exists.
-export async function listVerifiedFractalSkills(_db, { channelId: _channelId, limit: _limit = 8 } = {}) {
-  return [];
+export async function listVerifiedFractalSkills(db, { env = null, channelId = '', limit = 8 } = {}) {
+  if (!db || !env || !channelId) return [];
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env);
+  if (!expectedEnv) return [];
+  const gate = await checkFractalEnabled(db, env);
+  if (!gate.enabled) return [];
+  const rows = (await db.prepare(`SELECT s.id, s.skill_key, s.title_ar, s.domain, s.owner_agent_id, s.channel_scope,
+      s.prerequisite_skill_ids_json, c.id AS composition_id, c.hypothesis_ar, c.unseen_task_set_id,
+      c.proposer_agent_id, c.evaluator_agent_id, c.evidence_id, c.delta_score, l.provenance_json
+    FROM omega_fractal_compositions c
+    JOIN omega_fractal_skill_nodes s ON s.id = c.composed_skill_id
+    JOIN omega_evidence_ledger l ON l.id = c.evidence_id AND l.channel_id = s.channel_scope
+      AND l.source_type = 'omega_independent_fractal_comparison'
+    WHERE s.channel_scope = ? AND s.status = 'VALIDATED' AND c.status = 'VALIDATED_COMPOSITION'
+      AND s.id NOT GLOB 'FRC-HIST-*'
+    ORDER BY c.created_at DESC LIMIT ?`).bind(channelId, Math.max(1, Math.min(32, Number(limit) || 8))).all().catch(() => null))?.results || [];
+  const verified = [];
+  for (const row of rows) {
+    let record;
+    try { record = JSON.parse(row.provenance_json || 'null'); } catch { continue; }
+    const compIds = [...new Set(safeJsonParse(row.prerequisite_skill_ids_json, []).map(String))].sort();
+    if (compIds.length < 2 || compIds.some(isHistoricalFractalSkill)) continue;
+    const signed = await verifyIndependentExecution(env, record, {
+      purpose: 'fractal_composition',
+      environment: expectedEnv,
+      channel_id: channelId,
+      subject_agent_id: row.proposer_agent_id,
+      composition_key: row.skill_key,
+      unseen_task_set_id: row.unseen_task_set_id,
+      component_skills_sha256: await hashEvidenceText(compIds.join('\n')),
+      hypothesis_sha256: await hashEvidenceText(String(row.hypothesis_ar || '').trim()),
+    });
+    if (!signed || signed.delta_pp <= 0 || signed.doc.evaluator_agent_id !== row.evaluator_agent_id) continue;
+    verified.push({
+      id: row.id,
+      composition_id: row.composition_id,
+      skill_key: row.skill_key,
+      title_ar: row.title_ar,
+      domain: row.domain,
+      owner_agent_id: row.owner_agent_id,
+      evidence_id: row.evidence_id,
+      delta_pp: signed.delta_pp,
+      component_skill_ids: compIds,
+    });
+  }
+  return verified;
 }
 
 export async function registerCompositionalSkillNode(db, env, {
@@ -579,6 +624,8 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
   trainingTaskSetIds = [],
   compoundingDepth = 1,
   knownLimitations = [],
+  record = null,
+  correlationId = '',
 } = {}) {
   const gate = await checkFractalEnabled(db, env);
   if (!gate.enabled) return { ok: false, disabled: true, kill_switch_active: gate.killActive, code: 'OMEGA_FRACTAL_DISABLED' };
@@ -619,11 +666,92 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
     }
   }
 
-  // No authorized runner currently records an independent same-budget comparison
-  // on held-out cases. Caller-supplied scores, gate flags and resource deltas
-  // prove nothing and are deliberately not read or persisted.
-  return { ok: false, accepted: false, status: 'BLOCKED', code: 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED',
-    evidence_id: null, composed_skill_id: null };
+  // Caller-supplied scores, gate flags and resource deltas are deliberately never
+  // read or persisted. Only a cryptographically verified independent execution
+  // receipt matching the active runtime environment can settle a composition.
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env);
+  if (!expectedEnv || !record?.receipt || !record?.signature) {
+    return { ok: false, accepted: false, status: 'BLOCKED', code: 'INDEPENDENT_COMPOSITION_EVIDENCE_REQUIRED',
+      evidence_id: null, composed_skill_id: null };
+  }
+  const cleanKey = String(newSkillKey || '').trim();
+  const cleanHypothesis = String(hypothesisAr || '').trim();
+  const cleanSummary = String(capabilitySummaryAr || cleanHypothesis).trim();
+  const cleanUnseen = String(unseenTaskSetId || '').trim();
+  if (!cleanKey || !cleanHypothesis) return reject('COMPOSITION_METADATA_REQUIRED');
+  const sortedCompIds = [...compIds].sort();
+  const signed = await verifyIndependentExecution(env, record, {
+    purpose: 'fractal_composition',
+    environment: expectedEnv,
+    channel_id: channelScope,
+    subject_agent_id: proposerAgentId,
+    composition_key: cleanKey,
+    unseen_task_set_id: cleanUnseen,
+    component_skills_sha256: await hashEvidenceText(sortedCompIds.join('\n')),
+    hypothesis_sha256: await hashEvidenceText(cleanHypothesis),
+  });
+  if (!signed || signed.doc.evaluator_agent_id !== evaluatorAgentId || signed.doc.evaluator_agent_id === proposerAgentId) {
+    return reject('INVALID_INDEPENDENT_COMPOSITION_RECEIPT', { evidence_id: null, composed_skill_id: null });
+  }
+  const corr = correlationId || createCorrelationId('OMG-FRC-COMP');
+  const compId = uid('FRC-CMP');
+  const evidenceId = 'FRC-EVAL-' + compId;
+  const provenance = JSON.stringify({ receipt: record.receipt, signature: record.signature });
+  const provenanceHash = await hashEvidenceText(provenance);
+  const now = new Date().toISOString();
+  if (signed.delta_pp <= 0) {
+    await db.prepare(`INSERT INTO omega_fractal_compositions
+      (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
+       hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score,
+       delta_score, resource_delta_units, compounding_depth, status,
+       rejection_reason, evidence_id, correlation_id, created_at)
+      VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'REJECTED_NO_MEASURABLE_VALUE', 'NO_MEASURED_IMPROVEMENT', ?, ?, ?)`)
+      .bind(compId, channelScope, proposerAgentId, evaluatorAgentId, JSON.stringify(sortedCompIds),
+        cleanHypothesis, cleanSummary, cleanUnseen, signed.before, signed.after, round4(signed.after - signed.before),
+        compoundingDepth, evidenceId, corr, now).run().catch(() => {});
+    return { ok: false, accepted: false, rejected: true, status: 'REJECTED_NO_MEASURABLE_VALUE', code: 'COMPOSITION_NO_MEASURED_IMPROVEMENT',
+      composition_id: compId, delta_pp: signed.delta_pp, before: signed.before, after: signed.after, evidence_id: null, composed_skill_id: null };
+  }
+  const composedSkillId = uid('FRC-CSK');
+  const write = await db.batch([
+    db.prepare(`INSERT INTO omega_evidence_ledger
+      (id, channel_id, correlation_id, source_type, metric_name, metric_value, sample_size, provenance_json, evidence_hash, measured_at, created_at)
+      SELECT ?, ?, ?, 'omega_independent_fractal_comparison', 'paired_delta_pp', ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+        WHERE c.id=? AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND o.omega_enabled=1)`)
+      .bind(evidenceId, channelScope, corr, signed.delta_pp, signed.doc.cases.length, provenance, provenanceHash,
+        signed.doc.evaluated_at, now, channelScope),
+    db.prepare(`INSERT INTO omega_fractal_skill_nodes
+      (id, version, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable,
+       node_kind, supporting_evidence_ids_json, linked_experience_ids_json, linked_strategy_ids_json,
+       linked_experiment_ids_json, prerequisite_skill_ids_json, applicable_conditions_json,
+       resource_requirements_json, successful_outcomes_json, known_limitations_json,
+       compatible_skill_ids_json, incompatible_skill_ids_json, rollback_parent_id, status,
+       last_used_at, created_at, updated_at)
+      SELECT ?, 1, ?, ?, 'production_optimization', ?, ?, 0, 'COMPOSED_SKILL', ?, '[]', '[]', '[]', ?, '[]', '{}', ?, ?, '[]', '[]', NULL, 'VALIDATED', ?, ?, ?
+      WHERE changes()=1`)
+      .bind(composedSkillId, cleanKey, cleanSummary.slice(0, 200), proposerAgentId, channelScope,
+        JSON.stringify([evidenceId]), JSON.stringify(sortedCompIds),
+        JSON.stringify([`delta_pp=${signed.delta_pp}`]), JSON.stringify(knownLimitations || []), now, now, now),
+    db.prepare(`INSERT INTO omega_fractal_compositions
+      (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
+       hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score,
+       delta_score, resource_delta_units, compounding_depth, status,
+       rejection_reason, evidence_id, correlation_id, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'VALIDATED_COMPOSITION', NULL, ?, ?, ?
+      WHERE changes()=1`)
+      .bind(compId, channelScope, proposerAgentId, evaluatorAgentId, composedSkillId, JSON.stringify(sortedCompIds),
+        cleanHypothesis, cleanSummary, cleanUnseen, signed.before, signed.after, round4(signed.after - signed.before),
+        compoundingDepth, evidenceId, corr, now),
+  ]);
+  if (!write.every(row => row?.success === true && Number(row.meta?.changes) === 1)) {
+    return reject('COMPOSITION_SETTLEMENT_UNVERIFIED', { evidence_id: null, composed_skill_id: null });
+  }
+  return {
+    ok: true, accepted: true, status: 'VALIDATED_COMPOSITION',
+    composition_id: compId, composed_skill_id: composedSkillId, evidence_id: evidenceId,
+    before: signed.before, after: signed.after, delta_pp: signed.delta_pp, correlation_id: corr,
+  };
 }
 
 /**

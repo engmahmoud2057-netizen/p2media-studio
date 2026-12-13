@@ -1365,6 +1365,50 @@ export function executePublicWorkdayStage(db, env, {
     idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}${afterPublicRead ? ':after-public-read' : ''}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation, afterPublicRead});
 }
 
+/** Strictly isolated Arena reasoning on the qualified public free route. Never runs on Production DB. */
+export async function executeArenaPublicReasoning(db, env = {}, {
+  employeeId, capability, prompt, idempotencyKey, correlationId,
+  maxTokens = 768, jsonMode = false, fetchImpl, endpointsFixture,
+} = {}) {
+  const validCaps = new Set([
+    'arena_independent_discovery',
+    'arena_ceo_planning',
+    'arena_specialist_execution',
+    'arena_unseen_trial_before',
+    'arena_unseen_trial_after',
+  ]);
+  if (!validCaps.has(capability) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, employeeId || '')
+      || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16000
+      || containsCredentialPattern(prompt)
+      || !/^[a-zA-Z0-9:_-]{5,160}$/.test(String(idempotencyKey || ''))
+      || env?.P2MEDIA_RUNTIME_ENV !== 'preview' || env?.P2MEDIA_PREVIEW_ISOLATED !== 'true'
+      || env?.DB !== db || !sharedSandBaseOpsEnabled(env)
+      || env?.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED !== 'true') {
+    return { ok: false, status: 'ARENA_PUBLIC_ROUTE_UNAVAILABLE', llm_calls: 0 };
+  }
+  const marker = await db.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
+  if (marker?.purpose !== 'p2media-public-arena') {
+    return { ok: false, status: 'ARENA_ISOLATION_UNVERIFIED', llm_calls: 0 };
+  }
+  const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+  return executeDualReasoning(db, env, {
+    prompt,
+    channelId: 'tamanina_space',
+    idempotencyKey: `arena-settled:${idempotencyKey}`,
+    correlationId,
+    employeeId,
+    capability,
+    maxTokens: Math.min(1024, Math.max(128, Number(maxTokens) || 768)),
+    jsonMode: Boolean(jsonMode),
+    publicCairoDate: cairoNow().date,
+    fetchImpl,
+    endpointsFixture,
+    checkpointOnDualFailure: false,
+    preferredGeminiModels: /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
+    publicOperationsToken: sharedPublicOperationsToken,
+  }).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED', llm_calls: null }));
+}
+
 export async function callDeepSeekProvider(env, prompt, {
   provider = null,
   systemPrompt = '',
@@ -1475,7 +1519,9 @@ export async function callDeepSeekProvider(env, prompt, {
   const isHostedWorkday = activeProviderKey === 'sandbase'
     && publicOperationsToken === sharedPublicOperationsToken && Boolean(publicCairoDate)
     && (['live_workday_council', 'live_workday_task', 'public_workday_council', 'public_workday_script_artifact', 'public_egypt_trend_analysis'].includes(capability)
-      || (capability === 'public_council_qa_challenge' && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
+      || (['public_council_qa_challenge', 'arena_independent_discovery', 'arena_ceo_planning',
+        'arena_specialist_execution', 'arena_unseen_trial_before', 'arena_unseen_trial_after'].includes(capability)
+        && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
   const hostedInference = isPublicCouncil || isHostedWorkday;
   const body = activeProviderKey === 'sandbase'
     ? {
@@ -1876,7 +1922,7 @@ async function writeDualTrace(db, {
 }) {
   if (!isDbAvailable(db)) return null;
   await ensureDualIntelligenceTables(db);
-  const now = cairoNow().iso;
+  const now = new Date().toISOString();
   const persisted = await db.prepare(
     `INSERT INTO omega_execution_traces
      (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,

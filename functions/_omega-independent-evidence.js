@@ -11,6 +11,20 @@ export async function hashEvidenceText(text) {
   return [...new Uint8Array(bytes)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
+export async function resolveVerifiedLearningEnvironment(db, env) {
+  if (!db || !env) return null;
+  if (env.P2MEDIA_RUNTIME_ENV === 'production') {
+    return env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK ? 'PRODUCTION' : null;
+  }
+  if (env.P2MEDIA_RUNTIME_ENV === 'preview' && env.P2MEDIA_PREVIEW_ISOLATED === 'true') {
+    const publicKey = env.P2MEDIA_ARENA_EVALUATOR_PUBLIC_JWK || env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK;
+    if (!publicKey) return null;
+    const marker = await db.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
+    return marker?.purpose === 'p2media-public-arena' ? 'PREVIEW' : null;
+  }
+  return null;
+}
+
 /**
  * Pair each protected case with actual before/after result hashes from the same
  * provider/model and resource ceiling. The independently scored binary outcomes
@@ -21,12 +35,15 @@ export async function verifyIndependentExecution(env, record, expected) {
   if (typeof receipt !== 'string' || !/^[A-Za-z0-9_-]{8,20000}$/.test(receipt)
       || typeof signature !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return null;
   try {
-    const key = await crypto.subtle.importKey('jwk', JSON.parse(env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || ''), 'Ed25519', false, ['verify']);
+    const tier = env.P2MEDIA_RUNTIME_ENV || (env.CF_PAGES_COMMIT_SHA ? 'production' : null);
+    const expectedEnvironment = tier === 'production' ? 'PRODUCTION' : tier === 'preview' ? 'PREVIEW' : 'OFFLINE_FIXTURE';
+    const rawJwk = expectedEnvironment === 'PREVIEW' && env.P2MEDIA_PREVIEW_ISOLATED === 'true'
+      ? (env.P2MEDIA_ARENA_EVALUATOR_PUBLIC_JWK || env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || '')
+      : (env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || '');
+    const key = await crypto.subtle.importKey('jwk', JSON.parse(rawJwk), 'Ed25519', false, ['verify']);
     const data = unbase64(receipt);
     if (!await crypto.subtle.verify('Ed25519', key, unbase64(signature), data)) return null;
     const doc = JSON.parse(new TextDecoder().decode(data));
-    const tier = env.P2MEDIA_RUNTIME_ENV || (env.CF_PAGES_COMMIT_SHA ? 'production' : null);
-    const expectedEnvironment = tier === 'production' ? 'PRODUCTION' : tier === 'preview' ? 'PREVIEW' : 'OFFLINE_FIXTURE';
     if ((tier || env.CF_PAGES === '1') && (!env.CF_PAGES_COMMIT_SHA || doc.deployment_sha !== env.CF_PAGES_COMMIT_SHA)) return null;
     if (doc.schema !== INDEPENDENT_EVIDENCE_CLASS || doc.environment !== expectedEnvironment
         || Object.entries(expected).some(([key, value]) => !(typeof value === 'string' && value && doc[key] === value))

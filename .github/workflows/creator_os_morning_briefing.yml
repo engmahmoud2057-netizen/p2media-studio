@@ -54,7 +54,27 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Install Arena Studio Media Dependencies (Arena Autonomous Cycle Only)
+        if: ${{ github.event.inputs.slot == 'arena_autonomous_cycle' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q playwright opencv-python-headless numpy pillow
+          playwright install chromium --with-deps
+
+      - name: Run Isolated Arena Autonomous Cycle (0 EGP)
+        if: ${{ github.event.inputs.slot == 'arena_autonomous_cycle' }}
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+          ARENA_EVALUATOR_PRIVATE_JWK: ${{ secrets.ARENA_EVALUATOR_PRIVATE_JWK }}
+          ARENA_LOGICAL_DAY: ${{ github.event.inputs.continuation_round || '1' }}
+        run: python studio/arena_cycle_runner.py
+
       - name: Record the Council without queuing unreleased work
+        if: ${{ github.event.inputs.slot != 'arena_autonomous_cycle' }}
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
