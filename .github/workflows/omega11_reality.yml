@@ -29,8 +29,8 @@ jobs:
     timeout-minutes: 350
     env:
       ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
-      ARENA_PINNED_WORKERS_AI_MODEL: '@cf/google/gemma-4-26b-a4b-it'
-      ARENA_COHORT_LABEL: gemma4-26b-low-effort-v2
+      ARENA_PINNED_WORKERS_AI_MODEL: '@cf/openai/gpt-oss-120b'
+      ARENA_COHORT_LABEL: gpt-oss-120b-controlled
       ARENA_REQUIRE_COMPLETE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +66,8 @@ jobs:
             sleep 10
           done
           exit 1
-      - name: Live Cloudflare Workers AI free-capacity audit (GPT-OSS 120B, GLM-4.7 Flash, Nemotron 120B, Gemma 4)
+      - name: Live Cloudflare Workers AI free-capacity audit (already qualified today; skip redundant spend)
+        if: false
         continue-on-error: true
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

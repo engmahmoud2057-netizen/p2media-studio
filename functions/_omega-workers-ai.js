@@ -508,7 +508,7 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
   }
 
   const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
-  const outCap = Math.min(3072, Math.max(512, Number(maxTokens) || 2048));
+  const outCap = Math.min(4096, Math.max(2048, Number(maxTokens) || 2048));
   const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
   const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
   if (summary.remaining_neurons < WORKERS_AI_PRODUCTION_RESERVE_NEURONS + estNeurons) {
