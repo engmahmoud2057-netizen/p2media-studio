@@ -1,4 +1,5 @@
 import { createCorrelationId } from './_omega-foundation.js';
+import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 
 const FINAL_QA_MODEL = 'gemini-3.8-flash';
 const PRIOR_QA_WAS_SKIPPED = 'Full audiovisual Vision QA did not run on the final artifact.';
@@ -257,4 +258,68 @@ export async function completeStudioReceipt(db, env, options, {
       || !results.every(result => result?.success === true && Number(result.meta?.changes) === 1)) return failed();
     return { ok: true, status: 'STUDIO_RECEIPT_COMMITTED', outcome: status };
   } catch { return failed(); }
+}
+
+/** Read back uploads that the Studio already committed. Never upload or change a video on YouTube. */
+export async function reconcileStudioYouTubePublications(env, { channelId, episodeId = null } = {}) {
+  const db = env.DB;
+  const stop = status => ({ ok: false, status, verified: [] });
+  if (env.P2MEDIA_RUNTIME_ENV !== 'production' || channelId !== 'tamanina_space'
+      || (episodeId !== null && !/^EP-[A-Za-z0-9_-]{1,64}$/.test(episodeId))) {
+    return stop('STUDIO_RECONCILIATION_SCOPE_UNVERIFIED');
+  }
+  try {
+    const matchingUpload = `
+      e.channel_id=? AND (? IS NULL OR e.id=?)
+      AND e.publish_status IN ('youtube_upload_scheduled','youtube_upload_not_public_verified')
+      AND json_valid(k.response_json)
+      AND json_extract(k.response_json,'$.external_id')=e.youtube_video_id
+      AND json_extract(k.response_json,'$.outcome')=e.publish_status
+      AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0`;
+    const source = `FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
+      JOIN omega_control_state o ON o.id='global'
+      JOIN omega_idempotency_keys k ON k.idempotency_key='studio-active:' || e.channel_id || ':' || e.id
+        AND k.scope='studio_atomic_claim' AND k.status='COMPLETED' AND k.channel_id=e.channel_id`;
+    const selected = await db.prepare(`SELECT e.id,e.youtube_video_id,c.youtube_channel_id,k.idempotency_key,o.kill_epoch
+      ${source} WHERE ${matchingUpload} ORDER BY e.updated_at DESC LIMIT 50`)
+      .bind(channelId, episodeId, episodeId).all();
+    const candidates = selected.results.filter(row => /^[A-Za-z0-9_-]{11}$/.test(row.youtube_video_id));
+    if (!candidates.length) return { ok: true, status: 'NO_MATCHING_STUDIO_UPLOADS', verified: [] };
+    const youtubeChannelId=candidates[0].youtube_channel_id;
+    const readback=await readPublicYouTubeVideos(env,{channelId,youtubeChannelId,ids:candidates.map(row=>row.youtube_video_id)});
+    if (!readback) return stop('STUDIO_YOUTUBE_READ_UNAVAILABLE');
+    const verified = [];
+    for (const candidate of candidates) {
+      const video = readback.videos.find(item => item.id === candidate.youtube_video_id);
+      if (!video || candidate.youtube_channel_id!==youtubeChannelId) continue;
+      const now = readback.observedAt;
+      const evidence = { source: 'youtube_data_api_v3', video_id: video.id, channel_id: youtubeChannelId,
+        published_at: video.publishedAt, verified_at: now };
+      const results = await db.batch([
+        db.prepare(`INSERT INTO creator_production_state
+          (episode_id,channel_id,state,publish_idempotency_key,published_external_id,checkpoints_json,updated_at)
+          SELECT e.id,e.channel_id,'PUBLISHED',k.idempotency_key,e.youtube_video_id,json_object('publication_readback',json(?)),?
+          ${source} WHERE ${matchingUpload} AND e.youtube_video_id=? AND c.youtube_channel_id=? AND o.kill_epoch=?
+          AND NOT EXISTS (SELECT 1 FROM creator_episodes other WHERE other.id<>e.id AND other.youtube_video_id=e.youtube_video_id)
+          ON CONFLICT(episode_id) DO UPDATE SET prev_state=creator_production_state.state,state='PUBLISHED',
+            publish_idempotency_key=excluded.publish_idempotency_key,published_external_id=excluded.published_external_id,
+            checkpoints_json=json_set(creator_production_state.checkpoints_json,'$.publication_readback',json(?)),
+            updated_at=excluded.updated_at
+          WHERE creator_production_state.channel_id=excluded.channel_id AND creator_production_state.state<>'CANCELLED'
+            AND (NULLIF(creator_production_state.published_external_id,'') IS NULL
+              OR creator_production_state.published_external_id=excluded.published_external_id)`)
+          .bind(JSON.stringify(evidence), now, channelId, candidate.id, candidate.id, video.id,
+            youtubeChannelId, candidate.kill_epoch, JSON.stringify(evidence)),
+        db.prepare(`UPDATE creator_episodes SET publish_status='published_youtube_verified',updated_at=?
+          WHERE id=? AND channel_id=? AND youtube_video_id=? AND changes()=1`)
+          .bind(now, candidate.id, channelId, video.id),
+      ]);
+      if (results.every(result => result.success && result.meta?.changes === 1)) {
+        verified.push({ episode_id: candidate.id, ...evidence });
+      }
+    }
+    return { ok: true, status: 'STUDIO_YOUTUBE_READBACK_COMPLETE', verified, pending: candidates.length - verified.length };
+  } catch {
+    return stop('STUDIO_YOUTUBE_RECONCILIATION_UNVERIFIED');
+  }
 }

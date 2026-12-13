@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { claimStudioEpisode, checkStudioClaim, authorizeStudioUpload, completeStudioReceipt } from '../functions/_studio-atomic-claim.js';
+import { claimStudioEpisode, checkStudioClaim, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../functions/_studio-atomic-claim.js';
 
 test('shared episode admission and upload arm are one-time, and kill/release changes block further external work', async t => {
   const sql = new DatabaseSync(':memory:');
@@ -108,4 +108,65 @@ test('shared episode admission and upload arm are one-time, and kill/release cha
   assert.equal((await completeStudioReceipt(worker(),newEnv,retried,blocked)).ok,true);
   assert.equal((await claimStudioEpisode(worker(),newEnv,retry)).ok,false);
   sql.close();
+});
+
+test('native publication readback requires exact provider ownership and updates the original Studio receipt once', async t => {
+  const sql = new DatabaseSync(':memory:');
+  t.after(() => sql.close());
+  const owner = 'UCoB5AoiEPpWCSI0IWZ9b3IA';
+  sql.exec(`CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY,scope TEXT,channel_id TEXT,status TEXT,response_json TEXT);
+    CREATE TABLE creator_episodes(id TEXT PRIMARY KEY,channel_id TEXT,publish_status TEXT,youtube_video_id TEXT,updated_at TEXT);
+    CREATE TABLE creator_channels(id TEXT,auto_pilot_enabled INTEGER,youtube_channel_id TEXT);
+    CREATE TABLE omega_control_state(id TEXT,kill_switch_active INTEGER,kill_epoch INTEGER);
+    CREATE TABLE creator_production_state(episode_id TEXT PRIMARY KEY,channel_id TEXT,state TEXT,prev_state TEXT,
+      publish_idempotency_key TEXT,published_external_id TEXT,checkpoints_json TEXT,updated_at TEXT);
+    INSERT INTO creator_channels VALUES ('tamanina_space',1,'${owner}');
+    INSERT INTO omega_control_state VALUES ('global',0,9);
+    INSERT INTO creator_episodes VALUES ('EP-ONE','tamanina_space','youtube_upload_scheduled','fixtureId01','2020-01-01');
+    INSERT INTO omega_idempotency_keys VALUES ('studio-active:tamanina_space:EP-ONE','studio_atomic_claim','tamanina_space',
+      'COMPLETED','{"external_id":"fixtureId01","outcome":"youtube_upload_scheduled"}');`);
+  const db = { async batch(queries) {
+    sql.exec('BEGIN');
+    try {
+      const results = queries.map(query => query.run());
+      sql.exec('COMMIT');
+      return results;
+    } catch (error) {
+      sql.exec('ROLLBACK');
+      throw error;
+    }
+  }, prepare(query) { return { bind(...args) { return {
+    all: () => ({ results: sql.prepare(query).all(...args) }),
+    run: () => ({ success: true, meta: sql.prepare(query).run(...args) }),
+  }; } }; } };
+  const env = { DB: db, P2MEDIA_RUNTIME_ENV:'production', TAMANINA_YOUTUBE_CLIENT_ID:'fixture',
+    TAMANINA_YOUTUBE_CLIENT_SECRET:'fixture', TAMANINA_YOUTUBE_REFRESH_TOKEN:'fixture' };
+  const video = { id:'fixtureId01', snippet:{ channelId:owner, publishedAt:'2020-01-01T12:00:00Z' },
+    status:{ uploadStatus:'processed', privacyStatus:'private' } };
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (raw, options) => {
+    const url = new URL(raw);
+    if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token:'fixture-token' });
+    assert.equal(url.origin + url.pathname, 'https://www.googleapis.com/youtube/v3/videos');
+    assert.equal(url.searchParams.get('id'), 'fixtureId01');
+    assert.equal(options.headers.authorization, 'Bearer fixture-token');
+    assert.equal(options.method, undefined);
+    reads++;
+    return Response.json({ items:[video] });
+  });
+  const run = () => reconcileStudioYouTubePublications(env, { channelId:'tamanina_space', episodeId:'EP-ONE' });
+  assert.equal((await run()).pending, 1);
+  video.status.privacyStatus = 'public';
+  video.snippet.channelId = 'UCVoin1SjeWKxNMf4RGuq7PA';
+  assert.equal((await run()).pending, 1);
+  video.snippet.channelId = owner;
+  assert.equal((await run()).verified[0]?.video_id, 'fixtureId01');
+  assert.equal((await run()).status, 'NO_MATCHING_STUDIO_UPLOADS');
+  assert.equal(reads, 3);
+  assert.equal(sql.prepare('SELECT publish_status FROM creator_episodes').get().publish_status, 'published_youtube_verified');
+  const production = sql.prepare('SELECT * FROM creator_production_state').get();
+  assert.equal(production.state, 'PUBLISHED');
+  assert.equal(production.published_external_id, 'fixtureId01');
+  assert.equal(JSON.parse(production.checkpoints_json).publication_readback.published_at, '2020-01-01T12:00:00.000Z');
+  assert.equal(JSON.parse(sql.prepare('SELECT response_json FROM omega_idempotency_keys').get().response_json).outcome, 'youtube_upload_scheduled');
 });

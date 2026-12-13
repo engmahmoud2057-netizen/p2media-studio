@@ -1159,12 +1159,12 @@ export function extractJsonSafe(raw) {
 // AGT-02 (مروان): 100% Egypt-Focused Live Trend Catcher (Google Trends EG RSS + YouTube Egypt MostPopular API v3 — 0 EGP!)
 const NON_COMEDY_NEWS_RE = /(?:سي إن إن|الجزيرة|العربية نت|سكاي نيوز|بي بي سي|حرب|قصف|قتلى|انتحار|اغتيال|مجزرة|غزة|إسرائيل|سياسة|برلمان|وزير|cnn|bbc|al\s*jazeera)/i;
 
-export async function fetchLiveArabicTrends(env = null) {
+export async function fetchLiveArabicTrends(env = null, { channelId = 'zozo_crew', youtubeOnly = false } = {}) {
   const trends = [];
   const youtubeTrendingEg = [];
   const sourcesStatus = { google_trends_eg: 'pending', youtube_trending_eg: 'skipped_no_oauth' };
 
-  const tasks = [
+  const tasks = youtubeOnly ? [] : [
     // 1. Google Trends Egypt RSS (100% Egypt — up to 10 live breaking Egyptian searches)
     (async () => {
       try {
@@ -1198,9 +1198,7 @@ export async function fetchLiveArabicTrends(env = null) {
   ];
 
   // 2. YouTube Egypt Most Popular / Trending Videos LIVE via permanent OAuth token (`youtube.readonly`)!
-  const cid = String(env?.YOUTUBE_CLIENT_ID || '').trim();
-  const csec = String(env?.YOUTUBE_CLIENT_SECRET || '').trim();
-  const rtok = String(env?.YOUTUBE_REFRESH_TOKEN || '').trim();
+  const { clientId: cid, clientSecret: csec, refreshToken: rtok } = resolveYouTubeOAuthCredentials(env,channelId);
   if (cid && csec && rtok) {
     tasks.push((async () => {
       try {

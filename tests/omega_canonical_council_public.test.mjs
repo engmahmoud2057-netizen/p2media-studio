@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false, workerRead = false } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -119,6 +119,9 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         const council=joined.includes('Open a new work cycle');
         assert.equal(Object.hasOwn(init,'signal'),false);
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
+        if (!council && workerRead) return Response.json({id:'worker-selected-read',model,
+          choices:[{message:{content:JSON.stringify({tool_request:'public_channel_views'})}}],
+          usage:{prompt_tokens:50,completion_tokens:10,total_tokens:60,cost:0}});
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
         if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
         if (!council && workerFailure==='invalid' && providerInputs.length===2) {
@@ -806,4 +809,38 @@ test('Arena Council requires the hosted bridge and persists only in the marked i
   assert.equal(arenaMeetings(), 1);
   assert.equal((await invoke({ ...production.env, ARENA_DB: arena.env.DB })).status, 409);
   assert.equal(fetches.providerInputs.length, 1);
+});
+
+test('a specialist can select an unassigned public read and get only scoped source observations', async t => {
+  const f=await fixture();
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  const fetches=intercept(t,{workerRead:true}), sha='d'.repeat(40);
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+  const observed=new Date(Date.now()-3600000).toISOString();
+  const published=new Date(Date.now()-7200000).toISOString();
+  const insert=f.sql.prepare(`INSERT INTO omega_evidence_ledger
+    (id,channel_id,correlation_id,source_type,metric_name,metric_value,sample_size,provenance_json,evidence_hash,measured_at,created_at)
+    VALUES (?,?,'test',?,'cumulative_views_since_publication',?,1,?,'hash',?,?)`);
+  const publicSource='youtube_public_cumulative_view_snapshot';
+  const provenance=JSON.stringify({youtube_channel_id:yt,video_id:'fixtureId01',published_at:published,title_ar:'DO_NOT_SEND_TITLE'});
+  insert.run('evidence-public',channel,publicSource,34,provenance,observed,observed);
+  insert.run('evidence-private',channel,'private_metrics',777,provenance,observed,observed);
+  insert.run('evidence-other','zozo_crew',publicSource,999,provenance,observed,observed);
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+  const queued=await queueVerifiedFounderPublicWorkday(env,{updateId:924,commitSha:sha});
+  const run=stage=>executePublicWorkdayCloudStage(env,{workdayId:queued.workday_id,commitSha:sha,stage});
+  const council=await run('council');
+  assert.equal(council.status,'JOB_ASSIGNED',JSON.stringify(council));
+  assert.equal(council.job.tool,undefined);
+  const worker=await run('worker');
+  assert.equal(worker.status,'LIVE_WORKDAY_TASK_COMPLETED',JSON.stringify(worker));
+  assert.equal(worker.artifact.type,'PUBLIC_SOURCE_READ');
+  assert.deepEqual(worker.artifact.selected_read.views,[34]);
+  assert.deepEqual(worker.artifact.selected_read.evidence_ids,['evidence-public']);
+  assert.match(JSON.stringify(fetches.providerInputs.at(-1)),/public_channel_views/);
+  assert.doesNotMatch(JSON.stringify(fetches.providerInputs),/DO_NOT_SEND_TITLE|evidence-public|evidence-private/);
 });

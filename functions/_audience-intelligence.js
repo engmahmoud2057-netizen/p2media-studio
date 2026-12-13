@@ -429,6 +429,35 @@ export async function refreshYouTubeAccessToken(env, channelId = 'zozo_crew') {
   return { ok: true, access_token: token, scope: String(data?.scope || '') };
 }
 
+/** Read only public, processed videos owned by the exact configured channel. */
+export async function readPublicYouTubeVideos(env, { channelId, youtubeChannelId, ids }) {
+  const { expectedYtChannelId } = await resolveYouTubeOAuthCredentialsAsync(env,channelId);
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(youtubeChannelId || '') || youtubeChannelId!==expectedYtChannelId
+      || !Array.isArray(ids) || !ids.length || ids.length>50 || ids.some(id=>!/^[A-Za-z0-9_-]{11}$/.test(id))) return null;
+  const auth=await refreshYouTubeAccessToken(env,channelId);
+  if (!auth.ok) return null;
+  const query=new URLSearchParams({part:'snippet,status,statistics',id:[...new Set(ids)].join(','),
+    fields:'items(id,snippet(channelId,publishedAt),status(privacyStatus,uploadStatus,publishAt),statistics(viewCount))'});
+  const response=await fetch('https://www.googleapis.com/youtube/v3/videos?'+query,{
+    headers:{authorization:'Bearer '+auth.access_token},redirect:'error',signal:AbortSignal.timeout(10000),
+  });
+  if (!response.ok) return null;
+  const data=await response.json();
+  if (!Array.isArray(data.items)) return null;
+  const observedAt=new Date().toISOString();
+  const videos=[];
+  for (const video of data.items) {
+    const published=Date.parse(video?.snippet?.publishedAt);
+    if (!ids.includes(video?.id) || video.snippet?.channelId!==youtubeChannelId || video.status?.privacyStatus!=='public'
+        || video.status.uploadStatus!=='processed' || video.status.publishAt
+        || !Number.isFinite(published) || published>Date.parse(observedAt)) continue;
+    const count=String(video.statistics?.viewCount ?? '');
+    videos.push({id:video.id,publishedAt:new Date(published).toISOString(),
+      views:/^\d+$/.test(count) && Number.isSafeInteger(Number(count)) ? Number(count) : null});
+  }
+  return {observedAt,videos};
+}
+
 /**
  * 1. Official YouTube Reporting API v1 Integration:
  * - reportTypes.list

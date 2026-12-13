@@ -1,3 +1,4 @@
+import { reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 import { retireExpiredPrivateReplies } from '../_omega-private-reply-lifecycle.js';
 import { cairoNow, constantTimeEq, jsonResponse } from '../_creator-core.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
@@ -58,6 +59,8 @@ export async function onRequestPost({ request, env }) {
 
       const retiredPrivateReplies = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
         ? await retireExpiredPrivateReplies(env.DB, id, now).catch(() => null) : null;
+      const studioReadback = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
+        ? await reconcileStudioYouTubePublications(env, { channelId: id }) : null;
       let audit;
       try {
         audit = await runDailyAutomatedAudit(env.DB, env, {
@@ -86,6 +89,7 @@ export async function onRequestPost({ request, env }) {
         channel_id: id, status: audit.ok ? audit.overall_status : audit.status || 'AUDIT_UNVERIFIED',
         audit_run_id: audit.audit_run_id || null, report_delivery_status: reportStatus,
         ...(messageId ? { report_message_id: messageId } : {}),
+        ...(studioReadback ? { studio_youtube_readback: studioReadback } : {}),
       };
       const completion = await env.DB.prepare(
         `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?

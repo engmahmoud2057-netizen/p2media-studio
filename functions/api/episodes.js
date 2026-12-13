@@ -30,7 +30,7 @@ import {
   recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
 import { runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
-import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt } from '../_studio-atomic-claim.js';
+import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -2056,14 +2056,15 @@ export async function onRequest({ request, env }) {
   const body = request.method === 'POST' ? (await request.json().catch(() => null) || {}) : {};
   const wantsStudioClaim = request.method === 'POST' && body.action === 'claim_studio_episode';
   const wantsStudioUpload = request.method === 'POST' && body.action === 'arm_studio_upload';
+  const wantsStudioReconcile = request.method === 'POST' && body.action === 'reconcile_studio_youtube';
   const productionStudioWrite = isProduction(env) && request.method === 'POST'
-    && ['claim_studio_episode','arm_studio_upload','mark_published'].includes(body.action);
+    && ['claim_studio_episode','arm_studio_upload','mark_published','reconcile_studio_youtube'].includes(body.action);
   const studioBridgeValid = Boolean(env.STUDIO_BRIDGE_KEY
     && await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`));
   if (productionStudioWrite && !studioBridgeValid) {
     return jsonResponse(401, { ok: false, status: 'STUDIO_BRIDGE_AUTHORIZATION_REQUIRED' });
   }
-  if ((wantsStudioClaim || wantsStudioUpload) && (!isProduction(env) || !studioBridgeValid)) {
+  if ((wantsStudioClaim || wantsStudioUpload || wantsStudioReconcile) && (!isProduction(env) || !studioBridgeValid)) {
     return jsonResponse(409, { ok: false, status: 'STUDIO_CLAIM_REQUIRES_PRODUCTION' });
   }
   await ensureCreatorTables(env.DB);
@@ -2072,6 +2073,12 @@ export async function onRequest({ request, env }) {
     episodeId: typeof body.episode_id === 'string' ? body.episode_id : '',
     runId: body.run_id, runAttempt: body.run_attempt, deploySha: body.deploy_sha, claimId: body.claim_id,
   };
+  if (wantsStudioReconcile) {
+    const result = await reconcileStudioYouTubePublications(env, {
+      channelId: studioInput.channelId, episodeId: studioInput.episodeId || null,
+    });
+    return jsonResponse(result.ok ? 200 : 409, result);
+  }
   if (wantsStudioUpload) {
     if (!hasPassingStudioAvQa(body.qa_report)) {
       return jsonResponse(409, { ok: false, status: 'STUDIO_QA_NOT_APPROVED' });

@@ -1,7 +1,8 @@
+import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID } from './_creator-core.js';
-import { createCorrelationId, OMEGA_CONTRACT_POLICY } from './_omega-foundation.js';
+import { createCorrelationId, OMEGA_CONTRACT_POLICY, recordOmegaEvidence } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
-import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID } from './_omega-dual-intelligence.js';
+import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 
 const liveGrant = `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
@@ -32,6 +33,61 @@ const safeText = (text,max) => typeof text === 'string' && text.trim().length > 
 
 const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
 const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
+
+const validToolHint = key => key === undefined || key === 'none' || Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,key);
+
+async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId}) {
+  try {
+    if (tool==='public_trends') {
+      const radar=await fetchLiveArabicTrends(env,{channelId:channel,youtubeOnly:true});
+      const views=radar.youtube_trending_eg.map(x=>x.verified_public_view_count).filter(n=>Number.isSafeInteger(n)&&n>=0).slice(0,8);
+      return views.length>=2 ? {tool,views,observed_at:new Date().toISOString()} : null;
+    }
+    if (tool!=='public_channel_views') return null;
+    let {results}=await db.prepare(`SELECT id,metric_value,measured_at,
+      json_extract(provenance_json,'$.published_at') AS published_at,
+      json_extract(provenance_json,'$.video_id') AS video_id FROM omega_evidence_ledger
+      WHERE channel_id=? AND source_type='youtube_public_cumulative_view_snapshot'
+      AND metric_name='cumulative_views_since_publication' AND json_valid(provenance_json)
+      AND json_extract(provenance_json,'$.youtube_channel_id')=?
+      ORDER BY measured_at DESC,id DESC LIMIT 24`).bind(channel,youtubeChannelId).all();
+    if (!results.length || Date.now()-Date.parse(results[0].measured_at)>86400000) {
+      const episodes=await db.prepare(`SELECT DISTINCT youtube_video_id FROM creator_episodes
+        WHERE channel_id=? AND publish_status IN ('published_youtube_verified','youtube_upload_scheduled','youtube_upload_not_public_verified')
+          AND youtube_video_id IS NOT NULL AND length(youtube_video_id)=11 ORDER BY created_at DESC LIMIT 8`).bind(channel).all();
+      const ids=episodes.results.map(row=>row.youtube_video_id).filter(id=>/^[A-Za-z0-9_-]{11}$/.test(id));
+      const publicVideos=await readPublicYouTubeVideos(env,{channelId:channel,youtubeChannelId,ids});
+      if (!publicVideos) return null;
+      results=[];
+      for (const video of publicVideos.videos) {
+        if (video.views===null) continue;
+        const measuredAt=publicVideos.observedAt;
+        const evidence=await recordOmegaEvidence(db,{channelId:channel,sourceType:'youtube_public_cumulative_view_snapshot',
+          metricName:'cumulative_views_since_publication',metricValue:video.views,sampleSize:1,measuredAt,provenance:{
+            youtube_channel_id:youtubeChannelId,video_id:video.id,published_at:video.publishedAt,
+          }});
+        const saved=await db.prepare('SELECT id FROM omega_evidence_ledger WHERE id=? AND channel_id=?').bind(evidence.id,channel).first();
+        if (saved) results.push({id:saved.id,metric_value:video.views,measured_at:measuredAt,published_at:video.publishedAt,video_id:video.id});
+      }
+    }
+    const views=[], ages_hours=[], evidence_ids=[], seen=new Set();
+    const observed_at=results[0]?.measured_at;
+    const measured=Date.parse(observed_at);
+    if (!Number.isFinite(measured) || measured > Date.now()) return null;
+    for (const row of results) {
+      const age=(measured-Date.parse(row.published_at))/3600000;
+      if (row.measured_at!==observed_at || !/^[A-Za-z0-9_-]{11}$/.test(row.video_id)
+          || seen.has(row.video_id) || !Number.isSafeInteger(row.metric_value) || row.metric_value<0
+          || !Number.isFinite(age) || age<=0) continue;
+      seen.add(row.video_id);
+      views.push(row.metric_value);
+      ages_hours.push(Math.round(age*10)/10);
+      evidence_ids.push(row.id);
+      if (views.length===8) break;
+    }
+    return views.length ? {tool,views,ages_hours,evidence_ids,observed_at} : null;
+  } catch { return null; }
+}
 
 // A failed content check after a settled inference may be retried on a
 // corrected release. Unknown provider outcomes remain fenced.
@@ -253,7 +309,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const entries=live && Array.isArray(assignment?.assignments) ? assignment.assignments : [assignment];
       const valid=entries.length && entries.every(item=>item && safeText(item.reason_ar,220) && (live
         ? ['owner_role_id,reason_ar,task_ar','owner_role_id,reason_ar,task_ar,tool'].includes(Object.keys(item).sort().join(','))
-          && (item.tool===undefined || ['none','public_trends'].includes(item.tool))
+          && validToolHint(item.tool)
           && typeof item.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,item.owner_role_id)
           && safeText(item.task_ar,240)
         : Object.keys(item).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(item.job)))
@@ -293,14 +349,8 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING'`)
       .bind(new Date().toISOString(),record.job.task_id,channel,previous.correlation_id).run() : null;
     if (live && !savedOnce(claim)) return fail('WORKDAY_TASK_NOT_ACQUIRED');
-    let observation;
-    if (live && record.job.tool==='public_trends') {
-      try {
-        const radar=await fetchLiveArabicTrends(env);
-        const views=radar.youtube_trending_eg.map(x=>x.verified_public_view_count).filter(n=>Number.isSafeInteger(n)&&n>=0).slice(0,8);
-        if (views.length>=2) observation={views,observed_at:new Date().toISOString()};
-      } catch { /* Missing observations cannot establish tool success. */ }
-    }
+    const readEvidence=tool=>readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId:record.youtube_channel_id});
+    const observation=live && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
     const peers=live ? (record.history || []).filter(x=>x.artifact?.receipt && safeText(x.artifact.text_ar,16384))
       .map(x=>({role:x.artifact.employee_id,output:x.artifact.text_ar.slice(0,650)})) : [];
     const result=await executePublicWorkdayStage(db,env,{
@@ -310,6 +360,17 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const history=record.history || [];
     const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
     const receipt=proof(result,env);
+    let readRequest;
+    if (live && !record.job.review && receipt && result.text?.trim().startsWith('{')) {
+      try {
+        const response=JSON.parse(result.text);
+        if (response && Object.hasOwn(response,'tool_request')) readRequest=response;
+      } catch { /* Normal work products may contain raw text. */ }
+    }
+    const selectedTool=typeof readRequest?.tool_request==='string' && Object.keys(readRequest).length===1
+      && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,readRequest.tool_request) ? readRequest.tool_request : null;
+    const selectedEvidence=selectedTool
+      ? (selectedTool===observation?.tool ? observation : await readEvidence(selectedTool)) : null;
     let review;
     if (live && record.job.review) {
       try { review=JSON.parse(result?.text || ''); } catch {}
@@ -323,14 +384,14 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       && actions.every(action=>{
         if (typeof action?.owner_role_id!=='string' || !Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
           || !safeText(action.task_ar,240) || !safeText(action.reason_ar,220)
-          || !['none','public_trends'].includes(action.tool ?? 'none')) return false;
+          || !validToolHint(action.tool)) return false;
         const key=normalize(action.task_ar);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       }));
-    if (!validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
-      const status=result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
+    if ((readRequest && !selectedEvidence) || !validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
+      const status=readRequest && !selectedEvidence ? 'WORKDAY_PUBLIC_READ_UNVERIFIED' : result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
       const attempted = result?.llm_calls;
       const deepseekCode = result?.deepseek_failure?.error_code || null;
       const knownZero = attempted === 0;
@@ -357,7 +418,17 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
-    const artifact={...(record.job.tool==='public_trends'?{observation:observation || null}:{}),type:live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',employee_id:record.job.owner_role_id,text_ar:result.text.trim(),receipt};
+    const artifact={
+      ...(observation ? {observation} : {}),
+      ...(Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) && !observation ? {requested_read_status:'UNAVAILABLE'} : {}),
+      ...(selectedEvidence ? {selected_read:selectedEvidence} : {}),
+      type:selectedEvidence?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
+      employee_id:record.job.owner_role_id,
+      text_ar:selectedEvidence
+        ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
+        : result.text.trim(),
+      receipt,
+    };
     const corrections=[];
     if (live && record.job.review && actions.length) {
       const now=new Date().toISOString();
