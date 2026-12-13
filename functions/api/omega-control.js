@@ -661,7 +661,7 @@ export async function onRequest({ request, env }) {
       interventionAr: body.intervention_ar || '',
       arm: body.arm || 'before',
       trialBatchId: body.trial_batch_id || '',
-      maxOutputTokens: Math.min(1024, Math.max(256, Number(body.max_output_tokens || 768))),
+      maxOutputTokens: Math.min(4096, Math.max(256, Number(body.max_output_tokens || 4096))),
       jsonMode: body.json_mode !== false,
     });
     return jsonResponse(res.ok ? 200 : 409, res);

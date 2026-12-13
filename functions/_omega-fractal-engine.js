@@ -255,6 +255,9 @@ export async function listVerifiedFractalSkills(db, { env = null, channelId = ''
       title_ar: row.title_ar,
       domain: row.domain,
       owner_agent_id: row.owner_agent_id,
+      node_kind: 'COMPOSED_SKILL',
+      status: 'VALIDATED',
+      supporting_evidence_ids_json: JSON.stringify([row.evidence_id]),
       evidence_id: row.evidence_id,
       delta_pp: signed.delta_pp,
       component_skill_ids: compIds,
@@ -1385,7 +1388,7 @@ export async function runDailyFractalLearningHook(db, env, {
     };
   }
 
-  const activeSkills = await listVerifiedFractalSkills(db, { channelId, limit: 8 });
+  const activeSkills = await listVerifiedFractalSkills(db, { env, channelId, limit: 8 });
 
   const curriculum = generateWeaknessTargetedFractalCurriculum({
     channelId,

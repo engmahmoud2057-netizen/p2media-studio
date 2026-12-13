@@ -1099,7 +1099,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const [knowledge, synapse, skills] = await Promise.all([
       retrieveInstitutionalKnowledge(db, { channelId, employeeId: specialist.id, queryAr: userText, topK: 2, includeCompanyWide: false }).catch(() => []),
       readTrustedSynapseScope(db, { env, channelId, employeeId: specialist.id }),
-      listVerifiedFractalSkills(db, { channelId, limit: 3 }),
+      listVerifiedFractalSkills(db, { env, channelId, limit: 3 }),
     ]);
     const relevant = (rows, format) => rows.filter(row => {
       const text = format(row);

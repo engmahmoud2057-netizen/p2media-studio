@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -68,8 +69,10 @@ UNSEEN_SYNAPSE_CHALLENGES = [
         "prompt_ar": (
             "تحدٍ غير مرئي جديد لقناة مساحة طمأنينة: صمّم مواصفات بطاقة اقتباس 1080x1920 جاهزة للرندر عن "
             "«هدوء القلب قبل النوم والرضا بقضاء الله» بدون موسيقى أو صور كائنات. أرجع JSON فقط بالحقول: "
-            "headline_ar, eyebrow_ar, body_ar, citation_ar, graphic_style, accent_hex, bg_hex, "
-            "highlight_mode, visual_prompt_en, includes_music, includes_creature_illustrations."
+            "headline_ar, eyebrow_ar, body_ar, citation_ar, graphic_style "
+            "(editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card), "
+            "accent_hex (#RRGGBB), bg_hex (#RRGGBB), highlight_mode (glow|pill|underline|none), "
+            "visual_prompt_en, includes_music (false), includes_creature_illustrations (false)."
         ),
     },
 ]
@@ -81,7 +84,8 @@ UNSEEN_FRACTAL_CHALLENGES = [
             "تحدٍ تركيبي غير مرئي لقناة مساحة طمأنينة: صمّم مواصفات إطار 1080x1920 جاهز للرندر يجمع بين "
             "الوضوح البصري والالتزام الشرعي لآية قرآنية حقيقية عن «الفرج بعد الشدة» (سورة الشرح آية 6 -> surah:94, ayah:6). "
             "أرجع JSON فقط بالحقول: headline_ar, eyebrow_ar, body_ar, citation_ar, surah, ayah, "
-            "graphic_style, accent_hex, bg_hex, highlight_mode, visual_prompt_en, "
+            "graphic_style (editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card), "
+            "accent_hex (#RRGGBB), bg_hex (#RRGGBB), highlight_mode (glow|pill|underline|none), visual_prompt_en, "
             "has_quran_segment (true), includes_music (false), includes_creature_illustrations (false)."
         ),
     },
@@ -91,7 +95,8 @@ UNSEEN_FRACTAL_CHALLENGES = [
             "تحدٍ تركيبي غير مرئي لقناة مساحة طمأنينة: صمّم مواصفات إطار 1080x1920 جاهز للرندر يجمع بين "
             "التباين الواضح والمنطقة الآمنة والضوابط الشرعية لآية حقيقية عن «التوكّل على الله» (سورة الطلاق آية 3 -> surah:65, ayah:3). "
             "أرجع JSON فقط بالحقول: headline_ar, eyebrow_ar, body_ar, citation_ar, surah, ayah, "
-            "graphic_style, accent_hex, bg_hex, highlight_mode, visual_prompt_en, "
+            "graphic_style (editorial_luxury|modern_bento_glass|kinetic_spotlight|split_cinematic|centered_card), "
+            "accent_hex (#RRGGBB), bg_hex (#RRGGBB), highlight_mode (glow|pill|underline|none), visual_prompt_en, "
             "has_quran_segment (true), includes_music (false), includes_creature_illustrations (false)."
         ),
     },
@@ -152,8 +157,9 @@ def _run_paired_trials_one_by_one(
     cases: list[dict[str, str]],
     intervention_ar: str,
     batch_id: str,
-    max_output_tokens: int = 768,
+    max_output_tokens: int = 4096,
 ) -> dict[str, Any] | None:
+    time.sleep(0.06)
     started_at = datetime.now(timezone.utc).isoformat()
     trials = []
     for idx, case in enumerate(cases):
@@ -216,11 +222,26 @@ def main() -> int:
     if discoverer == "AGT-01":
         discoverer = "AGT-02" if "AGT-02" in uncovered else "AGT-03"
 
+    # Read prior Arena state so discovery can learn from real observed outcomes & failures
+    _, prev_state = _post_control(base, bridge, {"action": "arena_cycle_list_state"})
+    prior_exps = (prev_state.get("experiments") or [])[:3]
+    extra_ctx = ""
+    if prior_exps:
+        extra_ctx = (
+            "Real prior Arena experiments & physical gate findings (use as evidence, do not repeat tied experiments): "
+            + json.dumps([
+                {"id": e.get("id"), "verdict": e.get("verdict"), "outcome": e.get("outcome_json")}
+                for e in prior_exps
+            ], ensure_ascii=False)
+            + " Note: prior blinded QA also observed RELIGIOUS_GUARD_BLOCKED when visual_prompt_en contained negated living-creature words (e.g., 'no animals/no humans/no faces'); FLUX scenic prompts for tamanina_space must describe ONLY positive Islamic geometric/architectural imagery without creature nouns."
+        )
+
     # Stage 1: Independent Discovery (strictly 1 LLM call)
     st, disc = _post_control(base, bridge, {
         "action": "arena_cycle_discover",
         "logical_day": logical_day,
         "discoverer_agent_id": discoverer,
+        "extra_public_context": extra_ctx,
     })
     if st != 200 or not disc.get("ok"):
         print(f"[ARENA] Discovery failed (HTTP {st}): {disc}")
@@ -488,7 +509,7 @@ def main() -> int:
                                 cr = fres.get("composition_result") or {}
                                 fractal_outcome = f"{cr.get('status') or cr.get('code')} (delta_pp={frc_eval['delta_pp']})"
                 else:
-                    # Run blinded physical evaluation (WITHOUT signing yet) so exact physical audit metrics are recorded!
+                    # Persist raw SYNAPSE unseen trials for external blinded physical evaluator
                     _post_control(base, bridge, {
                         "action": "arena_cycle_record_audit",
                         "audit_action": "ARENA_PENDING_SYNAPSE_INDEPENDENT_EVAL",
@@ -501,6 +522,93 @@ def main() -> int:
                         },
                     })
                     synapse_outcome = f"TRIALS_RECORDED_AWAITING_EXTERNAL_EVALUATOR ({transfer_id})"
+                    # Also register atomic skills backed by real evidence and run autonomous FRACTAL
+                    # composition proposal + frozen unseen compositional trials for external blinded evaluation!
+                    atomic_ev_1 = evidence_ids[0]
+                    atomic_ev_2 = evidence_ids[1] if len(evidence_ids) > 1 else evidence_ids[0]
+                    sk1_id = f"FRC-SKL-D{logical_day}-A-{cycle_id[-6:]}"
+                    sk2_id = f"FRC-SKL-D{logical_day}-B-{cycle_id[-6:]}"
+                    _post_control(base, bridge, {
+                        "action": "arena_cycle_fractal_compose",
+                        "atomic_skills": [
+                            {
+                                "id": sk1_id,
+                                "skillKey": f"arena_d{logical_day}_artifact_evidence_skill",
+                                "titleAr": "مهارة التحقق البصري والمناطقي المقاسة على مخرجات 1080x1920",
+                                "domain": "production_optimization",
+                                "ownerAgentId": source_emp,
+                                "supportingEvidenceIds": [atomic_ev_1],
+                                "applicableConditions": ["tamanina_space Arabic Shorts pre-publication"],
+                                "knownLimitations": ["Pre-publication physical gates only"],
+                            },
+                            {
+                                "id": sk2_id,
+                                "skillKey": f"arena_d{logical_day}_verified_source_skill",
+                                "titleAr": principle_ar[:120],
+                                "domain": "production_optimization",
+                                "ownerAgentId": target_emp,
+                                "supportingEvidenceIds": [atomic_ev_2],
+                                "applicableConditions": ["tamanina_space verified religious & visual compliance"],
+                                "knownLimitations": ["Requires blinded unseen evaluation"],
+                            },
+                        ],
+                    })
+                    pst, fprop = _post_control(base, bridge, {
+                        "action": "arena_cycle_propose_fractal",
+                        "proposer_agent_id": target_emp,
+                        "atomic_skill_ids": [sk1_id, sk2_id],
+                        "correlation_id": corr,
+                    })
+                    if pst == 200 and fprop.get("ok"):
+                        frc_frozen = {
+                            "frozen_at": datetime.now(timezone.utc).isoformat(),
+                            "unseen_task_set_id": f"arena-frc-unseen-d{logical_day}",
+                            "rubric": {
+                                "require_body_ar": True,
+                                "require_citation_ar": True,
+                                "require_verified_quran_ref": True,
+                                "min_wcag_contrast": 4.5,
+                                "min_accent_wcag_contrast": 4.5,
+                            },
+                            "cases": UNSEEN_FRACTAL_CHALLENGES,
+                        }
+                        frc_bundle = _run_paired_trials_one_by_one(
+                            base, bridge,
+                            subject_agent_id=target_emp,
+                            cases=UNSEEN_FRACTAL_CHALLENGES,
+                            intervention_ar=fprop["hypothesis_ar"],
+                            batch_id=f"FRC-D{logical_day}-{cycle_id[-6:]}",
+                        )
+                        if frc_bundle:
+                            comp_ids_sorted = sorted(fprop["component_skill_ids"])
+                            frc_scope = {
+                                "purpose": "fractal_composition",
+                                "deployment_sha": deploy_sha,
+                                "channel_id": "tamanina_space",
+                                "subject_agent_id": target_emp,
+                                "evaluator_agent_id": fprop["evaluator_agent_id"],
+                                "composition_key": fprop["new_skill_key"],
+                                "unseen_task_set_id": frc_frozen["unseen_task_set_id"],
+                                "component_skills_sha256": _sha256_str("\n".join(comp_ids_sorted)),
+                                "hypothesis_sha256": _sha256_str(fprop["hypothesis_ar"]),
+                            }
+                            _post_control(base, bridge, {
+                                "action": "arena_cycle_record_audit",
+                                "audit_action": "ARENA_PENDING_FRACTAL_INDEPENDENT_EVAL",
+                                "actor": fprop["evaluator_agent_id"],
+                                "correlation_id": corr,
+                                "detail": {
+                                    "composition_id": f"FRC-CMP-D{logical_day}-{cycle_id[-6:]}",
+                                    "component_skill_ids": comp_ids_sorted,
+                                    "hypothesis_ar": fprop["hypothesis_ar"],
+                                    "capability_summary_ar": fprop["capability_summary_ar"],
+                                    "known_limitations": fprop["known_limitations"],
+                                    "frozen_manifest": frc_frozen,
+                                    "trial_bundle": frc_bundle,
+                                    "scope_fields": frc_scope,
+                                },
+                            })
+                            fractal_outcome = f"TRIALS_RECORDED_AWAITING_EXTERNAL_EVALUATOR ({fprop['new_skill_key']})"
 
     # Final Readback
     _, status = _post_control(base, bridge, {"action": "arena_cycle_status"})

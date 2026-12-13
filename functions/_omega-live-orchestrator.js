@@ -816,10 +816,10 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   }).catch(() => ({ signals: [] }));
 
   // Archived model claims are not approved context; only the domain gates may return trusted items.
-  const trustedSynapse = await readTrustedSynapseScope(db, { channelId });
+  const trustedSynapse = await readTrustedSynapseScope(db, { env, channelId, employeeId: 'AGT-01' });
   const playbooks = trustedSynapse.playbooks.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
   const synapseExps = trustedSynapse.experiences.filter((x) => !detectCrossChannelContamination(channelId, x.compressed_summary_ar).contaminated);
-  const composedSkills = (await listVerifiedFractalSkills(db, { channelId, limit: 3 }))
+  const composedSkills = (await listVerifiedFractalSkills(db, { env, channelId, limit: 3 }))
     .filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
   const distilledRules = []; // Historical claimed savings have no paired execution receipts.
 
@@ -1163,7 +1163,7 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   let promptHintAr = '';
 
   if (stage === 'pre_generate') {
-    const skills = await listVerifiedFractalSkills(db, { channelId, limit: 3 });
+    const skills = await listVerifiedFractalSkills(db, { env, channelId, limit: 3 });
     const rules = []; // Do not execute unverified, historical distillations.
     if (scope.drives_live && (skills.length || rules.length)) {
       promptHintAr = [

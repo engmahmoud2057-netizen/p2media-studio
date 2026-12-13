@@ -947,7 +947,7 @@ export async function recordEvolutionRollup(db, {
  *    Strictly ZERO fictional employee IQ scores!
  */
 export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'tamanina_space', env = {} } = {}) {
-  const skills = await listVerifiedFractalSkills(db, { channelId });
+  const skills = await listVerifiedFractalSkills(db, { env, channelId });
   const traces = (await db.prepare(
     `SELECT employee_id, execution_id, provenance_class, retrieved_knowledge_ids_json, intelligence_changed_decision, observed_outcome, resource_consumption_json, actual_model_and_provider_json
        FROM omega_execution_traces WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
@@ -1023,7 +1023,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
   const learnChains = (await db.prepare(
     `SELECT * FROM omega_learning_proof_chains WHERE channel_id = ? ORDER BY created_at DESC LIMIT 200`
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
-  const compCount = (await listVerifiedFractalSkills(db, { channelId }))
+  const compCount = (await listVerifiedFractalSkills(db, { env, channelId }))
     .filter((skill) => skill.node_kind === 'COMPOSED_SKILL').length;
   const transCount = 0; // No independently attested transfer producer is connected.
   const knwCount = Number((await db.prepare(
@@ -1134,7 +1134,7 @@ export async function handleFounderIntelligenceProofPrompt(db, env, {
     reply = `مفيش قياسين مستقلين قابلين للمقارنة لليوم وأمس لقناة «${channelId}». الأرقام التاريخية محفوظة، لكنها مش دليل تحسّن.`;
   } else if (isWhoDevelopedSkill) {
     intent = 'employee_developed_new_skill';
-    const [sk] = await listVerifiedFractalSkills(db, { channelId, limit: 1 });
+    const [sk] = await listVerifiedFractalSkills(db, { env, channelId, limit: 1 });
     if (!sk) {
       reply = `لم يعتمد المقيّم المستقل مهارة جديدة لأي موظف في سجل «${channelId}» حتى الآن (INSUFFICIENT_EVIDENCE).`;
     } else {

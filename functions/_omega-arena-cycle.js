@@ -1069,7 +1069,7 @@ export async function runArenaSingleUnseenTrial(env, {
     prompt: fullPrompt,
     idempotencyKey: `${batchId}:c${caseIndex}:${arm}`,
     correlationId: corr,
-    maxTokens: Math.min(1024, Math.max(256, Number(maxOutputTokens) || 768)),
+    maxTokens: Math.min(4096, Math.max(256, Number(maxOutputTokens) || 4096)),
     jsonMode: Boolean(jsonMode),
     fetchImpl,
     endpointsFixture,
