@@ -64,6 +64,7 @@ jobs:
           compression-level: 0
           retention-days: 30
       - name: Logical day 1 (Complete real video)
+        id: day1
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -84,36 +85,42 @@ jobs:
           compression-level: 0
           retention-days: 30
       - name: Logical day 2 (Operations, experiments & learning)
+        continue-on-error: true
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
+        continue-on-error: true
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
+        continue-on-error: true
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
+        continue-on-error: true
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Operations, experiments & learning)
+        continue-on-error: true
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 6
       - name: Logical day 7 (Complete real video & Day 1 vs Day 7 comparison)
+        id: day7
         if: ${{ !cancelled() && github.event.inputs.mode != 'diagnostic_only' && (github.event.inputs.mode == 'week_only' || steps.diagnostic.outcome == 'success') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

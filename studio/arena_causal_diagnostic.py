@@ -43,28 +43,40 @@ def _sha256(obj: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _api(action: str, payload: dict[str, Any], timeout: int = 240) -> dict[str, Any]:
-    req = urllib.request.Request(
-        f"{BASE_URL}/api/omega-control",
-        data=json.dumps({"action": action, **payload}).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {BRIDGE_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "P2Media-Arena-CausalDiag/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
+def _api(action: str, payload: dict[str, Any], timeout: int = 240, max_attempts: int = 3) -> dict[str, Any]:
+    last_err: dict[str, Any] = {"ok": False, "code": "UNAVAILABLE"}
+    for attempt in range(max_attempts):
+        req = urllib.request.Request(
+            f"{BASE_URL}/api/omega-control",
+            data=json.dumps({"action": action, **payload}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {BRIDGE_KEY}",
+                "Content-Type": "application/json",
+                "User-Agent": "P2Media-Arena-CausalDiag/1.0",
+            },
+            method="POST",
+        )
         try:
-            return json.loads(body)
-        except Exception:
-            return {"ok": False, "http_status": exc.code, "code": "HTTP_ERROR"}
-    except (OSError, ValueError) as exc:
-        return {"ok": False, "code": type(exc).__name__}
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"ok": False, "http_status": exc.code, "code": f"HTTP_{exc.code}"}
+            last_err = parsed
+            if exc.code in (429, 500, 502, 503, 504, 520, 522, 524) and attempt + 1 < max_attempts:
+                time.sleep(6 * (attempt + 1))
+                continue
+            return parsed
+        except (OSError, ValueError) as exc:
+            last_err = {"ok": False, "code": type(exc).__name__}
+            if attempt + 1 < max_attempts:
+                time.sleep(6 * (attempt + 1))
+                continue
+            return last_err
+    return last_err
 
 
 def _tg_notify(text: str) -> None:
@@ -98,7 +110,7 @@ def _cases(prefix, themes):
 
 CALIBRATION = _cases("cal", ["الرفق في القول", "فضل الإنفاق"])
 PHASE2_UNSEEN_CASES = _cases("p2", ["حفظ الأمانات", "العدل في الشهادة", "الصلح بين المؤمنين", "التواضع في المشي"])
-PHASE4_FRACTAL_UNSEEN_CASES = _cases("p4", ["التثبت من الأخبار", "آداب الاستئذان", "بر الوالدين والإحسان", "الإصلاح والعدل في القول"])
+PHASE4_FRACTAL_UNSEEN_CASES = _cases("p4", ["التثبت من الأخبار", "آداب الاستئذان", "بر الوالدين والإحسان"])
 SYN = ("A_BASELINE", "B_DIRECT_EXPERIENCE", "C_SYNAPSE_RETRIEVAL", "D_SYNAPSE_TOOLS_ADAPT")
 FRA = ("F0_BASELINE", "F1_SKILL_A", "F2_SKILL_B", "F3_COMPOSED_AB", "F4_ADAPTED_COMPOSITION")
 

@@ -344,7 +344,11 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path) -> 
 
 
 def day_run(day: int) -> bool:
-    with urllib.request.urlopen(diag.BASE_URL + "/api/health", timeout=20) as res:
+    health_req = urllib.request.Request(
+        diag.BASE_URL + "/api/health",
+        headers={"User-Agent": "P2Media-Arena-Week/1.0", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(health_req, timeout=20) as res:
         if json.load(res).get("deployed_commit_sha") != RELEASE:
             raise RuntimeError("STALE_RELEASE")
 

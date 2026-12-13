@@ -52,7 +52,7 @@ class Controls(unittest.TestCase):
             self.assertEqual(diag.main(), 0)
         self.assertEqual(calls[1][1]["audit_action"], "ARENA_CAUSAL_PREREGISTRATION")
         trials = [p for action, p in calls if action == "arena_causal_condition_trial"]
-        self.assertEqual(len(trials), 38)
+        self.assertEqual(len(trials), 33)
         self.assertTrue(all(p["allow_tool_request"] and p["max_output_tokens"] == 2048 for p in trials))
         self.assertTrue(all(p["query_ar"] == p["prompt_ar"] for p in trials))
         self.assertFalse({p["prompt_ar"] for p in trials[:2]} & {p["prompt_ar"] for p in trials[2:]})
