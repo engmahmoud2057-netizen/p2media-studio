@@ -849,9 +849,10 @@ async function resumePrivateReply(request, env, body) {
       AND (p.status='TG_EXPIRED' OR (p.status='TG_WAITING' AND p.attempts<?))`).bind(chat,body.checkpoint_id,PRIVATE_ATTEMPT_LIMIT).first();
   if (!row) return deny();
   const ctx = JSON.parse(row.payload_json);
-  // Validate the originating workflow's SHA against its stored checkpoint. A
-  // Pages deployment may change while the authenticated job waits for quota.
-  if ((ctx.schema_version ?? 1) !== 1 || ctx.sha!==body.commit_sha || ctx.corr!==row.correlation_id || ctx.channelId!==row.channel_id
+  // A dispatch can pick up a different main SHA when Pages skips a commit.
+  // Versioned private payloads resume via the authenticated bridge and stored scope.
+  const compatible = ctx.schema_version === 1 || (ctx.schema_version == null && ctx.sha === body.commit_sha);
+  if (!compatible || ctx.corr!==row.correlation_id || ctx.channelId!==row.channel_id
       || ctx.employee!==row.employee_id || !CREATOR_EMPLOYEE_IDS.includes(ctx.employee)) return deny();
   const health = await readPrivateTelegramProviderCooldown(db, env);
   const until = Date.parse(health?.cooldown_until || '');
