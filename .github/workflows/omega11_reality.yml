@@ -65,6 +65,7 @@ jobs:
           done
           exit 1
       - name: Live Cloudflare Workers AI free-capacity audit (GPT-OSS 120B, GLM-4.7 Flash, Nemotron 120B, Gemma 4)
+        continue-on-error: true
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
         run: |

@@ -1,5 +1,6 @@
 import { checkpointArena } from '../_omega-arena-journal.js';
 import { auditWorkersAiModels } from '../_omega-workers-ai.js';
+import { hydrateEnvConfig } from '../_omega-env-config.js';
 /**
  * P2Media OMEGA — Authenticated Emergency Kill Switch & Control Plane (GET/POST /api/omega-control)
  *
@@ -85,7 +86,8 @@ import {
 } from '../_omega-arena-cycle.js';
 import { constantTimeEq } from '../_creator-core.js';
 
-export async function onRequest({ request, env }) {
+export async function onRequest({ request, env: rawEnv }) {
+  const env = hydrateEnvConfig(rawEnv);
   if (!(await isStrictFounderAuthorized(request, env))) {
     return jsonResponse(401, {
       ok: false,

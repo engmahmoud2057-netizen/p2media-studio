@@ -1615,7 +1615,10 @@ function hasOperationalCouncilResult(meeting, channelId) {
     && Boolean(meeting.decision.today_primary_slot.topic_ar.trim());
 }
 
-export async function onRequestPost({ request, env, waitUntil }) {
+import { hydrateEnvConfig } from '../_omega-env-config.js';
+
+export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
+  const env = hydrateEnvConfig(rawEnv);
   const body = await request.json().catch(() => null);
   if (!body) return jsonResponse(400, { detail: 'JSON required' });
 

@@ -1,5 +1,6 @@
 import { isFreeCandidate } from './_omega-free-providers.js';
 import { isWorkersAiCandidate } from './_omega-workers-ai.js';
+import { hydrateEnvConfig } from './_omega-env-config.js';
 /**
  * P2Media OMEGA — Isolated Arena Autonomous Execution, Real-Artifact Experimentation,
  * SYNAPSE Transfer, Learning Proof Chain, and FRACTAL Composition Orchestrator.
@@ -60,7 +61,8 @@ const RUNNER_EXECUTED_TOOLS = new Set([
 
 const VALID_AGENT_IDS = new Set(CREATOR_AGENTS_10.map(a => a.id));
 
-async function openVerifiedArenaSandbox(env) {
+async function openVerifiedArenaSandbox(rawEnv) {
+  const env = hydrateEnvConfig(rawEnv);
   const isolated = env?.ARENA_DB;
   if (!isolated || isolated === env?.DB) {
     return { ok: false, code: 'ARENA_DATABASE_UNAVAILABLE' };
