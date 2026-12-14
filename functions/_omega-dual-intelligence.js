@@ -1042,8 +1042,9 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
         AND NOT EXISTS (SELECT 1 FROM omega_provider_health h WHERE h.provider IN ('sandbase','deepseek_free')
           AND julianday(h.cooldown_until) > julianday('now'))
         AND (? IS NULL OR ? > (SELECT COUNT(*) FROM omega_resource_reservations
-          WHERE day_key = ? AND call_category = ?))
+          WHERE day_key = ? AND call_category = ? AND status IN ('RESERVED','RECONCILED')))
         AND 20 > (SELECT COUNT(*) FROM omega_resource_reservations r WHERE r.call_category = ?
+          AND r.status IN ('RESERVED','RECONCILED')
           AND julianday(r.created_at) > julianday('now', '-60 seconds'))
      ON CONFLICT(idempotency_key) DO NOTHING`
   ).bind(resId, `shared-sandbase:${idempotencyKey}`, day, channelId, cat, correlationId, now, now,
@@ -1479,7 +1480,7 @@ export function executePublicWorkdayStage(db, env, {
 /** Strictly isolated Arena reasoning on the qualified public free route. Never runs on Production DB. */
 export async function executeArenaPublicReasoning(db, env = {}, {
   employeeId, capability, prompt, idempotencyKey, correlationId,
-  maxTokens = 768, jsonMode = false, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
+  maxTokens = 768, jsonMode = false, tools = null, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
 } = {}) {
   const validCaps = new Set([
     'arena_independent_discovery',
@@ -1502,7 +1503,7 @@ export async function executeArenaPublicReasoning(db, env = {}, {
   }
   const geminiModel = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
   const sanitizedPrompt = sanitizeScopedReasoningContext(prompt, { channelId: 'tamanina_space' }).text;
-  const boundedMaxTokens = Math.min(2048, Math.max(128, Number(maxTokens) || 768));
+  const boundedMaxTokens = Math.min(4096, Math.max(128, Number(maxTokens) || 768));
   if (pinnedWorkersAiModel) {
     const pinnedRes = await executePinnedWorkersAiModel(db, env, {
       modelId: pinnedWorkersAiModel,
@@ -1511,6 +1512,7 @@ export async function executeArenaPublicReasoning(db, env = {}, {
       prompt: sanitizedPrompt,
       maxTokens: boundedMaxTokens,
       jsonMode: Boolean(jsonMode),
+      tools,
       correlationId,
       idempotencyKey,
     }, writeDualTrace).catch(() => ({ ok: false, status: 'WORKERS_AI_COHORT_ERROR', llm_calls: 0 }));

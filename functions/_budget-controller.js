@@ -264,9 +264,9 @@ export async function reconcileProviderBudget(db, { reservationId, actualNeurons
     const batch = await db.batch([
       db.prepare(`UPDATE creator_budget_ledger SET actual_neurons = ?, status = ?, note = ?, updated_at = ?
         WHERE reservation_id = ? AND status = 'RESERVED' AND EXISTS
-          (SELECT 1 FROM creator_budget_daily WHERE day_utc = ? AND provider = ? AND reserved_neurons >= ?)`)
+          (SELECT 1 FROM creator_budget_daily WHERE day_utc = ? AND provider = ? AND (reserved_neurons + 0.0001) >= ?)`)
         .bind(act, newStatus, checkpoint, now, reservationId, row.day_utc, row.provider, est),
-      db.prepare(`UPDATE creator_budget_daily SET reserved_neurons = reserved_neurons - ?, used_neurons = used_neurons + ?, updated_at = ?
+      db.prepare(`UPDATE creator_budget_daily SET reserved_neurons = MAX(0, reserved_neurons - ?), used_neurons = used_neurons + ?, updated_at = ?
         WHERE day_utc = ? AND provider = ? AND EXISTS
           (SELECT 1 FROM creator_budget_ledger WHERE reservation_id = ? AND status = ? AND note = ?)`)
         .bind(est, act, now, row.day_utc, row.provider, reservationId, newStatus, checkpoint),
@@ -274,20 +274,21 @@ export async function reconcileProviderBudget(db, { reservationId, actualNeurons
     return { ok: Array.isArray(batch) && batch.length === 2 &&
       batch.every((r) => r?.success === true && r.meta?.changes === 1), status: newStatus, actual_neurons: act };
   }
-  await db.batch([
-    db.prepare(
-      `UPDATE creator_budget_daily
-       SET reserved_neurons = MAX(0, reserved_neurons - ?),
-           used_neurons = used_neurons + ?,
-           updated_at = ?
-       WHERE day_utc = ? AND provider = ?`
-    ).bind(est, act, now, row.day_utc, row.provider),
-    db.prepare(
-      `UPDATE creator_budget_ledger
-       SET actual_neurons = ?, status = ?, note = ?, updated_at = ?
-       WHERE reservation_id = ?`
-    ).bind(act, newStatus, String(note || '').slice(0, 240), now, reservationId),
-  ]);
+  const guard = await db.prepare(
+    `UPDATE creator_budget_ledger
+     SET actual_neurons = ?, status = ?, note = ?, updated_at = ?
+     WHERE reservation_id = ? AND status = 'RESERVED'`
+  ).bind(act, newStatus, String(note || '').slice(0, 240), now, reservationId).run();
+  if (Number(guard?.meta?.changes ?? 0) === 0) {
+    return { ok: true, already_finalized: true, status: newStatus, actual_neurons: act };
+  }
+  await db.prepare(
+    `UPDATE creator_budget_daily
+     SET reserved_neurons = MAX(0, reserved_neurons - ?),
+         used_neurons = used_neurons + ?,
+         updated_at = ?
+     WHERE day_utc = ? AND provider = ?`
+  ).bind(est, act, now, row.day_utc, row.provider).run();
   return { ok: true, status: newStatus, actual_neurons: act };
 }
 

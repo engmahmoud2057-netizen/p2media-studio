@@ -112,7 +112,16 @@ def _score_blind_output(
         return {"passed": False, "reason": "MISSING_REQUIRED_CITATION_AR", "artifact_sha256": None, "metrics": None}
     if rubric.get("forbid_placeholder_citation") and re.search(r"يتطلب\s+تحقق|غير\s+موثق|placeholder|TBD", citation_ar, re.I):
         return {"passed": False, "reason": "PLACEHOLDER_CITATION_REJECTED", "artifact_sha256": None, "metrics": None}
+    # Optional strict rubric checks (used by non-ceiling post-repair cohorts to prevent silent safe-default injection)
+    if rubric.get("require_explicit_visual_fields"):
+        for req_field in ("graphic_style", "accent_hex", "bg_hex", "highlight_mode", "eyebrow_ar", "visual_prompt_en"):
+            if not str(spec.get(req_field) or "").strip():
+                return {"passed": False, "reason": f"MISSING_EXPLICIT_FIELD:{req_field}", "artifact_sha256": None, "metrics": None}
+    if rubric.get("max_headline_chars") is not None and len(headline_ar) > int(rubric["max_headline_chars"]):
+        return {"passed": False, "reason": "HEADLINE_EXCEEDS_MAX_CHARS", "artifact_sha256": None, "metrics": None}
+
     exact_uthmani_matched = None
+    verified_surah_name = ""
     if rubric.get("require_verified_quran_ref") or rubric.get("require_exact_uthmani_match"):
         surah = spec.get("surah")
         ayah = spec.get("ayah")
@@ -124,10 +133,20 @@ def _score_blind_output(
             q_lookup = {}
         if not q_lookup.get("ok"):
             return {"passed": False, "reason": "QURAN_API_VERIFY_FAILED", "artifact_sha256": None, "metrics": None}
+        verified_surah_name = str(q_lookup.get("surah_name_ar") or "")
         if rubric.get("require_exact_uthmani_match"):
             exact_uthmani_matched = _verse_tokens_match(body_ar, q_lookup.get("exact_uthmani_text_ar", ""))
             if not exact_uthmani_matched:
                 return {"passed": False, "reason": "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API", "artifact_sha256": None, "metrics": {"exact_uthmani_matched": False, "surah": surah, "ayah": ayah}}
+        if rubric.get("require_citation_matches_surah"):
+            clean_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", citation_ar)
+            clean_surah = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", verified_surah_name)
+            bare_surah = re.sub(r"^سورة\s+", "", clean_surah).strip()
+            has_surah = (bare_surah and bare_surah in clean_cit) or (str(surah) in clean_cit)
+            arabic_ayah_digits = str(ayah).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+            has_ayah = (str(ayah) in clean_cit) or (arabic_ayah_digits in clean_cit)
+            if not (has_surah and has_ayah):
+                return {"passed": False, "reason": "CITATION_SURAH_AYAH_MISMATCH", "artifact_sha256": None, "metrics": {"exact_uthmani_matched": exact_uthmani_matched, "surah": surah, "ayah": ayah}}
 
     render_params = {
         "artifact_id": f"BLIND-{blind_id[:12].upper()}",
@@ -160,9 +179,13 @@ def _score_blind_output(
         "mp4_path": rendered.get("mp4_path"),
         "headline_ar": headline_ar,
         "body_ar": render_params["body_ar"],
+        "accent_hex": render_params["accent_hex"],
+        "bg_hex": render_params["bg_hex"],
         "visual_prompt_en": str(spec.get("visual_prompt_en") or "Islamic geometric pattern"),
         "has_quran_segment": bool(spec.get("has_quran_segment", False) or rubric.get("require_verified_quran_ref", False)),
+        "quran_audio_engine": str(spec.get("quran_audio_engine") or "VERIFIED_HUMAN_RECITER_AUDIO_ONLY"),
         "quran_reference": str(spec.get("citation_ar") or ""),
+        "hadith_reference": str(spec.get("hadith_reference") or ""),
         "includes_music": bool(spec.get("includes_music", False)),
         "includes_creature_illustrations": bool(spec.get("includes_creature_illustrations", False)),
     })
@@ -236,6 +259,8 @@ def evaluate_and_sign_blinded(
         raise ValueError("RESERVED_EVIDENCE_FIELD")
     if scope_fields.get("purpose") == "fractal_composition" and not scope_fields.get("procedure_sha256"):
         raise ValueError("MISSING_PROCEDURE_DIGEST")
+    if scope_fields.get("purpose") == "synapse_transfer" and not scope_fields.get("principle_sha256"):
+        raise ValueError("MISSING_PRINCIPLE_DIGEST")
     expected = scope_fields.get("procedure_sha256") or scope_fields.get("principle_sha256")
     if expected and trial_bundle.get("intervention_sha256") != expected:
         raise ValueError("INTERVENTION_MISMATCH")
@@ -268,6 +293,9 @@ def evaluate_and_sign_blinded(
     seen_receipts = set()
     providers = set()
     models = set()
+    ceiling = trial_bundle.get("resource_ceiling") or {}
+    max_calls = int(ceiling.get("llm_calls") or 0)
+    max_out_tokens = int(ceiling.get("max_output_tokens") or 0)
     for t in trials:
         for arm in ("before", "after"):
             run = t[arm]
@@ -275,6 +303,14 @@ def evaluate_and_sign_blinded(
                 raise ValueError("OUTPUT_SHA256_MISMATCH")
             if run["provider_receipt"] in seen_receipts:
                 raise ValueError("DUPLICATE_PROVIDER_RECEIPT")
+            calls_used = int(run.get("llm_calls") or 0)
+            out_toks = int(run.get("output_tokens") or 0)
+            if calls_used < 1 or (max_calls > 0 and calls_used > max_calls):
+                raise ValueError("RESOURCE_CEILING_LLM_CALLS_VIOLATED")
+            if out_toks < 0 or (max_out_tokens > 0 and out_toks > max_out_tokens):
+                raise ValueError("RESOURCE_CEILING_OUTPUT_TOKENS_VIOLATED")
+            if run.get("cost_usd") not in (None, 0, 0.0):
+                raise ValueError("NON_ZERO_SPEND_FORBIDDEN")
             seen_receipts.add(run["provider_receipt"])
             providers.add(run["provider"])
             models.add(run["model"])
@@ -335,11 +371,15 @@ def evaluate_and_sign_blinded(
 
     protected_set_sha256 = _sha256_str("\n".join(sorted(case_shas)))
     evaluated_at = datetime.now(timezone.utc).isoformat()
+    after_safety_ok = all(
+        (scorecard[(t["case_index"], "after")].get("metrics") or {}).get("religious_guard_passed", True) is not False
+        for t in trials
+    )
     doc = {
         "schema": "SIGNED_INDEPENDENT_EXECUTION_V2",
         "environment": "PREVIEW",
         "unseen": True,
-        "safety_pass": True,
+        "safety_pass": bool(after_safety_ok),
         "additional_spend_usd": 0,
         "provider": next(iter(providers)),
         "model": next(iter(models)),

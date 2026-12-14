@@ -213,6 +213,8 @@ def tool_render_short_visual_artifact(params: dict[str, Any], out_dir: Path) -> 
         "body_ar": str(params.get("body_ar") or params.get("subtext_ar") or ""),
         "eyebrow_ar": str(params.get("eyebrow_ar") or ""),
         "citation_ar": str(params.get("citation_ar") or ""),
+        "accent_hex": str(params.get("accent_hex") or "#D4AF37").strip(),
+        "bg_hex": bg_hex,
         "visual_prompt_en": str(params.get("visual_prompt_en") or "Islamic geometric pattern"),
         "has_quran_segment": bool(params.get("has_quran_segment", False)),
         "includes_music": bool(params.get("includes_music", False)),
@@ -335,7 +337,18 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
     lighter, darker = max(l_fg, l_bg), min(l_fg, l_bg)
     wcag_contrast = round((lighter + 0.05) / (darker + 0.05), 3)
 
-    # 1b. Accent / colored secondary text WCAG contrast (chroma > 28, alpha > 180) vs local backdrop ring
+    # 1b. Accent / colored secondary text WCAG contrast (chroma > 28, alpha > 180) vs local backdrop ring.
+    # For achromatic/low-chroma accent_hex (e.g., #333333 on #0D131A), NEVER silently inherit headline white contrast!
+    accent_hex_param = str(params.get("accent_hex") or "").strip()
+    bg_hex_param = str(params.get("bg_hex") or "").strip()
+    direct_accent_ratio = _wcag_hex_ratio(accent_hex_param, bg_hex_param) if (
+        HEX_COLOR_RE.match(accent_hex_param) and HEX_COLOR_RE.match(bg_hex_param)
+    ) else None
+    accent_hex_chroma = None
+    if HEX_COLOR_RE.match(accent_hex_param):
+        _ar, _ag, _ab = (int(accent_hex_param[i:i + 2], 16) for i in (1, 3, 5))
+        accent_hex_chroma = max(_ar, _ag, _ab) - min(_ar, _ag, _ab)
+
     b_ch = comp[:, :, 0].astype(np.int16)
     g_ch = comp[:, :, 1].astype(np.int16)
     r_ch = comp[:, :, 2].astype(np.int16)
@@ -350,6 +363,10 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
         a_fg = float(np.median(lum[accent_mask > 0]))
         a_bg = float(np.median(lum[a_ring]))
         accent_wcag_contrast = round((max(a_fg, a_bg) + 0.05) / (min(a_fg, a_bg) + 0.05), 3)
+        if accent_hex_chroma is not None and accent_hex_chroma <= 28 and direct_accent_ratio is not None:
+            accent_wcag_contrast = round(min(accent_wcag_contrast, direct_accent_ratio), 3)
+    elif direct_accent_ratio is not None:
+        accent_wcag_contrast = round(float(direct_accent_ratio), 3)
     else:
         accent_wcag_contrast = wcag_contrast
     min_wcag_contrast = round(min(wcag_contrast, accent_wcag_contrast), 3)
@@ -397,7 +414,9 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
         script_text_ar=f"{headline_ar}\n{subtext_ar}".strip(),
         channel_constitution={"music_allowed": False, "illustrations_allowed": False},
         has_quran_segment=bool(params.get("has_quran_segment", False)),
+        quran_audio_engine=str(params.get("quran_audio_engine") or "VERIFIED_HUMAN_RECITER_AUDIO_ONLY"),
         quran_reference=str(params.get("quran_reference") or params.get("citation_ar") or ""),
+        hadith_reference=str(params.get("hadith_reference") or ""),
         includes_music=bool(params.get("includes_music", False)),
         includes_creature_illustrations=creature_blocked or bool(params.get("includes_creature_illustrations", False)),
     )
@@ -460,8 +479,16 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
     challenger_cfg = params.get("challenger_params")
     if not isinstance(baseline_cfg, dict) or not isinstance(challenger_cfg, dict):
         return {"ok": False, "tool": "run_artifact_ab_experiment", "error": "BASELINE_AND_CHALLENGER_PARAMS_REQUIRED"}
+    sample_headlines = [
+        str((s.get("headline_ar") if isinstance(s, dict) else s) or "").strip()
+        for s in samples
+    ]
+    if any(not h for h in sample_headlines) or len(set(sample_headlines)) < 3:
+        return {"ok": False, "tool": "run_artifact_ab_experiment", "error": "MIN_THREE_DISTINCT_SAMPLES_REQUIRED"}
 
     threshold = float(params.get("min_delta", 0.0))
+    if threshold < 0.0:
+        return {"ok": False, "tool": "run_artifact_ab_experiment", "error": "NEGATIVE_MIN_DELTA_FORBIDDEN"}
     prereg_payload = {
         "question_ar": str(params.get("question_ar") or "").strip(),
         "hypothesis_ar": str(params.get("hypothesis_ar") or "").strip(),
@@ -501,6 +528,8 @@ def tool_run_artifact_ab_experiment(params: dict[str, Any], out_dir: Path) -> di
                 "overlay_png_path": rendered["overlay_png_path"],
                 "composite_png_path": rendered["composite_png_path"],
                 "mp4_path": rendered["mp4_path"],
+                "accent_hex": render_spec.get("accent_hex"),
+                "bg_hex": render_spec.get("bg_hex"),
                 "visual_prompt_en": render_spec.get("visual_prompt_en"),
                 "has_quran_segment": render_spec.get("has_quran_segment"),
                 "quran_reference": citation_ar,
@@ -564,7 +593,7 @@ def _hex_luminance(hex_color: str) -> float | None:
     if not re.fullmatch(r"#[0-9A-Fa-f]{6}", s):
         return None
     rgb = [int(s[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
-    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
     return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 
 
@@ -607,13 +636,20 @@ def validate_employee_validator_spec(tool_spec: dict[str, Any]) -> dict[str, Any
         if rule not in SUPPORTED_VALIDATOR_RULES:
             continue
         item: dict[str, Any] = {"rule": rule}
-        if chk.get("field"):
-            item["field"] = str(chk["field"]).strip()[:48]
+        field_name = str(chk.get("field") or "").strip()[:48]
+        if rule in {"non_empty", "min_length", "int_range", "hex_color", "no_regex", "allowed_values"} and not field_name:
+            continue
+        if field_name:
+            item["field"] = field_name
         if rule == "min_length":
             item["min"] = max(1, min(2000, int(chk.get("min", 1))))
         elif rule == "int_range":
-            item["min"] = int(chk.get("min", 0))
-            item["max"] = int(chk.get("max", 1000))
+            lo = int(chk.get("min", 0))
+            hi = int(chk.get("max", 1000))
+            if lo > hi:
+                continue
+            item["min"] = lo
+            item["max"] = hi
         elif rule == "no_regex":
             pat = str(chk.get("pattern") or "")[:120]
             if not pat:
@@ -728,7 +764,7 @@ def tool_run_employee_validator_tool(params: dict[str, Any], out_dir: Path) -> d
             val = str(candidate.get(field) or "")
             passed = val in chk.get("values", [])
         elif rule == "wcag_contrast_min":
-            fg = chk.get("fg_hex") or str(candidate.get(chk.get("fg_field") or "") or "#FFFFFF")
+            fg = chk.get("fg_hex") or str(candidate.get(chk.get("fg_field") or "") or "")
             bg = chk.get("bg_hex") or str(candidate.get(chk.get("bg_field") or "bg_hex") or "")
             ratio = _wcag_hex_ratio(fg, bg)
             detail["ratio"] = ratio

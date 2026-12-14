@@ -101,9 +101,15 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
         mode = str(sc.get("mode") or "creative_cinematic_motion_graphics").strip()
         if mode not in SUPPORTED_MOTION_MODES:
             raise ValueError(f"INVALID_MOTION_SPEC: unsupported motion mode '{mode}'")
-        dur = float(sc.get("duration_sec") or 3.5)
+        dur = float(3.5 if sc.get("duration_sec") is None else sc.get("duration_sec"))
         if not (1.0 <= dur <= 60.0):
             raise ValueError(f"INVALID_MOTION_SPEC: scene {idx} duration {dur}s out of range (1..60s)")
+        raw_bg_uri = str(sc.get("bg_image_data_uri") or "").strip()
+        safe_bg_uri = (
+            raw_bg_uri
+            if raw_bg_uri.startswith("data:image/") and not re.search(r"[\"'<>\s]", raw_bg_uri)
+            else ""
+        )
         clean_scenes.append({
             "mode": mode,
             "duration_sec": dur,
@@ -125,7 +131,7 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "metrics": sc.get("metrics") if isinstance(sc.get("metrics"), list) else [],
             "steps": sc.get("steps") if isinstance(sc.get("steps"), list) else [],
             "nodes": sc.get("nodes") if isinstance(sc.get("nodes"), list) else [],
-            "bg_image_data_uri": str(sc.get("bg_image_data_uri") or "") if str(sc.get("bg_image_data_uri") or "").startswith("data:image/") else "",
+            "bg_image_data_uri": safe_bg_uri,
         })
 
     return {
@@ -138,14 +144,16 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _svg_islamic_pattern(accent: str, progress: float) -> str:
+def _svg_islamic_pattern(accent: str, progress: float, t_sec: float | None = None) -> str:
     """Pure procedural 8-fold Islamic star geometry (Khatam) + animated golden light motes — ZERO living-creature illustrations."""
-    rot = round(progress * 22.0, 2)
-    rot_rev = round(-progress * 14.0, 2)
-    pulse = round(0.90 + 0.10 * math.sin(progress * math.pi), 3)
-    mote1_y = round(240 - progress * 90, 1)
-    mote2_y = round(920 - progress * 110, 1)
-    mote3_y = round(680 - progress * 75, 1)
+    t = float(t_sec) if t_sec is not None else (progress * 3.5)
+    rot = round(t * 14.0, 2)
+    rot_rev = round(-t * 9.5, 2)
+    pulse = round(0.92 + 0.08 * math.sin(t * 1.4), 3)
+    mote1_y = round(240 + ((t * 58.0) % 900.0) * -0.45 + 160.0, 1)
+    mote2_y = round(920 - ((t * 72.0) % 720.0), 1)
+    mote3_y = round(680 - ((t * 52.0) % 520.0), 1)
+    mote4_y = round(360 + 85.0 * math.sin(t * 1.15), 1)
     return f"""
     <svg viewBox="0 0 720 1280" width="100%" height="100%" style="position:absolute;inset:0;pointer-events:none;z-index:1;">
       <defs>
@@ -169,27 +177,34 @@ def _svg_islamic_pattern(accent: str, progress: float) -> str:
       <circle cx="130" cy="{mote1_y}" r="4.5" fill="{accent}" opacity="0.45"/>
       <circle cx="595" cy="{mote2_y}" r="5.5" fill="{accent}" opacity="0.38"/>
       <circle cx="210" cy="{mote3_y}" r="3.5" fill="#ffffff" opacity="0.32"/>
-      <circle cx="520" cy="{round(310 - progress * 65, 1)}" r="3.2" fill="#ffffff" opacity="0.28"/>
+      <circle cx="520" cy="{mote4_y}" r="3.2" fill="#ffffff" opacity="0.28"/>
       <!-- Ornamental Corner Frame -->
       <path d="M 44 120 L 44 54 L 110 54 M 676 120 L 676 54 L 610 54 M 44 1160 L 44 1226 L 110 1226 M 676 1160 L 676 1226 L 610 1226" fill="none" stroke="{accent}" stroke-width="2.4" opacity="0.45"/>
     </svg>"""
 
 
-def _svg_whiteboard_sketch(accent: str, progress: float) -> str:
-    dash_off = round(max(0.0, 1.0 - min(1.0, progress * 1.4)) * 900, 1)
+def _svg_whiteboard_sketch(accent: str, progress: float, t_sec: float | None = None) -> str:
+    t = float(t_sec) if t_sec is not None else (progress * 3.5)
+    dash_off = round(max(0.0, 1.0 - min(1.0, progress)) * 900.0, 1)
+    pulse_x = round(80.0 + ((t * 170.0) % 640.0), 1)
+    pulse_r = round(10.0 + 4.0 * math.sin(t * 3.2), 1)
+    ring_op = round(0.45 + 0.45 * abs(math.sin(t * 2.1)), 2)
     return f"""
     <svg viewBox="0 0 800 220" width="780" height="210" style="margin:12px auto;display:block;">
       <path d="M 60 155 Q 200 35, 390 120 T 740 85" fill="none" stroke="{accent}" stroke-width="8" stroke-linecap="round" stroke-dasharray="900" stroke-dashoffset="{dash_off}"/>
-      <circle cx="60" cy="155" r="14" fill="{accent}"/>
-      <circle cx="740" cy="85" r="14" fill="#34d399" opacity="{round(min(1.0, progress * 2.0), 2)}"/>
+      <line x1="60" y1="196" x2="740" y2="196" stroke="{accent}" stroke-width="3" opacity="0.22"/>
+      <rect x="{pulse_x}" y="190" width="96" height="12" rx="6" fill="{accent}" opacity="{ring_op}"/>
+      <circle cx="60" cy="155" r="{pulse_r}" fill="{accent}"/>
+      <circle cx="740" cy="85" r="14" fill="#34d399" opacity="{round(0.35 + 0.65 * min(1.0, progress), 2)}"/>
     </svg>"""
 
 
-def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress: float, rtl: bool = True) -> str:
+def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress: float, rtl: bool = True, t_sec: float | None = None) -> str:
     """Generates trusted, static-template HTML/SVG frame for exact timestamp progress ∈ [0, 1]."""
     mode = scene["mode"]
     accent = scene["accent_hex"]
     bg = scene["bg_hex"]
+    t = float(t_sec) if t_sec is not None else (progress * float(scene.get("duration_sec") or 3.5))
     eyebrow = html.escape(scene["eyebrow_ar"])
     headline = html.escape(scene["headline_ar"])
     body = html.escape(scene["body_ar"])
@@ -220,9 +235,9 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
 
     extra_block = ""
     if mode == "islamic_geometric_patterns":
-        extra_block = _svg_islamic_pattern(accent, progress)
+        extra_block = _svg_islamic_pattern(accent, progress, t_sec=t)
     elif mode == "whiteboard_animation":
-        extra_block = _svg_whiteboard_sketch(accent, progress)
+        extra_block = _svg_whiteboard_sketch(accent, progress, t_sec=t)
     elif mode == "infographics" and scene["metrics"]:
         bars = []
         for m in scene["metrics"][:4]:
@@ -260,9 +275,10 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     bg_img_layer = ""
     if scene["bg_image_data_uri"]:
         zoom = round(1.0 + progress * 0.08, 4)
+        bg_uri_esc = html.escape(scene["bg_image_data_uri"], quote=True)
         bg_img_layer = f"""
         <div style="position:absolute;inset:0;overflow:hidden;">
-          <img src="{scene['bg_image_data_uri']}" style="width:100%;height:100%;object-fit:cover;transform:scale({zoom});filter:brightness(0.55) contrast(1.08);"/>
+          <img src="{bg_uri_esc}" style="width:100%;height:100%;object-fit:cover;transform:scale({zoom});filter:brightness(0.55) contrast(1.08);"/>
           <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,8,16,0.45) 0%,rgba(8,8,16,0.22) 42%,rgba(8,8,16,0.92) 86%);"></div>
         </div>"""
 
@@ -280,8 +296,9 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     justify_css = "flex-start" if pos == "top" else ("flex-end" if pos == "bottom" else "center")
     align_css = "right" if str(scene.get("text_align") or "center") == "right" else "center"
     h_size = int(scene.get("headline_size_px") or (50 if is_quran else 48))
-    ambient_bg = _svg_islamic_pattern(accent, progress) if (mode != "whiteboard_animation" and bool(scene.get("show_ornament", True))) else ""
-    glow_shift = round(14 + progress * 10, 1)
+    ambient_bg = _svg_islamic_pattern(accent, progress, t_sec=t) if bool(scene.get("show_ornament", True)) else ""
+    glow_x = round(50.0 + 18.0 * math.sin(t * 0.95), 1)
+    glow_shift = round(18.0 + 26.0 * (0.5 + 0.5 * math.cos(t * 1.15)), 1)
 
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
@@ -290,7 +307,7 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
   * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
-    background: radial-gradient(circle at 50% {glow_shift}%, rgba(230,194,122,0.22), {surface_bg} 64%);
+    background: radial-gradient(circle at {glow_x}% {glow_shift}%, rgba(230,194,122,0.28), {surface_bg} 64%);
     color:{text_color};
     font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", "Arial", sans-serif;
     font-feature-settings: "liga" 1, "calt" 1;
@@ -358,7 +375,8 @@ def render_motion_board_mp4(
                 for f in range(n_frames):
                     if f % step == 0 or last_png is None:
                         prog = f / max(1, n_frames - 1)
-                        html_doc = _render_scene_html(scene, render_w, render_h, prog, rtl=clean["rtl"])
+                        t_sec = f / float(max(1, fps))
+                        html_doc = _render_scene_html(scene, render_w, render_h, prog, rtl=clean["rtl"], t_sec=t_sec)
                         page.set_content(html_doc, wait_until="load")
                         last_png = page.screenshot(type="png")
                     out_png = tmp_dir / f"frame_{frame_idx:05d}.png"
@@ -394,7 +412,9 @@ def render_motion_board_mp4(
                 cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-c:a", "aac", "-shortest"]
             cmd += [
                 "-vf", f"scale={width}:{height}:flags=lanczos,format=yuv420p",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-movflags", "+faststart",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                "-threads", "1", "-flags:v", "+bitexact", "-bitexact",
+                "-movflags", "+faststart",
                 str(output_mp4),
             ]
             proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -501,7 +521,7 @@ def _modern_scene_progress_bar(scene_index: int, scenes_total: int, accent_hex: 
         glow = f"box-shadow:0 0 12px {accent_hex}88;" if i == idx else ""
         bars.append(f'<div style="flex:1;height:5px;border-radius:99px;background:{bg};{glow}"></div>')
     return (
-        f'<div style="position:absolute;top:58px;left:64px;right:64px;z-index:5;'
+        f'<div style="position:absolute;top:152px;left:64px;right:116px;z-index:5;'
         f'display:flex;gap:10px;direction:ltr;">{"".join(bars)}</div>'
     )
 

@@ -246,7 +246,7 @@ export async function listVerifiedFractalSkills(db, { env = null, channelId = ''
       unseen_task_set_id: row.unseen_task_set_id,
       component_skills_sha256: await hashEvidenceText(compIds.join('\n')),
       hypothesis_sha256: await hashEvidenceText(String(row.hypothesis_ar || '').trim()),
-    });
+    }, { allowPriorVerifiedRelease: true });
     if (!signed || signed.delta_pp <= 0 || signed.doc.evaluator_agent_id !== row.evaluator_agent_id) continue;
     // Older signatures cover the hypothesis only. Metadata is not an executable skill.
     const procedure = String(row.capability_summary_ar || '').trim();
@@ -664,7 +664,9 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
     if (row.channel_scope !== channelScope && row.channel_scope !== 'GLOBAL_GENERAL') {
       return reject('UNAUTHORIZED_CROSS_CHANNEL_SKILL_TRANSFER', { skill_id: row.id });
     }
-    if (!['VALIDATED', 'PENDING_INDEPENDENT_EVAL'].includes(row.status)) {
+    const hasEvidence = safeJsonParse(row.supporting_evidence_ids_json, []).length > 0;
+    if (!['VALIDATED', 'PENDING_INDEPENDENT_EVAL'].includes(row.status)
+        && !(row.status === 'CANDIDATE' && hasEvidence && row.node_kind === 'ATOMIC_SKILL')) {
       return reject('INVALID_OR_STALE_COMPONENT_SKILL', { skill_id: row.id, status: row.status });
     }
     const incompatible = new Set(safeJsonParse(row.incompatible_skill_ids_json, []));
@@ -708,7 +710,10 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
   const provenance = JSON.stringify({ receipt: record.receipt, signature: record.signature });
   const provenanceHash = await hashEvidenceText(provenance);
   const now = new Date().toISOString();
-  if (signed.delta_pp <= 0) {
+  const strongestComponent = Number.isFinite(Number(signed.doc.strongest_component_score))
+    ? Number(signed.doc.strongest_component_score)
+    : null;
+  if (signed.delta_pp <= 0 || (strongestComponent !== null && signed.after <= strongestComponent)) {
     await db.prepare(`INSERT INTO omega_fractal_compositions
       (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
        hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score,

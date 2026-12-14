@@ -320,31 +320,38 @@ def _run_condition_on_cases(
                 receipts.append(res["provider_receipt"])
             if can_call_tool and res.get("tool_request"):
                 request = res["tool_request"]
-                if request.get("tool") in ("experimental_wasm","run_employee_validator_tool"):
-                    args = request.get("args") or {}
-                    if args.get("sha256") or request["tool"] == "run_employee_validator_tool":
-                        matches = [t for t in (reusable_tools or []) if
-                                   (t["sha256"] == args["sha256"] if args.get("sha256") else
-                                    t["tool_name"] == args.get("tool_name"))]
+                req_tool = str(request.get("tool") or "").strip()
+                req_args = request.get("args") if isinstance(request.get("args"), dict) else {}
+                has_inline_wat = isinstance(req_args.get("wat"), str) and bool(req_args.get("wat").strip())
+                if req_tool in ("experimental_wasm", "run_employee_validator_tool"):
+                    if req_args.get("sha256") or req_tool == "run_employee_validator_tool":
+                        want_sha = str(req_args.get("sha256") or "").strip().lower()
+                        want_name = str(req_args.get("tool_name") or "").strip().lower()
+                        matches = [
+                            t for t in (reusable_tools or [])
+                            if (str(t.get("sha256") or "").lower() == want_sha if want_sha else
+                                str(t.get("tool_name") or "").lower() == want_name)
+                        ]
                         if len(matches) != 1:
-                            tool_obs.append({"request":request,"observation":{"ok":False,"error":"TOOL_NOT_IN_FROZEN_CATALOG"}})
+                            tool_obs.append({"request": request, "observation": {"ok": False, "error": "TOOL_NOT_IN_FROZEN_CATALOG"}})
                             continue
-                        args["sha256"] = matches[0]["sha256"]
+                        req_args["sha256"] = matches[0]["sha256"]
+                        request["args"] = req_args
                 directory = ARTIFACT_DIR / "tools" / batch_id / condition / str(idx)
                 directory.mkdir(parents=True, exist_ok=True)
+                # Keep ad-hoc inline WAT execution isolated to the single trial directory so it NEVER mutates frozen persistent_root
+                tool_store_for_call = directory if (req_tool == "experimental_wasm" and has_inline_wat) else persistent_root
                 try:
-                    obs = _execute_local_arena_tool(res["tool_request"], directory, persistent_root=persistent_root)
+                    obs = _execute_local_arena_tool(request, directory, persistent_root=tool_store_for_call)
                 except Exception as exc:
                     obs = {"ok": False, "error": type(exc).__name__}
-                req_tool = str(res["tool_request"].get("tool") or "").strip()
-                req_args = res["tool_request"].get("args") if isinstance(res["tool_request"].get("args"), dict) else {}
-                req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").lower()
-                req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").lower()
-                if (obs.get("ok") and not obs.get("cache_hit") and "wat" not in req_args
+                req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").strip().lower()
+                req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").strip().lower()
+                if (obs.get("ok") and not obs.get("cache_hit") and not has_inline_wat
                         and req_tool in ("run_employee_validator_tool", "experimental_wasm")):
-                    if req_sha in persisted_shas and obs.get("sha256") == req_sha:
+                    if req_sha in persisted_shas and str(obs.get("sha256") or "").lower() == req_sha:
                         persistent_reused.append(req_sha or req_name)
-                tool_obs.append({"request": res["tool_request"], "observation": obs})
+                tool_obs.append({"request": request, "observation": obs})
                 continue
             break
 
@@ -462,7 +469,8 @@ def _issues(runs, scores, adaptations):
         if sc["reason"] in ("QURAN_API_VERIFY_FAILED", "MEASUREMENT_FAILED") or any(tag in sc["reason"] for tag in ("RENDER_ERROR", "PREVIEW_", "MISSING_PREVIEW")):
             issues.add("EVALUATION_UNAVAILABLE")
     for arm in (SYN[0], FRA[0]):
-        if all(sc["passed"] for (cond, _), sc in scores.items() if cond == arm):
+        arm_scores = [sc for (cond, _), sc in scores.items() if cond == arm]
+        if arm_scores and all(sc["passed"] for sc in arm_scores):
             issues.add(f"{arm}_CEILING")
     return sorted(issues)
 
@@ -555,10 +563,16 @@ def restore_trials(saved, protocol, resume_id):
                         row.get("reason") in ("MEASUREMENT_FAILED", "TRIAL_UNAVAILABLE", "QURAN_API_VERIFY_FAILED")):
                     continue
                 # Negative pre-render measurements have no PNG by design.
-                pre_render = row.get("passed") is False and row.get("reason") in {
-                    "UNPARSEABLE_SPEC_JSON", "MISSING_HEADLINE_AR", "MISSING_REQUIRED_BODY_AR",
-                    "MISSING_REQUIRED_CITATION_AR", "PLACEHOLDER_CITATION_REJECTED",
-                    "MISSING_NUMERIC_QURAN_REF", "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API"}
+                reason_str = str(row.get("reason") or "")
+                pre_render = row.get("passed") is False and (
+                    reason_str in {
+                        "UNPARSEABLE_SPEC_JSON", "MISSING_HEADLINE_AR", "MISSING_REQUIRED_BODY_AR",
+                        "MISSING_REQUIRED_CITATION_AR", "PLACEHOLDER_CITATION_REJECTED",
+                        "MISSING_NUMERIC_QURAN_REF", "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API",
+                    }
+                    or reason_str.startswith("INVALID_SPEC:")
+                    or reason_str.startswith("MISSING_EXPLICIT_FIELD:")
+                )
                 if not pre_render and not row.get("artifact_sha256"):
                     continue
                 idx = row["case_index"]
@@ -656,7 +670,7 @@ def main() -> int:
 
     def adapt(index, condition, mode, modules):
         calibration = _run_condition_on_cases(condition=condition, cases=[CALIBRATION[index]],
-            batch_id=f"{batch_id}-cal{index}", skill_texts=modules)
+            batch_id=f"{batch_id}-cal{index}", skill_texts=modules, reusable_tools=baseline_reusable_tools)
         score = _blind_score_all(calibration, PREREGISTERED_RUBRIC)[condition, 0]
         metrics = {k:v for k,v in (score.get("metrics") or {}).items() if k not in ("surah", "ayah")}
         if score["reason"] in ("TRIAL_UNAVAILABLE", "QURAN_API_VERIFY_FAILED", "MEASUREMENT_FAILED"):

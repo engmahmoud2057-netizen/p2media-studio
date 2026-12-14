@@ -49,8 +49,14 @@ if (prodCount === 0) errors.push('NO_PRODUCTION_VARS_FOUND');
 if (prodCount > MAX_WRANGLER_PROD_VARS) {
   errors.push(`PROD_VARS_EXCEED_BUDGET:${prodCount}>${MAX_WRANGLER_PROD_VARS}`);
 }
+if (previewCount > MAX_WRANGLER_PROD_VARS) {
+  errors.push(`PREVIEW_VARS_EXCEED_BUDGET:${previewCount}>${MAX_WRANGLER_PROD_VARS}`);
+}
 if (prodCount + ESTIMATED_DASHBOARD_SECRETS >= CF_FREE_MAX_VARS) {
   errors.push(`TOTAL_ESTIMATED_VARS_EXCEED_CF_64:${prodCount + ESTIMATED_DASHBOARD_SECRETS}`);
+}
+if (previewCount + ESTIMATED_DASHBOARD_SECRETS >= CF_FREE_MAX_VARS) {
+  errors.push(`TOTAL_ESTIMATED_PREVIEW_VARS_EXCEED_CF_64:${previewCount + ESTIMATED_DASHBOARD_SECRETS}`);
 }
 
 const summary = {
@@ -58,26 +64,33 @@ const summary = {
   wrangler_preview_vars: previewCount,
   estimated_dashboard_secrets: ESTIMATED_DASHBOARD_SECRETS,
   estimated_total_prod_vars: prodCount + ESTIMATED_DASHBOARD_SECRETS,
+  estimated_total_preview_vars: previewCount + ESTIMATED_DASHBOARD_SECRETS,
   cf_free_limit: CF_FREE_MAX_VARS,
   target_limit: TARGET_MAX_TOTAL_VARS,
   bundles: {},
+  preview_bundles: {},
 };
 
-for (const [k, v] of Object.entries(prodVars)) {
-  const bytes = Buffer.byteLength(v, 'utf8');
-  if (bytes >= MAX_CONSOLIDATED_VAR_BYTES) {
-    errors.push(`VAR_EXCEEDS_5KB:${k}:${bytes}`);
-  }
-  if (k.endsWith('_JSON')) {
-    let rawObj = null;
-    try { rawObj = JSON.parse(v); } catch { errors.push(`INVALID_JSON:${k}`); }
-    const validated = parseValidatedConfigJson(v);
-    if (!rawObj || Object.keys(validated).length !== Object.keys(rawObj).length) {
-      errors.push(`FORBIDDEN_OR_INVALID_KEYS_IN_JSON:${k}`);
+function validateSectionVars(sectionVars, sectionTag, targetMap) {
+  for (const [k, v] of Object.entries(sectionVars)) {
+    const bytes = Buffer.byteLength(v, 'utf8');
+    if (bytes >= MAX_CONSOLIDATED_VAR_BYTES) {
+      errors.push(`VAR_EXCEEDS_5KB:${sectionTag}:${k}:${bytes}`);
     }
-    summary.bundles[k] = { bytes, keys_count: Object.keys(validated).length };
+    if (k.endsWith('_JSON')) {
+      let rawObj = null;
+      try { rawObj = JSON.parse(v); } catch { errors.push(`INVALID_JSON:${sectionTag}:${k}`); }
+      const validated = parseValidatedConfigJson(v);
+      if (!rawObj || Object.keys(validated).length !== Object.keys(rawObj).length) {
+        errors.push(`FORBIDDEN_OR_INVALID_KEYS_IN_JSON:${sectionTag}:${k}`);
+      }
+      targetMap[k] = { bytes, keys_count: Object.keys(validated).length };
+    }
   }
 }
+
+validateSectionVars(prodVars, 'production', summary.bundles);
+validateSectionVars(previewVars, 'preview', summary.preview_bundles);
 
 console.log(JSON.stringify({ ok: errors.length === 0, errors, ...summary }, null, 2));
 if (errors.length > 0) {

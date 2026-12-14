@@ -8,6 +8,7 @@ import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 const ALLOWED_WORKFLOWS = new Set([
   'creator_os_morning_briefing.yml',
   'creator_os_studio.yml',
+  'omega11_reality.yml',
 ]);
 
 export function resolveScheduledWorkflow(cronExpr) {

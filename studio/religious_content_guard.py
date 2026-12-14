@@ -20,43 +20,66 @@ from dataclasses import dataclass
 from typing import Any
 
 OFFICIAL_QURAN_API_HOST = "api.alquran.cloud"
+ARABIC_TASHKEEL_RE = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]")
+
+
+def _normalize_arabic_scan(text: str) -> str:
+    cleaned = ARABIC_TASHKEEL_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"[أإآٱ]", "ا", cleaned)
+    cleaned = cleaned.replace("ى", "ي")
+    return cleaned
+
 
 DISPUTED_FIQH_PATTERNS = re.compile(
-    r"(?:فتوى|حكم\s+شرعي|حلال\s+أم\s+حرام|حرام\s+أم\s+حلال|يجوز\s+أم\s+لا\s+يجوز|"
-    r"طلاق|ميراث|ربا|قرض\s+بنكي|فوائد\s+البنوك|خلاف\s+فقهي|بدعة|تكفير|مكروه|واجب\s+شرعاً|"
-    r"مذهب\s+ضد|طائفي|أبراج|تنجيم|قراءة\s+الفنجان|سحر\s+وجلب|"
-    r"fatwa|fiqh\s+ruling|halal\s+or\s+haram|divorce\s+ruling|inheritance\s+ruling|astrology|horoscope)",
+    r"(?:(?<![\u0621-\u064A])(?:ال)?(?:"
+    r"فتوي|حكم\s+شرعي|حلال\s+ام\s+حرام|حرام\s+ام\s+حلال|يجوز\s+ام\s+لا\s+يجوز|"
+    r"طلاق|ميراث|ربا|قرض\s+بنكي|فوائد\s+البنوك|خلاف\s+فقهي|بدعة|بدعه|تكفير|مكروه|واجب\s+شرعا|"
+    r"مذهب\s+ضد|طائفي|ابراج|تنجيم|قراءة\s+الفنجان|سحر\s+وجلب"
+    r")(?![\u0621-\u064A])|"
+    r"\b(?:fatwa|fiqh\s+ruling|halal\s+or\s+haram|divorce\s+ruling|inheritance\s+ruling|astrology|horoscope)\b)",
+    re.I,
+)
+
+HADITH_ATTRIBUTION_RE = re.compile(
+    r"(?<![\u0621-\u064A])(?:"
+    r"قال\s+رسول\s+الله|عن\s+النبي|(?:ال)?حديث\s+(?:ال)?(?:شريف|نبوي|صحيح|حسن|ضعيف|قدسي)|"
+    r"رواه\s+(?:البخاري|مسلم|الترمذي|ابو\s+داود|النسائي|ابن\s+ماجه|احمد)"
+    r")(?![\u0621-\u064A])",
     re.I,
 )
 
 CREATURE_PROMPT_RE = re.compile(
     r"\b(?:person|persons|people|human|humans|man|men|woman|women|child|children|boy|boys|girl|girls|"
-    r"face|faces|portrait|portraits|hand|hands|silhouette\s+of\s+a\s+man|"
-    r"animal|animals|cat|cats|dog|dogs|bird|birds|eagle|eagles|horse|horses|lion|lions|wolf|wolves|"
+    r"face|faces|portrait|portraits|hand|hands|silhouette|silhouettes|figure|figures|"
+    r"pilgrim|pilgrims|worshipper|worshippers|sheikh|sheikhs|body|bodies|eye|eyes|"
+    r"animal|animals|cat|cats|dog|dogs|bird|birds|dove|doves|eagle|eagles|horse|horses|"
+    r"camel|camels|deer|lion|lions|wolf|wolves|"
     r"creature|creatures|angel|angels|prophet|prophets|character|characters)\b",
     re.I,
 )
 
-# Explicit negative prohibition clauses (e.g. "no humans, no animals, without creature illustrations")
-# are stripped ONLY before checking for positive creature depictions; any positive depiction
-# anywhere in the full prompt (before OR after a negation) still triggers a hard block.
+_NEG_PREFIX = r"(?:\b(?:strictly|explicitly|completely|absolutely)\s+)?\b(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+"
+_NEG_NOUN_MOD = r"(?:any\s+|depictions?\s+of\s+|images?\s+of\s+|imagery\s+of\s+|illustrations?\s+of\s+|drawings?\s+of\s+|photos?\s+of\s+|pictures?\s+of\s+|renderings?\s+of\s+|portraits?\s+of\s+|figures?\s+of\s+|visuals?\s+of\s+|representations?\s+of\s+)?"
+_NEG_ADJ = r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
+_NEG_TARGET = (
+    r"(?:humans?|people|persons?|men|man|women|woman|children|child|boys?|girls?|faces?|portraits?|hands?|silhouettes?|figures?|bodies|body|eyes?|"
+    r"pilgrims?|worshippers?|sheikhs?|animals?|cats?|dogs?|birds?|doves?|eagles?|horses?|camels?|deer|lions?|wolves|wolf|"
+    r"creatures?|beings?|characters?|angels?|prophets?|personalities?|illustrations?|depictions?|forms?)"
+)
+
+# Explicit negative prohibition clauses ONLY: requires an explicit negation token after commas
+# (only `and`/`or` inside the same negation phrase shares negation), preventing bypasses like
+# "without birds, man standing under moon" while accepting "no imagery of creatures".
 NEGATED_CREATURE_CLAUSE_RE = re.compile(
-    r"(?:\b(?:strictly|explicitly|completely|absolutely)\s+)?"
-    r"\b(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+"
-    r"(?:any\s+|depictions?\s+of\s+|images?\s+of\s+|illustrations?\s+of\s+|visuals?\s+of\s+|representations?\s+of\s+)?"
-    r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
-    r"(?:humans?|people|persons?|men|man|women|woman|children|child|boys?|girls?|faces?|portraits?|hands?|"
-    r"animals?|cats?|dogs?|birds?|eagles?|horses?|lions?|wolves|wolf|creatures?|beings?|figures?|characters?|"
-    r"angels?|prophets?|personalities?|forms?)"
-    r"(?:\s*(?:,|and|or)\s*(?:no\s+|without\s+)?(?:depictions?\s+of\s+|images?\s+of\s+|illustrations?\s+of\s+)?"
-    r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
-    r"(?:humans?|people|persons?|men|man|women|woman|children|child|boys?|girls?|faces?|portraits?|hands?|"
-    r"animals?|cats?|dogs?|birds?|eagles?|horses?|lions?|wolves|wolf|creatures?|beings?|figures?|characters?|"
-    r"angels?|prophets?|personalities?|illustrations?|depictions?|forms?))*",
+    _NEG_PREFIX + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET
+    + r"(?:\s*(?:(?:\band\b|\bor\b)\s*(?:no\s+|without\s+)?|,\s*(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+)"
+    + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET + r")*",
     re.I,
 )
 
 CANONICAL_SURAH_NAME_SAFE_RE = re.compile(r"سورة\s+الطلاق")
+VALID_RECITER_RE = re.compile(r"^[a-z0-9._-]{3,40}$", re.I)
+ALLOWED_QURAN_AUDIO_RE = re.compile(r"^(?:verified_human_reciter_audio_only|ar\.[a-z0-9._-]{3,32})$", re.I)
 
 
 def assert_flux_scenic_prompt_safe(prompt_en: str, illustrations_allowed: bool = False) -> str:
@@ -101,7 +124,13 @@ class VerifiedQuranVerse:
 
 def fetch_verified_quran_verse(surah: int, ayah: int, reciter: str = "ar.alafasy") -> VerifiedQuranVerse:
     """Fetches exact Uthmani Quran text AND verified human reciter audio URL from official api.alquran.cloud."""
-    url = f"https://{OFFICIAL_QURAN_API_HOST}/v1/ayah/{int(surah)}:{int(ayah)}/editions/quran-uthmani,{reciter}"
+    s_num, a_num = int(surah), int(ayah)
+    if not (1 <= s_num <= 114 and 1 <= a_num <= 286):
+        raise ValueError(f"INVALID_QURAN_REF:{s_num}:{a_num}")
+    clean_reciter = str(reciter or "ar.alafasy").strip()
+    if not VALID_RECITER_RE.match(clean_reciter):
+        raise ValueError(f"INVALID_RECITER_EDITION:{clean_reciter}")
+    url = f"https://{OFFICIAL_QURAN_API_HOST}/v1/ayah/{s_num}:{a_num}/editions/quran-uthmani,{clean_reciter}"
     req = urllib.request.Request(url, headers={"User-Agent": "P2Media-ReligiousGuard/1.0"})
     with urllib.request.urlopen(req, timeout=12) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
@@ -129,12 +158,12 @@ def fetch_verified_quran_verse(surah: int, ayah: int, reciter: str = "ar.alafasy
 
 
 def assert_quran_audio_policy(segment_type: str, audio_engine: str) -> None:
-    """Hard invariant: NEVER allow ordinary TTS for Quran recitation."""
+    """Hard invariant: NEVER allow ordinary TTS for Quran recitation (strict allowlist)."""
     if str(segment_type or "").lower() == "quran_recitation":
         eng = str(audio_engine or "").lower().strip()
-        if eng in FORBIDDEN_QURAN_TTS_ENGINES or "tts" in eng:
+        if not eng or eng in FORBIDDEN_QURAN_TTS_ENGINES or "tts" in eng or not ALLOWED_QURAN_AUDIO_RE.match(eng):
             raise ValueError(
-                f"QURAN_TTS_FORBIDDEN: ordinary TTS engine '{audio_engine}' is strictly forbidden for Quran recitation. "
+                f"QURAN_TTS_FORBIDDEN: audio engine '{audio_engine}' is not on the verified human reciter allowlist. "
                 "Use VERIFIED_HUMAN_RECITER_AUDIO_ONLY."
             )
 
@@ -166,10 +195,11 @@ def audit_religious_content(
         if not str(quran_reference or "").strip():
             issues.append("QURAN_REFERENCE_MISSING: exact Surah:Ayah citation is mandatory.")
 
-    if re.search(r"قال\s+رسول\s+الله|حديث|رواه", script_text_ar or "") and not str(hadith_reference or "").strip():
+    norm_script = _normalize_arabic_scan(script_text_ar or "")
+    if HADITH_ATTRIBUTION_RE.search(norm_script) and not str(hadith_reference or "").strip():
         issues.append("HADITH_REFERENCE_MISSING: verified collection, book/number, and grading required.")
 
-    fiqh_scan_text = CANONICAL_SURAH_NAME_SAFE_RE.sub(" ", script_text_ar or "")
+    fiqh_scan_text = CANONICAL_SURAH_NAME_SAFE_RE.sub(" ", norm_script)
     if DISPUTED_FIQH_PATTERNS.search(fiqh_scan_text):
         requires_specialist_review = True
         issues.append("SPECIALIST_SCHOLAR_REVIEW_REQUIRED: detected fiqh/disputed religious ruling topic — autonomous publishing blocked.")

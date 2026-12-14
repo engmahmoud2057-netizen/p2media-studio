@@ -43,11 +43,19 @@ if str(STUDIO_DIR) not in sys.path:
 
 import arena_causal_diagnostic as diag
 import arena_evidence_index as evidence_index
+import arena_statistical_audit as stat_audit
 import arena_reality_week as week
 from arena_score_worker import blind_score
 
 CONF_BATCH_ID = (os.getenv("ARENA_CONF_BATCH_ID") or "CONF-20261214-V1").strip()
 GPT_OSS_MODEL = "@cf/openai/gpt-oss-120b"
+GEMMA4_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+
+STRICT_NO_DEFAULT_RUBRIC = {
+    **diag.PREREGISTERED_RUBRIC,
+    "require_explicit_visual_fields": True,
+    "require_citation_matches_surah": True,
+}
 
 QUOTA_PAUSE_MARKERS = (
     "ARENA_RESERVED_FOR_PRODUCTION",
@@ -104,6 +112,44 @@ HOLDOUT_THEMES_32: tuple[tuple[str, str], ...] = (
 # Backwards-compatible alias for unit tests referencing the first 16 themes
 HOLDOUT_THEMES_16 = HOLDOUT_THEMES_32[:16]
 
+# 32 brand-new post-repair V2 themes with ZERO overlap against ALL historical sets AND HOLDOUT_THEMES_32
+HOLDOUT_THEMES_V2_32: tuple[tuple[str, str], ...] = (
+    # V2 Cohort A (n=16): Non-ceiling SYNAPSE + Adaptation + Withdrawal / Portability
+    ("H-V2-01", "الرفق بالخادم والأجير وحفظ حقه"),
+    ("H-V2-02", "آداب المجلس والتوسع للقادمين"),
+    ("H-V2-03", "الاعتدال في المشي وخفض الصوت"),
+    ("H-V2-04", "إماطة الأذى عن الطريق"),
+    ("H-V2-05", "الاستخارة في الأمور المصيرية"),
+    ("H-V2-06", "توقير الكبير والرحمة بالصغير"),
+    ("H-V2-07", "الستر على عيوب المسلمين"),
+    ("H-V2-08", "عيادة المريض ومواساة المصاب"),
+    ("H-V2-09", "بشاشة الوجه وطلاقة المحيا"),
+    ("H-V2-10", "كف الأذى عن الخلق"),
+    ("H-V2-11", "إصلاح ذات البين بين المتخاصمين"),
+    ("H-V2-12", "آداب السفر وصحبة الطريق"),
+    ("H-V2-13", "التكافل الاجتماعي وقضاء حوائج الناس"),
+    ("H-V2-14", "أمانة الكلمة ومسؤولية القلم"),
+    ("H-V2-15", "الزهد في الدنيا وتعلق القلب بالآخرة"),
+    ("H-V2-16", "الإنصاف عند الخصومة والاختلاف"),
+    # V2 Cohort B (n=16): Non-ceiling FRACTAL / Meta-Learning / Reverse Portability
+    ("H-V2-17", "إكرام الضيف وحسن الوفادة"),
+    ("H-V2-18", "الشكر بالعمل لا باللسان وحده"),
+    ("H-V2-19", "المداومة على العمل الصالح وإن قل"),
+    ("H-V2-20", "محاسبة النفس وتزكيتها"),
+    ("H-V2-21", "قيام الليل والمناجاة في أوقات السحر"),
+    ("H-V2-22", "تلاوة القرآن بتدبر وترتيل"),
+    ("H-V2-23", "حفظ البصر وصيانة الجوارح"),
+    ("H-V2-24", "البر بالخالة وصلة أهل الود"),
+    ("H-V2-25", "تجنب الإسراف والتبذير في النعم"),
+    ("H-V2-26", "الرفق في الأمر بالمعروف والنهي عن المنكر"),
+    ("H-V2-27", "حسن اختيار الجليس الصالح"),
+    ("H-V2-28", "الصدق مع النفس وترك الرياء"),
+    ("H-V2-29", "التسابق في الخيرات والمبادرة إليها"),
+    ("H-V2-30", "الوفاء لأهل الفضل والاعتراف بالجميل"),
+    ("H-V2-31", "سلامة الصدر من الغل والحسد"),
+    ("H-V2-32", "الدعاء للمؤمنين بظهر الغيب"),
+)
+
 # Balanced 8x4 cyclic Latin-square order (each arm appears twice in every position 0..3)
 LATIN_8X4: tuple[tuple[int, int, int, int], ...] = (
     (0, 1, 2, 3),
@@ -116,6 +162,18 @@ LATIN_8X4: tuple[tuple[int, int, int, int], ...] = (
     (1, 0, 3, 2),
 )
 
+# Balanced 16x4 Latin-square order (each arm appears 4x in every position 0..3)
+LATIN_16X4: tuple[tuple[int, int, int, int], ...] = LATIN_8X4 + tuple(reversed(LATIN_8X4))
+
+# Balanced 10x5 / 16x5 cyclic Latin-square order for 5-arm FRACTAL (F0, F1, F2, F3_RAW_AB, F4_COMPOSED)
+LATIN_5X5: tuple[tuple[int, int, int, int, int], ...] = (
+    (0, 1, 2, 3, 4),
+    (1, 2, 3, 4, 0),
+    (2, 3, 4, 0, 1),
+    (3, 4, 0, 1, 2),
+    (4, 0, 1, 2, 3),
+)
+
 # Balanced 8x2 counterbalanced order for 2-arm suites (reverse portability)
 LATIN_8X2: tuple[tuple[int, int], ...] = (
     (0, 1), (1, 0), (0, 1), (1, 0),
@@ -125,47 +183,13 @@ LATIN_8X2: tuple[tuple[int, int], ...] = (
 
 def exact_mcnemar_two_sided_p(wins_treat: int, wins_base: int) -> float | None:
     """Exact two-sided binomial / McNemar p-value on discordant pairs."""
-    n = wins_treat + wins_base
-    if n <= 0:
-        return None
-    k = min(wins_treat, wins_base)
-    tail = sum(math.comb(n, i) for i in range(0, k + 1)) * (0.5 ** n)
-    return round(min(1.0, 2.0 * tail), 6)
+    return stat_audit.exact_mcnemar_two_sided_p(wins_treat, wins_base)
 
 
-def paired_contrast(rows: list[dict[str, Any]], treat_arm: str, base_arm: str) -> dict[str, Any]:
-    by_case_arm = {(r["case_index"], r["arm"]): bool((r.get("score") or {}).get("passed")) for r in rows}
-    cases = sorted({r["case_index"] for r in rows if r["arm"] in (treat_arm, base_arm)})
-    both_pass = both_fail = treat_only = base_only = 0
-    for c in cases:
-        t = by_case_arm.get((c, treat_arm), False)
-        b = by_case_arm.get((c, base_arm), False)
-        if t and b:
-            both_pass += 1
-        elif t and not b:
-            treat_only += 1
-        elif b and not t:
-            base_only += 1
-        else:
-            both_fail += 1
-    n = len(cases)
-    t_rate = round(100.0 * (both_pass + treat_only) / n, 2) if n else 0.0
-    b_rate = round(100.0 * (both_pass + base_only) / n, 2) if n else 0.0
-    p_val = exact_mcnemar_two_sided_p(treat_only, base_only)
-    return {
-        "treatment": treat_arm,
-        "baseline": base_arm,
-        "n_pairs": n,
-        "treatment_pass_rate_pct": t_rate,
-        "baseline_pass_rate_pct": b_rate,
-        "delta_pp": round(t_rate - b_rate, 2),
-        "discordant_treat_wins": treat_only,
-        "discordant_base_wins": base_only,
-        "concordant_pass": both_pass,
-        "concordant_fail": both_fail,
-        "exact_mcnemar_p": p_val,
-        "statistically_significant_0_05": bool(p_val is not None and p_val < 0.05 and treat_only > base_only),
-    }
+def paired_contrast(rows: list[dict[str, Any]], treat_arm: str, base_arm: str, *, min_discordant: int = 8) -> dict[str, Any]:
+    """Intersection-only paired contrast separating n_total_pairs from n_discordant_pairs."""
+    res = stat_audit.audit_paired_contrasts(rows, [(treat_arm, base_arm)], min_discordant=min_discordant)
+    return res[f"{treat_arm}_vs_{base_arm}"]
 
 
 def is_quota_pause_error(err: Any) -> bool:
@@ -182,7 +206,7 @@ def build_disjoint_cases(prefix: str, items: tuple[tuple[str, str], ...]) -> lis
     return cases
 
 
-def verify_disjoint_from_historical(cases: list[dict[str, str]]) -> None:
+def verify_disjoint_from_historical(cases: list[dict[str, str]], *, extra_forbidden_themes: list[str] | None = None) -> None:
     historical_themes = [
         "صلة الأرحام", "كظم الغيظ", "إكرام اليتيم", "الوفاء بالعهد", "شكر النعم",
         "الصبر على البلاء", "الصدق في الميزان", "الاستغفار", "إفشاء السلام",
@@ -190,17 +214,26 @@ def verify_disjoint_from_historical(cases: list[dict[str, str]]) -> None:
         "الرفق في القول", "فضل الإنفاق", "حفظ الأمانات", "العدل في الشهادة",
         "الصلح بين المؤمنين", "التواضع في المشي", "التثبت من الأخبار",
         "آداب الاستئذان", "بر الوالدين والإحسان",
-    ]
+    ] + list(extra_forbidden_themes or [])
     seen_prompts = {
         diag._sha256(c["prompt_ar"].strip())
         for c in diag.CALIBRATION + diag.PHASE2_UNSEEN_CASES + diag.PHASE4_FRACTAL_UNSEEN_CASES
     }
+    try:
+        import arena_week_correction as awc
+        for c in getattr(awc, "UNSEEN_CASES", []):
+            if isinstance(c, dict) and c.get("prompt_ar"):
+                seen_prompts.add(diag._sha256(str(c["prompt_ar"]).strip()))
+            if isinstance(c, dict) and c.get("theme"):
+                historical_themes.append(str(c["theme"]).strip())
+    except Exception:
+        pass
     for c in cases:
         h = diag._sha256(c["prompt_ar"].strip())
         if h in seen_prompts:
             raise RuntimeError(f"HOLDOUT_OVERLAP:{c['id']}")
         for ht in historical_themes:
-            if ht in c["prompt_ar"]:
+            if ht and ht in c["prompt_ar"]:
                 raise RuntimeError(f"HISTORICAL_THEME_OVERLAP:{c['id']}:{ht}")
         seen_prompts.add(h)
 
@@ -236,8 +269,9 @@ def _summarize_and_persist(
     out_dir: Path,
     extra_contrasts: list[tuple[str, str]] | None = None,
     pause_reason: str | None = None,
+    min_discordant: int = 8,
 ) -> dict[str, Any]:
-    ledger = evidence_index.tool_ledger(rows)
+    ledger = evidence_index.tool_ledger(rows, allow_incomplete=(status != "CONFIRMATORY_COMPLETED"))
     arm_summary = {}
     for spec in arm_specs:
         a = spec["arm"]
@@ -259,12 +293,10 @@ def _summarize_and_persist(
         }
 
     base_arm = arm_specs[0]["arm"]
-    contrasts = {
-        f"{spec['arm']}_vs_{base_arm}": paired_contrast(rows, spec["arm"], base_arm)
-        for spec in arm_specs[1:]
-    }
-    for treat, base in (extra_contrasts or []):
-        contrasts[f"{treat}_vs_{base}"] = paired_contrast(rows, treat, base)
+    contrast_pairs = [(spec["arm"], base_arm) for spec in arm_specs[1:]] + list(extra_contrasts or [])
+    contrasts = stat_audit.audit_paired_contrasts(rows, contrast_pairs, min_discordant=min_discordant)
+    sample_complete = status == "CONFIRMATORY_COMPLETED" and len(rows) == len(cases) * len(arm_specs)
+    any_discordant_eligible = any(c.get("confirmatory_discordant_eligible") for c in contrasts.values())
 
     report = {
         "suite": suite_name,
@@ -275,7 +307,9 @@ def _summarize_and_persist(
         "pause_reason": pause_reason,
         "completed_cells": len(rows),
         "expected_cells": len(cases) * len(arm_specs),
-        "confirmatory_eligible": len(cases) >= 8 and status == "CONFIRMATORY_COMPLETED",
+        "confirmatory_sample_complete": sample_complete,
+        "confirmatory_eligible": bool(sample_complete and any_discordant_eligible),
+        "min_confirmatory_discordant_pairs": min_discordant,
         "provider": expected_provider,
         "model": expected_model,
         "arm_summary": arm_summary,
@@ -284,12 +318,15 @@ def _summarize_and_persist(
         "rows": rows,
     }
     if status == "CONFIRMATORY_COMPLETED":
-        diag._api("arena_cycle_record_audit", {
+        saved_rep = diag._api("arena_cycle_record_audit", {
             "audit_action": f"ARENA_CONF_REPORT_{suite_name.upper()}",
             "actor": "arena_runner",
             "correlation_id": batch_id,
             "detail": report,
         })
+        if not saved_rep.get("ok") or not saved_rep.get("audit_id"):
+            raise RuntimeError(f"CONF_REPORT_PERSIST_FAILED:{suite_name}:{saved_rep}")
+        report["report_audit_id"] = saved_rep["audit_id"]
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{suite_name}_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -311,7 +348,9 @@ def _run_suite(
     tool_store: Path,
     out_dir: Path,
     extra_contrasts: list[tuple[str, str]] | None = None,
+    rubric: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    active_rubric = rubric or diag.PREREGISTERED_RUBRIC
     prev_pin = os.environ.get("ARENA_PINNED_WORKERS_AI_MODEL")
     prev_req = os.environ.get("ARENA_REQUIRE_COMPLETE")
     os.environ.pop("ARENA_REQUIRE_COMPLETE", None)
@@ -325,7 +364,9 @@ def _run_suite(
         saved_state = diag._api("arena_confirmatory_state", {"batch_id": batch_id})
         if saved_state.get("ok") and isinstance(saved_state.get("report"), dict):
             existing_rep = saved_state["report"]
-            if existing_rep.get("status") == "CONFIRMATORY_COMPLETED" and existing_rep.get("release") == release:
+            if existing_rep.get("status") == "CONFIRMATORY_COMPLETED":
+                if existing_rep.get("release") != release:
+                    raise RuntimeError(f"CONF_COMPLETED_UNDER_DIFFERENT_RELEASE:{suite_name}:{existing_rep.get('release')}")
                 print(f"[{suite_name}] ALREADY_COMPLETED on release={release[:10]} — reusing terminal report", flush=True)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 (out_dir / f"{suite_name}_report.json").write_text(
@@ -336,7 +377,12 @@ def _run_suite(
         saved_prereg = saved_state.get("prereg") if saved_state.get("ok") else None
         saved_obs = saved_state.get("observations") if (saved_state.get("ok") and isinstance(saved_state.get("observations"), dict)) else {}
 
-        order_table = LATIN_8X4 if len(arm_specs) == 4 else LATIN_8X2
+        if len(arm_specs) == 5:
+            order_table = LATIN_5X5
+        elif len(arm_specs) == 4:
+            order_table = LATIN_16X4 if len(cases) > 8 else LATIN_8X4
+        else:
+            order_table = LATIN_8X2
         protocol = {
             "suite": suite_name,
             "batch_id": batch_id,
@@ -346,21 +392,26 @@ def _run_suite(
             "subject_agent_id": "AGT-11",
             "n_cases": len(cases),
             "arms": [a["arm"] for a in arm_specs],
-            "latin_square": [list(o) for o in order_table[: len(cases)]],
+            "latin_square": [list(order_table[i % len(order_table)]) for i in range(len(cases))],
             "matched_reusable_tools": [t["sha256"] for t in reusable_tools],
             "case_hashes": {c["id"]: diag._sha256(c["prompt_ar"].strip()) for c in cases},
-            "rubric": diag.PREREGISTERED_RUBRIC,
+            "rubric": active_rubric,
             "max_calls_per_cell": 3,
             "max_output_tokens": 2048,
-            "stopping_rule": "fixed_n_8_no_early_stopping_preserve_all_failures",
-            "confirmatory_eligible": len(cases) >= 8,
+            "min_confirmatory_discordant_pairs": 8,
+            "stopping_rule": f"fixed_n_{len(cases)}_no_early_stopping_preserve_all_failures",
             "registered_at": datetime.now(timezone.utc).isoformat(),
         }
 
-        if saved_prereg and saved_prereg.get("protocol", {}).get("release") == release:
+        if saved_prereg:
+            saved_rel = saved_prereg.get("protocol", {}).get("release")
+            if saved_rel != release:
+                raise RuntimeError(f"CONF_RELEASE_MISMATCH_USE_NEW_BATCH_ID:{suite_name}:saved={saved_rel}:current={release}")
             prereg_id = saved_prereg["audit_id"]
             if saved_prereg["protocol"].get("case_hashes") != protocol["case_hashes"]:
                 raise RuntimeError(f"CONF_RESUME_CASE_MISMATCH:{suite_name}")
+            if saved_prereg["protocol"].get("rubric") != active_rubric:
+                raise RuntimeError(f"CONF_RESUME_RUBRIC_MISMATCH:{suite_name}")
             print(f"[{suite_name}] RESUMING prereg={prereg_id} saved_cells={len(saved_obs)}", flush=True)
         else:
             prereg_res = diag._api("arena_cycle_record_audit", {
@@ -369,7 +420,7 @@ def _run_suite(
                 "correlation_id": batch_id,
                 "detail": {"protocol": protocol, "hash": diag._sha256(protocol)},
             })
-            if not prereg_res.get("ok"):
+            if not prereg_res.get("ok") or not prereg_res.get("audit_id"):
                 raise RuntimeError(f"CONF_PREREG_FAILED:{suite_name}")
             prereg_id = prereg_res["audit_id"]
 
@@ -436,15 +487,20 @@ def _run_suite(
                 if run_row.get("output_sha256") != diag._sha256(out_text) or run_row.get("case_sha256") != diag._sha256(case["prompt_ar"]):
                     raise RuntimeError(f"CONF_DIGEST_MISMATCH:{suite_name}:{idx}:{arm}")
 
-                score = blind_score(out_text, diag.PREREGISTERED_RUBRIC)
+                score = blind_score(out_text, active_rubric)
+                score_reason = str(score.get("reason") or "")
+                if score_reason in ("QURAN_API_VERIFY_FAILED", "MEASUREMENT_FAILED", "RENDER_FAILED") or score_reason.startswith("RENDER_ERROR"):
+                    raise RuntimeError(f"CONF_EVALUATION_UNAVAILABLE:{suite_name}:{idx}:{arm}:{score_reason}")
                 entry = {**run_row, "arm": arm, "score": score}
                 rows.append(entry)
-                diag._api("arena_cycle_record_audit", {
+                obs_saved = diag._api("arena_cycle_record_audit", {
                     "audit_action": f"ARENA_CONF_OBS_{suite_name.upper()}_{idx}_{pos}",
                     "actor": "arena_runner",
                     "correlation_id": batch_id,
                     "detail": entry,
                 })
+                if not obs_saved.get("ok") or not obs_saved.get("audit_id"):
+                    raise RuntimeError(f"CONF_OBS_PERSIST_FAILED:{suite_name}:{idx}:{arm}:{obs_saved}")
                 print(
                     f"[{suite_name}] case={idx} arm={arm:18s} passed={score.get('passed')} "
                     f"tools={run_row.get('tools_executed')} ptools={len(run_row.get('persistent_tools_reused') or [])} "
@@ -470,46 +526,149 @@ def _run_suite(
             os.environ["ARENA_REQUIRE_COMPLETE"] = prev_req
 
 
-def _author_procedural_fractal_skills(batch_id: str, pinned_model: str) -> tuple[str, str, str, dict[str, Any]]:
-    """Allow AGT-04 and AGT-05 to independently author procedural skills from real Arena evidence,
-    and AGT-11 to independently propose a composition (zero Codex-written cognitive procedures)."""
-    s1 = diag._api("arena_autonomous_adapt", {
-        "employee_id": "AGT-04",
-        "mode": "fractal_skill_authoring",
-        "prior_failures": [{"summary": "Author one procedural Arabic Shorts visual-contrast verification skill from measured team evidence."}],
-        "current_context": {"role_focus": "visual_contrast_and_safe_zone_verification"},
-        "correlation_id": f"{batch_id}-skillA-AGT04",
-        **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
-    })
-    s2 = diag._api("arena_autonomous_adapt", {
-        "employee_id": "AGT-05",
-        "mode": "fractal_skill_authoring",
-        "prior_failures": [{"summary": "Author one procedural Quranic Uthmani lookup and religious compliance skill from measured team evidence."}],
-        "current_context": {"role_focus": "uthmani_quran_verification"},
-        "correlation_id": f"{batch_id}-skillB-AGT05",
-        **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
-    })
-    if not s1.get("ok") or not s2.get("ok"):
-        err = (s1.get("detail") or s1.get("code") or "") + "|" + (s2.get("detail") or s2.get("code") or "")
-        raise RuntimeError(f"FRACTAL_AUTHORING_UNAVAILABLE:{err}")
-    skill_a = str(s1.get("adapted_strategy_ar") or "").strip()
-    skill_b = str(s2.get("adapted_strategy_ar") or "").strip()
+def _author_procedural_fractal_skills(
+    batch_id: str,
+    pinned_model: str,
+    *,
+    factual_evidence: list[dict[str, Any]] | None = None,
+    existing_skills: list[dict[str, Any]] | None = None,
+) -> tuple[str, str, str, dict[str, Any]]:
+    """Autonomous employee-led FRACTAL skill discovery & composition (zero Codex topic prescription):
+    1. Present neutral factual Arena evidence to independent employees (AGT-04, AGT-05, AGT-03) so each
+       decides its own domain & procedural skill from observed evidence.
+    2. Present the full authored candidate catalog to AGT-11 so AGT-11 independently selects which 2 skills
+       to combine and authors the composed procedure (no hardcoded pair or topic assignment)."""
+    ev_digest = [
+        {
+            "id": e.get("id"),
+            "source_type": e.get("source_type"),
+            "metric_name": e.get("metric_name"),
+            "metric_value": e.get("metric_value"),
+            "sample_size": e.get("sample_size"),
+        }
+        for e in (factual_evidence or [])[:12]
+    ]
+    catalog: list[dict[str, Any]] = []
+    # Include existing verified/candidate skills from D1 that already carry non-empty procedural bodies
+    for row in (existing_skills or []):
+        txt, has_proc = diag._format_procedural_skill(row)
+        if has_proc and len(txt) >= 30:
+            catalog.append({
+                "skill_id": str(row.get("id") or ""),
+                "author_agent_id": str(row.get("author_agent_id") or "D1_CATALOG"),
+                "procedure_ar": txt,
+                "source": "existing_d1_skill",
+            })
+
+    # Invite independent specialists to inspect the neutral evidence log and author skills if useful
+    for emp_id in ("AGT-04", "AGT-05", "AGT-03"):
+        res = diag._api("arena_autonomous_adapt", {
+            "employee_id": emp_id,
+            "mode": "fractal_skill_authoring",
+            "prior_failures": [],
+            "current_context": {
+                "channel_id": "tamanina_space",
+                "observed_arena_evidence": ev_digest,
+                "existing_catalog_titles": [c["skill_id"] for c in catalog],
+            },
+            "correlation_id": f"{batch_id}-skill-{emp_id}",
+            **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
+        })
+        if not res.get("ok"):
+            err = res.get("detail") or res.get("code") or ""
+            if is_quota_pause_error(err):
+                raise RuntimeError(f"FRACTAL_AUTHORING_UNAVAILABLE:{err}")
+            continue
+        proc_txt = str(res.get("adapted_strategy_ar") or "").strip()
+        if proc_txt:
+            catalog.append({
+                "skill_id": f"{emp_id}_SKILL_{len(catalog) + 1}",
+                "author_agent_id": emp_id,
+                "procedure_ar": proc_txt,
+                "receipt": res.get("receipt"),
+                "skill_candidate": res.get("skill_candidate"),
+                "source": "autonomous_authoring",
+            })
+
+    if len(catalog) < 2:
+        raise RuntimeError(f"FRACTAL_INSUFFICIENT_AUTONOMOUS_SKILLS:count={len(catalog)}")
+
+    # AGT-11 independently inspects the FULL catalog, selects two distinct skills (selected_skill_ids), and composes them
     comp = diag._api("arena_autonomous_adapt", {
         "employee_id": "AGT-11",
         "mode": "fractal_composition_adaptation",
-        "prior_failures": [{"summary": "Compose the two independently authored procedural skills into a coherent single workflow without interference."}],
-        "current_context": {"skill_a_from_AGT04": skill_a, "skill_b_from_AGT05": skill_b},
+        "prior_failures": [],
+        "current_context": {
+            "channel_id": "tamanina_space",
+            "available_skills_catalog": [
+                {"skill_id": c["skill_id"], "author_agent_id": c["author_agent_id"], "procedure_ar": c["procedure_ar"]}
+                for c in catalog
+            ],
+            "selection_instruction": "اختر بنفسك مهارتين مختلفتين من الفهرس وركّب منهما إجراءً موحداً متماسكاً واذكر معرفي المهارتين المختارتين.",
+        },
         "correlation_id": f"{batch_id}-compose-AGT11",
         **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
     })
     if not comp.get("ok") or not comp.get("adapted_strategy_ar"):
         raise RuntimeError(f"FRACTAL_COMPOSITION_UNAVAILABLE:{comp.get('detail') or comp.get('code')}")
-    return skill_a, skill_b, str(comp["adapted_strategy_ar"]).strip(), {
-        "skill_a_receipt": s1.get("receipt"),
-        "skill_a_node": s1.get("skill_candidate"),
-        "skill_b_receipt": s2.get("receipt"),
-        "skill_b_node": s2.get("skill_candidate"),
+
+    # Resolve which 2 skills AGT-11 actually referenced (fallback to first 2 distinct authors only if omitted, recorded transparently)
+    comp_blob = json.dumps(comp, ensure_ascii=False)
+    referenced = [c for c in catalog if c["skill_id"] and c["skill_id"] in comp_blob]
+    if len(referenced) >= 2:
+        chosen_a, chosen_b = referenced[0], referenced[1]
+        selection_mode = "explicit_employee_reference"
+    else:
+        chosen_a, chosen_b = catalog[0], catalog[1]
+        selection_mode = "catalog_order_fallback_recorded"
+
+    return chosen_a["procedure_ar"], chosen_b["procedure_ar"], str(comp["adapted_strategy_ar"]).strip(), {
+        "selection_mode": selection_mode,
+        "catalog_size": len(catalog),
+        "skill_a_id": chosen_a["skill_id"],
+        "skill_a_author": chosen_a["author_agent_id"],
+        "skill_a_receipt": chosen_a.get("receipt"),
+        "skill_a_node": chosen_a.get("skill_candidate"),
+        "skill_b_id": chosen_b["skill_id"],
+        "skill_b_author": chosen_b["author_agent_id"],
+        "skill_b_receipt": chosen_b.get("receipt"),
+        "skill_b_node": chosen_b.get("skill_candidate"),
         "composition_receipt": comp.get("receipt"),
+    }
+
+
+def _extract_factual_failure_summary(audit_report: dict[str, Any], cohort_id: str, model_id: str) -> dict[str, Any]:
+    """Compute prior failure statistics dynamically from persisted Arena audit report (zero hardcoded counts)."""
+    rows = audit_report.get("rows") or []
+    if not rows:
+        for phase_key in ("phase2_causal_synapse", "phase4_fractal_composition"):
+            phase = audit_report.get(phase_key) or {}
+            if isinstance(phase, dict):
+                for arm_info in phase.values():
+                    if isinstance(arm_info, dict) and isinstance(arm_info.get("case_details"), list):
+                        rows.extend(arm_info["case_details"])
+    passed_cells = sum(1 for r in rows if (r.get("passed") if "passed" in r else (r.get("score") or {}).get("passed")))
+    quran_ok = sum(
+        1 for r in rows
+        for t, ok in zip(r.get("tools_executed") or [], r.get("tool_success") or [])
+        if t == "quran_ayah_lookup" and ok is True
+    )
+    ptool_reuses = sum(len(r.get("persistent_tools_reused") or []) for r in rows)
+    reason_counts: dict[str, int] = {}
+    for r in rows:
+        passed = r.get("passed") if "passed" in r else (r.get("score") or {}).get("passed")
+        reason = r.get("reason") if "reason" in r else (r.get("score") or {}).get("reason")
+        if not passed and reason:
+            reason_counts[str(reason)] = reason_counts.get(str(reason), 0) + 1
+    top_reasons = [k for k, _ in sorted(reason_counts.items(), key=lambda kv: -kv[1])[:4]]
+    return {
+        "cohort": cohort_id,
+        "model": model_id,
+        "completed_cells": len(rows),
+        "passed_cells": passed_cells,
+        "quran_lookups_ok": quran_ok,
+        "persistent_tool_reuses": ptool_reuses,
+        "main_failures": top_reasons,
     }
 
 
@@ -533,22 +692,24 @@ def main() -> int:
     suites_req = [s.strip() for s in (os.getenv("ARENA_CONF_SUITES") or "synapse_causal_n8,portability_meta_n8").split(",") if s.strip()]
     out_dir = Path(os.getenv("ARENA_CONF_OUT_DIR") or "confirmatory_out")
     out_dir.mkdir(parents=True, exist_ok=True)
+    use_v2_bank = any(s.endswith("_n16") or "_v2" in s for s in suites_req)
 
-    all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_32)
-    verify_disjoint_from_historical(all_cases_32)
+    all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_V2_32 if use_v2_bank else HOLDOUT_THEMES_32)
+    extra_forbid = [theme for _, theme in HOLDOUT_THEMES_32] if use_v2_bank else []
+    verify_disjoint_from_historical(all_cases_32, extra_forbidden_themes=extra_forbid)
 
     claims: dict[str, Any] = {}
-    if any(s in suites_req for s in ("synapse_causal_n8", "portability_meta_n8")):
+    if any(s in suites_req for s in ("synapse_causal_n8", "portability_meta_n8", "synapse_causal_n16", "portability_meta_n16")):
         claims["batch_a_16"] = _ensure_holdout_batch_claimed(
             release, f"{CONF_BATCH_ID}-A16", all_cases_32[:16],
-            [f"{CONF_BATCH_ID}-SYN", f"{CONF_BATCH_ID}-PORT"],
+            [f"{CONF_BATCH_ID}-SYN", f"{CONF_BATCH_ID}-PORT", f"{CONF_BATCH_ID}-SYN16", f"{CONF_BATCH_ID}-PORT16"],
         )
         print(f"[HOLDOUT_CLAIM_A16] {json.dumps(claims['batch_a_16'])}", flush=True)
 
-    if any(s in suites_req for s in ("fractal_procedural_n8", "reverse_portability_n8")):
+    if any(s in suites_req for s in ("fractal_procedural_n8", "reverse_portability_n8", "fractal_procedural_n16", "reverse_portability_n16")):
         claims["batch_b_16"] = _ensure_holdout_batch_claimed(
             release, f"{CONF_BATCH_ID}-B16", all_cases_32[16:32],
-            [f"{CONF_BATCH_ID}-FRA", f"{CONF_BATCH_ID}-RPORT"],
+            [f"{CONF_BATCH_ID}-FRA", f"{CONF_BATCH_ID}-RPORT", f"{CONF_BATCH_ID}-FRA16", f"{CONF_BATCH_ID}-RPORT16"],
         )
         print(f"[HOLDOUT_CLAIM_B16] {json.dumps(claims['batch_b_16'])}", flush=True)
 
@@ -602,63 +763,65 @@ def main() -> int:
             "turn_ledger": s1["turn_ledger"],
         }
 
-    if "portability_meta_n8" in suites_req:
-        port_batch = f"{CONF_BATCH_ID}-PORT"
+    if "portability_meta_n8" in suites_req or "portability_meta_n16" in suites_req:
+        is_n16 = "portability_meta_n16" in suites_req
+        sname = "portability_meta_n16" if is_n16 else "portability_meta_n8"
+        port_batch = f"{CONF_BATCH_ID}-PORT16" if is_n16 else f"{CONF_BATCH_ID}-PORT"
+        port_pin = (os.getenv("ARENA_PORTABILITY_PINNED_MODEL") or GPT_OSS_MODEL).strip()
+        port_cases = all_cases_32[0:16] if is_n16 else all_cases_32[8:16]
+        port_rubric = STRICT_NO_DEFAULT_RUBRIC if is_n16 else diag.PREREGISTERED_RUBRIC
         port_state = diag._api("arena_confirmatory_state", {"batch_id": port_batch})
         saved_meta = port_state.get("meta") if port_state.get("ok") else None
         if isinstance(saved_meta, dict) and saved_meta.get("revised_strategy_ar"):
             rev = {"ok": True, "adapted_strategy_ar": saved_meta["revised_strategy_ar"], "receipt": saved_meta.get("receipt")}
         else:
+            prior_report = (gpt_inputs.get("resume") or {}).get("report") or {}
+            factual_fail = _extract_factual_failure_summary(prior_report, "OMG-AUD-CD236F3B", port_pin)
             rev = diag._api("arena_autonomous_adapt", {
                 "employee_id": "AGT-11",
                 "mode": "confirmatory_meta_review",
-                "prior_failures": [{
-                    "cohort": "OMG-AUD-C92556CB",
-                    "model": GPT_OSS_MODEL,
-                    "completed_cells": 16,
-                    "passed_cells": 1,
-                    "quran_lookups_ok": 6,
-                    "persistent_tool_reuses": 2,
-                    "main_failures": ["QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API", "ACCENT_WCAG_CONTRAST_BELOW_AA"],
-                }],
+                "prior_failures": [factual_fail],
                 "current_context": {"prior_strategy": gpt_prev_strategy},
                 "correlation_id": f"{port_batch}-meta-review",
-                "pinned_workers_ai_model": GPT_OSS_MODEL,
+                "pinned_workers_ai_model": port_pin,
             })
             if rev.get("ok") and rev.get("adapted_strategy_ar"):
-                diag._api("arena_cycle_record_audit", {
-                    "audit_action": "ARENA_CONF_META_PORTABILITY_META_N8",
+                meta_saved = diag._api("arena_cycle_record_audit", {
+                    "audit_action": f"ARENA_CONF_META_{sname.upper()}",
                     "actor": "arena_runner",
                     "correlation_id": port_batch,
-                    "detail": {"revised_strategy_ar": rev["adapted_strategy_ar"], "receipt": rev.get("receipt")},
+                    "detail": {"revised_strategy_ar": rev["adapted_strategy_ar"], "receipt": rev.get("receipt"), "factual_input": factual_fail},
                 })
+                if not meta_saved.get("ok"):
+                    raise RuntimeError(f"CONF_META_PERSIST_FAILED:{sname}")
         if not rev.get("ok") or not rev.get("adapted_strategy_ar"):
             err = rev.get("detail") or rev.get("code")
             if is_quota_pause_error(err):
-                summary["suites"]["portability_meta_n8"] = {"status": "PAUSED_QUOTA", "pause_reason": str(err)}
+                summary["suites"][sname] = {"status": "PAUSED_QUOTA", "pause_reason": str(err)}
             else:
                 raise RuntimeError(f"MISSING_REVISED_STRATEGY:{err}")
         else:
             s2 = _run_suite(
-                suite_name="portability_meta_n8",
+                suite_name=sname,
                 batch_id=port_batch,
                 release=release,
-                cases=all_cases_32[8:16],
+                cases=port_cases,
                 arm_specs=[
                     {"arm": "empty", "condition": "P0_EMPTY"},
                     {"arm": "previous", "condition": "P1_PREV", "adapted_strategy_ar": gpt_prev_strategy},
                     {"arm": "revised", "condition": "P2_REV", "adapted_strategy_ar": rev["adapted_strategy_ar"]},
                     {"arm": "portable", "condition": "P3_PORT", "adapted_strategy_ar": ds_strategy},
                 ],
-                pinned_model=GPT_OSS_MODEL,
+                pinned_model=port_pin,
                 expected_provider="cloudflare_workers_ai",
-                expected_model=GPT_OSS_MODEL,
+                expected_model=port_pin,
                 reusable_tools=reusable_tools,
                 tool_store=tool_store,
                 out_dir=out_dir,
                 extra_contrasts=[("revised", "previous"), ("portable", "previous")],
+                rubric=port_rubric,
             )
-            summary["suites"]["portability_meta_n8"] = {
+            summary["suites"][sname] = {
                 "status": s2["status"],
                 "completed_cells": s2["completed_cells"],
                 "expected_cells": s2["expected_cells"],
@@ -669,23 +832,67 @@ def main() -> int:
                 "turn_ledger": s2["turn_ledger"],
             }
 
-    if "fractal_procedural_n8" in suites_req:
-        fra_batch = f"{CONF_BATCH_ID}-FRA"
-        fra_pin = (os.getenv("ARENA_FRACTAL_PINNED_MODEL") or "").strip()
+    if "synapse_causal_n16" in suites_req:
+        syn_pin = (os.getenv("ARENA_SYNAPSE_PINNED_MODEL") or GEMMA4_MODEL).strip()
+        syn_prov = "cloudflare_workers_ai" if syn_pin else "sandbase_deepseek_free"
+        syn_mod = syn_pin if syn_pin else "deepseek/deepseek-v4.1-flash:free"
+        s1_16 = _run_suite(
+            suite_name="synapse_causal_n16",
+            batch_id=f"{CONF_BATCH_ID}-SYN16",
+            release=release,
+            cases=all_cases_32[0:16],
+            arm_specs=[
+                {"arm": "A_BASELINE", "condition": "A_CONF_BASELINE"},
+                {"arm": "B_DIRECT_RAW", "condition": "B_DIRECT_CONF", "raw_original_experience": raw_ab[0]},
+                {"arm": "C_SYNAPSE_XEMP", "condition": "C_SYNAPSE_CONF", "cross_employee_only": True},
+                {"arm": "D_ADAPT_WITHDRAW", "condition": "D_CONF_ADAPT", "adapted_strategy_ar": ds_strategy},
+            ],
+            pinned_model=syn_pin,
+            expected_provider=syn_prov,
+            expected_model=syn_mod,
+            reusable_tools=reusable_tools,
+            tool_store=tool_store,
+            out_dir=out_dir,
+            extra_contrasts=[("C_SYNAPSE_XEMP", "B_DIRECT_RAW"), ("D_ADAPT_WITHDRAW", "C_SYNAPSE_XEMP")],
+            rubric=STRICT_NO_DEFAULT_RUBRIC,
+        )
+        summary["suites"]["synapse_causal_n16"] = {
+            "status": s1_16["status"],
+            "completed_cells": s1_16["completed_cells"],
+            "expected_cells": s1_16["expected_cells"],
+            "pause_reason": s1_16.get("pause_reason"),
+            "arm_summary": s1_16["arm_summary"],
+            "paired_contrasts": s1_16["paired_contrasts"],
+            "turn_ledger": s1_16["turn_ledger"],
+        }
+
+    if "fractal_procedural_n8" in suites_req or "fractal_procedural_n16" in suites_req:
+        is_f16 = "fractal_procedural_n16" in suites_req
+        fname = "fractal_procedural_n16" if is_f16 else "fractal_procedural_n8"
+        fra_batch = f"{CONF_BATCH_ID}-FRA16" if is_f16 else f"{CONF_BATCH_ID}-FRA"
+        fra_pin = (os.getenv("ARENA_FRACTAL_PINNED_MODEL") or (GEMMA4_MODEL if is_f16 else "")).strip()
         fra_prov = "cloudflare_workers_ai" if fra_pin else "sandbase_deepseek_free"
         fra_mod = fra_pin if fra_pin else "deepseek/deepseek-v4.1-flash:free"
+        fra_cases = all_cases_32[16:32] if is_f16 else all_cases_32[16:24]
+        fra_rubric = STRICT_NO_DEFAULT_RUBRIC if is_f16 else diag.PREREGISTERED_RUBRIC
         try:
-            skill_a, skill_b, skill_comp, authoring = _author_procedural_fractal_skills(fra_batch, fra_pin)
+            skill_a, skill_b, skill_comp, authoring = _author_procedural_fractal_skills(
+                fra_batch,
+                fra_pin,
+                factual_evidence=ds_inputs.get("evidence") or [],
+                existing_skills=ds_inputs.get("skills") or [],
+            )
             s3 = _run_suite(
-                suite_name="fractal_procedural_n8",
+                suite_name=fname,
                 batch_id=fra_batch,
                 release=release,
-                cases=all_cases_32[16:24],
+                cases=fra_cases,
                 arm_specs=[
                     {"arm": "F0_BASELINE", "condition": "F0_CONF_BASE"},
                     {"arm": "F1_SKILL_A", "condition": "F1_CONF_SKILLA", "skill_texts": [skill_a]},
                     {"arm": "F2_SKILL_B", "condition": "F2_CONF_SKILLB", "skill_texts": [skill_b]},
-                    {"arm": "F3_COMPOSED", "condition": "F3_CONF_COMP", "skill_texts": [skill_comp]},
+                    {"arm": "F3_RAW_AB", "condition": "F3_CONF_RAWAB", "skill_texts": [skill_a, skill_b]},
+                    {"arm": "F4_COMPOSED", "condition": "F4_CONF_COMP", "skill_texts": [skill_comp]},
                 ],
                 pinned_model=fra_pin,
                 expected_provider=fra_prov,
@@ -693,9 +900,14 @@ def main() -> int:
                 reusable_tools=reusable_tools,
                 tool_store=tool_store,
                 out_dir=out_dir,
-                extra_contrasts=[("F3_COMPOSED", "F1_SKILL_A"), ("F3_COMPOSED", "F2_SKILL_B")],
+                extra_contrasts=[
+                    ("F4_COMPOSED", "F1_SKILL_A"),
+                    ("F4_COMPOSED", "F2_SKILL_B"),
+                    ("F4_COMPOSED", "F3_RAW_AB"),
+                ],
+                rubric=fra_rubric,
             )
-            summary["suites"]["fractal_procedural_n8"] = {
+            summary["suites"][fname] = {
                 "status": s3["status"],
                 "completed_cells": s3["completed_cells"],
                 "expected_cells": s3["expected_cells"],
@@ -707,7 +919,7 @@ def main() -> int:
             }
         except RuntimeError as exc:
             if is_quota_pause_error(exc):
-                summary["suites"]["fractal_procedural_n8"] = {"status": "PAUSED_QUOTA", "pause_reason": str(exc)}
+                summary["suites"][fname] = {"status": "PAUSED_QUOTA", "pause_reason": str(exc)}
             else:
                 raise
 

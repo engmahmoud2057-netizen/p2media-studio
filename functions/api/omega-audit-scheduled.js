@@ -107,6 +107,67 @@ export async function onRequestPost({ request, env }) {
     if (resolveDualIntelligenceMode(env) === 'active' || String(env?.P2MEDIA_SCHEDULED_PROVIDER_DISCOVERY || '').trim().toLowerCase() === 'true') {
       providerDiscovery = await runContinuousDeepSeekProviderDiscovery(env.DB, env, { recordEvidence: true }).catch(() => null);
     }
+    let arenaRecovery = null;
+    const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+    if (ghToken && env?.ARENA_DB && env.ARENA_DB !== env.DB) {
+      try {
+        const marker = await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
+        if (marker?.purpose === 'p2media-public-arena') {
+          const currentSha = String(env?.CF_PAGES_COMMIT_SHA || '').trim();
+          const paused = currentSha ? await env.ARENA_DB.prepare(
+            `SELECT correlation_id,
+                    json_extract(detail_json, '$.protocol.suite') AS suite_name,
+                    json_extract(detail_json, '$.protocol.model') AS model_id,
+                    json_extract(detail_json, '$.protocol.provider') AS provider_id
+             FROM omega_audit_log
+             WHERE channel_id = 'tamanina_space' AND actor = 'arena_runner'
+               AND action LIKE 'ARENA_CONF_PREREG_%'
+               AND json_extract(detail_json, '$.protocol.release') = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM omega_audit_log r
+                  WHERE r.correlation_id = omega_audit_log.correlation_id
+                    AND r.action LIKE 'ARENA_CONF_REPORT_%'
+                    AND json_extract(r.detail_json, '$.status') = 'CONFIRMATORY_COMPLETED'
+               )
+             ORDER BY created_at DESC LIMIT 1`
+          ).bind(currentSha).first().catch(() => null) : null;
+          if (paused?.correlation_id && paused?.suite_name) {
+            const runsResp = await fetch(
+              'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/omega11_reality.yml/runs?per_page=5',
+              { headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Scheduled-Recovery/1.0' }, signal: AbortSignal.timeout(8000) }
+            ).catch(() => null);
+            const runsData = runsResp?.ok ? await runsResp.json().catch(() => null) : null;
+            const active = (runsData?.workflow_runs || []).some((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status));
+            if (!active) {
+              const baseBatchId = String(paused.correlation_id).replace(/-(SYN16|PORT16|FRA16|RPORT16|SYN|PORT|FRA|RPORT)$/, '');
+              const pinnedModel = paused.provider_id === 'cloudflare_workers_ai' ? String(paused.model_id || '') : '';
+              const disp = await fetch(
+                'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/omega11_reality.yml/dispatches',
+                {
+                  method: 'POST',
+                  headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Scheduled-Recovery/1.0', 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    ref: 'main',
+                    inputs: {
+                      mode: 'confirmatory',
+                      batch_id: baseBatchId,
+                      suites: String(paused.suite_name),
+                      ...(pinnedModel ? { pinned_model: pinnedModel } : {}),
+                    },
+                  }),
+                  signal: AbortSignal.timeout(8000),
+                }
+              ).catch(() => null);
+              arenaRecovery = { dispatched: Boolean(disp?.ok), status: disp?.status || 0, pending_batch: paused.correlation_id, suite: paused.suite_name };
+            } else {
+              arenaRecovery = { dispatched: false, reason: 'ACTIVE_RUN_PRESENT', pending_batch: paused.correlation_id };
+            }
+          }
+        }
+      } catch {
+        arenaRecovery = { dispatched: false, reason: 'RECOVERY_CHECK_FAILED' };
+      }
+    }
     const failed = results.some((x) => x.status !== 'NOT_CLAIMED' && x.report_delivery_status !== 'SENT_VERIFIED');
     return jsonResponse(failed ? 503 : 200, {
       ok: !failed,
@@ -114,6 +175,7 @@ export async function onRequestPost({ request, env }) {
       results,
       ...(checkpointResume ? { checkpoint_resume: checkpointResume } : {}),
       ...(providerDiscovery ? { provider_discovery: providerDiscovery } : {}),
+      ...(arenaRecovery ? { arena_recovery: arenaRecovery } : {}),
     });
   } catch {
     return jsonResponse(503, { ok: false, code: 'SCHEDULED_AUDIT_UNVERIFIED', results });

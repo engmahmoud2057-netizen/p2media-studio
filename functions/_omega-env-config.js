@@ -21,6 +21,7 @@ export const CONSOLIDATED_ENV_KEYS = Object.freeze([
 export const MAX_CONSOLIDATED_VAR_BYTES = 5000;
 
 const FORBIDDEN_SECRET_KEY_RE = /(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|BRIDGE_KEY|REFRESH)/i;
+const FORBIDDEN_SECRET_VALUE_RE = /(?:sk-or-v1-|sk-orca-|rc_live_|AIzaSy|AQ\.[A-Za-z0-9_-]{20,}|ghp_|github_pat_|"d"\s*:\s*"[A-Za-z0-9_-]{4,}")/;
 const ALLOWED_CONFIG_KEY_RE = /^P2MEDIA_[A-Z0-9_]{2,80}$/;
 
 export function parseValidatedConfigJson(raw) {
@@ -37,6 +38,7 @@ export function parseValidatedConfigJson(raw) {
   for (const [key, val] of Object.entries(parsed)) {
     if (!ALLOWED_CONFIG_KEY_RE.test(key) || FORBIDDEN_SECRET_KEY_RE.test(key)) continue;
     if (typeof val !== 'string') continue;
+    if (FORBIDDEN_SECRET_VALUE_RE.test(val)) continue;
     clean[key] = val;
   }
   return clean;
@@ -55,16 +57,19 @@ export function hydrateEnvConfig(env) {
       }
     }
   }
-  if (Object.keys(merged).length === 0) return env;
+  const entries = Object.entries(merged);
+  if (entries.length === 0) return env;
   if (Object.isExtensible(env)) {
-    for (const [k, v] of Object.entries(merged)) {
+    let allApplied = true;
+    for (const [k, v] of entries) {
       try {
         env[k] = v;
+        if (env[k] !== v) allApplied = false;
       } catch {
-        // Ignore read-only properties on host env proxies
+        allApplied = false;
       }
     }
-    return env;
+    if (allApplied) return env;
   }
   return { ...merged, ...env };
 }

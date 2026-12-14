@@ -223,8 +223,20 @@ export async function onRequestPost({ request, env }) {
     note: kleinError.slice(0, 200),
   });
 
-  // Optional secondary fallback: FLUX.2 Dev ONLY if explicitly authorized AND non-4006 error
+  // Optional secondary fallback: FLUX.2 Dev ONLY if explicitly authorized, metered, AND non-4006 error
   if (body.allow_flux_2_dev === true && !/4006|allocation|neuron/i.test(kleinError) && refBlobs.length > 0) {
+    const devEst = Math.max(150, Math.ceil((budgetRes.estimated_neurons || 110) * 1.5));
+    const devBudget = await reserveProviderBudget(env?.DB, {
+      provider: 'cloudflare_workers_ai',
+      model: '@cf/black-forest-labs/flux-2-dev',
+      estimatedNeurons: devEst,
+      episodeId: String(body.episode_id || ''),
+      sceneIndex: Number(body.scene_index ?? -1),
+      isRetry: true,
+    });
+    if (!devBudget.ok) {
+      return jsonResponse(429, { ok: false, state: 'BUDGET_BLOCKED', reason: devBudget.reason || 'flux_2_dev_budget_blocked', klein_error: kleinError });
+    }
     try {
       const form2 = new FormData();
       form2.append('input_image_0', refBlobs[0].blob, `${refBlobs[0].cid}.jpg`);
@@ -241,6 +253,12 @@ export async function onRequestPost({ request, env }) {
       });
       const { b64, mime } = await extractImagePayload(devOut);
       if (b64 && b64.length > 1000) {
+        await reconcileProviderBudget(env?.DB, {
+          reservationId: devBudget.reservation_id,
+          actualNeurons: devEst,
+          succeeded: true,
+          note: 'flux_2_dev_fallback_ok',
+        });
         return jsonResponse(200, {
           ok: true,
           model: '@cf/black-forest-labs/flux-2-dev',
@@ -252,7 +270,19 @@ export async function onRequestPost({ request, env }) {
           image_base64: b64,
         });
       }
+      await reconcileProviderBudget(env?.DB, {
+        reservationId: devBudget.reservation_id,
+        actualNeurons: 0,
+        succeeded: false,
+        note: 'flux_2_dev_empty_output',
+      });
     } catch (e2) {
+      await reconcileProviderBudget(env?.DB, {
+        reservationId: devBudget.reservation_id,
+        actualNeurons: 0,
+        succeeded: false,
+        note: String(e2?.message || e2).slice(0, 200),
+      });
       return jsonResponse(502, { ok: false, reason: String(e2?.message || e2), klein_error: kleinError });
     }
   }

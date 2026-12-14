@@ -147,18 +147,27 @@ def missing_blocks(blocks, restored, max_calls):
                   if b["calls_ceiling"] else 0)
 
 
-def tool_ledger(rows):
+def tool_ledger(rows, *, allow_incomplete=False):
     """Count turn observations, not just the last model response. No quality inference."""
     totals, receipts = {}, set()
+    incomplete_rows = 0
     for row in rows:
         names, outcomes = row["tools_executed"], row["tool_success"]
         ids = row["receipts"]
-        if (len(names) != len(outcomes) or len(ids) != len(names)+1 or not all(ids)
+        if (len(names) != len(outcomes) or not all(ids)
                 or len(set(ids)) != len(ids) or receipts.intersection(ids)):
             raise ValueError("UNRECONCILED_TURNS")
+        if len(ids) != len(names) + 1:
+            if allow_incomplete and row.get("ok") is False and len(ids) <= len(names) + 1:
+                incomplete_rows += 1
+            else:
+                raise ValueError("UNRECONCILED_TURNS")
         receipts.update(ids)
-        for name, ok in zip(names,outcomes):
-            item = totals.setdefault(name, dict(requested=0,successful=0))
+        for name, ok in zip(names, outcomes):
+            item = totals.setdefault(name, dict(requested=0, successful=0))
             item["requested"] += 1
             item["successful"] += int(ok is True)
-    return {"provider_receipts":len(receipts),"tools":totals}
+    out = {"provider_receipts": len(receipts), "tools": totals}
+    if incomplete_rows:
+        out["incomplete_rows"] = incomplete_rows
+    return out

@@ -17,6 +17,7 @@ Gates:
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,9 @@ def evaluate_commercial_compliance_gate(used_models: list[str] | None = None) ->
         for tok in forbidden_tokens:
             if tok in ml:
                 hard_failures.append(f"Restricted/forbidden model used in commercial run: {m}")
+        for dname in disabled_names:
+            if dname and (dname == ml or dname in ml):
+                hard_failures.append(f"Manifest-disabled model used in commercial run: {m}")
     return {
         "gate": "commercial_compliance",
         "passed": len(hard_failures) == 0,
@@ -96,9 +100,9 @@ def evaluate_creative_gate(episode: dict[str, Any]) -> dict[str, Any]:
     if isinstance(kh_rep, dict) and kh_rep:
         c_score = kh_rep.get("critic_score_10")
         s_score = kh_rep.get("street_authenticity_score")
-        if isinstance(c_score, (int, float)) and 0 < float(c_score) < 6.5:
+        if isinstance(c_score, (int, float)) and float(c_score) < 6.5:
             hard_failures.append(f"AGT-14 Khaled critic_score_10={c_score} < 6.5 minimum bar — script needs rewrite!")
-        if isinstance(s_score, (int, float)) and 0 < float(s_score) < 65:
+        if isinstance(s_score, (int, float)) and float(s_score) < 65:
             hard_failures.append(f"AGT-14 Khaled street_authenticity_score={s_score} < 65 minimum bar — dialogue sounds unnatural!")
     if not script.get("director_storyboard"):
         warnings.append("No AGT-15 Malek director_storyboard attached (legacy episode)")
@@ -174,10 +178,17 @@ def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool 
     probe = _ffprobe_json(mp4_path)
     streams = probe.get("streams") or []
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    ffprobe_available = bool(shutil.which("ffprobe"))
+    audio_stream_verified = False
     if not probe:
-        # Local macOS environments without ffprobe binary skip stream-level probe gracefully
-        audio_dur = vid_dur
+        if ffprobe_available:
+            tech_fail.append("FFPROBE_FAILED_OR_CORRUPT_MEDIA")
+            audio_dur = 0.0
+        else:
+            # Local environments without ffprobe binary cannot verify audio stream
+            audio_dur = vid_dur
     else:
+        audio_stream_verified = True
         if not has_audio:
             tech_fail.append("Missing audio stream in final MP4")
         a_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
@@ -203,6 +214,7 @@ def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool 
             "width": w, "height": h, "fps": round(fps, 2),
             "video_dur_sec": vid_dur, "audio_dur_sec": round(audio_dur, 2),
             "black_frames": black_frames,
+            "audio_stream_verified": audio_stream_verified,
         },
     }
     return motion_gate, tech_gate

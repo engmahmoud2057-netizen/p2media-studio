@@ -115,23 +115,24 @@ export async function qualifiedRoutes(env, capability, now=Date.now(), complex=c
 
 export function arenaWorkClass(capability,key) {
   const operation=key.replace(/^arena:/,'');
-  if (capability.startsWith('arena_unseen_trial') || operation.startsWith('adapt:CAUSAL-')) return 'matched';
+  if (capability.startsWith('arena_unseen_trial') || /^adapt:(?:CAUSAL|CONF)-/.test(operation)) return 'matched';
   if (capability==='arena_specialist_execution' && !/^(distill|adapt|fractal_prop):/.test(operation)) return 'routine';
   return 'complex';
 }
 
 export function parseAdaptiveCooldownSeconds(response, failure, provider, nowMs = Date.now()) {
+  const code = String(failure?.code || '');
+  const msg = String(failure?.message || '').toLowerCase();
+  if (/daily|day|quota|exhaust|credit/i.test(msg)) return 0;
   const retryAfter = response?.headers?.get?.('retry-after');
   if (retryAfter) {
     const trimmed = String(retryAfter).trim();
     const sec = /^\d+$/.test(trimmed) ? Number(trimmed) : Math.ceil((Date.parse(trimmed) - nowMs) / 1000);
     if (Number.isFinite(sec) && sec > 0) return Math.min(86400, Math.max(15, sec));
   }
-  const code = String(failure?.code || '');
-  const msg = String(failure?.message || '').toLowerCase();
   if (provider === 'zai' && code === '1305') return 30;
   if (provider === 'orcarouter' && failure?.metadata?.reason === 'err_free_model_rate') return 60;
-  if ((provider === 'openrouter' || provider === 'aihubmix') && /rate|rpm|tpm|concurrent|temporar/i.test(msg) && !/daily|day|quota|exhaust|credit/i.test(msg)) {
+  if ((provider === 'openrouter' || provider === 'aihubmix') && /rate|rpm|tpm|concurrent|temporar/i.test(msg)) {
     return 60;
   }
   return 0;
@@ -181,7 +182,7 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
         ...(provider==='orcarouter'?{'X-OrcaRouter-Include-Cost':'true'}:{}),
         ...(provider==='openrouter'?{'X-Title':'P2Media-OMEGA-Arena'}:{})},
       body:JSON.stringify({model,stream:false,max_tokens:maxTokens,messages:[{role:'user',content:prompt}],
-        ...(provider==='openrouter'?{provider:{allow_fallbacks:false}}:{}),
+        ...(provider==='openrouter'?{provider:{allow_fallbacks:false,data_collection:'deny',require_parameters:true},usage:{include:true}}:{}),
         ...(jsonMode?{response_format:{type:'json_object'}}:{})}),
     });
     const failure=[400,429,503].includes(response.status)
@@ -210,7 +211,9 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
     const prices=[r.cost,r.cost_usd,u?.cost,u?.cost_usd].filter(v=>v!==undefined);
     if (provider==='orcarouter' && !zero(u?.cost_usd)) throw new Error('ORCA_COST_UNCONFIRMED');
     if (provider==='orcarouter' && response.headers.get('x-orca-zdr')!=='active') throw new Error('PRIVACY_UNVERIFIED');
-    const modelMatch = r.model === model || (provider === 'aihubmix' && typeof r.model === 'string' && r.model.length > 0 && model.endsWith('-free'));
+    const normModel = (s) => String(s || '').toLowerCase().replace(/^[^/]+\//, '').replace(/(?::free|-free)$/, '');
+    const modelMatch = r.model === model
+      || ((provider === 'aihubmix' || provider === 'orcarouter') && typeof r.model === 'string' && normModel(r.model) === normModel(model));
     if (u?.total_tokens>hold || !modelMatch || typeof r.id!=='string' || !/^[\w.:-]{1,128}$/.test(r.id) || r.id===key ||
         typeof text!=='string' || !text.trim() || text.includes(key) || r.choices[0].finish_reason!=='stop' ||
         ![u?.prompt_tokens,u?.completion_tokens,u?.total_tokens].every(positive) ||

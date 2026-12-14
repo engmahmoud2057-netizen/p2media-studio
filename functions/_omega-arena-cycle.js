@@ -62,7 +62,7 @@ const RUNNER_EXECUTED_TOOLS = new Set([
 
 const VALID_AGENT_IDS = new Set(CREATOR_AGENTS_10.map(a => a.id));
 
-async function openVerifiedArenaSandbox(rawEnv) {
+export async function openVerifiedArenaSandbox(rawEnv) {
   const env = hydrateEnvConfig(rawEnv);
   const isolated = env?.ARENA_DB;
   if (!isolated || isolated === env?.DB) {
@@ -91,24 +91,30 @@ async function openVerifiedArenaSandbox(rawEnv) {
     AI: env.AI,
     PRODUCTION_BUDGET_DB: env.DB,
     ORCAROUTER_API_KEY: env.ORCAROUTER_API_KEY,
-    RUNCRATE_API_KEY: env.RUNCRATE_API_KEY,
     ZAI_API_KEY: env.ZAI_API_KEY,
     OPENROUTER_API_KEY: env.OPENROUTER_API_KEY,
     AIHUBMIX_API_KEY: env.AIHUBMIX_API_KEY,
     OMEGA_FREE_PROVIDER_PROFILES: env.OMEGA_FREE_PROVIDER_PROFILES,
     ARENA_PIN_SANDBASE: Boolean(env.CF_PAGES_COMMIT_SHA),
+    P2MEDIA_ALLOW_PREVIEW_AI: 'true',
     ARENA_PRODUCTION_USAGE: env.CF_PAGES_COMMIT_SHA ? async () => {
       const usage = await env.DB.prepare(`SELECT date('now') day, max(requests_count) peak,
         max(CASE WHEN usage_date_utc=date('now') THEN requests_count ELSE 0 END) today
         FROM omega_deepseek_quota_daily WHERE provider='sandbase'`).first();
       if (!Number.isSafeInteger(usage?.peak)) return null;
-      const blocked = await isolated.prepare(`SELECT 1 FROM omega_provider_health
-        WHERE provider IN ('sandbase','deepseek_free') AND julianday(cooldown_until)>julianday('now')`).first();
+      const [blockedArena, blockedProd, prodRej] = await Promise.all([
+        Promise.resolve().then(() => isolated.prepare(`SELECT 1 FROM omega_provider_health
+          WHERE provider IN ('sandbase','deepseek_free') AND julianday(cooldown_until)>julianday('now')`).first()).catch(() => null),
+        Promise.resolve().then(() => env.DB.prepare(`SELECT 1 FROM omega_provider_health
+          WHERE provider IN ('sandbase','deepseek_free') AND julianday(cooldown_until)>julianday('now')`).first()).catch(() => null),
+        Promise.resolve().then(() => env.DB.prepare(`SELECT coalesce(error_429_count, 0) AS n FROM omega_deepseek_quota_daily
+          WHERE provider='sandbase' AND usage_date_utc=date('now')`).first()).catch(() => null),
+      ]);
       const meter = await isolated.prepare(`SELECT
-        (SELECT count(*) FROM omega_resource_reservations WHERE day_key=date('now') AND call_category LIKE '%shared-sandbase%') arena,
+        (SELECT count(*) FROM omega_resource_reservations WHERE day_key=date('now') AND call_category LIKE '%shared-sandbase%' AND status IN ('RESERVED','RECONCILED')) arena,
         coalesce((SELECT error_429_count FROM omega_deepseek_quota_daily
           WHERE provider='sandbase' AND usage_date_utc=date('now')),0) rejected`).first();
-      return {...usage,arena:meter.arena,exhausted:Boolean(blocked || meter.rejected)};
+      return {...usage,arena:meter.arena,exhausted:Boolean(blockedArena || blockedProd || meter.rejected || prodRej?.n)};
     } : null,
     P2MEDIA_RUNTIME_ENV: 'preview',
     P2MEDIA_PREVIEW_ISOLATED: 'true',
@@ -118,20 +124,13 @@ async function openVerifiedArenaSandbox(rawEnv) {
     P2MEDIA_FF_OMEGA_EXPERIMENT_REGISTRY: 'true',
     CF_PAGES_COMMIT_SHA: env.CF_PAGES_COMMIT_SHA || '',
     P2MEDIA_ARENA_EVALUATOR_PUBLIC_JWK: env.P2MEDIA_ARENA_EVALUATOR_PUBLIC_JWK || '',
-    P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK: env.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || '',
     P2MEDIA_DEEPSEEK_PROVIDER: env.P2MEDIA_DEEPSEEK_PROVIDER,
     P2MEDIA_DEEPSEEK_QUALIFIED: env.P2MEDIA_DEEPSEEK_QUALIFIED,
     P2MEDIA_DUAL_INTELLIGENCE_MODE: env.P2MEDIA_DUAL_INTELLIGENCE_MODE,
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS,
     P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED,
-    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: env.P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED,
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: env.P2MEDIA_SANDBASE_PRIVACY_VERIFIED,
     SANDBASE_API_KEY: env.SANDBASE_API_KEY,
-    GEMINI_API_KEY: env.GEMINI_API_KEY,
-    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,
-    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER,
-    P2MEDIA_GEMINI_PROVIDER_METERED: env.P2MEDIA_GEMINI_PROVIDER_METERED,
-    P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY,
     TAMANINA_YOUTUBE_CLIENT_ID: env.TAMANINA_YOUTUBE_CLIENT_ID,
     TAMANINA_YOUTUBE_CLIENT_SECRET: env.TAMANINA_YOUTUBE_CLIENT_SECRET,
     TAMANINA_YOUTUBE_REFRESH_TOKEN: env.TAMANINA_YOUTUBE_REFRESH_TOKEN,
@@ -206,14 +205,112 @@ export async function lookupPublicQuranAyah({ surah, ayah, reciter = 'ar.alafasy
  * Execute one real free-tier LLM call inside the isolated Arena sandbox.
  * Used by Arena discovery, specialist reasoning, and paired unseen holdout trials.
  */
-export function normalizeArenaTool(obj, catalog) {
+export function normalizeArenaTool(obj, catalog, nativeToolCalls = null, reusableTools = null) {
+  const parseArgs = (raw) => {
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { return null; }
+    }
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  };
+  const resolvePersisted = (name, args) => {
+    if (typeof name !== 'string') return null;
+    if (Object.hasOwn(catalog, name)) return { tool: name, args };
+    if (Object.hasOwn(catalog, 'run_employee_validator_tool') && Array.isArray(reusableTools)) {
+      const low = name.trim().toLowerCase();
+      const matched = reusableTools.filter((t) => String(t?.tool_name || '').toLowerCase() === low);
+      if (matched.length === 1 && matched[0].sha256) {
+        return { tool: 'run_employee_validator_tool', args: { ...args, sha256: matched[0].sha256 } };
+      }
+    }
+    return null;
+  };
+  if (Array.isArray(nativeToolCalls) && nativeToolCalls.length > 0) {
+    const first = nativeToolCalls[0];
+    const fn = first?.function || first;
+    const args = parseArgs(fn?.arguments ?? fn?.args ?? fn?.params ?? {});
+    if (args) {
+      const res = resolvePersisted(fn?.name ?? fn?.tool, args);
+      if (res) return res;
+    }
+  }
+  if (Array.isArray(obj?.tool_calls) && obj.tool_calls.length > 0) {
+    const first = obj.tool_calls[0];
+    const fn = first?.function || first;
+    const args = parseArgs(fn?.arguments ?? fn?.args ?? fn?.params ?? {});
+    if (args) {
+      const res = resolvePersisted(fn?.name ?? fn?.tool, args);
+      if (res) return res;
+    }
+  }
   const request = obj?.tool_request;
-  const flat = typeof request === 'string';
-  const tool = flat ? request : request?.tool;
-  if (typeof tool !== 'string' || !Object.hasOwn(catalog, tool)) return null;
-  const args = flat ? obj.params ?? obj.args ?? {} : request.args ?? request.params ?? {};
-  if (!args || Array.isArray(args) || typeof args !== 'object') return null;
-  return {tool, args};
+  if (request !== undefined && request !== null) {
+    const flat = typeof request === 'string';
+    const tool = flat ? request : (request?.tool ?? request?.name);
+    const args = parseArgs(flat ? (obj.params ?? obj.args ?? obj.arguments ?? {}) : (request.args ?? request.params ?? request.arguments ?? {}));
+    if (args) {
+      const res = resolvePersisted(tool, args);
+      if (res) return res;
+    }
+    return null;
+  }
+  if (typeof obj?.tool === 'string' && Object.hasOwn(catalog, obj.tool)) {
+    const args = parseArgs(obj.args ?? obj.params ?? obj.arguments ?? {});
+    if (args) return { tool: obj.tool, args };
+  }
+  return null;
+}
+
+function buildArenaOpenAiTools(trialTools) {
+  const schemas = {
+    quran_ayah_lookup: {
+      type: 'object',
+      properties: {
+        surah: { type: 'integer', minimum: 1, maximum: 114 },
+        ayah: { type: 'integer', minimum: 1, maximum: 286 },
+      },
+      required: ['surah', 'ayah'],
+    },
+    render_short_visual_artifact: {
+      type: 'object',
+      properties: {
+        headline_ar: { type: 'string' }, body_ar: { type: 'string' },
+        eyebrow_ar: { type: 'string' }, citation_ar: { type: 'string' },
+        graphic_style: { type: 'string' }, accent_hex: { type: 'string' },
+        bg_hex: { type: 'string' }, highlight_mode: { type: 'string' },
+      },
+      required: ['headline_ar'],
+    },
+    measure_artifact_objective_gates: {
+      type: 'object',
+      properties: { artifact_id: { type: 'string' } },
+      required: ['artifact_id'],
+    },
+    run_employee_validator_tool: {
+      type: 'object',
+      properties: {
+        sha256: { type: 'string' },
+        tool_name: { type: 'string' },
+        candidate_spec: { type: 'object' },
+      },
+      required: ['candidate_spec'],
+    },
+    experimental_wasm: {
+      type: 'object',
+      properties: {
+        wat: { type: 'string' },
+        sha256: { type: 'string' },
+        args: { type: 'array', items: { type: 'number' } },
+      },
+    },
+  };
+  return Object.entries(trialTools || {}).map(([name, desc]) => ({
+    type: 'function',
+    function: {
+      name,
+      description: String(desc || '').slice(0, 320),
+      parameters: schemas[name] || { type: 'object', properties: {} },
+    },
+  }));
 }
 
 function executableSkills(rows) {
@@ -223,7 +320,7 @@ function executableSkills(rows) {
 
 async function invokeArenaModel(db, sandbox, {
   employeeId, capability, prompt, idempotencyKey, correlationId,
-  maxTokens = 768, jsonMode = false, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
+  maxTokens = 768, jsonMode = false, tools = null, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
 }) {
   if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, status: 'INVALID_EMPLOYEE_ID' };
   if (prompt.length > 16000) return {ok:false,status:'ARENA_CONTEXT_TOO_LONG'};
@@ -235,13 +332,14 @@ async function invokeArenaModel(db, sandbox, {
     capability,
     maxTokens,
     jsonMode,
+    tools,
     pinnedWorkersAiModel,
     fetchImpl,
     endpointsFixture,
   }).catch(() => null);
   const receipt = verifyZeroCostReceipt(result, sandbox);
   if (!receipt) return { ok: false, status: result?.status || 'ARENA_PROVIDER_RECEIPT_UNVERIFIED', raw: result };
-  return { ok: true, text: String(result.text || '').trim(), receipt };
+  return { ok: true, text: String(result.text || '').trim(), tool_calls: result?.tool_calls || [], receipt };
 }
 
 /**
@@ -634,10 +732,10 @@ export async function settleArenaArtifactExperiment(env, {
   const stage = exp.meets_preregistered_threshold ? 'VALIDATED' : 'REJECTED';
   const now = new Date().toISOString();
   await db.prepare(`UPDATE omega_scientific_experiments
-    SET stage = ?, verdict = ?, sample_size_baseline = ?, sample_size_challenger = ?,
+    SET stage = ?, verdict = ?, evaluator_agent_id = ?, sample_size_baseline = ?, sample_size_challenger = ?,
         outcome_json = ?, outcome_recorded_at = ?, new_evidence_ids_json = ?, updated_at = ?
     WHERE id = ? AND channel_id = ?`)
-    .bind(stage, verdict, exp.sample_size_per_arm, exp.sample_size_per_arm, JSON.stringify({
+    .bind(stage, verdict, 'DETERMINISTIC_PHYSICAL_GATE', exp.sample_size_per_arm, exp.sample_size_per_arm, JSON.stringify({
       evidence_id: ev.id,
       baseline_mean: exp.baseline_mean,
       challenger_mean: exp.challenger_mean,
@@ -1247,7 +1345,7 @@ export async function runArenaProposeFractal(env, {
     return { ok: false, code: 'INVALID_FRACTAL_PROPOSAL_INPUT' };
   }
   const placeholders = atomicSkillIds.map(() => '?').join(', ');
-  const skills = (await db.prepare(`SELECT id, skill_key, title_ar, owner_agent_id, applicable_conditions_json,successful_outcomes_json,known_limitations_json FROM omega_fractal_skill_nodes WHERE id IN (${placeholders}) AND channel_scope = ? AND status = 'VALIDATED' AND node_kind = 'ATOMIC_SKILL'`).bind(...atomicSkillIds, channel).all())?.results || [];
+  const skills = (await db.prepare(`SELECT id, skill_key, title_ar, owner_agent_id, applicable_conditions_json,successful_outcomes_json,known_limitations_json FROM omega_fractal_skill_nodes WHERE id IN (${placeholders}) AND channel_scope = ? AND status IN ('VALIDATED','CANDIDATE','PENDING_INDEPENDENT_EVAL') AND node_kind = 'ATOMIC_SKILL'`).bind(...atomicSkillIds, channel).all())?.results || [];
   if (skills.length < 2 || skills.length !== atomicSkillIds.length) return { ok: false, code: 'ATOMIC_SKILLS_NOT_FOUND' };
 
   const corr = correlationId || createCorrelationId('OMG-AFRC');
@@ -1327,8 +1425,8 @@ export async function diagnosticInputs(env, resumeId = null) {
   const { db } = opened;
   const channel = 'tamanina_space';
   const skills = (await db.prepare(`SELECT id, version, title_ar, owner_agent_id, supporting_evidence_ids_json,
-    applicable_conditions_json, known_limitations_json, successful_outcomes_json
-    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'
+    applicable_conditions_json, known_limitations_json, successful_outcomes_json, status
+    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status IN ('VALIDATED','CANDIDATE','PENDING_INDEPENDENT_EVAL')
     AND node_kind = 'ATOMIC_SKILL' AND id NOT GLOB 'FRC-HIST-*' ORDER BY id`).bind(channel).all()).results;
   const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size,
     evidence_hash, provenance_json FROM omega_evidence_ledger WHERE channel_id = ?
@@ -1435,6 +1533,7 @@ export async function runArenaCausalConditionTrial(env, {
     sections.push(`Persisted employee-authored Arena tools reloaded from Arena storage (executable via run_employee_validator_tool or experimental_wasm by sha256/tool_name):\n${JSON.stringify(reusableTools)}`);
   }
   let trialTools = {};
+  let toolContractTail = '';
   if (allowToolRequest) {
     trialTools = {
       quran_ayah_lookup: ARENA_TOOL_CATALOG.quran_ayah_lookup,
@@ -1446,20 +1545,20 @@ export async function runArenaCausalConditionTrial(env, {
         : {}),
     };
     const toolNames = Object.keys(trialTools).join('|');
-    sections.push(
-      `Available real executable Arena tools: ${JSON.stringify(trialTools)}`,
-      `If you want to invoke an executable tool BEFORE finalizing your output, return ONLY: {"tool_request":{"tool":"${toolNames}","args":{...}}}. Otherwise return the final requested JSON object directly.`
-    );
+    sections.push(`Available real executable Arena tools: ${JSON.stringify(trialTools)}`);
+    toolContractTail = `Tool option: before finalizing your answer, you may call a tool (via native tool call OR by returning ONLY {"tool_request":{"tool":"${toolNames}","args":{...}}}). Otherwise return the final requested JSON object directly.`;
   }
   if (Array.isArray(toolObservations) && toolObservations.length > 0) {
     sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(toolObservations)}`);
     sections.push(allowToolRequest
-      ? 'You may invoke ONE more tool via {"tool_request":{...}} if needed, or return the final requested JSON object directly.'
+      ? 'You may invoke ONE more tool if needed, or return the final requested JSON object directly.'
       : 'Now return the final requested JSON object directly (no more tool_request).');
   }
   sections.push(`Unseen challenge:\n${cleanPrompt}`);
+  if (toolContractTail) sections.push(toolContractTail);
 
   const turnTag = Array.isArray(toolObservations) && toolObservations.length > 0 ? `t${toolObservations.length}` : 't0';
+  const nativeToolDefs = allowToolRequest && pinnedWorkersAiModel ? buildArenaOpenAiTools(trialTools) : null;
   const call = await invokeArenaModel(db, sandbox, {
     employeeId: subjectAgentId,
     capability: 'arena_unseen_trial_before',
@@ -1467,7 +1566,8 @@ export async function runArenaCausalConditionTrial(env, {
     idempotencyKey: `${batchId}:${cleanCond}:c${caseIndex}:${turnTag}`,
     correlationId: corr,
     maxTokens: Math.min(4096, Math.max(512, Number(maxOutputTokens) || 2048)),
-    jsonMode: true,
+    jsonMode: !nativeToolDefs,
+    tools: nativeToolDefs,
     pinnedWorkersAiModel,
     fetchImpl,
     endpointsFixture,
@@ -1486,7 +1586,7 @@ export async function runArenaCausalConditionTrial(env, {
   }
 
   const parsed = extractJsonSafe(call.text);
-  const toolReq = normalizeArenaTool(parsed, trialTools);
+  const toolReq = normalizeArenaTool(parsed, trialTools, call.tool_calls, reusableTools);
 
   return {
     ok: true,

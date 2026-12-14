@@ -424,7 +424,7 @@ export async function readTrustedSynapseScope(db, { env, channelId, employeeId }
   for (const row of rows?.results || []) {
     let record;
     try { record = JSON.parse(row.provenance_json); } catch { continue; }
-    const signed = await verifyTransferReceipt(env, row, record, expectedEnv);
+    const signed = await verifyTransferReceipt(env, row, record, expectedEnv, { allowPriorVerifiedRelease: true });
     if (!signed || signed.delta_pp <= 0 || !checkGovernanceAndPoisoning({ transferredPrincipleAr: row.transferred_principle_ar }).ok) continue;
     const promoted = await Promise.resolve().then(() => db.prepare(`SELECT id, content_ar, content_hash FROM omega_knowledge
       WHERE scope_type='EMPLOYEE' AND scope_id=? AND channel_id=? AND knowledge_class='VALIDATED_LESSON'
@@ -528,13 +528,13 @@ export async function proposeCrossEmployeeKnowledgeTransfer(db, env, {
  * Independent Evaluation of Transferred Knowledge on Genuinely Unseen Target Tasks.
  * Detects and REJECTS negative transfer (`transferredScore <= baselineScore`) and benchmark contamination!
  */
-async function verifyTransferReceipt(env, transfer, record, expectedEnv = 'PRODUCTION') {
+async function verifyTransferReceipt(env, transfer, record, expectedEnv = 'PRODUCTION', options = {}) {
   const signed = await verifyIndependentExecution(env, record, {
     purpose: 'synapse_transfer', environment: expectedEnv, channel_id: transfer.target_channel_id,
     subject_agent_id: transfer.target_agent_id, source_agent_id: transfer.source_agent_id,
     transfer_id: transfer.id, previous_experience_id: transfer.experience_id,
     principle_sha256: await hashEvidenceText(transfer.transferred_principle_ar),
-  });
+  }, options);
   if (!signed || signed.doc.evaluator_agent_id === transfer.source_agent_id
       || Date.parse(signed.doc.started_at) <= Date.parse(transfer.created_at)
       || !Number.isFinite(Date.parse(transfer.created_at))) return null;
