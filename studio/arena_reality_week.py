@@ -516,9 +516,14 @@ def _finalize_and_deliver_week(day: int, day_summary: dict, directory: Path, obs
         } | {
             ds["producer"] for ds in day_summaries if ds.get("producer")
         })
+        dispatch_class = os.getenv("ARENA_DISPATCH_CLASS") or "UNCLASSIFIED_DISPATCH"
+        github_event = os.getenv("ARENA_GITHUB_EVENT") or "unknown"
         final_summary = {
             "week": WEEK,
             "release": RELEASE,
+            "dispatch_class": dispatch_class,
+            "github_event_name": github_event,
+            "counts_as_unattended_recovery": dispatch_class == "UNATTENDED_SCHEDULE",
             "total_days": TOTAL_DAYS,
             "protocol_change_note": PROTOCOL["protocol_change_note"],
             "pair_design": "OPERATIONAL_PAIR_NOT_ISOLATED_BASELINE",

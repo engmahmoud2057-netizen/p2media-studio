@@ -444,6 +444,73 @@ def _issues(runs, scores, adaptations):
     return sorted(issues)
 
 
+def _format_procedural_skill(row: dict[str, Any]) -> tuple[str, bool]:
+    """Serialize employee-authored procedural skill content rather than bare title alone."""
+    def _parse_list(raw_val: Any) -> list[str]:
+        if isinstance(raw_val, list):
+            return [str(x).strip() for x in raw_val if str(x).strip()]
+        if isinstance(raw_val, str) and raw_val.strip():
+            try:
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed if str(x).strip()]
+            except Exception:
+                return [raw_val.strip()]
+        return []
+    title = str(row.get("title_ar") or "").strip()
+    procedure = _parse_list(row.get("successful_outcomes_json"))
+    conditions = _parse_list(row.get("applicable_conditions_json"))
+    limitations = _parse_list(row.get("known_limitations_json"))
+    parts = [f"العنوان: {title}"] if title else []
+    if procedure:
+        parts.append("الإجراء التطبيقي: " + " | ".join(procedure))
+    if conditions:
+        parts.append("شروط التطبيق: " + " | ".join(conditions))
+    if limitations:
+        parts.append("الحدود المعروفة: " + " | ".join(limitations))
+    return "\n".join(parts), bool(procedure)
+
+
+def _load_baseline_reusable_tools(tool_store: Path) -> list[dict[str, Any]]:
+    """Reload pre-existing Arena persistent tools equally across all matched arms."""
+    listed = _api("arena_list_persistent_tools", {})
+    reloaded = []
+    if not listed.get("ok") or not isinstance(listed.get("tools"), list):
+        return reloaded
+    for t in listed["tools"]:
+        if t.get("tool_kind") == "declarative_validator" and isinstance(t.get("spec"), dict):
+            checked = tool_exec.validate_employee_validator_spec(t["spec"])
+            if not checked.get("ok") or checked.get("sha256") != t.get("sha256"):
+                continue
+            digest = checked["sha256"]
+            path = tool_store / "persistent_tools" / (digest + ".json")
+            expected = {**checked["spec"], "sha256": digest}
+            if not path.is_file() or path.read_bytes() != json.dumps(expected, ensure_ascii=False, indent=2).encode():
+                tool_exec.persist_employee_validator_tool(t["spec"], tool_store)
+            reloaded.append({
+                "tool_kind": t["tool_kind"],
+                "tool_name": t["tool_name"],
+                "purpose_ar": t.get("purpose_ar") or "",
+                "sha256": digest,
+            })
+        elif t.get("tool_kind") == "experimental_wasm" and isinstance(t.get("wat"), str):
+            wat_sha = hashlib.sha256(t["wat"].encode("utf-8")).hexdigest()
+            if wat_sha != t.get("sha256"):
+                continue
+            wdir = tool_store / "experimental_wasm"
+            wdir.mkdir(parents=True, exist_ok=True)
+            path = wdir / f"{wat_sha}.wat"
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != wat_sha:
+                path.write_text(t["wat"], encoding="utf-8")
+            reloaded.append({
+                "tool_kind": t["tool_kind"],
+                "tool_name": t["tool_name"],
+                "purpose_ar": t.get("purpose_ar") or "",
+                "sha256": wat_sha,
+            })
+    return reloaded
+
+
 def restore_trials(saved, protocol, resume_id):
     registration, report = saved["registration"], saved["report"]
     old = registration["protocol"]
@@ -509,7 +576,12 @@ def main() -> int:
     if not state.get("ok") or len(state.get("skills", [])) != 2:
         raise RuntimeError("Unambiguous evidence-linked atomic skill pair required")
     pair = state["skills"]
-    skills = [row["title_ar"] for row in pair]
+    formatted_skills = [_format_procedural_skill(row) for row in pair]
+    skills = [txt for txt, _ in formatted_skills]
+    skills_have_procedural_body = all(has_proc for _, has_proc in formatted_skills)
+    tool_store = ARTIFACT_DIR / "reloaded_tools" / batch_id
+    tool_store.mkdir(parents=True, exist_ok=True)
+    baseline_reusable_tools = _load_baseline_reusable_tools(tool_store)
     # Never put lookup answers, signatures or earlier benchmark output in B.
     raw = [row for row in state["evidence"] if row["source_type"] == "arena_real_artifact_ab_experiment"]
     if not raw or len(json.dumps(raw[0], ensure_ascii=False)) > 2200:
@@ -520,9 +592,12 @@ def main() -> int:
         "batch_id": batch_id, "release": os.getenv("GITHUB_SHA"),
         "cohort_model": pinned_model or "sandbase_deepseek_free",
         "preregistered_at": os.getenv("ARENA_REGISTERED_AT") or datetime.now(timezone.utc).isoformat(),
-        "rubric": PREREGISTERED_RUBRIC, "skills": pair, "skill_sources": skill_sources, "direct_hash": _sha256(raw[0]),
+        "rubric": PREREGISTERED_RUBRIC, "skills": pair, "skill_sources": skill_sources,
+        "skills_have_procedural_body": skills_have_procedural_body,
+        "direct_hash": _sha256(raw[0]),
         "conditions": list(SYN + FRA), "calls_per_case_max": 3, "tokens_per_call_max": 2048,
         "matched_tool_access_across_all_conditions": True,
+        "matched_baseline_reusable_tools": [t["sha256"] for t in baseline_reusable_tools],
         "cases": {c["id"]: _sha256(c["prompt_ar"]) for c in CALIBRATION + PHASE2_UNSEEN_CASES + PHASE4_FRACTAL_UNSEEN_CASES},
         "endpoint": "paired all-gates pass rates (tools-only vs tools+SYNAPSE vs tools+adapt & FRACTAL vs strongest single skill), descriptive only",
     }
@@ -574,25 +649,26 @@ def main() -> int:
     same_pair = resume_id and state["resume"]["registration"]["protocol"]["skills"] == pair
     adapt_p4 = (previous.get("phase4_autonomous_adaptation") if same_pair else None) or adapt(1, FRA[3], "fractal_composition_adaptation", skills)
 
-    tool_store = ARTIFACT_DIR / "reloaded_tools" / batch_id
-    tool_store.mkdir(parents=True, exist_ok=True)
     tool_reg_p3 = adapt_p3.get("persistent_tool_registration") or _register_and_reload_persistent_tool(adapt_p3, batch_id=f"{batch_id}-P3", employee_id="AGT-11", tool_store=tool_store)
     tool_reg_p4 = adapt_p4.get("persistent_tool_registration") or _register_and_reload_persistent_tool(adapt_p4, batch_id=f"{batch_id}-P4", employee_id="AGT-11", tool_store=tool_store)
 
     def adapted(result, tool_reg):
         if not result.get("ok"):
-            return {}
+            return {"reusable_tools": baseline_reusable_tools}
         return {
             "adapted_strategy_ar": result["adapted_strategy_ar"],
-            "reusable_tools": tool_reg.get("reloaded_tools") or [],
+            "reusable_tools": tool_reg.get("reloaded_tools") or baseline_reusable_tools,
         }
 
     treatments = {
-        SYN[1]: {"raw_original_experience": raw[0]},
+        SYN[0]: {"reusable_tools": baseline_reusable_tools},
+        SYN[1]: {"raw_original_experience": raw[0], "reusable_tools": baseline_reusable_tools},
+        SYN[2]: {"reusable_tools": baseline_reusable_tools},
         SYN[3]: adapted(adapt_p3, tool_reg_p3),
-        FRA[1]: {"skill_texts": skills[:1]},
-        FRA[2]: {"skill_texts": skills[1:]},
-        FRA[3]: {"skill_texts": skills},
+        FRA[0]: {"reusable_tools": baseline_reusable_tools},
+        FRA[1]: {"skill_texts": skills[:1], "reusable_tools": baseline_reusable_tools},
+        FRA[2]: {"skill_texts": skills[1:], "reusable_tools": baseline_reusable_tools},
+        FRA[3]: {"skill_texts": skills, "reusable_tools": baseline_reusable_tools},
         FRA[4]: {"skill_texts": skills, **adapted(adapt_p4, tool_reg_p4)},
     }
 
@@ -619,6 +695,8 @@ def main() -> int:
     issues = _issues(runs_p2 + runs_p4, {**scores_p2, **scores_p4}, [adapt_p3, adapt_p4])
     if not any(raw[0]["source_type"] in kinds for kinds in skill_sources.values()):
         issues.append("NO_ARTIFACT_EVIDENCE_FOR_SKILL_PAIR")
+    if not skills_have_procedural_body:
+        issues.append("FRACTAL_SKILLS_LACK_PROCEDURAL_BODY")
 
     a_rate = p2_summary[SYN[0]]["pass_rate_pct"]
     b_rate = p2_summary[SYN[1]]["pass_rate_pct"]

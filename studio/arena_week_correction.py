@@ -83,7 +83,13 @@ def main():
             score = blind_score(row.pop("output_text"),diag.PREREGISTERED_RUBRIC)
             rows.append(dict(row, score=score, arm=arm))
             week.audit(6,"CORRECTION_OBS_"+str(i)+"_"+str(pos), rows[-1])
-    week.audit(6, "CORRECTION_REPORT", dict(prereg=prereg, rows=rows, status="EXPLORATORY"))
+    week.audit(6, "CORRECTION_REPORT", dict(
+        prereg=prereg,
+        rows=rows,
+        status="EXPLORATORY",
+        confirmatory_eligible=False,
+        min_confirmatory_discordant_pairs=8,
+    ))
 
 
 if __name__ == "__main__":

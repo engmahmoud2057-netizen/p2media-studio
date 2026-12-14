@@ -1287,7 +1287,8 @@ export async function diagnosticInputs(env, resumeId = null) {
   if (!opened.ok) return opened;
   const { db } = opened;
   const channel = 'tamanina_space';
-  const skills = (await db.prepare(`SELECT id, version, title_ar, owner_agent_id, supporting_evidence_ids_json
+  const skills = (await db.prepare(`SELECT id, version, title_ar, owner_agent_id, supporting_evidence_ids_json,
+    applicable_conditions_json, known_limitations_json, successful_outcomes_json
     FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'
     AND node_kind = 'ATOMIC_SKILL' AND id NOT GLOB 'FRC-HIST-*' ORDER BY id`).bind(channel).all()).results;
   const evidence = (await db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size,
@@ -1491,7 +1492,7 @@ export async function runArenaAutonomousAdaptation(env, {
     'Independently inspect the observed failures and metrics above.',
     'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Authoring a reusable tool is optional and never counts as executed until verified, persisted, and invoked on a later task.',
     'If you choose to author a reusable tool, set reusable_tool to EITHER: (1) {"tool_kind":"declarative_validator","tool_name":"snake_case","purpose_ar":"...","checks":[{"rule":"non_empty|min_length|int_range|hex_color|no_regex|allowed_values|wcag_contrast_min|required_fields",...}]} OR (2) {"tool_kind":"experimental_wasm","tool_name":"snake_case","purpose_ar":"...","wat":"(module (func (export \\"run\\") ...))","sample_args":[...]}. Otherwise set reusable_tool to null.',
-    measurements.length ? `Your team's measured experiments: ${JSON.stringify(measurements)}. Optionally include skill_candidate:{title_ar,evidence_id,limitations_ar} in your response for an unvalidated skill supported by one of these measurements.` : '',
+    measurements.length ? `Your team's measured experiments: ${JSON.stringify(measurements)}. Optionally include skill_candidate:{title_ar,procedure_ar,applicable_conditions,evidence_id,limitations_ar} in your response for an unvalidated procedural skill supported by one of these measurements.` : '',
     'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
@@ -1517,9 +1518,15 @@ export async function runArenaAutonomousAdaptation(env, {
   if (measurements.some(m => m.id === candidate?.evidence_id)
       && typeof candidate.title_ar === 'string' && candidate.title_ar.trim()
       && typeof candidate.limitations_ar === 'string' && candidate.limitations_ar.trim()) {
+    const procText = typeof candidate.procedure_ar === 'string' ? candidate.procedure_ar.trim().slice(0, 600) : '';
+    const condList = Array.isArray(candidate.applicable_conditions)
+      ? candidate.applicable_conditions.map(x => String(x || '').trim().slice(0, 160)).filter(Boolean).slice(0, 5)
+      : (typeof candidate.applicable_conditions === 'string' && candidate.applicable_conditions.trim() ? [candidate.applicable_conditions.trim().slice(0, 200)] : []);
     skill = await registerCompositionalSkillNode(db, sandbox, {
       skillKey: dayId + '-' + employeeId, titleAr: candidate.title_ar.slice(0,300),
       ownerAgentId: employeeId, supportingEvidenceIds: [candidate.evidence_id],
+      applicableConditions: condList,
+      successfulOutcomes: procText ? [procText] : [],
       knownLimitations: [candidate.limitations_ar.slice(0,300)],
       status: 'CANDIDATE', correlationId: corr,
     });

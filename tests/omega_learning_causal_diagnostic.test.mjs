@@ -255,8 +255,9 @@ test('Week reviews read back only earlier free, isolated receipts from the same 
   const db = env.ARENA_DB;
   db.sql.exec(`CREATE TABLE IF NOT EXISTS omega_fractal_skill_nodes (
     id TEXT, version INTEGER, title_ar TEXT, owner_agent_id TEXT, supporting_evidence_ids_json TEXT,
+    applicable_conditions_json TEXT, known_limitations_json TEXT, successful_outcomes_json TEXT,
     channel_scope TEXT, status TEXT, node_kind TEXT);
-    INSERT INTO omega_fractal_skill_nodes VALUES ('S',1,'title','AGT-04','["OMG-EVD-DIAG-1"]','tamanina_space','VALIDATED','ATOMIC_SKILL');`);
+    INSERT INTO omega_fractal_skill_nodes VALUES ('S',1,'title','AGT-04','["OMG-EVD-DIAG-1"]','["shorts"]','["limit"]','["step 1 -> step 2"]','tamanina_space','VALIDATED','ATOMIC_SKILL');`);
   assert.equal((await diagnosticInputs(env)).skills.length,1);
   const logged = await recordArenaAuditBundle(env, {actor:'arena_runner', action:'ARENA_WEEK_REVIEW',
     correlationId:'W11-1-D1', detail:{day:1, employee:'AGT-05', finding:'test', receipt:{response_id:'fixture',cost_usd:0}}});

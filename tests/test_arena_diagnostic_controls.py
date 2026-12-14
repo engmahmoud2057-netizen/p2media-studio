@@ -34,11 +34,21 @@ class Controls(unittest.TestCase):
 
     def test_protocol_is_registered_and_matched(self):
         calls = []
+        spec = {"tool_name": "existing_gate", "checks": [{"rule": "non_empty", "field": "body_ar"}]}
+        valid_spec = executor.validate_employee_validator_spec(spec)
         def api(action, payload):
             calls.append((action, payload))
             if action == "arena_diagnostic_inputs":
                 return {"ok": True, "skills": [{"id": i, "title_ar": str(i), "supporting_evidence_ids_json": '["source"]'} for i in range(2)],
                         "evidence": [{"id":"source","source_type":"arena_real_artifact_ab_experiment"}]}
+            if action == "arena_list_persistent_tools":
+                return {"ok": True, "tools": [{
+                    "tool_kind": "declarative_validator",
+                    "tool_name": "existing_gate",
+                    "purpose_ar": "test",
+                    "sha256": valid_spec["sha256"],
+                    "spec": spec,
+                }]}
             if action == "arena_cycle_record_audit":
                 return {"ok": True, "audit_id": "test"}
             if action == "arena_autonomous_adapt":
@@ -50,10 +60,14 @@ class Controls(unittest.TestCase):
              patch.object(diag, "_tg_notify"), patch.object(diag.artifact_delivery, "write_manifest_and_gallery", return_value={"artifact_count":0}), \
              patch.object(diag.artifact_delivery, "deliver_artifacts_to_founder_telegram", return_value={"sent":0}), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(diag.main(), 0)
-        self.assertEqual(calls[1][1]["audit_action"], "ARENA_CAUSAL_PREREGISTRATION")
+        audit_idx = next(i for i, (a, p) in enumerate(calls) if a == "arena_cycle_record_audit" and p.get("audit_action") == "ARENA_CAUSAL_PREREGISTRATION")
+        first_trial_idx = next(i for i, (a, _) in enumerate(calls) if a == "arena_causal_condition_trial")
+        self.assertLess(audit_idx, first_trial_idx)
         trials = [p for action, p in calls if action == "arena_causal_condition_trial"]
         self.assertEqual(len(trials), 33)
         self.assertTrue(all(p["allow_tool_request"] and p["max_output_tokens"] == 2048 for p in trials))
+        # Pre-existing persisted reusable tools must be equally available across ALL matched arms (A..D, F0..F4).
+        self.assertTrue(all([t["sha256"] for t in (p.get("reusable_tools") or [])] == [valid_spec["sha256"]] for p in trials[2:]))
         self.assertTrue(all(p["query_ar"] == p["prompt_ar"] for p in trials))
         self.assertFalse({p["prompt_ar"] for p in trials[:2]} & {p["prompt_ar"] for p in trials[2:]})
         self.assertEqual({p["condition"] for p in trials[2:]}, set(diag.SYN + diag.FRA))
@@ -187,6 +201,24 @@ class Controls(unittest.TestCase):
         arms[diag.FRA[1]] = dict(case_details=[dict(row, condition=diag.FRA[1])])
         with self.assertRaisesRegex(RuntimeError, "UNVERIFIED"):
             diag.restore_trials(saved, protocol, "audit")
+
+    def test_procedural_skill_formatting_detects_bare_title(self):
+        bare_txt, bare_ok = diag._format_procedural_skill({
+            "title_ar": "عنوان مهارة فقط",
+            "applicable_conditions_json": "[\"shorts\"]",
+            "known_limitations_json": "[\"limit\"]",
+            "successful_outcomes_json": "[]",
+        })
+        self.assertFalse(bare_ok)
+        self.assertIn("عنوان مهارة فقط", bare_txt)
+        proc_txt, proc_ok = diag._format_procedural_skill({
+            "title_ar": "مهارة إجرائية",
+            "applicable_conditions_json": "[\"shorts\"]",
+            "known_limitations_json": "[\"limit\"]",
+            "successful_outcomes_json": "[\"1. تحقق من الآية عبر الأداة ثم 2. قِس التباين\"]",
+        })
+        self.assertTrue(proc_ok)
+        self.assertIn("الإجراء التطبيقي", proc_txt)
 
     def test_failure_before_registration_never_calls_model(self):
         with patch.object(diag, "BRIDGE_KEY", "test"), patch.object(diag, "_api", return_value={"ok":False}) as api:
