@@ -261,3 +261,15 @@ test('both Arena request formats preserve arguments, tool permissions remain per
     assert.equal(normalizeArenaTool(bad,catalog),null);
   assert.equal(normalizeArenaTool({tool_request:'sample'},{}),null);
 });
+
+test('a private holdout set is release bound, single use and atomic',async()=>{
+  const {claimArenaHoldouts}=await import('../functions/_omega-arena-journal.js');
+  const {db,sql}=fixture();
+  sql.exec('CREATE TABLE arena_action_journal(result TEXT)');
+  const claim={release:'rev',manifest_sha256:'a'.repeat(64),hashes:Array.from({length:16},(_,i)=>i.toString(16).repeat(64))};
+  assert.equal((await claimArenaHoldouts(db,'other',claim)).ok,false);
+  assert.equal((await claimArenaHoldouts(db,'rev',claim)).claimed,16);
+  claim.hashes[0]='10'.repeat(32);
+  assert.equal((await claimArenaHoldouts(db,'rev',claim)).ok,false);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM arena_holdout_claims').get().n,16);
+});

@@ -29,6 +29,13 @@ class Controls(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,reason):
                     check(dict(scope, **changes))
 
+    def test_turn_ledger_rejects_replays(self):
+        row = dict(tools_executed=["check","check"],tool_success=[True,False],receipts=["r1","r2","r3"])
+        ledger = diag.evidence_index.tool_ledger([row])
+        self.assertEqual(ledger["tools"]["check"],dict(requested=2,successful=1))
+        with self.assertRaises(ValueError):
+            diag.evidence_index.tool_ledger([row,row])
+
     def test_still_preview_is_not_publishable_video(self):
         with tempfile.TemporaryDirectory() as directory:
             video = Path(directory) / "still.mp4"
@@ -131,6 +138,9 @@ class Controls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(diag, "_api", api):
             store = Path(directory) / "reloaded"
             reg = diag._register_and_reload_persistent_tool(adapt_out, batch_id="B1", employee_id="AGT-11", tool_store=store)
+            with patch.object(diag, "_api", return_value={"ok":True,"audit_id":"local","tools":[]}):
+                unverified = diag._register_and_reload_persistent_tool(adapt_out,batch_id="B2", employee_id="AGT-11",tool_store=store)
+                self.assertFalse(unverified["registered"])
             self.assertTrue(reg["registered"])
             self.assertEqual(len(reg["reloaded_tools"]), 1)
             sha = reg["sha256"]
@@ -233,6 +243,47 @@ class Controls(unittest.TestCase):
         })
         self.assertTrue(proc_ok)
         self.assertIn("الإجراء التطبيقي", proc_txt)
+
+    def test_validator_rejects_vacuous_wcag_and_evaluator_reports_spec_code(self):
+        bad = executor.validate_employee_validator_spec({
+            "tool_name": "broken_contrast",
+            "checks": [{"rule": "wcag_contrast_min", "fg_hex": "", "fg_field": "", "bg_hex": "", "bg_field": "bg_hex", "min_ratio": 7.0}],
+        })
+        self.assertFalse(bad["ok"])
+        with tempfile.TemporaryDirectory() as tmp:
+            sc = diag.evaluator._score_blind_output(
+                output_text=json.dumps({
+                    "headline_ar": "عنوان عربي للاختبار",
+                    "body_ar": "محتوى عربي تجريبي للاختبار",
+                    "citation_ar": "معلومة عامة",
+                    "graphic_style": "nonexistent_style_xyz",
+                }),
+                rubric={"require_headline_ar": True, "require_body_ar": True, "require_citation_ar": True},
+                artifact_dir=Path(tmp),
+                blind_id="a" * 64,
+            )
+            self.assertFalse(sc["passed"])
+            self.assertEqual(sc["reason"], "INVALID_SPEC:INVALID_GRAPHIC_STYLE")
+
+    def test_confirmatory_suite_disjoint_latin_and_mcnemar(self):
+        import arena_confirmatory_suite as conf
+        cases = conf.build_disjoint_cases("T", conf.HOLDOUT_THEMES_16)
+        self.assertEqual(len(cases), 16)
+        conf.verify_disjoint_from_historical(cases)
+        # Balanced 8x4 Latin square: each arm 0..3 appears exactly twice in every column
+        for col in zip(*conf.LATIN_8X4):
+            self.assertEqual(sorted(col), [0, 0, 1, 1, 2, 2, 3, 3])
+        self.assertEqual(conf.exact_mcnemar_two_sided_p(8, 0), 0.007812)
+        self.assertEqual(conf.exact_mcnemar_two_sided_p(6, 0), 0.03125)
+        self.assertEqual(conf.exact_mcnemar_two_sided_p(4, 0), 0.125)
+        rows = [
+            {"case_index": i, "arm": "A", "score": {"passed": False}} for i in range(8)
+        ] + [
+            {"case_index": i, "arm": "B", "score": {"passed": True}} for i in range(8)
+        ]
+        c = conf.paired_contrast(rows, "B", "A")
+        self.assertEqual(c["delta_pp"], 100.0)
+        self.assertTrue(c["statistically_significant_0_05"])
 
     def test_failure_before_registration_never_calls_model(self):
         with patch.object(diag, "BRIDGE_KEY", "test"), patch.object(diag, "_api", return_value={"ok":False}) as api:

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution scope: full (diagnostic + 6 days), diagnostic_only, or week_only'
+        description: 'Execution scope: full (diagnostic + 6 days), diagnostic_only, week_only, or confirmatory'
         required: false
         default: 'full'
         type: choice
@@ -17,6 +17,7 @@ on:
           - full
           - diagnostic_only
           - week_only
+          - confirmatory
 permissions:
   contents: read
   actions: read
@@ -43,7 +44,7 @@ jobs:
           jq -r 'if .completed_days == [1,2,3,4,5,6] and .finalization.DELIVERED.sent == true and .finalization.FINAL_SUMMARY and .finalization.CORRECTION_REPORT then "incomplete=false" else "incomplete=true" end' "$RUNNER_TEMP/state.json" >> "$GITHUB_OUTPUT"
   trial:
     needs: recovery
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week')) }}
+    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -127,7 +128,7 @@ jobs:
           overwrite: true
       - name: Logical day 1 (Preserved complete real video — skip if already completed)
         id: day1
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -148,7 +149,7 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Restore the verified opening video for the comparison gallery only
-        if: success() && github.event.inputs.mode != 'diagnostic_only'
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -159,32 +160,32 @@ jobs:
           mkdir -p week/day-1
           cp "$video" week/day-1/
       - name: Logical day 2 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Final complete real video & Day 1 vs Day 6 comparison)
         id: day6
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -221,13 +222,31 @@ jobs:
           overwrite: true
 
       - name: Separate preregistered strategy withdrawal and portability trials
-        if: success() && github.event.inputs.mode != 'diagnostic_only'
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
           ARENA_PINNED_WORKERS_AI_MODEL: '@cf/openai/gpt-oss-120b'
           ARENA_ARTIFACT_OUT_DIR: arena_artifacts_out
         run: python studio/arena_week_correction.py
+
+      - name: Preregistered confirmatory causal & portability suites (n=8 fresh disjoint holdouts)
+        if: ${{ success() && (github.event.inputs.mode == 'confirmatory' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite')) }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ARENA_CONF_OUT_DIR: confirmatory_out
+          ARENA_CONF_BATCH_ID: CONF-20261214-V1
+          ARENA_CONF_SUITES: 'synapse_causal_n8,portability_meta_n8'
+        run: python studio/arena_confirmatory_suite.py
+
+      - name: Preserve confirmatory suite reports & turn ledgers
+        if: ${{ always() && hashFiles('confirmatory_out/*.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-confirmatory-artifacts
+          path: confirmatory_out
+          retention-days: 30
+          overwrite: true
 
       - name: Preserve resumable state for this run
         if: ${{ always() && (hashFiles('week/**') != '' || hashFiles('arena_artifacts_out/**') != '') }}

@@ -31,3 +31,20 @@ export async function checkpointArena(db, op, payload, run) {
   }
   return response;
 }
+
+// One statement for the entire private set. A collision rejects the whole
+// allocation. No answers, assignments or raw prompts enter this registry.
+export async function claimArenaHoldouts(db, release, {hashes, manifest_sha256, release: requested}) {
+  const valid = h => typeof h === 'string' && /^[a-f0-9]{64}$/.test(h);
+  if (!release || requested !== release || !valid(manifest_sha256) || !Array.isArray(hashes)
+      || hashes.length < 16 || hashes.length > 64 || !hashes.every(valid) || new Set(hashes).size !== hashes.length)
+    return {ok:false,code:'INVALID_HOLDOUT_MANIFEST'};
+  await db.prepare(`CREATE TABLE IF NOT EXISTS arena_holdout_claims
+    (digest TEXT PRIMARY KEY, manifest TEXT NOT NULL, revision TEXT NOT NULL, claimed_at TEXT DEFAULT CURRENT_TIMESTAMP)`).run();
+  const saved = await db.prepare(`INSERT INTO arena_holdout_claims(digest,manifest,revision)
+    SELECT value,?,? FROM json_each(?)
+    WHERE NOT EXISTS (SELECT 1 FROM arena_action_journal
+      WHERE json_extract(result,'$.case_sha256') IN (SELECT value FROM json_each(?)))`)
+    .bind(manifest_sha256,release,JSON.stringify(hashes),JSON.stringify(hashes)).run().catch(()=>null);
+  return saved?.meta?.changes === hashes.length ? {ok:true,claimed:hashes.length} : {ok:false,code:'HOLDOUT_NOT_FRESH_OR_UNAVAILABLE'};
+}

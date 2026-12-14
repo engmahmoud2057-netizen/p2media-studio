@@ -205,6 +205,36 @@ def _run_paired_trials_one_by_one(
     }
 
 
+def load_holdouts(path, digest, release):
+    """Private, evaluator-frozen prompts only. Never accept answer keys as task fields."""
+    raw = Path(path).read_bytes()
+    if not release or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("HOLDOUT_DIGEST_MISMATCH")
+    data = json.loads(raw)
+    if set(data) != {"release","synapse","fractal"} or data["release"] != release:
+        raise ValueError("HOLDOUT_RELEASE_MISMATCH")
+    excluded = UNSEEN_SYNAPSE_CHALLENGES + UNSEEN_FRACTAL_CHALLENGES
+    from arena_causal_diagnostic import CALIBRATION, PHASE2_UNSEEN_CASES, PHASE4_FRACTAL_UNSEEN_CASES
+    seen = {_sha256_str(c["prompt_ar"].strip()) for c in
+            excluded + CALIBRATION + PHASE2_UNSEEN_CASES + PHASE4_FRACTAL_UNSEEN_CASES}
+    ids = set()
+    for label in ("synapse","fractal"):
+        cases = data[label]
+        if not isinstance(cases,list) or not 8 <= len(cases) <= 32:
+            raise ValueError("HOLDOUT_SAMPLE_OUTSIDE_SIGNED_RANGE")
+        for case in cases:
+            if (not isinstance(case,dict) or set(case) != {"id","prompt_ar"}
+                    or not isinstance(case["id"],str) or not case["id"].strip()
+                    or not isinstance(case["prompt_ar"],str) or not case["prompt_ar"].strip()):
+                raise ValueError("INVALID_HOLDOUT_CASE")
+            key = _sha256_str(case["prompt_ar"].strip())
+            if key in seen or case["id"] in ids:
+                raise ValueError("REUSED_HOLDOUT")
+            ids.add(case["id"])
+            seen.add(key)
+    return data["synapse"], data["fractal"]
+
+
 def main() -> int:
     base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").strip()
     bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
@@ -214,6 +244,18 @@ def main() -> int:
     if not bridge:
         print("[ARENA] Missing STUDIO_BRIDGE_KEY.", file=sys.stderr)
         return 1
+
+    path = os.getenv("ARENA_HOLDOUT_MANIFEST")
+    if priv_jwk and not path:
+        raise RuntimeError("PRIVATE_HOLDOUT_REQUIRED_FOR_SIGNED_RUN")
+    syn_cases,frc_cases = (load_holdouts(path, os.getenv("ARENA_HOLDOUT_SHA256"), deploy_sha)
+                           if path else (UNSEEN_SYNAPSE_CHALLENGES,UNSEEN_FRACTAL_CHALLENGES))
+    if path:
+        digests = [_sha256_str(c["prompt_ar"].strip()) for c in syn_cases+frc_cases]
+        status, claim = _post_control(base, bridge, {"action":"arena_claim_holdouts",
+            "release":deploy_sha, "hashes":digests, "manifest_sha256":os.environ["ARENA_HOLDOUT_SHA256"]})
+        if status != 200 or not claim.get("ok"):
+            raise RuntimeError("HOLDOUT_CLAIM_DENIED")
 
     out_dir = Path(os.environ.get("ARENA_ARTIFACT_OUT_DIR") or "/tmp/p2media_arena_artifacts") / f"day_{logical_day}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -377,12 +419,12 @@ def main() -> int:
                     "min_wcag_contrast": 4.5,
                     "min_accent_wcag_contrast": 4.5,
                 },
-                "cases": UNSEEN_SYNAPSE_CHALLENGES,
+                "cases": syn_cases,
             }
             trial_bundle = _run_paired_trials_one_by_one(
                 base, bridge,
                 subject_agent_id=target_emp,
-                cases=UNSEEN_SYNAPSE_CHALLENGES,
+                cases=syn_cases,
                 intervention_ar=principle_ar,
                 batch_id=f"SYN-D{logical_day}-{transfer_id[-6:]}",
             )
@@ -432,12 +474,12 @@ def main() -> int:
                                     "min_wcag_contrast": 4.5,
                                     "min_accent_wcag_contrast": 4.5,
                                 },
-                                "cases": UNSEEN_FRACTAL_CHALLENGES,
+                                "cases": frc_cases,
                             }
                             frc_bundle = _run_paired_trials_one_by_one(
                                 base, bridge,
                                 subject_agent_id=target_emp,
-                                cases=UNSEEN_FRACTAL_CHALLENGES,
+                                cases=frc_cases,
                                 intervention_ar=fprop["capability_summary_ar"],
                                 batch_id=f"FRC-D{logical_day}-{cycle_id[-6:]}",
                             )
@@ -510,12 +552,12 @@ def main() -> int:
                                 "min_wcag_contrast": 4.5,
                                 "min_accent_wcag_contrast": 4.5,
                             },
-                            "cases": UNSEEN_FRACTAL_CHALLENGES,
+                            "cases": frc_cases,
                         }
                         frc_bundle = _run_paired_trials_one_by_one(
                             base, bridge,
                             subject_agent_id=target_emp,
-                            cases=UNSEEN_FRACTAL_CHALLENGES,
+                            cases=frc_cases,
                             intervention_ar=fprop["capability_summary_ar"],
                             batch_id=f"FRC-D{logical_day}-{cycle_id[-6:]}",
                         )

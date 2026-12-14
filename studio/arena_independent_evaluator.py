@@ -144,6 +144,11 @@ def _score_blind_output(
     }
     try:
         rendered = arena_tool_executor.tool_render_short_visual_artifact(render_params, artifact_dir)
+    except ValueError as exc:
+        code = str(exc).strip()
+        if code in {"INVALID_HEADLINE_AR", "INVALID_ACCENT_HEX", "INVALID_GLOW_ALPHA_HEX", "INVALID_GRAPHIC_STYLE", "INVALID_HIGHLIGHT_MODE"}:
+            return {"passed": False, "reason": f"INVALID_SPEC:{code}", "artifact_sha256": None, "metrics": None}
+        return {"passed": False, "reason": f"RENDER_ERROR:{type(exc).__name__}", "artifact_sha256": None, "metrics": None}
     except Exception as exc:
         return {"passed": False, "reason": f"RENDER_ERROR:{type(exc).__name__}", "artifact_sha256": None, "metrics": None}
     if not rendered.get("ok"):

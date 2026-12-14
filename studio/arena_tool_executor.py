@@ -629,10 +629,20 @@ def validate_employee_validator_spec(tool_spec: dict[str, Any]) -> dict[str, Any
                 continue
             item["values"] = vals
         elif rule == "wcag_contrast_min":
-            item["fg_hex"] = str(chk.get("fg_hex") or "").strip()
-            item["fg_field"] = str(chk.get("fg_field") or "").strip()[:48]
-            item["bg_hex"] = str(chk.get("bg_hex") or "").strip()
-            item["bg_field"] = str(chk.get("bg_field") or "bg_hex").strip()[:48]
+            fg_hex = str(chk.get("fg_hex") or "").strip()
+            fg_field = str(chk.get("fg_field") or "").strip()[:48]
+            bg_hex = str(chk.get("bg_hex") or "").strip()
+            bg_field = str(chk.get("bg_field") or "bg_hex").strip()[:48]
+            if not (fg_hex or fg_field) or not (bg_hex or bg_field):
+                continue
+            if fg_hex and not HEX_COLOR_RE.match(fg_hex):
+                continue
+            if bg_hex and not HEX_COLOR_RE.match(bg_hex):
+                continue
+            item["fg_hex"] = fg_hex
+            item["fg_field"] = fg_field
+            item["bg_hex"] = bg_hex
+            item["bg_field"] = bg_field
             item["min_ratio"] = round(max(1.0, min(21.0, float(chk.get("min_ratio", 4.5)))), 2)
         elif rule == "required_fields":
             fields = [str(f).strip()[:48] for f in (chk.get("fields") or []) if str(f).strip()][:24]

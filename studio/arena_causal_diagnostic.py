@@ -214,14 +214,21 @@ def _register_and_reload_persistent_tool(
     # Reload strictly from Arena D1 to prove cross-turn persistence (not in-memory carryover)
     listed = _api("arena_list_persistent_tools", {"batch_id": batch_id})
     reloaded = listed.get("tools") if listed.get("ok") and isinstance(listed.get("tools"), list) else []
-    # Hydrate reloaded specs/wat into a fresh tool_store for deterministic execution
-    for t in reloaded:
-        if t.get("tool_kind") == "declarative_validator" and isinstance(t.get("spec"), dict):
-            tool_exec.persist_employee_validator_tool(t["spec"], tool_store)
-        elif t.get("tool_kind") == "experimental_wasm" and isinstance(t.get("wat"), str):
-            wasm_dir = tool_store / "experimental_wasm"
-            wasm_dir.mkdir(parents=True, exist_ok=True)
-            (wasm_dir / f"{t['sha256']}.wat").write_text(t["wat"], encoding="utf-8")
+    # Local validation is not proof of remote registration.
+    reloaded = [t for t in reloaded if isinstance(t,dict)
+                and all(t.get(k) == record_detail[k] for k in ("sha256","author_agent_id","tool_name","tool_kind"))
+                and t.get("batch_id") == batch_id]
+    key = "wat" if record_detail["tool_kind"] == "experimental_wasm" else "spec"
+    if len(reloaded) != 1 or reloaded[0].get(key) != record_detail[key]:
+        return {"registered":False, "reason":"REMOTE_TOOL_READBACK_MISMATCH",
+                "audit_id":saved["audit_id"], "reloaded_tools":[]}
+    if key == "wat":
+        if hashlib.sha256(reloaded[0][key].encode()).hexdigest() != record_detail["sha256"]:
+            return {"registered":False, "reason":"WASM_DIGEST_MISMATCH", "reloaded_tools":[]}
+    else:
+        checked = tool_exec.validate_employee_validator_spec(reloaded[0][key])
+        if not checked.get("ok") or checked.get("sha256") != record_detail["sha256"]:
+            return {"registered":False, "reason":"SPEC_DIGEST_MISMATCH", "reloaded_tools":[]}
 
     return {
         "registered": True,
@@ -329,8 +336,9 @@ def _run_condition_on_cases(
                 req_args = res["tool_request"].get("args") if isinstance(res["tool_request"].get("args"), dict) else {}
                 req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").lower()
                 req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").lower()
-                if obs.get("ok") and req_tool in ("run_employee_validator_tool", "experimental_wasm"):
-                    if (req_sha and req_sha in persisted_shas) or (req_name and req_name in persisted_names):
+                if (obs.get("ok") and not obs.get("cache_hit") and "wat" not in req_args
+                        and req_tool in ("run_employee_validator_tool", "experimental_wasm")):
+                    if req_sha in persisted_shas and obs.get("sha256") == req_sha:
                         persistent_reused.append(req_sha or req_name)
                 tool_obs.append({"request": res["tool_request"], "observation": obs})
                 continue

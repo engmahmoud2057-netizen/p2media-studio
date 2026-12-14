@@ -472,9 +472,9 @@ export async function runArenaSpecialistStep(env, {
     skill_ids:executableSkills(verifiedFractal).map(s=>s.id), strategy_audit_id:strategy?.audit_id || null,
     prompt_sha256:await hashEvidenceText(prompt)};
   if (delivered.length || delivery.skill_ids.length || strategy) {
-    await db.prepare(`UPDATE omega_execution_traces SET retrieved_knowledge_ids_json = ?, final_decision_json = ?
+    await db.prepare(`UPDATE omega_execution_traces SET retrieved_knowledge_ids_json = ?, applied_skill_ids_json = ?, final_decision_json = ?
       WHERE execution_id = ? AND channel_id = ? AND employee_id=?`)
-      .bind(JSON.stringify(delivered), JSON.stringify({task_id:taskId, employee_id:employeeId, context_delivery:delivery}),
+      .bind(JSON.stringify(delivered), JSON.stringify(delivery.skill_ids), JSON.stringify({task_id:taskId, employee_id:employeeId, context_delivery:delivery}),
         call.receipt.trace_id, channel, employeeId).run();
   }
 
@@ -1396,7 +1396,7 @@ export async function runArenaCausalConditionTrial(env, {
   const caseSha = await hashEvidenceText(cleanPrompt);
 
   let retrievedExperiences = [];
-  if (['C_SYNAPSE_RETRIEVAL', 'D_SYNAPSE_TOOLS_ADAPT'].includes(cleanCond)) {
+  if (['C_SYNAPSE_RETRIEVAL', 'D_SYNAPSE_TOOLS_ADAPT'].includes(cleanCond) || cleanCond.startsWith('C_SYNAPSE')) {
     retrievedExperiences = await retrieveRelevantSynapseExperiences(db, {
       channelId: channel,
       queryAr: String(queryAr || cleanPrompt),
@@ -1408,7 +1408,7 @@ export async function runArenaCausalConditionTrial(env, {
   const sections = [
     `You are ${subjectAgentId} (${CANONICAL_AGENT_BY_ID[subjectAgentId].role_en}) operating in isolated P2Media OMEGA Arena.`,
   ];
-  if (cleanCond === 'B_DIRECT_EXPERIENCE' && rawOriginalExperience) {
+  if ((cleanCond === 'B_DIRECT_EXPERIENCE' || cleanCond.startsWith('B_DIRECT')) && rawOriginalExperience) {
     sections.push(`Direct raw original experience record (un-distilled):\n${JSON.stringify(rawOriginalExperience)}`);
   }
   if (retrievedExperiences.length > 0) {
@@ -1471,6 +1471,17 @@ export async function runArenaCausalConditionTrial(env, {
     endpointsFixture,
   });
   if (!call.ok) return { ok: false, code: 'ARENA_CAUSAL_TRIAL_FAILED', condition: cleanCond, detail: call.status };
+
+  const trialRetrievedIds = retrievedExperiences.map((e) => e.id);
+  const trialSkillTags = Array.isArray(skillTexts) && skillTexts.length > 0
+    ? await Promise.all(skillTexts.map((s) => hashEvidenceText(String(s)).then((h) => `skill:${h.slice(0, 12)}`)))
+    : [];
+  if (trialRetrievedIds.length > 0 || trialSkillTags.length > 0 || adaptedStrategyAr) {
+    await db.prepare(`UPDATE omega_execution_traces SET retrieved_knowledge_ids_json = ?, applied_skill_ids_json = ?
+      WHERE execution_id = ? AND channel_id = ? AND employee_id = ?`)
+      .bind(JSON.stringify(trialRetrievedIds), JSON.stringify(trialSkillTags), call.receipt.trace_id, channel, subjectAgentId)
+      .run().catch(() => {});
+  }
 
   const parsed = extractJsonSafe(call.text);
   const toolReq = normalizeArenaTool(parsed, trialTools);

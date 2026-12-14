@@ -86,6 +86,7 @@ def main():
     week.audit(6, "CORRECTION_REPORT", dict(
         prereg=prereg,
         rows=rows,
+        turn_ledger=diag.evidence_index.tool_ledger(rows),
         status="EXPLORATORY",
         confirmatory_eligible=False,
         min_confirmatory_discordant_pairs=8,

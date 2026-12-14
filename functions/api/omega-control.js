@@ -1,4 +1,4 @@
-import { checkpointArena } from '../_omega-arena-journal.js';
+import { checkpointArena, claimArenaHoldouts } from '../_omega-arena-journal.js';
 import { auditWorkersAiModels } from '../_omega-workers-ai.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 /**
@@ -622,6 +622,13 @@ export async function onRequest({ request, env: rawEnv }) {
     });
   }
 
+  if (action === 'arena_claim_holdouts') {
+    if (!env.ARENA_DB || env.ARENA_DB === env.DB ||
+        (await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first())?.purpose !== 'p2media-public-arena')
+      return jsonResponse(409,{ok:false,code:'ARENA_ISOLATION_UNVERIFIED'});
+    const result = await claimArenaHoldouts(env.ARENA_DB,env.CF_PAGES_COMMIT_SHA,body);
+    return jsonResponse(result.ok ? 200 : 409,result);
+  }
   if (body.checkpoint_id && action.startsWith('arena_')) {
     if (!/^[a-f0-9]{64}$/.test(body.checkpoint_id) || !env.ARENA_DB || env.ARENA_DB === env.DB ||
         (await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first())?.purpose !== 'p2media-public-arena') {
