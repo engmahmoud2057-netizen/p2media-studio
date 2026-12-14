@@ -26,7 +26,7 @@ on:
       suites:
         description: 'Comma-separated confirmatory suites (used when mode=confirmatory)'
         required: false
-        default: 'synapse_causal_n16,portability_meta_n16'
+        default: 'synapse_causal_n16,fractal_procedural_n16'
         type: string
       pinned_model:
         description: 'Optional Workers AI pinned model override for confirmatory suites'
@@ -251,10 +251,11 @@ jobs:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_CONF_OUT_DIR: confirmatory_out
           ARENA_CONF_BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261214-V2' }}
-          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'synapse_causal_n16,portability_meta_n16' }}
+          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'synapse_causal_n16,fractal_procedural_n16' }}
           ARENA_SYNAPSE_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           ARENA_PORTABILITY_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           ARENA_FRACTAL_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
+          # launch_trigger: CONF-20261214-V2 post-repair (verified engineering c23c1e7495ea4273ab8f202b48dcf58877d4d2bc, CI 49333905115)
         run: python studio/arena_confirmatory_suite.py
 
       - name: Preserve confirmatory suite reports & turn ledgers
