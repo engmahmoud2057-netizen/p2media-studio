@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "studio"))
@@ -137,10 +138,19 @@ class TestOfflineE2ERehearsalAndFaultInjection(unittest.TestCase):
                 )
                 self.assertTrue(g_mot["passed"], f"{mode} motion failed: {g_mot}")
                 self.assertTrue(g_tech["passed"], f"{mode} tech failed: {g_tech}")
-                # A-08: Default production gate (require_audio=True) MUST fail closed on silent MP4!
-                _, g_tech_strict = quality_gates.evaluate_technical_and_motion_gates(mp4, expected_vertical=True)
-                self.assertFalse(g_tech_strict["passed"])
-                self.assertTrue(any("Missing audio stream" in h or "FFPROBE" in h for h in g_tech_strict["hard_failures"]), g_tech_strict)
+                # A-08: Default production gate (require_audio=True) MUST fail closed on video-only MP4 AND on ffprobe unavailability!
+                with mock.patch.object(quality_gates, "_ffprobe_json", return_value={"streams": [{"codec_type": "video"}], "format": {"duration": "3.0"}}):
+                    _, g_tech_no_audio = quality_gates.evaluate_technical_and_motion_gates(
+                        mp4, expected_vertical=True, expected_fps=24.0, min_duration_sec=2.5, require_audio=True
+                    )
+                    self.assertFalse(g_tech_no_audio["passed"])
+                    self.assertIn("Missing audio stream in final MP4", g_tech_no_audio["hard_failures"])
+                with mock.patch.object(quality_gates, "_ffprobe_json", return_value={}):
+                    _, g_tech_no_probe = quality_gates.evaluate_technical_and_motion_gates(
+                        mp4, expected_vertical=True, expected_fps=24.0, min_duration_sec=2.5, require_audio=True
+                    )
+                    self.assertFalse(g_tech_no_probe["passed"])
+                    self.assertTrue(any("FFPROBE" in h for h in g_tech_no_probe["hard_failures"]), g_tech_no_probe)
 
             # A-03: split_cinematic dark scrim MUST NOT mask bg_hex="#FFFFFF", accent_hex="#D4AF37" as PASS!
             rendered_bad = tool_exec.tool_render_short_visual_artifact({
