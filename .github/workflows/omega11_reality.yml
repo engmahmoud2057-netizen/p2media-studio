@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths: ['.github/workflows/omega11_reality.yml']
   schedule:
-    - cron: '37 0 * * *'
+    - cron: '37 0 * * *' # off-peak post-00:00 UTC quota-reset recovery slot
     - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
