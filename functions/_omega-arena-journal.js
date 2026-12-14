@@ -19,8 +19,12 @@ export async function checkpointArena(db, op, payload, run) {
     const saved = await db.prepare('UPDATE arena_action_journal SET result=? WHERE op=? AND digest=?')
       .bind(text,op,digest).run();
     if (saved.meta?.changes !== 1) throw new Error('ARENA_CHECKPOINT_NOT_SAVED');
-  } else if (result.detail === 'ARENA_RESERVED_FOR_PRODUCTION') {
-    await db.prepare('DELETE FROM arena_action_journal WHERE op=? AND digest=? AND result IS NULL').bind(op,digest).run();
+  } else {
+    const detail = String(result.detail || result.code || '').toUpperCase();
+    const uncertain = !detail || /UNCERTAIN|UNVERIFIED|TIMEOUT|524|PENDING/.test(detail);
+    if (result.detail === 'ARENA_RESERVED_FOR_PRODUCTION' || (!uncertain && result.ok === false)) {
+      await db.prepare('DELETE FROM arena_action_journal WHERE op=? AND digest=? AND result IS NULL').bind(op,digest).run();
+    }
   }
   return response;
 }

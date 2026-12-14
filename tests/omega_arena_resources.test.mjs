@@ -74,6 +74,11 @@ test('524 replay reuses receipt, rejects input drift and fences uncertain outcom
   await assert.rejects(checkpointArena(db,'lost',1,async()=>{throw Error('timeout')}));
   assert.equal((await checkpointArena(db,'lost',1,run)).status,503);
   assert.equal(calls,1);
+  // Definite non-uncertain failure releases claim, while uncertain outcomes stay fenced at 503.
+  assert.equal((await checkpointArena(db,'transient',1,async()=>Response.json({ok:false,code:'ARENA_SPECIALIST_UNVERIFIED',detail:'DUAL_PROVIDERS_UNAVAILABLE'},{status:409}))).status,409);
+  assert.equal((await (await checkpointArena(db,'transient',1,run)).json()).n,2);
+  assert.equal((await checkpointArena(db,'uncertain',1,async()=>Response.json({ok:false,code:'ARENA_SPECIALIST_UNVERIFIED',detail:'ARENA_OUTCOME_UNVERIFIED'},{status:409}))).status,409);
+  assert.equal((await checkpointArena(db,'uncertain',1,run)).status,503);
 });
 
 test('paid IDs, unknown prices and mixed pricing never reach inference',async()=>{
