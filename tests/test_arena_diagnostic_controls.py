@@ -267,8 +267,8 @@ class Controls(unittest.TestCase):
 
     def test_confirmatory_suite_disjoint_latin_and_mcnemar(self):
         import arena_confirmatory_suite as conf
-        cases = conf.build_disjoint_cases("T", conf.HOLDOUT_THEMES_16)
-        self.assertEqual(len(cases), 16)
+        cases = conf.build_disjoint_cases("T", conf.HOLDOUT_THEMES_32)
+        self.assertEqual(len(cases), 32)
         conf.verify_disjoint_from_historical(cases)
         # Balanced 8x4 Latin square: each arm 0..3 appears exactly twice in every column
         for col in zip(*conf.LATIN_8X4):
@@ -284,6 +284,25 @@ class Controls(unittest.TestCase):
         c = conf.paired_contrast(rows, "B", "A")
         self.assertEqual(c["delta_pp"], 100.0)
         self.assertTrue(c["statistically_significant_0_05"])
+        self.assertTrue(conf.is_quota_pause_error("ARENA_RESERVED_FOR_PRODUCTION"))
+        self.assertFalse(conf.is_quota_pause_error("CONF_ROUTE_DRIFT"))
+
+    def test_persistent_root_executes_hydrated_tool_from_custom_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "custom_tool_store"
+            saved = executor.persist_employee_validator_tool({
+                "tool_name": "headline_non_empty_gate",
+                "purpose_ar": "تحقق من عدم فراغ العنوان",
+                "checks": [{"rule": "non_empty", "field": "headline_ar"}],
+            }, store)
+            self.assertTrue(saved["ok"])
+            obs = diag._execute_local_arena_tool(
+                {"tool": "run_employee_validator_tool", "args": {"sha256": saved["sha256"], "candidate_spec": {"headline_ar": "عنوان"}}},
+                Path(tmp) / "other_work_dir",
+                persistent_root=store,
+            )
+            self.assertTrue(obs["ok"])
+            self.assertEqual(obs["sha256"], saved["sha256"])
 
     def test_failure_before_registration_never_calls_model(self):
         with patch.object(diag, "BRIDGE_KEY", "test"), patch.object(diag, "_api", return_value={"ok":False}) as api:

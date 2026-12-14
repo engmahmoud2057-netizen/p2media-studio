@@ -10,7 +10,7 @@ function fixture() {
   sql.exec("CREATE TABLE creator_channels(id,auto_pilot_enabled); INSERT INTO creator_channels VALUES('tamanina_space',1); CREATE TABLE omega_control_state(id,kill_switch_active,omega_enabled); INSERT INTO omega_control_state VALUES('global',0,1)");
   const db = {prepare(query){
     const stmt=sql.prepare(query);
-    const bind=(...args)=>({first:async()=>stmt.get(...args),run:async()=>({meta:stmt.run(...args)})});
+    const bind=(...args)=>({first:async()=>stmt.get(...args),all:async()=>({results:stmt.all(...args)}),run:async()=>({meta:stmt.run(...args)})});
     return {...bind(),bind};
   }};
   const capability='arena_specialist_execution';
@@ -272,4 +272,26 @@ test('a private holdout set is release bound, single use and atomic',async()=>{
   claim.hashes[0]='10'.repeat(32);
   assert.equal((await claimArenaHoldouts(db,'rev',claim)).ok,false);
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM arena_holdout_claims').get().n,16);
+});
+
+test('cross-employee SYNAPSE retrieval excludes self-authored experiences when requested',async()=>{
+  const {retrieveRelevantSynapseExperiences}=await import('../functions/_omega-synapse-layer.js');
+  const {buildCharNgramVector}=await import('../functions/_omega-collective-brain.js');
+  const {db,sql}=fixture();
+  sql.exec(`CREATE TABLE omega_synapse_experiences (
+    id TEXT PRIMARY KEY, channel_scope TEXT, source_agent_id TEXT, status TEXT,
+    original_experience_json TEXT, problem_context_ar TEXT, supporting_evidence_ids_json TEXT,
+    successful_solution_ar TEXT, failed_alternatives_json TEXT, generalizable_principles_json TEXT,
+    applicable_conditions_json TEXT, limitations_counterexamples_json TEXT, confidence REAL,
+    uncertainty_ar TEXT, compressed_summary_ar TEXT, vector_json TEXT, expires_at TEXT, created_at TEXT)`);
+  const vec = JSON.stringify(buildCharNgramVector('تصميم شورتس عربي وتباين الألوان وتحقق الآيات'));
+  sql.prepare(`INSERT INTO omega_synapse_experiences VALUES
+    ('EXP-SELF','tamanina_space','AGT-11','CANDIDATE','{}','سياق','[]','حل ذاتي','[]','[]','[]','[]',0.8,'u','s',?,NULL,'2026-12-14T10:00:00Z'),
+    ('EXP-PEER','tamanina_space','AGT-04','CANDIDATE','{}','سياق','[]','حل زميل','[]','[]','[]','[]',0.8,'u','s',?,NULL,'2026-12-14T09:00:00Z')`).run(vec, vec);
+  const cross = await retrieveRelevantSynapseExperiences(db, {
+    channelId: 'tamanina_space', queryAr: 'تصميم شورتس عربي وتباين الألوان وتحقق الآيات',
+    includeCandidates: true, excludeSourceAgentId: 'AGT-11', topK: 2,
+  });
+  assert.deepEqual(cross.map((e) => e.id), ['EXP-PEER']);
+  assert.deepEqual(cross.map((e) => e.source_agent_id), ['AGT-04']);
 });

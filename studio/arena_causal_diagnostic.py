@@ -262,11 +262,14 @@ def _run_condition_on_cases(
     allow_tools: bool = True,
     restored=None,
     index_offset=0,
+    persistent_root: Path | None = None,
+    cross_employee_only: bool = False,
 ) -> list[dict[str, Any]]:
     runs = []
     persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
     persisted_names = {str(t.get("tool_name") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("tool_name")}
-    persistent_root = ARTIFACT_DIR / "reloaded_tools" / batch_id
+    persistent_root = persistent_root or (ARTIFACT_DIR / "reloaded_tools" / batch_id)
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     for idx, c in enumerate(cases, start=index_offset):
         if (condition, idx) in (restored or {}):
             runs.append(restored[condition, idx])
@@ -295,6 +298,7 @@ def _run_condition_on_cases(
                 "adapted_strategy_ar": adapted_strategy_ar,
                 "reusable_tools": reusable_tools or [],
                 "allow_tool_request": can_call_tool,
+                "cross_employee_only": bool(cross_employee_only),
                 "max_output_tokens": 2048,
                 **({"pinned_workers_ai_model": os.environ["ARENA_PINNED_WORKERS_AI_MODEL"]} if os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") else {}),
             })
@@ -362,6 +366,7 @@ def _run_condition_on_cases(
             "llm_calls": total_llm_calls,
             "output_tokens": total_tokens,
             "retrieved_experience_ids": last_res.get("retrieved_experience_ids") or [],
+            "retrieved_experience_authors": last_res.get("retrieved_experience_authors") or [],
             "tools_executed": [o["request"]["tool"] for o in tool_obs],
             "persistent_tools_reused": persistent_reused,
             "error": None if last_res.get("ok") else last_res.get("detail") or last_res.get("code"),

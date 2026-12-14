@@ -1047,10 +1047,12 @@ export async function retrieveRelevantSynapseExperiences(db, {
   channelId,
   queryAr = '',
   includeCandidates = false,
+  excludeSourceAgentId = '',
   topK = 3,
 } = {}) {
   if (!db || !channelId) return [];
   const statuses = includeCandidates ? "('VALIDATED', 'CANDIDATE')" : "('VALIDATED')";
+  const excludeAgent = String(excludeSourceAgentId || '').trim();
   const rows = (await db.prepare(
     `SELECT id, source_agent_id, status, original_experience_json, problem_context_ar,
             supporting_evidence_ids_json, successful_solution_ar, failed_alternatives_json,
@@ -1064,10 +1066,11 @@ export async function retrieveRelevantSynapseExperiences(db, {
        AND (expires_at IS NULL OR expires_at > datetime('now'))
      ORDER BY created_at DESC LIMIT 40`
   ).bind(String(channelId)).all().catch(() => ({ results: [] })))?.results || [];
+  const filteredRows = excludeAgent ? rows.filter((row) => String(row.source_agent_id || '') !== excludeAgent) : rows;
 
   const qVec = buildCharNgramVector(String(queryAr || ''));
   const safeParse = (s, fb) => { try { return JSON.parse(s); } catch { return fb; } };
-  const scored = rows.map((row) => {
+  const scored = filteredRows.map((row) => {
     const rVec = safeParse(row.vector_json, {});
     const similarity = Object.keys(qVec).length > 0 ? cosineVec(qVec, rVec) : 0;
     return {

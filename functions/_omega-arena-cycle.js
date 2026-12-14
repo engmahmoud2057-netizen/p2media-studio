@@ -1377,6 +1377,7 @@ export async function runArenaCausalConditionTrial(env, {
   reusableTools = [],
   allowToolRequest = false,
   includeCandidateExperiences = true,
+  crossEmployeeOnly = false,
   maxOutputTokens = 2048,
   pinnedWorkersAiModel = '',
   fetchImpl,
@@ -1401,6 +1402,7 @@ export async function runArenaCausalConditionTrial(env, {
       channelId: channel,
       queryAr: String(queryAr || cleanPrompt),
       includeCandidates: Boolean(includeCandidateExperiences),
+      excludeSourceAgentId: crossEmployeeOnly ? subjectAgentId : '',
       topK: 2,
     });
   }
@@ -1493,6 +1495,7 @@ export async function runArenaCausalConditionTrial(env, {
     case_index: Number(caseIndex),
     case_sha256: caseSha,
     retrieved_experience_ids: retrievedExperiences.map((e) => e.id),
+    retrieved_experience_authors: retrievedExperiences.map((e) => e.source_agent_id),
     tool_request: toolReq,
     tool_request_status: !allowToolRequest ? 'DISABLED_BY_PROTOCOL' : toolReq ? 'SELECTED' :
       parsed?.tool_request ? 'INVALID_REQUEST' : 'NONE',
@@ -1536,7 +1539,11 @@ export async function runArenaAutonomousAdaptation(env, {
   const measurements = dayId ? (await db.prepare(`SELECT id,metric_name,metric_value,sample_size
     FROM omega_evidence_ledger WHERE channel_id='tamanina_space' AND correlation_id=?
     AND source_type='arena_real_artifact_ab_experiment' AND sample_size>0
-    AND evidence_hash IS NOT NULL ORDER BY id LIMIT 8`).bind(dayId).all()).results : [];
+    AND evidence_hash IS NOT NULL ORDER BY id LIMIT 8`).bind(dayId).all()).results
+    : mode === 'fractal_skill_authoring' ? (await db.prepare(`SELECT id,source_type,metric_name,metric_value,sample_size,substr(provenance_json,1,300) AS provenance_excerpt
+    FROM omega_evidence_ledger WHERE channel_id='tamanina_space'
+    AND source_type IN ('arena_real_artifact_ab_experiment','arena_tool_quran_ayah_lookup')
+    AND sample_size>0 AND evidence_hash IS NOT NULL ORDER BY measured_at DESC, id LIMIT 10`).all()).results : [];
   const prompt = [
     `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in isolated P2Media OMEGA Arena.`,
     `Mode: ${mode}.`,
@@ -1577,7 +1584,7 @@ export async function runArenaAutonomousAdaptation(env, {
       ? candidate.applicable_conditions.map(x => String(x || '').trim()).filter(Boolean)
       : (typeof candidate.applicable_conditions === 'string' && candidate.applicable_conditions.trim() ? [candidate.applicable_conditions.trim()] : []);
     skill = await registerCompositionalSkillNode(db, sandbox, {
-      skillKey: dayId + '-' + employeeId, titleAr: candidate.title_ar,
+      skillKey: (dayId || corr.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)) + '-' + employeeId, titleAr: candidate.title_ar,
       ownerAgentId: employeeId, supportingEvidenceIds: [candidate.evidence_id],
       applicableConditions: condList,
       successfulOutcomes: procText ? [procText] : [],
@@ -1733,4 +1740,35 @@ export async function listArenaPersistentTools(env, { batchId = '' } = {}) {
     });
   }
   return { ok: true, tools };
+}
+
+export async function getArenaConfirmatoryState(env, { batchId = '' } = {}) {
+  const opened = await openVerifiedArenaSandbox(env);
+  if (!opened.ok) return opened;
+  const cleanBatch = String(batchId || '').trim();
+  if (!cleanBatch || cleanBatch.length > 80) return { ok: false, code: 'INVALID_BATCH_ID' };
+  const rows = (await opened.db.prepare(
+    `SELECT id, action, correlation_id, detail_json, created_at FROM omega_audit_log
+     WHERE channel_id = 'tamanina_space' AND actor = 'arena_runner'
+       AND correlation_id = ? AND action LIKE 'ARENA_CONF_%'
+     ORDER BY created_at ASC`
+  ).bind(cleanBatch).all().catch(() => ({ results: [] })))?.results || [];
+  let prereg = null;
+  let report = null;
+  let meta = null;
+  const observations = {};
+  for (const row of rows) {
+    let detail = null;
+    try { detail = JSON.parse(row.detail_json || '{}'); } catch { continue; }
+    if (row.action.startsWith('ARENA_CONF_PREREG_') && !prereg) {
+      prereg = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_META_') && !meta) {
+      meta = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_REPORT_')) {
+      report = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_OBS_') && detail && Number.isInteger(detail.case_index) && detail.arm) {
+      observations[`${detail.case_index}:${detail.arm}`] = detail;
+    }
+  }
+  return { ok: true, batch_id: cleanBatch, prereg, meta, report, observations };
 }

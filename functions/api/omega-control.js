@@ -67,6 +67,7 @@ import { executePublicWorkdayCloudStage } from '../_omega-public-workday.js';
 import {
   ARENA_TOOL_CATALOG,
   getArenaAcceptanceStatus,
+  getArenaConfirmatoryState,
   listArenaCycleState, listArenaPersistentTools, diagnosticInputs, arenaWeekHistory,
   recordArenaAuditBundle,
   registerAndComposeArenaFractal,
@@ -721,9 +722,14 @@ async function arenaAction(action,env,body) {
       reusableTools: Array.isArray(body.reusable_tools) ? body.reusable_tools : [],
       allowToolRequest: Boolean(body.allow_tool_request),
       includeCandidateExperiences: body.include_candidate_experiences !== false,
+      crossEmployeeOnly: Boolean(body.cross_employee_only),
       maxOutputTokens: Math.min(4096, Math.max(512, Number(body.max_output_tokens || 2048))),
       pinnedWorkersAiModel: String(body.pinned_workers_ai_model || '').trim(),
     });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'arena_confirmatory_state') {
+    const res = await getArenaConfirmatoryState(env, { batchId: body.batch_id || '' });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
   if (action === 'arena_autonomous_adapt') {
