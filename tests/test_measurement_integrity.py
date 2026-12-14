@@ -284,10 +284,13 @@ class TestMeasurementIntegrity(unittest.TestCase):
         self.assertEqual(res_win["B_vs_A"]["verdict"], "CONFIRMATORY_PASS")
         self.assertEqual(res_win["C_vs_A"]["verdict"], "INCONCLUSIVE_INSUFFICIENT_DISCORDANT_PAIRS")
 
-        # V2 32-theme bank completely disjoint from ALL historical themes AND V1 HOLDOUT_THEMES_32!
+        # V2 & V3 32-theme banks completely disjoint from ALL historical themes AND prior banks!
         v2_cases = conf.build_disjoint_cases("V2", conf.HOLDOUT_THEMES_V2_32)
         self.assertEqual(len(v2_cases), 32)
         conf.verify_disjoint_from_historical(v2_cases, extra_forbidden_themes=[t for _, t in conf.HOLDOUT_THEMES_32])
+        v3_cases = conf.build_disjoint_cases("V3", conf.HOLDOUT_THEMES_V3_32)
+        self.assertEqual(len(v3_cases), 32)
+        conf.verify_disjoint_from_historical(v3_cases, extra_forbidden_themes=[t for _, t in conf.HOLDOUT_THEMES_32 + conf.HOLDOUT_THEMES_V2_32])
         # Balanced 16x4 Latin square: each arm 0..3 appears 4 times in every position
         for col in zip(*conf.LATIN_16X4):
             self.assertEqual(sorted(col), [0]*4 + [1]*4 + [2]*4 + [3]*4)

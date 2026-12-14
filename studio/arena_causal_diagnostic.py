@@ -264,6 +264,7 @@ def _run_condition_on_cases(
     index_offset=0,
     persistent_root: Path | None = None,
     cross_employee_only: bool = False,
+    max_output_tokens: int = 2048,
 ) -> list[dict[str, Any]]:
     runs = []
     persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
@@ -299,7 +300,7 @@ def _run_condition_on_cases(
                 "reusable_tools": reusable_tools or [],
                 "allow_tool_request": can_call_tool,
                 "cross_employee_only": bool(cross_employee_only),
-                "max_output_tokens": 2048,
+                "max_output_tokens": int(max_output_tokens),
                 **({"pinned_workers_ai_model": os.environ["ARENA_PINNED_WORKERS_AI_MODEL"]} if os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") else {}),
             })
             last_res = res

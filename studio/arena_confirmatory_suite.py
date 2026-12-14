@@ -62,6 +62,8 @@ QUOTA_PAUSE_MARKERS = (
     "WORKERS_AI_RESERVED_FOR_PRODUCTION",
     "WORKERS_AI_NEURON_RESERVATION_REJECTED",
     "WORKERS_AI_BUDGET_EXCEEDED",
+    "WORKERS_AI_COHORT_CALL_FAILED",
+    "WORKERS_AI_COHORT_ERROR",
     "DUAL_PROVIDERS_UNAVAILABLE",
     "SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED",
     "HTTP_429",
@@ -148,6 +150,42 @@ HOLDOUT_THEMES_V2_32: tuple[tuple[str, str], ...] = (
     ("H-V2-30", "الوفاء لأهل الفضل والاعتراف بالجميل"),
     ("H-V2-31", "سلامة الصدر من الغل والحسد"),
     ("H-V2-32", "الدعاء للمؤمنين بظهر الغيب"),
+)
+
+# 32 brand-new V3 themes (post-RC-19 4096-token cohorts), disjoint from ALL historical + V1 + V2 banks
+HOLDOUT_THEMES_V3_32: tuple[tuple[str, str], ...] = (
+    ("H-V3-01", "أدب الاستئناس عند دخول البيوت"),
+    ("H-V3-02", "التبشير والتيسير وترك التنفير"),
+    ("H-V3-03", "الحياء من الله في الخلوات"),
+    ("H-V3-04", "حسن الظن بالمؤمنين والتمس الأعذار"),
+    ("H-V3-05", "الاعتراف بالخطأ والرجوع إلى الصواب"),
+    ("H-V3-06", "إدخال السرور على قلوب الأهل"),
+    ("H-V3-07", "الوقار والسكينة عند المشي إلى المسجد"),
+    ("H-V3-08", "أمانة المجالس وحفظ الأسرار"),
+    ("H-V3-09", "الاستقامة على الطاعة بعد المواسم"),
+    ("H-V3-10", "مقابلة الإساءة بالإحسان واللطف"),
+    ("H-V3-11", "حفظ النعمة وتقدير القليل منها"),
+    ("H-V3-12", "آداب الطعام والقناعة بالميسور"),
+    ("H-V3-13", "التواضع عند النجاح ونسبة الفضل لله"),
+    ("H-V3-14", "تعليم النافع ونشر العلم الخالص"),
+    ("H-V3-15", "الصدق في النصيحة وحب الخير للغير"),
+    ("H-V3-16", "ثبات القلب باليقين وقت الأزمات"),
+    ("H-V3-17", "آداب النداء وتجنب التنابز بالألقاب"),
+    ("H-V3-18", "الرفق بالمتعلم وتشجيع السائل"),
+    ("H-V3-19", "الإصلاح الأسري والمودة والرحمة"),
+    ("H-V3-20", "ترك الجدال العقيم ولو كنت محقاً"),
+    ("H-V3-21", "إفشاء البشاشة والسلام بين الناس"),
+    ("H-V3-22", "تطهير القلب من الكبر والعجب"),
+    ("H-V3-23", "التثبت قبل نقل الأخبار والشائعات"),
+    ("H-V3-24", "المبادرة بالتصالح وترك الهجر"),
+    ("H-V3-25", "تحري الكسب الطيب والرزق الحلال"),
+    ("H-V3-26", "الصبر على أذى الناس واحتساب الأجر"),
+    ("H-V3-27", "التفكر في نعم الله الظاهرة والباطنة"),
+    ("H-V3-28", "أدب الحوار وحسن الرد عند الاختلاف"),
+    ("H-V3-29", "الاعتناء بالمساجد وعمارتها بالسكينة"),
+    ("H-V3-30", "البر بأصدقاء الوالدين بعد رحيلهما"),
+    ("H-V3-31", "الشجاعة الأدبية في قول كلمة الحق"),
+    ("H-V3-32", "التفاؤل وحسن الرجاء في رحمة الله"),
 )
 
 # Balanced 8x4 cyclic Latin-square order (each arm appears twice in every position 0..3)
@@ -349,6 +387,7 @@ def _run_suite(
     out_dir: Path,
     extra_contrasts: list[tuple[str, str]] | None = None,
     rubric: dict[str, Any] | None = None,
+    max_output_tokens: int = 2048,
 ) -> dict[str, Any]:
     active_rubric = rubric or diag.PREREGISTERED_RUBRIC
     prev_pin = os.environ.get("ARENA_PINNED_WORKERS_AI_MODEL")
@@ -397,7 +436,7 @@ def _run_suite(
             "case_hashes": {c["id"]: diag._sha256(c["prompt_ar"].strip()) for c in cases},
             "rubric": active_rubric,
             "max_calls_per_cell": 3,
-            "max_output_tokens": 2048,
+            "max_output_tokens": int(max_output_tokens),
             "min_confirmatory_discordant_pairs": 8,
             "stopping_rule": f"fixed_n_{len(cases)}_no_early_stopping_preserve_all_failures",
             "registered_at": datetime.now(timezone.utc).isoformat(),
@@ -451,6 +490,7 @@ def _run_suite(
                     index_offset=idx,
                     persistent_root=tool_store,
                     cross_employee_only=bool(spec.get("cross_employee_only")),
+                    max_output_tokens=int(max_output_tokens),
                 )[0]
 
                 if not run_row.get("ok") or not run_row.get("receipts"):
@@ -692,10 +732,18 @@ def main() -> int:
     suites_req = [s.strip() for s in (os.getenv("ARENA_CONF_SUITES") or "synapse_causal_n8,portability_meta_n8").split(",") if s.strip()]
     out_dir = Path(os.getenv("ARENA_CONF_OUT_DIR") or "confirmatory_out")
     out_dir.mkdir(parents=True, exist_ok=True)
-    use_v2_bank = any(s.endswith("_n16") or "_v2" in s for s in suites_req)
+    use_v3_bank = "-V3" in CONF_BATCH_ID.upper() or "_v3" in CONF_BATCH_ID.lower()
+    use_v2_bank = (not use_v3_bank) and any(s.endswith("_n16") or "_v2" in s for s in suites_req)
 
-    all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_V2_32 if use_v2_bank else HOLDOUT_THEMES_32)
-    extra_forbid = [theme for _, theme in HOLDOUT_THEMES_32] if use_v2_bank else []
+    if use_v3_bank:
+        all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_V3_32)
+        extra_forbid = [theme for _, theme in HOLDOUT_THEMES_32 + HOLDOUT_THEMES_V2_32]
+    elif use_v2_bank:
+        all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_V2_32)
+        extra_forbid = [theme for _, theme in HOLDOUT_THEMES_32]
+    else:
+        all_cases_32 = build_disjoint_cases(CONF_BATCH_ID, HOLDOUT_THEMES_32)
+        extra_forbid = []
     verify_disjoint_from_historical(all_cases_32, extra_forbidden_themes=extra_forbid)
 
     claims: dict[str, Any] = {}
@@ -820,6 +868,7 @@ def main() -> int:
                 out_dir=out_dir,
                 extra_contrasts=[("revised", "previous"), ("portable", "previous")],
                 rubric=port_rubric,
+                max_output_tokens=4096 if is_n16 else 2048,
             )
             summary["suites"][sname] = {
                 "status": s2["status"],
@@ -855,6 +904,7 @@ def main() -> int:
             out_dir=out_dir,
             extra_contrasts=[("C_SYNAPSE_XEMP", "B_DIRECT_RAW"), ("D_ADAPT_WITHDRAW", "C_SYNAPSE_XEMP")],
             rubric=STRICT_NO_DEFAULT_RUBRIC,
+            max_output_tokens=4096,
         )
         summary["suites"]["synapse_causal_n16"] = {
             "status": s1_16["status"],
@@ -906,6 +956,7 @@ def main() -> int:
                     ("F4_COMPOSED", "F3_RAW_AB"),
                 ],
                 rubric=fra_rubric,
+                max_output_tokens=4096 if is_f16 else 2048,
             )
             summary["suites"][fname] = {
                 "status": s3["status"],
