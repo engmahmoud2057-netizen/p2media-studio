@@ -314,11 +314,12 @@ test('full autonomous Arena cycle: discovery -> decision -> real studio artifact
       taskId: t2.task_id,
       correlationId: planned.correlation_id,
       peerOutputs: [{ task: 1, role: 'AGT-15', output: step1Done.artifact.text_ar }],
-      retrievedKnowledgeIds: [knowledgeId],
+      retrievedKnowledgeIds: ['untrusted-caller-id'],
       fetchImpl,
     });
     assert.equal(step2Done.ok, true);
     assert.equal(step2Done.status, 'COMPLETED');
+    assert.deepEqual(step2Done.artifact.context_delivery.knowledge_ids,[knowledgeId]);
 
     // Independent learning proof evaluation AFTER task completion -> SUCCESSFUL Learning Proof Chain!
     await new Promise(r => setTimeout(r, 25));
@@ -424,6 +425,7 @@ test('full autonomous Arena cycle: discovery -> decision -> real studio artifact
       unseen_task_set_id: 'arena-unseen-comp-d1',
       component_skills_sha256: await hashEvidenceText(['FRC-SKL-CONTRAST-D1', 'FRC-SKL-SAFEZONE-D1'].sort().join('\n')),
       hypothesis_sha256: await hashEvidenceText(compHyp),
+      procedure_sha256: await hashEvidenceText('إطار طمأنينة عالي التباين ومتوافق شرعياً وبصرياً'),
       protected_set_sha256: frcProtectedSha,
       frozen_at: frcFrozenAt,
       started_at: frcStartedAt,
@@ -459,6 +461,7 @@ test('full autonomous Arena cycle: discovery -> decision -> real studio artifact
     assert.equal(frcComposed.composition_result.delta_pp, 100);
     assert.equal(frcComposed.verified_fractal_skills.length, 1);
     assert.equal(frcComposed.verified_fractal_skills[0].skill_key, compKey);
+    assert.equal(frcComposed.verified_fractal_skills[0].procedure_ar, 'إطار طمأنينة عالي التباين ومتوافق شرعياً وبصرياً');
 
     // FINAL READBACK: Verify complete Arena acceptance status & zero Production mutation!
     const status = await getArenaAcceptanceStatus(env);

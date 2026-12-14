@@ -223,6 +223,17 @@ def evaluate_and_sign_blinded(
     Independently evaluates all paired trials in blinded hash order on real rendered
     1080x1920 artifacts and signs `SIGNED_INDEPENDENT_EXECUTION_V2` with Ed25519.
     """
+    allowed = {"purpose","deployment_sha","channel_id","subject_agent_id","source_agent_id",
+               "evaluator_agent_id","transfer_id","previous_experience_id","principle_sha256",
+               "composition_key","unseen_task_set_id","component_skills_sha256","hypothesis_sha256",
+               "procedure_sha256","application_task_id","retrieval_trace_id","validated_knowledge_id"}
+    if set(scope_fields) - allowed:
+        raise ValueError("RESERVED_EVIDENCE_FIELD")
+    if scope_fields.get("purpose") == "fractal_composition" and not scope_fields.get("procedure_sha256"):
+        raise ValueError("MISSING_PROCEDURE_DIGEST")
+    expected = scope_fields.get("procedure_sha256") or scope_fields.get("principle_sha256")
+    if expected and trial_bundle.get("intervention_sha256") != expected:
+        raise ValueError("INTERVENTION_MISMATCH")
     artifact_dir.mkdir(parents=True, exist_ok=True)
     evaluator_id = str(scope_fields.get("evaluator_agent_id") or "")
     subject_id = str(scope_fields.get("subject_agent_id") or "")
@@ -238,6 +249,15 @@ def evaluate_and_sign_blinded(
     if len(trials) < 2:
         raise ValueError("MIN_TWO_UNSEEN_CASES_REQUIRED")
 
+    frozen = frozen_manifest.get("cases", [])
+    hashes = [_sha256_str(c["prompt_ar"].strip()) for c in frozen]
+    if (len(set(hashes)) != len(trials) or len(hashes) != len(trials)
+            or any(t.get("case_index") != i or t.get("case_sha256") != hashes[i] for i,t in enumerate(trials))):
+        raise ValueError("FROZEN_CASES_MISMATCH")
+    if trial_bundle.get("subject_agent_id",subject_id) != subject_id:
+        raise ValueError("SUBJECT_MISMATCH")
+    if datetime.fromisoformat(frozen_at.replace("Z","+00:00")) >= datetime.fromisoformat(started_at.replace("Z","+00:00")):
+        raise ValueError("LATE_REGISTRATION")
     # Flatten & blind all outputs (zero arm metadata exposed to _score_blind_output)
     blind_items = []
     seen_receipts = set()
@@ -273,12 +293,11 @@ def evaluate_and_sign_blinded(
     for item in blind_items:
         dedupe_key = (item["case_sha256"], item["output_sha256"])
         if dedupe_key not in score_cache:
-            score_cache[dedupe_key] = _score_blind_output(
-                output_text=item["output_text"],
-                rubric=rubric,
-                artifact_dir=artifact_dir,
-                blind_id=item["blind_id"],
-            )
+            from arena_score_worker import blind_score
+            score_cache[dedupe_key] = blind_score(item["output_text"], rubric, artifact_dir, item["blind_id"])
+            reason = score_cache[dedupe_key].get("reason","")
+            if reason in ("QURAN_API_VERIFY_FAILED","MEASUREMENT_FAILED","RENDER_FAILED") or reason.startswith("RENDER_ERROR"):
+                raise ValueError("EVALUATION_UNAVAILABLE")
         scorecard[(item["case_index"], item["arm"])] = score_cache[dedupe_key]
 
     signed_cases = []

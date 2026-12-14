@@ -271,6 +271,7 @@ def _run_condition_on_cases(
         receipts: list[str] = []
         last_res: dict[str, Any] = {}
         routes = []
+        turns = []
         max_rounds = 3 if allow_tools else 1
         for r_idx in range(max_rounds):
             can_call_tool = allow_tools and r_idx < (max_rounds - 1)
@@ -300,12 +301,24 @@ def _run_condition_on_cases(
                     or res.get("case_sha256") != _sha256(c["prompt_ar"])
                     or not res.get("trace_id")):
                 raise RuntimeError("UNVERIFIED_TURN")
+            turns.append({k:res.get(k) for k in ("trace_id","strategy_sha256","prompt_sha256","tool_request_status")})
             routes.append([res.get("provider"), res.get("model")])
             total_llm_calls += int(res.get("llm_calls") or 1)
             total_tokens += int(res.get("output_tokens") or 0)
             if res.get("provider_receipt"):
                 receipts.append(res["provider_receipt"])
             if can_call_tool and res.get("tool_request"):
+                request = res["tool_request"]
+                if request.get("tool") in ("experimental_wasm","run_employee_validator_tool"):
+                    args = request.get("args") or {}
+                    if args.get("sha256") or request["tool"] == "run_employee_validator_tool":
+                        matches = [t for t in (reusable_tools or []) if
+                                   (t["sha256"] == args["sha256"] if args.get("sha256") else
+                                    t["tool_name"] == args.get("tool_name"))]
+                        if len(matches) != 1:
+                            tool_obs.append({"request":request,"observation":{"ok":False,"error":"TOOL_NOT_IN_FROZEN_CATALOG"}})
+                            continue
+                        args["sha256"] = matches[0]["sha256"]
                 directory = ARTIFACT_DIR / "tools" / batch_id / condition / str(idx)
                 directory.mkdir(parents=True, exist_ok=True)
                 try:
@@ -335,6 +348,7 @@ def _run_condition_on_cases(
             "model": last_res.get("model"),
             "receipts": receipts,
             "routes": routes,
+            "turns": turns,
             "tool_success": [bool(o["observation"].get("ok")) for o in tool_obs],
             "trace_id": last_res.get("trace_id"),
             "llm_calls": total_llm_calls,
@@ -368,12 +382,8 @@ def _blind_score_all(runs: list[dict[str, Any]], rubric: dict[str, Any]) -> dict
             scores[(r["condition"], r["case_index"])] = {"passed": False, "reason": "TRIAL_UNAVAILABLE"}
             continue
         if key not in cache:
-            cache[key] = evaluator._score_blind_output(
-                output_text=r["output_text"],
-                rubric=rubric,
-                artifact_dir=ARTIFACT_DIR,
-                blind_id=blind_id,
-            )
+            from arena_score_worker import blind_score
+            cache[key] = blind_score(r["output_text"], rubric, ARTIFACT_DIR, blind_id)
         scores[(r["condition"], r["case_index"])] = cache[key]
     return scores
 
@@ -521,7 +531,7 @@ def restore_trials(saved, protocol, resume_id):
         raise RuntimeError("INCOMPATIBLE_CHECKPOINT")
     # Resume only within an unchanged implementation and treatment set.
     if old.get("cohort_model") != "sandbase_deepseek_free" or not protocol.get("release") or any(old.get(k) != protocol.get(k) for k in
-            ("release", "cohort_model", "skills", "skill_sources", "endpoint")):
+            ("release", "cohort_model", "skills", "skill_sources", "endpoint", "matched_baseline_reusable_tools")):
         raise RuntimeError("INCOMPATIBLE_CHECKPOINT")
     restored, seen = {}, set()
     for phase, arms, cases in (("phase2_causal_synapse", SYN, PHASE2_UNSEEN_CASES),
@@ -597,6 +607,7 @@ def main() -> int:
         "direct_hash": _sha256(raw[0]),
         "conditions": list(SYN + FRA), "calls_per_case_max": 3, "tokens_per_call_max": 2048,
         "matched_tool_access_across_all_conditions": True,
+        "new_tools_deferred_to_future_cohort": True,
         "matched_baseline_reusable_tools": [t["sha256"] for t in baseline_reusable_tools],
         "cases": {c["id"]: _sha256(c["prompt_ar"]) for c in CALIBRATION + PHASE2_UNSEEN_CASES + PHASE4_FRACTAL_UNSEEN_CASES},
         "endpoint": "paired all-gates pass rates (tools-only vs tools+SYNAPSE vs tools+adapt & FRACTAL vs strongest single skill), descriptive only",
@@ -657,7 +668,7 @@ def main() -> int:
             return {"reusable_tools": baseline_reusable_tools}
         return {
             "adapted_strategy_ar": result["adapted_strategy_ar"],
-            "reusable_tools": tool_reg.get("reloaded_tools") or baseline_reusable_tools,
+            "reusable_tools": baseline_reusable_tools,
         }
 
     treatments = {
@@ -735,7 +746,7 @@ def main() -> int:
         "batch_id": batch_id,
         "preregistration_hash": prereg_hash,
         "completed_at": datetime.now(timezone.utc).isoformat(),
-        "additional_spend_usd": 0,
+        "additional_spend_usd": None, "billing_status": "REQUIRES_INDEPENDENT_READBACK",
         "causal_contrasts": causal_contrasts,
         "phase2_causal_synapse": p2_summary,
         "phase3_autonomous_adaptation": {

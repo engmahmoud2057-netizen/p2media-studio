@@ -21,8 +21,11 @@ export async function checkpointArena(db, op, payload, run) {
     if (saved.meta?.changes !== 1) throw new Error('ARENA_CHECKPOINT_NOT_SAVED');
   } else {
     const detail = String(result.detail || result.code || '').toUpperCase();
-    const uncertain = !detail || /UNCERTAIN|UNVERIFIED|TIMEOUT|524|PENDING/.test(detail);
-    if (result.detail === 'ARENA_RESERVED_FOR_PRODUCTION' || (!uncertain && result.ok === false)) {
+    // Invalid output can follow paid-in-quota inference. Only a definitive
+    // preflight refusal or confirmed provider rejection is safe to release.
+    const retryable = ['ARENA_RESERVED_FOR_PRODUCTION','WORKERS_AI_RESERVED_FOR_PRODUCTION',
+      'WORKERS_AI_NEURON_RESERVATION_REJECTED','DUAL_PROVIDERS_UNAVAILABLE'];
+    if (result.ok === false && retryable.includes(detail)) {
       await db.prepare('DELETE FROM arena_action_journal WHERE op=? AND digest=? AND result IS NULL').bind(op,digest).run();
     }
   }

@@ -24,8 +24,26 @@ concurrency:
   group: omega11-isolated-week
   cancel-in-progress: false
 jobs:
+  recovery:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      incomplete: ${{ steps.check.outputs.incomplete }}
+    steps:
+      - id: check
+        name: Read terminal receipts before allocating a recovery runner
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          curl -fsS --max-time 60 https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $BRIDGE" -H "Content-Type: application/json" \
+            -d '{"action":"arena_week_history","week":"W11-49165149325","day":6}' > "$RUNNER_TEMP/state.json"
+          jq -e '.ok == true and (.completed_days | type == "array")' "$RUNNER_TEMP/state.json" >/dev/null
+          jq -r 'if .completed_days == [1,2,3,4,5,6] and .finalization.DELIVERED.sent == true and .finalization.FINAL_SUMMARY and .finalization.CORRECTION_REPORT then "incomplete=false" else "incomplete=true" end' "$RUNNER_TEMP/state.json" >> "$GITHUB_OUTPUT"
   trial:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week'))
+    needs: recovery
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:

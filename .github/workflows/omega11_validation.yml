@@ -1,7 +1,7 @@
 name: OMEGA 11 isolated validation
 on:
   push:
-    branches: [omega11-validation, main]
+    branches: [omega11-validation, 'omega11-engineering-*', main]
     paths:
       - 'studio/arena_*.py'
       - 'functions/_omega-arena*.js'
@@ -43,14 +43,8 @@ jobs:
           ffmpeg -version | head -1
           cat /sys/fs/cgroup/{cpu.max,memory.max} || true
       - run: node scripts/check_cf_env_budget.mjs
-      - run: node --test tests/omega_env_config.test.mjs tests/omega_arena_resources.test.mjs tests/omega_workers_ai_qualification.test.mjs
-      - run: python tests/test_arena_wasm.py
-      - run: python tests/test_arena_diagnostic_controls.py
-      - run: node --test tests/omega_arena_autonomous_cycle.test.mjs
+      - name: Full offline Node regression
+        run: node --test --test-concurrency=4 tests/*.test.mjs
+      - name: Full offline Python regression including Linux media and Wasm
         if: always()
-      - run: node --test tests/omega_arena_blind_evaluator.test.mjs
-        if: always()
-      - run: node --test tests/omega_learning_causal_diagnostic.test.mjs tests/omega_executive_tool_interface.test.mjs
-        if: always()
-      - run: /usr/bin/time -v python tests/test_arena_week_render.py
-        if: always()
+        run: python -m unittest discover -s tests -p 'test_*.py'

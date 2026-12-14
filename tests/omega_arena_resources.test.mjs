@@ -79,6 +79,9 @@ test('524 replay reuses receipt, rejects input drift and fences uncertain outcom
   assert.equal((await (await checkpointArena(db,'transient',1,run)).json()).n,2);
   assert.equal((await checkpointArena(db,'uncertain',1,async()=>Response.json({ok:false,code:'ARENA_SPECIALIST_UNVERIFIED',detail:'ARENA_OUTCOME_UNVERIFIED'},{status:409}))).status,409);
   assert.equal((await checkpointArena(db,'uncertain',1,run)).status,503);
+  await checkpointArena(db,'invalid',1,async()=>Response.json({ok:false,code:'ARENA_ADAPTATION_JSON_INVALID'},{status:409}));
+  assert.equal((await checkpointArena(db,'invalid',1,run)).status,503);
+  assert.equal(calls,2);
 });
 
 test('paid IDs, unknown prices and mixed pricing never reach inference',async()=>{
@@ -246,4 +249,15 @@ test('only an opening week arm may select a qualified fallback',async()=>{
     }
   }
   assert.equal(opensWeekPair('arena:CAUSAL-123:A_BASELINE:c2:t0'),false);
+});
+
+test('both Arena request formats preserve arguments, tool permissions remain per turn',async()=>{
+  const {normalizeArenaTool}=await import('../functions/_omega-arena-cycle.js');
+  const args = {value:0};
+  const catalog = {sample:true};
+  assert.deepEqual(normalizeArenaTool({tool_request:'sample',params:args},catalog),{tool:'sample',args});
+  assert.deepEqual(normalizeArenaTool({tool_request:{tool:'sample',args}},catalog),{tool:'sample',args});
+  for(const bad of [{tool_request:'other'}, {tool_request:'sample',params:[]}, {tool_request:'constructor'}])
+    assert.equal(normalizeArenaTool(bad,catalog),null);
+  assert.equal(normalizeArenaTool({tool_request:'sample'},{}),null);
 });

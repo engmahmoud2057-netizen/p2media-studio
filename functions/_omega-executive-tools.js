@@ -613,10 +613,11 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         ok: true,
         data: {
           knowledge_count: (knowledge || []).length,
-          knowledge: (knowledge || []).slice(0, 4).map((k) => ({ id: k.id, title_ar: k.title_ar })),
+          knowledge: (knowledge || []).slice(0, 4).map((k) => ({ id: k.id, title_ar: k.title_ar, content_ar: k.content_ar, limitations_ar: k.limitations_ar })),
+          synapse_experiences: synapse?.experiences || [],
           synapse_experiences_count: (synapse?.experiences || []).length,
           fractal_skills_count: (skills || []).length,
-          fractal_skills: (skills || []).slice(0, 4).map((s) => ({ id: s.id, title_ar: s.title_ar })),
+          fractal_skills: (skills || []).slice(0, 4).map((s) => ({ id: s.id, title_ar: s.title_ar, procedure_ar:s.procedure_ar, evidence_id:s.evidence_id })),
           pending_decisions_count: (feed?.pending_decisions || []).length,
         },
         summary_ar: `المعرفة المؤسسية (${(knowledge || []).length})، خبرات SYNAPSE (${(synapse?.experiences || []).length})، مهارات FRACTAL (${(skills || []).length}).`,

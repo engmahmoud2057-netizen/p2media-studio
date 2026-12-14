@@ -782,21 +782,12 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   // 1. Meta-Controller + channel-isolated institutional knowledge (Phase 2)
   // This stage retrieves context. No employee strategy has yet been chosen.
   const queryStr = `${chRow?.name || ''} ${directiveAr || ''} ${recentEps.slice(0, 3).map((e) => e.title_ar || '').join(' ')}`;
-  const semRetrieve = await retrieveInstitutionalKnowledge(db, {
-    channelId, queryText: queryStr, limit: 3, includeCompanyWide: false,
-  }).catch(() => null);
-  const qVec = buildCharNgramVector(queryStr);
-  const knwRowsRaw = semRetrieve?.items?.length
-    ? semRetrieve.items
-    : ((await db.prepare(
-        `SELECT id, title_ar, content_ar, knowledge_class, confidence FROM omega_knowledge
-          WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 12`
-      ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []);
-  const knwRows = knwRowsRaw.filter((k) => k.knowledge_class !== 'VALIDATED_LESSON' && !detectCrossChannelContamination(channelId, `${k.title_ar} ${k.content_ar}`).contaminated);
-  const rankedKnowledge = knwRows
-    .map((k) => ({ ...k, sim: k.similarity ?? cosineVec(qVec, buildCharNgramVector(`${k.title_ar} ${k.content_ar}`)) }))
-    .sort((a, b) => b.sim - a.sim)
-    .slice(0, 3);
+  const memories = await retrieveInstitutionalKnowledge(db, {
+    channelId, queryAr: queryStr, topK: 3, includeCompanyWide: false,
+  }).catch(() => []);
+  // A miss or unavailable retrieval never grants a wider scope.
+  const rankedKnowledge = memories.filter(k => k.scope_type === 'CHANNEL' && k.channel_id === channelId
+    && !detectCrossChannelContamination(channelId, JSON.stringify(k)).contaminated);
 
   // Episode catalog counters are not time-matched cumulative observations.
   const radarEvidence = (await db.prepare(`SELECT id FROM omega_evidence_ledger
@@ -815,7 +806,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   const playbooks = trustedSynapse.playbooks.filter((p) => !detectCrossChannelContamination(channelId, p.bullets_json).contaminated);
   const synapseExps = trustedSynapse.experiences.filter((x) => !detectCrossChannelContamination(channelId, x.compressed_summary_ar).contaminated);
   const composedSkills = (await listVerifiedFractalSkills(db, { env, channelId, limit: 3 }))
-    .filter((sk) => !detectCrossChannelContamination(channelId, sk.title_ar).contaminated);
+    .filter((sk) => !detectCrossChannelContamination(channelId, sk.procedure_ar || sk.title_ar).contaminated);
   const distilledRules = []; // Historical claimed savings have no paired execution receipts.
 
   // Measure only the title-similarity signal the persisted episode sample
@@ -852,15 +843,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   const sections = [
     `=== طبقة ذكاء OMEGA + SYNAPSE + FRACTAL الحية (الوضع: ${scope.mode}) ===`,
     replayContextAr ? `• سياق الإعادة (Replay): ${replayContextAr}` : '',
-    rankedKnowledge.length
-      ? `• ذاكرة مؤسسية مسترجعة (${rankedKnowledge.length}): ${rankedKnowledge.map((k) => `[${k.knowledge_class}] ${k.title_ar}`).join(' | ')}`
-      : '• الذاكرة المؤسسية: اعتمد على الإحصائيات الحية وتجنب التكرار مع آخر 14 يوم.',
-    synapseExps.length
-      ? `• خبرات SYNAPSE الموثّقة (${synapseExps.length}): ${synapseExps.map((e) => e.compressed_summary_ar).join(' | ')}`
-      : '',
-    composedSkills.length
-      ? `• مهارات FRACTAL المركّبة المعتمدة (${composedSkills.length}): ${composedSkills.map((s) => `${s.title_ar} (${s.owner_agent_id})`).join(' | ')}`
-      : '',
+    !rankedKnowledge.length ? '• الذاكرة المؤسسية: اعتمد على الإحصائيات الحية وتجنب التكرار مع آخر 14 يوم.' : '',
     distilledRules.length
       ? `• قواعد FRACTAL الحتمية الموفّرة للموارد (${distilledRules.length}): ${distilledRules.map((r) => r.problem_pattern_ar).join(' | ')}`
       : '',
@@ -870,14 +853,29 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     '• قدّم القرار بوصفه مقترحًا. لا تنسب نقدًا أو مساهمة مستقلة لموظف لم ينفذها، ولا تختلق إجماعًا أو أرقامًا.',
   ].filter(Boolean);
 
-  const fullBlock = sections.join('\n').slice(0, LIVE_ACTIVATION_CONSTANTS.MAX_INJECTED_INTELLIGENCE_CHARS);
+  const omitted = [];
+  function fit(items, format) {
+    return items.filter(item => {
+      const line = format(item);
+      if ([...sections, line].join('\n').length > LIVE_ACTIVATION_CONSTANTS.MAX_INJECTED_INTELLIGENCE_CHARS) {
+        omitted.push(item.id);
+        return false;
+      }
+      sections.push(line);
+      return true;
+    });
+  }
+  const lessons = fit(synapseExps, e => `• SYNAPSE [${e.transfer_id}] ${e.compressed_summary_ar}`);
+  const procedures = fit(composedSkills.filter(s => s.procedure_ar), s => `• FRACTAL [${s.id}] ${s.procedure_ar}`);
+  const included = fit(rankedKnowledge, k => `• [${k.knowledge_class}] ${JSON.stringify([k.title_ar,k.content_ar,k.limitations_ar])}`);
+  const fullBlock = sections.join('\n');
   const execId = uid('OMG-LIVE');
 
   const ev = await recordOmegaEvidence(db, {
     channelId,
     sourceType: 'omega_live_pre_meeting',
     metricName: 'pre_meeting_intelligence_enrichment',
-    metricValue: rankedKnowledge.length + synapseExps.length + composedSkills.length + distilledRules.length,
+    metricValue: included.length + lessons.length + procedures.length + distilledRules.length,
     sampleSize: 1,
     provenance: {
       operating_mode: scope.mode,
@@ -901,10 +899,10 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
   ).bind(
     execId, scope.mode, channelId, replayOfMeetingId || null,
     '[]',
-    rankedKnowledge.length, playbooks.length + synapseExps.length, composedSkills.length, distilledRules.length,
+    included.length, playbooks.length + lessons.length, procedures.length, distilledRules.length,
     scope.drives_live ? 'CONTEXT_PREPARED' : 'SHADOW_OBSERVED',
     ev?.id || null, corr,
-    JSON.stringify({ stagnation_decision: stagnation.decision, injected_chars: fullBlock.length, meta_method: null, radar_signals: (radarRes?.signals || []).length }),
+    JSON.stringify({ stagnation_decision: stagnation.decision, omitted_ids: omitted, injected_chars: fullBlock.length, meta_method: null, radar_signals: (radarRes?.signals || []).length }),
     nowIso()
   ).run().catch(() => {});
 
@@ -916,7 +914,7 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
       ref_id: execId,
       summary_ar: fullBlock.slice(0, 500),
       baseline_decision_summary: `meeting_${meetingSlot}`,
-      shadow_decision_summary: `knw:${rankedKnowledge.length}`,
+      shadow_decision_summary: `knw:${included.length}`,
       correlation_id: corr,
     }).catch(() => {});
   }
@@ -931,9 +929,9 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     shadow_brief_ar: fullBlock,
     execution_record_id: execId,
     evidence_id: ev?.id || null,
-    memories_used_count: rankedKnowledge.length,
-    synapse_used_count: playbooks.length + synapseExps.length,
-    fractal_skills_used: composedSkills.length,
+    omitted_context_ids: omitted, memories_used_count: included.length,
+    synapse_used_count: playbooks.length + lessons.length,
+    fractal_skills_used: procedures.length,
     distilled_rules_used: distilledRules.length,
     meta_method: null,
     future_radar_signals_count: (radarRes?.signals || []).length,
@@ -1158,11 +1156,11 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   let promptHintAr = '';
 
   if (stage === 'pre_generate') {
-    const skills = await listVerifiedFractalSkills(db, { env, channelId, limit: 3 });
+    const skills = (await listVerifiedFractalSkills(db, { env, channelId, limit: 3 })).filter(s => s.procedure_ar);
     const rules = []; // Do not execute unverified, historical distillations.
     if (scope.drives_live && (skills.length || rules.length)) {
       promptHintAr = [
-        skills.length ? `مهارات FRACTAL المعتمدة للحلقة: ${skills.map((s) => s.title_ar).join(' | ')}` : '',
+        skills.length ? `مهارات FRACTAL المعتمدة للحلقة: ${skills.map((s) => s.procedure_ar).join(' | ')}` : '',
         rules.length ? `قواعد توفير الموارد الحتمية: ${rules.map((r) => r.problem_pattern_ar).join(' | ')}` : '',
       ].filter(Boolean).join('\n');
     }

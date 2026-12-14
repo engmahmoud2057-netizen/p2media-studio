@@ -70,11 +70,13 @@ test('blinded physical-artifact independent evaluator scores real rendered 1080x
     writeFileSync(inputPath, JSON.stringify({
       frozen_manifest: {
         frozen_at: frozenAt,
+        cases: [0,1].map(i=>({prompt_ar:'unseen-case-'+i})),
         unseen_task_set_id: 'blind-test-set',
         rubric: { require_body_ar: true, require_citation_ar: true, min_wcag_contrast: 4.5, min_accent_wcag_contrast: 4.5 },
       },
       trial_bundle: {
         started_at: startedAt,
+        intervention_sha256: sha('test-principle'),
         resource_ceiling: { llm_calls: 1, max_output_tokens: 768 },
         trials: [
           {

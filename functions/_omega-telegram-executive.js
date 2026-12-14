@@ -316,7 +316,11 @@ export async function buildGroundedEmployeeContext(db, { employeeId, channelId, 
     recentHistory,
   ] = await Promise.all([
     db.prepare(`SELECT id, title_ar, lesson_ar, created_at FROM agent_memories WHERE channel_id = ? AND (agent_id = ? OR agent_id = 'FOUNDER') ORDER BY created_at DESC LIMIT 4`).bind(channelId, employee.id).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT id, knowledge_class, title_ar, content_ar, confidence, updated_at FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND knowledge_class != 'VALIDATED_LESSON' ORDER BY updated_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, knowledge_class, title_ar, content_ar, confidence, updated_at FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0
+      AND knowledge_class NOT IN ('INVALIDATED','VALIDATED_LESSON') AND source_deleted_at IS NULL
+      AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))
+      AND (scope_type='CHANNEL' OR (scope_type='EMPLOYEE' AND scope_id=?))
+      ORDER BY updated_at DESC LIMIT 5`).bind(channelId,employee.id).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, source_type, metric_name, metric_value, sample_size, measured_at FROM omega_evidence_ledger WHERE channel_id = ? AND source_type NOT IN ('champion_vs_challenger_simulation') ORDER BY created_at DESC LIMIT 5`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, task_type, status, correlation_id, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, question_ar, verdict, stage, limitations_ar FROM omega_scientific_experiments WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),

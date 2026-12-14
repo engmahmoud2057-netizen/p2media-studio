@@ -426,7 +426,14 @@ export async function readTrustedSynapseScope(db, { env, channelId, employeeId }
     try { record = JSON.parse(row.provenance_json); } catch { continue; }
     const signed = await verifyTransferReceipt(env, row, record, expectedEnv);
     if (!signed || signed.delta_pp <= 0 || !checkGovernanceAndPoisoning({ transferredPrincipleAr: row.transferred_principle_ar }).ok) continue;
+    const promoted = await Promise.resolve().then(() => db.prepare(`SELECT id, content_ar, content_hash FROM omega_knowledge
+      WHERE scope_type='EMPLOYEE' AND scope_id=? AND channel_id=? AND knowledge_class='VALIDATED_LESSON'
+      AND quarantined=0 AND source_deleted_at IS NULL AND (expires_at IS NULL OR julianday(expires_at)>julianday('now'))
+      AND json_extract(provenance_json,'$.transfer_id')=?`).bind(employeeId,channelId,row.id).first()).catch(()=>null);
+    const bound = promoted && promoted.content_ar === row.transferred_principle_ar.trim()
+      && promoted.content_hash === await hashEvidenceText(`${channelId}|${employeeId}|${promoted.content_ar}`);
     result.experiences.push({
+      knowledge_id: bound ? promoted.id : null, source_agent_id: row.source_agent_id, target_agent_id: employeeId,
       id: row.experience_id, supporting_evidence_ids_json: row.supporting_evidence_ids_json,
       transfer_id: row.id, compressed_summary_ar: row.transferred_principle_ar,
     });

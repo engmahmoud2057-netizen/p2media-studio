@@ -165,7 +165,7 @@ def _run_paired_trials_one_by_one(
     trials = []
     for idx, case in enumerate(cases):
         pair: dict[str, Any] = {"case_index": idx}
-        for arm in ("before", "after"):
+        for arm in (("after", "before") if idx % 2 else ("before", "after")):
             st, res = _post_control(base, bridge, {
                 "action": "arena_cycle_single_unseen_trial",
                 "subject_agent_id": subject_agent_id,
@@ -180,6 +180,8 @@ def _run_paired_trials_one_by_one(
             if st != 200 or not res.get("ok"):
                 print(f"[ARENA] Unseen trial {batch_id} case={idx} arm={arm} failed (HTTP {st}): {res}")
                 return None
+            if res["case_sha256"] != _sha256_str(case["prompt_ar"].strip()):
+                raise ValueError("CASE_DIGEST_MISMATCH")
             pair["case_sha256"] = res["case_sha256"]
             pair[arm] = {
                 "output_text": res["output_text"],
@@ -193,6 +195,7 @@ def _run_paired_trials_one_by_one(
             }
         trials.append(pair)
     return {
+        "intervention_sha256": _sha256_str(intervention_ar.strip()),
         "trial_batch_id": batch_id,
         "subject_agent_id": subject_agent_id,
         "started_at": started_at,
@@ -262,7 +265,7 @@ def main() -> int:
     settled_experiments: list[dict[str, Any]] = []
     evidence_ids: list[str] = []
     completed_tasks: list[dict[str, Any]] = []
-    last_exp_agent = discoverer
+    authors = {}
 
     for job in tasks:
         task_id = job["task_id"]
@@ -270,7 +273,7 @@ def main() -> int:
             "action": "arena_cycle_specialist_step",
             "task_id": task_id,
             "correlation_id": corr,
-            "peer_outputs": peer_outputs,
+            "peer_outputs": [r for r in peer_outputs if r["task"] in job.get("depends_on", [])],
             "non_recursive_quran": True,
         })
         if st != 200 or not step.get("ok"):
@@ -281,11 +284,12 @@ def main() -> int:
             tool_obs = step.get("tool_observation") or {}
             if tool_obs.get("evidence_id"):
                 evidence_ids.append(tool_obs["evidence_id"])
+                authors[tool_obs["evidence_id"]] = step["employee_id"]
             st, step = _post_control(base, bridge, {
                 "action": "arena_cycle_specialist_step",
                 "task_id": task_id,
                 "correlation_id": corr,
-                "peer_outputs": peer_outputs,
+                "peer_outputs": [r for r in peer_outputs if r["task"] in job.get("depends_on", [])],
                 "tool_observation": tool_obs,
                 "non_recursive_quran": True,
             })
@@ -312,7 +316,7 @@ def main() -> int:
                 if est == 200 and exp_settled.get("ok"):
                     settled_experiments.append(exp_settled)
                     evidence_ids.append(exp_settled["evidence_id"])
-                    last_exp_agent = step["employee_id"]
+                    authors[exp_settled["evidence_id"]] = step["employee_id"]
                     tool_obs["settled_experiment_id"] = exp_settled["experiment_id"]
                     tool_obs["settled_evidence_id"] = exp_settled["evidence_id"]
 
@@ -320,7 +324,7 @@ def main() -> int:
                 "action": "arena_cycle_specialist_step",
                 "task_id": task_id,
                 "correlation_id": corr,
-                "peer_outputs": peer_outputs,
+                "peer_outputs": [r for r in peer_outputs if r["task"] in job.get("depends_on", [])],
                 "tool_observation": tool_obs,
                 "non_recursive_quran": True,
             })
@@ -339,18 +343,20 @@ def main() -> int:
                     for k in ("artifact_id", "overlay_png_path", "composite_png_path", "mp4_path", "composite_png_sha256", "settled_evidence_id", "evidence_id")
                     if (step["artifact"].get("tool_observation") or {}).get(k) is not None
                 },
-                "output": step["artifact"].get("text_ar", "")[:2400],
+                "output": step["artifact"].get("text_ar", ""),
             })
 
     # Stage 4: Autonomous SYNAPSE Distillation + Frozen Unseen Challenge + Blinded Physical Evaluation
     synapse_outcome = "SKIPPED_NO_NEW_EVIDENCE"
     fractal_outcome = "SKIPPED"
     if evidence_ids:
-        exp_summary = json.dumps(settled_experiments[:2], ensure_ascii=False) if settled_experiments else ""
+        source = authors[(settled_experiments[-1]["evidence_id"] if settled_experiments else evidence_ids[-1])]
+        own = [e for e in evidence_ids if authors[e] == source][:3]
+        exp_summary = json.dumps([e for e in settled_experiments if e["evidence_id"] in own], ensure_ascii=False)
         st, distilled = _post_control(base, bridge, {
             "action": "arena_cycle_distill_synapse",
-            "source_agent_id": last_exp_agent,
-            "evidence_ids": evidence_ids[:3],
+            "source_agent_id": source,
+            "evidence_ids": own,
             "experiment_summary": exp_summary,
             "correlation_id": corr,
         })
@@ -432,7 +438,7 @@ def main() -> int:
                                 base, bridge,
                                 subject_agent_id=target_emp,
                                 cases=UNSEEN_FRACTAL_CHALLENGES,
-                                intervention_ar=fprop["hypothesis_ar"],
+                                intervention_ar=fprop["capability_summary_ar"],
                                 batch_id=f"FRC-D{logical_day}-{cycle_id[-6:]}",
                             )
                             if frc_bundle:
@@ -447,6 +453,7 @@ def main() -> int:
                                     "unseen_task_set_id": frc_frozen["unseen_task_set_id"],
                                     "component_skills_sha256": _sha256_str("\n".join(comp_ids_sorted)),
                                     "hypothesis_sha256": _sha256_str(fprop["hypothesis_ar"]),
+                                "procedure_sha256": _sha256_str(fprop["capability_summary_ar"]),
                                 }
                                 frc_eval = arena_independent_evaluator.evaluate_and_sign_blinded(
                                     frozen_manifest=frc_frozen,
@@ -509,7 +516,7 @@ def main() -> int:
                             base, bridge,
                             subject_agent_id=target_emp,
                             cases=UNSEEN_FRACTAL_CHALLENGES,
-                            intervention_ar=fprop["hypothesis_ar"],
+                            intervention_ar=fprop["capability_summary_ar"],
                             batch_id=f"FRC-D{logical_day}-{cycle_id[-6:]}",
                         )
                         if frc_bundle:
@@ -524,6 +531,7 @@ def main() -> int:
                                 "unseen_task_set_id": frc_frozen["unseen_task_set_id"],
                                 "component_skills_sha256": _sha256_str("\n".join(comp_ids_sorted)),
                                 "hypothesis_sha256": _sha256_str(fprop["hypothesis_ar"]),
+                                "procedure_sha256": _sha256_str(fprop["capability_summary_ar"]),
                             }
                             _post_control(base, bridge, {
                                 "action": "arena_cycle_record_audit",

@@ -222,7 +222,7 @@ export async function listVerifiedFractalSkills(db, { env = null, channelId = ''
   const gate = await checkFractalEnabled(db, env);
   if (!gate.enabled) return [];
   const rows = (await db.prepare(`SELECT s.id, s.skill_key, s.title_ar, s.domain, s.owner_agent_id, s.channel_scope,
-      s.prerequisite_skill_ids_json, c.id AS composition_id, c.hypothesis_ar, c.unseen_task_set_id,
+      s.prerequisite_skill_ids_json, c.id AS composition_id, c.hypothesis_ar, c.capability_summary_ar, c.unseen_task_set_id,
       c.proposer_agent_id, c.evaluator_agent_id, c.evidence_id, c.delta_score, l.provenance_json
     FROM omega_fractal_compositions c
     JOIN omega_fractal_skill_nodes s ON s.id = c.composed_skill_id
@@ -248,7 +248,11 @@ export async function listVerifiedFractalSkills(db, { env = null, channelId = ''
       hypothesis_sha256: await hashEvidenceText(String(row.hypothesis_ar || '').trim()),
     });
     if (!signed || signed.delta_pp <= 0 || signed.doc.evaluator_agent_id !== row.evaluator_agent_id) continue;
+    // Older signatures cover the hypothesis only. Metadata is not an executable skill.
+    const procedure = String(row.capability_summary_ar || '').trim();
+    if (signed.doc.procedure_sha256 && (!procedure || await hashEvidenceText(procedure) !== signed.doc.procedure_sha256)) continue;
     verified.push({
+      procedure_ar: signed.doc.procedure_sha256 ? procedure : null,
       id: row.id,
       composition_id: row.composition_id,
       skill_key: row.skill_key,
@@ -696,6 +700,8 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
   if (!signed || signed.doc.evaluator_agent_id !== evaluatorAgentId || signed.doc.evaluator_agent_id === proposerAgentId) {
     return reject('INVALID_INDEPENDENT_COMPOSITION_RECEIPT', { evidence_id: null, composed_skill_id: null });
   }
+  if (signed.doc.procedure_sha256 && (!capabilitySummaryAr || await hashEvidenceText(cleanSummary) !== signed.doc.procedure_sha256))
+    return reject('COMPOSITION_PROCEDURE_MISMATCH');
   const corr = correlationId || createCorrelationId('OMG-FRC-COMP');
   const compId = uid('FRC-CMP');
   const evidenceId = 'FRC-EVAL-' + compId;

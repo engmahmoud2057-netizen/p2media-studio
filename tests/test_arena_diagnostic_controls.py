@@ -15,6 +15,20 @@ import numpy as np
 
 
 class Controls(unittest.TestCase):
+    def test_reject_scope_overrides_and_manifest_drift_before_render(self):
+        import arena_independent_evaluator as evaluator
+        scope = {"subject_agent_id":"AGT-01","evaluator_agent_id":"AGT-02"}
+        with tempfile.TemporaryDirectory() as d:
+            def check(fields):
+                return evaluator.evaluate_and_sign_blinded(frozen_manifest={"cases":[],"frozen_at":"2026-01-01T01:00:00Z"},
+                    trial_bundle={"started_at":"2026-01-01T02:00:00Z","trials":[{},{}]},
+                    scope_fields=fields, private_jwk_str="", artifact_dir=Path(d))
+            for changes, reason in [({"cases":[]}, "RESERVED_EVIDENCE_FIELD"),
+                                    ({"principle_sha256":"a"*64}, "INTERVENTION_MISMATCH"),
+                                    ({}, "FROZEN_CASES_MISMATCH")]:
+                with self.assertRaisesRegex(ValueError,reason):
+                    check(dict(scope, **changes))
+
     def test_still_preview_is_not_publishable_video(self):
         with tempfile.TemporaryDirectory() as directory:
             video = Path(directory) / "still.mp4"

@@ -201,8 +201,8 @@ function createP0AuditMockDb() {
       },
     ],
     omegaKnowledge: [
-      { id: 'KNW-TAM-CLEAN', channel_id: 'tamanina_space', knowledge_class: 'FACT', title_ar: 'إحصائيات مساحة طمأنينة', content_ar: '44 مشترك، 11743 مشاهدة، احتفاظ 51.3%', confidence: 0.95, quarantined: 0, updated_at: '2026-12-10T12:00:00' },
-      { id: 'KNW-TAM-POISON', channel_id: 'tamanina_space', knowledge_class: 'OBSERVATION', title_ar: 'عنوان زوزو وبندق', content_ar: 'تكبير وجه القطة البطل لرفع CTR', confidence: 0.4, quarantined: 0, updated_at: '2026-12-10T11:55:00' },
+      { scope_type:'CHANNEL', id: 'KNW-TAM-CLEAN', channel_id: 'tamanina_space', knowledge_class: 'FACT', title_ar: 'إحصائيات مساحة طمأنينة', content_ar: '44 مشترك، 11743 مشاهدة، احتفاظ 51.3%', confidence: 0.95, quarantined: 0, updated_at: '2026-12-10T12:00:00' },
+      { scope_type:'CHANNEL', id: 'KNW-TAM-POISON', channel_id: 'tamanina_space', knowledge_class: 'OBSERVATION', title_ar: 'عنوان زوزو وبندق', content_ar: 'تكبير وجه القطة البطل لرفع CTR', confidence: 0.4, quarantined: 0, updated_at: '2026-12-10T11:55:00' },
     ],
     synapseExperiences: [
       { id: 'SYN-HIST-EP-9F799EBD', channel_scope: 'tamanina_space', source_agent_id: 'AGT-04', status: 'VALIDATED', compressed_summary_ar: 'هوك إنساني دافئ + إنتاج CPU 0s GPU بـ YPP 100/100', generalizable_principles_json: '["2s_human_hook"]', created_at: '2026-12-10T12:00:00' },
@@ -264,7 +264,7 @@ function createP0AuditMockDb() {
         }
         if (/FROM omega_knowledge/i.test(s)) {
           const ch = args[0];
-          return { results: state.omegaKnowledge.filter((k) => k.channel_id === ch && Number(k.quarantined || 0) === 0) };
+          return { results: state.omegaKnowledge.filter((k) => (ch === undefined || k.channel_id === ch) && Number(k.quarantined || 0) === 0) };
         }
         if (/FROM omega_synapse_experiences/i.test(s)) {
           const ch = args[0];
@@ -436,6 +436,7 @@ test('P0-SEC-03: Strict bidirectional cross-channel contamination blocking acros
   const enrich = await runPreMeetingIntelligenceEnrichment(db, env, {
     channelId: 'tamanina_space',
     chRow: db._state.channels.get('tamanina_space'),
+    directiveAr: 'إحصائيات مساحة طمأنينة',
     recentEps: [],
   });
   assert.equal(enrich.memories_used_count, 1);

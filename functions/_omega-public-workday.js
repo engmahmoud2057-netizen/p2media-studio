@@ -75,7 +75,7 @@ function workdayPeerContext(history, job) {
   return manifest;
 }
 
-async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId}) {
+export async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId}) {
   try {
     if (tool==='public_trends') {
       const radar=await fetchLiveArabicTrends(env,{channelId:channel,youtubeOnly:true});

@@ -15,8 +15,11 @@ test('wrangler.toml strictly isolates preview D1 and omits shared Workers AI bin
   assert.notEqual(prevMatch[1], prodMatch[1], 'preview D1 must never share production D1 database_id');
   assert.match(toml, /\[env\.production\.ai\]/);
   assert.equal(/\[env\.preview\.ai\]/.test(toml), false, 'preview must not bind shared production AI');
-  assert.match(toml, /P2MEDIA_PREVIEW_ISOLATED\s*=\s*"true"/);
-  assert.match(toml, /P2MEDIA_ALLOW_PREVIEW_AI\s*=\s*"false"/);
+  const section = toml.split('[env.preview.vars]')[1].split('[[env.preview.')[0];
+  const config = JSON.parse(section.match(/P2MEDIA_RUNTIME_CONFIG_JSON\s*=\s*'([^']+)'/)[1]);
+  assert.equal(config.P2MEDIA_PREVIEW_ISOLATED, 'true');
+  assert.equal(config.P2MEDIA_RUNTIME_ENV, 'preview');
+  assert.equal(config.P2MEDIA_ALLOW_PREVIEW_AI, 'false');
 });
 
 test('runtime preview isolation guard blocks unsafe shared preview writes and preview Workers AI usage', async () => {
