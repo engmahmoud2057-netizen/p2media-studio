@@ -292,6 +292,104 @@ def _claim_holdouts(release: str, batch_tag: str, cases: list[dict[str, str]]) -
     }
 
 
+def _intervention_hashes(arm_specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for spec in arm_specs:
+        raw_exp = spec.get("raw_original_experience")
+        strat = spec.get("adapted_strategy_ar") or ""
+        skills = spec.get("skill_texts")
+        out.append({
+            "arm": spec["arm"],
+            "condition": spec["condition"],
+            "cross_employee_only": bool(spec.get("cross_employee_only")),
+            "raw_experience_sha256": diag._sha256(raw_exp) if raw_exp is not None else None,
+            "adapted_strategy_sha256": diag._sha256(str(strat)) if strat else None,
+            "skill_texts_sha256": diag._sha256([str(s) for s in skills]) if skills else None,
+        })
+    return out
+
+
+def _protocol_fingerprint(protocol: dict[str, Any]) -> str:
+    canonical = {k: v for k, v in protocol.items() if k != "registered_at"}
+    return diag._sha256(canonical)
+
+
+def _validate_restored_cell(
+    restored: Any,
+    *,
+    idx: int,
+    spec: dict[str, Any],
+    expected_case_sha: str,
+    expected_provider: str,
+    expected_model: str,
+    seen_receipts: set[str],
+    suite_name: str,
+) -> None:
+    arm = spec["arm"]
+    if not isinstance(restored, dict) or restored.get("ok") is not True:
+        raise RuntimeError(f"CONF_RESTORED_CELL_INVALID:{suite_name}:{idx}:{arm}:not_ok")
+    if restored.get("case_index") != idx or restored.get("arm") != arm:
+        raise RuntimeError(f"CONF_RESTORED_CELL_KEY_MISMATCH:{suite_name}:{idx}:{arm}")
+    if restored.get("case_sha256") != expected_case_sha:
+        raise RuntimeError(f"CONF_RESTORED_CASE_HASH_MISMATCH:{suite_name}:{idx}:{arm}")
+    out_sha = restored.get("output_sha256")
+    if not isinstance(out_sha, str) or len(out_sha) != 64:
+        raise RuntimeError(f"CONF_RESTORED_OUTPUT_SHA_INVALID:{suite_name}:{idx}:{arm}")
+    receipts = restored.get("receipts")
+    routes = restored.get("routes")
+    if not isinstance(receipts, list) or not receipts or not all(isinstance(r, str) and r.strip() for r in receipts):
+        raise RuntimeError(f"CONF_RESTORED_RECEIPTS_INVALID:{suite_name}:{idx}:{arm}")
+    if not isinstance(routes, list) or len(routes) != len(receipts) or not restored.get("trace_id"):
+        raise RuntimeError(f"CONF_RESTORED_ROUTES_MISMATCH:{suite_name}:{idx}:{arm}")
+    if any(route != [expected_provider, expected_model] for route in routes):
+        raise RuntimeError(f"CONF_RESTORED_ROUTE_DRIFT:{suite_name}:{idx}:{arm}:{routes}")
+    if seen_receipts.intersection(receipts):
+        raise RuntimeError(f"CONF_RESTORED_DUPLICATE_RECEIPT:{suite_name}:{idx}:{arm}")
+    score = restored.get("score")
+    if not isinstance(score, dict) or type(score.get("passed")) is not bool:
+        raise RuntimeError(f"CONF_RESTORED_INVALID_SCORE_TYPE:{suite_name}:{idx}:{arm}")
+    if spec.get("cross_employee_only"):
+        authors = restored.get("retrieved_experience_authors") or []
+        if not restored.get("retrieved_experience_ids") or any(a == "AGT-11" for a in authors):
+            raise RuntimeError(f"CONF_RESTORED_SYNAPSE_INVALID:{suite_name}:{idx}:{arm}")
+    elif restored.get("retrieved_experience_ids"):
+        raise RuntimeError(f"CONF_RESTORED_SYNAPSE_LEAK:{suite_name}:{idx}:{arm}")
+
+
+def _record_paused_state(
+    *,
+    suite_name: str,
+    batch_id: str,
+    release: str,
+    provider: str,
+    model: str,
+    stage: str,
+    reason: str,
+    completed_cells: int = 0,
+    expected_cells: int = 0,
+) -> None:
+    try:
+        diag._api("arena_cycle_record_audit", {
+            "audit_action": f"ARENA_CONF_PAUSED_{suite_name.upper()}",
+            "actor": "arena_runner",
+            "correlation_id": batch_id,
+            "detail": {
+                "suite": suite_name,
+                "batch_id": batch_id,
+                "release": release,
+                "provider": provider,
+                "model": model,
+                "stage": stage,
+                "pause_reason": str(reason)[:240],
+                "completed_cells": int(completed_cells),
+                "expected_cells": int(expected_cells),
+                "paused_at": datetime.now(timezone.utc).isoformat(),
+            },
+        })
+    except Exception:
+        pass
+
+
 def _summarize_and_persist(
     *,
     suite_name: str,
@@ -314,7 +412,7 @@ def _summarize_and_persist(
     for spec in arm_specs:
         a = spec["arm"]
         a_rows = [r for r in rows if r["arm"] == a]
-        passed = sum(1 for r in a_rows if (r.get("score") or {}).get("passed"))
+        passed = sum(1 for r in a_rows if (r.get("score") or {}).get("passed") is True)
         quran_calls = sum(
             1 for r in a_rows
             for t, ok in zip(r.get("tools_executed") or [], r.get("tool_success") or [])
@@ -332,8 +430,27 @@ def _summarize_and_persist(
 
     base_arm = arm_specs[0]["arm"]
     contrast_pairs = [(spec["arm"], base_arm) for spec in arm_specs[1:]] + list(extra_contrasts or [])
-    contrasts = stat_audit.audit_paired_contrasts(rows, contrast_pairs, min_discordant=min_discordant)
-    sample_complete = status == "CONFIRMATORY_COMPLETED" and len(rows) == len(cases) * len(arm_specs)
+    expected_case_indices = list(range(len(cases)))
+    contrasts = stat_audit.audit_paired_contrasts(
+        rows,
+        contrast_pairs,
+        min_discordant=min_discordant,
+        expected_case_indices=expected_case_indices,
+    )
+    expected_keys = {(i, spec["arm"]) for i in expected_case_indices for spec in arm_specs}
+    actual_keys = {(r.get("case_index"), r.get("arm")) for r in rows}
+    expected_case_hashes = {i: diag._sha256(c["prompt_ar"].strip()) for i, c in enumerate(cases)}
+    all_hashes_match = all(r.get("case_sha256") == expected_case_hashes.get(r.get("case_index")) for r in rows)
+    sample_complete = (
+        status == "CONFIRMATORY_COMPLETED"
+        and len(rows) == len(expected_keys)
+        and actual_keys == expected_keys
+        and all_hashes_match
+    )
+    if status == "CONFIRMATORY_COMPLETED" and not sample_complete:
+        raise RuntimeError(
+            f"CONF_INCOMPLETE_SAMPLE:{suite_name}:rows={len(rows)}:expected={len(expected_keys)}:hashes_ok={all_hashes_match}"
+        )
     any_discordant_eligible = any(c.get("confirmatory_discordant_eligible") for c in contrasts.values())
 
     report = {
@@ -431,6 +548,7 @@ def _run_suite(
             "subject_agent_id": "AGT-11",
             "n_cases": len(cases),
             "arms": [a["arm"] for a in arm_specs],
+            "intervention_hashes": _intervention_hashes(arm_specs),
             "latin_square": [list(order_table[i % len(order_table)]) for i in range(len(cases))],
             "matched_reusable_tools": [t["sha256"] for t in reusable_tools],
             "case_hashes": {c["id"]: diag._sha256(c["prompt_ar"].strip()) for c in cases},
@@ -441,23 +559,28 @@ def _run_suite(
             "stopping_rule": f"fixed_n_{len(cases)}_no_early_stopping_preserve_all_failures",
             "registered_at": datetime.now(timezone.utc).isoformat(),
         }
+        fingerprint_sha = _protocol_fingerprint(protocol)
 
         if saved_prereg:
-            saved_rel = saved_prereg.get("protocol", {}).get("release")
+            saved_proto = saved_prereg.get("protocol") or {}
+            saved_rel = saved_proto.get("release")
             if saved_rel != release:
                 raise RuntimeError(f"CONF_RELEASE_MISMATCH_USE_NEW_BATCH_ID:{suite_name}:saved={saved_rel}:current={release}")
             prereg_id = saved_prereg["audit_id"]
-            if saved_prereg["protocol"].get("case_hashes") != protocol["case_hashes"]:
+            if saved_proto.get("case_hashes") != protocol["case_hashes"]:
                 raise RuntimeError(f"CONF_RESUME_CASE_MISMATCH:{suite_name}")
-            if saved_prereg["protocol"].get("rubric") != active_rubric:
+            if saved_proto.get("rubric") != active_rubric:
                 raise RuntimeError(f"CONF_RESUME_RUBRIC_MISMATCH:{suite_name}")
-            print(f"[{suite_name}] RESUMING prereg={prereg_id} saved_cells={len(saved_obs)}", flush=True)
+            saved_fp = saved_prereg.get("fingerprint_sha256") or _protocol_fingerprint(saved_proto)
+            if saved_fp != fingerprint_sha:
+                raise RuntimeError(f"CONF_RESUME_FINGERPRINT_MISMATCH:{suite_name}:saved={saved_fp[:12]}:current={fingerprint_sha[:12]}")
+            print(f"[{suite_name}] RESUMING prereg={prereg_id} fp={fingerprint_sha[:12]} saved_cells={len(saved_obs)}", flush=True)
         else:
             prereg_res = diag._api("arena_cycle_record_audit", {
                 "audit_action": f"ARENA_CONF_PREREG_{suite_name.upper()}",
                 "actor": "arena_runner",
                 "correlation_id": batch_id,
-                "detail": {"protocol": protocol, "hash": diag._sha256(protocol)},
+                "detail": {"protocol": protocol, "fingerprint_sha256": fingerprint_sha, "hash": diag._sha256(protocol)},
             })
             if not prereg_res.get("ok") or not prereg_res.get("audit_id"):
                 raise RuntimeError(f"CONF_PREREG_FAILED:{suite_name}")
@@ -467,13 +590,24 @@ def _run_suite(
         seen_receipts: set[str] = set()
         for idx, case in enumerate(cases):
             order = order_table[idx % len(order_table)]
+            expected_case_sha = diag._sha256(case["prompt_ar"].strip())
             for pos in order:
                 spec = arm_specs[pos]
                 arm = spec["arm"]
                 obs_key = f"{idx}:{arm}"
                 if obs_key in saved_obs:
                     restored = saved_obs[obs_key]
-                    seen_receipts.update(restored.get("receipts") or [])
+                    _validate_restored_cell(
+                        restored,
+                        idx=idx,
+                        spec=spec,
+                        expected_case_sha=expected_case_sha,
+                        expected_provider=expected_provider,
+                        expected_model=expected_model,
+                        seen_receipts=seen_receipts,
+                        suite_name=suite_name,
+                    )
+                    seen_receipts.update(restored["receipts"])
                     rows.append(restored)
                     print(f"[{suite_name}] case={idx} arm={arm:18s} RESTORED passed={(restored.get('score') or {}).get('passed')}", flush=True)
                     continue
@@ -497,6 +631,17 @@ def _run_suite(
                     err = run_row.get("error") or "UNKNOWN_CELL_ERROR"
                     if is_quota_pause_error(err):
                         print(f"[{suite_name}] PAUSED_QUOTA at case={idx} arm={arm}: {err} (saved={len(rows)})", flush=True)
+                        _record_paused_state(
+                            suite_name=suite_name,
+                            batch_id=batch_id,
+                            release=release,
+                            provider=expected_provider,
+                            model=expected_model,
+                            stage=f"cell:{idx}:{arm}",
+                            reason=str(err),
+                            completed_cells=len(rows),
+                            expected_cells=len(cases) * len(arm_specs),
+                        )
                         return _summarize_and_persist(
                             suite_name=suite_name, batch_id=batch_id, release=release,
                             prereg_id=prereg_id, status="PAUSED_QUOTA", cases=cases,
@@ -644,7 +789,7 @@ def _author_procedural_fractal_skills(
                 {"skill_id": c["skill_id"], "author_agent_id": c["author_agent_id"], "procedure_ar": c["procedure_ar"]}
                 for c in catalog
             ],
-            "selection_instruction": "اختر بنفسك مهارتين مختلفتين من الفهرس وركّب منهما إجراءً موحداً متماسكاً واذكر معرفي المهارتين المختارتين.",
+            "selection_instruction": "اختر بنفسك مهارتين مختلفتين من الفهرس وضع معرفيهما في selected_skill_ids وركّب منهما إجراءً موحداً متماسكاً.",
         },
         "correlation_id": f"{batch_id}-compose-AGT11",
         **({"pinned_workers_ai_model": pinned_model} if pinned_model else {}),
@@ -652,15 +797,28 @@ def _author_procedural_fractal_skills(
     if not comp.get("ok") or not comp.get("adapted_strategy_ar"):
         raise RuntimeError(f"FRACTAL_COMPOSITION_UNAVAILABLE:{comp.get('detail') or comp.get('code')}")
 
-    # Resolve which 2 skills AGT-11 actually referenced (fallback to first 2 distinct authors only if omitted, recorded transparently)
-    comp_blob = json.dumps(comp, ensure_ascii=False)
-    referenced = [c for c in catalog if c["skill_id"] and c["skill_id"] in comp_blob]
-    if len(referenced) >= 2:
-        chosen_a, chosen_b = referenced[0], referenced[1]
-        selection_mode = "explicit_employee_reference"
-    else:
-        chosen_a, chosen_b = catalog[0], catalog[1]
-        selection_mode = "catalog_order_fallback_recorded"
+    # Strict autonomous selection: require AGT-11 to explicitly identify 2 distinct valid skill_ids (zero fallback)
+    catalog_by_id = {c["skill_id"]: c for c in catalog if c.get("skill_id")}
+    explicit_ids: list[str] = []
+    raw_selected = comp.get("selected_skill_ids")
+    if isinstance(raw_selected, list):
+        for sid in raw_selected:
+            clean_sid = str(sid or "").strip()
+            if clean_sid in catalog_by_id and clean_sid not in explicit_ids:
+                explicit_ids.append(clean_sid)
+    used_structured = len(explicit_ids) >= 2
+    if not used_structured:
+        text_blob = f"{comp.get('diagnosis_ar') or ''}\n{comp.get('adapted_strategy_ar') or ''}"
+        for c in catalog:
+            sid = c.get("skill_id") or ""
+            if sid and sid in text_blob and sid not in explicit_ids:
+                explicit_ids.append(sid)
+    if len(explicit_ids) < 2:
+        raise RuntimeError(
+            f"FRACTAL_AUTONOMOUS_SELECTION_UNCONFIRMED:selected={explicit_ids}:catalog={[c['skill_id'] for c in catalog]}"
+        )
+    chosen_a, chosen_b = catalog_by_id[explicit_ids[0]], catalog_by_id[explicit_ids[1]]
+    selection_mode = "structured_selected_skill_ids" if used_structured else "explicit_employee_citation"
 
     return chosen_a["procedure_ar"], chosen_b["procedure_ar"], str(comp["adapted_strategy_ar"]).strip(), {
         "selection_mode": selection_mode,
@@ -845,6 +1003,17 @@ def main() -> int:
         if not rev.get("ok") or not rev.get("adapted_strategy_ar"):
             err = rev.get("detail") or rev.get("code")
             if is_quota_pause_error(err):
+                _record_paused_state(
+                    suite_name=sname,
+                    batch_id=port_batch,
+                    release=release,
+                    provider="cloudflare_workers_ai",
+                    model=port_pin,
+                    stage="meta_review",
+                    reason=str(err),
+                    completed_cells=0,
+                    expected_cells=len(port_cases) * 4,
+                )
                 summary["suites"][sname] = {"status": "PAUSED_QUOTA", "pause_reason": str(err)}
             else:
                 raise RuntimeError(f"MISSING_REVISED_STRATEGY:{err}")
@@ -970,6 +1139,17 @@ def main() -> int:
             }
         except RuntimeError as exc:
             if is_quota_pause_error(exc):
+                _record_paused_state(
+                    suite_name=fname,
+                    batch_id=fra_batch,
+                    release=release,
+                    provider=fra_prov,
+                    model=fra_mod,
+                    stage="fractal_authoring",
+                    reason=str(exc),
+                    completed_cells=0,
+                    expected_cells=len(fra_cases) * 5,
+                )
                 summary["suites"][fname] = {"status": "PAUSED_QUOTA", "pause_reason": str(exc)}
             else:
                 raise

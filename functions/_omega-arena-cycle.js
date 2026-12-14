@@ -212,14 +212,26 @@ export function normalizeArenaTool(obj, catalog, nativeToolCalls = null, reusabl
     }
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   };
+  const normalizeArgs = (tool, args) => {
+    if (tool !== 'run_employee_validator_tool' || !args || typeof args !== 'object') return args;
+    if (args.candidate_spec && typeof args.candidate_spec === 'object') return args;
+    if (args.spec && typeof args.spec === 'object') {
+      const { spec, ...rest } = args;
+      return { ...rest, candidate_spec: spec };
+    }
+    return args;
+  };
   const resolvePersisted = (name, args) => {
     if (typeof name !== 'string') return null;
-    if (Object.hasOwn(catalog, name)) return { tool: name, args };
+    if (Object.hasOwn(catalog, name)) return { tool: name, args: normalizeArgs(name, args) };
     if (Object.hasOwn(catalog, 'run_employee_validator_tool') && Array.isArray(reusableTools)) {
       const low = name.trim().toLowerCase();
       const matched = reusableTools.filter((t) => String(t?.tool_name || '').toLowerCase() === low);
       if (matched.length === 1 && matched[0].sha256) {
-        return { tool: 'run_employee_validator_tool', args: { ...args, sha256: matched[0].sha256 } };
+        return {
+          tool: 'run_employee_validator_tool',
+          args: normalizeArgs('run_employee_validator_tool', { ...args, sha256: matched[0].sha256, tool_name: matched[0].tool_name }),
+        };
       }
     }
     return null;
@@ -255,12 +267,17 @@ export function normalizeArenaTool(obj, catalog, nativeToolCalls = null, reusabl
   }
   if (typeof obj?.tool === 'string' && Object.hasOwn(catalog, obj.tool)) {
     const args = parseArgs(obj.args ?? obj.params ?? obj.arguments ?? {});
-    if (args) return { tool: obj.tool, args };
+    if (args) return { tool: obj.tool, args: normalizeArgs(obj.tool, args) };
   }
   return null;
 }
 
-function buildArenaOpenAiTools(trialTools) {
+function buildArenaOpenAiTools(trialTools, reusableTools = []) {
+  const persistedCatalogHint = Array.isArray(reusableTools) && reusableTools.length > 0
+    ? ' Persisted tools: ' + reusableTools.slice(0, 6).map((t) =>
+      `${t.tool_name || 'tool'}(sha256=${String(t.sha256 || '').slice(0, 64)},author=${t.author_agent_id || 'employee'},purpose=${String(t.purpose_ar || '').slice(0, 48)})`
+    ).join('; ')
+    : '';
   const schemas = {
     quran_ayah_lookup: {
       type: 'object',
@@ -291,6 +308,7 @@ function buildArenaOpenAiTools(trialTools) {
         sha256: { type: 'string' },
         tool_name: { type: 'string' },
         candidate_spec: { type: 'object' },
+        spec: { type: 'object' },
       },
       required: ['candidate_spec'],
     },
@@ -307,7 +325,7 @@ function buildArenaOpenAiTools(trialTools) {
     type: 'function',
     function: {
       name,
-      description: String(desc || '').slice(0, 320),
+      description: (name === 'run_employee_validator_tool' ? `${String(desc || '')}${persistedCatalogHint}` : String(desc || '')).slice(0, 1200),
       parameters: schemas[name] || { type: 'object', properties: {} },
     },
   }));
@@ -1558,7 +1576,7 @@ export async function runArenaCausalConditionTrial(env, {
   if (toolContractTail) sections.push(toolContractTail);
 
   const turnTag = Array.isArray(toolObservations) && toolObservations.length > 0 ? `t${toolObservations.length}` : 't0';
-  const nativeToolDefs = allowToolRequest && pinnedWorkersAiModel ? buildArenaOpenAiTools(trialTools) : null;
+  const nativeToolDefs = allowToolRequest && pinnedWorkersAiModel ? buildArenaOpenAiTools(trialTools, reusableTools) : null;
   const call = await invokeArenaModel(db, sandbox, {
     employeeId: subjectAgentId,
     capability: 'arena_unseen_trial_before',
@@ -1644,6 +1662,8 @@ export async function runArenaAutonomousAdaptation(env, {
     FROM omega_evidence_ledger WHERE channel_id='tamanina_space'
     AND source_type IN ('arena_real_artifact_ab_experiment','arena_tool_quran_ayah_lookup')
     AND sample_size>0 AND evidence_hash IS NOT NULL ORDER BY measured_at DESC, id LIMIT 10`).all()).results : [];
+  const isFractalComposition = mode === 'fractal_composition_adaptation'
+    && Array.isArray(currentContext?.available_skills_catalog);
   const prompt = [
     `You are ${employeeId} (${CANONICAL_AGENT_BY_ID[employeeId].role_en}) in isolated P2Media OMEGA Arena.`,
     `Mode: ${mode}.`,
@@ -1653,7 +1673,9 @@ export async function runArenaAutonomousAdaptation(env, {
     'Decide what, if anything, to change based on the evidence. Distinguish hypotheses from observations. Authoring a reusable tool is optional and never counts as executed until verified, persisted, and invoked on a later task.',
     'If you choose to author a reusable tool, set reusable_tool to EITHER: (1) {"tool_kind":"declarative_validator","tool_name":"snake_case","purpose_ar":"...","checks":[{"rule":"non_empty|min_length|int_range|hex_color|no_regex|allowed_values|wcag_contrast_min|required_fields",...}]} OR (2) {"tool_kind":"experimental_wasm","tool_name":"snake_case","purpose_ar":"...","wat":"(module (func (export \\"run\\") ...))","sample_args":[...]}. Otherwise set reusable_tool to null.',
     measurements.length ? `Your team's measured experiments: ${JSON.stringify(measurements)}. Optionally include skill_candidate:{title_ar,procedure_ar,applicable_conditions,evidence_id,limitations_ar} in your response for an unvalidated procedural skill supported by one of these measurements.` : '',
-    'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
+    isFractalComposition
+      ? 'Return strict JSON ONLY: {"diagnosis_ar":"...","selected_skill_ids":["<skill_id_1>","<skill_id_2>"],"adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}'
+      : 'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
   const call = await invokeArenaModel(db, sandbox, {
@@ -1662,7 +1684,7 @@ export async function runArenaAutonomousAdaptation(env, {
     prompt,
     idempotencyKey: `adapt:${corr}:${employeeId}:${mode}`,
     correlationId: corr,
-    maxTokens: 1024,
+    maxTokens: pinnedWorkersAiModel ? 4096 : 2048,
     jsonMode: true,
     pinnedWorkersAiModel,
     fetchImpl,
@@ -1673,6 +1695,9 @@ export async function runArenaAutonomousAdaptation(env, {
   if (!parsed?.diagnosis_ar || !parsed?.adapted_strategy_ar) {
     return { ok: false, code: 'ARENA_ADAPTATION_JSON_INVALID' };
   }
+  const selectedSkillIds = Array.isArray(parsed.selected_skill_ids)
+    ? [...new Set(parsed.selected_skill_ids.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 8)
+    : [];
   const candidate = parsed.skill_candidate;
   let skill = null;
   if (measurements.some(m => m.id === candidate?.evidence_id)
@@ -1702,6 +1727,7 @@ export async function runArenaAutonomousAdaptation(env, {
       mode,
       diagnosis_ar: String(parsed.diagnosis_ar),
       adapted_strategy_ar: String(parsed.adapted_strategy_ar),
+      selected_skill_ids: selectedSkillIds,
       interference_detected: Boolean(parsed.interference_detected),
       reusable_tool: parsed.reusable_tool || null,
       receipt: call.receipt,
@@ -1716,6 +1742,7 @@ export async function runArenaAutonomousAdaptation(env, {
     correlation_id: corr,
     diagnosis_ar: String(parsed.diagnosis_ar),
     adapted_strategy_ar: String(parsed.adapted_strategy_ar),
+    selected_skill_ids: selectedSkillIds,
     interference_detected: Boolean(parsed.interference_detected),
     reusable_tool: parsed.reusable_tool || null,
     receipt: call.receipt,

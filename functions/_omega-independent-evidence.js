@@ -48,10 +48,14 @@ export async function verifyIndependentExecution(env, record, expected, options 
     const doc = JSON.parse(new TextDecoder().decode(data));
     if (tier || env.CF_PAGES === '1') {
       const validSha = typeof doc.deployment_sha === 'string' && /^[a-f0-9]{40}$/.test(doc.deployment_sha);
-      if (allowPriorVerifiedRelease) {
-        if (!validSha) return null;
-      } else if (!env.CF_PAGES_COMMIT_SHA || doc.deployment_sha !== env.CF_PAGES_COMMIT_SHA) {
-        return null;
+      if (!validSha || !env.CF_PAGES_COMMIT_SHA) return null;
+      if (doc.deployment_sha !== env.CF_PAGES_COMMIT_SHA) {
+        if (!allowPriorVerifiedRelease) return null;
+        const allowedPrior = new Set([
+          ...String(env.P2MEDIA_COMPATIBLE_VERIFIED_RELEASES || '').split(','),
+          ...(Array.isArray(options?.compatibleReleases) ? options.compatibleReleases : []),
+        ].map((s) => String(s || '').trim()).filter((s) => /^[a-f0-9]{40}$/.test(s)));
+        if (!allowedPrior.has(doc.deployment_sha)) return null;
       }
     }
     if (doc.schema !== INDEPENDENT_EVIDENCE_CLASS || doc.environment !== expectedEnvironment

@@ -558,6 +558,8 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
   const start = Date.now();
   let raw = null;
   let transportError = false;
+  let errDetail = '';
+  let quotaRefused = false;
   try {
     raw = await env.AI.run(modelId, {
       messages: [{ role: 'user', content: prompt }],
@@ -566,8 +568,10 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
       ...(modelId === '@cf/openai/gpt-oss-120b' ? { reasoning_effort: 'low' } : {}),
       ...(useNativeTools ? { tools, tool_choice: 'auto' } : (jsonMode ? { response_format: { type: 'json_object' } } : {})),
     });
-  } catch {
-    transportError = true;
+  } catch (err) {
+    errDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
+    quotaRefused = /4006|free allocation|daily.*limit|quota|exceeded|rate limit|429/i.test(errDetail);
+    transportError = !quotaRefused;
     raw = null;
   }
 
@@ -583,11 +587,17 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
     reservationId: reservation.reservation_id,
     actualNeurons,
     succeeded: Boolean(raw || transportError),
-    note: raw ? `arena_cohort:${modelId}` : `arena_cohort_failed:${modelId}`,
+    note: raw
+      ? `arena_cohort:${modelId}`
+      : (quotaRefused ? `arena_cohort_quota:${modelId}:${errDetail}` : `arena_cohort_failed:${modelId}:${errDetail}`).slice(0, 220),
   }).catch(() => null);
 
   if (!raw) {
-    return { ok: false, status: 'WORKERS_AI_COHORT_CALL_FAILED', llm_calls: 1 };
+    return {
+      ok: false,
+      status: quotaRefused ? 'WORKERS_AI_BUDGET_EXCEEDED' : 'WORKERS_AI_COHORT_CALL_FAILED',
+      llm_calls: quotaRefused ? 0 : 1,
+    };
   }
   const finishReason = raw?.choices?.[0]?.finish_reason || null;
   const toolCalls = finishReason === 'length' ? [] : extractWorkersAiToolCalls(raw);

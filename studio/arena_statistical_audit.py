@@ -83,21 +83,61 @@ def audit_paired_contrasts(
     *,
     min_discordant: int = 8,
     alpha: float = 0.05,
+    expected_case_indices: list[int] | set[int] | None = None,
 ) -> dict[str, Any]:
-    by_case_arm: dict[tuple[Any, str], bool] = {}
+    by_case_arm: dict[tuple[int, str], bool] = {}
+    seen_receipts: set[str] = set()
     for r in rows:
-        passed = r.get("passed") if "passed" in r else (r.get("score") or {}).get("passed")
-        by_case_arm[(r["case_index"], r["arm"])] = bool(passed)
+        if not isinstance(r, dict):
+            raise ValueError("MALFORMED_OBSERVATION_ROW")
+        ci = r.get("case_index")
+        arm = r.get("arm")
+        if type(ci) is not int or ci < 0 or not isinstance(arm, str) or not arm.strip():
+            raise ValueError(f"MALFORMED_OBSERVATION_ROW:case_index={ci!r}:arm={arm!r}")
+        if "passed" in r:
+            passed = r["passed"]
+        else:
+            sc = r.get("score")
+            if not isinstance(sc, dict) or "passed" not in sc:
+                raise ValueError(f"MISSING_SCORE_PASSED:case={ci}:arm={arm}")
+            passed = sc["passed"]
+        if type(passed) is not bool:
+            raise ValueError(f"INVALID_SCORE_TYPE:case={ci}:arm={arm}:type={type(passed).__name__}")
+        key_ca = (ci, arm)
+        if key_ca in by_case_arm:
+            raise ValueError(f"DUPLICATE_CASE_ARM_OBSERVATION:case={ci}:arm={arm}")
+        by_case_arm[key_ca] = passed
+        row_receipts = r.get("receipts")
+        if row_receipts is not None:
+            if not isinstance(row_receipts, list):
+                raise ValueError(f"MALFORMED_RECEIPTS:case={ci}:arm={arm}")
+            for rc in row_receipts:
+                if not isinstance(rc, str) or not rc.strip():
+                    raise ValueError(f"MALFORMED_RECEIPT_VALUE:case={ci}:arm={arm}")
+                if rc in seen_receipts:
+                    raise ValueError(f"DUPLICATE_PROVIDER_RECEIPT_ACROSS_ROWS:{rc}")
+                seen_receipts.add(rc)
 
+    expected_set = set(expected_case_indices) if expected_case_indices is not None else None
     raw_results: dict[str, dict[str, Any]] = {}
     raw_p: dict[str, float | None] = {}
     for treat, base in contrasts:
         key = f"{treat}_vs_{base}"
         # Intersection ONLY: never fabricate False for unpaired / missing cases!
-        cases = sorted(
-            {r["case_index"] for r in rows if r["arm"] == treat}
-            & {r["case_index"] for r in rows if r["arm"] == base}
-        )
+        treat_cases = {ci for (ci, a) in by_case_arm if a == treat}
+        base_cases = {ci for (ci, a) in by_case_arm if a == base}
+        cases = sorted(treat_cases & base_cases)
+        if expected_set is not None:
+            unexpected = (treat_cases | base_cases) - expected_set
+            if unexpected:
+                raise ValueError(f"UNREGISTERED_CASE_INDICES:{sorted(unexpected)}")
+            missing_pairs = len(expected_set - set(cases))
+            expected_pairs = len(expected_set)
+            sample_complete = missing_pairs == 0 and len(cases) == expected_pairs
+        else:
+            missing_pairs = len((treat_cases | base_cases) - set(cases))
+            expected_pairs = len(treat_cases | base_cases)
+            sample_complete = missing_pairs == 0 and len(cases) > 0
         both_pass = both_fail = treat_only = base_only = 0
         for c in cases:
             t = by_case_arm[(c, treat)]
@@ -130,9 +170,12 @@ def audit_paired_contrasts(
             "baseline": base,
             "n_pairs": n_total,
             "n_total_pairs": n_total,
+            "expected_pairs": expected_pairs,
+            "missing_pairs": missing_pairs,
+            "sample_complete": sample_complete,
             "n_discordant_pairs": n_disc,
             "min_confirmatory_discordant_pairs": min_discordant,
-            "confirmatory_discordant_eligible": n_disc >= min_discordant,
+            "confirmatory_discordant_eligible": n_disc >= min_discordant and sample_complete,
             "treatment_passed": t_pass,
             "baseline_passed": b_pass,
             "treatment_pass_rate_pct": t_rate,
@@ -157,7 +200,10 @@ def audit_paired_contrasts(
         hp = adj_p[key]
         rec["holm_bonferroni_p"] = hp
         rec["holm_statistically_significant_0_05"] = bool(hp is not None and hp < alpha and rec["delta_pp"] > 0)
-        if not rec["confirmatory_discordant_eligible"]:
+        if not rec["sample_complete"]:
+            rec["verdict"] = "INCONCLUSIVE_INCOMPLETE_PREREGISTERED_SAMPLE"
+            rec["inadequacy_cause"] = f"MISSING_PAIRED_CASES (present={rec['n_total_pairs']}/{rec['expected_pairs']}, missing={rec['missing_pairs']})"
+        elif not rec["confirmatory_discordant_eligible"]:
             rec["verdict"] = "INCONCLUSIVE_INSUFFICIENT_DISCORDANT_PAIRS"
             if rec["ceiling_compressed"]:
                 rec["inadequacy_cause"] = (

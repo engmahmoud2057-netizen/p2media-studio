@@ -31,7 +31,7 @@ import {
 } from './_omega-foundation.js';
 import { resolveCairoDstSafeSchedule } from './_omega-chaos-resilience.js';
 import { enforceLongTermLearningHygiene } from './_omega-bounded-recursive.js';
-import { INDEPENDENT_EVIDENCE_CLASS, verifyIndependentExecution } from './_omega-independent-evidence.js';
+import { INDEPENDENT_EVIDENCE_CLASS, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
@@ -491,7 +491,9 @@ export async function detectLongitudinalRegressions(db, {
 // Historical status and embedded summary are not evaluator evidence. Re-read
 // the authoritative scoped receipt and derive before/after from the signed cases.
 async function readVerifiedLearningChains(db, env, channelId, rows) {
-  if (!env?.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || !env?.CF_PAGES_COMMIT_SHA) return [];
+  if (!env?.CF_PAGES_COMMIT_SHA) return [];
+  const expectedEnv = await resolveVerifiedLearningEnvironment(db, env).catch(() => null);
+  if (!expectedEnv) return [];
   const seen = new Set(), verified = [];
   for (const row of rows) {
     if (row?.learning_status !== 'SUCCESSFUL' || Number(row.counted_as_intelligence_improvement) !== 1) continue;
@@ -503,10 +505,10 @@ async function readVerifiedLearningChains(db, env, channelId, rows) {
       .bind(summary.evidence_id, channelId).first().catch(() => null);
     try { provenance = JSON.parse(evidence?.provenance_json); } catch { continue; }
     const signed = await verifyIndependentExecution(env, provenance, {
-      purpose:'learning_transfer', environment:'PRODUCTION', channel_id:channelId, subject_agent_id:row.employee_id,
+      purpose:'learning_transfer', environment:expectedEnv, channel_id:channelId, subject_agent_id:row.employee_id,
       application_task_id:row.new_application_task_id, retrieval_trace_id:row.later_retrieval_trace_id,
       validated_knowledge_id:row.validated_knowledge_id, previous_experience_id:row.previous_experience_id,
-    });
+    }, { allowPriorVerifiedRelease: true });
     if (!signed || signed.delta_pp <= 0) continue;
     seen.add(summary.evidence_id);
     verified.push({ ...row, independent_eval_result_json:JSON.stringify({

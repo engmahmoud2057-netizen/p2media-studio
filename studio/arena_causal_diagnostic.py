@@ -267,7 +267,12 @@ def _run_condition_on_cases(
     max_output_tokens: int = 2048,
 ) -> list[dict[str, Any]]:
     runs = []
-    persisted_shas = {str(t.get("sha256") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("sha256")}
+    persisted_by_sha = {
+        str(t.get("sha256") or "").lower(): t
+        for t in (reusable_tools or [])
+        if isinstance(t, dict) and t.get("sha256")
+    }
+    persisted_shas = set(persisted_by_sha.keys())
     persisted_names = {str(t.get("tool_name") or "").lower() for t in (reusable_tools or []) if isinstance(t, dict) and t.get("tool_name")}
     persistent_root = persistent_root or (ARTIFACT_DIR / "reloaded_tools" / batch_id)
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
@@ -277,6 +282,7 @@ def _run_condition_on_cases(
             continue
         tool_obs: list[dict[str, Any]] = []
         persistent_reused: list[str] = []
+        persistent_attribution: list[dict[str, Any]] = []
         total_llm_calls = 0
         total_tokens = 0
         receipts: list[str] = []
@@ -352,6 +358,15 @@ def _run_condition_on_cases(
                         and req_tool in ("run_employee_validator_tool", "experimental_wasm")):
                     if req_sha in persisted_shas and str(obs.get("sha256") or "").lower() == req_sha:
                         persistent_reused.append(req_sha or req_name)
+                        meta_tool = persisted_by_sha.get(req_sha) or {}
+                        author_id = str(meta_tool.get("author_agent_id") or "")
+                        persistent_attribution.append({
+                            "sha256": req_sha,
+                            "tool_name": str(meta_tool.get("tool_name") or req_name),
+                            "author_agent_id": author_id or None,
+                            "reused_by_agent_id": subject_agent_id,
+                            "cross_employee": bool(author_id and author_id != subject_agent_id),
+                        })
                 tool_obs.append({"request": request, "observation": obs})
                 continue
             break
@@ -377,6 +392,7 @@ def _run_condition_on_cases(
             "retrieved_experience_authors": last_res.get("retrieved_experience_authors") or [],
             "tools_executed": [o["request"]["tool"] for o in tool_obs],
             "persistent_tools_reused": persistent_reused,
+            "persistent_tool_attribution": persistent_attribution,
             "error": None if last_res.get("ok") else last_res.get("detail") or last_res.get("code"),
         })
         checkpoint = ARTIFACT_DIR / f"{batch_id}_{condition}_{idx}.json"
@@ -524,6 +540,7 @@ def _load_baseline_reusable_tools(tool_store: Path) -> list[dict[str, Any]]:
                 "tool_name": t["tool_name"],
                 "purpose_ar": t.get("purpose_ar") or "",
                 "sha256": digest,
+                "author_agent_id": t.get("author_agent_id") or None,
             })
         elif t.get("tool_kind") == "experimental_wasm" and isinstance(t.get("wat"), str):
             wat_sha = hashlib.sha256(t["wat"].encode("utf-8")).hexdigest()
@@ -539,6 +556,7 @@ def _load_baseline_reusable_tools(tool_store: Path) -> list[dict[str, Any]]:
                 "tool_name": t["tool_name"],
                 "purpose_ar": t.get("purpose_ar") or "",
                 "sha256": wat_sha,
+                "author_agent_id": t.get("author_agent_id") or None,
             })
     return reloaded
 

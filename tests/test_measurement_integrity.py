@@ -306,6 +306,159 @@ class TestMeasurementIntegrity(unittest.TestCase):
         with self.assertRaises(ValueError):
             evidence_index.tool_ledger([incomplete, incomplete], allow_incomplete=True)
 
+    # --- 9. Section 02 Closure: Strict Score Types, Completeness, FRACTAL No-Fallback, Fingerprint ---
+    def test_strict_bool_score_types_and_duplicate_rejection(self):
+        for bad_val in ("false", "true", None, 0, 1, []):
+            bad_rows = [
+                {"case_index": 0, "arm": "A", "score": {"passed": bad_val}},
+                {"case_index": 0, "arm": "B", "score": {"passed": True}},
+            ]
+            with self.assertRaisesRegex(ValueError, "INVALID_SCORE_TYPE"):
+                stats_audit.audit_paired_contrasts(bad_rows, [("B", "A")])
+
+        dup_cell = [
+            {"case_index": 0, "arm": "A", "score": {"passed": False}},
+            {"case_index": 0, "arm": "A", "score": {"passed": True}},
+            {"case_index": 0, "arm": "B", "score": {"passed": True}},
+        ]
+        with self.assertRaisesRegex(ValueError, "DUPLICATE_CASE_ARM_OBSERVATION"):
+            stats_audit.audit_paired_contrasts(dup_cell, [("B", "A")])
+
+        dup_rcpt = [
+            {"case_index": 0, "arm": "A", "score": {"passed": False}, "receipts": ["rcpt-shared"]},
+            {"case_index": 0, "arm": "B", "score": {"passed": True}, "receipts": ["rcpt-shared"]},
+        ]
+        with self.assertRaisesRegex(ValueError, "DUPLICATE_PROVIDER_RECEIPT_ACROSS_ROWS"):
+            stats_audit.audit_paired_contrasts(dup_rcpt, [("B", "A")])
+
+    def test_incomplete_preregistered_sample_blocks_confirmatory_pass(self):
+        # 8-0 discordant wins on cases 0..7, but 16 cases were preregistered -> MUST BE INCONCLUSIVE!
+        partial_8_of_16 = (
+            [{"case_index": i, "arm": "A", "passed": False} for i in range(8)]
+            + [{"case_index": i, "arm": "B", "passed": True} for i in range(8)]
+        )
+        res = stats_audit.audit_paired_contrasts(
+            partial_8_of_16,
+            [("B", "A")],
+            min_discordant=8,
+            expected_case_indices=list(range(16)),
+        )["B_vs_A"]
+        self.assertFalse(res["sample_complete"])
+        self.assertEqual(res["missing_pairs"], 8)
+        self.assertEqual(res["verdict"], "INCONCLUSIVE_INCOMPLETE_PREREGISTERED_SAMPLE")
+
+        # _summarize_and_persist MUST fail closed if marked CONFIRMATORY_COMPLETED with missing cells
+        cases = conf.build_disjoint_cases("TEST-INC", conf.HOLDOUT_THEMES_V3_32[:2])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "CONF_INCOMPLETE_SAMPLE"):
+                conf._summarize_and_persist(
+                    suite_name="test_inc",
+                    batch_id="B-INC",
+                    release="a" * 40,
+                    prereg_id="OMG-AUD-P1",
+                    status="CONFIRMATORY_COMPLETED",
+                    cases=cases,
+                    arm_specs=[{"arm": "A", "condition": "A"}, {"arm": "B", "condition": "B"}],
+                    expected_provider="cloudflare_workers_ai",
+                    expected_model=conf.GEMMA4_MODEL,
+                    rows=[
+                        {
+                            "ok": True, "case_index": 0, "arm": "A",
+                            "case_sha256": conf.diag._sha256(cases[0]["prompt_ar"].strip()),
+                            "score": {"passed": False}, "receipts": ["r0"],
+                            "tools_executed": [], "tool_success": [], "llm_calls": 1,
+                        },
+                        {
+                            "ok": True, "case_index": 0, "arm": "B",
+                            "case_sha256": conf.diag._sha256(cases[0]["prompt_ar"].strip()),
+                            "score": {"passed": True}, "receipts": ["r1"],
+                            "tools_executed": [], "tool_success": [], "llm_calls": 1,
+                        },
+                    ],
+                    out_dir=Path(tmp),
+                )
+
+    def test_fractal_autonomous_selection_fails_closed_without_fallback(self):
+        orig_api = conf.diag._api
+        try:
+            def fake_api_no_selection(action, payload):
+                if payload.get("mode") == "fractal_skill_authoring":
+                    emp = payload["employee_id"]
+                    return {"ok": True, "adapted_strategy_ar": f"إجراء مستقل من {emp} للتحقق من النص القرآني والتباين.", "receipt": {"response_id": f"r-{emp}"}}
+                # AGT-11 omits selected_skill_ids and does not cite catalog IDs -> MUST fail closed!
+                return {"ok": True, "diagnosis_ar": "تشخيص عام", "adapted_strategy_ar": "إجراء عام بدون تحديد معرفات المهارات.", "selected_skill_ids": [], "receipt": {"response_id": "r-comp"}}
+
+            conf.diag._api = fake_api_no_selection
+            with self.assertRaisesRegex(RuntimeError, "FRACTAL_AUTONOMOUS_SELECTION_UNCONFIRMED"):
+                conf._author_procedural_fractal_skills("TEST-FRA-FAIL", conf.GEMMA4_MODEL)
+
+            def fake_api_explicit(action, payload):
+                if payload.get("mode") == "fractal_skill_authoring":
+                    emp = payload["employee_id"]
+                    return {"ok": True, "adapted_strategy_ar": f"إجراء مستقل من {emp} للتحقق البصري.", "receipt": {"response_id": f"r-{emp}"}}
+                return {
+                    "ok": True,
+                    "diagnosis_ar": "دمج مهارتين",
+                    "selected_skill_ids": ["AGT-05_SKILL_2", "AGT-04_SKILL_1"],
+                    "adapted_strategy_ar": "إجراء مركب يدمج المهارتين بترتيب محدد.",
+                    "receipt": {"response_id": "r-comp-ok"},
+                }
+
+            conf.diag._api = fake_api_explicit
+            sa, sb, scomp, meta = conf._author_procedural_fractal_skills("TEST-FRA-OK", conf.GEMMA4_MODEL)
+            self.assertEqual(meta["selection_mode"], "structured_selected_skill_ids")
+            self.assertEqual(meta["skill_a_id"], "AGT-05_SKILL_2")
+            self.assertEqual(meta["skill_b_id"], "AGT-04_SKILL_1")
+            self.assertIn("AGT-05", sa)
+            self.assertIn("AGT-04", sb)
+            self.assertTrue(scomp)
+        finally:
+            conf.diag._api = orig_api
+
+    def test_protocol_fingerprint_and_restored_cell_validation(self):
+        p1 = {"suite": "s", "release": "r", "max_output_tokens": 4096, "registered_at": "2026-12-14T10:00:00Z"}
+        p2 = {"suite": "s", "release": "r", "max_output_tokens": 4096, "registered_at": "2026-12-14T12:00:00Z"}
+        p3 = {"suite": "s", "release": "r", "max_output_tokens": 2048, "registered_at": "2026-12-14T12:00:00Z"}
+        self.assertEqual(conf._protocol_fingerprint(p1), conf._protocol_fingerprint(p2))
+        self.assertNotEqual(conf._protocol_fingerprint(p1), conf._protocol_fingerprint(p3))
+
+        valid_cell = {
+            "ok": True,
+            "case_index": 0,
+            "arm": "A",
+            "case_sha256": "a" * 64,
+            "output_sha256": "b" * 64,
+            "receipts": ["rcpt-1"],
+            "routes": [["cloudflare_workers_ai", conf.GEMMA4_MODEL]],
+            "trace_id": "OMG-TRC-1",
+            "score": {"passed": True},
+        }
+        conf._validate_restored_cell(
+            valid_cell,
+            idx=0,
+            spec={"arm": "A", "condition": "A"},
+            expected_case_sha="a" * 64,
+            expected_provider="cloudflare_workers_ai",
+            expected_model=conf.GEMMA4_MODEL,
+            seen_receipts=set(),
+            suite_name="test_s",
+        )
+        # Non-bool restored score MUST be rejected
+        bad_score = {**valid_cell, "score": {"passed": "false"}}
+        with self.assertRaisesRegex(RuntimeError, "CONF_RESTORED_INVALID_SCORE_TYPE"):
+            conf._validate_restored_cell(
+                bad_score, idx=0, spec={"arm": "A", "condition": "A"},
+                expected_case_sha="a" * 64, expected_provider="cloudflare_workers_ai",
+                expected_model=conf.GEMMA4_MODEL, seen_receipts=set(), suite_name="test_s",
+            )
+        # Duplicate receipt across restored cells MUST be rejected
+        with self.assertRaisesRegex(RuntimeError, "CONF_RESTORED_DUPLICATE_RECEIPT"):
+            conf._validate_restored_cell(
+                valid_cell, idx=0, spec={"arm": "A", "condition": "A"},
+                expected_case_sha="a" * 64, expected_provider="cloudflare_workers_ai",
+                expected_model=conf.GEMMA4_MODEL, seen_receipts={"rcpt-1"}, suite_name="test_s",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
