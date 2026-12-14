@@ -25,6 +25,7 @@ export async function checkpointArena(db, op, payload, run) {
     // preflight refusal or confirmed provider rejection is safe to release.
     const retryable = ['ARENA_RESERVED_FOR_PRODUCTION','WORKERS_AI_RESERVED_FOR_PRODUCTION',
       'WORKERS_AI_NEURON_RESERVATION_REJECTED','WORKERS_AI_BUDGET_EXCEEDED',
+      'WORKERS_AI_DAILY_QUOTA_EXCEEDED','WORKERS_AI_RATE_LIMITED',
       'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED','DUAL_PROVIDERS_UNAVAILABLE',
       'SANDBASE_HTTP_429','HTTP_429'];
     const zeroCalls = result.llm_calls === undefined || result.llm_calls === null || Number(result.llm_calls) === 0;

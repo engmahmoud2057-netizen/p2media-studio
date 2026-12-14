@@ -261,14 +261,14 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
         rows = []
         for idx, it in enumerate(items[:4]):
             shown = progress >= (idx * 0.20)
-            t = html.escape(str(it.get("title") if isinstance(it, dict) else it))
-            d = html.escape(str(it.get("detail") or "")) if isinstance(it, dict) else ""
+            item_title = html.escape(str(it.get("title") if isinstance(it, dict) else it))
+            item_detail = html.escape(str(it.get("detail") or "")) if isinstance(it, dict) else ""
             rows.append(f"""
               <div style="display:flex;align-items:center;gap:20px;padding:20px 24px;border-radius:24px;
                           background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);
                           opacity:{1.0 if shown else 0.18};transform:translateY({0 if shown else 18}px);">
                 <div style="width:46px;height:46px;border-radius:14px;background:{accent};color:#090912;display:grid;place-items:center;font-weight:900;font-size:26px;flex-shrink:0;">{idx+1}</div>
-                <div><div style="font-size:32px;font-weight:800;color:#fff;">{t}</div><div style="font-size:24px;color:#cbd5e1;">{d}</div></div>
+                <div><div style="font-size:32px;font-weight:800;color:#fff;">{item_title}</div><div style="font-size:24px;color:#cbd5e1;">{item_detail}</div></div>
               </div>""")
         extra_block = f'<div style="display:flex;flex-direction:column;gap:16px;width:100%;margin-top:24px;">{"".join(rows)}</div>'
 

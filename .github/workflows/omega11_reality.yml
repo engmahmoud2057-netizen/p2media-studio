@@ -21,17 +21,22 @@ on:
       batch_id:
         description: 'Confirmatory batch ID (used when mode=confirmatory)'
         required: false
-        default: 'CONF-20261214-V3'
+        default: 'CONF-20261215-V4'
         type: string
       suites:
         description: 'Comma-separated confirmatory suites (used when mode=confirmatory)'
         required: false
-        default: 'portability_meta_n16,fractal_procedural_n16'
+        default: 'synapse_causal_n16,portability_meta_n16,fractal_procedural_n16,creative_motion_n16'
         type: string
       pinned_model:
-        description: 'Optional Workers AI pinned model override for confirmatory suites'
+        description: 'Optional Workers AI pinned model override for single-suite confirmatory recovery'
         required: false
         default: ''
+        type: string
+      recovery_source:
+        description: 'Dispatch provenance: manual_dispatch or cloudflare_cron_unattended'
+        required: false
+        default: 'manual_dispatch'
         type: string
 permissions:
   contents: read
@@ -85,6 +90,8 @@ jobs:
           echo "ARENA_REGISTERED_AT=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)" >> "$GITHUB_ENV"
           if [[ "${{ github.event_name }}" == "schedule" ]]; then
             echo "ARENA_DISPATCH_CLASS=UNATTENDED_SCHEDULE" >> "$GITHUB_ENV"
+          elif [[ "${{ github.event.inputs.recovery_source }}" == "cloudflare_cron_unattended" ]]; then
+            echo "ARENA_DISPATCH_CLASS=UNATTENDED_CLOUDFLARE_CRON" >> "$GITHUB_ENV"
           elif [[ "${{ github.event_name }}" == "push" || "${{ github.event.inputs.mode }}" == "week_only" ]]; then
             echo "ARENA_DISPATCH_CLASS=MANUAL_WEEK_ONLY_RECOVERY" >> "$GITHUB_ENV"
           else
@@ -250,12 +257,12 @@ jobs:
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_CONF_OUT_DIR: confirmatory_out
-          ARENA_CONF_BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261214-V3' }}
-          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'portability_meta_n16,fractal_procedural_n16' }}
+          ARENA_CONF_BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261215-V4' }}
+          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'synapse_causal_n16,portability_meta_n16,fractal_procedural_n16,creative_motion_n16' }}
           ARENA_SYNAPSE_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           ARENA_PORTABILITY_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           ARENA_FRACTAL_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
-          # launch_trigger: CONF-20261214-V3 post-RC-19 (4096-token ceiling + GPT-OSS native tools + Gemma-4 autonomous FRACTAL)
+          ARENA_MOTION_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
         run: python studio/arena_confirmatory_suite.py
 
       - name: Preserve confirmatory suite reports & turn ledgers

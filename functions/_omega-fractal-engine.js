@@ -710,10 +710,12 @@ export async function proposeAndEvaluateSkillComposition(db, env, {
   const provenance = JSON.stringify({ receipt: record.receipt, signature: record.signature });
   const provenanceHash = await hashEvidenceText(provenance);
   const now = new Date().toISOString();
-  const strongestComponent = Number.isFinite(Number(signed.doc.strongest_component_score))
-    ? Number(signed.doc.strongest_component_score)
+  const strongestComponent = typeof signed.doc.strongest_component_score === 'number'
+    && Number.isFinite(signed.doc.strongest_component_score)
+    ? signed.doc.strongest_component_score
     : null;
-  if (signed.delta_pp <= 0 || (strongestComponent !== null && signed.after <= strongestComponent)) {
+  if (round4(signed.after - signed.before) < OMEGA_FRACTAL_CONSTANTS.MIN_COMPOSITION_DELTA
+      || (strongestComponent !== null && signed.after <= strongestComponent)) {
     await db.prepare(`INSERT INTO omega_fractal_compositions
       (id, channel_scope, proposer_agent_id, evaluator_agent_id, composed_skill_id, component_skill_ids_json,
        hypothesis_ar, capability_summary_ar, unseen_task_set_id, baseline_score, composed_score,

@@ -1231,7 +1231,7 @@ export async function runArenaDistillSynapse(env, {
 
   const corr = correlationId || createCorrelationId('OMG-ADIST');
   const available = (await db.prepare(`SELECT id, title_ar, known_limitations_json, supporting_evidence_ids_json
-    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status = 'VALIDATED'
+    FROM omega_fractal_skill_nodes WHERE channel_scope = ? AND status IN ('VALIDATED','CANDIDATE','PENDING_INDEPENDENT_EVAL')
     AND node_kind = 'ATOMIC_SKILL' AND id NOT GLOB 'FRC-HIST-*' ORDER BY id`).bind(channel).all()).results;
 
   const prompt = [
@@ -1674,7 +1674,7 @@ export async function runArenaAutonomousAdaptation(env, {
     'If you choose to author a reusable tool, set reusable_tool to EITHER: (1) {"tool_kind":"declarative_validator","tool_name":"snake_case","purpose_ar":"...","checks":[{"rule":"non_empty|min_length|int_range|hex_color|no_regex|allowed_values|wcag_contrast_min|required_fields",...}]} OR (2) {"tool_kind":"experimental_wasm","tool_name":"snake_case","purpose_ar":"...","wat":"(module (func (export \\"run\\") ...))","sample_args":[...]}. Otherwise set reusable_tool to null.',
     measurements.length ? `Your team's measured experiments: ${JSON.stringify(measurements)}. Optionally include skill_candidate:{title_ar,procedure_ar,applicable_conditions,evidence_id,limitations_ar} in your response for an unvalidated procedural skill supported by one of these measurements.` : '',
     isFractalComposition
-      ? 'Return strict JSON ONLY: {"diagnosis_ar":"...","selected_skill_ids":["<skill_id_1>","<skill_id_2>"],"adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}'
+      ? 'If composing two skills is justified by evidence, set "compose_decision":"COMPOSE", set "selected_skill_ids":["<skill_id_1>","<skill_id_2>"] from available_skills_catalog, and write the unified procedure in "adapted_strategy_ar". If composition is NOT justified or risks interference, set "compose_decision":"REJECT", set "selected_skill_ids":[], and explain why in "diagnosis_ar".\nReturn strict JSON ONLY: {"compose_decision":"COMPOSE","diagnosis_ar":"...","selected_skill_ids":["<skill_id_1>","<skill_id_2>"],"adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}'
       : 'Return strict JSON ONLY: {"diagnosis_ar":"...","adapted_strategy_ar":"...","interference_detected":false,"reusable_tool":null}',
   ].filter(Boolean).join('\n\n');
 
@@ -1692,10 +1692,14 @@ export async function runArenaAutonomousAdaptation(env, {
   });
   if (!call.ok) return { ok: false, code: 'ARENA_ADAPTATION_UNVERIFIED', detail: call.status };
   const parsed = extractJsonSafe(call.text);
-  if (!parsed?.diagnosis_ar || !parsed?.adapted_strategy_ar) {
+  const composeDecision = isFractalComposition
+    ? (String(parsed?.compose_decision || (parsed?.declined ? 'REJECT' : '')).trim().toUpperCase() || null)
+    : null;
+  const autonomousReject = isFractalComposition && (composeDecision === 'REJECT' || parsed?.declined === true);
+  if (!parsed?.diagnosis_ar || (!autonomousReject && !parsed?.adapted_strategy_ar)) {
     return { ok: false, code: 'ARENA_ADAPTATION_JSON_INVALID' };
   }
-  const selectedSkillIds = Array.isArray(parsed.selected_skill_ids)
+  const selectedSkillIds = !autonomousReject && Array.isArray(parsed.selected_skill_ids)
     ? [...new Set(parsed.selected_skill_ids.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 8)
     : [];
   const candidate = parsed.skill_candidate;
@@ -1725,8 +1729,10 @@ export async function runArenaAutonomousAdaptation(env, {
     outcome: 'RECORDED',
     detail: {
       mode,
+      compose_decision: composeDecision,
+      declined: autonomousReject,
       diagnosis_ar: String(parsed.diagnosis_ar),
-      adapted_strategy_ar: String(parsed.adapted_strategy_ar),
+      adapted_strategy_ar: String(parsed.adapted_strategy_ar || ''),
       selected_skill_ids: selectedSkillIds,
       interference_detected: Boolean(parsed.interference_detected),
       reusable_tool: parsed.reusable_tool || null,
@@ -1740,8 +1746,10 @@ export async function runArenaAutonomousAdaptation(env, {
     skill_candidate: skill,
     mode,
     correlation_id: corr,
+    compose_decision: composeDecision,
+    declined: autonomousReject,
     diagnosis_ar: String(parsed.diagnosis_ar),
-    adapted_strategy_ar: String(parsed.adapted_strategy_ar),
+    adapted_strategy_ar: String(parsed.adapted_strategy_ar || ''),
     selected_skill_ids: selectedSkillIds,
     interference_detected: Boolean(parsed.interference_detected),
     reusable_tool: parsed.reusable_tool || null,
@@ -1883,7 +1891,11 @@ export async function getArenaConfirmatoryState(env, { batchId = '' } = {}) {
   let prereg = null;
   let report = null;
   let meta = null;
+  let fractal = null;
+  let motion = null;
+  let paused = null;
   const observations = {};
+  const duplicateObservations = [];
   for (const row of rows) {
     let detail = null;
     try { detail = JSON.parse(row.detail_json || '{}'); } catch { continue; }
@@ -1891,11 +1903,33 @@ export async function getArenaConfirmatoryState(env, { batchId = '' } = {}) {
       prereg = { audit_id: row.id, action: row.action, ...detail };
     } else if (row.action.startsWith('ARENA_CONF_META_') && !meta) {
       meta = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_FRACTAL_') && !fractal) {
+      fractal = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_MOTION_') && !motion) {
+      motion = { audit_id: row.id, action: row.action, ...detail };
+    } else if (row.action.startsWith('ARENA_CONF_PAUSED_')) {
+      paused = { audit_id: row.id, action: row.action, ...detail };
     } else if (row.action.startsWith('ARENA_CONF_REPORT_')) {
       report = { audit_id: row.id, action: row.action, ...detail };
     } else if (row.action.startsWith('ARENA_CONF_OBS_') && detail && Number.isInteger(detail.case_index) && detail.arm) {
-      observations[`${detail.case_index}:${detail.arm}`] = detail;
+      const obsKey = `${detail.case_index}:${detail.arm}`;
+      if (Object.hasOwn(observations, obsKey)) {
+        duplicateObservations.push({ key: obsKey, audit_id: row.id });
+      } else {
+        observations[obsKey] = detail;
+      }
     }
   }
-  return { ok: true, batch_id: cleanBatch, prereg, meta, report, observations };
+  return {
+    ok: true,
+    batch_id: cleanBatch,
+    prereg,
+    meta,
+    fractal,
+    motion,
+    paused,
+    report,
+    observations,
+    duplicate_observations: duplicateObservations,
+  };
 }

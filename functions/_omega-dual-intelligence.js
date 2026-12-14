@@ -1779,6 +1779,7 @@ export async function callDeepSeekProvider(env, prompt, {
       const errText = await resp.text().catch(() => '');
       const errPrefix = activeProviderKey === 'sandbase' ? 'SANDBASE_HTTP' : 'OPENROUTER_HTTP';
       const errCode = `${errPrefix}_${resp.status}`;
+      let dailyExhaustion = false;
       if (activeProviderKey === 'sandbase' && resp.status === 429) {
         const now = Date.now();
         const nextUtcDay = new Date(now).setUTCHours(24, 0, 0, 0);
@@ -1787,18 +1788,22 @@ export async function callDeepSeekProvider(env, prompt, {
         const delay = /^\d+$/.test(trimmed) ? Number(trimmed)
           : Math.ceil((Date.parse(trimmed) - now) / 1000);
         const untilDayReset = Math.ceil((nextUtcDay - now) / 1000);
-        const dailyExhaustion = /"message"\s*:\s*"free model daily limit reached\b/i.test(errText)
+        dailyExhaustion = /"message"\s*:\s*"free model daily limit reached\b/i.test(errText)
           || /^free model daily limit reached\b/i.test(errText.trim())
           || /"error"\s*:\s*"free model daily limit reached\b/i.test(errText);
         const finiteProviderDelay = Number.isFinite(delay) && delay >= 0 ? Math.min(86400, delay) : 60;
         const cooldownSeconds = Math.max(finiteProviderDelay, dailyExhaustion ? untilDayReset : 0);
-        const recorded = await markProviderCooldown(db, 'sandbase', {
+        const cooldownMeta = {
           errorCode: errCode,
           reason: dailyExhaustion ? 'free_model_daily_quota_reached' : 'free_model_shared_pool_rate_or_concurrency_limited',
           cooldownSeconds,
-        }).catch(() => null);
+        };
+        const recorded = await markProviderCooldown(db, 'sandbase', cooldownMeta).catch(() => null);
+        // Mirror cooldown onto 'deepseek_free' so all callers read a unified health state (closes R8 split-brain)
+        await markProviderCooldown(db, 'deepseek_free', cooldownMeta).catch(() => null);
         if (!recorded) {
-          return { ok: false, provider: providerLabel, model: modelId, status: 429, quota_exhausted: true,
+          return { ok: false, provider: providerLabel, model: modelId, status: 429, quota_exhausted: dailyExhaustion,
+            daily_quota_exhausted: dailyExhaustion, rate_limited: !dailyExhaustion,
             error_code: 'SANDBASE_SHARED_FREE_POOL_COOLDOWN_UNVERIFIED' };
         }
       }
@@ -1815,7 +1820,9 @@ export async function callDeepSeekProvider(env, prompt, {
         status: resp.status,
         error_code: errCode,
         error_detail: errText.slice(0, 300),
-        quota_exhausted: resp.status === 429 || resp.status === 402,
+        quota_exhausted: resp.status === 402 || dailyExhaustion,
+        daily_quota_exhausted: dailyExhaustion,
+        rate_limited: resp.status === 429 && !dailyExhaustion,
         latency_ms: Date.now() - t0,
       };
     }

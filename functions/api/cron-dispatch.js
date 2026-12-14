@@ -4,6 +4,8 @@
  * free Cloudflare Cron Trigger Worker (`p2media-cron-dispatcher`) never needs a duplicate PAT.
  */
 import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
 
 const ALLOWED_WORKFLOWS = new Set([
   'creator_os_morning_briefing.yml',
@@ -38,7 +40,8 @@ export function resolveScheduledWorkflow(cronExpr) {
   }
 }
 
-export async function onRequest({ request, env }) {
+export async function onRequest({ request, env: rawEnv }) {
+  const env = hydrateEnvConfig(rawEnv);
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { ok: false, detail: 'Unauthorized' });
   }
@@ -100,6 +103,15 @@ export async function onRequest({ request, env }) {
     },
   );
   const errText = resp.ok ? '' : (await resp.text().catch(() => '')).slice(0, 300);
+  // Real post-reset Cloudflare Cron hook (08:15 UTC = 10:15 AM Cairo, 14:15 UTC, 17:15 UTC):
+  // Non-fatally checks if a quota-paused Arena confirmatory cohort can resume on renewed free quota.
+  let arenaRecovery = null;
+  if (resp.ok && body?.cron && !dryRun) {
+    arenaRecovery = await maybeDispatchUnattendedArenaRecovery(env, {
+      triggerSource: 'cloudflare_cron_relay',
+      slot: label,
+    }).catch(() => null);
+  }
   return jsonResponse(resp.ok ? 200 : 502, {
     ok: resp.ok,
     status: resp.status,
@@ -107,6 +119,7 @@ export async function onRequest({ request, env }) {
     workflow,
     ref,
     inputs,
+    ...(arenaRecovery ? { arena_recovery: arenaRecovery } : {}),
     ...(errText ? { error: errText } : {}),
   });
 }

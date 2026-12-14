@@ -105,8 +105,8 @@ export const LIVE_ACTIVATION_CONSTANTS = Object.freeze({
 });
 
 function nowIso() {
-  const c = cairoNow();
-  return typeof c === 'string' ? c : (c?.iso || new Date().toISOString());
+  // Always use unambiguous UTC ISO-8601 to match omega_execution_traces & signed evaluator receipts
+  return new Date().toISOString();
 }
 
 function safeJsonParse(raw, fallback) {
@@ -588,13 +588,14 @@ export async function setOmegaOperatingMode(db, env, {
       || (authorizedRelease && authorizedRelease !== current.deployed_commit_sha));
   const startedAt = resetCanary ? new Date(nowMs).toISOString() : current.canary_started_at;
 
+  const nextAutoProtection = (Number(current.auto_protection_active) === 1 && !approval) ? 1 : 0;
   await db.prepare(
     `INSERT INTO omega_activation_state
       (id, operating_mode, canary_channel_id, canary_episode_id, canary_meeting_replay_id,
        canary_started_at, canary_validated, canary_validated_at, observation_window_hours,
        founder_approval_ref, founder_approved_at, p0_blockers_cleared, auto_protection_active,
        last_fallback_reason, last_fallback_at, deployed_commit_sha, updated_at)
-     VALUES ('global', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+     VALUES ('global', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        operating_mode = excluded.operating_mode,
        canary_channel_id = excluded.canary_channel_id,
@@ -606,7 +607,7 @@ export async function setOmegaOperatingMode(db, env, {
        founder_approval_ref = excluded.founder_approval_ref,
        founder_approved_at = excluded.founder_approved_at,
        p0_blockers_cleared = excluded.p0_blockers_cleared,
-       auto_protection_active = 0,
+       auto_protection_active = excluded.auto_protection_active,
        deployed_commit_sha = COALESCE(excluded.deployed_commit_sha, omega_activation_state.deployed_commit_sha),
        updated_at = excluded.updated_at`
   ).bind(
@@ -621,6 +622,7 @@ export async function setOmegaOperatingMode(db, env, {
     approval || current.founder_approval_ref || null,
     approval ? now : (current.founder_approved_at || null),
     effectiveP0Cleared ? 1 : 0,
+    nextAutoProtection,
     current.last_fallback_reason || null,
     current.last_fallback_at || null,
     authorizedRelease || null,

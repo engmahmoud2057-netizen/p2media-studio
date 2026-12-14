@@ -11,9 +11,11 @@ on:
       - 'functions/api/cron-dispatch.js'
       - 'functions/api/scene-image.js'
       - 'scripts/check_cf_env_budget.mjs'
+      - 'cron_dispatcher/**'
+      - 'wrangler.toml'
       - 'tests/test_*.py'
-      - 'tests/omega_arena_*.mjs'
-      - 'tests/omega_learning_causal_diagnostic.test.mjs'
+      - 'tests/omega_*.test.mjs'
+      - '.github/workflows/omega11_reality.yml'
       - '.github/workflows/omega11_validation.yml'
   workflow_dispatch:
 permissions:

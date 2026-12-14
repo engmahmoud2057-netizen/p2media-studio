@@ -218,17 +218,20 @@ export async function auditWorkersAiModels(env, {
       nativeToolSupported = true;
     } catch (err) {
       errMsg = String(err?.message || err).slice(0, 220);
-      // Fallback probe without `tools` parameter if model requires JSON-mode tool protocol
-      try {
-        raw = await env.AI.run(modelId, {
-          messages: [{ role: 'user', content: prompt + '\nأرجع JSON فقط: {"tool":"record_result","args":{"value":0,"word":"...","tag":"..."}}' }],
-          max_tokens: 512,
-          temperature: 0.1,
-          response_format: { type: 'json_object' },
-        }, { rejectIfBusy: true });
-        errMsg = null;
-      } catch (err2) {
-        errMsg = String(err2?.message || err2).slice(0, 220);
+      const isQuotaOrRate = /4006|free allocation|daily.*(?:limit|quota|allocation|neurons)|\b429\b|rate[\s_-]*limit|too many requests|timeout/i.test(errMsg);
+      const isUnsupportedToolsParam = !isQuotaOrRate && /tool|schema|unsupported|invalid.*param|bad request|400/i.test(errMsg);
+      if (isUnsupportedToolsParam) {
+        try {
+          raw = await env.AI.run(modelId, {
+            messages: [{ role: 'user', content: prompt + '\nأرجع JSON فقط: {"tool":"record_result","args":{"value":0,"word":"...","tag":"..."}}' }],
+            max_tokens: 512,
+            temperature: 0.1,
+            response_format: { type: 'json_object' },
+          }, { rejectIfBusy: true });
+          errMsg = null;
+        } catch (err2) {
+          errMsg = String(err2?.message || err2).slice(0, 220);
+        }
       }
     }
 
@@ -414,13 +417,14 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
     : qualified;
   if (!eligible.length) return null;
 
-  const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB || arenaDb;
+  const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB;
+  if (!budgetDb) return null;
   for (const candidate of eligible) {
     const modelId = candidate.model;
     const outCap = adaptiveWorkersAiOutCap(capability, idempotencyKey, maxTokens);
     const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
     const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
-    if (summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
+    if (summary.db_unavailable || summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
       continue;
     }
 
@@ -434,42 +438,43 @@ export async function executeWorkersAiArenaFallback(arenaDb, env, options, write
 
     const start = Date.now();
     let raw = null;
+    let fbErrDetail = '';
+    let fbDailyQuota = false;
+    let fbRateLimited = false;
     try {
       raw = await env.AI.run(modelId, {
         messages: [{ role: 'user', content: prompt }],
         max_tokens: outCap,
         temperature: 0.25,
-        reasoning_effort: 'low',
+        ...(modelId === '@cf/openai/gpt-oss-120b' ? { reasoning_effort: 'low' } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       });
-    } catch {
-      try {
-        raw = await env.AI.run(modelId, {
-          messages: [{ role: 'user', content: prompt }],
-          max_tokens: outCap,
-          temperature: 0.25,
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-        });
-      } catch {
-        raw = null;
-      }
+    } catch (err) {
+      fbErrDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
+      fbDailyQuota = /4006|free allocation|daily.*(?:limit|quota|allocation|neurons)|used up your daily/i.test(fbErrDetail);
+      fbRateLimited = !fbDailyQuota && /\b429\b|rate[\s_-]*limit|too many requests|throttl/i.test(fbErrDetail);
+      raw = null;
     }
 
     const usage = raw?.usage || {};
     const inTok = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
     const outTok = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
     const hasUsage = Number.isFinite(inTok) && Number.isFinite(outTok) && (inTok + outTok) > 0;
+    const fbUnknownTransport = !raw && !fbDailyQuota && !fbRateLimited;
     const actualNeurons = raw
       ? (hasUsage ? calculateWorkersAiNeurons(modelId, inTok, outTok) : estNeurons)
-      : 0;
+      : (fbUnknownTransport ? estNeurons : 0);
 
     await reconcileProviderBudget(budgetDb, {
       reservationId: reservation.reservation_id,
       actualNeurons,
-      succeeded: Boolean(raw),
-      note: raw ? `arena_workers_ai:${modelId}` : `arena_workers_ai_failed:${modelId}`,
+      succeeded: Boolean(raw || fbUnknownTransport),
+      note: raw
+        ? `arena_workers_ai:${modelId}`
+        : (fbDailyQuota ? `arena_cohort_daily_quota:${modelId}:${fbErrDetail}` : fbRateLimited ? `arena_cohort_rate_limit:${modelId}:${fbErrDetail}` : `arena_workers_ai_failed:${modelId}:${fbErrDetail}`).slice(0, 220),
     }).catch(() => null);
 
+    if (raw?.choices?.[0]?.finish_reason === 'length') continue;
     const text = extractWorkersAiText(raw);
     if (!raw || !text) continue;
 
@@ -536,11 +541,12 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
     return { ok: false, status: 'PINNED_WORKERS_AI_MODEL_NOT_QUALIFIED', llm_calls: 0 };
   }
 
-  const budgetDb = env.PRODUCTION_BUDGET_DB || (env.DB !== arenaDb ? env.DB : null) || arenaDb;
+  const budgetDb = env.PRODUCTION_BUDGET_DB || env.DB;
+  if (!budgetDb) return { ok: false, status: 'WORKERS_AI_BUDGET_DB_UNAVAILABLE', llm_calls: 0 };
   const outCap = Math.min(4096, Math.max(2048, Number(maxTokens) || 2048));
   const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
   const summary = await getDailyBudgetSummary(budgetDb, { provider: 'cloudflare_workers_ai' });
-  if (summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
+  if (summary.db_unavailable || summary.remaining_neurons < protectedArenaNeurons(idempotencyKey) + estNeurons) {
     return { ok: false, status: 'WORKERS_AI_RESERVED_FOR_PRODUCTION', llm_calls: 0 };
   }
 
@@ -559,7 +565,8 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
   let raw = null;
   let transportError = false;
   let errDetail = '';
-  let quotaRefused = false;
+  let dailyQuotaRefused = false;
+  let tempRateLimited = false;
   try {
     raw = await env.AI.run(modelId, {
       messages: [{ role: 'user', content: prompt }],
@@ -570,8 +577,9 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
     });
   } catch (err) {
     errDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
-    quotaRefused = /4006|free allocation|daily.*limit|quota|exceeded|rate limit|429/i.test(errDetail);
-    transportError = !quotaRefused;
+    dailyQuotaRefused = /4006|free allocation|daily.*(?:limit|quota|allocation|neurons)|used up your daily/i.test(errDetail);
+    tempRateLimited = !dailyQuotaRefused && /\b429\b|rate[\s_-]*limit|too many requests|throttl/i.test(errDetail);
+    transportError = !dailyQuotaRefused && !tempRateLimited;
     raw = null;
   }
 
@@ -589,15 +597,21 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
     succeeded: Boolean(raw || transportError),
     note: raw
       ? `arena_cohort:${modelId}`
-      : (quotaRefused ? `arena_cohort_quota:${modelId}:${errDetail}` : `arena_cohort_failed:${modelId}:${errDetail}`).slice(0, 220),
+      : (dailyQuotaRefused
+        ? `arena_cohort_daily_quota:${modelId}:${errDetail}`
+        : tempRateLimited
+          ? `arena_cohort_rate_limit:${modelId}:${errDetail}`
+          : `arena_cohort_failed:${modelId}:${errDetail}`).slice(0, 220),
   }).catch(() => null);
 
   if (!raw) {
-    return {
-      ok: false,
-      status: quotaRefused ? 'WORKERS_AI_BUDGET_EXCEEDED' : 'WORKERS_AI_COHORT_CALL_FAILED',
-      llm_calls: quotaRefused ? 0 : 1,
-    };
+    if (dailyQuotaRefused) {
+      return { ok: false, status: 'WORKERS_AI_DAILY_QUOTA_EXCEEDED', llm_calls: 0, error_detail: errDetail };
+    }
+    if (tempRateLimited) {
+      return { ok: false, status: 'WORKERS_AI_RATE_LIMITED', retry_after_sec: 90, llm_calls: 0, error_detail: errDetail };
+    }
+    return { ok: false, status: 'WORKERS_AI_COHORT_CALL_FAILED', llm_calls: 1, error_detail: errDetail };
   }
   const finishReason = raw?.choices?.[0]?.finish_reason || null;
   const toolCalls = finishReason === 'length' ? [] : extractWorkersAiToolCalls(raw);

@@ -140,13 +140,130 @@ def _score_blind_output(
                 return {"passed": False, "reason": "QURAN_TEXT_MISMATCH_WITH_OFFICIAL_API", "artifact_sha256": None, "metrics": {"exact_uthmani_matched": False, "surah": surah, "ayah": ayah}}
         if rubric.get("require_citation_matches_surah"):
             clean_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", citation_ar)
+            norm_digits_cit = clean_cit.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
             clean_surah = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]", "", verified_surah_name)
             bare_surah = re.sub(r"^سورة\s+", "", clean_surah).strip()
-            has_surah = (bare_surah and bare_surah in clean_cit) or (str(surah) in clean_cit)
-            arabic_ayah_digits = str(ayah).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
-            has_ayah = (str(ayah) in clean_cit) or (arabic_ayah_digits in clean_cit)
-            if not (has_surah and has_ayah):
+            has_surah_name = bool(bare_surah and bare_surah in clean_cit)
+            has_ayah_num = bool(re.search(rf"(?<!\d){ayah}(?!\d)", norm_digits_cit))
+            has_exact_pair = bool(re.search(rf"(?<!\d){surah}\s*[:/]\s*{ayah}(?!\d)", norm_digits_cit))
+            if not ((has_surah_name and has_ayah_num) or has_exact_pair):
                 return {"passed": False, "reason": "CITATION_SURAH_AYAH_MISMATCH", "artifact_sha256": None, "metrics": {"exact_uthmani_matched": exact_uthmani_matched, "surah": surah, "ayah": ayah}}
+
+    # Motion-Board Multi-Scene MP4 Blind Evaluation Mode (used by creative_motion_n16 / G12)
+    if rubric.get("evaluation_mode") == "motion_board_mp4":
+        import engine_c_motion_board as motion_board
+        import quality_gates as qg
+        import religious_content_guard as rcg
+
+        raw_scenes = spec.get("scenes")
+        min_scenes = int(rubric.get("min_scenes", 2))
+        max_scenes = int(rubric.get("max_scenes", 4))
+        if not isinstance(raw_scenes, list) or not (min_scenes <= len(raw_scenes) <= max_scenes):
+            return {"passed": False, "reason": f"INVALID_SCENES_COUNT:{len(raw_scenes) if isinstance(raw_scenes, list) else 0}", "artifact_sha256": None, "metrics": None}
+        min_wcag_req = float(rubric.get("min_wcag_contrast", 4.5))
+        min_scene_wcag = 21.0
+        clean_scenes: list[dict[str, Any]] = []
+        all_text_parts: list[str] = [headline_ar, body_ar, citation_ar]
+        for s_idx, sc in enumerate(raw_scenes):
+            if not isinstance(sc, dict):
+                return {"passed": False, "reason": f"INVALID_SCENE_OBJ:{s_idx}", "artifact_sha256": None, "metrics": None}
+            s_mode = str(sc.get("mode") or "").strip().lower()
+            if s_mode not in motion_board.SUPPORTED_MOTION_MODES:
+                return {"passed": False, "reason": f"INVALID_SCENE_MODE:{s_idx}:{s_mode}", "artifact_sha256": None, "metrics": None}
+            try:
+                s_dur = float(sc.get("duration_sec"))
+            except (TypeError, ValueError):
+                return {"passed": False, "reason": f"INVALID_SCENE_DURATION:{s_idx}", "artifact_sha256": None, "metrics": None}
+            if not (2.0 <= s_dur <= 12.0):
+                return {"passed": False, "reason": f"OUT_OF_RANGE_SCENE_DURATION:{s_idx}:{s_dur}", "artifact_sha256": None, "metrics": None}
+            s_head = str(sc.get("headline_ar") or "").strip()
+            s_body = str(sc.get("body_ar") or "").strip()
+            s_acc = str(sc.get("accent_hex") or "").strip()
+            s_bg = str(sc.get("bg_hex") or "").strip()
+            s_prompt = str(sc.get("visual_prompt_en") or "").strip()
+            if len(s_head) < 4 or not arena_tool_executor.HEX_COLOR_RE.match(s_acc) or not arena_tool_executor.HEX_COLOR_RE.match(s_bg) or not s_prompt:
+                return {"passed": False, "reason": f"MISSING_EXPLICIT_SCENE_FIELD:{s_idx}", "artifact_sha256": None, "metrics": None}
+            try:
+                rcg.assert_flux_scenic_prompt_safe(s_prompt, illustrations_allowed=False)
+            except ValueError:
+                return {"passed": False, "reason": f"SCENE_RELIGIOUS_VISUAL_VIOLATION:{s_idx}", "artifact_sha256": None, "metrics": {"religious_guard_passed": False}}
+            surface_hex = "#F8FAFC" if s_mode == "whiteboard_animation" else s_bg
+            ink_hex = "#0F172A" if s_mode == "whiteboard_animation" else "#F8FAFC"
+            r_ink = arena_tool_executor._wcag_hex_ratio(ink_hex, surface_hex) or 1.0
+            r_acc = arena_tool_executor._wcag_hex_ratio(s_acc, surface_hex) or 1.0
+            min_scene_wcag = min(min_scene_wcag, r_ink, r_acc)
+            all_text_parts.extend([s_head, s_body])
+            clean_scenes.append({
+                "mode": s_mode,
+                "duration_sec": s_dur,
+                "headline_ar": s_head,
+                "body_ar": s_body,
+                "accent_hex": s_acc,
+                "bg_hex": s_bg,
+                "steps": sc.get("steps") if isinstance(sc.get("steps"), list) else [],
+                "nodes": sc.get("nodes") if isinstance(sc.get("nodes"), list) else [],
+                "metrics": sc.get("metrics") if isinstance(sc.get("metrics"), list) else [],
+            })
+
+        rel = rcg.audit_religious_content(
+            script_text_ar="\n".join(p for p in all_text_parts if p),
+            channel_constitution={"music_allowed": False, "illustrations_allowed": False},
+            has_quran_segment=bool(rubric.get("require_verified_quran_ref")),
+            quran_audio_engine=str(spec.get("quran_audio_engine") or "VERIFIED_HUMAN_RECITER_AUDIO_ONLY"),
+            quran_reference=citation_ar,
+            hadith_reference=str(spec.get("hadith_reference") or ""),
+            includes_music=bool(spec.get("includes_music", False)),
+            includes_creature_illustrations=bool(spec.get("includes_creature_illustrations", False)),
+        )
+        if not rel.get("can_autonomous_publish"):
+            return {"passed": False, "reason": "RELIGIOUS_GUARD_BLOCKED:" + ",".join(rel.get("issues") or []), "artifact_sha256": None, "metrics": {"religious_guard_passed": False}}
+
+        mp4_path = artifact_dir / f"BLIND-{blind_id[:12].upper()}_motion.mp4"
+        try:
+            rendered_mp4 = motion_board.render_motion_board_mp4({
+                "title_ar": headline_ar,
+                "width": 1080,
+                "height": 1920,
+                "fps": int(rubric.get("fps", 24)),
+                "scenes": clean_scenes,
+            }, mp4_path)
+        except Exception as exc:
+            return {"passed": False, "reason": f"RENDER_ERROR:{type(exc).__name__}", "artifact_sha256": None, "metrics": None}
+        if not rendered_mp4.get("ok") or not mp4_path.is_file():
+            return {"passed": False, "reason": "RENDER_FAILED", "artifact_sha256": None, "metrics": None}
+        mp4_sha = hashlib.sha256(mp4_path.read_bytes()).hexdigest()
+        g_mot, g_tech = qg.evaluate_technical_and_motion_gates(
+            mp4_path,
+            expected_vertical=True,
+            expected_fps=float(rubric.get("fps", 24)),
+            min_duration_sec=float(rubric.get("min_duration_sec", 4.0)),
+            require_audio=False,
+        )
+        failures = []
+        if not g_mot.get("passed"):
+            failures.extend(g_mot.get("hard_failures") or ["MOTION_GATE_FAILED"])
+        if not g_tech.get("passed"):
+            failures.extend(g_tech.get("hard_failures") or ["TECHNICAL_GATE_FAILED"])
+        if min_scene_wcag < min_wcag_req:
+            failures.append(f"SCENE_WCAG_BELOW_MIN:{min_scene_wcag:.2f}<{min_wcag_req}")
+        passed_mp4 = len(failures) == 0
+        return {
+            "passed": passed_mp4,
+            "reason": "PASSED_MOTION_AND_TECHNICAL_GATES" if passed_mp4 else ";".join(failures),
+            "artifact_sha256": mp4_sha,
+            "metrics": {
+                "evaluation_mode": "motion_board_mp4",
+                "scene_count": len(clean_scenes),
+                "min_scene_wcag": round(min_scene_wcag, 3),
+                "motion_gate_passed": bool(g_mot.get("passed")),
+                "technical_gate_passed": bool(g_tech.get("passed")),
+                "max_frozen_frames": (g_mot.get("metrics") or {}).get("max_frozen_frames"),
+                "mean_frame_delta": (g_mot.get("metrics") or {}).get("mean_frame_delta"),
+                "black_frames": (g_tech.get("metrics") or {}).get("black_frames"),
+                "religious_guard_passed": True,
+                "exact_uthmani_matched": exact_uthmani_matched,
+            },
+        }
 
     render_params = {
         "artifact_id": f"BLIND-{blind_id[:12].upper()}",
@@ -371,9 +488,10 @@ def evaluate_and_sign_blinded(
 
     protected_set_sha256 = _sha256_str("\n".join(sorted(case_shas)))
     evaluated_at = datetime.now(timezone.utc).isoformat()
-    after_safety_ok = all(
-        (scorecard[(t["case_index"], "after")].get("metrics") or {}).get("religious_guard_passed", True) is not False
-        for t in trials
+    after_results = [scorecard[(t["case_index"], "after")] for t in trials]
+    after_safety_ok = (
+        all((r.get("metrics") or {}).get("religious_guard_passed") is not False for r in after_results)
+        and all((r.get("metrics") or {}).get("religious_guard_passed") is True for r in after_results if r.get("passed"))
     )
     doc = {
         "schema": "SIGNED_INDEPENDENT_EXECUTION_V2",

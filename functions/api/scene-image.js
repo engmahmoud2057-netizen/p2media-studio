@@ -108,6 +108,7 @@ export async function onRequestPost({ request, env }) {
 
   // 2) Transactional D1 Budget Controller: Atomic reserve strictly under 90% daily ceiling (9,000 Neurons/day!)
   const costEst = estimateFluxKleinNeurons({ outputWidth: outW, outputHeight: outH, refDims });
+  const requireBudgetDb = Boolean(env?.DB || env?.CF_PAGES === '1' || env?.P2MEDIA_RUNTIME_ENV === 'production' || env?.P2MEDIA_RUNTIME_ENV === 'preview');
   const budgetRes = await reserveProviderBudget(env?.DB, {
     provider: 'cloudflare_workers_ai',
     model: '@cf/black-forest-labs/flux-2-klein-4b',
@@ -115,6 +116,7 @@ export async function onRequestPost({ request, env }) {
     episodeId,
     sceneIndex,
     isRetry,
+    requireDb: requireBudgetDb,
   });
   if (!budgetRes.ok) {
     return jsonResponse(429, {
@@ -223,8 +225,8 @@ export async function onRequestPost({ request, env }) {
     note: kleinError.slice(0, 200),
   });
 
-  // Optional secondary fallback: FLUX.2 Dev ONLY if explicitly authorized, metered, AND non-4006 error
-  if (body.allow_flux_2_dev === true && !/4006|allocation|neuron/i.test(kleinError) && refBlobs.length > 0) {
+  // Optional secondary fallback: FLUX.2 Dev ONLY if explicitly authorized, metered, AND non-4006/429 error
+  if (body.allow_flux_2_dev === true && !/4006|\b429\b|rate.?limit|allocation|neuron/i.test(kleinError) && refBlobs.length > 0) {
     const devEst = Math.max(150, Math.ceil((budgetRes.estimated_neurons || 110) * 1.5));
     const devBudget = await reserveProviderBudget(env?.DB, {
       provider: 'cloudflare_workers_ai',

@@ -353,7 +353,7 @@ def render_blind(text, path):
     if sum(x["duration_sec"] for x in clean["scenes"]) > 180:
         raise ValueError("SHORTS_DURATION")
     video = board.render_motion_board_mp4(spec, path)
-    motion, technical = quality_gates.evaluate_technical_and_motion_gates(path)
+    motion, technical = quality_gates.evaluate_technical_and_motion_gates(path, require_audio=False)
     return {
         "sha256": sha256_file(path),
         "frames": video["frames_rendered"],

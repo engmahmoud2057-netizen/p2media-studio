@@ -80,9 +80,14 @@ def project(scope, days=(), evidence=(), skills=(), trials=(), plan=()):
             gates += " synapse"
         if row.get("persistent_tools_reused"):
             gates += " tool_evolution"
+        passed_val = row.get("passed")
+        ok_val = row.get("ok")
         add("diagnostic", row["case_sha256"], arm, gates,
-            receipts=[digest(r) for r in row.get("receipts", [])], routes=row.get("routes"),
-            passed=row.get("passed"), ok=row.get("ok"), restored_from=row.get("restored_from"),
+            receipts=[digest(r) for r in row.get("receipts", []) if isinstance(r, str) and r.strip()],
+            routes=row.get("routes"),
+            passed=passed_val if type(passed_val) is bool else None,
+            ok=ok_val if type(ok_val) is bool else None,
+            restored_from=row.get("restored_from"),
             artifact=row.get("artifact_sha256"), result=row.get("output_sha256"))
     # Only physical receipt counts, never estimated token/monetary savings.
     historical = {ref for node in nodes.values() if node.get("restored_from") for ref in node["receipts"]}
@@ -154,7 +159,10 @@ def tool_ledger(rows, *, allow_incomplete=False):
     for row in rows:
         names, outcomes = row["tools_executed"], row["tool_success"]
         ids = row["receipts"]
-        if (len(names) != len(outcomes) or not all(ids)
+        if (not isinstance(names, list) or not isinstance(outcomes, list) or not isinstance(ids, list)
+                or len(names) != len(outcomes)
+                or not all(isinstance(i, str) and bool(i.strip()) for i in ids)
+                or not all(type(o) is bool for o in outcomes)
                 or len(set(ids)) != len(ids) or receipts.intersection(ids)):
             raise ValueError("UNRECONCILED_TURNS")
         if len(ids) != len(names) + 1:

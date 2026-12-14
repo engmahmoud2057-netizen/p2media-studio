@@ -36,15 +36,60 @@ AI_CLICHE_BANLIST = (
 )
 
 
-def _ffprobe_json(media_path: Path) -> dict[str, Any]:
+def _probe_via_ffmpeg(media_path: Path) -> dict[str, Any]:
+    """Fallback stream/duration probe using ffmpeg (or imageio_ffmpeg) when standalone ffprobe is absent."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        try:
+            import imageio_ffmpeg
+            ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            ffmpeg_bin = None
+    if not ffmpeg_bin:
+        return {}
     try:
+        import re as _re
         res = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(media_path)],
-            capture_output=True, text=True, check=True, timeout=20,
+            [ffmpeg_bin, "-hide_banner", "-i", str(media_path)],
+            capture_output=True, text=True, check=False, timeout=20,
         )
-        return json.loads(res.stdout or "{}")
+        stderr = str(res.stderr or "")
+        if "Input #0" not in stderr:
+            return {}
+        dur_sec = None
+        m_dur = _re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr)
+        if m_dur:
+            dur_sec = int(m_dur.group(1)) * 3600 + int(m_dur.group(2)) * 60 + float(m_dur.group(3))
+        streams: list[dict[str, Any]] = []
+        for line in stderr.splitlines():
+            if "Stream #" not in line:
+                continue
+            if ": Video:" in line:
+                streams.append({"codec_type": "video", "duration": str(dur_sec) if dur_sec is not None else None})
+            elif ": Audio:" in line:
+                streams.append({"codec_type": "audio", "duration": str(dur_sec) if dur_sec is not None else None})
+        if not streams:
+            return {}
+        return {
+            "streams": streams,
+            "format": {"duration": str(dur_sec) if dur_sec is not None else None},
+            "_probe_tool": "ffmpeg",
+        }
     except Exception:
         return {}
+
+
+def _ffprobe_json(media_path: Path) -> dict[str, Any]:
+    if shutil.which("ffprobe"):
+        try:
+            res = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(media_path)],
+                capture_output=True, text=True, check=True, timeout=20,
+            )
+            return json.loads(res.stdout or "{}")
+        except Exception:
+            return {}
+    return _probe_via_ffmpeg(media_path)
 
 
 def evaluate_commercial_compliance_gate(used_models: list[str] | None = None) -> dict[str, Any]:
@@ -115,8 +160,15 @@ def evaluate_creative_gate(episode: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Gates 2 & 5: Verifies 1080x1920@30fps, audio stream, zero black frames, zero >=0.5s frozen video, & temporal stability."""
+def evaluate_technical_and_motion_gates(
+    mp4_path: Path,
+    expected_vertical: bool = True,
+    *,
+    expected_fps: float = 30.0,
+    min_duration_sec: float = 5.0,
+    require_audio: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Gates 2 & 5: Verifies 1080x1920@expected_fps, audio stream (when required), zero black frames, zero >=0.5s frozen video, & temporal stability."""
     tech_fail: list[str] = []
     motion_fail: list[str] = []
     if not mp4_path.exists() or mp4_path.stat().st_size < 50_000:
@@ -136,9 +188,9 @@ def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool 
     exp_w, exp_h = (1080, 1920) if expected_vertical else (1920, 1080)
     if (w, h) != (exp_w, exp_h):
         tech_fail.append(f"Unexpected dimensions {w}x{h} (expected {exp_w}x{exp_h})")
-    if abs(fps - 30.0) > 1.5:
-        tech_fail.append(f"Unexpected FPS {fps:.2f} (expected 30.0)")
-    if vid_dur < 5.0:
+    if abs(fps - float(expected_fps)) > 1.5:
+        tech_fail.append(f"Unexpected FPS {fps:.2f} (expected {float(expected_fps):.1f})")
+    if vid_dur < float(min_duration_sec):
         tech_fail.append(f"Video duration too short ({vid_dur}s)")
 
     black_frames = 0
@@ -180,21 +232,24 @@ def evaluate_technical_and_motion_gates(mp4_path: Path, expected_vertical: bool 
     has_audio = any(s.get("codec_type") == "audio" for s in streams)
     ffprobe_available = bool(shutil.which("ffprobe"))
     audio_stream_verified = False
+    audio_dur = 0.0
     if not probe:
-        if ffprobe_available:
-            tech_fail.append("FFPROBE_FAILED_OR_CORRUPT_MEDIA")
-            audio_dur = 0.0
-        else:
-            # Local environments without ffprobe binary cannot verify audio stream
-            audio_dur = vid_dur
+        if require_audio:
+            tech_fail.append("FFPROBE_FAILED_OR_UNAVAILABLE" if ffprobe_available else "FFPROBE_BINARY_UNAVAILABLE")
     else:
-        audio_stream_verified = True
-        if not has_audio:
-            tech_fail.append("Missing audio stream in final MP4")
-        a_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
-        audio_dur = float(a_stream.get("duration") or probe.get("format", {}).get("duration") or vid_dur)
-        if abs(audio_dur - vid_dur) > 0.50:
-            tech_fail.append(f"Video/Audio duration mismatch: video={vid_dur}s vs audio={audio_dur:.2f}s")
+        if require_audio:
+            audio_stream_verified = True
+            if not has_audio:
+                tech_fail.append("Missing audio stream in final MP4")
+            else:
+                a_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
+                audio_dur = float(a_stream.get("duration") or probe.get("format", {}).get("duration") or vid_dur)
+                if abs(audio_dur - vid_dur) > 0.50:
+                    tech_fail.append(f"Video/Audio duration mismatch: video={vid_dur}s vs audio={audio_dur:.2f}s")
+        elif has_audio:
+            audio_stream_verified = True
+            a_stream = next((s for s in streams if s.get("codec_type") == "audio"), {})
+            audio_dur = float(a_stream.get("duration") or probe.get("format", {}).get("duration") or vid_dur)
 
     motion_gate = {
         "gate": "motion",
@@ -231,6 +286,8 @@ def evaluate_audio_gate(
     stats: list[dict[str, Any]] = []
     import math as _math
     import wave as _wave
+    if wav_paths is not None and len(wav_paths) == 0:
+        hard_failures.append("NO_AUDIO_TRACKS_PROVIDED")
     for i, wp in enumerate(wav_paths or []):
         if not wp.exists() or wp.stat().st_size < 4000:
             hard_failures.append(f"Missing/empty WAV for scene {i + 1}")
@@ -452,13 +509,20 @@ def evaluate_visual_artifact_integrity_gate(
     to catch synthetic misplaced mouth/eyelid warp blobs (e.g. PODCAST_LANDMARKS stamped on neck/nose/eye)."""
     hard_failures: list[str] = []
     scene_reports: list[dict[str, Any]] = []
-    if not scene_images or not mp4_path.exists() or mp4_path.stat().st_size < 50_000:
+    if not mp4_path.exists() or mp4_path.stat().st_size < 10_000:
+        return {
+            "gate": "visual_artifact_integrity",
+            "passed": False,
+            "hard_failures": ["MISSING_OR_TINY_MP4_FOR_VISUAL_INTEGRITY"],
+            "scene_reports": [],
+        }
+    if not scene_images:
         return {
             "gate": "visual_artifact_integrity",
             "passed": True,
             "hard_failures": [],
             "scene_reports": [],
-            "note": "Skipped (no source scene images or missing MP4 handled by Gate 2/5).",
+            "note": "No FLUX reference scene images supplied (motion-board pure graphic render).",
         }
 
     cap = cv2.VideoCapture(str(mp4_path))

@@ -31,7 +31,7 @@ def _normalize_arabic_scan(text: str) -> str:
 
 
 DISPUTED_FIQH_PATTERNS = re.compile(
-    r"(?:(?<![\u0621-\u064A])(?:ال)?(?:"
+    r"(?:(?<![\u0621-\u064A])(?:(?:[وفبلك])?ال|[وفبل])?(?:"
     r"فتوي|حكم\s+شرعي|حلال\s+ام\s+حرام|حرام\s+ام\s+حلال|يجوز\s+ام\s+لا\s+يجوز|"
     r"طلاق|ميراث|ربا|قرض\s+بنكي|فوائد\s+البنوك|خلاف\s+فقهي|بدعة|بدعه|تكفير|مكروه|واجب\s+شرعا|"
     r"مذهب\s+ضد|طائفي|ابراج|تنجيم|قراءة\s+الفنجان|سحر\s+وجلب"
@@ -41,24 +41,26 @@ DISPUTED_FIQH_PATTERNS = re.compile(
 )
 
 HADITH_ATTRIBUTION_RE = re.compile(
-    r"(?<![\u0621-\u064A])(?:"
-    r"قال\s+رسول\s+الله|عن\s+النبي|(?:ال)?حديث\s+(?:ال)?(?:شريف|نبوي|صحيح|حسن|ضعيف|قدسي)|"
+    r"(?<![\u0621-\u064A])(?:[وفبل])?(?:"
+    r"قال\s+رسول\s+الله|قال\s+النبي|عن\s+النبي|(?:ال)?حديث\s+(?:ال)?(?:شريف|نبوي|صحيح|حسن|ضعيف|قدسي)|"
     r"رواه\s+(?:البخاري|مسلم|الترمذي|ابو\s+داود|النسائي|ابن\s+ماجه|احمد)"
     r")(?![\u0621-\u064A])",
     re.I,
 )
 
 CREATURE_PROMPT_RE = re.compile(
-    r"\b(?:person|persons|people|human|humans|man|men|woman|women|child|children|boy|boys|girl|girls|"
+    r"(?:\b(?:person|persons|people|human|humans|man|men|woman|women|child|children|boy|boys|girl|girls|"
+    r"baby|babies|mother|mothers|father|fathers|traveler|travelers|shepherd|shepherds|fisherman|fishermen|knight|knights|"
     r"face|faces|portrait|portraits|hand|hands|silhouette|silhouettes|figure|figures|"
     r"pilgrim|pilgrims|worshipper|worshippers|sheikh|sheikhs|body|bodies|eye|eyes|"
-    r"animal|animals|cat|cats|dog|dogs|bird|birds|dove|doves|eagle|eagles|horse|horses|"
+    r"animal|animals|cat|cats|dog|dogs|bird|birds|dove|doves|eagle|eagles|horse|horses|stallion|sheep|"
     r"camel|camels|deer|lion|lions|wolf|wolves|"
-    r"creature|creatures|angel|angels|prophet|prophets|character|characters)\b",
+    r"creature|creatures|angel|angels|prophet|prophets|character|characters)\b|"
+    r"(?<![\u0621-\u064A])(?:[وفبلك]?ال|[وفبل])?(?:رجل|امراة|امراه|طفل|اطفال|انسان|اشخاص|بشر|وجه|وجوه|يد|ايدي|حيوان|حيوانات|قط|قطة|قطه|كلب|طائر|طيور|حمامة|حصان|جمل|اسد|مخلوق|مخلوقات|كائنات\s+حية|ذوات\s+ارواح)(?![\u0621-\u064A]))",
     re.I,
 )
 
-_NEG_PREFIX = r"(?:\b(?:strictly|explicitly|completely|absolutely)\s+)?\b(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+"
+_NEG_PREFIX = r"(?:\b(?:strictly|explicitly|completely|absolutely)\s+)?\b(?:no|without|zero|never|avoid|excluding|free\s+of|devoid\s+of|in\s+the\s+absence\s+of|not\s+showing|not\s+depicting)\s+"
 _NEG_NOUN_MOD = r"(?:any\s+|depictions?\s+of\s+|images?\s+of\s+|imagery\s+of\s+|illustrations?\s+of\s+|drawings?\s+of\s+|photos?\s+of\s+|pictures?\s+of\s+|renderings?\s+of\s+|portraits?\s+of\s+|figures?\s+of\s+|visuals?\s+of\s+|representations?\s+of\s+)?"
 _NEG_ADJ = r"(?:living\s+|human\s+|animal\s+|creature\s+|animate\s+|sacred\s+|symbolic\s+|religious\s+|cartoon\s+)*"
 _NEG_TARGET = (
@@ -66,14 +68,14 @@ _NEG_TARGET = (
     r"pilgrims?|worshippers?|sheikhs?|animals?|cats?|dogs?|birds?|doves?|eagles?|horses?|camels?|deer|lions?|wolves|wolf|"
     r"creatures?|beings?|characters?|angels?|prophets?|personalities?|illustrations?|depictions?|forms?)"
 )
+# Action/scene lookahead: a creature noun followed by a positive action/preposition (e.g. "man standing", "cat sitting", "eagle soaring")
+# MUST NEVER be absorbed into a preceding negation clause!
+_NOT_POSITIVE_ACTION = r"(?!\s+(?:standing|praying|walking|running|sitting|flying|soaring|holding|reading|smiling|looking|talking|weeping|crying|kneeling|bowing|wearing|playing|swimming|sleeping|in\b|on\b|at\b|under\b|near\b|with\b|of\s+a\b))"
 
-# Explicit negative prohibition clauses ONLY: requires an explicit negation token after commas
-# (only `and`/`or` inside the same negation phrase shares negation), preventing bypasses like
-# "without birds, man standing under moon" while accepting "no imagery of creatures".
 NEGATED_CREATURE_CLAUSE_RE = re.compile(
-    _NEG_PREFIX + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET
-    + r"(?:\s*(?:(?:\band\b|\bor\b)\s*(?:no\s+|without\s+)?|,\s*(?:no|without|zero|never|avoid|excluding|free\s+of|not\s+showing)\s+)"
-    + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET + r")*",
+    _NEG_PREFIX + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET + _NOT_POSITIVE_ACTION
+    + r"(?:\s*(?:,\s*(?:(?:and|or)\s+)?(?:(?:no|without|zero|never|avoid|excluding|free\s+of|devoid\s+of|not\s+showing|not\s+depicting)\s+)?|(?:and|or)\s+(?:(?:no|without)\s+)?)"
+    + _NEG_NOUN_MOD + _NEG_ADJ + _NEG_TARGET + _NOT_POSITIVE_ACTION + r")*",
     re.I,
 )
 

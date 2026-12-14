@@ -337,17 +337,16 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
     lighter, darker = max(l_fg, l_bg), min(l_fg, l_bg)
     wcag_contrast = round((lighter + 0.05) / (darker + 0.05), 3)
 
-    # 1b. Accent / colored secondary text WCAG contrast (chroma > 28, alpha > 180) vs local backdrop ring.
-    # For achromatic/low-chroma accent_hex (e.g., #333333 on #0D131A), NEVER silently inherit headline white contrast!
+    # 1b. Direct candidate hex contrast guard (closes A-03 scrim-masking bypass!):
+    # NEVER allow dark scrim overlays to mask light/colliding bg_hex (e.g. #FFFFFF) or low-contrast accent_hex!
     accent_hex_param = str(params.get("accent_hex") or "").strip()
     bg_hex_param = str(params.get("bg_hex") or "").strip()
+    direct_headline_ratio = _wcag_hex_ratio("#FFFFFF", bg_hex_param) if HEX_COLOR_RE.match(bg_hex_param) else None
+    if direct_headline_ratio is not None:
+        wcag_contrast = round(min(wcag_contrast, direct_headline_ratio), 3)
     direct_accent_ratio = _wcag_hex_ratio(accent_hex_param, bg_hex_param) if (
         HEX_COLOR_RE.match(accent_hex_param) and HEX_COLOR_RE.match(bg_hex_param)
     ) else None
-    accent_hex_chroma = None
-    if HEX_COLOR_RE.match(accent_hex_param):
-        _ar, _ag, _ab = (int(accent_hex_param[i:i + 2], 16) for i in (1, 3, 5))
-        accent_hex_chroma = max(_ar, _ag, _ab) - min(_ar, _ag, _ab)
 
     b_ch = comp[:, :, 0].astype(np.int16)
     g_ch = comp[:, :, 1].astype(np.int16)
@@ -363,7 +362,7 @@ def tool_measure_artifact_objective_gates(params: dict[str, Any], out_dir: Path 
         a_fg = float(np.median(lum[accent_mask > 0]))
         a_bg = float(np.median(lum[a_ring]))
         accent_wcag_contrast = round((max(a_fg, a_bg) + 0.05) / (min(a_fg, a_bg) + 0.05), 3)
-        if accent_hex_chroma is not None and accent_hex_chroma <= 28 and direct_accent_ratio is not None:
+        if direct_accent_ratio is not None:
             accent_wcag_contrast = round(min(accent_wcag_contrast, direct_accent_ratio), 3)
     elif direct_accent_ratio is not None:
         accent_wcag_contrast = round(float(direct_accent_ratio), 3)
@@ -629,61 +628,85 @@ def validate_employee_validator_spec(tool_spec: dict[str, Any]) -> dict[str, Any
     if not isinstance(raw_checks, list) or not (1 <= len(raw_checks) <= 24):
         return {"ok": False, "error": "CHECKS_LIST_REQUIRED"}
     clean_checks = []
-    for chk in raw_checks:
+    for idx, chk in enumerate(raw_checks):
         if not isinstance(chk, dict):
-            continue
+            return {"ok": False, "error": f"INVALID_CHECK_OBJECT:{idx}"}
         rule = str(chk.get("rule") or "").strip().lower()
         if rule not in SUPPORTED_VALIDATOR_RULES:
-            continue
+            return {"ok": False, "error": f"UNSUPPORTED_VALIDATOR_RULE:{rule or idx}"}
         item: dict[str, Any] = {"rule": rule}
         field_name = str(chk.get("field") or "").strip()[:48]
         if rule in {"non_empty", "min_length", "int_range", "hex_color", "no_regex", "allowed_values"} and not field_name:
-            continue
+            return {"ok": False, "error": f"MISSING_CHECK_FIELD:{rule}:{idx}"}
         if field_name:
             item["field"] = field_name
         if rule == "min_length":
-            item["min"] = max(1, min(2000, int(chk.get("min", 1))))
+            try:
+                ml = int(chk.get("min", 1))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"INVALID_MIN_LENGTH:{idx}"}
+            if ml < 1 or ml > 2000:
+                return {"ok": False, "error": f"OUT_OF_RANGE_MIN_LENGTH:{ml}"}
+            item["min"] = ml
         elif rule == "int_range":
-            lo = int(chk.get("min", 0))
-            hi = int(chk.get("max", 1000))
+            try:
+                lo = int(chk.get("min", 0))
+                hi = int(chk.get("max", 1000))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"INVALID_INT_RANGE:{idx}"}
             if lo > hi:
-                continue
+                return {"ok": False, "error": f"INVERTED_INT_RANGE:{lo}>{hi}"}
             item["min"] = lo
             item["max"] = hi
         elif rule == "no_regex":
             pat = str(chk.get("pattern") or "")[:120]
             if not pat:
-                continue
+                return {"ok": False, "error": f"EMPTY_REGEX_PATTERN:{idx}"}
             try:
                 re.compile(pat)
             except re.error:
-                continue
+                return {"ok": False, "error": f"INVALID_REGEX_PATTERN:{idx}"}
             item["pattern"] = pat
         elif rule == "allowed_values":
-            vals = [str(v)[:64] for v in (chk.get("values") or []) if v is not None][:24]
+            raw_vals = chk.get("values")
+            if not isinstance(raw_vals, list):
+                return {"ok": False, "error": f"ALLOWED_VALUES_MUST_BE_LIST:{idx}"}
+            vals = [str(v)[:64] for v in raw_vals if v is not None][:24]
             if not vals:
-                continue
+                return {"ok": False, "error": f"EMPTY_ALLOWED_VALUES:{idx}"}
             item["values"] = vals
         elif rule == "wcag_contrast_min":
             fg_hex = str(chk.get("fg_hex") or "").strip()
             fg_field = str(chk.get("fg_field") or "").strip()[:48]
             bg_hex = str(chk.get("bg_hex") or "").strip()
-            bg_field = str(chk.get("bg_field") or "bg_hex").strip()[:48]
+            bg_field = str(chk.get("bg_field") or ("" if bg_hex else "bg_hex")).strip()[:48]
             if not (fg_hex or fg_field) or not (bg_hex or bg_field):
-                continue
+                return {"ok": False, "error": f"INCOMPLETE_WCAG_CHECK:{idx}"}
+            # Must inspect at least one dynamic field from candidate_spec (disallow static constant pass-always checks)
+            if not fg_field and not bg_field:
+                return {"ok": False, "error": f"STATIC_WCAG_CHECK_FORBIDDEN:{idx}"}
             if fg_hex and not HEX_COLOR_RE.match(fg_hex):
-                continue
+                return {"ok": False, "error": f"INVALID_FG_HEX:{idx}"}
             if bg_hex and not HEX_COLOR_RE.match(bg_hex):
-                continue
+                return {"ok": False, "error": f"INVALID_BG_HEX:{idx}"}
+            try:
+                mr = float(chk.get("min_ratio", 4.5))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"INVALID_WCAG_MIN_RATIO:{idx}"}
+            if not (1.0 <= mr <= 21.0):
+                return {"ok": False, "error": f"OUT_OF_RANGE_WCAG_MIN_RATIO:{mr}"}
             item["fg_hex"] = fg_hex
             item["fg_field"] = fg_field
             item["bg_hex"] = bg_hex
             item["bg_field"] = bg_field
-            item["min_ratio"] = round(max(1.0, min(21.0, float(chk.get("min_ratio", 4.5)))), 2)
+            item["min_ratio"] = round(mr, 2)
         elif rule == "required_fields":
-            fields = [str(f).strip()[:48] for f in (chk.get("fields") or []) if str(f).strip()][:24]
+            raw_fields = chk.get("fields")
+            if not isinstance(raw_fields, list):
+                return {"ok": False, "error": f"REQUIRED_FIELDS_MUST_BE_LIST:{idx}"}
+            fields = [str(f).strip()[:48] for f in raw_fields if isinstance(f, str) and f.strip()][:24]
             if not fields:
-                continue
+                return {"ok": False, "error": f"EMPTY_REQUIRED_FIELDS:{idx}"}
             item["fields"] = fields
         clean_checks.append(item)
     if not clean_checks:
@@ -745,7 +768,14 @@ def tool_run_employee_validator_tool(params: dict[str, Any], out_dir: Path) -> d
         detail: dict[str, Any] = {"rule": rule, "field": field}
         if rule == "non_empty":
             val = candidate.get(field)
-            passed = val is not None and bool(str(val).strip())
+            if val is None:
+                passed = False
+            elif isinstance(val, (list, dict)):
+                passed = len(val) > 0
+            elif isinstance(val, str):
+                passed = bool(val.strip())
+            else:
+                passed = True
         elif rule == "min_length":
             val = str(candidate.get(field) or "").strip()
             passed = len(val) >= int(chk.get("min", 1))
@@ -771,7 +801,15 @@ def tool_run_employee_validator_tool(params: dict[str, Any], out_dir: Path) -> d
             detail["min_ratio"] = chk.get("min_ratio", 4.5)
             passed = ratio is not None and ratio >= float(chk.get("min_ratio", 4.5))
         elif rule == "required_fields":
-            missing = [f for f in chk.get("fields", []) if candidate.get(f) is None or not str(candidate.get(f)).strip()]
+            def _is_present(v: Any) -> bool:
+                if v is None:
+                    return False
+                if isinstance(v, (list, dict)):
+                    return len(v) > 0
+                if isinstance(v, str):
+                    return bool(v.strip())
+                return True
+            missing = [f for f in chk.get("fields", []) if not _is_present(candidate.get(f))]
             detail["missing"] = missing
             passed = len(missing) == 0
         detail["passed"] = passed

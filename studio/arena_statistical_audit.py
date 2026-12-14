@@ -62,10 +62,11 @@ def paired_delta_ci95_newcombe(both_pass: int, treat_only: int, base_only: int, 
     return (round(100.0 * low, 2), round(100.0 * high, 2))
 
 
-def holm_bonferroni(p_values: dict[str, float | None]) -> dict[str, float | None]:
+def holm_bonferroni(p_values: dict[str, float | None], *, total_family_size: int | None = None) -> dict[str, float | None]:
     valid = [(k, v) for k, v in p_values.items() if v is not None]
-    m = len(valid)
-    if m == 0:
+    # Preserve full planned family size (never shrink m merely because one contrast had p=None)
+    m = max(len(valid), int(total_family_size) if total_family_size is not None else len(p_values))
+    if not valid or m == 0:
         return {k: None for k in p_values}
     valid.sort(key=lambda kv: kv[1])
     adjusted: dict[str, float | None] = {k: None for k in p_values}
@@ -84,8 +85,18 @@ def audit_paired_contrasts(
     min_discordant: int = 8,
     alpha: float = 0.05,
     expected_case_indices: list[int] | set[int] | None = None,
+    allowed_arms: list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
+    allowed_arm_set = set(allowed_arms) if allowed_arms is not None else None
+    if allowed_arm_set is not None:
+        for treat, base in contrasts:
+            if treat not in allowed_arm_set or base not in allowed_arm_set:
+                raise ValueError(f"UNKNOWN_CONTRAST_ARM:treat={treat!r}:base={base!r}:allowed={sorted(allowed_arm_set)}")
+    expected_set = set(expected_case_indices) if expected_case_indices is not None else None
+
     by_case_arm: dict[tuple[int, str], bool] = {}
+    case_sha_by_idx: dict[int, str] = {}
+    idx_by_case_sha: dict[str, int] = {}
     seen_receipts: set[str] = set()
     for r in rows:
         if not isinstance(r, dict):
@@ -94,19 +105,38 @@ def audit_paired_contrasts(
         arm = r.get("arm")
         if type(ci) is not int or ci < 0 or not isinstance(arm, str) or not arm.strip():
             raise ValueError(f"MALFORMED_OBSERVATION_ROW:case_index={ci!r}:arm={arm!r}")
-        if "passed" in r:
-            passed = r["passed"]
-        else:
-            sc = r.get("score")
-            if not isinstance(sc, dict) or "passed" not in sc:
-                raise ValueError(f"MISSING_SCORE_PASSED:case={ci}:arm={arm}")
-            passed = sc["passed"]
-        if type(passed) is not bool:
-            raise ValueError(f"INVALID_SCORE_TYPE:case={ci}:arm={arm}:type={type(passed).__name__}")
+        if allowed_arm_set is not None and arm not in allowed_arm_set:
+            raise ValueError(f"UNREGISTERED_ARM_NAME:case={ci}:arm={arm!r}")
+        if expected_set is not None and ci not in expected_set:
+            raise ValueError(f"UNREGISTERED_CASE_INDICES:[{ci}]")
+        has_top = "passed" in r
+        sc = r.get("score")
+        has_score = isinstance(sc, dict) and "passed" in sc
+        if not has_top and not has_score:
+            raise ValueError(f"MISSING_SCORE_PASSED:case={ci}:arm={arm}")
+        if has_top and type(r["passed"]) is not bool:
+            raise ValueError(f"INVALID_SCORE_TYPE:case={ci}:arm={arm}:type={type(r['passed']).__name__}")
+        if has_score and type(sc["passed"]) is not bool:
+            raise ValueError(f"INVALID_SCORE_TYPE:case={ci}:arm={arm}:type={type(sc['passed']).__name__}")
+        if has_top and has_score and r["passed"] is not sc["passed"]:
+            raise ValueError(f"CONFLICTING_PASSED_FIELDS:case={ci}:arm={arm}")
+        passed = sc["passed"] if has_score else r["passed"]
         key_ca = (ci, arm)
         if key_ca in by_case_arm:
             raise ValueError(f"DUPLICATE_CASE_ARM_OBSERVATION:case={ci}:arm={arm}")
         by_case_arm[key_ca] = passed
+        c_sha = r.get("case_sha256")
+        if c_sha is not None:
+            if not isinstance(c_sha, str) or len(c_sha.strip()) != 64:
+                raise ValueError(f"MALFORMED_CASE_SHA256:case={ci}:arm={arm}")
+            prev_sha = case_sha_by_idx.get(ci)
+            if prev_sha is not None and prev_sha != c_sha:
+                raise ValueError(f"CASE_SHA256_MISMATCH_WITHIN_CASE_INDEX:case={ci}")
+            prev_idx = idx_by_case_sha.get(c_sha)
+            if prev_idx is not None and prev_idx != ci:
+                raise ValueError(f"DUPLICATE_CASE_PROMPT_ACROSS_INDICES:{prev_idx}:{ci}")
+            case_sha_by_idx[ci] = c_sha
+            idx_by_case_sha[c_sha] = ci
         row_receipts = r.get("receipts")
         if row_receipts is not None:
             if not isinstance(row_receipts, list):
@@ -118,7 +148,6 @@ def audit_paired_contrasts(
                     raise ValueError(f"DUPLICATE_PROVIDER_RECEIPT_ACROSS_ROWS:{rc}")
                 seen_receipts.add(rc)
 
-    expected_set = set(expected_case_indices) if expected_case_indices is not None else None
     raw_results: dict[str, dict[str, Any]] = {}
     raw_p: dict[str, float | None] = {}
     for treat, base in contrasts:
@@ -195,7 +224,7 @@ def audit_paired_contrasts(
             "ceiling_compressed": ceiling_compressed,
         }
 
-    adj_p = holm_bonferroni(raw_p)
+    adj_p = holm_bonferroni(raw_p, total_family_size=len(contrasts))
     for key, rec in raw_results.items():
         hp = adj_p[key]
         rec["holm_bonferroni_p"] = hp
@@ -238,4 +267,6 @@ if __name__ == "__main__":
         rows = data.get("rows") or []
         arms = list(dict.fromkeys(r["arm"] for r in rows if r.get("arm")))
         contrasts = [(a, arms[0]) for a in arms[1:]] if len(arms) >= 2 else []
-        print(json.dumps(audit_paired_contrasts(rows, contrasts), indent=2, ensure_ascii=False))
+        exp_n = data.get("expected_cells")
+        exp_cases = list(range(exp_n // len(arms))) if (exp_n and arms and exp_n % len(arms) == 0) else None
+        print(json.dumps(audit_paired_contrasts(rows, contrasts, expected_case_indices=exp_cases, allowed_arms=arms or None), indent=2, ensure_ascii=False))

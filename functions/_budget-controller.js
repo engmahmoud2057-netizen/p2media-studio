@@ -153,6 +153,22 @@ export async function ensureBudgetAndStateTables(db) {
   ]);
 }
 
+async function getPriorDayRolling24hCarryover(db, provider, dayUtc) {
+  if (!db) return { raw: 0, conservative: 0 };
+  const row = await db.prepare(
+    `SELECT COALESCE(SUM(CASE
+        WHEN status = 'RECONCILED' THEN COALESCE(actual_neurons, estimated_neurons)
+        WHEN status = 'RESERVED' THEN estimated_neurons
+        ELSE 0 END), 0) AS prior_neurons
+       FROM creator_budget_ledger
+      WHERE provider = ? AND day_utc != ? AND status IN ('RECONCILED', 'RESERVED')
+        AND julianday(created_at) > julianday('now', '-24 hours')`
+  ).bind(provider, dayUtc).first().catch(() => null);
+  const raw = Math.max(0, Number(row?.prior_neurons || 0));
+  const conservative = raw > 0 ? Number((Math.ceil(raw * 1.02 * 100) / 100).toFixed(2)) : 0;
+  return { raw: Number(raw.toFixed(2)), conservative };
+}
+
 export async function getDailyBudgetSummary(db, { provider = 'cloudflare_workers_ai', dayUtc = utcDayKey() } = {}) {
   const ceiling = CLOUDFLARE_DAILY_CEILING_NEURONS;
   if (!db) {
@@ -164,7 +180,10 @@ export async function getDailyBudgetSummary(db, { provider = 'cloudflare_workers
       emergency_reserve: CLOUDFLARE_DAILY_FREE_NEURONS - ceiling,
       used_neurons: 0,
       reserved_neurons: 0,
-      remaining_neurons: ceiling,
+      prior_day_rolling_24h_neurons: 0,
+      rolling_24h_used_neurons: 0,
+      remaining_neurons: 0,
+      db_unavailable: true,
       requests_count: 0,
       budget_usd_limit: 0,
     };
@@ -173,9 +192,11 @@ export async function getDailyBudgetSummary(db, { provider = 'cloudflare_workers
   const row = await db.prepare(
     'SELECT * FROM creator_budget_daily WHERE day_utc = ? AND provider = ?'
   ).bind(dayUtc, provider).first().catch(() => null);
+  const prior = await getPriorDayRolling24hCarryover(db, provider, dayUtc);
   const used = Number(row?.used_neurons || 0);
   const reserved = Number(row?.reserved_neurons || 0);
   const effCeiling = Number(row?.ceiling_neurons || ceiling);
+  const rollingTotal = Number((used + reserved + prior.conservative).toFixed(2));
   return {
     day_utc: dayUtc,
     provider,
@@ -184,14 +205,17 @@ export async function getDailyBudgetSummary(db, { provider = 'cloudflare_workers
     emergency_reserve: CLOUDFLARE_DAILY_FREE_NEURONS - effCeiling,
     used_neurons: Number(used.toFixed(2)),
     reserved_neurons: Number(reserved.toFixed(2)),
-    remaining_neurons: Number(Math.max(0, effCeiling - used - reserved).toFixed(2)),
+    prior_day_rolling_24h_neurons: prior.raw,
+    prior_day_rolling_24h_conservative: prior.conservative,
+    rolling_24h_used_neurons: rollingTotal,
+    remaining_neurons: Number(Math.max(0, effCeiling - rollingTotal).toFixed(2)),
     requests_count: Number(row?.requests_count || 0),
     retries_count: Number(row?.retries_count || 0),
     budget_usd_limit: 0,
   };
 }
 
-// Atomic reservation enforcing <= 90% ceiling (9,000 Neurons/day) safely across concurrent workers
+// Atomic reservation enforcing <= 90% ceiling (9,000 Neurons) across BOTH UTC day and rolling 24h window
 export async function reserveProviderBudget(db, {
   provider = 'cloudflare_workers_ai',
   model = FLUX2_KLEIN_PRICING.model,
@@ -200,6 +224,7 @@ export async function reserveProviderBudget(db, {
   sceneIndex = -1,
   isRetry = false,
   protectedNeurons = 0,
+  requireDb = true,
   dayUtc = utcDayKey(),
 } = {}) {
   const now = new Date().toISOString();
@@ -207,6 +232,15 @@ export async function reserveProviderBudget(db, {
   const resId = `RES-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
 
   if (!db) {
+    if (requireDb || protectedNeurons > 0) {
+      return {
+        ok: false,
+        state: 'BUDGET_DB_UNAVAILABLE',
+        reason: 'Cannot establish Cloudflare free-tier Production protection without D1 budget ledger.',
+        estimated_neurons: est,
+        remaining_neurons: 0,
+      };
+    }
     return { ok: true, reservation_id: resId, estimated_neurons: est, remaining_neurons: CLOUDFLARE_DAILY_CEILING_NEURONS - est };
   }
 
@@ -217,7 +251,10 @@ export async function reserveProviderBudget(db, {
      VALUES (?, ?, ?, 0, 0, 0, 0, ?)`
   ).bind(dayUtc, provider, CLOUDFLARE_DAILY_CEILING_NEURONS, now).run();
 
-  // Atomic guarded UPDATE: only succeeds if (used + reserved + est) <= ceiling_neurons (9,000)!
+  const prior = await getPriorDayRolling24hCarryover(db, provider, dayUtc);
+  const requiredHeadroom = Number((est + Math.max(0, Number(protectedNeurons) || 0) + prior.conservative).toFixed(2));
+
+  // Atomic guarded UPDATE: only succeeds if (today used + reserved + est + protected + rolling-24h prior) <= ceiling_neurons (9,000)!
   const upd = await db.prepare(
     `UPDATE creator_budget_daily
      SET reserved_neurons = reserved_neurons + ?,
@@ -226,15 +263,15 @@ export async function reserveProviderBudget(db, {
          updated_at = ?
      WHERE day_utc = ? AND provider = ?
        AND (used_neurons + reserved_neurons + ?) <= ceiling_neurons`
-  ).bind(est, isRetry ? 1 : 0, now, dayUtc, provider, est + Math.max(0, Number(protectedNeurons) || 0)).run();
+  ).bind(est, isRetry ? 1 : 0, now, dayUtc, provider, requiredHeadroom).run();
 
-  const changes = Number(upd?.meta?.changes ?? (upd?.success ? 1 : 0));
+  const changes = Number.isSafeInteger(upd?.meta?.changes) ? upd.meta.changes : 0;
   const summary = await getDailyBudgetSummary(db, { provider, dayUtc });
   if (changes === 0) {
     return {
       ok: false,
       state: 'BUDGET_BLOCKED',
-      reason: `Daily 90% free ceiling reached (${summary.used_neurons + summary.reserved_neurons}/${summary.safe_ceiling_90pct} neurons; 1,000 reserved for emergency). Paid billing will NOT be auto-enabled.`,
+      reason: `90% free ceiling reached across UTC/rolling-24h window (${summary.rolling_24h_used_neurons}/${summary.safe_ceiling_90pct} neurons; prior_24h=${summary.prior_day_rolling_24h_neurons}; 1,000 emergency + Production reserve protected). Paid billing will NOT be auto-enabled.`,
       budget: summary,
     };
   }

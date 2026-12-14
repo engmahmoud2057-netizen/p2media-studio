@@ -34,8 +34,11 @@ def assess():
     result = evaluator._score_blind_output(output_text=packet["text"], rubric=packet["rubric"],
                                                 artifact_dir=root, blind_id=secrets.token_hex(16))
     if result.get("artifact_sha256"):
-        images = list(root.glob("*_frame.png"))
-        if len(images) != 1 or hashlib.sha256(images[0].read_bytes()).hexdigest() != result["artifact_sha256"]:
+        if packet.get("rubric", {}).get("evaluation_mode") == "motion_board_mp4":
+            artifacts = list(root.glob("*_motion.mp4"))
+        else:
+            artifacts = list(root.glob("*_frame.png"))
+        if len(artifacts) != 1 or hashlib.sha256(artifacts[0].read_bytes()).hexdigest() != result["artifact_sha256"]:
             raise RuntimeError("ASSESSMENT_HASH_MISMATCH")
     print(json.dumps(result))
 
