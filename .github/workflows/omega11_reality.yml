@@ -237,6 +237,7 @@ jobs:
           ARENA_CONF_OUT_DIR: confirmatory_out
           ARENA_CONF_BATCH_ID: CONF-20261214-V1
           ARENA_CONF_SUITES: 'synapse_causal_n8,portability_meta_n8'
+          # launch_trigger: CONF-20261214-V1 on frozen engineering SHA a92ba4a04be68402bd8cf15567ef638776947dc9
         run: python studio/arena_confirmatory_suite.py
 
       - name: Preserve confirmatory suite reports & turn ledgers
