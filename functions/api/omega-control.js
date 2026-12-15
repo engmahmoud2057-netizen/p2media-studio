@@ -760,7 +760,11 @@ async function arenaAction(action,env,body) {
     return jsonResponse(200, res);
   }
   if (action === 'verify_bidirectional_router') {
-    const res = await runBidirectionalRouterVerification(env.DB, env, { arenaDb: env.ARENA_DB });
+    const res = await runBidirectionalRouterVerification(env.DB, env, {
+      arenaDb: env.ARENA_DB,
+      scenario: String(body.scenario || 'all').trim(),
+      preferredGeminiModel: String(body.preferred_gemini_model || '').trim(),
+    });
     return jsonResponse(200, res);
   }
   if (action === 'arena_cycle_propose_fractal') {

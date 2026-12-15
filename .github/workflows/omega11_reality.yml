@@ -220,23 +220,36 @@ jobs:
             -d '{"action":"verify_sandbase_silver"}' > verification_out/sandbase_silver.json || true
           jq '.' verification_out/sandbase_silver.json || cat verification_out/sandbase_silver.json
 
-          echo "=== 2. Verify Bidirectional Dual Router (Gemini <-> DeepSeek + Fault Injection + Arena Dev Probe) ==="
-          curl -sS --max-time 180 -X POST "$ORIGIN/api/omega-control" \
+          echo "=== 2. Probe Live Free Gemini Flash Models ==="
+          curl -sS --max-time 60 -X POST "$ORIGIN/api/omega-control" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"action":"verify_bidirectional_router","include_arena_probe":true}' > verification_out/bidirectional_router.json || true
-          jq '.' verification_out/bidirectional_router.json || cat verification_out/bidirectional_router.json
+            -d '{"action":"verify_bidirectional_router","scenario":"probe_gemini_models"}' > verification_out/gemini_models_probe.json || true
+          jq '.' verification_out/gemini_models_probe.json || cat verification_out/gemini_models_probe.json
+          HEALTHY_GEM=$(jq -r '.healthy_models[0] // "gemini-3.6-flash"' verification_out/gemini_models_probe.json 2>/dev/null || echo "gemini-3.6-flash")
+          echo "Selected live healthy Gemini model: $HEALTHY_GEM"
 
-          echo "=== 3. Verify Standing Production Auth Status ==="
+          echo "=== 3. Verify Bidirectional Dual Router (Per-Scenario Fast HTTP Calls — Zero 524 Timeout) ==="
+          for sc in prod_gemini_direct prod_deepseek_direct fault_gemini_to_deepseek fault_deepseek_to_gemini concurrent_dual fault_all_unavailable_checkpoint fault_cloudflare_fallback arena_gemini_dev; do
+            echo "--- Scenario: $sc ---"
+            curl -sS --max-time 60 -X POST "$ORIGIN/api/omega-control" \
+              -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"action\":\"verify_bidirectional_router\",\"scenario\":\"$sc\",\"preferred_gemini_model\":\"$HEALTHY_GEM\"}" > "verification_out/router_${sc}.json" || true
+            jq '{ok, scenario, cooldown_verified, concurrent_distinct_receipts, checkpoint_preserved_id, cloudflare_fallback_verified, scenarios}' "verification_out/router_${sc}.json" || cat "verification_out/router_${sc}.json"
+          done
+
+          echo "=== 4. Verify Standing Production Auth Status ==="
           curl -sS --max-time 30 "$ORIGIN/api/omega-control?channel_id=tamanina_space" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" > verification_out/omega_status.json || true
           jq '{operating_mode: .activation_state.operating_mode, activation_basis: .activation_state.activation_basis, standing_authorization_active: .activation_state.standing_authorization_active, last_known_good_commit_sha: .activation_state.last_known_good_commit_sha}' verification_out/omega_status.json || true
 
-          echo "=== 4. Representative V5 Dev Batch (Bounded 2 cells/suite for measured forecast) ==="
+          echo "=== 5. Representative V5 Dev Batch (Bounded 2 cells/suite: DeepSeek Silver SYN16 + Healthy Gemini MOT16) ==="
           CREATOR_OS_BASE_URL="$ORIGIN" \
           ARENA_CONF_OUT_DIR=verification_out/v5_dev_batch \
-          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER" \
+          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER-R2" \
           ARENA_CONF_SUITES="synapse_causal_n16,creative_motion_n16" \
+          ARENA_MOTION_PINNED_MODEL="$HEALTHY_GEM" \
           ARENA_DEV_BATCH_MAX_CELLS="2" \
           ARENA_MAX_RUNTIME_MINUTES="25" \
           GITHUB_SHA="$(git rev-parse HEAD)" \

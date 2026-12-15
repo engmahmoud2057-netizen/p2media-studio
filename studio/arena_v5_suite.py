@@ -53,7 +53,7 @@ CONF_BATCH_ID = (os.getenv("ARENA_CONF_BATCH_ID") or "CONF-20261215-V5-MULTI-PRO
 GPT_OSS_MODEL = "@cf/openai/gpt-oss-120b"
 GEMMA4_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 DEEPSEEK_FREE_MODEL = "deepseek/deepseek-v4.1-flash:free"
-GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+GEMINI_DEFAULT_MODEL = "gemini-3.6-flash"
 
 SUPPORTED_CONFIRMATORY_SUITES = frozenset({
     "synapse_causal_n8",

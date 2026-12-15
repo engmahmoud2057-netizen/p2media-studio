@@ -72,8 +72,10 @@ const SANDBASE_VERIFIED_FREE_MODEL_CACHE = new Map();
 const SANDBASE_MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export const QUALIFIED_FREE_GEMINI_FLASH_MODELS = Object.freeze([
-  'gemini-3.8-flash',
   'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.5-flash',
   'gemini-2.5-flash',
   'gemini-3-flash-preview',
 ]);
@@ -1768,6 +1770,7 @@ export async function callDeepSeekProvider(env, prompt, {
   sharedReservation = null,
   publicCairoDate = null,
   authorizedSharedRoute = false,
+  skipUsageLedger = false,
 } = {}) {
   const t0 = Date.now();
   const founderAuthorizedSandBase = Boolean(authorizedSharedRoute) || isFounderAuthorizedSandBaseFallback(env);
@@ -1964,12 +1967,14 @@ export async function callDeepSeekProvider(env, prompt, {
             error_code: 'SANDBASE_SHARED_FREE_POOL_COOLDOWN_UNVERIFIED' };
         }
       }
-      await recordDeepSeekQuotaTelemetry(db, {
-        provider: activeProviderKey,
-        status: resp.status,
-        latencyMs: Date.now() - t0,
-        errorCode: errCode,
-      }).catch(() => {});
+      if (!skipUsageLedger) {
+        await recordDeepSeekQuotaTelemetry(db, {
+          provider: activeProviderKey,
+          status: resp.status,
+          latencyMs: Date.now() - t0,
+          errorCode: errCode,
+        }).catch(() => {});
+      }
       return {
         ok: false,
         provider: providerLabel,
@@ -3786,19 +3791,21 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
   capability = 'continuous_assurance',
   maxTokens = 512,
   jsonMode = true,
-  thinkingLevel = 'low',
+  thinkingLevel = 'minimal',
   allowWorkersAiFallback = false,
   checkpointOnAllUnavailable = true,
   correlationId = '',
   idempotencyKey = '',
   fetchImpl = null,
   arenaDb = null,
+  skipUsageLedger = false,
+  preferredGeminiModel = '',
 } = {}) {
   const corr = correlationId || createCorrelationId('OMG-BI');
   const key = idempotencyKey || `${capability}:${corr}`;
   const t0 = Date.now();
   const cleanPrompt = sanitizeScopedReasoningContext(prompt, { channelId });
-  const geminiModels = parseQualifiedGeminiModels(env, env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || 'gemini-3.8-flash');
+  const geminiModels = parseQualifiedGeminiModels(env, preferredGeminiModel || env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || 'gemini-3.6-flash');
   const order = primaryProvider === 'sandbase_deepseek_free'
     ? ['sandbase_deepseek_free', 'google_gemini']
     : ['google_gemini', 'sandbase_deepseek_free'];
@@ -3824,7 +3831,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
       let gFail = null;
       const gStart = Date.now();
       const rawGem = await callGeminiCreator({ GEMINI_API_KEY: gKey }, cleanPrompt.text, {
-        maxTokens, jsonMode, geminiOnly: true, fastInteractive: true,
+        maxTokens, jsonMode, geminiOnly: true, fastInteractive: false,
         preferredModels: geminiModels, thinkingLevel, channelId, employeeId,
         fetchImpl, onFailure: (f) => { gFail = f; },
       });
@@ -3894,6 +3901,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
         provider: 'sandbase', maxTokens, temperature: 0.2, jsonMode, thinkingLevel: 'low',
         channelId, employeeId, capability, correlationId: corr, fetchImpl, db,
         authorizedSharedRoute: true,
+        skipUsageLedger,
       });
       const dsLat = Date.now() - dsStart;
       if (dsRes?.ok && dsRes.provider_response?.usage?.cost_usd === 0 && dsRes.provider_response?.response_id) {
@@ -3997,9 +4005,15 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
  * Runs a complete live + controlled fault-injection Phase 03/04 verification matrix
  * through the deployed OMEGA Router and persists sanitized evidence to `omega_audit_log`.
  */
-export async function runBidirectionalRouterVerification(db, env = {}, { arenaDb = null, fetchImpl = null } = {}) {
+export async function runBidirectionalRouterVerification(db, env = {}, {
+  arenaDb = null,
+  fetchImpl = null,
+  scenario = 'all',
+  preferredGeminiModel = '',
+} = {}) {
   const baseFetch = typeof fetchImpl === 'function' ? fetchImpl : fetch;
   const corr = createCorrelationId('OMG-RTR-VER');
+  const reqScenario = String(scenario || 'all').trim();
   const makePrompt = (tag) => `Return strict JSON ONLY: {"ok":true,"probe":"${tag}","sum":19}. (No markdown.)`;
   const injectFault = ({ failGemini = 0, failSandbase = 0 } = {}) => async (url, opts) => {
     const u = String(url);
@@ -4034,50 +4048,255 @@ export async function runBidirectionalRouterVerification(db, env = {}, { arenaDb
     cost_usd: r?.cost_usd ?? 0,
   });
 
+  // Fast read + live parallel probe of qualified Flash models on our free Gemini Studio key
+  if (reqScenario === 'probe_gemini_models') {
+    const gKey = resolveTelegramFreeGeminiApiKey(env);
+    if (!gKey) return { ok: false, scenario: 'probe_gemini_models', error: 'GEMINI_KEY_MISSING' };
+    const candidates = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'];
+    const [listResp, ...probes] = await Promise.all([
+      baseFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=50', {
+        method: 'GET',
+        headers: { 'x-goog-api-key': gKey },
+        signal: AbortSignal.timeout(10000),
+      }).then(async (r) => {
+        const j = await r.json().catch(() => null);
+        return {
+          ok: r.ok,
+          status: r.status,
+          flash_models: (j?.models || []).map((m) => String(m?.name || '').replace(/^models\//, '')).filter((n) => /flash/i.test(n)).slice(0, 20),
+        };
+      }).catch((e) => ({ ok: false, status: null, error: String(e?.message || e).slice(0, 100) })),
+      ...candidates.map(async (model) => {
+        const s0 = Date.now();
+        try {
+          const r = await baseFetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-goog-api-key': gKey },
+            signal: AbortSignal.timeout(25000),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: makePrompt(`probe_${model}`) }] }],
+              generationConfig: { temperature: 0.1, maxOutputTokens: 256, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'minimal' } },
+            }),
+          });
+          const lat = Date.now() - s0;
+          if (!r.ok) {
+            const err = await r.text().catch(() => '');
+            return { model, ok: false, http_status: r.status, latency_ms: lat, error: err.slice(0, 180) };
+          }
+          const d = await r.json().catch(() => null);
+          const txt = (d?.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought && p.text).map((p) => p.text).join('').trim();
+          return {
+            model,
+            ok: Boolean(txt && d?.responseId),
+            http_status: r.status,
+            latency_ms: lat,
+            model_version: d?.modelVersion || null,
+            response_id: d?.responseId || null,
+            tokens: d?.usageMetadata || null,
+            sanitized_response: txt.slice(0, 120),
+            cost_usd: 0,
+          };
+        } catch (err) {
+          return { model, ok: false, http_status: null, latency_ms: Date.now() - s0, error: String(err?.message || err).slice(0, 120) };
+        }
+      }),
+    ]);
+    const report = {
+      ok: probes.some((p) => p.ok),
+      scenario: 'probe_gemini_models',
+      correlation_id: corr,
+      verified_at: new Date().toISOString(),
+      catalog_probe: listResp,
+      model_probes: probes,
+      healthy_models: probes.filter((p) => p.ok).map((p) => p.model),
+      total_cost_usd: 0,
+    };
+    await writeOmegaAuditLog(db, {
+      actor: 'omega_router_verifier',
+      action: 'GEMINI_MODELS_LIVE_PROBE',
+      channelId: 'tamanina_space',
+      correlationId: corr,
+      outcome: report.ok ? 'PASS' : 'FAILED',
+      detail: report,
+    }).catch(() => {});
+    return report;
+  }
+
   // 0) Clear expired/stale cooldowns before genuine live checks
   await clearProviderCooldown(db, 'gemini_public_audience').catch(() => {});
   await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
   await clearProviderCooldown(db, 'sandbase').catch(() => {});
 
+  // Single-scenario fast execution mode (each < 30s — zero Cloudflare 524 risk!)
+  if (reqScenario !== 'all') {
+    const scenarios = [];
+    let cooldownVerified = null;
+    let concurrentDistinct = null;
+    let checkpointId = null;
+    let cfFallbackVerified = null;
+    let ok = false;
+    if (reqScenario === 'prod_gemini_direct') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('gem_direct'),
+        correlationId: `${corr}-1`, idempotencyKey: `${corr}-1`, fetchImpl: baseFetch,
+      });
+      scenarios.push(summarize('prod_gemini_direct', r));
+      ok = Boolean(r.ok && r.actual_provider === 'google_gemini' && !r.failover_triggered);
+    } else if (reqScenario === 'prod_deepseek_direct') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('ds_direct'),
+        correlationId: `${corr}-2`, idempotencyKey: `${corr}-2`, fetchImpl: baseFetch,
+      });
+      scenarios.push(summarize('prod_deepseek_direct', r));
+      ok = Boolean(r.ok && r.actual_provider === 'sandbase_deepseek_free' && !r.failover_triggered);
+    } else if (reqScenario === 'fault_gemini_to_deepseek') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('gem_to_ds'),
+        correlationId: `${corr}-3`, idempotencyKey: `${corr}-3`, fetchImpl: injectFault({ failGemini: 503 }),
+        skipUsageLedger: true,
+      });
+      const gh = await getProviderHealth(db, 'gemini_public_audience');
+      cooldownVerified = Boolean(gh?.cooldown_active);
+      await clearProviderCooldown(db, 'gemini_public_audience').catch(() => {});
+      scenarios.push(summarize('fault_gemini_to_deepseek', r));
+      ok = Boolean(r.ok && r.actual_provider === 'sandbase_deepseek_free' && r.failover_triggered && cooldownVerified);
+    } else if (reqScenario === 'fault_deepseek_to_gemini') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('ds_to_gem'),
+        correlationId: `${corr}-4`, idempotencyKey: `${corr}-4`, fetchImpl: injectFault({ failSandbase: 429 }),
+        skipUsageLedger: true,
+      });
+      const dh = await getProviderHealth(db, 'deepseek_free');
+      cooldownVerified = Boolean(dh?.cooldown_active);
+      await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
+      await clearProviderCooldown(db, 'sandbase').catch(() => {});
+      scenarios.push(summarize('fault_deepseek_to_gemini', r));
+      ok = Boolean(r.ok && r.actual_provider === 'google_gemini' && r.failover_triggered);
+    } else if (reqScenario === 'concurrent_dual') {
+      const [cg, cd] = await Promise.all([
+        executeBidirectionalDualRouter(db, env, {
+          primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('conc_gem'),
+          correlationId: `${corr}-5a`, idempotencyKey: `${corr}-5a`, fetchImpl: baseFetch,
+        }),
+        executeBidirectionalDualRouter(db, env, {
+          primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('conc_ds'),
+          correlationId: `${corr}-5b`, idempotencyKey: `${corr}-5b`, fetchImpl: baseFetch,
+        }),
+      ]);
+      scenarios.push(summarize('concurrent_gemini', cg), summarize('concurrent_deepseek', cd));
+      concurrentDistinct = Boolean(cg.response_id && cd.response_id && cg.response_id !== cd.response_id);
+      ok = Boolean(cg.ok && cg.actual_provider === 'google_gemini' && cd.ok && cd.actual_provider === 'sandbase_deepseek_free' && concurrentDistinct);
+    } else if (reqScenario === 'fault_all_unavailable_checkpoint') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('all_down'),
+        allowWorkersAiFallback: false, checkpointOnAllUnavailable: true, skipUsageLedger: true,
+        correlationId: `${corr}-6`, idempotencyKey: `${corr}-6`,
+        fetchImpl: injectFault({ failGemini: 503, failSandbase: 429 }),
+      });
+      await clearProviderCooldown(db, 'gemini_public_audience').catch(() => {});
+      await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
+      await clearProviderCooldown(db, 'sandbase').catch(() => {});
+      checkpointId = r.checkpoint_id || null;
+      scenarios.push(summarize('fault_all_unavailable_checkpoint', r));
+      ok = Boolean(!r.ok && r.checkpointed && r.checkpoint_id);
+    } else if (reqScenario === 'fault_cloudflare_fallback') {
+      const r = await executeBidirectionalDualRouter(db, env, {
+        primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('cf_fallback'),
+        allowWorkersAiFallback: true, checkpointOnAllUnavailable: false, skipUsageLedger: true,
+        correlationId: `${corr}-6b`, idempotencyKey: `${corr}-6b`,
+        fetchImpl: injectFault({ failGemini: 503, failSandbase: 429 }),
+        arenaDb,
+      });
+      await clearProviderCooldown(db, 'gemini_public_audience').catch(() => {});
+      await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
+      await clearProviderCooldown(db, 'sandbase').catch(() => {});
+      cfFallbackVerified = Boolean(r.ok && r.actual_provider === 'cloudflare_workers_ai' && r.failover_triggered);
+      scenarios.push(summarize('fault_eligible_cloudflare_fallback', r));
+      ok = cfFallbackVerified;
+    } else if (reqScenario === 'arena_gemini_dev' && isDbAvailable(arenaDb)) {
+      await clearProviderCooldown(arenaDb, 'gemini_arena_cohort').catch(() => {});
+      const ag = await executePinnedArenaGeminiModel(arenaDb, {
+        ...env, DB: arenaDb, PRODUCTION_BUDGET_DB: db,
+        P2MEDIA_RUNTIME_ENV: 'preview', P2MEDIA_PREVIEW_ISOLATED: 'true',
+        ARENA_CONFIRMED_FREE_GEMINI_KEY: resolveTelegramFreeGeminiApiKey(env),
+      }, {
+        modelId: preferredGeminiModel || String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || 'gemini-3.6-flash'),
+        employeeId: 'AGT-11',
+        capability: 'arena_unseen_trial_before',
+        prompt: makePrompt('arena_gem_dev'),
+        maxTokens: 512,
+        jsonMode: true,
+        correlationId: `${corr}-7`,
+        idempotencyKey: `${corr}-7`,
+        fetchImpl: baseFetch,
+      });
+      scenarios.push(summarize('arena_isolated_gemini_dev', ag));
+      ok = Boolean(ag.ok && ag.provider === 'google_gemini');
+    }
+    const report = {
+      ok,
+      scenario: reqScenario,
+      correlation_id: corr,
+      verified_at: new Date().toISOString(),
+      cooldown_verified: cooldownVerified,
+      concurrent_distinct_receipts: concurrentDistinct,
+      checkpoint_preserved_id: checkpointId,
+      cloudflare_fallback_verified: cfFallbackVerified,
+      total_cost_usd: 0,
+      scenarios,
+    };
+    await writeOmegaAuditLog(db, {
+      actor: 'omega_router_verifier',
+      action: 'BIDIRECTIONAL_ROUTER_VERIFICATION',
+      channelId: 'tamanina_space',
+      correlationId: corr,
+      outcome: report.ok ? 'PASS' : 'PARTIAL',
+      detail: report,
+    }).catch(() => {});
+    return report;
+  }
+
   // 1) Genuine Gemini direct through OMEGA Router
   const gemDirect = await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'google_gemini', prompt: makePrompt('gem_direct'),
+    primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('gem_direct'),
     correlationId: `${corr}-1`, idempotencyKey: `${corr}-1`, fetchImpl: baseFetch,
   });
   // 2) Genuine DeepSeek direct through OMEGA Router
   const dsDirect = await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'sandbase_deepseek_free', prompt: makePrompt('ds_direct'),
+    primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('ds_direct'),
     correlationId: `${corr}-2`, idempotencyKey: `${corr}-2`, fetchImpl: baseFetch,
   });
   // 3) Controlled Gemini 503 fault -> genuine live DeepSeek fallback
   const gemToDs = await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'google_gemini', prompt: makePrompt('gem_to_ds'),
+    primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('gem_to_ds'),
     correlationId: `${corr}-3`, idempotencyKey: `${corr}-3`, fetchImpl: injectFault({ failGemini: 503 }),
+    skipUsageLedger: true,
   });
   // 4) Verify Gemini cooldown active, then restore and verify DeepSeek 429 fault -> genuine live Gemini fallback
   const gemHealthDuringCd = await getProviderHealth(db, 'gemini_public_audience');
   await clearProviderCooldown(db, 'gemini_public_audience').catch(() => {});
   const dsToGem = await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'sandbase_deepseek_free', prompt: makePrompt('ds_to_gem'),
+    primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('ds_to_gem'),
     correlationId: `${corr}-4`, idempotencyKey: `${corr}-4`, fetchImpl: injectFault({ failSandbase: 429 }),
+    skipUsageLedger: true,
   });
   // 5) Restore DeepSeek cooldown and verify concurrent execution (Gemini + DeepSeek simultaneously!)
   await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
   await clearProviderCooldown(db, 'sandbase').catch(() => {});
   const [concGem, concDs] = await Promise.all([
     executeBidirectionalDualRouter(db, env, {
-      primaryProvider: 'google_gemini', prompt: makePrompt('conc_gem'),
+      primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('conc_gem'),
       correlationId: `${corr}-5a`, idempotencyKey: `${corr}-5a`, fetchImpl: baseFetch,
     }),
     executeBidirectionalDualRouter(db, env, {
-      primaryProvider: 'sandbase_deepseek_free', prompt: makePrompt('conc_ds'),
+      primaryProvider: 'sandbase_deepseek_free', preferredGeminiModel, prompt: makePrompt('conc_ds'),
       correlationId: `${corr}-5b`, idempotencyKey: `${corr}-5b`, fetchImpl: baseFetch,
     }),
   ]);
   // 6) Controlled all-providers unavailable -> durable checkpoint preservation (zero loops/dupes)
   const allDown = await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'google_gemini', prompt: makePrompt('all_down'),
-    allowWorkersAiFallback: false, checkpointOnAllUnavailable: true,
+    primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('all_down'),
+    allowWorkersAiFallback: false, checkpointOnAllUnavailable: true, skipUsageLedger: true,
     correlationId: `${corr}-6`, idempotencyKey: `${corr}-6`,
     fetchImpl: injectFault({ failGemini: 503, failSandbase: 429 }),
   });
@@ -4086,8 +4305,8 @@ export async function runBidirectionalRouterVerification(db, env = {}, { arenaDb
   await clearProviderCooldown(db, 'deepseek_free').catch(() => {});
   await clearProviderCooldown(db, 'sandbase').catch(() => {});
   const cfFallback = env?.AI ? await executeBidirectionalDualRouter(db, env, {
-    primaryProvider: 'google_gemini', prompt: makePrompt('cf_fallback'),
-    allowWorkersAiFallback: true, checkpointOnAllUnavailable: false,
+    primaryProvider: 'google_gemini', preferredGeminiModel, prompt: makePrompt('cf_fallback'),
+    allowWorkersAiFallback: true, checkpointOnAllUnavailable: false, skipUsageLedger: true,
     correlationId: `${corr}-6b`, idempotencyKey: `${corr}-6b`,
     fetchImpl: injectFault({ failGemini: 503, failSandbase: 429 }),
     arenaDb,
