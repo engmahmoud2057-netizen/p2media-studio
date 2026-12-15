@@ -905,22 +905,163 @@ export async function recoverFailedShift(env, targetDigest) {
   return false;
 }
 
+async function sendTelegramTypingAction(env, chatId) {
+  const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || '').trim();
+  if (!token || !chatId) return false;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(2500),
+      body: JSON.stringify({ chat_id: String(chatId), action: 'typing' }),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Recognizes direct read-only operational questions about live institution / workday / tasks / blockers
+ * so verified live D1 data can be returned immediately (< 1.5s, 0 LLM calls, $0.00) without
+ * unnecessary LLM rounds and without ever misrepresenting deterministic reads as LLM reasoning.
+ */
+export function isDirectOperationalShiftQuestion(userText = '') {
+  const txt = String(userText || '').trim();
+  if (!txt || txt.length > 360) return false;
+  // Exclude write/creative/strategy/deep-analysis asks — those MUST go to LLM executive reasoning.
+  if (/(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى|صمّم|صمم|جدول\s+حلق|ارفع|انشر)/iu.test(txt)) {
+    return false;
+  }
+  const asksOperational = /(?:تحديث\s+مباشر|حالة\s+(?:المؤسس|الورد[يى]|النظام|التشغيل|الموظف)|وضع\s+(?:الإنتاج|الانتاج|التشغيل|المؤسس|الورد[يى])|الورد[يى]ة?\s+(?:الحال|النهارد)|إيه\s+اللي\s+بيحصل\s+(?:داخل\s+)?(?:المؤسس|القنا)|(?:تفاصيل\s+)?المهام\s+(?:اللي|التي|المعلق|المكتمل|المتبق)|أسباب\s+التعطيل|عوائق\s+التشغيل|عقبات\s+تقني|ايه\s+المهام\s+اللي\s+اكتمل)/iu.test(txt);
+  const mentionsShiftOrTasks = /(?:ورد[يى]|مهام|مؤسس|تعطيل|عوائق|عقبات|مجلس|شورت|إنتاج|انتاج|موظف)/iu.test(txt);
+  return asksOperational && mentionsShiftOrTasks;
+}
+
+export async function buildDeterministicLiveShiftReportAr(db, env, { channelId = 'tamanina_space', specialist, cairo }) {
+  const [shift, mtgRow, healthRes, todayEpsRes] = await Promise.all([
+    readTelegramShift(env, channelId, cairo.date).catch(() => null),
+    db.prepare(`SELECT id, meeting_date, model_used,
+      json_extract(decision_json,'$.studio_state') AS studio_state,
+      json_extract(decision_json,'$.production_plan_approved') AS plan_approved,
+      json_extract(decision_json,'$.today_primary_slot.topic_ar') AS primary_topic,
+      json_extract(decision_json,'$.today_secondary_slot.topic_ar') AS secondary_topic
+      FROM creator_meetings WHERE channel_id=? ORDER BY meeting_date DESC, created_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
+    db.prepare(`SELECT provider, status, last_error_code, cooldown_until FROM omega_provider_health`).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, title_ar, publish_status FROM creator_episodes WHERE channel_id=? AND created_at >= ? ORDER BY created_at DESC LIMIT 4`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
+  ]);
+
+  const tasks = Array.isArray(shift?.assignments) ? shift.assignments : [];
+  const completed = tasks.filter((t) => t.status === 'COMPLETED');
+  const running = tasks.filter((t) => t.status === 'RUNNING');
+  const pending = tasks.filter((t) => t.status === 'PENDING');
+  const failed = tasks.filter((t) => ['FAILED', 'OUTCOME_UNVERIFIED'].includes(t.status));
+
+  const grantOk = Boolean(shift?.grant_valid === 1);
+  const modeLabel = shift?.operating_mode || 'LIVE_ADAPTIVE';
+  const authNote = grantOk && shift?.standing_release_enabled
+    ? 'التفويض الدائم سارٍ ومفعّل (لا حاجة لأي إشارة أو موافقة إضافية منك لنفس النطاق).'
+    : grantOk
+      ? 'التفويض سارٍ على الإصدار الحالي.'
+      : 'التفويض غير مفعّل حالياً (راجع بوابة التفويض).';
+
+  const blockers = [];
+  if (shift?.kill_switch_active) blockers.push('مفتاح الإيقاف الطارئ (Kill Switch) مفعّل.');
+  if (shift?.auto_protection_active) blockers.push('الحماية التلقائية (Auto-Protection) مفعّلة.');
+  if (Number(shift?.auto_pilot_enabled) === 0) blockers.push('القناة متوقفة (auto_pilot_enabled=0).');
+  if (shift?.workday_id && Number(shift?.same_release) === 0 && (pending.length > 0 || running.length > 0)) {
+    blockers.push(`الوردية (${shift.workday_id}) بدأت على إصدار خادم سابق (same_release=0)؛ يلزم استكمال المهام المعلقة عبر دورة الاسترداد التلقائي للإصدار الحالي.`);
+  }
+  if (mtgRow?.studio_state === 'HOLD_FOR_PRODUCTION_RELEASE' && Number(mtgRow?.plan_approved) !== 1) {
+    blockers.push(`حالة محضر المجلس (${mtgRow.id}) ما زالت HOLD_FOR_PRODUCTION_RELEASE لحين إتمام مهام المداولة واجتياز بوابات الجودة (YPP والضوابط الشرعية) ثم التحرير التلقائي عبر release_from_completed_workday.`);
+  }
+  if (failed.length > 0) {
+    blockers.push(`توجد ${failed.length} مهمة متعثرة: ${failed.map((t) => `${t.owner}(${t.error || t.status})`).join('، ')}.`);
+  }
+  if (blockers.length === 0) {
+    blockers.push(pending.length > 0 || running.length > 0
+      ? 'لا توجد عوائق إدارية أو تفويضية؛ دورة الإنتاج الداخلية قيد استكمال المهام المجدولة.'
+      : 'لا توجد عوائق تشغيلية مسجلة حالياً في قاعدة البيانات.');
+  }
+
+  const provLine = (healthRes?.results || [])
+    .map((h) => `${h.provider}:${h.status}${h.status === 'COOLDOWN' && h.last_error_code ? `(${h.last_error_code})` : ''}`)
+    .join(' | ') || 'غير متاح';
+
+  const lines = [
+    `[بيانات حية حتمية من D1 · 0 استدعاء نموذج · $0.00 · ${cairo.iso.slice(0, 16)} القاهرة]`,
+    `• وضع التشغيل والتفويض: ${modeLabel} | ${authNote}`,
+    shift?.workday_id
+      ? `• الوردية الحالية (${shift.date_cairo}): ${shift.workday_id} | الحالة: ${shift.status} | توافق الإصدار: ${shift.same_release ? 'مطابق' : 'إصدار سابق'} | إجمالي المهام: ${tasks.length}`
+      : `• الوردية الحالية (${cairo.date}): لم تبدأ وردية تنفيذية مسجلة بعد لهذا اليوم.`,
+    `• المهام المكتملة (${completed.length}): ${completed.length ? completed.map((t) => `${t.owner}: ${String(t.task || '').slice(0, 65)}`).join('؛ ') : 'لا يوجد حتى الآن.'}`,
+    running.length ? `• قيد التنفيذ الآن (${running.length}): ${running.map((t) => `${t.owner}: ${String(t.task || '').slice(0, 65)}`).join('؛ ')}` : '',
+    `• المهام المعلقة (${pending.length}): ${pending.length ? pending.slice(0, 5).map((t) => `${t.owner}: ${String(t.task || '').slice(0, 55)}`).join('؛ ') + (pending.length > 5 ? ` (+${pending.length - 5} مهام أخرى)` : '') : 'لا توجد مهام معلقة.'}`,
+    `• الأسباب والعقبات الموثّقة: ${blockers.join(' ')}`,
+    (todayEpsRes?.results || []).length
+      ? `• حلقات اليوم المحررة (${todayEpsRes.results.length}): ${todayEpsRes.results.map((e) => `${e.id}(${e.publish_status})`).join('، ')}`
+      : `• حلقات اليوم في طابور الاستوديو: 0 (بانتظار إتمام مهام الوردية وبوابات التحرير).`,
+    `• صحة المزوّدين: ${provLine} | Workers AI احتياطي الإنتاج: مفعّل ($0.00)`,
+  ].filter(Boolean);
+
+  return {
+    ok: true,
+    action: `deterministic_live_shift:${shift?.workday_id || cairo.date}`,
+    reply_ar: lines.join('\n'),
+  };
+}
+
+async function createPreFlightCheckpoint(env, ctx) {
+  const { DB: db, CF_PAGES_COMMIT_SHA: sha } = env;
+  const chat = configuredPrivateFounderChat(env);
+  if (!db || !chat) return null;
+  const id = uid('OMG-CHK');
+  const now = Date.now();
+  const payload = JSON.stringify({
+    ...ctx,
+    schema_version: 1,
+    sha: /^[a-f0-9]{40}$/.test(sha || '') ? sha : 'inline',
+    expires: now + 1200000,
+  });
+  const hash = await checkpointDigest(payload);
+  const written = await db.prepare(`INSERT OR IGNORE INTO omega_reasoning_checkpoints
+    (id,idempotency_key,channel_id,employee_id,capability,status,prompt_hash,payload_json,correlation_id,attempts,last_error,created_at,updated_at)
+    SELECT ?,?,channel_id,employee_id,'private_telegram','TG_INLINE_RUNNING',?,?,correlation_id,0,'INLINE_PREFLIGHT',datetime('now'),datetime('now')
+    FROM omega_telegram_conversations WHERE correlation_id=? AND chat_id=? AND employee_id=? AND channel_id=?
+      AND sender_role='founder' AND intent_type='incoming' LIMIT 1`)
+    .bind(id, 'private:' + ctx.corr, hash, payload, ctx.corr, chat, ctx.employee, ctx.channelId).run().catch(() => null);
+  return written?.meta?.changes === 1 ? id : null;
+}
+
 async function deferPrivateReply(env, ctx, reason, { sendImmediateAck = true } = {}) {
   const { DB: db, CF_PAGES_COMMIT_SHA: sha, GITHUB_DISPATCH_TOKEN: token } = env;
   if (!token || !/^[a-f0-9]{40}$/.test(sha || '') || (env.GITHUB_WORKFLOW_REF || 'main') !== 'main') return false;
   const clean = sanitizeScopedReasoningContext(ctx.prompt, { channelId: ctx.channelId });
   if (clean.truncated) return false;
-  const id = uid('OMG-CHK'), now = Date.now();
+  const newId = uid('OMG-CHK'), now = Date.now();
   const payload = JSON.stringify({ ...ctx, schema_version: 1, prompt: clean.text, sha, expires: now + 1200000 });
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload)))]
     .map(x => x.toString(16).padStart(2,'0')).join('');
+  let id = newId;
   const written = await db.prepare(`INSERT OR IGNORE INTO omega_reasoning_checkpoints
     (id,idempotency_key,channel_id,employee_id,capability,status,prompt_hash,payload_json,correlation_id,attempts,last_error,created_at,updated_at)
     SELECT ?,?,channel_id,employee_id,'private_telegram','TG_WAITING',?,?,correlation_id,?,?,datetime('now'),datetime('now')
     FROM omega_telegram_conversations WHERE correlation_id=? AND chat_id=? AND employee_id=? AND channel_id=?
       AND sender_role='founder' AND intent_type='incoming' LIMIT 1`)
-    .bind(id,'private:'+ctx.corr,hash,payload,ctx.initialCalls ? 1 : 0,reason,ctx.corr,configuredPrivateFounderChat(env),ctx.employee,ctx.channelId).run();
-  if (written?.meta?.changes !== 1) return false;
+    .bind(newId,'private:'+ctx.corr,hash,payload,ctx.initialCalls ? 1 : 0,reason,ctx.corr,configuredPrivateFounderChat(env),ctx.employee,ctx.channelId).run();
+  if (written?.meta?.changes !== 1) {
+    // Upgrade an existing pre-flight TG_INLINE_RUNNING checkpoint cleanly without duplicating rows!
+    const existing = await db.prepare(
+      `SELECT id FROM omega_reasoning_checkpoints WHERE idempotency_key=? AND status='TG_INLINE_RUNNING' LIMIT 1`
+    ).bind('private:' + ctx.corr).first().catch(() => null);
+    if (!existing?.id) return false;
+    const upgraded = await db.prepare(
+      `UPDATE omega_reasoning_checkpoints SET status='TG_WAITING', prompt_hash=?, payload_json=?, last_error=?, updated_at=datetime('now')
+        WHERE id=? AND status='TG_INLINE_RUNNING'`
+    ).bind(hash, payload, reason, existing.id).run().catch(() => null);
+    if (upgraded?.meta?.changes !== 1) return false;
+    id = existing.id;
+  }
   if (await dispatchPrivateCheckpoint(token,ctx,id)) {
     if (sendImmediateAck) {
       const sp = getCanonicalEmployee(ctx.employee || 'AGT-10');
@@ -952,10 +1093,11 @@ const PRIVATE_ATTEMPT_LIMIT = 4;
  * Safely recovers recent authenticated Founder Telegram messages that received no employee
  * reply and have no existing checkpoint (strictly idempotent per `private:<correlation_id>`).
  */
-export async function recoverUnansweredFounderMessages(env, { maxMessages = 5, lookbackHours = 6, targetDigest = null } = {}) {
+export async function recoverUnansweredFounderMessages(env, { maxMessages = 5, lookbackHours = 6, minAgeSeconds = 0, targetDigest = null } = {}) {
   const db = env?.DB;
   const chat = configuredPrivateFounderChat(env);
   if (!db || !chat) return { ok: false, code: 'RECOVERY_NOT_CONFIGURED', recovered: [] };
+  const minAgeSec = Math.max(0, Math.min(3600, Number(minAgeSeconds || 0)));
   const rows = (await db.prepare(
     `SELECT c.id, c.channel_id, c.employee_id, c.message_text, c.correlation_id, c.created_at
      FROM omega_telegram_conversations c
@@ -963,6 +1105,7 @@ export async function recoverUnansweredFounderMessages(env, { maxMessages = 5, l
        AND c.sender_role = 'founder'
        AND c.intent_type = 'incoming'
        AND datetime(c.created_at) >= datetime('now', ?)
+       ${minAgeSec > 0 ? `AND datetime(c.created_at) <= datetime('now', '-${minAgeSec} seconds')` : ''}
        ${targetDigest ? `AND EXISTS (SELECT 1 FROM omega_telegram_updates u
           WHERE u.correlation_id=c.correlation_id AND u.chat_id=c.chat_id AND u.status='PROCESSED'
           AND u.message_ts < unixepoch('now') - 150)` : ''}
@@ -1140,6 +1283,17 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     executedAction = `channel_operational_status:${op.channel_id}:${op.operational_status}`;
     executionState = op.ok ? 'VERIFIED' : 'FAILED';
     actionSummary = op.direct_answer_ar;
+  } else if (!command && freshInput && isDirectOperationalShiftQuestion(userText)) {
+    const shiftReport = await buildDeterministicLiveShiftReportAr(db, env, {
+      channelId,
+      specialist: buildCanonicalSpecialist(lockedEmployeeId || 'AGT-10'),
+      cairo,
+    }).catch(() => null);
+    if (shiftReport?.ok) {
+      executedAction = shiftReport.action;
+      executionState = 'VERIFIED';
+      actionSummary = shiftReport.reply_ar;
+    }
   } else if (!command && freshInput) {
     const proofRes = await handleFounderIntelligenceProofPrompt(db, env, { channelId, userText }).catch(() => ({ matched: false }));
     if (proofRes?.matched) {
@@ -1473,7 +1627,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         founderAuthorized: true,
         isChannelPaused,
         toolImplOverrides,
-        ...(resume?.synthesisOnly ? {maxToolRounds:0} : {}),
+        ...(resume?.synthesisOnly ? { maxToolRounds: 0 } : (!resume && !telegramExecutive?.hosted ? { maxToolRounds: 1 } : {})),
         initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
         shouldDeferBeforeNextRound: canDefer ? () => (Date.now() - reqStartMs) > 13000 : null,
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
@@ -1616,7 +1770,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
   }
 
-  if (resume?.noticeTrace && !generatedReplyAccepted) {
+  const deterministicAccepted = Boolean(actionSummary && !fallbackReason && executionKind === 'DETERMINISTIC_EXECUTION');
+  if (resume?.noticeTrace && !generatedReplyAccepted && !deterministicAccepted) {
     return {trace_id:omegaTraceRes?.execution_id,model_verified:false,notice_suppressed:true};
   }
   if (telegramExecutive && telegramChatId) {
@@ -1935,26 +2090,76 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
   const body = await request.json().catch(() => null);
   if (!body) return jsonResponse(400, { detail: 'JSON required' });
 
-  // A lost GitHub dispatch is safe to reclaim. Never replay a running
-  // call or an ambiguous Telegram send. resumePrivateReply uses a D1 CAS.
+  // General automatic cloud recovery for ALL stalled, orphaned, or unanswered Founder messages
+  // (zero hardcoded update IDs, runs every 5 minutes via private_telegram_recovery.yml).
   if (body.action==='resume_stalled_private_reply') {
     const chat = configuredPrivateFounderChat(env);
     if (!chat || !env.STUDIO_BRIDGE_KEY || env.P2MEDIA_RUNTIME_ENV !== 'production'
         || !await constantTimeEq(request.headers.get('authorization'),'Bearer '+env.STUDIO_BRIDGE_KEY))
       return jsonResponse(403,{ok:false});
+
+    // 1) Reclaim any TG_INLINE_RUNNING checkpoint orphaned by Cloudflare waitUntil cutoff (> 60s old)
+    await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_WAITING', last_error='INLINE_WAITUNTIL_ORPHAN_RECLAIMED', updated_at=datetime('now')
+      WHERE capability='private_telegram' AND channel_id='tamanina_space'
+        AND status='TG_INLINE_RUNNING' AND updated_at < datetime('now','-60 seconds')
+        AND json_extract(payload_json,'$.expires')>?`)
+      .bind(Date.now()).run().catch(() => {});
+
+    // 2) Reclaim any recent TG_FAILURE_NOTICE_SENT from a prior commit SHA (max 1 automatic post-fix recovery, no duplicate notice!)
+    const shaNow = String(body.commit_sha || env.CF_PAGES_COMMIT_SHA || '').trim();
+    if (/^[a-f0-9]{40}$/.test(shaNow)) {
+      const priorNotice = await env.DB.prepare(`SELECT p.id, p.resumed_trace_id, p.payload_json, p.correlation_id FROM omega_reasoning_checkpoints p
+        JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=? AND c.sender_role='founder' AND c.intent_type='incoming'
+        WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
+          AND p.status='TG_FAILURE_NOTICE_SENT' AND p.updated_at >= datetime('now','-3 hours')
+          AND json_extract(p.payload_json,'$.noticeTrace') IS NULL
+          AND COALESCE(json_extract(p.payload_json,'$.sha'),'') <> ?
+          AND (SELECT COUNT(*) FROM omega_telegram_conversations r WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') = 1
+        ORDER BY p.updated_at DESC LIMIT 1`).bind(chat, shaNow).first().catch(() => null);
+      if (priorNotice?.id) {
+        let pCtx = {};
+        try { pCtx = JSON.parse(priorNotice.payload_json || '{}'); } catch {}
+        const upgradedPayload = JSON.stringify({
+          ...pCtx,
+          sha: shaNow,
+          noticeTrace: priorNotice.resumed_trace_id,
+          refreshContext: true,
+          founderExecutiveAuthorized: false,
+          initialTools: [],
+          expires: Date.now() + 1200000,
+        });
+        await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+          SET status='TG_WAITING', attempts=0, payload_json=?, prompt_hash=?, last_error='AUTO_POST_FIX_RECOVERY', updated_at=datetime('now')
+          WHERE id=? AND status='TG_FAILURE_NOTICE_SENT'`)
+          .bind(upgradedPayload, await checkpointDigest(upgradedPayload), priorNotice.id).run().catch(() => {});
+      }
+    }
+
+    // 3) Resume the oldest eligible stalled TG_WAITING / TG_DISPATCH_UNVERIFIED checkpoint
     const row = await env.DB.prepare(`SELECT p.id FROM omega_reasoning_checkpoints p
       JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
         AND c.sender_role='founder' AND c.intent_type='incoming'
       WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
         AND p.status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED') AND p.attempts<4
-        AND p.updated_at < datetime('now','-150 seconds')
+        AND (p.updated_at < datetime('now','-90 seconds') OR p.last_error IN ('INLINE_WAITUNTIL_ORPHAN_RECLAIMED','AUTO_POST_FIX_RECOVERY'))
         AND json_extract(p.payload_json,'$.expires')>?
-        AND NOT EXISTS (SELECT 1 FROM omega_telegram_conversations r
-          WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee')
+        AND (SELECT COUNT(*) FROM omega_telegram_conversations r
+          WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') =
+          CASE WHEN json_extract(p.payload_json,'$.noticeTrace')=p.resumed_trace_id
+            AND json_extract(p.payload_json,'$.founderExecutiveAuthorized')=0 THEN 1 ELSE 0 END
       ORDER BY p.updated_at LIMIT 1`).bind(chat,Date.now()).first();
-    if (!row) return jsonResponse(200,{status:'IDLE'});
-    await env.DB.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING' WHERE id=? AND status='TG_DISPATCH_UNVERIFIED' AND attempts=0").bind(row.id).run();
-    return resumePrivateReply(request,env,{checkpoint_id:row.id,commit_sha:body.commit_sha});
+    if (row) {
+      await env.DB.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING' WHERE id=? AND status='TG_DISPATCH_UNVERIFIED' AND attempts=0").bind(row.id).run();
+      return resumePrivateReply(request,env,{checkpoint_id:row.id,commit_sha:shaNow});
+    }
+
+    // 4) Catch-all safety net: recover any recent unanswered incoming Founder message (> 90s old) with no checkpoint at all
+    const orphaned = await recoverUnansweredFounderMessages(env, { maxMessages: 2, lookbackHours: 6, minAgeSeconds: 90 }).catch(() => ({ recovered_count: 0 }));
+    if (orphaned?.recovered_count > 0) {
+      return jsonResponse(200, { status: 'WAITING', recovered_count: orphaned.recovered_count, recovered: orphaned.recovered });
+    }
+    return jsonResponse(200,{status:'IDLE'});
   }
   if (body.action==='resume_private_reasoning') return resumePrivateReply(request,env,body);
 
@@ -2188,21 +2393,39 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       && !forwardedMetadata && !body.message.forward_date && !body.message.forward_from_chat
       && !body.message.forward_sender_name
     );
-    // Claim the persisted input before returning HTTP 200. Hosted processing
-    // rebuilds scoped context from D1, without holding a webhook open for inference.
+    // Permanent Cloud-Native Interactive + Pre-Flight Checkpoint Architecture:
+    // 1) Immediate visual typing acknowledgment (< 250ms).
+    // 2) Deterministic queries (greetings, channel status, live operational shift) execute inline (< 1.5s, 0 LLM calls).
+    // 3) Cognitive/executive messages persist a durable TG_INLINE_RUNNING checkpoint BEFORE any LLM call,
+    //    then execute inline via the fast interactive lane (Gemini 11s -> Dedicated Production Workers AI 4-8s -> SandBase).
+    //    If longer work is needed or waitUntil is cut off, the existing checkpoint seamlessly hands off to cloud recovery!
+    if (directPrivateFounder && !command) {
+      const typingPromise = sendTelegramTypingAction(env, chatId);
+      if (typeof waitUntil === 'function') waitUntil(typingPromise);
+      else await typingPromise;
+    }
+    let preFlightChkId = null;
+    const isDeterministicFastPath = Boolean(
+      routed && (
+        getSimpleTelegramAnswer(routed.user_text, getCanonicalEmployee(routed.employee_id), {}) !== null
+        || isDirectOperationalShiftQuestion(routed.user_text)
+      )
+    );
     if (directPrivateFounder && routed?.channel_id === 'tamanina_space' && !command
-        && env.P2MEDIA_RUNTIME_ENV === 'production' && env.STUDIO_BRIDGE_KEY
-        && typeof waitUntil === 'function'
-        && getSimpleTelegramAnswer(routed.user_text, getCanonicalEmployee(routed.employee_id), {}) !== 'أهلًا يا محمود، معاك.') {
-      const id = await deferPrivateReply(env, {
-        prompt:routed.user_text, channelId:routed.channel_id, corr:routed.correlation_id,
-        employee:routed.employee_id, knowledge:[], skills:[], modules:['omega_foundation','executive_tools'],
-        initialCalls:0, founderExecutiveAuthorized:true, refreshContext:true,
-      }, 'PRIVATE_HOSTED_INBOX', {sendImmediateAck:false});
-      if (id) return jsonResponse(200,{accepted:true,pending:true});
-      const saved = await env.DB.prepare("SELECT id FROM omega_reasoning_checkpoints WHERE idempotency_key=?")
-        .bind('private:'+routed.correlation_id).first();
-      if (saved) return jsonResponse(200,{accepted:true,pending:true});
+        && env.P2MEDIA_RUNTIME_ENV === 'production' && typeof waitUntil === 'function'
+        && !isDeterministicFastPath) {
+      preFlightChkId = await createPreFlightCheckpoint(env, {
+        prompt: routed.user_text,
+        channelId: routed.channel_id,
+        corr: routed.correlation_id,
+        employee: routed.employee_id,
+        knowledge: [],
+        skills: [],
+        modules: ['omega_foundation', 'executive_tools'],
+        initialCalls: 0,
+        founderExecutiveAuthorized: true,
+        refreshContext: true,
+      });
     }
     let signalReady;
     const ready = new Promise(resolve => { signalReady = resolve; });
@@ -2215,6 +2438,27 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       trustedOperator: Boolean(command),
       founderExecutiveAuthorized: directPrivateFounder,
       telegramExecutive: routed,
+    }).then(async (res) => {
+      if (preFlightChkId && !res?.pending) {
+        const verifiedOk = Boolean((res?.model_verified || res?.execution_kind === 'DETERMINISTIC_EXECUTION') && res?.telegram_delivery?.ok);
+        if (verifiedOk) {
+          await env.DB.prepare(
+            `UPDATE omega_reasoning_checkpoints SET status='SENT_VERIFIED', resumed_trace_id=?, last_error=NULL, updated_at=datetime('now')
+              WHERE id=? AND status='TG_INLINE_RUNNING'`
+          ).bind(res.trace_id || null, preFlightChkId).run().catch(() => {});
+        } else if (res?.telegram_delivery?.ok) {
+          await env.DB.prepare(
+            `UPDATE omega_reasoning_checkpoints SET status='TG_FAILURE_NOTICE_SENT', resumed_trace_id=?, last_error=?, updated_at=datetime('now')
+              WHERE id=? AND status='TG_INLINE_RUNNING'`
+          ).bind(res.trace_id || null, res?.fallback_reason || 'INLINE_UNVERIFIED_NOTICE', preFlightChkId).run().catch(() => {});
+        } else {
+          await env.DB.prepare(
+            `UPDATE omega_reasoning_checkpoints SET status='TG_WAITING', last_error=?, updated_at=datetime('now')
+              WHERE id=? AND status='TG_INLINE_RUNNING'`
+          ).bind(res?.fallback_reason || 'INLINE_DELIVERY_INCOMPLETE', preFlightChkId).run().catch(() => {});
+        }
+      }
+      return res;
     });
     // Once authenticated and routed, disconnect provider latency from the
     // webhook deadline. Commands still wait for actual tool settlement.
@@ -2223,15 +2467,20 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       if (!done) {
         waitUntil(processing.catch(async (err) => {
           console.error('TELEGRAM_REASONING_FAILED', String(err?.message || err));
-          if (directPrivateFounder) {
+          if (preFlightChkId && env.GITHUB_DISPATCH_TOKEN) {
+            await env.DB.prepare(
+              `UPDATE omega_reasoning_checkpoints SET status='TG_WAITING', last_error='INLINE_ERROR_AUTO_ESCALATED', updated_at=datetime('now')
+                WHERE id=? AND status='TG_INLINE_RUNNING'`
+            ).bind(preFlightChkId).run().catch(() => {});
+            await dispatchPrivateCheckpoint(env.GITHUB_DISPATCH_TOKEN, { channelId: routed.channel_id }, preFlightChkId).catch(() => {});
             const sp = getCanonicalEmployee(routed?.employee_id || 'AGT-10');
             await sendPrivateFounderAcceptanceReport(
               env,
-              `معاك ${sp.name_ar} (${sp.id})\nتعذّر إكمال معالجة رسالتك فورياً بسبب عطل مؤقت. الرسالة محفوظة في السجل وتقدر تستكملها بأمر /recover_unanswered.`
+              `معاك ${sp.name_ar} (${sp.id})\nرسالتك محفوظة وتم تحويلها للمسار السحابي المستقل لاستكمالها تلقائياً (مرجع: ${preFlightChkId}).`
             ).catch(() => {});
           }
         }));
-        return jsonResponse(200, { accepted: true });
+        return jsonResponse(200, { accepted: true, checkpoint_id: preFlightChkId });
       }
     }
     const res = await processing;

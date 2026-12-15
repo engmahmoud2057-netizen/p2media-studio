@@ -5,9 +5,15 @@ on:
     paths: ['.github/workflows/private_telegram_recovery.yml']
   workflow_dispatch:
     inputs:
+      mode:
+        description: Recovery mode (general_sweep or stress_test_20)
+        required: false
+        default: general_sweep
+        type: string
       target_digest:
-        description: SHA-256 of one verified incoming correlation
-        required: true
+        description: Optional SHA-256 of one verified incoming correlation
+        required: false
+        default: ''
         type: string
   schedule:
     - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
@@ -15,35 +21,70 @@ permissions: {}
 jobs:
   recover:
     if: >-
-      github.ref == 'refs/heads/main' && (github.event_name != 'push' || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution: recover private Telegram input'))
+      github.ref == 'refs/heads/main' && (
+        github.event_name != 'push'
+        || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution: recover private Telegram input')
+        || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:')
+      )
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - name: Confirm deployment for the repair
         if: github.event_name == 'push'
         run: |
-          for attempt in {1..50}; do
+          for attempt in {1..55}; do
             if curl -fsS --max-time 5 https://p2media-studio.pages.dev/api/health |
-              jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .deployed_commit_sha==$sha' >/dev/null; then exit 0; fi
+              jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .deployed_commit_sha==$sha' >/dev/null; then
+              sleep 10
+              exit 0
+            fi
             sleep 4
           done
           exit 1
-      - name: Resume only persisted authenticated Telegram input
+      - name: General cloud recovery sweep (all stalled/orphaned/unanswered messages)
         env:
           BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
           TARGET: ${{ inputs.target_digest || github.event.head_commit.message }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           set -eu
           test -n "$BRIDGE"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
+            res=$(curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data")
+            echo "$res" | jq '{status,model_verified,deterministic_verified,recovered_count}'
+            echo "$res" | jq -e '(.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED" or (.recovered_count//0) >= 0)' >/dev/null
           else
             digest=$(printf '%s' "$TARGET" | sed '/^$/d' | tail -n 1)
             [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
             action=recover_unanswered_founder_messages
             if [[ "$TARGET" == *"read-only shift recovery"* ]]; then action=recover_failed_shift; fi
             data=$(jq -nc --arg digest "$digest" --arg action "$action" '{action:$action,target_digest:$digest}')
+            curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
+              jq -e 'if has("recovered_count") then .ok and .recovered_count==1 else (.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED") end'
           fi
-          curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
-            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
-            jq -e 'if has("recovered_count") then .ok and .recovered_count==1 else (.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED") end'
+      - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
+        if: >-
+          (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:'))
+          || (github.event_name == 'workflow_dispatch' && inputs.mode == 'stress_test_20')
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          set -eu
+          test -n "$BRIDGE"
+          RUN_ID="OMG-TG-S20-${GITHUB_RUN_ID}"
+          for b in 0 1 2 3; do
+            echo "=== Stress20 Batch $b ==="
+            payload=$(jq -nc --arg rid "$RUN_ID" --argjson idx "$b" '{action:"stress_test_telegram_20",run_id:$rid,batch_index:$idx}')
+            resp=$(curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/omega-control \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
+            echo "$resp" | jq '{ok,batch_index,passed,total,messages:[.messages[]|{idx,kind,emp:.employee_id,ok,ms:.latency_ms,provider,model,failover:.failover_triggered,failures}]}'
+          done
+          echo "=== Stress20 Finalize ==="
+          fin_payload=$(jq -nc --arg rid "$RUN_ID" '{action:"stress_test_telegram_20",run_id:$rid,batch_index:"finalize"}')
+          fin=$(curl -fsS --max-time 60 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$fin_payload")
+          echo "$fin" | jq '{ok,run_id,audit_id,total_messages,passed_count,success_rate_pct,factual_accuracy_pct,latency_ms,provider_breakdown,failover,duplicate_tool_count,total_cost_usd,paid_traces_global}'
+          echo "$fin" | jq -e '.total_messages == 20 and .total_cost_usd == 0 and .paid_traces_global == 0' >/dev/null

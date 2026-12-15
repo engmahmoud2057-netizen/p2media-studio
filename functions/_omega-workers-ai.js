@@ -670,3 +670,107 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
     },
   };
 }
+
+/**
+ * Dedicated Production Interactive Workers AI Fallback ($0.00).
+ * Uses ONLY Production's reserved 2,500 neurons/day (protected from Arena's 6,500 cap),
+ * giving interactive Founder Telegram conversations a 3-8s fast lane immune to Gemini 429
+ * and SandBase latency spikes without ever touching paid tiers or Arena capacity.
+ */
+export async function executeProductionInteractiveWorkersAi(db, env, {
+  prompt,
+  maxTokens = 1500,
+  jsonMode = true,
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-10',
+  correlationId = '',
+  preferredModels = ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'],
+} = {}) {
+  if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
+  if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
+
+  const outCap = Math.min(2048, Math.max(512, Number(maxTokens) || 1500));
+  const summary = await getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => ({ db_unavailable: true }));
+  if (summary.db_unavailable) return null;
+
+  const models = (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : ['@cf/google/gemma-4-26b-a4b-it'])
+    .filter((m) => isWorkersAiCandidate(m));
+
+  for (const modelId of models) {
+    const estNeurons = estimateWorkersAiNeurons(modelId, prompt, outCap);
+    if (Number(summary.remaining_neurons || 0) < estNeurons) continue;
+
+    const reservation = await reserveProviderBudget(db, {
+      provider: 'cloudflare_workers_ai',
+      model: modelId,
+      estimatedNeurons: estNeurons,
+      protectedNeurons: 0, // Production interactive lane owns the 2,500-neuron Production Reserve
+      episodeId: `TG-INTERACTIVE:${String(correlationId || employeeId).slice(0, 36)}`,
+    }).catch(() => ({ ok: false }));
+    if (!reservation?.ok) continue;
+
+    const start = Date.now();
+    let raw = null;
+    let transportError = false;
+    let errDetail = '';
+    try {
+      raw = await env.AI.run(modelId, {
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: outCap,
+        temperature: 0.25,
+        ...(modelId === '@cf/openai/gpt-oss-120b' ? { reasoning_effort: 'low' } : {}),
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      });
+    } catch (err) {
+      errDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
+      transportError = true;
+      raw = null;
+    }
+
+    const usage = raw?.usage || {};
+    const inTok = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
+    const outTok = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
+    const hasUsage = Number.isFinite(inTok) && Number.isFinite(outTok) && (inTok + outTok) > 0;
+    const actualNeurons = raw
+      ? (hasUsage ? calculateWorkersAiNeurons(modelId, inTok, outTok) : estNeurons)
+      : (transportError ? estNeurons : 0);
+
+    await reconcileProviderBudget(db, {
+      reservationId: reservation.reservation_id,
+      actualNeurons,
+      succeeded: Boolean(raw),
+      note: raw
+        ? `tg_interactive:${employeeId}:${modelId}`
+        : `tg_interactive_err:${modelId}:${errDetail}`.slice(0, 220),
+    }).catch(() => null);
+
+    if (!raw) continue;
+    const text = extractWorkersAiText(raw);
+    if (!text || !text.trim()) continue;
+
+    const responseId = String(raw?.id || `cf-tg-${crypto.randomUUID().slice(0, 12)}`);
+    const usageRecord = {
+      input_tokens: hasUsage ? inTok : Math.ceil(prompt.length / 4),
+      output_tokens: hasUsage ? outTok : Math.ceil(text.length / 4),
+      total_tokens: hasUsage ? (inTok + outTok) : Math.ceil((prompt.length + text.length) / 4),
+      actual_neurons: actualNeurons,
+      cost_usd: 0,
+      cost_evidence_source: 'CLOUDFLARE_WORKERS_AI_PRODUCTION_RESERVE_FREE',
+    };
+    return {
+      ok: true,
+      text: text.trim(),
+      provider: 'cloudflare_workers_ai',
+      model: modelId,
+      latency_ms: Date.now() - start,
+      provider_response: {
+        provider: 'cloudflare_workers_ai',
+        model: modelId,
+        response_id: responseId,
+        provider_returned: true,
+        usage: usageRecord,
+      },
+    };
+  }
+  return null;
+}

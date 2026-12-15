@@ -1132,6 +1132,279 @@ async function arenaAction(action,env,body) {
 
     return jsonResponse(200, summary);
   }
+  if (action === 'stress_test_telegram_20') {
+    const runId = String(body?.run_id || createCorrelationId('OMG-TG-S20')).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+    const batchParam = body?.batch_index;
+    const sha = String(env.CF_PAGES_COMMIT_SHA || '').trim();
+
+    const STRESS_BATCHES = [
+      // Batch 0: 5 consecutive deterministic live operational queries (0 LLM calls, < 2s, live D1 ground truth)
+      [
+        { idx: 1, kind: 'deterministic', emp: 'AGT-10', nameAr: 'طارق', hosted: false, text: 'يا طارق، عايز تحديث مباشر عن حالة المؤسسة دلوقتي وإيه المهام المكتملة والمعلقة وليه؟' },
+        { idx: 2, kind: 'deterministic', emp: 'AGT-10', nameAr: 'طارق', hosted: false, text: 'إيه آخر حالة الوردية النهارده والمجلس والتفويض القائم؟' },
+        { idx: 3, kind: 'deterministic', emp: 'AGT-10', nameAr: 'طارق', hosted: false, text: 'قولي تفاصيل المهام المعلقة والعقبات التقنية الحالية في المؤسسة' },
+        { idx: 4, kind: 'deterministic', emp: 'AGT-01', nameAr: 'كريم', hosted: false, text: 'إيه وضع الإنتاج وجدول الوردية الحالية لقناة طمأنينة؟' },
+        { idx: 5, kind: 'deterministic', emp: 'AGT-10', nameAr: 'طارق', hosted: false, text: 'ملخص حالة الموظفين والمهام اللي اتنفذت واللي لسه شغالة دلوقتي' },
+      ],
+      // Batch 1: 5 consecutive live multi-employee cognitive turns (natural live routing: Gemini -> Production Workers AI -> SandBase)
+      [
+        { idx: 6, kind: 'cognitive_live', emp: 'AGT-10', nameAr: 'طارق', hosted: false, text: 'اقترح زاوية افتتاحية قوية لمدة 3 ثوانٍ لحلقة شورت جديدة عن السكينة عند الشدة بدون استدعاء أدوات إضافية.' },
+        { idx: 7, kind: 'cognitive_live', emp: 'AGT-01', nameAr: 'كريم', hosted: false, text: 'ما أولويتك التحريرية الأولى لرفع احتفاظ الجمهور في قناة طمأنينة الأسبوع القادم بناءً على ذاكرتك بدون أدوات؟' },
+        { idx: 8, kind: 'cognitive_live', emp: 'AGT-03', nameAr: 'سلمى', hosted: false, text: 'اقترحي فكرة هوك بصري هادئ لآخر 3 ثوانٍ في شورت تأملي ليلي بناءً على خبراتك بدون أدوات.' },
+        { idx: 9, kind: 'cognitive_live', emp: 'AGT-04', nameAr: 'عمر', hosted: false, text: 'ما أهم قاعدة في إيقاع المونتاج والصوتيات تحافظ على روح طمأنينة بدون ملل؟ أجب من خبرتك مباشرة.' },
+        { idx: 10, kind: 'cognitive_live', emp: 'AGT-11', nameAr: 'ليلى', hosted: false, text: 'اذكري أهم شرطين في مراجعة الجودة والأصالة الدينية قبل نشر أي حلقة لطمأنينة من خبرتك مباشرة.' },
+      ],
+      // Batch 2: 5 consecutive controlled Gemini HTTP 429 interactive failovers -> Dedicated Production Workers AI ($0.00)
+      [
+        { idx: 11, kind: 'failover_workers_ai', emp: 'AGT-10', nameAr: 'طارق', hosted: false, injectGemini: 429, text: 'كيف نوازن بين سرعة التنفيذ وجودة المحتوى في طمأنينة في سطرين فقط بدون أدوات؟' },
+        { idx: 12, kind: 'failover_workers_ai', emp: 'AGT-02', nameAr: 'مروان', hosted: false, injectGemini: 429, text: 'ما نوع المواضيع الروحية التي تناسب وقت المساء للمشاهد العربي في سطرين بدون أدوات؟' },
+        { idx: 13, kind: 'failover_workers_ai', emp: 'AGT-05', nameAr: 'يارا', hosted: false, injectGemini: 429, text: 'ما أهم قاعدة تصميمية لوضوح نص الغلاف المصغر على الموبايل في سطرين بدون أدوات؟' },
+        { idx: 14, kind: 'failover_workers_ai', emp: 'AGT-06', nameAr: 'نور', hosted: false, injectGemini: 429, text: 'اقترحي جملة ختامية دافئة تشجع التعليق الصادق في طمأنينة في سطرين بدون أدوات.' },
+        { idx: 15, kind: 'failover_workers_ai', emp: 'AGT-08', nameAr: 'آدم', hosted: false, injectGemini: 429, text: 'ما أفضل لوحة ألوان هادئة تعبر عن الطمأنينة الليلية في سطرين بدون أدوات؟' },
+      ],
+      // Batch 3: 5 consecutive hosted failovers (3x Gemini 503 -> SandBase/Workers AI + 2x double-fault Gemini 429 + SandBase 503 -> Workers AI safety net)
+      [
+        { idx: 16, kind: 'failover_hosted', emp: 'AGT-10', nameAr: 'طارق', hosted: true, injectGemini: 503, text: 'ما الفرق بين التحقق الدقيق والرد السريع في إدارة القناة في سطرين بدون أدوات؟' },
+        { idx: 17, kind: 'failover_hosted', emp: 'AGT-07', nameAr: 'مازن', hosted: true, injectGemini: 503, text: 'ما دور الإيقاع الصوتي الهادئ في ثبات الانتباه خلال أول 5 ثوانٍ في سطرين بدون أدوات؟' },
+        { idx: 18, kind: 'failover_hosted', emp: 'AGT-09', nameAr: 'دينا', hosted: true, injectGemini: 503, text: 'ما أهم مؤشر أداء نتابعه بعد أول ساعتين من نشر شورت جديد في سطرين بدون أدوات؟' },
+        { idx: 19, kind: 'failover_double_fault', emp: 'AGT-12', nameAr: 'سيف', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'كيف نضمن ثبات التشغيل السحابي المستقل بدون اعتماد على أجهزة محلية في سطرين بدون أدوات؟' },
+        { idx: 20, kind: 'failover_double_fault', emp: 'AGT-13', nameAr: 'هند', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'ما أهم مبدأ في حفظ الدروس المستفادة للموظفين بدون تكرار الأخطاء في سطرين بدون أدوات؟' },
+      ],
+    ];
+
+    if (String(batchParam) === 'finalize') {
+      const rows = (await env.DB.prepare(
+        `SELECT id, correlation_id, outcome, detail_json, created_at
+           FROM omega_audit_log
+          WHERE action = 'TELEGRAM_STRESS20_BATCH' AND correlation_id LIKE ?
+          ORDER BY created_at ASC LIMIT 10`
+      ).bind(`${runId}-B%`).all().catch(() => ({ results: [] })))?.results || [];
+
+      const byIdx = new Map();
+      for (const r of rows) {
+        let d = null;
+        try { d = JSON.parse(r.detail_json || '{}'); } catch {}
+        for (const item of (d?.messages || [])) {
+          if (Number.isInteger(item?.idx)) byIdx.set(item.idx, item);
+        }
+      }
+      const allMsgs = [...byIdx.values()].sort((a, b) => a.idx - b.idx);
+      const latencies = allMsgs.map((m) => Number(m.latency_ms || 0)).filter(Number.isFinite).sort((a, b) => a - b);
+      const pct = (arr, p) => (arr.length ? arr[Math.min(arr.length - 1, Math.floor((arr.length - 1) * p))] : null);
+      const passedCount = allMsgs.filter((m) => m.ok === true).length;
+      const factualPassed = allMsgs.filter((m) => m.factual_ok === true).length;
+      const failoverAttempted = allMsgs.filter((m) => m.failover_expected || m.failover_triggered).length;
+      const failoverSucceeded = allMsgs.filter((m) => (m.failover_expected || m.failover_triggered) && m.ok === true && m.failover_triggered === true).length;
+      const providerBreakdown = {};
+      for (const m of allMsgs) {
+        const key = m.provider || 'none';
+        providerBreakdown[key] = (providerBreakdown[key] || 0) + 1;
+      }
+      const totalCost = allMsgs.reduce((s, m) => s + Number(m.cost_usd || 0), 0);
+      const duplicateTools = allMsgs.reduce((s, m) => s + Number(m.duplicate_tool_count || 0), 0);
+
+      // Snapshot concurrent Production & Arena activity from live D1
+      const [activeTasks, arenaAudits, paidTraces] = await Promise.all([
+        env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_tasks WHERE channel_id='tamanina_space'`).first().catch(() => ({ cnt: 0 })),
+        env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE created_at >= datetime('now','-24 hours')`).first().catch(() => ({ cnt: 0 })),
+        env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_execution_traces WHERE CAST(COALESCE(json_extract(actual_model_and_provider_json,'$.cost_usd'),0) AS REAL) > 0`).first().catch(() => ({ cnt: 0 })),
+      ]);
+
+      const report = {
+        ok: allMsgs.length === 20 && passedCount === 20 && totalCost === 0 && Number(paidTraces?.cnt || 0) === 0,
+        run_id: runId,
+        deployed_commit_sha: sha,
+        verified_at: new Date().toISOString(),
+        total_messages: allMsgs.length,
+        passed_count: passedCount,
+        failed_count: allMsgs.length - passedCount,
+        success_rate_pct: allMsgs.length ? Number(((passedCount / allMsgs.length) * 100).toFixed(1)) : 0,
+        factual_accuracy_pct: allMsgs.length ? Number(((factualPassed / allMsgs.length) * 100).toFixed(1)) : 0,
+        latency_ms: {
+          min: latencies[0] ?? null,
+          p50: pct(latencies, 0.5),
+          p95: pct(latencies, 0.95),
+          max: latencies[latencies.length - 1] ?? null,
+          avg: latencies.length ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : null,
+        },
+        provider_breakdown: providerBreakdown,
+        failover: {
+          attempted: failoverAttempted,
+          succeeded: failoverSucceeded,
+          rate_pct: failoverAttempted ? Number(((failoverSucceeded / failoverAttempted) * 100).toFixed(1)) : 100,
+        },
+        duplicate_tool_count: duplicateTools,
+        total_cost_usd: Number(totalCost.toFixed(6)),
+        paid_traces_global: Number(paidTraces?.cnt || 0),
+        concurrent_context: {
+          tamanina_tasks_total: Number(activeTasks?.cnt || 0),
+          audit_events_24h: Number(arenaAudits?.cnt || 0),
+        },
+        messages: allMsgs,
+      };
+      const saved = await writeOmegaAuditLog(env.DB, {
+        actor: 'omega_telegram_stress20',
+        action: 'TELEGRAM_20MSG_STRESS_TEST',
+        channelId: 'tamanina_space',
+        correlationId: runId,
+        outcome: report.ok ? 'PASS' : 'FAIL',
+        detail: report,
+      }).catch(() => null);
+      report.audit_id = saved?.id || null;
+      return jsonResponse(200, report);
+    }
+
+    const bIdx = Number(batchParam);
+    if (!Number.isInteger(bIdx) || bIdx < 0 || bIdx >= STRESS_BATCHES.length) {
+      return jsonResponse(400, { ok: false, error: 'batch_index must be 0..3 or "finalize"' });
+    }
+    const batch = STRESS_BATCHES[bIdx];
+    const priorGemHealth = await getProviderHealth(env.DB, 'gemini_public_audience').catch(() => null);
+    const results = [];
+    for (const item of batch) {
+      const mStart = Date.now();
+      const mCorr = `${runId}-M${String(item.idx).padStart(2, '0')}`;
+      const customFetch = (item.injectGemini || item.injectSandbase)
+        ? async (url, opts) => {
+            const urlStr = String(url || '');
+            if (item.injectGemini && urlStr.includes('generativelanguage.googleapis.com')) {
+              return new Response(
+                JSON.stringify({ error: { code: item.injectGemini, message: `Stress20 simulated Gemini HTTP ${item.injectGemini}` } }),
+                { status: item.injectGemini, headers: { 'content-type': 'application/json', 'retry-after': '60' } }
+              );
+            }
+            if (item.injectSandbase && urlStr.includes('sandbase.ai')) {
+              return new Response(
+                JSON.stringify({ error: { code: item.injectSandbase, message: `Stress20 simulated SandBase HTTP ${item.injectSandbase}` } }),
+                { status: item.injectSandbase, headers: { 'content-type': 'application/json' } }
+              );
+            }
+            return fetch(url, opts);
+          }
+        : null;
+
+      let dirRes = null;
+      try {
+        dirRes = await handleHumanDirectorMessage(env, {
+          channelId: 'tamanina_space',
+          userText: item.text,
+          telegramChatId: null,
+          lockedEmployeeId: item.emp,
+          trustedOperator: true,
+          founderExecutiveAuthorized: true,
+          fetchImpl: customFetch,
+          telegramExecutive: {
+            update_id: Date.now() + item.idx,
+            hosted: Boolean(item.hosted),
+            correlation_id: mCorr,
+          },
+        }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
+      } finally {
+        if (item.injectGemini && !priorGemHealth?.cooldown_active) {
+          await clearProviderCooldown(env.DB, 'gemini_public_audience').catch(() => {});
+        }
+        if (item.injectSandbase) {
+          await clearProviderCooldown(env.DB, 'sandbase').catch(() => {});
+          await clearProviderCooldown(env.DB, 'deepseek_free').catch(() => {});
+        }
+      }
+
+      const latencyMs = Date.now() - mStart;
+      const traceRow = dirRes?.trace_id
+        ? await env.DB.prepare(
+            `SELECT execution_id, employee_id, actual_model_and_provider_json, retrieved_knowledge_ids_json,
+                    final_decision_json, resource_consumption_json, observed_outcome, fallback_reason, correlation_id, created_at
+               FROM omega_execution_traces WHERE execution_id = ? LIMIT 1`
+          ).bind(dirRes.trace_id).first().catch(() => null)
+        : null;
+
+      const replyText = String(dirRes?.reply_ar || '');
+      const toolsExecuted = Array.isArray(dirRes?.executed_tools) ? dirRes.executed_tools : [];
+      const toolNames = toolsExecuted.map((t) => t.tool);
+      const dupTools = toolNames.length - new Set(toolNames).size;
+
+      let ok = false;
+      let factualOk = false;
+      let failures = [];
+
+      if (item.kind === 'deterministic') {
+        const isDet = dirRes?.execution_kind === 'DETERMINISTIC_EXECUTION';
+        const taggedHonest = /بيانات حية حتمية من D1/.test(replyText) && /0 استدعاء نموذج/.test(replyText);
+        const hasIdentity = replyText.includes(item.emp) && replyText.includes(item.nameAr);
+        const hasLiveShiftFacts = /التفويض|مكتمل|معلّق|الوردية/.test(replyText);
+        const zeroCost = Number(dirRes?.cost_usd ?? 0) === 0;
+        factualOk = Boolean(isDet && taggedHonest && hasIdentity && hasLiveShiftFacts);
+        ok = Boolean(factualOk && zeroCost && dirRes?.trace_id && latencyMs < 5000);
+        if (!isDet) failures.push('NOT_DETERMINISTIC');
+        if (!taggedHonest) failures.push('MISSING_HONEST_DETERMINISTIC_LABEL');
+        if (!hasIdentity) failures.push('EMPLOYEE_IDENTITY_MISMATCH');
+        if (!hasLiveShiftFacts) failures.push('MISSING_LIVE_SHIFT_FACTS');
+        if (!dirRes?.trace_id) failures.push('MISSING_TRACE_ID');
+      } else {
+        const expectedProvider = item.kind === 'failover_workers_ai' || item.kind === 'failover_double_fault'
+          ? 'cloudflare_workers_ai'
+          : null;
+        const requireFailover = item.kind !== 'cognitive_live';
+        const verdict = evaluateTelegramCognitiveVerification(dirRes, traceRow, {
+          expectedProvider,
+          expectedEmployeeId: item.emp,
+          expectedEmployeeNameAr: item.nameAr,
+          requireFailover,
+          allowFailover: true,
+          requireKnowledgeRetrieval: false,
+          requireZeroCost: true,
+        });
+        factualOk = Boolean(verdict.ok && replyText.includes(item.emp) && replyText.includes(item.nameAr) && dupTools === 0);
+        ok = Boolean(verdict.ok && factualOk);
+        failures = [...verdict.failures, ...(dupTools > 0 ? ['DUPLICATE_TOOL_EXECUTION'] : [])];
+      }
+
+      results.push({
+        idx: item.idx,
+        kind: item.kind,
+        employee_id: item.emp,
+        employee_name_ar: item.nameAr,
+        hosted: Boolean(item.hosted),
+        ok,
+        factual_ok: factualOk,
+        latency_ms: latencyMs,
+        execution_kind: dirRes?.execution_kind || 'UNKNOWN',
+        provider: dirRes?.provider || 'none',
+        model: dirRes?.model || 'none',
+        trace_id: dirRes?.trace_id || null,
+        response_id: dirRes?.response_id || null,
+        failover_expected: item.kind !== 'deterministic' && item.kind !== 'cognitive_live',
+        failover_triggered: Boolean(dirRes?.failover_triggered),
+        failover_reason: dirRes?.failover_reason || null,
+        retrieved_knowledge_count: Array.isArray(dirRes?.retrieved_knowledge_ids) ? dirRes.retrieved_knowledge_ids.length : 0,
+        duplicate_tool_count: dupTools,
+        cost_usd: Number(dirRes?.cost_usd ?? 0),
+        failures,
+        reply_preview_ar: replyText.slice(0, 180),
+      });
+    }
+
+    const batchOk = results.every((r) => r.ok === true);
+    const batchSummary = {
+      ok: batchOk,
+      run_id: runId,
+      batch_index: bIdx,
+      deployed_commit_sha: sha,
+      passed: results.filter((r) => r.ok).length,
+      total: results.length,
+      messages: results,
+    };
+    await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_telegram_stress20',
+      action: 'TELEGRAM_STRESS20_BATCH',
+      channelId: 'tamanina_space',
+      correlationId: `${runId}-B${bIdx}`,
+      outcome: batchOk ? 'PASS' : 'FAIL',
+      detail: batchSummary,
+    }).catch(() => null);
+
+    return jsonResponse(200, batchSummary);
+  }
   if (action === 'arena_cycle_propose_fractal') {
     const res = await runArenaProposeFractal(env, {
       proposerAgentId: body.proposer_agent_id,

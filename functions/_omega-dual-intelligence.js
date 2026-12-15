@@ -1,5 +1,5 @@
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
-import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
+import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback, executeProductionInteractiveWorkersAi } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -307,82 +307,55 @@ export async function runPrivateTelegramGemini(env, prompt, {
   if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
 
   const canFallbackDeepSeek = isFounderAuthorizedSandBaseFallback(env);
-  const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
-    if (!canFallbackDeepSeek) return null;
-    // Interactive Cloudflare Pages `waitUntil` has a hard 30s wall-clock ceiling.
-    // Never start a slow SandBase call when remaining interactive budget is < 7s —
-    // return early so `telegram.js` checkpoints durably and defers to the hosted runner!
-    let deepseekTimeoutMs = 65000;
-    if (!hosted) {
-      const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
-      if (remainingInteractiveMs < 9000) return null;
-      deepseekTimeoutMs = Math.min(20000, remainingInteractiveMs);
-    }
-    const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false }));
-    if (dsHealth.cooldown_active) return null;
-    const dsRes = await callDeepSeekProvider(env, clean.text, {
-      provider: 'sandbase',
-      maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS,
-      temperature: 0.3,
+  const tryWorkersAiPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
+    if (!env?.AI || typeof env.AI.run !== 'function' || !isDbAvailable(env.DB)) return null;
+    if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
+    const waiRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
+      prompt: clean.text,
+      maxTokens: Math.min(1800, PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
       jsonMode: true,
-      thinkingLevel: 'low',
       channelId,
       employeeId: employeeId || 'AGT-10',
-      capability: 'private_telegram_conversation',
       correlationId,
-      fetchImpl,
-      timeoutMs: deepseekTimeoutMs,
-      db: env.DB,
     }).catch(() => null);
-    if (!dsRes?.ok) {
-      if (dsRes?.quota_exhausted || dsRes?.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
-        await markProviderCooldown(env.DB, 'deepseek_free', {
-          errorCode: dsRes.error_code,
-          reason: dsRes.error_detail || 'DeepSeek free pool unavailable',
-          cooldownSeconds: dsRes.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
-        }).catch(() => {});
-      }
+    if (!waiRes?.ok || !waiRes.text) return null;
+    const waiReceipt = waiRes.provider_response;
+    if (waiReceipt?.usage?.cost_usd !== 0
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(waiReceipt?.response_id || '')
+        || containsCredentialPattern(waiReceipt.response_id)) {
       return null;
     }
-    const dsReceipt = dsRes.provider_response;
-    if (!dsRes.text || dsReceipt?.usage?.cost_usd !== 0
-        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(dsReceipt?.response_id || '')
-        || dsReceipt.response_id === env.SANDBASE_API_KEY
-        || containsCredentialPattern(dsReceipt.response_id)) {
-      return null;
-    }
-    await clearProviderCooldown(env.DB, 'deepseek_free').catch(() => {});
-    await clearProviderCooldown(env.DB, 'sandbase').catch(() => {});
     if (isDbAvailable(env.DB)) {
       await writeOmegaAuditLog(env.DB, {
         actor: employeeId || 'AGT-10',
-        action: 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
+        action: 'DUAL_FAILOVER_GEMINI_TO_WORKERS_AI',
         channelId: channelId || 'tamanina_space',
-        correlationId: correlationId || createCorrelationId('OMG-TG-FB'),
+        correlationId: correlationId || createCorrelationId('OMG-TG-WAI'),
         outcome: 'OK',
         detail: {
-          route: 'private_telegram_conversation',
+          route: 'private_telegram_interactive_reserve',
           gemini_error_code: primaryReason,
-          deepseek_model: dsRes.model,
-          response_id: dsReceipt.response_id,
-          tokens: dsReceipt.usage,
+          workers_ai_model: waiRes.model,
+          response_id: waiReceipt.response_id,
+          tokens: waiReceipt.usage,
+          latency_ms: waiRes.latency_ms,
           cost_usd: 0,
         },
       }).catch(() => {});
     }
     return {
       calls: priorCalls + 1,
-      text: dsRes.text,
+      text: waiRes.text,
       executionKind: 'QUALIFIED_FALLBACK',
       metadata: {
-        provider: dsRes.provider,
-        model: dsRes.model,
-        requested_model: dsRes.model,
-        response_id: dsReceipt.response_id,
+        provider: 'cloudflare_workers_ai',
+        model: waiRes.model,
+        requested_model: waiRes.model,
+        response_id: waiReceipt.response_id,
         provider_returned: true,
-        usage: dsReceipt.usage || null,
-        reasoning_config: 'low',
-        qualification_ref: 'founder_authorized_sandbase_free_fallback',
+        usage: waiReceipt.usage || null,
+        reasoning_config: 'interactive_reserve',
+        qualification_ref: 'production_reserved_workers_ai_free',
         failover_triggered: true,
         failover_reason: primaryReason,
         primary_attempt: primaryMeta || null,
@@ -390,6 +363,100 @@ export async function runPrivateTelegramGemini(env, prompt, {
         latency_ms: Date.now() - startedMs,
       },
     };
+  };
+
+  const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
+    // Interactive fast lane: when Gemini is unavailable/cooling down, prefer dedicated Production Workers AI
+    // (3-8s, $0.00 from Production's 2,500-neuron reserve) BEFORE slower SandBase to meet 10-30s target!
+    if (!hosted && env?.AI && typeof env.AI.run === 'function') {
+      const fastWai = await tryWorkersAiPrivateFallback(primaryReason, primaryMeta, priorCalls, startedMs);
+      if (fastWai) return fastWai;
+    }
+    if (canFallbackDeepSeek) {
+      let deepseekTimeoutMs = 32000;
+      let canTryDeepSeek = true;
+      if (!hosted) {
+        const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
+        if (remainingInteractiveMs < 9000) canTryDeepSeek = false;
+        else deepseekTimeoutMs = Math.min(18000, remainingInteractiveMs);
+      }
+      const dsHealth = canTryDeepSeek ? await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false })) : { cooldown_active: true };
+      if (canTryDeepSeek && !dsHealth.cooldown_active) {
+        const dsRes = await callDeepSeekProvider(env, clean.text, {
+          provider: 'sandbase',
+          maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS,
+          temperature: 0.3,
+          jsonMode: true,
+          thinkingLevel: 'low',
+          channelId,
+          employeeId: employeeId || 'AGT-10',
+          capability: 'private_telegram_conversation',
+          correlationId,
+          fetchImpl,
+          timeoutMs: deepseekTimeoutMs,
+          db: env.DB,
+        }).catch(() => null);
+        if (dsRes?.ok) {
+          const dsReceipt = dsRes.provider_response;
+          if (dsRes.text && dsReceipt?.usage?.cost_usd === 0
+              && /^[A-Za-z0-9_.:-]{1,128}$/.test(dsReceipt?.response_id || '')
+              && dsReceipt.response_id !== env.SANDBASE_API_KEY
+              && !containsCredentialPattern(dsReceipt.response_id)) {
+            await clearProviderCooldown(env.DB, 'deepseek_free').catch(() => {});
+            await clearProviderCooldown(env.DB, 'sandbase').catch(() => {});
+            if (isDbAvailable(env.DB)) {
+              await writeOmegaAuditLog(env.DB, {
+                actor: employeeId || 'AGT-10',
+                action: 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
+                channelId: channelId || 'tamanina_space',
+                correlationId: correlationId || createCorrelationId('OMG-TG-FB'),
+                outcome: 'OK',
+                detail: {
+                  route: 'private_telegram_conversation',
+                  gemini_error_code: primaryReason,
+                  deepseek_model: dsRes.model,
+                  response_id: dsReceipt.response_id,
+                  tokens: dsReceipt.usage,
+                  cost_usd: 0,
+                },
+              }).catch(() => {});
+            }
+            return {
+              calls: priorCalls + 1,
+              text: dsRes.text,
+              executionKind: 'QUALIFIED_FALLBACK',
+              metadata: {
+                provider: dsRes.provider,
+                model: dsRes.model,
+                requested_model: dsRes.model,
+                response_id: dsReceipt.response_id,
+                provider_returned: true,
+                usage: dsReceipt.usage || null,
+                reasoning_config: 'low',
+                qualification_ref: 'founder_authorized_sandbase_free_fallback',
+                failover_triggered: true,
+                failover_reason: primaryReason,
+                primary_attempt: primaryMeta || null,
+                cost_usd: 0,
+                latency_ms: Date.now() - startedMs,
+              },
+            };
+          }
+        } else if (dsRes?.quota_exhausted || dsRes?.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+          await markProviderCooldown(env.DB, 'deepseek_free', {
+            errorCode: dsRes.error_code,
+            reason: dsRes.error_detail || 'DeepSeek free pool unavailable',
+            cooldownSeconds: dsRes.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
+          }).catch(() => {});
+        }
+      }
+    }
+    // Hosted / secondary safety net: if both Gemini and SandBase DeepSeek timed out or failed,
+    // immediately serve via dedicated Production Workers AI reserve (3-8s, $0.00) so the Founder is NEVER left waiting!
+    if (hosted && env?.AI && typeof env.AI.run === 'function') {
+      return await tryWorkersAiPrivateFallback(`${primaryReason}|DEEPSEEK_UNAVAILABLE`, primaryMeta, priorCalls, startedMs);
+    }
+    return null;
   };
 
   const start = Date.now();
@@ -449,7 +516,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generationConfig.maxOutputTokens || 0));
     if (body.generation_config) body.generation_config.max_output_tokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generation_config.max_output_tokens || 0));
-    const signal = AbortSignal.timeout(hosted ? 35000 : thinking === 'high' ? 16000 : 14000);
+    const signal = AbortSignal.timeout(hosted ? 22000 : thinking === 'high' ? 14000 : 11000);
     try {
       return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {
