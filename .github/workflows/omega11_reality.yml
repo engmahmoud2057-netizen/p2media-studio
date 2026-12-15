@@ -527,6 +527,7 @@ jobs:
           ARENA_MOTION_PINNED_MODEL: gemini-3.6-flash
           ARENA_MAX_RUNTIME_MINUTES: '240'
           ARENA_CAMPAIGN_DEADLINE_UTC: '2026-12-18T00:00:00Z'
+          # V5 Confirmatory bank: HOLDOUT_THEMES_V5_CONF_64 (64/64 disjoint from Historical+V1..V5-LIVE)
           ARENA_DISPATCH_CLASS: ${{ github.event_name == 'schedule' && 'UNATTENDED_SCHEDULE' || 'AUTHORIZED_V5_CONFIRMATORY_LAUNCH' }}
         run: |
           set -eu
