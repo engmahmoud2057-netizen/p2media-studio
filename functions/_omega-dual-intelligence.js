@@ -1411,7 +1411,7 @@ async function executePublicNumericTask(db, env = {}, {
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
   let resumedDualUnavailable = false;
-  const resumablePlanningFailures = ['DUAL_PROVIDERS_UNAVAILABLE', 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', 'GEMINI_COOLDOWN_ACTIVE'];
+  const resumablePlanningFailures = ['DUAL_PROVIDERS_UNAVAILABLE', 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', 'GEMINI_COOLDOWN_ACTIVE', 'DUAL_BUDGET_RECONCILIATION_REQUIRED'];
   if (((resumeScheduledCouncil && isCouncil) || (resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday))
       && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
       && claim?.duplicate
@@ -1422,7 +1422,7 @@ async function executePublicNumericTask(db, env = {}, {
       const resumed = await db.prepare(`UPDATE omega_idempotency_keys
         SET status='IN_PROGRESS', response_json=json_object('prior_dual_unavailable',json(response_json)), updated_at=?
         WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
-          AND json_extract(response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE')
+          AND json_extract(response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE','DUAL_BUDGET_RECONCILIATION_REQUIRED')
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=? AND correlation_id=?)
           AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
           AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
@@ -2550,12 +2550,15 @@ export async function executeDualReasoning(db, env = {}, {
   } else if (!sharedGeminiSkip && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     const gStart = Date.now();
     let capturedFailure = null;
+    const boundedGeminiModels = (reservationId && Array.isArray(preferredGeminiModels) && preferredGeminiModels.length > 1)
+      ? [preferredGeminiModels[0]]
+      : preferredGeminiModels;
     const rawGem = await callGeminiCreator(geminiEnv, fullPrompt, {
       maxTokens,
       temperature,
       jsonMode,
       thinkingLevel,
-      preferredModels: preferredGeminiModels,
+      preferredModels: boundedGeminiModels,
       channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
       geminiOnly: true,
       fetchImpl,

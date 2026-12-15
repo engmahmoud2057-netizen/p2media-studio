@@ -272,7 +272,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND ${shaGateSql}
           AND json_extract(response_json,'$.scheduledMeeting')=?
           AND json_extract(response_json,'$.receipt') IS NULL
-          AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < ${standingEnabled ? 2 : 1}
+          AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < ${standingEnabled ? 4 : 1}
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
           AND (
             (
@@ -289,7 +289,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             OR EXISTS (SELECT 1 FROM omega_idempotency_keys r
               WHERE r.idempotency_key='public-audience:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id'))
                 AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
-                AND json_extract(r.response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE'))
+                AND json_extract(r.response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE','DUAL_BUDGET_RECONCILIATION_REQUIRED'))
           )
           AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
             JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
