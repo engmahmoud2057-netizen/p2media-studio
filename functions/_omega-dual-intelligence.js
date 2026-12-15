@@ -3145,14 +3145,19 @@ export async function resumeCheckpointedReasoningTasks(db, env = {}, {
   maxItems = 3,
   fetchImpl = null,
   endpointsFixture = null,
+  allowAuthorizedProductionResume = false,
 } = {}) {
   if (!isDbAvailable(db)) {
     return { ok: false, resumed: 0, skipped_reason: 'D1_DB_UNAVAILABLE' };
   }
-  // No production caller supplies provider-verified quota to this path. Health,
-  // endpoint availability, and a configured free-tier limit do not prove spare
-  // quota. Don't probe, claim a durable job, or burn its retry budget without it.
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+  const prodAuthorized = Boolean(
+    allowAuthorizedProductionResume
+    && String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true'
+    && isFounderAuthorizedSandBaseFallback(env)
+  );
+  // No unauthenticated production caller supplies provider-verified quota to this path.
+  // Preserve fail-closed denial unless explicitly authorized via standing release + SandBase Silver.
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && !prodAuthorized) {
     return { ok: false, resumed: 0, skipped_reason: 'OMEGA_SPARE_QUOTA_UNVERIFIED' };
   }
   await ensureDualIntelligenceTables(db);
@@ -3161,12 +3166,25 @@ export async function resumeCheckpointedReasoningTasks(db, env = {}, {
     return { ok: false, resumed: 0, skipped_reason: 'OMEGA_KILL_SWITCH_ACTIVE' };
   }
 
+  // Reconcile expired synthetic router-verification probes (>30m old) without wasting LLM calls.
+  const staleProbeCleanup = await db.prepare(
+    `UPDATE omega_reasoning_checkpoints
+        SET status = 'RECONCILED_PROBE_EXPIRED',
+            last_error = 'EXPIRED_SYNTHETIC_ROUTER_PROBE_NO_REPLAY',
+            updated_at = ?
+      WHERE status = 'CHECKPOINTED_AWAITING_RESOURCES'
+        AND correlation_id LIKE 'OMG-RTR-VER-%'
+        AND datetime(updated_at) <= datetime('now', '-30 minutes')`
+  ).bind(cairoNow().iso).run().catch(() => null);
+  const reconciledStaleProbes = Number(staleProbeCleanup?.meta?.changes || 0);
+
   const gemHealth = await getProviderHealth(db, 'gemini');
   const gemReady = Boolean(String(env?.GEMINI_API_KEY || '').trim()) && !gemHealth.cooldown_active;
-  const dsCheck = await verifyDeepSeekFreeAvailability(env, { fetchImpl, endpointsData: endpointsFixture });
+  const dsCheck = await verifyDeepSeekFreeAvailability(env, { fetchImpl, endpointsData: endpointsFixture, authorizedSharedRoute: prodAuthorized });
   if (!gemReady && !dsCheck.available) {
     return {
       ok: true,
+      reconciled_stale_probes: reconciledStaleProbes,
       resumed: 0,
       skipped_reason: 'NO_QUALIFIED_PROVIDER_AVAILABLE',
       gemini_cooldown_active: gemHealth.cooldown_active,
@@ -3256,6 +3274,7 @@ export async function resumeCheckpointedReasoningTasks(db, env = {}, {
 
   return {
     ok: true,
+    reconciled_stale_probes: reconciledStaleProbes,
     scanned: items.length,
     resumed: resumedCount,
     results,

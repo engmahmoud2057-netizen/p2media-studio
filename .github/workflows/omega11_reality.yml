@@ -6,8 +6,7 @@ on:
   schedule:
     - cron: '37 0 * * *' # off-peak post-00:00 UTC quota-reset recovery slot (legacy/V4)
     - cron: '17 1 * * *'
-    - cron: '15 2 * * *' # V5 Confirmatory post-00:00 UTC SandBase Silver reset slot
-    - cron: '15 10 * * *' # V5 Confirmatory post-00:00 PT (08:00 UTC) Google Gemini reset slot
+    - cron: '15 2,6,10,14,18,22 * * *' # V5 Confirmatory autonomous 4h cloud cadence (covers UTC & Pacific resets)
   workflow_dispatch:
     inputs:
       mode:
@@ -81,7 +80,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory'))) && 'omega11-v5-confirmatory' || (github.event_name == 'schedule' && (github.event.schedule == '15 2 * * *' || github.event.schedule == '15 10 * * *')) && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
+  group: ${{ (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory'))) && 'omega11-v5-confirmatory' || (github.event_name == 'schedule' && github.event.schedule == '15 2,6,10,14,18,22 * * *') && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
   cancel-in-progress: false
 jobs:
   recovery:
@@ -483,7 +482,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' && (
         (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))
-        || (github.event_name == 'schedule' && (github.event.schedule == '15 2 * * *' || github.event.schedule == '15 10 * * *'))
+        || (github.event_name == 'schedule' && github.event.schedule == '15 2,6,10,14,18,22 * * *')
         || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY')
       )
     runs-on: ubuntu-latest

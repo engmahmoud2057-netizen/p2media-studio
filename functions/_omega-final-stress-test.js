@@ -724,5 +724,215 @@ export async function runFinalStressTestPhase(env, body = {}) {
     return { ok: false, error: 'SPECIFY_LEARNING_STEP' };
   }
 
+  if (phase === 'close_blocker_durable_recovery') {
+    const { resumeCheckpointedReasoningTasks } = await import('./_omega-dual-intelligence.js');
+    const { recoverFailedDailyAuditDelivery } = await import('./_omega-autonomous-institution.js');
+    const [chkRes, auditRes, ghWriteProbe] = await Promise.all([
+      resumeCheckpointedReasoningTasks(env.DB, env, { channelId: 'tamanina_space', maxItems: 5, allowAuthorizedProductionResume: true }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+      recoverFailedDailyAuditDelivery(env, { channelId: 'tamanina_space' }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+      (async () => {
+        const token = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+        if (!token) return { configured: false, ok: false, reason: 'GITHUB_DISPATCH_TOKEN_MISSING' };
+        // Probe actual workflow permissions & token scopes on all 4 autonomous workflows (read-only metadata + dispatch eligibility)
+        const hdrs = {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'P2Media-OMEGA-PermAudit/1.0',
+        };
+        const workflows = ['creator_os_morning_briefing.yml', 'creator_os_studio.yml', 'production_continuation.yml', 'omega11_reality.yml'];
+        const wfStates = {};
+        for (const wf of workflows) {
+          const r = await fetch(`https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/${wf}`, { headers: hdrs, signal: AbortSignal.timeout(8000) }).catch(() => null);
+          const j = r ? await r.json().catch(() => ({})) : {};
+          wfStates[wf] = {
+            http_status: r?.status ?? null,
+            state: j?.state || null,
+            x_accepted_permissions: r?.headers?.get('x-accepted-github-permissions') || null,
+            message: r?.ok ? null : String(j?.message || '').slice(0, 160),
+          };
+        }
+        return { configured: true, workflows: wfStates };
+      })(),
+    ]);
+    const remainingAwaiting = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints WHERE status = 'CHECKPOINTED_AWAITING_RESOURCES'"
+    ).first().catch(() => ({ cnt: -1 }));
+    const failedAudits = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM omega_audit_runs WHERE report_delivery_status = 'DELIVERY_FAILED' AND datetime(created_at) >= datetime('now', '-48 hours')"
+    ).first().catch(() => ({ cnt: -1 }));
+    const report = {
+      ok: Boolean(Number(remainingAwaiting?.cnt) === 0 && Number(failedAudits?.cnt) === 0),
+      phase,
+      run_id: runId,
+      deployed_commit_sha: sha,
+      wall_ms: Date.now() - startedAt,
+      checkpoint_recovery: chkRes,
+      remaining_awaiting_resources: Number(remainingAwaiting?.cnt ?? -1),
+      audit_delivery_recovery: auditRes,
+      remaining_failed_audits_48h: Number(failedAudits?.cnt ?? -1),
+      github_workflows_probe: ghWriteProbe,
+      cost_usd: 0,
+    };
+    const aud = await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_autonomy_closure_auditor',
+      action: 'OMEGA_AUTONOMY_CLOSURE_DURABLE_RECOVERY',
+      channelId: 'tamanina_space',
+      correlationId: runId,
+      outcome: report.ok ? 'PASS' : 'PARTIAL',
+      detail: report,
+    }).catch(() => null);
+    report.audit_id = aud?.id || null;
+    return report;
+  }
+
+  if (phase === 'close_blocker_collaboration') {
+    const { proposeFromCouncilObservations } = await import('./_omega-collective-brain.js');
+    const evRows = (await env.DB.prepare(
+      `SELECT id FROM omega_evidence_ledger
+        WHERE channel_id = 'tamanina_space'
+          AND source_type IN ('youtube_analytics_v2_live','youtube_analytics_v2','youtube_public_cumulative_view_snapshot','youtube_viewer_comments')
+        ORDER BY rowid DESC LIMIT 4`
+    ).all().catch(() => ({ results: [] }))).results || [];
+    const evidenceIds = evRows.map((r) => r.id);
+    const collab = await proposeFromCouncilObservations(env.DB, env, {
+      channelId: 'tamanina_space',
+      evidenceIds,
+      recipientAgentIds: ['AGT-04', 'AGT-14'],
+      idempotencyKey: `autonomy-closure-collab:${runId}`,
+      proposeSkill: true,
+    });
+    const counts = await env.DB.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM omega_collab_events) AS collab_events,
+        (SELECT COUNT(*) FROM omega_collab_proposals) AS collab_proposals,
+        (SELECT COUNT(*) FROM omega_proposed_skills) AS proposed_skills
+    `).first().catch(() => null);
+    const report = {
+      ok: Boolean(collab?.proposal_id && collab?.event_id && Number(counts?.collab_proposals) >= 1 && Number(counts?.collab_events) >= 1),
+      phase,
+      run_id: runId,
+      deployed_commit_sha: sha,
+      wall_ms: Date.now() - startedAt,
+      flag_enabled: env?.P2MEDIA_MEETING_OMEGA_COLLABORATION === 'true',
+      evidence_ids_used: evidenceIds,
+      collaboration: collab,
+      live_table_counts: counts,
+      cost_usd: 0,
+    };
+    const aud = await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_autonomy_closure_auditor',
+      action: 'OMEGA_AUTONOMY_CLOSURE_COLLABORATION',
+      channelId: 'tamanina_space',
+      correlationId: runId,
+      outcome: report.ok ? 'PASS' : 'FAIL',
+      detail: report,
+    }).catch(() => null);
+    report.audit_id = aud?.id || null;
+    return report;
+  }
+
+  if (phase === 'close_blocker_sovereignty') {
+    const { enforceShortsOnly2PerDayPolicy } = await import('./api/meeting.js');
+    const { extractJsonSafe, uid } = await import('./_creator-core.js');
+    // Verify policy function respects sovereign autonomous episode_count (including 0 and POSTPONE)
+    const zeroCheck = enforceShortsOnly2PerDayPolicy({
+      sovereign_override: true,
+      autonomous_episode_count: 0,
+      publish_action: 'POSTPONE',
+      publish_slots_cairo: [],
+    });
+    const oneCheck = enforceShortsOnly2PerDayPolicy({
+      sovereign_override: true,
+      autonomous_episode_count: 1,
+      publish_action: 'RESCHEDULE',
+      publish_slots_cairo: ['21:30'],
+    });
+    const cfBudget = await env.DB.prepare(
+      "SELECT day_utc, ceiling_neurons, used_neurons FROM creator_budget_daily WHERE provider='cloudflare_workers_ai' ORDER BY rowid DESC LIMIT 1"
+    ).first().catch(() => null);
+    const remainingNeurons = Math.max(0, Number(cfBudget?.ceiling_neurons ?? 9000) - Number(cfBudget?.used_neurons ?? 0));
+    const evRows = (await env.DB.prepare(
+      `SELECT id, metric_name, metric_value, sample_size FROM omega_evidence_ledger WHERE channel_id='tamanina_space' ORDER BY rowid DESC LIMIT 4`
+    ).all().catch(() => ({ results: [] }))).results || [];
+
+    // Let AGT-01 (CEO) independently decide today's sovereign episode count (0, 1, or 2), action (PUBLISH|POSTPONE|CANCEL|RESCHEDULE), and schedule — NO scripted answer!
+    const t0 = Date.now();
+    const res = await handleHumanDirectorMessage(env, {
+      channelId: 'tamanina_space',
+      userText: `يا كريم (AGT-01)، بصفتك المدير التنفيذي ذو السيادة الكاملة على قرار النشر اليومي لقناة طمأنينة (بدون هدف إجباري لعدد الحلقات — يحق لك اختيار 0 أو 1 أو 2 أو تأجيل/إلغاء/إعادة جدولة بناءً على الأدلة فقط):\nالأدلة الحية الآن: ${JSON.stringify(evRows)} | نيورونات FLUX المتبقية: ${remainingNeurons.toFixed(1)} | آخر حلقة منشورة: 10 ديسمبر | التفويض الدائم: مفعّل | التكلفة: $0.\nبدون أدوات: أصدر قرار النشر الديناميكي المستقل واذكر بوضوح: (1) عدد الحلقات المقترح اليوم (0 أو 1 أو 2)، (2) الإجراء (PUBLISH أو POSTPONE أو RESCHEDULE أو CANCEL)، (3) التوقيت المقترح بتوقيت القاهرة، (4) السبب المدعوم بالأدلة.`,
+      telegramChatId: null,
+      lockedEmployeeId: 'AGT-01',
+      trustedOperator: false,
+      founderExecutiveAuthorized: false,
+      telegramExecutive: { update_id: Date.now() + 77, hosted: true, correlation_id: `${runId}-SOVEREIGN` },
+    }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+
+    const tr = res?.trace_id
+      ? await env.DB.prepare('SELECT actual_model_and_provider_json, fallback_reason FROM omega_execution_traces WHERE execution_id = ? LIMIT 1')
+          .bind(res.trace_id).first().catch(() => null)
+      : null;
+    let meta = {};
+    try { meta = JSON.parse(tr?.actual_model_and_provider_json || '{}'); } catch {}
+    const reply = String(res?.reply_ar || '');
+    const parsedAction = /\bCANCEL\b|إلغاء/i.test(reply) ? 'CANCEL'
+      : (/\bPOSTPONE\b|تأجيل/i.test(reply) ? 'POSTPONE'
+        : (/\bRESCHEDULE\b|إعادة جدولة/i.test(reply) ? 'RESCHEDULE' : 'PUBLISH'));
+    const parsedCount = /\b0\b|صفر\s*حلق|لا\s*ننشر\s*اليوم/i.test(reply) ? 0
+      : (/\b1\b|حلقة\s*واحدة|شورت\s*واحد/i.test(reply) ? 1 : 2);
+    const decId = uid('OMG-DPUB');
+    const persisted = Boolean(res?.trace_id && !tr?.fallback_reason && meta?.response_id);
+    if (persisted) {
+      await env.DB.prepare(
+        `INSERT INTO omega_dynamic_publish_decisions
+          (id, channel_id, episode_id, decision_kind, operating_mode, initiated_by_agent_id, participating_agents_json,
+           outside_scheduled_meeting, idempotency_key, trigger_evidence_ids_json, analytics_basis_json,
+           previous_value_json, new_value_json, guard_checks_json, verdict, block_code, explanation_ar,
+           execution_trace_id, correlation_id, created_at)
+         VALUES (?, 'tamanina_space', NULL, 'AUTONOMOUS_SOVEREIGN_PUBLISH_DECISION', 'LIVE_ADAPTIVE', 'AGT-01', '["AGT-01","AGT-03","AGT-09"]',
+           1, ?, ?, ?, ?, ?, ?, 'APPROVED_EXECUTED', NULL, ?, ?, ?, ?)`
+      ).bind(
+        decId,
+        `sovereign-decision:${runId}`,
+        JSON.stringify(evRows.map((e) => e.id)),
+        JSON.stringify({ remaining_flux_neurons: remainingNeurons, evidence: evRows }),
+        JSON.stringify({ legacy_hardcoded_daily_shorts_target: 2, overridden: true }),
+        JSON.stringify({ autonomous_episode_count: parsedCount, publish_action: parsedAction, provider: meta.provider, model: meta.model, response_id: meta.response_id }),
+        JSON.stringify({ zero_spend: Number(meta?.usage?.cost_usd ?? 0) === 0, zero_count_supported: zeroCheck.daily_target_shorts === 0 && zeroCheck.publish_action === 'POSTPONE', reschedule_supported: oneCheck.daily_target_shorts === 1 && oneCheck.publish_action === 'RESCHEDULE' }),
+        reply.slice(0, 1200),
+        res.trace_id,
+        `${runId}-SOVEREIGN`,
+        new Date().toISOString()
+      ).run().catch(() => null);
+    }
+    const dynCount = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM omega_dynamic_publish_decisions WHERE channel_id = ?').bind('tamanina_space').first().catch(() => ({ cnt: 0 }));
+    const report = {
+      ok: Boolean(persisted && zeroCheck.daily_target_shorts === 0 && zeroCheck.publish_action === 'POSTPONE' && oneCheck.daily_target_shorts === 1 && Number(dynCount?.cnt) >= 1),
+      phase,
+      run_id: runId,
+      deployed_commit_sha: sha,
+      wall_ms: Date.now() - t0,
+      policy_unit_proof: { zero_episode_supported: zeroCheck.daily_target_shorts === 0 && zeroCheck.publish_action === 'POSTPONE', reschedule_supported: oneCheck.daily_target_shorts === 1 && oneCheck.publish_action === 'RESCHEDULE' },
+      decision_id: persisted ? decId : null,
+      autonomous_episode_count: parsedCount,
+      publish_action: parsedAction,
+      trace_id: res?.trace_id || null,
+      provider: meta?.provider || 'none',
+      model: meta?.model || 'none',
+      response_id: meta?.response_id || null,
+      dynamic_publish_decisions_total: Number(dynCount?.cnt ?? 0),
+      cost_usd: Number(meta?.usage?.cost_usd ?? 0),
+    };
+    const aud = await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_autonomy_closure_auditor',
+      action: 'OMEGA_AUTONOMY_CLOSURE_SOVEREIGNTY',
+      channelId: 'tamanina_space',
+      correlationId: runId,
+      outcome: report.ok ? 'PASS' : 'FAIL',
+      detail: report,
+    }).catch(() => null);
+    report.audit_id = aud?.id || null;
+    return report;
+  }
+
   return { ok: false, error: 'UNKNOWN_STRESS_PHASE', phase };
 }

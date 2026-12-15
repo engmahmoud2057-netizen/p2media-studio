@@ -63,10 +63,26 @@ export const SHORTS_ONLY_POLICY = Object.freeze({
 
 export function enforceShortsOnly2PerDayPolicy(decision = {}, { allowLongOverride = false } = {}) {
   const out = { ...(decision || {}) };
-  out.strategy_mode = allowLongOverride ? (out.strategy_mode || 'mixed_override') : SHORTS_ONLY_POLICY.strategy_mode;
-  out.daily_target_shorts = SHORTS_ONLY_POLICY.daily_target_shorts;
+  // Institutional Decision Sovereignty: if the autonomous council explicitly chose a sovereign
+  // episode count (including 0!), publish action (PUBLISH|POSTPONE|CANCEL|RESCHEDULE), or schedule,
+  // honor the council's decision instead of overwriting it with a hardcoded quota.
+  const hasSovereignCount = Boolean(out.sovereign_override)
+    || (Number.isInteger(out.autonomous_episode_count) && out.autonomous_episode_count >= 0 && out.autonomous_episode_count <= 4);
+  const resolvedTarget = hasSovereignCount
+    ? (Number.isInteger(out.autonomous_episode_count) ? out.autonomous_episode_count : Number(out.daily_target_shorts ?? 0))
+    : SHORTS_ONLY_POLICY.daily_target_shorts;
+  const sovereignAction = ['PUBLISH', 'POSTPONE', 'CANCEL', 'RESCHEDULE'].includes(String(out.publish_action || '').toUpperCase())
+    ? String(out.publish_action).toUpperCase()
+    : (resolvedTarget === 0 ? 'POSTPONE' : 'PUBLISH');
+  out.strategy_mode = allowLongOverride
+    ? (out.strategy_mode || 'mixed_override')
+    : (hasSovereignCount ? (out.strategy_mode || 'autonomous_council_sovereign') : SHORTS_ONLY_POLICY.strategy_mode);
+  out.daily_target_shorts = Math.max(0, Math.min(4, resolvedTarget));
+  out.publish_action = sovereignAction;
   out.scenes_per_short = SHORTS_ONLY_POLICY.scenes_per_short;
-  out.publish_slots_cairo = [...SHORTS_ONLY_POLICY.publish_slots_cairo];
+  out.publish_slots_cairo = (Array.isArray(out.publish_slots_cairo) && out.publish_slots_cairo.length > 0 && hasSovereignCount)
+    ? [...out.publish_slots_cairo]
+    : (out.daily_target_shorts === 0 ? [] : [...SHORTS_ONLY_POLICY.publish_slots_cairo].slice(0, Math.max(1, out.daily_target_shorts)));
 
   const normalizeSlot = (slot, fallbackDuration = 22) => {
     if (!slot || typeof slot !== 'object') return slot;

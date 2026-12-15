@@ -30,6 +30,7 @@ jobs:
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 cognitive-policy:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 p0-fresh-context:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:')
+        || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 autonomy-closure:')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -54,7 +55,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 autonomy-closure:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
             res=$(curl -fsS --max-time 1260 -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data")
@@ -272,6 +273,48 @@ jobs:
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
             -d "$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')" \
             | jq '{ok,status,workday:.workday_recovery,studio:.studio_release}' || true
+      - name: Run OMEGA 11 Final Autonomy Blocker Closure Live Verification ($0.00)
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 autonomy-closure:')
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          set -eu
+          test -n "$BRIDGE"
+          RUN_ID="OMG-AUTOCLOSE-${GITHUB_RUN_ID}"
+          BASE="https://p2media-studio.pages.dev/api"
+          echo "=== 1. Durable Recovery (5 CHECKPOINTED_AWAITING_RESOURCES + Failed Audit Delivery + GitHub Perms) ==="
+          curl -fsS --max-time 90 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_durable_recovery",run_id:$rid}')" \
+            | jq '{ok,audit_id,remaining_awaiting_resources,remaining_failed_audits_48h,checkpoint_recovery,audit_delivery_recovery,github_workflows_probe}'
+
+          echo "=== 2 & 3. Parallel Genuine Institutional Collaboration (P2MEDIA_MEETING_OMEGA_COLLABORATION=true) + Sovereign Dynamic Publish Decision ==="
+          (
+            curl -fsS --max-time 300 -X POST "$BASE/omega-control" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_collaboration",run_id:$rid}')" \
+              > /tmp/close_collab.json 2>/tmp/close_collab.err || echo '{"ok":false,"error":"COLLAB_HTTP_ERR"}' > /tmp/close_collab.json
+          ) &
+          PID_COL=$!
+          (
+            curl -fsS --max-time 300 -X POST "$BASE/omega-control" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_sovereignty",run_id:$rid}')" \
+              > /tmp/close_sov.json 2>/tmp/close_sov.err || echo '{"ok":false,"error":"SOV_HTTP_ERR"}' > /tmp/close_sov.json
+          ) &
+          PID_SOV=$!
+          wait $PID_COL || true
+          wait $PID_SOV || true
+          echo "--- Collaboration Result ---"
+          cat /tmp/close_collab.json | jq '{ok,audit_id,flag_enabled,live_table_counts,collab:(.collaboration|{status,proposal_id,event_id,participants,rounds_executed,llm_calls,skill_proposal})}' || cat /tmp/close_collab.json
+          echo "--- Sovereignty Result ---"
+          cat /tmp/close_sov.json | jq '{ok,audit_id,decision_id,autonomous_episode_count,publish_action,provider,model,response_id,dynamic_publish_decisions_total,policy_unit_proof,cost_usd}' || cat /tmp/close_sov.json
+
+          echo "=== 4. Automatic Workday Continuation on EXACT Deployed SHA (Resume Tasks 11..17 & Production Release) ==="
+          curl -fsS --max-time 180 -X POST "$BASE/episodes" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')" \
+            | jq '{ok,status,workday:.workday_recovery,studio:.studio_release,checkpoint_resume}' || true
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-
           (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:'))

@@ -11,9 +11,11 @@ import {
   DEEPSEEK_SANDBASE_FREE_MODEL_ID,
   DEEPSEEK_SANDBASE_MODELS_URL,
   ensureDualIntelligenceTables,
+  resumeCheckpointedReasoningTasks,
   runPrivateTelegramGemini,
   sanitizeScopedReasoningContext,
 } from '../functions/_omega-dual-intelligence.js';
+import { enforceShortsOnly2PerDayPolicy } from '../functions/api/meeting.js';
 import { runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
 import {
   evaluateTelegramCognitiveVerification,
@@ -422,4 +424,47 @@ test('Regression duplicate read-only tool calls: runAutonomousExecutiveLoop prev
   assert.equal(res.executed_tools.length, 1);
   assert.equal(res.parsed?.intent, 'EXECUTED');
   assert.equal(roundCount, 3);
+});
+
+test('Institutional Decision Sovereignty: enforceShortsOnly2PerDayPolicy honors autonomous episode_count=0, POSTPONE, CANCEL, and RESCHEDULE without hardcoded override', () => {
+  const zeroDec = enforceShortsOnly2PerDayPolicy({
+    sovereign_override: true,
+    autonomous_episode_count: 0,
+    publish_action: 'POSTPONE',
+    publish_slots_cairo: [],
+  });
+  assert.equal(zeroDec.daily_target_shorts, 0);
+  assert.equal(zeroDec.publish_action, 'POSTPONE');
+  assert.deepEqual(zeroDec.publish_slots_cairo, []);
+  assert.equal(zeroDec.strategy_mode, 'autonomous_council_sovereign');
+
+  const resched = enforceShortsOnly2PerDayPolicy({
+    sovereign_override: true,
+    autonomous_episode_count: 1,
+    publish_action: 'RESCHEDULE',
+    publish_slots_cairo: ['21:30'],
+  });
+  assert.equal(resched.daily_target_shorts, 1);
+  assert.equal(resched.publish_action, 'RESCHEDULE');
+  assert.deepEqual(resched.publish_slots_cairo, ['21:30']);
+});
+
+test('Durable Cloud Recovery: resumeCheckpointedReasoningTasks reconciles stale synthetic OMG-RTR-VER probes (>30m) without wasting LLM inference', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  db.raw.exec(`
+    INSERT INTO omega_reasoning_checkpoints (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, created_at, updated_at)
+    VALUES ('OMG-CHK-STALE-PROBE', 'probe:1', 'tamanina_space', 'AGT-10', 'general_reasoning', 'CHECKPOINTED_AWAITING_RESOURCES', 'h', '{"prompt":"probe"}', 'OMG-RTR-VER-TEST-6', 1, datetime('now','-90 minutes'), datetime('now','-90 minutes'));
+  `);
+  let fetchCalled = 0;
+  const res = await resumeCheckpointedReasoningTasks(db, env, {
+    channelId: 'tamanina_space',
+    maxItems: 5,
+    allowAuthorizedProductionResume: true,
+    fetchImpl: async () => { fetchCalled += 1; return new Response('{}', { status: 500 }); },
+  });
+  assert.equal(res.reconciled_stale_probes, 1);
+  assert.equal(res.resumed, 0, 'Expired synthetic router probes must be reconciled without replaying LLM inference');
+  const row = await db.prepare("SELECT status, last_error FROM omega_reasoning_checkpoints WHERE id='OMG-CHK-STALE-PROBE'").first();
+  assert.equal(row.status, 'RECONCILED_PROBE_EXPIRED');
 });

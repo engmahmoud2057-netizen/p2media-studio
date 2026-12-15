@@ -193,8 +193,9 @@ jobs:
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CREATOR_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
           EPISODE_FORMAT: 'short'
-          SHORTS_STRATEGY_MODE: 'shorts_only_2_per_day'
-          DAILY_SHORTS_TARGET: '2'
+          # Institutional Decision Sovereignty: cron windows are execution opportunities, not mandatory quotas.
+          SHORTS_STRATEGY_MODE: 'autonomous_council_sovereign'
+          DAILY_SHORTS_TARGET: ''
           TARGET_SCENES_PER_SHORT: '5'
           SHORTS_ALL_SCENES_CLOUD_GPU: '1'
           EPISODE_DIALECT: ${{ github.event.inputs.dialect || 'egyptian' }}

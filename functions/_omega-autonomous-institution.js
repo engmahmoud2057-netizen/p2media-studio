@@ -593,6 +593,57 @@ async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch, { exclude
  *   5. Deferred reasoning checkpoint resumption & non-blocking proactive escalation of >48h critical issues.
  *   6. Unattended Arena confirmatory recovery check (`maybeDispatchUnattendedArenaRecovery`).
  */
+export async function recoverFailedDailyAuditDelivery(rawEnv, { channelId = 'tamanina_space' } = {}) {
+  const env = hydrateEnvConfig(rawEnv);
+  const db = env?.DB;
+  if (!db) return { ok: false, recovered: 0, status: 'DB_UNAVAILABLE' };
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: true }));
+  const ch = await db.prepare('SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  if (ctrl?.kill_switch_active || Number(ch?.auto_pilot_enabled) !== 1) {
+    return { ok: false, recovered: 0, status: 'CHANNEL_PAUSED_OR_KILLED' };
+  }
+  const failedRun = await db.prepare(
+    `SELECT id, channel_id, correlation_id, overall_status, report_text_ar, created_at
+       FROM omega_audit_runs
+      WHERE channel_id = ? AND report_delivery_status = 'DELIVERY_FAILED'
+        AND datetime(created_at) >= datetime('now', '-48 hours')
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  if (!failedRun?.id) return { ok: true, recovered: 0, status: 'NO_FAILED_AUDIT_DELIVERIES' };
+
+  const claim = await db.prepare(
+    `UPDATE omega_audit_runs
+        SET report_delivery_status = 'DELIVERY_RETRYING'
+      WHERE id = ? AND channel_id = ? AND report_delivery_status = 'DELIVERY_FAILED'`
+  ).bind(failedRun.id, channelId).run().catch(() => null);
+  if (claim?.meta?.changes !== 1) return { ok: true, recovered: 0, status: 'ALREADY_CLAIMED_OR_DELIVERED' };
+
+  const cleanText = String(failedRun.report_text_ar || `التدقيق اليومي (${failedRun.id}): ${failedRun.overall_status}`)
+    .replace(/[*_`[\]]/g, '')
+    .slice(0, 3600);
+  const sent = await sendPrivateFounderAcceptanceReport(env, `[استرداد تسليم التدقيق اليومي — بدون تكرار]\n${cleanText}`).catch(() => ({ ok: false }));
+  if (sent?.ok === true) {
+    await db.prepare(
+      `UPDATE omega_audit_runs SET report_delivery_status = 'SENT_VERIFIED' WHERE id = ? AND report_delivery_status = 'DELIVERY_RETRYING'`
+    ).bind(failedRun.id).run().catch(() => {});
+    const dateMatch = String(failedRun.created_at || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateMatch)) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys
+            SET status = 'COMPLETED',
+                response_json = json_set(COALESCE(response_json, '{}'), '$.report_delivery_status', 'SENT_VERIFIED', '$.report_message_id', ?),
+                updated_at = ?
+          WHERE idempotency_key = ? AND scope = 'omega_scheduled_audit' AND status = 'FAILED'`
+      ).bind(sent.message_id || null, new Date().toISOString(), `scheduled-omega-audit:${dateMatch}:${channelId}`).run().catch(() => {});
+    }
+    return { ok: true, recovered: 1, audit_run_id: failedRun.id, message_id: sent.message_id || null, status: 'SENT_VERIFIED' };
+  }
+  await db.prepare(
+    `UPDATE omega_audit_runs SET report_delivery_status = 'DELIVERY_FAILED' WHERE id = ? AND report_delivery_status = 'DELIVERY_RETRYING'`
+  ).bind(failedRun.id).run().catch(() => {});
+  return { ok: false, recovered: 0, audit_run_id: failedRun.id, status: 'DELIVERY_RETRY_FAILED' };
+}
+
 export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   channelId = 'tamanina_space',
   triggerSlot = 'scheduled_cron',
@@ -718,7 +769,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
         slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot)));
       }
-      if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId,slots,missingOnly:recoveryOnly }).catch(() => null);
+      if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
     }
 
     // Closed-loop QA remediation for blocked episodes (max 1 auto-remediation cap!)
@@ -738,8 +789,12 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
   }
 
-  if (!recoveryOnly && resolveDualIntelligenceMode(env) === 'active') {
-    checkpointResume = await resumeCheckpointedReasoningTasks(db, env, { maxItems: 2 }).catch(() => null);
+  let auditDeliveryRecovery = null;
+  if (resolveDualIntelligenceMode(env) === 'active') {
+    checkpointResume = await resumeCheckpointedReasoningTasks(db, env, { maxItems: recoveryOnly ? 1 : 3, allowAuthorizedProductionResume: true }).catch(() => null);
+  }
+  if (!suppressProactiveTelegram) {
+    auditDeliveryRecovery = await recoverFailedDailyAuditDelivery(env, { channelId }).catch(() => null);
   }
 
   // Non-blocking proactive escalation if critical staleness (>48h) or unrecoverable QA block (>=2 attempts) exists

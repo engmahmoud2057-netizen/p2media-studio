@@ -2072,6 +2072,7 @@ export async function learnFromEpisodeAnalytics(env, {
 export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   channelId = 'tamanina_space',
   workdayId = '',
+  workdayDate = null,
   missingOnly = false,
   slots = ['primary', 'secondary'],
 } = {}) {
@@ -2124,7 +2125,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
             AND idempotency_key LIKE ?
             AND json_valid(response_json)
           ORDER BY updated_at DESC LIMIT 1`
-      ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+      ).bind(channelId, `founder-live-workday:${channelId}:${(workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate)) ? workdayDate : cairo.date}%`).first().catch(() => null);
 
   if (!wdRow) {
     return {
