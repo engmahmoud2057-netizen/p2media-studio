@@ -536,7 +536,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   const qualification = String(env?.P2MEDIA_TELEGRAM_QUALIFICATION_REF || '').trim();
   const qualifiedModels = String(
     env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS || env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || ''
-  ).split(',').map((m) => m.trim()).filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)).slice(0, 2);
+  ).split(',').map((m) => m.trim()).filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)).slice(0, 4);
   const geminiModel = qualifiedModels[0] || '';
   const geminiKey = resolveTelegramFreeGeminiApiKey(env);
   // Qualification must cover the exact model/config; a low-thinking qualification is not a High qualification.
@@ -551,7 +551,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   if (production) {
     return runPrivateTelegramGemini(env, prompt, {
       channelId, correlationId: corr, employeeId, fetchImpl,
-      model: qualifiedModels.length === 1 ? geminiModel : null,
+      model: geminiModel || null,
       thinking: thinkingLevel, qualification, hosted,
     });
   }

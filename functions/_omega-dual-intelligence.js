@@ -261,15 +261,16 @@ export async function reserveStudioGemini(env,{model,channelId,key,correlationId
   const health=await getProviderHealth(db,'gemini_public_audience');
   if(health.cooldown_active) return deny(['GEMINI_HTTP_503','GEMINI_HTTP_504'].includes(health.last_error_code) ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE');
   const id='OMG-RES-'+crypto.randomUUID(), now=cairoNow().iso;
-  const proofModel = String(env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || model).trim();
+  const proofModels = [...new Set([...allowedModels, model].filter(Boolean))];
+  const placeholders = proofModels.map(() => '?').join(',');
   const row=await db.prepare(`INSERT INTO omega_resource_reservations
     (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,gpu_seconds_reserved,estimated_cost_usd,status,correlation_id,created_at,updated_at)
     SELECT ?,?,date('now'),c.id,'operations:primary_llm:provider:studio-free:'||?,1,NULL,0,0,'RESERVED',?,?,?
     FROM creator_channels c JOIN omega_control_state o ON o.id='global'
     WHERE c.id=? AND c.auto_pilot_enabled=1 AND o.omega_enabled=1 AND o.kill_switch_active=0
       AND EXISTS(SELECT 1 FROM omega_idempotency_keys WHERE scope='studio_atomic_claim' AND status='COMPLETED'
-        AND channel_id=c.id AND json_extract(response_json,'$.final_qa_model')=?)
-    ON CONFLICT(idempotency_key) DO NOTHING`).bind(id,key,model,correlationId,now,now,channelId,proofModel).run();
+        AND channel_id=c.id AND json_extract(response_json,'$.final_qa_model') IN (${placeholders}))
+    ON CONFLICT(idempotency_key) DO NOTHING`).bind(id,key,model,correlationId,now,now,channelId,...proofModels).run();
   if(row?.success && row.meta?.changes===1) return {reserved:true,reservation_id:id};
   const old=await db.prepare('SELECT id FROM omega_resource_reservations WHERE idempotency_key=?').bind(key).first();
   return old ? {reserved:true,idempotent_replay:true} : deny('STUDIO_FREE_ROUTE_UNAVAILABLE');
