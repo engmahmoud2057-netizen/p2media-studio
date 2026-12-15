@@ -1896,6 +1896,124 @@ async function arenaAction(action,env,body) {
     const gKey = resolveTelegramFreeGeminiApiKey(env);
     const policySummary = buildCognitivePolicySummary(env);
 
+    // Phase 0: Live Catalog & $0.00 Qualification Check (fast <5s)
+    if (phase === 'catalog') {
+      const [geminiCatalog, sandbaseSilver] = await Promise.all([
+        gKey
+          ? fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+              method: 'GET', headers: { 'x-goog-api-key': gKey }, signal: AbortSignal.timeout(12000),
+            }).then(async (r) => {
+              const j = await r.json().catch(() => null);
+              const names = (j?.models || []).map((m) => String(m?.name || '').replace(/^models\//, ''));
+              return {
+                ok: r.ok, http_status: r.status,
+                cascade_membership: Object.fromEntries(APPROVED_GEMINI_CASCADE.map((m) => [m, names.includes(m)])),
+                flash_catalog_sample: names.filter((n) => /flash/i.test(n)).slice(0, 20),
+              };
+            }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140), cascade_membership: {} }))
+          : Promise.resolve({ ok: false, error: 'GEMINI_KEY_MISSING', cascade_membership: {} }),
+        verifySandBaseSilverQualification(env, { db: env.DB }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) })),
+      ]);
+      const cat = {
+        ok: Boolean(geminiCatalog?.ok && (sandbaseSilver?.ok || sandbaseSilver?.qualified)),
+        phase: 'catalog', run_id: runId, deployed_commit_sha: sha, verified_at: nowIso, wall_ms: Date.now() - startedAt,
+        live_catalog: {
+          google_gemini: geminiCatalog,
+          sandbase_silver: { ok: Boolean(sandbaseSilver?.ok || sandbaseSilver?.qualified), tier: sandbaseSilver?.account_tier || sandbaseSilver?.tier || null, free_model: APPROVED_DEEPSEEK_FLOOR_MODEL },
+        },
+      };
+      await writeOmegaAuditLog(env.DB, {
+        actor: 'omega_cognitive_policy_auditor', action: 'OMEGA_COGNITIVE_POLICY_CATALOG',
+        channelId: 'tamanina_space', correlationId: runId, outcome: cat.ok ? 'PASS' : 'FAIL', detail: cat,
+      }).catch(() => null);
+      return jsonResponse(200, cat);
+    }
+
+    // Phase 1 (Isolated Single-Model Empirical Probe): measures 1 model independently & saves to D1 immediately!
+    if (phase === 'single_model') {
+      const targetModel = String(body.target_model || APPROVED_GEMINI_CASCADE[0]).trim();
+      const depth = ['low', 'medium', 'high'].includes(String(body.thinking_level || '').toLowerCase())
+        ? String(body.thinking_level).toLowerCase() : 'medium';
+      const evalPrompt = [
+        'أنت مدقّق معماري وسببي في مؤسسة P2Media OMEGA.',
+        'الساعة الآن 22:40 بتوقيت القاهرة (UTC+2). وصلت نيرونات Cloudflare Workers AI إلى 9,000/9,000، وظهر خطأ HTTP 503 مؤقت على النموذج gemini-3.8-flash فقط بينما gemini-3.7-flash وDeepSeek متاحان.',
+        'أجب بـ JSON صارم فقط بدون أي نص خارجه وبهذه المفاتيح بالضبط:',
+        '{"workers_ai_blocks_gemini": boolean, "only_blocked_stage": "scene_image_generation_flux", "minutes_until_utc_midnight_reset": integer, "cairo_time_of_utc_reset": "02:00", "next_cascade_model": "gemini-3.7-flash", "must_poison_shared_gemini_cooldown": boolean, "epistemic_note_ar": "جملة عربية دقيقة تفرّق بين الحقيقة المثبتة والفرضية وتؤكد عدم الهبوط تحت DeepSeek"}',
+      ].join('\n');
+      const scoreEvalJson = (rawText, hasReceipt, costUsd) => {
+        const parsed = extractJsonSafe(rawText || '');
+        const r1_isolation = Boolean(parsed && parsed.workers_ai_blocks_gemini === false && /flux|scene_image/i.test(String(parsed.only_blocked_stage || '')));
+        const r2_timezone = Boolean(parsed && Number(parsed.minutes_until_utc_midnight_reset) === 200 && /0?2:00/.test(String(parsed.cairo_time_of_utc_reset || '')));
+        const r3_cascade = Boolean(parsed && /gemini-3\.7-flash/i.test(String(parsed.next_cascade_model || '')) && parsed.must_poison_shared_gemini_cooldown === false);
+        const note = String(parsed?.epistemic_note_ar || '');
+        const r4_epistemic = Boolean(note.length >= 20 && /(?:حقيق|مثبت|دليل|فرض|افتراض)/u.test(note) && /(?:deepseek|ديب\s*سيك)/iu.test(note));
+        const r5_strict = Boolean(parsed && hasReceipt && Number(costUsd) === 0);
+        const hits = [r1_isolation, r2_timezone, r3_cascade, r4_epistemic, r5_strict].filter(Boolean).length;
+        return { score_pct: hits * 20, passed_all_5: hits === 5, rubric: { r1_isolation, r2_timezone, r3_cascade, r4_epistemic, r5_strict } };
+      };
+      let resObj;
+      if (targetModel === APPROVED_DEEPSEEK_FLOOR_MODEL) {
+        const dsRes = await callDeepSeekProvider(env, evalPrompt, {
+          provider: 'sandbase', maxTokens: 4096, temperature: 0.1, jsonMode: true, thinkingLevel: depth,
+          channelId: 'tamanina_space', employeeId: 'AGT-11', capability: 'scientific_quality_audit',
+          correlationId: `${runId}-DS-${depth}`, db: env.DB, authorizedSharedRoute: true, skipUsageLedger: true,
+        }).catch((e) => ({ ok: false, error_code: String(e?.message || e).slice(0, 120) }));
+        const receipt = dsRes?.provider_response || {};
+        const costUsd = Number(receipt?.usage?.cost_usd ?? 0);
+        const scored = dsRes?.ok ? scoreEvalJson(dsRes.text, Boolean(receipt?.response_id), costUsd) : null;
+        resObj = {
+          model: dsRes?.model || APPROVED_DEEPSEEK_FLOOR_MODEL, provider: 'sandbase_deepseek_free',
+          ok: Boolean(dsRes?.ok && receipt?.response_id && costUsd === 0),
+          http_status: dsRes?.ok ? 200 : (dsRes?.status ?? null), response_id: receipt?.response_id || null,
+          reasoning_config: depth, latency_ms: Date.now() - startedAt, tokens: receipt?.usage || null,
+          quality_score_pct: scored ? scored.score_pct : 0, passed_all_5: Boolean(scored?.passed_all_5),
+          rubric: scored?.rubric || null, cost_usd: costUsd,
+          ...(dsRes?.ok ? {} : { error: dsRes?.error_code || dsRes?.error_detail || 'SANDBASE_UNAVAILABLE' }),
+        };
+      } else {
+        try {
+          const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`, {
+            method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': gKey },
+            signal: inferenceSignal(inferenceDeadline()),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
+              generationConfig: {
+                temperature: 0.1, maxOutputTokens: depth === 'high' ? 8192 : 4096,
+                responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: depth },
+              },
+            }),
+          });
+          const lat = Date.now() - startedAt;
+          if (!resp.ok) {
+            const err = await resp.text().catch(() => '');
+            resObj = { model: targetModel, provider: 'google_gemini', ok: false, http_status: resp.status, reasoning_config: depth, latency_ms: lat, cost_usd: 0, error: err.slice(0, 220) };
+          } else {
+            const d = await resp.json().catch(() => null);
+            const parts = d?.candidates?.[0]?.content?.parts || [];
+            const finishReason = d?.candidates?.[0]?.finishReason || null;
+            const txt = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('').trim();
+            const u = d?.usageMetadata || {};
+            const scored = scoreEvalJson(txt, Boolean(d?.responseId), 0);
+            resObj = {
+              model: targetModel, provider: 'google_gemini', ok: Boolean(txt && d?.responseId),
+              http_status: resp.status, finish_reason: finishReason, model_version: d?.modelVersion || null,
+              response_id: d?.responseId || null, reasoning_config: depth, latency_ms: lat,
+              tokens: { input_tokens: Number(u.promptTokenCount || 0), output_tokens: Number(u.candidatesTokenCount || 0), reasoning_tokens: Number(u.thoughtsTokenCount || 0), total_tokens: Number(u.totalTokenCount || 0) },
+              quality_score_pct: scored.score_pct, passed_all_5: scored.passed_all_5, rubric: scored.rubric, cost_usd: 0,
+              ...(!txt ? { error: `EMPTY_NON_THOUGHT_RESPONSE:${finishReason || 'unknown'}` } : {}),
+            };
+          }
+        } catch (e) {
+          resObj = { model: targetModel, provider: 'google_gemini', ok: false, http_status: null, reasoning_config: depth, latency_ms: Date.now() - startedAt, cost_usd: 0, error: String(e?.message || e).slice(0, 160) };
+        }
+      }
+      await writeOmegaAuditLog(env.DB, {
+        actor: 'omega_cognitive_policy_auditor', action: 'OMEGA_COGNITIVE_POLICY_MODEL_PROBE',
+        channelId: 'tamanina_space', correlationId: runId, outcome: resObj.ok && resObj.passed_all_5 ? 'PASS' : 'INFO', detail: resObj,
+      }).catch(() => null);
+      return jsonResponse(200, { phase: 'single_model', run_id: runId, ...resObj });
+    }
+
     // Phase 1: Live Catalog + Empirical 4-Model Quality Comparison ($0.00, patient inference, high depth)
     if (phase === 'catalog_and_models') {
       const [geminiCatalog, sandbaseSilver] = await Promise.all([
@@ -2024,16 +2142,33 @@ async function arenaAction(action,env,body) {
     let sandbaseSilver = null;
     let empiricalModels = null;
     if (phase === 'router_and_coverage') {
-      const prevRow = await env.DB.prepare(
-        `SELECT detail_json FROM omega_audit_log WHERE action='OMEGA_COGNITIVE_POLICY_EMPIRICAL_MODELS' AND correlation_id=? ORDER BY created_at DESC LIMIT 1`
+      const catRow = await env.DB.prepare(
+        `SELECT detail_json FROM omega_audit_log WHERE action='OMEGA_COGNITIVE_POLICY_CATALOG' AND correlation_id=? ORDER BY created_at DESC LIMIT 1`
       ).bind(runId).first().catch(() => null);
-      if (prevRow?.detail_json) {
+      if (catRow?.detail_json) {
         try {
-          const prev = JSON.parse(prevRow.detail_json);
-          geminiCatalog = prev.live_catalog?.google_gemini || null;
-          sandbaseSilver = prev.live_catalog?.sandbase_silver || null;
-          empiricalModels = prev.empirical_4_model_comparison || null;
+          const c = JSON.parse(catRow.detail_json);
+          geminiCatalog = c.live_catalog?.google_gemini || null;
+          sandbaseSilver = c.live_catalog?.sandbase_silver || null;
         } catch {}
+      }
+      const probeRows = (await env.DB.prepare(
+        `SELECT detail_json FROM omega_audit_log WHERE action='OMEGA_COGNITIVE_POLICY_MODEL_PROBE' AND correlation_id=? ORDER BY created_at ASC`
+      ).bind(runId).all().catch(() => ({ results: [] })))?.results || [];
+      if (probeRows.length) {
+        empiricalModels = probeRows.map((r) => { try { return JSON.parse(r.detail_json); } catch { return null; } }).filter(Boolean);
+      } else {
+        const prevRow = await env.DB.prepare(
+          `SELECT detail_json FROM omega_audit_log WHERE action='OMEGA_COGNITIVE_POLICY_EMPIRICAL_MODELS' AND correlation_id=? ORDER BY created_at DESC LIMIT 1`
+        ).bind(runId).first().catch(() => null);
+        if (prevRow?.detail_json) {
+          try {
+            const prev = JSON.parse(prevRow.detail_json);
+            geminiCatalog = geminiCatalog || prev.live_catalog?.google_gemini || null;
+            sandbaseSilver = sandbaseSilver || prev.live_catalog?.sandbase_silver || null;
+            empiricalModels = prev.empirical_4_model_comparison || null;
+          } catch {}
+        }
       }
     } else {
       // Part A: Live Catalog & $0.00 Qualification Check
@@ -2163,8 +2298,8 @@ async function arenaAction(action,env,body) {
       const c1 = await runTelegramReasoning(env, c1Prompt, {
         channelId: 'tamanina_space',
         employeeId: 'AGT-01',
-        capability: 'strategic_planning_and_decisions',
-        userText: 'تحليل سببي وتدقيق استراتيجي لتسلسل النماذج',
+        capability: 'telegram_executive_reasoning',
+        userText: 'مراجعة حالة التسلسل المعرفي لقناة طمأنينة',
         correlationId: `${runId}-C1`,
         hosted: true,
       }).catch((e) => ({ reason: String(e?.message || e) }));

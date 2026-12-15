@@ -1044,9 +1044,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const isThinkingModel = !model.includes('lite');
         const effLevel = ['low', 'medium', 'high'].includes(resolvedThinking) ? resolvedThinking : 'medium';
         const minOut = isThinkingModel
-          ? Math.max(maxTokens, effLevel === 'high' ? 16384 : (effLevel === 'medium' ? 8192 : (fastInteractive ? 2048 : 4096)))
+          ? Math.max(maxTokens, effLevel === 'high' ? 8192 : (effLevel === 'medium' ? 4096 : (fastInteractive ? 2048 : 3072)))
           : maxTokens;
-        const gcfg = { temperature, maxOutputTokens: Math.min(32768, Math.max(maxTokens, minOut)) };
+        const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
           gcfg.thinkingConfig = model.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: effLevel };
