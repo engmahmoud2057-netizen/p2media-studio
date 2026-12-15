@@ -1,0 +1,31 @@
+name: Verify recovered private Telegram message in place
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/telegram_in_place.yml']
+permissions: {}
+jobs:
+  verify:
+    if: startsWith(github.event.head_commit.message, 'Reconcile recovered Telegram reply in place')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact deployed release
+        run: |
+          for attempt in {1..50}; do
+            if curl -fsS --max-time 5 https://p2media-studio.pages.dev/api/health |
+              jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .deployed_commit_sha==$sha' >/dev/null; then exit 0; fi
+            sleep 4
+          done
+          exit 1
+      - name: Check matching private chat and message without sending a copy
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          TARGET: ${{ github.event.head_commit.message }}
+        run: |
+          set -eu
+          digest=$(printf '%s' "$TARGET" | sed '/^$/d' | tail -n 1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          curl -fsS --max-time 30 -X POST https://p2media-studio.pages.dev/api/telegram-reconcile \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg digest "$digest" '{digest:$digest}')" | jq -e '.ok==true'
