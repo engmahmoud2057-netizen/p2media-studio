@@ -114,3 +114,66 @@ jobs:
           HYDROGEN_ALLOW_FALLBACK: 'false'
           HYDROGEN_MAX_CONTINUATIONS: '0'
         run: python studio/hydrogen_patient_client.py
+
+      - name: Release Verified Live Workday Episodes to Studio Queue (LIVE_ADAPTIVE Only)
+        if: ${{ success() && inputs.public_workday_id != '' }}
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+          CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
+          PUBLIC_WORKDAY_ID: ${{ inputs.public_workday_id }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.error, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          channel_id = (os.environ.get("CHANNEL_ID") or "tamanina_space").strip()
+          workday_id = (os.environ.get("PUBLIC_WORKDAY_ID") or "").strip()
+          if not bridge or not workday_id:
+              print("[WORKDAY STUDIO RELEASE] Missing bridge or workday_id; skipping.")
+              raise SystemExit(0)
+          req = urllib.request.Request(
+              f"{base}/api/episodes",
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {bridge}",
+                  "User-Agent": "P2Media-Workday-Studio-Release/1.0",
+              },
+              data=json.dumps({
+                  "action": "release_from_completed_workday",
+                  "channel_id": channel_id,
+                  "workday_id": workday_id,
+              }).encode(),
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  code = resp.status
+                  data = json.loads(resp.read().decode("utf-8"))
+          except urllib.error.HTTPError as e:
+              code = e.code
+              try:
+                  data = json.loads(e.read().decode("utf-8"))
+              except Exception:
+                  data = {"status": f"HTTP_{code}"}
+          print(f"[WORKDAY STUDIO RELEASE] HTTP {code}: {json.dumps(data, ensure_ascii=False)[:600]}")
+          released = [r for r in (data.get("released") or []) if r.get("episode_id") and not r.get("already_released")]
+          tg_tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or "").strip()
+          tg_chat = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or "").strip()
+          if released and tg_tok and tg_chat:
+              lines = [f"🎬 تم تحرير {len(released)} حلقة لطابور الاستوديو بعد اكتمال وردية {workday_id} ({channel_id}):"]
+              for r in released:
+                  lines.append(f"• [{r.get('slot')}] {r.get('episode_id')} — «{r.get('title_ar')}» ({r.get('publish_status')})")
+              tg_req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{tg_tok}/sendMessage",
+                  method="POST",
+                  headers={"Content-Type": "application/json"},
+                  data=json.dumps({"chat_id": tg_chat, "text": "\n".join(lines)[:3800]}).encode(),
+              )
+              try:
+                  urllib.request.urlopen(tg_req, timeout=15).read()
+              except Exception:
+                  pass
+          PY

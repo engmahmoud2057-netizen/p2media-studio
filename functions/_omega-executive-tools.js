@@ -53,8 +53,9 @@ import {
 import { getDailyBudgetSummary } from './_budget-controller.js';
 import { syncLiveYouTubeChannelStats } from './api/channels.js';
 import { conveneChannelExecutiveMeeting } from './api/meeting.js';
-import { generateEpisodeWithAgents } from './api/episodes.js';
+import { generateEpisodeWithAgents, releaseEpisodesFromCompletedWorkday } from './api/episodes.js';
 import { probeLiveCapabilities } from './api/resources.js';
+import { loadEmployeeKnowledgeProfile } from './_omega-founder-daily-brief.js';
 
 function compactJson(obj, maxChars = 1800) {
   const raw = JSON.stringify(obj ?? null);
@@ -373,14 +374,27 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L3',
     mode: 'write_safe',
     allowed_on_paused: false,
-    description: 'Prepare a new Short script draft via the agent pipeline (never publishes to YouTube; blocked on paused channels). Args: {"slot":"primary|secondary","topic_ar":"optional topic"}.',
+    description: 'Prepare a new Short script draft via the agent pipeline or release verified completed workday episodes (never publishes directly to YouTube; blocked on paused channels). Args: {"slot":"primary|secondary","topic_ar":"optional explicit topic"}.',
     async execute({ env, channelId }, args = {}) {
       const slot = args.slot === 'secondary' ? 'secondary' : 'primary';
+      const explicitTopic = String(args.topic_ar || '').trim();
+      const isProd = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+      if (isProd && !explicitTopic) {
+        const rel = await releaseEpisodesFromCompletedWorkday(env, { channelId, slots: [slot] });
+        const item = (rel?.released || [])[0] || null;
+        return {
+          ok: Boolean(item?.episode_id),
+          data: rel,
+          summary_ar: item?.episode_id
+            ? `تم تحرير مسودة الحلقة من وردية الفريق المعتمدة (${item.episode_id}): «${item.title_ar}» (حالة: ${item.publish_status}).`
+            : `تعذر تحرير مسودة من الوردية (${rel?.status || 'WORKDAY_RELEASE_BLOCKED'}).`,
+        };
+      }
       const ep = await generateEpisodeWithAgents(env, {
         channelId,
         slot,
-        topic: String(args.topic_ar || '').trim(),
-        fastOnDemand: true,
+        topic: explicitTopic,
+        fastOnDemand: !isProd,
       });
       return {
         ok: Boolean(ep?.id),
@@ -389,10 +403,56 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           title_ar: ep?.title_ar || null,
           publish_status: ep?.publish_status || null,
           ypp_score: ep?.ypp_score ?? null,
+          status: ep?.status || null,
         },
         summary_ar: ep?.id
           ? `تم تجهيز مسودة الحلقة (${ep.id}): «${ep.title_ar}» (حالة: ${ep.publish_status}).`
-          : 'تعذر تجهيز مسودة الحلقة.',
+          : `تعذر تجهيز مسودة الحلقة (${ep?.status || 'GENERATION_BLOCKED'}).`,
+      };
+    },
+  },
+
+  release_verified_workday_episodes: {
+    name: 'release_verified_workday_episodes',
+    domain: 'production',
+    layer: 'L1+L3+L8',
+    mode: 'write_safe',
+    allowed_on_paused: false,
+    description: 'Idempotently release primary/secondary Short episodes from today’s verified completed LIVE_ADAPTIVE workday into the Studio render queue (tamanina_space only, $0.00). Args: {"workday_id":"optional WD-..."}.',
+    async execute({ env, channelId }, args = {}) {
+      const res = await releaseEpisodesFromCompletedWorkday(env, {
+        channelId,
+        workdayId: String(args.workday_id || '').trim(),
+      });
+      const ready = (res?.released || []).filter((r) => r.episode_id);
+      return {
+        ok: Boolean(res?.ok && ready.length > 0),
+        data: res,
+        summary_ar: ready.length > 0
+          ? `تم تأكيد ${ready.length} حلقة في طابور الاستوديو: ${ready.map((r) => `${r.episode_id} (${r.publish_status})`).join('، ')}.`
+          : `لم يتم تحرير حلقات جديدة (${res?.status || 'NOT_RELEASED'}).`,
+      };
+    },
+  },
+
+  inspect_employee_knowledge_profile: {
+    name: 'inspect_employee_knowledge_profile',
+    domain: 'learning',
+    layer: 'L2+L5+L10+L11',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect any employee’s (AGT-01..AGT-15) real completed work, active plans and reasons, acquired individual memories, discoveries (truthful if none), validated/rejected hypotheses, skills/tools, and SYNAPSE transfers. Args: {"employee_id":"AGT-01..AGT-15"}.',
+    async execute({ db, channelId, employeeId }, args = {}) {
+      const targetId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.employee_id || '').trim())
+        ? String(args.employee_id).trim()
+        : employeeId;
+      const profile = await loadEmployeeKnowledgeProfile(db, { channelId, employeeId: targetId });
+      return {
+        ok: Boolean(profile?.available),
+        data: profile,
+        summary_ar: profile?.available
+          ? `ملف ${profile.name_ar} (${profile.employee_id}): أعمال مكتملة=${profile.completed_work.length}، خطط حالية=${profile.current_plans_and_reasons.length}، دروس فردية=${profile.acquired_lessons.length}، اكتشافات=${profile.discoveries.length} (${profile.no_discovery_truth_ar || 'موجودة'})، تجارب مؤكدة=${profile.validated_hypotheses.length}/مرفوضة=${profile.rejected_hypotheses.length}.`
+          : 'تعذر تحميل ملف المعرفة للموظف.',
       };
     },
   },

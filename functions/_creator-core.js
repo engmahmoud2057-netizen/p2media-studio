@@ -1468,7 +1468,14 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
   // 1. Originality & Anti-Repetitious Content (YPP Inauthentic Content Gate)
   const isDuplicateTitle = recentTitles.some((t) => t && t.trim() === title.trim());
   const uniqueCharacters = new Set(scenes.map((s) => s.character).filter(Boolean));
-  const distinctSceneQueries = new Set(scenes.map((s) => s.video_query).filter(Boolean));
+  const distinctSceneQueries = new Set(
+    scenes.map((s) => (
+      s.video_query
+      || s.stock_query_en
+      || s.flux_prompt_en
+      || (s.visual_source === 'motion_board' ? `motion:${s.motion_mode || ''}:${s.surah_ayah_ref || s.on_screen_title_ar || ''}` : '')
+    )).filter(Boolean)
+  );
   const originalityOk = !isDuplicateTitle && scenes.length >= 3 && distinctSceneQueries.size >= Math.min(3, scenes.length);
   if (!originalityOk) score -= 30;
   checks.push({
@@ -1494,7 +1501,11 @@ export function runYppMonetizationAudit({ channel, episode, recentTitles = [] })
   });
 
   // 3. Ad-Friendly Advertiser Safety (No Yellow Dollar Icon!)
-  const adRiskHit = AD_UNFRIENDLY_WORDS.some((w) => fullLower.includes(w));
+  const adRiskHit = AD_UNFRIENDLY_WORDS.some((w) => (
+    w === 'دم'
+      ? /(?:^|[^\u0621-\u064A])(?:[وبفكل]?ال|[وبفكل])?دم(?:$|[^\u0621-\u064A])/.test(fullLower)
+      : fullLower.includes(w)
+  ));
   if (adRiskHit) score -= 35;
   checks.push({
     code: 'AD_FRIENDLY',

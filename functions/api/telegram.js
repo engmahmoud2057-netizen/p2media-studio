@@ -63,6 +63,11 @@ import {
   sendPrivateFounderAcceptanceReport,
 } from '../_omega-telegram-acceptance-report.js';
 import { buildSandbaseQuotaDiagnostic, QUOTA_DIAGNOSTIC_COMMAND } from '../_omega-sandbase-quota-diagnostic.js';
+import {
+  buildDailyFounderIntelligenceBriefAr,
+  collectDeterministicOperationalChecks,
+  loadEmployeeKnowledgeProfile,
+} from '../_omega-founder-daily-brief.js';
 import { fetchPublicAudienceCountsDetailed, formatPublicAudienceReport } from '../_omega-telegram-public-report.js';
 import {
   DEEPSEEK_PROBE_COMMAND,
@@ -437,6 +442,7 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
       '3) لطلب أداة أو أكثر، أرجع JSON فقط: {"intent":"USE_TOOL","tool_calls":[{"tool":"<اسم_الأداة>","args":{}}],"rationale_ar":"سبب مختصر"}.',
       '4) لو الإجابة جاهزة بدون أدوات (أو بعد استلام VERIFIED_TOOL_RESULTS)، أرجع JSON فقط: {"intent":"DIRECT_ANSWER|EXECUTED|TASK_CREATED|DISCUSS|QUESTION|PROPOSE","answer":"ردك بالمصري الطبيعي"}.',
       '5) نزاهة صارمة: ممنوع اختلاق أرقام أو ادعاء تنفيذ أداة أو رقم مهمة OMG-TSK لم يظهر فعلياً في VERIFIED_TOOL_RESULTS. ممنوع خلط بيانات القنوات أو كشف أسرار أو النشر الخارجي غير المصرّح.',
+      '6) شفافية المعرفة والخطط: راجع context.employee_knowledge_profile الخاص بك (أعمالك المكتملة، خططك الحالية وأسبابها، دروسك الفردية، تجاربك المؤكدة والمرفوضة، ونقل المعرفة مع زملائك). إذا لم يكن لديك اكتشاف جديد (has_new_discoveries=false) صرّح بذلك بصدق ولا تختلق اكتشافاً أو خطة بأثر رجعي.',
       'الأدوات المعتمدة المتاحة لك الآن:',
       toolsCatalog,
       JSON.stringify({
@@ -1259,7 +1265,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     let prompt = resume?.prompt;
     if (privateRead && !resume) {
       const { production: asksEpisodes, council: asksCouncil } = classifyOperationalContext(userText);
-      const [memory, turns, work, episode, council, councilRun] = await Promise.all([
+      const [memory, turns, work, episode, council, councilRun, empProfile] = await Promise.all([
         db.prepare(`SELECT title_ar || ' ' || lesson_ar text FROM creator_agent_memory
           WHERE channel_id=? AND agent_id IN (?, 'ALL', 'FOUNDER') AND importance>0
           AND COALESCE(memory_type,'') NOT LIKE 'quarantined%'
@@ -1289,6 +1295,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         asksCouncil ? db.prepare(`SELECT status, updated_at, json_extract(response_json,'$.status') result_code
           FROM omega_idempotency_keys WHERE channel_id=? AND idempotency_key=?`)
           .bind(channelId, 'council-public:' + channelId + ':' + cairo.date).first().catch(() => null) : null,
+        loadEmployeeKnowledgeProfile(db, { channelId, employeeId: specialist.id }).catch(() => null),
       ]);
       const relevant = (rows, limit, cap, recent) => rankTelegramContext(userText,
         rows.filter(text => text && !detectCrossChannelContamination(channelId, text).contaminated), limit, cap, recent);
@@ -1300,6 +1307,19 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         memory: relevant((memory?.results || []).map(row => row.text), 2, 280),
         work: relevant(workRows, 2, 420, asksPriorWork ? 1 : 0),
         knowledge: omegaLiveContextAr.slice(0, 650),
+        employee_knowledge_profile: empProfile?.available ? {
+          has_new_discoveries: empProfile.has_new_discoveries,
+          no_discovery_truth_ar: empProfile.no_discovery_truth_ar,
+          current_plans_and_reasons: empProfile.current_plans_and_reasons.slice(0, 2),
+          unresolved_problems: empProfile.unresolved_problems.slice(0, 2),
+          acquired_lessons: empProfile.acquired_lessons.slice(0, 2).map((m) => m.lesson_ar),
+          discoveries: empProfile.discoveries.slice(0, 2).map((d) => d.title_ar),
+          validated_hypotheses: empProfile.validated_hypotheses.slice(0, 2).map((h) => h.hypothesis_ar),
+          rejected_hypotheses: empProfile.rejected_hypotheses.slice(0, 2).map((h) => h.hypothesis_ar),
+          skills_and_tools: empProfile.skills_and_tools.slice(0, 2).map((s) => s.title_ar),
+          synapse_received: empProfile.synapse_received_from_colleagues.slice(0, 2).map((s) => `${s.from_agent_id}:${(s.transfer_summary_ar || '').slice(0, 90)}`),
+          synapse_shared: empProfile.synapse_shared_with_colleagues.slice(0, 2).map((s) => `${s.to_agent_id}:${(s.transfer_summary_ar || '').slice(0, 90)}`),
+        } : undefined,
         today_council_attempt: councilRun || undefined,
         planned_dispatches: (asksCouncil || asksEpisodes) && !isChannelPaused && !liveActState.kill_switch_active
           ? getPlannedOperationalWindows().filter(item => asksCouncil && item.workflow.includes('morning') || asksEpisodes && item.workflow.includes('studio'))
@@ -1649,14 +1669,15 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     const councilRecovery = /^\/meeting(?:@P2mediabot)?\s+(.*)$/i.exec(text);
     const arenaCommand = /^\/arena_(council|qa|cycle|diagnostic|week)(?:@P2mediabot)?(?:\s+([1-7]))?$/i.exec(text);
     const dailyAudit=/^\/omega_audit(?:@P2mediabot)?$/i.test(text);
+    const dailyBriefCmd = /^\/omega_(?:daily_)?brief(?:@P2mediabot)?$/i.test(text);
     const recoverUnanswered = /^\/recover_unanswered(?:@P2mediabot)?$/i.test(text);
-    const workday = /^\/workday(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
+    const workday = /^\/workday(?:@P2mediabot)?(?:\s+([a-f0-9]{40}|current))?$/i.exec(text);
     const founderQa = /^\/founder_qa_(accept|run|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
-    const founderLive = /^\/omega_live_risk_(accept|revoke)(?:@P2mediabot)? ([a-f0-9]{40})$/i.exec(text);
-    if ((!founderQa && /^\/founder_qa_/i.test(text)) || (!founderLive && /^\/omega_live_risk_/i.test(text))) {
+    const founderLive = /^\/omega_live_risk_(accept|revoke)(?:@P2mediabot)?(?:\s+([a-f0-9]{40}|current))?$/i.exec(text);
+    if ((!founderQa && /^\/founder_qa_/i.test(text)) || (!founderLive && /^\/omega_live_risk_/i.test(text)) || (!workday && /^\/workday(?:\s|$)/i.test(text))) {
       return jsonResponse(400, { ok: false, code: 'FOUNDER_POLICY_EXACT_COMMAND_REQUIRED' });
     }
-    if (arenaCommand || dailyAudit || recoverUnanswered || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
+    if (arenaCommand || dailyAudit || dailyBriefCmd || recoverUnanswered || deepseekProbe || quotaDiagnostic || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday || ACCEPTANCE_REPORT_COMMAND.test(text)) {
       const privateFounderChat = configuredPrivateFounderChat(env);
       if (!privateFounderChat || privateFounderChat !== chatId || body.message.chat.type !== 'private'
           || String(body.message.from?.id) !== privateFounderChat || body.message.sender_chat
@@ -1672,7 +1693,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         return jsonResponse(400, { ok: false, code: 'TELEGRAM_UPDATE_ID_REQUIRED' });
       }
       const messageAge = Math.floor(Date.now() / 1000) - body.message.date;
-      if ((arenaCommand || dailyAudit || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday) && (messageAge > 300 || messageAge < -60)) {
+      if ((arenaCommand || dailyAudit || dailyBriefCmd || publicAudienceReport || publicTrendAnalysis || councilRecovery || founderQa || founderLive || workday) && (messageAge > 300 || messageAge < -60)) {
         return jsonResponse(400, { ok: false, code: 'PUBLIC_REPORT_UPDATE_STALE' });
       }
       if (councilRecovery && !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(councilRecovery[1])) {
@@ -1716,14 +1737,24 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         const delivery = await sendPrivateFounderAcceptanceReport(env, msg);
         return jsonResponse(delivery.ok ? 200 : 502, { ...rec, telegram_delivery: delivery });
       }
+      if (dailyBriefCmd) {
+        const brief = await buildDailyFounderIntelligenceBriefAr(env, { channelId: 'tamanina_space' });
+        if (!brief.ok) return jsonResponse(503, brief);
+        const delivery = await sendPrivateFounderAcceptanceReport(env, brief.report_ar);
+        return jsonResponse(delivery.ok ? 200 : 502, { ...brief, telegram_delivery: delivery });
+      }
       if (dailyAudit) {
-        const result=await runDailyAutomatedAudit(env.DB,env,{channelId:'tamanina_space',spareQuotaAvailable:false,
+        const operationalChecks = await collectDeterministicOperationalChecks(env.DB, env, 'tamanina_space').catch(() => ({}));
+        const result=await runDailyAutomatedAudit(env.DB,env,{channelId:'tamanina_space',operationalChecks,spareQuotaAvailable:false,
           correlationId:'FOUNDER-TG-AUDIT-'+body.update_id,sendTelegramFn:msg=>sendPrivateFounderAcceptanceReport(env,msg)});
         return jsonResponse(result.ok?200:409,{ok:result.ok,status:result.overall_status,delivery:result.report_delivery_status});
       }
       if (founderLive) {
+        const resolvedLiveSha = (!founderLive[2] || founderLive[2].toLowerCase() === 'current')
+          ? String(env.CF_PAGES_COMMIT_SHA || '').toLowerCase()
+          : founderLive[2].toLowerCase();
         const result = await applyFounderLiveRiskDecision(env.DB, env, {
-          commitSha: founderLive[2].toLowerCase(), revoke: founderLive[1].toLowerCase() === 'revoke',
+          commitSha: resolvedLiveSha, revoke: founderLive[1].toLowerCase() === 'revoke',
           correlationId: `FOUNDER-TELEGRAM-LIVE-${body.update_id}`,
         });
         const report = result.ok
@@ -1733,7 +1764,10 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         return jsonResponse(delivery.ok ? (result.ok ? 200 : 409) : 502, { ...result, telegram_delivery: delivery });
       }
       if (workday) {
-        const result=await queueVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:workday[1].toLowerCase()});
+        const resolvedWdSha = (!workday[1] || workday[1].toLowerCase() === 'current')
+          ? String(env.CF_PAGES_COMMIT_SHA || '').toLowerCase()
+          : workday[1].toLowerCase();
+        const result=await queueVerifiedFounderPublicWorkday(env,{updateId:body.update_id,commitSha:resolvedWdSha});
         const report=result.resumed ? `استئناف المهام المتبقية في ${result.workday_id} من آخر قرار محفوظ لكريم.`
           : result.ok ? `دورة ${result.workday_id} اتبعت للمسار السحابي لبدء اجتماع كريم.`
           : `الوردية ${result.workday_id || ''} لم يثبت إطلاقها (${result.status}). لا إعادة تلقائية أو نشر.`;

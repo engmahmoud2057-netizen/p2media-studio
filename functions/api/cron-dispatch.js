@@ -6,6 +6,7 @@
 import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
+import { releaseEpisodesFromCompletedWorkday } from './episodes.js';
 
 const ALLOWED_WORKFLOWS = new Set([
   'creator_os_morning_briefing.yml',
@@ -88,6 +89,13 @@ export async function onRequest({ request, env: rawEnv }) {
     return jsonResponse(200, { ok: true, dry_run: true, label, workflow, ref, inputs, github_dispatch_configured: true });
   }
 
+  let preStudioRelease = null;
+  if (workflow === 'creator_os_studio.yml' && !dryRun && String(inputs?.channel_id || '') === 'tamanina_space') {
+    preStudioRelease = await releaseEpisodesFromCompletedWorkday(env, {
+      channelId: 'tamanina_space',
+    }).catch(() => null);
+  }
+
   const resp = await fetch(
     `https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
     {
@@ -119,6 +127,7 @@ export async function onRequest({ request, env: rawEnv }) {
     workflow,
     ref,
     inputs,
+    ...(preStudioRelease ? { workday_studio_release: preStudioRelease } : {}),
     ...(arenaRecovery ? { arena_recovery: arenaRecovery } : {}),
     ...(errText ? { error: errText } : {}),
   });

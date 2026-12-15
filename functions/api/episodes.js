@@ -29,7 +29,9 @@ import {
   recordEmployeeDecision,
   recordIndividualEmployeeMemory,
 } from '../_autonomous-company.js';
-import { runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
+import { getOmegaActivationState, runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
+import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { createCorrelationId } from '../_omega-foundation.js';
 import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 
 const ALLOWED_MOTION_REFS = new Set([
@@ -758,7 +760,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       },
     };
     let tamModel = null;
-    if (env?.GEMINI_API_KEY) {
+    if (env?.GEMINI_API_KEY || env?.SANDBASE_API_KEY) {
       const shariaRules = isReligiousChannel
         ? `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
@@ -814,6 +816,9 @@ ${shariaRules}
   }
 }`;
       const gTam = await callGeminiCreator(env, tamPrompt, {
+        db,
+        employeeId: 'AGT-04',
+        capability: 'production_episode_generation',
         maxTokens: 3072,
         temperature: 0.65,
         jsonMode: true,
@@ -1746,7 +1751,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     const allowedSources = new Set(['pixabay_video', 'ai_scene', 'podcast_studio']);
     let aiDirectedFix = false;
 
-    if (env?.GEMINI_API_KEY) {
+    if (env?.GEMINI_API_KEY || env?.SANDBASE_API_KEY) {
       const remMemory = await loadAgentMemoryContext(db, { channelId: row.channel_id || channelId, limit: 8 });
       const remPrompt = `أنتِ «يارا» (AGT-05 المخرجة البصرية) مع «ليلى» (AGT-11 مراجعة الجودة) في P2Media لقناة «عائلة زوزو» المصرية.
 ${formatHelperPodBrief('qa_remediation')}
@@ -2045,7 +2050,462 @@ export async function learnFromEpisodeAnalytics(env, {
   };
 }
 
-export async function onRequest({ request, env }) {
+/**
+ * Controlled Production Beta Workday-to-Studio Release Bridge ($0.00, Zero Bypass, Idempotent):
+ * Releases Studio episodes (`ypp_approved_ready_to_render`) ONLY when:
+ *   1) `P2MEDIA_RUNTIME_ENV === 'production'` and `channelId === 'tamanina_space'` (`auto_pilot_enabled === 1`, `zozo_crew` blocked),
+ *   2) `getOmegaActivationState(db, env).operating_mode === 'LIVE_ADAPTIVE'` (`kill_switch_active === false`),
+ *   3) A verified `founder_live_workday` row in `omega_idempotency_keys` (`status IN ('COMPLETED', 'PARTIAL')`)
+ *      exists with a $0.00 CEO Council receipt AND >= 1 COMPLETED specialist `omega_tasks` deliverable with a $0.00 receipt.
+ *   4) Idempotently claimed per `(channelId, workdayDate, slot)` in `omega_idempotency_keys` so repeated calls
+ *      make 0 duplicate LLM requests and create 0 duplicate episodes.
+ */
+export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
+  channelId = 'tamanina_space',
+  workdayId = '',
+  slots = ['primary', 'secondary'],
+} = {}) {
+  const env = hydrateEnvConfig(rawEnv);
+  const db = env?.DB;
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE', retryable: false, released: [] };
+  if (!isProduction(env)) {
+    return { ok: false, status: 'STUDIO_RELEASE_REQUIRES_PRODUCTION', retryable: false, released: [] };
+  }
+  if (channelId === 'zozo_crew' || channelId !== 'tamanina_space') {
+    return { ...productionChannelPaused(), released: [] };
+  }
+  await ensureCreatorTables(db);
+  const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  if (!chRow || Number(chRow.auto_pilot_enabled) !== 1) {
+    return { ...productionChannelPaused(), released: [] };
+  }
+
+  const actState = await getOmegaActivationState(db, env, { readOnly: true });
+  if (actState.kill_switch_active || actState.operating_mode !== 'LIVE_ADAPTIVE') {
+    return {
+      ok: false,
+      skipped: true,
+      status: 'LIVE_ADAPTIVE_ACTIVATION_REQUIRED',
+      operating_mode: actState.operating_mode,
+      governance_block: actState.governance_block || null,
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const cairo = cairoNow();
+  const requestedWd = String(workdayId || '').trim();
+  const wdRow = requestedWd
+    ? await db.prepare(
+        `SELECT idempotency_key, correlation_id, status, response_json, updated_at
+           FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ?
+            AND status IN ('COMPLETED', 'PARTIAL')
+            AND json_valid(response_json)
+            AND (json_extract(response_json, '$.workday_id') = ?
+              OR json_extract(response_json, '$.origin_workday_id') = ?)
+          ORDER BY updated_at DESC LIMIT 1`
+      ).bind(channelId, requestedWd, requestedWd).first().catch(() => null)
+    : await db.prepare(
+        `SELECT idempotency_key, correlation_id, status, response_json, updated_at
+           FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ?
+            AND status IN ('COMPLETED', 'PARTIAL')
+            AND idempotency_key LIKE ?
+            AND json_valid(response_json)
+          ORDER BY updated_at DESC LIMIT 1`
+      ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+
+  if (!wdRow) {
+    return {
+      ok: false,
+      skipped: true,
+      status: 'VERIFIED_COMPLETED_WORKDAY_REQUIRED',
+      cairo_date: cairo.date,
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const wdJson = extractJsonSafe(wdRow.response_json) || {};
+  const wdDate = String(wdJson.date || cairo.date);
+  const wdCouncilReceipt = wdJson?.council?.receipt;
+  if (!wdCouncilReceipt?.response_id || wdCouncilReceipt.cost_usd !== 0) {
+    return {
+      ok: false,
+      status: 'WORKDAY_COUNCIL_RECEIPT_UNVERIFIED',
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const specialistTasksRes = await db.prepare(
+    `SELECT id, checkpoint_json, updated_at FROM omega_tasks
+      WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT' AND status = 'COMPLETED'
+        AND correlation_id = ?
+        AND json_valid(checkpoint_json)
+        AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
+        AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
+      ORDER BY updated_at ASC LIMIT 8`
+  ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] }));
+  const completedTasks = (specialistTasksRes?.results || []).map((r) => ({
+    id: r.id,
+    data: extractJsonSafe(r.checkpoint_json) || {},
+  })).filter((t) => t.data?.artifact?.text_ar);
+
+  if (completedTasks.length === 0) {
+    return {
+      ok: false,
+      status: 'WORKDAY_SPECIALIST_DELIVERABLES_REQUIRED',
+      retryable: false,
+      released: [],
+    };
+  }
+
+  const canonicalMtgId = `CMTG-PUB:${channelId}:${wdDate}`;
+  const mtgRow = await db.prepare(
+    'SELECT id, decision_json, model_used FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1'
+  ).bind(canonicalMtgId, channelId).first().catch(() => null);
+  const mtgDec = extractJsonSafe(mtgRow?.decision_json) || {};
+  const hasVerifiedCanonicalMtg = Boolean(
+    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && mtgDec?.provenance?.cost_usd === 0
+  );
+  const effectiveMeetingId = hasVerifiedCanonicalMtg ? mtgRow.id : `WD-COUNCIL:${wdJson.workday_id || wdDate}`;
+
+  const requestedSlots = (Array.isArray(slots) ? slots : ['primary', 'secondary'])
+    .filter((s) => s === 'primary' || s === 'secondary');
+  const activeSlots = hasVerifiedCanonicalMtg ? requestedSlots : requestedSlots.slice(0, 1);
+
+  const bible = extractJsonSafe(chRow.character_bible_json) || {};
+  const isReligiousChannel = channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
+  const cairoSeasonT = getCairoSeasonContext(wdDate);
+  const [salmaFb, indivMems, recentRowsRes] = await Promise.all([
+    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
+    loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
+    db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+  ]);
+  const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
+
+  const specialistBriefAr = completedTasks.slice(0, 6).map((t) => {
+    const role = t.data.owner_role_id || t.data.artifact?.employee_id || 'AGT';
+    const taskTxt = String(t.data.task_ar || '').slice(0, 110);
+    const outTxt = String(t.data.artifact?.text_ar || '').slice(0, 320);
+    return `- [${role} | ${taskTxt}]: ${outTxt}`;
+  }).join('\n');
+  const salmaBriefAr = salmaFb.length
+    ? `\nتوصيات سلمى (AGT-03) من بيانات الجمهور:\n${salmaFb.slice(0, 4).map((f) => `- [${f.target_agent_id}]: ${f.actionable_recommendation_ar}`).join('\n')}`
+    : '';
+  const memBriefAr = indivMems.length
+    ? `\nذاكرة الموظفين الفردية المعتمدة:\n${indivMems.slice(0, 4).map((m) => `- [${m.employee_id}]: ${m.lesson_ar}`).join('\n')}`
+    : '';
+
+  const released = [];
+  for (const slot of activeSlots) {
+    const releaseKey = `studio-workday-release:${channelId}:${wdDate}:${slot}`;
+    const existingClaim = await db.prepare(
+      `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
+    ).bind(releaseKey).first().catch(() => null);
+
+    if (existingClaim?.status === 'COMPLETED') {
+      const prev = extractJsonSafe(existingClaim.response_json) || {};
+      const existingEp = prev.episode_id
+        ? await db.prepare('SELECT id, title_ar, publish_status, ypp_score, meeting_id FROM creator_episodes WHERE id = ? LIMIT 1').bind(prev.episode_id).first().catch(() => null)
+        : null;
+      released.push({
+        slot,
+        already_released: true,
+        episode_id: existingEp?.id || prev.episode_id || null,
+        title_ar: existingEp?.title_ar || prev.title_ar || null,
+        publish_status: existingEp?.publish_status || prev.publish_status || null,
+        llm_calls: 0,
+      });
+      continue;
+    }
+
+    const corr = createCorrelationId('OMG-REL');
+    const nowIso = new Date().toISOString();
+    const claimRes = await db.prepare(
+      `INSERT INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'studio_workday_release', ?, ?, 'IN_PROGRESS', NULL, ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET
+         correlation_id = excluded.correlation_id,
+         status = 'IN_PROGRESS',
+         updated_at = excluded.updated_at
+       WHERE omega_idempotency_keys.scope = 'studio_workday_release'
+         AND omega_idempotency_keys.status = 'FAILED_RETRYABLE'`
+    ).bind(releaseKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
+
+    if (claimRes?.success !== true || Number(claimRes?.meta?.changes) !== 1) {
+      released.push({ slot, skipped: true, status: 'RELEASE_CLAIM_IN_PROGRESS' });
+      continue;
+    }
+
+    const mtgSlot = slot === 'secondary' && mtgDec?.today_secondary_slot?.topic_ar
+      ? mtgDec.today_secondary_slot
+      : (mtgDec?.today_primary_slot || wdJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null);
+    const effTopic = String(
+      mtgSlot?.topic_ar
+      || completedTasks[0]?.data?.task_ar
+      || 'طمأنينة القلب وحسن التوكل على الله وقت الشدائد'
+    ).trim();
+    const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
+    const effReciter = ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(mtgSlot?.reciter_edition || ''))
+      ? String(mtgSlot.reciter_edition)
+      : (slot === 'secondary' ? 'ar.husary' : 'ar.alafasy');
+    const effMode = String(mtgSlot?.motion_mode || (slot === 'secondary' ? 'arabic_kinetic_typography' : 'islamic_geometric_patterns')).trim();
+    const effEngine = String(mtgSlot?.visual_engine || 'engine_d_hybrid').trim();
+
+    const preHook = await runEpisodeLifecycleIntelligenceHook(db, env, {
+      stage: 'pre_generate',
+      channelId,
+      meetingId: effectiveMeetingId,
+      correlationId: corr,
+    }).catch(() => ({ promptHintAr: '' }));
+
+    const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
+   • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
+   • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
+   • صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`) حتى في أوصاف \`flux_prompt_en\`.
+   • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
+
+    const tamPrompt = `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
+هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
+الموضوع المعتمد من المجلس (${slot}): ${effTopic} | الفصل: ${cairoSeasonT.season_ar}
+عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
+مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
+${specialistBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
+
+1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة للاشتراك${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}.
+2) اختاروا بحرية لكل مشهد \`visual_source\` (\`stock_footage | flux_ai_scenic | motion_board | archive_clip\`) مع \`graphic_style\` و\`thumbnail_style\` و\`thumbnail_hook_ar\` (3-6 كلمات).
+${shariaRules}
+أرجع JSON صالح فقط:
+{
+  "title_ar": "عنوان مصري جذاب وصادق أقل من 65 حرف",
+  "hook_ar": "بداية قوية في أول ثانيتين",
+  "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
+  "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
+  "sharia_review": {"passed": true, "notes_ar": "مراجعة الضوابط الشرعية ومصدر الآية"},
+  "script": {
+    "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic",
+    "voice_acting_style_en": "calm warm spiritual reflection",
+    "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "thumbnail_style": "curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow",
+    "thumbnail_hook_ar": "3-6 كلمات خاطفة للعين",
+    "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
+    "viral_rationale_ar": "سبب اختيار الهوك والتصميم بناءً على مخرجات الفريق",
+    "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
+    "directing_style_ar": "وصف أسلوب الإخراج",
+    "scene_theme": "${effMode}",
+    "surah_ayah_ref": "${isReligiousChannel ? effAyahRef : ''}",
+    "reciter_edition": "${isReligiousChannel ? effReciter : ''}",
+    "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
+    "stock_nature_query": "calm sunrise over quiet sea golden light",
+    "scenes": [
+      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"calm night sky stars Mosque silhouette","graphic_style":"editorial_luxury","highlight_keywords_ar":["طمأنينة"],"text_position":"bottom","text_align":"center","card_opacity":0.25,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
+      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"${effReciter}","visual_source":"motion_board","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
+      {"scene_role":"closing_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"golden sunrise calm ocean waves","graphic_style":"editorial_luxury","highlight_keywords_ar":["توكل"],"text_position":"bottom","card_opacity":0.35,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+    ]
+  }
+}`;
+
+    const gTam = await callGeminiCreator(env, tamPrompt, {
+      db,
+      channelId,
+      employeeId: 'AGT-04',
+      capability: 'production_workday_episode_release',
+      maxTokens: 3072,
+      temperature: 0.65,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      preferredModels: CREATIVE_WRITER_MODELS,
+      forbidGroq: true,
+    });
+    const pTam = extractJsonSafe(gTam?.text);
+    const validGenerated = Boolean(
+      gTam?.model
+      && pTam?.title_ar
+      && Array.isArray(pTam?.script?.scenes)
+      && pTam.script.scenes.length >= 3
+      && pTam?.sharia_review?.passed !== false
+    );
+
+    if (!validGenerated) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify({ status: 'WORKDAY_EPISODE_GENERATION_UNVERIFIED', slot }), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ slot, ok: false, retryable: true, status: 'WORKDAY_EPISODE_GENERATION_UNVERIFIED' });
+      continue;
+    }
+
+    const blobToCheck = `${pTam.title_ar} ${pTam.hook_ar || ''} ${pTam.description_ar || ''} ${JSON.stringify(pTam.script.scenes)}`;
+    const contam = detectCrossChannelContamination(channelId, blobToCheck);
+    if (contam.contaminated) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify({ status: 'CROSS_CHANNEL_CONTAMINATION_BLOCKED', markers: contam.matched_markers }), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ slot, ok: false, status: 'CROSS_CHANNEL_CONTAMINATION_BLOCKED', matched_markers: contam.matched_markers });
+      continue;
+    }
+
+    const recHhmm = String(
+      pTam.script.recommended_publish_time_cairo
+      || mtgSlot?.recommended_publish_time_cairo
+      || (slot === 'secondary' ? '21:30' : '18:30')
+    );
+    const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: wdDate, rollToNextDay: true });
+    const seoT = {
+      youtube_tags: ['مساحة طمأنينة', 'خواطر إيمانية', 'القرآن الكريم', 'طمأنينة القلب', 'التوكل على الله', 'تلاوات هادئة'],
+      youtube_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة', '#shorts'],
+      tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
+    };
+
+    let finalEpData = {
+      title_ar: String(pTam.title_ar).slice(0, 72),
+      hook_ar: String(pTam.hook_ar || pTam.title_ar),
+      description_ar: String(pTam.description_ar || `خاطرة إيمانية هادئة من مساحة طمأنينة.\n#مساحة_طمأنينة #القرآن_الكريم #طمأنينة #shorts`),
+      pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍'),
+      script: {
+        ...pTam.script,
+        production_engine: pTam.script.production_engine || effEngine,
+        visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
+        motion_mode: pTam.script.motion_mode || effMode,
+        use_lip_sync: false,
+        requires_gpu: false,
+        music_allowed: false,
+        illustrations_allowed: false,
+        surah_ayah_ref: String(pTam.script.surah_ayah_ref || effAyahRef).trim(),
+        reciter_edition: ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(pTam.script.reciter_edition || ''))
+          ? pTam.script.reciter_edition
+          : effReciter,
+        recommended_publish_time_cairo: recHhmm,
+        scheduled_publish_at: schedT.scheduled_publish_at_utc,
+        publish_schedule_mode: schedT.mode,
+        workday_provenance: {
+          workday_id: wdJson.workday_id || null,
+          workday_key: wdRow.idempotency_key,
+          council_receipt_id: wdCouncilReceipt.response_id,
+          specialist_task_ids: completedTasks.map((t) => t.id),
+        },
+      },
+    };
+
+    let yppT = runYppMonetizationAudit({
+      channel: chRow,
+      episode: { ...finalEpData, format: 'short', seo: seoT },
+      recentTitles,
+    });
+    if (!yppT.can_auto_publish) {
+      const healedRes = await selfHealEpisodeForYpp(env, {
+        channel: chRow,
+        episodeData: finalEpData,
+        format: 'short',
+        seo: seoT,
+        recentTitles,
+        yppReport: yppT,
+      }).catch(() => null);
+      if (healedRes?.episodeData && !detectCrossChannelContamination(channelId, `${healedRes.episodeData.title_ar} ${healedRes.episodeData.hook_ar}`).contaminated) {
+        finalEpData = { ...finalEpData, ...healedRes.episodeData, script: { ...finalEpData.script, ...(healedRes.episodeData.script || {}) } };
+        yppT = healedRes.yppReport || runYppMonetizationAudit({
+          channel: chRow,
+          episode: { ...finalEpData, format: 'short', seo: seoT },
+          recentTitles,
+        });
+      }
+    }
+
+    const epIdT = uid('EP');
+    const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
+    const createdIso = cairoNow().iso;
+    await db.prepare(
+      `INSERT INTO creator_episodes (
+        id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+        script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      epIdT,
+      channelId,
+      effectiveMeetingId,
+      finalEpData.title_ar,
+      finalEpData.hook_ar,
+      finalEpData.description_ar,
+      JSON.stringify({ ...finalEpData.script, generation_model: gTam.model, pinned_comment_ar: finalEpData.pinned_comment_ar }),
+      JSON.stringify(seoT),
+      yppT.score,
+      yppT.verdict,
+      JSON.stringify(yppT),
+      publishStatusT,
+      createdIso,
+      createdIso,
+    ).run();
+
+    await transitionEpisodeState(db, {
+      episodeId: epIdT,
+      channelId,
+      nextState: yppT.can_auto_publish ? 'APPROVED_READY' : 'DRAFT',
+      checkpointKey: 'workday_studio_release',
+      checkpointData: {
+        slot,
+        workday_id: wdJson.workday_id || null,
+        meeting_id: effectiveMeetingId,
+        generation_model: gTam.model,
+        ypp_score: yppT.score,
+      },
+    }).catch(() => null);
+
+    await recordEmployeeDecision(db, {
+      channelId,
+      employeeId: 'AGT-04',
+      decisionType: 'workday_episode_studio_release',
+      decisionSummaryAr: `تحرير حلقة (${slot}) لطابور الاستوديو بعد اكتمال وردية الفريق: «${finalEpData.title_ar}» (${epIdT})`,
+      rationaleAr: String(finalEpData.script?.viral_rationale_ar || effTopic).slice(0, 260),
+      evidenceCited: {
+        workday_id: wdJson.workday_id || null,
+        council_receipt: wdCouncilReceipt.response_id,
+        specialist_tasks: completedTasks.map((t) => t.id),
+      },
+      memoryIdsApplied: [],
+      outcomeStatus: 'RECORDED',
+    }).catch(() => null);
+
+    const claimSummary = {
+      episode_id: epIdT,
+      slot,
+      title_ar: finalEpData.title_ar,
+      publish_status: publishStatusT,
+      ypp_score: yppT.score,
+      generation_model: gTam.model,
+      meeting_id: effectiveMeetingId,
+      workday_id: wdJson.workday_id || null,
+    };
+    await db.prepare(
+      `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
+        WHERE idempotency_key = ? AND correlation_id = ?`
+    ).bind(JSON.stringify(claimSummary), new Date().toISOString(), releaseKey, corr).run();
+
+    recentTitles.unshift(finalEpData.title_ar);
+    released.push({ ok: true, already_released: false, ...claimSummary });
+  }
+
+  const anyReady = released.some((r) => r.episode_id);
+  return {
+    ok: anyReady,
+    status: anyReady ? 'WORKDAY_EPISODES_RELEASED' : 'WORKDAY_EPISODES_NOT_RELEASED',
+    channel_id: channelId,
+    workday_id: wdJson.workday_id || null,
+    workday_date: wdDate,
+    meeting_id: effectiveMeetingId,
+    operating_mode: actState.operating_mode,
+    released,
+  };
+}
+
+export async function onRequest({ request, env: rawEnv }) {
+  const env = hydrateEnvConfig(rawEnv);
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   if (!env?.DB) return jsonResponse(503, { detail: 'D1 database binding missing' });
   const url = new URL(request.url);
@@ -2054,7 +2514,7 @@ export async function onRequest({ request, env }) {
   const wantsStudioUpload = request.method === 'POST' && body.action === 'arm_studio_upload';
   const wantsStudioReconcile = request.method === 'POST' && body.action === 'reconcile_studio_youtube';
   const productionStudioWrite = isProduction(env) && request.method === 'POST'
-    && ['claim_studio_episode','arm_studio_upload','mark_published','reconcile_studio_youtube'].includes(body.action);
+    && ['claim_studio_episode','arm_studio_upload','mark_published','reconcile_studio_youtube','release_from_completed_workday'].includes(body.action);
   const studioBridgeValid = Boolean(env.STUDIO_BRIDGE_KEY
     && await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`));
   if (productionStudioWrite && !studioBridgeValid) {
@@ -2204,6 +2664,16 @@ export async function onRequest({ request, env }) {
         reason: 'Channel is paused (auto_pilot_enabled=0) — automated episode action blocked cleanly.',
       });
     }
+  }
+
+  if (action === 'release_from_completed_workday') {
+    const res = await releaseEpisodesFromCompletedWorkday(env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      workdayId: String(body.workday_id || ''),
+      slots: Array.isArray(body.slots) ? body.slots : ['primary', 'secondary'],
+    });
+    const httpCode = res.ok ? 200 : (res.retryable ? 503 : 409);
+    return jsonResponse(httpCode, res);
   }
 
   if (action === 'generate') {

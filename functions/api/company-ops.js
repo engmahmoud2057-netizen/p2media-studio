@@ -4,6 +4,9 @@
  * POST /api/company-ops { action: "evening_founder_report" | "proactive_watchdog" | "propose_initiative" | "record_decision" | "record_employee_memory" }
  */
 import { isAuthorizedRequest, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
+import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { buildDailyFounderIntelligenceBriefAr, loadEmployeeKnowledgeProfile } from '../_omega-founder-daily-brief.js';
+import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   ensureAutonomousCompanyTables,
   loadIndividualEmployeeMemories,
@@ -14,7 +17,8 @@ import {
   runProactiveProblemDetection,
 } from '../_autonomous-company.js';
 
-export async function onRequest({ request, env }) {
+export async function onRequest({ request, env: rawEnv }) {
+  const env = hydrateEnvConfig(rawEnv);
   const production = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
   const authorize = production ? isStrictFounderAuthorized : isAuthorizedRequest;
   if (!(await authorize(request, env))) {
@@ -47,6 +51,26 @@ export async function onRequest({ request, env }) {
   const body = await request.json().catch(() => ({}));
   const channelId = String(body?.channel_id || 'zozo_crew');
   const action = String(body?.action || 'evening_founder_report');
+
+  if (action === 'daily_founder_intelligence_brief') {
+    const targetChannel = String(body?.channel_id || 'tamanina_space');
+    const brief = await buildDailyFounderIntelligenceBriefAr(env, { channelId: targetChannel });
+    if (!brief.ok) return jsonResponse(503, brief);
+    let telegramDelivery = null;
+    if (body?.send_telegram === true) {
+      telegramDelivery = await sendPrivateFounderAcceptanceReport(env, brief.report_ar);
+    }
+    return jsonResponse(200, { ...brief, ...(telegramDelivery ? { telegram_delivery: telegramDelivery } : {}) });
+  }
+
+  if (action === 'employee_knowledge_profile') {
+    const targetChannel = String(body?.channel_id || 'tamanina_space');
+    const profile = await loadEmployeeKnowledgeProfile(db, {
+      channelId: targetChannel,
+      employeeId: String(body?.employee_id || 'AGT-01'),
+    });
+    return jsonResponse(200, { ok: true, channel_id: targetChannel, profile });
+  }
 
   if (action === 'evening_founder_report') {
     const res = await runEndOfDayCompanyReview(env, {

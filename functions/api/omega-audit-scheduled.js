@@ -5,6 +5,7 @@ import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
 import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
+import { buildDailyFounderIntelligenceBriefAr, collectDeterministicOperationalChecks } from '../_omega-founder-daily-brief.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   resolveDualIntelligenceMode,
@@ -66,8 +67,12 @@ export async function onRequestPost({ request, env: rawEnv }) {
         ? await reconcileStudioYouTubePublications(env, { channelId: id }) : null;
       let audit;
       try {
+        const operationalChecks = await collectDeterministicOperationalChecks(env.DB, env, id).catch(() => ({}));
         audit = await runDailyAutomatedAudit(env.DB, env, {
-          channelId: id, spareQuotaAvailable: false, correlationId: corr,
+          channelId: id,
+          operationalChecks,
+          spareQuotaAvailable: false,
+          correlationId: corr,
         });
       } catch {
         audit = { ok: false, status: 'AUDIT_EXECUTION_FAILED' };
@@ -78,7 +83,13 @@ export async function onRequestPost({ request, env: rawEnv }) {
         const allowed = await env.DB.prepare(
           "SELECT c.id FROM creator_channels c JOIN omega_control_state o ON o.id = 'global' WHERE c.id = ? AND c.auto_pilot_enabled = 1 AND o.kill_switch_active = 0"
         ).bind(id).first();
-        const sent = allowed ? await sendPrivateFounderAcceptanceReport(env, audit.report_text_ar) : null;
+        const brief = (allowed && env.P2MEDIA_RUNTIME_ENV === 'production')
+          ? await buildDailyFounderIntelligenceBriefAr(env, { channelId: id }).catch(() => null)
+          : null;
+        const outboundText = (brief?.ok && brief.report_ar)
+          ? `${brief.report_ar.slice(0, 2650)}\n\n${String(audit.report_text_ar || '').slice(0, 1200)}`.slice(0, 3900)
+          : audit.report_text_ar;
+        const sent = allowed ? await sendPrivateFounderAcceptanceReport(env, outboundText) : null;
         const next = sent?.ok === true ? 'SENT_VERIFIED' : allowed ? 'DELIVERY_FAILED' : 'NOT_SENT';
         const updated = await env.DB.prepare(
           "UPDATE omega_audit_runs SET report_delivery_status = ? WHERE id = ? AND channel_id = ? AND correlation_id = ? AND report_delivery_status = 'NOT_SENT'"
