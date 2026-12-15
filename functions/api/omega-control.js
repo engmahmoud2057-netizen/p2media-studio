@@ -797,9 +797,10 @@ async function arenaAction(action,env,body) {
 
     // 1. Live Founder Director Executive Conversation test (calls runTelegramReasoning -> reserveStudioGemini -> runPrivateTelegramGemini -> Gemini / DeepSeek fallback!)
     const c0 = Date.now();
+    const traceStartIso = new Date(c0 - 2000).toISOString();
     const directorRes = await handleHumanDirectorMessage(env, {
       channelId: 'tamanina_space',
-      userText: 'اعطيني ملخص تنفيذي سريع من سطرين لحالة قناة طمأنينة والنظام دلوقتي بناءً على البيانات الحقيقية.',
+      userText: 'اعطيني ملخص تنفيذي سريع من سطرين لحالة قناة طمأنينة والنظام دلوقتي بناءً على البيانات الحقيقية المحملة أمامك مباشرة بدون استدعاء أدوات إضافية.',
       telegramChatId: null,
       lockedEmployeeId: 'AGT-10',
       trustedOperator: true,
@@ -816,9 +817,9 @@ async function arenaAction(action,env,body) {
     const latestTrace = await env.DB.prepare(
       `SELECT execution_id, actual_model_and_provider_json, resource_consumption_json, fallback_reason
          FROM omega_execution_traces
-        WHERE employee_id = 'AGT-10' AND created_at >= datetime('now', '-3 minutes')
+        WHERE employee_id = 'AGT-10' AND created_at >= ?
         ORDER BY created_at DESC LIMIT 1`
-    ).first().catch(() => null);
+    ).bind(traceStartIso).first().catch(() => null);
     let traceMeta = {};
     try { traceMeta = JSON.parse(latestTrace?.actual_model_and_provider_json || '{}'); } catch {}
     const reasoningRes = {

@@ -267,7 +267,7 @@ jobs:
           set -eu
           mkdir -p verification_out
           echo "=== Live End-to-End @P2mediabot Verification (Webhook + Gemini Private Reasoning + Director Chat + Daily Brief + Delivery) ==="
-          # verify_telegram_trigger: unified-single-call-120s
+          # verify_telegram_trigger: bounded-timeouts-sandbase-cap
           curl -sS --max-time 120 -X POST "$ORIGIN/api/omega-control" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
             -H "Content-Type: application/json" \

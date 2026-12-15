@@ -312,7 +312,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     // Interactive Cloudflare Pages `waitUntil` has a hard 30s wall-clock ceiling.
     // Never start a slow SandBase call when remaining interactive budget is < 7s —
     // return early so `telegram.js` checkpoints durably and defers to the hosted runner!
-    let deepseekTimeoutMs = 120000;
+    let deepseekTimeoutMs = 45000;
     if (!hosted) {
       const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
       if (remainingInteractiveMs < 9000) return null;
@@ -449,7 +449,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generationConfig.maxOutputTokens || 0));
     if (body.generation_config) body.generation_config.max_output_tokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generation_config.max_output_tokens || 0));
-    const signal = AbortSignal.timeout(hosted ? 60000 : thinking === 'high' ? 16000 : 15000);
+    const signal = AbortSignal.timeout(hosted ? 35000 : thinking === 'high' ? 16000 : 14000);
     try {
       return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {
@@ -1866,6 +1866,8 @@ export async function callDeepSeekProvider(env, prompt, {
         'arena_specialist_execution', 'arena_unseen_trial_before', 'arena_unseen_trial_after'].includes(capability)
         && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
   const hostedInference = isPublicCouncil || isHostedWorkday;
+  const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
+    && capability === 'private_telegram_conversation' && !hostedInference;
   const sandbaseReasoningLow = hostedInference || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
   const boundedSandbaseMaxTokens = Math.min(8192, Math.max(256, Number(maxTokens || 2048)));
   const body = activeProviderKey === 'sandbase'
@@ -1873,7 +1875,9 @@ export async function callDeepSeekProvider(env, prompt, {
         model: modelId,
         messages,
         temperature,
-        ...(sandbaseReasoningLow ? { reasoning_effort: 'low' } : { max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) }),
+        ...(isPrivateTelegramSandbase
+          ? { reasoning_effort: 'low', max_tokens: Math.min(2048, boundedSandbaseMaxTokens) }
+          : (sandbaseReasoningLow ? { reasoning_effort: 'low' } : { max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) })),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }
