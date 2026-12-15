@@ -299,25 +299,28 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,
             'operations:primary_llm:provider:studio-free:'+env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,commitSha,commitSha).run();
         if (!savedOnce(planning) && standingEnabled) {
-          // On a new release SHA after a council format rejection (0 tasks persisted), allow one fresh planning attempt.
+          // On a new release SHA after a council format rejection or orphaned HTTP 524 COUNCIL_CLAIMED (0 tasks persisted),
+          // allow a fresh bounded planning attempt without manual Founder intervention.
           planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
             response_json=json_remove(json_set(response_json,
-              '$.prior_rejected_receipt',json(json_extract(response_json,'$.receipt')),
+              '$.prior_rejected_receipt',CASE WHEN json_extract(response_json,'$.receipt') IS NOT NULL THEN json(json_extract(response_json,'$.receipt')) ELSE NULL END,
               '$.planning_retry_count',coalesce(json_extract(response_json,'$.planning_retry_count'),0)+1,
               '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
               '$.receipt','$.planning_resume_id'),
-            updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COUNCIL_UNVERIFIED'
-            AND json_extract(response_json,'$.commit_sha')<>?
+            updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday'
+            AND (
+              (status='COUNCIL_UNVERIFIED' AND json_extract(response_json,'$.commit_sha')<>? AND json_extract(response_json,'$.receipt') IS NOT NULL)
+              OR (status='COUNCIL_CLAIMED' AND (json_extract(response_json,'$.commit_sha')<>? OR (julianday('now') - julianday(w.updated_at)) * 1440 >= 10))
+            )
             AND json_extract(response_json,'$.scheduledMeeting')=?
-            AND json_extract(response_json,'$.receipt') IS NOT NULL
-            AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < 3
+            AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < 5
             AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
             AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
               JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
               AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
               AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
               AND a.auto_protection_active=0 AND ${grantSql})`)
-            .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,commitSha,commitSha).run();
+            .bind(id,commitSha,now,claimKey,commitSha,commitSha,'CMTG-PUB:tamanina_space:'+date,commitSha,commitSha).run();
         }
         if (!savedOnce(planning)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
       }

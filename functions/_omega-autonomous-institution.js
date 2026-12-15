@@ -654,11 +654,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         ORDER BY updated_at DESC LIMIT 1`
     ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
 
-    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED'].includes(wdRow.status))) {
-      // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
-      const minStallMs = wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 * 60 * 1000 : 25 * 60 * 1000;
+    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED'].includes(wdRow.status))) {
+      // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED/COUNCIL_CLAIMED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
+      const minStallMs = ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED'].includes(wdRow?.status) ? 10 * 60 * 1000 : 25 * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
-      const isNewReleaseSha = Boolean(wdRow?.status === 'COUNCIL_UNVERIFIED' && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
+      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
       const stalledLongEnough = !wdRow || isNewReleaseSha || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(

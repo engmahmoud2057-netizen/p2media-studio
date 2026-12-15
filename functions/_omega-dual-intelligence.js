@@ -1933,11 +1933,14 @@ export async function callDeepSeekProvider(env, prompt, {
 
   try {
     onInferenceAttempt?.();
+    const useHostedLiveTimeout = hostedInference && typeof fetchImpl !== 'function'
+      && String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
+    const effectiveTimeoutMs = useHostedLiveTimeout ? Math.min(70000, Math.max(45000, Number(timeoutMs || 70000))) : timeoutMs;
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(hostedInference ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+      ...(hostedInference && !useHostedLiveTimeout ? {} : { signal: AbortSignal.timeout(effectiveTimeoutMs) }),
       body: JSON.stringify(body),
     });
 
