@@ -27,7 +27,7 @@ jobs:
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Confirm deployment for the repair
         if: github.event_name == 'push'
@@ -51,7 +51,7 @@ jobs:
           test -n "$BRIDGE"
           if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
-            res=$(curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
+            res=$(curl -fsS --max-time 1260 -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data")
             echo "$res" | jq '{status,model_verified,deterministic_verified,recovered_count}'
             echo "$res" | jq -e '(.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED" or (.recovered_count//0) >= 0)' >/dev/null
@@ -61,7 +61,7 @@ jobs:
             action=recover_unanswered_founder_messages
             if [[ "$TARGET" == *"read-only shift recovery"* ]]; then action=recover_failed_shift; fi
             data=$(jq -nc --arg digest "$digest" --arg action "$action" '{action:$action,target_digest:$digest}')
-            curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
+            curl -fsS --max-time 1260 -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
               jq -e 'if has("recovered_count") then .ok and .recovered_count==1 else (.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED") end'
           fi

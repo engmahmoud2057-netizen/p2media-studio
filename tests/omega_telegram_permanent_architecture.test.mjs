@@ -320,3 +320,64 @@ test('resume_stalled_private_reply automatically recovers prior-SHA TG_FAILURE_N
     globalThis.fetch = origFetch;
   }
 });
+
+test('Permanent no-short-timeout policy: 20-min cloud ceiling and zero duplicate consumption on uncertain transport failure', async () => {
+  const { INFERENCE_WINDOW_MS, inferenceDeadline, remainingInferenceMs } = await import('../functions/_omega-inference-window.js');
+  assert.equal(INFERENCE_WINDOW_MS, 20 * 60 * 1000);
+  const d = inferenceDeadline();
+  const rem = remainingInferenceMs(d);
+  assert.ok(rem > 19 * 60 * 1000 && rem <= 20 * 60 * 1000, `Expected ~20min window, got ${rem}ms`);
+
+  const db = createSqliteD1();
+  const sha = 'ffffffffffffffffffffffffffffffffffffffff';
+  await seedProductionBase(db, { commitSha: sha });
+  db.raw.exec(`
+    INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('studio-proof-no-dup', 'studio_atomic_claim', 'tamanina_space', 'corr-proof-nodup', 'COMPLETED', '{"final_qa_model":"gemini-3-flash-preview"}', datetime('now'), datetime('now'));
+  `);
+
+  let geminiCalled = 0;
+  let deepseekCalls = 0;
+  let workersAiCalls = 0;
+  const env = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    CF_PAGES_COMMIT_SHA: sha,
+    GEMINI_API_KEY: 'test-gem-key',
+    SANDBASE_API_KEY: 'test-sb-key',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'low',
+    P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-2026-TEST',
+    AI: { async run() { workersAiCalls += 1; return {}; } },
+  };
+  const uncertainDropFetch = async (url) => {
+    const s = String(url);
+    if (s.includes('generativelanguage.googleapis.com')) {
+      geminiCalled += 1;
+      throw new DOMException('socket hang up / connection dropped', 'AbortError');
+    }
+    if (s.includes('sandbase.ai')) deepseekCalls += 1;
+    throw new Error('Must not call fallback after uncertain transport drop: ' + s);
+  };
+  const res = await runPrivateTelegramGemini(env, 'سؤال معرفي عام', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-NO-DUP-DROP',
+    model: 'gemini-3-flash-preview',
+    thinking: 'low',
+    qualification: 'QUAL-2026-TEST',
+    hosted: true,
+    fetchImpl: uncertainDropFetch,
+  });
+  assert.equal(geminiCalled, 1, 'Primary Gemini attempt must have been sent');
+  assert.equal(res.executionKind, 'BLOCKED');
+  assert.match(String(res.reason || ''), /_UNKNOWN$/);
+  assert.equal(deepseekCalls, 0, 'Must never double-spend onto DeepSeek after uncertain Gemini transport drop');
+  assert.equal(workersAiCalls, 0, 'Must never double-spend onto Workers AI after uncertain Gemini transport drop');
+});

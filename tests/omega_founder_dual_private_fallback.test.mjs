@@ -241,7 +241,7 @@ test('Private Telegram uses Gemini primary first, then auto-falls back to SandBa
   assert.equal(fbCooldown.metadata.failover_reason, 'GEMINI_COOLDOWN_ACTIVE');
   assert.equal(cooldownCalls.filter(u => u.includes('generativelanguage')).length, 0);
 
-  // 4) Clear cooldown -> Gemini timeout triggers immediate same-task DeepSeek fallback
+  // 4) Clear cooldown -> uncertain Gemini transport timeout fails closed (NO blind duplicate consumption on DeepSeek!)
   await db.prepare('DELETE FROM omega_provider_health').run();
   const timeoutCalls = [];
   const fbTimeout = await runPrivateTelegramGemini(env, privatePrompt, {
@@ -252,9 +252,9 @@ test('Private Telegram uses Gemini primary first, then auto-falls back to SandBa
     thinking: 'low',
     fetchImpl: makeDualFetchMock({ geminiMode: 'timeout', callsLog: timeoutCalls }),
   });
-  assert.equal(fbTimeout.executionKind, 'QUALIFIED_FALLBACK');
-  assert.equal(fbTimeout.metadata.provider, 'sandbase_deepseek_free');
-  assert.equal(fbTimeout.metadata.failover_reason, 'GEMINI_TIMEOUT_UNKNOWN');
+  assert.equal(fbTimeout.executionKind, 'BLOCKED');
+  assert.equal(fbTimeout.reason, 'GEMINI_TIMEOUT_UNKNOWN');
+  assert.equal(timeoutCalls.filter(u => u.includes('sandbase')).length, 0, 'Uncertain timeout must never spend a second provider call');
 
   // 5) Security invariants remain intact: cross-channel contamination & non-zero SandBase pricing STILL blocked!
   const crossChannelBlocked = await runPrivateTelegramGemini(env, 'تحليل داخلي لـ zozo_crew داخل محادثة طمأنينة', {

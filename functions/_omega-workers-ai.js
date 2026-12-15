@@ -1,3 +1,4 @@
+import { inferenceDeadline, waitForInference } from './_omega-inference-window.js';
 /**
  * P2Media OMEGA — Cloudflare Workers AI Free-Tier Qualification & Shared 10,000-Neuron Controller
  * ===============================================================================================
@@ -684,14 +685,13 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
   channelId = 'tamanina_space',
   employeeId = 'AGT-10',
   correlationId = '',
-  timeoutMs = 16000,
+  deadline = inferenceDeadline(),
   preferredModels = ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'],
 } = {}) {
   if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
   if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
 
   const outCap = Math.min(1024, Math.max(384, Number(maxTokens) || 900));
-  const callTimeoutMs = Math.min(25000, Math.max(6000, Number(timeoutMs) || 16000));
   const summary = await getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => ({ db_unavailable: true }));
   if (summary.db_unavailable) return null;
 
@@ -716,22 +716,13 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
     let transportError = false;
     let errDetail = '';
     try {
-      const aiPromise = env.AI.run(modelId, {
+      raw = await waitForInference(() => env.AI.run(modelId, {
         messages: [{ role: 'user', content: prompt }],
         max_tokens: outCap,
         temperature: 0.25,
         ...(modelId === '@cf/openai/gpt-oss-120b' ? { reasoning_effort: 'low' } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      });
-      let timerId = null;
-      const timeoutPromise = new Promise((_, reject) => {
-        timerId = setTimeout(() => reject(new Error('WORKERS_AI_INTERACTIVE_TIMEOUT')), callTimeoutMs);
-      });
-      try {
-        raw = await Promise.race([aiPromise, timeoutPromise]);
-      } finally {
-        if (timerId) clearTimeout(timerId);
-      }
+      }), deadline);
     } catch (err) {
       errDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
       transportError = true;
@@ -755,6 +746,9 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
         : `tg_interactive_err:${modelId}:${errDetail}`.slice(0, 220),
     }).catch(() => null);
 
+    if (transportError && !/\b(429|503|4006)\b|free allocation|rate limit/i.test(errDetail)) {
+      return { ok: false, reconcile_before_retry: true };
+    }
     if (!raw) continue;
     const finishReason = raw?.choices?.[0]?.finish_reason || null;
     const text = extractWorkersAiText(raw);

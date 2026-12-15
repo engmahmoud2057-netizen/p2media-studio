@@ -1,3 +1,4 @@
+import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
 import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback, executeProductionInteractiveWorkersAi } from './_omega-workers-ai.js';
 /**
@@ -294,7 +295,7 @@ export function isFounderAuthorizedSandBaseFallback(env = {}) {
 // DeepSeek free for private/operational context, same-task automatic fallback preserves
 // employee identity, conversation context, memory, and JSON contract at $0.
 export async function runPrivateTelegramGemini(env, prompt, {
-  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false,
+  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false, deadline = inferenceDeadline(),
 } = {}) {
   const deny = reason => ({ calls: 0, reason, executionKind: 'BLOCKED' });
   const parse = value => {
@@ -313,12 +314,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const waiRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
       prompt: clean.text,
       maxTokens: 900,
-      timeoutMs: hosted ? 22000 : 14000,
+      deadline,
       jsonMode: true,
       channelId,
       employeeId: employeeId || 'AGT-10',
       correlationId,
     }).catch(() => null);
+    if (waiRes?.reconcile_before_retry) return { calls: priorCalls + 1, reason: 'WORKERS_AI_OUTCOME_UNKNOWN', executionKind: 'BLOCKED' };
     if (!waiRes?.ok || !waiRes.text) return null;
     const waiReceipt = waiRes.provider_response;
     if (waiReceipt?.usage?.cost_usd !== 0
@@ -367,22 +369,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
   };
 
   const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
-    // Interactive fast lane: when Gemini is unavailable/cooling down, prefer dedicated Production Workers AI
-    // (3-8s, $0.00 from Production's 2,500-neuron reserve) BEFORE slower SandBase to meet 10-30s target!
+    // Non-hosted callers can use the qualified Workers AI route first.
+
     if (!hosted && env?.AI && typeof env.AI.run === 'function') {
       const fastWai = await tryWorkersAiPrivateFallback(primaryReason, primaryMeta, priorCalls, startedMs);
       if (fastWai) return fastWai;
     }
     if (canFallbackDeepSeek) {
-      let deepseekTimeoutMs = 32000;
-      let canTryDeepSeek = true;
-      if (!hosted) {
-        const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
-        if (remainingInteractiveMs < 9000) canTryDeepSeek = false;
-        else deepseekTimeoutMs = Math.min(18000, remainingInteractiveMs);
-      }
-      const dsHealth = canTryDeepSeek ? await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false })) : { cooldown_active: true };
-      if (canTryDeepSeek && !dsHealth.cooldown_active) {
+      const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: true }));
+      if (!dsHealth.cooldown_active) {
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
           maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS,
@@ -394,10 +389,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
           capability: 'private_telegram_conversation',
           correlationId,
           fetchImpl,
-          timeoutMs: deepseekTimeoutMs,
+          deadline,
           db: env.DB,
         }).catch(() => null);
-        if (dsRes?.ok) {
+        if (!dsRes || dsRes.reconcile_before_retry) {
+          return { calls: priorCalls + 1, reason: 'SANDBASE_OUTCOME_UNKNOWN', executionKind: 'BLOCKED' };
+        }
+        if (dsRes.ok) {
           const dsReceipt = dsRes.provider_response;
           if (dsRes.text && dsReceipt?.usage?.cost_usd === 0
               && /^[A-Za-z0-9_.:-]{1,128}$/.test(dsReceipt?.response_id || '')
@@ -452,8 +450,6 @@ export async function runPrivateTelegramGemini(env, prompt, {
         }
       }
     }
-    // Hosted / secondary safety net: if both Gemini and SandBase DeepSeek timed out or failed,
-    // immediately serve via dedicated Production Workers AI reserve (3-8s, $0.00) so the Founder is NEVER left waiting!
     if (hosted && env?.AI && typeof env.AI.run === 'function') {
       return await tryWorkersAiPrivateFallback(`${primaryReason}|DEEPSEEK_UNAVAILABLE`, primaryMeta, priorCalls, startedMs);
     }
@@ -517,7 +513,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const body = JSON.parse(opts.body);
     if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generationConfig.maxOutputTokens || 0));
     if (body.generation_config) body.generation_config.max_output_tokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generation_config.max_output_tokens || 0));
-    const signal = AbortSignal.timeout(hosted ? 22000 : thinking === 'high' ? 14000 : 11000);
+    const signal = inferenceSignal(deadline);
     try {
       return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
     } catch (err) {
@@ -537,6 +533,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
   const readback = settled?.ok && await env.DB.prepare(
     "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
   ).bind(reserved.reservation_id, calls).first().catch(() => null);
+  if (transportError || (calls && !failure?.status && !answer?.text)) {
+    return { calls, reason: transportError || 'GEMINI_TRANSPORT_UNKNOWN', executionKind: 'BLOCKED' };
+  }
   if (!readback?.id) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
   if ([429, 503, 504].includes(failure?.status) && !answer?.text) {
     const unavailable = failure.status !== 429;
@@ -1833,7 +1832,7 @@ export async function callDeepSeekProvider(env, prompt, {
   correlationId = '',
   fetchImpl = null,
   endpointsFixture = null,
-  timeoutMs = 45000,
+  deadline = inferenceDeadline(),
   onInferenceAttempt = null,
   db = null,
   publicOperationsToken = null,
@@ -2001,14 +2000,15 @@ export async function callDeepSeekProvider(env, prompt, {
 
   try {
     onInferenceAttempt?.();
-    const useHostedLiveTimeout = hostedInference && typeof fetchImpl !== 'function'
+    // Preserve the frozen Arena protocol. Production uses the job window.
+    const arena = capability.startsWith('arena_') && env.P2MEDIA_PREVIEW_ISOLATED === 'true';
+    const legacyHosted = hostedInference && typeof fetchImpl !== 'function'
       && String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
-    const effectiveTimeoutMs = useHostedLiveTimeout ? Math.min(70000, Math.max(45000, Number(timeoutMs || 70000))) : timeoutMs;
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(hostedInference && !useHostedLiveTimeout ? {} : { signal: AbortSignal.timeout(effectiveTimeoutMs) }),
+      ...(hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
     });
 
@@ -2219,7 +2219,7 @@ export async function callDeepSeekProvider(env, prompt, {
       model: modelId,
       error_code: errCode,
       error_detail: hostedInference ? undefined : msg.slice(0, 300),
-      ...(councilTimedOut || hostedUnknown ? { reconcile_before_retry: true } : {}),
+      ...(!paidRoute ? { reconcile_before_retry: true } : {}),
       latency_ms: Date.now() - t0,
     };
   }
@@ -2743,7 +2743,9 @@ export async function executeDualReasoning(db, env = {}, {
   const founderFallbackEligible = founderAuthorized && Boolean(geminiFailure);
   const uncertainPlanningInference = publicPlanningInference && geminiAttempts === 1
     && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED'].includes(geminiFailure?.error_code);
-  if (!founderFallbackEligible && !uncertainPlanningInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING') {
+  const unknownTransport = geminiAttempts > 0 && geminiFailure?.error_code === 'GEMINI_NETWORK_OR_TIMEOUT'
+    && !capability.startsWith('arena_');
+  if (unknownTransport || (!founderFallbackEligible && !uncertainPlanningInference && !sharedGeminiSkip && !geminiSkippedCooldown && !publicProviderRejection && geminiFailure?.status !== 429 && geminiFailure?.error_code !== 'GEMINI_API_KEY_MISSING')) {
     if (!await settleReservation()) return settlementFailure();
     const errorCode = /^[A-Z0-9_]{1,100}$/.test(geminiFailure?.error_code || '')
       ? geminiFailure.error_code : 'GEMINI_OUTCOME_UNCERTAIN';
@@ -3967,6 +3969,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
         }).catch(() => {});
       }
       attemptsLog.push({ provider: 'google_gemini', model: geminiModels[0], http_status: status, latency_ms: gLat, ok: false, reason: errCode });
+      if (gFail?.error_code === 'GEMINI_NETWORK_OR_TIMEOUT') return { ok:false, status:'INFERENCE_OUTCOME_UNKNOWN', reconcile_before_retry:true, attempts:attemptsLog };
       continue;
     }
 
@@ -4023,6 +4026,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
         }).catch(() => {});
       }
       attemptsLog.push({ provider: 'sandbase_deepseek_free', model: DEEPSEEK_SANDBASE_FREE_MODEL_ID, http_status: dsRes?.status || null, latency_ms: dsLat, ok: false, reason: errCode });
+      if (dsRes?.reconcile_before_retry) return { ok:false, status:'INFERENCE_OUTCOME_UNKNOWN', reconcile_before_retry:true, attempts:attemptsLog };
       continue;
     }
 
@@ -4148,11 +4152,12 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
       }).catch((e) => ({ ok: false, status: null, error: String(e?.message || e).slice(0, 100) })),
       ...candidates.map(async (model) => {
         const s0 = Date.now();
+        const probeDeadline = inferenceDeadline();
         try {
           const r = await baseFetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': gKey },
-            signal: AbortSignal.timeout(25000),
+            signal: inferenceSignal(probeDeadline),
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: makePrompt(`probe_${model}`) }] }],
               generationConfig: {

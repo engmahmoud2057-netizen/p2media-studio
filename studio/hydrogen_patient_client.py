@@ -309,7 +309,7 @@ def main() -> int:
             }, data=json.dumps({"action":"resume_private_reasoning", "checkpoint_id":slot.split(":")[1],
                                 "commit_sha":sha}).encode())
             try:
-                with opener.open(request, timeout=135) as response:
+                with opener.open(request, timeout=None) as response:
                     outcome = json.loads(response.read())
             except Exception:
                 print("[TELEGRAM] Unverified outcome; no retry.")

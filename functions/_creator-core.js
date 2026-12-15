@@ -1,3 +1,4 @@
+import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
@@ -884,6 +885,7 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
 }
 
 export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
+  const deadline = inferenceDeadline();
   const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
   const dualModeActive = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
   if (dualModeActive && !geminiOnly && !strictHydrogen && !strictNeon && !preferGroqDirect) {
@@ -967,7 +969,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
               'x-goog-api-key': apiKey,
               'Api-Revision': '2026-05-20',
             },
-            signal: AbortSignal.timeout(fastInteractive ? 5000 : (model === 'gemini-4-hydrogen' ? 8500 : (isLastModel ? 22000 : 12000))),
+            signal: inferenceSignal(deadline),
             body: JSON.stringify(intBody),
           });
           if ([429, 503, 504].includes(resp.status)) {
@@ -1031,7 +1033,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(fastInteractive ? 14000 : 45000),
+            signal: inferenceSignal(deadline),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
@@ -1073,11 +1075,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         break;
       } catch (err) {
         lastFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_NETWORK_OR_TIMEOUT', model, detail: String(err?.message || err).slice(0, 180) };
-        if (geminiOnly) {
-          onFailure?.(lastFailure);
-          return null;
-        }
-        break;
+        onFailure?.(lastFailure);
+        return null; // No HTTP rejection. The provider may already have consumed the request.
       }
     }
   }
@@ -1104,7 +1103,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${groqKey}` },
-          signal: AbortSignal.timeout(18000),
+          signal: inferenceSignal(deadline),
           body: JSON.stringify(gBody),
         });
         if (resp.ok) {
@@ -1113,7 +1112,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
           if (text) return { text, model: `groq:${gModel}`, neon_used: false, gemini4_used: false, hydrogen_used: false };
         }
-      } catch (_) {}
+      } catch (_) { return null; }
     }
   }
 
@@ -1135,7 +1134,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           'HTTP-Referer': 'https://p2media-studio.pages.dev',
           'X-Title': 'P2Media Studio',
         },
-        signal: AbortSignal.timeout(22000),
+        signal: inferenceSignal(deadline),
         body: JSON.stringify(oBody),
       });
       if (resp.ok) {

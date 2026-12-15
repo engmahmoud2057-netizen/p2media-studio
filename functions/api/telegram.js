@@ -531,7 +531,7 @@ export function isDirectChannelStatusQuestion(text, { channelLabels = [] } = {})
   return forms.some(pattern => new RegExp(`^${pattern}(?:\\s+${current})?$`, 'u').test(q));
 }
 
-export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, hosted = false, endpointsFixture = null } = {}) {
+export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, hosted = false, deadline, endpointsFixture = null } = {}) {
   const previewGate = inspectPreviewIsolation(env);
   if (previewGate.unsafe_shared_preview) {
     return { calls: 0, reason: 'UNSAFE_SHARED_PREVIEW_BLOCKED', executionKind: 'BLOCKED' };
@@ -555,7 +555,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     return runPrivateTelegramGemini(env, prompt, {
       channelId, correlationId: corr, employeeId, fetchImpl,
       model: geminiModel || null,
-      thinking: thinkingLevel, qualification, hosted,
+      thinking: thinkingLevel, qualification, hosted, deadline,
     });
   }
 
@@ -635,7 +635,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       const gResp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { Authorization: `Bearer ${groqKey}`, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(12000),
+        signal: inferenceSignal(deadline || inferenceDeadline()),
         body: JSON.stringify({
           model: groqModel,
           messages: [{ role: 'user', content: prompt }],
@@ -1084,8 +1084,7 @@ async function deferPrivateReply(env, ctx, reason, { sendImmediateAck = true } =
 const PRIVATE_RETRYABLE_REJECTION = new Set([
   'GEMINI_HTTP_503', 'GEMINI_HTTP_504', 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED',
   'GEMINI_SERVICE_COOLDOWN_ACTIVE', 'GEMINI_COOLDOWN_ACTIVE',
-  'GEMINI_TIMEOUT_UNKNOWN', 'GEMINI_TRANSPORT_UNKNOWN',
-  'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED', 'SANDBASE_REQUEST_ERROR',
+
   'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED',
 ]);
 const PRIVATE_ATTEMPT_LIMIT = 4;
@@ -1218,12 +1217,28 @@ async function resumePrivateReply(request, env, body) {
   if (claimed?.meta?.changes!==1) return deny();
   const attempt = row.attempts + 1;
   const start = Date.now();
-  const result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
-    userText:row.founder_text,telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},
-    founderExecutiveAuthorized: ctx.founderExecutiveAuthorized !== false,
-    resume:{...ctx, attempt,
-      providerUnavailable: !hasDeepSeekFallback && until >= ctx.expires,
-      canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && (hasDeepSeekFallback || !(until >= ctx.expires))}});
+  let stillThinkingTimer = null;
+  let result;
+  try {
+    // Non-cancelling progress notice if the provider takes > 25s: keep waiting without aborting!
+    if (env.P2MEDIA_DISABLE_SLOW_NOTICE !== 'true') {
+      stillThinkingTimer = setTimeout(() => {
+        const sp = getCanonicalEmployee(row.employee_id || 'AGT-10');
+        sendPrivateFounderAcceptanceReport(
+          env,
+          `معاك ${sp.name_ar} (${sp.id})\nما زلت بفكّر وبراجع البيانات عشان أجهزلك رد موثّق — الطلب شغّال وما اتلغاش، وهبعتلك الإجابة فور جاهزيتها (مرجع: ${row.id}).`
+        ).catch(() => {});
+      }, 25000);
+    }
+    result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
+      userText:row.founder_text,telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},
+      founderExecutiveAuthorized: ctx.founderExecutiveAuthorized !== false,
+      resume:{...ctx, attempt,
+        providerUnavailable: !hasDeepSeekFallback && until >= ctx.expires,
+        canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && (hasDeepSeekFallback || !(until >= ctx.expires))}});
+  } finally {
+    if (stillThinkingTimer) clearTimeout(stillThinkingTimer);
+  }
   if (result.retry_reason) {
     const provider = await readPrivateTelegramProviderCooldown(db, env);
     const next = Date.parse(provider?.cooldown_until || '');
@@ -1237,11 +1252,12 @@ async function resumePrivateReply(request, env, body) {
   }
   const deterministicVerified = Boolean(result.telegram_delivery?.ok && result.trace_id
     && result.execution_kind === 'DETERMINISTIC_EXECUTION' && (deterministic || result.action_taken));
-  const status = result.notice_suppressed ? 'TG_RECOVERY_FAILED' : result.telegram_delivery?.ok
+  const uncertain = /_UNKNOWN$|_TRANSPORT_UNVERIFIED$/.test(result.fallback_reason || '');
+  const status = uncertain ? 'TG_OUTCOME_UNKNOWN' : result.notice_suppressed ? 'TG_RECOVERY_FAILED' : result.telegram_delivery?.ok
     ? (result.model_verified || deterministicVerified ? 'SENT_VERIFIED' : 'TG_FAILURE_NOTICE_SENT')
     : 'TG_DELIVERY_UNVERIFIED';
   const saved=await db.prepare(`UPDATE omega_reasoning_checkpoints SET status=?,resumed_trace_id=?,updated_at=datetime('now'),
-      last_error=? WHERE id=? AND status='TG_RUNNING'`).bind(status,result.trace_id,result.model_verified || deterministicVerified ? null : 'MODEL_UNVERIFIED',row.id).run();
+      last_error=? WHERE id=? AND status='TG_RUNNING'`).bind(status,result.trace_id,result.model_verified || deterministicVerified ? null : (result.fallback_reason || 'MODEL_UNVERIFIED'),row.id).run();
   return saved?.meta?.changes===1 ? jsonResponse(200,{status,model_verified:result.model_verified,deterministic_verified:deterministicVerified}) : deny();
 }
 
@@ -1602,7 +1618,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       initialTools,
       founderExecutiveAuthorized: execAuthorized,
     }, reason);
-    // Long requests start in the existing cloud runner and save the prompt before making a provider call.
+    // Hand off before inference. waitUntil is only for the short dispatch,
+    // never for an in-flight model request. An ambiguous dispatch stays fenced.
+    if (canDefer && !telegramExecutive?.hosted && env.GITHUB_DISPATCH_TOKEN && onReasoningReady) {
+      const queued = await defer('CLOUD_REASONING_REQUEST', 0);
+      return { accepted: Boolean(queued), pending: true };
+    }
     if (canDefer && (userText.length > 650 || /(?:تحليل متعمق|فكر بعمق|بالتفصيل خطوة بخطوة)/u.test(userText))
         && await defer('LONG_REASONING_REQUEST', 0)) return { accepted:true, pending:true };
     if (privateRead && !resume && onReasoningReady) {
@@ -1630,11 +1651,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         toolImplOverrides,
         ...(resume?.synthesisOnly ? { maxToolRounds: 0 } : (!resume && !telegramExecutive?.hosted ? { maxToolRounds: 1 } : {})),
         initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
-        shouldDeferBeforeNextRound: canDefer ? () => (Date.now() - reqStartMs) > 13000 : null,
+        shouldDeferBeforeNextRound: null,
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
           channelId,
           employeeId: specialist.id,
           correlationId: round === 0 ? baseCorr : `${baseCorr}:r${round}`,
+          deadline: resume?.expires,
           hosted: Boolean(resume || telegramExecutive?.hosted),
           fetchImpl,
         }),
@@ -1652,6 +1674,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         channelId,
         employeeId: specialist.id,
         correlationId: baseCorr,
+        deadline: resume?.expires,
         hosted: Boolean(resume),
         fetchImpl,
       });
@@ -2085,6 +2108,7 @@ function hasOperationalCouncilResult(meeting, channelId) {
 }
 
 import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
 
 export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
   const env = hydrateEnvConfig(rawEnv);
@@ -2098,6 +2122,14 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     if (!chat || !env.STUDIO_BRIDGE_KEY || env.P2MEDIA_RUNTIME_ENV !== 'production'
         || !await constantTimeEq(request.headers.get('authorization'),'Bearer '+env.STUDIO_BRIDGE_KEY))
       return jsonResponse(403,{ok:false});
+
+    // A dead runner can leave an accepted inference behind. Never replay
+    // that request on a timer or on the next deployment.
+    await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_OUTCOME_UNKNOWN',last_error='RUNNER_EXPIRED_UNKNOWN',updated_at=datetime('now')
+      WHERE capability='private_telegram' AND channel_id='tamanina_space'
+        AND status='TG_RUNNING' AND json_extract(payload_json,'$.expires') < ?`)
+      .bind(Date.now()-60000).run().catch(() => {});
 
     // 1) Reclaim any TG_INLINE_RUNNING checkpoint orphaned by Cloudflare waitUntil cutoff (> 60s old)
     await env.DB.prepare(`UPDATE omega_reasoning_checkpoints

@@ -1,3 +1,4 @@
+import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
 /**
  * P2Media V5 — AGT-11 Layla Independent Vision QA Endpoint (POST /api/vision-qa)
  * Uses existing Cloudflare GEMINI_API_KEY (gemini-3-flash-preview multimodal vision, $0 additional budget)
@@ -70,13 +71,14 @@ export async function onRequestPost(context) {
     ];
     let lastStatus = 502;
     let lastErr = '';
+    const deadline = inferenceDeadline();
     for (const model of visionModels) {
       const resp = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(22000),
+          signal: inferenceSignal(deadline),
           body: JSON.stringify({
             contents: [
               {
