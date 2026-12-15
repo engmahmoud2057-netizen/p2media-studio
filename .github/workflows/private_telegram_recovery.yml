@@ -119,10 +119,16 @@ jobs:
           set -eu
           test -n "$BRIDGE"
           RUN_ID="OMG-COG-QUAL-${GITHUB_RUN_ID}"
-          payload=$(jq -nc --arg rid "$RUN_ID" '{action:"qualify_cognitive_policy_cascade",run_id:$rid}')
-          resp=$(curl -fsS --max-time 600 -X POST https://p2media-studio.pages.dev/api/omega-control \
-            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
-          echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,catalog:.live_catalog.google_gemini.cascade_membership,models:[.empirical_4_model_comparison[]|{model,ok,http_status,ms:.latency_ms,score:.quality_score_pct,passed_all_5,tokens,response_id,error}],router:.deployed_router_verification,employees_covered:.coverage.employees_covered,employees_total:.coverage.employees_total,paid_traces_global,orphan_reservations_gt25m,total_cost_usd}'
+          echo "=== Phase 1: Live Catalog & 4-Model Empirical Quality Comparison (high reasoning depth, 16K output headroom) ==="
+          p1=$(jq -nc --arg rid "$RUN_ID" '{action:"qualify_cognitive_policy_cascade",phase:"catalog_and_models",run_id:$rid}')
+          r1=$(curl -fsS --max-time 240 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$p1")
+          echo "$r1" | jq '{ok,audit_id,wall_ms,catalog:.live_catalog.google_gemini.cascade_membership,models:[.empirical_4_model_comparison[]|{model,ok,http_status,finish_reason,ms:.latency_ms,score:.quality_score_pct,passed_all_5,tokens,response_id,error}]}'
+          echo "=== Phase 2: Deployed Router Cascade + Per-Model 503 Isolation + 15-Employee Coverage ==="
+          p2=$(jq -nc --arg rid "$RUN_ID" '{action:"qualify_cognitive_policy_cascade",phase:"router_and_coverage",run_id:$rid}')
+          resp=$(curl -fsS --max-time 240 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$p2")
+          echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,router:.deployed_router_verification,employees_covered:.coverage.employees_covered,employees_total:.coverage.employees_total,paid_traces_global,orphan_reservations_gt25m,total_cost_usd}'
           echo "$resp" | jq -e '.paid_traces_global == 0 and .total_cost_usd == 0 and .coverage.all_15_employees_verified == true' >/dev/null
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-

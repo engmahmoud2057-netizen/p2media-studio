@@ -1044,9 +1044,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const isThinkingModel = !model.includes('lite');
         const effLevel = ['low', 'medium', 'high'].includes(resolvedThinking) ? resolvedThinking : 'medium';
         const minOut = isThinkingModel
-          ? Math.max(maxTokens, effLevel === 'high' ? 4096 : (effLevel === 'medium' ? 3072 : (fastInteractive ? 2048 : 3072)))
+          ? Math.max(maxTokens, effLevel === 'high' ? 16384 : (effLevel === 'medium' ? 8192 : (fastInteractive ? 2048 : 4096)))
           : maxTokens;
-        const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
+        const gcfg = { temperature, maxOutputTokens: Math.min(32768, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
           gcfg.thinkingConfig = model.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: effLevel };
@@ -1089,12 +1089,20 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         }
         const data = await resp.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
+        const finishReason = data?.candidates?.[0]?.finishReason || null;
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
         if (text) return { text, model, provider_response: {
           model: data.modelVersion || null,
           response_id: data.responseId || resp.headers.get('x-request-id'),
           usage: data.usageMetadata || null,
         }, neon_used: false, gemini4_used: false, hydrogen_used: false };
+        lastFailure = {
+          status: resp.status,
+          quota_exhausted: false,
+          error_code: finishReason === 'MAX_TOKENS' ? 'GEMINI_THOUGHT_BUDGET_EXHAUSTED_MAX_TOKENS' : 'GEMINI_EMPTY_NON_THOUGHT_RESPONSE',
+          model,
+          detail: JSON.stringify({ finishReason, usage: data?.usageMetadata || null }).slice(0, 220),
+        };
         break;
       } catch (err) {
         lastFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_NETWORK_OR_TIMEOUT', model, detail: String(err?.message || err).slice(0, 180) };

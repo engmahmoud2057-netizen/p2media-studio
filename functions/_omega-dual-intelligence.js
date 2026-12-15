@@ -506,7 +506,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     let attemptCalls = 0, failure = null, answer = null, transportError = null;
     const interactiveFetch = async (url, opts) => {
       const body = JSON.parse(opts.body);
-      const minInteractiveOut = resolvedThinking === 'high' ? 4096 : (resolvedThinking === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
+      const minInteractiveOut = resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
       if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(minInteractiveOut, Number(body.generationConfig.maxOutputTokens || 0));
       if (body.generation_config) body.generation_config.max_output_tokens = Math.max(minInteractiveOut, Number(body.generation_config.max_output_tokens || 0));
       const signal = inferenceSignal(deadline);
@@ -520,7 +520,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const attemptStart = Date.now();
     try {
       answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
-        maxTokens: resolvedThinking === 'high' ? 4096 : (resolvedThinking === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+        maxTokens: resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
         jsonMode: true, geminiOnly: true,
         preferredModels: [candModel], thinkingLevel: resolvedThinking, channelId, employeeId, capability,
         fetchImpl: interactiveFetch,
