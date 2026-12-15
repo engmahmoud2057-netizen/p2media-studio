@@ -504,25 +504,30 @@ def _resolve_cohort_target(override_val: str, default_target: str) -> tuple[str,
 
 
 def _classify_suite_verdict(status: str, contrasts: dict[str, Any], arm_summary: dict[str, Any]) -> str:
-    """Guarantee finite terminal verdict per Phase 10: PASS | FAIL | INCONCLUSIVE | BLOCKED."""
+    """Guarantee finite terminal verdict per Phase 10: PASS | FAIL | INCONCLUSIVE | BLOCKED.
+    Enforces Holm-Bonferroni family-wise correction from arena_statistical_audit (never unadjusted p)."""
     if status == "AUTONOMOUSLY_REJECTED":
         return "INCONCLUSIVE"
     if status != "CONFIRMATORY_COMPLETED":
         return "BLOCKED"
     any_sig_pos = any(
-        (c.get("delta_pp") or 0) > 0
+        c.get("verdict") == "CONFIRMATORY_PASS"
+        and c.get("sample_complete") is True
         and c.get("confirmatory_discordant_eligible") is True
-        and isinstance(c.get("exact_mcnemar_two_sided_p"), (int, float))
-        and c["exact_mcnemar_two_sided_p"] < 0.05
+        and (c.get("delta_pp") or 0) > 0
+        and isinstance(c.get("holm_bonferroni_p"), (int, float))
+        and c["holm_bonferroni_p"] < 0.05
         for c in (contrasts or {}).values()
     )
     if any_sig_pos:
         return "PASS"
     any_sig_neg = any(
-        (c.get("delta_pp") or 0) < 0
+        c.get("verdict") == "CONFIRMATORY_FAIL_NEGATIVE_TRANSFER"
+        and c.get("sample_complete") is True
         and c.get("confirmatory_discordant_eligible") is True
-        and isinstance(c.get("exact_mcnemar_two_sided_p"), (int, float))
-        and c["exact_mcnemar_two_sided_p"] < 0.05
+        and (c.get("delta_pp") or 0) < 0
+        and isinstance(c.get("holm_bonferroni_p"), (int, float))
+        and c["holm_bonferroni_p"] < 0.05
         for c in (contrasts or {}).values()
     )
     if any_sig_neg:

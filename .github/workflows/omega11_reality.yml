@@ -170,7 +170,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE"
           for attempt in {1..60}; do
             if curl -fsS --max-time 10 "$ORIGIN/api/health" | jq -e --arg sha "$RELEASE" '.status == "healthy" and .deployed_commit_sha == $sha'; then
-              sleep 15
+              sleep 25
               exit 0
             fi
             sleep 10
@@ -266,13 +266,27 @@ jobs:
         run: |
           set -eu
           mkdir -p verification_out
-          echo "=== Live End-to-End @P2mediabot Verification (Webhook + Gemini Private Reasoning + Director Chat + Daily Brief + Delivery) ==="
-          # verify_telegram_trigger: bounded-timeouts-sandbase-cap
-          curl -sS --max-time 120 -X POST "$ORIGIN/api/omega-control" \
+          echo "=== Strict Fail-Closed Live E2E @P2mediabot Verification (Gemini + DeepSeek + Bidirectional Fallback + Recovery + Knowledge Retrieval) ==="
+          # verify_telegram_trigger: strict-fail-closed-4-scenarios-e2e
+          IDS_JSON='{}'
+          for sc in tg_gemini_live tg_deepseek_live tg_fallback_gem_to_ds tg_recovery_ds_to_gem; do
+            echo "--- Running live Telegram scenario: $sc ---"
+            curl -sS --max-time 95 -X POST "$ORIGIN/api/omega-control" \
+              -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+              -H "Content-Type: application/json" \
+              -d "{\"action\":\"verify_telegram_live\",\"scenario\":\"$sc\"}" > "verification_out/tg_${sc}.json" || true
+            jq '{ok, scenario, audit_id, trace_id, execution_kind, provider, model, response_id, failover_triggered, failover_reason, cooldown_verified, retrieved_knowledge_ids, latency_ms, cost_usd, failures, reply_preview_ar}' "verification_out/tg_${sc}.json" || cat "verification_out/tg_${sc}.json"
+            AID=$(jq -r '.audit_id // ""' "verification_out/tg_${sc}.json" 2>/dev/null || echo "")
+            IDS_JSON=$(jq -nc --argjson obj "$IDS_JSON" --arg k "$sc" --arg v "$AID" '$obj + {($k): $v}')
+          done
+          echo "--- Finalizing Strict Fail-Closed Telegram Verification Report ---"
+          PAYLOAD=$(jq -nc --argjson ids "$IDS_JSON" '{action:"verify_telegram_live", scenario:"finalize_report", scenario_audit_ids:$ids}')
+          curl -sS --max-time 60 -X POST "$ORIGIN/api/omega-control" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"action":"verify_telegram_live"}' > verification_out/telegram_live.json
+            -d "$PAYLOAD" > verification_out/telegram_live.json
           jq '.' verification_out/telegram_live.json
+          jq -e '.ok == true' verification_out/telegram_live.json
 
       - name: Preserve live mission verification artifacts
         if: ${{ always() && hashFiles('verification_out/**') != '' }}

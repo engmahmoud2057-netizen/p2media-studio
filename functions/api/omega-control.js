@@ -29,7 +29,7 @@ import {
 import { buildCompactFounderIntelligenceFeed } from '../_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import { buildDailyFounderIntelligenceBriefAr } from '../_omega-founder-daily-brief.js';
-import { runTelegramReasoning, handleHumanDirectorMessage } from './telegram.js';
+import { runTelegramReasoning, handleHumanDirectorMessage, evaluateTelegramCognitiveVerification } from './telegram.js';
 import {
   buildEmployeeIntelligenceProfiles,
   buildEvolutionMonitoringDashboardPayload,
@@ -42,7 +42,9 @@ import { runStoredAudienceReplay } from '../_omega-audience-replay.js';
 import { evaluateTransferredKnowledgeIndependently, runSynapseAutonomousLifecycle } from '../_omega-synapse-layer.js';
 import { quarantineStaleFractalSkillsForChannel, runDailyFractalLearningHook } from '../_omega-fractal-engine.js';
 import {
+  clearProviderCooldown,
   getDualIntelligenceStatus,
+  getProviderHealth,
   resumeCheckpointedReasoningTasks,
   runBidirectionalRouterVerification,
   runContinuousDeepSeekProviderDiscovery,
@@ -771,10 +773,172 @@ async function arenaAction(action,env,body) {
     return jsonResponse(200, res);
   }
   if (action === 'verify_telegram_live') {
+    const scenario = String(body?.scenario || 'tg_gemini_live').trim().toLowerCase();
     const corr = createCorrelationId('OMG-TG-E2E');
     const startedAt = Date.now();
     const botToken = String(env.CREATOR_TELEGRAM_BOT_TOKEN || '').trim();
     const sha = String(env.CF_PAGES_COMMIT_SHA || '').trim();
+
+    const runScenarioTurn = async ({
+      scenarioName,
+      userText,
+      expectedProvider,
+      requireFailover = false,
+      allowFailover = false,
+      injectGeminiFaultStatus = null,
+      injectSandbaseFaultStatus = null,
+    }) => {
+      const s0 = Date.now();
+      const sCorr = `${corr}-${scenarioName.toUpperCase()}`;
+      const priorHealth = await getProviderHealth(env.DB, 'gemini_public_audience').catch(() => null);
+      const customFetch = (injectGeminiFaultStatus || injectSandbaseFaultStatus)
+        ? async (url, opts) => {
+            const urlStr = String(url || '');
+            if (injectGeminiFaultStatus && urlStr.includes('generativelanguage.googleapis.com')) {
+              return new Response(
+                JSON.stringify({ error: { code: injectGeminiFaultStatus, message: `Controlled verification fault HTTP ${injectGeminiFaultStatus}` } }),
+                { status: injectGeminiFaultStatus, headers: { 'content-type': 'application/json', 'retry-after': '15' } }
+              );
+            }
+            if (injectSandbaseFaultStatus && urlStr.includes('sandbase.ai')) {
+              return new Response(
+                JSON.stringify({ error: { code: injectSandbaseFaultStatus, message: `Controlled verification fault HTTP ${injectSandbaseFaultStatus}` } }),
+                { status: injectSandbaseFaultStatus, headers: { 'content-type': 'application/json' } }
+              );
+            }
+            return fetch(url, opts);
+          }
+        : null;
+
+      let directorRes;
+      let cooldownObserved = null;
+      try {
+        directorRes = await handleHumanDirectorMessage(env, {
+          channelId: 'tamanina_space',
+          userText,
+          telegramChatId: null,
+          lockedEmployeeId: 'AGT-10',
+          trustedOperator: true,
+          founderExecutiveAuthorized: true,
+          fetchImpl: customFetch,
+          telegramExecutive: {
+            update_id: Date.now(),
+            hosted: true,
+            correlation_id: sCorr,
+          },
+        }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
+
+        if (injectGeminiFaultStatus) {
+          const afterHealth = await getProviderHealth(env.DB, 'gemini_public_audience').catch(() => null);
+          cooldownObserved = Boolean(afterHealth?.cooldown_active && afterHealth?.last_error_code === `GEMINI_HTTP_${injectGeminiFaultStatus}`);
+        }
+      } finally {
+        // Restore simulated fault cooldown so production traffic is never poisoned by controlled fault injection.
+        if (injectGeminiFaultStatus && !priorHealth?.cooldown_active) {
+          await clearProviderCooldown(env.DB, 'gemini_public_audience').catch(() => {});
+        }
+        if (injectSandbaseFaultStatus) {
+          await clearProviderCooldown(env.DB, 'sandbase').catch(() => {});
+          await clearProviderCooldown(env.DB, 'deepseek_free').catch(() => {});
+        }
+      }
+
+      const latencyMs = Date.now() - s0;
+      const traceRow = directorRes?.trace_id
+        ? await env.DB.prepare(
+            `SELECT execution_id, employee_id, actual_model_and_provider_json, retrieved_knowledge_ids_json,
+                    final_decision_json, resource_consumption_json, observed_outcome, fallback_reason, correlation_id, created_at
+               FROM omega_execution_traces
+              WHERE execution_id = ? LIMIT 1`
+          ).bind(directorRes.trace_id).first().catch(() => null)
+        : null;
+
+      const verdict = evaluateTelegramCognitiveVerification(directorRes, traceRow, {
+        expectedProvider,
+        expectedEmployeeId: 'AGT-10',
+        expectedEmployeeNameAr: 'طارق',
+        requireFailover,
+        allowFailover,
+        requireKnowledgeRetrieval: true,
+        requireZeroCost: true,
+      });
+
+      const scenarioResult = {
+        ok: verdict.ok && (injectGeminiFaultStatus ? cooldownObserved === true : true),
+        scenario: scenarioName,
+        correlation_id: sCorr,
+        deployed_commit_sha: sha,
+        verified_at: new Date().toISOString(),
+        latency_ms: latencyMs,
+        cooldown_verified: cooldownObserved,
+        failures: [
+          ...verdict.failures,
+          ...(injectGeminiFaultStatus && cooldownObserved !== true ? ['SIMULATED_GEMINI_COOLDOWN_NOT_OBSERVED'] : []),
+        ],
+        ...verdict.verified_summary,
+        reply_preview_ar: String(directorRes?.reply_ar || directorRes?.reply || '').slice(0, 360),
+      };
+
+      const auditSaved = await writeOmegaAuditLog(env.DB, {
+        actor: 'omega_telegram_verifier',
+        action: 'TELEGRAM_E2E_SCENARIO',
+        channelId: 'tamanina_space',
+        correlationId: sCorr,
+        outcome: scenarioResult.ok ? 'PASS' : 'FAIL',
+        detail: scenarioResult,
+      }).catch(() => null);
+      scenarioResult.audit_id = auditSaved?.id || null;
+      return scenarioResult;
+    };
+
+    if (scenario === 'tg_gemini_live') {
+      const res = await runScenarioTurn({
+        scenarioName: 'tg_gemini_live',
+        userText: 'اعطيني ملخص تنفيذي سريع من سطرين لحالة قناة طمأنينة وضوابط النص القرآني فيها بناءً على البيانات والذاكرة المحملة أمامك مباشرة بدون استدعاء أدوات إضافية.',
+        expectedProvider: 'google_gemini',
+        requireFailover: false,
+        allowFailover: false,
+      });
+      return jsonResponse(200, res);
+    }
+
+    if (scenario === 'tg_deepseek_live') {
+      const res = await runScenarioTurn({
+        scenarioName: 'tg_deepseek_live',
+        userText: 'اعطيني ملخص تنفيذي سريع من سطرين لأهم ضوابط قناة طمأنينة الإبداعية والدينية بناءً على الذاكرة والبيانات المحملة أمامك مباشرة بدون استدعاء أدوات إضافية.',
+        expectedProvider: 'sandbase_deepseek_free',
+        requireFailover: true,
+        allowFailover: true,
+        injectGeminiFaultStatus: 429,
+      });
+      return jsonResponse(200, res);
+    }
+
+    if (scenario === 'tg_fallback_gem_to_ds') {
+      const res = await runScenarioTurn({
+        scenarioName: 'tg_fallback_gem_to_ds',
+        userText: 'اذكر في سطرين فقط أولويتنا الحالية في قناة طمأنينة بناءً على الذاكرة المحملة أمامك مباشرة بدون استدعاء أدوات إضافية.',
+        expectedProvider: 'sandbase_deepseek_free',
+        requireFailover: true,
+        allowFailover: true,
+        injectGeminiFaultStatus: 503,
+      });
+      return jsonResponse(200, res);
+    }
+
+    if (scenario === 'tg_recovery_ds_to_gem') {
+      const res = await runScenarioTurn({
+        scenarioName: 'tg_recovery_ds_to_gem',
+        userText: 'أكد في سطرين أن المسار الأساسي عاد للعمل على قناة طمأنينة واذكر قاعدة واحدة من ذاكرة القناة المحملة أمامك بدون استدعاء أدوات إضافية.',
+        expectedProvider: 'google_gemini',
+        requireFailover: false,
+        allowFailover: false,
+        injectSandbaseFaultStatus: 503,
+      });
+      return jsonResponse(200, res);
+    }
+
+    // Final aggregation & Telegram report delivery (`scenario === 'finalize_report'`)
     const tgApi = async (method) => {
       if (!botToken) return { ok: false, error: 'BOT_TOKEN_MISSING' };
       try {
@@ -788,98 +952,141 @@ async function arenaAction(action,env,body) {
         return { ok: false, error: String(err?.message || err).slice(0, 120) };
       }
     };
-    const [meRes, whRes, actState, briefRes] = await Promise.all([
+
+    const [meRes, whRes, actState, briefRes, existingQuarantine] = await Promise.all([
       tgApi('getMe'),
       tgApi('getWebhookInfo'),
       getOmegaActivationState(env.DB, env, { readOnly: true }).catch(() => null),
       buildDailyFounderIntelligenceBriefAr(env, { channelId: 'tamanina_space' }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+      env.DB.prepare("SELECT id FROM omega_audit_log WHERE action = 'TELEGRAM_E2E_FALSE_POSITIVE_QUARANTINE' LIMIT 1").first().catch(() => null),
     ]);
 
-    // 1. Live Founder Director Executive Conversation test (calls runTelegramReasoning -> reserveStudioGemini -> runPrivateTelegramGemini -> Gemini / DeepSeek fallback!)
-    const c0 = Date.now();
-    const traceStartIso = new Date(c0 - 2000).toISOString();
-    const directorRes = await handleHumanDirectorMessage(env, {
-      channelId: 'tamanina_space',
-      userText: 'اعطيني ملخص تنفيذي سريع من سطرين لحالة قناة طمأنينة والنظام دلوقتي بناءً على البيانات الحقيقية المحملة أمامك مباشرة بدون استدعاء أدوات إضافية.',
-      telegramChatId: null,
-      lockedEmployeeId: 'AGT-10',
-      trustedOperator: true,
-      founderExecutiveAuthorized: true,
-      telegramExecutive: {
-        update_id: Date.now(),
-        hosted: true,
-        correlation_id: `${corr}-EXEC`,
-      },
-    }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
-    const directorLatencyMs = Date.now() - c0;
+    // Formally quarantine historical false-positive OMG-AUD-9A9AAB70 (OMG-TRC-95088AAF BLOCKED) once in D1.
+    if (!existingQuarantine?.id) {
+      await writeOmegaAuditLog(env.DB, {
+        actor: 'omega_telegram_verifier',
+        action: 'TELEGRAM_E2E_FALSE_POSITIVE_QUARANTINE',
+        channelId: 'tamanina_space',
+        correlationId: corr,
+        outcome: 'QUARANTINED',
+        detail: {
+          quarantined_audit_id: 'OMG-AUD-9A9AAB70',
+          quarantined_telegram_message_id: 754,
+          failed_trace_id: 'OMG-TRC-95088AAF',
+          failed_trace_status: 'BLOCKED',
+          failed_trace_reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED',
+          root_cause: 'Legacy verify_telegram_live checked reply length > 15 without verifying execution_kind, model_verified, provider, response_id, or absence of BLOCKED/system failure text.',
+          remediation_commit_sha: sha,
+        },
+      }).catch(() => {});
+    }
 
-    // Fetch exact live trace persisted by handleHumanDirectorMessage for authoritative model/provider/receipt proof
-    const latestTrace = await env.DB.prepare(
-      `SELECT execution_id, actual_model_and_provider_json, resource_consumption_json, fallback_reason
-         FROM omega_execution_traces
-        WHERE employee_id = 'AGT-10' AND created_at >= ?
-        ORDER BY created_at DESC LIMIT 1`
-    ).bind(traceStartIso).first().catch(() => null);
-    let traceMeta = {};
-    try { traceMeta = JSON.parse(latestTrace?.actual_model_and_provider_json || '{}'); } catch {}
-    const reasoningRes = {
-      executionKind: traceMeta?.execution_kind || null,
-      reason: latestTrace?.fallback_reason || null,
-      text: directorRes?.reply || directorRes?.reply_ar || directorRes?.answer || '',
-      metadata: {
-        provider: traceMeta?.provider || null,
-        model: traceMeta?.model || null,
-        response_id: traceMeta?.response_id || null,
-        failover_triggered: Boolean(traceMeta?.failover_triggered),
-        failover_reason: traceMeta?.failover_reason || latestTrace?.fallback_reason || null,
-      },
-    };
-    const reasoningLatencyMs = Number(traceMeta?.latency_ms || directorLatencyMs);
+    const requiredScenarios = ['tg_gemini_live', 'tg_deepseek_live', 'tg_fallback_gem_to_ds', 'tg_recovery_ds_to_gem'];
+    const suppliedIds = body?.scenario_audit_ids && typeof body.scenario_audit_ids === 'object' ? body.scenario_audit_ids : {};
+    const scenarioResults = {};
+    for (const name of requiredScenarios) {
+      const aid = String(suppliedIds[name] || '').trim();
+      let row = null;
+      if (aid) {
+        row = await env.DB.prepare(
+          `SELECT id, outcome, detail_json, created_at FROM omega_audit_log WHERE id = ? AND action = 'TELEGRAM_E2E_SCENARIO' LIMIT 1`
+        ).bind(aid).first().catch(() => null);
+      }
+      if (!row) {
+        scenarioResults[name] = { ok: false, scenario: name, failures: ['SCENARIO_AUDIT_MISSING'] };
+      } else {
+        let parsed = {};
+        try { parsed = JSON.parse(row.detail_json || '{}'); } catch {}
+        const traceRow = parsed?.trace_id
+          ? await env.DB.prepare(
+              `SELECT execution_id, employee_id, actual_model_and_provider_json, retrieved_knowledge_ids_json,
+                      final_decision_json, observed_outcome, fallback_reason
+                 FROM omega_execution_traces WHERE execution_id = ? LIMIT 1`
+            ).bind(parsed.trace_id).first().catch(() => null)
+          : null;
+        const recheck = evaluateTelegramCognitiveVerification(
+          {
+            reply_ar: parsed.reply_preview_ar || '',
+            trace_id: parsed.trace_id,
+            employee_id: parsed.employee_id,
+            execution_kind: parsed.execution_kind,
+            observed_outcome: parsed.observed_outcome,
+            provider: parsed.provider,
+            model: parsed.model,
+            response_id: parsed.response_id,
+            failover_triggered: parsed.failover_triggered,
+            failover_reason: parsed.failover_reason,
+            cost_usd: parsed.cost_usd,
+            retrieved_knowledge_ids: parsed.retrieved_knowledge_ids,
+            model_verified: parsed.ok === true && Boolean(parsed.response_id && parsed.model && parsed.provider),
+            generated_reply_accepted: parsed.ok === true,
+          },
+          traceRow,
+          {
+            expectedProvider: (name === 'tg_gemini_live' || name === 'tg_recovery_ds_to_gem') ? 'google_gemini' : 'sandbase_deepseek_free',
+            expectedEmployeeId: 'AGT-10',
+            expectedEmployeeNameAr: 'طارق',
+            requireFailover: (name === 'tg_deepseek_live' || name === 'tg_fallback_gem_to_ds'),
+            allowFailover: (name === 'tg_deepseek_live' || name === 'tg_fallback_gem_to_ds'),
+            requireKnowledgeRetrieval: true,
+            requireZeroCost: true,
+          }
+        );
+        scenarioResults[name] = {
+          ...parsed,
+          audit_id: row.id,
+          ok: Boolean(row.outcome === 'PASS' && parsed.ok === true && recheck.ok),
+          failures: [...new Set([...(parsed.failures || []), ...recheck.failures])],
+        };
+      }
+    }
 
     const webhookUrl = String(whRes?.result?.url || '');
     const webhookPointsProd = webhookUrl === 'https://p2media-studio.pages.dev/api/telegram';
-    const reasoningOk = Boolean(reasoningRes?.text && reasoningRes?.metadata?.response_id);
-    const directorReplyText = String(directorRes?.reply || directorRes?.reply_ar || directorRes?.answer || '').trim();
-    const directorBlocked = /\(BLOCKED\)|no_verified_model|ماقدرتش أتحقق من الرد/.test(directorReplyText)
-      || String(directorRes?.execution_kind || directorRes?.executionKind || '').toUpperCase() === 'BLOCKED';
-    const directorOk = Boolean(directorReplyText.length > 15 && !directorRes?.error && !directorBlocked);
+    const allScenariosPassed = requiredScenarios.every((k) => scenarioResults[k]?.ok === true);
+    const failedScenarios = requiredScenarios.filter((k) => scenarioResults[k]?.ok !== true);
     const allPassed = Boolean(
       meRes.ok
       && webhookPointsProd
       && Boolean(env.CREATOR_TELEGRAM_WEBHOOK_SECRET)
       && actState?.operating_mode === 'LIVE_ADAPTIVE'
-      && reasoningOk
-      && directorOk
       && briefRes?.ok
+      && allScenariosPassed
     );
 
-    const tgReportLines = [
-      `✅ تقرير الاختبار الحي الشامل لتليجرام (@${meRes?.result?.username || 'P2mediabot'})`,
-      `• الإصدار المنشور حياً: \`${sha.slice(0, 10) || 'unknown'}\``,
-      `• وضع التشغيل: ${actState?.operating_mode || 'UNKNOWN'} (${actState?.activation_basis || 'N/A'} · تفويض دائم: ${actState?.standing_authorization_active ? 'مفعّل' : 'مربوط بالـSHA'})`,
-      `• البوت والـWebhook: ${meRes.ok ? 'متصل ✅' : 'خطأ ❌'} | ${webhookPointsProd ? 'مضبوط على الإنتاج ✅' : 'مختلف ⚠️'} | معلق: ${whRes?.result?.pending_update_count ?? '?'} | آخر خطأ: ${whRes?.result?.last_error_message || 'لا يوجد'}`,
-      `• اختبار الذكاء الخاص (runTelegramReasoning): ${reasoningOk ? 'نجح ✅' : 'فشل ❌'} | المزود: ${reasoningRes?.metadata?.provider || 'none'} / ${reasoningRes?.metadata?.model || 'none'} | إيصال: ${reasoningRes?.metadata?.response_id || '-'} | زمن: ${reasoningLatencyMs}ms | تكلفة: $0.00`,
-      `• اختبار المحادثة التنفيذية (طارق AGT-10): ${directorOk ? 'نجح ✅' : 'فشل ❌'} | أدوات نُفّذت: ${(directorRes?.executed_tools || []).length} | زمن: ${directorLatencyMs}ms`,
-      directorReplyText ? `• عينة رد طارق الحي:\n${directorReplyText.slice(0, 500)}` : '',
-      `• الموجز اليومي الذكي (14 فحص حتمي + 15 موظفاً): ${briefRes?.ok ? 'جاهز ✅' : 'غير مكتمل ⚠️'}`,
-      `• نتيجة الفحص الشامل: ${allPassed ? '🟢 كل الأنظمة تعمل بكفاءة 100% بتكلفة $0.00' : '🟡 تحقق جزئي — راجع التفاصيل في سجل التدقيق'}`,
-    ].filter(Boolean);
+    const fmtSc = (label, r) => [
+      `• ${label}: ${r?.ok ? 'PASS ✅' : 'FAIL ❌'}`,
+      `  المزود/النموذج: ${r?.provider || 'none'} / ${r?.model || 'none'} (${r?.execution_kind || 'BLOCKED'})`,
+      `  إيصال التنفيذ: ${r?.trace_id || '-'} | إيصال المزود: ${r?.response_id || '-'}`,
+      `  الذاكرة المسترجعة: ${(r?.retrieved_knowledge_ids || []).slice(0, 3).join(', ') || 'none'} | الزمن: ${r?.latency_ms ?? '-'}ms | التكلفة: $${Number(r?.cost_usd ?? 0).toFixed(2)}`,
+      !r?.ok && r?.failures?.length ? `  سبب الرفض: ${r.failures.join(', ')}` : '',
+    ].filter(Boolean).join('\n');
 
-    const delivery = await sendPrivateFounderAcceptanceReport(env, tgReportLines.join('\n')).catch((e) => ({
+    const tgReportLines = [
+      `${allPassed ? '✅' : '⚠️'} تقرير التحقق المعرفي الصارم لتليجرام (@${meRes?.result?.username || 'P2mediabot'})`,
+      `• الإصدار الحي: \`${sha.slice(0, 10) || 'unknown'}\` | الوضع: ${actState?.operating_mode || 'UNKNOWN'} (${actState?.activation_basis || 'N/A'})`,
+      `• البوت والـWebhook: ${meRes.ok ? 'متصل ✅' : 'خطأ ❌'} | ${webhookPointsProd ? 'الإنتاج ✅' : 'مختلف ⚠️'} | معلق: ${whRes?.result?.pending_update_count ?? '?'}`,
+      `• حجر الإيجابية الكاذبة السابقة: OMG-AUD-9A9AAB70 / OMG-TRC-95088AAF (BLOCKED) -> QUARANTINED`,
+      fmtSc('1) محادثة حية Gemini (طارق AGT-10)', scenarioResults.tg_gemini_live),
+      fmtSc('2) محادثة حية DeepSeek عبر مسار تليجرام (429->SandBase)', scenarioResults.tg_deepseek_live),
+      fmtSc('3) التحويل الثنائي Gemini->DeepSeek (503->SandBase)', scenarioResults.tg_fallback_gem_to_ds),
+      fmtSc('4) الاسترداد الثنائي DeepSeek->Gemini (Live Recovery)', scenarioResults.tg_recovery_ds_to_gem),
+      `• الموجز اليومي الذكي: ${briefRes?.ok ? 'جاهز ✅' : 'فشل ❌'} (${String(briefRes?.report_ar || '').length} حرفاً)`,
+      `• النتيجة الصارمة (Fail-Closed): ${allPassed ? '🟢 4/4 اختبارات معرفية حية نجحت بإيصالات موثّقة وتكلفة $0.00' : `🔴 فشل/غير مكتمل (${failedScenarios.join(', ')}) — ممنوع إعلان 100%`}`,
+    ];
+
+    const delivery = await sendPrivateFounderAcceptanceReport(env, tgReportLines.join('\n').slice(0, 3900)).catch((e) => ({
       ok: false, error: String(e?.message || e).slice(0, 120),
     }));
 
     const summary = {
       ok: Boolean(allPassed && delivery?.ok),
+      strict_fail_closed: true,
       correlation_id: corr,
       verified_at: new Date().toISOString(),
       deployed_commit_sha: sha,
       total_latency_ms: Date.now() - startedAt,
-      bot: {
-        ok: meRes.ok,
-        username: meRes?.result?.username || null,
-        id: meRes?.result?.id || null,
-      },
+      bot: { ok: meRes.ok, username: meRes?.result?.username || null, id: meRes?.result?.id || null },
       webhook: {
         ok: webhookPointsProd,
         url: webhookUrl,
@@ -895,33 +1102,9 @@ async function arenaAction(action,env,body) {
         standing_authorization_active: Boolean(actState?.standing_authorization_active),
         last_known_good_commit_sha: actState?.last_known_good_commit_sha || null,
       },
-      private_reasoning_test: {
-        ok: reasoningOk,
-        execution_kind: reasoningRes?.executionKind || null,
-        reason: reasoningRes?.reason || null,
-        provider: reasoningRes?.metadata?.provider || null,
-        model: reasoningRes?.metadata?.model || null,
-        response_id: reasoningRes?.metadata?.response_id || null,
-        failover_triggered: Boolean(reasoningRes?.metadata?.failover_triggered),
-        failover_reason: reasoningRes?.metadata?.failover_reason || null,
-        latency_ms: reasoningLatencyMs,
-        cost_usd: 0,
-      },
-      executive_conversation_test: {
-        ok: directorOk,
-        employee_id: directorRes?.employee_id || 'AGT-10',
-        execution_kind: directorRes?.execution_kind || directorRes?.executionKind || null,
-        provider: directorRes?.provider || directorRes?.metadata?.provider || null,
-        model: directorRes?.model || directorRes?.metadata?.model || null,
-        executed_tools: (directorRes?.executed_tools || []).map((t) => (typeof t === 'string' ? t : t?.tool)).filter(Boolean),
-        reply_preview_ar: directorReplyText.slice(0, 320),
-        latency_ms: directorLatencyMs,
-        error: directorRes?.error || null,
-      },
-      daily_brief_test: {
-        ok: Boolean(briefRes?.ok),
-        report_chars: String(briefRes?.report_ar || '').length,
-      },
+      scenarios: scenarioResults,
+      failed_scenarios: failedScenarios,
+      daily_brief_test: { ok: Boolean(briefRes?.ok), report_chars: String(briefRes?.report_ar || '').length },
       telegram_delivery: {
         ok: Boolean(delivery?.ok),
         status: delivery?.status || null,
@@ -931,14 +1114,15 @@ async function arenaAction(action,env,body) {
       total_cost_usd: 0,
     };
 
-    await writeOmegaAuditLog(env.DB, {
+    const finalAudit = await writeOmegaAuditLog(env.DB, {
       actor: 'omega_telegram_verifier',
       action: 'TELEGRAM_LIVE_E2E_VERIFICATION',
       channelId: 'tamanina_space',
       correlationId: corr,
-      outcome: summary.ok ? 'PASS' : 'PARTIAL',
+      outcome: summary.ok ? 'PASS' : 'FAIL',
       detail: summary,
-    }).catch(() => {});
+    }).catch(() => null);
+    summary.audit_id = finalAudit?.id || null;
 
     return jsonResponse(200, summary);
   }

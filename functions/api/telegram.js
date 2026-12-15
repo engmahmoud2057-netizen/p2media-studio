@@ -1222,6 +1222,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   // Retrieve real channel-isolated OMEGA knowledge, SYNAPSE experiences, and FRACTAL skills for live LLM grounding
   let omegaLiveContextAr = '';
   let retrievedKnwIds = [];
+  let retrievedMemoryIds = [];
   let retrievedSkillIds = [];
   let activeMods = [];
   if (hasScopedLiveContext && db && !actionSummary && !resume) {
@@ -1270,7 +1271,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     if (privateRead && !resume) {
       const { production: asksEpisodes, council: asksCouncil } = classifyOperationalContext(userText);
       const [memory, turns, work, episode, council, councilRun, empProfile] = await Promise.all([
-        db.prepare(`SELECT title_ar || ' ' || lesson_ar text FROM creator_agent_memory
+        db.prepare(`SELECT id, title_ar || ' ' || lesson_ar text FROM creator_agent_memory
           WHERE channel_id=? AND agent_id IN (?, 'ALL', 'FOUNDER') AND importance>0
           AND COALESCE(memory_type,'') NOT LIKE 'quarantined%'
           ORDER BY importance DESC, updated_at DESC LIMIT 40`).bind(channelId, specialist.id).all().catch(() => null),
@@ -1306,9 +1307,20 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       const workRows = (work?.results || []).map(({task, output}) => [task, output].filter(Boolean).join(' '));
       const asksPriorWork = /(?:عملت|انجزت|اشتغلت|شغلك|تكليفك|قرارك|اخترت)/u.test(normalizeTelegramWords(userText));
       const turnRows = (turns?.results || []).map(row => (row.sender_role === 'founder' ? 'محمود: ' : 'ردك: ') + stripSig(row.message_text));
+      const cleanMemRows = (memory?.results || []).filter(row => row?.text && !detectCrossChannelContamination(channelId, row.text).contaminated);
+      const selectedMemTexts = relevant(cleanMemRows.map(row => row.text), 2, 280, 1);
+      retrievedMemoryIds = cleanMemRows
+        .filter(row => selectedMemTexts.some(txt => row.text.startsWith(txt.slice(0, 40))))
+        .map(row => row.id)
+        .filter(Boolean);
+      if (empProfile?.available && Array.isArray(empProfile.acquired_lessons)) {
+        for (const l of empProfile.acquired_lessons.slice(0, 2)) {
+          if (l?.id && !retrievedMemoryIds.includes(l.id)) retrievedMemoryIds.push(l.id);
+        }
+      }
       prompt = buildPrivateTelegramPrompt({ channel: ch, channelId, specialist, userText, founderExecutiveAuthorized: execAuthorized, cairo, context: {
         recent: relevant(turnRows, 4, 320, 2),
-        memory: relevant((memory?.results || []).map(row => row.text), 2, 280),
+        memory: selectedMemTexts,
         work: relevant(workRows, 2, 420, asksPriorWork ? 1 : 0),
         knowledge: omegaLiveContextAr.slice(0, 650),
         employee_knowledge_profile: empProfile?.available ? {
@@ -1333,6 +1345,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       }});
     } else if (!resume) {
       agentMemory = await loadAgentMemoryContext(db, { channelId, limit: 10, queryAr: userText });
+      retrievedMemoryIds = [...(agentMemory?.direction_layer || []), ...(agentMemory?.items || [])]
+        .map((m) => m?.id)
+        .filter((id, idx, arr) => Boolean(id) && arr.indexOf(id) === idx)
+        .slice(0, 8);
       prompt = buildGroundedTelegramSystemPrompt({
         ch, cairo, charsList, agentMemory: { formatted_ar: agentMemory?.formatted_ar?.slice(0, 1400) },
         epsList, latestMtg, ghRunsSummary, chatContext: chatContext.slice(-2200),
@@ -1475,6 +1491,13 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
   }
 
+  const allRetrievedKnowledgeIds = [...new Set([...retrievedKnwIds, ...retrievedMemoryIds])];
+  const observedOutcome = fallbackReason
+    ? `DEGRADED:${fallbackReason}`
+    : (modelMetadata.tools_executed?.length
+        ? 'EXECUTIVE_TOOLS_EXECUTED'
+        : (actionSummary ? 'DETERMINISTIC_RESULT_PREPARED' : 'MODEL_REPLY_PREPARED'));
+  const generatedReplyAccepted = Boolean(!fallbackReason && !actionSummary && modelMetadata.provider_returned);
   reply = `${identity}\n${reply}`;
   if (db && (isOmegaModeActive || privateRead || !actionSummary)) {
     const coreModulesUsed = !fallbackReason && !actionSummary ? activeMods : [];
@@ -1483,14 +1506,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       correlationId: telegramExecutive?.correlation_id,
       activatedIntelligenceModules: coreModulesUsed,
       actualModelAndProvider: { ...modelMetadata, llm_invoked: llmCalls > 0, execution_kind: executionKind },
-      retrievedKnowledgeIds: retrievedKnwIds,
-      evidenceReferences: [...retrievedKnwIds, ...retrievedSkillIds],
+      retrievedKnowledgeIds: allRetrievedKnowledgeIds,
+      evidenceReferences: [...allRetrievedKnowledgeIds, ...retrievedSkillIds],
       originalDecision: { route: 'telegram', channel_id: channelId },
-      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: !fallbackReason && !actionSummary, retrieved_skill_ids: retrievedSkillIds },
+      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: generatedReplyAccepted, retrieved_skill_ids: retrievedSkillIds },
       intelligenceChangedDecision: Boolean(modelMetadata.tools_executed?.length),
       decisionActuallyExecuted: Boolean((command !== null && executedAction && executionState !== 'FAILED') || (Array.isArray(modelMetadata.tools_executed) && modelMetadata.tools_executed.some((t) => t.ok))),
       resourceConsumption: { llm_calls: llmCalls },
-      observedOutcome: fallbackReason ? `DEGRADED:${fallbackReason}` : (modelMetadata.tools_executed?.length ? 'EXECUTIVE_TOOLS_EXECUTED' : (actionSummary ? 'DETERMINISTIC_RESULT_PREPARED' : 'MODEL_REPLY_PREPARED')),
+      observedOutcome,
       activeProductionMode: effectiveOmegaMode,
       fallbackReason,
       channelId,
@@ -1540,17 +1563,202 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
   }
 
+  const modelVerified = Boolean(
+    generatedReplyAccepted
+    && omegaTraceRes?.execution_id
+    && !['BLOCKED', 'UNKNOWN', 'UNQUALIFIED_MODEL'].includes(String(executionKind || '').toUpperCase())
+    && modelMetadata.provider
+    && modelMetadata.model
+    && /^[A-Za-z0-9_.:-]{6,128}$/.test(String(modelMetadata.response_id || ''))
+  );
   return {
     agent: `${specialist.id} ${specialist.name_ar} (${specialist.role_ar})`,
+    employee_id: specialist.id,
+    employee_name_ar: specialist.name_ar,
     specialist_id: specialist.id,
     channel_id: channelId,
     action_taken: executedAction || null,
     intent_mode: intentMode,
     execution_state: executionState,
+    execution_kind: executionKind,
+    observed_outcome: observedOutcome,
     trace_id: omegaTraceRes?.execution_id || null,
+    provider: modelMetadata.provider || null,
+    model: modelMetadata.model || null,
+    response_id: modelMetadata.response_id || null,
+    fallback_reason: fallbackReason || null,
+    failover_triggered: Boolean(modelMetadata.failover_triggered),
+    failover_reason: modelMetadata.failover_reason || null,
+    usage: modelMetadata.usage || null,
+    cost_usd: modelMetadata.provider_returned ? Number(modelMetadata.cost_usd ?? modelMetadata.usage?.cost_usd ?? 0) : null,
+    latency_ms: modelMetadata.latency_ms ?? null,
+    retrieved_knowledge_ids: allRetrievedKnowledgeIds,
+    retrieved_memory_ids: retrievedMemoryIds,
+    retrieved_skill_ids: retrievedSkillIds,
+    activated_modules: !fallbackReason && !actionSummary ? activeMods : [],
+    executed_tools: modelMetadata.tools_executed || [],
     reply_ar: reply,
     telegram_delivery: tgDelivery,
-    model_verified: Boolean(!fallbackReason && modelMetadata.provider_returned && omegaTraceRes?.execution_id),
+    generated_reply_accepted: generatedReplyAccepted,
+    model_verified: modelVerified,
+  };
+}
+
+const VERIFIED_TELEGRAM_PROVIDERS = new Set([
+  'google_gemini',
+  'sandbase_deepseek_free',
+  'openrouter_deepseek_free',
+  'cloudflare_workers_ai',
+]);
+const VERIFIED_TELEGRAM_EXECUTION_KINDS = new Set([
+  'LLM_EXECUTION',
+  'QUALIFIED_FALLBACK',
+]);
+const TELEGRAM_FAILURE_PHRASES_RE = /\(BLOCKED\)|no_verified_model|\bno_llm\b|\|\s*none\s*\||حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد|مسار النموذج المجاني للمحادثة مش متاح دلوقتي|مزوّد النموذج رجّع إجابة تعذّر التحقق منها|وصلت إجابة من النموذج، ووقفت إرسالها|تعذّر تسجيل مصدره|الطلب اتحفظ، لكن Gemini لسه في فترة توقف/i;
+
+/**
+ * Strict fail-closed cognitive verifier for Telegram executive conversations.
+ * HTTP 200 or message delivery NEVER constitutes cognitive success.
+ * Reproduces and permanently blocks the OMG-TRC-95088AAF false-positive class.
+ */
+export function evaluateTelegramCognitiveVerification(directorRes, traceRow = null, {
+  expectedProvider = null,
+  expectedEmployeeId = null,
+  expectedEmployeeNameAr = null,
+  requireFailover = false,
+  allowFailover = false,
+  requireKnowledgeRetrieval = false,
+  requireZeroCost = true,
+} = {}) {
+  const failures = [];
+  if (!directorRes || typeof directorRes !== 'object') {
+    return { ok: false, failures: ['MISSING_DIRECTOR_RESULT'] };
+  }
+  if (directorRes.error) failures.push(`DIRECTOR_ERROR:${String(directorRes.error).slice(0, 80)}`);
+
+  const replyText = String(directorRes.reply_ar || directorRes.reply || directorRes.answer || '').trim();
+  if (replyText.length < 20) failures.push('REPLY_TOO_SHORT_OR_EMPTY');
+  if (TELEGRAM_FAILURE_PHRASES_RE.test(replyText)) failures.push('SYSTEM_FAILURE_OR_BLOCKED_MESSAGE_IN_REPLY');
+
+  let traceMeta = null;
+  let traceFinal = null;
+  let traceKnw = [];
+  if (traceRow && typeof traceRow === 'object') {
+    try { traceMeta = JSON.parse(traceRow.actual_model_and_provider_json || '{}'); } catch { traceMeta = {}; }
+    try { traceFinal = JSON.parse(traceRow.final_decision_json || '{}'); } catch { traceFinal = {}; }
+    try { traceKnw = JSON.parse(traceRow.retrieved_knowledge_ids_json || '[]'); } catch { traceKnw = []; }
+  } else {
+    failures.push('MISSING_PERSISTED_EXECUTION_TRACE');
+  }
+
+  const traceId = String(directorRes.trace_id || traceRow?.execution_id || '').trim();
+  if (!traceId) failures.push('MISSING_TRACE_ID');
+  if (traceRow && directorRes.trace_id && traceRow.execution_id !== directorRes.trace_id) {
+    failures.push(`TRACE_ID_MISMATCH:${directorRes.trace_id}!=${traceRow.execution_id}`);
+  }
+
+  const execKind = String(directorRes.execution_kind || traceMeta?.execution_kind || '').toUpperCase();
+  if (!VERIFIED_TELEGRAM_EXECUTION_KINDS.has(execKind)) {
+    failures.push(`INVALID_OR_BLOCKED_EXECUTION_KIND:${execKind || 'MISSING'}`);
+  }
+  if (traceMeta && !VERIFIED_TELEGRAM_EXECUTION_KINDS.has(String(traceMeta.execution_kind || '').toUpperCase())) {
+    failures.push(`TRACE_EXECUTION_KIND_NOT_VERIFIED:${traceMeta.execution_kind || 'MISSING'}`);
+  }
+
+  const observedOutcome = String(traceRow?.observed_outcome || directorRes.observed_outcome || '').trim();
+  if (!observedOutcome || observedOutcome.toUpperCase().startsWith('DEGRADED') || observedOutcome.toUpperCase().includes('BLOCKED')) {
+    failures.push(`DEGRADED_OR_MISSING_OUTCOME:${observedOutcome || 'MISSING'}`);
+  }
+
+  const provider = String(directorRes.provider || traceMeta?.provider || '').trim();
+  const model = String(directorRes.model || traceMeta?.model || '').trim();
+  const responseId = String(directorRes.response_id || traceMeta?.response_id || '').trim();
+
+  if (!provider || provider.toLowerCase() === 'none' || !VERIFIED_TELEGRAM_PROVIDERS.has(provider)) {
+    failures.push(`UNVERIFIED_OR_MISSING_PROVIDER:${provider || 'none'}`);
+  }
+  if (!model || ['none', 'no_verified_model', 'no_llm', 'deterministic_tool'].includes(model.toLowerCase())) {
+    failures.push(`UNVERIFIED_OR_MISSING_MODEL:${model || 'none'}`);
+  }
+  if (!/^[A-Za-z0-9_.:-]{6,128}$/.test(responseId)) {
+    failures.push(`UNVERIFIED_PROVIDER_RECEIPT:${responseId || 'missing'}`);
+  }
+  if (traceMeta) {
+    if (traceMeta.provider_returned !== true) failures.push('TRACE_PROVIDER_RETURNED_FALSE');
+    if (String(traceMeta.provider || '') !== provider) failures.push('TRACE_PROVIDER_MISMATCH');
+    if (String(traceMeta.model || '') !== model) failures.push('TRACE_MODEL_MISMATCH');
+    if (String(traceMeta.response_id || '') !== responseId) failures.push('TRACE_RECEIPT_MISMATCH');
+  }
+  if (traceFinal && traceFinal.generated_reply_accepted !== true) {
+    failures.push('TRACE_GENERATED_REPLY_NOT_ACCEPTED');
+  }
+  if (directorRes.model_verified !== true) {
+    failures.push('DIRECTOR_MODEL_VERIFIED_FALSE');
+  }
+  if (directorRes.generated_reply_accepted === false) {
+    failures.push('DIRECTOR_REPLY_NOT_ACCEPTED');
+  }
+
+  const fallbackReason = directorRes.fallback_reason || traceRow?.fallback_reason || null;
+  if (fallbackReason) {
+    failures.push(`BLOCKED_FALLBACK_REASON_PRESENT:${fallbackReason}`);
+  }
+
+  const failoverTriggered = Boolean(directorRes.failover_triggered || traceMeta?.failover_triggered);
+  if (requireFailover && (!failoverTriggered || execKind !== 'QUALIFIED_FALLBACK')) {
+    failures.push(`EXPECTED_QUALIFIED_FAILOVER_NOT_OBSERVED:${execKind}`);
+  }
+  if (!allowFailover && !requireFailover && failoverTriggered) {
+    failures.push(`UNEXPECTED_SILENT_FAILOVER:${directorRes.failover_reason || traceMeta?.failover_reason || 'unknown'}`);
+  }
+  if (expectedProvider && provider !== expectedProvider) {
+    failures.push(`PROVIDER_EXPECTATION_MISMATCH:expected=${expectedProvider}:actual=${provider || 'none'}`);
+  }
+
+  const costUsd = directorRes.cost_usd ?? traceMeta?.cost_usd ?? traceMeta?.usage?.cost_usd ?? null;
+  if (requireZeroCost && (costUsd === null || Number(costUsd) !== 0)) {
+    failures.push(`NON_ZERO_OR_UNVERIFIED_COST:${String(costUsd)}`);
+  }
+
+  if (expectedEmployeeId) {
+    const actualEmp = String(directorRes.employee_id || directorRes.specialist_id || traceRow?.employee_id || '').trim();
+    if (actualEmp !== expectedEmployeeId) {
+      failures.push(`EMPLOYEE_ID_MISMATCH:expected=${expectedEmployeeId}:actual=${actualEmp || 'none'}`);
+    }
+    if (!replyText.includes(`(${expectedEmployeeId})`)) {
+      failures.push(`EMPLOYEE_IDENTITY_MISSING_IN_REPLY:${expectedEmployeeId}`);
+    }
+  }
+  if (expectedEmployeeNameAr && !replyText.includes(expectedEmployeeNameAr)) {
+    failures.push(`EMPLOYEE_NAME_MISSING_IN_REPLY:${expectedEmployeeNameAr}`);
+  }
+
+  const combinedKnw = [...new Set([
+    ...(Array.isArray(directorRes.retrieved_knowledge_ids) ? directorRes.retrieved_knowledge_ids : []),
+    ...(Array.isArray(directorRes.retrieved_memory_ids) ? directorRes.retrieved_memory_ids : []),
+    ...(Array.isArray(traceKnw) ? traceKnw : []),
+  ])].filter(Boolean);
+  if (requireKnowledgeRetrieval && combinedKnw.length === 0) {
+    failures.push('NO_VERIFIED_KNOWLEDGE_OR_MEMORY_RETRIEVED');
+  }
+
+  return {
+    ok: failures.length === 0,
+    failures,
+    verified_summary: {
+      trace_id: traceId || null,
+      employee_id: directorRes.employee_id || directorRes.specialist_id || traceRow?.employee_id || null,
+      execution_kind: execKind || null,
+      observed_outcome: observedOutcome || null,
+      provider: provider || null,
+      model: model || null,
+      response_id: responseId || null,
+      failover_triggered: failoverTriggered,
+      failover_reason: directorRes.failover_reason || traceMeta?.failover_reason || null,
+      cost_usd: costUsd === null ? null : Number(costUsd),
+      usage: directorRes.usage || traceMeta?.usage || null,
+      retrieved_knowledge_ids: combinedKnw,
+    },
   };
 }
 

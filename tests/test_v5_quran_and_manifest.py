@@ -104,6 +104,59 @@ class TestV5QuranValidationAndManifest(unittest.TestCase):
         self.assertEqual(fc["measured_seconds_per_cell"], 10.0)
         self.assertEqual(fc["per_suite"]["synapse_causal_n16"]["finite_verdict"], "BLOCKED")
 
+    def test_classify_suite_verdict_enforces_holm_bonferroni_and_sample_completeness(self):
+        # Unadjusted p < 0.05 MUST NOT produce PASS when Holm-Bonferroni adjusted p >= 0.05!
+        unadjusted_only = {
+            "C_vs_A": {
+                "delta_pp": 31.25,
+                "sample_complete": True,
+                "confirmatory_discordant_eligible": True,
+                "exact_mcnemar_p": 0.039,
+                "holm_bonferroni_p": 0.117,
+                "verdict": "INCONCLUSIVE_NOT_SIGNIFICANT_AFTER_HOLM",
+            }
+        }
+        self.assertEqual(conf._classify_suite_verdict("CONFIRMATORY_COMPLETED", unadjusted_only, {}), "INCONCLUSIVE")
+
+        # Incomplete sample MUST NOT produce PASS
+        incomplete = {
+            "C_vs_A": {
+                "delta_pp": 50.0,
+                "sample_complete": False,
+                "confirmatory_discordant_eligible": True,
+                "exact_mcnemar_p": 0.0078,
+                "holm_bonferroni_p": 0.0234,
+                "verdict": "CONFIRMATORY_PASS",
+            }
+        }
+        self.assertEqual(conf._classify_suite_verdict("CONFIRMATORY_COMPLETED", incomplete, {}), "INCONCLUSIVE")
+
+        # Valid Holm-Bonferroni CONFIRMATORY_PASS produces PASS
+        valid_pass = {
+            "C_vs_A": {
+                "delta_pp": 50.0,
+                "sample_complete": True,
+                "confirmatory_discordant_eligible": True,
+                "exact_mcnemar_p": 0.0078,
+                "holm_bonferroni_p": 0.0234,
+                "verdict": "CONFIRMATORY_PASS",
+            }
+        }
+        self.assertEqual(conf._classify_suite_verdict("CONFIRMATORY_COMPLETED", valid_pass, {}), "PASS")
+
+        # Valid Holm-Bonferroni negative transfer produces FAIL
+        valid_fail = {
+            "C_vs_A": {
+                "delta_pp": -50.0,
+                "sample_complete": True,
+                "confirmatory_discordant_eligible": True,
+                "exact_mcnemar_p": 0.0078,
+                "holm_bonferroni_p": 0.0234,
+                "verdict": "CONFIRMATORY_FAIL_NEGATIVE_TRANSFER",
+            }
+        }
+        self.assertEqual(conf._classify_suite_verdict("CONFIRMATORY_COMPLETED", valid_fail, {}), "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()
