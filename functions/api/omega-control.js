@@ -795,16 +795,7 @@ async function arenaAction(action,env,body) {
       buildDailyFounderIntelligenceBriefAr(env, { channelId: 'tamanina_space' }).catch((e) => ({ ok: false, error: String(e?.message || e) })),
     ]);
 
-    // 1. Live private Telegram reasoning test via exact Production path (runTelegramReasoning -> reserveStudioGemini -> runPrivateTelegramGemini)
-    const r0 = Date.now();
-    const reasoningRes = await runTelegramReasoning(
-      env,
-      'أجب بـ JSON فقط بدون ماركداون: {"intent":"DIRECT_ANSWER","status":"ok","channel":"tamanina_space","answer":"اختبار تليجرام الحي نجح عبر الموجه المعتمد."}',
-      { channelId: 'tamanina_space', correlationId: `${corr}-REASON`, employeeId: 'AGT-10', hosted: true },
-    ).catch((e) => ({ calls: 0, reason: String(e?.message || e).slice(0, 120), executionKind: 'ERROR' }));
-    const reasoningLatencyMs = Date.now() - r0;
-
-    // 2. Live Founder Director Executive Conversation test (handleHumanDirectorMessage with live D1 telemetry & executive tools)
+    // 1. Live Founder Director Executive Conversation test (calls runTelegramReasoning -> reserveStudioGemini -> runPrivateTelegramGemini -> Gemini / DeepSeek fallback!)
     const c0 = Date.now();
     const directorRes = await handleHumanDirectorMessage(env, {
       channelId: 'tamanina_space',
@@ -820,6 +811,29 @@ async function arenaAction(action,env,body) {
       },
     }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
     const directorLatencyMs = Date.now() - c0;
+
+    // Fetch exact live trace persisted by handleHumanDirectorMessage for authoritative model/provider/receipt proof
+    const latestTrace = await env.DB.prepare(
+      `SELECT execution_id, actual_model_and_provider_json, resource_consumption_json, fallback_reason
+         FROM omega_execution_traces
+        WHERE employee_id = 'AGT-10' AND created_at >= datetime('now', '-3 minutes')
+        ORDER BY created_at DESC LIMIT 1`
+    ).first().catch(() => null);
+    let traceMeta = {};
+    try { traceMeta = JSON.parse(latestTrace?.actual_model_and_provider_json || '{}'); } catch {}
+    const reasoningRes = {
+      executionKind: traceMeta?.execution_kind || null,
+      reason: latestTrace?.fallback_reason || null,
+      text: directorRes?.reply || directorRes?.reply_ar || directorRes?.answer || '',
+      metadata: {
+        provider: traceMeta?.provider || null,
+        model: traceMeta?.model || null,
+        response_id: traceMeta?.response_id || null,
+        failover_triggered: Boolean(traceMeta?.failover_triggered),
+        failover_reason: traceMeta?.failover_reason || latestTrace?.fallback_reason || null,
+      },
+    };
+    const reasoningLatencyMs = Number(traceMeta?.latency_ms || directorLatencyMs);
 
     const webhookUrl = String(whRes?.result?.url || '');
     const webhookPointsProd = webhookUrl === 'https://p2media-studio.pages.dev/api/telegram';
