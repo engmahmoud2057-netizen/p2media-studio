@@ -12,8 +12,10 @@
  *   5. Epistemic reasoning hygiene (facts vs hypotheses vs unknown, mistake correction).
  */
 
-export const ARCHITECTURE_KNOWLEDGE_ID = 'ARCH-SPEC-OMEGA-11-v1';
-export const ARCHITECTURE_KNOWLEDGE_VERSION = '2026.12.15-v1';
+import { buildCognitivePolicySummary } from './_omega-cognitive-policy.js';
+
+export const ARCHITECTURE_KNOWLEDGE_ID = 'ARCH-SPEC-OMEGA-11-v2';
+export const ARCHITECTURE_KNOWLEDGE_VERSION = '2026.12.15-v2';
 export const CAIRO_UTC_OFFSET_HOURS = 2; // Standard winter Africa/Cairo UTC+2 (Dec 2026)
 
 export function computeUtcCairoTimeContract(nowInput = new Date()) {
@@ -50,11 +52,11 @@ export const PROVIDER_RESOURCE_ISOLATION = Object.freeze({
     verified_code_path: 'functions/api/*.js',
   }),
   google_gemini_api: Object.freeze({
-    role: 'Primary free-tier external LLM (gemini-3-flash-preview), Gemini TTS audio, and Gemini Vision QA',
+    role: 'Primary free-tier external LLM cascade (1: gemini-3.8-flash -> 2: gemini-3.7-flash -> 3: gemini-3.6-flash, adaptive reasoning depth), Gemini TTS audio, and Gemini Vision QA',
     uses_workers_ai_neurons: false,
     accounting_tables: ['omega_resource_reservations', 'omega_provider_health'],
     minimum_fallback_floor: 'sandbase_deepseek_silver_api',
-    verified_code_paths: ['functions/_omega-dual-intelligence.js', 'functions/api/tts.js', 'functions/api/vision-qa.js'],
+    verified_code_paths: ['functions/_omega-cognitive-policy.js', 'functions/_omega-dual-intelligence.js', 'functions/api/tts.js', 'functions/api/vision-qa.js'],
   }),
   sandbase_deepseek_silver_api: Object.freeze({
     role: 'Minimum qualified free fallback LLM (deepseek/deepseek-v4.1-flash:free, Silver 2,000 req/day, 60 RPM, $0.00)',
@@ -123,6 +125,7 @@ export function buildAuthoritativeArchitectureKnowledge(env = {}, { nowUtc = new
       commit_sha: sha,
       verified_at_utc: timeContract.utc_iso,
       verified_code_paths: [
+        'functions/_omega-cognitive-policy.js',
         'functions/_budget-controller.js',
         'functions/_omega-dual-intelligence.js',
         'functions/_omega-inference-window.js',
@@ -132,6 +135,7 @@ export function buildAuthoritativeArchitectureKnowledge(env = {}, { nowUtc = new
         'functions/api/telegram.js',
       ],
     },
+    cognitive_quality_policy: buildCognitivePolicySummary(env),
     timezone_contract: timeContract,
     provider_resource_isolation: PROVIDER_RESOURCE_ISOLATION,
     production_stage_dependencies: PRODUCTION_STAGE_DEPENDENCIES,
@@ -170,7 +174,9 @@ export function buildCompactArchitectureDigest(env = {}, { nowUtc = new Date() }
       github_render_uses_neurons: false,
       youtube_api_uses_neurons: false,
       only_stage_using_neurons_in_prod: 'scene_image_generation_flux',
-      llm_quality_floor: 'google_gemini -> sandbase_deepseek_free (no GPT-OSS downgrade)',
+      cognitive_cascade: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'deepseek/deepseek-v4.1-flash:free'],
+      reasoning_depth: 'adaptive (high for council/causal/QA/SYNAPSE/FRACTAL/meta; medium for scripts/workday/research/telegram)',
+      llm_quality_floor: 'google_gemini (3.8->3.7->3.6) -> sandbase_deepseek_free (no GPT-OSS/Llama downgrade)',
       inference_ceiling: '20m cloud safety window (no short artificial timeouts)',
     },
     standing_auth: {

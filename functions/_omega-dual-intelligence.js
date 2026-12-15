@@ -1,4 +1,15 @@
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
+import {
+  APPROVED_DEEPSEEK_FLOOR_MODEL,
+  APPROVED_GEMINI_CASCADE,
+  COGNITIVE_POLICY_ID,
+  classifyGeminiRestriction,
+  isApprovedProductionCognitiveModel,
+  isCognitivePolicyEnforced,
+  modelCooldownKey,
+  resolveInstitutionGeminiCascade,
+  selectAdaptiveReasoningDepth,
+} from './_omega-cognitive-policy.js';
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
 import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
@@ -73,12 +84,10 @@ const SANDBASE_VERIFIED_FREE_MODEL_CACHE = new Map();
 const SANDBASE_MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export const QUALIFIED_FREE_GEMINI_FLASH_MODELS = Object.freeze([
-  'gemini-3.6-flash',
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
+  ...APPROVED_GEMINI_CASCADE,
+  'gemini-3-flash-preview',
   'gemini-3.5-flash',
   'gemini-2.5-flash',
-  'gemini-3-flash-preview',
 ]);
 
 function parseExactZeroCost(value) {
@@ -163,12 +172,17 @@ export function resolveSandBaseDailyFreeLimit(env = {}) {
 }
 
 export function parseQualifiedGeminiModels(env = {}, primaryModel = '') {
+  const policyEnforced = isCognitivePolicyEnforced(env);
   const primary = String(primaryModel || env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
   const extras = String(env?.P2MEDIA_PUBLIC_GEMINI_FALLBACK_MODELS || '')
     .split(',')
     .map((m) => m.trim())
     .filter((m) => /^gemini-[a-z0-9.-]+$/.test(m) && QUALIFIED_FREE_GEMINI_FLASH_MODELS.includes(m));
-  return [...new Set([primary, ...extras].filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)))];
+  if (policyEnforced) {
+    return resolveInstitutionGeminiCascade(env, [primary, ...extras].filter(Boolean), { enforceProductionWhitelist: true });
+  }
+  const combined = [...new Set([primary, ...extras].filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)))];
+  return combined.length ? combined : [];
 }
 
 export function matchesQualifiedGeminiModel(returnedModel, allowedModels) {
@@ -291,11 +305,12 @@ export function isFounderAuthorizedSandBaseFallback(env = {}) {
     && String(env?.P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED || '').trim().toLowerCase() === 'true';
 }
 
-// Gemini is primary for private Telegram; when Founder explicitly authorizes SandBase
-// DeepSeek free for private/operational context, same-task automatic fallback preserves
-// employee identity, conversation context, memory, and JSON contract at $0.
+// Institution-Wide Cognitive Quality Policy:
+// 1. gemini-3.8-flash -> 2. gemini-3.7-flash -> 3. gemini-3.6-flash -> 4. SandBase DeepSeek V4.1 Flash Free.
+// Separates model-specific cooldowns from shared provider quota, uses independent atomic
+// 1-unit reservations per attempt, and never downgrades below DeepSeek.
 export async function runPrivateTelegramGemini(env, prompt, {
-  channelId, correlationId, employeeId, fetchImpl, model, thinking, qualification, hosted = false, deadline = inferenceDeadline(),
+  channelId, correlationId, employeeId, capability = 'telegram_executive_reasoning', userText = '', fetchImpl, model, models = null, thinking, qualification, hosted = false, deadline = inferenceDeadline(),
 } = {}) {
   const deny = reason => ({ calls: 0, reason, executionKind: 'BLOCKED' });
   const parse = value => {
@@ -307,21 +322,29 @@ export async function runPrivateTelegramGemini(env, prompt, {
   catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
   if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
 
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const resolvedThinking = !thinking
+    ? null
+    : (String(thinking).trim().toLowerCase() === 'adaptive'
+        ? selectAdaptiveReasoningDepth({ capability, prompt: clean.text, userText, explicitThinkingLevel: null })
+        : String(thinking).trim().toLowerCase());
   const canFallbackDeepSeek = isFounderAuthorizedSandBaseFallback(env);
-  // Founder quality floor invariant: Production & Telegram reasoning uses Gemini primary ->
-  // SandBase DeepSeek (`deepseek/deepseek-v4.1-flash:free`) secondary ONLY.
+  const cascadeAttempts = [];
+  // Founder quality floor invariant: Production & Telegram reasoning uses
+  // Gemini cascade (3.8 -> 3.7 -> 3.6) -> SandBase DeepSeek (`deepseek/deepseek-v4.1-flash:free`) ONLY.
   // NEVER downgrade below DeepSeek to GPT-OSS or weaker Workers AI models; wait patiently
   // within the 20-minute cloud safety window instead.
   const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
     if (canFallbackDeepSeek) {
       const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: true }));
       if (!dsHealth.cooldown_active) {
+        const dsEffort = resolvedThinking || 'medium';
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
-          maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS,
+          maxTokens: dsEffort === 'high' ? 4096 : (dsEffort === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
           temperature: 0.3,
           jsonMode: true,
-          thinkingLevel: 'low',
+          thinkingLevel: dsEffort,
           channelId,
           employeeId: employeeId || 'AGT-10',
           capability: 'private_telegram_conversation',
@@ -350,8 +373,11 @@ export async function runPrivateTelegramGemini(env, prompt, {
                 outcome: 'OK',
                 detail: {
                   route: 'private_telegram_conversation',
+                  cognitive_policy_id: COGNITIVE_POLICY_ID,
                   gemini_error_code: primaryReason,
+                  cascade_attempts: cascadeAttempts,
                   deepseek_model: dsRes.model,
+                  reasoning_effort: dsEffort,
                   response_id: dsReceipt.response_id,
                   tokens: dsReceipt.usage,
                   cost_usd: 0,
@@ -369,7 +395,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
                 response_id: dsReceipt.response_id,
                 provider_returned: true,
                 usage: dsReceipt.usage || null,
-                reasoning_config: 'low',
+                reasoning_config: dsEffort,
+                cognitive_policy_id: COGNITIVE_POLICY_ID,
+                cascade_attempts: cascadeAttempts,
                 qualification_ref: 'founder_authorized_sandbase_free_fallback',
                 failover_triggered: true,
                 failover_reason: primaryReason,
@@ -393,24 +421,35 @@ export async function runPrivateTelegramGemini(env, prompt, {
 
   const start = Date.now();
   const allowedStudioModels = parseQualifiedGeminiModels(env, model || env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL);
+  const rawCascade = Array.isArray(models) && models.length ? models : (model ? [model] : []);
+  const requestedCascade = [...new Set(
+    rawCascade
+      .map((m) => String(m || '').trim().replace(/^models\//, ''))
+      .filter((m) => /^gemini-[a-z0-9.-]+$/i.test(m))
+      .filter((m) => !policyEnforced || isApprovedProductionCognitiveModel(m))
+  )];
+  const primaryModel = requestedCascade[0] || model || '';
   const studio = env.P2MEDIA_GEMINI_PROVIDER_METERED === 'free-studio-only'
     && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true'
     && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST && !env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT
-    && allowedStudioModels.includes(model);
+    && requestedCascade.some((m) => allowedStudioModels.includes(m));
+  const eligibleCascade = studio
+    ? requestedCascade.filter((m) => allowedStudioModels.includes(m))
+    : (primaryModel ? [primaryModel] : []);
   const key = String(studio ? resolveTelegramFreeGeminiApiKey(env) : env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
   const trust = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST);
   const snapshot = parse(env?.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT);
   const claims = parse(snapshot?.payload);
-  if (!model || !thinking || !key || (!studio && (!qualification || !trust || !snapshot || !claims))) {
+  if (!primaryModel || !resolvedThinking || !key || (!studio && (!qualification || !trust || !snapshot || !claims))) {
     const fb = await tryDeepSeekPrivateFallback('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED', { attempted_provider: 'google_gemini', skipped: true }, 0, start);
     if (fb) return fb;
     return deny('TELEGRAM_GEMINI_ADMISSION_UNCONFIGURED');
   }
   const keyHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))]
     .map(byte => byte.toString(16).padStart(2, '0')).join('');
-  if (!studio && (trust.provider !== 'google_gemini' || trust.model !== model
+  if (!studio && (trust.provider !== 'google_gemini' || trust.model !== primaryModel
       || claims.scope !== 'private_telegram' || claims.qualification_ref !== qualification
-      || claims.key_sha256 !== keyHash || claims.thinking_level !== thinking)) {
+      || claims.key_sha256 !== keyHash || claims.thinking_level !== resolvedThinking)) {
     const fb = await tryDeepSeekPrivateFallback('TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH', { attempted_provider: 'google_gemini', skipped: true }, 0, start);
     if (fb) return fb;
     return deny('TELEGRAM_GEMINI_ROUTE_ATTESTATION_MISMATCH');
@@ -420,93 +459,160 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const service = ['GEMINI_HTTP_503', 'GEMINI_HTTP_504'].includes(health.last_error_code);
     const reason = service ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE';
     const fb = await tryDeepSeekPrivateFallback(reason, {
-      requested_model: model, attempted_provider: 'google_gemini', skipped_cooldown: true,
+      requested_model: primaryModel, attempted_provider: 'google_gemini', skipped_cooldown: true,
       cooldown_error: service || health.last_error_code === 'GEMINI_HTTP_429' ? health.last_error_code : null,
       cooldown_until: health.cooldown_until,
     }, 0, start);
     // Do not re-enter Studio admission and retry the same failed fallback.
     return fb || deny(reason);
   }
-  const reserved = studio ? await reserveStudioGemini(env, { model, channelId, key: 'telegram-studio:' + correlationId, correlationId }).catch(() => null)
-    : await reserveOmegaBudget(env.DB, {
-    runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
-    providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
-    idempotencyKey: `telegram-signed-gemini:${correlationId}`,
-    channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
-  }).catch(() => null);
-  if (!reserved?.reserved || reserved.idempotent_replay) {
-    const reason = reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
-      : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED';
-    if (!reserved?.idempotent_replay) {
-      const fb = await tryDeepSeekPrivateFallback(reason, { requested_model: model, attempted_provider: 'google_gemini', skipped: true }, 0, start);
-      if (fb) return fb;
+
+  let totalCalls = 0;
+  let lastFailure = null;
+  let lastReason = null;
+  for (let mIdx = 0; mIdx < eligibleCascade.length; mIdx += 1) {
+    const candModel = eligibleCascade[mIdx];
+    const mHealth = await getProviderHealth(env.DB, modelCooldownKey(candModel)).catch(() => ({ cooldown_active: false }));
+    if (mHealth.cooldown_active) {
+      const code = mHealth.last_error_code || 'GEMINI_MODEL_COOLDOWN_ACTIVE';
+      cascadeAttempts.push({ model: candModel, skipped_cooldown: true, error_code: code, cooldown_until: mHealth.cooldown_until });
+      lastFailure = {
+        status: /^GEMINI_HTTP_(\d{3})$/.test(code) ? Number(code.slice(-3)) : 429,
+        error_code: code,
+        model: candModel,
+      };
+      continue;
     }
-    return deny(reason);
-  }
-  let calls = 0, failure, answer, transportError;
-  const interactiveFetch = async (url, opts) => {
-    const body = JSON.parse(opts.body);
-    if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generationConfig.maxOutputTokens || 0));
-    if (body.generation_config) body.generation_config.max_output_tokens = Math.max(PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, Number(body.generation_config.max_output_tokens || 0));
-    const signal = inferenceSignal(deadline);
-    try {
-      return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
-    } catch (err) {
-      transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
-      throw err;
+
+    const resKey = mIdx === 0 ? ('telegram-studio:' + correlationId) : ('telegram-studio:' + correlationId + ':m' + mIdx);
+    const signedKey = mIdx === 0 ? `telegram-signed-gemini:${correlationId}` : `telegram-signed-gemini:${correlationId}:m${mIdx}`;
+    const reserved = studio
+      ? await reserveStudioGemini(env, { model: candModel, channelId, key: resKey, correlationId }).catch(() => null)
+      : await reserveOmegaBudget(env.DB, {
+          runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
+          providerBudgetTrust: trust, providerBudgetSnapshot: snapshot,
+          idempotencyKey: signedKey,
+          channelId, correlationId, workloadLane: 'operations', callCategory: 'primary_llm',
+        }).catch(() => null);
+    if (!reserved?.reserved || reserved.idempotent_replay) {
+      const reason = reserved?.idempotent_replay ? 'TELEGRAM_REASONING_ALREADY_CHECKPOINTED'
+        : reserved?.reason || 'TELEGRAM_GEMINI_RESERVATION_UNVERIFIED';
+      if (reserved?.idempotent_replay) return deny(reason);
+      lastReason = reason;
+      cascadeAttempts.push({ model: candModel, skipped: true, error_code: reason });
+      break;
     }
-  };
-  const candidateGeminiModels = [model];
-  try {
-    answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
-      maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
-      preferredModels: candidateGeminiModels, thinkingLevel: thinking, channelId, employeeId, fetchImpl: interactiveFetch,
-      onAttempt: () => { calls++; }, onFailure: v => { failure = v; },
-    });
-  } catch {}
-  const settled = await reconcileOmegaBudget(env.DB, { reservationId: reserved.reservation_id, actualUnits: calls }).catch(() => null);
-  const readback = settled?.ok && await env.DB.prepare(
-    "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
-  ).bind(reserved.reservation_id, calls).first().catch(() => null);
-  if (transportError || (calls && !failure?.status && !answer?.text)) {
-    return { calls, reason: transportError || 'GEMINI_TRANSPORT_UNKNOWN', executionKind: 'BLOCKED' };
-  }
-  if (!readback?.id) return { calls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
-  if ([429, 503, 504].includes(failure?.status) && !answer?.text) {
-    const unavailable = failure.status !== 429;
-    const retry = failure.retry_after;
-    const delay = /^\d+$/.test(retry || '') ? Number(retry) : Math.ceil((Date.parse(retry || '') - Date.now()) / 1000);
-    const isDaily429 = failure.status === 429 && /perday|daily|free_tier_requests|day/i.test(String(failure.detail || ''));
-    await markProviderCooldown(env.DB, privateTelegramHealthKey(env), {
-      errorCode: `GEMINI_HTTP_${failure.status}`,
-      reason: unavailable ? 'Provider returned service unavailable' : (isDaily429 ? 'Provider returned daily quota limit' : 'Provider returned per-minute rate limit'),
-      cooldownSeconds: Number.isSafeInteger(delay) && delay > 0 ? Math.min(delay, 86400) : unavailable ? 45 : (isDaily429 ? 900 : 60),
-    });
-  }
-  const receipt = answer?.provider_response;
-  if (!answer?.text || !matchesQualifiedGeminiModel(receipt?.model, candidateGeminiModels)
-      || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt?.response_id || '')
-      || receipt.response_id === key || containsCredentialPattern(receipt.response_id)) {
-    const primaryReason = failure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
-      : transportError || failure?.error_code || 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED';
-    const primaryMeta = {
-      requested_model: model, attempted_provider: 'google_gemini', provider_returned: false,
-      latency_ms: Date.now() - start, http_status: failure?.status ?? null,
+
+    let attemptCalls = 0, failure = null, answer = null, transportError = null;
+    const interactiveFetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      const minInteractiveOut = resolvedThinking === 'high' ? 4096 : (resolvedThinking === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
+      if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(minInteractiveOut, Number(body.generationConfig.maxOutputTokens || 0));
+      if (body.generation_config) body.generation_config.max_output_tokens = Math.max(minInteractiveOut, Number(body.generation_config.max_output_tokens || 0));
+      const signal = inferenceSignal(deadline);
+      try {
+        return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
+      } catch (err) {
+        transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
+        throw err;
+      }
     };
-    const fb = await tryDeepSeekPrivateFallback(
-      failure?.status ? `GEMINI_HTTP_${failure.status}` : primaryReason,
-      primaryMeta, calls, start
-    );
-    if (fb) return fb;
-    return { calls, reason: primaryReason, metadata: primaryMeta, executionKind: 'BLOCKED' };
+    const attemptStart = Date.now();
+    try {
+      answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
+        maxTokens: resolvedThinking === 'high' ? 4096 : (resolvedThinking === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+        jsonMode: true, geminiOnly: true,
+        preferredModels: [candModel], thinkingLevel: resolvedThinking, channelId, employeeId, capability,
+        fetchImpl: interactiveFetch,
+        onAttempt: () => { attemptCalls++; totalCalls++; }, onFailure: v => { failure = v; },
+      });
+    } catch {}
+    const settled = await reconcileOmegaBudget(env.DB, { reservationId: reserved.reservation_id, actualUnits: attemptCalls }).catch(() => null);
+    const readback = settled?.ok && await env.DB.prepare(
+      "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+    ).bind(reserved.reservation_id, attemptCalls).first().catch(() => null);
+    if (transportError || (attemptCalls && !failure?.status && !answer?.text)) {
+      return { calls: totalCalls, reason: transportError || 'GEMINI_TRANSPORT_UNKNOWN', executionKind: 'BLOCKED' };
+    }
+    if (!readback?.id) return { calls: totalCalls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
+
+    const receipt = answer?.provider_response;
+    if (answer?.text && matchesQualifiedGeminiModel(receipt?.model, [candModel])
+        && /^[A-Za-z0-9_.:-]{1,128}$/.test(receipt?.response_id || '')
+        && receipt.response_id !== key && !containsCredentialPattern(receipt.response_id)) {
+      await clearProviderCooldown(env.DB, modelCooldownKey(candModel)).catch(() => {});
+      await clearProviderCooldown(env.DB, privateTelegramHealthKey(env), { preserveActive: true }).catch(() => {});
+      cascadeAttempts.push({ model: candModel, returned_model: receipt.model, http_status: 200, latency_ms: Date.now() - attemptStart, ok: true });
+      return {
+        calls: totalCalls,
+        text: answer.text,
+        executionKind: 'LLM_EXECUTION',
+        metadata: {
+          provider: 'google_gemini',
+          model: candModel,
+          returned_model: receipt.model,
+          requested_model: eligibleCascade[0],
+          response_id: receipt.response_id,
+          provider_returned: true,
+          usage: receipt.usage || null,
+          reasoning_config: resolvedThinking,
+          cognitive_policy_id: COGNITIVE_POLICY_ID,
+          cascade_attempts: cascadeAttempts,
+          qualification_ref: studio ? 'studio_atomic_claim' : qualification,
+          latency_ms: Date.now() - start,
+        },
+      };
+    }
+
+    lastFailure = failure;
+    const restriction = classifyGeminiRestriction({
+      httpStatus: failure?.status,
+      detail: failure?.detail,
+      retryAfter: failure?.retry_after,
+    });
+    cascadeAttempts.push({
+      model: candModel,
+      http_status: failure?.status ?? null,
+      error_code: restriction.errorCode,
+      scope: restriction.scope,
+      latency_ms: Date.now() - attemptStart,
+      ok: false,
+    });
+    if ([404, 429, 503, 504].includes(failure?.status) && !answer?.text) {
+      if (restriction.scope === 'shared_provider' || eligibleCascade.length === 1) {
+        await markProviderCooldown(env.DB, privateTelegramHealthKey(env), {
+          errorCode: restriction.errorCode,
+          reason: restriction.reason,
+          cooldownSeconds: restriction.cooldownSeconds,
+        }).catch(() => {});
+        if (restriction.scope === 'shared_provider') break;
+      } else {
+        await markProviderCooldown(env.DB, modelCooldownKey(candModel), {
+          errorCode: restriction.errorCode,
+          reason: restriction.reason,
+          cooldownSeconds: restriction.cooldownSeconds,
+        }).catch(() => {});
+      }
+    }
   }
-  // A concurrent request sharing this project may have received a newer cooldown.
-  await clearProviderCooldown(env.DB, privateTelegramHealthKey(env), { preserveActive: true }).catch(() => {});
-  return { calls, text: answer.text, executionKind: 'LLM_EXECUTION', metadata: {
-    provider: 'google_gemini', model, requested_model: model, response_id: receipt.response_id,
-    provider_returned: true, usage: receipt.usage || null, reasoning_config: thinking,
-    qualification_ref: studio ? 'studio_atomic_claim' : qualification, latency_ms: Date.now() - start,
-  } };
+
+  const primaryReason = lastReason
+    || (lastFailure?.status === 429 ? 'GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED'
+        : lastFailure?.error_code || 'TELEGRAM_GEMINI_RESPONSE_UNVERIFIED');
+  const primaryMeta = {
+    requested_model: eligibleCascade[0] || primaryModel,
+    attempted_provider: 'google_gemini',
+    provider_returned: false,
+    cascade_attempts: cascadeAttempts,
+    latency_ms: Date.now() - start,
+    http_status: lastFailure?.status ?? null,
+  };
+  const fb = await tryDeepSeekPrivateFallback(
+    lastReason || (lastFailure?.status ? `GEMINI_HTTP_${lastFailure.status}` : primaryReason),
+    primaryMeta, totalCalls, start
+  );
+  if (fb) return fb;
+  return { calls: totalCalls, reason: primaryReason, metadata: primaryMeta, executionKind: 'BLOCKED' };
 }
 
 export function resolveDualIntelligenceMode(env = {}) {
@@ -1758,7 +1864,7 @@ export async function callDeepSeekProvider(env, prompt, {
   maxTokens = 2048,
   temperature = 0.45,
   jsonMode = false,
-  thinkingLevel = 'low',
+  thinkingLevel = null,
   tools = null,
   toolChoice = null,
   channelId = '',
@@ -1854,9 +1960,12 @@ export async function callDeepSeekProvider(env, prompt, {
   }
   messages.push({ role: 'user', content: cleanPrompt.text });
 
-  const effort = ['minimal', 'low', 'medium', 'high'].includes(String(thinkingLevel || '').toLowerCase())
-    ? String(thinkingLevel).toLowerCase()
-    : 'low';
+  const rawEffort = String(thinkingLevel || '').trim().toLowerCase();
+  const effort = ['minimal', 'low', 'medium', 'high'].includes(rawEffort)
+    ? rawEffort
+    : (rawEffort === 'adaptive' || String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').trim().toLowerCase() === 'adaptive')
+      ? selectAdaptiveReasoningDepth({ capability, prompt: cleanPrompt.text, explicitThinkingLevel: null })
+      : 'low';
   const requireZdr = String(env?.P2MEDIA_OPENROUTER_ZDR || '').trim().toLowerCase() === 'true';
 
   const isPublicCouncil = activeProviderKey === 'sandbase'
@@ -1871,16 +1980,24 @@ export async function callDeepSeekProvider(env, prompt, {
   const hostedInference = isPublicCouncil || isHostedWorkday;
   const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
     && capability === 'private_telegram_conversation' && !hostedInference;
-  const sandbaseReasoningLow = hostedInference || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
+  const sandbaseReasoningPinned = hostedInference || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
   const boundedSandbaseMaxTokens = Math.min(8192, Math.max(256, Number(maxTokens || 2048)));
+  const sandbaseEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
+  const privateMaxTokens = sandbaseEffort === 'high'
+    ? Math.min(8192, Math.max(4096, boundedSandbaseMaxTokens))
+    : (sandbaseEffort === 'medium'
+        ? Math.min(6144, Math.max(3072, boundedSandbaseMaxTokens))
+        : Math.min(2048, boundedSandbaseMaxTokens));
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
         temperature,
         ...(isPrivateTelegramSandbase
-          ? { reasoning_effort: 'low', max_tokens: Math.min(2048, boundedSandbaseMaxTokens) }
-          : (sandbaseReasoningLow ? { reasoning_effort: 'low' } : { max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) })),
+          ? { reasoning_effort: sandbaseEffort, max_tokens: privateMaxTokens }
+          : (sandbaseReasoningPinned
+              ? { reasoning_effort: sandbaseEffort }
+              : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) })),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }
@@ -2349,7 +2466,7 @@ export async function executeDualReasoning(db, env = {}, {
   maxTokens = 2048,
   temperature = 0.45,
   jsonMode = false,
-  thinkingLevel = 'low',
+  thinkingLevel = null,
   tools = null,
   toolChoice = null,
   preferredGeminiModels = null,
@@ -2388,6 +2505,20 @@ export async function executeDualReasoning(db, env = {}, {
     ? sanitizeScopedReasoningContext(systemPrompt, { channelId: cleanChannel === 'company_wide' ? '' : cleanChannel, maxChars: 6000 })
     : null;
   const fullPrompt = cleanSystem?.text ? `${cleanSystem.text}\n\n${cleanPrompt.text}` : cleanPrompt.text;
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const effectiveThinking = (thinkingLevel && String(thinkingLevel).trim().toLowerCase() !== 'adaptive')
+    ? String(thinkingLevel).trim().toLowerCase()
+    : (policyEnforced || String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').trim().toLowerCase() === 'adaptive' || String(thinkingLevel || '').trim().toLowerCase() === 'adaptive')
+      ? selectAdaptiveReasoningDepth({ capability, prompt: fullPrompt, explicitThinkingLevel: null })
+      : 'low';
+  const effectiveGeminiModels = Array.isArray(preferredGeminiModels)
+    ? (policyEnforced && preferredGeminiModels.length
+        ? (() => {
+            const approved = preferredGeminiModels.filter((m) => isApprovedProductionCognitiveModel(m));
+            return approved.length ? approved : [...APPROVED_GEMINI_CASCADE];
+          })()
+        : preferredGeminiModels)
+    : (policyEnforced ? [...APPROVED_GEMINI_CASCADE] : preferredGeminiModels);
 
   // 3) Control state (kill switch + paused channel enforcement)
   let ctrl = { kill_switch_active: false, operating_mode: 'LEGACY' };
@@ -2509,18 +2640,16 @@ export async function executeDualReasoning(db, env = {}, {
     ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) || (founderAuthorized ? String(env?.GEMINI_API_KEY || '').trim() : '') }
     : env;
 
+  const geminiCascadeAttempts = [];
+  const studioCascadeMode = Boolean(sharedOps && reserveBudget?.studioMetered && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim() && Array.isArray(effectiveGeminiModels) && effectiveGeminiModels.length > 0);
   if (resumedPrimary) sharedGeminiSkip = 'GEMINI_OUTCOME_UNCERTAIN';
   if (sharedOps && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
-    if (!preferredGeminiModels?.length) {
+    if (!effectiveGeminiModels?.length) {
       sharedGeminiSkip = 'GEMINI_MODEL_QUALIFICATION_UNAVAILABLE';
     } else if (reserveBudget?.studioMetered && sharedOps) {
-      const permit=await reserveStudioGemini(env,{model:preferredGeminiModels[0],channelId:cleanChannel,key:'public-gemini:'+idempotencyKey,correlationId:corr});
-      if(permit.idempotent_replay) return {ok:false,status:'GEMINI_ALREADY_CLAIMED',llm_calls:0};
-      if(permit.reserved) reservationId=permit.reservation_id;
-      else sharedGeminiSkip=permit.reason;
+      // Independent atomic 1-unit reservation per attempted model is acquired inside the cascade loop below.
     } else if (founderAuthorized) {
-      // Founder explicitly authorized Gemini primary -> DeepSeek automatic fallback across Arena and Production.
-      // Attempt qualified Gemini primary directly; on any Gemini unavailability, auto-failover to SandBase DeepSeek.
+      // Founder explicitly authorized Gemini cascade -> DeepSeek automatic fallback across Arena and Production.
     } else if (reserveBudget?.verifiedSpareQuota !== true
         && !(reserveBudget?.providerBudgetTrust && reserveBudget?.providerBudgetSnapshot)) {
       sharedGeminiSkip = 'GEMINI_VERIFIED_QUOTA_UNAVAILABLE';
@@ -2555,73 +2684,155 @@ export async function executeDualReasoning(db, env = {}, {
     };
   } else if (!sharedGeminiSkip && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     const gStart = Date.now();
-    let capturedFailure = null;
-    const boundedGeminiModels = (reservationId && Array.isArray(preferredGeminiModels) && preferredGeminiModels.length > 1)
-      ? [preferredGeminiModels[0]]
-      : preferredGeminiModels;
-    const rawGem = await callGeminiCreator(geminiEnv, fullPrompt, {
-      maxTokens,
-      temperature,
-      jsonMode,
-      thinkingLevel,
-      preferredModels: boundedGeminiModels,
-      channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
-      geminiOnly: true,
-      fetchImpl,
-      onAttempt: () => { geminiAttempts += 1; },
-      onFailure: (info) => {
-        capturedFailure = info;
-      },
-    });
-    geminiLatencyMs = Date.now() - gStart;
-    const returnedGeminiModel = String(rawGem?.provider_response?.model || '').trim();
-    const geminiReceipt = String(rawGem?.provider_response?.response_id || '').trim();
-    const allowedGeminiCheck = Array.isArray(preferredGeminiModels) && preferredGeminiModels.length
-      ? preferredGeminiModels : [rawGem?.model].filter(Boolean);
-    if (rawGem?.text && geminiReceipt && matchesQualifiedGeminiModel(returnedGeminiModel, allowedGeminiCheck)) {
-      await clearProviderCooldown(db, geminiHealthKey);
-      const gUsage = rawGem.provider_response?.usage || {};
-      geminiResult = {
-        ok: true,
-        provider: 'google_gemini',
-        model: rawGem.provider_response?.model || rawGem.model,
-        requested_model: rawGem.model,
-        text: rawGem.text,
-        provider_response: {
+    const cascadeList = Array.isArray(effectiveGeminiModels) && effectiveGeminiModels.length
+      ? ((reservationId && !studioCascadeMode && effectiveGeminiModels.length > 1) ? [effectiveGeminiModels[0]] : effectiveGeminiModels.slice(0, 3))
+      : [null];
+
+    for (let mIdx = 0; mIdx < cascadeList.length; mIdx += 1) {
+      const candModel = cascadeList[mIdx];
+      if (candModel && isDbAvailable(db)) {
+        const mHealth = await getProviderHealth(db, modelCooldownKey(candModel)).catch(() => ({ cooldown_active: false }));
+        if (mHealth.cooldown_active) {
+          const code = mHealth.last_error_code || 'GEMINI_MODEL_COOLDOWN_ACTIVE';
+          geminiCascadeAttempts.push({ model: candModel, skipped_cooldown: true, error_code: code, cooldown_until: mHealth.cooldown_until });
+          geminiFailure = {
+            status: /^GEMINI_HTTP_(\d{3})$/.test(code) ? Number(code.slice(-3)) : 429,
+            quota_exhausted: code === 'GEMINI_HTTP_429',
+            error_code: code,
+            model: candModel,
+            detail: `Skipped ${candModel} until ${mHealth.cooldown_until}`,
+          };
+          continue;
+        }
+      }
+
+      let attemptReservationId = null;
+      if (studioCascadeMode) {
+        const resKey = mIdx === 0 ? ('public-gemini:' + idempotencyKey) : ('public-gemini:' + idempotencyKey + ':m' + mIdx);
+        const permit = await reserveStudioGemini(env, { model: candModel, channelId: cleanChannel, key: resKey, correlationId: corr });
+        if (permit.idempotent_replay) return { ok: false, status: 'GEMINI_ALREADY_CLAIMED', llm_calls: attempts() };
+        if (!permit.reserved) {
+          sharedGeminiSkip = permit.reason;
+          geminiCascadeAttempts.push({ model: candModel, skipped: true, error_code: permit.reason });
+          break;
+        }
+        attemptReservationId = permit.reservation_id;
+      }
+
+      let capturedFailure = null;
+      let attemptCalls = 0;
+      const attemptStart = Date.now();
+      const rawGem = await callGeminiCreator(geminiEnv, fullPrompt, {
+        maxTokens,
+        temperature,
+        jsonMode,
+        thinkingLevel: effectiveThinking,
+        preferredModels: candModel ? [candModel] : effectiveGeminiModels,
+        channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
+        employeeId: canonEmp.id,
+        capability,
+        geminiOnly: true,
+        fetchImpl,
+        onAttempt: () => { attemptCalls += 1; geminiAttempts += 1; },
+        onFailure: (info) => { capturedFailure = info; },
+      });
+
+      if (attemptReservationId) {
+        const settled = attemptCalls > 0
+          ? await reconcileOmegaBudget(db, { reservationId: attemptReservationId, actualUnits: attemptCalls }).catch(() => null)
+          : await releaseOmegaBudget(db, { reservationId: attemptReservationId }).catch(() => null);
+        const okSettle = attemptCalls > 0
+          ? (settled?.ok && Number(settled.units_actual) === attemptCalls && Boolean((await db.prepare(
+              "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
+            ).bind(attemptReservationId, attemptCalls).first().catch(() => null))?.id))
+          : settled?.ok === true;
+        if (!okSettle) return settlementFailure();
+      }
+
+      const returnedGeminiModel = String(rawGem?.provider_response?.model || '').trim();
+      const geminiReceipt = String(rawGem?.provider_response?.response_id || '').trim();
+      const allowedGeminiCheck = candModel
+        ? [candModel]
+        : (Array.isArray(effectiveGeminiModels) && effectiveGeminiModels.length ? effectiveGeminiModels : [rawGem?.model].filter(Boolean));
+      if (rawGem?.text && geminiReceipt && matchesQualifiedGeminiModel(returnedGeminiModel, allowedGeminiCheck)) {
+        if (candModel) await clearProviderCooldown(db, modelCooldownKey(candModel)).catch(() => {});
+        await clearProviderCooldown(db, geminiHealthKey);
+        const gUsage = rawGem.provider_response?.usage || {};
+        geminiCascadeAttempts.push({ model: rawGem.model, returned_model: returnedGeminiModel, http_status: 200, latency_ms: Date.now() - attemptStart, ok: true });
+        geminiResult = {
+          ok: true,
           provider: 'google_gemini',
           model: rawGem.provider_response?.model || rawGem.model,
-          response_id: geminiReceipt,
-          provider_returned: true,
-          usage: {
-            input_tokens: Number(gUsage.promptTokenCount || gUsage.input_tokens || 0),
-            output_tokens: Number(gUsage.candidatesTokenCount || gUsage.output_tokens || 0),
-            cached_tokens: Number(gUsage.cachedContentTokenCount || gUsage.cached_tokens || 0),
-            reasoning_tokens: Number(gUsage.thoughtsTokenCount || 0),
-            total_tokens: Number(gUsage.totalTokenCount || 0),
-            cost_usd: 0,
+          requested_model: cascadeList[0] || rawGem.model,
+          text: rawGem.text,
+          provider_response: {
+            provider: 'google_gemini',
+            model: rawGem.provider_response?.model || rawGem.model,
+            response_id: geminiReceipt,
+            provider_returned: true,
+            reasoning_config: effectiveThinking,
+            cognitive_policy_id: COGNITIVE_POLICY_ID,
+            cascade_attempts: geminiCascadeAttempts,
+            usage: {
+              input_tokens: Number(gUsage.promptTokenCount || gUsage.input_tokens || 0),
+              output_tokens: Number(gUsage.candidatesTokenCount || gUsage.output_tokens || 0),
+              cached_tokens: Number(gUsage.cachedContentTokenCount || gUsage.cached_tokens || 0),
+              reasoning_tokens: Number(gUsage.thoughtsTokenCount || 0),
+              total_tokens: Number(gUsage.totalTokenCount || 0),
+              cost_usd: 0,
+            },
           },
-        },
-        latency_ms: geminiLatencyMs,
-      };
-    } else {
+          latency_ms: Date.now() - gStart,
+        };
+        break;
+      }
+
       geminiFailure = capturedFailure || {
         status: null,
         quota_exhausted: false,
+        model: candModel,
         error_code: rawGem?.text ? 'GEMINI_RECEIPT_UNVERIFIED' : 'GEMINI_ALL_MODELS_FAILED',
       };
-      if (geminiFailure.status === 429 || (sharedOps && [503, 504].includes(geminiFailure.status))) {
-        const unavailable = geminiFailure.status !== 429;
-        const value = geminiFailure.retry_after;
-        const retrySeconds = /^\d+$/.test(value || '') ? Number(value)
-          : Math.ceil((Date.parse(value || '') - Date.now()) / 1000);
-        const isDaily429 = geminiFailure.status === 429 && /perday|daily|free_tier_requests|day/i.test(String(geminiFailure.detail || ''));
-        await markProviderCooldown(db, geminiHealthKey, {
-          errorCode: `GEMINI_HTTP_${geminiFailure.status}`,
-          reason: unavailable ? 'Provider returned service unavailable' : (isDaily429 ? 'Provider returned daily quota limit' : 'Provider returned per-minute rate limit'),
-          cooldownSeconds: Number.isSafeInteger(retrySeconds) && retrySeconds > 0
-            ? Math.min(retrySeconds, 86400) : (unavailable ? 45 : (isDaily429 ? 900 : 60)),
-        });
+      if (geminiFailure.error_code === 'GEMINI_NETWORK_OR_TIMEOUT') {
+        geminiCascadeAttempts.push({ model: candModel, http_status: null, error_code: 'GEMINI_NETWORK_OR_TIMEOUT', latency_ms: Date.now() - attemptStart, ok: false });
+        break; // Uncertain transport outcome — never retry another model!
       }
+      const restriction = classifyGeminiRestriction({
+        httpStatus: geminiFailure.status,
+        detail: geminiFailure.detail,
+        retryAfter: geminiFailure.retry_after,
+      });
+      geminiCascadeAttempts.push({
+        model: candModel,
+        http_status: geminiFailure.status ?? null,
+        error_code: restriction.errorCode,
+        scope: restriction.scope,
+        latency_ms: Date.now() - attemptStart,
+        ok: false,
+      });
+      if ([404, 429, 503, 504].includes(geminiFailure.status)) {
+        if (restriction.scope === 'shared_provider' || cascadeList.length === 1) {
+          if (geminiFailure.status === 429 || (sharedOps && [503, 504].includes(geminiFailure.status))) {
+            await markProviderCooldown(db, geminiHealthKey, {
+              errorCode: restriction.errorCode,
+              reason: restriction.reason,
+              cooldownSeconds: restriction.cooldownSeconds,
+            });
+          }
+          if (restriction.scope === 'shared_provider') break;
+        } else if (candModel) {
+          await markProviderCooldown(db, modelCooldownKey(candModel), {
+            errorCode: restriction.errorCode,
+            reason: restriction.reason,
+            cooldownSeconds: restriction.cooldownSeconds,
+          }).catch(() => {});
+        }
+      }
+    }
+    geminiLatencyMs = Date.now() - gStart;
+    if (studioCascadeMode && !geminiResult) sharedGeminiSettled = true;
+    if (!geminiResult && !geminiFailure && sharedGeminiSkip) {
+      geminiFailure = { status: null, quota_exhausted: false, error_code: sharedGeminiSkip };
     }
   } else {
     geminiFailure = { status: null, quota_exhausted: false, error_code: sharedGeminiSkip || 'GEMINI_API_KEY_MISSING' };
@@ -2759,7 +2970,7 @@ export async function executeDualReasoning(db, env = {}, {
       maxTokens,
       temperature,
       jsonMode,
-      thinkingLevel,
+      thinkingLevel: effectiveThinking,
       tools,
       toolChoice,
       channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
@@ -2866,7 +3077,7 @@ export async function executeDualReasoning(db, env = {}, {
       prompt: cleanPrompt.text,
       systemPrompt: cleanSystem?.text || '',
       jsonMode,
-      thinkingLevel,
+      thinkingLevel: effectiveThinking,
       maxTokens,
       temperature,
       correlationId: corr,
@@ -3317,7 +3528,7 @@ export async function runDualIntelligenceCapability(db, env = {}, {
   prompt,
   systemPrompt = '',
   jsonMode = false,
-  thinkingLevel = 'low',
+  thinkingLevel = null,
   maxTokens = 2048,
   preferredGeminiModels = null,
   correlationId = '',
@@ -3330,10 +3541,15 @@ export async function runDualIntelligenceCapability(db, env = {}, {
   if (!DUAL_CAPABILITY_SET.has(cap)) {
     throw new Error(`DUAL_UNSUPPORTED_CAPABILITY: ${cap}`);
   }
-  const qualifiedDefault = String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
-  const models = Array.isArray(preferredGeminiModels) && preferredGeminiModels.length
-    ? preferredGeminiModels
-    : (/^gemini-[a-z0-9.-]+$/.test(qualifiedDefault) ? [qualifiedDefault] : null);
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const models = policyEnforced
+    ? resolveInstitutionGeminiCascade(env, preferredGeminiModels, { enforceProductionWhitelist: true })
+    : (Array.isArray(preferredGeminiModels) && preferredGeminiModels.length
+        ? preferredGeminiModels
+        : (() => {
+            const parsed = parseQualifiedGeminiModels(env);
+            return parsed.length ? parsed : null;
+          })());
   return executeDualReasoning(db, env, {
     prompt,
     systemPrompt,
@@ -3342,7 +3558,7 @@ export async function runDualIntelligenceCapability(db, env = {}, {
     capability: cap,
     maxTokens,
     jsonMode,
-    thinkingLevel,
+    thinkingLevel: thinkingLevel ?? (policyEnforced ? 'adaptive' : 'low'),
     preferredGeminiModels: models,
     correlationId,
     fetchImpl,
@@ -3354,7 +3570,7 @@ export async function runDualIntelligenceCapability(db, env = {}, {
 
 /**
  * Unified tool-capable OMEGA reasoning entry point for all 15 employees and all 11 layers.
- * Enables autonomous tool discovery & execution over Gemini primary -> SandBase DeepSeek fallback.
+ * Enables autonomous tool discovery & execution over Gemini cascade (3.8 -> 3.7 -> 3.6) -> SandBase DeepSeek floor.
  */
 export async function runDualIntelligenceCapabilityWithTools(db, env = {}, {
   capability = 'collective_brain',
@@ -3362,7 +3578,7 @@ export async function runDualIntelligenceCapabilityWithTools(db, env = {}, {
   employeeId = 'AGT-01',
   prompt,
   systemPrompt = '',
-  thinkingLevel = 'low',
+  thinkingLevel = null,
   maxTokens = 2048,
   correlationId = '',
   founderAuthorized = false,
@@ -3808,7 +4024,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
   capability = 'continuous_assurance',
   maxTokens = 512,
   jsonMode = true,
-  thinkingLevel = 'low',
+  thinkingLevel = 'adaptive',
   allowWorkersAiFallback = false,
   checkpointOnAllUnavailable = true,
   correlationId = '',
@@ -3822,11 +4038,17 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
   const key = idempotencyKey || `${capability}:${corr}`;
   const t0 = Date.now();
   const cleanPrompt = sanitizeScopedReasoningContext(prompt, { channelId });
-  const geminiModels = parseQualifiedGeminiModels(env, preferredGeminiModel || env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || 'gemini-3.6-flash');
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const effectiveThinking = (thinkingLevel && thinkingLevel !== 'adaptive')
+    ? thinkingLevel
+    : selectAdaptiveReasoningDepth({ capability, prompt: cleanPrompt.text, explicitThinkingLevel: null });
+  const geminiModels = policyEnforced
+    ? resolveInstitutionGeminiCascade(env, preferredGeminiModel ? [preferredGeminiModel] : null, { enforceProductionWhitelist: true })
+    : parseQualifiedGeminiModels(env, preferredGeminiModel || env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || APPROVED_GEMINI_CASCADE[0]);
   const order = primaryProvider === 'sandbase_deepseek_free'
     ? ['sandbase_deepseek_free', 'google_gemini']
     : ['google_gemini', 'sandbase_deepseek_free'];
-  if (allowWorkersAiFallback && typeof env?.AI?.run === 'function') {
+  if (!policyEnforced && allowWorkersAiFallback && typeof env?.AI?.run === 'function') {
     order.push('cloudflare_workers_ai');
   }
 
@@ -3849,7 +4071,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
       const gStart = Date.now();
       const rawGem = await callGeminiCreator({ GEMINI_API_KEY: gKey }, cleanPrompt.text, {
         maxTokens, jsonMode, geminiOnly: true, fastInteractive: false,
-        preferredModels: geminiModels, thinkingLevel, channelId, employeeId,
+        preferredModels: geminiModels, thinkingLevel: effectiveThinking, channelId, employeeId, capability,
         fetchImpl, onFailure: (f) => { gFail = f; },
       });
       const gLat = Date.now() - gStart;
@@ -3916,7 +4138,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
       }
       const dsStart = Date.now();
       const dsRes = await callDeepSeekProvider(env, cleanPrompt.text, {
-        provider: 'sandbase', maxTokens, temperature: 0.2, jsonMode, thinkingLevel: 'low',
+        provider: 'sandbase', maxTokens, temperature: 0.2, jsonMode, thinkingLevel: effectiveThinking,
         channelId, employeeId, capability, correlationId: corr, fetchImpl, db,
         authorizedSharedRoute: true,
         skipUsageLedger,

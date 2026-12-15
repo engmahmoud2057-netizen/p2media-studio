@@ -20,6 +20,7 @@
  */
 
 import { cairoNow, callGeminiCreator, CREATOR_AGENTS_10, detectCrossChannelContamination, extractJsonSafe, getCanonicalEmployee, uid } from './_creator-core.js';
+import { APPROVED_GEMINI_CASCADE } from './_omega-cognitive-policy.js';
 import {
   assertOmegaLeaseActive,
   createCorrelationId,
@@ -1116,7 +1117,7 @@ export async function proposeFromCouncilObservations(db, env, { channelId, evide
       ? { ...env, GEMINI_API_KEY: freeKey || env?.GEMINI_API_KEY, DB: db }
       : { GEMINI_API_KEY: freeKey };
     const response = await callGeminiCreator(callEnv, prompt, {
-      geminiOnly: !dualActive, preferredModels: [model], thinkingLevel: 'high',
+      geminiOnly: !dualActive, preferredModels: dualActive ? [...APPROVED_GEMINI_CASCADE] : [model], thinkingLevel: 'high',
       channelId, employeeId: reviewer.id, capability: 'collective_brain',
       maxTokens: 768, jsonMode: true, onAttempt: noteAttempt,
     });

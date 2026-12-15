@@ -422,12 +422,13 @@ test('Egyptian Identity Guard blocks formal Fusha textbook titles & Gulf drift o
   assert.equal(healed.yppReport.can_auto_publish, true);
 });
 
-test('Agent brain uses gemini-4-hydrogen primary model and persistent D1 memory saves, updates & reloads lessons', async () => {
-  assert.equal(GEMINI_MODELS[0], 'gemini-4-hydrogen');
-  assert.equal(GEMINI_MODELS[1], 'gemini-3-flash-preview');
-  assert.ok(GEMINI_MODELS.includes('gemini-3.6-flash'));
+test('Agent brain uses 3.8 -> 3.7 -> 3.6 cognitive cascade and persistent D1 memory saves, updates & reloads lessons', async () => {
+  assert.equal(GEMINI_MODELS[0], 'gemini-3.8-flash');
+  assert.equal(GEMINI_MODELS[1], 'gemini-3.7-flash');
+  assert.equal(GEMINI_MODELS[2], 'gemini-3.6-flash');
   assert.ok(!GEMINI_MODELS.includes('gemini-2.5-flash'));
   assert.ok(!GEMINI_MODELS.includes('gemini-3.5-flash-lite'));
+  assert.ok(!GEMINI_MODELS.includes('gemini-3-flash-preview'));
 
   const store = [];
   const fakeDb = {

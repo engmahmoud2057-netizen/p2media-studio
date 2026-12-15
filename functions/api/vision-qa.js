@@ -1,3 +1,4 @@
+import { APPROVED_GEMINI_CASCADE, isApprovedProductionCognitiveModel, isCognitivePolicyEnforced } from '../_omega-cognitive-policy.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
 /**
  * P2Media V5 — AGT-11 Layla Independent Vision QA Endpoint (POST /api/vision-qa)
@@ -64,11 +65,16 @@ export async function onRequestPost(context) {
       ].join('\n');
 
   try {
-    const visionModels = [
-      env.GEMINI_VISION_MODEL || 'gemini-4-hydrogen',
-      'gemini-3-flash-preview',
-      'gemini-3.6-flash',
-    ];
+    const rawVisionModels = [
+      env.GEMINI_VISION_MODEL,
+      ...APPROVED_GEMINI_CASCADE,
+    ].filter(Boolean);
+    const visionModels = [...new Set(
+      isCognitivePolicyEnforced(env)
+        ? rawVisionModels.filter((m) => isApprovedProductionCognitiveModel(m))
+        : rawVisionModels
+    )];
+    if (!visionModels.length) visionModels.push(...APPROVED_GEMINI_CASCADE);
     let lastStatus = 502;
     let lastErr = '';
     const deadline = inferenceDeadline();
@@ -88,7 +94,11 @@ export async function onRequestPost(context) {
                 ],
               },
             ],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.1,
+              thinkingConfig: { thinkingLevel: 'high' },
+            },
           }),
         },
       );

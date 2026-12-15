@@ -262,7 +262,7 @@ export function resolveCouncilModelPolicy(env = {}, strictHydrogen = false) {
     qualifiedDual,
     strictHydrogen: strictHydrogen === true && !qualifiedDual,
     preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : CREATIVE_WRITER_MODELS,
-    forbidGroq: strictHydrogen === true,
+    forbidGroq: strictHydrogen === true || String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' || String(env?.P2MEDIA_COGNITIVE_POLICY_ENFORCED || '').trim().toLowerCase() === 'true',
   };
 }
 
@@ -736,7 +736,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
       maxTokens: 4096,
       temperature,
       jsonMode: true,
-      thinkingLevel: 'low',
+      thinkingLevel: 'adaptive',
       preferredModels: councilPolicy.preferredModels,
       strictHydrogen: councilPolicy.strictHydrogen,
       forbidGroq: councilPolicy.forbidGroq,

@@ -1,5 +1,6 @@
 // Persistent Long-Term Agent Memory API (Cloudflare D1)
 // Allows agents and the Founder to inspect, add, pin, or prune institutional memories per channel.
+import { APPROVED_GEMINI_CASCADE } from '../_omega-cognitive-policy.js';
 import {
   ensureCreatorTables,
   isAuthorizedRequest,
@@ -18,7 +19,7 @@ export async function onRequestGet(context) {
   const mem = await loadAgentMemoryContext(db, { channelId, limit });
   return jsonResponse(200, {
     channel_id: channelId,
-    brain_model_primary: 'gemini-4-hydrogen',
+    brain_model_primary: APPROVED_GEMINI_CASCADE[0],
     memory_count: mem.items.length,
     memories: mem.items,
   });

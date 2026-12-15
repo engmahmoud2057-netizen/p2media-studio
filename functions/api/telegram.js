@@ -1,4 +1,10 @@
 import { readTelegramShift } from '../_omega-telegram-shift.js';
+import {
+  APPROVED_GEMINI_CASCADE,
+  isApprovedProductionCognitiveModel,
+  isCognitivePolicyEnforced,
+  selectAdaptiveReasoningDepth,
+} from '../_omega-cognitive-policy.js';
 import { OMEGA_AUDIT_CRON, resolveCronJob } from '../../cron_dispatcher/src/index.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { queueHostedTrendAnalysis } from '../_omega-hosted-trend.js';
@@ -532,21 +538,32 @@ export function isDirectChannelStatusQuestion(text, { channelLabels = [] } = {})
   return forms.some(pattern => new RegExp(`^${pattern}(?:\\s+${current})?$`, 'u').test(q));
 }
 
-export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', fetchImpl = null, hosted = false, deadline, endpointsFixture = null } = {}) {
+export async function runTelegramReasoning(env, prompt, { channelId, correlationId, employeeId = 'AGT-10', capability = 'telegram_executive_reasoning', userText = '', fetchImpl = null, hosted = false, deadline, endpointsFixture = null } = {}) {
   const previewGate = inspectPreviewIsolation(env);
   if (previewGate.unsafe_shared_preview) {
     return { calls: 0, reason: 'UNSAFE_SHARED_PREVIEW_BLOCKED', executionKind: 'BLOCKED' };
   }
   const qualification = String(env?.P2MEDIA_TELEGRAM_QUALIFICATION_REF || '').trim();
-  const qualifiedModels = String(
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const rawQualifiedModels = String(
     env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS || env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || ''
   ).split(',').map((m) => m.trim()).filter((m) => /^gemini-[a-z0-9.-]+$/.test(m)).slice(0, 4);
+  const qualifiedModels = policyEnforced
+    ? (() => {
+        const filtered = rawQualifiedModels.filter((m) => isApprovedProductionCognitiveModel(m));
+        return filtered.length ? filtered : [...APPROVED_GEMINI_CASCADE];
+      })()
+    : rawQualifiedModels;
   const geminiModel = qualifiedModels[0] || '';
   const geminiKey = resolveTelegramFreeGeminiApiKey(env);
-  // Qualification must cover the exact model/config; a low-thinking qualification is not a High qualification.
-  const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || 'low').trim();
-  const thinkingLevel = configuredThinking === 'high' && qualifiedModels.length === 1 && geminiModel === 'gemini-3.8-flash' ? 'high'
-    : configuredThinking === 'low' ? 'low' : null;
+  const configuredThinking = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL || (policyEnforced ? 'adaptive' : 'low')).trim().toLowerCase();
+  const thinkingLevel = configuredThinking === 'adaptive'
+    ? selectAdaptiveReasoningDepth({ capability, prompt, userText, explicitThinkingLevel: null })
+    : (['low', 'medium', 'high'].includes(configuredThinking)
+        ? (configuredThinking === 'high' && !policyEnforced && !(qualifiedModels.length === 1 && geminiModel === 'gemini-3.8-flash') && String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').toLowerCase() !== 'adaptive'
+            ? null
+            : configuredThinking)
+        : null);
   if (!env?.DB || !channelId || channelId === 'zozo_crew') return { calls: 0, reason: 'CHANNEL_OR_LEDGER_UNAVAILABLE' };
   const corr = correlationId || createCorrelationId('OMG-TG-REASON');
 
@@ -554,8 +571,9 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
   const dualActive = resolveDualIntelligenceMode(env) === 'active';
   if (production) {
     return runPrivateTelegramGemini(env, prompt, {
-      channelId, correlationId: corr, employeeId, fetchImpl,
+      channelId, correlationId: corr, employeeId, capability, userText, fetchImpl,
       model: geminiModel || null,
+      models: qualifiedModels.length ? qualifiedModels : null,
       thinking: thinkingLevel, qualification, hosted, deadline,
     });
   }
@@ -565,7 +583,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       prompt,
       channelId,
       employeeId,
-      capability: 'telegram_executive_reasoning',
+      capability,
       maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS,
       temperature: 0.3,
       jsonMode: true,
@@ -618,7 +636,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
     const groqRef = String(env?.P2MEDIA_TELEGRAM_GROQ_QUALIFICATION_REF || '').trim();
     const groqKey = String(env?.GROQ_API_KEY || '').trim();
     const groqModel = String(env?.P2MEDIA_TELEGRAM_QUALIFIED_GROQ_MODEL || 'openai/gpt-oss-120b').trim();
-    if (!groqRef || env?.P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT !== 'true' || !groqKey || previewGate.unsafe_shared_preview) {
+    if (production || policyEnforced || !groqRef || env?.P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT !== 'true' || !groqKey || previewGate.unsafe_shared_preview) {
       return null;
     }
     const groqCommon = await reserveOmegaBudget(env.DB, {
@@ -1661,6 +1679,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
           channelId,
           employeeId: specialist.id,
+          userText,
           correlationId: round === 0 ? baseCorr : `${baseCorr}:r${round}`,
           deadline: resume?.expires,
           hosted: Boolean(resume || telegramExecutive?.hosted),
@@ -1679,6 +1698,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       inference = await runTelegramReasoning(env, prompt, {
         channelId,
         employeeId: specialist.id,
+        userText,
         correlationId: baseCorr,
         deadline: resume?.expires,
         hosted: Boolean(resume),

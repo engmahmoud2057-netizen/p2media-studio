@@ -44,6 +44,6 @@ test('Deployment preflight variable-count check passes with < 50 total estimated
   assert.ok(parsed.estimated_total_prod_vars < 50, `Expected < 50, got ${parsed.estimated_total_prod_vars}`);
   assert.ok(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.bytes < 5000);
   assert.ok(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.bytes < 5000);
-  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 19);
+  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 21);
   assert.equal(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.keys_count, 16);
 });

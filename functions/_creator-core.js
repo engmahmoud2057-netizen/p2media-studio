@@ -1,4 +1,10 @@
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
+import {
+  APPROVED_GEMINI_CASCADE,
+  isApprovedProductionCognitiveModel,
+  isCognitivePolicyEnforced,
+  selectAdaptiveReasoningDepth,
+} from './_omega-cognitive-policy.js';
 // CreatorOS Core Engine — 10 Autonomous Channel Agents, Canonical Character Bible,
 // Live YouTube Autocomplete SEO/Tags Researcher, Deterministic YPP Monetization Gatekeeper, & D1 Persistence.
 
@@ -32,9 +38,8 @@ export function assertImmutableQualityThresholds(proposed = {}) {
 }
 // Live-benchmarked Free-Tier hierarchy: Hydrogen wins immediately when available (0.4s fail-fast on 503),
 // then gemini-3-flash-preview, then gemini-3.6-flash, then gemini-3.8-flash, gemini-3.7-flash, gemini-3.5-flash.
-export const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'];
-// Strongest-first Creative Writers' Room models on Free Tier (Hydrogen -> 3.8 -> 3.6 -> 3-preview -> 3.5; skips slow 3.7 timeout & BANS flash-lite!)
-export const CREATIVE_WRITER_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash'];
+export const GEMINI_MODELS = [...APPROVED_GEMINI_CASCADE];
+export const CREATIVE_WRITER_MODELS = [...APPROVED_GEMINI_CASCADE];
 // Optional Paid-Tier flagship models (auto-prepended ONLY when env.GEMINI_PAID_TIER === 'true')
 export const PAID_TIER_FLAGSHIP_MODELS = ['gemini-4-carbon', 'gemini-4-neon'];
 // Verified live 2026 Groq Free-Tier models (1,000 RPD free — llama-3.3-70b-versatile first for stronger Arabic prose!)
@@ -884,9 +889,16 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'low', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
   const deadline = inferenceDeadline();
-  const preferGroqDirect = Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
+  const policyEnforced = isCognitivePolicyEnforced(env);
+  const isProduction = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
+  const resolvedThinking = (thinkingLevel && thinkingLevel !== 'adaptive')
+    ? String(thinkingLevel).trim().toLowerCase()
+    : (policyEnforced || String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').trim().toLowerCase() === 'adaptive' || thinkingLevel === 'adaptive')
+      ? selectAdaptiveReasoningDepth({ capability, prompt, explicitThinkingLevel: null })
+      : 'low';
+  const preferGroqDirect = !isProduction && !policyEnforced && Array.isArray(preferredModels) && preferredModels.length === 1 && String(preferredModels[0] || '').startsWith('groq:');
   const dualModeActive = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase() === 'active';
   if (dualModeActive && !geminiOnly && !strictHydrogen && !strictNeon && !preferGroqDirect) {
     const { executeDualReasoning } = await import('./_omega-dual-intelligence.js');
@@ -898,7 +910,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
       maxTokens,
       temperature,
       jsonMode,
-      thinkingLevel,
+      thinkingLevel: resolvedThinking,
       preferredGeminiModels: preferredModels,
       fetchImpl,
       checkpointOnDualFailure,
@@ -917,6 +929,9 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         hydrogen_used: dual.model === 'gemini-4-hydrogen',
       };
     }
+    onFailure?.({ error_code: dual?.status || 'DUAL_TRANSPORT_UNKNOWN',
+      uncertain: !dual || dual.deepseek_failure?.reconcile_before_retry === true ||
+        /UNCERTAIN|UNKNOWN|SETTLEMENT|RECONCILIATION|UNVERIFIED/.test(dual.status || '') });
     return null;
   }
   const apiKey = await resolveChannelGeminiApiKeyAsync(env, channelId);
@@ -924,14 +939,20 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     if (geminiOnly) onFailure?.({ status: null, quota_exhausted: false, error_code: 'GEMINI_API_KEY_MISSING' });
     return null;
   }
-  const baseModelList = strictNeon
+  const rawModelList = strictNeon
     ? ['gemini-4-neon']
     : strictHydrogen
       ? ['gemini-4-hydrogen']
       : (Array.isArray(preferredModels) && preferredModels.length
           ? preferredModels
-          : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
-  const modelList = (!geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
+          : GEMINI_MODELS);
+  const baseModelList = policyEnforced && !strictNeon && !strictHydrogen
+    ? (() => {
+        const approved = rawModelList.filter((m) => isApprovedProductionCognitiveModel(m));
+        return approved.length ? approved : [...APPROVED_GEMINI_CASCADE];
+      })()
+    : rawModelList;
+  const modelList = (!policyEnforced && !geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
     : (geminiOnly ? baseModelList.slice(0, Array.isArray(preferredModels) && preferredModels.length > 1 ? Math.min(3, preferredModels.length) : 1) : baseModelList);
   const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
@@ -1021,8 +1042,10 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         }
 
         const isThinkingModel = !model.includes('lite');
-        const effLevel = thinkingLevel === 'medium' || thinkingLevel === 'minimal' ? 'low' : (thinkingLevel || 'low');
-        const minOut = isThinkingModel ? Math.max(maxTokens, fastInteractive ? 2048 : 3072) : maxTokens;
+        const effLevel = ['low', 'medium', 'high'].includes(resolvedThinking) ? resolvedThinking : 'medium';
+        const minOut = isThinkingModel
+          ? Math.max(maxTokens, effLevel === 'high' ? 4096 : (effLevel === 'medium' ? 3072 : (fastInteractive ? 2048 : 3072)))
+          : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -1081,7 +1104,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
     }
   }
 
-  if (geminiOnly) {
+  if (geminiOnly || isProduction || policyEnforced) {
     onFailure?.(lastFailure || { status: null, quota_exhausted: false, error_code: 'GEMINI_ALL_MODELS_FAILED' });
     return null;
   }
@@ -1409,7 +1432,7 @@ ${formatHelperPodBrief('seo_packaging')}
   "helper_pod_notes": ["داليا: ...", "عمر: ...", "نيرة: ..."],
   "seo_rationale_ar": "ليه آدم وفريقه الـ 3 اختاروا التاجات والهاشتاجات دي تحديداً للحلقة دي"
 }`;
-    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 3072, temperature: 0.45, jsonMode: true, thinkingLevel: 'low' });
+    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 3072, temperature: 0.45, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-08', capability: 'seo_metadata_reasoning', channelId: channel?.id || '' });
     const p = extractJsonSafe(g?.text);
     const normHash = (arr, max) => Array.from(new Set(
       (Array.isArray(arr) ? arr : [])

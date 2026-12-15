@@ -27,6 +27,7 @@ jobs:
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-verify:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 causal-audit:')
+        || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 cognitive-policy:')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -51,7 +52,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
             res=$(curl -fsS --max-time 1260 -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data")
@@ -110,6 +111,19 @@ jobs:
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
           echo "$resp" | jq '{ok,strict_both_providers_independent,audit_id,run_id,wall_ms,isolated_provider_independence,reconciled_count:(.reconciled_outcome_unverified_tasks|length),unseen:[.unseen_generalization[]|{scenario,emp:.employee_id,ok,provider,model,ms:.latency_ms,rubric,failures}],cia100x_candidate_learning,paid_traces_global,total_cost_usd}'
           echo "$resp" | jq -e '.paid_traces_global == 0 and .total_cost_usd == 0 and (.cia100x_candidate_learning|length) == 2' >/dev/null
+      - name: Run Empirical 4-Model Cognitive Policy Qualification & Cascade Verification ($0.00)
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 cognitive-policy:')
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          set -eu
+          test -n "$BRIDGE"
+          RUN_ID="OMG-COG-QUAL-${GITHUB_RUN_ID}"
+          payload=$(jq -nc --arg rid "$RUN_ID" '{action:"qualify_cognitive_policy_cascade",run_id:$rid}')
+          resp=$(curl -fsS --max-time 600 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
+          echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,catalog:.live_catalog.google_gemini.cascade_membership,models:[.empirical_4_model_comparison[]|{model,ok,http_status,ms:.latency_ms,score:.quality_score_pct,passed_all_5,tokens,response_id,error}],router:.deployed_router_verification,employees_covered:.coverage.employees_covered,employees_total:.coverage.employees_total,paid_traces_global,orphan_reservations_gt25m,total_cost_usd}'
+          echo "$resp" | jq -e '.paid_traces_global == 0 and .total_cost_usd == 0 and .coverage.all_15_employees_verified == true' >/dev/null
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-
           (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:'))

@@ -461,7 +461,7 @@ ${factsJson}
       maxTokens: 2048,
       temperature: 0.35,
       jsonMode: true,
-      thinkingLevel: 'low',
+      thinkingLevel: 'adaptive',
     });
     const parsed = extractJsonSafe(g?.text);
     if (parsed) {
