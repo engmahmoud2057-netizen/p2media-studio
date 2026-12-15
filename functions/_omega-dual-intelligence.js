@@ -314,9 +314,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
     // return early so `telegram.js` checkpoints durably and defers to the hosted runner!
     let deepseekTimeoutMs = 120000;
     if (!hosted) {
-      const remainingInteractiveMs = 19000 - (Date.now() - startedMs);
-      if (remainingInteractiveMs < 7000) return null;
-      deepseekTimeoutMs = Math.min(9000, remainingInteractiveMs);
+      const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
+      if (remainingInteractiveMs < 9000) return null;
+      deepseekTimeoutMs = Math.min(20000, remainingInteractiveMs);
     }
     const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: false }));
     if (dsHealth.cooldown_active) return null;

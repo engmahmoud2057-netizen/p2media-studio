@@ -1389,7 +1389,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           channelId,
           employeeId: specialist.id,
           correlationId: round === 0 ? baseCorr : `${baseCorr}:r${round}`,
-          hosted: Boolean(resume),
+          hosted: Boolean(resume || telegramExecutive?.hosted),
           fetchImpl,
         }),
       });
