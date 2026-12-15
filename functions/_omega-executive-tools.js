@@ -928,12 +928,20 @@ export async function runAutonomousExecutiveLoop(db, env, {
   let lastInference = null;
   let currentPrompt = String(basePrompt || '');
 
+  const stripRedundantCatalogForSynthesis = (text) => String(text || '')
+    .replace(/\nالأدوات المعتمدة المتاحة لك الآن:\n[\s\S]*?(?=\n\{"channel":)/u, '\n')
+    .replace(/\nالأدوات التنفيذية المعتمدة المتاحة لك الآن:\n[\s\S]*?(?=\nلأداة:)/u, '\n')
+    .replace(/\nAuthorized Executive Tools:\n[\s\S]*?(?=\nTo invoke tools)/u, '\n');
+
   for (let round = 0; round <= maxToolRounds; round += 1) {
     const allowMoreTools = founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0);
+    const synthesisBase = (executedTools.length > 0 && !allowMoreTools)
+      ? stripRedundantCatalogForSynthesis(currentPrompt)
+      : currentPrompt;
     const roundPrompt = executedTools.length === 0
       ? currentPrompt
       : [
-          currentPrompt,
+          synthesisBase,
           '',
           '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات المنفّذة فعلياً الآن — بيانات موثّقة فقط) ===',
           compactJson(executedTools.map((t) => ({
@@ -945,7 +953,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
             summary_ar: t.summary_ar,
             data: t.data,
             error: t.error,
-          })), 4200),
+          })), 5600),
           allowMoreTools
             ? 'لو لسه محتاج أداة إضافية (زي إنشاء مهمة دائمة بعد الفحص) اطلبها بـ {"intent":"USE_TOOL","tool_calls":[...]}. وإلا قدّم الإجابة النهائية للمؤسس بناءً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.'
             : 'أنهيت جولات الأدوات. قدّم الآن الإجابة النهائية للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}. ممنوع طلب أدوات إضافية.',

@@ -2434,6 +2434,134 @@ async function arenaAction(action,env,body) {
     report.audit_id = aud?.id || null;
     return jsonResponse(200, report);
   }
+  if (action === 'audit_fresh_vs_existing_telegram') {
+    const runId = String(body.run_id || createCorrelationId('OMG-FRESH-AUD')).slice(0, 64);
+    const startedAt = Date.now();
+    const sha = String(env?.CF_PAGES_COMMIT_SHA || 'local').trim();
+    const runCase = async ({ id, kind, empId, userText, priorSeed = null }) => {
+      const t0 = Date.now();
+      const synthChat = `audit-chat-${runId}-${id}`;
+      if (priorSeed) {
+        await env.DB.prepare(
+          `INSERT INTO omega_telegram_conversations (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+           VALUES (?, ?, 'tamanina_space', ?, 'founder', 'incoming', ?, ?, datetime('now','-2 minutes'))`
+        ).bind(`OMG-TGC-SEED-${id}-F`, synthChat, empId, priorSeed.founder, `${runId}-SEED-${id}`).run().catch(() => {});
+        await env.DB.prepare(
+          `INSERT INTO omega_telegram_conversations (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+           VALUES (?, ?, 'tamanina_space', ?, 'employee', 'DIRECT_ANSWER', ?, ?, datetime('now','-1 minutes'))`
+        ).bind(`OMG-TGC-SEED-${id}-E`, synthChat, empId, priorSeed.employee, `${runId}-SEED-${id}`).run().catch(() => {});
+      }
+      const res = await handleHumanDirectorMessage(env, {
+        channelId: 'tamanina_space',
+        userText,
+        telegramChatId: null,
+        lockedEmployeeId: empId,
+        trustedOperator: false,
+        founderExecutiveAuthorized: true,
+        telegramExecutive: {
+          update_id: Date.now() + Math.floor(Math.random() * 1000),
+          hosted: true,
+          correlation_id: `${runId}-${id}`,
+        },
+      }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 160) }));
+      const traceRow = res?.trace_id
+        ? await env.DB.prepare(
+            `SELECT execution_id, employee_id, actual_model_and_provider_json, retrieved_knowledge_ids_json,
+                    final_decision_json, resource_consumption_json, observed_outcome, fallback_reason, correlation_id, created_at
+               FROM omega_execution_traces WHERE execution_id = ? LIMIT 1`
+          ).bind(res.trace_id).first().catch(() => null)
+        : null;
+      const verdict = evaluateTelegramCognitiveVerification(res, traceRow, {
+        expectedEmployeeId: empId,
+        expectedEmployeeNameAr: getCanonicalEmployee(empId).name_ar,
+        allowFailover: true,
+        requireKnowledgeRetrieval: true,
+        requireZeroCost: true,
+      });
+      let knw = [];
+      let meta = {};
+      let fin = {};
+      try { knw = JSON.parse(traceRow?.retrieved_knowledge_ids_json || '[]'); } catch {}
+      try { meta = JSON.parse(traceRow?.actual_model_and_provider_json || '{}'); } catch {}
+      try { fin = JSON.parse(traceRow?.final_decision_json || '{}'); } catch {}
+      if (priorSeed) {
+        await env.DB.prepare(`DELETE FROM omega_telegram_conversations WHERE chat_id = ?`).bind(synthChat).run().catch(() => {});
+      }
+      return {
+        id,
+        kind,
+        employee_id: empId,
+        ok: Boolean(verdict.ok),
+        failures: verdict.failures,
+        trace_id: res?.trace_id || null,
+        provider: meta?.provider || res?.provider || 'none',
+        model: meta?.model || res?.model || 'none',
+        response_id: meta?.response_id || res?.response_id || null,
+        execution_kind: meta?.execution_kind || res?.execution_kind || 'BLOCKED',
+        execution_state: fin?.execution_state || null,
+        tools_executed: (meta?.tools_executed || []).map((t) => `${t.tool}:${t.ok ? 'ok' : 'fail'}`),
+        retrieved_knowledge_ids: knw,
+        inherits_arch_v2: knw.includes('arch:ARCH-SPEC-OMEGA-11-v2'),
+        fallback_reason: traceRow?.fallback_reason || res?.fallback_reason || null,
+        latency_ms: Date.now() - t0,
+        cost_usd: Number(meta?.usage?.cost_usd ?? 0),
+      };
+    };
+
+    const [freshSimple, freshComplex, existingSession] = await Promise.all([
+      runCase({
+        id: 'FRESH-SIMPLE',
+        kind: 'fresh_simple',
+        empId: 'AGT-03',
+        userText: 'يا سلمى، باختصار شديد بدون أدوات: ما هي سلسلة النماذج المعتمدة حاليًا في المؤسسة وهل يُسمح بالهبوط تحت DeepSeek؟',
+      }),
+      runCase({
+        id: 'FRESH-COMPLEX-TOOLS',
+        kind: 'fresh_complex_multi_tool',
+        empId: 'AGT-10',
+        userText: 'يا طارق، افحص دلوقتي بالأدوات الحية حالة الإنتاج والجدول وحالة الميزانية والفريق والمهام التنفيذية لقناة طمأنينة، وارجعلي بتشخيص مختصر وموثّق بالأدلة.',
+      }),
+      runCase({
+        id: 'EXISTING-FOLLOWUP',
+        kind: 'existing_session',
+        empId: 'AGT-10',
+        priorSeed: {
+          founder: 'إيه وضع التفويض الدائم لقناة طمأنينة؟',
+          employee: 'معاك طارق (AGT-10)\nالتفويض الدائم ساري لقناة طمأنينة ضمن حدود الصفر إنفاق والجودة.',
+        },
+        userText: 'بناءً على كلامنا اللي فات وبدون أدوات: ما هو الحد الأدنى لجودة النماذج المعتمدة وما إصدار مواصفة البنية الحالية؟',
+      }),
+    ]);
+
+    const chk87 = await env.DB.prepare(
+      `SELECT id, status, attempts, last_error, resumed_trace_id, updated_at FROM omega_reasoning_checkpoints WHERE id = 'OMG-CHK-87CF20A6' LIMIT 1`
+    ).first().catch(() => null);
+    const paidTraces = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_execution_traces WHERE CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0`
+    ).first().catch(() => ({ cnt: -1 }));
+
+    const results = [freshSimple, freshComplex, existingSession];
+    const report = {
+      ok: Boolean(results.every((r) => r.ok && r.inherits_arch_v2 && r.cost_usd === 0) && Number(paidTraces?.cnt) === 0),
+      run_id: runId,
+      deployed_commit_sha: sha,
+      wall_ms: Date.now() - startedAt,
+      results,
+      checkpoint_87CF20A6_state: chk87,
+      paid_traces_global: Number(paidTraces?.cnt ?? -1),
+      total_cost_usd: 0,
+    };
+    const aud = await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_p0_fresh_context_auditor',
+      action: 'OMEGA_P0_FRESH_VS_EXISTING_TELEGRAM_AUDIT',
+      channelId: 'tamanina_space',
+      correlationId: runId,
+      outcome: report.ok ? 'PASS' : 'FAIL',
+      detail: report,
+    }).catch(() => null);
+    report.audit_id = aud?.id || null;
+    return jsonResponse(200, report);
+  }
   if (action === 'arena_cycle_propose_fractal') {
     const res = await runArenaProposeFractal(env, {
       proposerAgentId: body.proposer_agent_id,

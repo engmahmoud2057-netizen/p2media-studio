@@ -318,7 +318,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     catch { return null; }
   };
   let clean;
-  try { clean = sanitizeScopedReasoningContext(prompt, { channelId }); }
+  try { clean = sanitizeScopedReasoningContext(prompt, { channelId, maxChars: 36000 }); }
   catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
   if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
 
@@ -734,7 +734,7 @@ export async function ensureDualIntelligenceTables(db) {
 /**
  * Strips secrets and blocks cross-channel context leakage before ANY provider call.
  */
-export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 18000 } = {}) {
+export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 36000 } = {}) {
   const input = String(rawText || '');
   let sanitized = input;
   let redactedCount = 0;

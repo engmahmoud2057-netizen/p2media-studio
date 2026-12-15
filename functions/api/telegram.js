@@ -1106,7 +1106,7 @@ const PRIVATE_RETRYABLE_REJECTION = new Set([
 
   'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED',
 ]);
-const PRIVATE_ATTEMPT_LIMIT = 4;
+const PRIVATE_ATTEMPT_LIMIT = 6;
 
 /**
  * Safely recovers recent authenticated Founder Telegram messages that received no employee
@@ -1190,9 +1190,10 @@ async function resumePrivateReply(request, env, body) {
     JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
       AND c.channel_id=p.channel_id AND c.employee_id=p.employee_id AND c.sender_role='founder' AND c.intent_type='incoming'
     WHERE p.id=? AND (SELECT COUNT(*) FROM omega_telegram_conversations sent
-      WHERE sent.correlation_id=p.correlation_id AND sent.sender_role='employee') =
-      CASE WHEN json_extract(p.payload_json,'$.noticeTrace')=p.resumed_trace_id
-        AND json_extract(p.payload_json,'$.founderExecutiveAuthorized')=0 THEN 1 ELSE 0 END
+      WHERE sent.correlation_id=p.correlation_id AND sent.sender_role='employee') <=
+      CASE WHEN json_extract(p.payload_json,'$.noticeTrace') IS NOT NULL THEN 1 ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM omega_execution_traces t
+        WHERE t.correlation_id=p.correlation_id AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)
       AND p.capability='private_telegram' AND p.channel_id='tamanina_space'
       AND (p.status='TG_EXPIRED' OR (p.status='TG_WAITING' AND p.attempts<?))`).bind(chat,body.checkpoint_id,PRIVATE_ATTEMPT_LIMIT).first();
   if (!row) return deny();
@@ -1312,7 +1313,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   // and Phase 9 Founder Intelligence Proof prompts (zero wasted LLM quota, honest truthfulOmegaStatus!)
   const scopedStatusLabels = [channelId, ch.name, ch.handle,
     String(ch.name || '').replace(/^(?:مساح[ةه]|عائل[ةه]|قنا[ةه])\s+/u, '')];
-  const freshInput = !resume || resume.refreshContext === true;
+  const freshInput = !resume || resume.refreshContext === true
+    || Boolean(resume?.sha && env?.CF_PAGES_COMMIT_SHA && resume.sha !== env.CF_PAGES_COMMIT_SHA);
   if (!command && freshInput && isDirectChannelStatusQuestion(userText, { channelLabels: scopedStatusLabels })) {
     const omegaStatus = await truthfulOmegaStatus(db, env);
     const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, omegaStatus, cairo });
@@ -1628,9 +1630,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
 
     if (resume && !freshInput) {
-      retrievedKnwIds = resume.knowledge;
-      retrievedSkillIds = resume.skills;
-      activeMods = resume.modules;
+      retrievedKnwIds = Array.isArray(resume.knowledge) ? resume.knowledge : [];
+      retrievedMemoryIds = Array.isArray(resume.memories) ? resume.memories : [];
+      retrievedSkillIds = Array.isArray(resume.skills) ? resume.skills : [];
+      activeMods = Array.isArray(resume.modules) ? resume.modules : [];
     }
     const reqStartMs = Date.now();
     const corr = telegramExecutive?.correlation_id;
@@ -1638,6 +1641,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       && configuredPrivateFounderChat(env) === telegramChatId && !liveActState.kill_switch_active;
     const defer = (reason, initialCalls, initialTools = []) => deferPrivateReply(env, {
       prompt, channelId, corr, employee: specialist.id, knowledge: retrievedKnwIds,
+      memories: retrievedMemoryIds,
       skills: retrievedSkillIds, modules: activeMods, initialCalls,
       initialTools,
       founderExecutiveAuthorized: execAuthorized,
@@ -1716,7 +1720,6 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     }
     if (executedTools.length > 0) {
       executedAction = executedTools.map((t) => `${t.tool}:${t.ok ? 'ok' : 'failed'}`).join(',');
-      executionState = executedTools.every((t) => t.ok) ? 'EXECUTED' : (executedTools.some((t) => t.ok) ? 'PARTIAL_EXECUTION' : 'FAILED');
       if (!activeMods.includes('executive_tools')) activeMods = [...activeMods, 'executive_tools'];
     }
     executionKind = inference.executionKind || (inference.reason ? 'BLOCKED' : 'LLM_EXECUTION');
@@ -1763,6 +1766,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         reply = body;
       }
     }
+    // Fail-closed executionState: NEVER stamp 'EXECUTED' on a BLOCKED / failed cognitive synthesis turn!
+    if (fallbackReason) {
+      if (executedTools.length > 0) executionState = 'TOOLS_ONLY_SYNTHESIS_BLOCKED';
+    } else if (executedTools.length > 0) {
+      executionState = executedTools.every((t) => t.ok) ? 'EXECUTED' : (executedTools.some((t) => t.ok) ? 'PARTIAL_EXECUTION' : 'FAILED');
+    }
     if (executedTools.length > 0) {
       modelMetadata = {
         ...modelMetadata,
@@ -1793,7 +1802,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       originalDecision: { route: 'telegram', channel_id: channelId },
       finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: generatedReplyAccepted, retrieved_skill_ids: retrievedSkillIds },
       intelligenceChangedDecision: Boolean(modelMetadata.tools_executed?.length),
-      decisionActuallyExecuted: Boolean((command !== null && executedAction && executionState !== 'FAILED') || (Array.isArray(modelMetadata.tools_executed) && modelMetadata.tools_executed.some((t) => t.ok))),
+      decisionActuallyExecuted: Boolean(!fallbackReason && ((command !== null && executedAction && executionState !== 'FAILED') || (Array.isArray(modelMetadata.tools_executed) && modelMetadata.tools_executed.some((t) => t.ok)))),
       resourceConsumption: { llm_calls: llmCalls },
       observedOutcome,
       activeProductionMode: effectiveOmegaMode,
@@ -1988,6 +1997,9 @@ export function evaluateTelegramCognitiveVerification(directorRes, traceRow = nu
   const fallbackReason = directorRes.fallback_reason || traceRow?.fallback_reason || null;
   if (fallbackReason) {
     failures.push(`BLOCKED_FALLBACK_REASON_PRESENT:${fallbackReason}`);
+  }
+  if ((fallbackReason || execKind === 'BLOCKED') && String(traceFinal?.execution_state || '').toUpperCase() === 'EXECUTED') {
+    failures.push('MISLEADING_EXECUTED_STATE_ON_BLOCKED_TURN');
   }
 
   const failoverTriggered = Boolean(directorRes.failover_triggered || traceMeta?.failover_triggered);
@@ -2198,32 +2210,45 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         AND json_extract(payload_json,'$.expires')>?`)
       .bind(Date.now()).run().catch(() => {});
 
-    // 2) Reclaim any recent TG_FAILURE_NOTICE_SENT from a prior commit SHA (max 1 automatic post-fix recovery, no duplicate notice!)
+    // 2) Reclaim any recent TG_FAILURE_NOTICE_SENT or TG_RECOVERY_FAILED from a prior commit SHA
+    //    (max 1 automatic post-fix recovery per SHA, NEVER resetting attempts=0 so reservation keys never collide!)
     const shaNow = String(body.commit_sha || env.CF_PAGES_COMMIT_SHA || '').trim();
     if (/^[a-f0-9]{40}$/.test(shaNow)) {
-      const priorNotice = await env.DB.prepare(`SELECT p.id, p.resumed_trace_id, p.payload_json, p.correlation_id FROM omega_reasoning_checkpoints p
+      const targetChkId = /^OMG-CHK-[A-F0-9]{8}$/.test(String(body.target_checkpoint_id || '').trim())
+        ? String(body.target_checkpoint_id).trim() : null;
+      const priorNotice = await env.DB.prepare(`SELECT p.id, p.resumed_trace_id, p.payload_json, p.correlation_id, p.attempts FROM omega_reasoning_checkpoints p
         JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=? AND c.sender_role='founder' AND c.intent_type='incoming'
         WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
-          AND p.status='TG_FAILURE_NOTICE_SENT' AND p.updated_at >= datetime('now','-3 hours')
-          AND json_extract(p.payload_json,'$.noticeTrace') IS NULL
+          AND p.status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED') AND p.updated_at >= datetime('now','-6 hours')
+          AND p.attempts < ?
           AND COALESCE(json_extract(p.payload_json,'$.sha'),'') <> ?
-          AND (SELECT COUNT(*) FROM omega_telegram_conversations r WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') = 1
-        ORDER BY p.updated_at DESC LIMIT 1`).bind(chat, shaNow).first().catch(() => null);
+          AND COALESCE(json_extract(p.payload_json,'$.postFixSha'),'') <> ?
+          AND (? IS NULL OR p.id = ?)
+          AND NOT EXISTS (SELECT 1 FROM omega_execution_traces t
+            WHERE t.correlation_id=p.correlation_id AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)
+          AND NOT EXISTS (SELECT 1 FROM omega_telegram_conversations c2
+            JOIN omega_execution_traces t2 ON t2.correlation_id=c2.correlation_id
+            WHERE c2.chat_id=c.chat_id AND c2.sender_role='founder' AND c2.message_text=c.message_text
+              AND c2.created_at >= datetime('now','-6 hours')
+              AND json_extract(t2.final_decision_json,'$.generated_reply_accepted')=1)
+          AND (SELECT COUNT(*) FROM omega_telegram_conversations r WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') <= 1
+        ORDER BY p.created_at ASC LIMIT 1`).bind(chat, PRIVATE_ATTEMPT_LIMIT, shaNow, shaNow, targetChkId, targetChkId).first().catch(() => null);
       if (priorNotice?.id) {
         let pCtx = {};
         try { pCtx = JSON.parse(priorNotice.payload_json || '{}'); } catch {}
         const upgradedPayload = JSON.stringify({
           ...pCtx,
           sha: shaNow,
-          noticeTrace: priorNotice.resumed_trace_id,
+          postFixSha: shaNow,
+          noticeTrace: priorNotice.resumed_trace_id || pCtx.noticeTrace || 'prior_failure_notice',
           refreshContext: true,
-          founderExecutiveAuthorized: false,
+          founderExecutiveAuthorized: pCtx.founderExecutiveAuthorized !== false,
           initialTools: [],
           expires: Date.now() + 1200000,
         });
         await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
-          SET status='TG_WAITING', attempts=0, payload_json=?, prompt_hash=?, last_error='AUTO_POST_FIX_RECOVERY', updated_at=datetime('now')
-          WHERE id=? AND status='TG_FAILURE_NOTICE_SENT'`)
+          SET status='TG_WAITING', payload_json=?, prompt_hash=?, last_error='AUTO_POST_FIX_RECOVERY', updated_at=datetime('now')
+          WHERE id=? AND status IN ('TG_FAILURE_NOTICE_SENT','TG_RECOVERY_FAILED')`)
           .bind(upgradedPayload, await checkpointDigest(upgradedPayload), priorNotice.id).run().catch(() => {});
       }
     }
@@ -2233,14 +2258,15 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?
         AND c.sender_role='founder' AND c.intent_type='incoming'
       WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
-        AND p.status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED') AND p.attempts<4
+        AND p.status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED') AND p.attempts<?
         AND (p.updated_at < datetime('now','-90 seconds') OR p.last_error IN ('INLINE_WAITUNTIL_ORPHAN_RECLAIMED','AUTO_POST_FIX_RECOVERY'))
         AND json_extract(p.payload_json,'$.expires')>?
+        AND NOT EXISTS (SELECT 1 FROM omega_execution_traces t
+          WHERE t.correlation_id=p.correlation_id AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)
         AND (SELECT COUNT(*) FROM omega_telegram_conversations r
-          WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') =
-          CASE WHEN json_extract(p.payload_json,'$.noticeTrace')=p.resumed_trace_id
-            AND json_extract(p.payload_json,'$.founderExecutiveAuthorized')=0 THEN 1 ELSE 0 END
-      ORDER BY p.updated_at LIMIT 1`).bind(chat,Date.now()).first();
+          WHERE r.correlation_id=p.correlation_id AND r.sender_role='employee') <=
+          CASE WHEN json_extract(p.payload_json,'$.noticeTrace') IS NOT NULL THEN 1 ELSE 0 END
+      ORDER BY p.updated_at LIMIT 1`).bind(chat, PRIVATE_ATTEMPT_LIMIT, Date.now()).first();
     if (row) {
       await env.DB.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING' WHERE id=? AND status='TG_DISPATCH_UNVERIFIED' AND attempts=0").bind(row.id).run();
       return resumePrivateReply(request,env,{checkpoint_id:row.id,commit_sha:shaNow});

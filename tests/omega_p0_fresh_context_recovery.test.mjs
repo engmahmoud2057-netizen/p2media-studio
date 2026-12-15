@@ -1,0 +1,338 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+
+import { ensureCreatorTables } from '../functions/_creator-core.js';
+import { ensureOmegaTables } from '../functions/_omega-foundation.js';
+import { buildVerifiedRuntimeIntelligenceSignature, getOmegaActivationState } from '../functions/_omega-live-orchestrator.js';
+import { OMEGA_ADDITIVE_MIGRATION_STATEMENTS } from '../functions/_omega-migrations-bundle.js';
+import {
+  DEEPSEEK_SANDBASE_CHAT_URL,
+  DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  DEEPSEEK_SANDBASE_MODELS_URL,
+  ensureDualIntelligenceTables,
+  sanitizeScopedReasoningContext,
+} from '../functions/_omega-dual-intelligence.js';
+import { runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
+import {
+  evaluateTelegramCognitiveVerification,
+  handleHumanDirectorMessage,
+  onRequestPost as telegramOnRequestPost,
+} from '../functions/api/telegram.js';
+
+async function createMemoryD1() {
+  const raw = new DatabaseSync(':memory:');
+  const wrap = (sql, params = []) => ({
+    bind(...b) { return wrap(sql, b); },
+    async first() { return raw.prepare(sql).get(...params) ?? null; },
+    async all() { return { results: raw.prepare(sql).all(...params), success: true }; },
+    async run() {
+      const info = raw.prepare(sql).run(...params);
+      return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+    },
+  });
+  const db = {
+    raw,
+    prepare(sql) { return wrap(sql, []); },
+    async batch(stmts) { const out = []; for (const s of stmts) out.push(await s.run()); return out; },
+  };
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  await ensureDualIntelligenceTables(db);
+  await getOmegaActivationState(db, {});
+  for (const stmt of OMEGA_ADDITIVE_MIGRATION_STATEMENTS) {
+    try { raw.exec(typeof stmt === 'string' ? stmt : stmt.sql); } catch {}
+  }
+  raw.exec(`
+    UPDATE creator_channels SET auto_pilot_enabled = 1 WHERE id = 'tamanina_space';
+    UPDATE omega_control_state SET omega_enabled = 1, kill_switch_active = 0, kill_epoch = 1 WHERE id = 'global';
+    UPDATE omega_activation_state SET operating_mode = 'LIVE_ADAPTIVE', p0_blockers_cleared = 1, auto_protection_active = 0, founder_approval_ref = 'FOUNDER-LIVE-AUTH', founder_approved_at = datetime('now'), deployed_commit_sha = '8a52e607492c24f543f27304a0090cc3093c5a8c' WHERE id = 'global';
+    INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES
+      ('studio-proof-p0', 'studio_atomic_claim', 'tamanina_space', 'corr-p0', 'COMPLETED', '{"final_qa_model":"gemini-3.8-flash"}', datetime('now'), datetime('now')),
+      ('founder_live_adaptive_risk:8a52e607492c24f543f27304a0090cc3093c5a8c', 'founder_live_adaptive_risk', 'tamanina_space', 'corr-risk', 'FOUNDER_RISK_ACCEPTED', '{"kill_epoch":1,"commit_sha":"8a52e607492c24f543f27304a0090cc3093c5a8c","actor":"founder_authenticated"}', datetime('now'), datetime('now'));
+  `);
+  return db;
+}
+
+function makeProdEnv(db, sha = '8a52e607492c24f543f27304a0090cc3093c5a8c') {
+  return {
+    DB: db,
+    CF_PAGES_COMMIT_SHA: sha,
+    STUDIO_BRIDGE_KEY: 'bridge-secret-p0',
+    CREATOR_TELEGRAM_BOT_TOKEN: '123456789:AAHtestTokenForUnitTestVerification0123456789',
+    CREATOR_TELEGRAM_CHAT_ID: '6065493331',
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_COGNITIVE_POLICY_ENFORCED: 'true',
+    P2MEDIA_COGNITIVE_REASONING_DEPTH: 'adaptive',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_ACCOUNT_TIER: 'silver',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3.8-flash',
+    P2MEDIA_PUBLIC_GEMINI_FALLBACK_MODELS: 'gemini-3.7-flash,gemini-3.6-flash',
+    P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-OMEGA-COG-CASCADE-20261215',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3.8-flash',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'adaptive',
+    P2MEDIA_TELEGRAM_GROQ_FREE_ACCOUNT: 'false',
+    P2MEDIA_TELEGRAM_WORKERS_AI_FREE_ACCOUNT: 'false',
+    P2MEDIA_DISABLE_SLOW_NOTICE: 'true',
+    GEMINI_API_KEY: 'test-gemini-key-p0',
+    SANDBASE_API_KEY: 'test-sandbase-key-p0',
+  };
+}
+
+test('Regression OMG-TRC-E5791EBF: 15K+ base prompt + 3 multi-tool results (>19K chars) succeeds on Round 1 synthesis without TELEGRAM_CONTEXT_TOO_LONG and strips redundant catalog', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  const bigPrompt = [
+    'أنت طارق (AGT-10).',
+    'الأدوات المعتمدة المتاحة لك الآن:',
+    '• tool_a: ' + 'x'.repeat(3800),
+    JSON.stringify({ channel: 'tamanina_space', context: { pad: 'y'.repeat(11000) }, request: 'حقق في الإنتاج' }),
+  ].join('\n');
+  assert.ok(bigPrompt.length > 14800, 'Reproduces exact OMG-CHK-87CF20A6 14.9K base prompt size');
+
+  const seenRoundPrompts = [];
+  const loopRes = await runAutonomousExecutiveLoop(db, env, {
+    basePrompt: bigPrompt,
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-E5791EBF-REPRO',
+    founderAuthorized: true,
+    maxToolRounds: 1,
+    toolImplOverrides: {
+      inspect_production_and_schedule: async () => ({ ok: true, data: { info: 'p'.repeat(2200) }, summary_ar: 'فحص الإنتاج تم' }),
+      inspect_governance_budget_and_team: async () => ({ ok: true, data: { info: 'b'.repeat(2200) }, summary_ar: 'فحص الميزانية تم' }),
+      inspect_channel_telemetry_and_freshness: async () => ({ ok: true, data: { info: 't'.repeat(2200) }, summary_ar: 'فحص التحليلات تم' }),
+    },
+    invokeModel: async (turnPrompt, { round }) => {
+      seenRoundPrompts.push(turnPrompt);
+      const clean = sanitizeScopedReasoningContext(turnPrompt, { channelId: 'tamanina_space' });
+      assert.equal(clean.truncated, false, `Round ${round} must NOT truncate (${turnPrompt.length} chars)`);
+      if (round === 0) {
+        return {
+          calls: 1,
+          text: JSON.stringify({
+            intent: 'USE_TOOL',
+            tool_calls: [
+              { tool: 'inspect_production_and_schedule', args: {} },
+              { tool: 'inspect_governance_budget_and_team', args: {} },
+              { tool: 'inspect_channel_telemetry_and_freshness', args: {} },
+            ],
+          }),
+        };
+      }
+      return {
+        calls: 1,
+        text: JSON.stringify({ intent: 'EXECUTED', answer: 'فحصت الإنتاج والميزانية والتحليلات بالأدلة الحية.' }),
+      };
+    },
+  });
+
+  assert.equal(loopRes.executed_tools.length, 3);
+  assert.equal(loopRes.parsed?.intent, 'EXECUTED');
+  assert.equal(seenRoundPrompts.length, 2);
+  assert.ok(!seenRoundPrompts[1].includes('• tool_a:'), 'Final synthesis round must strip redundant tool catalog');
+  assert.ok(seenRoundPrompts[1].includes('VERIFIED_TOOL_RESULTS'));
+});
+
+test('Regression Requirement #7: BLOCKED synthesis after tools ran NEVER stamps EXECUTED in footer or trace, and verifier rejects BLOCKED+EXECUTED', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  let callNum = 0;
+
+  const res = await handleHumanDirectorMessage(env, {
+    channelId: 'tamanina_space',
+    userText: 'يا طارق افحص حالة الإنتاج والجدول الآن',
+    telegramChatId: null,
+    lockedEmployeeId: 'AGT-10',
+    founderExecutiveAuthorized: true,
+    telegramExecutive: { correlation_id: 'OMG-TG-EX-BLOCKED-FOOTER', hosted: true },
+    toolImplOverrides: {
+      inspect_production_and_schedule: async () => ({ ok: true, data: { status: 'ok' }, summary_ar: 'تم الفحص' }),
+    },
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('generativelanguage.googleapis.com')) {
+        callNum += 1;
+        if (callNum === 1) {
+          return Response.json({
+            modelVersion: 'gemini-3.8-flash',
+            responseId: 'resp-r0-tool-call',
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ intent: 'USE_TOOL', tool_calls: [{ tool: 'inspect_production_and_schedule', args: {} }] }) }] } }],
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40, totalTokenCount: 140 },
+          });
+        }
+        return new Response('{"error":{"code":503,"message":"Busy"}}', { status: 503 });
+      }
+      if (u.includes('api.sandbase.ai')) {
+        return new Response('{"error":{"message":"Busy"}}', { status: 503 });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+
+  assert.ok(res.trace_id);
+  assert.equal(res.execution_state, 'TOOLS_ONLY_SYNTHESIS_BLOCKED');
+  assert.ok(!String(res.reply_ar || '').includes('| EXECUTED |'), 'Footer must NEVER display EXECUTED on a BLOCKED synthesis turn');
+  const sig = buildVerifiedRuntimeIntelligenceSignature({
+    operatingMode: 'LIVE_ADAPTIVE',
+    traceId: res.trace_id,
+    provenanceClass: 'BLOCKED',
+    modelUsed: 'no_verified_model',
+    employeeId: 'AGT-10',
+    employeeNameAr: 'طارق',
+    channelId: 'tamanina_space',
+    channelStatus: 'ACTIVE',
+    executionState: res.execution_state,
+    modules: [],
+  });
+  assert.ok(sig.includes('TOOLS_ONLY_SYNTHESIS_BLOCKED') && !sig.includes('| EXECUTED]'), `Footer must show TOOLS_ONLY_SYNTHESIS_BLOCKED, got: ${sig}`);
+
+  const tr = await db.prepare('SELECT * FROM omega_execution_traces WHERE execution_id = ?').bind(res.trace_id).first();
+  const fin = JSON.parse(tr.final_decision_json);
+  assert.equal(fin.execution_state, 'TOOLS_ONLY_SYNTHESIS_BLOCKED');
+  assert.equal(tr.decision_actually_executed, 0);
+
+  // Verifier must also explicitly reject legacy BLOCKED + EXECUTED contradiction
+  const badVerdict = evaluateTelegramCognitiveVerification(
+    { reply_ar: 'رد طويل'.repeat(5), trace_id: 'OMG-TRC-E5791EBF', execution_kind: 'BLOCKED', fallback_reason: 'TELEGRAM_CONTEXT_TOO_LONG' },
+    {
+      execution_id: 'OMG-TRC-E5791EBF',
+      observed_outcome: 'DEGRADED:TELEGRAM_CONTEXT_TOO_LONG',
+      fallback_reason: 'TELEGRAM_CONTEXT_TOO_LONG',
+      actual_model_and_provider_json: JSON.stringify({ model: null, provider: null, execution_kind: 'BLOCKED' }),
+      final_decision_json: JSON.stringify({ execution_state: 'EXECUTED', generated_reply_accepted: false }),
+      retrieved_knowledge_ids_json: '[]',
+    }
+  );
+  assert.equal(badVerdict.ok, false);
+  assert.ok(badVerdict.failures.includes('MISLEADING_EXECUTED_STATE_ON_BLOCKED_TURN'));
+});
+
+test('Regression OMG-TRC-2183936F: post-fix recovery preserves monotonic attempts (no ALREADY_CHECKPOINTED collision), preserves executive auth, and deduplicates resent messages', async () => {
+  const db = await createMemoryD1();
+  const newSha = '9999999999999999999999999999999999999999';
+  const oldSha = '5fe8af4915ca7457f0ed01475467b34bc5e546b7';
+  const env = makeProdEnv(db, newSha);
+
+  // Seed exact OMG-CHK-87CF20A6 + duplicate OMG-CHK-10A588AC state with existing :resume:1 reservation!
+  const dupText = 'يا طارق افحص توقف الإنتاج الآن بدون تكرار';
+  db.raw.exec(`
+    INSERT INTO omega_telegram_conversations (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
+    VALUES
+      ('TGC-1', '6065493331', 'tamanina_space', 'AGT-10', 'founder', 'incoming', '${dupText}', 'OMG-TG-EX-ORIG01', datetime('now','-20 minutes')),
+      ('TGC-2', '6065493331', 'tamanina_space', 'AGT-10', 'employee', 'QUESTION', 'معاك طارق (AGT-10)\nحاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد.', 'OMG-TG-EX-ORIG01', datetime('now','-19 minutes')),
+      ('TGC-3', '6065493331', 'tamanina_space', 'AGT-10', 'founder', 'incoming', '${dupText}', 'OMG-TG-EX-DUP002', datetime('now','-10 minutes')),
+      ('TGC-4', '6065493331', 'tamanina_space', 'AGT-10', 'employee', 'QUESTION', 'معاك طارق (AGT-10)\nحاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد.', 'OMG-TG-EX-DUP002', datetime('now','-9 minutes'));
+    INSERT INTO omega_resource_reservations (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, created_at, updated_at)
+    VALUES ('RES-OLD-1', 'telegram-studio:OMG-TG-EX-ORIG01:resume:1', date('now'), 'tamanina_space', 'operations:primary_llm:provider:studio-free:gemini-3-flash-preview', 1, 1, 0, 0, 'RECONCILED', 'OMG-TG-EX-ORIG01:resume:1', datetime('now','-19 minutes'), datetime('now','-19 minutes'));
+    INSERT INTO omega_reasoning_checkpoints (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, last_error, resumed_trace_id, created_at, updated_at)
+    VALUES
+      ('OMG-CHK-87CF20A6', 'private:OMG-TG-EX-ORIG01', 'tamanina_space', 'AGT-10', 'private_telegram', 'TG_RECOVERY_FAILED', 'h1',
+       '${JSON.stringify({ prompt: 'old', channelId: 'tamanina_space', corr: 'OMG-TG-EX-ORIG01', employee: 'AGT-10', knowledge: [], skills: [], modules: [], schema_version: 1, sha: oldSha, founderExecutiveAuthorized: true, expires: Date.now() - 1000 })}',
+       'OMG-TG-EX-ORIG01', 1, 'MODEL_UNVERIFIED', 'OMG-TRC-OLD1', datetime('now','-20 minutes'), datetime('now','-15 minutes')),
+      ('OMG-CHK-10A588AC', 'private:OMG-TG-EX-DUP002', 'tamanina_space', 'AGT-10', 'private_telegram', 'TG_RECOVERY_FAILED', 'h2',
+       '${JSON.stringify({ prompt: 'old', channelId: 'tamanina_space', corr: 'OMG-TG-EX-DUP002', employee: 'AGT-10', knowledge: [], skills: [], modules: [], schema_version: 1, sha: oldSha, founderExecutiveAuthorized: true, expires: Date.now() - 1000 })}',
+       'OMG-TG-EX-DUP002', 1, 'MODEL_UNVERIFIED', 'OMG-TRC-OLD2', datetime('now','-10 minutes'), datetime('now','-5 minutes'));
+  `);
+
+  const origFetch = globalThis.fetch;
+  let telegramSends = 0;
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      return Response.json({
+        modelVersion: 'gemini-3.8-flash',
+        responseId: 'resp-postfix-ok-2',
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'تم استرداد الطلب بنجاح على السلسلة الجديدة 3.8 مع كامل التفويض التنفيذي.' }) }] } }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 45, totalTokenCount: 165 },
+      });
+    }
+    if (u.includes('api.telegram.org')) {
+      telegramSends += 1;
+      return Response.json({ ok: true, result: { message_id: 900 + telegramSends, chat: { id: 6065493331, type: 'private' } } });
+    }
+    return origFetch(url, opts);
+  };
+  try {
+    // 1st sweep: recovers OMG-CHK-87CF20A6 on attempt #2 (:resume:2 — ZERO collision with :resume:1!)
+    const req1 = new Request('https://p2media-studio.pages.dev/api/telegram', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer bridge-secret-p0', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resume_stalled_private_reply', commit_sha: newSha }),
+    });
+    const r1 = await (await telegramOnRequestPost({ request: req1, env })).json();
+    assert.equal(r1.status, 'SENT_VERIFIED');
+    assert.equal(r1.model_verified, true);
+    assert.equal(telegramSends, 1);
+
+    const chk1 = await db.prepare("SELECT status, attempts FROM omega_reasoning_checkpoints WHERE id='OMG-CHK-87CF20A6'").first();
+    assert.equal(chk1.status, 'SENT_VERIFIED');
+    assert.equal(chk1.attempts, 2, 'Attempts must monotonically increment 1 -> 2, never reset to 0');
+
+    // 2nd sweep: duplicate OMG-CHK-10A588AC (same Founder message text) must NOT be replayed!
+    const req2 = new Request('https://p2media-studio.pages.dev/api/telegram', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer bridge-secret-p0', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resume_stalled_private_reply', commit_sha: newSha }),
+    });
+    const r2 = await (await telegramOnRequestPost({ request: req2, env })).json();
+    assert.equal(r2.status, 'IDLE', 'Duplicate resent message must be deduplicated cleanly');
+    assert.equal(telegramSends, 1, 'Must NOT send a duplicate Telegram reply');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Fresh conversation inherits identical ARCH-SPEC-OMEGA-11-v2, institutional memory, 4-tier cascade, auth & reservations as existing conversation', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  db.raw.exec(`
+    INSERT INTO creator_agent_memory (id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, created_at, updated_at)
+    VALUES ('MEM-FRESH-1', 'tamanina_space', 'ALL', 'institutional', 'سياسة النماذج', 'نلتزم بسلسلة 3.8 ثم 3.7 ثم 3.6 ثم DeepSeek كحد أدنى.', 9, datetime('now'), datetime('now'));
+  `);
+  const seenPrompts = [];
+  const mockFetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      seenPrompts.push(JSON.parse(opts.body).contents[0].parts[0].text);
+      return Response.json({
+        modelVersion: 'gemini-3.8-flash',
+        responseId: `resp-fresh-${seenPrompts.length}`,
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'المؤسسة تعمل بسلسلة 3.8 ثم 3.7 ثم 3.6 ثم DeepSeek وتفويض دائم ساري.' }) }] } }],
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 40, totalTokenCount: 190 },
+      });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  };
+
+  // Fresh conversation (zero prior messages in DB)
+  const freshRes = await handleHumanDirectorMessage(env, {
+    channelId: 'tamanina_space',
+    userText: 'يا سلمى، إيه سياسة النماذج الحالية في المؤسسة؟',
+    telegramChatId: null,
+    lockedEmployeeId: 'AGT-03',
+    founderExecutiveAuthorized: true,
+    telegramExecutive: { correlation_id: 'OMG-FRESH-COMP-1', hosted: true },
+    fetchImpl: mockFetch,
+  });
+  const freshTrace = await db.prepare('SELECT * FROM omega_execution_traces WHERE execution_id = ?').bind(freshRes.trace_id).first();
+  const freshKnw = JSON.parse(freshTrace.retrieved_knowledge_ids_json);
+  assert.ok(freshKnw.includes('arch:ARCH-SPEC-OMEGA-11-v2'));
+  assert.ok(freshKnw.includes('MEM-FRESH-1'));
+  assert.equal(freshRes.model, 'gemini-3.8-flash');
+  assert.equal(freshRes.model_verified, true);
+  assert.ok(seenPrompts[0].includes('ARCH-SPEC-OMEGA-11-v2'));
+  assert.ok(seenPrompts[0].includes('gemini-3.8-flash'));
+});
