@@ -76,10 +76,10 @@ jobs:
           test -n "$BRIDGE"
           RUN_ID="OMG-TG-S20-${GITHUB_RUN_ID}"
           echo "Running 20-message live stress test: $RUN_ID on SHA $GITHUB_SHA"
-          for b in 0 1 2 3; do
+          for b in 0 1 2 3 4; do
             echo "=== Stress20 Batch $b ==="
             payload=$(jq -nc --arg rid "$RUN_ID" --argjson idx "$b" '{action:"stress_test_telegram_20",run_id:$rid,batch_index:$idx}')
-            resp=$(curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/omega-control \
+            resp=$(curl -fsS --max-time 210 -X POST https://p2media-studio.pages.dev/api/omega-control \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
             echo "$resp" | jq '{ok,batch_index,passed,total,messages:[.messages[]|{idx,kind,emp:.employee_id,ok,ms:.latency_ms,provider,model,failover:.failover_triggered,failures}]}'
           done

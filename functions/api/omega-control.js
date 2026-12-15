@@ -12,7 +12,7 @@ import { hydrateEnvConfig } from '../_omega-env-config.js';
  */
 
 import { executeHostedTrendStage } from '../_omega-hosted-trend.js';
-import { cairoNow, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
+import { cairoNow, getCanonicalEmployee, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import {
   assertOmegaContractInvariants,
   assertOmegaLeaseActive,
@@ -1162,13 +1162,16 @@ async function arenaAction(action,env,body) {
         { idx: 14, kind: 'failover_workers_ai', emp: 'AGT-06', nameAr: 'نور', hosted: false, injectGemini: 429, text: 'اقترحي جملة ختامية دافئة تشجع التعليق الصادق في طمأنينة في سطرين بدون أدوات.' },
         { idx: 15, kind: 'failover_workers_ai', emp: 'AGT-08', nameAr: 'آدم', hosted: false, injectGemini: 429, text: 'ما أفضل لوحة ألوان هادئة تعبر عن الطمأنينة الليلية في سطرين بدون أدوات؟' },
       ],
-      // Batch 3: 5 consecutive hosted failovers (3x Gemini 503 -> SandBase/Workers AI + 2x double-fault Gemini 429 + SandBase 503 -> Workers AI safety net)
+      // Batch 3: 3 consecutive hosted failovers (Gemini 503 -> SandBase DeepSeek free)
       [
-        { idx: 16, kind: 'failover_hosted', emp: 'AGT-10', nameAr: 'طارق', hosted: true, injectGemini: 503, text: 'ما الفرق بين التحقق الدقيق والرد السريع في إدارة القناة في سطرين بدون أدوات؟' },
-        { idx: 17, kind: 'failover_hosted', emp: 'AGT-07', nameAr: 'مازن', hosted: true, injectGemini: 503, text: 'ما دور الإيقاع الصوتي الهادئ في ثبات الانتباه خلال أول 5 ثوانٍ في سطرين بدون أدوات؟' },
-        { idx: 18, kind: 'failover_hosted', emp: 'AGT-09', nameAr: 'دينا', hosted: true, injectGemini: 503, text: 'ما أهم مؤشر أداء نتابعه بعد أول ساعتين من نشر شورت جديد في سطرين بدون أدوات؟' },
-        { idx: 19, kind: 'failover_double_fault', emp: 'AGT-12', nameAr: 'سيف', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'كيف نضمن ثبات التشغيل السحابي المستقل بدون اعتماد على أجهزة محلية في سطرين بدون أدوات؟' },
-        { idx: 20, kind: 'failover_double_fault', emp: 'AGT-13', nameAr: 'هند', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'ما أهم مبدأ في حفظ الدروس المستفادة للموظفين بدون تكرار الأخطاء في سطرين بدون أدوات؟' },
+        { idx: 16, kind: 'failover_hosted', emp: 'AGT-10', hosted: true, injectGemini: 503, text: 'ما الفرق بين التحقق الدقيق والرد السريع في إدارة القناة في سطرين بدون أدوات؟' },
+        { idx: 17, kind: 'failover_hosted', emp: 'AGT-07', hosted: true, injectGemini: 503, text: 'ما دور الإيقاع الصوتي الهادئ في ثبات الانتباه خلال أول 5 ثوانٍ في سطرين بدون أدوات؟' },
+        { idx: 18, kind: 'failover_hosted', emp: 'AGT-09', hosted: true, injectGemini: 503, text: 'ما أهم مؤشر أداء نتابعه بعد أول ساعتين من نشر شورت جديد في سطرين بدون أدوات؟' },
+      ],
+      // Batch 4: 2 consecutive double-fault hosted failovers (Gemini 429 + SandBase 503 -> Production Workers AI safety net)
+      [
+        { idx: 19, kind: 'failover_double_fault', emp: 'AGT-12', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'كيف نضمن ثبات التشغيل السحابي المستقل بدون اعتماد على أجهزة محلية في سطرين بدون أدوات؟' },
+        { idx: 20, kind: 'failover_double_fault', emp: 'AGT-13', hosted: true, injectGemini: 429, injectSandbase: 503, text: 'ما أهم مبدأ في حفظ الدروس المستفادة للموظفين بدون تكرار الأخطاء في سطرين بدون أدوات؟' },
       ],
     ];
 
@@ -1256,12 +1259,14 @@ async function arenaAction(action,env,body) {
 
     const bIdx = Number(batchParam);
     if (!Number.isInteger(bIdx) || bIdx < 0 || bIdx >= STRESS_BATCHES.length) {
-      return jsonResponse(400, { ok: false, error: 'batch_index must be 0..3 or "finalize"' });
+      return jsonResponse(400, { ok: false, error: `batch_index must be 0..${STRESS_BATCHES.length - 1} or "finalize"` });
     }
     const batch = STRESS_BATCHES[bIdx];
     const priorGemHealth = await getProviderHealth(env.DB, 'gemini_public_audience').catch(() => null);
     const results = [];
     for (const item of batch) {
+      const canonicalEmp = getCanonicalEmployee(item.emp);
+      const empNameAr = canonicalEmp.name_ar;
       const mStart = Date.now();
       const mCorr = `${runId}-M${String(item.idx).padStart(2, '0')}`;
       const customFetch = (item.injectGemini || item.injectSandbase)
@@ -1330,7 +1335,7 @@ async function arenaAction(action,env,body) {
       if (item.kind === 'deterministic') {
         const isDet = dirRes?.execution_kind === 'DETERMINISTIC_EXECUTION';
         const taggedHonest = /بيانات حية حتمية من D1/.test(replyText) && /0 استدعاء نموذج/.test(replyText);
-        const hasIdentity = replyText.includes(item.emp) && replyText.includes(item.nameAr);
+        const hasIdentity = replyText.includes(item.emp) && replyText.includes(empNameAr);
         const hasLiveShiftFacts = /التفويض|مكتمل|معلّق|الوردية/.test(replyText);
         const zeroCost = Number(dirRes?.cost_usd ?? 0) === 0;
         factualOk = Boolean(isDet && taggedHonest && hasIdentity && hasLiveShiftFacts);
@@ -1348,13 +1353,13 @@ async function arenaAction(action,env,body) {
         const verdict = evaluateTelegramCognitiveVerification(dirRes, traceRow, {
           expectedProvider,
           expectedEmployeeId: item.emp,
-          expectedEmployeeNameAr: item.nameAr,
+          expectedEmployeeNameAr: empNameAr,
           requireFailover,
           allowFailover: true,
           requireKnowledgeRetrieval: false,
           requireZeroCost: true,
         });
-        factualOk = Boolean(verdict.ok && replyText.includes(item.emp) && replyText.includes(item.nameAr) && dupTools === 0);
+        factualOk = Boolean(verdict.ok && replyText.includes(item.emp) && replyText.includes(empNameAr) && dupTools === 0);
         ok = Boolean(verdict.ok && factualOk);
         failures = [...verdict.failures, ...(dupTools > 0 ? ['DUPLICATE_TOOL_EXECUTION'] : [])];
       }
@@ -1363,7 +1368,7 @@ async function arenaAction(action,env,body) {
         idx: item.idx,
         kind: item.kind,
         employee_id: item.emp,
-        employee_name_ar: item.nameAr,
+        employee_name_ar: empNameAr,
         hosted: Boolean(item.hosted),
         ok,
         factual_ok: factualOk,
