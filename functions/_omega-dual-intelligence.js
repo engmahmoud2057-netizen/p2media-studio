@@ -457,7 +457,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
       throw err;
     }
   };
-  const candidateGeminiModels = studio ? allowedStudioModels : [model];
+  const candidateGeminiModels = [model];
   try {
     answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
       maxTokens: PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,

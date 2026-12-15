@@ -825,7 +825,9 @@ async function arenaAction(action,env,body) {
     const webhookPointsProd = webhookUrl === 'https://p2media-studio.pages.dev/api/telegram';
     const reasoningOk = Boolean(reasoningRes?.text && reasoningRes?.metadata?.response_id);
     const directorReplyText = String(directorRes?.reply || directorRes?.reply_ar || directorRes?.answer || '').trim();
-    const directorOk = Boolean(directorReplyText.length > 15 && !directorRes?.error);
+    const directorBlocked = /\(BLOCKED\)|no_verified_model|ماقدرتش أتحقق من الرد/.test(directorReplyText)
+      || String(directorRes?.execution_kind || directorRes?.executionKind || '').toUpperCase() === 'BLOCKED';
+    const directorOk = Boolean(directorReplyText.length > 15 && !directorRes?.error && !directorBlocked);
     const allPassed = Boolean(
       meRes.ok
       && webhookPointsProd
