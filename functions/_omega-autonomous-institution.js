@@ -728,7 +728,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     });
   }
 
-  const arenaRecovery = await maybeDispatchUnattendedArenaRecovery(env, {
+  const arenaRecovery = triggerSlot === 'production_blocker_verification' ? null : await maybeDispatchUnattendedArenaRecovery(env, {
     triggerSource: `autonomous_lifecycle:${triggerSlot}`,
     slot: triggerSlot,
     fetchImpl,

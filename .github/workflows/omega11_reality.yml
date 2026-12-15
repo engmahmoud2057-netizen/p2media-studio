@@ -79,7 +79,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: omega11-isolated-week
+  group: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') && 'omega11-production-sync' || 'omega11-isolated-week' }}
   cancel-in-progress: false
 jobs:
   recovery:
@@ -305,13 +305,13 @@ jobs:
         run: |
           set -eu
           mkdir -p verification_out
-          # Revalidate the pending production sync against the Telegram durability release.
+          # Production verification has its own queue. Never initiate an Arena run from this slot.
           echo "=== Triggering Autonomous Pre-Studio Sync & Live Workday Recovery on Production (v4: 70s Cloudflare-safe timeout + COUNCIL_CLAIMED orphan recovery) ==="
           curl -sS --max-time 95 -X POST "$ORIGIN/api/episodes" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
             -H "Content-Type: application/json" \
             -d '{"action":"autonomous_pre_studio_sync","channel_id":"tamanina_space","trigger_slot":"production_blocker_verification"}' > verification_out/production_exec_sync.json
-          jq '.' verification_out/production_exec_sync.json
+          jq '{ok,operating_mode,workday_status:.workday_recovery.status,reason:.workday_recovery.reason,studio_status:.studio_release.status}' verification_out/production_exec_sync.json
           jq -e '.ok == true' verification_out/production_exec_sync.json
 
       - name: Preserve live mission verification artifacts
