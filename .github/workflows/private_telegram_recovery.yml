@@ -75,6 +75,7 @@ jobs:
           set -eu
           test -n "$BRIDGE"
           RUN_ID="OMG-TG-S20-${GITHUB_RUN_ID}"
+          echo "Running 20-message live stress test: $RUN_ID on SHA $GITHUB_SHA"
           for b in 0 1 2 3; do
             echo "=== Stress20 Batch $b ==="
             payload=$(jq -nc --arg rid "$RUN_ID" --argjson idx "$b" '{action:"stress_test_telegram_20",run_id:$rid,batch_index:$idx}')

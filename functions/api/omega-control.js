@@ -1290,7 +1290,7 @@ async function arenaAction(action,env,body) {
           userText: item.text,
           telegramChatId: null,
           lockedEmployeeId: item.emp,
-          trustedOperator: true,
+          trustedOperator: false,
           founderExecutiveAuthorized: true,
           fetchImpl: customFetch,
           telegramExecutive: {

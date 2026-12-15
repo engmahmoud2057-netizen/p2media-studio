@@ -77,6 +77,7 @@ test('isDirectOperationalShiftQuestion accurately separates read-only shift asks
     true
   );
   assert.equal(isDirectOperationalShiftQuestion('إيه حالة الوردية النهارده والمجلس والتفويض القائم؟'), true);
+  assert.equal(isDirectOperationalShiftQuestion('ملخص حالة الموظفين والمهام اللي اتنفذت واللي لسه شغالة دلوقتي'), true);
   assert.equal(isDirectOperationalShiftQuestion('ملخص حالة الموظفين والمهام المعلقة دلوقتي'), true);
 
   // Must NOT intercept creative, script-writing, or write-mutation prompts
@@ -129,7 +130,8 @@ test('runPrivateTelegramGemini interactive 429 fails over cleanly to Dedicated P
     AI: {
       async run(model, input) {
         workersAiCalled += 1;
-        assert.equal(model, '@cf/google/gemma-4-26b-a4b-it');
+        assert.equal(model, '@cf/openai/gpt-oss-120b');
+        assert.equal(input.reasoning_effort, 'low');
         assert.ok(Array.isArray(input.messages));
         return {
           id: 'cf-tg-test-receipt-001',
@@ -164,7 +166,7 @@ test('runPrivateTelegramGemini interactive 429 fails over cleanly to Dedicated P
   assert.equal(workersAiCalled, 1);
   assert.equal(res.executionKind, 'QUALIFIED_FALLBACK');
   assert.equal(res.metadata.provider, 'cloudflare_workers_ai');
-  assert.equal(res.metadata.model, '@cf/google/gemma-4-26b-a4b-it');
+  assert.equal(res.metadata.model, '@cf/openai/gpt-oss-120b');
   assert.equal(res.metadata.response_id, 'cf-tg-test-receipt-001');
   assert.equal(res.metadata.failover_triggered, true);
   assert.equal(res.metadata.usage.cost_usd, 0);

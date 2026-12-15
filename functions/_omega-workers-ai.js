@@ -679,21 +679,23 @@ export async function executePinnedWorkersAiModel(arenaDb, env, options, writeTr
  */
 export async function executeProductionInteractiveWorkersAi(db, env, {
   prompt,
-  maxTokens = 1500,
+  maxTokens = 900,
   jsonMode = true,
   channelId = 'tamanina_space',
   employeeId = 'AGT-10',
   correlationId = '',
-  preferredModels = ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'],
+  timeoutMs = 16000,
+  preferredModels = ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'],
 } = {}) {
   if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
   if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
 
-  const outCap = Math.min(2048, Math.max(512, Number(maxTokens) || 1500));
+  const outCap = Math.min(1024, Math.max(384, Number(maxTokens) || 900));
+  const callTimeoutMs = Math.min(25000, Math.max(6000, Number(timeoutMs) || 16000));
   const summary = await getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => ({ db_unavailable: true }));
   if (summary.db_unavailable) return null;
 
-  const models = (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : ['@cf/google/gemma-4-26b-a4b-it'])
+  const models = (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'])
     .filter((m) => isWorkersAiCandidate(m));
 
   for (const modelId of models) {
@@ -714,13 +716,22 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
     let transportError = false;
     let errDetail = '';
     try {
-      raw = await env.AI.run(modelId, {
+      const aiPromise = env.AI.run(modelId, {
         messages: [{ role: 'user', content: prompt }],
         max_tokens: outCap,
         temperature: 0.25,
         ...(modelId === '@cf/openai/gpt-oss-120b' ? { reasoning_effort: 'low' } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
       });
+      let timerId = null;
+      const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('WORKERS_AI_INTERACTIVE_TIMEOUT')), callTimeoutMs);
+      });
+      try {
+        raw = await Promise.race([aiPromise, timeoutPromise]);
+      } finally {
+        if (timerId) clearTimeout(timerId);
+      }
     } catch (err) {
       errDetail = String(err?.message || err || '').replace(/\s+/g, ' ').slice(0, 140);
       transportError = true;
@@ -745,8 +756,15 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
     }).catch(() => null);
 
     if (!raw) continue;
+    const finishReason = raw?.choices?.[0]?.finish_reason || null;
     const text = extractWorkersAiText(raw);
     if (!text || !text.trim()) continue;
+    if (jsonMode) {
+      const parsed = parseJsonSafe(text);
+      if (!parsed || typeof parsed !== 'object' || (finishReason === 'length' && !parsed.answer && !parsed.tool_calls)) {
+        continue; // Do not return truncated thinking/non-JSON output; try next fast model
+      }
+    }
 
     const responseId = String(raw?.id || `cf-tg-${crypto.randomUUID().slice(0, 12)}`);
     const usageRecord = {

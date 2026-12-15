@@ -930,7 +930,8 @@ export function isDirectOperationalShiftQuestion(userText = '') {
   const txt = String(userText || '').trim();
   if (!txt || txt.length > 360) return false;
   // Exclude write/creative/strategy/deep-analysis asks — those MUST go to LLM executive reasoning.
-  if (/(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى|صمّم|صمم|جدول\s+حلق|ارفع|انشر)/iu.test(txt)) {
+  // Anchor imperative write verbs at word boundaries so past-tense queries like "اتنفذت" are not falsely excluded.
+  if (/(?:^|\s|[،.؟!])(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|صمّم|صمم|جدول\s+حلق|ارفع|انشر)|(?:سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى)/iu.test(txt)) {
     return false;
   }
   const asksOperational = /(?:تحديث\s+مباشر|حالة\s+(?:المؤسس|الورد[يى]|النظام|التشغيل|الموظف)|وضع\s+(?:الإنتاج|الانتاج|التشغيل|المؤسس|الورد[يى])|الورد[يى]ة?\s+(?:الحال|النهارد)|إيه\s+اللي\s+بيحصل\s+(?:داخل\s+)?(?:المؤسس|القنا)|(?:تفاصيل\s+)?المهام\s+(?:اللي|التي|المعلق|المكتمل|المتبق)|أسباب\s+التعطيل|عوائق\s+التشغيل|عقبات\s+تقني|ايه\s+المهام\s+اللي\s+اكتمل)/iu.test(txt);

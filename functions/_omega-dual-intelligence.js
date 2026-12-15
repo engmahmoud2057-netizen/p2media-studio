@@ -312,7 +312,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
     if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
     const waiRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
       prompt: clean.text,
-      maxTokens: Math.min(1800, PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+      maxTokens: 900,
+      timeoutMs: hosted ? 22000 : 14000,
       jsonMode: true,
       channelId,
       employeeId: employeeId || 'AGT-10',
