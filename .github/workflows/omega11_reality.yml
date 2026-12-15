@@ -244,13 +244,13 @@ jobs:
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" > verification_out/omega_status.json || true
           jq '{operating_mode: .activation_state.operating_mode, activation_basis: .activation_state.activation_basis, standing_authorization_active: .activation_state.standing_authorization_active, last_known_good_commit_sha: .activation_state.last_known_good_commit_sha}' verification_out/omega_status.json || true
 
-          echo "=== 5. Representative V5 Dev Batch (Bounded 2 cells/suite: DeepSeek Silver SYN16 + Healthy Gemini MOT16) ==="
+          echo "=== 5. Representative V5 Dev Batch (Bounded 4 cells/suite: DeepSeek Silver SYN16 + Healthy Gemini MOT16) ==="
           CREATOR_OS_BASE_URL="$ORIGIN" \
           ARENA_CONF_OUT_DIR=verification_out/v5_dev_batch \
-          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER-R3" \
+          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER-LIVE" \
           ARENA_CONF_SUITES="synapse_causal_n16,creative_motion_n16" \
           ARENA_MOTION_PINNED_MODEL="$HEALTHY_GEM" \
-          ARENA_DEV_BATCH_MAX_CELLS="2" \
+          ARENA_DEV_BATCH_MAX_CELLS="4" \
           ARENA_MAX_RUNTIME_MINUTES="25" \
           GITHUB_SHA="$(git rev-parse HEAD)" \
           python studio/arena_v5_suite.py || true
