@@ -51,6 +51,7 @@ import {
   syncYouTubeReportingJobsAndReports,
 } from './_audience-intelligence.js';
 import { getDailyBudgetSummary } from './_budget-controller.js';
+import { buildCompactArchitectureDigest, computeUtcCairoTimeContract } from './_omega-architecture-registry.js';
 import { syncLiveYouTubeChannelStats } from './api/channels.js';
 import { conveneChannelExecutiveMeeting } from './api/meeting.js';
 import { generateEpisodeWithAgents, releaseEpisodesFromCompletedWorkday } from './api/episodes.js';
@@ -535,12 +536,19 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     allowed_on_paused: true,
     description: 'Inspect truthful OMEGA governance status, active providers, local budget ledger, and 15-employee intelligence profiles. Args: {}.',
     async execute({ db, env, channelId }) {
-      const [status, budget, probes, profiles] = await Promise.all([
+      const [status, budget, probes, profiles, providerHealthRows, dailyProviderRows] = await Promise.all([
         truthfulOmegaStatus(db, env).catch(() => null),
-        getDailyBudgetSummary(db).catch(() => null),
+        getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => null),
         probeLiveCapabilities(env).catch(() => null),
         buildEmployeeIntelligenceProfiles(db, { channelId, env }).catch(() => null),
+        db.prepare(`SELECT provider, status, last_error_code, cooldown_until, updated_at FROM omega_provider_health ORDER BY provider`).all().then((r) => r.results).catch(() => []),
+        db.prepare(`SELECT provider, usage_date_utc, requests_count, total_tokens, error_429_count, updated_at FROM omega_deepseek_quota_daily WHERE usage_date_utc = date('now')`).all().then((r) => r.results).catch(() => []),
       ]);
+      const timeContract = computeUtcCairoTimeContract();
+      const archDigest = buildCompactArchitectureDigest(env);
+      const gemHealth = (providerHealthRows || []).find((h) => h.provider === 'gemini_public_audience') || null;
+      const sbHealth = (providerHealthRows || []).find((h) => h.provider === 'sandbase') || null;
+      const dsQuota = (dailyProviderRows || []).find((d) => String(d.provider || '').includes('sandbase') || String(d.provider || '').includes('deepseek')) || null;
       return {
         ok: true,
         data: {
@@ -549,16 +557,49 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
             omega_enabled: status.omega_enabled,
             kill_switch_active: status.kill_switch_active,
           } : null,
-          budget_summary: budget,
+          timezone_contract: timeContract,
+          provider_resource_pools: {
+            cloudflare_workers_runtime: {
+              uses_workers_ai_neurons: false,
+              status: 'ACTIVE_INDEPENDENT',
+              note: 'Executes JS Workers, D1 SQL, and outbound HTTPS fetch() to Gemini/DeepSeek with zero Workers AI neuron consumption.',
+            },
+            google_gemini_api: {
+              uses_workers_ai_neurons: false,
+              health_status: gemHealth?.status || 'UNKNOWN',
+              last_error_code: gemHealth?.last_error_code || null,
+              cooldown_until: gemHealth?.cooldown_until || null,
+              role: 'Primary external LLM + Gemini TTS + Vision QA',
+            },
+            sandbase_deepseek_silver_api: {
+              uses_workers_ai_neurons: false,
+              health_status: sbHealth?.status || 'UNKNOWN',
+              last_error_code: sbHealth?.last_error_code || null,
+              daily_free_cap: 2000,
+              requests_today_utc: Number(dsQuota?.requests_count || 0),
+              total_tokens_today_utc: Number(dsQuota?.total_tokens || 0),
+              role: 'Minimum qualified free LLM fallback floor (deepseek/deepseek-v4.1-flash:free)',
+            },
+            cloudflare_workers_ai_neurons: {
+              scope: 'cloudflare_workers_ai_only_flux_images_in_prod',
+              does_not_block_external_gemini_or_deepseek: true,
+              used_neurons: budget?.used_neurons ?? null,
+              ceiling_neurons: budget?.ceiling_neurons ?? 9000,
+              remaining_neurons: budget?.remaining_neurons ?? null,
+              utc_reset_in_cairo: timeContract.utc_midnight_in_cairo,
+              hours_until_utc_reset: timeContract.hours_until_utc_reset,
+            },
+          },
+          // Legacy keys preserved for backward compatibility, explicitly scoped to Workers AI only:
+          budget_summary: budget ? { ...budget, scope: 'cloudflare_workers_ai_only_not_gemini_or_deepseek' } : null,
           flux_local_ledger: probes?.probes?.cloudflare_flux_images?.budget || null,
-          observed_at_utc: new Date().toISOString(),
+          architecture_provenance: archDigest,
+          observed_at_utc: timeContract.utc_iso,
           employees_tracked: profiles?.profiles?.length ?? null,
-          employees_with_live_receipts: profiles?.profiles?.filter(p=>p.verified_live_traces > 0).length ?? null,
-          daily_provider_usage: await db.prepare(`SELECT provider,usage_date_utc,requests_count,total_tokens,
-            error_429_count,updated_at FROM omega_deepseek_quota_daily WHERE usage_date_utc=date('now')`)
-            .all().then(r=>r.results).catch(()=>null),
+          employees_with_live_receipts: profiles?.profiles?.filter((p) => p.verified_live_traces > 0).length ?? null,
+          daily_provider_usage: dailyProviderRows,
         },
-        summary_ar: profiles?.profiles ? `تمت قراءة ${profiles.profiles.length} ملفًا. عدد الملفات لا يثبت التنفيذ.` : 'تعذرت قراءة ملفات الموظفين.',
+        summary_ar: profiles?.profiles ? `تمت قراءة ${profiles.profiles.length} ملفًا وموارد كل مزوّد بشكل مستقل (نيرونات Workers AI تخص صور FLUX فقط ولا تمنع Gemini أو DeepSeek).` : 'تعذرت قراءة ملفات الموظفين.',
       };
     },
   },
@@ -633,24 +674,54 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     async execute({ db, channelId }, args = {}) {
       const limit = Math.min(10, Math.max(1, Number(args.limit || 6)));
       const statusFilter = String(args.status || '').trim().toUpperCase();
-      const rows = statusFilter && ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED'].includes(statusFilter)
-        ? await db.prepare('SELECT id, task_type, status, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, statusFilter, limit).all().catch(() => ({ results: [] }))
-        : await db.prepare('SELECT id, task_type, status, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, limit).all().catch(() => ({ results: [] }));
-      const tasks = (rows?.results || []).map((r) => {
+      const rows = statusFilter && ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'OUTCOME_UNVERIFIED'].includes(statusFilter)
+        ? await db.prepare('SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, statusFilter, limit).all().catch(() => ({ results: [] }))
+        : await db.prepare('SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const rawTasks = rows?.results || [];
+      const needTraces = rawTasks.some((r) => ['OUTCOME_UNVERIFIED', 'FAILED'].includes(String(r.status || '')));
+      const recentFailTraces = needTraces
+        ? (await db.prepare(
+            `SELECT execution_id, employee_id, observed_outcome, fallback_reason, actual_model_and_provider_json, created_at
+               FROM omega_execution_traces
+              WHERE channel_id = ? AND fallback_reason IS NOT NULL
+              ORDER BY created_at DESC LIMIT 12`
+          ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []
+        : [];
+      const tasks = rawTasks.map((r) => {
         const cp = extractJsonSafe(r.checkpoint_json) || {};
+        const owner = cp.owner_employee_id || cp.owner_role_id || null;
+        let traceEvidence = null;
+        if (['OUTCOME_UNVERIFIED', 'FAILED'].includes(String(r.status || '')) && owner) {
+          const match = recentFailTraces.find((t) => {
+            if (t.employee_id !== owner) return false;
+            const dt = Math.abs(Date.parse(t.created_at || '') - Date.parse(r.updated_at || ''));
+            return Number.isFinite(dt) && dt <= 180000;
+          });
+          if (match) {
+            const meta = extractJsonSafe(match.actual_model_and_provider_json) || {};
+            traceEvidence = {
+              trace_id: match.execution_id,
+              observed_outcome: match.observed_outcome,
+              fallback_reason: match.fallback_reason,
+              suppressed_fallbacks: meta.suppressed_fallbacks || null,
+            };
+          }
+        }
         return {
           id: r.id,
           task_type: r.task_type,
           status: r.status,
-          owner: cp.owner_employee_id || cp.owner_role_id || null,
+          owner,
           objective_ar: cp.objective_ar || cp.task_ar || null,
+          error_msg: r.error_msg || null,
+          verified_trace_cause: traceEvidence,
           updated_at: r.updated_at,
         };
       });
       return {
         ok: true,
         data: { count: tasks.length, tasks },
-        summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks.`,
+        summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks مع إرفاق سبب الفشل الفعلي من آثار التنفيذ لأي مهمة غير مكتملة.`,
       };
     },
   },

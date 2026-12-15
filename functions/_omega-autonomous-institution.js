@@ -18,6 +18,7 @@ import {
 } from './_creator-core.js';
 import { hydrateEnvConfig } from './_omega-env-config.js';
 import { createCorrelationId, getOmegaControlState, writeOmegaAuditLog } from './_omega-foundation.js';
+import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from './_omega-architecture-registry.js';
 import {
   runAutonomousCuriosityScan,
   sanitizeUntrustedExternalText,
@@ -404,7 +405,9 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     id: d.id, by: d.discovered_by_agent_id, observation_ar: String(d.observation_ar || '').slice(0, 140),
   }));
 
+  const archDigest = buildCompactArchitectureDigest(env);
   const retrievedIds = [
+    `arch:${ARCHITECTURE_KNOWLEDGE_ID}`,
     ...roleMemories.map((m) => `mem:${m.id}`),
     ...roleDecisions.map((d) => `dec:${d.id}`),
     ...roleSalma.map((f) => `salma:${f.id}`),
@@ -415,6 +418,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   return {
     employee_id: employeeId,
     role_focus: ROLE_FOCUS_MAP[employeeId] || ['operations'],
+    architecture_knowledge: archDigest,
     shared_channel_snapshot: shared ? {
       subscribers: shared.subscribers?.value ?? null,
       views_28d: shared.views_28d?.value ?? null,
@@ -618,7 +622,8 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   }
 
   const cairo = cairoNow();
-  const freshness = await syncAutonomousOperationalFreshness(env, {
+  const recoveryOnly = triggerSlot === 'production_continuation';
+  const freshness = recoveryOnly ? null : await syncAutonomousOperationalFreshness(env, {
     channelId,
     maxAgeMinutes: 180,
     runCuriosityAndExperiments: true,
@@ -634,10 +639,13 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   if (actState.operating_mode === 'LIVE_ADAPTIVE' && !actState.kill_switch_active) {
     const canonicalMtgId = `CMTG-PUB:${channelId}:${cairo.date}`;
     let todayMtg = await db.prepare(
-      'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? LIMIT 1'
-    ).bind(channelId, cairo.date).first().catch(() => null);
+      'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND id = ? LIMIT 1'
+    ).bind(channelId, cairo.date, canonicalMtgId).first().catch(() => null);
 
     const cairoHour = Number(String(cairo.hhmm || '00:00').split(':')[0]);
+    if (recoveryOnly && await hasActiveMorningWorkflowRun(String(env.GITHUB_DISPATCH_TOKEN || '').trim(),fetchImpl) !== false) {
+      return { ok:true, skipped:true, status:'RUNNER_ACTIVE_OR_UNVERIFIED' };
+    }
     if (!todayMtg && cairoHour >= 11 && typeof conveneMeetingFn === 'function') {
       meetingRecovery = await conveneMeetingFn(env, {
         channelId,
@@ -654,11 +662,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         ORDER BY updated_at DESC LIMIT 1`
     ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
 
-    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED'].includes(wdRow.status))) {
+    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED'].includes(wdRow.status))) {
       // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED/COUNCIL_CLAIMED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
-      const minStallMs = ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED'].includes(wdRow?.status) ? 10 * 60 * 1000 : 25 * 60 * 1000;
+      const minStallMs = (wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 : 25) * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
-      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
+      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
       const stalledLongEnough = !wdRow || isNewReleaseSha || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(
@@ -671,17 +679,27 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
             updateId: Number(cairo.date.replaceAll('-', '')),
             commitSha: env.CF_PAGES_COMMIT_SHA,
             scheduledMeeting: canonicalMtgId,
+            recoverStalled: true,
           }).catch(() => null);
         } else {
           workdayRecovery = { skipped: true, reason: activeMorning === true ? 'ACTIVE_MORNING_RUN_PRESENT' : 'GITHUB_CHECK_OR_SHA_UNAVAILABLE' };
         }
       }
     } else if (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status) && typeof releaseWorkdayFn === 'function') {
-      studioRelease = await releaseWorkdayFn(env, { channelId }).catch(() => null);
+      // The normal Studio preflight owns retryable rejections. A scheduled
+      // continuation can collect only missing slots, never regenerate a prior claim.
+      let slots = ['primary','secondary'];
+      if (recoveryOnly) {
+        const claimed = await db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
+          WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?`)
+          .bind(channelId, `studio-workday-release:${channelId}:${cairo.date}:%`).all();
+        slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot)));
+      }
+      if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId,slots,missingOnly:recoveryOnly }).catch(() => null);
     }
 
     // Closed-loop QA remediation for blocked episodes (max 1 auto-remediation cap!)
-    if (typeof remediateBlockedFn === 'function') {
+    if (!recoveryOnly && typeof remediateBlockedFn === 'function') {
       const blockedEp = await db.prepare(
         `SELECT id, remediation_count FROM creator_episodes
           WHERE channel_id = ? AND publish_status = 'qa_blocked_needs_fix' AND COALESCE(remediation_count, 0) < 1
@@ -697,7 +715,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
   }
 
-  if (resolveDualIntelligenceMode(env) === 'active') {
+  if (!recoveryOnly && resolveDualIntelligenceMode(env) === 'active') {
     checkpointResume = await resumeCheckpointedReasoningTasks(db, env, { maxItems: 2 }).catch(() => null);
   }
 
@@ -728,7 +746,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     });
   }
 
-  const arenaRecovery = triggerSlot === 'production_blocker_verification' ? null : await maybeDispatchUnattendedArenaRecovery(env, {
+  const arenaRecovery = recoveryOnly || triggerSlot === 'production_blocker_verification' ? null : await maybeDispatchUnattendedArenaRecovery(env, {
     triggerSource: `autonomous_lifecycle:${triggerSlot}`,
     slot: triggerSlot,
     fetchImpl,

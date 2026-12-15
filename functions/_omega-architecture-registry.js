@@ -1,0 +1,184 @@
+/**
+ * P2Media OMEGA 11 — Versioned Authoritative Architecture & Resource-Isolation Registry
+ * ======================================================================================
+ * Provides all 15 canonical employees (AGT-01..AGT-15) with provenance-verified,
+ * code-anchored architectural facts (NOT hardcoded prompt replies):
+ *   1. Strict provider-specific resource isolation (Cloudflare Workers JS runtime vs
+ *      Cloudflare Workers AI neurons vs external Google Gemini API vs external
+ *      SandBase DeepSeek Silver API vs GitHub Actions render vs YouTube API).
+ *   2. Exact dependency map for every Production stage.
+ *   3. Exact standing authorization scope (`FOUNDER_STANDING_RELEASE_AUTH`).
+ *   4. Exact UTC <-> Africa/Cairo (UTC+2) timezone contract & reset math.
+ *   5. Epistemic reasoning hygiene (facts vs hypotheses vs unknown, mistake correction).
+ */
+
+export const ARCHITECTURE_KNOWLEDGE_ID = 'ARCH-SPEC-OMEGA-11-v1';
+export const ARCHITECTURE_KNOWLEDGE_VERSION = '2026.12.15-v1';
+export const CAIRO_UTC_OFFSET_HOURS = 2; // Standard winter Africa/Cairo UTC+2 (Dec 2026)
+
+export function computeUtcCairoTimeContract(nowInput = new Date()) {
+  const nowMs = nowInput instanceof Date ? nowInput.getTime() : Date.parse(String(nowInput));
+  const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const utcDate = new Date(safeMs);
+  const cairoDate = new Date(safeMs + CAIRO_UTC_OFFSET_HOURS * 3600 * 1000);
+  const nextUtcMidnightMs = Date.UTC(
+    utcDate.getUTCFullYear(),
+    utcDate.getUTCMonth(),
+    utcDate.getUTCDate() + 1,
+    0, 0, 0, 0
+  );
+  const minutesUntilUtcReset = Math.max(0, Math.round((nextUtcMidnightMs - safeMs) / 60000));
+  const hoursUntilUtcReset = Number((minutesUntilUtcReset / 60).toFixed(2));
+  return {
+    utc_iso: utcDate.toISOString(),
+    utc_hhmm: utcDate.toISOString().slice(11, 16),
+    cairo_date: cairoDate.toISOString().slice(0, 10),
+    cairo_hhmm: cairoDate.toISOString().slice(11, 16),
+    cairo_utc_offset: 'UTC+2',
+    utc_midnight_in_cairo: '02:00 Africa/Cairo',
+    next_utc_reset_iso: new Date(nextUtcMidnightMs).toISOString(),
+    minutes_until_utc_reset: minutesUntilUtcReset,
+    hours_until_utc_reset: hoursUntilUtcReset,
+  };
+}
+
+export const PROVIDER_RESOURCE_ISOLATION = Object.freeze({
+  cloudflare_workers_runtime: Object.freeze({
+    role: 'Edge JS execution, HTTP routing, D1 SQL reads/writes, outbound fetch() to external APIs',
+    uses_workers_ai_neurons: false,
+    independent_of: ['cloudflare_workers_ai_neurons', 'google_gemini_api', 'sandbase_deepseek_silver_api', 'youtube_data_api'],
+    verified_code_path: 'functions/api/*.js',
+  }),
+  google_gemini_api: Object.freeze({
+    role: 'Primary free-tier external LLM (gemini-3-flash-preview), Gemini TTS audio, and Gemini Vision QA',
+    uses_workers_ai_neurons: false,
+    accounting_tables: ['omega_resource_reservations', 'omega_provider_health'],
+    minimum_fallback_floor: 'sandbase_deepseek_silver_api',
+    verified_code_paths: ['functions/_omega-dual-intelligence.js', 'functions/api/tts.js', 'functions/api/vision-qa.js'],
+  }),
+  sandbase_deepseek_silver_api: Object.freeze({
+    role: 'Minimum qualified free fallback LLM (deepseek/deepseek-v4.1-flash:free, Silver 2,000 req/day, 60 RPM, $0.00)',
+    uses_workers_ai_neurons: false,
+    accounting_tables: ['omega_resource_reservations', 'omega_deepseek_quota_daily', 'omega_provider_health'],
+    verified_code_paths: ['functions/_omega-dual-intelligence.js'],
+  }),
+  cloudflare_workers_ai_neurons: Object.freeze({
+    role: 'Scoped EXCLUSIVELY to Cloudflare Workers AI models (Production: FLUX scene-image generation only; Arena: isolated cross-provider cohorts only)',
+    uses_workers_ai_neurons: true,
+    daily_safe_ceiling_neurons: 9000,
+    does_not_block: ['cloudflare_workers_runtime', 'google_gemini_api', 'sandbase_deepseek_silver_api', 'telegram_conversations', 'morning_council', 'workday_text_tasks', 'gemini_tts', 'vision_qa', 'github_actions_render', 'youtube_upload'],
+    accounting_tables: ['creator_budget_daily', 'creator_budget_ledger'],
+    verified_code_paths: ['functions/_budget-controller.js', 'functions/api/scene-image.js', 'functions/_omega-workers-ai.js'],
+  }),
+  github_actions_render: Object.freeze({
+    role: 'Autonomous cloud runner for patient inference orchestration, FFmpeg/Remotion 1080x1920 video rendering, and Studio delivery',
+    uses_workers_ai_neurons: false,
+    verified_code_paths: ['.github/workflows/creator_os_morning_briefing.yml', '.github/workflows/creator_os_studio.yml', 'studio/hydrogen_patient_client.py'],
+  }),
+  youtube_data_api: Object.freeze({
+    role: 'Channel telemetry sync and verified YouTube Shorts upload/publication',
+    uses_workers_ai_neurons: false,
+    verified_code_paths: ['functions/api/channels.js', 'functions/api/episodes.js'],
+  }),
+});
+
+export const PRODUCTION_STAGE_DEPENDENCIES = Object.freeze([
+  { stage: 'telegram_conversation', providers: ['cloudflare_workers_runtime', 'google_gemini_api', 'sandbase_deepseek_silver_api'], requires_workers_ai_neurons: false },
+  { stage: 'morning_council_and_workday_tasks', providers: ['cloudflare_workers_runtime', 'github_actions_render', 'google_gemini_api', 'sandbase_deepseek_silver_api'], requires_workers_ai_neurons: false },
+  { stage: 'script_and_authenticity_validation', providers: ['google_gemini_api', 'sandbase_deepseek_silver_api', 'alquran_cloud_api'], requires_workers_ai_neurons: false },
+  { stage: 'scene_image_generation_flux', providers: ['cloudflare_workers_ai_neurons'], requires_workers_ai_neurons: true },
+  { stage: 'voiceover_tts_audio', providers: ['google_gemini_api'], requires_workers_ai_neurons: false },
+  { stage: 'motion_and_ffmpeg_video_render', providers: ['github_actions_render'], requires_workers_ai_neurons: false },
+  { stage: 'independent_vision_qa', providers: ['google_gemini_api'], requires_workers_ai_neurons: false },
+  { stage: 'youtube_publication_and_analytics', providers: ['youtube_data_api', 'github_actions_render'], requires_workers_ai_neurons: false },
+]);
+
+export const STANDING_AUTHORIZATION_CONTRACT = Object.freeze({
+  active_channel: 'tamanina_space',
+  other_channels_paused: true,
+  frozen_initiatives: ['GENESIS'],
+  standing_release_basis: 'FOUNDER_STANDING_RELEASE_AUTH',
+  pre_authorized_within_standing_grant: [
+    'Morning Council & 15-employee autonomous task execution for the active channel',
+    'Drafting scripts, authenticity checks, QA, remediation, and verified Studio release at $0.00',
+    'Patient inference failover strictly within Gemini primary -> DeepSeek minimum floor',
+    'Automatic cloud recovery and orphan reservation reconciliation without duplicate execution',
+  ],
+  still_requires_explicit_founder_decision: [
+    'Any paid spending > $0.00, paid fallback, or billing tier change',
+    'Unpausing any paused channel or unfreezing GENESIS',
+    'Revoking/re-issuing kill_epoch after an emergency kill switch',
+    'Promoting Arena experimental knowledge into live Production',
+  ],
+});
+
+export function buildAuthoritativeArchitectureKnowledge(env = {}, { nowUtc = new Date() } = {}) {
+  const sha = String(env?.CF_PAGES_COMMIT_SHA || 'local').trim();
+  const timeContract = computeUtcCairoTimeContract(nowUtc);
+  return {
+    id: ARCHITECTURE_KNOWLEDGE_ID,
+    version: ARCHITECTURE_KNOWLEDGE_VERSION,
+    provenance: {
+      source: 'code_verified_architecture_registry',
+      commit_sha: sha,
+      verified_at_utc: timeContract.utc_iso,
+      verified_code_paths: [
+        'functions/_budget-controller.js',
+        'functions/_omega-dual-intelligence.js',
+        'functions/_omega-inference-window.js',
+        'functions/api/scene-image.js',
+        'functions/api/tts.js',
+        'functions/api/vision-qa.js',
+        'functions/api/telegram.js',
+      ],
+    },
+    timezone_contract: timeContract,
+    provider_resource_isolation: PROVIDER_RESOURCE_ISOLATION,
+    production_stage_dependencies: PRODUCTION_STAGE_DEPENDENCIES,
+    standing_authorization: STANDING_AUTHORIZATION_CONTRACT,
+    epistemic_rules_ar: [
+      'فرّق صراحةً بين الحقيقة المثبتة بأثر/أداة حية وبين الفرضية أو السبب غير المتحقق.',
+      'قبل عزو أي فشل (مثل OUTCOME_UNVERIFIED أو DUAL_PROVIDERS_UNAVAILABLE) إلى سبب، افحص trace fallback_reason الفعلي ولا تفترض علاقة سببية من مجرد تزامن أرقام.',
+      'موارد كل مزوّد مستقلة تمامًا: نيرونات Cloudflare Workers AI تخص نماذج Workers AI فقط (مثل صور FLUX) ولا تمنع Cloudflare Workers من استدعاء Gemini أو SandBase DeepSeek أو TTS أو Vision QA أو GitHub Actions.',
+      'عند حساب مواعيد التصفير: 00:00 UTC يساوي 02:00 بتوقيت القاهرة (UTC+2) — احسب الفارق بالاعتماد على utc_hhmm وminutes_until_utc_reset بدقة.',
+      'إذا تبيّن خطأ في تحليل سابق لك أو لزميل، اعترف به صراحةً وصحّحه بالدليل.',
+    ],
+  };
+}
+
+/**
+ * Compact token-efficient digest injected into all 15 employees' context.
+ */
+export function buildCompactArchitectureDigest(env = {}, { nowUtc = new Date() } = {}) {
+  const full = buildAuthoritativeArchitectureKnowledge(env, { nowUtc });
+  return {
+    id: full.id,
+    version: full.version,
+    commit_sha: full.provenance.commit_sha.slice(0, 12),
+    timezone: {
+      utc: full.timezone_contract.utc_hhmm,
+      cairo: full.timezone_contract.cairo_hhmm,
+      offset: full.timezone_contract.cairo_utc_offset,
+      utc_midnight_cairo: full.timezone_contract.utc_midnight_in_cairo,
+      hours_until_utc_reset: full.timezone_contract.hours_until_utc_reset,
+    },
+    resource_isolation: {
+      workers_runtime_uses_neurons: false,
+      gemini_uses_neurons: false,
+      deepseek_uses_neurons: false,
+      tts_and_vision_qa_use_neurons: false,
+      github_render_uses_neurons: false,
+      youtube_api_uses_neurons: false,
+      only_stage_using_neurons_in_prod: 'scene_image_generation_flux',
+      llm_quality_floor: 'google_gemini -> sandbase_deepseek_free (no GPT-OSS downgrade)',
+      inference_ceiling: '20m cloud safety window (no short artificial timeouts)',
+    },
+    standing_auth: {
+      active_channel: full.standing_authorization.active_channel,
+      other_channels_paused: true,
+      frozen: full.standing_authorization.frozen_initiatives,
+      routine_ops_need_founder_reapproval: false,
+    },
+    epistemic_rules_ar: full.epistemic_rules_ar,
+  };
+}

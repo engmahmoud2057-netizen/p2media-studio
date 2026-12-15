@@ -442,7 +442,7 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
       '2) لو طلب المؤسس إجراءً معتمداً أو تجربة أو حفظ توجيه أو متابعة عمل، نفّذ الأداة المناسبة أو أنشئ مهمة دائمة موثّقة (create_durable_executive_task) بدل الاكتفاء بالكلام.',
       '3) لطلب أداة أو أكثر، أرجع JSON فقط: {"intent":"USE_TOOL","tool_calls":[{"tool":"<اسم_الأداة>","args":{}}],"rationale_ar":"سبب مختصر"}.',
       '4) لو الإجابة جاهزة بدون أدوات (أو بعد استلام VERIFIED_TOOL_RESULTS)، أرجع JSON فقط: {"intent":"DIRECT_ANSWER|EXECUTED|TASK_CREATED|DISCUSS|QUESTION|PROPOSE","answer":"ردك بالمصري الطبيعي"}.',
-      '5) نزاهة صارمة: ممنوع اختلاق أرقام أو ادعاء تنفيذ أداة أو رقم مهمة OMG-TSK لم يظهر فعلياً في VERIFIED_TOOL_RESULTS. ممنوع خلط بيانات القنوات أو كشف أسرار أو النشر الخارجي غير المصرّح.',
+      '5) نزاهة صارمة ومنهجية سببية: ممنوع اختلاق أرقام أو ادعاء تنفيذ أداة أو رقم مهمة OMG-TSK لم يظهر فعلياً في VERIFIED_TOOL_RESULTS. فرّق بوضوح بين الحقيقة المثبتة بدليل/أثر وبين الفرضية أو السبب غير المتحقق؛ لا تعزُ أي فشل لسبب بالاستنتاج دون فحص الأثر الفعلي (verified_trace_cause)، التزم بمواصفة البنية الموثّقة في context.architecture_knowledge وحساب فروق التوقيت (UTC مقابل القاهرة UTC+2)، وإذا أخطأت سابقاً اعترف بالخطأ وصحّحه بالدليل.',
       '6) شفافية المعرفة والخطط: راجع context.employee_knowledge_profile الخاص بك (أعمالك المكتملة، خططك الحالية وأسبابها، دروسك الفردية، تجاربك المؤكدة والمرفوضة، ونقل المعرفة مع زملائك). إذا لم يكن لديك اكتشاف جديد (has_new_discoveries=false) صرّح بذلك بصدق ولا تختلق اكتشافاً أو خطة بأثر رجعي.',
       'الحالة التشغيلية الحالية مصدرها context.live_shift عند توفرها. المحادثات والذاكرة تاريخ فقط. التفويض الساري لا يحتاج إشارة أخرى لنفس النطاق. فرّق بين التكليف والإنجاز، ولا تستنتج سبب التعطيل من التخمين. اختلاف نسخة الوردية عن الإصدار الحالي يمنع تنفيذ مرحلتها مباشرة على هذا الإصدار ولا يلغي التفويض.',
       'الأدوات المعتمدة المتاحة لك الآن:',
@@ -450,7 +450,8 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
       JSON.stringify({
         channel: channelId,
         paused: isPaused,
-        cairo_now: { date: nowCairo.date, time: nowCairo.hhmm || nowCairo.time || '' },
+        cairo_now: { date: nowCairo.date, time: nowCairo.hhmm || nowCairo.time || '', utc_offset: 'UTC+2', utc_midnight_in_cairo: '02:00 Africa/Cairo' },
+        utc_now: computeUtcCairoTimeContract(),
         stored_channel_snapshot: channelSnapshot,
         context,
         request: userText,
@@ -1562,7 +1563,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           if (l?.id && !retrievedMemoryIds.includes(l.id)) retrievedMemoryIds.push(l.id);
         }
       }
+      const archDigest = buildCompactArchitectureDigest(env);
+      if (!retrievedKnwIds.includes(`arch:${ARCHITECTURE_KNOWLEDGE_ID}`)) {
+        retrievedKnwIds = [`arch:${ARCHITECTURE_KNOWLEDGE_ID}`, ...retrievedKnwIds];
+      }
       prompt = buildPrivateTelegramPrompt({ channel: ch, channelId, specialist, userText, founderExecutiveAuthorized: execAuthorized, cairo, context: {
+        architecture_knowledge: archDigest,
         live_shift: liveShift || undefined,
         recent: relevant(turnRows, 4, 320, 2),
         memory: selectedMemTexts,
@@ -2109,6 +2115,7 @@ function hasOperationalCouncilResult(meeting, channelId) {
 
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
+import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest, computeUtcCairoTimeContract } from '../_omega-architecture-registry.js';
 
 export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
   const env = hydrateEnvConfig(rawEnv);
@@ -2124,16 +2131,21 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       return jsonResponse(403,{ok:false});
 
     // 0a) Reconcile expired TG_RUNNING checkpoints (> 20m inference window):
-    //     - If an employee reply was actually persisted late, settle cleanly to SENT_VERIFIED.
+    //     - Require an accepted response and Telegram receipt. A saved draft is insufficient.
     //     - Otherwise fence as TG_OUTCOME_UNKNOWN (NEVER replay blindly on a timer!).
     const lateDelivered = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
       SET status='SENT_VERIFIED', last_error=NULL, updated_at=datetime('now')
       WHERE capability='private_telegram' AND channel_id='tamanina_space'
         AND status='TG_RUNNING'
         AND (json_extract(payload_json,'$.expires') < ? OR datetime(updated_at) < datetime('now','-25 minutes'))
-        AND EXISTS (SELECT 1 FROM omega_telegram_conversations r
-          WHERE r.correlation_id=omega_reasoning_checkpoints.correlation_id AND r.sender_role='employee')`)
-      .bind(Date.now() - 60000).run().catch(() => null);
+        AND EXISTS (SELECT 1 FROM omega_telegram_conversations r JOIN omega_execution_traces t
+          ON t.correlation_id=r.correlation_id AND t.employee_id=r.employee_id AND t.channel_id=r.channel_id
+          WHERE r.correlation_id=omega_reasoning_checkpoints.correlation_id AND r.sender_role='employee'
+            AND r.chat_id=? AND r.employee_id=omega_reasoning_checkpoints.employee_id AND r.channel_id=omega_reasoning_checkpoints.channel_id
+            AND json_extract(t.actual_model_and_provider_json,'$.delivery.status')='SENT_VERIFIED'
+            AND json_extract(t.actual_model_and_provider_json,'$.delivery.message_id')>0
+            AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)`)
+      .bind(Date.now() - 60000,chat).run().catch(() => null);
 
     const fencedUnknown = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
       SET status='TG_OUTCOME_UNKNOWN', last_error='RUNNER_EXPIRED_UNKNOWN', updated_at=datetime('now')
@@ -2147,7 +2159,9 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     //     units_actual = units_reserved so daily quota caps remain strict with ZERO stuck RESERVED orphans.
     const reconciledOrphans = await env.DB.prepare(`UPDATE omega_resource_reservations
       SET status='RECONCILED', units_actual=COALESCE(units_actual, units_reserved), updated_at=datetime('now')
-      WHERE status='RESERVED' AND datetime(created_at) < datetime('now','-25 minutes')`)
+      WHERE status='RESERVED' AND channel_id='tamanina_space'
+        AND (idempotency_key LIKE 'telegram-studio:%' OR idempotency_key LIKE 'telegram-signed-gemini:%')
+        AND datetime(created_at) < datetime('now','-25 minutes')`)
       .run().catch(() => null);
 
     const maintenanceMeta = {
