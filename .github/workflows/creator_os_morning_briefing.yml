@@ -94,7 +94,7 @@ jobs:
           retention-days: 30
 
       - name: Autonomous Pre-Council Freshness Sync & Post-Reset Recovery Check (0 LLM Calls, $0.00)
-        if: ${{ github.event.inputs.slot != 'arena_autonomous_cycle' && github.event.inputs.slot != 'arena_causal_diagnostic' && inputs.public_workday_id == '' }}
+        if: ${{ github.event.inputs.slot != 'arena_autonomous_cycle' && github.event.inputs.slot != 'arena_causal_diagnostic' && inputs.public_workday_id == '' && !startsWith(github.event.inputs.slot, 'private-reason:') }}
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

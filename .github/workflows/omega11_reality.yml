@@ -305,6 +305,7 @@ jobs:
         run: |
           set -eu
           mkdir -p verification_out
+          # Revalidate the pending production sync against the Telegram durability release.
           echo "=== Triggering Autonomous Pre-Studio Sync & Live Workday Recovery on Production (v4: 70s Cloudflare-safe timeout + COUNCIL_CLAIMED orphan recovery) ==="
           curl -sS --max-time 95 -X POST "$ORIGIN/api/episodes" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \

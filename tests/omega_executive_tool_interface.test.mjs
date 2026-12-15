@@ -499,3 +499,36 @@ test('Zero silent drops: recovers unanswered Founder messages idempotently witho
     globalThis.fetch = origFetch;
   }
 });
+
+test('Targeted private recovery selects one old verified update and does not repeat it', async t => {
+  const db = createMemoryD1();
+  await seedFullDb(db);
+  db.sql.exec(`
+    CREATE TABLE IF NOT EXISTS omega_telegram_updates (
+      update_id INTEGER PRIMARY KEY, chat_id TEXT, message_ts INTEGER, status TEXT, correlation_id TEXT, created_at TEXT);
+    INSERT INTO omega_telegram_conversations(id,chat_id,channel_id,employee_id,sender_role,intent_type,message_text,correlation_id,created_at)
+    VALUES ('older','10001','tamanina_space','AGT-10','founder','incoming','older','older',datetime('now','-15 minutes')),
+           ('original','10001','tamanina_space','AGT-10','founder','incoming','original','original',datetime('now','-10 minutes'));
+    INSERT INTO omega_telegram_updates(update_id,chat_id,message_ts,status,correlation_id)
+    VALUES (1,'10001',unixepoch('now')-900,'PROCESSED','older'),(2,'10001',unixepoch('now')-600,'PROCESSED','original');
+  `);
+  const env = makeFounderEnv(db, {CF_PAGES_COMMIT_SHA:'a'.repeat(40), GITHUB_DISPATCH_TOKEN:'fixture',
+    CREATOR_TELEGRAM_CHAT_ID:'10001'});
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    calls++;
+    assert.equal(new URL(url).hostname,'api.github.com');
+    assert.equal(init.body.includes('original'),false);
+    return new Response(null,{status:204});
+  });
+  const {createHash}=await import('node:crypto');
+  const targetDigest=createHash('sha256').update('original').digest('hex');
+  const attempt=()=>recoverUnansweredFounderMessages(env,{targetDigest});
+  const results=await Promise.all([attempt(),attempt()]);
+  assert.equal(results.reduce((sum,r)=>sum+r.recovered_count,0),1);
+  assert.equal(calls,1);
+  const row=db.sql.prepare("SELECT correlation_id, status, payload_json FROM omega_reasoning_checkpoints WHERE capability='private_telegram'").get();
+  assert.equal(row.correlation_id,'original');
+  assert.equal(row.status,'TG_WAITING');
+  assert.equal(JSON.parse(row.payload_json).refreshContext,true);
+});

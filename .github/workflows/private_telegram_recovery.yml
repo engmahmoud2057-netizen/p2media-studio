@@ -1,0 +1,47 @@
+name: Private Telegram durable recovery
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/private_telegram_recovery.yml']
+  workflow_dispatch:
+    inputs:
+      target_digest:
+        description: SHA-256 of one verified incoming correlation
+        required: true
+        type: string
+  schedule:
+    - cron: '3,8,13,18,23,28,33,38,43,48,53,58 * * * *'
+permissions: {}
+jobs:
+  recover:
+    if: >-
+      github.ref == 'refs/heads/main' && (github.event_name != 'push' || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution: recover private Telegram input'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Confirm deployment for the repair
+        if: github.event_name == 'push'
+        run: |
+          for attempt in {1..50}; do
+            if curl -fsS --max-time 5 https://p2media-studio.pages.dev/api/health |
+              jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .deployed_commit_sha==$sha' >/dev/null; then exit 0; fi
+            sleep 4
+          done
+          exit 1
+      - name: Resume only persisted authenticated Telegram input
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          TARGET: ${{ inputs.target_digest || github.event.head_commit.message }}
+        run: |
+          set -eu
+          test -n "$BRIDGE"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
+          else
+            digest=$(printf '%s' "$TARGET" | sed '/^$/d' | tail -n 1)
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            data=$(jq -nc --arg digest "$digest" '{action:"recover_unanswered_founder_messages",target_digest:$digest}')
+          fi
+          curl -fsS --max-time 180 -X POST https://p2media-studio.pages.dev/api/telegram \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
+            jq -e 'if has("recovered_count") then .ok and .recovered_count==1 else (.status=="IDLE" or .status=="WAITING" or .status=="SENT_VERIFIED") end'

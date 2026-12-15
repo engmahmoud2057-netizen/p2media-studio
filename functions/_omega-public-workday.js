@@ -6,7 +6,7 @@ import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORK
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { buildRoleSpecificEmployeeContext } from './_omega-autonomous-institution.js';
 
-function liveGrantSql(env) {
+export function liveGrantSql(env) {
   if (String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true') {
     return `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
       g.scope='founder_live_adaptive_risk' AND g.status='FOUNDER_RISK_ACCEPTED'
