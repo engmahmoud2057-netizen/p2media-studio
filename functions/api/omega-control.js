@@ -2508,20 +2508,20 @@ async function arenaAction(action,env,body) {
       };
     };
 
-    const [freshSimple, freshComplex, existingSession] = await Promise.all([
-      runCase({
+    const caseSpecs = [
+      {
         id: 'FRESH-SIMPLE',
         kind: 'fresh_simple',
         empId: 'AGT-03',
         userText: 'يا سلمى، باختصار شديد بدون أدوات: ما هي سلسلة النماذج المعتمدة حاليًا في المؤسسة وهل يُسمح بالهبوط تحت DeepSeek؟',
-      }),
-      runCase({
+      },
+      {
         id: 'FRESH-COMPLEX-TOOLS',
         kind: 'fresh_complex_multi_tool',
         empId: 'AGT-10',
         userText: 'يا طارق، افحص دلوقتي بالأدوات الحية حالة الإنتاج والجدول وحالة الميزانية والفريق والمهام التنفيذية لقناة طمأنينة، وارجعلي بتشخيص مختصر وموثّق بالأدلة.',
-      }),
-      runCase({
+      },
+      {
         id: 'EXISTING-FOLLOWUP',
         kind: 'existing_session',
         empId: 'AGT-10',
@@ -2530,17 +2530,30 @@ async function arenaAction(action,env,body) {
           employee: 'معاك طارق (AGT-10)\nالتفويض الدائم ساري لقناة طمأنينة ضمن حدود الصفر إنفاق والجودة.',
         },
         userText: 'بناءً على كلامنا اللي فات وبدون أدوات: ما هو الحد الأدنى لجودة النماذج المعتمدة وما إصدار مواصفة البنية الحالية؟',
-      }),
-    ]);
+      },
+    ];
+    const requestedCaseId = String(body.case_id || '').trim().toUpperCase();
+    if (requestedCaseId && requestedCaseId !== 'FINALIZE') {
+      const spec = caseSpecs.find((c) => c.id === requestedCaseId);
+      if (!spec) return jsonResponse(400, { ok: false, error: 'UNKNOWN_CASE_ID', case_id: requestedCaseId });
+      const single = await runCase(spec);
+      return jsonResponse(200, { ok: single.ok, run_id: runId, deployed_commit_sha: sha, case_result: single });
+    }
+
+    const results = requestedCaseId === 'FINALIZE' && Array.isArray(body.case_results) && body.case_results.length > 0
+      ? body.case_results
+      : await Promise.all(caseSpecs.map((spec) => runCase(spec)));
 
     const chk87 = await env.DB.prepare(
       `SELECT id, status, attempts, last_error, resumed_trace_id, updated_at FROM omega_reasoning_checkpoints WHERE id = 'OMG-CHK-87CF20A6' LIMIT 1`
+    ).first().catch(() => null);
+    const chk10 = await env.DB.prepare(
+      `SELECT id, status, attempts, last_error, resumed_trace_id, updated_at FROM omega_reasoning_checkpoints WHERE id = 'OMG-CHK-10A588AC' LIMIT 1`
     ).first().catch(() => null);
     const paidTraces = await env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM omega_execution_traces WHERE CAST(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0) AS REAL) > 0`
     ).first().catch(() => ({ cnt: -1 }));
 
-    const results = [freshSimple, freshComplex, existingSession];
     const report = {
       ok: Boolean(results.every((r) => r.ok && r.inherits_arch_v2 && r.cost_usd === 0) && Number(paidTraces?.cnt) === 0),
       run_id: runId,
@@ -2548,6 +2561,7 @@ async function arenaAction(action,env,body) {
       wall_ms: Date.now() - startedAt,
       results,
       checkpoint_87CF20A6_state: chk87,
+      checkpoint_10A588AC_state: chk10,
       paid_traces_global: Number(paidTraces?.cnt ?? -1),
       total_cost_usd: 0,
     };

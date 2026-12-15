@@ -152,10 +152,20 @@ jobs:
           set -eu
           test -n "$BRIDGE"
           RUN_ID="OMG-FRESH-AUD-${GITHUB_RUN_ID}"
-          payload=$(jq -nc --arg rid "$RUN_ID" '{action:"audit_fresh_vs_existing_telegram",run_id:$rid}')
-          resp=$(curl -fsS --max-time 300 -X POST https://p2media-studio.pages.dev/api/omega-control \
+          for CID in "FRESH-SIMPLE" "FRESH-COMPLEX-TOOLS" "EXISTING-FOLLOWUP"; do
+            (
+              curl -fsS --max-time 240 -X POST https://p2media-studio.pages.dev/api/omega-control \
+                -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+                -d "$(jq -nc --arg rid "$RUN_ID" --arg cid "$CID" '{action:"audit_fresh_vs_existing_telegram",run_id:$rid,case_id:$cid}')" \
+                > "/tmp/fresh_${CID}.json" 2>"/tmp/fresh_${CID}.err" || echo "{\"case_result\":{\"id\":\"$CID\",\"ok\":false,\"failures\":[\"HTTP_TIMEOUT_OR_ERROR\"],\"inherits_arch_v2\":false,\"cost_usd\":0}}" > "/tmp/fresh_${CID}.json"
+            ) &
+          done
+          wait
+          cases_json=$(jq -s '[.[].case_result]' /tmp/fresh_FRESH-SIMPLE.json /tmp/fresh_FRESH-COMPLEX-TOOLS.json /tmp/fresh_EXISTING-FOLLOWUP.json)
+          payload=$(jq -nc --arg rid "$RUN_ID" --argjson cr "$cases_json" '{action:"audit_fresh_vs_existing_telegram",run_id:$rid,case_id:"FINALIZE",case_results:$cr}')
+          resp=$(curl -fsS --max-time 60 -X POST https://p2media-studio.pages.dev/api/omega-control \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
-          echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,results:[.results[]|{id,kind,emp:.employee_id,ok,provider,model,state:.execution_state,tools:.tools_executed,arch_v2:.inherits_arch_v2,fallback:.fallback_reason,ms:.latency_ms,failures}],chk87:.checkpoint_87CF20A6_state,paid_traces_global,total_cost_usd}'
+          echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,results:[.results[]|{id,kind,emp:.employee_id,ok,provider,model,state:.execution_state,tools:.tools_executed,arch_v2:.inherits_arch_v2,fallback:.fallback_reason,ms:.latency_ms,failures}],chk87:.checkpoint_87CF20A6_state,chk10:.checkpoint_10A588AC_state,paid_traces_global,total_cost_usd}'
           echo "$resp" | jq -e '.paid_traces_global == 0 and .total_cost_usd == 0' >/dev/null
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-

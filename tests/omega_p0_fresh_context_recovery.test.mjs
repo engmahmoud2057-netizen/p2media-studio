@@ -11,6 +11,7 @@ import {
   DEEPSEEK_SANDBASE_FREE_MODEL_ID,
   DEEPSEEK_SANDBASE_MODELS_URL,
   ensureDualIntelligenceTables,
+  runPrivateTelegramGemini,
   sanitizeScopedReasoningContext,
 } from '../functions/_omega-dual-intelligence.js';
 import { runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
@@ -335,4 +336,90 @@ test('Fresh conversation inherits identical ARCH-SPEC-OMEGA-11-v2, institutional
   assert.equal(freshRes.model_verified, true);
   assert.ok(seenPrompts[0].includes('ARCH-SPEC-OMEGA-11-v2'));
   assert.ok(seenPrompts[0].includes('gemini-3.8-flash'));
+});
+
+test('Regression SANDBASE_EMPTY_RESPONSE: private SandBase high-effort reasoning omits artificial max_tokens cap and surfaces real error code instead of masking as PRIVATE_FALLBACK_NOT_QUALIFIED', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  const sandbaseBodies = [];
+
+  const res = await runPrivateTelegramGemini(env, 'يا طارق، حلل سبب توقف الإنتاج بعمق واستخرج الأدلة والتوصيات', {
+    channelId: 'tamanina_space',
+    correlationId: 'OMG-REPRO-SB-EMPTY-1',
+    employeeId: 'AGT-10',
+    models: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+    thinking: 'high',
+    qualification: 'QUAL-OMEGA-COG-CASCADE-20261215',
+    fetchImpl: async (url, opts) => {
+      const u = String(url);
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return new Response('{"error":{"code":429,"message":"You exceeded your current quota"}}', { status: 429 });
+      }
+      if (u === DEEPSEEK_SANDBASE_MODELS_URL) {
+        return Response.json({ data: [{ id: DEEPSEEK_SANDBASE_FREE_MODEL_ID, context_length: 1048576 }] });
+      }
+      if (u === `${DEEPSEEK_SANDBASE_MODELS_URL}/${DEEPSEEK_SANDBASE_FREE_MODEL_ID}`) {
+        return Response.json({
+          id: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+          name: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+          enabled: true,
+          model_card: { prompt_token_price: 0, completion_token_price: 0 },
+        });
+      }
+      if (u === DEEPSEEK_SANDBASE_CHAT_URL) {
+        sandbaseBodies.push(JSON.parse(opts.body));
+        return Response.json({
+          id: 'sb-empty-test-1',
+          model: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+          choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '' } }],
+          usage: { prompt_tokens: 500, completion_tokens: 4096, total_tokens: 4596, cost: 0 },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+
+  assert.equal(sandbaseBodies.length, 1);
+  assert.equal(sandbaseBodies[0].reasoning_effort, 'high');
+  assert.equal(sandbaseBodies[0].max_tokens, undefined, 'SandBase private reasoning must omit tight max_tokens cap so reasoning never starves final JSON');
+  assert.equal(res.executionKind, 'BLOCKED');
+  assert.equal(res.reason, 'SANDBASE_EMPTY_RESPONSE', 'Must surface true SANDBASE_EMPTY_RESPONSE instead of GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED');
+});
+
+test('Regression duplicate read-only tool calls: runAutonomousExecutiveLoop prevents repeating identical read-only tools across rounds', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  let listCalls = 0;
+  let roundCount = 0;
+
+  const res = await runAutonomousExecutiveLoop(db, env, {
+    basePrompt: 'أنت طارق (AGT-10). افحص المهام.',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-NO-DUP-TOOL',
+    founderAuthorized: true,
+    maxToolRounds: 2,
+    toolImplOverrides: {
+      list_executive_tasks: async () => {
+        listCalls += 1;
+        return { ok: true, data: { tasks: [] }, summary_ar: 'قائمة المهام فارغة' };
+      },
+    },
+    invokeModel: async (_prompt, { round }) => {
+      roundCount += 1;
+      if (round === 0) {
+        return { calls: 1, text: JSON.stringify({ intent: 'USE_TOOL', tool_calls: [{ tool: 'list_executive_tasks', args: {} }] }) };
+      }
+      if (round === 1) {
+        // Model erroneously tries to re-invoke identical read-only tool
+        return { calls: 1, text: JSON.stringify({ intent: 'USE_TOOL', tool_calls: [{ tool: 'list_executive_tasks', args: {} }] }) };
+      }
+      return { calls: 1, text: JSON.stringify({ intent: 'EXECUTED', answer: 'تم فحص المهام مرة واحدة فقط بنجاح.' }) };
+    },
+  });
+
+  assert.equal(listCalls, 1, 'Identical read-only tool must NEVER execute twice across rounds');
+  assert.equal(res.executed_tools.length, 1);
+  assert.equal(res.parsed?.intent, 'EXECUTED');
+  assert.equal(roundCount, 3);
 });

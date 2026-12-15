@@ -414,6 +414,22 @@ export async function runPrivateTelegramGemini(env, prompt, {
             cooldownSeconds: dsRes.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
           }).catch(() => {});
         }
+        // Surface actual SandBase chat-inference failures (e.g., SANDBASE_EMPTY_RESPONSE, SANDBASE_HTTP_502)
+        // instead of silently returning null and masking them as GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED.
+        if (dsRes && !dsRes.ok && !dsRes.availability && dsRes.error_code) {
+          return {
+            calls: priorCalls + 1,
+            reason: dsRes.error_code,
+            executionKind: 'BLOCKED',
+            metadata: {
+              ...(primaryMeta || {}),
+              attempted_fallback_provider: dsRes.provider || 'sandbase_deepseek_free',
+              deepseek_error_code: dsRes.error_code,
+              deepseek_status: dsRes.status ?? null,
+              latency_ms: Date.now() - startedMs,
+            },
+          };
+        }
       }
     }
     return null;
@@ -1980,24 +1996,19 @@ export async function callDeepSeekProvider(env, prompt, {
   const hostedInference = isPublicCouncil || isHostedWorkday;
   const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
     && capability === 'private_telegram_conversation' && !hostedInference;
-  const sandbaseReasoningPinned = hostedInference || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
+  const sandbaseReasoningPinned = hostedInference || isPrivateTelegramSandbase || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
   const boundedSandbaseMaxTokens = Math.min(8192, Math.max(256, Number(maxTokens || 2048)));
   const sandbaseEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
-  const privateMaxTokens = sandbaseEffort === 'high'
-    ? Math.min(8192, Math.max(4096, boundedSandbaseMaxTokens))
-    : (sandbaseEffort === 'medium'
-        ? Math.min(6144, Math.max(3072, boundedSandbaseMaxTokens))
-        : Math.min(2048, boundedSandbaseMaxTokens));
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
         temperature,
-        ...(isPrivateTelegramSandbase
-          ? { reasoning_effort: sandbaseEffort, max_tokens: privateMaxTokens }
-          : (sandbaseReasoningPinned
-              ? { reasoning_effort: sandbaseEffort }
-              : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) })),
+        // Never cap SandBase reasoning models with a tight max_tokens on high/medium effort —
+        // reasoning_tokens can exhaust 4096 and leave content="" (SANDBASE_EMPTY_RESPONSE).
+        ...(sandbaseReasoningPinned
+          ? { reasoning_effort: sandbaseEffort }
+          : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) }),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }

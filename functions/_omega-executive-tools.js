@@ -924,9 +924,20 @@ export async function runAutonomousExecutiveLoop(db, env, {
   const executedTools = Array.isArray(initialTools) ? [...initialTools] : [];
   const createdTaskIds = executedTools.map((t) => t?.created_task_id).filter(Boolean);
   const createdExperimentIds = executedTools.map((t) => t?.experiment_id).filter(Boolean);
+  const stableArgKey = (name, argsObj) => {
+    const clean = argsObj && typeof argsObj === 'object' && !Array.isArray(argsObj) ? argsObj : {};
+    const sorted = Object.keys(clean).sort().reduce((acc, k) => { acc[k] = clean[k]; return acc; }, {});
+    return `${String(name || '').trim()}:${JSON.stringify(sorted)}`;
+  };
+  const executedReadOnlyKeys = new Set(
+    executedTools
+      .filter((t) => t?.ok && EXECUTIVE_TOOL_REGISTRY[t.tool]?.mode === 'read_live')
+      .map((t) => stableArgKey(t.tool, t.args || {}))
+  );
   let totalCalls = 0;
   let lastInference = null;
   let currentPrompt = String(basePrompt || '');
+  let forceFinalSynthesis = false;
 
   const stripRedundantCatalogForSynthesis = (text) => String(text || '')
     .replace(/\nالأدوات المعتمدة المتاحة لك الآن:\n[\s\S]*?(?=\n\{"channel":)/u, '\n')
@@ -934,10 +945,11 @@ export async function runAutonomousExecutiveLoop(db, env, {
     .replace(/\nAuthorized Executive Tools:\n[\s\S]*?(?=\nTo invoke tools)/u, '\n');
 
   for (let round = 0; round <= maxToolRounds; round += 1) {
-    const allowMoreTools = founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0);
+    const allowMoreTools = !forceFinalSynthesis && founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0);
     const synthesisBase = (executedTools.length > 0 && !allowMoreTools)
       ? stripRedundantCatalogForSynthesis(currentPrompt)
       : currentPrompt;
+    const alreadyRunList = [...new Set(executedTools.filter((t) => t?.ok).map((t) => t.tool))].join(', ');
     const roundPrompt = executedTools.length === 0
       ? currentPrompt
       : [
@@ -955,7 +967,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
             error: t.error,
           })), 5600),
           allowMoreTools
-            ? 'لو لسه محتاج أداة إضافية (زي إنشاء مهمة دائمة بعد الفحص) اطلبها بـ {"intent":"USE_TOOL","tool_calls":[...]}. وإلا قدّم الإجابة النهائية للمؤسس بناءً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.'
+            ? `الأدوات المنفّذة بالفعل: [${alreadyRunList}] — ممنوع تكرار استدعاء أي أداة قراءة نُفّذت بالفعل. لو لا تحتاج أداة جديدة مختلفة (مثل إنشاء مهمة دائمة)، قدّم الإجابة النهائية فوراً الآن بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.`
             : 'أنهيت جولات الأدوات. قدّم الآن الإجابة النهائية للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}. ممنوع طلب أدوات إضافية.',
         ].join('\n');
 
@@ -992,9 +1004,14 @@ export async function runAutonomousExecutiveLoop(db, env, {
     }
 
     const batch = requestedCalls.slice(0, maxToolsPerRound);
+    let executedThisRound = 0;
     for (const req of batch) {
       const toolName = String(req?.tool || req?.name || '').trim();
       const toolArgs = req?.args && typeof req.args === 'object' ? req.args : (req?.arguments && typeof req.arguments === 'object' ? req.arguments : {});
+      const sig = stableArgKey(toolName, toolArgs);
+      if (EXECUTIVE_TOOL_REGISTRY[toolName]?.mode === 'read_live' && executedReadOnlyKeys.has(sig)) {
+        continue;
+      }
       const res = await executeAuthorizedExecutiveTool(db, env, {
         toolName,
         args: toolArgs,
@@ -1006,8 +1023,24 @@ export async function runAutonomousExecutiveLoop(db, env, {
         toolImplOverrides,
       });
       executedTools.push(res);
+      executedThisRound += 1;
+      if (res.ok && EXECUTIVE_TOOL_REGISTRY[toolName]?.mode === 'read_live') {
+        executedReadOnlyKeys.add(sig);
+      }
       if (res.created_task_id) createdTaskIds.push(res.created_task_id);
       if (res.experiment_id) createdExperimentIds.push(res.experiment_id);
+    }
+    if (executedThisRound === 0) {
+      if (String(parsed?.answer || '').trim()) {
+        return {
+          inference: { ...inf, calls: totalCalls },
+          parsed,
+          executed_tools: executedTools,
+          created_task_ids: createdTaskIds,
+          created_experiment_ids: createdExperimentIds,
+        };
+      }
+      forceFinalSynthesis = true;
     }
 
     if (typeof shouldDeferBeforeNextRound === 'function' && shouldDeferBeforeNextRound({ round, executedTools })) {
