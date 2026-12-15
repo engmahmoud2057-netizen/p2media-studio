@@ -708,7 +708,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
       const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
         || (yWd?.status === 'WORKER_FAILED' && Boolean(await db.prepare(
-          `SELECT 1 FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? AND status = 'FAILED' AND error_msg = 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED' LIMIT 1`
+          `SELECT 1 FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? AND status = 'FAILED' AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED') LIMIT 1`
         ).bind(channelId, yWd.correlation_id).first().catch(() => null)));
       if (canRecoverYesterday) {
         const yMtgId = `CMTG-PUB:${channelId}:${yesterdayCairo}`;

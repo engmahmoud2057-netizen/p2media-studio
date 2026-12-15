@@ -2573,7 +2573,10 @@ export async function executeDualReasoning(db, env = {}, {
   const sharedOps = publicOperationsToken === sharedPublicOperationsToken && sharedSandBaseOpsEnabled(env);
   const founderAuthorized = isFounderAuthorizedSandBaseFallback(env);
   const founderDualDirect = !sharedOps && founderAuthorized;
-  if (sharedOps && publicCairoDate && publicCairoDate !== cairoNow().date) {
+  const todayCairoShared = cairoNow().date;
+  const yesterdayCairoShared = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+  const sharedDateOk = !publicCairoDate || publicCairoDate === todayCairoShared || (capability === 'live_workday_task' && publicCairoDate === yesterdayCairoShared);
+  if (sharedOps && !sharedDateOk) {
     return { ok: false, status: 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED', trace_id: traceId, llm_calls: 0 };
   }
   const publicPlanningInference = sharedOps && cleanChannel === 'tamanina_space'

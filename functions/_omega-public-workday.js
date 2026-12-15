@@ -276,8 +276,8 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           if (fenced.every(savedOnce) && !next) return fail('WORKER_OUTCOME_UNVERIFIED');
         }
       }
-      // Restore zero-LLM-call date-rollover rejections (COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED) back to PENDING
-      // without ever touching COMPLETED or OUTCOME_UNVERIFIED tasks.
+      // Restore zero-LLM-call date-rollover rejections (COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED / PUBLIC_COUNCIL_CAIRO_DAY_CHANGED)
+      // back to PENDING without ever touching COMPLETED or OUTCOME_UNVERIFIED tasks.
       if (unattended) {
         const dateFailed = await db.prepare(`SELECT status,response_json,correlation_id FROM omega_idempotency_keys
           WHERE idempotency_key=? AND scope='founder_live_workday' AND channel_id='tamanina_space'
@@ -285,7 +285,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
         if (dateFailed?.correlation_id) {
           const rejectedTasks = (await db.prepare(`SELECT id, checkpoint_json FROM omega_tasks
             WHERE channel_id='tamanina_space' AND correlation_id=? AND status='FAILED'
-              AND error_msg='COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED' ORDER BY id ASC`).bind(dateFailed.correlation_id).all().catch(() => ({ results: [] }))).results || [];
+              AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED') ORDER BY id ASC`).bind(dateFailed.correlation_id).all().catch(() => ({ results: [] }))).results || [];
           if (rejectedTasks.length > 0) {
             const st = JSON.parse(dateFailed.response_json || '{}');
             const restoredJobs = rejectedTasks.map((t) => {
@@ -297,13 +297,13 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
               ...st,
               job: firstJob,
               pending: restJobs,
-              history: (st.history || []).filter((h) => h?.worker_failure?.status !== 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED'),
+              history: (st.history || []).filter((h) => !['COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', 'PUBLIC_COUNCIL_CAIRO_DAY_CHANGED'].includes(h?.worker_failure?.status)),
             };
             delete restoredState.worker_failure;
             const updWd = db.prepare(`UPDATE omega_idempotency_keys SET status='JOB_ASSIGNED', response_json=?, updated_at=?
               WHERE idempotency_key=? AND status='WORKER_FAILED' AND correlation_id=?`).bind(JSON.stringify(restoredState), now, claimKey, dateFailed.correlation_id);
             const updTasks = db.prepare(`UPDATE omega_tasks SET status='PENDING', error_msg='', updated_at=?
-              WHERE channel_id='tamanina_space' AND correlation_id=? AND status='FAILED' AND error_msg='COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED'`).bind(now, dateFailed.correlation_id);
+              WHERE channel_id='tamanina_space' AND correlation_id=? AND status='FAILED' AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED')`).bind(now, dateFailed.correlation_id);
             await db.batch([updWd, updTasks]).catch(() => {});
           }
         }
