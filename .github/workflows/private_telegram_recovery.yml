@@ -29,9 +29,10 @@ jobs:
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 causal-audit:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 cognitive-policy:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 p0-fresh-context:')
+        || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Confirm deployment for the repair
         if: github.event_name == 'push'

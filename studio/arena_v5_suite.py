@@ -381,6 +381,79 @@ HOLDOUT_THEMES_V5_64: tuple[tuple[str, str], ...] = (
     ("H-V5-64", "إتقان صناعة السفن والأشرعة البحرية"),
 )
 
+# 64 brand-new V5 Confirmatory themes strictly disjoint from ALL historical sets AND V1/V2/V3/V4/V5-LIVE dev bank
+# (excludes 100% of dev-batch observations for CONF-20261215-V5-CONFIRMATORY).
+HOLDOUT_THEMES_V5_CONF_64: tuple[tuple[str, str], ...] = (
+    # Slice [0:16]: synapse_causal_n16
+    ("H-V5C-01", "كظم البغي وتسكين الفتنة"),
+    ("H-V5C-02", "بركات السعي المبكر قبل الضحى"),
+    ("H-V5C-03", "مناجاة السجود وتفريغ الهموم"),
+    ("H-V5C-04", "غرس الثقة في نفوس الناشئة"),
+    ("H-V5C-05", "صون الكرامة عند قلة المورد"),
+    ("H-V5C-06", "مبادرة الصلح بين الأقارب"),
+    ("H-V5C-07", "توقير الضيف وبشاشة الاستقبال"),
+    ("H-V5C-08", "الانكسار بين يدي الله عند الكربات"),
+    ("H-V5C-09", "مراقبة الأمانات السرية في المجالس"),
+    ("H-V5C-10", "إنصاف الخصم عند اشتداد الخلاف"),
+    ("H-V5C-11", "استثمار ساعات الخلوة في التزكية"),
+    ("H-V5C-12", "الإعراض عن المراء وحفظ الهيبة"),
+    ("H-V5C-13", "مراجعة النفس قبل النوم كل ليلة"),
+    ("H-V5C-14", "مراعاة مشاعر المكسور والمحروم"),
+    ("H-V5C-15", "البعد عن الإسراف في الملبس والمطعم"),
+    ("H-V5C-16", "تسهيل العبور للمارة وتنظيم المسالك"),
+    # Slice [16:32]: fractal_procedural_n16
+    ("H-V5C-17", "التحري الدقيق قبل تداول الروايات"),
+    ("H-V5C-18", "الترفق بالمسنين في المواصلات"),
+    ("H-V5C-19", "تيسير المعاملات وتخفيف العسر"),
+    ("H-V5C-20", "الامتنان للطف الخفي في تفاصيل الحياة"),
+    ("H-V5C-21", "ضبط الميزانية وتدبير النفقة"),
+    ("H-V5C-22", "الصدق مع الأهل في السراء والضراء"),
+    ("H-V5C-23", "التسامح مع هفوات الأصدقاء"),
+    ("H-V5C-24", "إحياء التراحم بين الجيران الجدد"),
+    ("H-V5C-25", "الاقتصاد في استهلاك المياه والكهرباء"),
+    ("H-V5C-26", "الإنصات لشكوى المهموم دون مقاطعة"),
+    ("H-V5C-27", "الاجتهاد في نفع المجتمع بعمل صامت"),
+    ("H-V5C-28", "تهذيب الغيرة وتحويلها لغبطة"),
+    ("H-V5C-29", "الحفاظ على المواعيد واحترام الانتظار"),
+    ("H-V5C-30", "الابتعاد عن السخرية واللمز الخفي"),
+    ("H-V5C-31", "تقديم المصلحة العامة على الأنانية"),
+    ("H-V5C-32", "التمهل والتبصر قبل لوم الآخرين"),
+    # Slice [32:48]: portability_meta_n16 (Gemini <-> DeepSeek cross-provider)
+    ("H-V5C-33", "تبدد اليأس عند تذكر الفرج القريب"),
+    ("H-V5C-34", "هدوء البصيرة في لحظات الارتباك"),
+    ("H-V5C-35", "التواضع بعد تحقيق النجاحات الكبرى"),
+    ("H-V5C-36", "الاستعانة بالصبر الجميل على الابتلاء"),
+    ("H-V5C-37", "تطهير الباطن من البغضاء والشحناء"),
+    ("H-V5C-38", "الاعتراف بجميل المعلم بعد السنين"),
+    ("H-V5C-39", "ترك المقارنة السلبية بأرزاق الآخرين"),
+    ("H-V5C-40", "النهوض بالهمة بعد عثرات البداية"),
+    ("H-V5C-41", "البذل الخفي الذي لا يعلمه إلا الله"),
+    ("H-V5C-42", "مساندة المتدرب الجديد وإرشاده بلطف"),
+    ("H-V5C-43", "الرصانة والثبات عند تلقي الأنباء الصعبة"),
+    ("H-V5C-44", "استحضار البركة في القليل الحلال"),
+    ("H-V5C-45", "إصلاح النية قبل كل مشروع جديد"),
+    ("H-V5C-46", "التغافل الحكيم عن الزلات العابرة"),
+    ("H-V5C-47", "البساطة في العيش وراحة الوجدان"),
+    ("H-V5C-48", "الأنس بذكر الخالق في السفر والغربة"),
+    # Slice [48:64]: creative_motion_n16 (1080x1920 Motion Board MP4)
+    ("H-V5C-49", "تشكل الندى الفضي على أوراق النخيل"),
+    ("H-V5C-50", "انسياب الرمال الذهبية مع نسيم الصحراء"),
+    ("H-V5C-51", "انعكاس الأروقة الأندلسية على صفحة الماء"),
+    ("H-V5C-52", "تفتح براعم الزيتون بعد مطر الربيع"),
+    ("H-V5C-53", "انكسار أشعة الفجر عبر الزجاج المعشق"),
+    ("H-V5C-54", "ارتطام الأمواج الهادئة بالصخور الساحلية"),
+    ("H-V5C-55", "ارتفاع الضباب الصباحي بين قمم الجبال"),
+    ("H-V5C-56", "تراقص ظلال السعف تحت ضوء القمر"),
+    ("H-V5C-57", "تلاقي الأنهار العذبة عند مصب الوادي"),
+    ("H-V5C-58", "تناظر النقوش الهندسية في الصحون الرخامية"),
+    ("H-V5C-59", "اصطفاف النجوم اللامعة في سماء البادية"),
+    ("H-V5C-60", "امتداد الظلال الطويلة فوق المروج الخضراء"),
+    ("H-V5C-61", "تماوج سنابل القمح الذهبية في الحقول"),
+    ("H-V5C-62", "انحدار الجداول الصافية من الينابيع العالية"),
+    ("H-V5C-63", "انتظام حلقات المدارات السماوية في الفضاء"),
+    ("H-V5C-64", "إشراقة الشموس المذهبة على السهول الهادئة"),
+)
+
 # Balanced 8x4 cyclic Latin-square order (each arm appears twice in every position 0..3)
 LATIN_8X4: tuple[tuple[int, int, int, int], ...] = (
     (0, 1, 2, 3),
@@ -1396,14 +1469,31 @@ def main() -> int:
     dev_batch_max_cells = int(dev_batch_raw) if dev_batch_raw.isdigit() and int(dev_batch_raw) > 0 else None
 
     b_up = batch_id_active.upper()
-    use_v5_bank = "-V5" in b_up or "_V5" in b_up
+    use_v5_conf_bank = "-V5-CONF" in b_up or "_V5_CONF" in b_up
+    use_v5_bank = use_v5_conf_bank or ("-V5" in b_up or "_V5" in b_up)
     use_v4_bank = (not use_v5_bank) and ("-V4" in b_up or "_V4" in b_up or "creative_motion_n16" in suites_req or (
         "synapse_causal_n16" in suites_req and "portability_meta_n16" in suites_req
     ))
     use_v3_bank = (not use_v5_bank) and (not use_v4_bank) and ("-V3" in b_up or "_V3" in b_up)
     use_v2_bank = (not use_v5_bank) and (not use_v4_bank) and (not use_v3_bank) and any(s.endswith("_n16") or "_v2" in s for s in suites_req)
 
-    if use_v5_bank:
+    if use_v5_conf_bank:
+        syn_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_CONF_64[0:16])
+        fra_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_CONF_64[16:32])
+        port_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_CONF_64[32:48])
+        mot_cases_16 = build_motion_board_cases(batch_id_active, HOLDOUT_THEMES_V5_CONF_64[48:64], v5_strict=True)
+        extra_forbid = [
+            theme for _, theme in (
+                HOLDOUT_THEMES_32 + HOLDOUT_THEMES_V2_32 + HOLDOUT_THEMES_V3_32 + HOLDOUT_THEMES_V4_64 + HOLDOUT_THEMES_V5_64
+            )
+        ]
+        verify_disjoint_from_historical(
+            syn_cases_16 + fra_cases_16 + port_cases_16 + mot_cases_16,
+            extra_forbidden_themes=extra_forbid,
+            check_semantic=True,
+        )
+        all_cases_32 = syn_cases_16 + fra_cases_16
+    elif use_v5_bank:
         syn_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_64[0:16])
         fra_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_64[16:32])
         port_cases_16 = build_disjoint_cases(batch_id_active, HOLDOUT_THEMES_V5_64[32:48])
@@ -1514,7 +1604,7 @@ def main() -> int:
         "batch": batch_id_active,
         "release": release,
         "dispatch_class": os.getenv("ARENA_DISPATCH_CLASS") or "LOCAL_OR_MANUAL",
-        "holdout_bank": "HOLDOUT_THEMES_V5_64" if use_v5_bank else ("HOLDOUT_THEMES_V4_64" if use_v4_bank else ("HOLDOUT_THEMES_V3_32" if use_v3_bank else ("HOLDOUT_THEMES_V2_32" if use_v2_bank else "HOLDOUT_THEMES_32"))),
+        "holdout_bank": "HOLDOUT_THEMES_V5_CONF_64" if use_v5_conf_bank else ("HOLDOUT_THEMES_V5_64" if use_v5_bank else ("HOLDOUT_THEMES_V4_64" if use_v4_bank else ("HOLDOUT_THEMES_V3_32" if use_v3_bank else ("HOLDOUT_THEMES_V2_32" if use_v2_bank else "HOLDOUT_THEMES_32")))),
         "holdout_claims": claims,
         "execution_manifest": {
             "batch_id": batch_id_active,

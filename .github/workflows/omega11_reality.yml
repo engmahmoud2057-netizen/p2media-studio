@@ -514,6 +514,10 @@ jobs:
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           CREATOR_OS_BASE_URL: https://p2media-studio.pages.dev
+          ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
+          ARENA_WEEK_ID: W11-49165149325
+          ARENA_COHORT_LABEL: omega11-6day-optimized-v1
+          ARENA_REQUIRE_COMPLETE: '1'
           ARENA_CONF_OUT_DIR: confirmatory_v5_out
           ARENA_CONF_BATCH_ID: CONF-20261215-V5-CONFIRMATORY
           ARENA_CONF_SUITES: synapse_causal_n16,fractal_procedural_n16,portability_meta_n16,creative_motion_n16
