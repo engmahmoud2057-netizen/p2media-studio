@@ -857,6 +857,7 @@ export async function runBoundedCollaboration(db, {
   verifiedSpareQuota = false,
   spareQuotaRemaining = 0,
   useOptionalLlm = false,
+  authorizedDualCollab = false,
   nowMs = Date.now(),
 } = {}) {
   await ensureOmegaPhase2Tables(db);
@@ -928,22 +929,24 @@ export async function runBoundedCollaboration(db, {
   const expectedCalls = participants.length * (Number(roundsRequested) >= 2 ? 2 : 1);
   if (useOptionalLlm) {
     if (expectedCalls > safeBudgetCap) return { ok: false, status: 'COLLAB_PROVIDER_BUDGET_INSUFFICIENT', shadow_mode: true };
-    const resv = await reserveOmegaBudget(db, {
-      runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
-      idempotencyKey: `collab-budget:${effKey}`,
-      channelId: String(channelScope),
-      callCategory: 'optimizer',
-      units: expectedCalls,
-      verifiedSpareQuota,
-      spareQuotaRemaining,
-      leaseId,
-      expectedEpoch,
-      correlationId: corr,
-    });
-    if (!resv.reserved || resv.idempotent_replay) {
-      return { ok: false, status: resv.reason || 'COLLAB_RESERVATION_ALREADY_CLAIMED', shadow_mode: true };
+    if (!authorizedDualCollab) {
+      const resv = await reserveOmegaBudget(db, {
+        runtimeEnv: env?.P2MEDIA_RUNTIME_ENV,
+        idempotencyKey: `collab-budget:${effKey}`,
+        channelId: String(channelScope),
+        callCategory: 'optimizer',
+        units: expectedCalls,
+        verifiedSpareQuota,
+        spareQuotaRemaining,
+        leaseId,
+        expectedEpoch,
+        correlationId: corr,
+      });
+      if (!resv.reserved || resv.idempotent_replay) {
+        return { ok: false, status: resv.reason || 'COLLAB_RESERVATION_ALREADY_CLAIMED', shadow_mode: true };
+      }
+      reservationId = resv.reservation_id;
     }
-    reservationId = resv.reservation_id;
   }
 
 
@@ -980,24 +983,29 @@ export async function runBoundedCollaboration(db, {
       String(channelScope), JSON.stringify(evidenceIds), String(objectiveAr), objHash, safeBudgetCap, expIso, now, now,
     ).run();
 
-    // Round 1: INDEPENDENT proposals collected BEFORE shared discussion (prevents groupthink!)
-    // Keep each participant's initial context separate.
+    // Round 1: INDEPENDENT proposals collected in parallel BEFORE shared discussion (prevents groupthink & edge timeouts!)
     eventWritten = true;
-    for (const agentId of participants) {
-      const prop = await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [], noteAttempt });
-      checkResponse(prop, 'proposal_ar');
-      independentProposals.push({ ...prop, agent_id: agentId, independent_round: 1 });
-    }
+    const r1Results = await Promise.all(
+      participants.map(async (agentId) => {
+        const prop = await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [], noteAttempt });
+        checkResponse(prop, 'proposal_ar');
+        return { ...prop, agent_id: agentId, independent_round: 1 };
+      })
+    );
+    independentProposals.push(...r1Results);
 
-    // Round 2 (optional, bounded <= 2): Shared critique & disagreement check
+    // Round 2 (optional, bounded <= 2): Shared critique & disagreement check (parallel across participants)
     if (Number(roundsRequested) >= 2) {
       roundsExecuted = 2;
-      for (const agentId of participants) {
-        const peerProposals = independentProposals.filter((p) => p.agent_id !== agentId);
-        const crit = await critiqueFn({ agentId, peerProposals, objectiveAr, evidenceIds, round: 2, noteAttempt });
-        checkResponse(crit, 'critique_ar');
-        critiques.push({ ...crit, agent_id: agentId, round: 2 });
-      }
+      const r2Results = await Promise.all(
+        participants.map(async (agentId) => {
+          const peerProposals = independentProposals.filter((p) => p.agent_id !== agentId);
+          const crit = await critiqueFn({ agentId, peerProposals, objectiveAr, evidenceIds, round: 2, noteAttempt });
+          checkResponse(crit, 'critique_ar');
+          return { ...crit, agent_id: agentId, round: 2 };
+        })
+      );
+      critiques.push(...r2Results);
     }
 
     if (useOptionalLlm && (attempts !== expectedCalls || responseIds.size !== attempts)) {
@@ -1180,11 +1188,16 @@ export async function proposeFromCouncilObservations(db, env, {
   };
   const recipients = Array.isArray(recipientAgentIds) && recipientAgentIds.length ? recipientAgentIds : ['AGT-04'];
   const budgetCap = Math.max(4, (1 + recipients.length) * 2 + 2);
+  const authorizedDualCollab = Boolean(
+    dualActive
+    && env?.P2MEDIA_MEETING_OMEGA_COLLABORATION === 'true'
+    && String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true'
+  );
   const result = await runBoundedCollaboration(db, {
     env, channelScope: channelId, senderAgentId: 'AGT-03', recipientAgentIds: recipients,
     evidenceIds: observations.map(({ id }) => id), objectiveAr: objective,
     idempotencyKey: idempotencyKey || `council-shadow:${channelId}:${cairoNow().date}`,
-    budgetCallsCap: budgetCap, roundsRequested: 2, useOptionalLlm: true,
+    budgetCallsCap: budgetCap, roundsRequested: 2, useOptionalLlm: true, authorizedDualCollab,
     verifiedSpareQuota: true, spareQuotaRemaining, independentProposerFn: generate, critiqueFn: generate,
   });
   let skillProposalResult = null;

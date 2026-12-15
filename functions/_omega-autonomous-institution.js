@@ -603,7 +603,7 @@ export async function recoverFailedDailyAuditDelivery(rawEnv, { channelId = 'tam
     return { ok: false, recovered: 0, status: 'CHANNEL_PAUSED_OR_KILLED' };
   }
   const failedRun = await db.prepare(
-    `SELECT id, channel_id, correlation_id, overall_status, report_text_ar, created_at
+    `SELECT id, channel_id, correlation_id, overall_status, score_awarded, score_possible, evaluation_coverage_pct, created_at
        FROM omega_audit_runs
       WHERE channel_id = ? AND report_delivery_status = 'DELIVERY_FAILED'
         AND datetime(created_at) >= datetime('now', '-48 hours')
@@ -618,10 +618,14 @@ export async function recoverFailedDailyAuditDelivery(rawEnv, { channelId = 'tam
   ).bind(failedRun.id, channelId).run().catch(() => null);
   if (claim?.meta?.changes !== 1) return { ok: true, recovered: 0, status: 'ALREADY_CLAIMED_OR_DELIVERED' };
 
-  const cleanText = String(failedRun.report_text_ar || `التدقيق اليومي (${failedRun.id}): ${failedRun.overall_status}`)
-    .replace(/[*_`[\]]/g, '')
-    .slice(0, 3600);
-  const sent = await sendPrivateFounderAcceptanceReport(env, `[استرداد تسليم التدقيق اليومي — بدون تكرار]\n${cleanText}`).catch(() => ({ ok: false }));
+  const cleanText = [
+    `[استرداد تسليم التدقيق اليومي — بدون تكرار]`,
+    `المعرف: ${failedRun.id} | القناة: ${failedRun.channel_id}`,
+    `الحالة العامة: ${failedRun.overall_status}`,
+    `النتيجة: ${failedRun.score_awarded ?? 0}/${failedRun.score_possible ?? 0} | التغطية: ${failedRun.evaluation_coverage_pct ?? 0}%`,
+    `وقت الفحص الأصلي: ${failedRun.created_at}`,
+  ].join('\n');
+  const sent = await sendPrivateFounderAcceptanceReport(env, cleanText).catch(() => ({ ok: false }));
   if (sent?.ok === true) {
     await db.prepare(
       `UPDATE omega_audit_runs SET report_delivery_status = 'SENT_VERIFIED' WHERE id = ? AND report_delivery_status = 'DELIVERY_RETRYING'`
@@ -699,10 +703,14 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     // an unfinished JOB_ASSIGNED workday with PENDING tasks, finish yesterday's workday cleanly without replaying completed work.
     if (!todayMtg) {
       const yWd = await db.prepare(
-        `SELECT idempotency_key, status FROM omega_idempotency_keys
-          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status = 'JOB_ASSIGNED' LIMIT 1`
+        `SELECT idempotency_key, status, correlation_id FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('JOB_ASSIGNED','WORKER_FAILED') LIMIT 1`
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
-      if (yWd?.status === 'JOB_ASSIGNED') {
+      const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
+        || (yWd?.status === 'WORKER_FAILED' && Boolean(await db.prepare(
+          `SELECT 1 FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? AND status = 'FAILED' AND error_msg = 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED' LIMIT 1`
+        ).bind(channelId, yWd.correlation_id).first().catch(() => null)));
+      if (canRecoverYesterday) {
         const yMtgId = `CMTG-PUB:${channelId}:${yesterdayCairo}`;
         const yMtg = await db.prepare(
           'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND id = ? LIMIT 1'
@@ -735,11 +743,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         ORDER BY updated_at DESC LIMIT 1`
     ).bind(channelId, `founder-live-workday:${channelId}:${effectiveDate}%`).first().catch(() => null);
 
-    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED'].includes(wdRow.status))) {
+    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED', 'WORKER_FAILED'].includes(wdRow.status))) {
       // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED/COUNCIL_CLAIMED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
       const minStallMs = (wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 : 25) * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
-      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
+      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
       const stalledLongEnough = !wdRow || isNewReleaseSha || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(

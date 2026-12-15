@@ -1515,7 +1515,10 @@ async function executePublicNumericTask(db, env = {}, {
     return { ok: false, status: 'PUBLIC_OPERATIONS_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
   const isCouncil = task === 'council';
-  if ((isCouncil || isChallenge || isWorkdayCouncil || isWorkdayWorker) && (channelId !== 'tamanina_space' || councilDate !== cairoNow().date)) {
+  const todayCairoDate = cairoNow().date;
+  const yesterdayCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+  const dateAllowed = councilDate === todayCairoDate || (isWorkdayWorker && councilDate === yesterdayCairoDate);
+  if ((isCouncil || isChallenge || isWorkdayCouncil || isWorkdayWorker) && (channelId !== 'tamanina_space' || !dateAllowed)) {
     return { ok: false, status: 'COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED', llm_calls: 0 };
   }
   const capability = liveWorkday ? (isWorkdayCouncil ? 'live_workday_council' : 'live_workday_task') : isWorkdayCouncil ? 'public_workday_council' : isWorkdayWorker ? 'public_workday_script_artifact' : isCouncil ? 'public_youtube_council_decision'
@@ -2056,7 +2059,10 @@ export async function callDeepSeekProvider(env, prompt, {
              AND julianday(h.cooldown_until) > julianday('now'))`
     ).bind(sharedReservation?.id || '', channelId, OMEGA_SHARED_SANDBASE_CATEGORY, sharedReservation?.epoch ?? -1)
       .first().catch(() => null);
-    if (!admission?.id || (publicCairoDate && publicCairoDate !== cairoNow().date)) {
+    const todayCairoNow = cairoNow().date;
+    const yesterdayCairoNow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+    const dateOk = !publicCairoDate || publicCairoDate === todayCairoNow || (capability === 'live_workday_task' && publicCairoDate === yesterdayCairoNow);
+    if (!admission?.id || !dateOk) {
       return { ok: false, provider: providerLabel, model: modelId, error_code: 'SANDBASE_PRE_SEND_ADMISSION_UNVERIFIED' };
     }
   }

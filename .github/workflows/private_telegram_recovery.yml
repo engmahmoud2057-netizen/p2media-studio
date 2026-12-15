@@ -280,6 +280,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
+          # Trigger closure pass 2: audit delivery schema + dual collab admission + midnight rollover tasks 11..17
           RUN_ID="OMG-AUTOCLOSE-${GITHUB_RUN_ID}"
           BASE="https://p2media-studio.pages.dev/api"
           echo "=== 1. Durable Recovery (5 CHECKPOINTED_AWAITING_RESOURCES + Failed Audit Delivery + GitHub Perms) ==="
