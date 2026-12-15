@@ -46,23 +46,34 @@ export async function reconcileExistingReply(env, digest, fetchImpl=fetch) {
         (idempotency_key,scope,channel_id,correlation_id,status,created_at,updated_at)
         VALUES (?,'telegram_in_place','tamanina_space',?,'IN_PROGRESS',datetime('now'),datetime('now'))`)
       .bind(key,row.correlation_id).run();
-    if (claim.meta?.changes!==1) return false;
-    for (const id of ids) {
+    const recheck=claim.meta?.changes!==1;
+    if (recheck) {
+      // Only one explicit reconciliation of a transport-unknown edit, always
+      // against the SAME answer ID. Never touch the notice on this path.
+      const retry=await db.prepare(`UPDATE omega_idempotency_keys SET status='RECHECKING',updated_at=datetime('now')
+        WHERE idempotency_key=? AND scope='telegram_in_place' AND correlation_id=?
+          AND status='UNVERIFIED' AND updated_at < datetime('now','-60 seconds')
+          AND json_extract(response_json,'$.message_id')=? AND json_type(response_json,'$.http')='null'
+          AND json_extract(response_json,'$.rechecked') IS NULL`)
+        .bind(key,row.correlation_id,row.answer_id).run();
+      if (retry.meta?.changes!==1) return false;
+    }
+    for (const id of recheck ? [row.answer_id] : ids) {
       const r=await fetchImpl('https://api.telegram.org/bot'+token+'/editMessageText',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(9000),
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
         headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:chat,message_id:id,text})
       }).catch(()=>null);
       const body=await r?.json().catch(()=>null);
       // A timeout, permissions error or ambiguous receipt never authorizes another edit.
-      if (id===ids[0] && r?.status===400 && body?.ok===false &&
+      if (!recheck && id===ids[0] && r?.status===400 && body?.ok===false &&
           body.description==='Bad Request: message to edit not found') continue;
       const m=body?.result;
       const ok=r?.ok && body?.ok===true && m?.message_id===id && m.chat?.type==='private'
         && String(m.chat.id)===chat && m.from?.is_bot===true && String(m.from.id)===token.split(':')[0]
         && m.text===text;
-      const receipt={message_id:id,matched:Boolean(ok),edit_date:ok?m.edit_date:null,http:r?.status??null};
+      const receipt={rechecked:recheck,message_id:id,matched:Boolean(ok),edit_date:ok?m.edit_date:null,http:r?.status??null};
       const done=await db.prepare(`UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=datetime('now')
-        WHERE idempotency_key=? AND status='IN_PROGRESS'`).bind(ok?'COMPLETED':'UNVERIFIED',JSON.stringify(receipt),key).run();
+        WHERE idempotency_key=? AND status=?`).bind(ok?'COMPLETED':'UNVERIFIED',JSON.stringify(receipt),key,recheck?'RECHECKING':'IN_PROGRESS').run();
       return Boolean(ok && done.meta?.changes===1);
     }
   }

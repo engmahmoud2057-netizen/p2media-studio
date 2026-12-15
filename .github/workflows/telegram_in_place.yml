@@ -26,6 +26,6 @@ jobs:
           set -eu
           digest=$(printf '%s' "$TARGET" | sed '/^$/d' | tail -n 1)
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          curl -fsS --max-time 30 -X POST https://p2media-studio.pages.dev/api/telegram-reconcile \
+          curl -fsS --max-time 50 -X POST https://p2media-studio.pages.dev/api/telegram-reconcile \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
             -d "$(jq -nc --arg digest "$digest" '{digest:$digest}')" | jq -e '.ok==true'
