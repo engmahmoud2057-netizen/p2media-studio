@@ -32,6 +32,12 @@ import {
 import { getOmegaActivationState, runEpisodeLifecycleIntelligenceHook } from '../_omega-live-orchestrator.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { createCorrelationId } from '../_omega-foundation.js';
+import {
+  buildVerifiedOperationalContextForDecisions,
+  evaluateAutonomousWorkdayReleaseDecision,
+  recoverAutonomousDailyProductionLifecycle,
+  syncAutonomousOperationalFreshness,
+} from '../_omega-autonomous-institution.js';
 import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 
 const ALLOWED_MOTION_REFS = new Set([
@@ -2179,12 +2185,21 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   const bible = extractJsonSafe(chRow.character_bible_json) || {};
   const isReligiousChannel = channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
   const cairoSeasonT = getCairoSeasonContext(wdDate);
-  const [salmaFb, indivMems, recentRowsRes] = await Promise.all([
+  await syncAutonomousOperationalFreshness(env, {
+    channelId,
+    maxAgeMinutes: 180,
+    runCuriosityAndExperiments: false,
+  }).catch(() => null);
+  const [salmaFb, indivMems, recentRowsRes, freshOpCtx] = await Promise.all([
     loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
     loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
-    db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
+    buildVerifiedOperationalContextForDecisions(db, env, { channelId }).catch(() => null),
   ]);
   const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
+  const freshMetricsBriefAr = freshOpCtx
+    ? `\nحالة القناة الموثقة الآن (حداثة البيانات: ${freshOpCtx.telemetry_freshness?.status}، عمرها ${freshOpCtx.telemetry_freshness?.age_hours ?? '—'} ساعة): المشتركون=${freshOpCtx.subscribers?.value ?? '—'} | مشاهدات 28ي=${freshOpCtx.views_28d?.value ?? 'PENDING_DATA'} | الاحتفاظ=${freshOpCtx.avg_pct_viewed?.value ?? 'PENDING_DATA'}% | CTR الرسمي=${freshOpCtx.official_ctr?.status === 'MEASURED' ? `${freshOpCtx.official_ctr.value}%` : 'PENDING_DATA'}${freshOpCtx.tomorrow_focus_from_eod ? ` | تركيز اليوم من مراجعة الأمس: ${String(freshOpCtx.tomorrow_focus_from_eod).slice(0, 140)}` : ''}`
+    : '';
 
   const specialistBriefAr = completedTasks.slice(0, 6).map((t) => {
     const role = t.data.owner_role_id || t.data.artifact?.employee_id || 'AGT';
@@ -2206,8 +2221,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'studio_workday_release' LIMIT 1`
     ).bind(releaseKey).first().catch(() => null);
 
-    if (existingClaim?.status === 'COMPLETED') {
+    if (existingClaim?.status === 'COMPLETED' || existingClaim?.status === 'COMPLETED_REJECTED') {
       const prev = extractJsonSafe(existingClaim.response_json) || {};
+      if (existingClaim.status === 'COMPLETED_REJECTED') {
+        released.push({
+          slot,
+          already_released: true,
+          rejected: true,
+          status: 'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+          reason_ar: prev.reason_ar || null,
+          llm_calls: 0,
+        });
+        continue;
+      }
       const existingEp = prev.episode_id
         ? await db.prepare('SELECT id, title_ar, publish_status, ypp_score, meeting_id FROM creator_episodes WHERE id = ? LIMIT 1').bind(prev.episode_id).first().catch(() => null)
         : null;
@@ -2249,6 +2275,41 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       || completedTasks[0]?.data?.task_ar
       || 'طمأنينة القلب وحسن التوكل على الله وقت الشدائد'
     ).trim();
+
+    // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true!)
+    const preGate = evaluateAutonomousWorkdayReleaseDecision({
+      slot,
+      proposedTopicAr: effTopic,
+      workdayJson: wdJson,
+      completedTasks,
+      recentTitles,
+    });
+    if (preGate.decision === 'REJECT') {
+      const rejPayload = {
+        slot,
+        rejected: true,
+        status: 'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+        code: preGate.code,
+        decided_by: preGate.decided_by,
+        reason_ar: preGate.reason_ar,
+      };
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify(rejPayload), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      await recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-01',
+        decisionType: 'workday_episode_autonomous_rejection',
+        decisionSummaryAr: `رفض تحرير الخانة (${slot}) لطابور الاستوديو ذاتياً (${preGate.code})`,
+        rationaleAr: preGate.reason_ar,
+        evidenceCited: { workday_id: wdJson.workday_id || null, slot },
+        memoryIdsApplied: [],
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null);
+      released.push({ ok: false, ...rejPayload });
+      continue;
+    }
     const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
     const effReciter = ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(mtgSlot?.reciter_edition || ''))
       ? String(mtgSlot.reciter_edition)
@@ -2274,13 +2335,15 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 الموضوع المعتمد من المجلس (${slot}): ${effTopic} | الفصل: ${cairoSeasonT.season_ar}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
-${specialistBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
+${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
 
-1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة للاشتراك${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}.
+1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة للاشتراك${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
 2) اختاروا بحرية لكل مشهد \`visual_source\` (\`stock_footage | flux_ai_scenic | motion_board | archive_clip\`) مع \`graphic_style\` و\`thumbnail_style\` و\`thumbnail_hook_ar\` (3-6 كلمات).
 ${shariaRules}
 أرجع JSON صالح فقط:
 {
+  "release_decision": "APPROVE | REJECT",
+  "release_rejection_reason_ar": "",
   "title_ar": "عنوان مصري جذاب وصادق أقل من 65 حرف",
   "hook_ar": "بداية قوية في أول ثانيتين",
   "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
@@ -2323,6 +2386,38 @@ ${shariaRules}
       forbidGroq: true,
     });
     const pTam = extractJsonSafe(gTam?.text);
+    if (String(pTam?.release_decision || '').toUpperCase() === 'REJECT' || pTam?.sharia_review?.passed === false) {
+      const rejReason = String(
+        pTam?.release_rejection_reason_ar
+        || pTam?.sharia_review?.notes_ar
+        || 'رفض فريق المراجعة تحرير الحلقة لعدم استيفاء معايير الجودة أو الضوابط الشرعية.'
+      ).slice(0, 240);
+      const rejPayload = {
+        slot,
+        rejected: true,
+        status: 'WORKDAY_SLOT_AUTONOMOUSLY_REJECTED',
+        code: pTam?.sharia_review?.passed === false ? 'SHARIA_REVIEW_REJECTED' : 'CREATIVE_POD_REJECTED',
+        decided_by: 'AGT-04+AGT-07+AGT-11',
+        reason_ar: rejReason,
+      };
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify(rejPayload), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      await recordEmployeeDecision(db, {
+        channelId,
+        employeeId: 'AGT-07',
+        decisionType: 'workday_episode_autonomous_rejection',
+        decisionSummaryAr: `رفض ذاتي لتحرير الخانة (${slot}) قبل دخول الاستوديو (${rejPayload.code})`,
+        rationaleAr: rejReason,
+        evidenceCited: { workday_id: wdJson.workday_id || null, model: gTam?.model || null },
+        memoryIdsApplied: [],
+        outcomeStatus: 'RECORDED',
+      }).catch(() => null);
+      released.push({ ok: false, ...rejPayload });
+      continue;
+    }
+
     const validGenerated = Boolean(
       gTam?.model
       && pTam?.title_ar
@@ -2446,7 +2541,7 @@ ${shariaRules}
     await transitionEpisodeState(db, {
       episodeId: epIdT,
       channelId,
-      nextState: yppT.can_auto_publish ? 'APPROVED_READY' : 'DRAFT',
+      nextState: yppT.can_auto_publish ? 'SCRIPT_APPROVED' : 'PLANNED',
       checkpointKey: 'workday_studio_release',
       checkpointData: {
         slot,
@@ -2514,7 +2609,7 @@ export async function onRequest({ request, env: rawEnv }) {
   const wantsStudioUpload = request.method === 'POST' && body.action === 'arm_studio_upload';
   const wantsStudioReconcile = request.method === 'POST' && body.action === 'reconcile_studio_youtube';
   const productionStudioWrite = isProduction(env) && request.method === 'POST'
-    && ['claim_studio_episode','arm_studio_upload','mark_published','reconcile_studio_youtube','release_from_completed_workday'].includes(body.action);
+    && ['claim_studio_episode','arm_studio_upload','mark_published','reconcile_studio_youtube','release_from_completed_workday','autonomous_pre_studio_sync'].includes(body.action);
   const studioBridgeValid = Boolean(env.STUDIO_BRIDGE_KEY
     && await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`));
   if (productionStudioWrite && !studioBridgeValid) {
@@ -2664,6 +2759,17 @@ export async function onRequest({ request, env: rawEnv }) {
         reason: 'Channel is paused (auto_pilot_enabled=0) — automated episode action blocked cleanly.',
       });
     }
+  }
+
+  if (action === 'autonomous_pre_studio_sync') {
+    const res = await recoverAutonomousDailyProductionLifecycle(env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      triggerSlot: String(body.trigger_slot || 'studio_workflow_preflight'),
+      releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
+      remediateBlockedFn: remediateBlockedEpisodes,
+      conveneMeetingFn: conveneChannelExecutiveMeeting,
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
   }
 
   if (action === 'release_from_completed_workday') {
@@ -3006,7 +3112,25 @@ export async function onRequest({ request, env: rawEnv }) {
       }
       const result = await completeStudioReceipt(env.DB, env, studioInput, { status: rawStatus, qaJson });
       if (!result.ok) return jsonResponse(409, result);
-      return jsonResponse(200, { ok: true, status: rawStatus, episode_id: epId, publish_verified: false });
+      let autoRemediation = null;
+      if (rawStatus === 'qa_blocked_needs_fix') {
+        const epRemCheck = await env.DB.prepare('SELECT remediation_count FROM creator_episodes WHERE id = ? LIMIT 1')
+          .bind(epId).first().catch(() => null);
+        if (Number(epRemCheck?.remediation_count || 0) < 1) {
+          autoRemediation = await remediateBlockedEpisodes(env, {
+            channelId: studioInput.channelId,
+            episodeId: epId,
+            maxRemediations: 1,
+          }).catch(() => null);
+        }
+      }
+      return jsonResponse(200, {
+        ok: true,
+        status: rawStatus,
+        episode_id: epId,
+        publish_verified: false,
+        ...(autoRemediation ? { auto_remediation: autoRemediation } : {}),
+      });
     }
     const prePubCheck = await runEpisodeLifecycleIntelligenceHook(env.DB, env, {
       stage: 'pre_publish',

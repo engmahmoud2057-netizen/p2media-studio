@@ -6,7 +6,9 @@
 import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
-import { releaseEpisodesFromCompletedWorkday } from './episodes.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
+import { releaseEpisodesFromCompletedWorkday, remediateBlockedEpisodes } from './episodes.js';
+import { recoverAutonomousDailyProductionLifecycle } from '../_omega-autonomous-institution.js';
 
 const ALLOWED_WORKFLOWS = new Set([
   'creator_os_morning_briefing.yml',
@@ -91,8 +93,12 @@ export async function onRequest({ request, env: rawEnv }) {
 
   let preStudioRelease = null;
   if (workflow === 'creator_os_studio.yml' && !dryRun && String(inputs?.channel_id || '') === 'tamanina_space') {
-    preStudioRelease = await releaseEpisodesFromCompletedWorkday(env, {
+    preStudioRelease = await recoverAutonomousDailyProductionLifecycle(env, {
       channelId: 'tamanina_space',
+      triggerSlot: label || 'cron_dispatch_pre_studio',
+      releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
+      remediateBlockedFn: remediateBlockedEpisodes,
+      conveneMeetingFn: conveneChannelExecutiveMeeting,
     }).catch(() => null);
   }
 

@@ -392,10 +392,10 @@ test('15-Employee knowledge profile, 14-check assurance, 18-point Daily Brief, a
       INSERT INTO creator_episodes VALUES
         ('EP-TAM-01', 'tamanina_space', 'طمأنينة القلب', 'published_youtube_verified', 'ZB1835Dyh_0', '${cairo.iso}');
       CREATE TABLE IF NOT EXISTS employee_individual_memory (
-        id TEXT PRIMARY KEY, channel_id TEXT, employee_id TEXT, lesson_ar TEXT, evidence_source TEXT, times_applied INTEGER, updated_at TEXT
+        id TEXT PRIMARY KEY, channel_id TEXT, employee_id TEXT, lesson_ar TEXT, evidence_source TEXT, times_applied INTEGER, last_applied_at TEXT, created_at TEXT
       );
       INSERT INTO employee_individual_memory VALUES
-        ('MEM-03', 'tamanina_space', 'AGT-03', 'الهوك الوجداني في أول ثانيتين يرفع البقاء فوق 70%', 'EP-TAM-01:24h', 2, '${cairo.iso}');
+        ('MEM-03', 'tamanina_space', 'AGT-03', 'الهوك الوجداني في أول ثانيتين يرفع البقاء فوق 70%', 'EP-TAM-01:24h', 2, NULL, '${cairo.iso}');
       CREATE TABLE IF NOT EXISTS omega_telegram_updates (
         update_id INTEGER PRIMARY KEY, chat_id TEXT, message_ts INTEGER, status TEXT, correlation_id TEXT, created_at TEXT
       );

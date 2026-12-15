@@ -73,8 +73,24 @@ jobs:
       ARENA_COHORT_LABEL: omega11-6day-optimized-v1
       ARENA_REQUIRE_COMPLETE: '1'
     steps:
+      - name: Resolve immutable Arena release
+        id: arena_release
+        env:
+          CONFIRMATORY: ${{ github.event.inputs.mode == 'confirmatory' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+          BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261215-V4' }}
+        run: |
+          set -eu
+          release="$GITHUB_SHA"
+          origin=https://p2media-studio.pages.dev
+          if [[ "$CONFIRMATORY" == true && "$BATCH_ID" == CONF-20261215-V4 ]]; then
+            release=c1eff095affbb18c48f8ceab9da94d5de7b10897
+            origin=https://a8fe6841.p2media-studio.pages.dev
+          fi
+          echo "sha=$release" >> "$GITHUB_OUTPUT"
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
+          ref: ${{ steps.arena_release.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -108,9 +124,14 @@ jobs:
           python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
           playwright install chromium --with-deps
       - name: Confirm deployed SHA
+        env:
+          RELEASE: ${{ steps.arena_release.outputs.sha }}
+          ORIGIN: ${{ steps.arena_release.outputs.origin }}
         run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$RELEASE"
           for attempt in {1..60}; do
-            if curl -fsS --max-time 10 https://p2media-studio.pages.dev/api/health | jq -e --arg sha "$GITHUB_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
+            if curl -fsS --max-time 10 "$ORIGIN/api/health" | jq -e --arg sha "$RELEASE" '.status == "healthy" and .deployed_commit_sha == $sha'; then
               exit 0
             fi
             sleep 10
@@ -256,6 +277,7 @@ jobs:
         if: ${{ success() && (github.event.inputs.mode == 'confirmatory' || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite')) }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_OS_BASE_URL: ${{ steps.arena_release.outputs.origin }}
           ARENA_CONF_OUT_DIR: confirmatory_out
           ARENA_CONF_BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261215-V4' }}
           ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'synapse_causal_n16,portability_meta_n16,fractal_procedural_n16,creative_motion_n16' }}
@@ -264,7 +286,11 @@ jobs:
           ARENA_FRACTAL_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           ARENA_MOTION_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
           # launch_trigger: CONF-20261215-V4 post-00:00-UTC reset (verified dual release 8b803fc, all 4 frozen V4 suites & 64 holdouts untouched)
-        run: python studio/arena_confirmatory_suite.py
+        run: |
+          # The frozen runner reads GITHUB_SHA as its checkout identity.
+          release="$(git rev-parse HEAD)"
+          echo "Dispatcher $GITHUB_SHA, checked out $release"
+          GITHUB_SHA="$release" python studio/arena_confirmatory_suite.py
 
       - name: Preserve confirmatory suite reports & turn ledgers
         if: ${{ always() && hashFiles('confirmatory_out/*.json') != '' }}

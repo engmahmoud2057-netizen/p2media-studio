@@ -127,6 +127,43 @@ jobs:
           pip install --quiet pillow playwright opencv-python-headless numpy scipy onnxruntime faster-whisper huggingface_hub gradio_client kaggle six
           which google-chrome || playwright install chromium
 
+      - name: Autonomous Pre-Studio Freshness, Workday Recovery, QA Remediation & Publication Readback
+        if: ${{ (github.event.inputs.channel_id || 'tamanina_space') == 'tamanina_space' }}
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          TARGET_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.error, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          channel_id = (os.environ.get("TARGET_CHANNEL_ID") or "tamanina_space").strip()
+          if not bridge:
+              raise SystemExit(0)
+          req = urllib.request.Request(
+              f"{base}/api/episodes",
+              method="POST",
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {bridge}",
+                  "User-Agent": "P2Media-Studio-Autonomous-Preflight/1.0",
+              },
+              data=json.dumps({
+                  "action": "autonomous_pre_studio_sync",
+                  "channel_id": channel_id,
+                  "trigger_slot": "creator_os_studio_preflight",
+              }).encode(),
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=90) as resp:
+                  print("[AUTONOMOUS PRE-STUDIO SYNC]", resp.status, resp.read().decode("utf-8")[:500])
+          except urllib.error.HTTPError as exc:
+              print("[AUTONOMOUS PRE-STUDIO SYNC HTTP]", exc.code, exc.read().decode("utf-8", errors="ignore")[:350])
+          except Exception as exc:
+              print("[AUTONOMOUS PRE-STUDIO SYNC WARN]", type(exc).__name__, str(exc)[:200])
+          PY
+
       - name: Claim and render the Studio episode, then only upload if attested
         env:
           P2MEDIA_STUDIO_RUNTIME: production

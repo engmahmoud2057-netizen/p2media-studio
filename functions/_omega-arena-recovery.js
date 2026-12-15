@@ -94,6 +94,10 @@ async function checkProviderRecoveryQuota(env, providerId) {
   return { eligible: false, reason: `UNSUPPORTED_RECOVERY_PROVIDER:${providerId || 'unknown'}`, telemetry: {} };
 }
 
+// Only this batch may resume on its archived deployment after main advances.
+const V4_RELEASE = 'c1eff095affbb18c48f8ceab9da94d5de7b10897';
+const V4_BATCH = 'CONF-20261215-V4';
+
 export async function maybeDispatchUnattendedArenaRecovery(env, {
   triggerSource = 'cloudflare_cron',
   slot = 'unspecified',
@@ -107,9 +111,12 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     const marker = await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
     if (marker?.purpose !== 'p2media-public-arena') return null;
 
-    // Fetch all incomplete paused/preregistered confirmatory batches for the exact deployed SHA (non-starving)
+    // Fetch all incomplete paused/preregistered confirmatory batches for the exact deployed SHA or registered frozen ref (non-starving)
+    const allowedReleases = [...new Set([currentSha, V4_RELEASE])];
+    const placeholders = allowedReleases.map(() => '?').join(', ');
     const { results: rawCandidates } = await env.ARENA_DB.prepare(
       `SELECT correlation_id,
+              COALESCE(json_extract(detail_json, '$.protocol.release'), json_extract(detail_json, '$.release')) AS cohort_release,
               COALESCE(json_extract(detail_json, '$.protocol.suite'), json_extract(detail_json, '$.suite')) AS suite_name,
               COALESCE(json_extract(detail_json, '$.protocol.model'), json_extract(detail_json, '$.model')) AS model_id,
               COALESCE(json_extract(detail_json, '$.protocol.provider'), json_extract(detail_json, '$.provider')) AS provider_id,
@@ -118,7 +125,7 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
          FROM omega_audit_log
         WHERE channel_id = 'tamanina_space' AND actor = 'arena_runner'
           AND (action LIKE 'ARENA_CONF_PREREG_%' OR action LIKE 'ARENA_CONF_PAUSED_%')
-          AND COALESCE(json_extract(detail_json, '$.protocol.release'), json_extract(detail_json, '$.release')) = ?
+          AND COALESCE(json_extract(detail_json, '$.protocol.release'), json_extract(detail_json, '$.release')) IN (${placeholders})
           AND NOT EXISTS (
             SELECT 1 FROM omega_audit_log r
              WHERE r.correlation_id = omega_audit_log.correlation_id
@@ -128,9 +135,17 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
         GROUP BY correlation_id
         ORDER BY latest_at DESC
         LIMIT 20`
-    ).bind(currentSha).all().catch(() => ({ results: [] }));
+    ).bind(...allowedReleases).all().catch(() => ({ results: [] }));
 
-    const candidates = (rawCandidates || []).filter((c) => c?.correlation_id && c?.suite_name);
+    const candidates = (rawCandidates || []).filter(c => {
+      if (!c?.correlation_id || !c.suite_name) return false;
+      const base = deriveBaseBatchId(c.correlation_id, c.base_batch_id);
+      if (base === V4_BATCH || c.correlation_id.startsWith(V4_BATCH + '-')) {
+        return c.cohort_release === V4_RELEASE && base === V4_BATCH
+          && deriveBaseBatchId(c.correlation_id) === V4_BATCH;
+      }
+      return c.cohort_release === currentSha;
+    });
     if (candidates.length === 0) return null;
 
     const skipped = [];
@@ -214,6 +229,9 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
       return { dispatched: false, reason: 'ACTIVE_RUN_PRESENT', pending_batch: chosen.correlation_id, suite: chosen.suite_name, trigger_source: triggerSource, slot };
     }
 
+    const targetRelease = String(chosen.cohort_release || currentSha);
+    // The main-only workflow checks out the exact V4 SHA and verifies its Pages origin.
+    const dispatchRef = 'main';
     const baseBatchId = deriveBaseBatchId(chosen.correlation_id, chosen.base_batch_id);
     const pinnedModel = chosen.provider_id === 'cloudflare_workers_ai' ? String(chosen.model_id || '') : '';
     const disp = await fetchImpl(
@@ -227,7 +245,7 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          ref: 'main',
+          ref: dispatchRef,
           inputs: {
             mode: 'confirmatory',
             batch_id: baseBatchId,
@@ -243,6 +261,8 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     const out = {
       dispatched: Boolean(disp?.ok),
       status: disp?.status || 0,
+      dispatch_ref: dispatchRef,
+      cohort_release: targetRelease,
       pending_batch: chosen.correlation_id,
       base_batch_id: baseBatchId,
       suite: chosen.suite_name,

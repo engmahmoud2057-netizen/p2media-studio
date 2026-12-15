@@ -26,6 +26,7 @@ import {
 } from './_audience-intelligence.js';
 import { probeLiveCapabilities } from './api/resources.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
+import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
 export const ALLOWED_AUTONOMOUS_IMPROVEMENT_SCOPES = Object.freeze([
   'creative_method',
@@ -404,10 +405,17 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
   const newEmployeeLessons = [];
   let reflectionSummaryAr = '';
 
-  // The legacy route includes private history and has no qualified resource
-  // reservation. Preserve the normal evidence report without calling it in production.
-  if (!production
-      && (env?.GEMINI_API_KEY || env?.GROQ_API_KEY)) {
+  // Under LIVE_ADAPTIVE in Production (with governed $0.00 Dual Intelligence Gemini -> SandBase DeepSeek),
+  // enable genuine nightly EOD reflection, employee lessons, and tomorrow planning without Founder prompts.
+  const actState = production ? await getOmegaActivationState(db, env, { readOnly: true }).catch(() => null) : null;
+  const liveProdEligible = production
+    && channelId !== 'zozo_crew'
+    && Number(chRow?.auto_pilot_enabled ?? 1) === 1
+    && actState?.operating_mode === 'LIVE_ADAPTIVE'
+    && !actState?.kill_switch_active
+    && Boolean(env?.GEMINI_API_KEY || env?.SANDBASE_API_KEY);
+
+  if ((!production && (env?.GEMINI_API_KEY || env?.GROQ_API_KEY)) || liveProdEligible) {
     const factsJson = JSON.stringify({
       date_cairo: cairo.date,
       channel: { name: chRow?.name, subscribers: chRow?.subscribers, views_28d: chRow?.views_28d, watch_hours_28d: chRow?.watch_hours_28d, avg_pct_viewed: chRow?.avg_pct_viewed },
@@ -444,7 +452,17 @@ ${factsJson}
   ],
   "tomorrow_focus_ar": "خطة الغد التنفيذية ولماذا (مربوطة بمحفظة 60/30/10 ومواعيد publishAt)"
 }`;
-    const g = await callGeminiCreator(env, reflectPrompt, { maxTokens: 2048, temperature: 0.35, jsonMode: true, thinkingLevel: 'low' });
+    const g = await callGeminiCreator(env, reflectPrompt, {
+      db,
+      channelId,
+      employeeId: 'AGT-10',
+      capability: 'production_eod_reflection',
+      forbidGroq: production,
+      maxTokens: 2048,
+      temperature: 0.35,
+      jsonMode: true,
+      thinkingLevel: 'low',
+    });
     const parsed = extractJsonSafe(g?.text);
     if (parsed) {
       reflectionSummaryAr = String(parsed.reflection_summary_ar || '').trim();

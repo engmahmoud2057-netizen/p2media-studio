@@ -88,6 +88,25 @@ export async function claimStudioEpisode(db, env, {
         if (!changes.every(change => change?.success === true && change.meta?.changes === 1)) {
           return denied('STUDIO_QA_RECOVERY_NOT_ELIGIBLE');
         }
+      } else if (existing.status === 'COMPLETED' && old?.outcome === 'qa_blocked_needs_fix'
+          && old.external_id === null && old.script_sha256 !== scriptHash && !old.qa_recovery) {
+        const replacement = JSON.stringify({ ...JSON.parse(base), kill_epoch: old.kill_epoch,
+          qa_recovery: { mode: 'autonomous_remediation', prior_run_id: old.run_id, prior_script_sha256: old.script_sha256 } });
+        const movedRem = await db.prepare(`UPDATE omega_idempotency_keys SET status='IN_PROGRESS',response_json=?,correlation_id=?,updated_at=?
+          WHERE idempotency_key=? AND status='COMPLETED' AND response_json=? AND correlation_id=?
+          AND EXISTS (SELECT 1 FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
+            JOIN omega_control_state o ON o.id='global'
+            WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
+            AND o.kill_switch_active=0 AND o.kill_epoch=?
+            AND e.publish_status='remediated_ready_to_rerender'
+            AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
+            AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
+              AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL)))`)
+          .bind(replacement, correlation, now, claimId, existing.response_json, existing.correlation_id,
+            episodeId, channelId, expectedScriptJson, old.kill_epoch).run();
+        if (movedRem?.success !== true || movedRem?.meta?.changes !== 1) {
+          return denied('STUDIO_REMEDIATED_CLAIM_NOT_ELIGIBLE');
+        }
       } else {
         if (existing.status !== 'IN_PROGRESS' || !old || old.deploy_sha !== deploySha || old.deployment_id !== deployment
             || old.script_sha256 !== scriptHash || (old.run_id === String(runId) && old.run_attempt === runAttempt)) {

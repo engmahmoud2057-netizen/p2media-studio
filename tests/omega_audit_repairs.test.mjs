@@ -499,7 +499,8 @@ test('Section-02: omega-audit-scheduled gates unattended Arena recovery on live 
   }
 });
 
-test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eligible SandBase suite', async () => {
+for (const deployed of ['c1eff095affbb18c48f8ceab9da94d5de7b10897', 'd'.repeat(40)])
+test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eligible SandBase suite on ' + deployed.slice(0, 7), async () => {
   const prodDb = await makeSqliteD1();
   const arenaDb = await makeSqliteD1();
   prodDb.sqlite.exec(`
@@ -527,7 +528,7 @@ test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eli
     CREATE TABLE omega_provider_health (provider TEXT PRIMARY KEY, cooldown_until TEXT);
     INSERT INTO arena_isolation VALUES (1, 'p2media-public-arena');
   `);
-  const sha = 'd'.repeat(40);
+  const sha = 'c1eff095affbb18c48f8ceab9da94d5de7b10897';
   // Newer suite is blocked on Workers AI; older suite is eligible on SandBase
   arenaDb.sqlite.prepare(
     `INSERT INTO omega_audit_log VALUES ('A1','arena_runner','ARENA_CONF_PAUSED_CREATIVE_MOTION_N16','tamanina_space','CONF-20261215-V4-MOT16','OK',?,'2026-12-14T18:00:00Z')`
@@ -538,7 +539,7 @@ test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eli
 
   const dispatched = [];
   const res = await maybeDispatchUnattendedArenaRecovery({
-    DB: prodDb, ARENA_DB: arenaDb, GITHUB_DISPATCH_TOKEN: 'ghs_x', CF_PAGES_COMMIT_SHA: sha,
+    DB: prodDb, ARENA_DB: arenaDb, GITHUB_DISPATCH_TOKEN: 'ghs_x', CF_PAGES_COMMIT_SHA: deployed,
   }, {
     triggerSource: 'cloudflare_cron_relay',
     slot: '10:15_AM_CAIRO_MORNING_COUNCIL_POST_QUOTA_RESET',
@@ -549,6 +550,9 @@ test('G17 Non-Starving Recovery: blocked Workers AI suite does NOT starve an eli
     },
   });
   assert.equal(res.dispatched, true);
+  assert.equal(res.cohort_release, sha);
+  assert.equal(dispatched[0].ref, 'main');
+  assert.equal(dispatched[0].inputs.batch_id, 'CONF-20261215-V4');
   assert.equal(res.suite, 'creative_motion_n16');
   assert.equal(res.base_batch_id, 'CONF-20261215-V4');
   assert.equal(res.skipped_count, 1);
@@ -587,4 +591,22 @@ test('A-15/A-16 & A-09: setOmegaOperatingMode preserves circuit-breaker auto_pro
   const fractalSrc = readFileSync(new URL('../functions/_omega-fractal-engine.js', import.meta.url), 'utf8');
   assert.match(fractalSrc, /typeof signed\.doc\.strongest_component_score === 'number'/);
   assert.match(fractalSrc, /strongestComponent !== null && signed\.after <= strongestComponent/);
+});
+
+test('Only V4 confirmatory runs pin checkout and origin together, independently of Production', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const workflow = readFileSync(new URL('../.github/workflows/omega11_reality.yml', import.meta.url), 'utf8');
+  const resolve = workflow.split('id: arena_release')[1].split('run: |')[1].split('      - uses: actions/checkout')[0];
+  for (const [mode, batch, frozen] of [['true', 'CONF-20261215-V4', true],
+    ['false', 'CONF-20261215-V4', false], ['true', 'other', false]]) {
+    const env = { GITHUB_SHA: 'd'.repeat(40), CONFIRMATORY: mode, BATCH_ID: batch };
+    const out = execFileSync('/bin/bash', ['-ec', resolve.replaceAll('>> "$GITHUB_OUTPUT"', '')], { env, encoding: 'utf8' });
+    const expectedSha = frozen ? 'c1eff095affbb18c48f8ceab9da94d5de7b10897' : env.GITHUB_SHA;
+    const host = frozen ? 'a8fe6841.p2media-studio.pages.dev' : 'p2media-studio.pages.dev';
+    assert.equal(out.trim(), 'sha=' + expectedSha + '\norigin=https://' + host);
+  }
+  assert.ok(workflow.includes('ref: ${{ steps.arena_release.outputs.sha }}'));
+  assert.ok(workflow.includes('test "$(git rev-parse HEAD)" = "$RELEASE"'));
+  assert.ok(workflow.includes('CREATOR_OS_BASE_URL: ${{ steps.arena_release.outputs.origin }}'));
+  assert.ok(workflow.includes('GITHUB_SHA="$release" python studio/arena_confirmatory_suite.py'));
 });

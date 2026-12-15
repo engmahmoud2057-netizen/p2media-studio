@@ -6,6 +6,7 @@
 import { isAuthorizedRequest, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { buildDailyFounderIntelligenceBriefAr, loadEmployeeKnowledgeProfile } from '../_omega-founder-daily-brief.js';
+import { syncAutonomousOperationalFreshness } from '../_omega-autonomous-institution.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   ensureAutonomousCompanyTables,
@@ -73,6 +74,13 @@ export async function onRequest({ request, env: rawEnv }) {
   }
 
   if (action === 'evening_founder_report') {
+    if (production && channelId === 'tamanina_space') {
+      await syncAutonomousOperationalFreshness(env, {
+        channelId,
+        maxAgeMinutes: 120,
+        runCuriosityAndExperiments: true,
+      }).catch(() => null);
+    }
     const res = await runEndOfDayCompanyReview(env, {
       channelId,
       sendTelegram: body?.send_telegram !== false,

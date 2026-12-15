@@ -74,7 +74,7 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
     ).bind(channelId).first().catch(() => ({ total: 0, quar: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_curiosity_discoveries WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_collab_events WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
-    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE channel_id = ? AND status = 'VALIDATED_TRANSFER'`).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE (source_channel_id = ? OR target_channel_id = ?) AND status = 'VALIDATED_TRANSFER'`).bind(channelId, channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_compositions WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_strategy_genomes WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_telegram_conversations WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
@@ -171,15 +171,15 @@ export async function loadEmployeeKnowledgeProfile(db, { channelId = 'tamanina_s
         ORDER BY updated_at DESC LIMIT 2`
     ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT id, lesson_ar, evidence_source, times_applied, updated_at
+      `SELECT id, lesson_ar, evidence_source, times_applied, created_at
          FROM employee_individual_memory
         WHERE channel_id = ? AND employee_id = ?
-        ORDER BY updated_at DESC LIMIT 4`
+        ORDER BY created_at DESC LIMIT 4`
     ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT id, title_ar, evidence_summary_ar, status, created_at
+      `SELECT id, discovery_type, observation_ar AS title_ar, prediction_ar AS evidence_summary_ar, status, created_at
          FROM omega_curiosity_discoveries
-        WHERE channel_id = ? AND proposer_agent_id = ?
+        WHERE channel_id = ? AND discovered_by_agent_id = ?
         ORDER BY created_at DESC LIMIT 3`
     ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
@@ -189,17 +189,17 @@ export async function loadEmployeeKnowledgeProfile(db, { channelId = 'tamanina_s
         ORDER BY updated_at DESC LIMIT 4`
     ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT id, from_agent_id, status, transfer_summary_ar, created_at
+      `SELECT id, source_agent_id AS from_agent_id, status, transferred_principle_ar AS transfer_summary_ar, created_at
          FROM omega_synapse_transfers
-        WHERE channel_id = ? AND to_agent_id = ?
+        WHERE (target_channel_id = ? OR source_channel_id = ?) AND target_agent_id = ?
         ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
+    ).bind(channelId, channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT id, to_agent_id, status, transfer_summary_ar, created_at
+      `SELECT id, target_agent_id AS to_agent_id, status, transferred_principle_ar AS transfer_summary_ar, created_at
          FROM omega_synapse_transfers
-        WHERE channel_id = ? AND from_agent_id = ?
+        WHERE (source_channel_id = ? OR target_channel_id = ?) AND source_agent_id = ?
         ORDER BY created_at DESC LIMIT 3`
-    ).bind(channelId, emp.id).all().catch(() => ({ results: [] })),
+    ).bind(channelId, channelId, emp.id).all().catch(() => ({ results: [] })),
     db.prepare(
       `SELECT id, skill_key, title_ar, status, created_at
          FROM omega_fractal_skill_nodes
@@ -351,7 +351,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     db.prepare(
       `SELECT verdict, COUNT(*) AS cnt FROM omega_scientific_experiments WHERE channel_id = ? GROUP BY verdict`
     ).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE source_channel_id = ? OR target_channel_id = ?`).bind(channelId, channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_compositions WHERE channel_scope = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_learning_proof_chains WHERE channel_id = ? AND outcome_status = 'VALIDATED_IMPROVEMENT'`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_live_execution_records WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),

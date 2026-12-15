@@ -353,9 +353,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
   }
   const health = await readPrivateTelegramProviderCooldown(env.DB, env).catch(() => ({ cooldown_active: false }));
   if (health.cooldown_active) {
-    const fb = await tryDeepSeekPrivateFallback('GEMINI_COOLDOWN_ACTIVE', { requested_model: model, attempted_provider: 'google_gemini', skipped_cooldown: true }, 0, start);
-    if (fb) return fb;
-    if (!studio) return deny('GEMINI_COOLDOWN_ACTIVE');
+    const service = ['GEMINI_HTTP_503', 'GEMINI_HTTP_504'].includes(health.last_error_code);
+    const reason = service ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE';
+    const fb = await tryDeepSeekPrivateFallback(reason, {
+      requested_model: model, attempted_provider: 'google_gemini', skipped_cooldown: true,
+      cooldown_error: service || health.last_error_code === 'GEMINI_HTTP_429' ? health.last_error_code : null,
+      cooldown_until: health.cooldown_until,
+    }, 0, start);
+    // Do not re-enter Studio admission and retry the same failed fallback.
+    return fb || deny(reason);
   }
   const reserved = studio ? await reserveStudioGemini(env, { model, channelId, key: 'telegram-studio:' + correlationId, correlationId }).catch(() => null)
     : await reserveOmegaBudget(env.DB, {
@@ -424,6 +430,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
     if (fb) return fb;
     return { calls, reason: primaryReason, metadata: primaryMeta, executionKind: 'BLOCKED' };
   }
+  // A concurrent request sharing this project may have received a newer cooldown.
+  await clearProviderCooldown(env.DB, privateTelegramHealthKey(env), { preserveActive: true }).catch(() => {});
   return { calls, text: answer.text, executionKind: 'LLM_EXECUTION', metadata: {
     provider: 'google_gemini', model, requested_model: model, response_id: receipt.response_id,
     provider_returned: true, usage: receipt.usage || null, reasoning_config: thinking,
@@ -1002,11 +1010,11 @@ export async function markProviderCooldown(db, provider, {
   return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
 }
 
-export async function clearProviderCooldown(db, provider) {
+export async function clearProviderCooldown(db, provider, { preserveActive = false } = {}) {
   const nowIso = cairoNow().iso;
   if (!isDbAvailable(db)) return { provider, status: 'HEALTHY', cooldown_active: false };
   await ensureDualIntelligenceTables(db);
-  await db.prepare(
+  const write = await db.prepare(
     `INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, last_error, last_success_at, updated_at)
      VALUES (?, 'HEALTHY', NULL, 0, NULL, NULL, ?, ?)
      ON CONFLICT(provider) DO UPDATE SET
@@ -1016,8 +1024,11 @@ export async function clearProviderCooldown(db, provider) {
        last_error_code = NULL,
        last_error = NULL,
        last_success_at = excluded.last_success_at,
-       updated_at = excluded.updated_at`
-  ).bind(String(provider), nowIso, nowIso).run();
+       updated_at = excluded.updated_at
+     WHERE ? = 0 OR omega_provider_health.status <> 'COOLDOWN'
+       OR julianday(omega_provider_health.cooldown_until) <= julianday('now')`
+  ).bind(String(provider), nowIso, nowIso, preserveActive ? 1 : 0).run();
+  if (preserveActive && write?.meta?.changes === 0) return getProviderHealth(db, provider);
   return { provider, status: 'HEALTHY', cooldown_active: false, last_success_at: nowIso };
 }
 

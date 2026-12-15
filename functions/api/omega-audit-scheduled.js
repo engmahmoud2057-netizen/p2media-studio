@@ -6,6 +6,7 @@ import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation
 import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { buildDailyFounderIntelligenceBriefAr, collectDeterministicOperationalChecks } from '../_omega-founder-daily-brief.js';
+import { syncAutonomousOperationalFreshness } from '../_omega-autonomous-institution.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   resolveDualIntelligenceMode,
@@ -63,6 +64,8 @@ export async function onRequestPost({ request, env: rawEnv }) {
 
       const retiredPrivateReplies = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
         ? await retireExpiredPrivateReplies(env.DB, id, now).catch(() => null) : null;
+      const freshnessSync = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
+        ? await syncAutonomousOperationalFreshness(env, { channelId: id, maxAgeMinutes: 180 }).catch(() => null) : null;
       const studioReadback = env.P2MEDIA_RUNTIME_ENV === 'production' && id === 'tamanina_space'
         ? await reconcileStudioYouTubePublications(env, { channelId: id }) : null;
       let audit;
@@ -103,6 +106,7 @@ export async function onRequestPost({ request, env: rawEnv }) {
         channel_id: id, status: audit.ok ? audit.overall_status : audit.status || 'AUDIT_UNVERIFIED',
         audit_run_id: audit.audit_run_id || null, report_delivery_status: reportStatus,
         ...(messageId ? { report_message_id: messageId } : {}),
+        ...(freshnessSync ? { freshness_sync: freshnessSync } : {}),
         ...(studioReadback ? { studio_youtube_readback: studioReadback } : {}),
       };
       const completion = await env.DB.prepare(

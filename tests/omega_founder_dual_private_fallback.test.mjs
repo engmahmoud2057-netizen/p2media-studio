@@ -402,3 +402,64 @@ test('Isolated Arena attempts Gemini primary first and automatically falls back 
   assert.ok(fbCalls.some(u => u.includes('generativelanguage')));
   assert.ok(fbCalls.some(u => u.includes('api.sandbase.ai/v1/chat/completions')));
 });
+
+test('Private Studio cooldown tries fallback once and records service vs rate limits', async () => {
+  const db = createMemoryD1();
+  await seedStudioProof(db);
+  const env = makeFounderEnv(db);
+  const run = (correlationId, fetchImpl) => runTelegramReasoning(env, 'Return JSON.', {
+    channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId, fetchImpl,
+  });
+  await run('service-down', makeDualFetchMock({ geminiMode: '503' }));
+  let probes = 0;
+  const result = await run('service-wait', async url => {
+    if (String(url) === DEEPSEEK_SANDBASE_MODELS_URL) probes++;
+    return new Response('{}', { status: 500 });
+  });
+  assert.equal(probes, 1);
+  assert.equal(result.reason, 'GEMINI_SERVICE_COOLDOWN_ACTIVE');
+  assert.equal(db.sql.prepare("SELECT count(*) n FROM omega_resource_reservations WHERE correlation_id='service-wait' AND idempotency_key LIKE 'telegram-studio:%'").get().n, 0);
+  const fallback = await run('service-fallback', makeDualFetchMock());
+  assert.equal(fallback.metadata.failover_reason, 'GEMINI_SERVICE_COOLDOWN_ACTIVE');
+  assert.equal(fallback.metadata.primary_attempt.cooldown_error, 'GEMINI_HTTP_503');
+});
+
+test('Expired Studio cooldown returns to Gemini and a late success preserves a concurrent cooldown', async () => {
+  const db = createMemoryD1();
+  await seedStudioProof(db);
+  const env = makeFounderEnv(db);
+  const run = (correlationId, fetchImpl) => runTelegramReasoning(env, 'Return JSON.', {
+    channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId, fetchImpl,
+  });
+  await run('rate-limit', makeDualFetchMock({ geminiMode: '429' }));
+  db.sql.exec("UPDATE omega_provider_health SET cooldown_until='2000-01-01T00:00:00Z' WHERE provider='gemini_public_audience'");
+  const health = () => db.sql.prepare("SELECT * FROM omega_provider_health WHERE provider='gemini_public_audience'").get();
+  assert.equal((await run('retry-ok', makeDualFetchMock())).metadata.provider, 'google_gemini');
+  assert.equal(health().status, 'HEALTHY');
+  assert.equal(health().consecutive_failures, 0);
+  assert.ok(health().last_success_at);
+  const late = await run('late-success', async (...args) => {
+    db.sql.exec("UPDATE omega_provider_health SET status='COOLDOWN', cooldown_until='2099-01-01T00:00:00Z',last_error_code='GEMINI_HTTP_429' WHERE provider='gemini_public_audience'");
+    return makeDualFetchMock()(...args);
+  });
+  assert.equal(late.metadata.provider, 'google_gemini');
+  assert.equal(health().status, 'COOLDOWN');
+  assert.equal(health().last_error_code, 'GEMINI_HTTP_429');
+});
+
+test('All 15 private Telegram identities start on qualified Gemini with healthy Studio', async () => {
+  const db = createMemoryD1();
+  await seedStudioProof(db);
+  const env = makeFounderEnv(db);
+  assert.equal(new Set(CREATOR_AGENTS_10.map(e => e.id)).size, 15);
+  for (const { id } of CREATOR_AGENTS_10) {
+    const callsLog = [];
+    const result = await runTelegramReasoning(env, 'Return JSON.', {
+      employeeId: id, channelId: 'tamanina_space', correlationId: 'primary-' + id,
+      fetchImpl: makeDualFetchMock({ callsLog }),
+    });
+    assert.equal(result.metadata?.provider, 'google_gemini', id);
+    assert.equal(callsLog.length, 1);
+    assert.equal(new URL(callsLog[0]).hostname, 'generativelanguage.googleapis.com');
+  }
+});
