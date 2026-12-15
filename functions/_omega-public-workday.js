@@ -256,34 +256,40 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND a.auto_protection_active=0 AND ${grantSql})`)
         .bind(id,commitSha,now,claimKey,commitSha,commitSha,commitSha).run();
       if (!savedOnce(recovery)) {
-        // Recover planning only: the provider had no tools and no plan reached the task table.
-        // Rebind the cloud host while retaining the original inference key and workday claim.
+        // Recover planning only: no plan reached the task table and no provider receipt settled.
+        // Under Standing Production Release Authorization, allow bounded recovery on the same OR new SHA
+        // after transient provider unavailability without requiring a manual commit or Founder intervention.
+        const standingEnabled = String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
+        const shaGateSql = standingEnabled
+          ? `(json_extract(response_json,'$.commit_sha')<>? OR (julianday('now') - julianday(w.updated_at)) * 1440 >= 10)`
+          : `json_extract(response_json,'$.commit_sha')<>?`;
         const planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
           response_json=json_set(response_json,
-            '$.planning_resume_id',json_extract(response_json,'$.workday_id'),
+            '$.planning_resume_id',coalesce(json_extract(response_json,'$.planning_resume_id'),json_extract(response_json,'$.workday_id')),
+            '$.planning_retry_count',coalesce(json_extract(response_json,'$.planning_retry_count'),0)+1,
             '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
           updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COUNCIL_UNVERIFIED'
-          AND json_extract(response_json,'$.commit_sha')<>?
+          AND ${shaGateSql}
           AND json_extract(response_json,'$.scheduledMeeting')=?
           AND json_extract(response_json,'$.receipt') IS NULL
-          AND json_extract(response_json,'$.planning_resume_id') IS NULL
+          AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < ${standingEnabled ? 2 : 1}
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
           AND (
             (
               NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=
-                'shared-sandbase:public-workday:council:' || json_extract(w.response_json,'$.workday_id'))
+                'shared-sandbase:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id')))
               AND EXISTS (SELECT 1 FROM omega_idempotency_keys r JOIN omega_resource_reservations b ON b.idempotency_key=
-                'public-gemini:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
-                WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+                'public-gemini:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id'))
+                WHERE r.idempotency_key='public-audience:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id'))
                   AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
                   AND json_extract(r.response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
                   AND b.channel_id=w.channel_id AND b.status='RECONCILED' AND b.units_actual=1 AND b.units_reserved=1
-                  AND b.estimated_cost_usd=0 AND b.call_category=?)
+                  AND b.estimated_cost_usd=0 AND (b.call_category=? OR b.call_category LIKE 'operations:primary_llm:provider:studio-free:%'))
             )
             OR EXISTS (SELECT 1 FROM omega_idempotency_keys r
-              WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+              WHERE r.idempotency_key='public-audience:public-workday:council:' || coalesce(json_extract(w.response_json,'$.planning_resume_id'),json_extract(w.response_json,'$.workday_id'))
                 AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
-                AND json_extract(r.response_json,'$.status')='DUAL_PROVIDERS_UNAVAILABLE')
+                AND json_extract(r.response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE'))
           )
           AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
             JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id

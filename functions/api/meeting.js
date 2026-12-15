@@ -445,7 +445,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (saved?.success !== true || saved?.meta?.changes !== 1) return blocked('RECONCILIATION_REQUIRED');
     // Only a newly persisted scheduled Council may hand off public work.
     // The daily claim is shared with Telegram. No production release is implied.
-    const handoff = meetingSlot==='10:15_morning_briefing' && !recoveryReceiptId
+    const handoff = MORNING_COUNCIL_SLOTS.includes(meetingSlot) && !recoveryReceiptId
       ? await queueVerifiedFounderPublicWorkday(env,{updateId:Number(cairo.date.replaceAll('-','')),commitSha:env.CF_PAGES_COMMIT_SHA,scheduledMeeting:id})
       : null;
     return { ok: true, id, channel_id: channelId, meeting_date: cairo.date, meeting_slot: meetingSlot,

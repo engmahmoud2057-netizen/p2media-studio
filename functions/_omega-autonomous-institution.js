@@ -555,11 +555,11 @@ export async function emitProactiveInstitutionalAlert(rawEnv, {
   }).catch(() => ({ ok: false, skipped: true, reason: 'OUTBOX_DISPATCH_ERROR' }));
 }
 
-async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch) {
+async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch, { excludeSelf = false } = {}) {
   if (!ghToken) return null; // Unknown -> fail closed against duplicate dispatch
   try {
     const resp = await fetchImpl(
-      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/runs?per_page=5',
+      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/runs?per_page=8',
       {
         headers: {
           Authorization: `Bearer ${ghToken}`,
@@ -572,7 +572,8 @@ async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch) {
     if (!resp?.ok) return null;
     const data = await resp.json().catch(() => null);
     if (!Array.isArray(data?.workflow_runs)) return null;
-    return data.workflow_runs.some((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status));
+    const activeCount = data.workflow_runs.filter((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)).length;
+    return activeCount > (excludeSelf ? 1 : 0);
   } catch {
     return null;
   }
@@ -654,10 +655,15 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
 
     if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED'].includes(wdRow.status))) {
-      // Only recover if no active morning workflow is running (fail-closed!) and stalled >= 25 min
-      const stalledLongEnough = !wdRow || (Date.now() - Date.parse(wdRow.updated_at || '') > 25 * 60 * 1000);
+      // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED) or 25 min (JOB_ASSIGNED)
+      const minStallMs = wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 * 60 * 1000 : 25 * 60 * 1000;
+      const stalledLongEnough = !wdRow || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
-        const activeMorning = await hasActiveMorningWorkflowRun(String(env?.GITHUB_DISPATCH_TOKEN || '').trim(), fetchImpl);
+        const activeMorning = await hasActiveMorningWorkflowRun(
+          String(env?.GITHUB_DISPATCH_TOKEN || '').trim(),
+          fetchImpl,
+          { excludeSelf: triggerSlot === 'morning_council_preflight' },
+        );
         if (activeMorning === false && /^[a-f0-9]{40}$/.test(String(env?.CF_PAGES_COMMIT_SHA || ''))) {
           workdayRecovery = await queueVerifiedFounderPublicWorkday(env, {
             updateId: Number(cairo.date.replaceAll('-', '')),

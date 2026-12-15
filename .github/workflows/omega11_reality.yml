@@ -155,7 +155,7 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name omega11-recovery --dir . || true
           fi
       - name: Prepare isolated Studio
-        if: ${{ github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         run: |
           (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
@@ -297,6 +297,22 @@ jobs:
           jq '.' verification_out/telegram_live.json
           jq -e '.ok == true' verification_out/telegram_live.json
 
+      - name: Live Production Decision-to-Execution Autonomous Sync (Standing Auth Verification)
+        if: ${{ success() && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ORIGIN: ${{ steps.arena_release.outputs.origin }}
+        run: |
+          set -eu
+          mkdir -p verification_out
+          echo "=== Triggering Autonomous Pre-Studio Sync & Live Workday Recovery on Production ==="
+          curl -sS --max-time 95 -X POST "$ORIGIN/api/episodes" \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"autonomous_pre_studio_sync","channel_id":"tamanina_space","trigger_slot":"production_blocker_verification"}' > verification_out/production_exec_sync.json
+          jq '.' verification_out/production_exec_sync.json
+          jq -e '.ok == true' verification_out/production_exec_sync.json
+
       - name: Preserve live mission verification artifacts
         if: ${{ always() && hashFiles('verification_out/**') != '' }}
         uses: actions/upload-artifact@v4
@@ -308,7 +324,7 @@ jobs:
 
       - name: Logical day 1 (Preserved complete real video — skip if already completed)
         id: day1
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -329,7 +345,7 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Restore the verified opening video for the comparison gallery only
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -340,32 +356,32 @@ jobs:
           mkdir -p week/day-1
           cp "$video" week/day-1/
       - name: Logical day 2 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Final complete real video & Day 1 vs Day 6 comparison)
         id: day6
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -402,7 +418,7 @@ jobs:
           overwrite: true
 
       - name: Separate preregistered strategy withdrawal and portability trials
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && github.event.inputs.mode != 'verify_telegram' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week

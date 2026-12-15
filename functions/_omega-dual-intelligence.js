@@ -1411,17 +1411,18 @@ async function executePublicNumericTask(db, env = {}, {
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
   let resumedDualUnavailable = false;
+  const resumablePlanningFailures = ['DUAL_PROVIDERS_UNAVAILABLE', 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', 'GEMINI_COOLDOWN_ACTIVE'];
   if (((resumeScheduledCouncil && isCouncil) || (resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday))
       && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
       && claim?.duplicate
-      && ['GEMINI_OUTCOME_UNCERTAIN', 'DUAL_PROVIDERS_UNAVAILABLE'].includes(claim.response?.status)
+      && ['GEMINI_OUTCOME_UNCERTAIN', ...resumablePlanningFailures].includes(claim.response?.status)
       && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true') {
-    if (claim.response?.status === 'DUAL_PROVIDERS_UNAVAILABLE' && resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday) {
+    if (resumablePlanningFailures.includes(claim.response?.status) && resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday) {
       const previous = claim.response;
       const resumed = await db.prepare(`UPDATE omega_idempotency_keys
         SET status='IN_PROGRESS', response_json=json_object('prior_dual_unavailable',json(response_json)), updated_at=?
         WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
-          AND json_extract(response_json,'$.status')='DUAL_PROVIDERS_UNAVAILABLE'
+          AND json_extract(response_json,'$.status') IN ('DUAL_PROVIDERS_UNAVAILABLE','SANDBASE_SHARED_FREE_POOL_COOLDOWN','GEMINI_COOLDOWN_ACTIVE')
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=? AND correlation_id=?)
           AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
           AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
@@ -1437,7 +1438,7 @@ async function executePublicNumericTask(db, env = {}, {
       // attempt. Exclude any Council that might already have reached SandBase.
       const primary = await db.prepare(`SELECT correlation_id FROM omega_resource_reservations
         WHERE idempotency_key=? AND channel_id=? AND status='RECONCILED' AND units_actual=1 AND units_reserved=1
-          AND estimated_cost_usd=0 AND call_category=?`)
+          AND estimated_cost_usd=0 AND (call_category=? OR call_category LIKE 'operations:primary_llm:provider:studio-free:%')`)
         .bind('public-gemini:' + idempotencyKey, channelId,
           'operations:primary_llm:provider:studio-free:' + env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL).first();
       if (primary?.correlation_id) {
