@@ -778,6 +778,12 @@ async function arenaAction(action,env,body) {
     const startedAt = Date.now();
     const botToken = String(env.CREATOR_TELEGRAM_BOT_TOKEN || '').trim();
     const sha = String(env.CF_PAGES_COMMIT_SHA || '').trim();
+    const allowedTgModels = String(env.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS || env.P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL || '')
+      .split(',').map((m) => m.trim()).filter(Boolean);
+    const reqGemModel = String(body?.preferred_gemini_model || '').trim();
+    const effectiveEnv = (reqGemModel && allowedTgModels.includes(reqGemModel))
+      ? { ...env, P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: reqGemModel }
+      : env;
 
     const runScenarioTurn = async ({
       scenarioName,
@@ -797,7 +803,7 @@ async function arenaAction(action,env,body) {
             if (injectGeminiFaultStatus && urlStr.includes('generativelanguage.googleapis.com')) {
               return new Response(
                 JSON.stringify({ error: { code: injectGeminiFaultStatus, message: `Controlled verification fault HTTP ${injectGeminiFaultStatus}` } }),
-                { status: injectGeminiFaultStatus, headers: { 'content-type': 'application/json', 'retry-after': '15' } }
+                { status: injectGeminiFaultStatus, headers: { 'content-type': 'application/json', 'retry-after': '120' } }
               );
             }
             if (injectSandbaseFaultStatus && urlStr.includes('sandbase.ai')) {
@@ -813,7 +819,7 @@ async function arenaAction(action,env,body) {
       let directorRes;
       let cooldownObserved = null;
       try {
-        directorRes = await handleHumanDirectorMessage(env, {
+        directorRes = await handleHumanDirectorMessage(effectiveEnv, {
           channelId: 'tamanina_space',
           userText,
           telegramChatId: null,

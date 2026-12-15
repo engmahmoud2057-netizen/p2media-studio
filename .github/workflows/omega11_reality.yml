@@ -267,14 +267,23 @@ jobs:
           set -eu
           mkdir -p verification_out
           echo "=== Strict Fail-Closed Live E2E @P2mediabot Verification (Gemini + DeepSeek + Bidirectional Fallback + Recovery + Knowledge Retrieval) ==="
-          # verify_telegram_trigger: strict-fail-closed-4-scenarios-e2e
+          # verify_telegram_trigger: strict-fail-closed-4-scenarios-v2
+          echo "--- Probing currently available free Gemini models ---"
+          curl -sS --max-time 60 -X POST "$ORIGIN/api/omega-control" \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"verify_bidirectional_router","scenario":"probe_gemini_models"}' > verification_out/tg_gemini_probe.json || true
+          jq '{ok, healthy_models, probes: [.probes[]? | {model, ok, status, latency_ms, error}]}' verification_out/tg_gemini_probe.json || cat verification_out/tg_gemini_probe.json
+          HEALTHY_GEM=$(jq -r '.healthy_models[0] // ""' verification_out/tg_gemini_probe.json 2>/dev/null || echo "")
+          echo "Selected healthy Gemini model for live Telegram E2E: ${HEALTHY_GEM:-default}"
           IDS_JSON='{}'
           for sc in tg_gemini_live tg_deepseek_live tg_fallback_gem_to_ds tg_recovery_ds_to_gem; do
             echo "--- Running live Telegram scenario: $sc ---"
+            REQ=$(jq -nc --arg sc "$sc" --arg m "$HEALTHY_GEM" '{action:"verify_telegram_live", scenario:$sc} + (if $m != "" then {preferred_gemini_model:$m} else {} end)')
             curl -sS --max-time 95 -X POST "$ORIGIN/api/omega-control" \
               -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
               -H "Content-Type: application/json" \
-              -d "{\"action\":\"verify_telegram_live\",\"scenario\":\"$sc\"}" > "verification_out/tg_${sc}.json" || true
+              -d "$REQ" > "verification_out/tg_${sc}.json" || true
             jq '{ok, scenario, audit_id, trace_id, execution_kind, provider, model, response_id, failover_triggered, failover_reason, cooldown_verified, retrieved_knowledge_ids, latency_ms, cost_usd, failures, reply_preview_ar}' "verification_out/tg_${sc}.json" || cat "verification_out/tg_${sc}.json"
             AID=$(jq -r '.audit_id // ""' "verification_out/tg_${sc}.json" 2>/dev/null || echo "")
             IDS_JSON=$(jq -nc --argjson obj "$IDS_JSON" --arg k "$sc" --arg v "$AID" '$obj + {($k): $v}')

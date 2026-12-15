@@ -312,7 +312,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     // Interactive Cloudflare Pages `waitUntil` has a hard 30s wall-clock ceiling.
     // Never start a slow SandBase call when remaining interactive budget is < 7s —
     // return early so `telegram.js` checkpoints durably and defers to the hosted runner!
-    let deepseekTimeoutMs = 45000;
+    let deepseekTimeoutMs = 65000;
     if (!hosted) {
       const remainingInteractiveMs = 26000 - (Date.now() - startedMs);
       if (remainingInteractiveMs < 9000) return null;
