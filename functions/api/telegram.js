@@ -2253,6 +2253,19 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       }
     }
 
+    // 2.5) Cleanly close duplicate TG_WAITING checkpoints whose identical Founder message was already answered (<6h)
+    await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_DEDUPLICATED', last_error='DUPLICATE_ALREADY_ANSWERED', updated_at=datetime('now')
+      WHERE capability='private_telegram' AND channel_id='tamanina_space' AND status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED')
+        AND EXISTS (SELECT 1 FROM omega_telegram_conversations c
+          JOIN omega_telegram_conversations c2
+            ON c2.chat_id=c.chat_id AND c2.sender_role='founder' AND c2.message_text=c.message_text
+              AND c2.correlation_id<>c.correlation_id AND c2.created_at >= datetime('now','-6 hours')
+          JOIN omega_execution_traces t2 ON t2.correlation_id=c2.correlation_id
+            AND json_extract(t2.final_decision_json,'$.generated_reply_accepted')=1
+          WHERE c.correlation_id=omega_reasoning_checkpoints.correlation_id AND c.chat_id=? AND c.sender_role='founder')`)
+      .bind(chat).run().catch(() => {});
+
     // 3) Resume the oldest eligible stalled TG_WAITING / TG_DISPATCH_UNVERIFIED checkpoint
     const row = await env.DB.prepare(`SELECT p.id FROM omega_reasoning_checkpoints p
       JOIN omega_telegram_conversations c ON c.correlation_id=p.correlation_id AND c.chat_id=?

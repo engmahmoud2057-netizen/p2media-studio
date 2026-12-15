@@ -637,10 +637,32 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   let proactiveAlert = null;
 
   if (actState.operating_mode === 'LIVE_ADAPTIVE' && !actState.kill_switch_active) {
-    const canonicalMtgId = `CMTG-PUB:${channelId}:${cairo.date}`;
+    const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+    let effectiveDate = cairo.date;
+    let canonicalMtgId = `CMTG-PUB:${channelId}:${effectiveDate}`;
     let todayMtg = await db.prepare(
       'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND id = ? LIMIT 1'
-    ).bind(channelId, cairo.date, canonicalMtgId).first().catch(() => null);
+    ).bind(channelId, effectiveDate, canonicalMtgId).first().catch(() => null);
+
+    // Midnight rollover closure: if today's morning council hasn't convened yet and yesterday still has
+    // an unfinished JOB_ASSIGNED workday with PENDING tasks, finish yesterday's workday cleanly without replaying completed work.
+    if (!todayMtg) {
+      const yWd = await db.prepare(
+        `SELECT idempotency_key, status FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status = 'JOB_ASSIGNED' LIMIT 1`
+      ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
+      if (yWd?.status === 'JOB_ASSIGNED') {
+        const yMtgId = `CMTG-PUB:${channelId}:${yesterdayCairo}`;
+        const yMtg = await db.prepare(
+          'SELECT id FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? AND id = ? LIMIT 1'
+        ).bind(channelId, yesterdayCairo, yMtgId).first().catch(() => null);
+        if (yMtg?.id) {
+          effectiveDate = yesterdayCairo;
+          canonicalMtgId = yMtgId;
+          todayMtg = yMtg;
+        }
+      }
+    }
 
     const cairoHour = Number(String(cairo.hhmm || '00:00').split(':')[0]);
     if (recoveryOnly && await hasActiveMorningWorkflowRun(String(env.GITHUB_DISPATCH_TOKEN || '').trim(),fetchImpl) !== false) {
@@ -660,7 +682,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         WHERE scope = 'founder_live_workday' AND channel_id = ?
           AND idempotency_key LIKE ?
         ORDER BY updated_at DESC LIMIT 1`
-    ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+    ).bind(channelId, `founder-live-workday:${channelId}:${effectiveDate}%`).first().catch(() => null);
 
     if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED'].includes(wdRow.status))) {
       // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED/COUNCIL_CLAIMED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
@@ -676,10 +698,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         );
         if (activeMorning === false && /^[a-f0-9]{40}$/.test(String(env?.CF_PAGES_COMMIT_SHA || ''))) {
           workdayRecovery = await queueVerifiedFounderPublicWorkday(env, {
-            updateId: Number(cairo.date.replaceAll('-', '')),
+            updateId: Number(effectiveDate.replaceAll('-', '')),
             commitSha: env.CF_PAGES_COMMIT_SHA,
             scheduledMeeting: canonicalMtgId,
             recoverStalled: true,
+            workdayDate: effectiveDate,
           }).catch(() => null);
         } else {
           workdayRecovery = { skipped: true, reason: activeMorning === true ? 'ACTIVE_MORNING_RUN_PRESENT' : 'GITHUB_CHECK_OR_SHA_UNAVAILABLE' };
@@ -692,7 +715,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       if (recoveryOnly) {
         const claimed = await db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
           WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?`)
-          .bind(channelId, `studio-workday-release:${channelId}:${cairo.date}:%`).all();
+          .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
         slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot)));
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId,slots,missingOnly:recoveryOnly }).catch(() => null);

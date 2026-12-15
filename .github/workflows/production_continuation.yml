@@ -1,0 +1,29 @@
+name: Resume eligible Production work
+on:
+  schedule:
+    # After the morning slot and ahead of each Studio window (UTC).
+    - cron: '7 9,10,11,12,13,14,15,16,17 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: production-continuation
+  cancel-in-progress: false
+jobs:
+  resume:
+    if: github.ref == 'refs/heads/main' && github.repository == 'engmahmoud2057-netizen/p2media-studio'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check the live release and recover unclaimed work
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$BRIDGE"
+          base=https://p2media-studio.pages.dev/api
+          curl -fsS --max-time 15 "$base/health" |
+            jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .database=="readable" and .deployed_commit_sha==$sha' >/dev/null
+          data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')
+          curl -fsS --max-time 2580 -X POST "$base/episodes" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
+            jq -e '{ok,status,workday:.workday_recovery.status,studio:.studio_release.status} | select(.ok==true)'

@@ -12,6 +12,7 @@ import { hydrateEnvConfig } from '../_omega-env-config.js';
  */
 
 import { executeHostedTrendStage } from '../_omega-hosted-trend.js';
+import { runFinalStressTestPhase } from '../_omega-final-stress-test.js';
 import { cairoNow, CREATOR_AGENTS_10, extractJsonSafe, getCanonicalEmployee, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import {
   APPROVED_DEEPSEEK_FLOOR_MODEL,
@@ -2574,6 +2575,10 @@ async function arenaAction(action,env,body) {
       detail: report,
     }).catch(() => null);
     report.audit_id = aud?.id || null;
+    return jsonResponse(200, report);
+  }
+  if (action === 'run_final_stress_test') {
+    const report = await runFinalStressTestPhase(env, body);
     return jsonResponse(200, report);
   }
   if (action === 'arena_cycle_propose_fractal') {

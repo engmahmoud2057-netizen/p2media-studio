@@ -156,8 +156,8 @@ jobs:
               }).encode(),
           )
           try:
-              with urllib.request.urlopen(req, timeout=90) as resp:
-                  print("[AUTONOMOUS PRE-STUDIO SYNC]", resp.status, resp.read().decode("utf-8")[:500])
+              with urllib.request.urlopen(req, timeout=2580) as resp:
+                  print("[AUTONOMOUS PRE-STUDIO SYNC]", resp.status, json.load(resp).get("ok"))
           except urllib.error.HTTPError as exc:
               print("[AUTONOMOUS PRE-STUDIO SYNC HTTP]", exc.code, exc.read().decode("utf-8", errors="ignore")[:350])
           except Exception as exc:

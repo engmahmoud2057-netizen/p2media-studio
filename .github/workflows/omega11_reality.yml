@@ -4,8 +4,10 @@ on:
     branches: [main]
     paths: ['.github/workflows/omega11_reality.yml']
   schedule:
-    - cron: '37 0 * * *' # off-peak post-00:00 UTC quota-reset recovery slot
+    - cron: '37 0 * * *' # off-peak post-00:00 UTC quota-reset recovery slot (legacy/V4)
     - cron: '17 1 * * *'
+    - cron: '15 2 * * *' # V5 Confirmatory post-00:00 UTC SandBase Silver reset slot
+    - cron: '15 10 * * *' # V5 Confirmatory post-00:00 PT (08:00 UTC) Google Gemini reset slot
   workflow_dispatch:
     inputs:
       mode:
@@ -79,7 +81,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution') && 'omega11-production-sync' || 'omega11-isolated-week' }}
+  group: ${{ (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory'))) && 'omega11-v5-confirmatory' || (github.event_name == 'schedule' && (github.event.schedule == '15 2 * * *' || github.event.schedule == '15 10 * * *')) && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
   cancel-in-progress: false
 jobs:
   recovery:
@@ -476,3 +478,60 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: warn
+
+  v5_confirmatory:
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))
+        || (github.event_name == 'schedule' && (github.event.schedule == '15 2 * * *' || github.event.schedule == '15 10 * * *'))
+        || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated Studio for V5 Confirmatory (Motion Board MP4 + blind scoring)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
+          playwright install chromium --with-deps
+      - name: Confirm deployed SHA before launching V5 Confirmatory
+        run: |
+          set -eu
+          for attempt in {1..45}; do
+            if curl -fsS --max-time 10 "https://p2media-studio.pages.dev/api/health" | jq -e --arg sha "$GITHUB_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
+              sleep 15
+              exit 0
+            fi
+            sleep 8
+          done
+          exit 1
+      - name: Execute V5 Full Confirmatory Campaign (Fresh Holdouts, Gemini <-> DeepSeek PORT16, Zero Dev Obs)
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_OS_BASE_URL: https://p2media-studio.pages.dev
+          ARENA_CONF_OUT_DIR: confirmatory_v5_out
+          ARENA_CONF_BATCH_ID: CONF-20261215-V5-CONFIRMATORY
+          ARENA_CONF_SUITES: synapse_causal_n16,fractal_procedural_n16,portability_meta_n16,creative_motion_n16
+          ARENA_SYNAPSE_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
+          ARENA_FRACTAL_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
+          ARENA_PORTABILITY_PINNED_MODEL: gemini-3.6-flash
+          ARENA_MOTION_PINNED_MODEL: gemini-3.6-flash
+          ARENA_MAX_RUNTIME_MINUTES: '240'
+          ARENA_CAMPAIGN_DEADLINE_UTC: '2026-12-18T00:00:00Z'
+          ARENA_DISPATCH_CLASS: ${{ github.event_name == 'schedule' && 'UNATTENDED_SCHEDULE' || 'AUTHORIZED_V5_CONFIRMATORY_LAUNCH' }}
+        run: |
+          set -eu
+          GITHUB_SHA="$(git rev-parse HEAD)" python studio/arena_v5_suite.py
+      - name: Upload V5 Confirmatory Artifacts
+        if: ${{ always() && hashFiles('confirmatory_v5_out/*.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-v5-confirmatory-artifacts
+          path: confirmatory_v5_out
+          retention-days: 30
+          overwrite: true

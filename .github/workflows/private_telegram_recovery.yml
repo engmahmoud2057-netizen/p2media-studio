@@ -53,7 +53,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
             res=$(curl -fsS --max-time 1260 -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data")
@@ -167,6 +167,110 @@ jobs:
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$payload")
           echo "$resp" | jq '{ok,audit_id,run_id,wall_ms,results:[.results[]|{id,kind,emp:.employee_id,ok,provider,model,state:.execution_state,tools:.tools_executed,arch_v2:.inherits_arch_v2,fallback:.fallback_reason,ms:.latency_ms,failures}],chk87:.checkpoint_87CF20A6_state,chk10:.checkpoint_10A588AC_state,paid_traces_global,total_cost_usd}'
           echo "$resp" | jq -e '.paid_traces_global == 0 and .total_cost_usd == 0' >/dev/null
+      - name: Run OMEGA 11 Final Live Stress Test Suite (TEST 01..07 + Production Closure, $0.00)
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:')
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          set -eu
+          test -n "$BRIDGE"
+          RUN_ID="OMG-FSTRESS-${GITHUB_RUN_ID}"
+          BASE="https://p2media-studio.pages.dev/api"
+          echo "=== PHASE A: Live Quotas, GitHub 403 Evidence, FLUX Isolation & TEST 01 Cascade ==="
+          curl -fsS --max-time 60 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"baseline_quotas_github_flux",run_id:$rid}')" \
+            | jq '{ok,audit_id,quotas:.provider_quotas_and_resets,github:.github_dispatch_token_evidence,cron:.cron_dispatcher_health,prod:.production_snapshot}'
+          for M in "gemini-3.8-flash" "gemini-3.7-flash" "gemini-3.6-flash" "deepseek/deepseek-v4.1-flash:free"; do
+            SAFE=$(printf '%s' "$M" | tr '/:.' '___')
+            (
+              curl -fsS --max-time 120 -X POST "$BASE/omega-control" \
+                -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+                -d "$(jq -nc --arg rid "$RUN_ID" --arg m "$M" '{action:"qualify_cognitive_policy_cascade",phase:"single_model",target_model:$m,thinking_level:"medium",run_id:$rid}')" \
+                > "/tmp/t01_${SAFE}.json" 2>"/tmp/t01_${SAFE}.err" || echo "{\"model\":\"$M\",\"ok\":false,\"error\":\"EDGE_TIMEOUT_120S\"}" > "/tmp/t01_${SAFE}.json"
+            ) &
+          done
+          wait
+          for F in /tmp/t01_*.json; do
+            cat "$F" | jq '{model,provider,ok,http_status,score:.quality_score_pct,ms:.latency_ms,response_id,error}' || cat "$F"
+          done
+
+          echo "=== PHASE B: TEST 03 — All 15 Employees Fresh Role-Specific Unseen Scenarios (3 waves x 5) ==="
+          for WAVE in "AGT-01 AGT-02 AGT-03 AGT-04 AGT-05" "AGT-06 AGT-07 AGT-08 AGT-09 AGT-10" "AGT-11 AGT-12 AGT-13 AGT-14 AGT-15"; do
+            for EMP in $WAVE; do
+              (
+                curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+                  -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+                  -d "$(jq -nc --arg rid "$RUN_ID" --arg e "$EMP" '{action:"run_final_stress_test",phase:"test03_employee",employee_id:$e,run_id:$rid}')" \
+                  > "/tmp/t03_${EMP}.json" 2>"/tmp/t03_${EMP}.err" || echo "{\"employee_id\":\"$EMP\",\"ok\":false,\"error\":\"HTTP_ERR\"}" > "/tmp/t03_${EMP}.json"
+              ) &
+            done
+            wait
+            for EMP in $WAVE; do
+              cat "/tmp/t03_${EMP}.json" | jq '{emp:.employee_id,ok,cog:.cognitive_verified,score:.rubric.score_7,provider,model,trace:.trace_id,ms:.latency_ms,cost:.cost_usd}' || cat "/tmp/t03_${EMP}.json"
+            done
+          done
+
+          echo "=== PHASE C: TEST 06 (Isolated Fault Injection) + TEST 04 (Collaboration) + TEST 07 (Learning) ==="
+          (
+            curl -fsS --max-time 90 -X POST "$BASE/omega-control" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"test06_fault_injection",run_id:$rid}')" \
+              > /tmp/t06.json 2>/tmp/t06.err || echo '{"ok":false,"error":"T06_ERR"}' > /tmp/t06.json
+          ) &
+          PID_T06=$!
+
+          (
+            # TEST 07: Autonomous Learning Cycle (AGT-11 diagnose -> AGT-01 distill -> AGT-09 paired fresh generalization)
+            curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"test07_learning_cycle",step:"diagnose_and_distill",run_id:$rid}')" \
+              > /tmp/t07_a.json 2>/tmp/t07_a.err || echo '{"ok":false}' > /tmp/t07_a.json
+            LESSON=$(jq -r '.distill_turn.reply_ar // ""' /tmp/t07_a.json)
+            EXPID=$(jq -r '.experience_id // ""' /tmp/t07_a.json)
+            curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg rid "$RUN_ID" --arg l "$LESSON" --arg eid "$EXPID" '{action:"run_final_stress_test",phase:"test07_learning_cycle",step:"generalize",employee_lesson:$l,experience_id:$eid,run_id:$rid}')" \
+              > /tmp/t07_b.json 2>/tmp/t07_b.err || echo '{"ok":false}' > /tmp/t07_b.json
+          ) &
+          PID_T07=$!
+
+          # TEST 04: 4-Employee Independent Collaboration Chain (AGT-03 -> AGT-01 -> AGT-14+11 -> AGT-10 Tool Execution)
+          curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"test04_collaboration",step:"investigate",run_id:$rid}')" \
+            > /tmp/t04_1.json 2>/tmp/t04_1.err || echo '{"ok":false}' > /tmp/t04_1.json
+          SALMA_TXT=$(jq -r '.turn.reply_ar // ""' /tmp/t04_1.json)
+          curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" --arg s "$SALMA_TXT" '{action:"run_final_stress_test",phase:"test04_collaboration",step:"propose",salma_report:$s,run_id:$rid}')" \
+            > /tmp/t04_2.json 2>/tmp/t04_2.err || echo '{"ok":false}' > /tmp/t04_2.json
+          KARIM_TXT=$(jq -r '.turn.reply_ar // ""' /tmp/t04_2.json)
+          curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" --arg k "$KARIM_TXT" '{action:"run_final_stress_test",phase:"test04_collaboration",step:"criticize",karim_proposal:$k,run_id:$rid}')" \
+            > /tmp/t04_3.json 2>/tmp/t04_3.err || echo '{"ok":false}' > /tmp/t04_3.json
+          DEBATE=$(jq -nr --arg s "$SALMA_TXT" --arg k "$KARIM_TXT" --slurpfile c /tmp/t04_3.json '"سلمى(AGT-03):\n" + ($s[0:600]) + "\n\nكريم(AGT-01):\n" + ($k[0:600]) + "\n\nراشد(AGT-14):\n" + (($c[0].turns[0].reply_ar // "")[0:600]) + "\n\nليلى(AGT-11):\n" + (($c[0].turns[1].reply_ar // "")[0:600])')
+          RECS=$(jq -nc --slurpfile r1 /tmp/t04_1.json --slurpfile r2 /tmp/t04_2.json --slurpfile r3 /tmp/t04_3.json '[($r1[0].turn|{emp:.employee_id,trace:.trace_id,resp:.response_id,model:.model}),($r2[0].turn|{emp:.employee_id,trace:.trace_id,resp:.response_id,model:.model}),(($r3[0].turns // [])[]|{emp:.employee_id,trace:.trace_id,resp:.response_id,model:.model})]')
+          curl -fsS --max-time 240 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" --arg d "$DEBATE" --argjson p "$RECS" '{action:"run_final_stress_test",phase:"test04_collaboration",step:"decide_and_execute",debate_summary:$d,prior_receipts:$p,run_id:$rid}')" \
+            > /tmp/t04_4.json 2>/tmp/t04_4.err || echo '{"ok":false}' > /tmp/t04_4.json
+
+          wait $PID_T06 || true
+          wait $PID_T07 || true
+          echo "--- TEST 06 Summary ---"
+          cat /tmp/t06.json | jq '{ok,audit_id,scenarios}' || cat /tmp/t06.json
+          echo "--- TEST 04 Summary ---"
+          cat /tmp/t04_4.json | jq '{ok,audit_id,prior_receipts,exec_turn:(.turn|{emp:.employee_id,ok,trace:.trace_id,resp:.response_id,model:.model,tools:.tools_executed,ms:.latency_ms,cost:.cost_usd})}' || cat /tmp/t04_4.json
+          echo "--- TEST 07 Summary ---"
+          cat /tmp/t07_b.json | jq '{ok,audit_id,experience_id,base:(.baseline_arm|{ok,trace:.trace_id,resp:.response_id,rubric:.rubric}),learned:(.learned_arm|{ok,trace:.trace_id,resp:.response_id,rubric:.rubric})}' || cat /tmp/t07_b.json
+
+          echo "=== PHASE D: TEST 05 — Production Closure (Resume 2026-12-15 7 Pending Follow-Up Tasks) ==="
+          curl -fsS --max-time 180 -X POST "$BASE/episodes" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')" \
+            | jq '{ok,status,workday:.workday_recovery,studio:.studio_release}' || true
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-
           (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:'))

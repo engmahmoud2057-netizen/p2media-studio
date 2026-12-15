@@ -444,6 +444,10 @@ test('Bounded UNKNOWN & orphan reconciliation clears stale TG_RUNNING and RESERV
     VALUES ('OMG-CHK-STALE99', 'private:CORR-STALE99', 'tamanina_space', 'AGT-10', 'private_telegram', 'TG_RUNNING', 'abcd',
       '{"schema_version":1,"corr":"CORR-STALE99","channelId":"tamanina_space","employee":"AGT-10","expires":${Date.now() - 1800000}}',
       'CORR-STALE99', 2, 'GEMINI_TIMEOUT_UNKNOWN', datetime('now','-40 minutes'), datetime('now','-35 minutes'));
+    INSERT INTO omega_telegram_conversations (id,chat_id,channel_id,employee_id,sender_role,intent_type,message_text,correlation_id,created_at)
+    VALUES ('DRAFT99','6065493331','tamanina_space','AGT-10','employee','reply','unsent','CORR-STALE99',datetime('now'));
+    INSERT INTO omega_resource_reservations (id,idempotency_key,day_key,channel_id,call_category,units_reserved,units_actual,gpu_seconds_reserved,estimated_cost_usd,status,correlation_id,created_at,updated_at)
+    VALUES ('WORKDAY99','shared-sandbase:fixture',date('now'),'tamanina_space','operations',1,NULL,0,0,'RESERVED','workday',datetime('now','-30 minutes'),datetime('now','-30 minutes'));
     INSERT INTO omega_resource_reservations (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, created_at, updated_at)
     VALUES ('OMG-RES-ORPHAN1', 'telegram-studio:CORR-STALE99', date('now'), 'tamanina_space', 'operations:primary_llm:provider:studio-free:gemini-3-flash-preview', 1, NULL, 0, 0, 'RESERVED', 'CORR-STALE99', datetime('now','-40 minutes'), datetime('now','-40 minutes'));
   `);
@@ -467,6 +471,8 @@ test('Bounded UNKNOWN & orphan reconciliation clears stale TG_RUNNING and RESERV
   assert.equal(body.status, 'IDLE');
   assert.equal(body.reconciled_unknown_checkpoints, 1);
   assert.equal(body.reconciled_orphan_reservations, 1);
+  assert.equal(body.reconciled_late_delivered,0);
+  assert.equal(db.raw.prepare("SELECT status FROM omega_resource_reservations WHERE id='WORKDAY99'").get().status,'RESERVED');
 
   const chk = await db.prepare('SELECT status, last_error FROM omega_reasoning_checkpoints WHERE id = ?').bind('OMG-CHK-STALE99').first();
   assert.equal(chk.status, 'TG_OUTCOME_UNKNOWN');

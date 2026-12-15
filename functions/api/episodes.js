@@ -84,7 +84,7 @@ ${failedGates}
 ${channelToneRule}
 أرجع JSON فقط:
 {"title_ar":"عنوان جديد مناسب تماماً لهوية القناة أقل من 72 حرف","hook_ar":"هوك جديد خاطف ومناسب لهوية القناة","description_ar":"وصف نظيف","heal_summary_ar":"شرح قصير للإصلاح التلقائي"}`;
-    const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 3072, temperature: 0.6, jsonMode: true });
+    const g = await callGeminiCreator(env, fixPrompt, { maxTokens: 3072, temperature: 0.6, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-07', capability: 'episode_ypp_remediation', channelId: channel?.id || '', forbidGroq: String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' });
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.title_ar && !detectCrossChannelContamination(channel?.id || '', parsed.title_ar).contaminated) {
       healed.title_ar = parsed.title_ar;
@@ -175,7 +175,7 @@ export async function roastAndSelectWithKhaled(env, { channel, episodeData, altD
   let currentOut = JSON.parse(JSON.stringify(episodeData));
   let rejectedRound1 = null;
   let lastParsed = null;
-  let lastModel = 'gemini-4-hydrogen';
+  let lastModel = CREATIVE_WRITER_MODELS[0] || 'gemini-3.8-flash';
   let allCliches = [];
   let roundsRun = 0;
 
@@ -232,7 +232,7 @@ ${hasDraftB ? `\n=== المسودة B (زاوية كوميدية بديلة) ===
   "winning_voiceovers": [${curScenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
 
-    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
+    const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: round === 1 ? 0.65 : 0.72, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-14', capability: 'creative_critic_loop', preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) || String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' });
     const parsed = extractJsonSafe(g?.text);
     if (!parsed || (parsed.critic_score_10 != null && (!Number.isFinite(parsed.critic_score_10)
         || parsed.critic_score_10 < 0 || parsed.critic_score_10 > 10)) || !['hook_score_10', 'pacing_score_10', 'curiosity_score_10'].every((k) => typeof parsed[k] === 'number' && parsed[k] >= 0 && parsed[k] <= 10) || !Array.isArray(parsed.winning_voiceovers) || parsed.winning_voiceovers.length !== n) {
@@ -344,7 +344,7 @@ ${scriptLines}
   "improved_title_ar": "عنوان أطرف لو يحتاج تحسين أو نفس العنوان",
   "improved_voiceovers": [${scenes.map((_, i) => `"سطر ${i + 1}"`).join(', ')}]
 }`;
-  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) });
+  const g = await callGeminiCreator(env, prompt, { maxTokens, temperature: 0.72, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-12', capability: 'comedy_sharpening', preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS), strictHydrogen: Boolean(strictHydrogen), forbidGroq: Boolean(strictHydrogen) || String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' });
   const parsed = extractJsonSafe(g?.text);
   if (!parsed || typeof parsed.comedy_score !== 'number' || parsed.comedy_score < 0 || parsed.comedy_score > 100) return { episodeData, comedyReport: defaultReport };
 
@@ -366,7 +366,7 @@ ${scriptLines}
   return {
     episodeData: out,
     comedyReport: {
-      agent: `AGT-12 مازن (${g?.model || 'gemini-4-hydrogen'})`,
+      agent: `AGT-12 مازن (${g?.model || CREATIVE_WRITER_MODELS[0] || 'gemini-3.8-flash'})`,
       helper_pod: TASK_HELPER_PODS.comedy_sharpening.map((h) => `${h.name_ar} (${h.id})`),
       comedy_score: finalScore,
       verdict: sharpened ? 'REWRITE_NOT_REASSESSED' : (finalScore >= 90 ? 'VIRAL_LAUGH' : finalScore >= 80 ? 'FUNNY_READY' : 'NEEDS_REVIEW'),
@@ -451,6 +451,9 @@ ${scriptLines}
     maxTokens,
     temperature: 0.65,
     jsonMode: true,
+    thinkingLevel: 'adaptive',
+    employeeId: 'AGT-15',
+    capability: 'visual_storyboard_direction',
     preferredModels: strictHydrogen ? ['gemini-4-hydrogen'] : (preferredModels || CREATIVE_WRITER_MODELS),
     strictHydrogen: Boolean(strictHydrogen),
     forbidGroq: true,
@@ -2069,6 +2072,7 @@ export async function learnFromEpisodeAnalytics(env, {
 export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   channelId = 'tamanina_space',
   workdayId = '',
+  missingOnly = false,
   slots = ['primary', 'secondary'],
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
@@ -2235,12 +2239,12 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         continue;
       }
       const existingEp = prev.episode_id
-        ? await db.prepare('SELECT id, title_ar, publish_status, ypp_score, meeting_id FROM creator_episodes WHERE id = ? LIMIT 1').bind(prev.episode_id).first().catch(() => null)
+        ? await db.prepare('SELECT id, title_ar, publish_status, ypp_score, meeting_id FROM creator_episodes WHERE id = ? AND channel_id=? LIMIT 1').bind(prev.episode_id,channelId).first().catch(() => null)
         : null;
       released.push({
         slot,
         already_released: true,
-        episode_id: existingEp?.id || prev.episode_id || null,
+        episode_id: existingEp?.id || null,
         title_ar: existingEp?.title_ar || prev.title_ar || null,
         publish_status: existingEp?.publish_status || prev.publish_status || null,
         llm_calls: 0,
@@ -2259,8 +2263,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
          status = 'IN_PROGRESS',
          updated_at = excluded.updated_at
        WHERE omega_idempotency_keys.scope = 'studio_workday_release'
-         AND omega_idempotency_keys.status = 'FAILED_RETRYABLE'`
-    ).bind(releaseKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
+         AND omega_idempotency_keys.status = 'FAILED_RETRYABLE' AND ? = 0`
+    ).bind(releaseKey, channelId, corr, nowIso, nowIso, Number(missingOnly)).run().catch(() => null);
 
     if (claimRes?.success !== true || Number(claimRes?.meta?.changes) !== 1) {
       released.push({ slot, skipped: true, status: 'RELEASE_CLAIM_IN_PROGRESS' });
@@ -2373,11 +2377,17 @@ ${shariaRules}
   }
 }`;
 
+    let uncertain = false;
     const gTam = await callGeminiCreator(env, tamPrompt, {
       db,
       channelId,
       employeeId: 'AGT-04',
       capability: 'production_workday_episode_release',
+      // Only this slot owns retries. A generic checkpoint cannot commit its episode.
+      checkpointOnDualFailure: false,
+      onFailure: failure => {
+        uncertain = failure.uncertain || failure.error_code === 'GEMINI_NETWORK_OR_TIMEOUT';
+      },
       maxTokens: 3072,
       temperature: 0.65,
       jsonMode: true,
@@ -2423,9 +2433,16 @@ ${shariaRules}
       && pTam?.title_ar
       && Array.isArray(pTam?.script?.scenes)
       && pTam.script.scenes.length >= 3
-      && pTam?.sharia_review?.passed !== false
+      && pTam?.sharia_review?.passed === true
     );
 
+    if (!validGenerated && uncertain) {
+      await db.prepare(`UPDATE omega_idempotency_keys SET status='OUTCOME_UNVERIFIED',updated_at=?
+        WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
+        .bind(new Date().toISOString(),releaseKey,corr).run();
+      released.push({slot,ok:false,retryable:false,status:'WORKDAY_RELEASE_OUTCOME_UNVERIFIED'});
+      continue;
+    }
     if (!validGenerated) {
       await db.prepare(
         `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
@@ -2515,12 +2532,35 @@ ${shariaRules}
     const epIdT = uid('EP');
     const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
     const createdIso = cairoNow().iso;
-    await db.prepare(
+    const claimSummary = {
+      episode_id: epIdT,
+      slot,
+      title_ar: finalEpData.title_ar,
+      publish_status: publishStatusT,
+      ypp_score: yppT.score,
+      generation_model: gTam.model,
+      meeting_id: effectiveMeetingId,
+      workday_id: wdJson.workday_id || null,
+    };
+    // Commit the slot and its episode together. Recheck live controls after
+    // the provider returns, before making a script available to Studio.
+    const current = await getOmegaActivationState(db,env,{readOnly:true});
+    if (current.operating_mode !== 'LIVE_ADAPTIVE' || current.kill_switch_active) {
+      released.push({slot,ok:false,status:'STUDIO_COMMIT_NOT_AUTHORIZED'});
+      continue;
+    }
+    const commitSlot = db.prepare(`UPDATE omega_idempotency_keys SET status='COMPLETED', response_json=?, updated_at=?
+      WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'
+        AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+          JOIN omega_activation_state a ON a.id='global' WHERE c.id=? AND c.auto_pilot_enabled=1
+          AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND a.operating_mode=?)`)
+      .bind(JSON.stringify(claimSummary),new Date().toISOString(),releaseKey,corr,channelId,current.stored_mode);
+    const insertEpisode = db.prepare(
       `INSERT INTO creator_episodes (
         id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
         script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
         created_at, updated_at
-      ) VALUES (?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) SELECT ?, ?, ?, 'short', 'egyptian', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes()=1`
     ).bind(
       epIdT,
       channelId,
@@ -2536,7 +2576,12 @@ ${shariaRules}
       publishStatusT,
       createdIso,
       createdIso,
-    ).run();
+    );
+    const saved = await db.batch([commitSlot,insertEpisode]);
+    if (!saved.every(r=>r.success === true && Number(r.meta?.changes)===1)) {
+      released.push({slot,ok:false,status:'STUDIO_COMMIT_NOT_AUTHORIZED'});
+      continue;
+    }
 
     await transitionEpisodeState(db, {
       episodeId: epIdT,
@@ -2567,26 +2612,13 @@ ${shariaRules}
       outcomeStatus: 'RECORDED',
     }).catch(() => null);
 
-    const claimSummary = {
-      episode_id: epIdT,
-      slot,
-      title_ar: finalEpData.title_ar,
-      publish_status: publishStatusT,
-      ypp_score: yppT.score,
-      generation_model: gTam.model,
-      meeting_id: effectiveMeetingId,
-      workday_id: wdJson.workday_id || null,
-    };
-    await db.prepare(
-      `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
-        WHERE idempotency_key = ? AND correlation_id = ?`
-    ).bind(JSON.stringify(claimSummary), new Date().toISOString(), releaseKey, corr).run();
-
     recentTitles.unshift(finalEpData.title_ar);
     released.push({ ok: true, already_released: false, ...claimSummary });
   }
 
-  const releasedIds = released.filter((r) => r.episode_id).map((r) => r.episode_id);
+  const readyStates = new Set(['ypp_approved_ready_to_render','remediated_ready_to_rerender',
+    'youtube_upload_scheduled','youtube_upload_not_public_verified','published_youtube_verified']);
+  const releasedIds = released.filter(r=>r.episode_id && readyStates.has(r.publish_status)).map(r=>r.episode_id);
   const anyReady = releasedIds.length > 0;
   // Phase 06 Continuous Production: once autonomous deliberation & release gate approve episodes,
   // transition today's creator_meetings record out of pre-workday HOLD_FOR_PRODUCTION_RELEASE.
@@ -2784,9 +2816,15 @@ export async function onRequest({ request, env: rawEnv }) {
   }
 
   if (action === 'autonomous_pre_studio_sync') {
+    const continuation = body.trigger_slot === 'production_continuation';
+    if (continuation && (!productionStudioWrite || !studioBridgeValid || !/^[a-f0-9]{40}$/.test(body.commit_sha || '')
+        || body.commit_sha !== env.CF_PAGES_COMMIT_SHA)) {
+      return jsonResponse(409,{ok:false,status:'RECOVERY_RELEASE_MISMATCH'});
+    }
     const res = await recoverAutonomousDailyProductionLifecycle(env, {
       channelId: String(body.channel_id || 'tamanina_space'),
       triggerSlot: String(body.trigger_slot || 'studio_workflow_preflight'),
+      suppressProactiveTelegram: continuation,
       releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
       remediateBlockedFn: remediateBlockedEpisodes,
       conveneMeetingFn: conveneChannelExecutiveMeeting,

@@ -182,8 +182,12 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   await db.batch([first,...updates]);
 }
 
-export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,scheduledMeeting=null}) {
-  const db=env.DB, date=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
+export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,scheduledMeeting=null,recoverStalled=false,workdayDate=null}) {
+  const db=env.DB, todayCairo=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
+  const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+  const date = (workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate) && (workdayDate === todayCairo || workdayDate === yesterdayCairo))
+    ? workdayDate
+    : todayCairo;
   if (env.P2MEDIA_RUNTIME_ENV!=='production' || !/^[a-f0-9]{40}$/.test(commitSha || '')
       || commitSha!==env.CF_PAGES_COMMIT_SHA || !Number.isSafeInteger(updateId) || updateId<0
       || !token || String(env.GITHUB_WORKFLOW_REF || 'main')!=='main') return {ok:false,status:'WORKDAY_CLOUD_ADMISSION_UNVERIFIED'};
@@ -239,23 +243,77 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
     if (!savedOnce(row)) {
       if (!live) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
       await restoreRejectedDeliverables(db,env,claimKey,commitSha,now);
+      // A queued dispatch can be lost without the Council ever being claimed.
+      // Reuse the atomic stage claim. Never reopen an in-flight provider call.
+      const unattended = Boolean(recoverStalled && scheduledMeeting && live);
+      if (unattended) {
+        const stale = await db.prepare(`SELECT status,response_json,correlation_id,updated_at FROM omega_idempotency_keys
+          WHERE idempotency_key=? AND scope='founder_live_workday' AND channel_id='tamanina_space'
+          AND status='WORKER_CLAIMED' AND datetime(updated_at)<=datetime('now','-45 minutes')`).bind(claimKey).first();
+        if (stale) {
+          const state = JSON.parse(stale.response_json);
+          // The HTTP client may have disappeared after submission. Preserve this
+          // task as uncertain and advance only to a different pending task.
+          const [next,...pending] = state.pending || [];
+          const worker_failure = {status:'WORKER_RUNNER_LOST',outcome_unverified:true,receipt_verified:false};
+          const saved = next ? {...state, job:next,pending,history:[...(state.history || []),{job:state.job,worker_failure}]}
+            : {...state,worker_failure};
+          const fence = db.prepare(`UPDATE omega_idempotency_keys AS w SET status=?,response_json=?,updated_at=?
+            WHERE idempotency_key=? AND status='WORKER_CLAIMED' AND response_json=? AND correlation_id=?
+              AND datetime(updated_at)<=datetime('now','-45 minutes')
+              AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
+                JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
+                WHERE t.id=? AND t.channel_id=w.channel_id AND t.correlation_id=w.correlation_id AND t.status='RUNNING'
+                AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
+                AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
+                AND a.auto_protection_active=0 AND ${grantSql})`)
+            .bind(next?'JOB_ASSIGNED':'WORKER_OUTCOME_UNVERIFIED',JSON.stringify(saved),stale.updated_at,claimKey,
+              stale.response_json,stale.correlation_id,state.job.task_id,commitSha,commitSha);
+          const task = db.prepare(`UPDATE omega_tasks SET status='OUTCOME_UNVERIFIED',error_msg='WORKER_RUNNER_LOST',updated_at=?
+            WHERE id=? AND channel_id='tamanina_space' AND correlation_id=? AND status='RUNNING' AND changes()=1`)
+            .bind(now,state.job.task_id,stale.correlation_id);
+          const fenced = await db.batch([fence,task]);
+          if (fenced.every(savedOnce) && !next) return fail('WORKER_OUTCOME_UNVERIFIED');
+        }
+      }
       // A replacement release can continue only an unstarted task. Fence the
       // old host atomically and retain the original Council and task IDs.
       const recovery=await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
         response_json=json_set(response_json,
           '$.origin_workday_id',coalesce(json_extract(response_json,'$.origin_workday_id'),json_extract(response_json,'$.workday_id')),
-          '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
-        updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='JOB_ASSIGNED'
-        AND json_extract(response_json,'$.commit_sha')<>?
-        AND json_extract(response_json,'$.council.receipt.response_id') IS NOT NULL
+          '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?,
+          '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),
+        updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday'
+        AND ((status='JOB_ASSIGNED' AND json_extract(response_json,'$.commit_sha')<>?)
+          OR (?=1 AND status IN ('JOB_ASSIGNED','QUEUED','WORKER_CLAIMED')
+            AND datetime(updated_at)<=datetime('now','-25 minutes')
+            AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<5))
+        AND length(json_extract(response_json,'$.council.receipt.response_id'))>0
+        AND json_extract(response_json,'$.council.receipt.cost_usd')=0
         AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
           JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
           WHERE t.id=json_extract(w.response_json,'$.job.task_id') AND t.status='PENDING'
           AND t.correlation_id=w.correlation_id AND t.channel_id=w.channel_id AND c.auto_pilot_enabled=1
+          AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id')
           AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
           AND a.auto_protection_active=0 AND ${grantSql})`)
-        .bind(id,commitSha,now,claimKey,commitSha,commitSha,commitSha).run();
-      if (!savedOnce(recovery)) {
+        .bind(id,commitSha,now,claimKey,commitSha,Number(unattended),commitSha,commitSha).run();
+      const redelivered = unattended && !savedOnce(recovery) && await db.prepare(`UPDATE omega_idempotency_keys AS w
+        SET response_json=json_set(response_json,'$.workday_id',?,'$.commit_sha',?,
+          '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),updated_at=?
+        WHERE idempotency_key=? AND scope='founder_live_workday' AND status='QUEUED'
+          AND datetime(updated_at)<=datetime('now','-25 minutes')
+          AND json_extract(response_json,'$.scheduledMeeting')=?
+          AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<5
+          AND json_extract(response_json,'$.job') IS NULL AND json_extract(response_json,'$.council') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE correlation_id=w.correlation_id)
+          AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+            JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
+            AND c.auto_pilot_enabled=1 AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id')
+            AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
+            AND a.auto_protection_active=0 AND ${grantSql})`)
+        .bind(id,commitSha,now,claimKey,scheduledMeeting,commitSha,commitSha).run();
+      if (!savedOnce(recovery) && !redelivered?.meta?.changes) {
         // Recover planning only: no plan reached the task table.
         // Under Standing Production Release Authorization, allow bounded recovery on the same OR new SHA
         // after transient provider unavailability, or on a new fixed release SHA after a rejected council format.
@@ -330,13 +388,25 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
       method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{authorization:`Bearer ${token}`,
         'user-agent':'P2Media-Public-Workday','content-type':'application/json',accept:'application/vnd.github+json'},
       body:JSON.stringify({ref:'main',inputs:{channel_id:'tamanina_space',public_workday_id:id,public_workday_sha:commitSha}})});
-    return [200,204].includes(response.status) ? {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id,live_workday:live,resumed}
-      : fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED');
+    if ([200,204].includes(response.status)) {
+      return {ok:true,status:'WORKDAY_CLOUD_DISPATCH_ACCEPTED',workday_id:id,live_workday:live,resumed,workday_date:date};
+    }
+    const errText = (await response.text().catch(() => '')).replace(/(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+/gi, '[REDACTED]').slice(0, 260);
+    return {
+      ok:false,
+      status: response.status === 403 ? 'WORKDAY_CLOUD_DISPATCH_GITHUB_403' : 'WORKDAY_DISPATCH_OUTCOME_UNVERIFIED',
+      workday_id:id,
+      github_http_status:response.status,
+      github_error:errText || null,
+      x_oauth_scopes:response.headers.get('x-oauth-scopes'),
+      x_accepted_permissions:response.headers.get('x-accepted-github-permissions'),
+    };
   } catch { return fail('WORKDAY_DISPATCH_OUTCOME_UNVERIFIED'); }
 }
 
 export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,stage}) {
-  const db=env.DB,date=cairoNow().date,channel='tamanina_space';
+  const db=env.DB,todayCairo=cairoNow().date,channel='tamanina_space';
+  const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
   const fail=status=>({ok:false,status,workday_id:workdayId});
   if (!/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '') || !['council','worker'].includes(stage)
       || !/^[a-f0-9]{40}$/.test(commitSha || '') || commitSha!==env.CF_PAGES_COMMIT_SHA || env.P2MEDIA_RUNTIME_ENV!=='production') {
@@ -345,12 +415,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
   const from=stage==='council'?'QUEUED':'JOB_ASSIGNED', active=stage==='council'?'COUNCIL_CLAIMED':'WORKER_CLAIMED';
   try {
     const previous=await db.prepare(`SELECT idempotency_key,scope,response_json,correlation_id
-      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?,?) AND status=?
+      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?,?,?,?) AND status=?
       AND json_extract(response_json,'$.workday_id')=?`)
-      .bind(stageKey(date,true),stageKey(date),stageKey(date,true)+':review',stageKey(date,true)+':review:reconcile',from,workdayId).first();
+      .bind(stageKey(todayCairo,true),stageKey(todayCairo),stageKey(todayCairo,true)+':review',stageKey(todayCairo,true)+':review:reconcile',stageKey(yesterdayCairo,true),stageKey(yesterdayCairo),from,workdayId).first();
     const key=previous?.idempotency_key;
     const live=previous?.scope==='founder_live_workday';
     const record=JSON.parse(previous?.response_json || 'null');
+    const date = (record?.date === yesterdayCairo && record?.origin_workday_id) ? yesterdayCairo : todayCairo;
     // Existing inline records are intentionally not adopted. Their worker can be ambiguous.
     if (!record || record.workday_id!==workdayId || record.date!==date || record.commit_sha!==commitSha
         || !Number.isSafeInteger(record.kill_epoch) || typeof record.youtube_channel_id!=='string') return fail('WORKDAY_STAGE_NOT_ELIGIBLE');

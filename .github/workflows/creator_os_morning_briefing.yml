@@ -131,6 +131,7 @@ jobs:
           PY
 
       - name: Record the Council without queuing unreleased work
+        id: workday
         if: ${{ github.event.inputs.slot != 'arena_autonomous_cycle' && github.event.inputs.slot != 'arena_causal_diagnostic' }}
         timeout-minutes: 45
         env:
@@ -160,7 +161,9 @@ jobs:
           fi
 
       - name: Release Verified Live Workday Episodes to Studio Queue (LIVE_ADAPTIVE Only)
-        if: ${{ success() && inputs.public_workday_id != '' }}
+        # A failed report must not hide a persisted eligible workday. The API
+        # still requires COMPLETED/PARTIAL, receipts and the release gates.
+        if: ${{ !cancelled() && steps.workday.outcome != 'skipped' && inputs.public_workday_id != '' && inputs.public_workday_sha == github.sha }}
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -193,7 +196,7 @@ jobs:
               }).encode(),
           )
           try:
-              with urllib.request.urlopen(req, timeout=120) as resp:
+              with urllib.request.urlopen(req, timeout=None) as resp:
                   code = resp.status
                   data = json.loads(resp.read().decode("utf-8"))
           except urllib.error.HTTPError as e:
@@ -202,7 +205,9 @@ jobs:
                   data = json.loads(e.read().decode("utf-8"))
               except Exception:
                   data = {"status": f"HTTP_{code}"}
-          print(f"[WORKDAY STUDIO RELEASE] HTTP {code}: {json.dumps(data, ensure_ascii=False)[:600]}")
+          print("[WORKDAY STUDIO RELEASE]", code, data.get("status"))
+          if code >= 400 and not (data.get("released") and all(item.get("rejected") for item in data["released"])):
+              raise SystemExit(1)
           released = [r for r in (data.get("released") or []) if r.get("episode_id") and not r.get("already_released")]
           tg_tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or "").strip()
           tg_chat = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or "").strip()
