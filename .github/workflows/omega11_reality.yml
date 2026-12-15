@@ -101,7 +101,7 @@ jobs:
           jq -r 'if .completed_days == [1,2,3,4,5,6] and .finalization.DELIVERED.sent == true and .finalization.FINAL_SUMMARY and .finalization.CORRECTION_REPORT then "incomplete=false" else "incomplete=true" end' "$RUNNER_TEMP/state.json" >> "$GITHUB_OUTPUT"
   trial:
     needs: recovery
-    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram')) }}
+    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
