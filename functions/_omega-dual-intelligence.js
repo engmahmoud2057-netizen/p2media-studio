@@ -1,6 +1,6 @@
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
-import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback, executeProductionInteractiveWorkersAi } from './_omega-workers-ai.js';
+import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
  *
@@ -308,73 +308,11 @@ export async function runPrivateTelegramGemini(env, prompt, {
   if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
 
   const canFallbackDeepSeek = isFounderAuthorizedSandBaseFallback(env);
-  const tryWorkersAiPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
-    if (!env?.AI || typeof env.AI.run !== 'function' || !isDbAvailable(env.DB)) return null;
-    if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
-    const waiRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
-      prompt: clean.text,
-      maxTokens: 900,
-      deadline,
-      jsonMode: true,
-      channelId,
-      employeeId: employeeId || 'AGT-10',
-      correlationId,
-    }).catch(() => null);
-    if (waiRes?.reconcile_before_retry) return { calls: priorCalls + 1, reason: 'WORKERS_AI_OUTCOME_UNKNOWN', executionKind: 'BLOCKED' };
-    if (!waiRes?.ok || !waiRes.text) return null;
-    const waiReceipt = waiRes.provider_response;
-    if (waiReceipt?.usage?.cost_usd !== 0
-        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(waiReceipt?.response_id || '')
-        || containsCredentialPattern(waiReceipt.response_id)) {
-      return null;
-    }
-    if (isDbAvailable(env.DB)) {
-      await writeOmegaAuditLog(env.DB, {
-        actor: employeeId || 'AGT-10',
-        action: 'DUAL_FAILOVER_GEMINI_TO_WORKERS_AI',
-        channelId: channelId || 'tamanina_space',
-        correlationId: correlationId || createCorrelationId('OMG-TG-WAI'),
-        outcome: 'OK',
-        detail: {
-          route: 'private_telegram_interactive_reserve',
-          gemini_error_code: primaryReason,
-          workers_ai_model: waiRes.model,
-          response_id: waiReceipt.response_id,
-          tokens: waiReceipt.usage,
-          latency_ms: waiRes.latency_ms,
-          cost_usd: 0,
-        },
-      }).catch(() => {});
-    }
-    return {
-      calls: priorCalls + 1,
-      text: waiRes.text,
-      executionKind: 'QUALIFIED_FALLBACK',
-      metadata: {
-        provider: 'cloudflare_workers_ai',
-        model: waiRes.model,
-        requested_model: waiRes.model,
-        response_id: waiReceipt.response_id,
-        provider_returned: true,
-        usage: waiReceipt.usage || null,
-        reasoning_config: 'interactive_reserve',
-        qualification_ref: 'production_reserved_workers_ai_free',
-        failover_triggered: true,
-        failover_reason: primaryReason,
-        primary_attempt: primaryMeta || null,
-        cost_usd: 0,
-        latency_ms: Date.now() - startedMs,
-      },
-    };
-  };
-
+  // Founder quality floor invariant: Production & Telegram reasoning uses Gemini primary ->
+  // SandBase DeepSeek (`deepseek/deepseek-v4.1-flash:free`) secondary ONLY.
+  // NEVER downgrade below DeepSeek to GPT-OSS or weaker Workers AI models; wait patiently
+  // within the 20-minute cloud safety window instead.
   const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
-    // Non-hosted callers can use the qualified Workers AI route first.
-
-    if (!hosted && env?.AI && typeof env.AI.run === 'function') {
-      const fastWai = await tryWorkersAiPrivateFallback(primaryReason, primaryMeta, priorCalls, startedMs);
-      if (fastWai) return fastWai;
-    }
     if (canFallbackDeepSeek) {
       const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: true }));
       if (!dsHealth.cooldown_active) {
@@ -449,9 +387,6 @@ export async function runPrivateTelegramGemini(env, prompt, {
           }).catch(() => {});
         }
       }
-    }
-    if (hosted && env?.AI && typeof env.AI.run === 'function') {
-      return await tryWorkersAiPrivateFallback(`${primaryReason}|DEEPSEEK_UNAVAILABLE`, primaryMeta, priorCalls, startedMs);
     }
     return null;
   };

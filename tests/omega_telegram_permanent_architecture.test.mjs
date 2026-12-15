@@ -113,49 +113,80 @@ test('buildDeterministicLiveShiftReportAr returns honest D1 operational truth wi
   assert.match(report.reply_ar, /مكتمل|معلّق/);
 });
 
-test('runPrivateTelegramGemini interactive 429 fails over cleanly to Dedicated Production Workers AI ($0.00)', async () => {
+test('Founder quality floor: Gemini 429 fails over ONLY to SandBase DeepSeek ($0.00) and NEVER downgrades to GPT-OSS/Workers AI', async () => {
   const db = createSqliteD1();
   const sha = 'cccccccccccccccccccccccccccccccccccccccc';
   await seedProductionBase(db, { commitSha: sha });
+  db.raw.exec(`
+    INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('studio-proof-floor', 'studio_atomic_claim', 'tamanina_space', 'corr-proof-floor', 'COMPLETED', '{"final_qa_model":"gemini-3-flash-preview"}', datetime('now'), datetime('now'));
+  `);
 
   let workersAiCalled = 0;
+  let sandbaseCalled = 0;
   const env = {
     DB: db,
     P2MEDIA_RUNTIME_ENV: 'production',
     CF_PAGES_COMMIT_SHA: sha,
     GEMINI_API_KEY: 'test-gem-key',
+    SANDBASE_API_KEY: 'test-sb-key',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'low',
     P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-2026-TEST',
     AI: {
-      async run(model, input) {
+      async run() {
         workersAiCalled += 1;
-        assert.equal(model, '@cf/openai/gpt-oss-120b');
-        assert.equal(input.reasoning_effort, 'low');
-        assert.ok(Array.isArray(input.messages));
-        return {
-          id: 'cf-tg-test-receipt-001',
-          choices: [{ message: { content: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'توصية طارق المباشرة: نركز على جودة الهوك الافتتاحي في أول 3 ثوانٍ مع الحفاظ على السكينة.' }) } }],
-          usage: { prompt_tokens: 180, completion_tokens: 45 },
-        };
+        throw new Error('Workers AI / GPT-OSS must NEVER be called in Production Telegram');
       },
     },
   };
 
   const fakeFetch = async (url) => {
-    if (String(url).includes('generativelanguage.googleapis.com')) {
+    const s = String(url);
+    if (s.includes('generativelanguage.googleapis.com')) {
       return new Response(JSON.stringify({ error: { code: 429, message: 'Resource exhausted' } }), {
         status: 429,
         headers: { 'content-type': 'application/json', 'retry-after': '30' },
       });
     }
-    throw new Error('Unexpected fetch URL: ' + url);
+    if (s.includes('sandbase.ai/v1/models/')) {
+      return new Response(JSON.stringify({
+        id: 'deepseek/deepseek-v4.1-flash:free',
+        name: 'deepseek/deepseek-v4.1-flash:free',
+        enabled: true,
+        model_card: { prompt_token_price: '0', completion_token_price: '0' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (s.includes('sandbase.ai/v1/models')) {
+      return new Response(JSON.stringify({
+        data: [{ id: 'deepseek/deepseek-v4.1-flash:free', context_length: 1048576 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (s.includes('sandbase.ai/v1/chat/completions')) {
+      sandbaseCalled += 1;
+      return new Response(JSON.stringify({
+        id: 'sb-floor-receipt-001',
+        model: 'deepseek/deepseek-v4.1-flash:free',
+        choices: [{ message: { content: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'توصية طارق عبر DeepSeek: نركز على جودة الهوك الافتتاحي مع الحفاظ على السكينة.' }) } }],
+        usage: { prompt_tokens: 180, completion_tokens: 45, total_tokens: 225, cost: 0 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error('Unexpected fetch URL: ' + s);
   };
 
   const res = await runPrivateTelegramGemini(env, 'اقترح زاوية افتتاحية هادئة لطمأنينة في سطرين.', {
     channelId: 'tamanina_space',
     employeeId: 'AGT-10',
-    correlationId: 'CORR-WAI-INT-1',
+    correlationId: 'CORR-FLOOR-DS-1',
     model: 'gemini-3-flash-preview',
     thinking: 'low',
     qualification: 'QUAL-2026-TEST',
@@ -163,20 +194,23 @@ test('runPrivateTelegramGemini interactive 429 fails over cleanly to Dedicated P
     fetchImpl: fakeFetch,
   });
 
-  assert.equal(workersAiCalled, 1);
+  assert.equal(workersAiCalled, 0, 'Must NEVER downgrade to GPT-OSS / Workers AI');
+  assert.equal(sandbaseCalled, 1);
   assert.equal(res.executionKind, 'QUALIFIED_FALLBACK');
-  assert.equal(res.metadata.provider, 'cloudflare_workers_ai');
-  assert.equal(res.metadata.model, '@cf/openai/gpt-oss-120b');
-  assert.equal(res.metadata.response_id, 'cf-tg-test-receipt-001');
+  assert.equal(res.metadata.provider, 'sandbase_deepseek_free');
+  assert.equal(res.metadata.model, 'deepseek/deepseek-v4.1-flash:free');
   assert.equal(res.metadata.failover_triggered, true);
   assert.equal(res.metadata.usage.cost_usd, 0);
-  assert.ok(res.text.includes('توصية طارق المباشرة'));
 });
 
-test('runPrivateTelegramGemini hosted double-fault (Gemini 429 + SandBase 503) survives via Workers AI safety net ($0.00)', async () => {
+test('Founder quality floor: double-fault (Gemini 429 + SandBase 503) fails closed for retry instead of downgrading below DeepSeek', async () => {
   const db = createSqliteD1();
   const sha = 'dddddddddddddddddddddddddddddddddddddddd';
   await seedProductionBase(db, { commitSha: sha });
+  db.raw.exec(`
+    INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('studio-proof-df', 'studio_atomic_claim', 'tamanina_space', 'corr-proof-df', 'COMPLETED', '{"final_qa_model":"gemini-3-flash-preview"}', datetime('now'), datetime('now'));
+  `);
 
   let sandbaseTried = 0;
   let workersAiTried = 0;
@@ -186,19 +220,22 @@ test('runPrivateTelegramGemini hosted double-fault (Gemini 429 + SandBase 503) s
     CF_PAGES_COMMIT_SHA: sha,
     GEMINI_API_KEY: 'test-gem-key',
     SANDBASE_API_KEY: 'test-sb-key',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
     P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
+    P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'low',
     P2MEDIA_TELEGRAM_QUALIFICATION_REF: 'QUAL-2026-TEST',
     AI: {
-      async run(model) {
+      async run() {
         workersAiTried += 1;
-        return {
-          id: 'cf-tg-hosted-safety-002',
-          choices: [{ message: { content: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'سيف (AGT-12): المسار السحابي المستقل يعمل عبر ثلاث طبقات مجانية بلا توقف.' }) } }],
-          usage: { prompt_tokens: 150, completion_tokens: 40 },
-        };
+        return {};
       },
     },
   };
@@ -207,6 +244,19 @@ test('runPrivateTelegramGemini hosted double-fault (Gemini 429 + SandBase 503) s
     const s = String(url);
     if (s.includes('generativelanguage.googleapis.com')) {
       return new Response(JSON.stringify({ error: { code: 429, message: 'Quota' } }), { status: 429, headers: { 'content-type': 'application/json' } });
+    }
+    if (s.includes('sandbase.ai/v1/models/')) {
+      return new Response(JSON.stringify({
+        id: 'deepseek/deepseek-v4.1-flash:free',
+        name: 'deepseek/deepseek-v4.1-flash:free',
+        enabled: true,
+        model_card: { prompt_token_price: '0', completion_token_price: '0' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (s.includes('sandbase.ai/v1/models')) {
+      return new Response(JSON.stringify({
+        data: [{ id: 'deepseek/deepseek-v4.1-flash:free', context_length: 1048576 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (s.includes('sandbase.ai')) {
       sandbaseTried += 1;
@@ -218,7 +268,7 @@ test('runPrivateTelegramGemini hosted double-fault (Gemini 429 + SandBase 503) s
   const res = await runPrivateTelegramGemini(env, 'كيف نضمن استمرارية التشغيل السحابي؟', {
     channelId: 'tamanina_space',
     employeeId: 'AGT-12',
-    correlationId: 'CORR-WAI-HOSTED-2',
+    correlationId: 'CORR-FLOOR-DF-2',
     model: 'gemini-3-flash-preview',
     thinking: 'low',
     qualification: 'QUAL-2026-TEST',
@@ -226,11 +276,9 @@ test('runPrivateTelegramGemini hosted double-fault (Gemini 429 + SandBase 503) s
     fetchImpl: fakeFetch,
   });
 
-  assert.ok(sandbaseTried >= 1, 'Hosted path must attempt SandBase DeepSeek before Workers AI safety net');
-  assert.equal(workersAiTried, 1, 'Hosted path must fall back to Production Workers AI when both Gemini and SandBase fail');
-  assert.equal(res.executionKind, 'QUALIFIED_FALLBACK');
-  assert.equal(res.metadata.provider, 'cloudflare_workers_ai');
-  assert.equal(res.metadata.usage.cost_usd, 0);
+  assert.ok(sandbaseTried >= 1, 'Must attempt SandBase DeepSeek before failing closed');
+  assert.equal(workersAiTried, 0, 'Must NEVER downgrade to GPT-OSS / Workers AI when both Gemini and DeepSeek fail');
+  assert.equal(res.executionKind, 'BLOCKED');
 });
 
 test('resume_stalled_private_reply automatically recovers prior-SHA TG_FAILURE_NOTICE_SENT (OMG-CHK-F61CD6E0 class) without hardcoded IDs', async () => {
@@ -350,6 +398,9 @@ test('Permanent no-short-timeout policy: 20-min cloud ceiling and zero duplicate
     P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3-flash-preview',
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
     P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODEL: 'gemini-3-flash-preview',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_MODELS: 'gemini-3-flash-preview',
     P2MEDIA_TELEGRAM_QUALIFIED_GEMINI_THINKING_LEVEL: 'low',
