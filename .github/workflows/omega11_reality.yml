@@ -247,7 +247,7 @@ jobs:
           echo "=== 5. Representative V5 Dev Batch (Bounded 2 cells/suite: DeepSeek Silver SYN16 + Healthy Gemini MOT16) ==="
           CREATOR_OS_BASE_URL="$ORIGIN" \
           ARENA_CONF_OUT_DIR=verification_out/v5_dev_batch \
-          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER-R2" \
+          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER-R3" \
           ARENA_CONF_SUITES="synapse_causal_n16,creative_motion_n16" \
           ARENA_MOTION_PINNED_MODEL="$HEALTHY_GEM" \
           ARENA_DEV_BATCH_MAX_CELLS="2" \

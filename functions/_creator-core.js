@@ -1019,12 +1019,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         }
 
         const isThinkingModel = !model.includes('lite');
-        const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
+        const effLevel = thinkingLevel === 'medium' || thinkingLevel === 'minimal' ? 'low' : (thinkingLevel || 'low');
         const minOut = isThinkingModel ? Math.max(maxTokens, fastInteractive ? 2048 : 3072) : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
-          gcfg.thinkingConfig = { thinkingLevel: effLevel };
+          gcfg.thinkingConfig = model.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: effLevel };
         }
         const resp = await fetchFn(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,

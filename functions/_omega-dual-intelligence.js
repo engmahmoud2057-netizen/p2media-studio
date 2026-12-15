@@ -3484,7 +3484,7 @@ export async function executePinnedArenaGeminiModel(db, env = {}, {
   const gcfg = {
     temperature: 0.3,
     maxOutputTokens: Math.min(4096, Math.max(512, Number(maxTokens) || 2048)),
-    thinkingConfig: { thinkingLevel: 'low' },
+    thinkingConfig: cleanModel.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: 'low' },
   };
   const hasTools = Array.isArray(tools) && tools.length > 0;
   if (jsonMode && !hasTools) gcfg.responseMimeType = 'application/json';
@@ -3791,7 +3791,7 @@ export async function executeBidirectionalDualRouter(db, env = {}, {
   capability = 'continuous_assurance',
   maxTokens = 512,
   jsonMode = true,
-  thinkingLevel = 'minimal',
+  thinkingLevel = 'low',
   allowWorkersAiFallback = false,
   checkpointOnAllUnavailable = true,
   correlationId = '',
@@ -4052,7 +4052,7 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
   if (reqScenario === 'probe_gemini_models') {
     const gKey = resolveTelegramFreeGeminiApiKey(env);
     if (!gKey) return { ok: false, scenario: 'probe_gemini_models', error: 'GEMINI_KEY_MISSING' };
-    const candidates = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'];
+    const candidates = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash'];
     const [listResp, ...probes] = await Promise.all([
       baseFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=50', {
         method: 'GET',
@@ -4075,7 +4075,12 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
             signal: AbortSignal.timeout(25000),
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: makePrompt(`probe_${model}`) }] }],
-              generationConfig: { temperature: 0.1, maxOutputTokens: 256, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'minimal' } },
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 1024,
+                responseMimeType: 'application/json',
+                thinkingConfig: model.startsWith('gemini-2.5') ? { thinkingBudget: 256 } : { thinkingLevel: 'low' },
+              },
             }),
           });
           const lat = Date.now() - s0;
