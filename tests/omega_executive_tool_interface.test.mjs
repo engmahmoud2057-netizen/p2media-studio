@@ -531,4 +531,45 @@ test('Targeted private recovery selects one old verified update and does not rep
   assert.equal(row.correlation_id,'original');
   assert.equal(row.status,'TG_WAITING');
   assert.equal(JSON.parse(row.payload_json).refreshContext,true);
+  const {recoverFailedShift}=await import('../functions/api/telegram.js');
+  db.sql.exec(`
+    UPDATE omega_telegram_conversations SET message_text='حالة الوردية' WHERE id='original';
+    INSERT INTO omega_telegram_conversations(id,chat_id,channel_id,employee_id,sender_role,intent_type,message_text,correlation_id,created_at)
+    VALUES ('notice','10001','tamanina_space','AGT-10','employee','QUESTION','notice','original',datetime('now'));
+    UPDATE omega_reasoning_checkpoints SET status='TG_FAILURE_NOTICE_SENT',attempts=1,resumed_trace_id='notice'
+      WHERE correlation_id='original';
+    CREATE TEMP TABLE omega_execution_traces(execution_id TEXT,correlation_id TEXT,final_decision_json TEXT,actual_model_and_provider_json TEXT);
+    INSERT INTO omega_execution_traces VALUES ('notice','original','{"generated_reply_accepted":false}',
+      '{"execution_kind":"BLOCKED","delivery":{"status":"SENT_VERIFIED","message_id":3}}');
+  `);
+  assert.equal(await recoverFailedShift(env,'f'.repeat(64)),false);
+  assert.equal(await recoverFailedShift(env,targetDigest),true);
+  assert.equal(await recoverFailedShift(env,targetDigest),false);
+  assert.equal(calls,2);
+  const ctx=JSON.parse(db.sql.prepare("SELECT payload_json FROM omega_reasoning_checkpoints WHERE correlation_id='original'").get().payload_json);
+  assert.equal(ctx.founderExecutiveAuthorized,false);
+  assert.equal(ctx.noticeTrace,'notice');
+});
+
+test('Private shift separates current grant from a prior release and excludes unrelated work',async()=>{
+  const {readTelegramShift}=await import('../functions/_omega-telegram-shift.js');
+  const DB=createMemoryD1();
+  await seedFullDb(DB);
+  DB.sql.exec(`
+    CREATE TABLE IF NOT EXISTS omega_activation_state(id TEXT PRIMARY KEY,operating_mode TEXT,auto_protection_active INTEGER,p0_blockers_cleared INTEGER);
+    INSERT OR REPLACE INTO omega_activation_state(id,operating_mode,auto_protection_active,p0_blockers_cleared) VALUES('global','LIVE_ADAPTIVE',0,1);
+    UPDATE omega_control_state SET kill_epoch=5 WHERE id='global';
+    INSERT INTO omega_idempotency_keys(idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES ('grant','founder_live_adaptive_risk','tamanina_space','g','FOUNDER_RISK_ACCEPTED','{"actor":"founder_authenticated","kill_epoch":5}',datetime('now'),datetime('now')),
+    ('founder-live-workday:tamanina_space:2026-12-15','founder_live_workday','tamanina_space','work','JOB_ASSIGNED','{"commit_sha":"prior","job":{"ordinal":3}}',datetime('now'),datetime('now'));
+  `);
+  const env={DB,CF_PAGES_COMMIT_SHA:'e'.repeat(40),P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH:'true'};
+  const read=()=>readTelegramShift(env,'tamanina_space','2026-12-15');
+  const shift=await read();
+  assert.equal(shift.grant_valid,1);
+  assert.equal(shift.same_release,0);
+  assert.equal(shift.assigned_ordinal,3);
+  assert.equal(await readTelegramShift(env,'zozo_crew','2026-12-15'),null);
+  DB.sql.exec("UPDATE omega_control_state SET kill_epoch=6 WHERE id='global'");
+  assert.equal((await read()).grant_valid,0);
 });
