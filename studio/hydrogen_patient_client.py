@@ -392,8 +392,8 @@ def main() -> int:
         print(f"[ARENA COUNCIL] {status}")
         _send_telegram(f"مجلس Arena المعزول توقف عند {status}. لم يُعَد الطلب.", verify_private=True)
         return 1
-    if meeting.get("status") == "COUNCIL_ALREADY_SAVED" and meeting.get("held_for_production_release") is True:
-        print(f"[COUNCIL ALREADY HELD] id={meeting.get('meeting_id')}; no model, delivery, or episode calls.")
+    if meeting.get("status") == "COUNCIL_ALREADY_SAVED" and (meeting.get("held_for_production_release") is True or meeting.get("already_approved_for_production") is True):
+        print(f"[COUNCIL ALREADY SAVED] id={meeting.get('meeting_id')}; no duplicate model, delivery, or episode calls.")
         return 0
     if 200 <= m_status < 300 and meeting.get("status") == "HOLD_FOR_PRODUCTION_RELEASE":
         decision = meeting.get("decision") or {}

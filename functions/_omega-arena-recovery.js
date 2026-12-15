@@ -15,9 +15,12 @@
 
 import { getDailyBudgetSummary } from './_budget-controller.js';
 import { OMEGA_SHARED_SANDBASE_CATEGORY, writeOmegaAuditLog } from './_omega-foundation.js';
+import { isSandBaseSilverTier } from './_omega-dual-intelligence.js';
 
 const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 3200; // 2,500 Prod reserve + >=700 Arena headroom (covers 4096-token GPT-OSS)
-const SANDBASE_MAX_ARENA_USED_FOR_RECOVERY = 135;      // Leaves >= 17 calls headroom below 152 cap
+const SANDBASE_MAX_ARENA_USED_BRONZE = 135;            // Legacy Bronze ceiling headroom below 152 cap
+const SANDBASE_MAX_ARENA_USED_SILVER = 1920;           // Silver (2,000/day): leaves >=80 headroom (40 emergency Prod + batch margin)
+const GEMINI_MAX_ARENA_USED_PER_DAY = 180;             // Leaves generous Production Gemini reserve untouched
 
 function deriveBaseBatchId(correlationId, explicitBase = '') {
   const cleanExplicit = String(explicitBase || '').trim();
@@ -80,13 +83,44 @@ async function checkProviderRecoveryQuota(env, providerId) {
           WHERE provider IN ('sandbase','deepseek_free') AND julianday(cooldown_until) > julianday('now') LIMIT 1`
       ).first().catch(() => null) : Promise.resolve(null),
     ]);
-    const usedArena = Number(sbRow?.cnt ?? 999);
-    const telemetry = { sandbase_arena_used_today: usedArena };
+    const usedArena = Number(sbRow?.cnt ?? 9999);
+    const maxAllowed = isSandBaseSilverTier(env) ? SANDBASE_MAX_ARENA_USED_SILVER : SANDBASE_MAX_ARENA_USED_BRONZE;
+    const telemetry = {
+      sandbase_arena_used_today: usedArena,
+      sandbase_arena_cap: maxAllowed,
+      sandbase_tier: isSandBaseSilverTier(env) ? 'silver' : 'bronze',
+    };
     if (sbCooldownArena?.hit || sbCooldownProd?.hit) {
       return { eligible: false, reason: 'SANDBASE_COOLDOWN_ACTIVE', telemetry };
     }
-    if (usedArena >= SANDBASE_MAX_ARENA_USED_FOR_RECOVERY) {
+    if (usedArena >= maxAllowed) {
       return { eligible: false, reason: `SANDBASE_INSUFFICIENT_HEADROOM:${usedArena}`, telemetry };
+    }
+    return { eligible: true, reason: 'QUOTA_AVAILABLE', telemetry };
+  }
+
+  if (providerId === 'google_gemini') {
+    const [gemRow, gemCooldownArena, gemCooldownProd] = await Promise.all([
+      env.ARENA_DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM omega_resource_reservations
+          WHERE day_key = date('now') AND call_category LIKE 'arena:pinned_gemini:%' AND status IN ('RESERVED','RECONCILED')`
+      ).first().catch(() => null),
+      env.ARENA_DB.prepare(
+        `SELECT 1 AS hit FROM omega_provider_health
+          WHERE provider = 'gemini_arena_cohort' AND julianday(cooldown_until) > julianday('now') LIMIT 1`
+      ).first().catch(() => null),
+      env?.DB ? env.DB.prepare(
+        `SELECT 1 AS hit FROM omega_provider_health
+          WHERE provider = 'gemini_public_audience' AND julianday(cooldown_until) > julianday('now') LIMIT 1`
+      ).first().catch(() => null) : Promise.resolve(null),
+    ]);
+    const usedArena = Number(gemRow?.cnt ?? 999);
+    const telemetry = { gemini_arena_used_today: usedArena, gemini_arena_cap: GEMINI_MAX_ARENA_USED_PER_DAY };
+    if (gemCooldownArena?.hit || gemCooldownProd?.hit) {
+      return { eligible: false, reason: 'GEMINI_COOLDOWN_ACTIVE', telemetry };
+    }
+    if (usedArena >= GEMINI_MAX_ARENA_USED_PER_DAY) {
+      return { eligible: false, reason: `GEMINI_PRODUCTION_RESERVE_PROTECTED:${usedArena}`, telemetry };
     }
     return { eligible: true, reason: 'QUOTA_AVAILABLE', telemetry };
   }

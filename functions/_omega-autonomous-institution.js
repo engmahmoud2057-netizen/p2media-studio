@@ -326,6 +326,117 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
 }
 
 /**
+ * Phase 07 — Intelligent Council (Shared Common Context + Compact Role-Specific Retrieval for All 15 Employees):
+ * Deduplicates shared channel analytics/CTR/retention/trends while retrieving each employee's own
+ * individual lessons, acquired skills, prior decisions, and role-relevant discoveries/constraints.
+ */
+const ROLE_FOCUS_MAP = Object.freeze({
+  'AGT-01': ['executive_strategy', 'portfolio', 'approvals'],
+  'AGT-02': ['trends', 'topics', 'discovery'],
+  'AGT-03': ['analytics', 'retention', 'ctr', 'audience'],
+  'AGT-04': ['script', 'hooks', 'storytelling'],
+  'AGT-05': ['visual_art', 'thumbnails', 'contrast'],
+  'AGT-06': ['voice', 'narration', 'pacing'],
+  'AGT-07': ['sharia', 'quran_accuracy', 'compliance'],
+  'AGT-08': ['seo', 'titles', 'metadata', 'publish_timing'],
+  'AGT-09': ['publishing', 'readback', 'distribution'],
+  'AGT-10': ['operations', 'memory', 'accountability', 'eod'],
+  'AGT-11': ['qa', 'gates', 'verification', 'remediation'],
+  'AGT-12': ['community', 'comments', 'audience_requests'],
+  'AGT-13': ['competitors', 'outliers', 'growth'],
+  'AGT-14': ['policy', 'ypp', 'monetization', 'safety'],
+  'AGT-15': ['motion', 'rendering', 'visual_engineering'],
+});
+
+export async function buildRoleSpecificEmployeeContext(db, env, {
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-01',
+  sharedContext = null,
+} = {}) {
+  if (!db) return null;
+  const shared = sharedContext || await buildVerifiedOperationalContextForDecisions(db, env, { channelId, includeLiveTrends: false });
+  const [roleMemsRes, roleDecsRes, roleSalmaRes, roleSkillsRes, roleDiscsRes] = await Promise.all([
+    db.prepare(
+      `SELECT id, lesson_ar, evidence_source, times_applied, created_at
+         FROM employee_individual_memory
+        WHERE channel_id = ? AND employee_id = ?
+        ORDER BY created_at DESC LIMIT 4`
+    ).bind(channelId, employeeId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, decision_type, decision_summary_ar, outcome_status, created_at
+         FROM company_decision_ledger
+        WHERE channel_id = ? AND employee_id = ?
+        ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId, employeeId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, actionable_recommendation_ar, min_sample_met
+         FROM salma_learning_findings
+        WHERE channel_id = ? AND (target_agent_id = ? OR target_agent_id = 'ALL')
+        ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId, employeeId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, skill_key, title_ar, status
+         FROM omega_fractal_skill_nodes
+        WHERE channel_scope = ? AND (owner_agent_id = ? OR status = 'VALIDATED')
+        ORDER BY updated_at DESC LIMIT 3`
+    ).bind(channelId, employeeId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, discovered_by_agent_id, observation_ar, prediction_ar
+         FROM omega_curiosity_discoveries
+        WHERE channel_id = ?
+        ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+  ]);
+
+  const roleMemories = (roleMemsRes?.results || []).map((m) => ({
+    id: m.id, lesson_ar: String(m.lesson_ar || '').slice(0, 180), times_applied: Number(m.times_applied || 0),
+  }));
+  const roleDecisions = (roleDecsRes?.results || []).map((d) => ({
+    id: d.id, type: d.decision_type, summary_ar: String(d.decision_summary_ar || '').slice(0, 140), outcome: d.outcome_status,
+  }));
+  const roleSalma = (roleSalmaRes?.results || []).map((f) => ({
+    id: f.id, evidence_backed: Boolean(f.min_sample_met), recommendation_ar: String(f.actionable_recommendation_ar || '').slice(0, 160),
+  }));
+  const roleSkills = (roleSkillsRes?.results || []).map((s) => ({
+    id: s.id, key: s.skill_key, title_ar: String(s.title_ar || '').slice(0, 100), status: s.status,
+  }));
+  const discoveries = (roleDiscsRes?.results || []).map((d) => ({
+    id: d.id, by: d.discovered_by_agent_id, observation_ar: String(d.observation_ar || '').slice(0, 140),
+  }));
+
+  const retrievedIds = [
+    ...roleMemories.map((m) => `mem:${m.id}`),
+    ...roleDecisions.map((d) => `dec:${d.id}`),
+    ...roleSalma.map((f) => `salma:${f.id}`),
+    ...discoveries.map((d) => `disc:${d.id}`),
+  ];
+  const appliedSkillIds = roleSkills.map((s) => s.id);
+
+  return {
+    employee_id: employeeId,
+    role_focus: ROLE_FOCUS_MAP[employeeId] || ['operations'],
+    shared_channel_snapshot: shared ? {
+      subscribers: shared.subscribers?.value ?? null,
+      views_28d: shared.views_28d?.value ?? null,
+      avg_pct_viewed: shared.avg_pct_viewed?.value ?? null,
+      official_ctr_pct: shared.official_ctr?.value ?? null,
+      ctr_status: shared.official_ctr?.status || 'PENDING_DATA',
+      freshness_status: shared.telemetry_freshness?.status || 'UNAVAILABLE',
+      recent_titles_do_not_repeat: (shared.recent_titles_do_not_repeat || []).slice(0, 6),
+      tomorrow_focus: shared.tomorrow_focus_from_eod || null,
+    } : null,
+    individual_memories: roleMemories,
+    previous_decisions: roleDecisions,
+    salma_role_guidance: roleSalma,
+    acquired_skills: roleSkills,
+    recent_discoveries: discoveries,
+    retrieved_knowledge_ids: retrievedIds,
+    applied_skill_ids: appliedSkillIds,
+    _shared_raw: shared || null,
+  };
+}
+
+/**
  * Phase 3 & FD-03 — Genuine Autonomous Workday Release Adjudication (Zero Hardcoded `approval=true`!):
  * Evaluates Karim's workday review (`decision_ar`), specialist deliverables (`AGT-07`, `AGT-11`, `AGT-14`),
  * and catalogue title uniqueness to determine whether employees approved or rejected Studio release.

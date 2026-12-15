@@ -73,14 +73,24 @@ def _relative_luminance_bgr(bgr: np.ndarray) -> np.ndarray:
     return lin @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float64)
 
 
+_QURAN_LOOKUP_CACHE: dict[tuple[int, int, str], dict[str, Any]] = {}
+
+
 def tool_quran_ayah_lookup(params: dict[str, Any]) -> dict[str, Any]:
-    surah = int(params.get("surah", 0))
-    ayah = int(params.get("ayah", 0))
+    try:
+        surah = int(str(params.get("surah", 0)).strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")))
+        ayah = int(str(params.get("ayah", 0)).strip().translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")))
+    except (TypeError, ValueError):
+        return {"ok": False, "tool": "quran_ayah_lookup", "error": "INVALID_SURAH_OR_AYAH_RANGE"}
     reciter = str(params.get("reciter") or "ar.alafasy").strip()
     if not (1 <= surah <= 114 and 1 <= ayah <= 286):
         return {"ok": False, "tool": "quran_ayah_lookup", "error": "INVALID_SURAH_OR_AYAH_RANGE"}
+    cache_key = (surah, ayah, reciter)
+    cached = _QURAN_LOOKUP_CACHE.get(cache_key)
+    if cached is not None:
+        return {**cached, "observed_at": datetime.now(timezone.utc).isoformat()}
     verse = religious_content_guard.fetch_verified_quran_verse(surah, ayah, reciter=reciter)
-    return {
+    result = {
         "ok": True,
         "tool": "quran_ayah_lookup",
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -94,6 +104,8 @@ def tool_quran_ayah_lookup(params: dict[str, Any]) -> dict[str, Any]:
         "source_api": verse.source_api,
         "text_sha256": hashlib.sha256(verse.exact_uthmani_text_ar.encode("utf-8")).hexdigest(),
     }
+    _QURAN_LOOKUP_CACHE[cache_key] = dict(result)
+    return result
 
 
 def _render_overlay_with_params(spec: dict[str, Any], overlay_png: Path) -> Path:

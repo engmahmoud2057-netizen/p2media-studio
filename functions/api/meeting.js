@@ -21,7 +21,7 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
 import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
-import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilQaChallenge, executePublicCouncilDecision } from '../_omega-dual-intelligence.js';
+import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilQaChallenge, executePublicCouncilDecision, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from '../_omega-dual-intelligence.js';
 import { fetchPublicAudienceCountsDetailed } from '../_omega-telegram-public-report.js';
 import { containsCredentialPattern, sanitizeUntrustedExternalText } from '../_omega-collective-brain.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
@@ -290,7 +290,9 @@ function alreadySavedCouncil(row) {
   const decision = extractJsonSafe(row?.decision_json);
   return { ok: false, skipped: true, retryable: false, status: 'COUNCIL_ALREADY_SAVED', meeting_id: row.id,
     held_for_production_release: decision?.studio_state === HOLD_FOR_PRODUCTION_RELEASE
-      && decision?.production_plan_approved === false };
+      && decision?.production_plan_approved === false,
+    already_approved_for_production: decision?.production_plan_approved === true
+      && decision?.independent_employee_deliberation_verified === true };
 }
 
 function parsePublicCouncilDecision(result) {
@@ -401,11 +403,11 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       return blocked(result?.status || 'COUNCIL_PUBLIC_MODEL_UNVERIFIED');
     }
     const receipt = result.provider_response;
-    const qualifiedGeminiModel = String(env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || '').trim();
+    const allowedGeminiModels = parseQualifiedGeminiModels(env, env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL);
     const geminiPrimary = !recoveryReceiptId && receipt?.provider === 'google_gemini'
-      && /^gemini-[a-z0-9.-]+$/.test(qualifiedGeminiModel)
-      && receipt.model === qualifiedGeminiModel && receipt.provider_returned === true
-      && result.failover_triggered === false && result.llm_calls === 1;
+      && allowedGeminiModels.length > 0
+      && matchesQualifiedGeminiModel(receipt.model, allowedGeminiModels) && receipt.provider_returned === true
+      && result.failover_triggered === false && result.llm_calls >= 1 && result.llm_calls <= allowedGeminiModels.length;
     const deepseekSecondary = receipt?.provider === 'sandbase_deepseek_free'
       && receipt.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID;
     if ((!geminiPrimary && !deepseekSecondary) || result.provider !== receipt.provider

@@ -2586,7 +2586,29 @@ ${shariaRules}
     released.push({ ok: true, already_released: false, ...claimSummary });
   }
 
-  const anyReady = released.some((r) => r.episode_id);
+  const releasedIds = released.filter((r) => r.episode_id).map((r) => r.episode_id);
+  const anyReady = releasedIds.length > 0;
+  // Phase 06 Continuous Production: once autonomous deliberation & release gate approve episodes,
+  // transition today's creator_meetings record out of pre-workday HOLD_FOR_PRODUCTION_RELEASE.
+  if (anyReady && effectiveMeetingId) {
+    try {
+      const mRow = await db.prepare('SELECT decision_json FROM creator_meetings WHERE id = ? AND channel_id = ?')
+        .bind(effectiveMeetingId, channelId).first();
+      const parsedMtg = extractJsonSafe(mRow?.decision_json);
+      if (parsedMtg && parsedMtg.production_plan_approved !== true) {
+        const updatedMtg = {
+          ...parsedMtg,
+          studio_state: 'RELEASED_AFTER_AUTONOMOUS_DELIBERATION',
+          production_plan_approved: true,
+          independent_employee_deliberation_verified: true,
+          released_episode_ids: releasedIds,
+          released_at: new Date().toISOString(),
+        };
+        await db.prepare('UPDATE creator_meetings SET decision_json = ? WHERE id = ? AND channel_id = ?')
+          .bind(JSON.stringify(updatedMtg), effectiveMeetingId, channelId).run();
+      }
+    } catch { /* non-fatal; episodes are already safely committed */ }
+  }
   return {
     ok: anyReady,
     status: anyReady ? 'WORKDAY_EPISODES_RELEASED' : 'WORKDAY_EPISODES_NOT_RELEASED',

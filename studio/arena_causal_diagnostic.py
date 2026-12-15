@@ -281,10 +281,15 @@ def _run_condition_on_cases(
             runs.append(restored[condition, idx])
             continue
         tool_obs: list[dict[str, Any]] = []
+        seen_tool_calls: set[str] = set()
         persistent_reused: list[str] = []
         persistent_attribution: list[dict[str, Any]] = []
         total_llm_calls = 0
         total_tokens = 0
+        total_input_tokens = 0
+        total_cached_tokens = 0
+        total_reasoning_tokens = 0
+        total_combined_tokens = 0
         receipts: list[str] = []
         last_res: dict[str, Any] = {}
         routes = []
@@ -308,6 +313,7 @@ def _run_condition_on_cases(
                 "cross_employee_only": bool(cross_employee_only),
                 "max_output_tokens": int(max_output_tokens),
                 **({"pinned_workers_ai_model": os.environ["ARENA_PINNED_WORKERS_AI_MODEL"]} if os.getenv("ARENA_PINNED_WORKERS_AI_MODEL") else {}),
+                **({"pinned_gemini_model": os.environ["ARENA_PINNED_GEMINI_MODEL"]} if os.getenv("ARENA_PINNED_GEMINI_MODEL") else {}),
             })
             last_res = res
             if not res.get("ok"):
@@ -323,52 +329,66 @@ def _run_condition_on_cases(
             routes.append([res.get("provider"), res.get("model")])
             total_llm_calls += int(res.get("llm_calls") or 1)
             total_tokens += int(res.get("output_tokens") or 0)
+            total_input_tokens += int(res.get("input_tokens") or 0)
+            total_cached_tokens += int(res.get("cached_tokens") or 0)
+            total_reasoning_tokens += int(res.get("reasoning_tokens") or 0)
+            total_combined_tokens += int(res.get("total_tokens") or (int(res.get("input_tokens") or 0) + int(res.get("output_tokens") or 0)))
             if res.get("provider_receipt"):
                 receipts.append(res["provider_receipt"])
-            if can_call_tool and res.get("tool_request"):
-                request = res["tool_request"]
-                req_tool = str(request.get("tool") or "").strip()
-                req_args = request.get("args") if isinstance(request.get("args"), dict) else {}
-                has_inline_wat = isinstance(req_args.get("wat"), str) and bool(req_args.get("wat").strip())
-                if req_tool in ("experimental_wasm", "run_employee_validator_tool"):
-                    if req_args.get("sha256") or req_tool == "run_employee_validator_tool":
-                        want_sha = str(req_args.get("sha256") or "").strip().lower()
-                        want_name = str(req_args.get("tool_name") or "").strip().lower()
-                        matches = [
-                            t for t in (reusable_tools or [])
-                            if (str(t.get("sha256") or "").lower() == want_sha if want_sha else
-                                str(t.get("tool_name") or "").lower() == want_name)
-                        ]
-                        if len(matches) != 1:
-                            tool_obs.append({"request": request, "observation": {"ok": False, "error": "TOOL_NOT_IN_FROZEN_CATALOG"}})
-                            continue
-                        req_args["sha256"] = matches[0]["sha256"]
-                        request["args"] = req_args
-                directory = ARTIFACT_DIR / "tools" / batch_id / condition / str(idx)
-                directory.mkdir(parents=True, exist_ok=True)
-                # Keep ad-hoc inline WAT execution isolated to the single trial directory so it NEVER mutates frozen persistent_root
-                tool_store_for_call = directory if (req_tool == "experimental_wasm" and has_inline_wat) else persistent_root
-                try:
-                    obs = _execute_local_arena_tool(request, directory, persistent_root=tool_store_for_call)
-                except Exception as exc:
-                    obs = {"ok": False, "error": type(exc).__name__}
-                req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").strip().lower()
-                req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").strip().lower()
-                if (obs.get("ok") and not obs.get("cache_hit") and not has_inline_wat
-                        and req_tool in ("run_employee_validator_tool", "experimental_wasm")):
-                    if req_sha in persisted_shas and str(obs.get("sha256") or "").lower() == req_sha:
-                        persistent_reused.append(req_sha or req_name)
-                        meta_tool = persisted_by_sha.get(req_sha) or {}
-                        author_id = str(meta_tool.get("author_agent_id") or "")
-                        persistent_attribution.append({
-                            "sha256": req_sha,
-                            "tool_name": str(meta_tool.get("tool_name") or req_name),
-                            "author_agent_id": author_id or None,
-                            "reused_by_agent_id": subject_agent_id,
-                            "cross_employee": bool(author_id and author_id != subject_agent_id),
-                        })
-                tool_obs.append({"request": request, "observation": obs})
-                continue
+            raw_tool_reqs = res.get("tool_requests") if isinstance(res.get("tool_requests"), list) and res.get("tool_requests") else ([res["tool_request"]] if res.get("tool_request") else [])
+            if can_call_tool and raw_tool_reqs:
+                executed_any_new = False
+                for request in raw_tool_reqs[:3]:
+                    if not isinstance(request, dict):
+                        continue
+                    req_tool = str(request.get("tool") or "").strip()
+                    req_args = request.get("args") if isinstance(request.get("args"), dict) else {}
+                    call_sig = _sha256({"tool": req_tool, "args": req_args})
+                    if call_sig in seen_tool_calls:
+                        continue
+                    seen_tool_calls.add(call_sig)
+                    executed_any_new = True
+                    has_inline_wat = isinstance(req_args.get("wat"), str) and bool(req_args.get("wat").strip())
+                    if req_tool in ("experimental_wasm", "run_employee_validator_tool"):
+                        if req_args.get("sha256") or req_tool == "run_employee_validator_tool":
+                            want_sha = str(req_args.get("sha256") or "").strip().lower()
+                            want_name = str(req_args.get("tool_name") or "").strip().lower()
+                            matches = [
+                                t for t in (reusable_tools or [])
+                                if (str(t.get("sha256") or "").lower() == want_sha if want_sha else
+                                    str(t.get("tool_name") or "").lower() == want_name)
+                            ]
+                            if len(matches) != 1:
+                                tool_obs.append({"request": request, "observation": {"ok": False, "error": "TOOL_NOT_IN_FROZEN_CATALOG"}})
+                                continue
+                            req_args["sha256"] = matches[0]["sha256"]
+                            request["args"] = req_args
+                    directory = ARTIFACT_DIR / "tools" / batch_id / condition / str(idx)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    # Keep ad-hoc inline WAT execution isolated to the single trial directory so it NEVER mutates frozen persistent_root
+                    tool_store_for_call = directory if (req_tool == "experimental_wasm" and has_inline_wat) else persistent_root
+                    try:
+                        obs = _execute_local_arena_tool(request, directory, persistent_root=tool_store_for_call)
+                    except Exception as exc:
+                        obs = {"ok": False, "error": type(exc).__name__}
+                    req_sha = str(req_args.get("sha256") or obs.get("sha256") or "").strip().lower()
+                    req_name = str(req_args.get("tool_name") or obs.get("tool_name") or "").strip().lower()
+                    if (obs.get("ok") and not obs.get("cache_hit") and not has_inline_wat
+                            and req_tool in ("run_employee_validator_tool", "experimental_wasm")):
+                        if req_sha in persisted_shas and str(obs.get("sha256") or "").lower() == req_sha:
+                            persistent_reused.append(req_sha or req_name)
+                            meta_tool = persisted_by_sha.get(req_sha) or {}
+                            author_id = str(meta_tool.get("author_agent_id") or "")
+                            persistent_attribution.append({
+                                "sha256": req_sha,
+                                "tool_name": str(meta_tool.get("tool_name") or req_name),
+                                "author_agent_id": author_id or None,
+                                "reused_by_agent_id": subject_agent_id,
+                                "cross_employee": bool(author_id and author_id != subject_agent_id),
+                            })
+                    tool_obs.append({"request": request, "observation": obs})
+                if executed_any_new:
+                    continue
             break
 
         runs.append({
@@ -387,7 +407,11 @@ def _run_condition_on_cases(
             "tool_success": [bool(o["observation"].get("ok")) for o in tool_obs],
             "trace_id": last_res.get("trace_id"),
             "llm_calls": total_llm_calls,
+            "input_tokens": total_input_tokens,
             "output_tokens": total_tokens,
+            "cached_tokens": total_cached_tokens,
+            "reasoning_tokens": total_reasoning_tokens,
+            "total_tokens": total_combined_tokens,
             "retrieved_experience_ids": last_res.get("retrieved_experience_ids") or [],
             "retrieved_experience_authors": last_res.get("retrieved_experience_authors") or [],
             "tools_executed": [o["request"]["tool"] for o in tool_obs],

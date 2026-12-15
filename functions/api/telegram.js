@@ -701,7 +701,7 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       try {
         reply = await callGeminiCreator({ GEMINI_API_KEY: geminiKey }, prompt, {
           maxTokens: TELEGRAM_MAX_OUTPUT_TOKENS, jsonMode: true, geminiOnly: true,
-          fastInteractive: true, preferredModels: [geminiModel], thinkingLevel,
+          fastInteractive: true, preferredModels: qualifiedModels.length ? qualifiedModels : [geminiModel], thinkingLevel,
           onAttempt: () => { calls += 1; },
         });
       } catch {
@@ -721,7 +721,11 @@ export async function runTelegramReasoning(env, prompt, { channelId, correlation
       if (!persisted?.id) {
         return { calls: primary.calls + calls, metadata: receipt, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED' };
       }
-      if (reply?.text && returned?.model === geminiModel && returned?.response_id) {
+      if (reply?.text && qualifiedModels.some((m) => {
+        const ret = String(returned?.model || '').trim().replace(/^models\//i, '');
+        if (ret === m) return true;
+        return ret.startsWith(`${m}-`) && /^(?:\d{3,}|preview(?:-[0-9-]+)?|exp(?:-[0-9-]+)?)$/.test(ret.slice(m.length + 1));
+      }) && returned?.response_id) {
         return { calls: primary.calls + calls, text: reply.text, metadata: receipt, executionKind: 'LLM_EXECUTION' };
       }
       primary = { calls: primary.calls + calls, metadata: receipt, reason: 'QUALIFIED_PRIMARY_UNAVAILABLE_OR_UNVERIFIED' };

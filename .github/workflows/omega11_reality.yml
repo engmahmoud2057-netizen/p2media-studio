@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution scope: full (diagnostic + 6 days), diagnostic_only, week_only, or confirmatory'
+        description: 'Execution scope: full (diagnostic + 6 days), diagnostic_only, week_only, confirmatory, or verify_mission'
         required: false
         default: 'full'
         type: choice
@@ -18,6 +18,7 @@ on:
           - diagnostic_only
           - week_only
           - confirmatory
+          - verify_mission
       batch_id:
         description: 'Confirmatory batch ID (used when mode=confirmatory)'
         required: false
@@ -29,7 +30,42 @@ on:
         default: 'synapse_causal_n16,portability_meta_n16,fractal_procedural_n16,creative_motion_n16'
         type: string
       pinned_model:
-        description: 'Optional Workers AI pinned model override for single-suite confirmatory recovery'
+        description: 'Optional pinned model override for all suites (or blank for suite defaults)'
+        required: false
+        default: ''
+        type: string
+      synapse_model:
+        description: 'Optional per-suite override for SYNAPSE (e.g. sandbase, gemini-3.8-flash, @cf/...)'
+        required: false
+        default: ''
+        type: string
+      fractal_model:
+        description: 'Optional per-suite override for FRACTAL'
+        required: false
+        default: ''
+        type: string
+      portability_model:
+        description: 'Optional per-suite override for Portability'
+        required: false
+        default: ''
+        type: string
+      motion_model:
+        description: 'Optional per-suite override for Creative Motion'
+        required: false
+        default: ''
+        type: string
+      max_runtime_minutes:
+        description: 'Finite watchdog runtime cap in minutes (default 300)'
+        required: false
+        default: '300'
+        type: string
+      campaign_deadline_utc:
+        description: 'Optional ISO-8601 UTC campaign deadline for finite termination'
+        required: false
+        default: ''
+        type: string
+      dev_batch_max_cells:
+        description: 'Optional dev-batch cell cap per suite (e.g. 4) for measured completion forecasting'
         required: false
         default: ''
         type: string
@@ -64,7 +100,7 @@ jobs:
           jq -r 'if .completed_days == [1,2,3,4,5,6] and .finalization.DELIVERED.sent == true and .finalization.FINAL_SUMMARY and .finalization.CORRECTION_REPORT then "incomplete=false" else "incomplete=true" end' "$RUNNER_TEMP/state.json" >> "$GITHUB_OUTPUT"
   trial:
     needs: recovery
-    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite')) }}
+    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -169,9 +205,55 @@ jobs:
           compression-level: 0
           retention-days: 30
           overwrite: true
+      - name: Live OMEGA 11 Mission Verification (SandBase Silver + Gemini/DeepSeek Bidirectional Router + Arena Gemini Probe)
+        if: ${{ success() && (github.event.inputs.mode == 'verify_mission' || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission')) }}
+        env:
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          ORIGIN: ${{ steps.arena_release.outputs.origin }}
+        run: |
+          set -eu
+          mkdir -p verification_out
+          echo "=== 1. Verify SandBase Silver Qualification ==="
+          curl -sS --max-time 60 -X POST "$ORIGIN/api/omega-control" \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"verify_sandbase_silver"}' > verification_out/sandbase_silver.json || true
+          jq '.' verification_out/sandbase_silver.json || cat verification_out/sandbase_silver.json
+
+          echo "=== 2. Verify Bidirectional Dual Router (Gemini <-> DeepSeek + Fault Injection + Arena Dev Probe) ==="
+          curl -sS --max-time 180 -X POST "$ORIGIN/api/omega-control" \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"action":"verify_bidirectional_router","include_arena_probe":true}' > verification_out/bidirectional_router.json || true
+          jq '.' verification_out/bidirectional_router.json || cat verification_out/bidirectional_router.json
+
+          echo "=== 3. Verify Standing Production Auth Status ==="
+          curl -sS --max-time 30 "$ORIGIN/api/omega-control?channel_id=tamanina_space" \
+            -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" > verification_out/omega_status.json || true
+          jq '{operating_mode: .activation_state.operating_mode, activation_basis: .activation_state.activation_basis, standing_authorization_active: .activation_state.standing_authorization_active, last_known_good_commit_sha: .activation_state.last_known_good_commit_sha}' verification_out/omega_status.json || true
+
+          echo "=== 4. Representative V5 Dev Batch (Bounded 2 cells/suite for measured forecast) ==="
+          CREATOR_OS_BASE_URL="$ORIGIN" \
+          ARENA_CONF_OUT_DIR=verification_out/v5_dev_batch \
+          ARENA_CONF_BATCH_ID="CONF-20261215-V5-MULTI-PROVIDER" \
+          ARENA_CONF_SUITES="synapse_causal_n16,creative_motion_n16" \
+          ARENA_DEV_BATCH_MAX_CELLS="2" \
+          ARENA_MAX_RUNTIME_MINUTES="25" \
+          GITHUB_SHA="$(git rev-parse HEAD)" \
+          python studio/arena_v5_suite.py || true
+
+      - name: Preserve live mission verification artifacts
+        if: ${{ always() && hashFiles('verification_out/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega11-mission-verification
+          path: verification_out
+          retention-days: 30
+          overwrite: true
+
       - name: Logical day 1 (Preserved complete real video — skip if already completed)
         id: day1
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -192,7 +274,7 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Restore the verified opening video for the comparison gallery only
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -203,32 +285,32 @@ jobs:
           mkdir -p week/day-1
           cp "$video" week/day-1/
       - name: Logical day 2 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 2
       - name: Logical day 3 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 3
       - name: Logical day 4 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 4
       - name: Logical day 5 (Operations, experiments & learning)
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
         run: python studio/arena_reality_week.py 5
       - name: Logical day 6 (Final complete real video & Day 1 vs Day 6 comparison)
         id: day6
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -265,7 +347,7 @@ jobs:
           overwrite: true
 
       - name: Separate preregistered strategy withdrawal and portability trials
-        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') }}
+        if: ${{ success() && github.event.inputs.mode != 'diagnostic_only' && github.event.inputs.mode != 'confirmatory' && github.event.inputs.mode != 'verify_mission' && !startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') && !startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') }}
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           ARENA_WEEK_DIR: week
@@ -281,16 +363,23 @@ jobs:
           ARENA_CONF_OUT_DIR: confirmatory_out
           ARENA_CONF_BATCH_ID: ${{ github.event.inputs.batch_id || 'CONF-20261215-V4' }}
           ARENA_CONF_SUITES: ${{ github.event.inputs.suites || 'synapse_causal_n16,portability_meta_n16,fractal_procedural_n16,creative_motion_n16' }}
-          ARENA_SYNAPSE_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
-          ARENA_PORTABILITY_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
-          ARENA_FRACTAL_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
-          ARENA_MOTION_PINNED_MODEL: ${{ github.event.inputs.pinned_model || '' }}
+          ARENA_SYNAPSE_PINNED_MODEL: ${{ github.event.inputs.synapse_model || github.event.inputs.pinned_model || '' }}
+          ARENA_PORTABILITY_PINNED_MODEL: ${{ github.event.inputs.portability_model || github.event.inputs.pinned_model || '' }}
+          ARENA_FRACTAL_PINNED_MODEL: ${{ github.event.inputs.fractal_model || github.event.inputs.pinned_model || '' }}
+          ARENA_MOTION_PINNED_MODEL: ${{ github.event.inputs.motion_model || github.event.inputs.pinned_model || '' }}
+          ARENA_MAX_RUNTIME_MINUTES: ${{ github.event.inputs.max_runtime_minutes || '300' }}
+          ARENA_CAMPAIGN_DEADLINE_UTC: ${{ github.event.inputs.campaign_deadline_utc || '' }}
+          ARENA_DEV_BATCH_MAX_CELLS: ${{ github.event.inputs.dev_batch_max_cells || '' }}
           # launch_trigger: CONF-20261215-V4 post-00:00-UTC reset (verified dual release 8b803fc, all 4 frozen V4 suites & 64 holdouts untouched)
         run: |
           # The frozen runner reads GITHUB_SHA as its checkout identity.
           release="$(git rev-parse HEAD)"
           echo "Dispatcher $GITHUB_SHA, checked out $release"
-          GITHUB_SHA="$release" python studio/arena_confirmatory_suite.py
+          if [[ "${ARENA_CONF_BATCH_ID}" == *"-V5"* || "${ARENA_CONF_BATCH_ID}" == *"_V5"* ]]; then
+            GITHUB_SHA="$release" python studio/arena_v5_suite.py
+          else
+            GITHUB_SHA="$release" python studio/arena_confirmatory_suite.py
+          fi
 
       - name: Preserve confirmatory suite reports & turn ledgers
         if: ${{ always() && hashFiles('confirmatory_out/*.json') != '' }}

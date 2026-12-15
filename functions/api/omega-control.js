@@ -41,8 +41,10 @@ import { quarantineStaleFractalSkillsForChannel, runDailyFractalLearningHook } f
 import {
   getDualIntelligenceStatus,
   resumeCheckpointedReasoningTasks,
+  runBidirectionalRouterVerification,
   runContinuousDeepSeekProviderDiscovery,
   runDualIntelligenceCapability,
+  verifySandBaseSilverQualification,
 } from '../_omega-dual-intelligence.js';
 import {
   auditAllOmegaFeatureFlags,
@@ -725,6 +727,7 @@ async function arenaAction(action,env,body) {
       crossEmployeeOnly: Boolean(body.cross_employee_only),
       maxOutputTokens: Math.min(4096, Math.max(512, Number(body.max_output_tokens || 2048))),
       pinnedWorkersAiModel: String(body.pinned_workers_ai_model || '').trim(),
+      pinnedGeminiModel: String(body.pinned_gemini_model || '').trim(),
     });
     return jsonResponse(res.ok ? 200 : 409, res);
   }
@@ -740,8 +743,25 @@ async function arenaAction(action,env,body) {
       currentContext: body.current_context || {},
       correlationId: body.correlation_id || '',
       pinnedWorkersAiModel: String(body.pinned_workers_ai_model || '').trim(),
+      pinnedGeminiModel: String(body.pinned_gemini_model || '').trim(),
     });
     return jsonResponse(res.ok ? 200 : 409, res);
+  }
+  if (action === 'verify_sandbase_silver') {
+    const res = await verifySandBaseSilverQualification(env, { db: env.DB, arenaDb: env.ARENA_DB });
+    await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_quota_verifier',
+      action: 'SANDBASE_SILVER_QUALIFICATION_VERIFIED',
+      channelId: 'tamanina_space',
+      correlationId: createCorrelationId('OMG-SB-SLV'),
+      outcome: res.silver_qualified ? 'QUALIFIED' : 'UNCONFIRMED',
+      detail: res,
+    }).catch(() => {});
+    return jsonResponse(200, res);
+  }
+  if (action === 'verify_bidirectional_router') {
+    const res = await runBidirectionalRouterVerification(env.DB, env, { arenaDb: env.ARENA_DB });
+    return jsonResponse(200, res);
   }
   if (action === 'arena_cycle_propose_fractal') {
     const res = await runArenaProposeFractal(env, {

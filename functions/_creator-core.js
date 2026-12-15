@@ -931,7 +931,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           : (fastInteractive ? ['gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'] : GEMINI_MODELS));
   const modelList = (!geminiOnly && !strictNeon && !strictHydrogen && String(env?.GEMINI_PAID_TIER || '').trim().toLowerCase() === 'true')
     ? [...PAID_TIER_FLAGSHIP_MODELS, ...baseModelList.filter((m) => !PAID_TIER_FLAGSHIP_MODELS.includes(m))]
-    : (geminiOnly ? baseModelList.slice(0, 1) : baseModelList);
+    : (geminiOnly ? baseModelList.slice(0, Array.isArray(preferredModels) && preferredModels.length > 1 ? Math.min(3, preferredModels.length) : 1) : baseModelList);
   const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
   let lastFailure = null;
   for (let mIdx = 0; apiKey && !preferGroqDirect && mIdx < modelList.length; mIdx++) {
@@ -1020,7 +1020,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
 
         const isThinkingModel = !model.includes('lite');
         const effLevel = thinkingLevel === 'medium' ? 'low' : (thinkingLevel || 'low');
-        const minOut = isThinkingModel ? 4096 : maxTokens;
+        const minOut = isThinkingModel ? Math.max(maxTokens, fastInteractive ? 2048 : 3072) : maxTokens;
         const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -1031,7 +1031,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           {
             method: 'POST',
             headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
-            signal: AbortSignal.timeout(fastInteractive ? 10000 : 20000),
+            signal: AbortSignal.timeout(fastInteractive ? 14000 : 45000),
             body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: gcfg }),
           }
         );
@@ -1045,7 +1045,12 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             retry_after: resp.headers.get('retry-after'),
             detail: errBody.slice(0, 240),
           };
-          if (lastFailure.retry_after) { onFailure?.(lastFailure); return null; }
+          // If another qualified Flash model is available on transient 503/504, try it before giving up;
+          // only short-circuit immediately on 429 with explicit Retry-After or on the last model.
+          if (lastFailure.retry_after && (resp.status === 429 || isLastModel)) {
+            onFailure?.(lastFailure);
+            return null;
+          }
           if (attempt < maxAttempts - 1 && !(resp.status === 429 && /limit|quota/i.test(errBody))) {
             await new Promise((r) => setTimeout(r, 2500));
             continue;
@@ -1053,7 +1058,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           break;
         }
         if (!resp.ok) {
-          lastFailure = { status: resp.status, quota_exhausted: false, error_code: `GEMINI_HTTP_${resp.status}`, model };
+          const errBody = await resp.text().catch(() => '');
+          lastFailure = { status: resp.status, quota_exhausted: false, error_code: `GEMINI_HTTP_${resp.status}`, model, detail: errBody.slice(0, 200) };
           break;
         }
         const data = await resp.json();
@@ -1067,6 +1073,10 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         break;
       } catch (err) {
         lastFailure = { status: null, quota_exhausted: false, error_code: 'GEMINI_NETWORK_OR_TIMEOUT', model, detail: String(err?.message || err).slice(0, 180) };
+        if (geminiOnly) {
+          onFailure?.(lastFailure);
+          return null;
+        }
         break;
       }
     }

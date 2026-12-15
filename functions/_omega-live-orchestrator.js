@@ -294,6 +294,8 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   const approved = Boolean(storedMode && String(row?.founder_approval_ref || '').trim() && Number(row?.p0_blockers_cleared) === 1);
   const autoProtection = Number(row?.auto_protection_active) === 1;
   let founderRisk = null;
+  let standingAuth = null;
+  const standingEnabled = String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
   if (production && runtimeSha && row && !killActive && !autoProtection && Number(ctrl?.omega_enabled) === 1
       && Number.isSafeInteger(Number(ctrl?.kill_epoch)) && Number(row.p0_blockers_cleared) === 1) {
     founderRisk = await db.prepare(`SELECT correlation_id,updated_at FROM omega_idempotency_keys
@@ -302,7 +304,21 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
         AND json_extract(response_json,'$.actor')='founder_authenticated'
         AND json_extract(response_json,'$.kill_epoch')=?`)
       .bind(founderLiveKey(runtimeSha),FOUNDER_LIVE_SCOPE,runtimeSha,Number(ctrl.kill_epoch)).first().catch(() => null);
+    if (!founderRisk && standingEnabled) {
+      // Standing authorization for routine updates within approved Founder permissions:
+      // Requires an unrevoked authenticated Founder grant at the exact current kill_epoch,
+      // zero kill switch, zero protection fallback, and preserves last_known_good_commit_sha for rollback.
+      standingAuth = await db.prepare(`SELECT correlation_id,updated_at,json_extract(response_json,'$.commit_sha') AS last_known_good_sha
+        FROM omega_idempotency_keys
+        WHERE scope=? AND status='FOUNDER_RISK_ACCEPTED'
+          AND json_valid(response_json)
+          AND json_extract(response_json,'$.actor')='founder_authenticated'
+          AND json_extract(response_json,'$.kill_epoch')=?
+        ORDER BY updated_at DESC LIMIT 1`)
+        .bind(FOUNDER_LIVE_SCOPE,Number(ctrl.kill_epoch)).first().catch(() => null);
+    }
   }
+  const activeGrant = founderRisk || standingAuth;
   const wantsLive = rawMode === OMEGA_OPERATING_MODES.LIVE_CANARY || rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
   const hasCanaryTarget = Boolean(row?.canary_channel_id && row?.canary_episode_id && row.canary_channel_id !== 'zozo_crew');
   const earlyRow = db && row && rawMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE
@@ -317,7 +333,7 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
   if (killActive || autoProtection || (!stateReadable && wantsLive)) {
     effectiveMode = OMEGA_OPERATING_MODES.LEGACY;
     governanceBlock = !stateReadable ? 'GOVERNANCE_STATE_UNAVAILABLE' : 'PROTECTION_ACTIVE';
-  } else if (founderRisk) {
+  } else if (activeGrant) {
     effectiveMode = OMEGA_OPERATING_MODES.LIVE_ADAPTIVE;
   } else if (wantsLive && (!approved || !hasCanaryTarget)) {
     effectiveMode = OMEGA_OPERATING_MODES.SHADOW;
@@ -334,10 +350,13 @@ export async function getOmegaActivationState(db, env = {}, { readOnly = false }
     operating_mode: effectiveMode,
     stored_mode: rawMode,
     activation_basis: founderRisk ? 'FOUNDER_RISK_ACCEPTED'
+      : standingAuth ? 'FOUNDER_STANDING_RELEASE_AUTH'
       : effectiveMode === OMEGA_OPERATING_MODES.LIVE_ADAPTIVE && observationPassed ? 'SIGNED_CANARY' : null,
-    activation_commit_sha: founderRisk ? runtimeSha : null,
-    activation_reference: founderRisk?.correlation_id || null,
-    canary_required_for_activation: !founderRisk,
+    activation_commit_sha: activeGrant ? runtimeSha : null,
+    last_known_good_commit_sha: standingAuth?.last_known_good_sha || (founderRisk ? runtimeSha : row?.deployed_commit_sha || null),
+    standing_authorization_active: Boolean(standingAuth),
+    activation_reference: activeGrant?.correlation_id || null,
+    canary_required_for_activation: !activeGrant,
     ...(readOnly ? { governance_state_readable: stateReadable && Boolean(row) } : {}),
     governance_block: governanceBlock,
     kill_switch_active: killActive,

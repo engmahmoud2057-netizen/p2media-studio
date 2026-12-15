@@ -36,8 +36,10 @@ import { recordLearningProofChain } from './_omega-live-orchestrator.js';
 import { hashEvidenceText } from './_omega-independent-evidence.js';
 import {
   DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  QUALIFIED_FREE_GEMINI_FLASH_MODELS,
   executeArenaPublicReasoning,
   PUBLIC_WORKDAY_READ_TOOLS,
+  resolveTelegramFreeGeminiApiKey,
 } from './_omega-dual-intelligence.js';
 import { readWorkdayPublicEvidence } from './_omega-public-workday.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
@@ -62,7 +64,7 @@ const RUNNER_EXECUTED_TOOLS = new Set([
 
 const VALID_AGENT_IDS = new Set(CREATOR_AGENTS_10.map(a => a.id));
 
-export async function openVerifiedArenaSandbox(rawEnv) {
+export async function openVerifiedArenaSandbox(rawEnv, { allowConfirmedFreeGemini = false } = {}) {
   const env = hydrateEnvConfig(rawEnv);
   const isolated = env?.ARENA_DB;
   if (!isolated || isolated === env?.DB) {
@@ -127,10 +129,16 @@ export async function openVerifiedArenaSandbox(rawEnv) {
     P2MEDIA_DEEPSEEK_PROVIDER: env.P2MEDIA_DEEPSEEK_PROVIDER,
     P2MEDIA_DEEPSEEK_QUALIFIED: env.P2MEDIA_DEEPSEEK_QUALIFIED,
     P2MEDIA_DUAL_INTELLIGENCE_MODE: env.P2MEDIA_DUAL_INTELLIGENCE_MODE,
+    P2MEDIA_SANDBASE_ACCOUNT_TIER: env.P2MEDIA_SANDBASE_ACCOUNT_TIER,
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: env.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS,
     P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: env.P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED,
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: env.P2MEDIA_SANDBASE_PRIVACY_VERIFIED,
     SANDBASE_API_KEY: env.SANDBASE_API_KEY,
+    ...(allowConfirmedFreeGemini && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true' ? {
+      P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+      P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,
+      ARENA_CONFIRMED_FREE_GEMINI_KEY: resolveTelegramFreeGeminiApiKey(env),
+    } : {}),
     TAMANINA_YOUTUBE_CLIENT_ID: env.TAMANINA_YOUTUBE_CLIENT_ID,
     TAMANINA_YOUTUBE_CLIENT_SECRET: env.TAMANINA_YOUTUBE_CLIENT_SECRET,
     TAMANINA_YOUTUBE_REFRESH_TOKEN: env.TAMANINA_YOUTUBE_REFRESH_TOKEN,
@@ -145,12 +153,13 @@ function verifyZeroCostReceipt(result, sandbox) {
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || (sandbox.SANDBASE_API_KEY && p.response_id === sandbox.SANDBASE_API_KEY)
       || (sandbox.GEMINI_API_KEY && p.response_id === sandbox.GEMINI_API_KEY)
+      || (sandbox.ARENA_CONFIRMED_FREE_GEMINI_KEY && p.response_id === sandbox.ARENA_CONFIRMED_FREE_GEMINI_KEY)
       || (sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY && p.response_id === sandbox.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY)
       || !result.trace_id
       || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
         || (isFreeCandidate(p.provider,p.model) && ![sandbox.ORCAROUTER_API_KEY,sandbox.RUNCRATE_API_KEY,sandbox.ZAI_API_KEY,sandbox.OPENROUTER_API_KEY,sandbox.AIHUBMIX_API_KEY].includes(p.response_id))
         || (p.provider === 'cloudflare_workers_ai' && isWorkersAiCandidate(p.model))
-        || (p.provider === 'google_gemini' && p.model === sandbox.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL))) {
+        || (p.provider === 'google_gemini' && (p.model === sandbox.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || QUALIFIED_FREE_GEMINI_FLASH_MODELS.includes(p.model))))) {
     return null;
   }
   return {
@@ -159,9 +168,13 @@ function verifyZeroCostReceipt(result, sandbox) {
     response_id: p.response_id,
     trace_id: result.trace_id,
     cost_usd: 0,
+    input_tokens: Number.isSafeInteger(p.usage?.input_tokens) ? p.usage.input_tokens
+      : Number.isSafeInteger(p.usage?.prompt_tokens) ? p.usage.prompt_tokens : null,
     output_tokens: Number.isSafeInteger(p.usage?.output_tokens) ? p.usage.output_tokens
       : Number.isSafeInteger(p.usage?.completion_tokens) ? p.usage.completion_tokens
       : Math.max(1, Math.ceil(String(result.text || '').length / 4)),
+    cached_tokens: Number.isSafeInteger(p.usage?.cached_tokens) ? p.usage.cached_tokens : 0,
+    reasoning_tokens: Number.isSafeInteger(p.usage?.reasoning_tokens) ? p.usage.reasoning_tokens : 0,
     total_tokens: Number.isSafeInteger(p.usage?.total_tokens) ? p.usage.total_tokens : null,
   };
 }
@@ -338,7 +351,7 @@ function executableSkills(rows) {
 
 async function invokeArenaModel(db, sandbox, {
   employeeId, capability, prompt, idempotencyKey, correlationId,
-  maxTokens = 768, jsonMode = false, tools = null, pinnedWorkersAiModel = '', fetchImpl, endpointsFixture,
+  maxTokens = 768, jsonMode = false, tools = null, pinnedWorkersAiModel = '', pinnedGeminiModel = '', fetchImpl, endpointsFixture,
 }) {
   if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, status: 'INVALID_EMPLOYEE_ID' };
   if (prompt.length > 16000) return {ok:false,status:'ARENA_CONTEXT_TOO_LONG'};
@@ -352,6 +365,7 @@ async function invokeArenaModel(db, sandbox, {
     jsonMode,
     tools,
     pinnedWorkersAiModel,
+    pinnedGeminiModel,
     fetchImpl,
     endpointsFixture,
   }).catch(() => null);
@@ -1496,10 +1510,11 @@ export async function runArenaCausalConditionTrial(env, {
   crossEmployeeOnly = false,
   maxOutputTokens = 2048,
   pinnedWorkersAiModel = '',
+  pinnedGeminiModel = '',
   fetchImpl,
   endpointsFixture,
 } = {}) {
-  const opened = await openVerifiedArenaSandbox(env);
+  const opened = await openVerifiedArenaSandbox(env, { allowConfirmedFreeGemini: Boolean(pinnedGeminiModel) });
   if (!opened.ok) return opened;
   const { db, sandbox } = opened;
   if (!VALID_AGENT_IDS.has(subjectAgentId) || !String(promptAr || '').trim()) {
@@ -1567,7 +1582,26 @@ export async function runArenaCausalConditionTrial(env, {
     toolContractTail = `Tool option: before finalizing your answer, you may call a tool (via native tool call OR by returning ONLY {"tool_request":{"tool":"${toolNames}","args":{...}}}). Otherwise return the final requested JSON object directly.`;
   }
   if (Array.isArray(toolObservations) && toolObservations.length > 0) {
-    sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(toolObservations)}`);
+    // Phase 01/05 token optimization: strip redundant URLs/timestamps while preserving 100% of cognitive & Uthmani evidence
+    const compactObs = toolObservations.map((entry) => {
+      const obs = entry?.observation;
+      if (obs && typeof obs === 'object' && obs.tool === 'quran_ayah_lookup' && obs.ok) {
+        return {
+          request: entry.request,
+          observation: {
+            ok: true,
+            tool: 'quran_ayah_lookup',
+            surah_number: obs.surah_number,
+            surah_name_ar: obs.surah_name_ar,
+            ayah_number: obs.ayah_number,
+            exact_uthmani_text_ar: obs.exact_uthmani_text_ar,
+            reference_citation: obs.reference_citation,
+          },
+        };
+      }
+      return entry;
+    });
+    sections.push(`Verified tool observations already returned in this turn:\n${JSON.stringify(compactObs)}`);
     sections.push(allowToolRequest
       ? 'You may invoke ONE more tool if needed, or return the final requested JSON object directly.'
       : 'Now return the final requested JSON object directly (no more tool_request).');
@@ -1576,7 +1610,8 @@ export async function runArenaCausalConditionTrial(env, {
   if (toolContractTail) sections.push(toolContractTail);
 
   const turnTag = Array.isArray(toolObservations) && toolObservations.length > 0 ? `t${toolObservations.length}` : 't0';
-  const nativeToolDefs = allowToolRequest && pinnedWorkersAiModel ? buildArenaOpenAiTools(trialTools, reusableTools) : null;
+  const nativeToolDefs = allowToolRequest && (pinnedWorkersAiModel || pinnedGeminiModel)
+    ? buildArenaOpenAiTools(trialTools, reusableTools) : null;
   const call = await invokeArenaModel(db, sandbox, {
     employeeId: subjectAgentId,
     capability: 'arena_unseen_trial_before',
@@ -1587,6 +1622,7 @@ export async function runArenaCausalConditionTrial(env, {
     jsonMode: !nativeToolDefs,
     tools: nativeToolDefs,
     pinnedWorkersAiModel,
+    pinnedGeminiModel,
     fetchImpl,
     endpointsFixture,
   });
@@ -1605,6 +1641,9 @@ export async function runArenaCausalConditionTrial(env, {
 
   const parsed = extractJsonSafe(call.text);
   const toolReq = normalizeArenaTool(parsed, trialTools, call.tool_calls, reusableTools);
+  const allToolReqs = Array.isArray(call.tool_calls) && call.tool_calls.length > 1
+    ? call.tool_calls.map((tc) => normalizeArenaTool(null, trialTools, [tc], reusableTools)).filter(Boolean)
+    : (toolReq ? [toolReq] : []);
 
   return {
     ok: true,
@@ -1615,6 +1654,7 @@ export async function runArenaCausalConditionTrial(env, {
     retrieved_experience_ids: retrievedExperiences.map((e) => e.id),
     retrieved_experience_authors: retrievedExperiences.map((e) => e.source_agent_id),
     tool_request: toolReq,
+    tool_requests: allToolReqs,
     tool_request_status: !allowToolRequest ? 'DISABLED_BY_PROTOCOL' : toolReq ? 'SELECTED' :
       parsed?.tool_request ? 'INVALID_REQUEST' : 'NONE',
     strategy_sha256: adaptedStrategyAr ? await hashEvidenceText(String(adaptedStrategyAr)) : null,
@@ -1625,7 +1665,11 @@ export async function runArenaCausalConditionTrial(env, {
     model: call.receipt.model,
     provider_receipt: call.receipt.response_id,
     trace_id: call.receipt.trace_id,
+    input_tokens: call.receipt.input_tokens,
     output_tokens: call.receipt.output_tokens,
+    cached_tokens: call.receipt.cached_tokens,
+    reasoning_tokens: call.receipt.reasoning_tokens,
+    total_tokens: call.receipt.total_tokens,
     llm_calls: 1,
   };
 }
@@ -1643,10 +1687,11 @@ export async function runArenaAutonomousAdaptation(env, {
   currentContext = {},
   correlationId = '',
   pinnedWorkersAiModel = '',
+  pinnedGeminiModel = '',
   fetchImpl,
   endpointsFixture,
 } = {}) {
-  const opened = await openVerifiedArenaSandbox(env);
+  const opened = await openVerifiedArenaSandbox(env, { allowConfirmedFreeGemini: Boolean(pinnedGeminiModel) });
   if (!opened.ok) return opened;
   const { db, sandbox } = opened;
   if (!VALID_AGENT_IDS.has(employeeId)) return { ok: false, code: 'INVALID_EMPLOYEE' };
@@ -1684,9 +1729,10 @@ export async function runArenaAutonomousAdaptation(env, {
     prompt,
     idempotencyKey: `adapt:${corr}:${employeeId}:${mode}`,
     correlationId: corr,
-    maxTokens: pinnedWorkersAiModel ? 4096 : 2048,
+    maxTokens: (pinnedWorkersAiModel || pinnedGeminiModel) ? 4096 : 2048,
     jsonMode: true,
     pinnedWorkersAiModel,
+    pinnedGeminiModel,
     fetchImpl,
     endpointsFixture,
   });

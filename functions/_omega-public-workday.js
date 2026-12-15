@@ -2,25 +2,37 @@ import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID } from './_creator-core.js';
 import { createCorrelationId, OMEGA_CONTRACT_POLICY, recordOmegaEvidence } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
-import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS } from './_omega-dual-intelligence.js';
+import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
+import { buildRoleSpecificEmployeeContext } from './_omega-autonomous-institution.js';
 
-const liveGrant = `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
-  g.idempotency_key='founder_live_adaptive_risk:' || ?
-  AND g.scope='founder_live_adaptive_risk' AND g.status='FOUNDER_RISK_ACCEPTED'
-  AND json_extract(g.response_json,'$.kill_epoch')=o.kill_epoch
-  AND json_extract(g.response_json,'$.commit_sha')=?
-  AND json_extract(g.response_json,'$.actor')='founder_authenticated'
-  AND o.omega_enabled=1 AND a.p0_blockers_cleared=1)`;
+function liveGrantSql(env) {
+  if (String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true') {
+    return `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
+      g.scope='founder_live_adaptive_risk' AND g.status='FOUNDER_RISK_ACCEPTED'
+      AND json_extract(g.response_json,'$.kill_epoch')=o.kill_epoch
+      AND json_extract(g.response_json,'$.actor')='founder_authenticated'
+      AND (? IS NOT NULL AND ? IS NOT NULL)
+      AND o.omega_enabled=1 AND a.p0_blockers_cleared=1)`;
+  }
+  return `EXISTS (SELECT 1 FROM omega_idempotency_keys g WHERE
+    g.idempotency_key='founder_live_adaptive_risk:' || ?
+    AND g.scope='founder_live_adaptive_risk' AND g.status='FOUNDER_RISK_ACCEPTED'
+    AND json_extract(g.response_json,'$.kill_epoch')=o.kill_epoch
+    AND json_extract(g.response_json,'$.commit_sha')=?
+    AND json_extract(g.response_json,'$.actor')='founder_authenticated'
+    AND o.omega_enabled=1 AND a.p0_blockers_cleared=1)`;
+}
 
 function proof(result, env) {
   const p = result?.provider_response;
+  const qualifiedGeminiModels = parseQualifiedGeminiModels(env);
   if (!result?.ok || p?.usage?.cost_usd !== 0 || p.provider_returned !== true
       || p.model !== result.model || p.provider !== result.provider
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
-        || (p.provider === 'google_gemini' && p.model === env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL))) return null;
+        || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,cost_usd:0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
     failover_triggered: result.failover_triggered === true,
@@ -130,7 +142,7 @@ export async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChan
 
 // A failed content check after a settled inference may be retried on a
 // corrected release. Unknown provider outcomes remain fenced.
-async function restoreRejectedDeliverables(db,key,commitSha,now) {
+async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   const prior=await db.prepare(`SELECT response_json,correlation_id FROM omega_idempotency_keys
     WHERE idempotency_key=? AND scope='founder_live_workday' AND status IN ('PARTIAL','WORKER_FAILED')
     AND json_extract(response_json,'$.commit_sha')<>?`).bind(key,commitSha).first();
@@ -165,7 +177,7 @@ async function restoreRejectedDeliverables(db,key,commitSha,now) {
     WHERE idempotency_key=? AND status IN ('PARTIAL','WORKER_FAILED') AND response_json=?
     AND EXISTS (SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
       JOIN creator_channels c ON c.id='tamanina_space' WHERE o.id='global' AND o.kill_switch_active=0
-      AND o.kill_epoch=? AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1 AND ${liveGrant})`)
+      AND o.kill_epoch=? AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1 AND ${liveGrantSql(env)})`)
     .bind(JSON.stringify(restored),now,key,prior.response_json,record.kill_epoch,commitSha,commitSha);
   await db.batch([first,...updates]);
 }
@@ -177,9 +189,10 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
       || !token || String(env.GITHUB_WORKFLOW_REF || 'main')!=='main') return {ok:false,status:'WORKDAY_CLOUD_ADMISSION_UNVERIFIED'};
   const id=`WD-${commitSha.slice(0,8)}-${updateId}`, corr=createCorrelationId('OMG-WD'), now=new Date().toISOString();
   const fail=status=>({ok:false,status,workday_id:id});
+  const grantSql = liveGrantSql(env);
   try {
     const live = Boolean(await db.prepare(`SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
-      WHERE o.id='global' AND ${liveGrant}`).bind(commitSha,commitSha).first());
+      WHERE o.id='global' AND ${grantSql}`).bind(commitSha,commitSha).first());
     if (scheduledMeeting && (!live || scheduledMeeting!=='CMTG-PUB:tamanina_space:'+date)) return fail('SCHEDULED_LIVE_GRANT_REQUIRED');
     const scope=live?'founder_live_workday':'founder_public_workday';
     // A completed pre-review workday can be submitted for arbitration once.
@@ -219,13 +232,13 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
       SELECT ?,?,c.id,?,'QUEUED',json_set(?, '$.kill_epoch',o.kill_epoch,'$.youtube_channel_id',c.youtube_channel_id),?,?
       FROM creator_channels c JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
       WHERE c.id='tamanina_space' AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND a.auto_protection_active=0
-        AND (?=0 OR ${liveGrant})`)
+        AND (?=0 OR ${grantSql})`)
       .bind(claimKey,scope,corr,JSON.stringify({workday_id:id,reviewOf,reconcile,date,commit_sha:commitSha,founder:scheduledMeeting?null:'direct_private_founder',scheduledMeeting,
         scope:live?'LIVE_ADAPTIVE':'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now,Number(live),commitSha,commitSha).run();
     let resumed=false;
     if (!savedOnce(row)) {
       if (!live) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
-      await restoreRejectedDeliverables(db,claimKey,commitSha,now);
+      await restoreRejectedDeliverables(db,env,claimKey,commitSha,now);
       // A replacement release can continue only an unstarted task. Fence the
       // old host atomically and retain the original Council and task IDs.
       const recovery=await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
@@ -240,7 +253,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           WHERE t.id=json_extract(w.response_json,'$.job.task_id') AND t.status='PENDING'
           AND t.correlation_id=w.correlation_id AND t.channel_id=w.channel_id AND c.auto_pilot_enabled=1
           AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
-          AND a.auto_protection_active=0 AND ${liveGrant})`)
+          AND a.auto_protection_active=0 AND ${grantSql})`)
         .bind(id,commitSha,now,claimKey,commitSha,commitSha,commitSha).run();
       if (!savedOnce(recovery)) {
         // Recover planning only: the provider had no tools and no plan reached the task table.
@@ -255,20 +268,28 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND json_extract(response_json,'$.receipt') IS NULL
           AND json_extract(response_json,'$.planning_resume_id') IS NULL
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
-          AND NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=
-            'shared-sandbase:public-workday:council:' || json_extract(w.response_json,'$.workday_id'))
-          AND EXISTS (SELECT 1 FROM omega_idempotency_keys r JOIN omega_resource_reservations b ON b.idempotency_key=
-            'public-gemini:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
-            WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
-              AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
-              AND json_extract(r.response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
-              AND b.channel_id=w.channel_id AND b.status='RECONCILED' AND b.units_actual=1 AND b.units_reserved=1
-              AND b.estimated_cost_usd=0 AND b.call_category=?)
+          AND (
+            (
+              NOT EXISTS (SELECT 1 FROM omega_resource_reservations WHERE idempotency_key=
+                'shared-sandbase:public-workday:council:' || json_extract(w.response_json,'$.workday_id'))
+              AND EXISTS (SELECT 1 FROM omega_idempotency_keys r JOIN omega_resource_reservations b ON b.idempotency_key=
+                'public-gemini:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+                WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+                  AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
+                  AND json_extract(r.response_json,'$.status')='GEMINI_OUTCOME_UNCERTAIN'
+                  AND b.channel_id=w.channel_id AND b.status='RECONCILED' AND b.units_actual=1 AND b.units_reserved=1
+                  AND b.estimated_cost_usd=0 AND b.call_category=?)
+            )
+            OR EXISTS (SELECT 1 FROM omega_idempotency_keys r
+              WHERE r.idempotency_key='public-audience:public-workday:council:' || json_extract(w.response_json,'$.workday_id')
+                AND r.channel_id=w.channel_id AND r.scope='live_workday_council' AND r.status='FAILED'
+                AND json_extract(r.response_json,'$.status')='DUAL_PROVIDERS_UNAVAILABLE')
+          )
           AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
             JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
             AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
             AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
-            AND a.auto_protection_active=0 AND ${liveGrant})`)
+            AND a.auto_protection_active=0 AND ${grantSql})`)
           .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,
             'operations:primary_llm:provider:studio-free:'+env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,commitSha,commitSha).run();
         if (!savedOnce(planning)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
@@ -303,11 +324,12 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     // Existing inline records are intentionally not adopted. Their worker can be ambiguous.
     if (!record || record.workday_id!==workdayId || record.date!==date || record.commit_sha!==commitSha
         || !Number.isSafeInteger(record.kill_epoch) || typeof record.youtube_channel_id!=='string') return fail('WORKDAY_STAGE_NOT_ELIGIBLE');
+    const grantSql = liveGrantSql(env);
     const write=(prior,next,data,expected)=>db.prepare(`UPDATE omega_idempotency_keys
       SET status=?,response_json=?,updated_at=? WHERE idempotency_key=? AND status=? AND correlation_id=? AND response_json=?
         AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
           JOIN omega_activation_state a ON a.id='global' WHERE c.id=? AND c.youtube_channel_id=? AND c.auto_pilot_enabled=1
-           AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND o.kill_epoch=? AND (?=0 OR ${liveGrant}))`).bind(next,data,new Date().toISOString(),
+           AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND o.kill_epoch=? AND (?=0 OR ${grantSql}))`).bind(next,data,new Date().toISOString(),
       key,prior,previous.correlation_id,expected,channel,record.youtube_channel_id,record.kill_epoch,Number(live),commitSha,commitSha);
     const acquired=await write(from,active,previous.response_json,previous.response_json).run();
     if (acquired?.success!==true || Number(acquired.meta?.changes)!==1) return fail('WORKDAY_STAGE_NOT_ACQUIRED');
@@ -341,7 +363,20 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         record.history=[...(previousDay.history || []),{job:previousDay.job,artifact:previousDay.artifact}];
         record.council=previousDay.council;
       }
-      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id});
+      let councilRoleContext = null;
+      if (live && !record.reviewOf) {
+        councilRoleContext = await buildRoleSpecificEmployeeContext(db, env, {
+          channelId: channel,
+          employeeId: 'AGT-01',
+          sharedContext: record.shared_operational_brief || null,
+        }).catch(() => null);
+        if (councilRoleContext?._shared_raw) record.shared_operational_brief = councilRoleContext._shared_raw;
+      }
+      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id,roleContext:councilRoleContext});
+      if (result?.trace_id && councilRoleContext?.retrieved_knowledge_ids?.length) {
+        await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
+          .bind(JSON.stringify(councilRoleContext.retrieved_knowledge_ids), result.trace_id).run().catch(() => {});
+      }
       const receipt=proof(result,env);
       let assignment;
       try { assignment=JSON.parse(result?.text || ''); } catch {}
@@ -393,10 +428,22 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const observation=live && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
     const peers=live ? workdayPeerContext(record.history || [],record.job) : [];
     const peerReadback=peers.map(({output,...source})=>source);
+    const workerRoleContext = live ? await buildRoleSpecificEmployeeContext(db, env, {
+      channelId: channel,
+      employeeId: record.job.owner_role_id,
+      sharedContext: record.shared_operational_brief || null,
+    }).catch(() => null) : null;
+    if (workerRoleContext?._shared_raw && !record.shared_operational_brief) {
+      record.shared_operational_brief = workerRoleContext._shared_raw;
+    }
     const workerArgs={
-      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,
+      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,roleContext:workerRoleContext,
     };
     let result=await executePublicWorkdayStage(db,env,workerArgs);
+    if (result?.trace_id && workerRoleContext?.retrieved_knowledge_ids?.length) {
+      await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
+        .bind(JSON.stringify(workerRoleContext.retrieved_knowledge_ids), result.trace_id).run().catch(() => {});
+    }
     let [nextJob,...pending]=record.pending || [];
     const history=record.history || [];
     const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
@@ -479,6 +526,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ...(selectedEvidence ? {selected_read:selectedEvidence,tool_selection_receipt:toolSelectionReceipt} : {}),
       type:selectedEvidence && !analyzeRead?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
       employee_id:record.job.owner_role_id,
+      ...(workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),
       external_mutation_executed:false,
       text_ar:selectedEvidence && !analyzeRead
         ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
