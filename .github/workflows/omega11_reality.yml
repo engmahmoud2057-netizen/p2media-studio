@@ -170,6 +170,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$RELEASE"
           for attempt in {1..60}; do
             if curl -fsS --max-time 10 "$ORIGIN/api/health" | jq -e --arg sha "$RELEASE" '.status == "healthy" and .deployed_commit_sha == $sha'; then
+              sleep 15
               exit 0
             fi
             sleep 10
