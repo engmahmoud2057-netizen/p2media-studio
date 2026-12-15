@@ -305,7 +305,7 @@ jobs:
         run: |
           set -eu
           mkdir -p verification_out
-          echo "=== Triggering Autonomous Pre-Studio Sync & Live Workday Recovery on Production ==="
+          echo "=== Triggering Autonomous Pre-Studio Sync & Live Workday Recovery on Production (v2: Gemini tool:null fix) ==="
           curl -sS --max-time 95 -X POST "$ORIGIN/api/episodes" \
             -H "Authorization: Bearer $STUDIO_BRIDGE_KEY" \
             -H "Content-Type: application/json" \

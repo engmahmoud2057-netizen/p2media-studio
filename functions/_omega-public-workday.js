@@ -1,5 +1,5 @@
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
-import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID } from './_creator-core.js';
+import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe } from './_creator-core.js';
 import { createCorrelationId, OMEGA_CONTRACT_POLICY, recordOmegaEvidence } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
@@ -46,9 +46,9 @@ const safeText = (text,max) => typeof text === 'string' && text.trim().length > 
 const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
 const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
 
-const validToolHint = key => key === undefined || key === 'none' || Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,key);
+const validToolHint = key => key === undefined || key === null || key === '' || key === 'none' || Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,key);
 
-const validDependencies = (ordinals, before) => ordinals === undefined || (
+const validDependencies = (ordinals, before) => ordinals === undefined || ordinals === null || (
   Array.isArray(ordinals) && new Set(ordinals).size === ordinals.length
   && ordinals.every(n => Number.isSafeInteger(n) && n > 0 && n < before)
 );
@@ -256,14 +256,14 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND a.auto_protection_active=0 AND ${grantSql})`)
         .bind(id,commitSha,now,claimKey,commitSha,commitSha,commitSha).run();
       if (!savedOnce(recovery)) {
-        // Recover planning only: no plan reached the task table and no provider receipt settled.
+        // Recover planning only: no plan reached the task table.
         // Under Standing Production Release Authorization, allow bounded recovery on the same OR new SHA
-        // after transient provider unavailability without requiring a manual commit or Founder intervention.
+        // after transient provider unavailability, or on a new fixed release SHA after a rejected council format.
         const standingEnabled = String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
         const shaGateSql = standingEnabled
           ? `(json_extract(response_json,'$.commit_sha')<>? OR (julianday('now') - julianday(w.updated_at)) * 1440 >= 10)`
           : `json_extract(response_json,'$.commit_sha')<>?`;
-        const planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
+        let planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
           response_json=json_set(response_json,
             '$.planning_resume_id',coalesce(json_extract(response_json,'$.planning_resume_id'),json_extract(response_json,'$.workday_id')),
             '$.planning_retry_count',coalesce(json_extract(response_json,'$.planning_retry_count'),0)+1,
@@ -298,6 +298,27 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             AND a.auto_protection_active=0 AND ${grantSql})`)
           .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,
             'operations:primary_llm:provider:studio-free:'+env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,commitSha,commitSha).run();
+        if (!savedOnce(planning) && standingEnabled) {
+          // On a new release SHA after a council format rejection (0 tasks persisted), allow one fresh planning attempt.
+          planning = await db.prepare(`UPDATE omega_idempotency_keys AS w SET status='QUEUED',
+            response_json=json_remove(json_set(response_json,
+              '$.prior_rejected_receipt',json(json_extract(response_json,'$.receipt')),
+              '$.planning_retry_count',coalesce(json_extract(response_json,'$.planning_retry_count'),0)+1,
+              '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?),
+              '$.receipt','$.planning_resume_id'),
+            updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COUNCIL_UNVERIFIED'
+            AND json_extract(response_json,'$.commit_sha')<>?
+            AND json_extract(response_json,'$.scheduledMeeting')=?
+            AND json_extract(response_json,'$.receipt') IS NOT NULL
+            AND coalesce(json_extract(response_json,'$.planning_retry_count'),0) < 3
+            AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE channel_id=w.channel_id AND correlation_id=w.correlation_id)
+            AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
+              JOIN omega_activation_state a ON a.id='global' WHERE c.id=w.channel_id
+              AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
+              AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
+              AND a.auto_protection_active=0 AND ${grantSql})`)
+            .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,commitSha,commitSha).run();
+        }
         if (!savedOnce(planning)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
       }
       resumed=true;
@@ -384,15 +405,26 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           .bind(JSON.stringify(councilRoleContext.retrieved_knowledge_ids), result.trace_id).run().catch(() => {});
       }
       const receipt=proof(result,env);
-      let assignment;
-      try { assignment=JSON.parse(result?.text || ''); } catch {}
-      const entries=live && Array.isArray(assignment?.assignments) ? assignment.assignments : [assignment];
-      const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,220) && (live
-        ? Object.keys(item).every(key=>['owner_role_id','reason_ar','task_ar','tool','depends_on'].includes(key))
-          && validDependencies(item.depends_on,index+1)
+      const assignment=extractJsonSafe(result?.text || '');
+      const rawEntries=live && Array.isArray(assignment?.assignments) ? assignment.assignments : [assignment];
+      const entries=live
+        ? rawEntries.map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const norm = {
+              owner_role_id: item.owner_role_id,
+              task_ar: typeof item.task_ar === 'string' ? item.task_ar.trim() : item.task_ar,
+              reason_ar: typeof item.reason_ar === 'string' ? item.reason_ar.trim() : item.reason_ar,
+            };
+            if (item.tool !== undefined && item.tool !== null && item.tool !== '') norm.tool = item.tool;
+            if (item.depends_on !== undefined && item.depends_on !== null) norm.depends_on = item.depends_on;
+            return norm;
+          })
+        : rawEntries;
+      const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,260) && (live
+        ? validDependencies(item.depends_on,index+1)
           && validToolHint(item.tool)
           && typeof item.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,item.owner_role_id)
-          && safeText(item.task_ar,240)
+          && safeText(item.task_ar,320)
         : Object.keys(item).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(item.job)))
         && new Set(entries.map(item=>item.task_ar?.normalize('NFKC').trim().replace(/\s+/g,' '))).size===entries.length;
       if (!record.reviewOf && (!receipt || !valid)) {
@@ -477,7 +509,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     }
     let review;
     if (live && record.job.review) {
-      try { review=JSON.parse(result?.text || ''); } catch {}
+      review = extractJsonSafe(result?.text || '');
     }
     const actions=Array.isArray(review?.follow_ups) ? review.follow_ups
       : review?.follow_up===null ? [] : [review?.follow_up];
@@ -487,7 +519,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       && !(Object.hasOwn(review,'follow_ups') && Object.hasOwn(review,'follow_up'))
       && actions.every((action,index)=>{
         if (typeof action?.owner_role_id!=='string' || !Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
-          || !safeText(action.task_ar,240) || !safeText(action.reason_ar,220)
+          || !safeText(action.task_ar,320) || !safeText(action.reason_ar,260)
           || !validToolHint(action.tool) || !validDependencies(action.depends_on,record.job.ordinal+index+1)) return false;
         const key=normalize(action.task_ar);
         if (seen.has(key)) return false;
