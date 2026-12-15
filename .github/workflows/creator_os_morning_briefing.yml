@@ -132,6 +132,7 @@ jobs:
 
       - name: Record the Council without queuing unreleased work
         if: ${{ github.event.inputs.slot != 'arena_autonomous_cycle' && github.event.inputs.slot != 'arena_causal_diagnostic' }}
+        timeout-minutes: 45
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
@@ -150,7 +151,13 @@ jobs:
           HYDROGEN_RETRY_INTERVAL_SEC: '60'
           HYDROGEN_ALLOW_FALLBACK: 'false'
           HYDROGEN_MAX_CONTINUATIONS: '0'
-        run: python studio/hydrogen_patient_client.py
+        run: |
+          # Enforceable external OS watchdog around Python timeout=None (22m single private turn / 40m multi-task workday)
+          if [[ "$SLOT" == private-reason:* ]]; then
+            timeout -k 15 1320 python studio/hydrogen_patient_client.py
+          else
+            timeout -k 15 2400 python studio/hydrogen_patient_client.py
+          fi
 
       - name: Release Verified Live Workday Episodes to Studio Queue (LIVE_ADAPTIVE Only)
         if: ${{ success() && inputs.public_workday_id != '' }}

@@ -432,3 +432,47 @@ test('Permanent no-short-timeout policy: 20-min cloud ceiling and zero duplicate
   assert.equal(deepseekCalls, 0, 'Must never double-spend onto DeepSeek after uncertain Gemini transport drop');
   assert.equal(workersAiCalls, 0, 'Must never double-spend onto Workers AI after uncertain Gemini transport drop');
 });
+
+test('Bounded UNKNOWN & orphan reconciliation clears stale TG_RUNNING and RESERVED (>25m) conservatively without quota leak', async () => {
+  const db = createSqliteD1();
+  const sha = '1111111111111111111111111111111111111111';
+  await seedProductionBase(db, { commitSha: sha });
+
+  // Seed 1 stale TG_RUNNING (>30m old, no employee reply) + 1 stale orphan RESERVED (>30m old)
+  db.raw.exec(`
+    INSERT INTO omega_reasoning_checkpoints (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, correlation_id, attempts, last_error, created_at, updated_at)
+    VALUES ('OMG-CHK-STALE99', 'private:CORR-STALE99', 'tamanina_space', 'AGT-10', 'private_telegram', 'TG_RUNNING', 'abcd',
+      '{"schema_version":1,"corr":"CORR-STALE99","channelId":"tamanina_space","employee":"AGT-10","expires":${Date.now() - 1800000}}',
+      'CORR-STALE99', 2, 'GEMINI_TIMEOUT_UNKNOWN', datetime('now','-40 minutes'), datetime('now','-35 minutes'));
+    INSERT INTO omega_resource_reservations (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, gpu_seconds_reserved, estimated_cost_usd, status, correlation_id, created_at, updated_at)
+    VALUES ('OMG-RES-ORPHAN1', 'telegram-studio:CORR-STALE99', date('now'), 'tamanina_space', 'operations:primary_llm:provider:studio-free:gemini-3-flash-preview', 1, NULL, 0, 0, 'RESERVED', 'CORR-STALE99', datetime('now','-40 minutes'), datetime('now','-40 minutes'));
+  `);
+
+  const env = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    CF_PAGES_COMMIT_SHA: sha,
+    STUDIO_BRIDGE_KEY: 'bridge-secret-1',
+    CREATOR_TELEGRAM_CHAT_ID: '6065493331',
+  };
+  const req = new Request('https://p2media-studio.pages.dev/api/telegram', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer bridge-secret-1' },
+    body: JSON.stringify({ action: 'resume_stalled_private_reply', commit_sha: sha }),
+  });
+  const resp = await telegramPost({ request: req, env });
+  const body = await resp.json();
+
+  assert.equal(resp.status, 200);
+  assert.equal(body.status, 'IDLE');
+  assert.equal(body.reconciled_unknown_checkpoints, 1);
+  assert.equal(body.reconciled_orphan_reservations, 1);
+
+  const chk = await db.prepare('SELECT status, last_error FROM omega_reasoning_checkpoints WHERE id = ?').bind('OMG-CHK-STALE99').first();
+  assert.equal(chk.status, 'TG_OUTCOME_UNKNOWN');
+  assert.equal(chk.last_error, 'RUNNER_EXPIRED_UNKNOWN');
+
+  const resRow = await db.prepare('SELECT status, units_reserved, units_actual FROM omega_resource_reservations WHERE id = ?').bind('OMG-RES-ORPHAN1').first();
+  assert.equal(resRow.status, 'RECONCILED');
+  assert.equal(resRow.units_actual, 1, 'Uncertain expired reservation must stay conservatively counted against daily cap');
+});

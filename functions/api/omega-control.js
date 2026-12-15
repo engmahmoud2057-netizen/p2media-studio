@@ -1410,6 +1410,171 @@ async function arenaAction(action,env,body) {
 
     return jsonResponse(200, batchSummary);
   }
+  if (action === 'verify_concurrent_patient_architecture') {
+    const runId = String(body?.run_id || createCorrelationId('OMG-PAT-CONC')).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48);
+    const sha = String(env.CF_PAGES_COMMIT_SHA || '').trim();
+    const startedAt = Date.now();
+    const priorGemHealth = await getProviderHealth(env.DB, 'gemini_public_audience').catch(() => null);
+
+    const tasks = [
+      {
+        label: 'emp_deterministic_shift',
+        kind: 'deterministic',
+        emp: 'AGT-10',
+        hosted: false,
+        injectGemini: null,
+        text: 'يا طارق، عايز تحديث مباشر عن حالة الوردية والمهام المكتملة والمعلقة دلوقتي',
+      },
+      {
+        label: 'emp_live_gemini_or_deepseek',
+        kind: 'cognitive_live',
+        emp: 'AGT-01',
+        hosted: true,
+        injectGemini: null,
+        text: 'ما أولويتك التحريرية الأولى لرفع احتفاظ الجمهور في مساحة طمأنينة في سطرين فقط بدون استدعاء أدوات؟',
+      },
+      {
+        label: 'emp_patient_deepseek_floor',
+        kind: 'failover_deepseek_floor',
+        emp: 'AGT-03',
+        hosted: true,
+        injectGemini: 429,
+        text: 'اقترحي هوك افتتاحي هادئ لمدة 3 ثوانٍ لشورت عن الطمأنينة الليلية في سطرين فقط بدون استدعاء أدوات.',
+      },
+    ];
+
+    let results = [];
+    try {
+      results = await Promise.all(tasks.map(async (item, i) => {
+        const t0 = Date.now();
+        const empNameAr = getCanonicalEmployee(item.emp).name_ar;
+        const mCorr = `${runId}-C${i + 1}`;
+        const customFetch = item.injectGemini
+          ? async (url, opts) => {
+              if (String(url || '').includes('generativelanguage.googleapis.com')) {
+                return new Response(
+                  JSON.stringify({ error: { code: item.injectGemini, message: `ConcurrentVerify simulated Gemini HTTP ${item.injectGemini}` } }),
+                  { status: item.injectGemini, headers: { 'content-type': 'application/json', 'retry-after': '60' } }
+                );
+              }
+              return fetch(url, opts);
+            }
+          : null;
+
+        const dirRes = await handleHumanDirectorMessage(env, {
+          channelId: 'tamanina_space',
+          userText: item.text,
+          telegramChatId: null,
+          lockedEmployeeId: item.emp,
+          trustedOperator: false,
+          founderExecutiveAuthorized: true,
+          fetchImpl: customFetch,
+          telegramExecutive: {
+            update_id: Date.now() + i + 1,
+            hosted: Boolean(item.hosted),
+            correlation_id: mCorr,
+          },
+        }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
+
+        const latencyMs = Date.now() - t0;
+        const traceRow = dirRes?.trace_id
+          ? await env.DB.prepare(
+              `SELECT execution_id, employee_id, actual_model_and_provider_json, retrieved_knowledge_ids_json,
+                      final_decision_json, resource_consumption_json, observed_outcome, fallback_reason, correlation_id, created_at
+                 FROM omega_execution_traces WHERE execution_id = ? LIMIT 1`
+            ).bind(dirRes.trace_id).first().catch(() => null)
+          : null;
+
+        const replyText = String(dirRes?.reply_ar || '');
+        const tools = Array.isArray(dirRes?.executed_tools) ? dirRes.executed_tools : [];
+        const dupTools = tools.length - new Set(tools.map((t) => t.tool)).size;
+        const noGptOss = !/gpt-oss|cloudflare_workers_ai/i.test(`${dirRes?.provider || ''}:${dirRes?.model || ''}`);
+
+        let ok = false;
+        let failures = [];
+        if (item.kind === 'deterministic') {
+          ok = Boolean(
+            dirRes?.execution_kind === 'DETERMINISTIC_EXECUTION'
+            && /بيانات حية حتمية من D1/.test(replyText)
+            && replyText.includes(item.emp)
+            && Number(dirRes?.cost_usd ?? 0) === 0
+            && dirRes?.trace_id
+            && latencyMs < 5000
+          );
+          if (!ok) failures.push('DETERMINISTIC_CHECK_FAILED');
+        } else {
+          const verdict = evaluateTelegramCognitiveVerification(dirRes, traceRow, {
+            expectedProvider: item.kind === 'failover_deepseek_floor' ? 'sandbase_deepseek_free' : null,
+            expectedEmployeeId: item.emp,
+            expectedEmployeeNameAr: empNameAr,
+            requireFailover: item.kind === 'failover_deepseek_floor',
+            allowFailover: true,
+            requireKnowledgeRetrieval: false,
+            requireZeroCost: true,
+          });
+          ok = Boolean(verdict.ok && noGptOss && dupTools === 0);
+          failures = [
+            ...verdict.failures,
+            ...(!noGptOss ? ['BELOW_DEEPSEEK_FLOOR_DOWNGRADE'] : []),
+            ...(dupTools > 0 ? ['DUPLICATE_TOOL_EXECUTION'] : []),
+          ];
+        }
+
+        return {
+          label: item.label,
+          employee_id: item.emp,
+          employee_name_ar: empNameAr,
+          ok,
+          latency_ms: latencyMs,
+          execution_kind: dirRes?.execution_kind || 'UNKNOWN',
+          provider: dirRes?.provider || 'none',
+          model: dirRes?.model || 'none',
+          trace_id: dirRes?.trace_id || null,
+          response_id: dirRes?.response_id || null,
+          failover_triggered: Boolean(dirRes?.failover_triggered),
+          no_gpt_oss_downgrade: noGptOss,
+          duplicate_tool_count: dupTools,
+          cost_usd: Number(dirRes?.cost_usd ?? 0),
+          failures,
+        };
+      }));
+    } finally {
+      if (!priorGemHealth?.cooldown_active) {
+        await clearProviderCooldown(env.DB, 'gemini_public_audience').catch(() => {});
+      }
+    }
+
+    const [orphans, staleRunning, paidTraces] = await Promise.all([
+      env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_resource_reservations WHERE status='RESERVED' AND datetime(created_at) < datetime('now','-25 minutes')`).first().catch(() => ({ cnt: -1 })),
+      env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints WHERE status='TG_RUNNING' AND datetime(updated_at) < datetime('now','-25 minutes')`).first().catch(() => ({ cnt: -1 })),
+      env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_execution_traces WHERE CAST(COALESCE(json_extract(actual_model_and_provider_json,'$.cost_usd'),0) AS REAL) > 0`).first().catch(() => ({ cnt: -1 })),
+    ]);
+
+    const summary = {
+      ok: results.every((r) => r.ok === true) && Number(orphans?.cnt) === 0 && Number(staleRunning?.cnt) === 0 && Number(paidTraces?.cnt) === 0,
+      run_id: runId,
+      deployed_commit_sha: sha,
+      verified_at: new Date().toISOString(),
+      concurrent_wall_ms: Date.now() - startedAt,
+      passed: results.filter((r) => r.ok).length,
+      total: results.length,
+      orphan_reservations_gt25m: Number(orphans?.cnt ?? -1),
+      stale_tg_running_gt25m: Number(staleRunning?.cnt ?? -1),
+      paid_traces_global: Number(paidTraces?.cnt ?? -1),
+      total_cost_usd: 0,
+      results,
+    };
+    const saved = await writeOmegaAuditLog(env.DB, {
+      actor: 'omega_patient_arch_verifier',
+      action: 'OMEGA_PATIENT_ARCH_FINAL_VERIFICATION',
+      channelId: 'tamanina_space',
+      correlationId: runId,
+      outcome: summary.ok ? 'PASS' : 'FAIL',
+      detail: summary,
+    }).catch(() => null);
+    summary.audit_id = saved?.id || null;
+    return jsonResponse(200, summary);
+  }
   if (action === 'arena_cycle_propose_fractal') {
     const res = await runArenaProposeFractal(env, {
       proposerAgentId: body.proposer_agent_id,

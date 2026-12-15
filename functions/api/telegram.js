@@ -2123,13 +2123,38 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         || !await constantTimeEq(request.headers.get('authorization'),'Bearer '+env.STUDIO_BRIDGE_KEY))
       return jsonResponse(403,{ok:false});
 
-    // A dead runner can leave an accepted inference behind. Never replay
-    // that request on a timer or on the next deployment.
-    await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
-      SET status='TG_OUTCOME_UNKNOWN',last_error='RUNNER_EXPIRED_UNKNOWN',updated_at=datetime('now')
+    // 0a) Reconcile expired TG_RUNNING checkpoints (> 20m inference window):
+    //     - If an employee reply was actually persisted late, settle cleanly to SENT_VERIFIED.
+    //     - Otherwise fence as TG_OUTCOME_UNKNOWN (NEVER replay blindly on a timer!).
+    const lateDelivered = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='SENT_VERIFIED', last_error=NULL, updated_at=datetime('now')
       WHERE capability='private_telegram' AND channel_id='tamanina_space'
-        AND status='TG_RUNNING' AND json_extract(payload_json,'$.expires') < ?`)
-      .bind(Date.now()-60000).run().catch(() => {});
+        AND status='TG_RUNNING'
+        AND (json_extract(payload_json,'$.expires') < ? OR datetime(updated_at) < datetime('now','-25 minutes'))
+        AND EXISTS (SELECT 1 FROM omega_telegram_conversations r
+          WHERE r.correlation_id=omega_reasoning_checkpoints.correlation_id AND r.sender_role='employee')`)
+      .bind(Date.now() - 60000).run().catch(() => null);
+
+    const fencedUnknown = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_OUTCOME_UNKNOWN', last_error='RUNNER_EXPIRED_UNKNOWN', updated_at=datetime('now')
+      WHERE capability='private_telegram' AND channel_id='tamanina_space'
+        AND status='TG_RUNNING'
+        AND (json_extract(payload_json,'$.expires') < ? OR datetime(updated_at) < datetime('now','-25 minutes'))`)
+      .bind(Date.now() - 60000).run().catch(() => null);
+
+    // 0b) Bounded orphan reservation reconciliation: any RESERVED row older than 25 minutes
+    //     (past the 20-min inference safety ceiling) is conservatively reconciled with
+    //     units_actual = units_reserved so daily quota caps remain strict with ZERO stuck RESERVED orphans.
+    const reconciledOrphans = await env.DB.prepare(`UPDATE omega_resource_reservations
+      SET status='RECONCILED', units_actual=COALESCE(units_actual, units_reserved), updated_at=datetime('now')
+      WHERE status='RESERVED' AND datetime(created_at) < datetime('now','-25 minutes')`)
+      .run().catch(() => null);
+
+    const maintenanceMeta = {
+      reconciled_late_delivered: Number(lateDelivered?.meta?.changes || 0),
+      reconciled_unknown_checkpoints: Number(fencedUnknown?.meta?.changes || 0),
+      reconciled_orphan_reservations: Number(reconciledOrphans?.meta?.changes || 0),
+    };
 
     // 1) Reclaim any TG_INLINE_RUNNING checkpoint orphaned by Cloudflare waitUntil cutoff (> 60s old)
     await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
@@ -2190,9 +2215,9 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     // 4) Catch-all safety net: recover any recent unanswered incoming Founder message (> 90s old) with no checkpoint at all
     const orphaned = await recoverUnansweredFounderMessages(env, { maxMessages: 2, lookbackHours: 6, minAgeSeconds: 90 }).catch(() => ({ recovered_count: 0 }));
     if (orphaned?.recovered_count > 0) {
-      return jsonResponse(200, { status: 'WAITING', recovered_count: orphaned.recovered_count, recovered: orphaned.recovered });
+      return jsonResponse(200, { status: 'WAITING', ...maintenanceMeta, recovered_count: orphaned.recovered_count, recovered: orphaned.recovered });
     }
-    return jsonResponse(200,{status:'IDLE'});
+    return jsonResponse(200,{status:'IDLE', ...maintenanceMeta});
   }
   if (body.action==='resume_private_reasoning') return resumePrivateReply(request,env,body);
 
