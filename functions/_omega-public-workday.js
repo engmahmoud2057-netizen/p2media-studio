@@ -304,7 +304,10 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
               WHERE idempotency_key=? AND status='WORKER_FAILED' AND correlation_id=?`).bind(JSON.stringify(restoredState), now, claimKey, dateFailed.correlation_id);
             const updTasks = db.prepare(`UPDATE omega_tasks SET status='PENDING', error_msg='', updated_at=?
               WHERE channel_id='tamanina_space' AND correlation_id=? AND status='FAILED' AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED')`).bind(now, dateFailed.correlation_id);
-            await db.batch([updWd, updTasks]).catch(() => {});
+            const clearWorkerIdem = db.prepare(`DELETE FROM omega_idempotency_keys
+              WHERE scope='live_workday_task' AND channel_id='tamanina_space' AND status='FAILED'
+                AND json_extract(response_json,'$.status') IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED')`);
+            await db.batch([updWd, updTasks, clearWorkerIdem]).catch(() => {});
           }
         }
       }

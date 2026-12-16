@@ -704,9 +704,15 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     if (!todayMtg) {
       const yWd = await db.prepare(
         `SELECT idempotency_key, status, correlation_id FROM omega_idempotency_keys
-          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('JOB_ASSIGNED','WORKER_FAILED') LIMIT 1`
+          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('JOB_ASSIGNED','WORKER_FAILED','COMPLETED','PARTIAL') LIMIT 1`
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
+      const yHasPendingStudioRelease = Boolean(
+        yWd && ['COMPLETED', 'PARTIAL'].includes(yWd.status) && !(await db.prepare(
+          `SELECT 1 FROM omega_idempotency_keys WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ? LIMIT 1`
+        ).bind(channelId, `studio-workday-release:${channelId}:${yesterdayCairo}:%`).first().catch(() => null))
+      );
       const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
+        || yHasPendingStudioRelease
         || (yWd?.status === 'WORKER_FAILED' && Boolean(await db.prepare(
           `SELECT 1 FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? AND status = 'FAILED' AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED') LIMIT 1`
         ).bind(channelId, yWd.correlation_id).first().catch(() => null)));

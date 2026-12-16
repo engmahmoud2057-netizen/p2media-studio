@@ -280,7 +280,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          # Trigger closure pass 3: PUBLIC_COUNCIL_CAIRO_DAY_CHANGED rollover + fast 2-round collaboration
+          # Trigger closure pass 4: expire orphan OPEN collab + clear zero-LLM date-rollover worker idempotency keys + yesterday studio release
           RUN_ID="OMG-AUTOCLOSE-${GITHUB_RUN_ID}"
           BASE="https://p2media-studio.pages.dev/api"
           echo "=== 1. Durable Recovery (5 CHECKPOINTED_AWAITING_RESOURCES + Failed Audit Delivery + GitHub Perms) ==="

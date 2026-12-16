@@ -910,6 +910,12 @@ export async function runBoundedCollaboration(db, {
   }
 
   // 6) Duplicate task / event idempotency detection
+  // Expire orphaned OPEN collaboration events past expires_at (e.g. edge timeout) so they never permanently deadlock retries.
+  const nowUtcIso = new Date(nowMs).toISOString();
+  await db.prepare(
+    "UPDATE omega_collab_events SET status = 'TIMED_OUT_ORPHAN', updated_at = ? WHERE channel_scope = ? AND status = 'OPEN' AND expires_at IS NOT NULL AND expires_at <= ?"
+  ).bind(cairoNow().iso, String(channelScope), nowUtcIso).run().catch(() => {});
+
   const objHash = await sha256Short(`${channelScope}|${normalizeArabicForNgrams(objectiveAr)}`);
   const effKey = String(idempotencyKey || `collab:${channelScope}:${objHash}`).trim();
   const existingEv = await db.prepare(

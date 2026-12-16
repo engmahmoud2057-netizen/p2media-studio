@@ -16,6 +16,7 @@ import {
   sanitizeScopedReasoningContext,
 } from '../functions/_omega-dual-intelligence.js';
 import { enforceShortsOnly2PerDayPolicy } from '../functions/api/meeting.js';
+import { runBoundedCollaboration } from '../functions/_omega-collective-brain.js';
 import { runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
 import {
   evaluateTelegramCognitiveVerification,
@@ -467,4 +468,49 @@ test('Durable Cloud Recovery: resumeCheckpointedReasoningTasks reconciles stale 
   assert.equal(res.resumed, 0, 'Expired synthetic router probes must be reconciled without replaying LLM inference');
   const row = await db.prepare("SELECT status, last_error FROM omega_reasoning_checkpoints WHERE id='OMG-CHK-STALE-PROBE'").first();
   assert.equal(row.status, 'RECONCILED_PROBE_EXPIRED');
+});
+
+test('Genuine Collaboration Recovery: expired orphan OPEN collab events transition to TIMED_OUT_ORPHAN without causing permanent DUPLICATE_COLLAB_TASK', async () => {
+  const db = await createMemoryD1();
+  const env = { ...makeProdEnv(db), P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EVENT_BUS: 'true' };
+  const objectiveAr = 'اقتراح تجربة محتوى صغيرة قابلة للدحض وتحديد تفسير بديل ونقد قائم على الأدلة من الملاحظات المتاحة. لا تنفيذ ولا نشر.';
+  const nowMs = Date.parse('2026-12-16T00:05:00.000Z');
+  // Seed an expired orphan OPEN event with the exact same objective hash
+  const firstRun = await runBoundedCollaboration(db, env, {
+    senderAgentId: 'AGT-03',
+    recipientAgentIds: ['AGT-04'],
+    channelScope: 'tamanina_space',
+    evidenceIds: ['OMG-EVD-TEST1'],
+    objectiveAr,
+    roundsRequested: 2,
+    budgetCallsCap: 4,
+    useOptionalLlm: false,
+    idempotencyKey: 'orphan-ev-1',
+    expiresAt: '2026-12-16T00:01:00.000Z',
+    nowMs: Date.parse('2026-12-16T00:00:00.000Z'),
+    independentProposerFn: async ({ agentId }) => ({ proposal_ar: `مقترح ${agentId}`, stance: 'SUPPORT' }),
+    critiqueFn: async ({ agentId }) => ({ critique_ar: `نقد ${agentId}`, stance: 'SUPPORT' }),
+  });
+  assert.equal(firstRun.ok, true);
+  // Simulate an edge timeout leaving the event stuck OPEN past expires_at
+  db.raw.exec("UPDATE omega_collab_events SET status = 'OPEN', expires_at = '2026-12-16T00:01:00.000Z' WHERE event_id = '" + firstRun.event_id + "'");
+  const retryRun = await runBoundedCollaboration(db, env, {
+    senderAgentId: 'AGT-03',
+    recipientAgentIds: ['AGT-04'],
+    channelScope: 'tamanina_space',
+    evidenceIds: ['OMG-EVD-TEST1'],
+    objectiveAr,
+    roundsRequested: 2,
+    budgetCallsCap: 4,
+    useOptionalLlm: false,
+    idempotencyKey: 'orphan-ev-2',
+    nowMs,
+    independentProposerFn: async ({ agentId }) => ({ proposal_ar: `مقترح جديد ${agentId}`, stance: 'SUPPORT' }),
+    critiqueFn: async ({ agentId }) => ({ critique_ar: `نقد جديد ${agentId}`, stance: 'SUPPORT' }),
+  });
+  assert.equal(retryRun.ok, true);
+  assert.notEqual(retryRun.status, 'DUPLICATE_COLLAB_TASK');
+  assert.ok(retryRun.proposal_id, 'Fresh collaboration must complete and record a proposal');
+  const oldEv = await db.prepare('SELECT status FROM omega_collab_events WHERE event_id = ?').bind(firstRun.event_id).first();
+  assert.equal(oldEv.status, 'TIMED_OUT_ORPHAN');
 });
