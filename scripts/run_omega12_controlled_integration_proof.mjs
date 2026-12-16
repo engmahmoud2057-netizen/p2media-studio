@@ -121,10 +121,10 @@ async function main() {
       ('SI-LIVE-2', '${channelId}', 'aH8tGwIqbtw', 'rolling_28d', 410, 168, 41.0, 1, 'yt_analytics_snapshot', '${nowIso}');
     INSERT INTO omega_synapse_experiences (id, channel_scope, source_agent_id, dedupe_hash, original_experience_json, problem_context_ar, supporting_evidence_ids_json, successful_solution_ar, generalizable_principles_json, status, confidence, correlation_id, created_at, updated_at)
     VALUES ('OMG-EXP-VAL-PROOF', '${channelId}', 'AGT-03', 'cip-dh-1', '{}', 'هبوط الاحتفاظ في الثواني الأولى', '["SI-LIVE-1"]', 'افتتاح بسؤال إنساني مباشر مرتبط بواقع المشاهد', '["افتح الفيديو بسؤال إنساني مباشر وهادئ خلال أول ثانيتين دون مقدمات بطيئة"]', 'VALIDATED', 0.84, 'CIP-SEED', '${nowIso}', '${nowIso}');
-    INSERT INTO omega_fractal_skill_nodes (id, channel_scope, owner_agent_id, skill_key, title_ar, description_ar, preconditions_json, steps_json, verification_criteria_json, status, reuse_count, correlation_id, created_at, updated_at)
-    VALUES ('FRC-HIST-SKL-EP-9F799EBD', '${channelId}', 'AGT-05', 'verified_cpu_ypp_ep-9f799ebd', 'إيقاع بصري عربي عالي التباين', 'تباين خطوط واضحة على مشاهد هادئة', '[]', '[]', '[]', 'VALIDATED', 1, 'CIP-SEED', '${nowIso}', '${nowIso}');
-    INSERT INTO omega_evidence_ledger (id, channel_id, source_type, metric_name, metric_value, sample_size, window_label, payload_json, created_at)
-    VALUES ('EVD-CIP-RET-77', '${channelId}', 'yt_shorts_intelligence', 'avg_pct_viewed', 77.0, 2, 'rolling_28d', '{"top_video":"3Eh7mU9h5bc","low_video":"aH8tGwIqbtw"}', '${nowIso}');
+    INSERT INTO omega_fractal_skill_nodes (id, skill_key, title_ar, domain, owner_agent_id, channel_scope, is_generalizable, node_kind, supporting_evidence_ids_json, status, created_at, updated_at)
+    VALUES ('FRC-HIST-SKL-EP-9F799EBD', 'verified_cpu_ypp_ep-9f799ebd', 'إيقاع بصري عربي عالي التباين', 'visual_design', 'AGT-05', '${channelId}', 1, 'ATOMIC_SKILL', '["EVD-CIP-RET-77"]', 'VALIDATED', '${nowIso}', '${nowIso}');
+    INSERT INTO omega_evidence_ledger (id, channel_id, correlation_id, source_type, metric_name, metric_value, sample_size, provenance_json, evidence_hash, measured_at, created_at)
+    VALUES ('EVD-CIP-RET-77', '${channelId}', 'CIP-SEED', 'yt_shorts_intelligence', 'avg_pct_viewed', 77.0, 2, '{"top_video":"3Eh7mU9h5bc","low_video":"aH8tGwIqbtw"}', 'cip-evd-hash-77', '${nowIso}', '${nowIso}');
   `);
 
   // Step A: Niche Relevance Filter on Raw Radar Signals (proves off-niche noise rejected before council)
