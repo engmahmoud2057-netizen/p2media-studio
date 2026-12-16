@@ -233,6 +233,10 @@ jobs:
           path: |
             studio/out/*.mp4
             studio/out/*_viral_*.jpg
+            studio/out/*_thumb*.jpg
+            studio/out/*_thumb*.png
+            studio/out/*_cover*.jpg
+            studio/out/*_cover*.png
             studio/out/manifest.json
             studio/out/studio_run_status.json
           retention-days: 14

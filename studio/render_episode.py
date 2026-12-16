@@ -4075,6 +4075,53 @@ def main() -> int:
         if claim is None or studio_receipt.get("publish_verified") is True:
             notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
         elif studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix"):
+            # STEP 3 — PERMANENT PREVIEW RELIABILITY:
+            # Reuse the already-rendered MP4 & thumbnail (zero re-render) and send an explicitly labeled
+            # UNAPPROVED PREVIEW to the authenticated private Founder chat with D1 receipt & dedup.
+            # Preview inspection NEVER bypasses QA or authorizes YouTube publication.
+            try:
+                from preview_delivery import classify_rejection_reason, deliver_unapproved_preview_to_founder
+                vt_meta = (render_meta or {}).get("viral_thumbnail") or {}
+                best_thumb = None
+                for cand in (vt_meta.get("cover_9x16_path"), vt_meta.get("thumb_16x9_path"), thumb):
+                    if cand and Path(str(cand)).exists():
+                        best_thumb = Path(str(cand))
+                        break
+                rej_reason, rej_detail = classify_rejection_reason(
+                    studio_status=str(studio_receipt.get("status") or ""),
+                    qa_report=qa_report,
+                    render_meta=render_meta,
+                    diagnostic_mode=not publish_yt,
+                )
+                prev_res = deliver_unapproved_preview_to_founder(
+                    mp4_path=mp4,
+                    thumbnail_path=best_thumb,
+                    episode_id=str(episode.get("id") or ""),
+                    channel_id=channel_id,
+                    title_ar=str(episode.get("title_ar") or ""),
+                    duration_sec=float(dur),
+                    render_mode=str((render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine") or "hybrid"),
+                    rejection_reason=rej_reason,
+                    rejection_detail=rej_detail,
+                    reused_existing_artifact=True,
+                    intervention_type="FOUNDER_INTERVENTION" if not publish_yt else "AUTONOMOUS_STUDIO_REJECTED_PREVIEW",
+                    workflow_run_id=os.environ.get("GITHUB_RUN_ID", ""),
+                )
+                print("[UNAPPROVED PREVIEW DELIVERY]", json.dumps({
+                    "ok": prev_res.get("ok"),
+                    "sent": prev_res.get("sent"),
+                    "deduplicated": prev_res.get("deduplicated", False),
+                    "blocked_ambiguous": prev_res.get("blocked_ambiguous", False),
+                    "rejection_reason": rej_reason,
+                    "receipt_id": prev_res.get("receipt_id"),
+                    "telegram_message_id": prev_res.get("telegram_message_id"),
+                    "telegram_thumbnail_message_id": prev_res.get("telegram_thumbnail_message_id"),
+                    "compressed_for_telegram": prev_res.get("compressed_for_telegram", False),
+                    "qa_bypassed": False,
+                    "youtube_publish_authorized": False,
+                }, ensure_ascii=False))
+            except Exception as prev_exc:
+                print(f"[WARN] Rejected preview delivery skipped safely: {type(prev_exc).__name__}: {str(prev_exc)[:180]}")
             # On non-publishing dry-run (PUBLISH_YOUTUBE=false), holding upload due to external QA_UNVERIFIED (e.g. Gemini 429)
             # after producing a valid MP4 is an honest, safe completion — return 0 so dry-run does not look like a crash.
             if (not publish_yt) and studio_receipt["status"] == "qa_blocked_needs_fix" and str(qa_report.get("verdict") or "") == "QA_UNVERIFIED":

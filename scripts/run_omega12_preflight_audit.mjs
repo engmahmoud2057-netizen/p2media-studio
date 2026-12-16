@@ -479,18 +479,18 @@ await runCheck('PF-08', 'Complexity-based routing (deepseek_first vs gemini_rese
 });
 
 // 10. Full 10-Class Edge-Case Regression Guard (EC-01..EC-10)
-await runCheck('PF-09', '10-Class Edge-Case Regression Suite (EC-01..EC-10: duration/reciter, corrupt media, RTL, Vision QA, modesty, locks, HTML cards, EC-10 alert)', async () => {
-  execFileSync('python3', ['-m', 'unittest', 'tests/test_omega12_edge_cases.py', 'tests/test_studio_atomic_claim.py'], {
+await runCheck('PF-09', '10-Class Edge-Case & Step 3 Preview Reliability Regression Suite (EC-01..EC-10 + UNAPPROVED PREVIEW dedup/48MB/D1 receipts)', async () => {
+  execFileSync('python3', ['-m', 'unittest', 'tests/test_omega12_edge_cases.py', 'tests/test_studio_atomic_claim.py', 'tests/test_preview_delivery.py'], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
     encoding: 'utf8',
   });
-  execFileSync(process.execPath, ['--test', 'tests/omega12_edge_cases.test.mjs'], {
+  execFileSync(process.execPath, ['--test', 'tests/omega12_edge_cases.test.mjs', 'tests/omega12_preview_delivery.test.mjs'], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
     encoding: 'utf8',
   });
-  return 'EC-01..EC-10 Python + Node 24 + StudioAtomicRuntime PASS';
+  return 'EC-01..EC-10 + Step 3 Preview Reliability Python + Node 24 PASS';
 });
 
 const failed = checks.filter((c) => c.status !== 'PASS');

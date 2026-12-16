@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: omega12-forge-showcase-${{ github.ref_name }}
   cancel-in-progress: true
@@ -705,3 +706,286 @@ jobs:
           path: /tmp/agt16_dryrun
           retention-days: 7
           overwrite: true
+
+  step3_preview_reliability_verify:
+    if: (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[step3-preview]')) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          target = os.environ["TARGET_SHA"].strip()
+          base = (os.environ.get("BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          for i in range(45):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-Step3/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      h = json.loads(r.read().decode("utf-8"))
+                  sha = h.get("deployed_commit_sha")
+                  print(f"poll {i+1}: deployed={sha} target={target}", flush=True)
+                  if sha == target:
+                      time.sleep(8)
+                      break
+              except Exception as e:
+                  print(f"poll {i+1}: err={e}", flush=True)
+              time.sleep(8)
+          PY
+      - name: Record Founder Intervention & Check Reusable Cloud Artifacts First
+        id: check_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_EPISODE_ID: 'EP-6788B6FC'
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          TARGET_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p /tmp/step3_preview/reused /tmp/step3_preview/artifacts
+          python3 - <<'PY'
+          import io, json, os, pathlib, urllib.request, zipfile
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          key = os.environ["STUDIO_BRIDGE_KEY"].strip()
+          ep_id = os.environ["TARGET_EPISODE_ID"].strip()
+          # 1) Record explicit FOUNDER_INTERVENTION (not spontaneous autonomous activity)
+          fi_req = urllib.request.Request(
+              f"{base}/api/omega-control",
+              data=json.dumps({
+                  "action": "record_founder_intervention",
+                  "channel_id": "tamanina_space",
+                  "episode_id": ep_id,
+                  "commit_sha": os.environ["TARGET_SHA"],
+                  "workflow_run_id": os.environ["RUN_ID"],
+                  "summary_ar": "نشر وتشغيل التحقق التشخيصي لـ STEP 3 (معاينة غير ناشرة بطلب المؤسس — PUBLISH_YOUTUBE=false)",
+              }, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "P2Media-Step3/1.0"},
+              method="POST",
+          )
+          with urllib.request.urlopen(fi_req, timeout=25) as r:
+              fi_res = json.loads(r.read().decode("utf-8"))
+          print("Founder intervention recorded:", json.dumps(fi_res, ensure_ascii=False), flush=True)
+
+          # 2) Check existing GitHub Actions artifacts for an already-rendered MP4 + thumbnail BEFORE rendering
+          gh_tok = os.environ.get("GH_TOKEN", "").strip()
+          repo = os.environ["GH_REPO"].strip()
+          reused = False
+          reused_artifact_id = None
+          if gh_tok:
+              try:
+                  art_req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=30",
+                      headers={"Authorization": f"Bearer {gh_tok}", "Accept": "application/vnd.github+json", "User-Agent": "P2Media-Step3/1.0"},
+                  )
+                  with urllib.request.urlopen(art_req, timeout=25) as ar:
+                      arts = (json.loads(ar.read().decode("utf-8")) or {}).get("artifacts") or []
+                  for a in arts:
+                      if a.get("expired"):
+                          continue
+                      name = str(a.get("name") or "")
+                      if not (name.startswith(f"step3-preview-{ep_id}") or name.startswith("creator-os-tamanina_space-")):
+                          continue
+                      if int(a.get("size_in_bytes") or 0) < 200_000:
+                          continue
+                      dl_req = urllib.request.Request(
+                          a["archive_download_url"],
+                          headers={"Authorization": f"Bearer {gh_tok}", "Accept": "application/vnd.github+json", "User-Agent": "P2Media-Step3/1.0"},
+                      )
+                      with urllib.request.urlopen(dl_req, timeout=60) as dr:
+                          zf = zipfile.ZipFile(io.BytesIO(dr.read()))
+                          names = zf.namelist()
+                          has_ep_mp4 = any(ep_id in n and n.endswith(".mp4") and not n.endswith("_tg_preview_48mb.mp4") for n in names)
+                          if has_ep_mp4:
+                              zf.extractall("/tmp/step3_preview/reused")
+                              reused = True
+                              reused_artifact_id = a.get("id")
+                              print(f"Reused existing GitHub artifact id={reused_artifact_id} name={name}", flush=True)
+                              break
+              except Exception as exc:
+                  print(f"Artifact reuse check skipped gracefully: {exc}", flush=True)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"reused={'true' if reused else 'false'}\n")
+              out.write(f"reused_artifact_id={reused_artifact_id or ''}\n")
+          PY
+      - name: Install FFmpeg, Arabic Fonts & Studio Python Dependencies
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          if [ "${{ steps.check_reuse.outputs.reused }}" != "true" ]; then
+            pip install --quiet pillow playwright opencv-python-headless numpy scipy six
+            which google-chrome || playwright install chromium
+          fi
+      - name: Reuse or Render Safely (PUBLISH_YOUTUBE=false, Zero YouTube Credentials), Deliver UNAPPROVED PREVIEW & Verify Dedup
+        env:
+          PUBLISH_YOUTUBE: 'false'
+          ENABLE_LIVE_PUBLISHING: 'false'
+          CREATOR_CHANNEL_ID: 'tamanina_space'
+          EPISODE_FORMAT: 'short'
+          TARGET_EPISODE_ID: 'EP-6788B6FC'
+          REUSED_FROM_ARTIFACT: ${{ steps.check_reuse.outputs.reused }}
+          TTS_ENGINE: 'gemini'
+          ALLOW_VOICE_FALLBACK: '1'
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          PYTHONPATH=.:studio python3 - <<'PY'
+          import json, os, pathlib, shutil, urllib.request
+          import preview_delivery as pd
+
+          # Enforce non-publishing diagnostic guardrails strictly
+          assert os.environ.get("PUBLISH_YOUTUBE") == "false"
+          assert not os.environ.get("YOUTUBE_REFRESH_TOKEN") and not os.environ.get("TAMANINA_YOUTUBE_REFRESH_TOKEN")
+
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          key = os.environ["STUDIO_BRIDGE_KEY"].strip()
+          ep_id = os.environ["TARGET_EPISODE_ID"].strip()
+
+          # Read-only fetch of target episode metadata (zero D1 mutation)
+          ep_req = urllib.request.Request(
+              f"{base}/api/episodes?channel_id=tamanina_space",
+              headers={"Authorization": f"Bearer {key}", "User-Agent": "P2Media-Step3/1.0"},
+          )
+          with urllib.request.urlopen(ep_req, timeout=30) as er:
+              eps = (json.loads(er.read().decode("utf-8")) or {}).get("episodes") or []
+          ep = next((e for e in eps if e.get("id") == ep_id), None)
+          if not ep:
+              raise SystemExit(f"TARGET_EPISODE_NOT_FOUND:{ep_id}")
+
+          mp4_p, thumb_p = pd.find_reusable_rendered_artifact(
+              ep_id,
+              [pathlib.Path("/tmp/step3_preview/reused"), pathlib.Path("studio/out")],
+          )
+          reused_existing = mp4_p is not None
+          render_meta = {}
+          qa_report = {}
+          dur = 0.0
+          if not reused_existing:
+              import studio.render_episode as re_mod
+              mp4_p, thumb_p, dur, _, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
+              mp4_p = pathlib.Path(mp4_p)
+              thumb_p = pathlib.Path(thumb_p) if thumb_p else None
+          else:
+              dur = pd.probe_video_duration_sec(mp4_p)
+
+          # Copy to uploadable reusable artifact directory (never modifying original)
+          art_dir = pathlib.Path("/tmp/step3_preview/artifacts")
+          art_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(mp4_p, art_dir / mp4_p.name)
+          if thumb_p and thumb_p.exists():
+              shutil.copy2(thumb_p, art_dir / thumb_p.name)
+
+          rej_reason, rej_detail = pd.classify_rejection_reason(
+              studio_status="qa_blocked_needs_fix" if qa_report.get("verdict") == "QA_UNVERIFIED" else "",
+              qa_report=qa_report,
+              render_meta=render_meta,
+              diagnostic_mode=True,
+          )
+          render_mode = str(render_meta.get("visual_mode") or render_meta.get("engine") or "hybrid")
+
+          # 1st delivery: must DELIVER to authenticated private Founder chat & persist receipt in D1
+          first = pd.deliver_unapproved_preview_to_founder(
+              mp4_path=mp4_p,
+              thumbnail_path=thumb_p,
+              episode_id=ep_id,
+              channel_id="tamanina_space",
+              title_ar=str(ep.get("title_ar") or ""),
+              duration_sec=dur,
+              render_mode=render_mode,
+              rejection_reason=rej_reason,
+              rejection_detail=rej_detail,
+              reused_existing_artifact=reused_existing,
+              intervention_type="FOUNDER_INTERVENTION",
+              workflow_run_id=os.environ.get("GITHUB_RUN_ID", ""),
+          )
+          if not first.get("ok"):
+              raise SystemExit(f"STEP3_FIRST_DELIVERY_FAILED:{json.dumps(first, ensure_ascii=False)}")
+
+          # 2nd immediate delivery with same (episode_id, artifact_hash, rejection_reason): MUST deduplicate!
+          second = pd.deliver_unapproved_preview_to_founder(
+              mp4_path=mp4_p,
+              thumbnail_path=thumb_p,
+              episode_id=ep_id,
+              channel_id="tamanina_space",
+              title_ar=str(ep.get("title_ar") or ""),
+              duration_sec=dur,
+              render_mode=render_mode,
+              rejection_reason=rej_reason,
+              rejection_detail=rej_detail,
+              reused_existing_artifact=True,
+              intervention_type="FOUNDER_INTERVENTION",
+              workflow_run_id=os.environ.get("GITHUB_RUN_ID", ""),
+          )
+          if not (second.get("deduplicated") is True and second.get("sent") is False):
+              raise SystemExit(f"STEP3_DEDUP_VERIFICATION_FAILED:{json.dumps(second, ensure_ascii=False)}")
+
+          # Verify episode state in D1 remained UNCHANGED (preview NEVER authorizes YouTube publish)
+          with urllib.request.urlopen(ep_req, timeout=30) as er2:
+              eps2 = (json.loads(er2.read().decode("utf-8")) or {}).get("episodes") or []
+          ep_after = next((e for e in eps2 if e.get("id") == ep_id), {})
+          thumb_dims = None
+          thumb_bytes = 0
+          if thumb_p and thumb_p.exists():
+              thumb_bytes = thumb_p.stat().st_size
+              try:
+                  from PIL import Image
+                  with Image.open(thumb_p) as im:
+                      thumb_dims = f"{im.width}x{im.height}"
+              except Exception:
+                  pass
+
+          summary = {
+              "ok": True,
+              "episode_id": ep_id,
+              "publish_youtube": False,
+              "uploaded_youtube": False,
+              "reused_existing_artifact": reused_existing,
+              "artifact_hash": first.get("artifact_hash"),
+              "rejection_reason": rej_reason,
+              "video_size_mb": round(first.get("original_size_bytes", 0) / (1024 * 1024), 2),
+              "delivered_size_mb": round(first.get("delivered_size_bytes", 0) / (1024 * 1024), 2),
+              "compressed_for_telegram": first.get("compressed_for_telegram"),
+              "duration_sec": round(dur, 2),
+              "render_mode": render_mode,
+              "thumbnail_resolution": thumb_dims,
+              "thumbnail_size_bytes": thumb_bytes,
+              "receipt_id": first.get("receipt_id"),
+              "telegram_video_message_id": first.get("telegram_message_id"),
+              "telegram_thumbnail_message_id": first.get("telegram_thumbnail_message_id"),
+              "dedup_second_call_blocked": second.get("deduplicated") is True and second.get("sent") is False,
+              "episode_publish_status_after": ep_after.get("publish_status"),
+              "episode_youtube_video_id_after": ep_after.get("youtube_video_id") or "",
+              "qa_bypassed": False,
+              "youtube_publish_authorized": False,
+              "intervention_type": "FOUNDER_INTERVENTION",
+              "cloud_verified_without_local": True,
+          }
+          print("::notice title=STEP3_PREVIEW_RECEIPT::" + json.dumps(summary, ensure_ascii=False), flush=True)
+          (art_dir / "step3_preview_receipt.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+          if ep_after.get("publish_status") != "ypp_approved_ready_to_render" or (ep_after.get("youtube_video_id") or "") != "":
+              raise SystemExit(f"EPISODE_STATE_MUTATED_UNEXPECTEDLY:{ep_after}")
+          PY
+      - name: Upload Reusable Rendered Preview Artifacts (MP4 + Thumbnail + Receipt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step3-preview-EP-6788B6FC-${{ github.run_number }}
+          if-no-files-found: ignore
+          path: /tmp/step3_preview/artifacts
+          retention-days: 14

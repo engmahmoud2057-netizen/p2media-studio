@@ -347,6 +347,29 @@ export async function ensureOmegaTables(db) {
       detail_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS omega_preview_delivery_receipts (
+      id TEXT PRIMARY KEY,
+      dedup_key TEXT NOT NULL UNIQUE,
+      episode_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL DEFAULT 'tamanina_space',
+      artifact_hash TEXT NOT NULL,
+      rejection_reason TEXT NOT NULL,
+      rejection_detail TEXT NOT NULL DEFAULT '',
+      delivery_status TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+      telegram_chat_id TEXT NOT NULL DEFAULT '',
+      telegram_message_id TEXT,
+      telegram_thumbnail_message_id TEXT,
+      original_size_bytes INTEGER NOT NULL DEFAULT 0,
+      delivered_size_bytes INTEGER NOT NULL DEFAULT 0,
+      compressed_for_telegram INTEGER NOT NULL DEFAULT 0,
+      reused_existing_artifact INTEGER NOT NULL DEFAULT 0,
+      intervention_type TEXT NOT NULL DEFAULT 'AUTONOMOUS_STUDIO_REJECTED_PREVIEW',
+      workflow_run_id TEXT NOT NULL DEFAULT '',
+      qa_bypassed INTEGER NOT NULL DEFAULT 0,
+      youtube_publish_authorized INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
   ];
   for (const sql of stmts) {
     await db.prepare(sql).run();

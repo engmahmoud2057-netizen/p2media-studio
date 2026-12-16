@@ -3706,5 +3706,32 @@ async function arenaAction(action,env,body) {
     });
   }
 
+  if (action === 'preview_claim_delivery') {
+    const { claimPreviewDelivery } = await import('../_omega-preview-delivery.js');
+    const result = await claimPreviewDelivery(env.DB, env, body);
+    return jsonResponse(result.ok ? 200 : 400, result);
+  }
+
+  if (action === 'preview_settle_delivery') {
+    const { settlePreviewDelivery } = await import('../_omega-preview-delivery.js');
+    const result = await settlePreviewDelivery(env.DB, body);
+    return jsonResponse(result.ok ? 200 : 400, result);
+  }
+
+  if (action === 'preview_list_deliveries') {
+    const { listPreviewDeliveries } = await import('../_omega-preview-delivery.js');
+    const result = await listPreviewDeliveries(env.DB, {
+      episodeId: body.episode_id || '',
+      limit: body.limit || 20,
+    });
+    return jsonResponse(200, result);
+  }
+
+  if (action === 'record_founder_intervention') {
+    const { recordFounderIntervention } = await import('../_omega-preview-delivery.js');
+    const result = await recordFounderIntervention(env.DB, body);
+    return jsonResponse(200, result);
+  }
+
   return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });
 }
