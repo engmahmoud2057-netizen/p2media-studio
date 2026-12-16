@@ -146,7 +146,7 @@ def request_agent_authored_cinema_spec(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=180) as resp:
+    with urllib.request.urlopen(req, timeout=None) as resp:
         res = json.loads(resp.read().decode("utf-8"))
     if not res.get("ok") or not isinstance(res.get("authored_spec"), dict):
         raise RuntimeError(f"AGENT_AUTHOR_FAILED:{res}")
@@ -926,7 +926,7 @@ def render_cinema_v3_hybrid_multiscene(
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=220) as resp:
+    with urllib.request.urlopen(req, timeout=None) as resp:
         author_res = json.loads(resp.read().decode("utf-8"))
     if not author_res.get("ok") or not isinstance(author_res.get("authored_spec"), dict):
         raise RuntimeError(f"FORGE_CINEMA_V3_AUTHOR_FAILED:{author_res}")

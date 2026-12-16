@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO_ROOT / "forge" / "directors"))
 from cinematic_arabic_director import render_cinema_v3_hybrid_multiscene
 
 
-def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 180) -> dict[str, Any]:
+def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int | None = None) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -87,7 +87,7 @@ def main() -> int:
                 "radar_summary": radar_summary,
             },
             bridge_headers,
-            timeout=180,
+            timeout=None,
         )
 
     # 2) LIVE Open Multi-Mode Cinema Lab v3 Hybrid Video (Stock 4K + FLUX Ken Burns + Generative Canvas)
