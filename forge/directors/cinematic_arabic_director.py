@@ -791,6 +791,345 @@ def render_agent_authored_v2_with_vision_repair(
     }
 
 
+def _render_transparent_arabic_overlay_png(
+    page: Any,
+    out_png: Path,
+    *,
+    badge_ar: str,
+    main_ar: str,
+    sub_ar: str,
+    accent_gold: str = "#F6C967",
+    is_ayah: bool = False,
+) -> Path:
+    """Render razor-sharp transparent RTL Arabic typography card via Chromium to composite over Stock/FLUX footage."""
+    card_font = "'Amiri', 'Noto Naskh Arabic', serif" if is_ayah else "'Cairo', 'IBM Plex Sans Arabic', sans-serif"
+    main_size = "74px" if is_ayah else "86px"
+    html = f"""<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Cairo:wght@700;900&family=IBM+Plex+Sans+Arabic:wght@700&display=swap">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{ width: 1080px; height: 1920px; background: transparent; overflow: hidden; direction: rtl; }}
+  .scrim {{
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(3,10,18,0.52) 0%, rgba(3,10,18,0.22) 35%, rgba(3,10,18,0.68) 72%, rgba(3,10,18,0.88) 100%);
+  }}
+  .wrap {{
+    position: relative; z-index: 2; width: 100%; height: 100%;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 220px 84px 280px; text-align: center;
+  }}
+  .brand {{
+    position: absolute; top: 108px; left: 50%; transform: translateX(-50%);
+    font-family: 'Cairo', sans-serif; font-size: 32px; font-weight: 800; color: {accent_gold};
+    background: rgba(4,14,25,0.72); border: 1.5px solid rgba(246,201,103,0.55);
+    padding: 10px 34px; border-radius: 999px; white-space: nowrap;
+  }}
+  .badge {{
+    font-family: 'Cairo', sans-serif; font-size: 36px; font-weight: 800; color: {accent_gold};
+    background: rgba(4,14,25,0.82); border: 2px solid rgba(246,201,103,0.62);
+    padding: 12px 36px; border-radius: 999px; margin-bottom: 40px;
+  }}
+  .main-card {{
+    font-family: {card_font}; font-size: {main_size}; font-weight: 900; line-height: 1.72; color: #FFFFFF;
+    background: rgba(4, 14, 25, 0.72); border: 2px solid rgba(246, 201, 103, 0.50);
+    border-radius: 36px; padding: 48px 44px; text-shadow: 0 6px 26px rgba(0,0,0,0.85);
+    box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+  }}
+  .sub {{
+    margin-top: 38px; font-family: 'IBM Plex Sans Arabic', sans-serif; font-size: 36px; font-weight: 700;
+    color: #061320; background: linear-gradient(135deg, {accent_gold}, #FFF0C4);
+    padding: 18px 44px; border-radius: 999px; box-shadow: 0 12px 34px rgba(246,201,103,0.38);
+  }}
+</style></head><body>
+  <div class="scrim"></div>
+  <div class="brand">✦ مساحة طمأنينة • Cinema Lab v3 ✦</div>
+  <div class="wrap">
+    <div class="badge">{badge_ar}</div>
+    <div class="main-card">{main_ar}</div>
+    <div class="sub">{sub_ar}</div>
+  </div>
+</body></html>"""
+    page.set_content(html, wait_until="networkidle")
+    page.evaluate("document.fonts.ready")
+    page.screenshot(path=str(out_png), type="png", omit_background=True)
+    return out_png
+
+
+def _overlay_png_on_clip(base_mp4: Path, overlay_png: Path, out_mp4: Path, channel_id: str = "tamanina_space") -> Path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data_tools"))
+    from cinematic_media_free import get_channel_cinema_policy
+    policy = get_channel_cinema_policy(channel_id)
+    cmd = [
+        "ffmpeg", "-y", "-i", str(base_mp4), "-i", str(overlay_png),
+        "-filter_complex", "[0:v][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+        "-map", "[v]",
+    ]
+    if policy["strip_stock_audio"]:
+        cmd.append("-an")
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", str(out_mp4)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_mp4
+
+
+def render_cinema_v3_hybrid_multiscene(
+    output_dir: str | Path,
+    *,
+    base_url: str = "https://p2media-studio.pages.dev",
+    bridge_key: str = "",
+    channel_id: str = "tamanina_space",
+    surah: int = 13,
+    ayah: int = 28,
+    reciter: str = "ar.alafasy",
+    scout_principles: list[dict[str, Any]] | None = None,
+    synapse_v2_hint: str = "",
+) -> dict[str, Any]:
+    """
+    OMEGA 12 Cinema Lab v3 — Open Multi-Mode Hybrid Director Cut (15s, 9:16, $0.00 spend).
+    AGT-15 freely authors a 3-scene shotlist mixing:
+      Scene 1: Mode A (Real 4K Stock/Space footage via NASA / Pexels / Pixabay / Wikimedia, `-an` stripped)
+      Scene 2: Mode B (Cloudflare Workers AI FLUX cinematic still + Ken Burns zoompan)
+      Scene 3: Mode C (Generative HTML5/CSS/SVG/Canvas kinetic typography finale)
+    Stitched with smooth FFmpeg `xfade` transitions + unified color grading + honest Gemini Vision QA.
+    """
+    from playwright.sync_api import sync_playwright
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data_tools"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "video_fx"))
+    from cinematic_media_free import (
+        acquire_free_stock_clip,
+        compose_hybrid_multiscene_video,
+        generate_flux_ken_burns_clip,
+        get_channel_cinema_policy,
+    )
+    from vision_scorecard import evaluate_with_gemini_vision
+
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    policy = get_channel_cinema_policy(channel_id)
+    ayah_info = fetch_official_uthmani_ayah_and_recitation(surah=surah, ayah=ayah, reciter=reciter)
+
+    # 1) Ask AGT-15 live on Production (`forge_author_cinema_v3` via deepseek_first) to author the multi-mode shotlist
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/omega-control",
+        data=json.dumps({
+            "action": "forge_author_cinema_v3",
+            "channel_id": channel_id,
+            "ayah_uthmani": ayah_info["text_uthmani"],
+            "surah_name_ar": ayah_info["surah_name_ar"],
+            "ayah_num": ayah_info["ayah"],
+            "scout_principles": scout_principles or [],
+            "synapse_v2_hint": synapse_v2_hint,
+        }, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {bridge_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "P2Media-OMEGA12-CinemaV3/3.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=220) as resp:
+        author_res = json.loads(resp.read().decode("utf-8"))
+    if not author_res.get("ok") or not isinstance(author_res.get("authored_spec"), dict):
+        raise RuntimeError(f"FORGE_CINEMA_V3_AUTHOR_FAILED:{author_res}")
+
+    spec = author_res["authored_spec"]
+    storyboard = build_storyboard_json(ayah_info, principles=scout_principles, authored_spec=spec)
+    stock_query = str(spec.get("stock_query_en") or "aurora earth night stars serene sky").strip()
+    flux_prompt = str(
+        spec.get("flux_prompt_en")
+        or "Majestic Islamic marble courtyard arch at dawn with golden volumetric light beams reflecting on calm water, serene sky, architectural geometry"
+    ).strip()
+    accent_gold = storyboard["palette"]["accent_gold"]
+    copy = storyboard["copy"]
+
+    showcase_v3_mp4 = out / "showcase_omega12_v3_hybrid_15s.mp4"
+    thumb_v3_png = out / "showcase_v3_thumbnail.png"
+    contact_v3_png = out / "showcase_v3_contact_sheet.png"
+
+    with tempfile.TemporaryDirectory(prefix="omega12_v3_") as tmp:
+        tmp_path = Path(tmp)
+        raw_audio = download_audio_file(ayah_info["audio_url"], tmp_path / "recitation.mp3")
+
+        # Prepare Scene 1 (Mode A: Real 4K Stock/NASA footage, 5.5s)
+        s1_raw = tmp_path / "s1_stock_raw.mp4"
+        s1_res = acquire_free_stock_clip(stock_query, s1_raw, duration_sec=5.5, channel_id=channel_id)
+
+        # Prepare Scene 2 (Mode B: FLUX AI Cinematic Still + Ken Burns, 6.0s)
+        s2_raw = tmp_path / "s2_flux_raw.mp4"
+        s2_res = generate_flux_ken_burns_clip(
+            flux_prompt, s2_raw, duration_sec=6.0, base_url=base_url, bridge_key=bridge_key, channel_id=channel_id
+        )
+
+        # Render overlays + Mode C Generative Finale (4.5s) + Thumbnail in ONE Chromium session
+        s1_ov = tmp_path / "s1_overlay.png"
+        s2_ov = tmp_path / "s2_overlay.png"
+        s3_frames = tmp_path / "s3_frames"
+        s3_frames.mkdir()
+        s1_fallback_frames = tmp_path / "s1_fb"
+        s2_fallback_frames = tmp_path / "s2_fb"
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            # Thumbnail
+            tp = browser.new_page(viewport={"width": 1280, "height": 720})
+            tp.set_content(_build_v2_thumbnail_html(storyboard), wait_until="networkidle")
+            tp.evaluate("document.fonts.ready")
+            tp.screenshot(path=str(thumb_v3_png), type="png")
+            tp.close()
+
+            # Transparent overlays for Scene 1 (Hook) & Scene 2 (Uthmani Ayah)
+            op = browser.new_page(viewport={"width": 1080, "height": 1920})
+            _render_transparent_arabic_overlay_png(
+                op, s1_ov,
+                badge_ar=f"✦ {copy['hook_kicker_ar']} ✦",
+                main_ar=copy["hook_headline_ar"],
+                sub_ar=copy["hook_pill_ar"],
+                accent_gold=accent_gold,
+                is_ayah=False,
+            )
+            _render_transparent_arabic_overlay_png(
+                op, s2_ov,
+                badge_ar=f"✦ {ayah_info['surah_name_ar']} • آية {ayah_info['ayah']} ✦",
+                main_ar=f"﴿ {ayah_info['text_uthmani']} ﴾",
+                sub_ar="تلاوة: مشاري راشد العفاسي",
+                accent_gold=accent_gold,
+                is_ayah=True,
+            )
+            op.close()
+
+            # Mode C Generative Canvas Scene 3 (4.5s @ 15fps -> 30fps)
+            gp = browser.new_page(viewport={"width": 1080, "height": 1920})
+            gp.set_content(_build_v2_scene_player_html(storyboard, split_compare=False), wait_until="networkidle")
+            gp.evaluate("document.fonts.ready")
+            for idx in range(int(4.5 * 15)):
+                t = 12.0 + (idx / 15.0) * (3.0 / 4.5)
+                gp.evaluate(f"window.__renderFrame({t:.4f})")
+                gp.screenshot(path=str(s3_frames / f"f_{idx:04d}.png"), type="png")
+            # Fallback generative frames if either Stock or FLUX failed unexpectedly
+            if not s1_res.get("ok"):
+                s1_fallback_frames.mkdir()
+                for idx in range(int(5.5 * 15)):
+                    gp.evaluate(f"window.__renderFrame({(idx / 15.0) * (3.0 / 5.5):.4f})")
+                    gp.screenshot(path=str(s1_fallback_frames / f"f_{idx:04d}.png"), type="png")
+            if not s2_res.get("ok"):
+                s2_fallback_frames.mkdir()
+                for idx in range(int(6.0 * 15)):
+                    gp.evaluate(f"window.__renderFrame({3.0 + (idx / 15.0) * (9.0 / 6.0):.4f})")
+                    gp.screenshot(path=str(s2_fallback_frames / f"f_{idx:04d}.png"), type="png")
+            gp.close()
+            browser.close()
+
+        # Encode Mode C Scene 3
+        s3_final = tmp_path / "s3_gen_final.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-framerate", "15", "-i", str(s3_frames / "f_%04d.png"),
+                "-vf", "fps=30,format=yuv420p", "-an",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", str(s3_final),
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        # Finalize Scene 1 (Stock 4K + Arabic Overlay, or fallback generative)
+        s1_final = tmp_path / "s1_final.mp4"
+        if s1_res.get("ok"):
+            _overlay_png_on_clip(s1_raw, s1_ov, s1_final, channel_id=channel_id)
+        else:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-framerate", "15", "-i", str(s1_fallback_frames / "f_%04d.png"),
+                    "-vf", "fps=30,format=yuv420p", "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", str(s1_final),
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        # Finalize Scene 2 (FLUX Ken Burns + Uthmani Ayah Overlay, or fallback generative)
+        s2_final = tmp_path / "s2_final.mp4"
+        if s2_res.get("ok"):
+            _overlay_png_on_clip(s2_raw, s2_ov, s2_final, channel_id=channel_id)
+        else:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-framerate", "15", "-i", str(s2_fallback_frames / "f_%04d.png"),
+                    "-vf", "fps=30,format=yuv420p", "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", str(s2_final),
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+
+        # Audio mix: 0.45s dramatic pre-ayah silence inside Scene 2 (offset 5.45s), NO MUSIC
+        audio_15 = tmp_path / "ayah_v3_15s.m4a"
+        delay_ms = int((5.0 + float(policy["dramatic_silence_sec"])) * 1000)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(raw_audio),
+                "-af", f"adelay={delay_ms}|{delay_ms},apad=whole_dur=15.0,atrim=0:15.0,loudnorm=I=-14:TP=-1.5:LRA=11",
+                "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", str(audio_15),
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        scene_clips = [
+            {
+                "clip_path": str(s1_final),
+                "duration_sec": 5.5,
+                "mode": s1_res.get("mode", "generative_canvas_fallback"),
+                "source": s1_res.get("source", "playwright_canvas"),
+                "transition": "fade",
+            },
+            {
+                "clip_path": str(s2_final),
+                "duration_sec": 6.0,
+                "mode": s2_res.get("mode", "generative_canvas_fallback"),
+                "source": s2_res.get("source", "playwright_canvas"),
+                "transition": "dissolve",
+            },
+            {
+                "clip_path": str(s3_final),
+                "duration_sec": 4.5,
+                "mode": "generative_canvas",
+                "source": "agent_authored_html5_canvas",
+                "transition": "fade",
+            },
+        ]
+        comp_res = compose_hybrid_multiscene_video(
+            scene_clips, showcase_v3_mp4, audio_path=audio_15, channel_id=channel_id, xfade_sec=0.5
+        )
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", str(showcase_v3_mp4),
+                "-vf", "select='eq(n,60)+eq(n,210)+eq(n,300)+eq(n,410)',scale=360:640,tile=4x1",
+                "-frames:v", "1", str(contact_v3_png),
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    vision_res = evaluate_with_gemini_vision(contact_v3_png, thumb_v3_png, showcase_v3_mp4, min_score=85.0)
+    return {
+        "ok": True,
+        "cinema_version": "v3_hybrid_multimode",
+        "channel_id": channel_id,
+        "agent_trace_id": author_res["trace_id"],
+        "agent_provider": author_res.get("provider"),
+        "agent_model": author_res.get("model"),
+        "routing_tier": author_res.get("routing_tier"),
+        "routing_reason": author_res.get("routing_reason"),
+        "design_signature": storyboard["design_signature"],
+        "stock_query_en": stock_query,
+        "flux_prompt_en": flux_prompt,
+        "modes_used": comp_res["modes_used"],
+        "sources_used": comp_res["sources_used"],
+        "audio_stripped_from_stock": comp_res["audio_stripped_from_stock"],
+        "showcase_video": str(showcase_v3_mp4),
+        "showcase_size_bytes": showcase_v3_mp4.stat().st_size,
+        "showcase_duration_sec": round(_ffprobe_duration(showcase_v3_mp4), 2),
+        "thumbnail_png": str(thumb_v3_png),
+        "contact_sheet_png": str(contact_v3_png),
+        "vision_qa": vision_res,
+        "cost_usd": 0.0,
+    }
+
+
 # Backward-compatible helper for any direct callers
 def render_omega12_showcase(output_dir: str | Path, *, surah: int = 13, ayah: int = 28, reciter: str = "ar.alafasy", fps: int = 15, principles: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     ayah_info = fetch_official_uthmani_ayah_and_recitation(surah=surah, ayah=ayah, reciter=reciter)

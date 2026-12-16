@@ -83,6 +83,145 @@ export function isCognitivePolicyEnforced(env = {}) {
   return String(env?.P2MEDIA_COGNITIVE_POLICY_ENFORCED || '').trim().toLowerCase() === 'true';
 }
 
+export function isComplexityRouterEnabled(env = {}) {
+  return String(env?.P2MEDIA_COMPLEXITY_ROUTER_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+export const COMPLEXITY_ROUTING_TIERS = Object.freeze({
+  DEEPSEEK_FIRST: 'deepseek_first',
+  GEMINI_RESERVED: 'gemini_reserved',
+});
+
+export const GEMINI_VISION_SOFT_RESERVE_MIN_CALLS = 8;
+export const GEMINI_DAILY_SOFT_CEILING = 20;
+
+const GEMINI_RESERVED_CAPABILITY_RE = /(?:vision|multimodal|thumbnail[_-]?qa|visual[_-]?qa|animate[_-]?being[_-]?visual|vision[_-]?self[_-]?repair|forge[_-]?pr[_-]?synthesis|forge[_-]?code[_-]?review|forge[_-]?auto[_-]?builder|council[_-]?tie[_-]?breaker|strategic[_-]?adjudication)/i;
+const DEEPSEEK_FIRST_ROUTINE_RE = /(?:telegram|private_telegram|status|audit|trend[_-]?radar|competitive[_-]?lab|live_workday_task|workday|synapse|learning_extract|forge_discovery|forge_cinema_v[23]_author|script_draft|general_reasoning|creator_core|seo|audience|plan|research)/i;
+
+/**
+ * Complexity-Based Gemini Quota Reservation Router (OMEGA-COG-POLICY-2026.12.15-v1 compliant, $0.00 spend):
+ *  - Tier A (`deepseek_first`): Routine text/JSON tasks start on SandBase DeepSeek V4.1 Flash Free
+ *    (2,000 free req/day) with automatic escalation to Gemini 3.8 -> 3.7 -> 3.6 Flash on error/complexity.
+ *  - Tier B (`gemini_reserved`): Reserves Gemini strictly for Multimodal/Vision QA, complex Vision self-repair,
+ *    multi-file Forge PR synthesis/review, and critical Council tie-breakers. Multimodal/Vision NEVER routes to DeepSeek.
+ */
+export function selectComplexityRoutingTier({
+  capability = '',
+  prompt = '',
+  userText = '',
+  isMultimodal = false,
+  isVision = false,
+  isVisionSelfRepair = false,
+  isForgePrSynthesis = false,
+  isCouncilTieBreaker = false,
+  explicitTier = null,
+} = {}) {
+  const cap = String(capability || '').trim();
+  const sample = String(userText || prompt || '').trim();
+  const multimodal = Boolean(isMultimodal || isVision || /(?:vision|multimodal|thumbnail[_-]?qa|visual[_-]?qa|animate[_-]?being[_-]?visual)/i.test(cap));
+
+  if (multimodal) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED,
+      routing_reason: 'MULTIMODAL_VISION_GEMINI_ONLY',
+      allow_deepseek_fallback: false,
+      preferred_order: [...APPROVED_GEMINI_CASCADE],
+      gemini_soft_reserve_bypass: true,
+    };
+  }
+  if (explicitTier === COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED,
+      routing_reason: 'EXPLICIT_GEMINI_RESERVED_REQUEST',
+      allow_deepseek_fallback: true,
+      preferred_order: [...APPROVED_INSTITUTION_CASCADE],
+      gemini_soft_reserve_bypass: false,
+    };
+  }
+  if (explicitTier === COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+      routing_reason: 'EXPLICIT_DEEPSEEK_FIRST_REQUEST',
+      allow_deepseek_fallback: true,
+      preferred_order: [APPROVED_DEEPSEEK_FLOOR_MODEL, ...APPROVED_GEMINI_CASCADE],
+      gemini_soft_reserve_bypass: false,
+    };
+  }
+  if (isVisionSelfRepair || isForgePrSynthesis || isCouncilTieBreaker || GEMINI_RESERVED_CAPABILITY_RE.test(cap)) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED,
+      routing_reason: isVisionSelfRepair
+        ? 'COMPLEX_VISION_SELF_REPAIR'
+        : isForgePrSynthesis
+          ? 'MULTI_FILE_FORGE_PR_SYNTHESIS'
+          : isCouncilTieBreaker
+            ? 'CRITICAL_COUNCIL_TIE_BREAKER'
+            : `GEMINI_RESERVED_CAPABILITY:${cap || 'complex'}`,
+      allow_deepseek_fallback: true,
+      preferred_order: [...APPROVED_INSTITUTION_CASCADE],
+      gemini_soft_reserve_bypass: false,
+    };
+  }
+  if (DEEPSEEK_FIRST_ROUTINE_RE.test(cap) || !HIGH_COMPLEXITY_PROMPT_RE.test(sample)) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+      routing_reason: `ROUTINE_TEXT_JSON_DEEPSEEK_FIRST:${cap || 'general'}`,
+      allow_deepseek_fallback: true,
+      preferred_order: [APPROVED_DEEPSEEK_FLOOR_MODEL, ...APPROVED_GEMINI_CASCADE],
+      gemini_soft_reserve_bypass: false,
+    };
+  }
+  return {
+    routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+    routing_reason: `HIGH_COMPLEXITY_TEXT_TRY_DEEPSEEK_WITH_GEMINI_ESCALATION:${cap || 'general'}`,
+    allow_deepseek_fallback: true,
+    preferred_order: [APPROVED_DEEPSEEK_FLOOR_MODEL, ...APPROVED_GEMINI_CASCADE],
+    gemini_soft_reserve_bypass: false,
+  };
+}
+
+/**
+ * Daily Gemini soft-reserve guard so non-Vision text calls never exhaust the free quota
+ * reserved for Gemini Vision QA (`vision_scorecard.py` & animate-beings visual inspection).
+ */
+export async function evaluateGeminiSoftReserve(db, {
+  routingTier = COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+  isVision = false,
+  softCeiling = GEMINI_DAILY_SOFT_CEILING,
+  visionReserveCalls = GEMINI_VISION_SOFT_RESERVE_MIN_CALLS,
+} = {}) {
+  if (isVision) {
+    return { allowed: true, reason: 'VISION_PRIORITY_RESERVE_GRANTED', used_today: null, reserve_floor: visionReserveCalls };
+  }
+  if (!db || typeof db.prepare !== 'function') {
+    return { allowed: true, reason: 'NO_DB_RESERVE_FALLBACK', used_today: 0, reserve_floor: visionReserveCalls };
+  }
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  const row = await db.prepare(`
+    SELECT COUNT(*) AS cnt FROM omega_execution_traces
+    WHERE created_at >= ?
+      AND json_extract(actual_model_and_provider_json, '$.provider') = 'google_gemini'
+  `).bind(`${dayUtc}T00:00:00`).first().catch(() => ({ cnt: 0 }));
+  const used = Number(row?.cnt || 0);
+  const nonVisionMax = Math.max(2, Number(softCeiling) - Number(visionReserveCalls));
+  if (routingTier === COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST && used >= nonVisionMax) {
+    return {
+      allowed: false,
+      reason: 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
+      used_today: used,
+      non_vision_max: nonVisionMax,
+      reserve_floor: visionReserveCalls,
+    };
+  }
+  return {
+    allowed: true,
+    reason: 'GEMINI_HEADROOM_AVAILABLE',
+    used_today: used,
+    non_vision_max: nonVisionMax,
+    reserve_floor: visionReserveCalls,
+  };
+}
+
 /**
  * Checks whether a model identifier is strictly approved under the institution-wide
  * Production Cognitive Quality Policy (exact cascade or versioned snapshot of 3.8/3.7/3.6).

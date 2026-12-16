@@ -207,7 +207,20 @@ jobs:
           VOICETUT_BACKEND: cpu
           ENABLE_LIVE_PUBLISHING: ${{ vars.ENABLE_LIVE_PUBLISHING || 'false' }}
           PUBLISH_YOUTUBE: ${{ (github.event_name == 'workflow_dispatch' && (github.event.inputs.publish_youtube == 'true' || inputs.publish_youtube == true)) || (github.event_name != 'workflow_dispatch' && vars.ENABLE_LIVE_PUBLISHING == 'true') }}
-        run: PYTHONPATH=. python studio/render_episode.py
+        run: |
+          # Sync GITHUB_SHA & working copy with live Cloudflare Pages deployed_commit_sha right before
+          # atomic episode claim so an intervening push to main during dependency install never triggers
+          # a false 409 STUDIO_CLAIM_SCOPE_UNVERIFIED while preserving strict SHA-pinning security.
+          LIVE_SHA=$(curl -fsS --max-time 15 "${CREATOR_OS_BASE_URL:-https://p2media-studio.pages.dev}/api/health" | python3 -c "import json,sys; print(str(json.load(sys.stdin).get('deployed_commit_sha') or '').strip())" || true)
+          if [ -n "$LIVE_SHA" ] && [ "$LIVE_SHA" != "$GITHUB_SHA" ]; then
+            echo "[STUDIO_SHA_SYNC] Syncing runner from ${GITHUB_SHA:0:12} to live Production ${LIVE_SHA:0:12}"
+            git fetch --depth=5 origin main >/dev/null 2>&1 || git fetch origin main >/dev/null 2>&1 || true
+            if git cat-file -e "${LIVE_SHA}^{commit}" 2>/dev/null; then
+              git checkout --force "$LIVE_SHA"
+              export GITHUB_SHA="$LIVE_SHA"
+            fi
+          fi
+          PYTHONPATH=. python studio/render_episode.py
 
       - name: Upload Rendered MP4, Viral Thumbnails & Manifest Artifact
         uses: actions/upload-artifact@v4

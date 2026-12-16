@@ -1,0 +1,83 @@
+name: OMEGA 12 FORGE — Daily Autonomous Self-Discovery (22:00 Cairo / $0.00)
+on:
+  schedule:
+    # 20:00 UTC = 22:00 Cairo (UTC+2 in Dec) — safely outside 16:15 & 19:15 studio windows
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+    inputs:
+      channel_id:
+        description: 'Target channel'
+        required: false
+        default: 'tamanina_space'
+        type: string
+      force_live_discovery:
+        description: 'Bypass 24h anti-spam cap for explicit Founder trigger'
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: omega12-auto-discovery
+  cancel-in-progress: false
+jobs:
+  autonomous_discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run Live Trend Radar & Competitive Lab Signal Scan ($0.00)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_discovery_radars.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs || true
+      - name: Invoke Production OMEGA Autopilot Self-Discovery & Send Gate 1 Card
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          TARGET_CHANNEL_ID: ${{ inputs.channel_id || 'tamanina_space' }}
+          FORCE_LIVE: ${{ inputs.force_live_discovery || 'false' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          radar_summary = None
+          p = pathlib.Path("/tmp/omega12_discovery_radars.json")
+          if p.exists():
+              try:
+                  d = json.loads(p.read_text(encoding="utf-8"))
+                  radar_summary = (d.get("data_and_radars_dry_run") or {})
+              except Exception:
+                  pass
+          req = urllib.request.Request(
+              f"{base}/api/omega-control",
+              data=json.dumps({
+                  "action": "forge_autonomous_discovery",
+                  "channel_id": os.environ.get("TARGET_CHANNEL_ID", "tamanina_space"),
+                  "allow_paid_proposals": True,
+                  "send_telegram_gate1": True,
+                  "force_live_discovery": str(os.environ.get("FORCE_LIVE", "")).lower() == "true",
+                  "radar_summary": radar_summary,
+              }, ensure_ascii=False).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {bridge}",
+                  "Content-Type": "application/json",
+                  "User-Agent": "P2Media-OMEGA12-AutoDiscovery/1.0",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=120) as resp:
+              out = json.loads(resp.read().decode("utf-8"))
+          print("::notice title=OMEGA12_AUTONOMOUS_DISCOVERY_RECEIPTS::" + json.dumps(out, ensure_ascii=False), flush=True)
+          if not out.get("ok"):
+              raise SystemExit(f"DISCOVERY_FAILED: {out}")
+          PY

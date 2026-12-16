@@ -3,12 +3,16 @@ import {
   APPROVED_DEEPSEEK_FLOOR_MODEL,
   APPROVED_GEMINI_CASCADE,
   COGNITIVE_POLICY_ID,
+  COMPLEXITY_ROUTING_TIERS,
   classifyGeminiRestriction,
+  evaluateGeminiSoftReserve,
   isApprovedProductionCognitiveModel,
   isCognitivePolicyEnforced,
+  isComplexityRouterEnabled,
   modelCooldownKey,
   resolveInstitutionGeminiCascade,
   selectAdaptiveReasoningDepth,
+  selectComplexityRoutingTier,
 } from './_omega-cognitive-policy.js';
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
 import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
@@ -39,6 +43,7 @@ import {
   CREATOR_AGENTS_10,
   DEFAULT_CHANNELS,
   detectCrossChannelContamination,
+  extractJsonSafe,
   getCanonicalEmployee,
   uid,
 } from './_creator-core.js';
@@ -2428,6 +2433,9 @@ async function writeDualTrace(db, {
   llmCalls = 0,
   costUnverified = false,
   providerHttpStatus = null,
+  routingTier = null,
+  routingReason = null,
+  escalatedFromDeepSeek = false,
 }) {
   if (!isDbAvailable(db)) return null;
   await ensureDualIntelligenceTables(db);
@@ -2443,7 +2451,7 @@ async function writeDualTrace(db, {
   ).bind(
     executionId,
     employeeId,
-    JSON.stringify(['omega_foundation', 'dual_gemini_deepseek_router']),
+    JSON.stringify(['omega_foundation', 'dual_gemini_deepseek_router', ...(routingTier ? [`complexity_router:${routingTier}`] : [])]),
     JSON.stringify({
       provider,
       model,
@@ -2453,6 +2461,9 @@ async function writeDualTrace(db, {
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
       capability,
+      ...(routingTier ? { routing_tier: routingTier } : {}),
+      ...(routingReason ? { routing_reason: routingReason } : {}),
+      ...(escalatedFromDeepSeek ? { escalated_from_deepseek: true } : {}),
       strict_two_model_chain: !['orcarouter','runcrate','zai'].includes(provider),
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
     }),
@@ -2509,6 +2520,13 @@ export async function executeDualReasoning(db, env = {}, {
   publicOperationsToken = null,
   publicCairoDate = null,
   resumedPublicCouncilPrimary = false,
+  isMultimodal = false,
+  isVision = false,
+  isVisionSelfRepair = false,
+  isForgePrSynthesis = false,
+  isCouncilTieBreaker = false,
+  routingTier = null,
+  forceGeminiPrimary = false,
 } = {}) {
   const t0 = Date.now();
   const corr = correlationId || createCorrelationId('dual');
@@ -2535,6 +2553,17 @@ export async function executeDualReasoning(db, env = {}, {
     : null;
   const fullPrompt = cleanSystem?.text ? `${cleanSystem.text}\n\n${cleanPrompt.text}` : cleanPrompt.text;
   const policyEnforced = isCognitivePolicyEnforced(env);
+  const routingPlan = selectComplexityRoutingTier({
+    capability,
+    prompt: fullPrompt,
+    isMultimodal,
+    isVision,
+    isVisionSelfRepair,
+    isForgePrSynthesis,
+    isCouncilTieBreaker,
+    explicitTier: routingTier,
+  });
+  const complexityRouterActive = isComplexityRouterEnabled(env) && !forceGeminiPrimary;
   const effectiveThinking = (thinkingLevel && String(thinkingLevel).trim().toLowerCase() !== 'adaptive')
     ? String(thinkingLevel).trim().toLowerCase()
     : (policyEnforced || String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').trim().toLowerCase() === 'adaptive' || String(thinkingLevel || '').trim().toLowerCase() === 'adaptive')
@@ -2660,6 +2689,129 @@ export async function executeDualReasoning(db, env = {}, {
     reason: 'Provider attempts are not settled in the central ledger. No result was accepted.',
     trace_id: traceId, correlation_id: corr,
   });
+  // 4.5) Complexity-Based Gemini Quota Reservation — Tier A (`deepseek_first`)
+  let deepseekPrimaryAttempted = false;
+  let deepseekEscalationReason = null;
+  const activeDsProviderForFirst = resolveDeepSeekProvider(env);
+  const hasDsKeyForFirst = Boolean(
+    activeDsProviderForFirst === 'sandbase'
+      ? String(env?.SANDBASE_API_KEY || '').trim()
+      : String(env?.OPENROUTER_API_KEY || '').trim()
+  );
+  if (
+    complexityRouterActive
+    && routingPlan.routing_tier === COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST
+    && routingPlan.allow_deepseek_fallback !== false
+    && !sharedOps
+    && !resumedPrimary
+    && hasDsKeyForFirst
+  ) {
+    const dsHealthFirst = await getProviderHealth(db, 'deepseek_free');
+    if (!dsHealthFirst.cooldown_active) {
+      deepseekPrimaryAttempted = true;
+      const dsFirst = await callDeepSeekProvider(env, cleanPrompt.text, {
+        provider: activeDsProviderForFirst,
+        systemPrompt: cleanSystem?.text || '',
+        maxTokens,
+        temperature,
+        jsonMode,
+        thinkingLevel: effectiveThinking,
+        tools,
+        toolChoice,
+        channelId: cleanChannel === 'company_wide' ? '' : cleanChannel,
+        employeeId: canonEmp.id,
+        capability,
+        correlationId: corr,
+        fetchImpl,
+        endpointsFixture,
+        onInferenceAttempt: () => { deepseekAttempts += 1; },
+        db,
+        authorizedSharedRoute: founderAuthorized,
+      });
+      const jsonOk = !jsonMode || Boolean(extractJsonSafe(dsFirst?.text || ''));
+      if (dsFirst?.ok && dsFirst?.text && jsonOk) {
+        await clearProviderCooldown(db, 'deepseek_free');
+        await clearProviderCooldown(db, 'sandbase').catch(() => {});
+        if (!await settleReservation()) return settlementFailure();
+        const savedTrace = await writeDualTrace(db, {
+          executionId: traceId,
+          employeeId: canonEmp.id,
+          channelId: cleanChannel,
+          capability,
+          provider: dsFirst.provider,
+          model: dsFirst.model,
+          responseId: dsFirst.provider_response?.response_id,
+          latencyMs: dsFirst.latency_ms,
+          usage: dsFirst.provider_response?.usage,
+          failoverTriggered: false,
+          geminiSkippedCooldown: false,
+          provenanceClass: ctrl.operating_mode === 'LIVE_ADAPTIVE' || ctrl.operating_mode === 'LIVE_CANARY' ? 'LIVE_OMEGA' : 'SHADOW',
+          fallbackReason: null,
+          operatingMode: ctrl.operating_mode || 'LEGACY',
+          correlationId: corr,
+          llmCalls: attempts(),
+          executed: true,
+          routingTier: routingPlan.routing_tier,
+          routingReason: routingPlan.routing_reason,
+        });
+        if (isDbAvailable(db) && !savedTrace) return {
+          ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', llm_calls: attempts(),
+          reason: 'Provider execution could not be verified in the application ledger.',
+          trace_id: traceId, correlation_id: corr,
+        };
+        return {
+          ok: true,
+          provider: dsFirst.provider,
+          model: dsFirst.model,
+          llm_calls: attempts(),
+          text: dsFirst.text,
+          provider_response: dsFirst.provider_response,
+          failover_triggered: false,
+          gemini_skipped_cooldown: false,
+          gemini_quota_saved: true,
+          routing_tier: routingPlan.routing_tier,
+          routing_reason: routingPlan.routing_reason,
+          suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+          employee_id: canonEmp.id,
+          channel_id: cleanChannel,
+          capability,
+          latency_ms: Date.now() - t0,
+          trace_id: traceId,
+          correlation_id: corr,
+        };
+      }
+      deepseekEscalationReason = !jsonOk
+        ? 'DEEPSEEK_SCHEMA_VALIDATION_FAILED_ESCALATE_GEMINI'
+        : (dsFirst?.error_code || 'DEEPSEEK_FAILED_ESCALATE_GEMINI');
+      if (dsFirst?.quota_exhausted || dsFirst?.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+        await markProviderCooldown(db, 'deepseek_free', {
+          errorCode: dsFirst.error_code,
+          reason: dsFirst.error_detail || 'DeepSeek free quota exhausted or paid block',
+          cooldownSeconds: dsFirst.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
+        });
+      }
+      const softReserve = await evaluateGeminiSoftReserve(db, {
+        routingTier: routingPlan.routing_tier,
+        isVision: false,
+      });
+      if (!softReserve.allowed) {
+        if (!await settleReservation()) return settlementFailure();
+        return {
+          ok: false,
+          status: 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
+          reason: softReserve.reason,
+          routing_tier: routingPlan.routing_tier,
+          routing_reason: routingPlan.routing_reason,
+          deepseek_escalation_reason: deepseekEscalationReason,
+          gemini_soft_reserve: softReserve,
+          llm_calls: attempts(),
+          trace_id: traceId,
+          correlation_id: corr,
+        };
+      }
+    }
+  }
+
   // 5) Check Gemini cooldown circuit breaker (Req 12: skip redundant retries once exhaustion confirmed)
   const geminiHealth = await getProviderHealth(db, geminiHealthKey);
   let geminiResult = null;
@@ -2890,6 +3042,9 @@ export async function executeDualReasoning(db, env = {}, {
       correlationId: corr,
       llmCalls: attempts(),
       executed: true,
+      routingTier: routingPlan.routing_tier,
+      routingReason: deepseekEscalationReason ? `${routingPlan.routing_reason} -> ${deepseekEscalationReason}` : routingPlan.routing_reason,
+      escalatedFromDeepSeek: Boolean(deepseekPrimaryAttempted),
     });
     if (isDbAvailable(db) && !savedTrace) return {
       ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', llm_calls: attempts(),
@@ -2903,7 +3058,11 @@ export async function executeDualReasoning(db, env = {}, {
       llm_calls: attempts(),
       text: geminiResult.text,
       provider_response: geminiResult.provider_response,
-      failover_triggered: false,
+      failover_triggered: Boolean(deepseekPrimaryAttempted),
+      escalated_from_deepseek: Boolean(deepseekPrimaryAttempted),
+      escalation_reason: deepseekEscalationReason,
+      routing_tier: routingPlan.routing_tier,
+      routing_reason: routingPlan.routing_reason,
       gemini_skipped_cooldown: false,
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
       employee_id: canonEmp.id,
@@ -2948,6 +3107,23 @@ export async function executeDualReasoning(db, env = {}, {
   if (sharedOps) {
     if (!await settleReservation()) return settlementFailure();
     sharedGeminiSettled = true;
+  }
+
+  // 5.5) Hard Multimodal/Vision Guard: Vision/multimodal tasks NEVER route to text-only DeepSeek!
+  if (routingPlan.allow_deepseek_fallback === false) {
+    if (!await settleReservation()) return settlementFailure();
+    const is429 = geminiFailure?.status === 429 || /429|COOLDOWN/.test(String(geminiFailure?.error_code || ''));
+    return {
+      ok: false,
+      status: is429 ? 'DEFERRED_GEMINI_429' : (geminiFailure?.error_code || 'GEMINI_VISION_UNAVAILABLE'),
+      reason: 'Multimodal/Vision task reserved strictly for Gemini cascade (never downgraded to text-only DeepSeek).',
+      routing_tier: routingPlan.routing_tier,
+      routing_reason: routingPlan.routing_reason,
+      gemini_failure: geminiFailure,
+      llm_calls: attempts(),
+      trace_id: traceId,
+      correlation_id: corr,
+    };
   }
 
   // 6) Direct Secondary Failover -> Qualified DeepSeek V4.1 Flash (:free ONLY; ZERO Groq/Workers AI fallback)
@@ -3050,6 +3226,8 @@ export async function executeDualReasoning(db, env = {}, {
       correlationId: corr,
       llmCalls: attempts(),
       executed: true,
+      routingTier: routingPlan.routing_tier,
+      routingReason: routingPlan.routing_reason,
     });
     if (isDbAvailable(db) && !savedTrace) return {
       ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED', llm_calls: attempts(),
@@ -3082,6 +3260,8 @@ export async function executeDualReasoning(db, env = {}, {
       provider_response: dsResult.provider_response,
       failover_triggered: true,
       failover_reason: failoverReason,
+      routing_tier: routingPlan.routing_tier,
+      routing_reason: routingPlan.routing_reason,
       gemini_skipped_cooldown: geminiSkippedCooldown,
       gemini_skipped_reason: sharedOps && geminiAttempts === 0 ? geminiFailure?.error_code || null : null,
       suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],

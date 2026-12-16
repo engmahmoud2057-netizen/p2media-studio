@@ -152,6 +152,7 @@ export async function runToolGapRadar({
   registryData = null,
   fetchImpl = globalThis.fetch,
   skipNetworkSearch = false,
+  paidCandidate = null,
 } = {}) {
   const cleanNeed = sanitizeUntrustedForgeSignal(capabilityNeed || '', { maxLen: 240 }).sanitized;
   const existingMatches = auditExistingForgeRegistry(cleanNeed, registryData);
@@ -169,11 +170,14 @@ export async function runToolGapRadar({
   }
 
   const qualifiedExternal = externalCandidates.filter((c) => c.license_allowed !== false && Number(c.free_quota_usd || 0) === 0);
-  const recommendation = strongExisting.length > 0
+  const hasPaidProposal = Boolean(paidCandidate && typeof paidCandidate === 'object' && Number(paidCandidate.estimated_cost_usd_monthly || 0) > 0);
+  const recommendation = strongExisting.length > 0 && !hasPaidProposal
     ? 'REUSE_EXISTING_QUALIFIED_TOOL'
-    : qualifiedExternal.length > 0
-      ? 'ADOPT_OR_WRAP_QUALIFIED_EXTERNAL_TOOL'
-      : 'PROPOSE_NEW_FORGE_INVENTION';
+    : hasPaidProposal
+      ? 'PROPOSE_PAID_TOOL_REQUIRES_FOUNDER_GATE1'
+      : qualifiedExternal.length > 0
+        ? 'ADOPT_OR_WRAP_QUALIFIED_EXTERNAL_TOOL'
+        : 'PROPOSE_NEW_FORGE_INVENTION';
 
   const forgeProposalDraft = recommendation === 'REUSE_EXISTING_QUALIFIED_TOOL'
     ? null
@@ -185,8 +189,18 @@ export async function runToolGapRadar({
             : 'intelligence',
         proposer_employee_id: requesterEmployeeId,
         channel_id: channelId,
-        title_ar: `سد فجوة قدرات: ${cleanNeed.slice(0, 80)}`,
-        summary_ar: `تم فحص سجل الأدوات الحالي (${existingMatches.length} تطابق جزئي) والكتالوجات المفتوحة (${qualifiedExternal.length} بديل مؤهل بتكلفة $0.00). يُقترح بناء/دمج أداة معزولة بأقل صلاحيات ممكنة.`,
+        pricing_tier: hasPaidProposal ? 'paid_requires_founder_budget' : 'free',
+        estimated_cost_usd_monthly: hasPaidProposal ? Number(paidCandidate.estimated_cost_usd_monthly) : 0,
+        roi_rationale_ar: hasPaidProposal ? String(paidCandidate.roi_rationale_ar || '').slice(0, 260) : '',
+        auto_spend_allowed: false,
+        requires_founder_budget_approval: hasPaidProposal,
+        build_foundation_only_on_gate1: hasPaidProposal,
+        title_ar: hasPaidProposal
+          ? `مقترح أداة مدفوعة (${String(paidCandidate.name || 'API').slice(0, 40)}): ${cleanNeed.slice(0, 60)}`
+          : `سد فجوة قدرات: ${cleanNeed.slice(0, 80)}`,
+        summary_ar: hasPaidProposal
+          ? `أداة مدفوعة مقترحة بقيمة تقديرية $${Number(paidCandidate.estimated_cost_usd_monthly)}/شهر. الصرف التلقائي = $0.00؛ عند اعتماد بوابة 1 يبني النظام الأساس البرمجي والربط الآمن فقط ($0.00) بانتظار مفتاحك وتفعيل بوابة 2.`
+          : `تم فحص سجل الأدوات الحالي (${existingMatches.length} تطابق جزئي) والكتالوجات المفتوحة (${qualifiedExternal.length} بديل مؤهل بتكلفة $0.00). يُقترح بناء/دمج أداة معزولة بأقل صلاحيات ممكنة.`,
         least_privilege_permissions_requested: ['read_only_d1_and_public_api'],
         autonomous_credential_mutation_forbidden: true,
         estimated_additional_spend_usd: 0,

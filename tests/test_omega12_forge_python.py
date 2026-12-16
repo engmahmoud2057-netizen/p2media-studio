@@ -69,6 +69,39 @@ class TestOmega12ForgePython(unittest.TestCase):
         for _, c in partial_audit.items():
             self.assertNotEqual(c.get("verdict"), "CONFIRMATORY_PASS")
 
+    def test_cinema_v3_multimode_audio_strip_and_channel_policies(self):
+        sys.path.insert(0, str(REPO_ROOT / "forge" / "data_tools"))
+        import cinematic_media_free as media_v3
+
+        # 1) Channel-aware policy: tamanina_space enforces -an audio strip & no_animate_beings; other channels stay open
+        tam_pol = media_v3.get_channel_cinema_policy("tamanina_space")
+        self.assertTrue(tam_pol["strip_stock_audio"])
+        self.assertEqual(tam_pol["ffmpeg_audio_strip_flag"], "-an")
+        self.assertTrue(tam_pol["no_music"])
+        self.assertTrue(tam_pol["no_animate_beings"])
+
+        open_pol = media_v3.get_channel_cinema_policy("p2tech_yt")
+        self.assertFalse(open_pol["strip_stock_audio"])
+        self.assertFalse(open_pol["no_animate_beings"])
+
+        # 2) NO_ANIMATE_BEINGS blocks human/astronaut/bird queries on tamanina_space, allows serene nature/space
+        self.assertTrue(media_v3.check_media_policy("astronaut walking on moon", "tamanina_space")["blocked"])
+        self.assertTrue(media_v3.check_media_policy("flock of birds flying over sea", "tamanina_space")["blocked"])
+        self.assertFalse(media_v3.check_media_policy("aurora borealis earth night stars serene", "tamanina_space")["blocked"])
+        self.assertFalse(media_v3.check_media_policy("astronaut walking on moon", "p2tech_yt")["blocked"])
+
+        # 3) FFmpeg stock transcode strictly includes `-an` for tamanina_space and omits it for open channel
+        cmd_tam = media_v3.build_stock_transcode_cmd("/tmp/in.mp4", "/tmp/out.mp4", duration_sec=5.0, channel_id="tamanina_space")
+        self.assertIn("-an", cmd_tam)
+        cmd_open = media_v3.build_stock_transcode_cmd("/tmp/in.mp4", "/tmp/out.mp4", duration_sec=5.0, channel_id="p2tech_yt")
+        self.assertNotIn("-an", cmd_open)
+
+        # 4) Hybrid multi-scene xfade filtergraph chains 3 visual modes seamlessly
+        fg, out_lbl = media_v3.build_hybrid_xfade_filtergraph([5.5, 6.0, 4.5], ["fade", "dissolve"], xfade_sec=0.5)
+        self.assertEqual(out_lbl, "[vout]")
+        self.assertIn("xfade=transition=fade:duration=0.50:offset=5.00", fg)
+        self.assertIn("xfade=transition=dissolve:duration=0.50:offset=10.50", fg)
+
 
 if __name__ == "__main__":
     unittest.main()

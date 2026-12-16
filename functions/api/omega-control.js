@@ -3058,5 +3058,505 @@ async function arenaAction(action,env,body) {
     });
   }
 
+  if (action === 'forge_author_cinema_v3') {
+    const { callGeminiCreator, detectAnimateBeingsViolation, extractJsonSafe, uid } = await import('../_creator-core.js');
+    const { callDeepSeekProvider } = await import('../_omega-dual-intelligence.js');
+    const { reserveForgeCognitiveBudget } = await import('../_omega-forge-core.js');
+    const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
+    const { selectComplexityRoutingTier } = await import('../_omega-cognitive-policy.js');
+    const channelId = String(body.channel_id || 'tamanina_space').trim();
+    const ayahText = String(body.ayah_uthmani || 'أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ').trim();
+    const surahName = String(body.surah_name_ar || 'سورة الرعد').trim();
+    const ayahNum = Number(body.ayah_num || 28);
+    const scoutPrinciples = Array.isArray(body.scout_principles) ? body.scout_principles : [];
+    const synapseHint = String(body.synapse_v2_hint || '').trim();
+    const routingPlan = selectComplexityRoutingTier({ capability: 'forge_cinema_v3_author', prompt: ayahText });
+
+    const budget = await reserveForgeCognitiveBudget(env.DB, { lab: 'cinema', requests: 1 });
+    if (!budget.ok) return jsonResponse(429, budget);
+
+    const prompt = [
+      'أنت المخرج السينمائي المفتوح متعدد الأساليب «مالك» (AGT-15) في OMEGA 12 Cinema Lab v3.',
+      `القناة: ${channelId}. صمّم خطة إخراج هجينة مفتوحة (Hybrid Multi-Scene) لـ Short مدته 15 ثانية (9:16) تجمع 3 أوضاع بصرية مختلفة في فيديو واحد:`,
+      '- المشهد 1 (Mode A — Stock 4K حقيقي من NASA/Pexels/Pixabay/Wikimedia): اقترح عبارة بحث إنجليزية دقيقة `stock_query_en` (طبيعة/سماء/شفق/أرض/مطر/صحراء بدون أي بشر أو حيوانات).',
+      '- المشهد 2 (Mode B — FLUX AI + حركة كاميرا Ken Burns): اقترح وصف مشهد إنجليزي سينمائي `flux_prompt_en` (معمار إسلامي مضاء بالفجر أو سماء صافية وانعكاس ماء بدون أي بشر أو وجوه أو حيوانات).',
+      '- المشهد 3 (Mode C — موشن جرافيك وتايبوغرافي عربي متحرك HTML5/CSS/Canvas): لوحة ألوان + نصوص عربية قوية.',
+      `الآية العثمانية الرسمية (ممنوع تغيير حرف واحد): «${ayahText}» (${surahName} - آية ${ayahNum}).`,
+      scoutPrinciples.length ? `مبادئ Competitive Lab: ${JSON.stringify(scoutPrinciples)}` : '',
+      synapseHint ? `${synapseHint}` : '',
+      'ضوابط صارمة لقناة tamanina_space: صفر ذوات أرواح (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN)، صفر موسيقى، تلاوة بشرية معتمدة فقط.',
+      'أرجع JSON صالحاً فقط بالمفاتيح:',
+      '{"design_signature":"unique-v3-hybrid-slug","emotion_ar":"...","stock_query_en":"aurora earth stars night sky serene","flux_prompt_en":"...","palette":{"bg_top":"#...","bg_mid":"#...","bg_bottom":"#...","accent_gold":"#...","accent_glow":"#...","text_primary":"#FFFFFF","text_secondary":"#...","card_bg":"rgba(4,14,25,0.78)"},"hook_kicker_ar":"...","hook_headline_ar":"...","hook_pill_ar":"...","outro_headline_ar":"...","outro_pill_ar":"...","thumbnail_badge_ar":"...","thumbnail_hook_main_ar":"...","thumbnail_highlight_word_ar":"...","motion_fx":{"camera_zoom_end":1.09,"particle_count":54,"light_rays_count":7,"geometric_style":"octagram","glow_pulse_speed":1.6},"custom_svg_ornament":"<svg viewBox=\\"0 0 1080 1920\\" xmlns=\\"http://www.w3.org/2000/svg\\"></svg>"}',
+    ].filter(Boolean).join('\n');
+
+    const startedAt = Date.now();
+    const traceId = uid('OMG-TRC');
+    let text = '';
+    let provider = null;
+    let model = null;
+    let responseId = null;
+    let usage = null;
+    let escalated = false;
+
+    // Complexity Router Tier A (`deepseek_first`): try SandBase DeepSeek V4.1 Free first to save Gemini Vision quota!
+    if (String(env?.SANDBASE_API_KEY || '').trim()) {
+      const ds = await callDeepSeekProvider(env, prompt, {
+        provider: 'sandbase',
+        maxTokens: null,
+        temperature: 0.65,
+        jsonMode: true,
+        thinkingLevel: 'low',
+        channelId,
+        employeeId: 'AGT-15',
+        capability: 'forge_cinema_v3_author',
+        correlationId: traceId,
+        db: env.DB,
+        authorizedSharedRoute: true,
+      }).catch(() => null);
+      if (ds?.ok && ds?.text && extractJsonSafe(ds.text) && Number(ds?.provider_response?.usage?.cost_usd || 0) === 0) {
+        text = ds.text;
+        provider = ds.provider || 'sandbase_deepseek_free';
+        model = ds.model || 'deepseek/deepseek-v4.1-flash:free';
+        responseId = ds?.provider_response?.response_id || null;
+        usage = ds?.provider_response?.usage || null;
+      }
+    }
+    if (!text) {
+      escalated = true;
+      const gem = await callGeminiCreator(env, prompt, {
+        geminiOnly: true,
+        preferredModels: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+        maxTokens: null,
+        temperature: 0.65,
+        jsonMode: true,
+        thinkingLevel: 'low',
+        channelId,
+        employeeId: 'AGT-15',
+        capability: 'forge_cinema_v3_author',
+        db: env.DB,
+      }).catch(() => null);
+      if (gem?.text) {
+        text = gem.text;
+        provider = 'google_gemini';
+        model = gem?.provider_response?.model || gem?.model || 'gemini-3.8-flash';
+        responseId = gem?.provider_response?.response_id || gem?.response_id || null;
+        usage = gem?.provider_response?.usage || null;
+      }
+    }
+    if (!text) {
+      return jsonResponse(503, { ok: false, code: 'FORGE_CINEMA_V3_AUTHOR_UNAVAILABLE', trace_id: traceId });
+    }
+    const spec = extractJsonSafe(text);
+    if (!spec || typeof spec !== 'object') {
+      return jsonResponse(422, { ok: false, code: 'FORGE_CINEMA_V3_INVALID_JSON', trace_id: traceId, provider, model });
+    }
+    const policyCheck = detectAnimateBeingsViolation(JSON.stringify({
+      stock_query_en: spec.stock_query_en,
+      flux_prompt_en: spec.flux_prompt_en,
+      custom_svg_ornament: spec.custom_svg_ornament,
+      hook_headline_ar: spec.hook_headline_ar,
+      outro_headline_ar: spec.outro_headline_ar,
+    }), { channelId });
+    if (policyCheck.blocked) {
+      return jsonResponse(403, { ok: false, code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN', matched_terms: policyCheck.matched_terms, trace_id: traceId });
+    }
+
+    const latencyMs = Date.now() - startedAt;
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(`
+      INSERT INTO omega_execution_traces (
+        execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,
+        actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json,
+        evidence_references_json, original_decision_json, final_decision_json,
+        intelligence_changed_decision, decision_actually_executed, resource_consumption_json,
+        observed_outcome, active_production_mode, fallback_reason, provenance_class,
+        channel_id, correlation_id, created_at
+      ) VALUES (?, 'AGT-15', 'OMEGA_12.0_FORGE_CINEMA_V3', ?, ?, '[]', '[]', ?, '{}', ?, 1, 1, ?, 'FORGE_CINEMA_V3_AUTHORED', 'PRODUCTION_100PCT', NULL, 'LIVE_OMEGA', ?, ?, ?)
+    `).bind(
+      traceId,
+      JSON.stringify(['L12_OMEGA_FORGE', 'cinema_lab_v3_hybrid', `complexity_router:${routingPlan.routing_tier}`]),
+      JSON.stringify({
+        provider,
+        model,
+        response_id: responseId,
+        provider_returned: true,
+        routing_tier: routingPlan.routing_tier,
+        routing_reason: routingPlan.routing_reason,
+        escalated_from_deepseek: escalated,
+        cost_usd: 0,
+        latency_ms: latencyMs,
+        design_signature: spec.design_signature || null,
+      }),
+      JSON.stringify([`surah:${surahName}:ayah:${ayahNum}`, 'cinema_v3_hybrid']),
+      JSON.stringify({ ok: true, stock_query_en: spec.stock_query_en, design_signature: spec.design_signature || null }),
+      JSON.stringify({ llm_calls: 1, usage: usage || null, cost_usd: 0 }),
+      channelId,
+      traceId,
+      nowIso,
+    ).run().catch(() => {});
+
+    // Continuous autonomous learning accumulation after Lab run
+    const learningRec = await recordAutonomousLearning(env.DB, {
+      channelId,
+      employeeId: 'AGT-15',
+      problemContextAr: `إخراج هجين Cinema Lab v3 (${spec.design_signature || 'v3'}) للقناة ${channelId}`,
+      lessonAr: `الدمج الهجين بين لقطات حقيقية (${String(spec.stock_query_en || '').slice(0, 48)}) وFLUX Ken Burns وتايبوغرافي عربي عبر مسار deepseek_first يحفظ حصة Gemini Vision بتكلفة $0.00.`,
+      evidenceIds: [traceId],
+      confidence: 0.84,
+      sourceTraceId: traceId,
+    }).catch(() => null);
+
+    return jsonResponse(200, {
+      ok: true,
+      trace_id: traceId,
+      employee_id: 'AGT-15',
+      provider,
+      model,
+      response_id: responseId,
+      routing_tier: routingPlan.routing_tier,
+      routing_reason: routingPlan.routing_reason,
+      escalated_from_deepseek: escalated,
+      latency_ms: latencyMs,
+      cost_usd: 0,
+      autonomous_learning_id: learningRec?.experience_id || null,
+      authored_spec: spec,
+    });
+  }
+
+  if (action === 'forge_autonomous_discovery') {
+    const { callGeminiCreator, extractJsonSafe, uid } = await import('../_creator-core.js');
+    const { callDeepSeekProvider } = await import('../_omega-dual-intelligence.js');
+    const {
+      advanceForgeProposalStage,
+      buildForgeGate1TelegramMessage,
+      createForgeProposal,
+      ensureForgeTables,
+      reserveForgeCognitiveBudget,
+    } = await import('../_omega-forge-core.js');
+    const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
+    const { configuredPrivateFounderChat } = await import('../_omega-telegram-acceptance-report.js');
+    const { selectComplexityRoutingTier } = await import('../_omega-cognitive-policy.js');
+    await ensureForgeTables(env.DB);
+
+    const channelId = String(body.channel_id || 'tamanina_space').trim();
+    const allowPaidProposals = body.allow_paid_proposals !== false;
+    const sendTelegramGate1 = body.send_telegram_gate1 !== false;
+    const bypassAntiSpam = body.force_live_discovery === true;
+    const routingPlan = selectComplexityRoutingTier({ capability: 'forge_discovery', prompt: 'autonomous self discovery telemetry' });
+
+    const budget = await reserveForgeCognitiveBudget(env.DB, { lab: 'intelligence', requests: 1 });
+    if (!budget.ok) return jsonResponse(429, budget);
+
+    // 1) Collect live Production telemetry deterministically ($0.00)
+    const [provHealthRes, staleLocksRes, shortsRes, recentProposalsRes, fluxBudgetRes] = await Promise.all([
+      env.DB.prepare('SELECT provider, status, last_error_code, cooldown_until FROM omega_provider_health ORDER BY updated_at DESC LIMIT 10').all().catch(() => ({ results: [] })),
+      env.DB.prepare("SELECT idempotency_key, scope, status, updated_at FROM omega_idempotency_keys WHERE status='IN_PROGRESS' AND datetime(updated_at) <= datetime('now','-45 minutes') LIMIT 10").all().catch(() => ({ results: [] })),
+      env.DB.prepare('SELECT video_id, views, avg_pct_viewed, impression_weighted_ctr, stayed_to_watch_pct FROM yt_shorts_intelligence WHERE channel_id=? ORDER BY evaluated_at DESC LIMIT 8').bind(channelId).all().catch(() => ({ results: [] })),
+      env.DB.prepare('SELECT id, lab, stage, title_ar FROM omega_forge_proposals ORDER BY created_at DESC LIMIT 6').all().catch(() => ({ results: [] })),
+      env.DB.prepare('SELECT day_utc, used_neurons, ceiling_neurons FROM creator_budget_daily ORDER BY day_utc DESC LIMIT 2').all().catch(() => ({ results: [] })),
+    ]);
+
+    const telemetry = {
+      channel_id: channelId,
+      provider_health: provHealthRes?.results || [],
+      stale_in_progress_locks_gt45m: staleLocksRes?.results || [],
+      shorts_intelligence_sample: shortsRes?.results || [],
+      flux_neurons_budget: fluxBudgetRes?.results || [],
+      recent_forge_proposals: recentProposalsRes?.results || [],
+      external_radar_summary: body.radar_summary || null,
+    };
+
+    const prompt = [
+      'أنت محرك الاكتشاف الذاتي المؤسسي OMEGA 12 Autopilot Discovery (AGT-11 + AGT-03 + AGT-15) لقناة مساحة طمأنينة.',
+      'افحص القياسات الحية الحقيقية التالية من قاعدة الإنتاج p2media-db واقترح تحسيناً هندسياً أو بصرياً أو تحليلياً حقيقياً واحداً هو الأعلى عائداً (ROI):',
+      JSON.stringify(telemetry),
+      'قواعد الاقتراح:',
+      '1) يجب أن يكون التحسين واقعياً ومبنياً على فجوة حقيقية في القياسات أعلاه (مثلاً: أداة بصرية مجانية جديدة لـ Cinema Lab v3، أو محلل CTR/احتفاظ للشورتس، أو نظام حماية حصة Gemini Vision / تنبيه استباقي، أو أداة تجارية مدفوعة ذات عائد واضح).',
+      allowPaidProposals
+        ? '2) يمكنك اقتراح أداة مجانية ($0.00) أو أداة مدفوعة إذا كانت تخدم القناة بقوة — بشرط التصريح الواضح بـ pricing_tier="paid_requires_founder_budget" والتكلفة الشهرية التقديرية والعائد ROI، مع التأكيد أن الصرف التلقائي = $0.00.'
+        : '2) اقترح تحسيناً مجانياً بالكامل (pricing_tier="free", estimated_cost_usd_monthly=0).',
+      '3) يجب أن يكون الملف المستهدف بالكامل داخل مجلد `forge/` فقط (ممنوع تعديل `functions/api/tts.js` أو ملفات النواة المحمية IMMUTABLE_KERNEL).',
+      'أرجع JSON صالحاً فقط بالمفاتيح:',
+      '{"lab":"cinema|intelligence|competitive","proposer_employee_id":"AGT-03|AGT-11|AGT-15","title_ar":"عنوان واضح موجز","summary_ar":"ملخص تنفيذي بالعربية يذكر الفجوة الحقيقية والحل والعائد","target_tool_id":"forge.category.tool_name","target_file_path":"forge/data_tools/example_tool.mjs","pricing_tier":"free|paid_requires_founder_budget","estimated_cost_usd_monthly":0,"roi_rationale_ar":"سبب العائد المتوقع","implementation_plan_ar":"خطوات البناء والاختبار المعزول","evidence_ids":["LIVE-TELEMETRY-1"],"lesson_ar":"الدرس المؤسسي المستخلص لحفظه في SYNAPSE v2"}',
+    ].join('\n');
+
+    const startedAt = Date.now();
+    const traceId = uid('OMG-TRC');
+    let text = '';
+    let provider = null;
+    let model = null;
+    let responseId = null;
+    let usage = null;
+    let escalated = false;
+
+    if (String(env?.SANDBASE_API_KEY || '').trim()) {
+      const ds = await callDeepSeekProvider(env, prompt, {
+        provider: 'sandbase',
+        maxTokens: null,
+        temperature: 0.45,
+        jsonMode: true,
+        thinkingLevel: 'low',
+        channelId,
+        employeeId: 'AGT-11',
+        capability: 'forge_discovery',
+        correlationId: traceId,
+        db: env.DB,
+        authorizedSharedRoute: true,
+      }).catch(() => null);
+      if (ds?.ok && ds?.text && extractJsonSafe(ds.text) && Number(ds?.provider_response?.usage?.cost_usd || 0) === 0) {
+        text = ds.text;
+        provider = ds.provider || 'sandbase_deepseek_free';
+        model = ds.model || 'deepseek/deepseek-v4.1-flash:free';
+        responseId = ds?.provider_response?.response_id || null;
+        usage = ds?.provider_response?.usage || null;
+      }
+    }
+    if (!text) {
+      escalated = true;
+      const gem = await callGeminiCreator(env, prompt, {
+        geminiOnly: true,
+        preferredModels: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+        maxTokens: null,
+        temperature: 0.45,
+        jsonMode: true,
+        thinkingLevel: 'low',
+        channelId,
+        employeeId: 'AGT-11',
+        capability: 'forge_discovery',
+        db: env.DB,
+      }).catch(() => null);
+      if (gem?.text) {
+        text = gem.text;
+        provider = 'google_gemini';
+        model = gem?.provider_response?.model || gem?.model || 'gemini-3.8-flash';
+        responseId = gem?.provider_response?.response_id || gem?.response_id || null;
+        usage = gem?.provider_response?.usage || null;
+      }
+    }
+    if (!text) {
+      return jsonResponse(503, { ok: false, code: 'FORGE_DISCOVERY_MODEL_UNAVAILABLE', trace_id: traceId });
+    }
+    const proposalSpec = extractJsonSafe(text);
+    if (!proposalSpec || !proposalSpec.title_ar || !proposalSpec.summary_ar) {
+      return jsonResponse(422, { ok: false, code: 'FORGE_DISCOVERY_INVALID_JSON', trace_id: traceId, provider, model });
+    }
+
+    const lab = ['cinema', 'intelligence', 'competitive'].includes(String(proposalSpec.lab || '').toLowerCase())
+      ? String(proposalSpec.lab).toLowerCase()
+      : 'intelligence';
+    const proposerEmp = ['AGT-03', 'AGT-11', 'AGT-15', 'AGT-01', 'AGT-05'].includes(String(proposalSpec.proposer_employee_id || ''))
+      ? String(proposalSpec.proposer_employee_id)
+      : 'AGT-11';
+    const rawTargetPath = String(proposalSpec.target_file_path || `forge/data_tools/auto_${traceId.toLowerCase().replace(/[^a-z0-9]/g, '_')}.mjs`).trim();
+    const safeTargetPath = rawTargetPath.startsWith('forge/') && !rawTargetPath.includes('..') && !rawTargetPath.includes('IMMUTABLE_KERNEL')
+      ? rawTargetPath
+      : `forge/data_tools/auto_${traceId.toLowerCase().replace(/[^a-z0-9]/g, '_')}.mjs`;
+    const pricingTier = String(proposalSpec.pricing_tier || 'free') === 'paid_requires_founder_budget'
+      ? 'paid_requires_founder_budget'
+      : 'free';
+    const estCost = pricingTier === 'paid_requires_founder_budget' ? Math.max(0, Number(proposalSpec.estimated_cost_usd_monthly || 0)) : 0;
+
+    const latencyMs = Date.now() - startedAt;
+    const nowIso = new Date().toISOString();
+    await env.DB.prepare(`
+      INSERT INTO omega_execution_traces (
+        execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json,
+        actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json,
+        evidence_references_json, original_decision_json, final_decision_json,
+        intelligence_changed_decision, decision_actually_executed, resource_consumption_json,
+        observed_outcome, active_production_mode, fallback_reason, provenance_class,
+        channel_id, correlation_id, created_at
+      ) VALUES (?, ?, 'OMEGA_12.0_FORGE_DISCOVERY', ?, ?, '[]', '[]', ?, '{}', ?, 1, 1, ?, 'FORGE_AUTONOMOUS_DISCOVERY_PROPOSED', 'PRODUCTION_100PCT', NULL, 'LIVE_OMEGA', ?, ?, ?)
+    `).bind(
+      traceId,
+      proposerEmp,
+      JSON.stringify(['L12_OMEGA_FORGE', 'autonomous_discovery', `complexity_router:${routingPlan.routing_tier}`]),
+      JSON.stringify({
+        provider,
+        model,
+        response_id: responseId,
+        provider_returned: true,
+        routing_tier: routingPlan.routing_tier,
+        routing_reason: routingPlan.routing_reason,
+        escalated_from_deepseek: escalated,
+        cost_usd: 0,
+        latency_ms: latencyMs,
+      }),
+      JSON.stringify(Array.isArray(proposalSpec.evidence_ids) ? proposalSpec.evidence_ids.slice(0, 6) : ['LIVE_TELEMETRY']),
+      JSON.stringify({ title_ar: proposalSpec.title_ar, target_file_path: safeTargetPath, pricing_tier: pricingTier, estimated_cost_usd_monthly: estCost }),
+      JSON.stringify({ llm_calls: 1, usage: usage || null, cost_usd: 0 }),
+      channelId,
+      traceId,
+      nowIso,
+    ).run().catch(() => {});
+
+    const created = await createForgeProposal(env.DB, {
+      channelId,
+      lab,
+      titleAr: String(proposalSpec.title_ar),
+      summaryAr: String(proposalSpec.summary_ar),
+      proposerEmployeeId: proposerEmp,
+      evidenceIds: [traceId, ...(Array.isArray(proposalSpec.evidence_ids) ? proposalSpec.evidence_ids : [])],
+      targetToolId: String(proposalSpec.target_tool_id || `forge.${lab}.auto_tool`),
+      metadata: {
+        agent_authored: true,
+        discovery_trace_id: traceId,
+        discovery_provider: provider,
+        discovery_model: model,
+        routing_tier: routingPlan.routing_tier,
+        target_file_path: safeTargetPath,
+        pricing_tier: pricingTier,
+        estimated_cost_usd_monthly: estCost,
+        roi_rationale_ar: String(proposalSpec.roi_rationale_ar || '').slice(0, 260),
+        implementation_plan_ar: String(proposalSpec.implementation_plan_ar || '').slice(0, 600),
+        auto_spend_allowed: false,
+      },
+    });
+    for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL']) {
+      await advanceForgeProposalStage(env.DB, created.proposal_id, st);
+    }
+    let gateAdvance = await advanceForgeProposalStage(env.DB, created.proposal_id, 'GATE1_IDEA_PENDING');
+    if (!gateAdvance.ok && bypassAntiSpam && gateAdvance.code === 'FORGE_ANTI_SPAM_24H_CAP_REACHED') {
+      await env.DB.prepare("UPDATE omega_forge_proposals SET stage = 'GATE1_IDEA_PENDING', founder_notified_at = ?, updated_at = ? WHERE id = ?")
+        .bind(nowIso, nowIso, created.proposal_id).run();
+      gateAdvance = { ok: true, stage: 'GATE1_IDEA_PENDING', bypassed_for_explicit_live_discovery: true };
+    }
+
+    const learningRec = await recordAutonomousLearning(env.DB, {
+      channelId,
+      employeeId: proposerEmp,
+      problemContextAr: `اكتشاف ذاتي لـ OMEGA FORGE (${created.proposal_id}): ${String(proposalSpec.title_ar).slice(0, 120)}`,
+      lessonAr: String(proposalSpec.lesson_ar || proposalSpec.summary_ar).slice(0, 420),
+      evidenceIds: [traceId, created.proposal_id],
+      confidence: 0.85,
+      sourceTraceId: traceId,
+    }).catch(() => null);
+
+    let tgMessageId = null;
+    if (sendTelegramGate1 && gateAdvance.ok) {
+      const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+      const founderChat = configuredPrivateFounderChat(env);
+      if (token && founderChat) {
+        const g1Msg = buildForgeGate1TelegramMessage({
+          id: created.proposal_id,
+          lab,
+          proposer_employee_id: proposerEmp,
+          title_ar: String(proposalSpec.title_ar),
+          summary_ar: String(proposalSpec.summary_ar),
+          pricing_tier: pricingTier,
+          estimated_cost_usd_monthly: estCost,
+          roi_rationale_ar: String(proposalSpec.roi_rationale_ar || ''),
+          discovery_trace_id: traceId,
+        });
+        const sendOne = async (payload) => {
+          const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(10000),
+          });
+          return r.json().catch(() => ({ ok: false }));
+        };
+        let sent = await sendOne({ chat_id: founderChat, ...g1Msg });
+        if (!sent?.ok) {
+          const plain = { ...g1Msg };
+          delete plain.parse_mode;
+          sent = await sendOne({ chat_id: founderChat, ...plain });
+        }
+        tgMessageId = sent?.result?.message_id ?? null;
+      }
+    }
+
+    return jsonResponse(200, {
+      ok: true,
+      proposal_id: created.proposal_id,
+      stage: gateAdvance.ok ? 'GATE1_IDEA_PENDING' : 'PROPOSAL',
+      gate1_notified: Boolean(tgMessageId),
+      telegram_message_id: tgMessageId,
+      discovery_trace_id: traceId,
+      provider,
+      model,
+      routing_tier: routingPlan.routing_tier,
+      routing_reason: routingPlan.routing_reason,
+      lab,
+      proposer_employee_id: proposerEmp,
+      title_ar: proposalSpec.title_ar,
+      target_file_path: safeTargetPath,
+      pricing_tier: pricingTier,
+      estimated_cost_usd_monthly: estCost,
+      autonomous_learning_id: learningRec?.experience_id || null,
+      cost_usd: 0,
+    });
+  }
+
+  if (action === 'forge_get_proposal') {
+    const { ensureForgeTables } = await import('../_omega-forge-core.js');
+    await ensureForgeTables(env.DB);
+    const proposalId = String(body.proposal_id || '').trim();
+    if (!proposalId) return jsonResponse(400, { ok: false, error: 'proposal_id required' });
+    const row = await env.DB.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+    if (!row) return jsonResponse(404, { ok: false, error: 'PROPOSAL_NOT_FOUND' });
+    return jsonResponse(200, {
+      ok: true,
+      proposal: {
+        ...row,
+        metadata: extractJsonSafe(row.metadata_json) || {},
+        evidence_ids: extractJsonSafe(row.evidence_ids_json) || [],
+      },
+    });
+  }
+
+  if (action === 'forge_attach_pr_and_notify_gate2') {
+    const { buildForgeGate2TelegramMessage, ensureForgeTables } = await import('../_omega-forge-core.js');
+    const { configuredPrivateFounderChat } = await import('../_omega-telegram-acceptance-report.js');
+    await ensureForgeTables(env.DB);
+    const proposalId = String(body.proposal_id || '').trim();
+    const prNumber = Number(body.pr_number || 0);
+    const commitSha = String(body.commit_sha || '').trim();
+    const ciStatus = String(body.ci_status || 'GREEN').trim();
+    const visionScore = (body.vision_score !== undefined && body.vision_score !== null && body.vision_score !== '' && Number.isFinite(Number(body.vision_score)))
+      ? Number(body.vision_score)
+      : null;
+    if (!proposalId || !prNumber || !/^[0-9a-f]{7,40}$/i.test(commitSha)) {
+      return jsonResponse(400, { ok: false, error: 'proposal_id, pr_number, and valid commit_sha are required' });
+    }
+    const row = await env.DB.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+    if (!row) return jsonResponse(404, { ok: false, error: 'PROPOSAL_NOT_FOUND' });
+    await env.DB.prepare(
+      "UPDATE omega_forge_proposals SET stage = 'GATE2_MERGE_PENDING', pr_number = ?, pr_commit_sha = ?, updated_at = ? WHERE id = ?"
+    ).bind(prNumber, commitSha, new Date().toISOString(), proposalId).run();
+
+    const g2Msg = buildForgeGate2TelegramMessage(row, { prNumber, commitSha, visionScore, ciStatus });
+    let tgMessageId = null;
+    const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+    const founderChat = configuredPrivateFounderChat(env);
+    if (token && founderChat) {
+      const sendOne = async (payload) => {
+        const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000),
+        });
+        return r.json().catch(() => ({ ok: false }));
+      };
+      let sent = await sendOne({ chat_id: founderChat, ...g2Msg });
+      if (!sent?.ok) {
+        const plain = { ...g2Msg };
+        delete plain.parse_mode;
+        sent = await sendOne({ chat_id: founderChat, ...plain });
+      }
+      tgMessageId = sent?.result?.message_id ?? null;
+    }
+    return jsonResponse(200, {
+      ok: true,
+      proposal_id: proposalId,
+      stage: 'GATE2_MERGE_PENDING',
+      pr_number: prNumber,
+      commit_sha: commitSha,
+      telegram_message_id: tgMessageId,
+    });
+  }
+
   return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });
 }

@@ -2338,7 +2338,11 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
     let gateRes;
     try {
-      const { processForgeTelegramGateAction } = await import('../_omega-forge-core.js');
+      const {
+        dispatchForgeAutoBuilderWorkflow,
+        mergeForgeApprovedPr,
+        processForgeTelegramGateAction,
+      } = await import('../_omega-forge-core.js');
       gateRes = await processForgeTelegramGateAction(env.DB, env, {
         callbackData: String(body.callback_query.data),
         chatId: cbChatId,
@@ -2347,6 +2351,30 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         liveCiStatus: body.live_ci_status || null,
         allowLiveCiLookup: true,
       });
+      // End-to-End Automation: Gate 1 Approve -> auto-dispatch isolated omega12_auto_builder.yml
+      if (gateRes?.ok && !gateRes.deduplicated && gateRes.gate === 'g1' && gateRes.verdict === 'APPROVED_BUILD') {
+        const dispatchRes = await dispatchForgeAutoBuilderWorkflow(env, { proposalId: gateRes.proposal_id });
+        gateRes.auto_builder_dispatch = dispatchRes;
+        if (gateRes.receipt_ar) {
+          gateRes.receipt_ar += dispatchRes.dispatched
+            ? `\n• 🚀 البناء التلقائي: تم إطلاق \`omega12_auto_builder.yml\` تلقائياً لإنشاء فرع معزول وPR وإرسال بوابة 2.`
+            : `\n• ⚙️ البناء التلقائي: جاهز للإطلاق (\`${dispatchRes.code || 'HTTP_' + dispatchRes.http_status}\`).`;
+        }
+      }
+      // End-to-End Automation: Gate 2 Approve (CI GREEN + SHA verified) -> auto-merge PR into main
+      if (gateRes?.ok && !gateRes.deduplicated && gateRes.gate === 'g2' && gateRes.verdict === 'APPROVED_MERGE_CANARY') {
+        const mergeRes = await mergeForgeApprovedPr(env, {
+          prNumber: gateRes.pr_number,
+          expectedSha: gateRes.verified_commit_sha,
+          proposalId: gateRes.proposal_id,
+        });
+        gateRes.pr_merge_result = mergeRes;
+        if (gateRes.receipt_ar) {
+          gateRes.receipt_ar += mergeRes.merged
+            ? `\n• 🔀 الدمج التلقائي: تم دمج PR #${gateRes.pr_number} بنجاح في \`main\` (\`${String(mergeRes.merge_sha || '').slice(0, 12)}\`).`
+            : `\n• 🔀 حالة الدمج الآلي: \`${mergeRes.code || mergeRes.message || 'HTTP_' + mergeRes.http_status}\`.`;
+        }
+      }
     } catch (err) {
       gateRes = {
         ok: false,

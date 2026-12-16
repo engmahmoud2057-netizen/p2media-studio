@@ -534,3 +534,189 @@ test('OMEGA 12 [TELEGRAM GATE CALLBACK UX & ROUND-TRIP]: answerCallbackQuery on 
     globalThis.fetch = origFetch;
   }
 });
+
+test('OMEGA 12 [COMPLEXITY ROUTER + PAID PROPOSALS + GATE 1 AUTO-BUILDER DISPATCH]: deepseek_first saves Gemini, vision strictly gemini_reserved, escalation works, paid tool requires Founder Gate 1', async () => {
+  const {
+    COMPLEXITY_ROUTING_TIERS,
+    selectComplexityRoutingTier,
+  } = await import('../functions/_omega-cognitive-policy.js');
+  const { executeDualReasoning } = await import('../functions/_omega-dual-intelligence.js');
+  const { dispatchForgeAutoBuilderWorkflow } = await import('../functions/_omega-forge-core.js');
+
+  // 1) Tier selection proofs
+  const routine = selectComplexityRoutingTier({ capability: 'private_telegram', prompt: 'اعطيني حالة القناة اليوم' });
+  assert.equal(routine.routing_tier, COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST);
+  assert.equal(routine.allow_deepseek_fallback, true);
+
+  const vision = selectComplexityRoutingTier({ capability: 'thumbnail_qa', isVision: true, prompt: 'inspect frame' });
+  assert.equal(vision.routing_tier, COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED);
+  assert.equal(vision.allow_deepseek_fallback, false);
+
+  const prSynth = selectComplexityRoutingTier({ capability: 'forge_pr_synthesis', isForgePrSynthesis: true, prompt: 'multi-file refactor' });
+  assert.equal(prSynth.routing_tier, COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED);
+
+  const tieBreak = selectComplexityRoutingTier({ capability: 'council_tie_breaker', isCouncilTieBreaker: true, prompt: 'adjudicate' });
+  assert.equal(tieBreak.routing_tier, COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED);
+
+  // 2) Live router execution: routine task starts on DeepSeek without calling Gemini
+  const db = await createMemoryD1();
+  const baseEnv = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'preview',
+    P2MEDIA_PREVIEW_ISOLATED: 'true',
+    P2MEDIA_COMPLEXITY_ROUTER_ENABLED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_ACCOUNT_TIER: 'silver',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    SANDBASE_API_KEY: 'sk-test1234567890abcdef1234567890abcd',
+    GEMINI_API_KEY: 'AIzaTestKeyForRouterUnitTest',
+  };
+  let geminiCalls = 0;
+  let deepseekCalls = 0;
+  const mockFetchDsFirst = async (url) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      geminiCalls += 1;
+      return Response.json({
+        responseId: 'gem-resp-1',
+        modelVersion: 'gemini-3.8-flash',
+        candidates: [{ content: { parts: [{ text: '{"ok":true,"escalated":true}' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
+      });
+    }
+    if (u === 'https://api.sandbase.ai/v1/models') {
+      return Response.json({ data: [{ id: 'deepseek/deepseek-v4.1-flash:free', object: 'model', owned_by: 'deepseek' }] });
+    }
+    if (u.includes('/v1/models/deepseek/deepseek-v4.1-flash:free')) {
+      return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: 'deepseek/deepseek-v4.1-flash:free', model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+    }
+    if (u.includes('/v1/account/history') || u.includes('/v1/credits') || u.includes('/v1/auth/key')) {
+      return Response.json({ data: [{ id: 'sb-ds-1', total_cost: 0, cost: 0 }] });
+    }
+    if (u === 'https://api.sandbase.ai/v1/chat/completions') {
+      deepseekCalls += 1;
+      return Response.json({
+        id: 'sb-ds-1',
+        model: 'deepseek/deepseek-v4.1-flash:free',
+        choices: [{ message: { role: 'assistant', content: 'ملخص تنفيذي سريع من DeepSeek' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 15, completion_tokens: 20, total_tokens: 35, cost: 0 },
+      });
+    }
+    return Response.json({ ok: true });
+  };
+
+  const dsFirstRes = await executeDualReasoning(db, baseEnv, {
+    prompt: 'ما حالة القناة اليوم؟',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    capability: 'private_telegram',
+    fetchImpl: mockFetchDsFirst,
+  });
+  assert.equal(dsFirstRes.ok, true);
+  assert.equal(dsFirstRes.provider, 'sandbase_deepseek_free');
+  assert.equal(dsFirstRes.routing_tier, 'deepseek_first');
+  assert.equal(dsFirstRes.gemini_quota_saved, true);
+  assert.equal(geminiCalls, 0);
+  assert.equal(deepseekCalls, 1);
+
+  // 3) Escalation: if DeepSeek fails on JSON schema, escalates cleanly to Gemini 3.8
+  geminiCalls = 0;
+  deepseekCalls = 0;
+  const mockFetchEscalate = async (url) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      geminiCalls += 1;
+      return Response.json({
+        responseId: 'gem-esc-1',
+        modelVersion: 'gemini-3.8-flash',
+        candidates: [{ content: { parts: [{ text: '{"ok":true,"source":"gemini_escalated"}' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 14, totalTokenCount: 26 },
+      });
+    }
+    if (u === 'https://api.sandbase.ai/v1/models') {
+      return Response.json({ data: [{ id: 'deepseek/deepseek-v4.1-flash:free', object: 'model', owned_by: 'deepseek' }] });
+    }
+    if (u.includes('/v1/models/deepseek/deepseek-v4.1-flash:free')) {
+      return Response.json({ enabled: true, id: '01234567-abcd-4321-9876-fedcba987654', name: 'deepseek/deepseek-v4.1-flash:free', model_card: { prompt_token_price: '0', completion_token_price: '0' } });
+    }
+    deepseekCalls += 1;
+    return new Response('upstream error', { status: 503 });
+  };
+  const escRes = await executeDualReasoning(db, baseEnv, {
+    prompt: 'أرجع JSON دقيق للخطة',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-11',
+    capability: 'forge_discovery',
+    jsonMode: true,
+    fetchImpl: mockFetchEscalate,
+  });
+  assert.equal(escRes.ok, true);
+  assert.equal(escRes.provider, 'google_gemini');
+  assert.equal(escRes.escalated_from_deepseek, true);
+  assert.equal(deepseekCalls, 1);
+  assert.equal(geminiCalls, 1);
+
+  // 4) Vision task NEVER falls back to text-only DeepSeek on Gemini 429 -> returns DEFERRED_GEMINI_429
+  deepseekCalls = 0;
+  const mockFetchVision429 = async (url) => {
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      return new Response('Quota exceeded per day', { status: 429 });
+    }
+    deepseekCalls += 1;
+    return Response.json({ id: 'should-never-be-called' });
+  };
+  const visRes = await executeDualReasoning(db, baseEnv, {
+    prompt: 'Inspect frame for animate beings',
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-05',
+    capability: 'visual_qa',
+    isVision: true,
+    fetchImpl: mockFetchVision429,
+  });
+  assert.equal(visRes.ok, false);
+  assert.equal(visRes.status, 'DEFERRED_GEMINI_429');
+  assert.equal(visRes.routing_tier, 'gemini_reserved');
+  assert.equal(deepseekCalls, 0);
+
+  // 5) Paid Tool Proposal shows clear cost + ROI + $0.00 auto-spend lock on Gate 1
+  const paidRadar = await runToolGapRadar({
+    capabilityNeed: 'cinema 4k stock video expansion',
+    requesterEmployeeId: 'AGT-15',
+    skipNetworkSearch: true,
+    paidCandidate: {
+      name: 'Storyblocks Pro API',
+      estimated_cost_usd_monthly: 29,
+      roi_rationale_ar: 'يرفع تنوع اللقطات السماوية والطبيعية 4K ويزيد الاحتفاظ في أول 3 ثوانٍ.',
+    },
+  });
+  assert.equal(paidRadar.recommendation, 'PROPOSE_PAID_TOOL_REQUIRES_FOUNDER_GATE1');
+  assert.equal(paidRadar.forge_proposal_draft.pricing_tier, 'paid_requires_founder_budget');
+  assert.equal(paidRadar.forge_proposal_draft.auto_spend_allowed, false);
+  assert.equal(paidRadar.forge_proposal_draft.requires_founder_budget_approval, true);
+
+  const paidG1 = buildForgeGate1TelegramMessage({ id: 'FRG-PRP-PAID1', ...paidRadar.forge_proposal_draft });
+  assert.match(paidG1.text, /\$29\/شهر/);
+  assert.match(paidG1.text, /الصرف التلقائي = `\$0\.00`/);
+
+  // 6) Gate 1 Auto-Builder workflow_dispatch helper targets omega12_auto_builder.yml cleanly
+  let dispatchedUrl = '';
+  let dispatchedPayload = null;
+  const disp = await dispatchForgeAutoBuilderWorkflow(
+    { GITHUB_DISPATCH_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'engmahmoud2057-netizen/p2media-studio' },
+    {
+      proposalId: 'FRG-PRP-AUTO99',
+      fetchImpl: async (url, init) => {
+        dispatchedUrl = String(url);
+        dispatchedPayload = JSON.parse(init.body);
+        return new Response(null, { status: 204 });
+      },
+    },
+  );
+  assert.equal(disp.ok, true);
+  assert.equal(disp.dispatched, true);
+  assert.match(dispatchedUrl, /workflows\/omega12_auto_builder\.yml\/dispatches$/);
+  assert.equal(dispatchedPayload.inputs.proposal_id, 'FRG-PRP-AUTO99');
+});

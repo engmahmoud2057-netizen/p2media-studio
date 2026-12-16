@@ -1,0 +1,42 @@
+name: OMEGA 12 FORGE — Isolated Auto-Builder (Gate 1 -> PR -> Gate 2)
+on:
+  workflow_dispatch:
+    inputs:
+      proposal_id:
+        description: 'Approved Gate 1 FORGE Proposal ID (FRG-PRP-...)'
+        required: true
+        type: string
+      triggered_by:
+        description: 'Trigger source'
+        required: false
+        default: 'telegram_gate1_founder_approval'
+        type: string
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: omega12-auto-builder-${{ inputs.proposal_id }}
+  cancel-in-progress: false
+jobs:
+  build_and_open_pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run OMEGA 12 Isolated Auto-Builder (Kernel Guard + Tests + PR + Gate 2 Telegram Card)
+        env:
+          FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python forge/directors/auto_builder_agent.py

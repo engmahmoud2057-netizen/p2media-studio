@@ -562,13 +562,24 @@ export async function recordForgeSelfRepairAttempt(db, proposalId, { errorSummar
  */
 export function buildForgeGate1TelegramMessage(proposal) {
   const id = String(proposal.id || proposal.proposal_id);
+  const meta = proposal.metadata && typeof proposal.metadata === 'object'
+    ? proposal.metadata
+    : (typeof proposal.metadata_json === 'string' ? (extractJsonSafe(proposal.metadata_json) || {}) : {});
+  const pricingTier = String(proposal.pricing_tier || meta.pricing_tier || 'free').trim();
+  const estCost = Number(proposal.estimated_cost_usd_monthly ?? meta.estimated_cost_usd_monthly ?? 0);
+  const roiAr = String(proposal.roi_rationale_ar || meta.roi_rationale_ar || '').trim();
+  const isPaidOption = pricingTier === 'paid_requires_founder_budget' || estCost > 0;
+  const costLine = isPaidOption
+    ? `• 💰 *أداة/خدمة مدفوعة مقترحة*: تقديري \`$${estCost}/شهر\` (الصرف التلقائي = \`$0.00\`؛ عند موافقتك يبني النظام الأساس البرمجي والربط الآمن فقط بانتظار مفتاحك وتفعيل بوابة 2)${roiAr ? `\n• العائد المتوقع (ROI): ${roiAr.slice(0, 220)}` : ''}`
+    : `• التكلفة الإضافية: \`$0.00\` (تطوير معزول بالكامل على فرع مستقل)`;
+  const traceId = String(proposal.discovery_trace_id || meta.discovery_trace_id || '').trim();
   const text = [
     `🧪 *OMEGA 12 FORGE — بوابة الموافقة 1 (اعتماد الفكرة)*`,
-    `• المعرّف: \`${id}\``,
+    `• المعرّف: \`${id}\`${traceId ? ` | أثر الاكتشاف: \`${traceId}\`` : ''}`,
     `• المختبر: \`${proposal.lab}\` | المقترح بواسطة: \`${proposal.proposer_employee_id}\``,
     `• العنوان: *${proposal.title_ar}*`,
     `• الملخص: ${String(proposal.summary_ar || '').slice(0, 500)}`,
-    `• التكلفة الإضافية: \`$0.00\` (تطوير معزول بالكامل على فرع مستقل)`,
+    costLine,
   ].join('\n');
   return {
     text,
@@ -915,6 +926,94 @@ export async function processForgeTelegramGateAction(db, env, {
     receipt_ar: null,
     timestamp_cairo: now,
   };
+}
+
+/**
+ * Trigger isolated GitHub Actions Auto-Builder (`omega12_auto_builder.yml`) right after Gate 1 Approval.
+ */
+export async function dispatchForgeAutoBuilderWorkflow(env, { proposalId, fetchImpl = fetch } = {}) {
+  const token = String(env?.GITHUB_DISPATCH_TOKEN || env?.GITHUB_TOKEN || '').trim();
+  const repo = String(env?.GITHUB_REPOSITORY || 'engmahmoud2057-netizen/p2media-studio').trim();
+  if (!token) {
+    return { ok: false, dispatched: false, code: 'GITHUB_DISPATCH_TOKEN_MISSING' };
+  }
+  try {
+    const resp = await fetchImpl(
+      `https://api.github.com/repos/${repo}/actions/workflows/omega12_auto_builder.yml/dispatches`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'P2Media-OMEGA12-Gate1Dispatcher/1.0',
+        },
+        body: JSON.stringify({
+          ref: 'main',
+          inputs: {
+            proposal_id: String(proposalId || ''),
+            triggered_by: 'telegram_gate1_founder_approval',
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    return {
+      ok: resp.status === 204 || resp.ok,
+      dispatched: resp.status === 204 || resp.ok,
+      http_status: resp.status,
+      workflow: 'omega12_auto_builder.yml',
+      proposal_id: proposalId,
+    };
+  } catch (err) {
+    return { ok: false, dispatched: false, code: 'AUTO_BUILDER_DISPATCH_ERROR', error: String(err?.message || err).slice(0, 140) };
+  }
+}
+
+/**
+ * Merge a Gate 2 SHA-verified, CI-GREEN Pull Request cleanly into `main` (strictly bound to `expectedSha`).
+ */
+export async function mergeForgeApprovedPr(env, { prNumber, expectedSha, proposalId, fetchImpl = fetch } = {}) {
+  const token = String(env?.GITHUB_DISPATCH_TOKEN || env?.GITHUB_TOKEN || '').trim();
+  const repo = String(env?.GITHUB_REPOSITORY || 'engmahmoud2057-netizen/p2media-studio').trim();
+  if (!token) {
+    return { ok: false, merged: false, code: 'GITHUB_DISPATCH_TOKEN_MISSING' };
+  }
+  if (!Number.isSafeInteger(Number(prNumber)) || Number(prNumber) <= 0 || !expectedSha) {
+    return { ok: false, merged: false, code: 'INVALID_PR_OR_SHA' };
+  }
+  try {
+    const resp = await fetchImpl(
+      `https://api.github.com/repos/${repo}/pulls/${Number(prNumber)}/merge`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'P2Media-OMEGA12-Gate2Merger/1.0',
+        },
+        body: JSON.stringify({
+          sha: String(expectedSha),
+          merge_method: 'squash',
+          commit_title: `OMEGA 12 FORGE Auto-Merge (${proposalId} / PR #${prNumber})`,
+        }),
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    const data = await resp.json().catch(() => ({}));
+    return {
+      ok: Boolean(resp.ok && data?.merged),
+      merged: Boolean(resp.ok && data?.merged),
+      http_status: resp.status,
+      merge_sha: data?.sha || null,
+      message: data?.message || null,
+    };
+  } catch (err) {
+    return { ok: false, merged: false, code: 'PR_MERGE_ERROR', error: String(err?.message || err).slice(0, 140) };
+  }
 }
 
 /**

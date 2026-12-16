@@ -2313,8 +2313,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
        WHERE omega_idempotency_keys.scope = 'studio_workday_release'
          AND ((omega_idempotency_keys.status = 'FAILED_RETRYABLE' AND ? = 0)
            OR (omega_idempotency_keys.status = 'IN_PROGRESS'
-             AND omega_idempotency_keys.response_json IS NULL
-             AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-4 minutes')))`
+             AND COALESCE(TRIM(omega_idempotency_keys.response_json), '') = ''
+             AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-45 minutes')))`
     ).bind(releaseKey, channelId, corr, nowIso, nowIso, Number(missingOnly)).run().catch(() => null);
 
     if (claimRes?.success !== true || Number(claimRes?.meta?.changes) !== 1) {
@@ -2671,7 +2671,22 @@ ${shariaRules}
   const releasedIds = released.filter(r=>r.episode_id && readyStates.has(r.publish_status)).map(r=>r.episode_id);
   const anyReady = releasedIds.length > 0;
   // Phase 06 Continuous Production: ensure creator_meetings reflects autonomous release.
-  if (anyReady) await syncMeetingReleasedState();
+  if (anyReady) {
+    await syncMeetingReleasedState();
+    // OMEGA 12: Automatically persist post-workday release learning into SYNAPSE v2 (continuous accumulation)
+    try {
+      const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
+      await recordAutonomousLearning(db, {
+        channelId,
+        employeeId: 'AGT-10',
+        problemContextAr: `تحرير حلقات وردية العمل (${wdJson.workday_id || wdDate}) للقناة ${channelId}`,
+        lessonAr: `اجتاز التحرير الذاتي للوردية (${releasedIds.join(', ')}) بوابات الجودة والشرع وYPP بنجاح عبر releaseEpisodesFromCompletedWorkday.`,
+        evidenceIds: [wdJson.workday_id || `WD-${wdDate}`, ...releasedIds],
+        confidence: 0.82,
+        limitationsAr: 'تعلّم تشغيلي تراكمي لتأكيد جاهزية المسار بعد اكتمال مهام الوردية.',
+      });
+    } catch { /* non-fatal */ }
+  }
   return {
     ok: anyReady,
     status: anyReady ? 'WORKDAY_EPISODES_RELEASED' : 'WORKDAY_EPISODES_NOT_RELEASED',

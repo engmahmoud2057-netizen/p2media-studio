@@ -311,3 +311,77 @@ jobs:
           if not res.get("ok"):
               raise SystemExit(f"WEBHOOK_REPAIR_FAILED: {res}")
           PY
+
+  omega12_v3_self_evolution_live:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Deploy OMEGA 12 v3:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Cinema Lab v3 runtime (Playwright Chromium + FFmpeg + Arabic fonts)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q playwright pillow
+          playwright install chromium --with-deps
+          mkdir -p /tmp/omega12_v3_live
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-OMEGA12-V3Wait/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]}", flush=True)
+                  if deployed == target:
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Run Live Trend & Competitive Radars ($0.00)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_v3_live/dress_rehearsal_report.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs || true
+      - name: Run Live Self-Discovery Gate 1 Card + Open Multi-Mode Cinema Lab v3 Hybrid Preview
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_V3_OUT_DIR: /tmp/omega12_v3_live
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_v3_live/dress_rehearsal_report.json
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python forge/directors/run_cinema_v3_and_discovery_live.py
+      - name: Upload Cinema Lab v3 & Self-Discovery Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega12-v3-self-evolution-artifacts
+          path: /tmp/omega12_v3_live
+          retention-days: 30
+          overwrite: true
