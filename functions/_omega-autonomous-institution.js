@@ -59,6 +59,7 @@ import {
   ensureAudienceIntelligenceTables,
   loadLatestSalmaFeedbackForAgents,
   runSalmaAudienceLearningEngine,
+  syncYouTubeAudienceComments,
   syncYouTubeReportingJobsAndReports,
 } from './_audience-intelligence.js';
 import {
@@ -158,6 +159,7 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
   let ytSync = null;
   let reportingSync = null;
   let shortsSync = null;
+  let commentsSync = null;
   let salmaSync = null;
   let pubReconcile = null;
 
@@ -169,6 +171,11 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
       collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) })),
       reconcileStudioYouTubePublications(env, { channelId }).catch(() => null),
     ]);
+    const storedCommentsCnt = Number((await db.prepare('SELECT COUNT(*) AS c FROM yt_recent_comments WHERE channel_id = ?').bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0);
+    if (storedCommentsCnt === 0 && !(ytSync?.recent_comments_count > 0)) {
+      commentsSync = await syncYouTubeAudienceComments(env, { channelId, maxVideos: 10, maxPagesPerVideo: 3, fetchImpl })
+        .catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
+    }
     salmaSync = await runSalmaAudienceLearningEngine(db, { channelId }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
     // Section 08 — Classify real ingestion failures in-flight via Tool Gap Radar (NEEDS_BETTER_DATA vs structural gap)
     if (ytSync && ytSync.synced === false && ytSync.error) {
@@ -183,10 +190,12 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   } else {
     pubReconcile = await reconcileStudioYouTubePublications(env, { channelId }).catch(() => null);
-    // Prevent yt_shorts_intelligence starvation when creator_channels.updated_at was bumped by a lighter
-    // status/metadata update without executing the official Shorts Intelligence collector.
-    const [shortsCntRow, pubShortRow] = await Promise.all([
+    // Prevent yt_shorts_intelligence and yt_recent_comments starvation when creator_channels.updated_at was bumped
+    // by a lighter status/metadata update without executing the official collectors.
+    const [shortsCntRow, commentsCntRow, pubShortRow] = await Promise.all([
       db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?')
+        .bind(channelId).first().catch(() => null),
+      db.prepare('SELECT COUNT(*) AS c FROM yt_recent_comments WHERE channel_id = ?')
         .bind(channelId).first().catch(() => null),
       db.prepare(`SELECT 1 AS has_pub FROM creator_episodes
         WHERE channel_id = ? AND format = 'short'
@@ -195,6 +204,10 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     ]);
     if (shortsCntRow && Number(shortsCntRow.c || 0) === 0 && pubShortRow) {
       shortsSync = await collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 })
+        .catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
+    }
+    if (commentsCntRow && Number(commentsCntRow.c || 0) === 0 && pubShortRow) {
+      commentsSync = await syncYouTubeAudienceComments(env, { channelId, maxVideos: 10, maxPagesPerVideo: 3, fetchImpl })
         .catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
     }
   }
@@ -216,6 +229,12 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
         'SELECT subscribers, views_28d, avg_pct_viewed, ctr_percent FROM creator_channels WHERE id = ?'
       ).bind(channelId).first().catch(() => chBefore);
       const corr = createCorrelationId('OMG-CUR-DAY');
+      const storedRecentComments = Array.isArray(ytSync?.recent_comments) && ytSync.recent_comments.length
+        ? ytSync.recent_comments
+        : ((await db.prepare(
+            `SELECT video_id, viewer_anon_id AS author, comment_text AS text, likes_count AS likes, published_at
+               FROM yt_recent_comments WHERE channel_id = ? ORDER BY published_at DESC, likes_count DESC LIMIT 10`
+          ).bind(channelId).all().catch(() => ({ results: [] })))?.results || []);
       const [curScan, radarScan] = await Promise.all([
         runAutonomousCuriosityScan(db, {
           env: { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_RESEARCH_OPTIMIZER: 'true' },
@@ -226,7 +245,7 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
             avg_pct_viewed: ytSync?.analytics_28d?.avg_pct_viewed ?? chSnap?.avg_pct_viewed,
             top_videos: Array.isArray(ytSync?.top_videos) ? ytSync.top_videos : [],
           },
-          recentComments: Array.isArray(ytSync?.recent_comments) ? ytSync.recent_comments : [],
+          recentComments: storedRecentComments,
         }).catch(() => ({ discoveries: [] })),
         scanFutureRadarSignals(db, { channelId, correlationId: corr }).catch(() => null),
       ]);

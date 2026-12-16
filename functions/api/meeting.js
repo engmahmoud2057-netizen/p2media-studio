@@ -33,6 +33,7 @@ import {
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
   runSalmaAudienceLearningEngine,
+  syncYouTubeAudienceComments,
   syncYouTubeReportingJobsAndReports,
 } from '../_audience-intelligence.js';
 import {
@@ -532,7 +533,23 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     videos_collected: Number((await db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d'").bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
-  const agt16PsychBrief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: 15 }).catch(() => null);
+  const persistedCommentsRows = (await db.prepare(
+    `SELECT video_id, viewer_anon_id, comment_text, likes_count, published_at
+       FROM yt_recent_comments
+      WHERE channel_id = ?
+      ORDER BY published_at DESC, likes_count DESC
+      LIMIT 8`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  let effectiveComments = (liveSync?.recent_comments || []).length
+    ? liveSync.recent_comments
+    : persistedCommentsRows.map((r) => ({ text: r.comment_text, author: r.viewer_anon_id, video_id: r.video_id, likes: r.likes_count }));
+  if (effectiveComments.length === 0 && !recentlySynced) {
+    const cSync = await syncYouTubeAudienceComments(env, { channelId, maxVideos: 10, maxPagesPerVideo: 2 }).catch(() => null);
+    if (Array.isArray(cSync?.recent_comments) && cSync.recent_comments.length) {
+      effectiveComments = cSync.recent_comments;
+    }
+  }
+  const agt16PsychBrief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: 20 }).catch(() => null);
   const agt16PsychPromptLine = summarizePsychologyBriefForPrompt(agt16PsychBrief);
   const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => unavailablePublishSchedule('observation_read_unavailable'));
   const portfolioStrategy = await getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 }));
@@ -547,9 +564,9 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const liveTopVideosStr = (liveSync?.top_videos || []).length
     ? liveSync.top_videos.slice(0, 5).map((v) => `«${v.title}» (${v.views} مشاهدة، احتفاظ ${v.avg_pct_viewed}%، +${v.subs_gained || 0} مشترك، ${v.likes} لايك)`).join(' | ')
     : 'غير متاح حالياً من API';
-  const liveCommentsStr = (liveSync?.recent_comments || []).length
-    ? liveSync.recent_comments.slice(0, 4).map((c) => `«${c.text.slice(0, 60)}» (${c.author})`).join(' | ')
-    : 'لا توجد تعليقات جديدة';
+  const liveCommentsStr = effectiveComments.length
+    ? effectiveComments.slice(0, 6).map((c) => `«${String(c.text || '').slice(0, 90)}» [${c.video_id || 'ch'}]`).join(' | ')
+    : 'لا توجد تعليقات محفوظة بعد';
 
   const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first();
   if (!chRow) throw new Error(`Channel ${channelId} not found`);

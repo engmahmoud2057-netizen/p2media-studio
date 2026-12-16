@@ -285,6 +285,14 @@ export async function analyzeAudiencePsychologyFromD1(db, {
     .sort((a, b) => (b.mentions - a.mentions) || (b.likes_sum - a.likes_sum))
     .slice(0, 5);
 
+  const sampleComments = comments.slice(0, 8).map((c) => ({
+    id: c.id,
+    video_id: c.video_id,
+    text: String(c.comment_text || '').slice(0, 220),
+    likes: Number(c.likes_count || 0),
+    published_at: c.published_at,
+  }));
+
   const validRet = shorts.filter((s) => Number.isFinite(Number(s.avg_pct_viewed)) && Number(s.avg_pct_viewed) > 0);
   const avgRet = validRet.length
     ? Number((validRet.reduce((acc, s) => acc + Number(s.avg_pct_viewed), 0) / validRet.length).toFixed(2))
@@ -342,6 +350,7 @@ export async function analyzeAudiencePsychologyFromD1(db, {
     comments_sample_size: comments.length,
     shorts_sample_size: shorts.length,
     top_pain_points: topPainPoints,
+    sample_comments: sampleComments,
     retention_summary: retentionSummary,
     grounded_note_ar: groundedNoteAr,
     analyzed_at_cairo: cairoNow().iso,

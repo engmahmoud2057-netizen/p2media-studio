@@ -13,6 +13,7 @@ import {
 } from '../_creator-core.js';
 import { recordOmegaEvidence } from '../_omega-foundation.js';
 import { upsertChannelWorldModel } from '../_omega-artificial-scientist.js';
+import { syncYouTubeAudienceComments } from '../_audience-intelligence.js';
 
 function hydrateChannel(row) {
   let bible = {};
@@ -252,102 +253,25 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       }
     }
 
-    // Step 4: Pull recent live viewer comments so AGT-03 (سلمى) & AGT-04 (نور) learn from real audience feedback!
-    // Section 01 Sensor Repair: try OAuth token first; if HTTP 401/403 (missing youtube.force-ssl scope) fall back to public
-    // YOUTUBE_API_KEY and per-video commentThreads (1 quota unit/call) with exact publishedAt + channel_id isolation!
-    const recentComments = [];
-    let commentsSource = 'youtube_data_v3_commentThreads_oauth';
-    if (ytChannelId) {
-      try {
-        const ytApiKey = String(env?.YOUTUBE_API_KEY || env?.GEMINI_YOUTUBE_API_KEY || '').trim();
-        const parseCommentItems = (items = []) => {
-          for (const th of (Array.isArray(items) ? items : [])) {
-            const top = th?.snippet?.topLevelComment?.snippet;
-            const text = String(top?.textDisplay || top?.textOriginal || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-            if (!text) continue;
-            recentComments.push({
-              comment_id: String(th?.id || ''),
-              author: String(top?.authorDisplayName || 'مشاهد').slice(0, 40),
-              text: text.slice(0, 220),
-              likes: Number(top?.likeCount || 0),
-              video_id: String(th?.snippet?.videoId || top?.videoId || ''),
-              published_at: String(top?.publishedAt || endDate),
-            });
-          }
-        };
-
-        const cUrlBase = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsRelatedToChannelId=${encodeURIComponent(ytChannelId)}&maxResults=10&order=time`;
-        let cResp = await fetch(cUrlBase, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!cResp.ok && ytApiKey && (cResp.status === 401 || cResp.status === 403)) {
-          commentsSource = 'youtube_data_v3_commentThreads_apikey';
-          cResp = await fetch(`${cUrlBase}&key=${encodeURIComponent(ytApiKey)}`, {
-            signal: AbortSignal.timeout(8000),
-          });
-        }
-        if (cResp.ok) {
-          const cJson = await cResp.json();
-          parseCommentItems(cJson?.items || []);
-        } else if (pubEps.length > 0) {
-          // Per-video commentThreads fallback (strictly scoped to this channel's verified published video IDs, max 3 calls)
-          for (const ep of pubEps.slice(0, 3)) {
-            if (!ep?.youtube_video_id) continue;
-            const vUrl = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(ep.youtube_video_id)}&maxResults=5&order=time${ytApiKey ? `&key=${encodeURIComponent(ytApiKey)}` : ''}`;
-            const vr = await fetch(vUrl, {
-              headers: ytApiKey ? {} : { Authorization: `Bearer ${accessToken}` },
-              signal: AbortSignal.timeout(6000),
-            }).catch(() => null);
-            if (vr?.ok) {
-              commentsSource = ytApiKey ? 'youtube_data_v3_video_comments_apikey' : 'youtube_data_v3_video_comments_oauth';
-              const vj = await vr.json().catch(() => null);
-              parseCommentItems(vj?.items || []);
-            }
-          }
-        }
-
-        if (recentComments.length) {
-          await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
-            id TEXT PRIMARY KEY,
-            channel_id TEXT NOT NULL,
-            video_id TEXT NOT NULL,
-            viewer_anon_id TEXT NOT NULL,
-            comment_text TEXT NOT NULL,
-            likes_count INTEGER DEFAULT 0,
-            published_at TEXT,
-            fetched_at TEXT NOT NULL
-          )`).run().catch(() => {});
-          const { sanitizeUntrustedForgeSignal } = await import('../_omega-forge-core.js');
-          for (const c of recentComments) {
-            const piiScrubbed = String(c.text || '')
-              .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
-              .replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '[redacted-phone]');
-            const cleanTxt = sanitizeUntrustedForgeSignal(piiScrubbed, { maxLen: 220 }).sanitized;
-            if (!cleanTxt) continue;
-            let h = 0;
-            for (let i = 0; i < c.author.length; i += 1) h = ((h << 5) - h + c.author.charCodeAt(i)) | 0;
-            const anonId = `viewer_${Math.abs(h).toString(16).slice(0, 8)}`;
-            const cidKey = c.comment_id
-              ? `${channelId}:${c.comment_id}`
-              : `${channelId}:${c.video_id || 'ch'}:${anonId}:${cleanTxt.slice(0, 32)}`;
-            await db.prepare(`
-              INSERT OR REPLACE INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            `).bind(cidKey, channelId, c.video_id || '', anonId, cleanTxt, c.likes, c.published_at || endDate, now).run().catch(() => {});
-          }
-          const digest = recentComments.slice(0, 5).map((c) => `«${c.text.slice(0, 70)}»`).join(' | ');
-          await recordAgentMemory(db, {
-            channelId,
-            agentId: 'AGT-03',
-            memoryType: 'audience_preference',
-            titleAr: 'صوت الجمهور الحقيقي من تعليقات يوتيوب الأخيرة',
-            lessonAr: `آخر تعليقات حقيقية على ${liveCustomHandle || channelId} (${commentsSource} • ${endDate}): ${digest}`,
-            importance: 8,
-          }).catch(() => {});
-        }
-      } catch (_) {}
-    }
+    // Step 4: Pull recent live viewer comments (paginated, top-10 videos + channel-wide, incremental dedup, explicit error reporting, strictly read-only!)
+    const commentsSyncRes = ytChannelId
+      ? await syncYouTubeAudienceComments(env, {
+          channelId,
+          accessToken,
+          youtubeChannelId: ytChannelId,
+          maxVideos: 10,
+          maxPagesPerVideo: 3,
+          liveCustomHandle,
+        }).catch((e) => ({
+          ok: false,
+          status: 'COMMENTS_SYNC_EXCEPTION',
+          comments_source: 'none',
+          recent_comments: [],
+          errors: [{ stage: 'sync', reason: 'EXCEPTION', message: String(e?.message || e).slice(0, 180) }],
+        }))
+      : { ok: false, status: 'MISSING_YOUTUBE_CHANNEL_ID', comments_source: 'none', recent_comments: [], errors: [] };
+    const recentComments = Array.isArray(commentsSyncRes?.recent_comments) ? commentsSyncRes.recent_comments : [];
+    const commentsSource = commentsSyncRes?.comments_source || 'youtube_data_v3_commentThreads_oauth';
 
     // Step 5: Pull LIVE Top Countries & LIVE Top-Performing Videos (28d) from YouTube Analytics API v2!
     // Replaces all legacy hardcoded demographics/stats so AGT-01/03/04 decide strictly from real API data!
@@ -554,6 +478,7 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       tiktok_analytics: tiktokStatus,
       recent_comments_count: recentComments.length,
       comments_source: commentsSource,
+      comments_sync: commentsSyncRes,
       recent_comments: recentComments.slice(0, 5),
       analytics_note: analyticsNote,
     };

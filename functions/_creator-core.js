@@ -1285,16 +1285,55 @@ export async function callGeminiCreator(env, prompt, { maxTokens = null, tempera
   return null;
 }
 
+function escapeUnescapedJsonStringControlChars(src) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      out += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '\n') { out += '\\n'; continue; }
+    if (ch === '\r') { out += '\\r'; continue; }
+    if (ch === '\t') { out += '\\t'; continue; }
+    out += ch;
+  }
+  return out;
+}
+
 export function extractJsonSafe(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   const s = cleaned.indexOf('{');
   const e = cleaned.lastIndexOf('}');
   if (s === -1 || e <= s) return null;
+  const candidate = cleaned.slice(s, e + 1);
   try {
-    return JSON.parse(cleaned.slice(s, e + 1));
+    return JSON.parse(candidate);
   } catch {
-    return null;
+    try {
+      return JSON.parse(escapeUnescapedJsonStringControlChars(candidate));
+    } catch {
+      return null;
+    }
   }
 }
 

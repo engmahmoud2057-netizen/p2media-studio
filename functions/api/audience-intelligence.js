@@ -13,6 +13,7 @@ import {
   importYouTubeStudioCsv,
   loadLatestSalmaFeedbackForAgents,
   runSalmaAudienceLearningEngine,
+  syncYouTubeAudienceComments,
   syncYouTubeReportingJobsAndReports,
 } from '../_audience-intelligence.js';
 
@@ -118,16 +119,28 @@ export async function onRequest({ request, env: rawEnv }) {
     }
   }
 
+  if (action === 'sync_comments') {
+    const res = await syncYouTubeAudienceComments(env, {
+      channelId,
+      maxVideos: Number(body?.max_videos || 10),
+      maxPagesPerVideo: Number(body?.max_pages_per_video || 3),
+    });
+    return jsonResponse(res.ok ? 200 : 502, res);
+  }
+
   if (action === 'sync_all') {
     const reporting = await syncYouTubeReportingJobsAndReports(env, { channelId });
     const shorts = await collectOfficialShortsIntelligence(env, { channelId });
+    const comments = await syncYouTubeAudienceComments(env, { channelId, maxVideos: 10, maxPagesPerVideo: 3 })
+      .catch((e) => ({ ok: false, status: 'COMMENTS_SYNC_EXCEPTION', errors: [{ reason: 'EXCEPTION', message: String(e?.message || e).slice(0, 160) }] }));
     const learning = await runSalmaAudienceLearningEngine(db, { channelId });
     return jsonResponse(200, {
-      ok: Boolean(reporting.ok || shorts.ok),
+      ok: Boolean(reporting.ok || shorts.ok || comments.ok),
       channel_id: channelId,
       ctr_ingestion_status: reporting.ctr_ingestion_status || 'PENDING_DATA',
       reporting,
       shorts_intelligence: shorts,
+      comments_sync: comments,
       salma_learning: learning,
     });
   }

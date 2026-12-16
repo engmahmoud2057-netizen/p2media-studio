@@ -1300,7 +1300,7 @@ async function resumePrivateReply(request, env, body) {
   const ctx = JSON.parse(row.payload_json);
   // A dispatch can pick up a different main SHA when Pages skips a commit.
   // Versioned private payloads resume via the authenticated bridge and stored scope.
-  const compatible = ctx.schema_version === 1 || (ctx.schema_version == null && ctx.sha === body.commit_sha);
+  const compatible = ctx.schema_version === 1 || ctx.schema_version === 2 || (ctx.schema_version == null && ctx.sha === body.commit_sha);
   if (!compatible || ctx.corr!==row.correlation_id || ctx.channelId!==row.channel_id
       || ctx.employee!==row.employee_id || !CREATOR_EMPLOYEE_IDS.includes(ctx.employee)) return deny();
   const health = await readPrivateTelegramProviderCooldown(db, env);
@@ -1337,37 +1337,89 @@ async function resumePrivateReply(request, env, body) {
   if (claimed?.meta?.changes!==1) return deny();
   const attempt = row.attempts + 1;
   const start = Date.now();
-  let stillThinkingTimer = null;
-  let result;
-  try {
-    // Non-cancelling progress notice if the provider takes > 25s: keep waiting without aborting!
-    if (env.P2MEDIA_DISABLE_SLOW_NOTICE !== 'true') {
-      stillThinkingTimer = setTimeout(() => {
-        const sp = getCanonicalEmployee(row.employee_id || 'AGT-10');
-        sendPrivateFounderAcceptanceReport(
-          env,
-          `معاك ${sp.name_ar} (${sp.id})\nما زلت بفكّر وبراجع البيانات عشان أجهزلك رد موثّق — الطلب شغّال وما اتلغاش، وهبعتلك الإجابة فور جاهزيتها (مرجع: ${row.id}).`
-        ).catch(() => {});
-      }, 25000);
+  let latestPayloadJson = row.payload_json;
+  let latestCtx = { ...ctx };
+  let progressNoticeSent = Boolean(ctx.progressNoticeSent);
+  let lastProgressSig = String(ctx.lastProgressSig || '');
+
+  const onStageCheckpoint = async ({ stageLabel = '', executedTools = [], completedSubtasks = [] } = {}) => {
+    const okToolsCount = executedTools.filter((t) => t?.ok).length;
+    const subtasksCount = completedSubtasks.length;
+    const sig = `${stageLabel}|t:${okToolsCount}|s:${subtasksCount}`;
+    const hasRealProgress = (okToolsCount > 0 || subtasksCount > 0) && sig !== lastProgressSig;
+    if (hasRealProgress) lastProgressSig = sig;
+    latestCtx = {
+      ...latestCtx,
+      schema_version: 2,
+      initialTools: executedTools,
+      completedSubtasks,
+      lastStage: stageLabel,
+      lastProgressSig,
+      progressNoticeSent,
+    };
+    const nextPayload = JSON.stringify(latestCtx);
+    const nextHash = await checkpointDigest(nextPayload);
+    const upd = await db.prepare(
+      `UPDATE omega_reasoning_checkpoints
+          SET payload_json=?, prompt_hash=?, last_error=?, updated_at=datetime('now')
+        WHERE id=? AND status='TG_RUNNING' AND attempts=?`
+    ).bind(nextPayload, nextHash, `STAGE_SAVED:${stageLabel || 'progress'}`, row.id, attempt).run().catch(() => null);
+    if (upd?.meta?.changes === 1) {
+      latestPayloadJson = nextPayload;
     }
-    result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
-      userText:row.founder_text,telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},
-      founderExecutiveAuthorized: ctx.founderExecutiveAuthorized !== false,
-      resume:{...ctx, attempt,
-        providerUnavailable: !hasDeepSeekFallback && until >= ctx.expires,
-        canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && (hasDeepSeekFallback || !(until >= ctx.expires))}});
-  } finally {
-    if (stillThinkingTimer) clearTimeout(stillThinkingTimer);
-  }
+    if (hasRealProgress && !progressNoticeSent && env.P2MEDIA_DISABLE_SLOW_NOTICE !== 'true') {
+      progressNoticeSent = true;
+      latestCtx.progressNoticeSent = true;
+      const syncedPayload = JSON.stringify(latestCtx);
+      const syncedHash = await checkpointDigest(syncedPayload);
+      await db.prepare(
+        `UPDATE omega_reasoning_checkpoints SET payload_json=?, prompt_hash=?, updated_at=datetime('now')
+          WHERE id=? AND status='TG_RUNNING' AND attempts=?`
+      ).bind(syncedPayload, syncedHash, row.id, attempt).run().catch(() => {});
+      latestPayloadJson = syncedPayload;
+      const sp = getCanonicalEmployee(row.employee_id || 'AGT-10');
+      const progressBits = [];
+      if (okToolsCount > 0) progressBits.push(`فحص ${okToolsCount} مصادر حية`);
+      if (subtasksCount > 0) {
+        const names = [...new Set(completedSubtasks.map((s) => s.target_name_ar || s.target_employee_id))].slice(0, 3).join('، ');
+        progressBits.push(`استكمال مهام متخصصين (${names})`);
+      }
+      await sendPrivateFounderAcceptanceReport(
+        env,
+        `معاك ${sp.name_ar} (${sp.id})\nأنجزنا مرحلة فعلية من طلبك (${progressBits.join(' + ')}) وحفظنا النتائج الموثّقة، وجاري الآن صياغة الخلاصة النهائية.\nمرجع: ${row.id}`
+      ).catch(() => {});
+    }
+  };
+
+  const result = await handleHumanDirectorMessage(env,{channelId:row.channel_id,lockedEmployeeId:row.employee_id,
+    userText:row.founder_text,telegramChatId:chat,telegramExecutive:{correlation_id:row.correlation_id},
+    founderExecutiveAuthorized: ctx.founderExecutiveAuthorized !== false,
+    resume:{...latestCtx, attempt, onStageCheckpoint,
+      providerUnavailable: !hasDeepSeekFallback && until >= ctx.expires,
+      canRetry: attempt < PRIVATE_ATTEMPT_LIMIT && ctx.expires - start > 120000 && (hasDeepSeekFallback || !(until >= ctx.expires))}});
+
   if (result.retry_reason) {
     const provider = await readPrivateTelegramProviderCooldown(db, env);
     const next = Date.parse(provider?.cooldown_until || '');
-    const delay = Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now()+30000)-Date.now())/1000)));
-    const payload = result.retryTools?.length
-      ? JSON.stringify({...ctx,initialTools:result.retryTools,synthesisOnly:true})
-      : row.payload_json;
-    const saved = await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING',last_error=?,payload_json=?,prompt_hash=?,updated_at=datetime('now') WHERE id=? AND status='TG_RUNNING' AND attempts=? AND payload_json=?")
-      .bind(result.retry_reason,payload,await checkpointDigest(payload),row.id,attempt,row.payload_json).run();
+    const delay = result.retry_reason === 'SYNTHESIS_RETRY_REQUIRED'
+      ? 5
+      : Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now()+30000)-Date.now())/1000)));
+    const retryTools = Array.isArray(result.retryTools) && result.retryTools.length
+      ? result.retryTools
+      : (Array.isArray(latestCtx.initialTools) ? latestCtx.initialTools : []);
+    const retrySubtasks = Array.isArray(result.retrySubtasks) && result.retrySubtasks.length
+      ? result.retrySubtasks
+      : (Array.isArray(latestCtx.completedSubtasks) ? latestCtx.completedSubtasks : []);
+    const payload = JSON.stringify({
+      ...latestCtx,
+      schema_version: 2,
+      initialTools: retryTools,
+      completedSubtasks: retrySubtasks,
+      synthesisOnly: Boolean(retryTools.length || retrySubtasks.length || latestCtx.synthesisOnly),
+      synthesisAttempts: Number(result.synthesisAttempts ?? latestCtx.synthesisAttempts ?? 0),
+    });
+    const saved = await db.prepare("UPDATE omega_reasoning_checkpoints SET status='TG_WAITING',last_error=?,payload_json=?,prompt_hash=?,updated_at=datetime('now') WHERE id=? AND status='TG_RUNNING' AND attempts=?")
+      .bind(result.retry_reason,payload,await checkpointDigest(payload),row.id,attempt).run();
     return saved?.meta?.changes === 1 ? jsonResponse(200,{status:'WAITING',retry_after:delay}) : deny();
   }
   const deterministicVerified = Boolean(result.telegram_delivery?.ok && result.trace_id
@@ -1771,11 +1823,85 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     let inference;
     let answer = null;
     let executedTools = [];
+    let completedSubtasks = Array.isArray(resume?.completedSubtasks) ? [...resume.completedSubtasks] : [];
     let createdTaskIds = [];
     let createdExperimentIds = [];
     if (liveActState.kill_switch_active || resume?.providerUnavailable) {
       inference = { calls: 0, reason: resume?.providerUnavailable ? 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW' : 'OMEGA_KILL_SWITCH_ACTIVE' };
     } else if (execAuthorized) {
+      const invokeSpecialist = async ({ subtaskId, targetEmployeeId, targetMeta, callerEmployeeId, objectiveAr, evidenceContextAr }) => {
+        const specCorr = `${baseCorr}:sub:${subtaskId}`;
+        let roleCtxSummary = '';
+        try {
+          const { buildRoleSpecificEmployeeContext } = await import('../_omega-autonomous-institution.js');
+          const rCtx = await buildRoleSpecificEmployeeContext(db, env, { channelId, employeeId: targetEmployeeId });
+          roleCtxSummary = JSON.stringify(rCtx || {}).slice(0, 1400);
+        } catch (_) {}
+        const specPrompt = [
+          IMMUTABLE_HARD_RED_LINES_AR,
+          `أنت ${targetMeta.name_ar} (${targetEmployeeId} — ${targetMeta.role_ar}) بقناة ${ch.name}.`,
+          `تم تفويضك من ${specialist.name_ar} (${callerEmployeeId}) لإنجاز مهمة تحليلية/تشخيصية مستقلة داخل اختصاصك:`,
+          `المهمة: ${objectiveAr}`,
+          evidenceContextAr ? `السياق والأدلة الممرّرة: ${evidenceContextAr}` : null,
+          roleCtxSummary ? `السياق الحي الخاص بدورك من D1: ${roleCtxSummary}` : null,
+          `أرجع JSON فقط بصيغة {"intent":"DIRECT_ANSWER","answer":"تحليلك وتوصيتك العملية بالمصري بناءً على الأدلة المتاحة فقط بدون اختلاق أرقام أو ادعاء نشر"}.`,
+        ].filter(Boolean).join('\n');
+        const specInf = await runTelegramReasoning(env, specPrompt, {
+          channelId,
+          employeeId: targetEmployeeId,
+          userText: objectiveAr,
+          correlationId: specCorr,
+          deadline: resume?.expires,
+          hosted: Boolean(resume || telegramExecutive?.hosted),
+          fetchImpl,
+        });
+        if (!specInf || specInf.reason || !specInf.text) {
+          return { ok: false, error: specInf?.reason || 'SPECIALIST_NO_RESPONSE' };
+        }
+        const specParsed = extractJsonSafe(specInf.text);
+        const specAnswer = sanitizeOutgoingExecutiveReply(
+          typeof specParsed?.answer === 'string' && specParsed.answer.trim()
+            ? specParsed.answer
+            : String(specInf.text || '').replace(/^```(?:json|markdown)?\s*/i, '').replace(/\s*```$/, '').trim()
+        );
+        if (!specAnswer || specAnswer.length < 10) {
+          return { ok: false, error: 'SPECIALIST_EMPTY_ANSWER' };
+        }
+        const specTraceId = await recordOmegaExecutionTrace(db, {
+          employeeId: targetEmployeeId,
+          channelId,
+          correlationId: specCorr,
+          activatedModules: ['executive_tools', 'specialist_delegation'],
+          retrievedKnowledgeIds: [],
+          modelMetadata: {
+            ...(specInf.metadata || {}),
+            subtask_id: subtaskId,
+            delegated_by: callerEmployeeId,
+            cost_usd: 0,
+            llm_invoked: true,
+            execution_kind: 'LLM_EXECUTION',
+          },
+          finalDecision: {
+            subtask_id: subtaskId,
+            delegated_by: callerEmployeeId,
+            execution_state: 'READ_ONLY',
+            generated_reply_accepted: true,
+            answer_preview_ar: specAnswer.slice(0, 260),
+          },
+          observedOutcome: 'VERIFIED_SPECIALIST_SUBTASK',
+          decisionChanged: true,
+          decisionExecuted: true,
+        }).catch(() => null);
+        return {
+          ok: true,
+          answer_ar: specAnswer,
+          trace_id: specTraceId,
+          response_id: specInf.metadata?.response_id || null,
+          model: specInf.metadata?.model || null,
+          provider: specInf.metadata?.provider || null,
+        };
+      };
+
       const loopRes = await runAutonomousExecutiveLoop(db, env, {
         basePrompt: prompt,
         channelId,
@@ -1784,8 +1910,12 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         founderAuthorized: true,
         isChannelPaused,
         toolImplOverrides,
+        invokeSpecialist,
+        delegationDepth: 0,
         ...(resume?.synthesisOnly ? { maxToolRounds: 0 } : (!resume && !telegramExecutive?.hosted ? { maxToolRounds: 1 } : {})),
         initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
+        initialSubtasks: completedSubtasks,
+        onStageCheckpoint: typeof resume?.onStageCheckpoint === 'function' ? resume.onStageCheckpoint : null,
         shouldDeferBeforeNextRound: null,
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
           channelId,
@@ -1800,6 +1930,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       inference = loopRes.inference || { calls: 0, reason: 'EXECUTIVE_LOOP_NO_RESPONSE' };
       answer = loopRes.parsed;
       executedTools = loopRes.executed_tools || [];
+      completedSubtasks = loopRes.completed_subtasks || completedSubtasks;
       createdTaskIds = loopRes.created_task_ids || [];
       createdExperimentIds = loopRes.created_experiment_ids || [];
       if (canDefer && loopRes.deferred_with_tools && await defer('INTERACTIVE_TOOL_SYNTHESIS_DEFERRED', inference.calls, executedTools)) {
@@ -1820,10 +1951,22 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     if (canDefer && PRIVATE_RETRYABLE_REJECTION.has(inference.reason)
         && await defer(inference.reason, inference.calls, executedTools)) return { accepted:true, pending:true };
     if (resume?.canRetry && PRIVATE_RETRYABLE_REJECTION.has(inference.reason)) {
-      // Keep verified tool results on the original checkpoint. Subsequent
-      // synthesis must not execute tools a second time.
-      return { retry_reason: inference.reason, retryTools: executedTools };
-
+      // Keep verified tool & specialist results on the original checkpoint.
+      // Subsequent synthesis must NEVER execute completed stages a second time.
+      return { retry_reason: inference.reason, retryTools: executedTools, retrySubtasks: completedSubtasks };
+    }
+    // Bounded synthesis-only retry when tools/subtasks succeeded but model returned malformed/tool-only synthesis!
+    const synthesisInvalid = !inference.reason && (!answer || !(execAuthorized ? EXECUTIVE_INTENTS : READ_ONLY_INTENTS).has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim());
+    if (synthesisInvalid && (executedTools.length > 0 || completedSubtasks.length > 0)) {
+      const priorSynthAttempts = Number(resume?.synthesisAttempts || 0);
+      if (resume?.canRetry && priorSynthAttempts < 2) {
+        return {
+          retry_reason: 'SYNTHESIS_RETRY_REQUIRED',
+          retryTools: executedTools,
+          retrySubtasks: completedSubtasks,
+          synthesisAttempts: priorSynthAttempts + 1,
+        };
+      }
     }
     if (executedTools.length > 0) {
       executedAction = executedTools.map((t) => `${t.tool}:${t.ok ? 'ok' : 'failed'}`).join(',');
@@ -1843,9 +1986,23 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
             ? 'حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد.'
             : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.');
     } else if (!allowedIntents.has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim()) {
-      fallbackReason = 'PROVIDER_RESPONSE_INVALID';
-      executionKind = 'BLOCKED';
-      reply = 'مزوّد النموذج رجّع إجابة تعذّر التحقق منها.';
+      const okTools = executedTools.filter((t) => t?.ok);
+      if (resume && (okTools.length > 0 || completedSubtasks.length > 0)) {
+        // Honest verified partial delivery when bounded synthesis retries are exhausted in a hosted checkpoint
+        const partialLines = [
+          'تم إنجاز المراحل التالية بنتائج موثّقة (تعذّر إتمام الصياغة النهائية الكاملة من المزوّد فتم تسليم النتائج الموثّقة حتى هذه المرحلة):',
+          ...okTools.slice(0, 6).map((t) => `• ${t.tool}: ${String(t.summary_ar || 'تم الفحص').slice(0, 220)}`),
+          ...completedSubtasks.slice(0, 4).map((s) => `• ${s.target_name_ar} (${s.target_employee_id} • ${s.trace_id || s.subtask_id}): ${String(s.answer_ar || '').slice(0, 260)}`),
+        ];
+        intentMode = 'DIRECT_ANSWER';
+        executionKind = 'PARTIAL_VERIFIED_DELIVERY';
+        executionState = 'PARTIAL_EXECUTION';
+        reply = sanitizeOutgoingExecutiveReply(partialLines.join('\n'));
+      } else {
+        fallbackReason = 'PROVIDER_RESPONSE_INVALID';
+        executionKind = 'BLOCKED';
+        reply = 'مزوّد النموذج رجّع إجابة تعذّر التحقق منها.';
+      }
     } else {
       const body = sanitizeOutgoingExecutiveReply(stripSig(answer.answer));
       const contamination = detectCrossChannelContamination(channelId, body);
@@ -2293,6 +2450,37 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
             AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)`)
       .bind(Date.now() - 60000,chat).run().catch(() => null);
 
+    // 0a-2) Recover interrupted TG_RUNNING checkpoints that already persisted verified intermediate stages
+    //       (initialTools / completedSubtasks) instead of stranding them forever — NEVER repeating completed stages!
+    const recoverableRunning = (await env.DB.prepare(`SELECT id, payload_json, attempts FROM omega_reasoning_checkpoints
+      WHERE capability='private_telegram' AND channel_id='tamanina_space'
+        AND status='TG_RUNNING'
+        AND datetime(updated_at) < datetime('now','-15 minutes')
+        AND attempts < ?
+        AND (COALESCE(json_array_length(json_extract(payload_json,'$.initialTools')), 0) > 0
+             OR COALESCE(json_array_length(json_extract(payload_json,'$.completedSubtasks')), 0) > 0)
+        AND NOT EXISTS (SELECT 1 FROM omega_execution_traces t
+          WHERE t.correlation_id=omega_reasoning_checkpoints.correlation_id
+            AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)
+      LIMIT 3`).bind(PRIVATE_ATTEMPT_LIMIT).all().catch(() => ({ results: [] })))?.results || [];
+    let recoveredStagedCheckpoints = 0;
+    for (const rChk of recoverableRunning) {
+      let rCtx = {};
+      try { rCtx = JSON.parse(rChk.payload_json || '{}'); } catch {}
+      if (Number(rCtx.stageResumeCount || 0) >= 2) continue;
+      const resumedPayload = JSON.stringify({
+        ...rCtx,
+        schema_version: 2,
+        synthesisOnly: true,
+        stageResumeCount: Number(rCtx.stageResumeCount || 0) + 1,
+        expires: Math.max(Number(rCtx.expires || 0), Date.now() + 900000),
+      });
+      const recUpd = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+        SET status='TG_WAITING', payload_json=?, prompt_hash=?, last_error='INTERRUPTED_STAGE_RESUMED', updated_at=datetime('now')
+        WHERE id=? AND status='TG_RUNNING'`).bind(resumedPayload, await checkpointDigest(resumedPayload), rChk.id).run().catch(() => null);
+      if (recUpd?.meta?.changes === 1) recoveredStagedCheckpoints += 1;
+    }
+
     const fencedUnknown = await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
       SET status='TG_OUTCOME_UNKNOWN', last_error='RUNNER_EXPIRED_UNKNOWN', updated_at=datetime('now')
       WHERE capability='private_telegram' AND channel_id='tamanina_space'
@@ -2312,6 +2500,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
 
     const maintenanceMeta = {
       reconciled_late_delivered: Number(lateDelivered?.meta?.changes || 0),
+      recovered_staged_checkpoints: recoveredStagedCheckpoints,
       reconciled_unknown_checkpoints: Number(fencedUnknown?.meta?.changes || 0),
       reconciled_orphan_reservations: Number(reconciledOrphans?.meta?.changes || 0),
     };
@@ -2386,7 +2575,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         AND c.sender_role='founder' AND c.intent_type='incoming'
       WHERE p.capability='private_telegram' AND p.channel_id='tamanina_space'
         AND p.status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED') AND p.attempts<?
-        AND (p.updated_at < datetime('now','-90 seconds') OR p.last_error IN ('INLINE_WAITUNTIL_ORPHAN_RECLAIMED','AUTO_POST_FIX_RECOVERY'))
+        AND (p.updated_at < datetime('now','-90 seconds') OR p.last_error IN ('INLINE_WAITUNTIL_ORPHAN_RECLAIMED','AUTO_POST_FIX_RECOVERY','INTERRUPTED_STAGE_RESUMED','SYNTHESIS_RETRY_REQUIRED'))
         AND json_extract(p.payload_json,'$.expires')>?
         AND NOT EXISTS (SELECT 1 FROM omega_execution_traces t
           WHERE t.correlation_id=p.correlation_id AND json_extract(t.final_decision_json,'$.generated_reply_accepted')=1)

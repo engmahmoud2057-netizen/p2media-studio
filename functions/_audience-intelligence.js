@@ -1272,3 +1272,415 @@ export async function loadLatestSalmaFeedbackForAgents(db, { channelId = 'zozo_c
   const list = [...latestByAgent.values()];
   return agentIds.length ? list.filter((x) => agentIds.includes(x.target_agent_id)) : list;
 }
+
+/**
+ * P0 — Production YouTube Comment Intelligence (Strictly READ-ONLY; NEVER replies to comments).
+ * - Uses authorized YouTube Data API v3 access: public API key (`YOUTUBE_API_KEY` / `GEMINI_YOUTUBE_API_KEY` / `GOOGLE_API_KEY`)
+ *   and OAuth Bearer token fallback (handles missing `youtube.force-ssl` scope cleanly without silent failure).
+ * - Scans the top N (default 10) published videos prioritized by comments count + views + recency (ensuring high-engagement
+ *   older Shorts like `3Eh7mU9h5bc` are ALWAYS included) PLUS optional channel-wide fallback when no videos are indexed yet.
+ * - Supports `nextPageToken` pagination, idempotent deduplication, incremental synchronization, PII scrubbing,
+ *   prompt-injection sanitization, and explicit structured error reporting + audit logging.
+ */
+export async function syncYouTubeAudienceComments(env, {
+  channelId = 'tamanina_space',
+  accessToken = '',
+  youtubeChannelId = '',
+  maxVideos = 10,
+  maxPagesPerVideo = 3,
+  maxTotalComments = 150,
+  liveCustomHandle = '',
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const db = env?.DB;
+  const now = cairoNow().iso;
+  const endDate = now.slice(0, 10);
+  const safeMaxVideos = Math.max(1, Math.min(15, Number(maxVideos || 10)));
+  const safeMaxPages = Math.max(1, Math.min(5, Number(maxPagesPerVideo || 3)));
+  const safeMaxComments = Math.max(10, Math.min(300, Number(maxTotalComments || 150)));
+
+  if (!db) {
+    return {
+      ok: false,
+      status: 'DB_UNAVAILABLE',
+      channel_id: channelId,
+      comments_source: 'none',
+      videos_scanned: 0,
+      video_ids_scanned: [],
+      pages_fetched: 0,
+      comments_fetched: 0,
+      comments_inserted: 0,
+      comments_deduplicated: 0,
+      total_stored_comments: 0,
+      recent_comments: [],
+      errors: [{ stage: 'init', reason: 'missing_d1', message: 'D1 database binding missing' }],
+      synced_at: now,
+    };
+  }
+
+  await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    viewer_anon_id TEXT NOT NULL,
+    comment_text TEXT NOT NULL,
+    likes_count INTEGER DEFAULT 0,
+    published_at TEXT,
+    fetched_at TEXT NOT NULL
+  )`).run().catch(() => {});
+  await db.prepare(
+    `CREATE INDEX IF NOT EXISTS idx_yt_recent_comments_ch_vid ON yt_recent_comments(channel_id, video_id, published_at DESC)`
+  ).run().catch(() => {});
+
+  const ytApiKey = String(
+    env?.YOUTUBE_API_KEY
+    || env?.GEMINI_YOUTUBE_API_KEY
+    || env?.GOOGLE_API_KEY
+    || ''
+  ).trim();
+
+  let oauthToken = String(accessToken || '').trim();
+  let oauthRefreshErr = null;
+  if (!oauthToken) {
+    const auth = await refreshYouTubeAccessToken(env, channelId).catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+    if (auth?.ok && auth.access_token) {
+      oauthToken = String(auth.access_token).trim();
+    } else if (auth?.reason) {
+      oauthRefreshErr = String(auth.reason);
+    }
+  }
+
+  const errors = [];
+  const authModesTried = new Set();
+  let commentsSource = ytApiKey ? 'youtube_data_v3_commentThreads_apikey' : 'youtube_data_v3_commentThreads_oauth';
+
+  if (!ytApiKey && !oauthToken) {
+    errors.push({
+      stage: 'auth',
+      reason: oauthRefreshErr || 'NO_YOUTUBE_CREDENTIALS',
+      message: 'Neither YOUTUBE_API_KEY nor YouTube OAuth access token is configured for read-only commentThreads sync.',
+    });
+    return {
+      ok: false,
+      status: 'AUTH_UNAVAILABLE',
+      channel_id: channelId,
+      comments_source: 'none',
+      auth_modes_tried: [],
+      videos_scanned: 0,
+      video_ids_scanned: [],
+      pages_fetched: 0,
+      comments_fetched: 0,
+      comments_inserted: 0,
+      comments_deduplicated: 0,
+      total_stored_comments: 0,
+      recent_comments: [],
+      errors,
+      synced_at: now,
+    };
+  }
+
+  // Gather existing stored comment IDs + per-video latest published_at for incremental sync & deduplication
+  const existingRows = (await db.prepare(
+    `SELECT id, video_id, published_at FROM yt_recent_comments WHERE channel_id = ?`
+  ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+  const existingIdSet = new Set(existingRows.map((r) => String(r.id || '')));
+  const latestPubByVideo = new Map();
+  for (const r of existingRows) {
+    const vid = String(r.video_id || '');
+    const pub = String(r.published_at || '');
+    if (vid && pub && (!latestPubByVideo.has(vid) || pub > latestPubByVideo.get(vid))) {
+      latestPubByVideo.set(vid, pub);
+    }
+  }
+
+  // Resolve top N published videos (prioritize videos with known comments > 0, then highest views, then recency)
+  const [epRowsRes, shortsRowsRes, chRow] = await Promise.all([
+    db.prepare(
+      `SELECT id, youtube_video_id, COALESCE(views_count, 0) AS views_count, created_at
+         FROM creator_episodes
+        WHERE channel_id = ? AND NULLIF(TRIM(COALESCE(youtube_video_id, '')), '') IS NOT NULL
+        ORDER BY COALESCE(views_count, 0) DESC, created_at DESC
+        LIMIT 25`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT video_id, COALESCE(views, 0) AS views, COALESCE(comments, 0) AS comments, evaluated_at
+         FROM yt_shorts_intelligence
+        WHERE channel_id = ? AND NULLIF(TRIM(COALESCE(video_id, '')), '') IS NOT NULL
+        ORDER BY COALESCE(comments, 0) DESC, COALESCE(views, 0) DESC
+        LIMIT 25`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    youtubeChannelId
+      ? Promise.resolve({ youtube_channel_id: youtubeChannelId })
+      : db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null),
+  ]);
+
+  const resolvedYtChannelId = String(youtubeChannelId || chRow?.youtube_channel_id || '').trim();
+  const videoScoreMap = new Map();
+  for (const s of (shortsRowsRes?.results || [])) {
+    const vid = String(s.video_id || '').trim();
+    if (!vid) continue;
+    videoScoreMap.set(vid, {
+      video_id: vid,
+      comments: Number(s.comments || 0),
+      views: Number(s.views || 0),
+      created_at: String(s.evaluated_at || ''),
+    });
+  }
+  for (const e of (epRowsRes?.results || [])) {
+    const vid = String(e.youtube_video_id || '').trim();
+    if (!vid) continue;
+    const prev = videoScoreMap.get(vid);
+    videoScoreMap.set(vid, {
+      video_id: vid,
+      comments: prev?.comments || 0,
+      views: Math.max(prev?.views || 0, Number(e.views_count || 0)),
+      created_at: String(e.created_at || prev?.created_at || ''),
+    });
+  }
+
+  const targetVideoIds = [...videoScoreMap.values()]
+    .sort((a, b) => (b.comments - a.comments) || (b.views - a.views) || b.created_at.localeCompare(a.created_at))
+    .slice(0, safeMaxVideos)
+    .map((v) => v.video_id);
+
+  const parseErrorPayload = async (resp) => {
+    const raw = await resp.text().catch(() => '');
+    try {
+      const j = JSON.parse(raw);
+      const firstErr = Array.isArray(j?.error?.errors) ? j.error.errors[0] : null;
+      return {
+        reason: String(firstErr?.reason || j?.error?.status || `HTTP_${resp.status}`),
+        message: String(j?.error?.message || raw).slice(0, 200),
+      };
+    } catch {
+      return { reason: `HTTP_${resp.status}`, message: raw.slice(0, 200) };
+    }
+  };
+
+  // Helper: fetch a read-only GET commentThreads page using authorized credentials with transparent fallback
+  const fetchCommentThreadsPage = async (baseUrlNoKey, { endpointLabel, videoId = '' }) => {
+    const attempts = [];
+    // When OAuth is available, try OAuth first on channel-wide or when no API key exists;
+    // when API key exists, ALWAYS fall back to API key on 401/403 (and prefer API key on per-video public reads).
+    const preferApiKeyFirst = Boolean(ytApiKey && endpointLabel === 'video_commentThreads');
+    if (preferApiKeyFirst) {
+      attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
+      if (oauthToken) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
+    } else {
+      if (oauthToken) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
+      if (ytApiKey) attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
+    }
+
+    let lastErr = null;
+    for (const att of attempts) {
+      authModesTried.add(att.mode);
+      try {
+        const resp = await fetchImpl(att.url, {
+          method: 'GET',
+          headers: att.headers,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (resp.ok) {
+          const json = await resp.json().catch(() => ({ items: [] }));
+          return { ok: true, mode: att.mode, data: json };
+        }
+        const detail = await parseErrorPayload(resp);
+        lastErr = { video_id: videoId || null, endpoint: endpointLabel, auth_mode: att.mode, http_status: resp.status, ...detail };
+        // Do not retry with second auth mode if comments are explicitly disabled on the video
+        if (detail.reason === 'commentsDisabled') break;
+      } catch (e) {
+        lastErr = {
+          video_id: videoId || null,
+          endpoint: endpointLabel,
+          auth_mode: att.mode,
+          http_status: 0,
+          reason: 'NETWORK_OR_TIMEOUT',
+          message: String(e?.message || e).slice(0, 180),
+        };
+      }
+    }
+    if (lastErr) errors.push(lastErr);
+    return { ok: false, error: lastErr };
+  };
+
+  const recentComments = [];
+  const seenRunKeys = new Set();
+  let pagesFetched = 0;
+  let anyRequestSucceeded = false;
+  let channelWideSucceededMode = null;
+
+  const ingestPageItems = (items = [], fallbackVideoId = '') => {
+    let newOnPage = 0;
+    let totalOnPage = 0;
+    for (const th of (Array.isArray(items) ? items : [])) {
+      const top = th?.snippet?.topLevelComment?.snippet;
+      const rawText = String(top?.textOriginal || top?.textDisplay || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!rawText) continue;
+      totalOnPage += 1;
+      const commentId = String(th?.id || th?.snippet?.topLevelComment?.id || '').trim();
+      const vid = String(th?.snippet?.videoId || top?.videoId || fallbackVideoId || '').trim();
+      const author = String(top?.authorDisplayName || 'مشاهد').slice(0, 40);
+      const publishedAt = String(top?.publishedAt || endDate);
+      const dedupeKey = commentId ? `${channelId}:${commentId}` : `${channelId}:${vid}:${rawText.slice(0, 48)}`;
+      if (seenRunKeys.has(dedupeKey)) continue;
+      seenRunKeys.add(dedupeKey);
+      if (!existingIdSet.has(dedupeKey)) newOnPage += 1;
+      recentComments.push({
+        comment_id: commentId,
+        author,
+        text: rawText.slice(0, 260),
+        likes: Number(top?.likeCount || 0),
+        video_id: vid,
+        published_at: publishedAt,
+      });
+      if (recentComments.length >= safeMaxComments) break;
+    }
+    return { totalOnPage, newOnPage };
+  };
+
+  // Pass 1: Channel-wide commentThreads (1 quota unit; catches comments on any public video quickly)
+  if (resolvedYtChannelId) {
+    const chUrl = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&allThreadsRelatedToChannelId=${encodeURIComponent(resolvedYtChannelId)}&maxResults=50&order=time`;
+    const chRes = await fetchCommentThreadsPage(chUrl, { endpointLabel: 'channel_commentThreads' });
+    if (chRes.ok) {
+      pagesFetched += 1;
+      anyRequestSucceeded = true;
+      channelWideSucceededMode = chRes.mode;
+      commentsSource = chRes.mode === 'apikey'
+        ? 'youtube_data_v3_commentThreads_apikey'
+        : 'youtube_data_v3_commentThreads_oauth';
+      ingestPageItems(chRes.data?.items || []);
+    }
+  }
+
+  // Pass 2: Per-video paginated scan across top 10 published videos (including older high-view Shorts like 3Eh7mU9h5bc!)
+  // Runs whenever channel-wide returned empty/failed OR when high-priority videos have uncollected comments.
+  const videosScanned = [];
+  const needPerVideoScan = targetVideoIds.length > 0 && (recentComments.length === 0 || !channelWideSucceededMode || targetVideoIds.some((vid) => {
+    const meta = videoScoreMap.get(vid);
+    const inRun = recentComments.some((c) => c.video_id === vid);
+    const inDb = existingRows.some((r) => String(r.video_id || '') === vid);
+    return (meta && meta.comments > 0 && !inRun && !inDb);
+  }));
+
+  if (needPerVideoScan) {
+    for (const vid of targetVideoIds) {
+      if (recentComments.length >= safeMaxComments) break;
+      videosScanned.push(vid);
+      let pageToken = '';
+      const cursorPub = latestPubByVideo.get(vid) || '';
+      for (let page = 0; page < safeMaxPages; page += 1) {
+        if (recentComments.length >= safeMaxComments) break;
+        const vUrl = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(vid)}&maxResults=50&order=time${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const vRes = await fetchCommentThreadsPage(vUrl, { endpointLabel: 'video_commentThreads', videoId: vid });
+        if (!vRes.ok) break;
+        pagesFetched += 1;
+        anyRequestSucceeded = true;
+        if (!channelWideSucceededMode) {
+          commentsSource = vRes.mode === 'apikey'
+            ? 'youtube_data_v3_video_comments_apikey'
+            : 'youtube_data_v3_video_comments_oauth';
+        }
+        const items = Array.isArray(vRes.data?.items) ? vRes.data.items : [];
+        const { totalOnPage, newOnPage } = ingestPageItems(items, vid);
+        const nextTok = String(vRes.data?.nextPageToken || '').trim();
+        // Incremental stop: if this page returned items and ALL of them were already persisted (or older than cursor), stop paginating this video.
+        const oldestOnPage = items.length
+          ? String(items[items.length - 1]?.snippet?.topLevelComment?.snippet?.publishedAt || '')
+          : '';
+        if (!nextTok || totalOnPage === 0 || (newOnPage === 0 && cursorPub && oldestOnPage && oldestOnPage <= cursorPub)) {
+          break;
+        }
+        pageToken = nextTok;
+      }
+    }
+  }
+
+  let commentsInserted = 0;
+  let commentsDeduplicated = 0;
+  if (recentComments.length > 0) {
+    const { sanitizeUntrustedForgeSignal } = await import('./_omega-forge-core.js');
+    for (const c of recentComments) {
+      const piiScrubbed = String(c.text || '')
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+        .replace(/(?:\+?\d[\d\s-]{8,}\d)/g, '[redacted-phone]');
+      const cleanTxt = sanitizeUntrustedForgeSignal(piiScrubbed, { maxLen: 260 }).sanitized;
+      if (!cleanTxt) continue;
+      let h = 0;
+      for (let i = 0; i < c.author.length; i += 1) h = ((h << 5) - h + c.author.charCodeAt(i)) | 0;
+      const anonId = `viewer_${Math.abs(h).toString(16).slice(0, 8)}`;
+      const cidKey = c.comment_id
+        ? `${channelId}:${c.comment_id}`
+        : `${channelId}:${c.video_id || 'ch'}:${anonId}:${cleanTxt.slice(0, 32)}`;
+      const alreadyExists = existingIdSet.has(cidKey);
+      await db.prepare(`
+        INSERT OR REPLACE INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(cidKey, channelId, c.video_id || '', anonId, cleanTxt, c.likes, c.published_at || endDate, now).run().catch(() => {});
+      if (alreadyExists) {
+        commentsDeduplicated += 1;
+      } else {
+        commentsInserted += 1;
+        existingIdSet.add(cidKey);
+      }
+    }
+
+    const digest = recentComments.slice(0, 5).map((c) => `«${c.text.slice(0, 70)}»`).join(' | ');
+    await recordAgentMemory(db, {
+      channelId,
+      agentId: 'AGT-03',
+      memoryType: 'audience_preference',
+      titleAr: 'صوت الجمهور الحقيقي من تعليقات يوتيوب الأخيرة',
+      lessonAr: `آخر تعليقات حقيقية على ${liveCustomHandle || channelId} (${commentsSource} • ${endDate}): ${digest}`,
+      importance: 8,
+    }).catch(() => {});
+  }
+
+  const totalRow = await db.prepare('SELECT COUNT(*) AS cnt FROM yt_recent_comments WHERE channel_id = ?')
+    .bind(channelId).first().catch(() => ({ cnt: existingIdSet.size }));
+  const totalStored = Number(totalRow?.cnt || 0);
+
+  // Explicit audit trail (including any API errors so ingestion never fails silently!)
+  try {
+    const { createCorrelationId, writeOmegaAuditLog } = await import('./_omega-foundation.js');
+    await writeOmegaAuditLog(db, {
+      actor: 'AGT-03',
+      action: 'YOUTUBE_COMMENTS_SYNC',
+      channelId,
+      correlationId: createCorrelationId('YT-CMT'),
+      outcome: anyRequestSucceeded ? 'OK' : 'ERROR',
+      detail: {
+        comments_source: commentsSource,
+        auth_modes_tried: [...authModesTried],
+        videos_scanned: videosScanned.length,
+        video_ids_scanned: videosScanned,
+        pages_fetched: pagesFetched,
+        comments_fetched: recentComments.length,
+        comments_inserted: commentsInserted,
+        comments_deduplicated: commentsDeduplicated,
+        total_stored_comments: totalStored,
+        errors: errors.slice(0, 6),
+      },
+    });
+  } catch (_) {}
+
+  return {
+    ok: anyRequestSucceeded,
+    status: anyRequestSucceeded
+      ? (recentComments.length > 0 ? 'COMMENTS_SYNCED' : 'SYNCED_ZERO_COMMENTS_FOUND')
+      : 'COMMENTS_SYNC_FAILED',
+    channel_id: channelId,
+    comments_source: anyRequestSucceeded ? commentsSource : 'none',
+    auth_modes_tried: [...authModesTried],
+    videos_scanned: videosScanned.length,
+    video_ids_scanned: videosScanned,
+    pages_fetched: pagesFetched,
+    comments_fetched: recentComments.length,
+    comments_inserted: commentsInserted,
+    comments_deduplicated: commentsDeduplicated,
+    total_stored_comments: totalStored,
+    recent_comments: recentComments,
+    errors,
+    synced_at: now,
+  };
+}

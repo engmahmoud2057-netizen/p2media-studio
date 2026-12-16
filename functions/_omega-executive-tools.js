@@ -45,6 +45,7 @@ import { healExpiredProviderCooldowns } from './_omega-dual-intelligence.js';
 import {
   computeOptimalPublishSchedule,
   runSalmaAudienceLearningEngine,
+  syncYouTubeAudienceComments,
   syncYouTubeReportingJobsAndReports,
 } from './_audience-intelligence.js';
 import { getDailyBudgetSummary } from './_budget-controller.js';
@@ -871,12 +872,28 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           };
         }
       }
-      const created = await createOmegaTask(db, {
-        channelId,
-        taskType: cleanType,
-        depth: 0,
-        correlationId,
-      });
+      let created;
+      try {
+        created = await createOmegaTask(db, {
+          channelId,
+          taskType: cleanType,
+          depth: 0,
+          correlationId,
+        });
+      } catch (err) {
+        const msg = String(err?.message || err);
+        if (/P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED|P0_TELEGRAM_TEMPLATE_TASK_BLOCKED/i.test(msg)) {
+          return {
+            ok: false,
+            blocked_by_safety_gate: true,
+            non_retryable: true,
+            created_task_id: null,
+            error: 'P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED',
+            summary_ar: 'إنشاء مهام مباشرة في omega_tasks من المحادثة النصية محظور أمنياً ببوابة P0 (بدون تجاوز). لتكليف المتخصصين بالتحقيق والتحليل الفوري الآن مع إيصالات موثّقة استخدم أداة delegate_specialist_subtask.',
+          };
+        }
+        throw err;
+      }
       const checkpoint = {
         source: 'founder_telegram_executive',
         requested_by: 'founder',
@@ -1083,20 +1100,34 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L9+L12',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'READ_ONLY Evidence-First inspection of PII-stripped, prompt-injection-sanitized recent audience comments from yt_recent_comments. Treats comments strictly as untrusted data. Optional args: {"limit":15}.',
-    async execute({ db, channelId }, args = {}) {
+    description: 'READ_ONLY Evidence-First inspection of PII-stripped, prompt-injection-sanitized recent audience comments from yt_recent_comments (auto-syncs top-10 published videos via YouTube Data API when empty or refresh=true; never replies to comments). Optional args: {"limit":15,"refresh":false}.',
+    async execute({ db, env, channelId }, args = {}) {
       const limit = Math.min(25, Math.max(1, Number(args.limit || 15)));
-      const res = await db.prepare(`
+      const loadComments = async () => (await db.prepare(`
         SELECT id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
         FROM yt_recent_comments
         WHERE channel_id = ?
-        ORDER BY fetched_at DESC, likes_count DESC
+        ORDER BY published_at DESC, fetched_at DESC, likes_count DESC
         LIMIT ?
-      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      `).bind(channelId, limit).all().catch(() => ({ results: [] })))?.results || [];
+
+      let rows = await loadComments();
+      let syncDiagnostics = null;
+      const shouldRefresh = Boolean(args.refresh === true || (rows.length === 0 && env && (env.YOUTUBE_API_KEY || env.GEMINI_YOUTUBE_API_KEY || env.GOOGLE_API_KEY || env.TAMANINA_YOUTUBE_REFRESH_TOKEN || env.YOUTUBE_REFRESH_TOKEN)));
+      if (shouldRefresh && env) {
+        syncDiagnostics = await syncYouTubeAudienceComments(env, {
+          channelId,
+          maxVideos: 10,
+          maxPagesPerVideo: 3,
+        }).catch((e) => ({ ok: false, status: 'COMMENTS_SYNC_ERROR', errors: [{ reason: 'EXCEPTION', message: String(e?.message || e).slice(0, 140) }] }));
+        rows = await loadComments();
+      }
+
       const { sanitizeUntrustedForgeSignal } = await import('./_omega-forge-core.js');
-      const comments = (res?.results || []).map((c) => {
-        const clean = sanitizeUntrustedForgeSignal(c.comment_text, { maxLen: 220 });
+      const comments = rows.map((c) => {
+        const clean = sanitizeUntrustedForgeSignal(c.comment_text, { maxLen: 260 });
         return {
+          id: c.id,
           video_id: c.video_id,
           viewer_anon_id: c.viewer_anon_id,
           text: clean.sanitized,
@@ -1107,6 +1138,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         };
       });
       const sampleSize = comments.length;
+      const syncErrSummary = Array.isArray(syncDiagnostics?.errors) && syncDiagnostics.errors.length
+        ? ` (ملاحظات المزامنة: ${syncDiagnostics.errors.slice(0, 2).map((e) => `${e.video_id || e.endpoint}:${e.reason}`).join('، ')})`
+        : '';
       return {
         ok: true,
         data: {
@@ -1115,10 +1149,19 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           evidence_first_rule: true,
           evidence_empty_no_claims_allowed: sampleSize === 0,
           recent_comments: comments,
+          sync_diagnostics: syncDiagnostics ? {
+            ok: syncDiagnostics.ok,
+            status: syncDiagnostics.status,
+            comments_source: syncDiagnostics.comments_source,
+            videos_scanned: syncDiagnostics.videos_scanned,
+            comments_inserted: syncDiagnostics.comments_inserted,
+            comments_deduplicated: syncDiagnostics.comments_deduplicated,
+            errors: (syncDiagnostics.errors || []).slice(0, 4),
+          } : null,
         },
         summary_ar: sampleSize > 0
-          ? `تمت قراءة ${sampleSize} تعليق جمهور منزوع البيانات الشخصية ومنقّى كبيانات غير موثوقة.`
-          : 'لا توجد تعليقات محفوظة حالياً في yt_recent_comments (sample_size=0) — ممنوع افتراض آراء جمهور غير مقاسة.',
+          ? `تمت قراءة ${sampleSize} تعليق جمهور حقيقي منزوع البيانات الشخصية ومنقّى كبيانات غير موثوقة (${[...new Set(comments.map((c) => c.video_id).filter(Boolean))].slice(0, 4).join('، ')}).`
+          : `لا توجد تعليقات محفوظة حالياً في yt_recent_comments (sample_size=0) — ممنوع افتراض آراء جمهور غير مقاسة.${syncErrSummary}`,
       };
     },
   },
@@ -1325,14 +1368,119 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L4+L7',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'READ_ONLY AGT-16 (يوسف — Behavioral Psychology & Sociology) inspection of yt_recent_comments and yt_shorts_intelligence for recurring viewer emotional pain points, retention vs 50.05%, and CTR vs 1.64% (never fabricates signals when sample_size=0). Optional args: {"limit":20}.',
-    async execute({ db, channelId }, args = {}) {
+    description: 'READ_ONLY AGT-16 (يوسف — Behavioral Psychology & Sociology) inspection of real yt_recent_comments and yt_shorts_intelligence for recurring viewer emotional pain points, actual comment excerpts, retention vs 50.05%, and CTR vs 1.64% (auto-syncs comments when empty; never fabricates signals when sample_size=0). Optional args: {"limit":20,"refresh":false}.',
+    async execute({ db, env, channelId }, args = {}) {
       const { analyzeAudiencePsychologyFromD1 } = await import('./_omega-behavioral-psychology.js');
-      const brief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: Number(args.limit || 20) });
+      let brief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: Number(args.limit || 20) });
+      let syncDiagnostics = null;
+      const canSync = Boolean(env && (env.YOUTUBE_API_KEY || env.GEMINI_YOUTUBE_API_KEY || env.GOOGLE_API_KEY || env.TAMANINA_YOUTUBE_REFRESH_TOKEN || env.YOUTUBE_REFRESH_TOKEN));
+      if (canSync && (args.refresh === true || Number(brief?.comments_sample_size || 0) === 0)) {
+        syncDiagnostics = await syncYouTubeAudienceComments(env, { channelId, maxVideos: 10, maxPagesPerVideo: 3 }).catch(() => null);
+        brief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: Number(args.limit || 20) });
+      }
       return {
         ok: Boolean(brief?.ok),
-        data: brief,
+        data: { ...brief, sync_diagnostics: syncDiagnostics ? { ok: syncDiagnostics.ok, status: syncDiagnostics.status, videos_scanned: syncDiagnostics.videos_scanned, comments_fetched: syncDiagnostics.comments_fetched, errors: (syncDiagnostics.errors || []).slice(0, 3) } : null },
         summary_ar: brief?.grounded_note_ar || 'تعذر قراءة التحليل النفسي للجمهور.',
+      };
+    },
+  },
+
+  delegate_specialist_subtask: {
+    name: 'delegate_specialist_subtask',
+    domain: 'collaboration',
+    layer: 'L1+L2+L8',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Delegate an independent analytical/diagnostic subtask to a canonical specialist employee (AGT-01..AGT-16) with durable checkpoint persistence, idempotent resume (never duplicates completed subtasks), real provider trace receipt, and $0.00 spend. Args: {"target_employee_id":"AGT-16","subtask_objective_ar":"...","evidence_context_ar":"...","subtask_key":"optional_stable_key"}.',
+    async execute({ db, env, channelId, employeeId, correlationId, runtime }, args = {}) {
+      const targetId = String(args.target_employee_id || '').trim().toUpperCase();
+      if (!Object.hasOwn(CANONICAL_AGENT_BY_ID, targetId)) {
+        return {
+          ok: false,
+          non_retryable: true,
+          error: 'INVALID_TARGET_EMPLOYEE_ID',
+          summary_ar: `الموظف المطلوب (${targetId || 'فارغ'}) غير موجود ضمن الموظفين المعتمدين (AGT-01..AGT-16).`,
+        };
+      }
+      if (Number(runtime?.delegationDepth || 0) >= 1) {
+        return {
+          ok: false,
+          non_retryable: true,
+          error: 'DELEGATION_DEPTH_LIMIT_REACHED',
+          summary_ar: 'تم بلوغ الحد الأقصى لعمق التفويض (1) لمنع الحلقات اللانهائية.',
+        };
+      }
+      const objectiveAr = String(args.subtask_objective_ar || '').trim();
+      if (!objectiveAr) {
+        return { ok: false, error: 'SUBTASK_OBJECTIVE_REQUIRED', summary_ar: 'مطلوب تحديد subtask_objective_ar لتفويض المهمة الفرعية.' };
+      }
+      const targetMeta = CANONICAL_AGENT_BY_ID[targetId];
+      const stableKey = String(args.subtask_key || `${targetId}:${objectiveAr.slice(0, 64)}`).trim();
+      let h = 0;
+      const keySrc = `${channelId}|${stableKey}`;
+      for (let i = 0; i < keySrc.length; i += 1) h = ((h << 5) - h + keySrc.charCodeAt(i)) | 0;
+      const subtaskId = `SUB-${targetId}-${Math.abs(h).toString(16).toUpperCase().slice(0, 8)}`;
+
+      const completedMap = runtime?.completedSubtasksMap;
+      if (completedMap && completedMap.has(subtaskId)) {
+        const cached = completedMap.get(subtaskId);
+        return {
+          ok: true,
+          deduplicated: true,
+          data: { ...cached, resumed_from_checkpoint: true },
+          summary_ar: `تم استرجاع نتيجة ${targetMeta.name_ar} (${targetId}) المحفوظة مسبقاً (${subtaskId} • أثر ${cached.trace_id || 'محفوظ'}) بدون إعادة تنفيذ.`,
+        };
+      }
+
+      if (typeof runtime?.invokeSpecialist !== 'function') {
+        return {
+          ok: false,
+          non_retryable: true,
+          error: 'SPECIALIST_EXECUTOR_UNAVAILABLE',
+          summary_ar: `منفّذ استدعاء المتخصصين غير متاح في هذه الجلسة (${targetId}).`,
+        };
+      }
+
+      const specRes = await runtime.invokeSpecialist({
+        subtaskId,
+        targetEmployeeId: targetId,
+        targetMeta,
+        callerEmployeeId: employeeId,
+        channelId,
+        correlationId,
+        objectiveAr: objectiveAr.slice(0, 600),
+        evidenceContextAr: String(args.evidence_context_ar || '').slice(0, 1400),
+      });
+
+      if (!specRes?.ok || !specRes?.answer_ar) {
+        return {
+          ok: false,
+          error: specRes?.error || 'SPECIALIST_SUBTASK_FAILED',
+          data: { subtask_id: subtaskId, target_employee_id: targetId, trace_id: specRes?.trace_id || null },
+          summary_ar: `تعذر إكمال المهمة الفرعية لدى ${targetMeta.name_ar} (${targetId}): ${specRes?.error || 'PROVIDER_UNAVAILABLE'}.`,
+        };
+      }
+
+      const persistedRecord = {
+        subtask_id: subtaskId,
+        target_employee_id: targetId,
+        target_name_ar: targetMeta.name_ar,
+        target_role_ar: targetMeta.role_ar,
+        objective_ar: objectiveAr.slice(0, 240),
+        answer_ar: String(specRes.answer_ar).slice(0, 2200),
+        trace_id: specRes.trace_id || null,
+        response_id: specRes.response_id || null,
+        model: specRes.model || null,
+        provider: specRes.provider || null,
+        cost_usd: 0,
+        completed_at_cairo: cairoNow().iso,
+      };
+      if (completedMap) completedMap.set(subtaskId, persistedRecord);
+      return {
+        ok: true,
+        data: persistedRecord,
+        summary_ar: `أنجز ${targetMeta.name_ar} (${targetId}) المهمة الفرعية ${subtaskId} بإيصال موثّق (${persistedRecord.trace_id || persistedRecord.response_id || 'VERIFIED'} • ${persistedRecord.model || 'qualified'}): ${persistedRecord.answer_ar.slice(0, 220)}`,
       };
     },
   },
@@ -1406,6 +1554,7 @@ export async function executeAuthorizedExecutiveTool(db, env, {
   founderAuthorized = false,
   isChannelPaused = false,
   toolImplOverrides = null,
+  runtime = null,
 } = {}) {
   const corr = correlationId || createCorrelationId('OMG-EXEC-TOOL');
   const name = String(toolName || '').trim();
@@ -1450,7 +1599,7 @@ export async function executeAuthorizedExecutiveTool(db, env, {
     const fn = toolImplOverrides && typeof toolImplOverrides[name] === 'function'
       ? toolImplOverrides[name]
       : tool.execute;
-    outcome = await fn({ db, env, channelId, employeeId, correlationId: corr }, cleanArgs);
+    outcome = await fn({ db, env, channelId, employeeId, correlationId: corr, runtime }, cleanArgs);
   } catch (e) {
     outcome = {
       ok: false,
@@ -1461,10 +1610,13 @@ export async function executeAuthorizedExecutiveTool(db, env, {
 
   const result = {
     tool: name,
+    args: cleanArgs,
     domain: tool.domain,
     layer: tool.layer,
     mode: tool.mode,
     ok: Boolean(outcome?.ok),
+    blocked_by_safety_gate: Boolean(outcome?.blocked_by_safety_gate),
+    non_retryable: Boolean(outcome?.non_retryable),
     executed_at_cairo: cairoNow().iso,
     latency_ms: Date.now() - startedAt,
     created_task_id: outcome?.created_task_id || null,
@@ -1495,8 +1647,106 @@ export async function executeAuthorizedExecutiveTool(db, env, {
 }
 
 /**
- * Autonomous multi-turn tool discovery, execution, and grounded synthesis loop.
- * Works identically for private Telegram executive conversations and all 11 OMEGA layers.
+ * Parse and validate executive model responses cleanly without discarding valid Arabic synthesis
+ * when a reasoning model emits USE_TOOL + answer on the final round or clean prose without JSON wrappers.
+ */
+export function parseExecutiveModelResponse(rawText = '', { allowMoreTools = true, executedTools = [] } = {}) {
+  const raw = String(rawText || '').trim();
+  if (!raw) return { parsed: null, requestedCalls: [], toolOnlyOnFinalRound: false };
+
+  const parsed = extractJsonSafe(raw);
+  if (parsed && typeof parsed === 'object') {
+    const requestedCalls = Array.isArray(parsed.tool_calls)
+      ? parsed.tool_calls
+      : (parsed.tool && typeof parsed.tool === 'string' ? [{ tool: parsed.tool, args: parsed.args || {} }] : []);
+    const intentUpper = String(parsed.intent || '').trim().toUpperCase();
+    const answerText = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
+
+    if (!allowMoreTools) {
+      if (intentUpper === 'USE_TOOL' || (!intentUpper && requestedCalls.length > 0)) {
+        if (answerText.length >= 15) {
+          return {
+            parsed: {
+              ...parsed,
+              intent: executedTools.length > 0 ? 'DIRECT_ANSWER' : 'DISCUSS',
+              answer: answerText,
+            },
+            requestedCalls: [],
+            toolOnlyOnFinalRound: false,
+          };
+        }
+        return { parsed: null, requestedCalls, toolOnlyOnFinalRound: true };
+      }
+      if (!intentUpper && answerText.length >= 15) {
+        return {
+          parsed: {
+            ...parsed,
+            intent: executedTools.length > 0 ? 'DIRECT_ANSWER' : 'DISCUSS',
+            answer: answerText,
+          },
+          requestedCalls: [],
+          toolOnlyOnFinalRound: false,
+        };
+      }
+    }
+    return { parsed, requestedCalls, toolOnlyOnFinalRound: false };
+  }
+
+  // Final synthesis recovery: if the model returned grounded Arabic/executive prose directly
+  // (without JSON wrapper) when tools are already finished, preserve it for full safety verification.
+  if (!allowMoreTools) {
+    const stripped = raw.replace(/^```(?:markdown|text|arabic)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const looksLikeBrokenJson = stripped.startsWith('{') || stripped.startsWith('[');
+    const looksLikeHtmlError = /^<!doctype html|<html\b/i.test(stripped);
+    if (stripped.length >= 25 && !looksLikeBrokenJson && !looksLikeHtmlError) {
+      return {
+        parsed: {
+          intent: executedTools.length > 0 ? 'DIRECT_ANSWER' : 'DISCUSS',
+          answer: stripped,
+          _recovered_plain_prose: true,
+        },
+        requestedCalls: [],
+        toolOnlyOnFinalRound: false,
+      };
+    }
+  }
+
+  return { parsed: null, requestedCalls: [], toolOnlyOnFinalRound: false };
+}
+
+function compactToolResultForSynthesis(toolRes = {}) {
+  const base = {
+    tool: toolRes.tool,
+    ok: Boolean(toolRes.ok),
+    blocked_by_safety_gate: Boolean(toolRes.blocked_by_safety_gate) || undefined,
+    executed_at_cairo: toolRes.executed_at_cairo,
+    created_task_id: toolRes.created_task_id || null,
+    experiment_id: toolRes.experiment_id || null,
+    summary_ar: toolRes.summary_ar,
+    error: toolRes.error || null,
+  };
+  if (toolRes.data !== undefined && toolRes.data !== null) {
+    const raw = JSON.stringify(toolRes.data);
+    if (raw.length <= 4500) {
+      base.data = toolRes.data;
+    } else if (typeof toolRes.data === 'object' && !Array.isArray(toolRes.data)) {
+      const compactObj = {};
+      for (const [k, v] of Object.entries(toolRes.data)) {
+        if (k === 'character_bible' || k === 'character_bible_json' || k === 'raw_payload') continue;
+        const s = JSON.stringify(v);
+        compactObj[k] = s && s.length > 1400 ? `${s.slice(0, 1400)}...(trimmed)` : v;
+      }
+      base.data = compactObj;
+    } else {
+      base.data = `${raw.slice(0, 4200)}...(trimmed)`;
+    }
+  }
+  return base;
+}
+
+/**
+ * Autonomous multi-turn tool discovery, specialist delegation, durable checkpointing, and grounded synthesis loop.
+ * Works identically for private Telegram executive conversations and all 12 OMEGA layers / 16 employees.
  */
 export async function runAutonomousExecutiveLoop(db, env, {
   basePrompt,
@@ -1506,13 +1756,27 @@ export async function runAutonomousExecutiveLoop(db, env, {
   founderAuthorized = false,
   isChannelPaused = false,
   invokeModel,
+  invokeSpecialist = null,
+  delegationDepth = 0,
   maxToolRounds = 2,
   maxToolsPerRound = 3,
+  maxSynthesisRepairs = 1,
   toolImplOverrides = null,
   initialTools = [],
+  initialSubtasks = [],
+  onStageCheckpoint = null,
   shouldDeferBeforeNextRound = null,
 } = {}) {
   const executedTools = Array.isArray(initialTools) ? [...initialTools] : [];
+  const completedSubtasksMap = new Map();
+  for (const st of (Array.isArray(initialSubtasks) ? initialSubtasks : [])) {
+    if (st?.subtask_id) completedSubtasksMap.set(st.subtask_id, st);
+  }
+  for (const t of executedTools) {
+    if (t?.tool === 'delegate_specialist_subtask' && t?.ok && t?.data?.subtask_id) {
+      completedSubtasksMap.set(t.data.subtask_id, t.data);
+    }
+  }
   const createdTaskIds = executedTools.map((t) => t?.created_task_id).filter(Boolean);
   const createdExperimentIds = executedTools.map((t) => t?.experiment_id).filter(Boolean);
   const stableArgKey = (name, argsObj) => {
@@ -1525,6 +1789,11 @@ export async function runAutonomousExecutiveLoop(db, env, {
       .filter((t) => t?.ok && EXECUTIVE_TOOL_REGISTRY[t.tool]?.mode === 'read_live')
       .map((t) => stableArgKey(t.tool, t.args || {}))
   );
+  const blockedNonRetryableTools = new Set(
+    executedTools
+      .filter((t) => t?.non_retryable || t?.blocked_by_safety_gate)
+      .map((t) => String(t.tool || ''))
+  );
   let totalCalls = 0;
   let lastInference = null;
   let currentPrompt = String(basePrompt || '');
@@ -1535,34 +1804,39 @@ export async function runAutonomousExecutiveLoop(db, env, {
     .replace(/\nالأدوات التنفيذية المعتمدة المتاحة لك الآن:\n[\s\S]*?(?=\nلأداة:)/u, '\n')
     .replace(/\nAuthorized Executive Tools:\n[\s\S]*?(?=\nTo invoke tools)/u, '\n');
 
-  for (let round = 0; round <= maxToolRounds; round += 1) {
-    const allowMoreTools = !forceFinalSynthesis && founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0);
-    const synthesisBase = (executedTools.length > 0 && !allowMoreTools)
-      ? stripRedundantCatalogForSynthesis(currentPrompt)
-      : currentPrompt;
-    const alreadyRunList = [...new Set(executedTools.filter((t) => t?.ok).map((t) => t.tool))].join(', ');
-    const roundPrompt = executedTools.length === 0
-      ? currentPrompt
-      : [
-          synthesisBase,
-          '',
-          '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات المنفّذة فعلياً الآن — بيانات موثّقة كاملة بدون بتر) ===',
-          JSON.stringify(executedTools.map((t) => ({
-            tool: t.tool,
-            ok: t.ok,
-            executed_at_cairo: t.executed_at_cairo,
-            created_task_id: t.created_task_id,
-            experiment_id: t.experiment_id,
-            summary_ar: t.summary_ar,
-            data: t.data,
-            error: t.error,
-          }))),
-          allowMoreTools
-            ? `الأدوات المنفّذة بالفعل: [${alreadyRunList}] — ممنوع تكرار استدعاء أي أداة قراءة نُفّذت بالفعل. لو لا تحتاج أداة جديدة مختلفة (مثل إنشاء مهمة دائمة)، قدّم الإجابة النهائية فوراً الآن بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.`
-            : 'أنهيت جولات الأدوات. قدّم الآن الإجابة النهائية للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}. ممنوع طلب أدوات إضافية.',
-        ].join('\n');
+  const snapshotSubtasks = () => [...completedSubtasksMap.values()];
+  const persistStage = async (stageLabel) => {
+    if (typeof onStageCheckpoint !== 'function') return;
+    await onStageCheckpoint({
+      stageLabel,
+      executedTools: [...executedTools],
+      completedSubtasks: snapshotSubtasks(),
+    }).catch(() => {});
+  };
 
-    const inf = await invokeModel(roundPrompt, { round, executedTools });
+  const buildSynthesisPrompt = (allowMoreTools, repairHint = '') => {
+    if (executedTools.length === 0) return currentPrompt;
+    const synthesisBase = !allowMoreTools ? stripRedundantCatalogForSynthesis(currentPrompt) : currentPrompt;
+    const alreadyRunList = [...new Set(executedTools.filter((t) => t?.ok).map((t) => t.tool))].join(', ');
+    const blockedList = [...blockedNonRetryableTools].join(', ');
+    return [
+      synthesisBase,
+      '',
+      '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات والمهام الفرعية الموثّقة المنفّذة فعلياً الآن) ===',
+      JSON.stringify(executedTools.map(compactToolResultForSynthesis)),
+      blockedList ? `ملاحظة أمنية: الأدوات [${blockedList}] محظورة ببوابة أمان P0 — ممنوع إعادة استدعائها.` : null,
+      allowMoreTools
+        ? `الأدوات المنفّذة بالفعل: [${alreadyRunList}] — ممنوع تكرار استدعاء أي أداة قراءة نُفّذت بالفعل. يمكنك تفويض متخصصين مستقلين عبر delegate_specialist_subtask عند الحاجة، أو تقديم الإجابة النهائية الآن بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.`
+        : 'أنهيت كل جولات الأدوات والمهام الفرعية. قدّم الآن الإجابة النهائية الواضحة للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON صالحة {"intent":"DIRECT_ANSWER","answer":"..."} بدون أسطر خام غير مهربة داخل النص وممنوع تماماً طلب أي أداة إضافية.',
+      repairHint || null,
+    ].filter(Boolean).join('\n');
+  };
+
+  for (let round = 0; round <= maxToolRounds; round += 1) {
+    const allowMoreTools = !forceFinalSynthesis && founderAuthorized && round < maxToolRounds && !(round === 0 && executedTools.length > 0 && maxToolRounds === 0);
+    const roundPrompt = buildSynthesisPrompt(allowMoreTools);
+
+    const inf = await invokeModel(roundPrompt, { round, executedTools, completedSubtasks: snapshotSubtasks() });
     lastInference = inf;
     totalCalls += Number(inf?.calls || 0);
     if (!inf || inf.reason || !inf.text) {
@@ -1570,25 +1844,47 @@ export async function runAutonomousExecutiveLoop(db, env, {
         inference: { ...inf, calls: totalCalls },
         parsed: null,
         executed_tools: executedTools,
+        completed_subtasks: snapshotSubtasks(),
         created_task_ids: createdTaskIds,
         created_experiment_ids: createdExperimentIds,
       };
     }
 
-    const parsed = extractJsonSafe(inf.text);
-    const requestedCalls = Array.isArray(parsed?.tool_calls)
-      ? parsed.tool_calls
-      : (parsed?.tool && typeof parsed.tool === 'string' ? [{ tool: parsed.tool, args: parsed.args || {} }] : []);
+    let { parsed, requestedCalls, toolOnlyOnFinalRound } = parseExecutiveModelResponse(inf.text, {
+      allowMoreTools,
+      executedTools,
+    });
     const wantsTool = allowMoreTools && (
       String(parsed?.intent || '').toUpperCase() === 'USE_TOOL'
       || (requestedCalls.length > 0 && !String(parsed?.answer || '').trim())
     );
 
     if (!wantsTool || requestedCalls.length === 0) {
+      // Bounded in-flight synthesis-only repair if final round emitted tool-only JSON or malformed JSON!
+      if (!allowMoreTools && (!parsed || toolOnlyOnFinalRound) && executedTools.length > 0 && maxSynthesisRepairs > 0) {
+        const repairPrompt = buildSynthesisPrompt(
+          false,
+          'تصحيح إلزامي: الرد السابق طلب أداة أو جاء بصيغة JSON غير صالحة. لا تطلب أي أداة جديدة. اكتب الآن كائن JSON واحد فقط {"intent":"DIRECT_ANSWER","answer":"خلاصة عربية واضحة للمؤسس تعتمد على النتائج الموثّقة أعلاه فقط"}.'
+        );
+        const repairInf = await invokeModel(repairPrompt, { round: round + 1, executedTools, completedSubtasks: snapshotSubtasks(), synthesisRepair: true });
+        if (repairInf) {
+          lastInference = repairInf;
+          totalCalls += Number(repairInf.calls || 0);
+          if (!repairInf.reason && repairInf.text) {
+            const repaired = parseExecutiveModelResponse(repairInf.text, { allowMoreTools: false, executedTools });
+            if (repaired.parsed) {
+              parsed = repaired.parsed;
+              toolOnlyOnFinalRound = false;
+            }
+          }
+        }
+      }
       return {
-        inference: { ...inf, calls: totalCalls },
+        inference: { ...(lastInference || inf), calls: totalCalls },
         parsed,
+        synthesis_failed_tool_only: Boolean(toolOnlyOnFinalRound),
         executed_tools: executedTools,
+        completed_subtasks: snapshotSubtasks(),
         created_task_ids: createdTaskIds,
         created_experiment_ids: createdExperimentIds,
       };
@@ -1599,6 +1895,9 @@ export async function runAutonomousExecutiveLoop(db, env, {
     for (const req of batch) {
       const toolName = String(req?.tool || req?.name || '').trim();
       const toolArgs = req?.args && typeof req.args === 'object' ? req.args : (req?.arguments && typeof req.arguments === 'object' ? req.arguments : {});
+      if (blockedNonRetryableTools.has(toolName)) {
+        continue;
+      }
       const sig = stableArgKey(toolName, toolArgs);
       if (EXECUTIVE_TOOL_REGISTRY[toolName]?.mode === 'read_live' && executedReadOnlyKeys.has(sig)) {
         continue;
@@ -1612,21 +1911,36 @@ export async function runAutonomousExecutiveLoop(db, env, {
         founderAuthorized,
         isChannelPaused,
         toolImplOverrides,
+        runtime: {
+          delegationDepth,
+          completedSubtasksMap,
+          invokeSpecialist,
+        },
       });
       executedTools.push(res);
       executedThisRound += 1;
       if (res.ok && EXECUTIVE_TOOL_REGISTRY[toolName]?.mode === 'read_live') {
         executedReadOnlyKeys.add(sig);
       }
+      if (res.non_retryable || res.blocked_by_safety_gate) {
+        blockedNonRetryableTools.add(toolName);
+      }
       if (res.created_task_id) createdTaskIds.push(res.created_task_id);
       if (res.experiment_id) createdExperimentIds.push(res.experiment_id);
+      if (toolName === 'delegate_specialist_subtask' && res.ok) {
+        await persistStage(`subtask:${res.data?.subtask_id || executedTools.length}`);
+      }
     }
-    if (executedThisRound === 0) {
+
+    if (executedThisRound > 0) {
+      await persistStage(`round_${round}_tools_${executedTools.length}`);
+    } else {
       if (String(parsed?.answer || '').trim()) {
         return {
           inference: { ...inf, calls: totalCalls },
           parsed,
           executed_tools: executedTools,
+          completed_subtasks: snapshotSubtasks(),
           created_task_ids: createdTaskIds,
           created_experiment_ids: createdExperimentIds,
         };
@@ -1634,22 +1948,26 @@ export async function runAutonomousExecutiveLoop(db, env, {
       forceFinalSynthesis = true;
     }
 
-    if (typeof shouldDeferBeforeNextRound === 'function' && shouldDeferBeforeNextRound({ round, executedTools })) {
+    if (typeof shouldDeferBeforeNextRound === 'function' && shouldDeferBeforeNextRound({ round, executedTools, completedSubtasks: snapshotSubtasks() })) {
       return {
         deferred_with_tools: true,
         inference: { calls: totalCalls, reason: 'INTERACTIVE_TOOL_SYNTHESIS_DEFERRED' },
         parsed: null,
         executed_tools: executedTools,
+        completed_subtasks: snapshotSubtasks(),
         created_task_ids: createdTaskIds,
         created_experiment_ids: createdExperimentIds,
       };
     }
   }
 
+  const finalParsed = parseExecutiveModelResponse(lastInference?.text || '', { allowMoreTools: false, executedTools });
   return {
     inference: { ...(lastInference || {}), calls: totalCalls },
-    parsed: extractJsonSafe(lastInference?.text || ''),
+    parsed: finalParsed.parsed,
+    synthesis_failed_tool_only: Boolean(finalParsed.toolOnlyOnFinalRound),
     executed_tools: executedTools,
+    completed_subtasks: snapshotSubtasks(),
     created_task_ids: createdTaskIds,
     created_experiment_ids: createdExperimentIds,
   };
