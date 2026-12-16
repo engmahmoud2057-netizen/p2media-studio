@@ -1,7 +1,7 @@
 name: OMEGA 11 isolated validation
 on:
   push:
-    branches: [omega11-validation, 'omega11-engineering-*', 'feat/omega-auto-*', main]
+    branches: [omega11-validation, 'omega11-engineering-*', main]
     paths:
       - 'studio/*.py'
       - 'forge/**'
@@ -20,18 +20,6 @@ on:
       - 'tests/omega12_*.test.mjs'
       - '.github/workflows/omega11_reality.yml'
       - '.github/workflows/omega11_validation.yml'
-      - '.github/workflows/omega12_auto_builder.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'studio/*.py'
-      - 'forge/**'
-      - 'functions/**'
-      - 'scripts/**'
-      - 'cron_dispatcher/**'
-      - 'wrangler.toml'
-      - 'tests/**'
-      - '.github/workflows/omega11_*.yml'
       - '.github/workflows/omega12_auto_builder.yml'
   workflow_dispatch:
 permissions:
@@ -74,7 +62,13 @@ jobs:
           fi
       - run: node scripts/check_cf_env_budget.mjs
       - name: Full offline Node regression
-        run: node --test --test-concurrency=4 tests/*.test.mjs
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=4 tests/*.test.mjs | tee /tmp/node_test.log || {
+            SUMMARY=$(grep -E '✖ |Error:|AssertionError' /tmp/node_test.log | head -n 14 | tr '\n' ' ' | cut -c1-900)
+            echo "::error title=NODE_REGRESSION_FAILURE::${SUMMARY}"
+            exit 1
+          }
       - name: Full offline Python regression including Linux media and Wasm
         if: always()
         run: python -m unittest discover -s tests -p 'test_*.py'

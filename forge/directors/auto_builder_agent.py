@@ -21,6 +21,7 @@ or dispatches a specific Multi-PR Epic milestone:
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -864,7 +865,124 @@ def _run_verification_suite(changed_files: list[str], test_paths: list[str]) -> 
     return True, kernel_check, {"passed": True, "summary": summary}, "\n".join(outputs)
 
 
+def _write_github_outputs(values: dict[str, Any]) -> None:
+    out_file = (os.environ.get("GITHUB_OUTPUT") or "").strip()
+    if not out_file:
+        return
+    with open(out_file, "a", encoding="utf-8") as fh:
+        for k, v in values.items():
+            s = str(v if v is not None else "").replace("\r", " ").replace("\n", " ")
+            fh.write(f"{k}={s}\n")
+
+
+def _run_settle_phase() -> int:
+    """Phase 2 (`settle`): Verify live PR check-runs after isolated `controls` job, post audit comment, and notify Gate 2 ONLY on verified GREEN."""
+    proposal_id = (os.environ.get("FORGE_PROPOSAL_ID") or "").strip()
+    pr_number = int(os.environ.get("FORGE_PR_NUMBER") or "0")
+    commit_sha = (os.environ.get("FORGE_COMMIT_SHA") or "").strip()
+    repair_mode = str(os.environ.get("FORGE_REPAIR_MODE") or "false").strip().lower() in ("1", "true", "yes")
+    ci_repair_attempt = int(os.environ.get("FORGE_CI_REPAIR_ATTEMPT") or "0")
+    prior_diag = (os.environ.get("FORGE_PRIOR_DIAGNOSIS") or "").strip()
+    reviewer_agent_id = (os.environ.get("FORGE_REVIEWER_AGENT_ID") or "AGT-14").strip()
+    review_verdict = (os.environ.get("FORGE_REVIEW_VERDICT") or "PASS").strip()
+    test_proof_summary = (os.environ.get("FORGE_TEST_PROOF_SUMMARY") or "").strip()
+    epic_milestone = json.loads(os.environ.get("FORGE_EPIC_JSON") or "{}")
+    pr_body_b64 = (os.environ.get("FORGE_PR_BODY_B64") or "").strip()
+    pr_body = base64.b64decode(pr_body_b64).decode("utf-8") if pr_body_b64 else ""
+    controls_verdict = (os.environ.get("FORGE_CONTROLS_VERDICT") or "RED").strip().upper()
+    controls_url = (os.environ.get("FORGE_CONTROLS_URL") or "").strip()
+    controls_failure = (os.environ.get("FORGE_CONTROLS_FAILURE") or "").strip()
+    triggered_by = (os.environ.get("FORGE_TRIGGERED_BY") or "manual").strip()
+
+    base_url = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+    bridge_key = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+    gh_builtin = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    gh_dispatch = (os.environ.get("DISPATCH_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    repo = (os.environ.get("GITHUB_REPOSITORY") or "engmahmoud2057-netizen/p2media-studio").strip()
+    ordered_tokens = [("DISPATCH_TOKEN", gh_dispatch), ("GITHUB_TOKEN", gh_builtin)]
+    bridge_headers = {
+        "Authorization": f"Bearer {bridge_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "P2Media-OMEGA12-AutoBuilder/3.0",
+    }
+
+    # Re-verify live GitHub check-runs directly on `commit_sha` (fail-closed!)
+    live_ci = wait_for_pr_ci_verdict(repo, commit_sha, ordered_tokens, timeout_sec=90, poll_sec=10)
+    ci_status_verified = "GREEN" if (controls_verdict == "GREEN" and live_ci.get("ci_status") == "GREEN") else "RED"
+    eff_controls_url = controls_url or live_ci.get("controls_url") or ""
+
+    repair_comment = None
+    if repair_mode or ci_repair_attempt > 0:
+        repair_comment = (
+            f"### 🛠️ OMEGA 12 Auto-Builder Self-Repair (Attempt `{max(1, ci_repair_attempt)}/{MAX_PR_CI_REPAIR_ATTEMPTS}`)\n"
+            f"- **Triggered By**: `{triggered_by}`\n"
+            f"- **Prior Diagnosis**: `{prior_diag or 'none'}`\n"
+            f"- **Repaired Commit SHA**: `{commit_sha}`\n"
+            f"- **Local + Independent Review**: `{test_proof_summary}` | Reviewer `{reviewer_agent_id}` (`{review_verdict}`)\n"
+            f"- **Isolated Full PR CI Verdict (`controls`)**: **`{ci_status_verified}`**"
+            + (f" ([view controls check-run]({eff_controls_url}))" if eff_controls_url else "")
+            + (f"\n- **Failure Detail**: `{controls_failure}`" if controls_failure and ci_status_verified != "GREEN" else "")
+            + "\n"
+        )
+    if pr_body or repair_comment:
+        _update_pr_and_comment(repo, pr_number, pr_body, repair_comment, ordered_tokens)
+
+    if ci_status_verified != "GREEN":
+        _http_json(
+            f"{base_url}/api/omega-control",
+            {
+                "action": "forge_record_ci_repair_status",
+                "proposal_id": proposal_id,
+                "ci_repair_attempts": ci_repair_attempt,
+                "status": "LIVE_PR_CI_RED",
+                "diagnosis": f"sha={commit_sha[:12]} controls={controls_verdict} live_check={live_ci.get('ci_status')} err={controls_failure[:200]}",
+            },
+            bridge_headers,
+        )
+        raise RuntimeError(f"LIVE_PR_CI_NOT_GREEN:{ci_status_verified}:controls={controls_verdict}:live={live_ci}")
+
+    g2_res = _http_json(
+        f"{base_url}/api/omega-control",
+        {
+            "action": "forge_attach_pr_and_notify_gate2",
+            "proposal_id": proposal_id,
+            "pr_number": pr_number,
+            "commit_sha": commit_sha,
+            "ci_status": "GREEN",
+            "vision_score": None,
+            "ci_repair_attempt": ci_repair_attempt,
+            "ci_failure_diagnosis": prior_diag or None,
+            "ci_controls_run_url": eff_controls_url or None,
+            "epic_milestone": epic_milestone or None,
+            "reviewer_agent_id": reviewer_agent_id,
+            "review_verdict": review_verdict,
+            "test_proof_summary": test_proof_summary,
+        },
+        bridge_headers,
+    )
+    print("::notice title=OMEGA12_AUTO_BUILDER_RECEIPTS::" + json.dumps({
+        "ok": True,
+        "proposal_id": proposal_id,
+        "repair_mode": repair_mode,
+        "ci_repair_attempt": ci_repair_attempt,
+        "prior_diagnosis": prior_diag or None,
+        "pr_number": pr_number,
+        "commit_sha": commit_sha,
+        "live_ci_status": ci_status_verified,
+        "controls_url": eff_controls_url,
+        "reviewer_agent_id": reviewer_agent_id,
+        "review_verdict": review_verdict,
+        "test_proof_summary": test_proof_summary,
+        "gate2_telegram_message_id": g2_res.get("telegram_message_id"),
+    }, ensure_ascii=False), flush=True)
+    return 0
+
+
 def main() -> int:
+    phase = str(os.environ.get("FORGE_BUILDER_PHASE") or "full").strip().lower()
+    if phase == "settle":
+        return _run_settle_phase()
+
     repair_mode = str(os.environ.get("FORGE_REPAIR_MODE") or "false").strip().lower() in ("1", "true", "yes")
     triggered_by = (os.environ.get("FORGE_TRIGGERED_BY") or "manual").strip()
     failed_run_id = (os.environ.get("WORKFLOW_RUN_ID") or "").strip()
@@ -947,6 +1065,7 @@ def main() -> int:
             bridge_headers,
         )
         print(f"::warning title=OMEGA12_CI_REPAIR_CAP::{proposal_id} reached {prior_ci_repairs}/{MAX_PR_CI_REPAIR_ATTEMPTS} attempts; escalated cleanly.", flush=True)
+        _write_github_outputs({"capped": "true", "proposal_id": proposal_id, "commit_sha": ""})
         return 0
 
     # Diagnose live failing CI check-runs & logs BEFORE patching the PR branch
@@ -1048,6 +1167,37 @@ def main() -> int:
         pr_body,
         ordered_tokens,
     )
+
+    if phase == "build":
+        _write_github_outputs({
+            "capped": "false",
+            "proposal_id": proposal_id,
+            "pr_number": pr_number,
+            "branch": branch,
+            "commit_sha": commit_sha,
+            "repair_mode": "true" if repair_mode else "false",
+            "ci_repair_attempt": ci_repair_attempt,
+            "prior_diagnosis": ci_diag["summary"] if ci_diag else "",
+            "reviewer_agent_id": review["reviewer_agent_id"],
+            "review_verdict": review["verdict"],
+            "test_proof_summary": test_results.get("summary") or "",
+            "epic_json": json.dumps({
+                "epic_id": epic_plan["epic_id"],
+                "milestone_index": milestone["milestone_index"],
+                "total_milestones": milestone["total_milestones"],
+                "title": milestone["title"],
+            }, ensure_ascii=False),
+            "pr_body_b64": base64.b64encode(pr_body.encode("utf-8")).decode("ascii"),
+        })
+        print("::notice title=OMEGA12_AUTO_BUILDER_BUILD_COMPLETE::" + json.dumps({
+            "proposal_id": proposal_id,
+            "pr_number": pr_number,
+            "branch": branch,
+            "commit_sha": commit_sha,
+            "pr_token_used": pr_token_used,
+            "ci_repair_attempt": ci_repair_attempt,
+        }, ensure_ascii=False), flush=True)
+        return 0
 
     # Wait for REAL live GitHub PR CI (`OMEGA 11 isolated validation` / `controls`) on the new commit SHA!
     live_ci = wait_for_pr_ci_verdict(repo, commit_sha, ordered_tokens, branch=branch, timeout_sec=420, poll_sec=15)

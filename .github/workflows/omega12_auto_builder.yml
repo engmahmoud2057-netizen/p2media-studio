@@ -36,8 +36,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  checks: write
+  statuses: write
   actions: read
-  checks: read
 concurrency:
   group: omega12-auto-builder-${{ inputs.proposal_id || github.event.workflow_run.head_branch || 'push' }}
   cancel-in-progress: false
@@ -48,7 +49,21 @@ jobs:
       (github.event_name == 'push' && (contains(github.event.head_commit.message, '[build:FRG-PRP-') || contains(github.event.head_commit.message, '[repair:FRG-PRP-'))) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && startsWith(github.event.workflow_run.head_branch, 'feat/omega-auto-'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
+    outputs:
+      capped: ${{ steps.autobuild.outputs.capped }}
+      proposal_id: ${{ steps.autobuild.outputs.proposal_id }}
+      pr_number: ${{ steps.autobuild.outputs.pr_number }}
+      branch: ${{ steps.autobuild.outputs.branch }}
+      commit_sha: ${{ steps.autobuild.outputs.commit_sha }}
+      repair_mode: ${{ steps.autobuild.outputs.repair_mode }}
+      ci_repair_attempt: ${{ steps.autobuild.outputs.ci_repair_attempt }}
+      prior_diagnosis: ${{ steps.autobuild.outputs.prior_diagnosis }}
+      reviewer_agent_id: ${{ steps.autobuild.outputs.reviewer_agent_id }}
+      review_verdict: ${{ steps.autobuild.outputs.review_verdict }}
+      test_proof_summary: ${{ steps.autobuild.outputs.test_proof_summary }}
+      epic_json: ${{ steps.autobuild.outputs.epic_json }}
+      pr_body_b64: ${{ steps.autobuild.outputs.pr_body_b64 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,8 +76,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run OMEGA 12 Isolated Auto-Builder & PR CI Self-Repair Loop (<= 3 Attempts)
+      - id: autobuild
+        name: Build or Self-Repair FORGE PR Branch (<= 3 Attempts, IMMUTABLE_KERNEL Guarded)
         env:
+          FORGE_BUILDER_PHASE: build
           FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
           FORGE_EPIC_MILESTONE: ${{ inputs.milestone_index || '1' }}
           FORGE_REPAIR_MODE: ${{ (github.event_name == 'workflow_run' || contains(github.event.head_commit.message, '[repair:FRG-PRP-')) && 'true' || inputs.repair_mode || 'false' }}
@@ -75,6 +92,184 @@ jobs:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python forge/directors/auto_builder_agent.py
+
+  controls:
+    name: controls (FORGE PR Isolated Validation)
+    needs: build_and_open_pr
+    if: needs.build_and_open_pr.outputs.capped != 'true' && needs.build_and_open_pr.outputs.commit_sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      ci_verdict: ${{ steps.publish_check.outputs.ci_verdict }}
+      check_run_url: ${{ steps.publish_check.outputs.check_run_url }}
+      failure_summary: ${{ steps.publish_check.outputs.failure_summary }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build_and_open_pr.outputs.commit_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: open_check
+        name: Register In-Progress GitHub Check-Run on PR Commit SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_COMMIT_SHA: ${{ needs.build_and_open_pr.outputs.commit_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["PR_COMMIT_SHA"]
+          tok = os.environ["GITHUB_TOKEN"]
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/check-runs",
+              data=json.dumps({
+                  "name": "controls (FORGE PR Isolated Validation)",
+                  "head_sha": sha,
+                  "status": "in_progress",
+                  "details_url": os.environ["RUN_URL"],
+              }).encode(),
+              headers={
+                  "Authorization": f"Bearer {tok}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=20) as r:
+              d = json.loads(r.read().decode())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"check_run_id={d['id']}\n")
+              fh.write(f"check_run_url={d.get('html_url') or os.environ['RUN_URL']}\n")
+          PY
+      - name: Install Validation Media & Wasm Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
+          playwright install chromium --with-deps
+      - id: run_suite
+        name: Run Full Isolated PR Validation (IMMUTABLE_KERNEL + Env Budget + Node 24 + Python)
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=20 >/dev/null 2>&1 || true
+          BASE_REF=$(git merge-base origin/main HEAD 2>/dev/null || echo "HEAD~1")
+          CHANGED=$(git diff --name-only "$BASE_REF" HEAD | paste -sd, -)
+          echo "FORGE PR changed files: $CHANGED"
+          if [ -n "$CHANGED" ]; then
+            node scripts/check_forge_immutable_kernel.mjs --files "$CHANGED" --mode forge_pr
+          fi
+          node scripts/check_cf_env_budget.mjs
+          node --test --test-concurrency=4 tests/*.test.mjs | tee /tmp/pr_node_ci.log
+          python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee /tmp/pr_py_ci.log
+      - id: publish_check
+        if: always()
+        name: Publish Verified GitHub Check-Run Result on PR Commit SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECK_RUN_ID: ${{ steps.open_check.outputs.check_run_id }}
+          CHECK_RUN_URL: ${{ steps.open_check.outputs.check_run_url }}
+          SUITE_OUTCOME: ${{ steps.run_suite.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, urllib.request
+          outcome = os.environ.get("SUITE_OUTCOME", "failure")
+          passed = (outcome == "success")
+          conclusion = "success" if passed else "failure"
+          verdict = "GREEN" if passed else "RED"
+          fail_lines = []
+          for p in ("/tmp/pr_node_ci.log", "/tmp/pr_py_ci.log"):
+              fp = pathlib.Path(p)
+              if fp.exists():
+                  txt = fp.read_text(errors="replace")
+                  for ln in txt.splitlines():
+                      if any(k in ln for k in ("✖ ", "FAIL:", "ERROR:", "AssertionError", "FORGE_IMMUTABLE_KERNEL_VIOLATION")):
+                          fail_lines.append(ln.strip())
+          summary_text = (
+              "All FORGE PR isolated validation gates PASSED (IMMUTABLE_KERNEL + CF Env Budget + Full Node 24 + Full Python/Wasm)."
+              if passed
+              else ("FORGE PR isolated validation FAILED:\n" + "\n".join(fail_lines[:12]))
+          )
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/check-runs/{os.environ['CHECK_RUN_ID']}",
+              data=json.dumps({
+                  "status": "completed",
+                  "conclusion": conclusion,
+                  "details_url": os.environ["RUN_URL"],
+                  "output": {
+                      "title": f"FORGE PR Isolated Validation: {verdict}",
+                      "summary": summary_text[:2000],
+                  },
+              }).encode(),
+              headers={
+                  "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+              method="PATCH",
+          )
+          with urllib.request.urlopen(req, timeout=20) as r:
+              d = json.loads(r.read().decode())
+          clean_fail = re.sub(r"[\r\n]+", " | ", " | ".join(fail_lines[:4]))[:300]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"ci_verdict={verdict}\n")
+              fh.write(f"check_run_url={d.get('html_url') or os.environ['CHECK_RUN_URL']}\n")
+              fh.write(f"failure_summary={clean_fail}\n")
+          if not passed:
+              print(f"::error title=FORGE_PR_CONTROLS_FAILED::{clean_fail or 'suite failed'}", flush=True)
+              raise SystemExit(1)
+          PY
+
+  settle_gate2_or_repair:
+    needs: [build_and_open_pr, controls]
+    if: always() && needs.build_and_open_pr.result == 'success' && needs.build_and_open_pr.outputs.capped != 'true' && needs.build_and_open_pr.outputs.commit_sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify Live Check-Runs & Send Refreshed SHA-Bound Gate 2 Card (or Record RED)
+        env:
+          FORGE_BUILDER_PHASE: settle
+          FORGE_PROPOSAL_ID: ${{ needs.build_and_open_pr.outputs.proposal_id }}
+          FORGE_PR_NUMBER: ${{ needs.build_and_open_pr.outputs.pr_number }}
+          FORGE_PR_BRANCH: ${{ needs.build_and_open_pr.outputs.branch }}
+          FORGE_COMMIT_SHA: ${{ needs.build_and_open_pr.outputs.commit_sha }}
+          FORGE_REPAIR_MODE: ${{ needs.build_and_open_pr.outputs.repair_mode }}
+          FORGE_CI_REPAIR_ATTEMPT: ${{ needs.build_and_open_pr.outputs.ci_repair_attempt }}
+          FORGE_PRIOR_DIAGNOSIS: ${{ needs.build_and_open_pr.outputs.prior_diagnosis }}
+          FORGE_REVIEWER_AGENT_ID: ${{ needs.build_and_open_pr.outputs.reviewer_agent_id }}
+          FORGE_REVIEW_VERDICT: ${{ needs.build_and_open_pr.outputs.review_verdict }}
+          FORGE_TEST_PROOF_SUMMARY: ${{ needs.build_and_open_pr.outputs.test_proof_summary }}
+          FORGE_EPIC_JSON: ${{ needs.build_and_open_pr.outputs.epic_json }}
+          FORGE_PR_BODY_B64: ${{ needs.build_and_open_pr.outputs.pr_body_b64 }}
+          FORGE_CONTROLS_VERDICT: ${{ needs.controls.outputs.ci_verdict || (needs.controls.result == 'success' && 'GREEN' || 'RED') }}
+          FORGE_CONTROLS_URL: ${{ needs.controls.outputs.check_run_url || '' }}
+          FORGE_CONTROLS_FAILURE: ${{ needs.controls.outputs.failure_summary || '' }}
+          FORGE_TRIGGERED_BY: ${{ github.event_name == 'workflow_run' && 'ci_red_workflow_run_auto_repair' || (contains(github.event.head_commit.message, '[repair:FRG-PRP-') && 'ci_red_repair_tag' || inputs.triggered_by || 'commit_tag') }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
