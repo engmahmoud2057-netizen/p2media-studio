@@ -13,6 +13,11 @@ on:
         required: false
         default: 'telegram_gate1_founder_approval'
         type: string
+      milestone_index:
+        description: 'Optional Multi-PR Epic milestone index (1..N)'
+        required: false
+        default: '1'
+        type: string
 permissions:
   contents: write
   pull-requests: write
@@ -38,9 +43,12 @@ jobs:
       - name: Run OMEGA 12 Isolated Auto-Builder (Kernel Guard + Tests + PR + Gate 2 Telegram Card)
         env:
           FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
+          FORGE_EPIC_MILESTONE: ${{ inputs.milestone_index || '1' }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
           DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}

@@ -36,11 +36,8 @@ import {
 } from './_omega-creative-evolution.js';
 import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, listVerifiedFractalSkills } from './_omega-fractal-engine.js';
-import {
-  readTrustedSynapseScope,
-  recordAutonomousLearning,
-  selectSynapseV2AdvisoryHints,
-} from './_omega-synapse-layer.js';
+import { readTrustedSynapseScope, recordAutonomousLearning, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
+import { recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
 import { INDEPENDENT_EVIDENCE_CLASS, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
@@ -1218,6 +1215,22 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     detail.synapse_suppressed_negative_transfer_ids = synapseSelection?.suppressed_negative_transfer_ids || [];
     detail.synapse_gate_reason = synapseSelection?.skipped_reason || null;
     detail.rules_count = rules.length;
+  } else if (stage === 'post_qa' && qaPassed === false) {
+    // Section 08 — Classify QA failure in-flight via Tool Gap Radar (never spams Forge on isolated low score!)
+    const gapRes = await recordInFlightToolGapIfJustified(db, env, {
+      channelId,
+      stage: 'vision_qa',
+      employeeId: 'AGT-11',
+      error_code: yppScore !== null && Number(yppScore) < 85 ? 'LOW_YPP_SCORE' : 'QA_BLOCKED_EPISODE',
+      error_message: `Episode ${episodeId || 'unknown'} failed post_qa (ypp=${yppScore ?? 'N/A'})`,
+      score: yppScore,
+      evidence_ids: [episodeId, meetingId].filter(Boolean),
+    }).catch(() => null);
+    if (gapRes?.ok) {
+      detail.tool_gap_classification = gapRes.remedy_class;
+      detail.tool_gap_signal_id = gapRes.signal_id;
+      detail.tool_gap_proposal_id = gapRes.proposal?.proposal_id || null;
+    }
   } else if (stage === 'post_publish_receipt') {
     // Analytics are NOT immediately available upon upload -> strictly PENDING_OUTCOME (zero fabricated learning!)
     outcomeStatus = 'PENDING_OUTCOME';
@@ -1551,7 +1564,7 @@ export function classifyExecutionProvenance({
 export async function recordIntelligenceExecutionTrace(db, {
   executionId = '',
   employeeId = 'AGT-01',
-  intelligenceArchitectureVersion = 'OMEGA-11.0+SYNAPSE+FRACTAL',
+  intelligenceArchitectureVersion = 'OMEGA-12.0+SYNAPSE+FRACTAL+FORGE',
   activatedIntelligenceModules = [],
   actualModelAndProvider = { model: null, provider: null },
   retrievedKnowledgeIds = [],
@@ -2453,7 +2466,7 @@ export function buildVerifiedRuntimeIntelligenceSignature({
   const empTag = employeeNameAr ? `${canon.id}:${canon.name_ar}` : canon.id;
   const chTag = channelId ? ` | ch:${channelId}${channelStatus ? `(${channelStatus})` : ''}` : '';
   const execTag = executionState ? ` | ${executionState}` : '';
-  return `🧬 [OMEGA 11.0 | ${operatingMode}${chTag} | ${traceId || 'NO_TRACE'} (${provenanceClass}) | ${modelUsed || 'deterministic'} | ${empTag} | ${modsTxt}${execTag}]`;
+  return `🧬 [OMEGA 12.0 | ${operatingMode}${chTag} | ${traceId || 'NO_TRACE'} (${provenanceClass}) | ${modelUsed || 'deterministic'} | ${empTag} | ${modsTxt}${execTag}]`;
 }
 
 /**
@@ -2806,5 +2819,192 @@ export async function quarantineUnauthorizedOmegaTasks(db, {
     cancelled_tasks: cancelled,
     remaining_tasks: allTasks.filter((t) => !cancelled.some((c) => c.id === t.id)).slice(0, 25),
     correlation_id: corr,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Section 10 — Durable Cross-Layer Orchestration Across All 12 OMEGA Layers
+// ---------------------------------------------------------------------------
+export const SELECTIVE_TASK_LAYER_PROFILES = Object.freeze({
+  telegram_read_only: Object.freeze(['L01', 'L04', 'L08', 'L09']),
+  telegram_executive_action: Object.freeze(['L01', 'L03', 'L04', 'L08', 'L09']),
+  creative_discovery_pipeline: Object.freeze(['L01', 'L02', 'L03', 'L05', 'L06', 'L07']),
+  episode_production_release: Object.freeze(['L01', 'L03', 'L05', 'L06', 'L07', 'L08', 'L11']),
+  scientific_experiment_cycle: Object.freeze(['L01', 'L02', 'L05', 'L08', 'L10']),
+  forge_invention_lifecycle: Object.freeze(['L01', 'L02', 'L04', 'L07', 'L08', 'L12']),
+  daily_institutional_ops: Object.freeze(['L01', 'L02', 'L03', 'L05', 'L07', 'L08', 'L09', 'L10', 'L11', 'L12']),
+});
+
+/**
+ * Durable, Selective Cross-Layer Orchestrator (`L01`–`L12`):
+ *  - Activates ONLY the layers justified by `taskKind` (never forces all 12 layers on every task).
+ *  - Enforces kill-switch & paused-channel resource admission + $0.00 spend.
+ *  - Persists per-layer durable checkpoints in `omega_idempotency_keys` so crash/timeout
+ *    recovery resumes cleanly from the exact next unfinished layer without duplicating completed layers.
+ *  - Emits structured event provenance via `publishOmegaEvent` + `writeOmegaAuditLog`.
+ */
+export async function orchestrateSelectiveLayersExecution(db, env = {}, {
+  channelId = 'tamanina_space',
+  taskKind = 'telegram_read_only',
+  idempotencyKey = '',
+  correlationId = '',
+  requestedLayers = null,
+  runLayerFn,
+} = {}) {
+  if (!db) return { ok: false, code: 'DB_UNAVAILABLE' };
+  await ensureOmegaTables(db);
+
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  if (ctrl?.kill_switch_active) {
+    return { ok: false, blocked: true, code: 'OMEGA_KILL_SWITCH_ACTIVE', layers_executed: [] };
+  }
+  const chRow = await db.prepare('SELECT id, auto_pilot_enabled FROM creator_channels WHERE id = ?')
+    .bind(String(channelId)).first().catch(() => null);
+  const isReadOnlyTask = taskKind === 'telegram_read_only';
+  if (chRow && Number(chRow.auto_pilot_enabled) === 0 && !isReadOnlyTask) {
+    return { ok: false, blocked: true, code: 'PAUSED_CHANNEL_ORCHESTRATION_BLOCKED', layers_executed: [] };
+  }
+
+  const allValidLayers = new Set(['L01', 'L02', 'L03', 'L04', 'L05', 'L06', 'L07', 'L08', 'L09', 'L10', 'L11', 'L12']);
+  const selectedLayers = Array.isArray(requestedLayers) && requestedLayers.length > 0
+    ? [...new Set(requestedLayers.filter((l) => allValidLayers.has(String(l))))]
+    : [...(SELECTIVE_TASK_LAYER_PROFILES[taskKind] || SELECTIVE_TASK_LAYER_PROFILES.telegram_read_only)];
+
+  const corr = correlationId || createCorrelationId('OMG-ORCH');
+  const idemKey = String(idempotencyKey || `orch:${channelId}:${taskKind}:${corr}`).trim();
+  const now = nowIso();
+
+  // Check durable checkpoint for idempotency / crash recovery
+  const existing = await db.prepare(
+    `SELECT status, response_json, correlation_id FROM omega_idempotency_keys
+      WHERE idempotency_key = ? AND scope = 'omega_cross_layer_orchestration' LIMIT 1`
+  ).bind(idemKey).first().catch(() => null);
+
+  let stateDoc = null;
+  if (existing?.response_json) {
+    try { stateDoc = JSON.parse(existing.response_json); } catch { stateDoc = null; }
+  }
+  if (existing?.status === 'COMPLETED' && stateDoc) {
+    return {
+      ok: true,
+      deduplicated: true,
+      resumed_from_checkpoint: false,
+      status: 'COMPLETED_IDEMPOTENT_REPLAY',
+      task_kind: taskKind,
+      selected_layers: selectedLayers,
+      forced_all_12_layers: selectedLayers.length === 12,
+      completed_layers: stateDoc.completed_layers || [],
+      layer_outputs: stateDoc.layer_outputs || {},
+      correlation_id: existing.correlation_id || corr,
+      cost_usd: 0,
+    };
+  }
+
+  const resumed = Boolean(existing && stateDoc && Array.isArray(stateDoc.completed_layers) && stateDoc.completed_layers.length > 0);
+  const completedLayers = resumed ? [...stateDoc.completed_layers] : [];
+  const layerOutputs = resumed && stateDoc.layer_outputs ? { ...stateDoc.layer_outputs } : {};
+  const newlyExecuted = [];
+
+  if (!existing) {
+    await db.prepare(
+      `INSERT INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'omega_cross_layer_orchestration', ?, ?, 'IN_PROGRESS', ?, ?, ?)`
+    ).bind(
+      idemKey, String(channelId), corr,
+      JSON.stringify({ task_kind: taskKind, selected_layers: selectedLayers, completed_layers: completedLayers, layer_outputs: layerOutputs }),
+      now, now,
+    ).run();
+  }
+
+  for (const layerId of selectedLayers) {
+    if (completedLayers.includes(layerId)) continue; // Crash recovery: never duplicate already-completed layers!
+    try {
+      const out = typeof runLayerFn === 'function'
+        ? await runLayerFn({ layerId, channelId, taskKind, correlationId: corr, priorOutputs: layerOutputs })
+        : { ok: true, layer_id: layerId, status: 'NOOP_VERIFIED' };
+      if (out && out.ok === false) {
+        throw new Error(String(out.error || out.code || `LAYER_FAILED:${layerId}`));
+      }
+      layerOutputs[layerId] = out ?? { ok: true };
+      completedLayers.push(layerId);
+      newlyExecuted.push(layerId);
+
+      // Persist durable checkpoint immediately after EACH completed layer!
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'CHECKPOINTED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND scope = 'omega_cross_layer_orchestration'`
+      ).bind(
+        JSON.stringify({ task_kind: taskKind, selected_layers: selectedLayers, completed_layers: completedLayers, layer_outputs: layerOutputs }),
+        nowIso(), idemKey,
+      ).run();
+    } catch (err) {
+      const errMsg = String(err?.message || err).slice(0, 220);
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'CHECKPOINTED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND scope = 'omega_cross_layer_orchestration'`
+      ).bind(
+        JSON.stringify({ task_kind: taskKind, selected_layers: selectedLayers, completed_layers: completedLayers, layer_outputs: layerOutputs, failed_layer: layerId, error: errMsg }),
+        nowIso(), idemKey,
+      ).run().catch(() => {});
+      return {
+        ok: false,
+        status: 'CHECKPOINTED_FOR_CRASH_RECOVERY',
+        resumed_from_checkpoint: resumed,
+        failed_layer: layerId,
+        error: errMsg,
+        task_kind: taskKind,
+        selected_layers: selectedLayers,
+        completed_layers: completedLayers,
+        newly_executed_layers: newlyExecuted,
+        layer_outputs: layerOutputs,
+        idempotency_key: idemKey,
+        correlation_id: corr,
+        cost_usd: 0,
+      };
+    }
+  }
+
+  await db.prepare(
+    `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
+      WHERE idempotency_key = ? AND scope = 'omega_cross_layer_orchestration'`
+  ).bind(
+    JSON.stringify({ task_kind: taskKind, selected_layers: selectedLayers, completed_layers: completedLayers, layer_outputs: layerOutputs }),
+    nowIso(), idemKey,
+  ).run();
+
+  const evt = await publishOmegaEvent(db, {
+    eventType: 'CROSS_LAYER_ORCHESTRATION_COMPLETED',
+    channelId: String(channelId),
+    producer: 'omega_live_orchestrator',
+    correlationId: corr,
+    idempotencyKey: `evt:${idemKey}`,
+    payload: { task_kind: taskKind, selected_layers: selectedLayers, resumed_from_checkpoint: resumed },
+  }).catch(() => ({ event_id: null }));
+
+  await writeOmegaAuditLog(db, {
+    actor: 'omega_live_orchestrator',
+    action: 'SELECTIVE_CROSS_LAYER_ORCHESTRATION_COMPLETED',
+    channelId: String(channelId),
+    correlationId: corr,
+    outcome: 'COMPLETED',
+    detail: { task_kind: taskKind, selected_layers: selectedLayers, resumed_from_checkpoint: resumed, event_id: evt?.event_id || null },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    deduplicated: false,
+    resumed_from_checkpoint: resumed,
+    status: 'COMPLETED',
+    task_kind: taskKind,
+    selected_layers: selectedLayers,
+    forced_all_12_layers: selectedLayers.length === 12,
+    completed_layers: completedLayers,
+    newly_executed_layers: newlyExecuted,
+    layer_outputs: layerOutputs,
+    event_id: evt?.event_id || null,
+    idempotency_key: idemKey,
+    correlation_id: corr,
+    cost_usd: 0,
   };
 }

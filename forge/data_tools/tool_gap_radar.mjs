@@ -11,7 +11,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sanitizeUntrustedForgeSignal } from '../../functions/_omega-forge-core.js';
+import {
+  classifyInFlightOperationalFailure,
+  sanitizeUntrustedForgeSignal,
+} from '../../functions/_omega-forge-core.js';
+
+export { classifyInFlightOperationalFailure };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REGISTRY_PATH = path.resolve(__dirname, '..', 'registry.json');
@@ -219,4 +224,22 @@ export async function runToolGapRadar({
     cost_usd: 0,
     audited_at_utc: new Date().toISOString(),
   };
+}
+
+/**
+ * Convenience CLI/Node entry point for in-flight failure classification against the local forge/registry.json.
+ */
+export function analyzeInFlightFailureGap(failureEvent = {}, { registryData = null, priorSimilarFailures24h = 0 } = {}) {
+  let reg = registryData;
+  if (!reg) {
+    try {
+      reg = JSON.parse(fs.readFileSync(DEFAULT_REGISTRY_PATH, 'utf8'));
+    } catch {
+      reg = { tools: [] };
+    }
+  }
+  return classifyInFlightOperationalFailure(failureEvent, {
+    existingTools: Array.isArray(reg?.tools) ? reg.tools : [],
+    priorSimilarFailures24h,
+  });
 }

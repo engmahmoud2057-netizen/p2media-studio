@@ -148,7 +148,7 @@ test('Accelerated #2: Verified Runtime Intelligence Signature, 11-Flag Audit & G
     operatingMode: 'LIVE_ADAPTIVE', traceId: 'OMG-TRC-1234', provenanceClass: 'LIVE_OMEGA',
     modelUsed: 'gemini-3.6-flash', employeeId: 'AGT-04', modules: ['omega_foundation', 'synapse', 'fractal'],
   });
-  assert.ok(sig.includes('OMEGA 11.0'));
+  assert.ok(sig.includes('OMEGA 12.0'));
   assert.ok(sig.includes('OMG-TRC-1234'));
   assert.ok(sig.includes('LIVE_OMEGA'));
 

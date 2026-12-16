@@ -287,7 +287,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     name: 'sync_channel_analytics_live',
     domain: 'analytics',
     layer: 'L1+L4+L9',
-    mode: 'read_live',
+    mode: 'write_safe',
     allowed_on_paused: true,
     description: 'Sync fresh live YouTube Data v3 + YouTube Analytics v2 (28d views, watch hours, retention, subs, recent comments) and persist updated timestamp in D1. Optional args: {"include_reporting_csv":false}.',
     async execute({ db, env, channelId }, args = {}) {

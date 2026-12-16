@@ -3522,11 +3522,31 @@ async function arenaAction(action,env,body) {
     }
     const row = await env.DB.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
     if (!row) return jsonResponse(404, { ok: false, error: 'PROPOSAL_NOT_FOUND' });
+    const epicMilestone = body.epic_milestone && typeof body.epic_milestone === 'object' ? body.epic_milestone : null;
+    const reviewerAgentId = body.reviewer_agent_id ? String(body.reviewer_agent_id).trim() : null;
+    const reviewVerdict = body.review_verdict ? String(body.review_verdict).trim() : null;
+    const testProofSummary = body.test_proof_summary ? String(body.test_proof_summary).trim() : null;
+    const prevMeta = (() => { try { return JSON.parse(row.metadata_json || '{}'); } catch { return {}; } })();
+    const nextMeta = {
+      ...prevMeta,
+      ...(epicMilestone ? { epic_milestone: epicMilestone } : {}),
+      ...(reviewerAgentId ? { reviewer_agent_id: reviewerAgentId, review_verdict: reviewVerdict || 'PASS' } : {}),
+      ...(testProofSummary ? { test_proof_summary: testProofSummary } : {}),
+    };
     await env.DB.prepare(
-      "UPDATE omega_forge_proposals SET stage = 'GATE2_MERGE_PENDING', pr_number = ?, pr_commit_sha = ?, updated_at = ? WHERE id = ?"
-    ).bind(prNumber, commitSha, new Date().toISOString(), proposalId).run();
+      "UPDATE omega_forge_proposals SET stage = 'GATE2_MERGE_PENDING', pr_number = ?, pr_commit_sha = ?, metadata_json = ?, updated_at = ? WHERE id = ?"
+    ).bind(prNumber, commitSha, JSON.stringify(nextMeta), new Date().toISOString(), proposalId).run();
 
-    const g2Msg = buildForgeGate2TelegramMessage(row, { prNumber, commitSha, visionScore, ciStatus });
+    const g2Msg = buildForgeGate2TelegramMessage(row, {
+      prNumber,
+      commitSha,
+      visionScore,
+      ciStatus,
+      epicMilestone,
+      reviewerAgentId,
+      reviewVerdict,
+      testProofSummary,
+    });
     let tgMessageId = null;
     const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
     const founderChat = configuredPrivateFounderChat(env);

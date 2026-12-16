@@ -38,6 +38,7 @@ import {
 } from './_omega-artificial-scientist.js';
 import { runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
+import { recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 import { dispatchProactiveExecutiveDigest } from './_omega-telegram-executive.js';
@@ -161,6 +162,17 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
       reconcileStudioYouTubePublications(env, { channelId }).catch(() => null),
     ]);
     salmaSync = await runSalmaAudienceLearningEngine(db, { channelId }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
+    // Section 08 — Classify real ingestion failures in-flight via Tool Gap Radar (NEEDS_BETTER_DATA vs structural gap)
+    if (ytSync && ytSync.synced === false && ytSync.error) {
+      await recordInFlightToolGapIfJustified(db, env, {
+        channelId,
+        stage: 'ingestion',
+        employeeId: 'AGT-03',
+        error_code: /oauth|token|401|403/i.test(ytSync.error) ? 'OAUTH_TOKEN_EXPIRED' : 'YOUTUBE_INGESTION_ERROR',
+        error_message: ytSync.error,
+        evidence_ids: [`ingest:${channelId}:${cairoNow().date}`],
+      }).catch(() => null);
+    }
   } else {
     pubReconcile = await reconcileStudioYouTubePublications(env, { channelId }).catch(() => null);
   }
@@ -1297,6 +1309,70 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }).catch(() => null);
       }
 
+      // Section 08 — Classify real recurring cognitive/QA failures via In-Flight Tool Gap Radar (never spams Forge!)
+      let toolGapOutcome = null;
+      if (intelligenceLabOutcome?.status === 'FAILURES_DIAGNOSED_PLAN_GENERATED') {
+        const topErr = intelligenceLabOutcome.recurring_reasoning_errors?.[0] || null;
+        if (topErr && Number(topErr.occurrences || 0) >= 2) {
+          toolGapOutcome = await recordInFlightToolGapIfJustified(db, env, {
+            channelId,
+            stage: 'experiment',
+            employeeId: 'AGT-11',
+            error_code: String(topErr.fallback_reason || topErr.observed_outcome || 'RECURRING_REASONING_ERROR'),
+            error_message: `Recurring cognitive error x${topErr.occurrences}: ${topErr.observed_outcome}:${topErr.fallback_reason}`,
+            evidence_ids: [intelligenceLabOutcome.learning_candidate_id || `intel:${channelId}:${cairo.date}`],
+          }).catch(() => null);
+        }
+      }
+
+      // Section 11 — Proactive, deduplicated Founder Telegram alerts for major discoveries, inventions, experimental verdicts & critical failures
+      if (!suppressProactiveTelegram) {
+        const alertsToEmit = [];
+        if (freshness?.curiosity?.creative_pipeline?.status === 'CONCEPT_SELECTED_AND_DELEGATED') {
+          alertsToEmit.push({
+            category: 'independent_discovery',
+            priority: 'MEDIUM',
+            titleAr: `💡 اكتشاف إبداعي مفوّض (${cairo.date})`,
+            bodyAr: `اكتشاف جديد على ${channelId} اجتاز النقد متعدد الموظفين والمنافسة الإبداعية وفُوّض للمهمة ${freshness.curiosity.creative_pipeline.delegated_task_id}.`,
+            evidenceIds: [freshness.curiosity.creative_pipeline.delegated_task_id].filter(Boolean),
+          });
+        }
+        if (toolGapOutcome?.proposal?.proposal_id && !toolGapOutcome.proposal.deduplicated && toolGapOutcome.proposal.stage === 'GATE1_IDEA_PENDING') {
+          alertsToEmit.push({
+            category: 'decision_requiring_approval',
+            priority: 'HIGH',
+            titleAr: `🧪 مقترح اختراع FORGE جديد بانتظار بوابة 1 (${toolGapOutcome.proposal.proposal_id})`,
+            bodyAr: `رصد Tool Gap Radar فجوة حقيقية (${toolGapOutcome.remedy_class}) وفتح المقترح ${toolGapOutcome.proposal.proposal_id} بتكلفة $0.00.`,
+            evidenceIds: [toolGapOutcome.signal_id, toolGapOutcome.proposal.proposal_id],
+          });
+        }
+        const matureVerdict = (freshness?.experiments_lifecycle?.transitions || []).find(
+          (t) => t.to === 'EVALUATED' && ['SUPPORTED', 'REJECTED'].includes(String(t.verdict || '')),
+        );
+        if (matureVerdict) {
+          alertsToEmit.push({
+            category: 'validated_learning',
+            priority: 'MEDIUM',
+            titleAr: `🔬 حكم تجربة علمية ناضجة (${matureVerdict.experiment_id}: ${matureVerdict.verdict})`,
+            bodyAr: `اكتمل التقييم المستقل للتجربة ${matureVerdict.experiment_id} بعد نافذة >= 72 ساعة بحكم ${matureVerdict.verdict} (فرق=${matureVerdict.lift_pct ?? 'N/A'}%) بواسطة ${matureVerdict.evaluator_agent_id}.`,
+            evidenceIds: [matureVerdict.experiment_id],
+          });
+        }
+        if (Number(intelligenceLabOutcome?.withdrawn_negative_transfer_ids?.length || 0) > 0) {
+          alertsToEmit.push({
+            category: 'production_incident',
+            priority: 'HIGH',
+            titleAr: `⚠️ مختبر الذكاء: سحب مرشحات نقل سلبي (${intelligenceLabOutcome.withdrawn_negative_transfer_ids.length})`,
+            bodyAr: `تم سحب المرشحات المسببة للنقل السلبي تلقائياً (${intelligenceLabOutcome.withdrawn_negative_transfer_ids.join(', ')}) لحماية جودة الاستدلال دون لمس V4/V5.`,
+            evidenceIds: intelligenceLabOutcome.withdrawn_negative_transfer_ids,
+          });
+        }
+        for (const al of alertsToEmit) {
+          const emitted = await emitProactiveInstitutionalAlert(env, { channelId, ...al }).catch(() => null);
+          if (!proactiveAlert && emitted?.dispatched?.length) proactiveAlert = emitted;
+        }
+      }
+
       await db.prepare(
         `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
           WHERE idempotency_key = ?`
@@ -1304,6 +1380,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         intelligence_lab_status: intelligenceLabOutcome?.status || null,
         fractal_status: fractalDailyOutcome?.status || null,
         synapse_transfer_status: synapseLifecycleOutcome?.transfer_status || null,
+        tool_gap_remedy: toolGapOutcome?.remedy_class || null,
       }), new Date().toISOString(), learnKey).run().catch(() => {});
     }
   }

@@ -602,15 +602,32 @@ export function formatForgeVisionScoreLabel(visionScore) {
   return `${num}/100`;
 }
 
-export function buildForgeGate2TelegramMessage(proposal, { prNumber, commitSha, visionScore = null, ciStatus = 'GREEN' } = {}) {
+export function buildForgeGate2TelegramMessage(proposal, {
+  prNumber,
+  commitSha,
+  visionScore = null,
+  ciStatus = 'GREEN',
+  epicMilestone = null,
+  reviewerAgentId = null,
+  reviewVerdict = null,
+  testProofSummary = null,
+} = {}) {
   const id = String(proposal.id || proposal.proposal_id);
   const sha12 = String(commitSha || '').slice(0, 12);
   const visionLabel = formatForgeVisionScoreLabel(visionScore);
+  const milestoneLine = epicMilestone && Number(epicMilestone.total_milestones || 0) > 1
+    ? `• 🧭 مرحلة الإنجاز (Multi-PR Epic): \`${epicMilestone.milestone_index}/${epicMilestone.total_milestones}\` — ${String(epicMilestone.title || '').slice(0, 80)}`
+    : null;
+  const reviewLine = reviewerAgentId
+    ? `• 🔍 المراجعة المستقلة: \`${reviewerAgentId}\` (${reviewVerdict || 'PASS'})${testProofSummary ? ` | ${String(testProofSummary).slice(0, 90)}` : ''}`
+    : null;
   const text = [
     `🚀 *OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)*`,
     `• المعرّف: \`${id}\``,
     `• PR: \`#${prNumber}\` | Commit SHA المربوط: \`${sha12}\``,
     `• حالة CI: \`${ciStatus}\` | تقييم Gemini Vision: \`${visionLabel}\``,
+    ...(milestoneLine ? [milestoneLine] : []),
+    ...(reviewLine ? [reviewLine] : []),
     `• العنوان: *${proposal.title_ar}*`,
     `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر 100% Production + Auto-Rollback.`,
   ].join('\n');
@@ -1107,5 +1124,343 @@ export async function getForgeOperationalSummary(db, channelId = 'tamanina_space
     budgets_today: budgets?.results || [],
     recent_approvals: approvals?.results || [],
     radar_signal_counts: signals?.results || [],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Section 08 — In-Flight Operational Tool Gap Discovery & 4-Class Classifier
+// ---------------------------------------------------------------------------
+export const TOOL_GAP_REMEDY_CLASSES = Object.freeze([
+  'NEEDS_BETTER_DATA',
+  'USE_EXISTING_TOOL',
+  'STRATEGY_OR_PROMPT_CHANGE',
+  'NEW_SOFTWARE_INVENTION',
+]);
+
+const BUILTIN_CAPABILITY_CATALOG = Object.freeze([
+  { tool_id: 'forge.connectors.youtube_quota_safe', lab: 'competitive', keywords: ['youtube', 'playlist', 'quota', 'search.list', 'uploads', 'videos'] },
+  { tool_id: 'forge.data_tools.trend_radar', lab: 'competitive', keywords: ['trend', 'trends', 'rss', 'hackernews', 'arxiv', 'github', 'velocity'] },
+  { tool_id: 'forge.data_tools.competitive_lab', lab: 'competitive', keywords: ['competitor', 'outlier', 'benchmark', 'niche', 'anti_clone'] },
+  { tool_id: 'forge.directors.cinematic_arabic_director', lab: 'cinema', keywords: ['arabic', 'rtl', 'typography', 'playwright', 'chromium', 'cinema', 'short', 'storyboard'] },
+  { tool_id: 'forge.data_tools.cinematic_media_free', lab: 'cinema', keywords: ['stock', 'footage', 'nasa', 'pexels', 'pixabay', 'wikimedia', 'broll'] },
+  { tool_id: 'forge.intelligence.vision_scorecard', lab: 'cinema', keywords: ['vision', 'scorecard', 'thumbnail', 'frame', 'legibility', 'contrast'] },
+  { tool_id: 'forge.intelligence.intelligence_lab', lab: 'intelligence', keywords: ['synapse', 'negative_transfer', 'cognitive', 'diagnosis', 'cia_100x'] },
+]);
+
+const IN_FLIGHT_STAGES = new Set(['research', 'creation', 'rendering', 'vision_qa', 'ingestion', 'experiment']);
+
+/**
+ * Classifies an in-flight operational failure into exactly ONE root remedy:
+ *   - NEEDS_BETTER_DATA
+ *   - USE_EXISTING_TOOL
+ *   - STRATEGY_OR_PROMPT_CHANGE  (NEVER spams Forge proposals for isolated low scores!)
+ *   - NEW_SOFTWARE_INVENTION     (ONLY for genuine structural/recurring capability gaps)
+ */
+export function classifyInFlightOperationalFailure(failureEvent = {}, {
+  existingTools = [],
+  priorSimilarFailures24h = 0,
+} = {}) {
+  const stage = IN_FLIGHT_STAGES.has(String(failureEvent.stage || '').toLowerCase())
+    ? String(failureEvent.stage).toLowerCase()
+    : 'research';
+  const errorCode = String(failureEvent.error_code || '').trim().toUpperCase();
+  const detailText = sanitizeUntrustedForgeSignal(
+    `${failureEvent.error_code || ''} ${failureEvent.error_message || ''} ${failureEvent.capability_gap || ''}`,
+    { maxLen: 400 },
+  ).sanitized;
+  const hay = `${stage} ${errorCode} ${detailText}`.toLowerCase();
+  const totalOccurrences = 1 + Math.max(0, Number(priorSimilarFailures24h || 0));
+
+  // 1) NEEDS_BETTER_DATA: telemetry delay, missing/stale analytics, OAuth refresh, immature experiment window, or transient provider 429/cooldown
+  const isDataGap = /pending_data|critical_stale|stale_telemetry|missing_analytics|empty_analytics|insufficient_sample|measuring_awaiting_mature_window|oauth|token_expired|rate_limit|http_429|cooldown|quota_exhausted|network_timeout/i.test(hay);
+  if (isDataGap) {
+    return {
+      ok: true,
+      stage,
+      remedy_class: 'NEEDS_BETTER_DATA',
+      should_create_forge_proposal: false,
+      recommended_action_ar: 'الخلل ناتج عن نقص/تأخر بيانات رسمية أو حصة مزوّد مؤقتة — لا يتطلب اختراعاً برمجياً؛ يُحدَّث مصدر البيانات أو يُنتظر اكتمال النافذة/إعادة ضبط الحصة.',
+      matched_existing_tool: null,
+      occurrences_24h: totalOccurrences,
+      error_code: errorCode || 'DATA_OR_QUOTA_GAP',
+    };
+  }
+
+  // 2) STRATEGY_OR_PROMPT_CHANGE: isolated low score (Vision < 85, YPP < 85, low CTR/retention, single QA rejection) MUST NEVER spam software invention proposals!
+  const isLowScoreOrCreativeVariance = (
+    (Number.isFinite(Number(failureEvent.score)) && Number(failureEvent.score) < 85 && !failureEvent.structural_capability_missing)
+    || /low_vision_score|low_ypp_score|low_retention|weak_hook|creative_rejected|sharia_review_rejected|prompt_format|json_parse_single|tone_mismatch/i.test(hay)
+  );
+  if (isLowScoreOrCreativeVariance && totalOccurrences < 3 && !failureEvent.structural_capability_missing) {
+    return {
+      ok: true,
+      stage,
+      remedy_class: 'STRATEGY_OR_PROMPT_CHANGE',
+      should_create_forge_proposal: false,
+      recommended_action_ar: `انخفاض درجة منفرد أو تباين إبداعي في مرحلة ${stage} (تكرار=${totalOccurrences}) — يُعالج بتعديل الاستراتيجية/الموجه أو جولة إصلاح إبداعي دون إغراق FORGE بمقترحات برمجية.`,
+      matched_existing_tool: null,
+      occurrences_24h: totalOccurrences,
+      error_code: errorCode || 'LOW_SCORE_OR_STRATEGY_VARIANCE',
+    };
+  }
+
+  // 3) USE_EXISTING_TOOL: audit live registered tools + built-in institutional catalog BEFORE inventing anything!
+  const explicitStructuralGap = Boolean(
+    failureEvent.structural_capability_missing === true
+    || /capability_missing|unsupported_format|missing_connector|missing_codec|engine_unavailable|no_adapter_installed|missing_renderer|missing_parser|stale_lock_reaper_missing/i.test(hay)
+  );
+  const catalog = [
+    ...BUILTIN_CAPABILITY_CATALOG,
+    ...(Array.isArray(existingTools) ? existingTools.filter((t) => t && t.status !== 'ROLLED_BACK' && t.status !== 'REJECTED') : []).map((t) => ({
+      tool_id: t.tool_id,
+      lab: t.lab || 'intelligence',
+      keywords: `${t.tool_id || ''} ${t.category || ''} ${t.entrypoint || ''}`.toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length >= 3),
+    })),
+  ];
+  const tokens = hay.split(/[^a-z0-9_\u0600-\u06FF]+/u).filter((t) => t.length >= 3);
+  let bestTool = null;
+  let bestScore = 0;
+  for (const item of catalog) {
+    const kws = Array.isArray(item.keywords) ? item.keywords : [];
+    const hits = kws.filter((kw) => hay.includes(kw) || tokens.includes(kw));
+    const score = hits.length > 0 ? hits.length / Math.max(2, Math.min(kws.length, 4)) : 0;
+    if (score > bestScore) {
+      bestScore = score;
+      bestTool = item;
+    }
+  }
+  if (!explicitStructuralGap && bestTool && bestScore >= 0.5) {
+    return {
+      ok: true,
+      stage,
+      remedy_class: 'USE_EXISTING_TOOL',
+      should_create_forge_proposal: false,
+      recommended_action_ar: `القدرة متاحة بالفعل عبر الأداة المسجلة (${bestTool.tool_id}) — يُعاد استخدامها بدلاً من بناء أداة مكررة.`,
+      matched_existing_tool: bestTool.tool_id,
+      match_score: Number(bestScore.toFixed(2)),
+      occurrences_24h: totalOccurrences,
+      error_code: errorCode || 'EXISTING_TOOL_AVAILABLE',
+    };
+  }
+
+  // 4) NEW_SOFTWARE_INVENTION: ONLY for genuine structural missing capabilities OR recurring systemic failures (>= 2 runs in 24h)
+  if (explicitStructuralGap || totalOccurrences >= 2) {
+    const lab = (stage === 'rendering' || stage === 'vision_qa' || stage === 'creation')
+      ? 'cinema'
+      : (stage === 'research' || stage === 'ingestion')
+        ? 'competitive'
+        : 'intelligence';
+    return {
+      ok: true,
+      stage,
+      remedy_class: 'NEW_SOFTWARE_INVENTION',
+      should_create_forge_proposal: true,
+      recommended_lab: lab,
+      recommended_action_ar: `فجوة قدرة برمجية حقيقية في مرحلة ${stage} (${errorCode || 'CAPABILITY_GAP'} • تكرار=${totalOccurrences}) غير مغطاة بالأدوات الحالية — مؤهلة لمقترح FORGE عبر بوابة 1.`,
+      matched_existing_tool: null,
+      occurrences_24h: totalOccurrences,
+      error_code: errorCode || 'STRUCTURAL_CAPABILITY_GAP',
+    };
+  }
+
+  // Default conservative fallback: never spam software proposals on a single unverified failure!
+  return {
+    ok: true,
+    stage,
+    remedy_class: 'STRATEGY_OR_PROMPT_CHANGE',
+    should_create_forge_proposal: false,
+    recommended_action_ar: `فشل منفرد غير متكرر في مرحلة ${stage} — يُرصد في سجل الإشارات ويُعالج بتعديل الإعداد/الموجه دون فتح مقترح برمجي قبل ثبوت التكرار أو الفجوة البنيوية.`,
+    matched_existing_tool: null,
+    occurrences_24h: totalOccurrences,
+    error_code: errorCode || 'SINGLE_OBSERVED_FAILURE',
+  };
+}
+
+/**
+ * Runtime hook called during real operational failures (research, creation, rendering,
+ * vision_qa, ingestion, experiment). Persists radar provenance, classifies root remedy,
+ * and opens a deduplicated FORGE proposal ONLY when NEW_SOFTWARE_INVENTION is justified.
+ */
+export async function recordInFlightToolGapIfJustified(db, env = {}, failureEvent = {}) {
+  if (!db) return { ok: false, code: 'DB_UNAVAILABLE' };
+  await ensureForgeTables(db);
+
+  const channelId = String(failureEvent.channelId || failureEvent.channel_id || 'tamanina_space');
+  const stage = IN_FLIGHT_STAGES.has(String(failureEvent.stage || '').toLowerCase())
+    ? String(failureEvent.stage).toLowerCase()
+    : 'research';
+  const errorCode = String(failureEvent.error_code || 'UNKNOWN_FAILURE').trim().toUpperCase().slice(0, 80);
+  const employeeId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(failureEvent.employeeId || ''))
+    ? String(failureEvent.employeeId)
+    : 'AGT-11';
+  const now = cairoNow().iso;
+
+  const [existingToolsRes, priorSignalsRes] = await Promise.all([
+    db.prepare(`SELECT tool_id, lab, category, entrypoint, status FROM omega_forge_tools WHERE status != 'ROLLED_BACK'`).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_forge_radar_signals
+        WHERE radar_type = 'tool_gap' AND channel_id = ? AND source = ?
+          AND json_extract(payload_json, '$.error_code') = ?
+          AND julianday(created_at) >= julianday('now', '-1 day')`
+    ).bind(channelId, `inflight:${stage}`, errorCode).first().catch(() => ({ cnt: 0 })),
+  ]);
+
+  const classification = classifyInFlightOperationalFailure(failureEvent, {
+    existingTools: existingToolsRes?.results || [],
+    priorSimilarFailures24h: Number(priorSignalsRes?.cnt || 0),
+  });
+
+  const signalId = forgeUid('FRG-GAP');
+  const signalPayload = {
+    stage,
+    error_code: errorCode,
+    remedy_class: classification.remedy_class,
+    employee_id: employeeId,
+    capability_gap: sanitizeUntrustedForgeSignal(failureEvent.capability_gap || failureEvent.error_message || '', { maxLen: 240 }).sanitized,
+    score: Number.isFinite(Number(failureEvent.score)) ? Number(failureEvent.score) : null,
+    occurrences_24h: classification.occurrences_24h,
+    matched_existing_tool: classification.matched_existing_tool || null,
+    evidence_ids: Array.isArray(failureEvent.evidence_ids) ? failureEvent.evidence_ids.slice(0, 8) : [],
+  };
+
+  await db.prepare(
+    `INSERT INTO omega_forge_radar_signals
+      (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES (?, 'tool_gap', ?, ?, ?, 'OBSERVED', ?, ?, ?)`
+  ).bind(
+    signalId,
+    channelId,
+    `inflight:${stage}`,
+    classification.remedy_class,
+    classification.should_create_forge_proposal ? 1.0 : 0.25,
+    JSON.stringify(signalPayload),
+    now,
+  ).run().catch(() => {});
+
+  let proposalResult = null;
+  if (classification.should_create_forge_proposal) {
+    // Deduplicate against already-open proposals for the same (channelId, errorCode)
+    const openDup = await db.prepare(
+      `SELECT id, stage FROM omega_forge_proposals
+        WHERE channel_id = ? AND stage NOT IN ('REJECTED', 'ABORTED_MAX_REPAIRS', 'ROLLED_BACK', 'PRODUCTION', 'LEARNING')
+          AND json_extract(metadata_json, '$.source_error_code') = ?
+        LIMIT 1`
+    ).bind(channelId, errorCode).first().catch(() => null);
+
+    if (openDup?.id) {
+      proposalResult = { ok: true, deduplicated: true, proposal_id: openDup.id, stage: openDup.stage };
+    } else {
+      const targetSlug = errorCode.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 42) || 'tool_gap';
+      const lab = classification.recommended_lab || 'intelligence';
+      const created = await createForgeProposal(db, {
+        channelId,
+        lab,
+        titleAr: `سد فجوة تشغيلية (${stage}): ${String(failureEvent.capability_gap || errorCode).slice(0, 90)}`,
+        summaryAr: `${classification.recommended_action_ar} | التفصيل المرصود: ${signalPayload.capability_gap || errorCode}. التكلفة الإضافية = $0.00.`,
+        proposerEmployeeId: employeeId,
+        evidenceIds: [signalId, ...(signalPayload.evidence_ids || [])],
+        targetToolId: `forge.${lab}.${targetSlug}`,
+        metadata: {
+          source_signal_id: signalId,
+          source_stage: stage,
+          source_error_code: errorCode,
+          remedy_class: classification.remedy_class,
+          target_file_path: `forge/data_tools/${targetSlug}.mjs`,
+          pricing_tier: 'free',
+          estimated_cost_usd_monthly: 0,
+          auto_spend_allowed: false,
+        },
+      });
+      if (created?.ok && created.proposal_id) {
+        // Walk cleanly through valid stages up to GATE1_IDEA_PENDING (subject to 24h anti-spam cap!)
+        await advanceForgeProposalStage(db, created.proposal_id, 'RESEARCH').catch(() => {});
+        await advanceForgeProposalStage(db, created.proposal_id, 'BRAINSTORMING').catch(() => {});
+        await advanceForgeProposalStage(db, created.proposal_id, 'CRITICISM').catch(() => {});
+        await advanceForgeProposalStage(db, created.proposal_id, 'PROPOSAL').catch(() => {});
+        const gate1 = await advanceForgeProposalStage(db, created.proposal_id, 'GATE1_IDEA_PENDING');
+        proposalResult = {
+          ok: true,
+          deduplicated: false,
+          proposal_id: created.proposal_id,
+          stage: gate1?.ok ? 'GATE1_IDEA_PENDING' : 'PROPOSAL',
+          anti_spam_deferred: !gate1?.ok && gate1?.code === 'FORGE_ANTI_SPAM_24H_CAP_REACHED',
+          gate1_code: gate1?.code || null,
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    signal_id: signalId,
+    channel_id: channelId,
+    stage,
+    remedy_class: classification.remedy_class,
+    should_create_forge_proposal: classification.should_create_forge_proposal,
+    recommended_action_ar: classification.recommended_action_ar,
+    matched_existing_tool: classification.matched_existing_tool || null,
+    occurrences_24h: classification.occurrences_24h,
+    proposal: proposalResult,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Section 09 — Closes the final PRODUCTION -> LEARNING outcome measurement step of FORGE
+ * after a Gate 2 approved invention executes in production (recording CANDIDATE experience only).
+ */
+export async function recordForgeProductionOutcomeMeasurement(db, {
+  proposalId,
+  toolId = null,
+  channelId = 'tamanina_space',
+  metricsBefore = {},
+  metricsAfter = {},
+  verdict = 'OBSERVED_STABLE',
+  correlationId = '',
+} = {}) {
+  if (!db || !proposalId) return { ok: false, code: 'PROPOSAL_ID_REQUIRED' };
+  await ensureForgeTables(db);
+  const row = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(String(proposalId)).first();
+  if (!row) return { ok: false, code: 'PROPOSAL_NOT_FOUND' };
+
+  if (row.stage === 'CANARY') {
+    await advanceForgeProposalStage(db, row.id, 'PRODUCTION').catch(() => {});
+  }
+  const refreshed = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(row.id).first();
+  if (refreshed?.stage === 'PRODUCTION') {
+    await advanceForgeProposalStage(db, row.id, 'LEARNING').catch(() => {});
+  }
+
+  const now = cairoNow().iso;
+  const runId = forgeUid('FRG-OUT');
+  const corr = correlationId || createCorrelationId('FRG-OUT');
+  await db.prepare(
+    `INSERT INTO omega_forge_runs (id, proposal_id, tool_id, lab, phase, status, cost_usd, detail_json, created_at)
+     VALUES (?, ?, ?, ?, 'OUTCOME_MEASUREMENT', ?, 0, ?, ?)`
+  ).bind(
+    runId, row.id, toolId || row.target_tool_id || null, row.lab || 'intelligence',
+    String(verdict), JSON.stringify({ metrics_before: metricsBefore, metrics_after: metricsAfter }), now,
+  ).run().catch(() => {});
+
+  const { recordAutonomousLearning } = await import('./_omega-synapse-layer.js');
+  const learnRes = await recordAutonomousLearning(db, {
+    channelId,
+    employeeId: row.proposer_employee_id || 'AGT-11',
+    problemContextAr: `قياس أثر اختراع FORGE في الإنتاج (${row.id}: ${row.title_ar})`,
+    lessonAr: `النتيجة المقاسة بعد إطلاق ${row.target_tool_id || row.id} بحكم ${verdict}: قبل=${JSON.stringify(metricsBefore).slice(0, 120)} | بعد=${JSON.stringify(metricsAfter).slice(0, 120)}.`,
+    evidenceIds: [row.id, runId],
+    confidence: 0.72,
+    limitationsAr: 'مرشح خبرة من قياس إنتاجي أولي (CANDIDATE) يخضع للتقييم المستقل.',
+    correlationId: corr,
+  }).catch(() => ({ ok: false, experience_id: null }));
+
+  return {
+    ok: true,
+    run_id: runId,
+    proposal_id: row.id,
+    stage: 'LEARNING',
+    verdict,
+    learning_experience_id: learnRes?.experience_id || null,
+    cost_usd: 0,
   };
 }

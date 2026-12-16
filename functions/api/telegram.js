@@ -519,6 +519,55 @@ const TELEGRAM_REASONING_MODEL = '@cf/openai/gpt-oss-120b';
 const WORKERS_AI_NEURON_ESTIMATE_TOKENS = 1200;
 const READ_ONLY_INTENTS = new Set(['DISCUSS', 'QUESTION', 'SIMULATE', 'PROPOSE']);
 const EXECUTIVE_INTENTS = new Set(['DISCUSS', 'QUESTION', 'SIMULATE', 'PROPOSE', 'DIRECT_ANSWER', 'EXECUTED', 'TASK_CREATED']);
+
+/**
+ * Section 11 — Honest Operational State Resolution (Zero Misleading EXECUTED Labels)
+ * Strictly distinguishes:
+ *   - READ_ONLY  : Pure conversation or read-only inspection (`mode === 'read_live'`).
+ *   - PROPOSED   : Proposal/plan/experiment suggested awaiting approval or validation.
+ *   - EXECUTED   : Mutating executive tool (`write_safe` / `task_create` / `execute`) ran with ok=true.
+ *   - VERIFIED   : Mutating executive tool ran AND returned explicit verified external/readback proof.
+ *   - BLOCKED / FAILED / PARTIAL_EXECUTION / TOOLS_ONLY_SYNTHESIS_BLOCKED on failures.
+ */
+export function resolveHonestExecutionState({
+  fallbackReason = null,
+  executedTools = [],
+  intentMode = 'DIRECT_ANSWER',
+  createdTaskIds = [],
+  failedTaskCreate = false,
+  execAuthorized = true,
+  defaultState = 'READ_ONLY',
+} = {}) {
+  const tools = Array.isArray(executedTools) ? executedTools : [];
+  if (fallbackReason) {
+    return tools.length > 0 ? 'TOOLS_ONLY_SYNTHESIS_BLOCKED' : defaultState;
+  }
+  if (failedTaskCreate || (intentMode === 'TASK_CREATED' && (!Array.isArray(createdTaskIds) || createdTaskIds.length === 0))) {
+    return 'BLOCKED';
+  }
+  if (tools.length > 0) {
+    const allOk = tools.every((t) => t && t.ok === true);
+    const anyOk = tools.some((t) => t && t.ok === true);
+    if (!allOk) {
+      return anyOk ? 'PARTIAL_EXECUTION' : 'FAILED';
+    }
+    const mutatingModes = new Set(['write_safe', 'task_create', 'execute']);
+    const proposalModes = new Set(['propose']);
+    const hasMutating = tools.some((t) => mutatingModes.has(String(t.mode || '').toLowerCase()) || Boolean(t.created_task_id));
+    const hasVerifiedReceipt = tools.some((t) => Boolean(t.data?.verified_readback === true || t.data?.verified_receipt === true));
+    if (hasMutating) {
+      return hasVerifiedReceipt ? 'VERIFIED' : 'EXECUTED';
+    }
+    const hasProposal = tools.some((t) => proposalModes.has(String(t.mode || '').toLowerCase())) || (execAuthorized && intentMode === 'PROPOSE');
+    if (hasProposal) {
+      return 'PROPOSED';
+    }
+    // Pure read-only tools (inspect_*, fetch_*, list_*) MUST be labeled READ_ONLY, NEVER EXECUTED!
+    return 'READ_ONLY';
+  }
+  if (execAuthorized && intentMode === 'PROPOSE') return 'PROPOSED';
+  return defaultState;
+}
 const FOUNDER_COMMANDS = new Set(['channels_report', 'eod', 'report', 'plan', 'meeting', 'quota', 'thumbnail', 'status', 'trends', 'render']);
 
 function parseFounderCommand(text) {
@@ -1792,17 +1841,18 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         reply = body;
       }
     }
-    // Fail-closed executionState: NEVER stamp 'EXECUTED' on a BLOCKED / failed cognitive synthesis turn,
-    // or when create_durable_executive_task failed / returned created_task_id=null!
+    // Fail-closed executionState (Section 11): distinguish READ_ONLY vs PROPOSED vs EXECUTED vs VERIFIED vs BLOCKED!
     const taskCreateAttempts = executedTools.filter((t) => t.tool === 'create_durable_executive_task');
     const failedTaskCreate = taskCreateAttempts.some((t) => !t.ok || !t.created_task_id);
-    if (fallbackReason) {
-      if (executedTools.length > 0) executionState = 'TOOLS_ONLY_SYNTHESIS_BLOCKED';
-    } else if (failedTaskCreate || (intentMode === 'TASK_CREATED' && createdTaskIds.length === 0)) {
-      executionState = 'BLOCKED';
-    } else if (executedTools.length > 0) {
-      executionState = executedTools.every((t) => t.ok) ? 'EXECUTED' : (executedTools.some((t) => t.ok) ? 'PARTIAL_EXECUTION' : 'FAILED');
-    }
+    executionState = resolveHonestExecutionState({
+      fallbackReason,
+      executedTools,
+      intentMode,
+      createdTaskIds,
+      failedTaskCreate,
+      execAuthorized,
+      defaultState: executionState,
+    });
     if (executedTools.length > 0) {
       modelMetadata = {
         ...modelMetadata,

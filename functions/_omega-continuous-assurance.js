@@ -1046,7 +1046,7 @@ export async function buildEvolutionMonitoringDashboardPayload(db, env, {
     ok: true,
     channel_id: channelId,
     period_type: pType,
-    active_intelligence_version: 'OMEGA-11.0+SYNAPSE+FRACTAL',
+    active_intelligence_version: 'OMEGA-12.0+SYNAPSE+FRACTAL+FORGE',
     current_operating_mode: status.effective,
     stored_operating_mode: status.stored,
     omega_control_enabled: status.control_enabled,

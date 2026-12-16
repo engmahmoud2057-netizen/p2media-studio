@@ -48,16 +48,13 @@
     "studio/arena_v5_evaluator.py",
     "studio/arena_v5_score_worker.py",
     "studio/arena_statistical_audit.py",
+    "studio/religious_content_guard.py",
     "tests/omega_zero_regression_hardening.test.mjs"
   ],
   "allowed_forge_invention_prefixes": [
-    "forge/connectors/",
-    "forge/directors/",
-    "forge/video_fx/",
-    "forge/data_tools/",
-    "forge/intelligence/",
-    "forge/skills/",
-    "forge/registry.json",
-    "tests/omega12_forge_"
+    "forge/",
+    "studio/",
+    "tests/omega12_forge_",
+    "tests/test_omega12_forge_"
   ]
 }

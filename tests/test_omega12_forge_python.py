@@ -150,6 +150,79 @@ class TestOmega12ForgePython(unittest.TestCase):
         # Long-form episodes are unaffected by Short bounds
         self.assertIsNone(studio_render.check_short_duration_bounds(300.0, False))
 
+    def test_epic_decomposer_splits_large_engine_and_enforces_immutable_kernel(self):
+        """Batch 3 Section 09: Multi-PR Epic Decomposer supports arbitrary-size forge/ & studio/ engines while locking IMMUTABLE_KERNEL."""
+        from forge.directors import epic_decomposer as ed
+        from forge.directors import auto_builder_agent as ab
+
+        # 1) Large 5-file multi-subsystem engine across forge/ & studio/ decomposes into 3 sequential tested PR milestones
+        large_prop = {
+            "id": "FRG-PRP-CINEMA3D",
+            "lab": "cinema",
+            "proposer_employee_id": "AGT-15",
+            "title_ar": "محرك مونتاج ومؤثرات 3D كامل داخل forge و studio",
+            "summary_ar": "بناء محرك كامل متعدد الملفات",
+        }
+        large_meta = {
+            "target_files": [
+                "forge/video_fx/shader_core.py",
+                "forge/directors/scene_graph_3d.py",
+                "studio/vfx_composer/color_pipeline.py",
+                "studio/vfx_composer/motion_blur.py",
+                "forge/data_tools/render_telemetry.mjs",
+            ],
+        }
+        plan = ed.decompose_invention_into_milestones(large_prop, large_meta, max_files_per_pr=2)
+        self.assertTrue(plan["ok"])
+        self.assertTrue(plan["is_epic"])
+        self.assertEqual(plan["total_milestones"], 3)
+        self.assertEqual(plan["milestones"][0]["depends_on_milestone"], None)
+        self.assertEqual(plan["milestones"][1]["depends_on_milestone"], 1)
+        self.assertEqual(plan["milestones"][2]["depends_on_milestone"], 2)
+        self.assertTrue(all(m["gate2_required"] for m in plan["milestones"]))
+
+        # 2) Epic attempting to modify protected studio/arena_v5_suite.py or studio/religious_content_guard.py FAILS CLOSED!
+        bad_plan = ed.decompose_invention_into_milestones(
+            large_prop,
+            {"target_files": ["studio/vfx_composer/ok.py", "studio/arena_v5_suite.py"]},
+        )
+        self.assertFalse(bad_plan["ok"])
+        self.assertEqual(bad_plan["code"], "EPIC_CONTAINS_FORBIDDEN_KERNEL_PATHS")
+
+        bad_modesty = ed.decompose_invention_into_milestones(
+            large_prop,
+            {"target_files": ["studio/religious_content_guard.py"]},
+        )
+        self.assertFalse(bad_modesty["ok"])
+
+        # 3) Independent Code Review rejects stub-only scaffolds & enforces reviewer != proposer, and PASSES real functional provider_quota_guard!
+        prp_guard = {
+            "id": "FRG-PRP-1389DC13",
+            "lab": "intelligence",
+            "proposer_employee_id": "AGT-11",
+            "title_ar": "حارس الحصص والأقفال المعلّقة (Provider Quota & Stale-Lock Guard)",
+        }
+        stub_review = ed.run_independent_code_review(
+            prp_guard,
+            [{"path": "forge/data_tools/stub.mjs", "content": "export function evaluateModuleReadiness() { return { ok: true }; }"}],
+            {"passed": True, "summary": "ok"},
+            {"ok": True, "verdict": "KERNEL_BOUNDARY_PASS"},
+        )
+        self.assertFalse(stub_review["ok"])
+        self.assertIn("SCAFFOLD_ONLY_NO_FUNCTIONAL_EXPORTS", stub_review["findings"])
+
+        real_code = ab._build_provider_quota_guard_mjs(prp_guard, "forge/data_tools/provider_quota_guard.mjs")
+        real_review = ed.run_independent_code_review(
+            prp_guard,
+            [{"path": "forge/data_tools/provider_quota_guard.mjs", "content": real_code}],
+            {"passed": True, "summary": "js_tests=1+arch PASS"},
+            {"ok": True, "verdict": "KERNEL_BOUNDARY_PASS"},
+        )
+        self.assertTrue(real_review["ok"])
+        self.assertEqual(real_review["reviewer_agent_id"], "AGT-14")
+        self.assertNotEqual(real_review["reviewer_agent_id"], real_review["proposer_agent_id"])
+        self.assertGreaterEqual(real_review["functional_exports_count"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

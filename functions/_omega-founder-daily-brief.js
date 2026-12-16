@@ -415,7 +415,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
   const pendIds = gateSummary.gates.filter((g) => g.status === 'PENDING').map((g) => g.id).join(',');
 
   const lines = [
-    `📊 التقرير الاستخباري اليومي للمؤسس — OMEGA 11 (${cairo.date} ${cairo.hhmm || ''} القاهرة)`,
+    `📊 التقرير الاستخباري اليومي للمؤسس — OMEGA 12.0 (${cairo.date} ${cairo.hhmm || ''} القاهرة)`,
     `1) الإصدار والوضع الفعلي: SHA=${sha} | الإنتاج=${modeNow}${actState?.governance_block ? ` (${actState.governance_block})` : ''} | طمأنينة=ACTIVE | زوزو=PAUSED | GENESIS=FROZEN`,
     `2) مشاركة الموظفين (15/15): الإنتاج=[${prodEmployees.join('، ') || 'قيد التفعيل'}] | Arena=${arenaSnap.emp_count || 15}/15 موظف بمساهمات موثقة`,
     `3) الحلقات (${channelId}): منشورة وموثقة=${epCounts.published_youtube_verified || 0} | جاهزة للرندر=${(epCounts.ypp_approved_ready_to_render || 0) + (epCounts.remediated_ready_to_rerender || 0)} | مرفوضة/ملغاة=${(epCounts.qa_blocked_needs_fix || 0) + (epCounts.cancelled || 0)}${(todayEpsRes?.results || []).length ? ` | آخر 24س: ${(todayEpsRes.results || []).map((e) => `${e.id}(${e.publish_status})`).join('، ')}` : ' | آخر 24س: 0 حلقات جديدة'}`,

@@ -357,6 +357,48 @@
         "created_at": "2026-12-16T12:45:00Z",
         "evidence_ref": "FORGE-BOOT-CIA-100X"
       }
+    },
+    {
+      "tool_id": "forge.directors.epic_decomposer",
+      "version": "1.0.0",
+      "lab": "intelligence",
+      "category": "epic_decomposer",
+      "entrypoint": "forge/directors/epic_decomposer.py",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["read_immutable_kernel"],
+      "dependencies": [],
+      "input_schema": {
+        "type": "object",
+        "required": ["proposal"],
+        "properties": {
+          "proposal": { "type": "object" },
+          "max_files_per_pr": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "is_epic", "total_milestones", "milestones"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "is_epic": { "type": "boolean" },
+          "total_milestones": { "type": "integer" },
+          "milestones": { "type": "array" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_INTELLIGENCE_LAB",
+        "author_employee_id": "AGT-11",
+        "created_at": "2026-12-16T19:45:00Z",
+        "evidence_ref": "FORGE-BATCH3-EPIC-DECOMPOSER"
+      }
     }
   ]
 }
