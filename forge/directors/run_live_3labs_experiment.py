@@ -272,4 +272,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        import traceback
+        tb = traceback.format_exc()
+        print(f"::error title=OMEGA12_LIVE_3LABS_ERROR::{type(exc).__name__}: {exc}", flush=True)
+        print(tb, flush=True)
+        raise SystemExit(1)

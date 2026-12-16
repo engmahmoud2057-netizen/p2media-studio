@@ -2816,10 +2816,31 @@ async function arenaAction(action,env,body) {
     let responseId = null;
     let usage = null;
 
-    // Route heavy creative/code generation to SandBase DeepSeek V4.1 Free first, fallback to Gemini 3.8..3.6!
-    if (String(env?.SANDBASE_API_KEY || '').trim()) {
+    // Follow OMEGA-COG-POLICY-2026.12.15-v1 priority cascade: Gemini 3.8 -> 3.7 -> 3.6 Flash first,
+    // automatic fallback to SandBase DeepSeek V4.1 Flash Free (zero artificial token caps, $0.00 spend).
+    const gem = await callGeminiCreator(env, prompt, {
+      geminiOnly: true,
+      preferredModels: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+      maxTokens: null,
+      temperature: 0.65,
+      jsonMode: true,
+      thinkingLevel: 'medium',
+      channelId,
+      employeeId: 'AGT-15',
+      capability: 'forge_cinema_v2_author',
+      db: env.DB,
+    }).catch(() => null);
+    if (gem?.text) {
+      text = gem.text;
+      provider = 'google_gemini';
+      model = gem?.provider_response?.model || gem?.model || 'gemini-3.8-flash';
+      responseId = gem?.provider_response?.response_id || gem?.response_id || null;
+      usage = gem?.provider_response?.usage || null;
+    }
+    if (!text && String(env?.SANDBASE_API_KEY || '').trim()) {
       const ds = await callDeepSeekProvider(env, prompt, {
         provider: 'sandbase',
+        maxTokens: null,
         temperature: 0.65,
         jsonMode: true,
         thinkingLevel: 'medium',
@@ -2838,26 +2859,6 @@ async function arenaAction(action,env,body) {
         usage = ds?.provider_response?.usage || null;
       }
     }
-    if (!text) {
-      const gem = await callGeminiCreator(env, prompt, {
-        geminiOnly: true,
-        preferredModels: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
-        temperature: 0.6,
-        jsonMode: true,
-        thinkingLevel: 'medium',
-        channelId,
-        employeeId: 'AGT-15',
-        capability: 'forge_cinema_v2_author',
-        db: env.DB,
-      }).catch(() => null);
-      if (gem?.text) {
-        text = gem.text;
-        provider = 'google_gemini';
-        model = gem?.provider_response?.model || gem?.model || 'gemini-3.8-flash';
-        responseId = gem?.provider_response?.response_id || gem?.response_id || null;
-        usage = gem?.provider_response?.usage || null;
-      }
-    }
 
     if (!text) {
       return jsonResponse(503, { ok: false, code: 'FORGE_CINEMA_AUTHOR_UNAVAILABLE', trace_id: traceId });
@@ -2868,8 +2869,22 @@ async function arenaAction(action,env,body) {
       return jsonResponse(422, { ok: false, code: 'FORGE_CINEMA_AUTHOR_INVALID_JSON', trace_id: traceId, provider, model });
     }
 
-    // Hard code-level POLICY_NO_ANIMATE_BEINGS_FORBIDDEN validation on agent-authored creative output!
-    const policyCheck = detectAnimateBeingsViolation(JSON.stringify(spec), { channelId });
+    // Hard code-level POLICY_NO_ANIMATE_BEINGS_FORBIDDEN validation on all rendered visual/copy/SVG fields!
+    const renderedAuditPayload = JSON.stringify({
+      design_signature: spec.design_signature,
+      emotion_ar: spec.emotion_ar,
+      hook_kicker_ar: spec.hook_kicker_ar,
+      hook_headline_ar: spec.hook_headline_ar,
+      hook_pill_ar: spec.hook_pill_ar,
+      outro_headline_ar: spec.outro_headline_ar,
+      outro_pill_ar: spec.outro_pill_ar,
+      thumbnail_badge_ar: spec.thumbnail_badge_ar,
+      thumbnail_hook_main_ar: spec.thumbnail_hook_main_ar,
+      thumbnail_highlight_word_ar: spec.thumbnail_highlight_word_ar,
+      motion_fx: spec.motion_fx,
+      custom_svg_ornament: spec.custom_svg_ornament,
+    });
+    const policyCheck = detectAnimateBeingsViolation(renderedAuditPayload, { channelId });
     if (policyCheck.blocked) {
       return jsonResponse(403, {
         ok: false,
