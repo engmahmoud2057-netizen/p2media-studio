@@ -102,6 +102,15 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertIn("xfade=transition=fade:duration=0.50:offset=5.00", fg)
         self.assertIn("xfade=transition=dissolve:duration=0.50:offset=10.50", fg)
 
+        # 5) Mode C player HTML generator used by Cinema v3 must be defined and contain render hook
+        sb_v3 = director.build_storyboard_json({
+            "surah": 13, "ayah": 28, "surah_name_ar": "سورة الرعد",
+            "text_uthmani": "أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ",
+            "reciter": "ar.alafasy", "audio_url": "https://cdn.islamic.network/quran/audio/128/ar.alafasy/1735.mp3",
+        })
+        player_html = director._build_direct_dom_v2_player_html(sb_v3, split_compare=False)
+        self.assertIn("window.__renderFrame", player_html)
+
 
 if __name__ == "__main__":
     unittest.main()

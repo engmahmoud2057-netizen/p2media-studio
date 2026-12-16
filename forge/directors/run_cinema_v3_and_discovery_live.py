@@ -72,19 +72,23 @@ def main() -> int:
             pass
 
     # 1) LIVE Autonomous Self-Discovery -> Real Agent-Discovered Gate 1 Card on Telegram!
-    disc_res = _post_json(
-        f"{base_url}/api/omega-control",
-        {
-            "action": "forge_autonomous_discovery",
-            "channel_id": "tamanina_space",
-            "allow_paid_proposals": True,
-            "send_telegram_gate1": True,
-            "force_live_discovery": True,
-            "radar_summary": radar_summary,
-        },
-        bridge_headers,
-        timeout=180,
-    )
+    skip_discovery = (os.environ.get("SKIP_DISCOVERY") or "").strip().lower() == "true"
+    if skip_discovery:
+        disc_res = {"skipped": True, "reason": "SKIP_DISCOVERY_ENV_SET"}
+    else:
+        disc_res = _post_json(
+            f"{base_url}/api/omega-control",
+            {
+                "action": "forge_autonomous_discovery",
+                "channel_id": "tamanina_space",
+                "allow_paid_proposals": True,
+                "send_telegram_gate1": True,
+                "force_live_discovery": True,
+                "radar_summary": radar_summary,
+            },
+            bridge_headers,
+            timeout=180,
+        )
 
     # 2) LIVE Open Multi-Mode Cinema Lab v3 Hybrid Video (Stock 4K + FLUX Ken Burns + Generative Canvas)
     v3_res = render_cinema_v3_hybrid_multiscene(

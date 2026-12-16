@@ -367,6 +367,7 @@ jobs:
       - name: Run Live Self-Discovery Gate 1 Card + Open Multi-Mode Cinema Lab v3 Hybrid Preview
         env:
           GITHUB_SHA: ${{ github.sha }}
+          SKIP_DISCOVERY: ${{ contains(github.event.head_commit.message, '[skip-discovery]') && 'true' || 'false' }}
           OMEGA12_V3_OUT_DIR: /tmp/omega12_v3_live
           OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_v3_live/dress_rehearsal_report.json
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}

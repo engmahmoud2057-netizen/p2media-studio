@@ -270,12 +270,12 @@ def build_stock_transcode_cmd(
     """Build deterministic FFmpeg command scaling stock video/image to 1080x1920 30fps with policy audio strip."""
     policy = get_channel_cinema_policy(channel_id)
     dur = max(1.0, float(duration_sec))
-    frames = max(30, int(round(dur * 30)))
+    frames = max(15, int(round(dur * 15)))
     if media_type == "image":
         vf = (
-            f"scale=1200:2134:force_original_aspect_ratio=increase,crop=1200:2134,"
-            f"zoompan=z='min(zoom+0.0012,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,"
-            f"eq=contrast=1.06:brightness=-0.04:saturation=1.08,vignette=PI/5,format=yuv420p"
+            f"scale=900:1600:force_original_aspect_ratio=increase,crop=900:1600,"
+            f"zoompan=z='min(zoom+0.0022,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=15,"
+            f"fps=30,eq=contrast=1.06:brightness=-0.04:saturation=1.08,vignette=PI/5,format=yuv420p"
         )
         cmd = ["ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(input_path), "-vf", vf]
     else:

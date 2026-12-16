@@ -998,7 +998,7 @@ def render_cinema_v3_hybrid_multiscene(
 
             # Mode C Generative Canvas Scene 3 (4.5s @ 15fps -> 30fps)
             gp = browser.new_page(viewport={"width": 1080, "height": 1920})
-            gp.set_content(_build_v2_scene_player_html(storyboard, split_compare=False), wait_until="networkidle")
+            gp.set_content(_build_direct_dom_v2_player_html(storyboard, split_compare=False), wait_until="networkidle")
             gp.evaluate("document.fonts.ready")
             for idx in range(int(4.5 * 15)):
                 t = 12.0 + (idx / 15.0) * (3.0 / 4.5)
