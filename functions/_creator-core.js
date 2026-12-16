@@ -889,7 +889,7 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 4096, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
+export async function callGeminiCreator(env, prompt, { maxTokens = 8192, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
   const deadline = inferenceDeadline();
   const policyEnforced = isCognitivePolicyEnforced(env);
   const isProduction = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
@@ -979,7 +979,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
             store: false,
             generation_config: {
               temperature,
-              max_output_tokens: Math.min(16384, Math.max(maxTokens, fastInteractive ? 1500 : 6144)),
+              max_output_tokens: Math.min(16384, Math.max(maxTokens, 8192)),
               thinking_level: effLevel,
             },
           };
@@ -1044,8 +1044,8 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const isThinkingModel = !model.includes('lite');
         const effLevel = ['low', 'medium', 'high'].includes(resolvedThinking) ? resolvedThinking : 'medium';
         const minOut = isThinkingModel
-          ? Math.max(maxTokens, effLevel === 'high' ? 8192 : (effLevel === 'medium' ? 4096 : (fastInteractive ? 2048 : 3072)))
-          : maxTokens;
+          ? Math.max(maxTokens, effLevel === 'high' ? 16384 : 8192)
+          : Math.max(maxTokens, 8192);
         const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
         if (isThinkingModel) {
@@ -1091,9 +1091,11 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const finishReason = data?.candidates?.[0]?.finishReason || null;
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
-        if (text) return { text, model, provider_response: {
+        if (text) return { text, model, finish_reason: finishReason, provider_response: {
+          provider: 'google_gemini',
           model: data.modelVersion || null,
           response_id: data.responseId || resp.headers.get('x-request-id'),
+          finish_reason: finishReason,
           usage: data.usageMetadata || null,
         }, neon_used: false, gemini4_used: false, hydrogen_used: false };
         lastFailure = {
@@ -1128,7 +1130,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 4096, tempera
           messages: [{ role: 'user', content: prompt }],
           temperature,
           ...(gModel.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-          max_tokens: Math.min(Math.max(maxTokens, 3072), 8192),
+          max_tokens: Math.min(Math.max(maxTokens, 8192), 16384),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -1440,7 +1442,7 @@ ${formatHelperPodBrief('seo_packaging')}
   "helper_pod_notes": ["داليا: ...", "عمر: ...", "نيرة: ..."],
   "seo_rationale_ar": "ليه آدم وفريقه الـ 3 اختاروا التاجات والهاشتاجات دي تحديداً للحلقة دي"
 }`;
-    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 3072, temperature: 0.45, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-08', capability: 'seo_metadata_reasoning', channelId: channel?.id || '' });
+    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 8192, temperature: 0.45, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-08', capability: 'seo_metadata_reasoning', channelId: channel?.id || '' });
     const p = extractJsonSafe(g?.text);
     const normHash = (arr, max) => Array.from(new Set(
       (Array.isArray(arr) ? arr : [])

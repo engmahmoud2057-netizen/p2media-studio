@@ -73,27 +73,62 @@ export async function buildTelegramAcceptanceReport(db, env) {
   ].join('\n');
 }
 
+export function chunkTelegramText(text, maxChunkLen = 3800) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  const cap = Math.min(4000, Math.max(500, Number(maxChunkLen) || 3800));
+  if (clean.length <= cap) return [clean];
+  const chunks = [];
+  let remaining = clean;
+  while (remaining.length > cap) {
+    let cut = remaining.lastIndexOf('\n\n', cap);
+    if (cut < Math.floor(cap * 0.45)) cut = remaining.lastIndexOf('\n', cap);
+    if (cut < Math.floor(cap * 0.45)) cut = remaining.lastIndexOf(' ', cap);
+    if (cut < Math.floor(cap * 0.3)) cut = cap;
+    const part = remaining.slice(0, cut).trim();
+    if (part) chunks.push(part);
+    remaining = remaining.slice(cut).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
 export async function sendPrivateFounderAcceptanceReport(env, text) {
   const chatId = configuredPrivateFounderChat(env);
   const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
   if (!chatId || !BOT_TOKEN.test(token)) return { ok: false, code: 'PRIVATE_FOUNDER_TELEGRAM_NOT_CONFIGURED' };
-  if (typeof text !== 'string' || !text.trim() || text.length > 3800) return { ok: false, code: 'INVALID_REPORT_TEXT' };
+  if (typeof text !== 'string' || !text.trim()) return { ok: false, code: 'INVALID_REPORT_TEXT' };
+  const chunks = chunkTelegramText(text, 3800);
+  let lastMessageId = null;
+  const messageIds = [];
   try {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(7000),
-      body: JSON.stringify({ chat_id: chatId, text }),
-    });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || payload?.ok !== true) {
-      return { ok: false, code: 'TELEGRAM_PROVIDER_REJECTED', provider_http_status: response.status, retry_safe: false };
+    for (const chunk of chunks) {
+      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(7000),
+        body: JSON.stringify({ chat_id: chatId, text: chunk }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || payload?.ok !== true) {
+        return { ok: false, code: 'TELEGRAM_PROVIDER_REJECTED', provider_http_status: response.status, retry_safe: false, ...(messageIds.length > 0 ? { chunks_sent: messageIds.length } : {}) };
+      }
+      const message = payload.result;
+      if (!(message?.chat?.type === 'private'
+          && String(message.chat.id) === chatId
+          && Number.isSafeInteger(message.message_id) && message.message_id > 0)) {
+        return { ok: false, code: 'TELEGRAM_DELIVERY_UNVERIFIED', retry_safe: false, ...(messageIds.length > 0 ? { chunks_sent: messageIds.length } : {}) };
+      }
+      lastMessageId = message.message_id;
+      messageIds.push(message.message_id);
     }
-    const message = payload.result;
-    if (message?.chat?.type === 'private'
-        && String(message.chat.id) === chatId
-        && Number.isSafeInteger(message.message_id) && message.message_id > 0) {
-      return { ok: true, status: 'SENT_VERIFIED', message_id: message.message_id };
+    if (lastMessageId) {
+      return {
+        ok: true,
+        status: 'SENT_VERIFIED',
+        message_id: lastMessageId,
+        ...(messageIds.length > 1 ? { chunks_sent: messageIds.length, message_ids: messageIds } : {}),
+      };
     }
   } catch (err) {
     // Never retry an unknown send outcome or expose credentials in an error.

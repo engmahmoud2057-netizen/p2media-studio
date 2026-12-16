@@ -89,9 +89,33 @@ export async function onRequestPost({ request, env: rawEnv }) {
         const brief = (allowed && env.P2MEDIA_RUNTIME_ENV === 'production')
           ? await buildDailyFounderIntelligenceBriefAr(env, { channelId: id }).catch(() => null)
           : null;
+        // Explicit 23:45 Audit HOLD escalation alert if today's council meeting remains in HOLD_FOR_PRODUCTION_RELEASE!
+        const holdMtg = allowed ? await env.DB.prepare(
+          `SELECT id, json_extract(decision_json,'$.studio_state') AS studio_state,
+                  json_extract(decision_json,'$.production_plan_approved') AS approved
+             FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1`
+        ).bind(`CMTG-PUB:${id}:${scheduled.date}`, id).first().catch(() => null) : null;
+        let holdAlertAr = '';
+        if (holdMtg && holdMtg.studio_state === 'HOLD_FOR_PRODUCTION_RELEASE' && Number(holdMtg.approved) !== 1) {
+          const [wdHold, lastFail] = await Promise.all([
+            env.DB.prepare(`SELECT status, json_extract(response_json,'$.workday_id') AS wid FROM omega_idempotency_keys WHERE idempotency_key=? AND channel_id=? LIMIT 1`)
+              .bind(`founder-live-workday:${id}:${scheduled.date}`, id).first().catch(() => null),
+            env.DB.prepare(`SELECT execution_id, employee_id, observed_outcome, fallback_reason FROM omega_execution_traces WHERE channel_id=? AND (fallback_reason IS NOT NULL OR observed_outcome IN ('BLOCKED','FAILED','NOT_EXECUTED')) ORDER BY created_at DESC LIMIT 1`)
+              .bind(id).first().catch(() => null),
+          ]);
+          holdAlertAr = `\n\n⚠️ تنبيه تصعيد التدقيق الليلي (23:45): الاجتماع ${holdMtg.id} ما زال في حالة HOLD_FOR_PRODUCTION_RELEASE (الوردية: ${wdHold?.wid || 'غير مسجلة'} / ${wdHold?.status || 'NONE'} | آخر أثر تعثّر: ${lastFail?.execution_id || 'لا يوجد'} — ${lastFail?.fallback_reason || lastFail?.observed_outcome || 'بانتظار إغلاق مهام المداولة'}).`;
+          await env.DB.prepare(
+            `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+             VALUES (?, 'omega_audit_scheduled', 'AUDIT_HOLD_ESCALATION_ALERT', ?, ?, 'ALERT', ?, ?)`
+          ).bind(
+            createCorrelationId('OMG-HLD'), id, corr,
+            JSON.stringify({ meeting_id: holdMtg.id, workday_id: wdHold?.wid || null, workday_status: wdHold?.status || null, last_failure_trace_id: lastFail?.execution_id || null, blocker_cause: lastFail?.fallback_reason || lastFail?.observed_outcome || 'HOLD_UNRESOLVED_AT_2345' }),
+            stamp,
+          ).run().catch(() => {});
+        }
         const outboundText = (brief?.ok && brief.report_ar)
-          ? `${brief.report_ar.slice(0, 2650)}\n\n${String(audit.report_text_ar || '').slice(0, 1200)}`.slice(0, 3900)
-          : audit.report_text_ar;
+          ? `${brief.report_ar}\n\n${String(audit.report_text_ar || '')}${holdAlertAr}`
+          : `${String(audit.report_text_ar || '')}${holdAlertAr}`;
         const sent = allowed ? await sendPrivateFounderAcceptanceReport(env, outboundText) : null;
         const next = sent?.ok === true ? 'SENT_VERIFIED' : allowed ? 'DELIVERY_FAILED' : 'NOT_SENT';
         const updated = await env.DB.prepare(

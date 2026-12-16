@@ -100,17 +100,36 @@ function computeStalenessHours(updatedAt, nowMs = Date.now()) {
   return Number(Math.max(0, (nowMs - ts) / 3600000).toFixed(1));
 }
 
-async function fetchRecentGitHubRunsCompact() {
+async function fetchRecentGitHubRunsCompact(env = {}) {
   try {
-    const r = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/runs?per_page=5', {
-      headers: { 'User-Agent': 'P2Media-OMEGA-Executive/1.0', Accept: 'application/vnd.github+json' },
+    const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+    const headers = {
+      'User-Agent': 'P2Media-OMEGA-Executive/1.0',
+      Accept: 'application/vnd.github+json',
+      ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
+    };
+    const r = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/runs?per_page=8', {
+      headers,
       signal: AbortSignal.timeout(4500),
     });
-    if (!r.ok) return { ok: false, http_status: r.status, runs: [] };
+    const rlRemaining = r.headers.get('x-ratelimit-remaining');
+    if (!r.ok) {
+      const errTxt = await r.text().catch(() => '');
+      return {
+        ok: false,
+        http_status: r.status,
+        authenticated: Boolean(ghToken),
+        x_ratelimit_remaining: rlRemaining,
+        error: errTxt.slice(0, 160) || `HTTP_${r.status}`,
+        runs: [],
+      };
+    }
     const d = await r.json();
     return {
       ok: true,
-      runs: (d.workflow_runs || []).slice(0, 5).map((run) => ({
+      authenticated: Boolean(ghToken),
+      x_ratelimit_remaining: rlRemaining,
+      runs: (d.workflow_runs || []).slice(0, 8).map((run) => ({
         id: run.id,
         name: String(run.name || '').slice(0, 64),
         status: run.status,
@@ -307,11 +326,13 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     mode: 'read_live',
     allowed_on_paused: true,
     description: 'Inspect latest Council meeting, recent episodes queue, and live GitHub Actions Studio workflow runs. Args: {}.',
-    async execute({ db, channelId }) {
-      const [meeting, episodes, gh] = await Promise.all([
+    async execute({ db, env, channelId }) {
+      const [meeting, episodes, gh, activeWorkday, studioReleases] = await Promise.all([
         db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
-        fetchRecentGitHubRunsCompact(),
+        fetchRecentGitHubRunsCompact(env),
+        db.prepare("SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.workday_id') AS workday_id, json_extract(response_json,'$.date') AS workday_date FROM omega_idempotency_keys WHERE scope='founder_live_workday' AND channel_id=? ORDER BY updated_at DESC LIMIT 1").bind(channelId).first().catch(() => null),
+        db.prepare("SELECT idempotency_key, status, updated_at, substr(response_json,1,160) AS summary FROM omega_idempotency_keys WHERE scope='studio_workday_release' AND channel_id=? ORDER BY updated_at DESC LIMIT 4").bind(channelId).all().catch(() => ({ results: [] })),
       ]);
       const parsedMeetings = (meeting?.results || []).map((m) => {
         const dec = extractJsonSafe(m.decision_json) || {};
@@ -329,6 +350,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         ok: true,
         data: {
           cairo_now: cairoNow(),
+          standing_release_auth_active: String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true',
+          active_workday: activeWorkday || null,
+          studio_releases: studioReleases?.results || [],
           recent_meetings: parsedMeetings,
           recent_episodes: episodes?.results || [],
           github_actions_runs: gh,
@@ -612,6 +636,10 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     allowed_on_paused: true,
     description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-15). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
     async execute({ db, channelId, employeeId, correlationId }, args = {}) {
+      const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first().catch(() => null);
+      if (Number(ctrl?.kill_switch_active) === 1) {
+        return { ok: false, error: 'KILL_SWITCH_ACTIVE', summary_ar: 'مفتاح الإيقاف الطارئ مفعّل — لا يمكن إنشاء مهام تنفيذية جديدة.' };
+      }
       const ownerId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.owner_employee_id || '').trim())
         ? String(args.owner_employee_id).trim()
         : employeeId;
@@ -621,6 +649,23 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       }
       const cleanType = String(args.task_type || 'FOUNDER_EXECUTIVE_TASK')
         .toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 48) || 'FOUNDER_EXECUTIVE_TASK';
+      const idemKey = String(args.idempotency_key || `exec-task:${channelId}:${ownerId}:${cleanType}:${objectiveAr.slice(0, 64)}:${cairoNow().date}`).trim();
+      const existingTask = await db.prepare(
+        `SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'executive_task_create' AND status = 'COMPLETED' LIMIT 1`
+      ).bind(idemKey).first().catch(() => null);
+      if (existingTask?.response_json) {
+        const prev = extractJsonSafe(existingTask.response_json);
+        if (prev?.task_id) {
+          return {
+            ok: true,
+            deduplicated: true,
+            created_task_id: prev.task_id,
+            idempotency_key: idemKey,
+            data: prev,
+            summary_ar: `المهمة موجودة وموثّقة مسبقاً برقم ${prev.task_id} (بدون تكرار، مفتاح عدم التكرار: ${idemKey}).`,
+          };
+        }
+      }
       const created = await createOmegaTask(db, {
         channelId,
         taskType: cleanType,
@@ -635,31 +680,39 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         owner_name_ar: CANONICAL_AGENT_BY_ID[ownerId]?.name_ar || ownerId,
         objective_ar: objectiveAr,
         acceptance_criteria_ar: String(args.acceptance_criteria_ar || '').trim(),
+        idempotency_key: idemKey,
         created_at_cairo: cairoNow().iso,
       };
       await db.prepare(
         `UPDATE omega_tasks SET checkpoint_json = ?, updated_at = ? WHERE id = ?`
       ).bind(JSON.stringify(checkpoint), cairoNow().iso, created.id).run();
+      const receiptPayload = {
+        task_id: created.id,
+        status: created.status,
+        task_type: cleanType,
+        owner_employee_id: ownerId,
+        owner_name_ar: checkpoint.owner_name_ar,
+        objective_ar: objectiveAr,
+        idempotency_key: idemKey,
+      };
+      await db.prepare(
+        `INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'executive_task_create', ?, ?, 'COMPLETED', ?, ?, ?)`
+      ).bind(idemKey, channelId, correlationId, JSON.stringify(receiptPayload), cairoNow().iso, cairoNow().iso).run().catch(() => {});
       await writeOmegaAuditLog(db, {
         actor: employeeId,
         action: 'EXECUTIVE_TASK_CREATED',
         channelId,
         correlationId,
         outcome: 'OK',
-        detail: { task_id: created.id, owner_employee_id: ownerId, task_type: cleanType, objective_ar: objectiveAr.slice(0, 180) },
+        detail: { task_id: created.id, owner_employee_id: ownerId, task_type: cleanType, idempotency_key: idemKey, objective_ar: objectiveAr.slice(0, 180) },
       }).catch(() => {});
       return {
         ok: true,
         created_task_id: created.id,
-        data: {
-          task_id: created.id,
-          status: created.status,
-          task_type: cleanType,
-          owner_employee_id: ownerId,
-          owner_name_ar: checkpoint.owner_name_ar,
-          objective_ar: objectiveAr,
-        },
-        summary_ar: `تم إنشاء مهمة دائمة موثّقة برقم ${created.id} مسندة إلى ${checkpoint.owner_name_ar} (${ownerId}).`,
+        idempotency_key: idemKey,
+        data: receiptPayload,
+        summary_ar: `تم إنشاء مهمة دائمة موثّقة برقم ${created.id} مسندة إلى ${checkpoint.owner_name_ar} (${ownerId}) بمفتاح عدم تكرار ${idemKey}.`,
       };
     },
   },
@@ -670,13 +723,21 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L8',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'List open and recent durable omega_tasks for this channel. Optional args: {"status":"PENDING|RUNNING|COMPLETED","limit":6}.',
+    description: 'List ALL open, unverified, failed, and recent durable omega_tasks for this channel with full counts_by_status (never omits PENDING or OUTCOME_UNVERIFIED). Optional args: {"status":"PENDING|RUNNING|COMPLETED|OUTCOME_UNVERIFIED|FAILED","limit":25}.',
     async execute({ db, channelId }, args = {}) {
-      const limit = Math.min(10, Math.max(1, Number(args.limit || 6)));
+      const limit = Math.min(40, Math.max(1, Number(args.limit || 25)));
       const statusFilter = String(args.status || '').trim().toUpperCase();
-      const rows = statusFilter && ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'OUTCOME_UNVERIFIED'].includes(statusFilter)
-        ? await db.prepare('SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, statusFilter, limit).all().catch(() => ({ results: [] }))
-        : await db.prepare('SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const [rows, statusCountsRes] = await Promise.all([
+        statusFilter && ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'OUTCOME_UNVERIFIED'].includes(statusFilter)
+          ? db.prepare('SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ? AND status = ? ORDER BY updated_at DESC LIMIT ?').bind(channelId, statusFilter, limit).all().catch(() => ({ results: [] }))
+          : db.prepare(`SELECT id, task_type, status, error_msg, checkpoint_json, created_at, updated_at FROM omega_tasks WHERE channel_id = ?
+              ORDER BY CASE status WHEN 'RUNNING' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'OUTCOME_UNVERIFIED' THEN 2 WHEN 'FAILED' THEN 3 ELSE 4 END, updated_at DESC LIMIT ?`).bind(channelId, limit).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_tasks WHERE channel_id = ? GROUP BY status').bind(channelId).all().catch(() => ({ results: [] })),
+      ]);
+      const countsByStatus = { COMPLETED: 0, PENDING: 0, RUNNING: 0, OUTCOME_UNVERIFIED: 0, FAILED: 0 };
+      for (const sc of (statusCountsRes?.results || [])) {
+        countsByStatus[String(sc.status || 'UNKNOWN')] = Number(sc.cnt || 0);
+      }
       const rawTasks = rows?.results || [];
       const needTraces = rawTasks.some((r) => ['OUTCOME_UNVERIFIED', 'FAILED'].includes(String(r.status || '')));
       const recentFailTraces = needTraces
@@ -720,8 +781,8 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       });
       return {
         ok: true,
-        data: { count: tasks.length, tasks },
-        summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks مع إرفاق سبب الفشل الفعلي من آثار التنفيذ لأي مهمة غير مكتملة.`,
+        data: { count: tasks.length, counts_by_status: countsByStatus, tasks },
+        summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks (إجمالي القناة: COMPLETED=${countsByStatus.COMPLETED}, PENDING=${countsByStatus.PENDING}, RUNNING=${countsByStatus.RUNNING}, OUTCOME_UNVERIFIED=${countsByStatus.OUTCOME_UNVERIFIED}, FAILED=${countsByStatus.FAILED}) مع إرفاق سبب الفشل الفعلي من آثار التنفيذ لأي مهمة غير مكتملة.`,
       };
     },
   },

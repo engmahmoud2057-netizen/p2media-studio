@@ -707,9 +707,14 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('JOB_ASSIGNED','WORKER_FAILED','COMPLETED','PARTIAL') LIMIT 1`
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
       const yHasPendingStudioRelease = Boolean(
-        yWd && ['COMPLETED', 'PARTIAL'].includes(yWd.status) && !(await db.prepare(
-          `SELECT 1 FROM omega_idempotency_keys WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ? AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED') LIMIT 1`
-        ).bind(channelId, `studio-workday-release:${channelId}:${yesterdayCairo}:%`).first().catch(() => null))
+        yWd && ['COMPLETED', 'PARTIAL'].includes(yWd.status) && (
+          !(await db.prepare(
+            `SELECT 1 FROM omega_idempotency_keys WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ? AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED') LIMIT 1`
+          ).bind(channelId, `studio-workday-release:${channelId}:${yesterdayCairo}:%`).first().catch(() => null))
+          || Boolean(await db.prepare(
+            `SELECT 1 FROM creator_meetings WHERE id = ? AND channel_id = ? AND json_extract(decision_json,'$.studio_state') = 'HOLD_FOR_PRODUCTION_RELEASE' LIMIT 1`
+          ).bind(`CMTG-PUB:${channelId}:${yesterdayCairo}`, channelId).first().catch(() => null))
+        )
       );
       const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
         || yHasPendingStudioRelease
@@ -782,7 +787,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
             AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
-        slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
+        const stillInHold = Boolean(await db.prepare(
+          `SELECT 1 FROM creator_meetings WHERE id = ? AND channel_id = ? AND json_extract(decision_json,'$.studio_state') = 'HOLD_FOR_PRODUCTION_RELEASE' LIMIT 1`
+        ).bind(canonicalMtgId, channelId).first().catch(() => null));
+        const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
+        slots = stillInHold ? [...new Set(['primary', ...uncollected])] : uncollected;
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
     }

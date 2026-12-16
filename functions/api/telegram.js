@@ -66,6 +66,7 @@ import {
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
+  chunkTelegramText,
   configuredPrivateFounderChat,
   sendPrivateFounderAcceptanceReport,
 } from '../_omega-telegram-acceptance-report.js';
@@ -450,7 +451,8 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
       '4) لو الإجابة جاهزة بدون أدوات (أو بعد استلام VERIFIED_TOOL_RESULTS)، أرجع JSON فقط: {"intent":"DIRECT_ANSWER|EXECUTED|TASK_CREATED|DISCUSS|QUESTION|PROPOSE","answer":"ردك بالمصري الطبيعي"}.',
       '5) نزاهة صارمة ومنهجية سببية: ممنوع اختلاق أرقام أو ادعاء تنفيذ أداة أو رقم مهمة OMG-TSK لم يظهر فعلياً في VERIFIED_TOOL_RESULTS. فرّق بوضوح بين الحقيقة المثبتة بدليل/أثر وبين الفرضية أو السبب غير المتحقق؛ لا تعزُ أي فشل لسبب بالاستنتاج دون فحص الأثر الفعلي (verified_trace_cause)، التزم بمواصفة البنية الموثّقة في context.architecture_knowledge وحساب فروق التوقيت (UTC مقابل القاهرة UTC+2)، وإذا أخطأت سابقاً اعترف بالخطأ وصحّحه بالدليل.',
       '6) شفافية المعرفة والخطط: راجع context.employee_knowledge_profile الخاص بك (أعمالك المكتملة، خططك الحالية وأسبابها، دروسك الفردية، تجاربك المؤكدة والمرفوضة، ونقل المعرفة مع زملائك). إذا لم يكن لديك اكتشاف جديد (has_new_discoveries=false) صرّح بذلك بصدق ولا تختلق اكتشافاً أو خطة بأثر رجعي.',
-      'الحالة التشغيلية الحالية مصدرها context.live_shift عند توفرها. المحادثات والذاكرة تاريخ فقط. التفويض الساري لا يحتاج إشارة أخرى لنفس النطاق. فرّق بين التكليف والإنجاز، ولا تستنتج سبب التعطيل من التخمين. اختلاف نسخة الوردية عن الإصدار الحالي يمنع تنفيذ مرحلتها مباشرة على هذا الإصدار ولا يلغي التفويض.',
+      'الحالة التشغيلية الحالية مصدرها context.live_shift عند توفرها (بما فيها counts_by_status وكل مهام PENDING وOUTCOME_UNVERIFIED بدون حذف أي حالة). المحادثات والذاكرة تاريخ فقط.',
+      '7) سياسة التفويض الدائم والسيادة الإنتاجية (إلزامية): التفويض الدائم للتحرير الإنتاجي (P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH=true) مفعّل بالفعل — ممنوع نهائياً طلب موافقة روتينية أو «إشارة» من المؤسس لرفع HOLD_FOR_PRODUCTION_RELEASE؛ التحرير يتم تلقائياً عبر releaseEpisodesFromCompletedWorkday فور إغلاق مهام الوردية واجتياز بوابات الجودة والقرآن والشريعة وYPP. وممنوع تماماً الوعد بنشر يومي إجباري («تنزل حلقة النهاردة» أو حصة 2 شورت) لأن عدد الحلقات (بما فيها 0 أو التأجيل POSTPONE) قرار سيادي مستقل للمجلس.',
       'الأدوات المعتمدة المتاحة لك الآن:',
       toolsCatalog,
       JSON.stringify({
@@ -478,18 +480,28 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
   if (!token || !chatId) return { ok: false, reason: 'telegram_not_configured' };
-  const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    signal: AbortSignal.timeout(7000),
-    body: JSON.stringify({ chat_id: chatId, text: String(text).slice(0, 3900) }),
-  });
-  return r.json().catch(() => ({ ok: r.ok }));
+  const chunks = chunkTelegramText(text, 3950);
+  if (!chunks.length) return { ok: false, reason: 'empty_text' };
+  let lastResult = { ok: false };
+  const messageIds = [];
+  for (const chunk of chunks) {
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(7000),
+      body: JSON.stringify({ chat_id: chatId, text: chunk }),
+    });
+    const parsed = await r.json().catch(() => ({ ok: r.ok }));
+    lastResult = parsed;
+    if (!parsed?.ok) return { ...parsed, chunks_sent: messageIds.length };
+    if (parsed?.result?.message_id) messageIds.push(parsed.result.message_id);
+  }
+  return { ...lastResult, chunks_sent: messageIds.length, ...(messageIds.length > 1 ? { message_ids: messageIds } : {}) };
 }
 
 const CREATOR_EMPLOYEE_IDS = Object.freeze(Object.keys(EMPLOYEE_CONVERSATION_STYLE_BY_ID));
 const TELEGRAM_REASONING_MODEL = '@cf/openai/gpt-oss-120b';
-const TELEGRAM_MAX_OUTPUT_TOKENS = 1200;
+const TELEGRAM_MAX_OUTPUT_TOKENS = 8192;
 const READ_ONLY_INTENTS = new Set(['DISCUSS', 'QUESTION', 'SIMULATE', 'PROPOSE']);
 const EXECUTIVE_INTENTS = new Set(['DISCUSS', 'QUESTION', 'SIMULATE', 'PROPOSE', 'DIRECT_ANSWER', 'EXECUTED', 'TASK_CREATED']);
 const FOUNDER_COMMANDS = new Set(['channels_report', 'eod', 'report', 'plan', 'meeting', 'quota', 'thumbnail', 'status', 'trends', 'render']);
@@ -1314,7 +1326,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const scopedStatusLabels = [channelId, ch.name, ch.handle,
     String(ch.name || '').replace(/^(?:مساح[ةه]|عائل[ةه]|قنا[ةه])\s+/u, '')];
   const freshInput = !resume || resume.refreshContext === true
-    || Boolean(resume?.sha && env?.CF_PAGES_COMMIT_SHA && resume.sha !== env.CF_PAGES_COMMIT_SHA);
+    || Boolean(resume?.sha && env?.CF_PAGES_COMMIT_SHA && resume.sha !== env.CF_PAGES_COMMIT_SHA)
+    || Boolean(founderExecutiveAuthorized && typeof resume?.prompt === 'string' && !resume.prompt.includes('الأدوات المعتمدة'));
   if (!command && freshInput && isDirectChannelStatusQuestion(userText, { channelLabels: scopedStatusLabels })) {
     const omegaStatus = await truthfulOmegaStatus(db, env);
     const op = await inspectChannelOperationalStatus(db, env, { channelId, liveActState, omegaStatus, cairo });
@@ -1508,6 +1521,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     // Ordinary discussion cannot launch a collaboration.
     activeMods = [
       'omega_foundation',
+      ...(execAuthorized ? ['executive_tools'] : []),
       ...(kList.length ? ['collective_brain'] : []),
       ...(sList.length ? ['synapse'] : []),
       ...(fList.length ? ['fractal'] : []),
@@ -1564,7 +1578,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           FROM omega_idempotency_keys WHERE channel_id=? AND idempotency_key=?`)
           .bind(channelId, 'council-public:' + channelId + ':' + cairo.date).first().catch(() => null) : null,
         loadEmployeeKnowledgeProfile(db, { channelId, employeeId: specialist.id }).catch(() => null),
-        (execAuthorized || resume?.noticeTrace) && /(?:ورد[يى]|مهام|مهم[هة]|تعطيل|مؤسس|إنتاج|انتاج|تفويض|قرار|عمل|[شس]غل|حالة|حال[ةه]|مجلس|workday|shift|production)/iu.test(userText)
+        (specialist.id === 'AGT-10' || ((execAuthorized || resume?.noticeTrace) && /(?:ورد[يى]|مهام|مهم[هة]|تعطيل|مؤسس|إنتاج|انتاج|تفويض|قرار|عمل|[شس]غل|حالة|حال[ةه]|مجلس|فيديو|حلق|نشر|مشكله|مشكلة|اخبار|أخبار|وضع|حصة|حصه|كوتا|ميزاني|جيت|github|workday|shift|production|hold|audit)/iu.test(userText)))
           ? readTelegramShift(env, channelId, cairo.date).catch(() => null) : null,
       ]);
       const relevant = (rows, limit, cap, recent) => rankTelegramContext(userText,

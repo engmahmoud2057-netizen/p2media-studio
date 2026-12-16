@@ -57,35 +57,66 @@ class _NoTelegramRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _chunk_telegram_text(text: str, max_len: int = 3900) -> list[str]:
+    clean = str(text or "").strip()
+    if not clean:
+        return []
+    if len(clean) <= max_len:
+        return [clean]
+    chunks: list[str] = []
+    remaining = clean
+    while len(remaining) > max_len:
+        cut = remaining.rfind("\n\n", 0, max_len)
+        if cut < int(max_len * 0.45):
+            cut = remaining.rfind("\n", 0, max_len)
+        if cut < int(max_len * 0.45):
+            cut = remaining.rfind(" ", 0, max_len)
+        if cut < int(max_len * 0.30):
+            cut = max_len
+        part = remaining[:cut].strip()
+        if part:
+            chunks.append(part)
+        remaining = remaining[cut:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
 def _send_telegram(text: str, *, verify_private: bool = False) -> bool:
     tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     cid = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_FOUNDER_CHAT_ID") or "").strip()
     if not tok or not cid or (verify_private and not re.fullmatch(r"[1-9][0-9]{0,15}", cid)):
         return False
+    chunks = _chunk_telegram_text(text, 3900)
+    if not chunks:
+        return False
     try:
-        req = urllib.request.Request(
-            f"https://api.telegram.org/bot{tok}/sendMessage",
-            data=json.dumps({"chat_id": cid, "text": text[:3900]}, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        if not verify_private:
-            urllib.request.urlopen(req, timeout=20).read()
-            return True
-        # One bounded send only. An ambiguous response may already have delivered.
-        with urllib.request.build_opener(_NoTelegramRedirect).open(req, timeout=20) as response:
-            if response.status != 200:
+        for chunk in chunks:
+            req = urllib.request.Request(
+                f"https://api.telegram.org/bot{tok}/sendMessage",
+                data=json.dumps({"chat_id": cid, "text": chunk}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            if not verify_private:
+                urllib.request.urlopen(req, timeout=20).read()
+                continue
+            # One bounded send per chunk. An ambiguous response may already have delivered.
+            with urllib.request.build_opener(_NoTelegramRedirect).open(req, timeout=20) as response:
+                if response.status != 200:
+                    return False
+                data = json.loads(response.read(131072))
+            if not isinstance(data, dict) or data.get("ok") is not True:
                 return False
-            data = json.loads(response.read(131072))
-        if not isinstance(data, dict) or data.get("ok") is not True:
-            return False
-        result = data.get("result")
-        if not isinstance(result, dict):
-            return False
-        chat = result.get("chat")
-        message_id = result.get("message_id")
-        return (isinstance(chat, dict) and chat.get("type") == "private" and type(chat.get("id")) is int
-                and chat["id"] == int(cid) and type(message_id) is int and message_id > 0)
+            result = data.get("result")
+            if not isinstance(result, dict):
+                return False
+            chat = result.get("chat")
+            message_id = result.get("message_id")
+            if not (isinstance(chat, dict) and chat.get("type") == "private" and type(chat.get("id")) is int
+                    and chat["id"] == int(cid) and type(message_id) is int and message_id > 0):
+                return False
+        return True
     except Exception as e:
         print(f"[WARN] Telegram delivery not verified ({type(e).__name__})")
         return False

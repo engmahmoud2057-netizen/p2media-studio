@@ -17,8 +17,13 @@ import {
 } from '../functions/_omega-dual-intelligence.js';
 import { enforceShortsOnly2PerDayPolicy } from '../functions/api/meeting.js';
 import { runBoundedCollaboration } from '../functions/_omega-collective-brain.js';
-import { runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
+import { EXECUTIVE_TOOL_REGISTRY, runAutonomousExecutiveLoop } from '../functions/_omega-executive-tools.js';
+import { readTelegramShift } from '../functions/_omega-telegram-shift.js';
+import { chunkTelegramText, sendPrivateFounderAcceptanceReport } from '../functions/_omega-telegram-acceptance-report.js';
+import { reconcileOutcomeUnverifiedTasks } from '../functions/_omega-public-workday.js';
+import { OMEGA_AUDIT_CRON, resolveCronJob } from '../cron_dispatcher/src/index.js';
 import {
+  buildPrivateTelegramPrompt,
   evaluateTelegramCognitiveVerification,
   handleHumanDirectorMessage,
   onRequestPost as telegramOnRequestPost,
@@ -578,4 +583,125 @@ test('Durable 2-Step Collaboration: checkpointRound1Only persists Round 1 and Ro
   const ev = await db.prepare('SELECT status, round_number FROM omega_collab_events WHERE event_id = ?').bind(r1.event_id).first();
   assert.equal(ev.status, 'COMPLETED');
   assert.equal(ev.round_number, 2);
+});
+
+test('Phase 1 Telegram Delivery Layer: chunkTelegramText cleanly splits >4096-char Arabic replies on paragraph/line boundaries without cognition truncation', async () => {
+  const longText = Array.from({ length: 45 }, (_, i) => `فقرة تحليلية رقم ${i + 1}: ` + 'تفاصيل تشغيلية موثّقة من قاعدة البيانات '.repeat(4)).join('\n\n');
+  assert.ok(longText.length > 7000);
+  const chunks = chunkTelegramText(longText, 3800);
+  assert.ok(chunks.length >= 2, 'Must split into multiple Telegram-safe chunks');
+  for (const c of chunks) {
+    assert.ok(c.length <= 3800 && c.length > 0);
+  }
+  assert.equal(chunks.join('\n\n').replace(/\s+/g, ' ').trim(), longText.replace(/\s+/g, ' ').trim(), 'Zero text loss across chunks');
+
+  const origFetch = globalThis.fetch;
+  const sentPayloads = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sentPayloads.push(body.text);
+    return Response.json({ ok: true, result: { message_id: 900 + sentPayloads.length, chat: { id: 6065493331, type: 'private' } } });
+  };
+  try {
+    const env = makeProdEnv(null);
+    const res = await sendPrivateFounderAcceptanceReport(env, longText);
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'SENT_VERIFIED');
+    assert.equal(res.chunks_sent, chunks.length);
+    assert.equal(sentPayloads.length, chunks.length);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('Phase 2 Complete live_shift, list_executive_tasks full visibility, idempotent executive task creation, and anti-HOLD/no-forced-pub guardrails', async () => {
+  const db = await createMemoryD1();
+  const env = makeProdEnv(db);
+  const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
+  const todayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
+  db.raw.exec(`
+    INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, founder_approval_ref, founder_approved_at, deployed_commit_sha, updated_at)
+    VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, 'FOUNDER-LIVE-AUTH', datetime('now'), '8a52e607492c24f543f27304a0090cc3093c5a8c', datetime('now'));
+    INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('founder-live-workday:tamanina_space:${yesterdayCairo}', 'founder_live_workday', 'tamanina_space', 'CORR-SHIFT-Y', 'PARTIAL',
+      '{"workday_id":"WD-TEST-Y","commit_sha":"8a52e607492c24f543f27304a0090cc3093c5a8c","job":{"owner_role_id":"AGT-03","ordinal":17}}', datetime('now'), datetime('now'));
+  `);
+  for (let i = 1; i <= 7; i += 1) {
+    db.raw.exec(`INSERT INTO omega_tasks (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+      VALUES ('TSK-P-${i}', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'PENDING', 0, 0, 2, 'CORR-SHIFT-Y', '{"owner_role_id":"AGT-13","ordinal":${i},"task_ar":"مهمة ${i}"}', '', datetime('now'), datetime('now'));`);
+  }
+  for (let i = 1; i <= 3; i += 1) {
+    db.raw.exec(`INSERT INTO omega_tasks (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+      VALUES ('TSK-U-${i}', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 0, 2, 'CORR-SHIFT-Y', '{"owner_role_id":"AGT-04","ordinal":${10 + i},"task_ar":"مهمة غامضة ${i}"}', 'DUAL_PROVIDERS_UNAVAILABLE', datetime('now'), datetime('now'));`);
+  }
+
+  const shift = await readTelegramShift(env, 'tamanina_space', todayCairo);
+  assert.ok(shift, 'live_shift must fall back to yesterday when today has not started');
+  assert.equal(shift.workday_id, 'WD-TEST-Y');
+  assert.equal(shift.counts_by_status.PENDING, 7);
+  assert.equal(shift.counts_by_status.OUTCOME_UNVERIFIED, 3);
+  assert.equal(shift.assignments.length, 10, 'Must expose all 7 PENDING + 3 OUTCOME_UNVERIFIED tasks');
+
+  const listed = await EXECUTIVE_TOOL_REGISTRY.list_executive_tasks.execute({ db, env, channelId: 'tamanina_space' }, {});
+  assert.equal(listed.ok, true);
+  assert.equal(listed.data.counts_by_status.PENDING, 7);
+  assert.equal(listed.data.counts_by_status.OUTCOME_UNVERIFIED, 3);
+  assert.equal(listed.data.tasks.filter((t) => t.status === 'OUTCOME_UNVERIFIED').length, 3);
+
+  const t1 = await EXECUTIVE_TOOL_REGISTRY.create_durable_executive_task.execute(
+    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-1' },
+    { owner_employee_id: 'AGT-04', task_type: 'FOLLOW_UP', objective_ar: 'تحديث خطة المحتوى', idempotency_key: 'idem-exec-1' },
+  );
+  const t2 = await EXECUTIVE_TOOL_REGISTRY.create_durable_executive_task.execute(
+    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-2' },
+    { owner_employee_id: 'AGT-04', task_type: 'FOLLOW_UP', objective_ar: 'تحديث خطة المحتوى', idempotency_key: 'idem-exec-1' },
+  );
+  assert.equal(t1.ok, true);
+  assert.equal(t2.ok, true);
+  assert.equal(t2.deduplicated, true);
+  assert.equal(t2.created_task_id, t1.created_task_id, 'Idempotency key must prevent duplicate task creation');
+
+  const prompt = buildPrivateTelegramPrompt({
+    channel: { name: 'مساحة طمأنينة', auto_pilot_enabled: 1 },
+    channelId: 'tamanina_space',
+    specialist: { id: 'AGT-10', name_ar: 'طارق', role_ar: 'مدير عام', style_ar: 'مباشر' },
+    userText: 'ايه الوضع؟',
+    context: { live_shift: shift },
+    founderExecutiveAuthorized: true,
+  });
+  assert.match(prompt, /P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH=true/);
+  assert.match(prompt, /ممنوع نهائياً طلب موافقة روتينية/);
+  assert.match(prompt, /ممنوع تماماً الوعد بنشر يومي إجباري/);
+});
+
+test('Phase 3 OUTCOME_UNVERIFIED reconciliation & UTC-to-Cairo Cron Schedule Accuracy', async () => {
+  const db = await createMemoryD1();
+  const nowIso = new Date().toISOString();
+  db.raw.exec(`
+    INSERT INTO omega_tasks (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at) VALUES
+      ('REC-PROMOTE', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 0, 2, 'CORR-REC', '{"owner_role_id":"AGT-04","artifact":{"text_ar":"محتوى مكتمل","receipt":{"response_id":"resp-ok-1","cost_usd":0}}}', 'WORKER_RUNNER_LOST', '${nowIso}', '${nowIso}'),
+      ('REC-AMBIG', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 0, 2, 'CORR-REC', '{"owner_role_id":"AGT-14"}', 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED', '${nowIso}', '${nowIso}'),
+      ('REC-ZERO', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'OUTCOME_UNVERIFIED', 0, 0, 2, 'CORR-REC', '{"owner_role_id":"AGT-13"}', 'DUAL_PROVIDERS_UNAVAILABLE', '${nowIso}', '${nowIso}');
+    INSERT INTO omega_execution_traces (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json, actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json, evidence_references_json, original_decision_json, final_decision_json, intelligence_changed_decision, decision_actually_executed, resource_consumption_json, observed_outcome, active_production_mode, fallback_reason, provenance_class, channel_id, correlation_id, created_at)
+    VALUES ('OMG-TRC-ZERO1', 'AGT-13', 'OMEGA-11', '[]', '{"provider":"none","provider_returned":false,"response_id":null}', '[]', '[]', '[]', '{}', '{}', 0, 0, '{"cost_usd":0}', 'NOT_EXECUTED', 'LIVE_ADAPTIVE', 'GEMINI_HTTP_429|SANDBASE_COOLDOWN', 'NOT_EXECUTED', 'tamanina_space', 'CORR-REC', '${nowIso}');
+  `);
+  const rec = await reconcileOutcomeUnverifiedTasks(db, { channelId: 'tamanina_space', correlationId: 'CORR-REC', allowIdempotentRequeue: true, nowIso });
+  assert.equal(rec.promoted_completed, 1, 'Verified persisted $0.00 artifact must promote to COMPLETED');
+  assert.equal(rec.requeued_zero_exec, 1, 'Confirmed zero-provider-call task must requeue idempotently');
+  assert.equal(rec.fenced_ambiguous, 1, 'Ambiguous timeout must remain safely fenced without blind replay');
+
+  // Verify UTC-to-Cairo (UTC+2 in Dec) accuracy across all 5 cron slots
+  const dec = (h, m) => Date.UTC(2026, 11, 16, h, m, 0);
+  const j1015 = resolveCronJob(OMEGA_AUDIT_CRON, dec(8, 15));
+  const j1615 = resolveCronJob(OMEGA_AUDIT_CRON, dec(14, 15));
+  const j1915 = resolveCronJob(OMEGA_AUDIT_CRON, dec(17, 15));
+  const j2315 = resolveCronJob(OMEGA_AUDIT_CRON, dec(21, 15));
+  const j2345 = resolveCronJob(OMEGA_AUDIT_CRON, dec(21, 45));
+  assert.equal(j1015?.cairo_slot, '10:15');
+  assert.equal(j1615?.cairo_slot, '16:15');
+  assert.equal(j1615?.execution_opportunity_only, true);
+  assert.equal(j1915?.cairo_slot, '19:15');
+  assert.equal(j1915?.execution_opportunity_only, true);
+  assert.equal(j2315?.cairo_slot, '23:15');
+  assert.equal(j2345?.label, '23:45_CAIRO_OMEGA_AUDIT');
 });

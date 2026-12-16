@@ -458,7 +458,7 @@ ${factsJson}
       employeeId: 'AGT-10',
       capability: 'production_eod_reflection',
       forbidGroq: production,
-      maxTokens: 2048,
+      maxTokens: 8192,
       temperature: 0.35,
       jsonMode: true,
       thinkingLevel: 'adaptive',
@@ -548,9 +548,39 @@ ${factsJson}
     ? `${ctrSummary.impression_weighted_ctr_pct}% (${ctrSummary.total_impressions} انطباع رسمي)`
     : 'لا توجد بيانات كافية لقياس CTR';
 
+  // Explicit EOD (23:15 Cairo) HOLD escalation alert if today's council meeting remains stuck in HOLD_FOR_PRODUCTION_RELEASE.
+  let holdEscalationAlert = null;
+  let holdAlertLine = '';
+  const todayHoldMtg = await db.prepare(
+    `SELECT id, json_extract(decision_json,'$.studio_state') AS studio_state,
+            json_extract(decision_json,'$.production_plan_approved') AS approved
+       FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1`
+  ).bind(`CMTG-PUB:${channelId}:${cairo.date}`, channelId).first().catch(() => null);
+  if (todayHoldMtg && todayHoldMtg.studio_state === 'HOLD_FOR_PRODUCTION_RELEASE' && Number(todayHoldMtg.approved) !== 1) {
+    const [wdRow, lastFailTrace] = await Promise.all([
+      db.prepare(`SELECT status, json_extract(response_json,'$.workday_id') AS wid FROM omega_idempotency_keys WHERE idempotency_key=? AND channel_id=? LIMIT 1`)
+        .bind(`founder-live-workday:${channelId}:${cairo.date}`, channelId).first().catch(() => null),
+      db.prepare(`SELECT execution_id, employee_id, observed_outcome, fallback_reason FROM omega_execution_traces WHERE channel_id=? AND (fallback_reason IS NOT NULL OR observed_outcome IN ('BLOCKED','FAILED','NOT_EXECUTED')) ORDER BY created_at DESC LIMIT 1`)
+        .bind(channelId).first().catch(() => null),
+    ]);
+    holdEscalationAlert = {
+      meeting_id: todayHoldMtg.id,
+      workday_id: wdRow?.wid || null,
+      workday_status: wdRow?.status || null,
+      last_failure_trace_id: lastFailTrace?.execution_id || null,
+      blocker_cause: lastFailTrace?.fallback_reason || lastFailTrace?.observed_outcome || 'HOLD_UNRESOLVED_AT_EOD',
+    };
+    holdAlertLine = `\n⚠️ تنبيه تصعيد نهاية اليوم (23:15): الاجتماع ${todayHoldMtg.id} ما زال في HOLD_FOR_PRODUCTION_RELEASE (الوردية: ${holdEscalationAlert.workday_id || 'غير مسجلة'} / ${holdEscalationAlert.workday_status || 'NONE'} | آخر أثر تعثّر: ${holdEscalationAlert.last_failure_trace_id || 'لا يوجد'} — ${holdEscalationAlert.blocker_cause}).`;
+    await db.prepare(
+      `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+       VALUES (?, 'AGT-10', 'EOD_HOLD_ESCALATION_ALERT', ?, ?, 'ALERT', ?, ?)`
+    ).bind(uid('OMG-HLD'), channelId, `EOD:${channelId}:${cairo.date}`, JSON.stringify(holdEscalationAlert), cairo.iso).run().catch(() => {});
+  }
+
   const founderReportText = [
     `🌙 التقرير الإداري اليومي للمؤسس — شركة P2Media`,
     `القناة: ${chRow?.name || channelId}${chRow?.handle ? ` (${chRow.handle})` : ''} | التاريخ: ${cairo.date} | التكلفة الإجمالية غير مقاسة هنا`,
+    ...(holdAlertLine ? [holdAlertLine] : []),
     ``,
     `1️⃣ إنجازات الشركة اليوم (حقائق D1 فقط):`,
     achievementsBlock,
@@ -578,8 +608,7 @@ ${factsJson}
 
   let telegramDelivery = { sent: false, status: 'NOT_REQUESTED' };
   if (sendTelegram) {
-    const reportText = founderReportText.length <= 3800 ? founderReportText
-      : founderReportText.slice(0, 3760).replace(/[\uD800-\uDBFF]$/, '') + '\n[اختُصر التقرير لحد الرسالة]';
+    const reportText = founderReportText;
     const action = `eod_founder_report:${cairo.date}`;
     const claimId = `EOD:${channelId}:${cairo.date}`;
     let claim;

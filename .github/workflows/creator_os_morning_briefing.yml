@@ -1,4 +1,4 @@
-name: CreatorOS — 09:00 AM Daily Morning Council & Telegram Briefing (0 EGP)
+name: CreatorOS — Cloud Council, Workday & Executive Reasoning (10:15 Cairo / 0 EGP)
 
 on:
   # Triggered exclusively by Cloudflare Worker `p2media-cron-dispatcher` (`15 8 * * *` = 10:15 AM Cairo)

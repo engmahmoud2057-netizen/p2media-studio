@@ -291,7 +291,7 @@ export async function reserveStudioGemini(env,{model,channelId,key,correlationId
   return old ? {reserved:true,idempotent_replay:true} : deny('STUDIO_FREE_ROUTE_UNAVAILABLE');
 }
 
-const PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS = 2048;
+const PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS = 8192;
 const privateTelegramHealthKey = env => (env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY?.trim()
   && (env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST || env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT))
   ? 'gemini_private_telegram' : 'gemini_public_audience';
@@ -341,7 +341,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         const dsEffort = resolvedThinking || 'medium';
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
-          maxTokens: dsEffort === 'high' ? 4096 : (dsEffort === 'medium' ? 3072 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+          maxTokens: dsEffort === 'high' ? 16384 : (dsEffort === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
           temperature: 0.3,
           jsonMode: true,
           thinkingLevel: dsEffort,
@@ -522,7 +522,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     let attemptCalls = 0, failure = null, answer = null, transportError = null;
     const interactiveFetch = async (url, opts) => {
       const body = JSON.parse(opts.body);
-      const minInteractiveOut = resolvedThinking === 'high' ? 8192 : (resolvedThinking === 'medium' ? 4096 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
+      const minInteractiveOut = resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
       if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(minInteractiveOut, Number(body.generationConfig.maxOutputTokens || 0));
       if (body.generation_config) body.generation_config.max_output_tokens = Math.max(minInteractiveOut, Number(body.generation_config.max_output_tokens || 0));
       const signal = inferenceSignal(deadline);
@@ -536,7 +536,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const attemptStart = Date.now();
     try {
       answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
-        maxTokens: resolvedThinking === 'high' ? 8192 : (resolvedThinking === 'medium' ? 4096 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+        maxTokens: resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
         jsonMode: true, geminiOnly: true,
         preferredModels: [candModel], thinkingLevel: resolvedThinking, channelId, employeeId, capability,
         fetchImpl: interactiveFetch,
@@ -1689,7 +1689,7 @@ async function executePublicNumericTask(db, env = {}, {
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: effectiveIdempotencyKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
-    maxTokens: isCouncil || isTrends || liveWorkday ? 768 : 256, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
+    maxTokens: isCouncil || isTrends || liveWorkday ? 8192 : 4096, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: qualifiedGeminiModels,
     publicOperationsToken: sharedPublicOperationsToken,
@@ -2000,7 +2000,7 @@ export async function callDeepSeekProvider(env, prompt, {
   const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
     && capability === 'private_telegram_conversation' && !hostedInference;
   const sandbaseReasoningPinned = hostedInference || isPrivateTelegramSandbase || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
-  const boundedSandbaseMaxTokens = Math.min(8192, Math.max(256, Number(maxTokens || 2048)));
+  const boundedSandbaseMaxTokens = Math.min(16384, Math.max(512, Number(maxTokens || 8192)));
   const sandbaseEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
   const body = activeProviderKey === 'sandbase'
     ? {
@@ -2008,10 +2008,10 @@ export async function callDeepSeekProvider(env, prompt, {
         messages,
         temperature,
         // Never cap SandBase reasoning models with a tight max_tokens on high/medium effort —
-        // reasoning_tokens can exhaust 4096 and leave content="" (SANDBASE_EMPTY_RESPONSE).
+        // reasoning_tokens can exhaust low caps and leave content="" (SANDBASE_EMPTY_RESPONSE).
         ...(sandbaseReasoningPinned
           ? { reasoning_effort: sandbaseEffort }
-          : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(2048, boundedSandbaseMaxTokens * 2)) }),
+          : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(8192, boundedSandbaseMaxTokens)) }),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }
@@ -2019,7 +2019,7 @@ export async function callDeepSeekProvider(env, prompt, {
         model: modelId,
         messages,
         temperature,
-        max_tokens: Math.min(8192, Math.max(256, Number(maxTokens || 2048))),
+        max_tokens: Math.min(16384, Math.max(512, Number(maxTokens || 8192))),
         reasoning: { effort },
         include_reasoning: true,
         provider: {
@@ -2184,9 +2184,12 @@ export async function callDeepSeekProvider(env, prompt, {
     const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens || 0);
     const totalTokens = Number(usage.total_tokens || inputTokens + outputTokens);
     const latencyMs = Date.now() - t0;
-    const councilTruncated = hostedInference && data?.choices?.[0]?.finish_reason === 'length';
+    const finishReason = data?.choices?.[0]?.finish_reason || null;
+    const councilTruncated = hostedInference && finishReason === 'length';
     if (councilTruncated || (!text && toolCalls.length === 0)) {
-      const emptyCode = councilTruncated ? (isHostedWorkday ? 'SANDBASE_WORKDAY_OUTPUT_TRUNCATED' : 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED') : activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
+      const emptyCode = councilTruncated
+        ? (isHostedWorkday ? 'SANDBASE_WORKDAY_OUTPUT_TRUNCATED' : 'SANDBASE_COUNCIL_OUTPUT_TRUNCATED')
+        : activeProviderKey === 'sandbase' ? 'SANDBASE_EMPTY_RESPONSE' : 'OPENROUTER_EMPTY_RESPONSE';
       await recordDeepSeekQuotaTelemetry(db, {
         provider: activeProviderKey,
         status: 502,
@@ -2197,10 +2200,11 @@ export async function callDeepSeekProvider(env, prompt, {
         ok: false,
         provider: providerLabel,
         model: modelId,
+        finish_reason: finishReason,
         error_code: emptyCode,
         latency_ms: latencyMs,
         ...(hostedInference ? { rejected_provider_receipt: {
-          response_id: responseId, provider: providerLabel, model: modelId,
+          response_id: responseId, provider: providerLabel, model: modelId, finish_reason: finishReason,
           usage: { input_tokens: inputTokens, output_tokens: outputTokens,
             total_tokens: totalTokens, reasoning_tokens: reasoningTokens, cost_usd: actualCost },
         } } : {}),
@@ -2220,6 +2224,7 @@ export async function callDeepSeekProvider(env, prompt, {
       provider: providerLabel,
       model: returnedModel,
       requested_model: modelId,
+      finish_reason: finishReason,
       text,
       tool_calls: toolCalls,
       reasoning_summary_present: Boolean(
@@ -2232,6 +2237,7 @@ export async function callDeepSeekProvider(env, prompt, {
         provider: providerLabel,
         model: returnedModel,
         response_id: responseId,
+        finish_reason: finishReason,
         provider_returned: true,
         usage: {
           input_tokens: inputTokens,
@@ -3755,7 +3761,7 @@ export async function executePinnedArenaGeminiModel(db, env = {}, {
   const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
   const gcfg = {
     temperature: 0.3,
-    maxOutputTokens: Math.min(4096, Math.max(512, Number(maxTokens) || 2048)),
+    maxOutputTokens: Math.min(16384, Math.max(512, Number(maxTokens) || 8192)),
     thinkingConfig: cleanModel.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: 'low' },
   };
   const hasTools = Array.isArray(tools) && tools.length > 0;
@@ -4358,7 +4364,7 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
               contents: [{ role: 'user', parts: [{ text: makePrompt(`probe_${model}`) }] }],
               generationConfig: {
                 temperature: 0.1,
-                maxOutputTokens: 1024,
+                maxOutputTokens: 4096,
                 responseMimeType: 'application/json',
                 thinkingConfig: model.startsWith('gemini-2.5') ? { thinkingBudget: 256 } : { thinkingLevel: 'low' },
               },

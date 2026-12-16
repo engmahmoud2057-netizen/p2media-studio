@@ -709,3 +709,110 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       workday_id:workdayId,artifact,...(corrections.length?{additional_tasks:corrections.length}:{}),council:record.council,...(live?{job:record.job}:{})};
   } catch { return fail('WORKDAY_OUTCOME_UNVERIFIED'); }
 }
+
+/**
+ * Bounded reconciliation for OUTCOME_UNVERIFIED workday tasks:
+ *  - Promotes tasks to COMPLETED if persisted checkpoint/trace already carries a verified $0.00 response_id.
+ *  - Optionally idempotently requeues ONLY when D1 proves zero provider execution (no timeout/ambiguity, no active RESERVED lock).
+ *  - Keeps ambiguous mid-flight timeouts (e.g. SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED) safely fenced without blind replay.
+ */
+export async function reconcileOutcomeUnverifiedTasks(db, {
+  channelId = 'tamanina_space',
+  correlationId = null,
+  allowIdempotentRequeue = false,
+  nowIso = new Date().toISOString(),
+} = {}) {
+  const rowsRes = correlationId
+    ? await db.prepare(
+        `SELECT id, correlation_id, retry_count, max_retries, error_msg, checkpoint_json, updated_at
+           FROM omega_tasks
+          WHERE channel_id = ? AND correlation_id = ? AND status = 'OUTCOME_UNVERIFIED'
+          ORDER BY created_at ASC, id ASC LIMIT 20`
+      ).bind(channelId, correlationId).all().catch(() => ({ results: [] }))
+    : await db.prepare(
+        `SELECT id, correlation_id, retry_count, max_retries, error_msg, checkpoint_json, updated_at
+           FROM omega_tasks
+          WHERE channel_id = ? AND status = 'OUTCOME_UNVERIFIED'
+          ORDER BY updated_at DESC LIMIT 20`
+      ).bind(channelId).all().catch(() => ({ results: [] }));
+  const tasks = rowsRes?.results || [];
+  let promotedCompleted = 0;
+  let requeuedZeroExec = 0;
+  let fencedAmbiguous = 0;
+  const details = [];
+
+  for (const t of tasks) {
+    const cp = (() => { try { return JSON.parse(t.checkpoint_json || '{}'); } catch { return {}; } })();
+    const artReceipt = cp?.artifact?.receipt;
+    const hasPersistedArtifact = Boolean(
+      artReceipt?.response_id
+      && Number(artReceipt?.cost_usd ?? -1) === 0
+      && typeof cp?.artifact?.text_ar === 'string'
+      && cp.artifact.text_ar.trim().length > 0
+    );
+    if (hasPersistedArtifact) {
+      const upd = await db.prepare(
+        `UPDATE omega_tasks SET status = 'COMPLETED', error_msg = '', updated_at = ?
+          WHERE id = ? AND channel_id = ? AND status = 'OUTCOME_UNVERIFIED'`
+      ).bind(nowIso, t.id, channelId).run().catch(() => null);
+      if (Number(upd?.meta?.changes) === 1) {
+        promotedCompleted += 1;
+        details.push({ task_id: t.id, action: 'PROMOTED_COMPLETED', response_id: artReceipt.response_id });
+        continue;
+      }
+    }
+
+    const owner = cp?.owner_role_id || cp?.owner_employee_id || null;
+    const trace = owner ? await db.prepare(
+      `SELECT execution_id, observed_outcome, fallback_reason, actual_model_and_provider_json
+         FROM omega_execution_traces
+        WHERE channel_id = ? AND employee_id = ?
+          AND abs(julianday(created_at) - julianday(?)) * 86400 <= 180
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId, owner, t.updated_at).first().catch(() => null) : null;
+    const meta = (() => { try { return JSON.parse(trace?.actual_model_and_provider_json || '{}'); } catch { return {}; } })();
+    const isAmbiguousTimeout = /TIMEOUT|UNCERTAIN|OUTCOME_UNVERIFIED|NETWORK/i.test(
+      `${t.error_msg || ''} ${trace?.fallback_reason || ''}`
+    );
+    const confirmedZeroExec = Boolean(
+      trace
+      && !isAmbiguousTimeout
+      && trace.observed_outcome === 'NOT_EXECUTED'
+      && meta?.provider_returned === false
+      && !meta?.response_id
+    );
+    const activeResv = await db.prepare(
+      `SELECT 1 FROM omega_resource_reservations
+        WHERE channel_id = ? AND status = 'RESERVED' AND correlation_id = ? LIMIT 1`
+    ).bind(channelId, t.correlation_id).first().catch(() => null);
+
+    if (allowIdempotentRequeue && confirmedZeroExec && !activeResv && Number(t.retry_count || 0) < Math.min(2, Number(t.max_retries || 2))) {
+      const upd = await db.prepare(
+        `UPDATE omega_tasks SET status = 'PENDING', retry_count = retry_count + 1, error_msg = '', updated_at = ?
+          WHERE id = ? AND channel_id = ? AND status = 'OUTCOME_UNVERIFIED'`
+      ).bind(nowIso, t.id, channelId).run().catch(() => null);
+      if (Number(upd?.meta?.changes) === 1) {
+        requeuedZeroExec += 1;
+        details.push({ task_id: t.id, action: 'REQUEUED_CONFIRMED_ZERO_EXEC', trace_id: trace.execution_id });
+        continue;
+      }
+    }
+
+    fencedAmbiguous += 1;
+    details.push({
+      task_id: t.id,
+      action: 'FENCED_AMBIGUOUS_NO_REPLAY',
+      trace_id: trace?.execution_id || null,
+      reason: trace?.fallback_reason || t.error_msg || 'OUTCOME_UNVERIFIED',
+    });
+  }
+
+  return {
+    ok: true,
+    scanned: tasks.length,
+    promoted_completed: promotedCompleted,
+    requeued_zero_exec: requeuedZeroExec,
+    fenced_ambiguous: fencedAmbiguous,
+    details,
+  };
+}

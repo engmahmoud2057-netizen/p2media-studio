@@ -47,6 +47,7 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 7 * * *':
       return {
         label: '10:15_AM_CAIRO_MORNING_COUNCIL_POST_QUOTA_RESET',
+        cairo_slot: '10:15',
         type: 'github_workflow',
         workflow: 'creator_os_morning_briefing.yml',
         inputs: { channel_id: 'tamanina_space', slot: '10:15_morning_briefing' },
@@ -55,6 +56,8 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 16 * * *':
       return {
         label: '04:00_PM_CAIRO_SHORT_1_RENDER_FOR_PUBLISH_AT',
+        cairo_slot: '16:15',
+        execution_opportunity_only: true,
         type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'tamanina_space', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
@@ -63,6 +66,8 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 19 * * *':
       return {
         label: '07:00_PM_CAIRO_SHORT_2_RENDER_FOR_PUBLISH_AT',
+        cairo_slot: '19:15',
+        execution_opportunity_only: true,
         type: 'github_workflow',
         workflow: 'creator_os_studio.yml',
         inputs: { channel_id: 'tamanina_space', format: 'short', dialect: 'egyptian', tts_engine: 'gemini', publish_youtube: 'true' },
@@ -70,6 +75,7 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     case '0 21 * * *':
       return {
         label: '11:00_PM_CAIRO_EOD_FOUNDER_REPORT',
+        cairo_slot: '23:15',
         type: 'pages_api',
         path: '/api/company-ops',
         body: { action: 'evening_founder_report', channel_id: 'tamanina_space', send_telegram: true },

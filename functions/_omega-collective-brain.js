@@ -1207,9 +1207,11 @@ export async function proposeFromCouncilObservations(db, env, {
     let response = await callGeminiCreator(callEnv, prompt, {
       geminiOnly: !dualActive, preferredModels: dualActive ? [...APPROVED_GEMINI_CASCADE] : [model], thinkingLevel: dualActive ? 'low' : 'high',
       channelId, employeeId: reviewer.id, capability: 'collective_brain',
-      maxTokens: 1024, jsonMode: true, onAttempt: dualActive ? undefined : noteAttempt,
+      maxTokens: 8192, jsonMode: true, onAttempt: dualActive ? undefined : noteAttempt,
     }).catch(() => null);
-    let provName = response?.text ? 'google_gemini' : null;
+    let provName = response?.text
+      ? (response?.provider_response?.provider || (String(response?.provider_response?.model || response?.model || '').includes('deepseek') ? 'sandbase_deepseek_free' : 'google_gemini'))
+      : null;
     if (response?.text && dualActive) {
       noteAttempt?.();
     }
@@ -1217,7 +1219,7 @@ export async function proposeFromCouncilObservations(db, env, {
       const { callDeepSeekProvider } = await import('./_omega-dual-intelligence.js');
       const dsRes = await callDeepSeekProvider(env, prompt, {
         provider: 'sandbase',
-        maxTokens: 1536,
+        maxTokens: 8192,
         temperature: 0.35,
         jsonMode: true,
         thinkingLevel: 'low',
