@@ -604,7 +604,7 @@ jobs:
           ARENA_REQUIRE_COMPLETE: '1'
           ARENA_CONF_OUT_DIR: confirmatory_v5_out
           ARENA_CONF_BATCH_ID: CONF-20261215-V5-CONFIRMATORY
-          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || needs.v5_gate.outputs.run_suites }}
+          ARENA_CONF_SUITES: ${{ needs.v5_gate.outputs.run_suites }}
           ARENA_SYNAPSE_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
           ARENA_FRACTAL_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
           ARENA_PORTABILITY_PINNED_MODEL: gemini-3.6-flash
