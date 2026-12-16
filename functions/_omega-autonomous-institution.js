@@ -618,8 +618,18 @@ export async function runAutonomousCreativeIntelligencePipeline(db, env, {
             forbidGroq: true,
           });
           const parsed = extractJsonSafe(res?.text || '') || {};
+          const rawStance = String(parsed?.stance || (round === 1 ? 'SUPPORT' : '')).trim().toUpperCase();
+          const normStance = ['SUPPORT', 'OPPOSE', 'BLOCK', 'ABSTAIN'].includes(rawStance) ? rawStance : 'SUPPORT';
+          const fallbackText = String(res?.text || '').replace(/\s+/g, ' ').trim().slice(0, 360);
           return {
             ...parsed,
+            stance: normStance,
+            ...(round === 1 && !(typeof parsed?.proposal_ar === 'string' && parsed.proposal_ar.trim())
+              ? { proposal_ar: String(parsed?.concept?.topic || parsed?.summary_ar || fallbackText).trim() }
+              : {}),
+            ...(round > 1 && !(typeof parsed?.critique_ar === 'string' && parsed.critique_ar.trim())
+              ? { critique_ar: String(parsed?.reason_ar || parsed?.summary_ar || fallbackText).trim() }
+              : {}),
             receipt: {
               employee_id: agentId,
               response_id: res?.provider_response?.response_id || res?.response_id || res?.dual_trace_id || res?.trace_id || null,

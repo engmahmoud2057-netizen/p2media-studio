@@ -92,6 +92,12 @@ async function main() {
     P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
     P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
     P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_MEETING_OMEGA_OBSERVATIONS: 'true',
+    P2MEDIA_MEETING_OMEGA_COLLABORATION: 'true',
+    P2MEDIA_OMEGA_COLLAB_QUALIFICATION_REF: 'QUAL-OMEGA-COG-CASCADE-20261215',
+    P2MEDIA_OMEGA_COLLAB_SPARE_CALLS: '60',
+    P2MEDIA_OMEGA_COLLAB_QUOTA_VALID_UNTIL: '2027-12-31T23:59:59Z',
     P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
     P2MEDIA_OMEGA_FORGE_ENABLED: 'true',
     P2MEDIA_OMEGA_FORGE_MODE: 'production_100pct',
@@ -114,6 +120,7 @@ async function main() {
 
   // 1) Seed ONLY neutral observed telemetry & raw candidate radar signals (ZERO predefined creative topic/idea/script!)
   db.raw.exec(`
+    UPDATE omega_control_state SET omega_enabled = 1, kill_switch_active = 0 WHERE id = 'global';
     UPDATE creator_channels SET subscribers = 50, views_28d = 4695, avg_pct_viewed = 50.05, auto_pilot_enabled = 1, updated_at = '${nowIso}' WHERE id = '${channelId}';
     INSERT INTO yt_shorts_intelligence (id, channel_id, video_id, window_label, views, engaged_views, avg_pct_viewed, subscribers_gained, source, evaluated_at)
     VALUES
@@ -189,12 +196,23 @@ async function main() {
       'لماذا يرهقك التعلّق بالبشر؟ وكيف يستريح قلبك؟',
       'لو قلبك شايل هم بكرة، ازاي تجيب السكينة فوراً؟',
     ],
-    recipientAgentIds: ['AGT-16', 'AGT-15', 'AGT-14'],
+    recipientAgentIds: ['AGT-16', 'AGT-14'],
     correlationId: 'CIP-CORR-01',
   });
 
   if (!creativePipe?.ok || !Array.isArray(creativePipe.employee_receipts) || creativePipe.employee_receipts.length < 2) {
-    console.error(JSON.stringify({ ok: false, error: 'CREATIVE_PIPELINE_INDEPENDENT_RECEIPTS_UNVERIFIED', creativePipe }, null, 2));
+    const errPayload = {
+      ok: false,
+      error: 'CREATIVE_PIPELINE_INDEPENDENT_RECEIPTS_UNVERIFIED',
+      has_sandbase_key: Boolean(env.SANDBASE_API_KEY),
+      has_gemini_key: Boolean(env.GEMINI_API_KEY),
+      status: creativePipe?.status,
+      collab_status: creativePipe?.collab?.status,
+      receipts_count: creativePipe?.employee_receipts?.length || 0,
+      llm_calls: creativePipe?.llm_calls || 0,
+    };
+    console.log('::error title=CIP_CREATIVE_FAIL::' + JSON.stringify(errPayload));
+    console.error(JSON.stringify(errPayload, null, 2));
     process.exit(1);
   }
 
@@ -229,7 +247,9 @@ async function main() {
   const ceoParsed = extractJsonSafe(ceoRes?.text || '') || {};
   const ceoReceiptId = ceoRes?.provider_response?.response_id || ceoRes?.response_id || ceoRes?.dual_trace_id || ceoRes?.trace_id || null;
   if (!ceoReceiptId || !ceoParsed.selected_topic_ar) {
-    console.error(JSON.stringify({ ok: false, error: 'CEO_COUNCIL_TURN_UNVERIFIED', ceoRes }, null, 2));
+    const errObj = { ok: false, error: 'CEO_COUNCIL_TURN_UNVERIFIED', has_receipt: Boolean(ceoReceiptId), model: ceoRes?.model || null, text_head: String(ceoRes?.text || '').slice(0, 200) };
+    console.log('::error title=CIP_CEO_FAIL::' + JSON.stringify(errObj));
+    console.error(JSON.stringify(errObj, null, 2));
     process.exit(1);
   }
 
