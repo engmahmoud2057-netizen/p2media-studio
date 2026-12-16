@@ -19,6 +19,7 @@ import hashlib
 import html as html_lib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -221,7 +222,7 @@ def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
         "حافظ على نفس المعنى والكلمات المصرية بدون إضافة شرح ولا علامات تنصيص. أرجع الجملة المشكّلة فقط:\n"
         f"{clean_text}"
     )
-    for model in ("gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"):
+    for model in ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"):
         try:
             if model.startswith("gemini-4"):
                 req = urllib.request.Request(
@@ -735,7 +736,7 @@ def yara_vision_cast_character_clip(
         )
         vision_parts = [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]
 
-    for m in ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]:
+    for m in ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]:
         try:
             if m.startswith("gemini-4"):
                 int_input: list[dict[str, Any]] = []
@@ -2286,15 +2287,108 @@ YOUTUBE_SHORTS_MIN_DURATION_SEC = 8.0
 YOUTUBE_SHORTS_MAX_DURATION_SEC = 175.0
 
 
+def escape_ffmpeg_drawtext(text: str) -> str:
+    """Safely escape Arabic/RTL & ASCII text for FFmpeg drawtext (colons, quotes, %, backslashes, newlines)."""
+    s = str(text or "")
+    s = s.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    s = s.replace("\\", "\\\\")
+    s = s.replace(":", "\\:")
+    s = s.replace("'", "\\'")
+    s = s.replace("%", "\\%")
+    s = s.replace("[", "\\[").replace("]", "\\]")
+    return s.strip()
+
+
+def is_valid_image_base64(b64_str: str, *, min_bytes: int = 1024) -> bool:
+    """Validate base64-encoded PNG/JPEG/WebP magic bytes and minimum size before embedding into overlays/FFmpeg."""
+    raw_s = str(b64_str or "").strip()
+    if not raw_s:
+        return False
+    try:
+        data = base64.b64decode(raw_s, validate=True)
+    except Exception:
+        return False
+    if len(data) < min_bytes:
+        return False
+    is_png = data.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpg = data.startswith(b"\xff\xd8\xff")
+    is_webp = data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+    return bool(is_png or is_jpg or is_webp)
+
+
+def is_valid_video_file(path: Path, *, min_bytes: int = 20_000) -> bool:
+    """Reject 0-byte, truncated, or HTML/XML CDN error pages disguised as MP4 before invoking FFmpeg."""
+    try:
+        if not path or not path.exists() or not path.is_file():
+            return False
+        if path.stat().st_size < min_bytes:
+            return False
+        with path.open("rb") as fh:
+            head = fh.read(64)
+        low = head.lstrip().lower()
+        if low.startswith((b"<!doctype", b"<html", b"<?xml", b"{", b"error")):
+            return False
+        # Standard MP4/MOV/WebM/MKV magic signatures
+        return (b"ftyp" in head[:32]) or head.startswith(b"\x1a\x45\xdf\xa3")
+    except Exception:
+        return False
+
+
+def _write_studio_run_status(
+    *,
+    status: str,
+    upload_state: str,
+    failing_step: str = "",
+    root_cause_code: str = "",
+    root_cause_ar: str = "",
+    episode_id: str = "",
+    channel_id: str = "",
+    qa_verdict: str = "",
+    vision_score: Any = None,
+    duration_sec: Any = None,
+    youtube_video_id: str = "",
+) -> None:
+    """Persist structured Studio run receipt for actionable Telegram failure alerts (EC-10)."""
+    try:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "recorded_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "status": str(status or ""),
+            "upload_state": str(upload_state or "UPLOAD_UNCERTAIN"),
+            "failing_step": str(failing_step or "")[:160],
+            "root_cause_code": str(root_cause_code or "")[:120],
+            "root_cause_ar": str(root_cause_ar or "")[:360],
+            "episode_id": str(episode_id or ""),
+            "channel_id": str(channel_id or ""),
+            "qa_verdict": str(qa_verdict or ""),
+            "vision_score": vision_score if isinstance(vision_score, (int, float)) else None,
+            "duration_sec": round(float(duration_sec), 2) if isinstance(duration_sec, (int, float)) else None,
+            "youtube_video_id": str(youtube_video_id or ""),
+        }
+        (OUT_DIR / "studio_run_status.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | None:
     """Validate Short duration against YouTube's official 3-minute Shorts ceiling (8-175s)."""
-    if is_short and (float(dur) < YOUTUBE_SHORTS_MIN_DURATION_SEC or float(dur) > YOUTUBE_SHORTS_MAX_DURATION_SEC):
+    try:
+        d_val = float(dur)
+    except (TypeError, ValueError):
         return {
             "agent": "AGT-11 ليلى",
             "score": 45,
             "verdict": "FAIL",
             "can_export_publish": False,
-            "issues": [f"Short duration {float(dur):.1f}s outside YouTube Shorts range (8-175s)"],
+            "issues": ["Invalid non-numeric Short duration (expected 8-175s)"],
+        }
+    if not math.isfinite(d_val) or (is_short and (d_val < YOUTUBE_SHORTS_MIN_DURATION_SEC or d_val > YOUTUBE_SHORTS_MAX_DURATION_SEC)):
+        return {
+            "agent": "AGT-11 ليلى",
+            "score": 45,
+            "verdict": "FAIL",
+            "can_export_publish": False,
+            "issues": [f"Short duration {d_val if math.isfinite(d_val) else 'NaN'}s outside YouTube Shorts range (8-175s)"],
         }
     return None
 
@@ -2488,9 +2582,9 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
-    # BAN gemini-3.5-flash-lite from QA (it rubber-stamps 100/100 on broken lip-sync & pronunciation!)
-    # Primary QA brain: gemini-4-hydrogen -> gemini-3-flash-preview -> gemini-3.6-flash -> gemini-3.8-flash
-    for model in ([qualified_model] if qualified_model else ["gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"]):
+    # BAN weaker/unapproved models from QA; use authorized Gemini cascade (3.8 -> 3.7 -> 3.6 Flash) when unqualified,
+    # and preserve strict single-model attestation when `qualified_model` is pinned by the atomic claim bridge.
+    for model in ([qualified_model] if qualified_model else ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]):
         try:
             if model.startswith("gemini-4"):
                 int_media = (
@@ -3043,6 +3137,11 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "accent_hex": accent_hex,
                 "is_quran_recitation": True,
             }
+        elif is_quran:
+            # EC-01 HARD GUARD: NEVER fall through to ordinary TTS when verified human reciter audio is missing/empty!
+            raise ValueError(
+                f"POLICY_QURAN_TTS_FORBIDDEN: verified human reciter audio missing or empty for scene {idx + 1} ({surah_num}:{ayah_num}); refusing TTS fallback"
+            )
         else:
             line = str(s.get("voiceover") or "").strip()
             if not line:
@@ -3149,7 +3248,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     with urllib.request.urlopen(f_req, timeout=45) as fr:
                         fd = json.loads(fr.read().decode("utf-8"))
                     img_b64 = str(fd.get("image_base64") or "").strip()
-                    if img_b64:
+                    if img_b64 and is_valid_image_base64(img_b64, min_bytes=1024):
                         scene_spec["bg_image_data_uri"] = f"data:image/jpeg;base64,{img_b64}"
                         mb_flux = render_motion_board_mp4(
                             {
@@ -3168,6 +3267,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             rendered_stock = True
                             scene_engines_used.append("flux_ai_scenic_cloudflare")
                             print(f"[FREE STUDIO FLUX SCENIC] Scene {idx+1}: generated original Cloudflare FLUX backdrop ({ch_id})")
+                    elif img_b64:
+                        print(f"[WARN] FLUX scenic scene {idx+1} returned corrupt/invalid image bytes; falling back to stock/motion")
+                        want_stock = True
                 except Exception as flx_err:
                     print(f"[WARN] FLUX scenic scene {idx+1} fallback to stock/motion: {flx_err}")
                     want_stock = True
@@ -3209,12 +3311,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "query_used": best_clip.query_used,
                         "topic_relevance_verified": True,
                     }
-                    if best_clip.media_type == "video" and dl_path.exists() and dl_path.stat().st_size > 20_000:
+                    if best_clip.media_type == "video" and is_valid_video_file(dl_path, min_bytes=20_000):
                         overlay_png = work / f"seg_{idx:02d}_overlay.png"
                         render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
                         run_cmd([
                             "ffmpeg", "-y",
-                            "-stream_loop", "-1", "-i", str(dl_path),
+                            "-an", "-stream_loop", "-1", "-i", str(dl_path),
                             "-i", str(overlay_png),
                             "-i", str(wav_p),
                             "-filter_complex",
@@ -3265,14 +3367,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         is_quran_scene=is_quran,
                         exclude_urls=used_stock_urls,
                     )
-                    if c_stock.get("ok") and cinema_raw.exists() and cinema_raw.stat().st_size > 20_000:
+                    if c_stock.get("ok") and is_valid_video_file(cinema_raw, min_bytes=20_000):
                         if c_stock.get("url"):
                             used_stock_urls.add(str(c_stock["url"]))
                         overlay_png = work / f"seg_{idx:02d}_overlay.png"
                         render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
                         run_cmd([
                             "ffmpeg", "-y",
-                            "-stream_loop", "-1", "-i", str(cinema_raw),
+                            "-an", "-stream_loop", "-1", "-i", str(cinema_raw),
                             "-i", str(overlay_png),
                             "-i", str(wav_p),
                             "-filter_complex",
@@ -3805,6 +3907,15 @@ def main() -> int:
                 print("[STUDIO IDLE] No released episode in the queue. No render or upload.")
                 return 0
         except StudioClaimError as exc:
+            _write_studio_run_status(
+                status="CLAIM_FAILED",
+                upload_state="UPLOAD_NOT_STARTED",
+                failing_step="claim_studio_episode",
+                root_cause_code=type(exc).__name__,
+                root_cause_ar=f"تعذر حجز الحلقة ذرياً قبل الرندر ({str(exc)[:180]}) — لم يبدأ أي رفع.",
+                episode_id=episode_id,
+                channel_id=channel_id,
+            )
             print(f"[STUDIO CLAIM UNVERIFIED] {exc}; no render/upload; no retry.")
             return 1
     else:
@@ -3848,6 +3959,15 @@ def main() -> int:
         try:
             mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
         except Exception as exc:
+            _write_studio_run_status(
+                status="RENDER_FAILED",
+                upload_state="UPLOAD_NOT_STARTED",
+                failing_step="build_tamanina_motion_episode_mp4",
+                root_cause_code=type(exc).__name__,
+                root_cause_ar=f"فشل الرندر قبل الرفع: {type(exc).__name__}: {str(exc)[:180]}",
+                episode_id=str(episode.get("id") or episode_id),
+                channel_id=channel_id,
+            )
             if claim is not None:
                 print(f"[STUDIO PRE-UPLOAD RENDER FAILED] {type(exc).__name__}; no upload or retry.")
                 return 1
@@ -3879,7 +3999,21 @@ def main() -> int:
             try:
                 yt_res, tk_res, studio_receipt = settle_guarded_studio(claim, publish_yt, qa_report, mp4, thumb, episode)
             except Exception as exc:
-                print(f"[{claim.failure_stage()}] {type(exc).__name__}; no retry or public-success notification.")
+                stage_msg = claim.failure_stage()
+                up_state = "UPLOAD_NOT_STARTED" if "NO EXTERNAL UPLOAD" in stage_msg else "UPLOAD_UNCERTAIN"
+                _write_studio_run_status(
+                    status="SETTLEMENT_OR_UPLOAD_FAILED",
+                    upload_state=up_state,
+                    failing_step="settle_guarded_studio",
+                    root_cause_code=type(exc).__name__,
+                    root_cause_ar=f"{stage_msg} ({type(exc).__name__})",
+                    episode_id=str(episode.get("id") or ""),
+                    channel_id=channel_id,
+                    qa_verdict=str(qa_report.get("verdict") or ""),
+                    vision_score=qa_report.get("score"),
+                    duration_sec=dur,
+                )
+                print(f"[{stage_msg}] {type(exc).__name__}; no retry or public-success notification.")
                 return 1
         elif qa_report.get("can_export_publish"):
             yt_res, tk_res = {"status": "publish_disabled"}, {"status": "skipped_tamanina_youtube_first"}
@@ -3920,9 +4054,32 @@ def main() -> int:
             "size_mb": round(size_mb, 2), "render_meta": render_meta,
             "qa_report": qa_report, "youtube": yt_res, "tiktok": tk_res,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+        cv_info = (qa_report.get("cinema_vision_self_repair") or (render_meta.get("cinema_lab_integration") or {}).get("vision_self_repair") or {})
+        eff_vision_score = qa_report.get("score") if qa_report.get("score") is not None else cv_info.get("total_score")
+        receipt_status = str((studio_receipt or {}).get("status") or ("rendered_artifact_ready" if not yt_res.get("video_id") else "episode_marked_published"))
+        up_state = "UPLOAD_VERIFIED" if yt_res.get("video_id") else "UPLOAD_NOT_STARTED"
+        first_issue = str(((qa_report.get("issues") or [None])[0]) or qa_report.get("summary_ar") or "")
+        _write_studio_run_status(
+            status=receipt_status,
+            upload_state=up_state,
+            failing_step="" if up_state == "UPLOAD_VERIFIED" or receipt_status == "rendered_artifact_ready" else "audit_rendered_video_qa",
+            root_cause_code=str(qa_report.get("verdict") or receipt_status),
+            root_cause_ar=first_issue or "تم الرندر وحفظ النتيجة.",
+            episode_id=str(episode.get("id") or ""),
+            channel_id=channel_id,
+            qa_verdict=str(qa_report.get("verdict") or ""),
+            vision_score=eff_vision_score,
+            duration_sec=dur,
+            youtube_video_id=str(yt_res.get("video_id") or ""),
+        )
         if claim is None or studio_receipt.get("publish_verified") is True:
             notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
         elif studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix"):
+            # On non-publishing dry-run (PUBLISH_YOUTUBE=false), holding upload due to external QA_UNVERIFIED (e.g. Gemini 429)
+            # after producing a valid MP4 is an honest, safe completion — return 0 so dry-run does not look like a crash.
+            if (not publish_yt) and studio_receipt["status"] == "qa_blocked_needs_fix" and str(qa_report.get("verdict") or "") == "QA_UNVERIFIED":
+                print(f"[STUDIO DRY-RUN HELD ON QA_UNVERIFIED — NO UPLOAD] episode={episode.get('id')} duration={dur:.1f}s vision_score={eff_vision_score}")
+                return 0
             return 1
         return 0
 
@@ -4023,7 +4180,7 @@ def main() -> int:
                     '"scene_sources":["pixabay_video|ai_scene|podcast_studio","...","...","..."],"fix_note":"..."}'
                 )
                 plan = None
-                for rem_model in ("gemini-4-hydrogen", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.8-flash"):
+                for rem_model in ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"):
                     try:
                         if rem_model.startswith("gemini-4"):
                             req_rem = urllib.request.Request(

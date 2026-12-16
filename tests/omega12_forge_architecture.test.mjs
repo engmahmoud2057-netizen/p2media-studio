@@ -707,7 +707,7 @@ test('OMEGA 12 [COMPLEXITY ROUTER + PAID PROPOSALS + GATE 1 AUTO-BUILDER DISPATC
 
   const paidG1 = buildForgeGate1TelegramMessage({ id: 'FRG-PRP-PAID1', ...paidRadar.forge_proposal_draft });
   assert.match(paidG1.text, /\$29\/شهر/);
-  assert.match(paidG1.text, /الصرف التلقائي = `\$0\.00`/);
+  assert.match(paidG1.text, /الصرف التلقائي = <code>\$0\.00<\/code>/);
 
   // 6) Gate 1 Auto-Builder workflow_dispatch helper targets omega12_auto_builder.yml cleanly
   let dispatchedUrl = '';

@@ -225,13 +225,16 @@ jobs:
           PYTHONPATH=. python studio/render_episode.py
 
       - name: Upload Rendered MP4, Viral Thumbnails & Manifest Artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: creator-os-${{ github.event.inputs.channel_id || 'tamanina_space' }}-${{ github.run_number }}
+          if-no-files-found: ignore
           path: |
             studio/out/*.mp4
             studio/out/*_viral_*.jpg
             studio/out/manifest.json
+            studio/out/studio_run_status.json
           retention-days: 14
 
       - name: Notify Founder on Telegram if Studio Run Failed
@@ -240,6 +243,7 @@ jobs:
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
           CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
+          EPISODE_ID: ${{ github.event.inputs.episode_id || '' }}
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "$CREATOR_TELEGRAM_BOT_TOKEN" ] || [ -z "$CREATOR_TELEGRAM_CHAT_ID" ]; then
@@ -247,21 +251,41 @@ jobs:
             exit 0
           fi
           python - <<'PY'
-          import json, os, urllib.request
+          import html, json, os, pathlib, urllib.request
           tok = os.environ["CREATOR_TELEGRAM_BOT_TOKEN"].strip()
           cid = os.environ["CREATOR_TELEGRAM_CHAT_ID"].strip()
           ch = os.environ.get("CHANNEL_ID", "tamanina_space")
+          ep_env = os.environ.get("EPISODE_ID", "")
           url = os.environ.get("RUN_URL", "")
+          status_path = pathlib.Path("studio/out/studio_run_status.json")
+          info = {}
+          if status_path.exists():
+              try:
+                  info = json.loads(status_path.read_text(encoding="utf-8")) or {}
+              except Exception:
+                  info = {}
+          upload_state = str(info.get("upload_state") or "UPLOAD_UNCERTAIN")
+          failing_step = str(info.get("failing_step") or "unknown_step_before_status_write")
+          root_cause = str(info.get("root_cause_ar") or info.get("root_cause_code") or "توقف التنفيذ قبل كتابة إيصال الحالة — راجع السجل.")[:260]
+          ep_id = str(info.get("episode_id") or ep_env or "auto")
+          qa_verdict = str(info.get("qa_verdict") or "غير متاح")
+          v_score = info.get("vision_score")
+          score_str = f"{v_score}/100" if isinstance(v_score, (int, float)) else "مؤجّل (null)"
+          upload_badge = "✅ لم يبدأ أي رفع (UPLOAD_NOT_STARTED)" if upload_state == "UPLOAD_NOT_STARTED" else ("⚠️ حالة الرفع غير مؤكدة (UPLOAD_UNCERTAIN) — راجع يوتيوب قبل أي إعادة" if upload_state == "UPLOAD_UNCERTAIN" else f"ℹ️ {upload_state}")
           msg = (
-              f"🚨 تنبيه فوري من استوديو P2Media:\n"
-              f"فشل تشغيل رندر/نشر حلقة قناة ({ch}) على GitHub Actions.\n"
-              f"🔗 رابط التشغيل للتفاصيل:\n{url}\n"
-              f"راجع سجل المطالبة والرفع أولاً. لا تعد التشغيل حتى تتأكد من عدم بدء الرفع أو تكرار النشر."
+              f"🚨 <b>تنبيه فوري من استوديو P2Media (EC-10)</b>\n"
+              f"• القناة: <code>{html.escape(ch)}</code> | الحلقة: <code>{html.escape(ep_id)}</code>\n"
+              f"• الخطوة المتوقفة: <code>{html.escape(failing_step)}</code>\n"
+              f"• السبب: {html.escape(root_cause)}\n"
+              f"• حالة الرفع: {html.escape(upload_badge)}\n"
+              f"• بوابة QA: <code>{html.escape(qa_verdict)}</code> | Vision: <code>{html.escape(score_str)}</code>\n"
+              f"• 🔗 السجل والـ MP4 (إن وُجد): {html.escape(url)}\n"
+              f"• لا توجد إعادة نشر تلقائية أو تعديل تلقائي على <code>main</code>."
           )
           try:
               req = urllib.request.Request(
                   f"https://api.telegram.org/bot{tok}/sendMessage",
-                  data=json.dumps({"chat_id": cid, "text": msg}, ensure_ascii=False).encode("utf-8"),
+                  data=json.dumps({"chat_id": cid, "text": msg, "parse_mode": "HTML"}, ensure_ascii=False).encode("utf-8"),
                   headers={"Content-Type": "application/json"},
                   method="POST",
               )

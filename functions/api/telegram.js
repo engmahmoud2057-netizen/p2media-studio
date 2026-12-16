@@ -2503,7 +2503,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         body: JSON.stringify(sendPayload),
       }).catch(() => null);
       if (sent && !sent.ok) {
-        const plainPayload = { ...sendPayload };
+        const plainPayload = { ...sendPayload, text: String(sendPayload.text || '').replace(/[`*]/g, '') };
         delete plainPayload.parse_mode;
         await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',
@@ -2592,7 +2592,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         body: JSON.stringify(sendPayload),
       }).catch(() => null);
       if (sent && !sent.ok) {
-        const plainPayload = { ...sendPayload };
+        const plainPayload = { ...sendPayload, text: String(sendPayload.text || '').replace(/[`*]/g, '') };
         delete plainPayload.parse_mode;
         await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',

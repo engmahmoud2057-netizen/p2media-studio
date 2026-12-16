@@ -225,6 +225,10 @@ export function parseFounderStudioCallbackData(callbackData) {
   };
 }
 
+function escHtml(text = '') {
+  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export function buildFounderStudioConfirmationCard(record = {}) {
   const actionId = String(record.action_id || '');
   const actionType = String(record.action_type || 'dispatch_studio_render');
@@ -234,36 +238,36 @@ export function buildFounderStudioConfirmationCard(record = {}) {
   const publishYoutube = record.publish_youtube !== false;
   const reasonAr = String(record.reason_ar || '').trim();
 
-  let headline = '🎬 طلب تأكيد تشغيل الاستوديو (رندر ونشر)';
+  let headline = '🎬 <b>طلب تأكيد تشغيل الاستوديو (رندر ونشر)</b>';
   let confirmLabel = publishYoutube ? '🎬 تأكيد الرندر والنشر' : '🎬 تأكيد الرندر (بدون نشر)';
   let modeLine = publishYoutube
-    ? '• وضع التنفيذ: رندر كامل (Cinema Lab + Vision QA) + نشر على يوتيوب (`publish_youtube=true`)'
-    : '• وضع التنفيذ: رندر تجريبي فقط بدون نشر (`publish_youtube=false`)';
+    ? '• وضع التنفيذ: رندر كامل (Cinema Lab + Vision QA) + نشر على يوتيوب (<code>publish_youtube=true</code>)'
+    : '• وضع التنفيذ: رندر تجريبي فقط بدون نشر (<code>publish_youtube=false</code>)';
 
   if (actionType === 'archive_episode') {
-    headline = '🗂️ طلب تأكيد أرشفة حلقة من الطابور';
+    headline = '🗂️ <b>طلب تأكيد أرشفة حلقة من الطابور</b>';
     confirmLabel = '✅ تأكيد الأرشفة';
-    modeLine = '• الإجراء: تحويل الحالة إلى `archived_by_founder_telegram` (الحلقة غير منشورة)';
+    modeLine = '• الإجراء: تحويل الحالة إلى <code>archived_by_founder_telegram</code> (الحلقة غير منشورة)';
   } else if (actionType === 'prioritize_episode') {
-    headline = '⬆️ طلب تأكيد تقديم حلقة للمركز #1 في الطابور';
+    headline = '⬆️ <b>طلب تأكيد تقديم حلقة للمركز #1 في الطابور</b>';
     confirmLabel = '✅ تقديم الحلقة #1';
-    modeLine = '• الإجراء: تقديم ترتيب الحلقة لتصبح الأولى في طابور `ypp_approved_ready_to_render`';
+    modeLine = '• الإجراء: تقديم ترتيب الحلقة لتصبح الأولى في طابور <code>ypp_approved_ready_to_render</code>';
   }
 
   const text = [
     headline,
-    `• معرّف التأكيد: \`${actionId}\``,
-    `• القناة: \`${chId}\``,
-    `• الحلقة: \`${epId}\` — «${titleAr}»`,
+    `• معرّف التأكيد: <code>${escHtml(actionId)}</code>`,
+    `• القناة: <code>${escHtml(chId)}</code>`,
+    `• الحلقة: <code>${escHtml(epId)}</code> — «${escHtml(titleAr)}»`,
     modeLine,
-    `• فحص D1 المسبق: \`youtube_video_id=""\` ✅ | أقفال رفع نشطة: \`0\` ✅ | التكلفة: \`$0.00\``,
-    reasonAr ? `• السبب: ${reasonAr.slice(0, 180)}` : null,
+    `• فحص D1 المسبق: <code>youtube_video_id=""</code> ✅ | أقفال رفع نشطة: <code>0</code> ✅ | التكلفة: <code>$0.00</code>`,
+    reasonAr ? `• السبب: ${escHtml(reasonAr.slice(0, 180))}` : null,
     `• لن يُنفَّذ أي تعديل أو تشغيل إلا بعد ضغطك على زر التأكيد أدناه (صلاحية 24 ساعة).`,
   ].filter(Boolean).join('\n');
 
   return {
     text,
-    parse_mode: 'Markdown',
+    parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [[
         { text: confirmLabel, callback_data: `stact:ok:${actionId}` },

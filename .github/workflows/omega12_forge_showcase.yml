@@ -503,7 +503,7 @@ jobs:
           PY
 
   agt16_and_render_dry_run:
-    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-agt16-dryrun]')
+    if: github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[verify-agt16-dryrun]') || contains(github.event.head_commit.message, '[dryrun-ep6788]'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -541,6 +541,7 @@ jobs:
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p /tmp/agt16_dryrun
           python3 - <<'PY'
@@ -588,7 +589,7 @@ jobs:
               "action": "agt16_enrich_episode_preview",
               "channel_id": "tamanina_space",
               "episode_id": "EP-6788B6FC",
-              "use_live_llm": True,
+              "use_live_llm": "[dryrun-ep6788]" not in (os.environ.get("COMMIT_MSG") or ""),
               "persist_tag": True,
           }, retry_400=True, timeout_sec=90)
           live_llm_attempt_err = None
@@ -631,7 +632,7 @@ jobs:
           )
           with urllib.request.urlopen(ep_req, timeout=30) as er:
               eps = (json.loads(er.read().decode("utf-8")) or {}).get("episodes") or []
-          target_ep = next((e for e in eps if e.get("id") == "EP-E03F8FB0"), None) or next((e for e in eps if e.get("publish_status") == "ypp_approved_ready_to_render"), None)
+          target_ep = next((e for e in eps if e.get("id") == "EP-6788B6FC"), None) if "[dryrun-ep6788]" in (os.environ.get("COMMIT_MSG") or "") else (next((e for e in eps if e.get("id") == "EP-E03F8FB0"), None) or next((e for e in eps if e.get("publish_status") == "ypp_approved_ready_to_render"), None))
           if not target_ep:
               raise SystemExit("NO_QUEUED_EPISODE_FOR_DRYRUN")
           with open("/tmp/agt16_dryrun/episode.json", "w", encoding="utf-8") as f:
@@ -667,7 +668,7 @@ jobs:
           mp4, thumb, dur, vid_ids, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
           mp4_p = pathlib.Path(mp4)
           size_bytes = mp4_p.stat().st_size if mp4_p.exists() else 0
-          cv = (render_meta or {}).get("cinema_vision_repair") or {}
+          cv = (qa_report or {}).get("cinema_vision_self_repair") or ((render_meta or {}).get("cinema_lab_integration") or {}).get("vision_self_repair") or {}
           summary = {
               "ok": mp4_p.exists() and size_bytes > 0 and (8.0 <= float(dur) <= 175.0),
               "episode_id": ep.get("id"),
@@ -678,11 +679,12 @@ jobs:
               "duration_sec": round(float(dur), 2),
               "visual_mode": (render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine"),
               "engine": (render_meta or {}).get("engine"),
-              "scene_engines_used": (render_meta or {}).get("scene_engines_used"),
+              "scene_engines_used": (render_meta or {}).get("scene_engines"),
               "verified_quran_citation": (render_meta or {}).get("verified_quran_citation"),
               "reciter_edition": (render_meta or {}).get("reciter_edition"),
               "vision_status": cv.get("status") or (qa_report or {}).get("verdict"),
               "vision_total_score": cv.get("total_score"),
+              "vision_model": (cv.get("vision_evaluation") or {}).get("model"),
               "vision_repairs": cv.get("repair_iterations_executed"),
               "fallback_to_champion_used": cv.get("fallback_to_champion_used"),
               "qa_verdict": (qa_report or {}).get("verdict"),

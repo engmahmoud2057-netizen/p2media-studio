@@ -558,7 +558,17 @@ export async function recordForgeSelfRepairAttempt(db, proposalId, { errorSummar
 }
 
 /**
- * Telegram Two-Gate SHA-Bound Approval Message Builders
+ * Safe Telegram HTML escaper (prevents broken legacy Markdown `_`, `*`, `` ` ``, `[` -> HTTP 400).
+ */
+export function escapeTelegramHtml(text = '') {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Telegram Two-Gate SHA-Bound Approval Message Builders (safe HTML parse_mode)
  */
 export function buildForgeGate1TelegramMessage(proposal) {
   const id = String(proposal.id || proposal.proposal_id);
@@ -570,20 +580,20 @@ export function buildForgeGate1TelegramMessage(proposal) {
   const roiAr = String(proposal.roi_rationale_ar || meta.roi_rationale_ar || '').trim();
   const isPaidOption = pricingTier === 'paid_requires_founder_budget' || estCost > 0;
   const costLine = isPaidOption
-    ? `• 💰 *أداة/خدمة مدفوعة مقترحة*: تقديري \`$${estCost}/شهر\` (الصرف التلقائي = \`$0.00\`؛ عند موافقتك يبني النظام الأساس البرمجي والربط الآمن فقط بانتظار مفتاحك وتفعيل بوابة 2)${roiAr ? `\n• العائد المتوقع (ROI): ${roiAr.slice(0, 220)}` : ''}`
-    : `• التكلفة الإضافية: \`$0.00\` (تطوير معزول بالكامل على فرع مستقل)`;
+    ? `• 💰 <b>أداة/خدمة مدفوعة مقترحة</b>: تقديري <code>$${escapeTelegramHtml(estCost)}/شهر</code> (الصرف التلقائي = <code>$0.00</code>؛ عند موافقتك يبني النظام الأساس البرمجي والربط الآمن فقط بانتظار مفتاحك وتفعيل بوابة 2)${roiAr ? `\n• العائد المتوقع (ROI): ${escapeTelegramHtml(roiAr.slice(0, 220))}` : ''}`
+    : `• التكلفة الإضافية: <code>$0.00</code> (تطوير معزول بالكامل على فرع مستقل)`;
   const traceId = String(proposal.discovery_trace_id || meta.discovery_trace_id || '').trim();
   const text = [
-    `🧪 *OMEGA 12 FORGE — بوابة الموافقة 1 (اعتماد الفكرة)*`,
-    `• المعرّف: \`${id}\`${traceId ? ` | أثر الاكتشاف: \`${traceId}\`` : ''}`,
-    `• المختبر: \`${proposal.lab}\` | المقترح بواسطة: \`${proposal.proposer_employee_id}\``,
-    `• العنوان: *${proposal.title_ar}*`,
-    `• الملخص: ${String(proposal.summary_ar || '').slice(0, 500)}`,
+    `🧪 <b>OMEGA 12 FORGE — بوابة الموافقة 1 (اعتماد الفكرة)</b>`,
+    `• المعرّف: <code>${escapeTelegramHtml(id)}</code>${traceId ? ` | أثر الاكتشاف: <code>${escapeTelegramHtml(traceId)}</code>` : ''}`,
+    `• المختبر: <code>${escapeTelegramHtml(proposal.lab)}</code> | المقترح بواسطة: <code>${escapeTelegramHtml(proposal.proposer_employee_id)}</code>`,
+    `• العنوان: <b>${escapeTelegramHtml(proposal.title_ar)}</b>`,
+    `• الملخص: ${escapeTelegramHtml(String(proposal.summary_ar || '').slice(0, 500))}`,
     costLine,
   ].join('\n');
   return {
     text,
-    parse_mode: 'Markdown',
+    parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [[
         { text: '✅ اعتماد البناء', callback_data: `forge:g1:approve:${id}` },
@@ -617,28 +627,28 @@ export function buildForgeGate2TelegramMessage(proposal, {
   const sha12 = String(commitSha || '').slice(0, 12);
   const visionLabel = formatForgeVisionScoreLabel(visionScore);
   const milestoneLine = epicMilestone && Number(epicMilestone.total_milestones || 0) > 1
-    ? `• 🧭 مرحلة الإنجاز (Multi-PR Epic): \`${epicMilestone.milestone_index}/${epicMilestone.total_milestones}\` — ${String(epicMilestone.title || '').slice(0, 80)}`
+    ? `• 🧭 مرحلة الإنجاز (Multi-PR Epic): <code>${escapeTelegramHtml(epicMilestone.milestone_index)}/${escapeTelegramHtml(epicMilestone.total_milestones)}</code> — ${escapeTelegramHtml(String(epicMilestone.title || '').slice(0, 80))}`
     : null;
   const reviewLine = reviewerAgentId
-    ? `• 🔍 المراجعة المستقلة: \`${reviewerAgentId}\` (${reviewVerdict || 'PASS'})${testProofSummary ? ` | ${String(testProofSummary).slice(0, 90)}` : ''}`
+    ? `• 🔍 المراجعة المستقلة: <code>${escapeTelegramHtml(reviewerAgentId)}</code> (${escapeTelegramHtml(reviewVerdict || 'PASS')})${testProofSummary ? ` | ${escapeTelegramHtml(String(testProofSummary).slice(0, 90))}` : ''}`
     : null;
   const repairLine = Number(repairAttempt || 0) > 0
-    ? `• 🛠️ الإصلاح الذاتي (Auto-Builder Self-Repair): محاولة \`${Number(repairAttempt)}/3\` — تم إصلاح الـ PR والتحقق الحي من CI.`
+    ? `• 🛠️ الإصلاح الذاتي (Auto-Builder Self-Repair): محاولة <code>${Number(repairAttempt)}/3</code> — تم إصلاح الـ PR والتحقق الحي من CI.`
     : null;
   const text = [
-    `🚀 *OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)*`,
-    `• المعرّف: \`${id}\``,
-    `• PR: \`#${prNumber}\` | Commit SHA المربوط: \`${sha12}\``,
-    `• حالة CI: \`${ciStatus}\` | تقييم Gemini Vision: \`${visionLabel}\``,
+    `🚀 <b>OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)</b>`,
+    `• المعرّف: <code>${escapeTelegramHtml(id)}</code>`,
+    `• PR: <code>#${escapeTelegramHtml(prNumber)}</code> | Commit SHA المربوط: <code>${escapeTelegramHtml(sha12)}</code>`,
+    `• حالة CI: <code>${escapeTelegramHtml(ciStatus)}</code> | تقييم Gemini Vision: <code>${escapeTelegramHtml(visionLabel)}</code>`,
     ...(repairLine ? [repairLine] : []),
     ...(milestoneLine ? [milestoneLine] : []),
     ...(reviewLine ? [reviewLine] : []),
-    `• العنوان: *${proposal.title_ar}*`,
+    `• العنوان: <b>${escapeTelegramHtml(proposal.title_ar)}</b>`,
     `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر 100% Production + Auto-Rollback.`,
   ].join('\n');
   return {
     text,
-    parse_mode: 'Markdown',
+    parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
         [
