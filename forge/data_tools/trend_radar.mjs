@@ -129,11 +129,11 @@ export async function collectArxivRecent({
 }
 
 export async function collectGitHubTrendingRepos({
-  query = 'topic:video-editing+OR+topic:motion-graphics+OR+topic:arabic-nlp',
+  query = 'motion-graphics OR video-editing OR arabic-nlp',
   fetchImpl = globalThis.fetch,
   limit = 6,
 } = {}) {
-  const url = `https://api.github.com/search/repositories?q=${query}&sort=updated&order=desc&per_page=${Math.min(10, limit)}`;
+  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=${Math.min(10, limit)}`;
   try {
     const r = await fetchImpl(url, {
       headers: {

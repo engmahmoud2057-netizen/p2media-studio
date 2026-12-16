@@ -35,7 +35,7 @@ import {
 } from './_omega-collective-brain.js';
 import { scanFutureRadarSignals } from './_omega-creative-evolution.js';
 import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
-import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
+import { recordAutonomousLearning, readTrustedSynapseScope, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import {
   buildEmployeeIntelligenceProfiles,
@@ -1214,6 +1214,35 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           pending_decisions_count: (feed?.pending_decisions || []).length,
         },
         summary_ar: `المعرفة المؤسسية (${(knowledge || []).length})، خبرات SYNAPSE (${(synapse?.experiences || []).length})، مهارات FRACTAL (${(skills || []).length}).`,
+      };
+    },
+  },
+
+  record_autonomous_learning: {
+    name: 'record_autonomous_learning',
+    domain: 'learning',
+    layer: 'L5+L12',
+    mode: 'write_safe',
+    allowed_on_paused: false,
+    description: 'Autonomously persist a verified operational or cognitive learning into SYNAPSE v2 (omega_synapse_experiences) with compressed micro-rule and supporting evidence IDs without waiting for Founder prompts. Args: {"problem_context_ar":"...","lesson_ar":"...","evidence_ids":["..."],"confidence":0.8,"limitations_ar":"..."}.',
+    async execute({ db, channelId, employeeId, correlationId }, args = {}) {
+      const res = await recordAutonomousLearning(db, {
+        channelId,
+        employeeId,
+        problemContextAr: String(args.problem_context_ar || ''),
+        lessonAr: String(args.lesson_ar || ''),
+        evidenceIds: Array.isArray(args.evidence_ids) ? args.evidence_ids : [],
+        confidence: args.confidence !== undefined ? Number(args.confidence) : 0.78,
+        limitationsAr: String(args.limitations_ar || ''),
+        correlationId,
+      });
+      return {
+        ok: Boolean(res?.ok),
+        data: res,
+        error: res?.ok ? null : (res?.code || 'AUTONOMOUS_LEARNING_FAILED'),
+        summary_ar: res?.ok
+          ? `تم حفظ درس تعلم ذاتي موثّق في SYNAPSE v2 برقم ${res.experience_id} («${res.compressed_summary_ar}»).`
+          : `تعذر حفظ درس التعلم الذاتي (${res?.code || 'FAILED'}).`,
       };
     },
   },

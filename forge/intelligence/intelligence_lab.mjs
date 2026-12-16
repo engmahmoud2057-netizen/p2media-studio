@@ -13,6 +13,13 @@
  */
 
 import { computeCia100xSnapshot } from '../skills/cia_100x_metrics.mjs';
+import {
+  SYNAPSE_V2_CONFIG,
+  recordAutonomousLearning,
+  selectSynapseV2AdvisoryHints,
+} from '../../functions/_omega-synapse-layer.js';
+
+export { SYNAPSE_V2_CONFIG, recordAutonomousLearning, selectSynapseV2AdvisoryHints };
 
 export const INTELLIGENCE_LAB_STAGES = Object.freeze([
   'BASELINE',

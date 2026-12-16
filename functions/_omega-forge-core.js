@@ -26,7 +26,7 @@ export const FORGE_LAB_ALLOCATION = Object.freeze({
 });
 export const FORGE_MAX_FOUNDER_PROPOSALS_PER_24H = 1;
 export const FORGE_MAX_SELF_REPAIR_ATTEMPTS = 3;
-export const FORGE_CANARY_DEFAULT_PCT = 10;
+export const FORGE_CANARY_DEFAULT_PCT = 100; // 100% Live Production Mode (Auto-Rollback kept strictly as crash-safety net)
 export const FORGE_VISION_DEFER_CAIRO_SLOT = '10:05';
 
 export const FORGE_LIFECYCLE_STAGES = Object.freeze([
@@ -519,19 +519,16 @@ export async function recordForgeSelfRepairAttempt(db, proposalId, { errorSummar
     await db.prepare(`UPDATE omega_forge_proposals SET stage = 'ABORTED_MAX_REPAIRS', self_repair_attempts = ?, updated_at = ? WHERE id = ?`)
       .bind(nextCount, now, proposalId).run();
     // Log lesson cleanly to SYNAPSE / audit log so employees learn from the failure without looping
-    await db.prepare(`
-      INSERT OR IGNORE INTO omega_synapse_experiences (
-        id, channel_scope, source_employee_id, title_ar, lesson_ar, status, evidence_ids_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, 'CANDIDATE', ?, ?)
-    `).bind(
-      forgeUid('OMG-EXP'),
+    const { recordAutonomousLearning } = await import('./_omega-synapse-layer.js');
+    await recordAutonomousLearning(db, {
       channelId,
-      row.proposer_employee_id || 'AGT-01',
-      `فشل إصلاح ذاتي لمقترح FORGE (${proposalId})`,
-      `تجاوز المقترح الحد الأقصى (${FORGE_MAX_SELF_REPAIR_ATTEMPTS}) لمحاولات الإصلاح الذاتي وأُوقف بأمان: ${String(errorSummary).slice(0, 240)}`,
-      JSON.stringify([proposalId]),
-      now,
-    ).run().catch(() => {});
+      employeeId: row.proposer_employee_id || 'AGT-01',
+      problemContextAr: `فشل إصلاح ذاتي لمقترح FORGE (${proposalId})`,
+      lessonAr: `تجاوز المقترح الحد الأقصى (${FORGE_MAX_SELF_REPAIR_ATTEMPTS}) لمحاولات الإصلاح الذاتي وأُوقف بأمان: ${String(errorSummary).slice(0, 240)}`,
+      evidenceIds: [proposalId],
+      confidence: 0.8,
+      correlationId: proposalId,
+    }).catch(() => {});
     await writeOmegaAuditLog(db, {
       actor: 'omega_forge_core',
       action: 'FORGE_ABORTED_MAX_SELF_REPAIRS',

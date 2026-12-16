@@ -48,6 +48,14 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertTrue(sb["policies_enforced"]["POLICY_QURAN_TTS_FORBIDDEN"])
         self.assertTrue(sb["policies_enforced"]["POLICY_NO_ANIMATE_BEINGS_FORBIDDEN"])
 
+        # Anti-Repetition Guard blocks repeated design signatures
+        spec1 = {"design_signature": "amber-dawn-v2", "palette": {"bg_top": "#0C273D"}, "motion_fx": {"geometric_style": "octagram"}, "hook_headline_ar": "ليه قلبك قلقان؟"}
+        ar1 = director.verify_anti_repetition(spec1, [])
+        self.assertTrue(ar1["ok"])
+        ar2 = director.verify_anti_repetition(spec1, [ar1["signature_hash"]])
+        self.assertFalse(ar2["ok"])
+        self.assertEqual(ar2["code"], "ANTI_REPETITION_DUPLICATE_DESIGN")
+
     def test_arena_omega12_abcd_campaign_manifest_and_audit(self):
         manifest = forge_arena.build_omega12_preregistration_manifest(release_sha="feat-omega-12-forge")
         self.assertEqual(manifest["campaign_id"], "CONF-OMEGA12-FORGE-ABCD")

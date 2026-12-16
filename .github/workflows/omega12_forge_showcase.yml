@@ -1,12 +1,12 @@
 name: OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase
 on:
   push:
-    branches: [feat/omega-12-forge]
+    branches: [feat/omega-12-forge, main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: omega12-forge-isolated-showcase
+  group: omega12-forge-showcase-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   forge_validation_and_dress_rehearsal:
@@ -169,3 +169,77 @@ jobs:
         run: |
           test "${{ steps.node_tests.outcome }}" = "success"
           test "${{ steps.py_tests.outcome }}" = "success"
+
+  live_3labs_production_experiment:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Promote OMEGA 12 FORGE:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Cinema Lab v2 runtime (Playwright Chromium + FFmpeg + Arabic fonts)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q playwright pillow
+          playwright install chromium --with-deps
+          mkdir -p /tmp/omega12_live_3labs
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-OMEGA12-Wait/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  forge_on = bool((body.get("capabilities") or {}).get("omega_forge_enabled"))
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]} forge_enabled={forge_on}", flush=True)
+                  if deployed == target and forge_on:
+                      print("LIVE_PRODUCTION_DEPLOYED_AND_VERIFIED", flush=True)
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Execute Live Dress Rehearsal (Competitive Lab Outliers + Trend Radar GitHub HTTP 200 + Tamanina Analytics Read-Only)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_live_3labs/dress_rehearsal_report.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs
+      - name: Execute Live 3-Labs Experiment & Deliver Per-Lab Cards 1-3 + LIVE Gate 1/2 Buttons to Telegram
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_SHOWCASE_OUT_DIR: /tmp/omega12_live_3labs
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_live_3labs/dress_rehearsal_report.json
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python forge/directors/run_live_3labs_experiment.py
+      - name: Upload Live 3-Labs Experiment Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega12-live-3labs-production-artifacts
+          path: /tmp/omega12_live_3labs
+          retention-days: 30
+          overwrite: true

@@ -40,6 +40,8 @@ import { evaluateToolLicense, runToolGapRadar } from '../forge/data_tools/tool_g
 import { runCompetitiveOutlierAnalysis } from '../forge/data_tools/competitive_lab.mjs';
 import { buildCognitiveImprovementPlan, evaluateCognitiveCandidate } from '../forge/intelligence/intelligence_lab.mjs';
 import { computeCia100xSnapshot } from '../forge/skills/cia_100x_metrics.mjs';
+import { recordAutonomousLearning, selectSynapseV2AdvisoryHints } from '../functions/_omega-synapse-layer.js';
+import { checkpointArena } from '../functions/_omega-arena-journal.js';
 
 async function createMemoryD1() {
   const raw = new DatabaseSync(':memory:');
@@ -354,4 +356,63 @@ test('OMEGA 12 [07/08/09/11 — RED-TEAM & 2-GATE SHA-BOUND]: Anti-spam, anti-lo
   assert.equal(rb.code, 'FORGE_CANARY_AUTO_ROLLBACK_TRIGGERED');
   assert.equal(rb.restored_release, '5b8bb02');
   assert.equal(rb.core_studio_preserved, true);
+});
+
+test('OMEGA 12 [v2 UPGRADES]: SYNAPSE v2 selective gate & negative-transfer decay, record_autonomous_learning, and Stale Arena Journal Lock (>45m) auto-recovery', async () => {
+  const db = await createMemoryD1();
+  // Create omega_synapse_experiences in memory D1
+  db.raw.exec(`CREATE TABLE IF NOT EXISTS omega_synapse_experiences (
+    id TEXT PRIMARY KEY, channel_scope TEXT NOT NULL, source_agent_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1, rollback_parent_id TEXT, status TEXT NOT NULL DEFAULT 'CANDIDATE',
+    dedupe_hash TEXT NOT NULL UNIQUE, original_experience_json TEXT NOT NULL, problem_context_ar TEXT NOT NULL,
+    supporting_evidence_ids_json TEXT NOT NULL, successful_solution_ar TEXT NOT NULL,
+    failed_alternatives_json TEXT NOT NULL DEFAULT '[]', generalizable_principles_json TEXT NOT NULL DEFAULT '[]',
+    applicable_conditions_json TEXT NOT NULL DEFAULT '[]', limitations_counterexamples_json TEXT NOT NULL DEFAULT '[]',
+    confidence REAL NOT NULL DEFAULT 0.5, uncertainty_ar TEXT NOT NULL DEFAULT '', compressed_summary_ar TEXT NOT NULL DEFAULT '',
+    vector_json TEXT NOT NULL DEFAULT '{}', expires_at TEXT, invalidation_reason TEXT NOT NULL DEFAULT '',
+    shadow_mode INTEGER NOT NULL DEFAULT 1, correlation_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`);
+
+  // 1) record_autonomous_learning persists verified experience without Founder prompt
+  const rec = await EXECUTIVE_TOOL_REGISTRY.record_autonomous_learning.execute(
+    { db, channelId: 'tamanina_space', employeeId: 'AGT-03', correlationId: 'CORR-AUTO-LEARN' },
+    {
+      problem_context_ar: 'تصميم شورتس طمأنينة بتباين عالٍ وسكون قبل التلاوة',
+      lesson_ar: 'ضع 0.45ث سكون درامي قبل التلاوة البشرية المعتمدة مع خط عربي عريض بتباين >12:1.',
+      evidence_ids: ['SHORTS-15', 'VISION-QA-1'],
+      confidence: 0.85,
+    },
+  );
+  assert.equal(rec.ok, true);
+  assert.match(rec.data.experience_id, /^OMG-EXP-/);
+
+  // 2) SYNAPSE v2 Selective Gate + Negative-Transfer Decay + Advisory Compression
+  const exps = [
+    { id: 'EXP-GOOD', problem_context_ar: 'تباين خط عربي شورتس طمأنينة سكون تلاوة', successful_solution_ar: 'استخدم تباين >12:1 وسكون 0.45ث قبل التلاوة.', confidence: 0.85, negative_transfer_count: 0, avg_transfer_delta_pp: 12 },
+    { id: 'EXP-NEG', problem_context_ar: 'تباين خط عربي شورتس طمأنينة', successful_solution_ar: 'قاعدة قديمة سببت تراجعاً', confidence: 0.9, negative_transfer_count: 2, avg_transfer_delta_pp: -40 },
+  ];
+  const lowGate = selectSynapseV2AdvisoryHints(exps, { taskDifficulty: 0.2, taskUncertainty: 0.2, taskQuery: 'تباين خط عربي شورتس' });
+  assert.equal(lowGate.injected, false);
+  assert.equal(lowGate.skipped_reason, 'LOW_UNCERTAINTY_HIGH_BASELINE_GATE');
+
+  const highGate = selectSynapseV2AdvisoryHints(exps, { taskDifficulty: 0.8, taskUncertainty: 0.75, taskQuery: 'تباين خط عربي شورتس طمأنينة سكون' });
+  assert.equal(highGate.injected, true);
+  assert.deepEqual(highGate.selected_ids, ['EXP-GOOD']);
+  assert.deepEqual(highGate.suppressed_negative_transfer_ids, ['EXP-NEG']);
+  assert.ok(highGate.advisory_lines.length <= 3);
+  assert.ok(highGate.advisory_block_ar.length <= 320);
+
+  // 3) Stale Arena Journal Lock (>45m, result IS NULL, no active runner) auto-recovers cleanly
+  const op = 'a'.repeat(64);
+  const payload = { action: 'test_stale_lock', idx: 15 };
+  const digestBytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(payload))));
+  const digest = Array.from(digestBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  db.raw.exec(`CREATE TABLE IF NOT EXISTS arena_action_journal (op TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
+  db.raw.prepare(`INSERT INTO arena_action_journal (op, digest, result, created_at) VALUES (?, ?, NULL, datetime('now', '-60 minutes'))`).run(op, digest);
+
+  const recoveredResp = await checkpointArena(db, op, payload, async () => Response.json({ ok: true, recovered: true }), { activeRunnerAlive: false });
+  assert.equal(recoveredResp.status, 200);
+  assert.equal(recoveredResp.headers.get('x-arena-stale-lock-recovered'), 'STALE_LOCK_RECOVERED');
+  const recoveredBody = await recoveredResp.json();
+  assert.equal(recoveredBody.ok, true);
 });
