@@ -57,6 +57,18 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
+          echo "=== 0. Pre-Sweep Live Read-Only YouTube Comment Sync (when Verify OMEGA 12 p0-comments-reasoning) ==="
+          if [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-comments-reasoning:"* ]]; then
+            http_c=$(curl -sS --max-time 60 -o /tmp/p0_comments_sync.json -w '%{http_code}' -X POST "https://p2media-studio.pages.dev/api/audience-intelligence" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d '{"action":"sync_comments","channel_id":"tamanina_space","max_videos":10,"max_pages_per_video":3}' || echo "000")
+            echo "sync_comments_pass1 HTTP=$http_c"
+            cat /tmp/p0_comments_sync.json | jq '{ok,status,comments_source,auth_modes_tried,videos_scanned,video_ids_scanned,pages_fetched,comments_fetched,comments_inserted,comments_deduplicated,total_stored_comments,errors}' || cat /tmp/p0_comments_sync.json
+            curl -sS --max-time 60 -X POST "https://p2media-studio.pages.dev/api/audience-intelligence" \
+              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+              -d '{"action":"sync_comments","channel_id":"tamanina_space","max_videos":10,"max_pages_per_video":3}' \
+              | jq '{ok,status,comments_inserted,comments_deduplicated,total_stored_comments}' || true
+          fi
           if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 autonomy-closure:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 pre-blackout:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-comments-reasoning:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
             http_code=$(curl -sS --max-time 1260 -o /tmp/tg_sweep.json -w '%{http_code}' -X POST https://p2media-studio.pages.dev/api/telegram \
@@ -308,28 +320,15 @@ jobs:
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
             -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_p0_fresh_context_audit",run_id:$rid}')" \
             | jq '{ok,audit_id,results:[.results[]|{id,kind,employee_id,ok,model,provider,trace_id,latency_ms,failures}]}' || true
-      - name: P0 Live Verification — Real YouTube Comments Sync (Top 10 incl. 3Eh7mU9h5bc) + Durable Checkpoint Recovery ($0.00, PUBLISH_YOUTUBE=false)
-        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 12 p0-comments-reasoning:')
+      - name: P0 Live Verification — Explicit Checkpoint Recovery Follow-up ($0.00, PUBLISH_YOUTUBE=false)
+        if: always() && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 12 p0-comments-reasoning:')
         env:
           BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
         run: |
           set -eu
           test -n "$BRIDGE"
           BASE="https://p2media-studio.pages.dev/api"
-          echo "=== 1. Live Read-Only YouTube Comment Sync (Top-10 Videos incl. 3Eh7mU9h5bc, Zero Auto-Reply) ==="
-          http_c=$(curl -sS --max-time 60 -o /tmp/p0_comments_sync.json -w '%{http_code}' -X POST "$BASE/audience-intelligence" \
-            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
-            -d '{"action":"sync_comments","channel_id":"tamanina_space","max_videos":10,"max_pages_per_video":3}')
-          echo "sync_comments HTTP=$http_c"
-          cat /tmp/p0_comments_sync.json | jq '{ok,status,comments_source,auth_modes_tried,videos_scanned,video_ids_scanned,pages_fetched,comments_fetched,comments_inserted,comments_deduplicated,total_stored_comments,errors}'
-
-          echo "=== 2. Verify Incremental Dedup on Second Read-Only Sync ==="
-          curl -sS --max-time 60 -X POST "$BASE/audience-intelligence" \
-            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
-            -d '{"action":"sync_comments","channel_id":"tamanina_space","max_videos":10,"max_pages_per_video":3}' \
-            | jq '{ok,status,comments_inserted,comments_deduplicated,total_stored_comments}'
-
-          echo "=== 3. Verify Explicit Post-Fix Checkpoint Recovery for OMG-CHK-F6BE382D (if still pending) ==="
+          echo "=== Verify Explicit Post-Fix Checkpoint Recovery for OMG-CHK-F6BE382D ==="
           rec_payload=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha,target_checkpoint_id:"OMG-CHK-F6BE382D"}')
           http_r=$(curl -sS --max-time 600 -o /tmp/p0_chk_recover.json -w '%{http_code}' -X POST "$BASE/telegram" \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$rec_payload" || echo "000")

@@ -1867,13 +1867,14 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         if (!specAnswer || specAnswer.length < 10) {
           return { ok: false, error: 'SPECIALIST_EMPTY_ANSWER' };
         }
-        const specTraceId = await recordOmegaExecutionTrace(db, {
+        const specTraceRes = await recordIntelligenceExecutionTrace(db, {
           employeeId: targetEmployeeId,
           channelId,
           correlationId: specCorr,
-          activatedModules: ['executive_tools', 'specialist_delegation'],
+          activatedIntelligenceModules: ['executive_tools', 'specialist_delegation'],
           retrievedKnowledgeIds: [],
-          modelMetadata: {
+          evidenceReferences: [],
+          actualModelAndProvider: {
             ...(specInf.metadata || {}),
             subtask_id: subtaskId,
             delegated_by: callerEmployeeId,
@@ -1881,6 +1882,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
             llm_invoked: true,
             execution_kind: 'LLM_EXECUTION',
           },
+          originalDecision: { route: 'telegram_specialist_subtask', channel_id: channelId, subtask_id: subtaskId },
           finalDecision: {
             subtask_id: subtaskId,
             delegated_by: callerEmployeeId,
@@ -1888,10 +1890,13 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
             generated_reply_accepted: true,
             answer_preview_ar: specAnswer.slice(0, 260),
           },
+          intelligenceChangedDecision: true,
+          decisionActuallyExecuted: true,
+          resourceConsumption: { llm_calls: Number(specInf.calls || 1) },
           observedOutcome: 'VERIFIED_SPECIALIST_SUBTASK',
-          decisionChanged: true,
-          decisionExecuted: true,
+          activeProductionMode: effectiveOmegaMode,
         }).catch(() => null);
+        const specTraceId = specTraceRes?.execution_id || null;
         return {
           ok: true,
           answer_ar: specAnswer,
