@@ -978,10 +978,84 @@ def _run_settle_phase() -> int:
     return 0
 
 
+def _run_merge_phase() -> int:
+    """Phase 3 (`merge`): Fail-closed SHA-bound Gate 2 PR merge using native GITHUB_TOKEN after re-verifying D1 CANARY + live CI GREEN."""
+    proposal_id = (os.environ.get("FORGE_PROPOSAL_ID") or "").strip()
+    pr_number = int(os.environ.get("FORGE_PR_NUMBER") or "0")
+    expected_sha = (os.environ.get("FORGE_EXPECTED_SHA") or "").strip()
+    base_url = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+    bridge_key = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+    gh_builtin = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    gh_dispatch = (os.environ.get("DISPATCH_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    repo = (os.environ.get("GITHUB_REPOSITORY") or "engmahmoud2057-netizen/p2media-studio").strip()
+    if not proposal_id or pr_number <= 0 or not expected_sha or not bridge_key:
+        raise RuntimeError("MERGE_PHASE_MISSING_REQUIRED_INPUTS")
+
+    bridge_headers = {
+        "Authorization": f"Bearer {bridge_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "P2Media-OMEGA12-Gate2Merge/1.0",
+    }
+    resp = _http_json(f"{base_url}/api/omega-control", {"action": "forge_get_proposal", "proposal_id": proposal_id}, bridge_headers)
+    prop = resp.get("proposal") or {}
+    if prop.get("stage") != "CANARY":
+        raise RuntimeError(f"MERGE_BLOCKED_NOT_FOUNDER_APPROVED:stage={prop.get('stage')}")
+    if int(prop.get("pr_number") or 0) != pr_number or str(prop.get("pr_commit_sha") or "").strip() != expected_sha:
+        raise RuntimeError(f"MERGE_BLOCKED_SHA_OR_PR_MISMATCH:db_pr={prop.get('pr_number')}:db_sha={prop.get('pr_commit_sha')}")
+
+    tokens = [("GITHUB_TOKEN", gh_builtin), ("DISPATCH_TOKEN", gh_dispatch)]
+    cr_data = _gh_request_json(
+        f"https://api.github.com/repos/{repo}/commits/{expected_sha}/check-runs?per_page=30",
+        tokens,
+        method="GET",
+    )
+    ci_eval = evaluate_pr_check_runs(cr_data.get("check_runs") or [])
+    if ci_eval.get("ci_status") != "GREEN":
+        raise RuntimeError(f"MERGE_BLOCKED_LIVE_CI_NOT_GREEN:{ci_eval}")
+
+    merge_res = _gh_request_json(
+        f"https://api.github.com/repos/{repo}/pulls/{pr_number}/merge",
+        tokens,
+        payload={
+            "sha": expected_sha,
+            "merge_method": "squash",
+            "commit_title": f"OMEGA 12 FORGE Auto-Merge ({proposal_id} / PR #{pr_number})",
+        },
+        method="PUT",
+    )
+    if not merge_res.get("merged"):
+        raise RuntimeError(f"MERGE_FAILED:{merge_res}")
+
+    merge_sha = str(merge_res.get("sha") or "")
+    _http_json(
+        f"{base_url}/api/omega-control",
+        {
+            "action": "forge_record_ci_repair_status",
+            "proposal_id": proposal_id,
+            "status": "PR_MERGED_TO_MAIN_VERIFIED",
+            "diagnosis": f"merged_pr=#{pr_number} expected_sha={expected_sha[:12]} merge_sha={merge_sha[:12]}",
+            "notify_founder_ar": (
+                f"✅ تم تنفيذ الدمج التلقائي الموثّق في `main`\n"
+                f"• المقترح: `{proposal_id}` | PR: `#{pr_number}`\n"
+                f"• Commit SHA المعتمد: `{expected_sha[:12]}` | Merge SHA: `{merge_sha[:12]}`\n"
+                f"• حالة CI: `GREEN` | التكلفة: `$0.00`"
+            ),
+        },
+        bridge_headers,
+    )
+    print("::notice title=OMEGA12_GATE2_MERGE_RECEIPT::" + json.dumps({
+        "ok": True, "proposal_id": proposal_id, "pr_number": pr_number,
+        "expected_sha": expected_sha, "merge_sha": merge_sha,
+    }), flush=True)
+    return 0
+
+
 def main() -> int:
     phase = str(os.environ.get("FORGE_BUILDER_PHASE") or "full").strip().lower()
     if phase == "settle":
         return _run_settle_phase()
+    if phase == "merge":
+        return _run_merge_phase()
 
     repair_mode = str(os.environ.get("FORGE_REPAIR_MODE") or "false").strip().lower() in ("1", "true", "yes")
     triggered_by = (os.environ.get("FORGE_TRIGGERED_BY") or "manual").strip()

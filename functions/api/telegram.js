@@ -2436,7 +2436,9 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         if (gateRes.receipt_ar) {
           gateRes.receipt_ar += mergeRes.merged
             ? `\n• 🔀 الدمج التلقائي: تم دمج PR #${gateRes.pr_number} بنجاح في \`main\` (\`${String(mergeRes.merge_sha || '').slice(0, 12)}\`).`
-            : `\n• 🔀 حالة الدمج الآلي: \`${mergeRes.code || mergeRes.message || 'HTTP_' + mergeRes.http_status}\`.`;
+            : mergeRes.merge_dispatched
+              ? `\n• 🔀 الدمج التلقائي: تم تفويض \`omega12_auto_builder.yml\` لدمج PR #${gateRes.pr_number} المربوط بـ \`${String(gateRes.verified_commit_sha || '').slice(0, 12)}\` في \`main\` تلقائياً.`
+              : `\n• 🔀 حالة الدمج الآلي: \`${mergeRes.code || mergeRes.message || 'HTTP_' + mergeRes.http_status}\`.`;
         }
       }
     } catch (err) {

@@ -33,6 +33,21 @@ on:
         required: false
         default: ''
         type: string
+      merge_mode:
+        description: 'Execute SHA-bound Gate 2 approved PR merge via native GITHUB_TOKEN'
+        required: false
+        default: 'false'
+        type: string
+      pr_number:
+        description: 'Approved PR number for merge_mode'
+        required: false
+        default: ''
+        type: string
+      expected_sha:
+        description: 'Exact Gate-2-verified commit SHA for merge_mode'
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: write
   pull-requests: write
@@ -43,9 +58,33 @@ concurrency:
   group: omega12-auto-builder-${{ inputs.proposal_id || github.event.workflow_run.head_branch || 'push' }}
   cancel-in-progress: false
 jobs:
+  merge_approved_pr:
+    if: github.event_name == 'workflow_dispatch' && inputs.merge_mode == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Execute Fail-Closed SHA-Bound Gate 2 Merge (Re-verifies D1 CANARY + Live CI GREEN)
+        env:
+          FORGE_BUILDER_PHASE: merge
+          FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
+          FORGE_PR_NUMBER: ${{ inputs.pr_number }}
+          FORGE_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python forge/directors/auto_builder_agent.py
+
   build_and_open_pr:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.merge_mode != 'true') ||
       (github.event_name == 'push' && (contains(github.event.head_commit.message, '[build:FRG-PRP-') || contains(github.event.head_commit.message, '[repair:FRG-PRP-'))) ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && startsWith(github.event.workflow_run.head_branch, 'feat/omega-auto-'))
     runs-on: ubuntu-latest
@@ -173,6 +212,7 @@ jobs:
             node scripts/check_forge_immutable_kernel.mjs --files "$CHANGED" --mode forge_pr
           fi
           node scripts/check_cf_env_budget.mjs
+          node scripts/run_omega12_preflight_audit.mjs
           node --test --test-concurrency=4 tests/*.test.mjs | tee /tmp/pr_node_ci.log
           python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee /tmp/pr_py_ci.log
       - id: publish_check

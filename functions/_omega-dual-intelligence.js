@@ -1175,6 +1175,30 @@ export async function verifyDeepSeekFreeAvailability(env = {}, {
   };
 }
 
+export async function healExpiredProviderCooldowns(db) {
+  if (!db) return { ok: false, healed_count: 0 };
+  await ensureDualIntelligenceTables(db);
+  const nowIso = cairoNow().iso;
+  const rows = (await db.prepare(
+    `SELECT provider, cooldown_until FROM omega_provider_health WHERE status = 'COOLDOWN'`
+  ).all().catch(() => ({ results: [] }))).results || [];
+  const nowMs = Date.now();
+  const healedProviders = [];
+  for (const r of rows) {
+    const cdMs = r.cooldown_until ? Date.parse(String(r.cooldown_until)) : NaN;
+    if (!Number.isFinite(cdMs) || cdMs <= nowMs) {
+      await db.prepare(
+        `UPDATE omega_provider_health
+           SET status = 'HEALTHY', cooldown_until = NULL, consecutive_failures = 0,
+               last_error_code = NULL, last_error = NULL, updated_at = ?
+         WHERE provider = ? AND status = 'COOLDOWN'`
+      ).bind(nowIso, String(r.provider)).run().catch(() => {});
+      healedProviders.push(String(r.provider));
+    }
+  }
+  return { ok: true, healed_count: healedProviders.length, healed_providers: healedProviders };
+}
+
 export async function getProviderHealth(db, provider) {
   if (!isDbAvailable(db)) {
     return { provider, status: 'HEALTHY', cooldown_active: false, cooldown_until: null, consecutive_failures: 0 };

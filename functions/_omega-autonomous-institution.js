@@ -6,7 +6,7 @@
  * repair routine work, while strictly preserving:
  *   - Category A Founder authorities (release authorization, channel scope, GENESIS freeze)
  *   - Category B safety/religious/financial/privacy guards ($0.00 spend, 2500+1000 reserves,
- *     verified Quran API + human reciter, zero music, zero creatures, paused zozo_crew)
+ *     verified Quran API + human reciter, zero music, POLICY_RELIGIOUS_MODESTY_GUARD, paused zozo_crew)
  *   - Category F scientific honesty (never claiming causal improvement without Arena proof)
  */
 
@@ -47,6 +47,7 @@ import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 import { dispatchProactiveExecutiveDigest } from './_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
 import {
+  healExpiredProviderCooldowns,
   resolveDualIntelligenceMode,
   resumeCheckpointedReasoningTasks,
 } from './_omega-dual-intelligence.js';
@@ -275,6 +276,10 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   }
 
+  // Pre-Flight Hygiene: reap stale >45m IN_PROGRESS idempotency locks & heal expired provider COOLDOWN rows ($0.00, 0 LLM calls)
+  const staleLocksReaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 45 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  const cooldownsHealed = await healExpiredProviderCooldowns(db).catch(() => ({ ok: false, healed_count: 0 }));
+
   // Section 01 — Wire Trend Radar & Competitive Lab into natural daily workdays (channel-isolated, $0.00, 0 LLM calls)
   const institutionalRadars = runInstitutionalRadars
     ? await syncInstitutionalRadarsAndCompetitiveSensors(db, env, {
@@ -307,12 +312,45 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     shorts_intel_synced: Boolean(shortsSync?.ok),
     salma_learning_ran: Boolean(salmaSync?.ok),
     publications_reconciled: pubReconcile?.verified?.length || 0,
+    stale_locks_reaped: staleLocksReaped?.reaped_count || 0,
+    expired_cooldowns_healed: cooldownsHealed?.healed_count || 0,
     institutional_radars: institutionalRadars,
     curiosity: curiosityOutcome,
     experiments_lifecycle: experimentsLifecycle,
     llm_calls: Number(curiosityOutcome?.creative_pipeline?.llm_calls || 0),
     cost_usd: 0,
   };
+}
+
+/**
+ * Deterministic Stale-Lock Reaper (>45m IN_PROGRESS -> ABANDONED_STALE_LOCK, $0.00 spend).
+ * Prevents abandoned worker/trend locks from lingering for days in `omega_idempotency_keys`.
+ */
+export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 45, nowMs = Date.now() } = {}) {
+  if (!db) return { ok: false, reaped_count: 0, reaped_keys: [] };
+  const limitMs = Math.max(5, Number(thresholdMinutes || 45)) * 60 * 1000;
+  const rows = (await db.prepare(
+    `SELECT idempotency_key, scope, channel_id, updated_at, created_at
+       FROM omega_idempotency_keys
+      WHERE status = 'IN_PROGRESS'
+      LIMIT 50`
+  ).all().catch(() => ({ results: [] }))).results || [];
+  const reapedKeys = [];
+  const nowIso = new Date(nowMs).toISOString();
+  for (const r of rows) {
+    const rawTs = String(r.updated_at || r.created_at || '').trim();
+    const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}Z`);
+    if (!Number.isFinite(parsed)) continue;
+    if ((nowMs - parsed) > limitMs) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys
+            SET status = 'ABANDONED_STALE_LOCK', updated_at = ?
+          WHERE idempotency_key = ? AND status = 'IN_PROGRESS'`
+      ).bind(nowIso, String(r.idempotency_key)).run().catch(() => {});
+      reapedKeys.push(String(r.idempotency_key));
+    }
+  }
+  return { ok: true, threshold_minutes: Math.max(5, Number(thresholdMinutes || 45)), reaped_count: reapedKeys.length, reaped_keys: reapedKeys, cost_usd: 0 };
 }
 
 // ---------------------------------------------------------------------------

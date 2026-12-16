@@ -355,13 +355,14 @@ export const P2TECH_YT_CHARACTER_BIBLE = {
 export const TAMANINA_CHANNEL_BIBLE = {
   channel_slug: 'tamanina_space',
   world_premise_ar: 'مساحة طمأنينة: خواطر إيمانية هادئة بالعامية المصرية الدافئة عن التعلّق الزائد، الخوف من الفقد، التوكّل على الله، وطمأنينة القلب — كل فيديو قصير يبدأ بسؤال إنساني من حياتنا اليومية، ويقف مع معناه في ضوء آية قرآنية موثّقة.',
-  visual_dna: '100% creative freedom for AGT-15 & AGT-05 across CPU Motion Board (Islamic geometric patterns, kinetic Arabic typography, calm infographics, timelines, whiteboard, cinematic motion graphics) and licensed serene nature stock B-roll (sunrise, sea, rain, sky, lantern light). Zero living-creature illustrations, zero music, zero GPU required.',
+  visual_dna: '100% creative freedom for AGT-15 & AGT-05 across Open Multi-Mode Cinema Lab (4K Stock, FLUX AI scenes, Kinetic Arabic Typography/Canvas, or Hybrid). Enforce POLICY_RELIGIOUS_MODESTY_GUARD (normal respectful scenes including men, silhouettes, birds, animals, and nature allowed; block ONLY immodest imagery or uncovered women/hair), zero music, zero TTS for Quran, zero GPU required.',
   religious_policy: {
     verified_quran_api_only: true,
     quran_tts_forbidden: true,
     verified_reciters: ['ar.alafasy', 'ar.husary', 'ar.minshawi'],
     music_allowed: false,
     illustrations_allowed: false,
+    modesty_policy: 'POLICY_RELIGIOUS_MODESTY_GUARD',
     specialist_review_on_disputed_fiqh: true,
   },
   production_engine: 'engine_c_motion_board',
@@ -372,7 +373,7 @@ export const TAMANINA_CHANNEL_BIBLE = {
       name_ar: 'الراوي الهادئ',
       role_ar: 'صوت مصري دافئ وهادئ يطرح السؤال الإنساني ويتدبّر معنى الآية بصدق وبدون تكلف',
       locked_voice: 'Charon',
-      locked_appearance_en: 'Abstract serene Islamic geometric motion graphics and warm kinetic Arabic typography (no living creatures)',
+      locked_appearance_en: 'Open cinematic visuals, serene nature/architecture, silhouettes, and warm kinetic Arabic typography under POLICY_RELIGIOUS_MODESTY_GUARD (block only immodest attire or uncovered women)',
       catchphrase_ar: 'خذ نفس هادي واسمع الآية دي بقلبك',
     },
     {

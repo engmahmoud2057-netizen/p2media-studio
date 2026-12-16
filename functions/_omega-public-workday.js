@@ -4,7 +4,6 @@ import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recor
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
-import { buildRoleSpecificEmployeeContext } from './_omega-autonomous-institution.js';
 
 export function liveGrantSql(env) {
   if (String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true') {
@@ -501,6 +500,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       }
       let councilRoleContext = null;
       if (live && !record.reviewOf) {
+        const { buildRoleSpecificEmployeeContext } = await import('./_omega-autonomous-institution.js');
         councilRoleContext = await buildRoleSpecificEmployeeContext(db, env, {
           channelId: channel,
           employeeId: 'AGT-01',
@@ -575,11 +575,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const observation=live && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
     const peers=live ? workdayPeerContext(record.history || [],record.job) : [];
     const peerReadback=peers.map(({output,...source})=>source);
-    const workerRoleContext = live ? await buildRoleSpecificEmployeeContext(db, env, {
-      channelId: channel,
-      employeeId: record.job.owner_role_id,
-      sharedContext: record.shared_operational_brief || null,
-    }).catch(() => null) : null;
+    const workerRoleContext = live ? await import('./_omega-autonomous-institution.js')
+      .then((m) => m.buildRoleSpecificEmployeeContext(db, env, {
+        channelId: channel,
+        employeeId: record.job.owner_role_id,
+        sharedContext: record.shared_operational_brief || null,
+      }))
+      .catch(() => null) : null;
     if (workerRoleContext?._shared_raw && !record.shared_operational_brief) {
       record.shared_operational_brief = workerRoleContext._shared_raw;
     }

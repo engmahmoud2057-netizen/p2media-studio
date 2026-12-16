@@ -41,10 +41,7 @@ import {
   buildEmployeeIntelligenceProfiles,
   truthfulOmegaStatus,
 } from './_omega-continuous-assurance.js';
-import {
-  buildCompactFounderIntelligenceFeed,
-  sanitizeOutgoingExecutiveReply,
-} from './_omega-telegram-executive.js';
+import { healExpiredProviderCooldowns } from './_omega-dual-intelligence.js';
 import {
   computeOptimalPublishSchedule,
   runSalmaAudienceLearningEngine,
@@ -62,6 +59,20 @@ function compactJson(obj, maxChars = 1800) {
   const raw = JSON.stringify(obj ?? null);
   if (!raw) return 'null';
   return raw.length > maxChars ? `${raw.slice(0, maxChars)}...(trimmed)` : raw;
+}
+
+function sanitizeOutgoingExecutiveReply(text = '') {
+  let out = String(text || '');
+  out = out.replace(/<thought>[\s\S]*?<\/thought>/gi, '');
+  out = out.replace(/\[INTERNAL_TRACE\][\s\S]*?\[\/INTERNAL_TRACE\]/gi, '');
+  out = out.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/ya29\.[0-9A-Za-z_-]{15,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/1\/\/[0-9A-Za-z_-]{20,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/GOCSPX-[0-9A-Za-z_-]{10,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/ghp_[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/sk-[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]');
+  out = out.replace(/\b(?:client_secret|refresh_token|access_token|api_key|studio_bridge_key|founder_auth_token)\s*[:=]\s*['"]?[A-Za-z0-9_./-]{6,}/gi, '[REDACTED_SECRET]');
+  return out.trim().slice(0, 24000);
 }
 
 function sanitizeArgsRecursive(value, channelId) {
@@ -466,16 +477,25 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     allowed_on_paused: true,
     description: 'Inspect latest Council meeting, recent episodes queue, live GitHub Actions Studio workflow runs, provider budget ledger, workday task counts, and read-only autonomy tables summary (dynamic publish decisions, collab events, collab proposals, proposed skills). Args: {}.',
     async execute({ db, env, channelId }) {
-      const [meeting, episodes, gh, activeWorkday, studioReleases, provHealth, dsDaily, cfBudget, autonomySummary] = await Promise.all([
+      // Auto-heal expired provider COOLDOWN rows before reporting live health so stale incidents never mislead Tarek (AGT-10)
+      await healExpiredProviderCooldowns(db).catch(() => null);
+      const [meeting, episodes, gh, activeWorkday, incompletePriorWorkdays, studioReleases, provHealth, dsDaily, cfBudget, autonomySummary] = await Promise.all([
         db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
         fetchRecentGitHubRunsCompact(env),
+        // Always prioritize the MOST RECENT calendar workday date so an old PARTIAL workday never hijacks today's COMPLETED workday!
         db.prepare(`SELECT idempotency_key, status, correlation_id, updated_at,
             json_extract(response_json,'$.workday_id') AS workday_id,
             json_extract(response_json,'$.date') AS workday_date
           FROM omega_idempotency_keys
           WHERE scope='founder_live_workday' AND channel_id=?
-          ORDER BY CASE WHEN status NOT IN ('COMPLETED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
+          ORDER BY COALESCE(json_extract(response_json,'$.date'), substr(updated_at,1,10)) DESC, updated_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
+        db.prepare(`SELECT idempotency_key, status, correlation_id, updated_at,
+            json_extract(response_json,'$.workday_id') AS workday_id,
+            json_extract(response_json,'$.date') AS workday_date
+          FROM omega_idempotency_keys
+          WHERE scope='founder_live_workday' AND channel_id=? AND status NOT IN ('COMPLETED')
+          ORDER BY updated_at DESC LIMIT 3`).bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare("SELECT idempotency_key, status, updated_at, substr(response_json,1,160) AS summary FROM omega_idempotency_keys WHERE scope='studio_workday_release' AND channel_id=? ORDER BY updated_at DESC LIMIT 4").bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare('SELECT provider, status, last_error_code, cooldown_until, last_success_at, updated_at FROM omega_provider_health ORDER BY provider').all().catch(() => ({ results: [] })),
         db.prepare('SELECT usage_key, requests_count, error_429_count, total_tokens FROM omega_deepseek_quota_daily ORDER BY rowid DESC LIMIT 2').all().catch(() => ({ results: [] })),
@@ -491,9 +511,18 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       for (const r of (wdTaskCountsRes?.results || [])) {
         workdayTaskCounts[String(r.status || 'UNKNOWN')] = Number(r.cnt || 0);
       }
-      const healthRows = provHealth?.results || [];
+      const nowMs = Date.now();
+      const healthRows = (provHealth?.results || []).map((h) => {
+        const cdMs = h.cooldown_until ? Date.parse(String(h.cooldown_until)) : NaN;
+        const activeCooldown = h.status === 'COOLDOWN' && Number.isFinite(cdMs) && cdMs > nowMs;
+        return {
+          ...h,
+          status: activeCooldown ? 'COOLDOWN' : (h.status === 'COOLDOWN' ? 'HEALTHY' : h.status),
+          cooldown_active: activeCooldown,
+        };
+      });
       const hasHealthyModel = healthRows.some((h) => h.status === 'HEALTHY');
-      const hasPublicCooldown = healthRows.some((h) => h.provider === 'gemini_public_audience' && h.status === 'COOLDOWN');
+      const hasPublicCooldown = healthRows.some((h) => h.provider === 'gemini_public_audience' && h.cooldown_active);
       const parsedMeetings = (meeting?.results || []).map((m) => {
         const dec = extractJsonSafe(m.decision_json) || {};
         return {
@@ -519,6 +548,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           },
           standing_release_auth_active: String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true',
           active_workday: activeWorkday || null,
+          incomplete_prior_workdays: (incompletePriorWorkdays?.results || []).filter((w) => w.idempotency_key !== activeWorkday?.idempotency_key),
           workday_task_counts: workdayTaskCounts,
           studio_releases: studioReleases?.results || [],
           budget_ledger: {
@@ -1200,7 +1230,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         retrieveInstitutionalKnowledge(db, { channelId, employeeId, queryAr: String(args.query_ar || ''), topK: 4, includeCompanyWide: false }).catch(() => []),
         readTrustedSynapseScope(db, { env, channelId, employeeId }).catch(() => ({ experiences: [], transfers: [] })),
         listVerifiedFractalSkills(db, { env, channelId, limit: 5 }).catch(() => []),
-        buildCompactFounderIntelligenceFeed(db, env, { channelId }).catch(() => null),
+        import('./_omega-telegram-executive.js')
+          .then((m) => m.buildCompactFounderIntelligenceFeed(db, env, { channelId }))
+          .catch(() => null),
       ]);
       return {
         ok: true,

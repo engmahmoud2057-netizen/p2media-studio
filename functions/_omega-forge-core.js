@@ -1057,9 +1057,59 @@ export async function mergeForgeApprovedPr(env, { prNumber, expectedSha, proposa
       },
     );
     const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data?.merged) {
+      return {
+        ok: true,
+        merged: true,
+        http_status: resp.status,
+        merge_sha: data?.sha || null,
+        message: data?.message || null,
+      };
+    }
+    // P0 Fallback: Fine-grained GITHUB_DISPATCH_TOKEN often carries `actions: write` without `pull_requests: write` (HTTP 403/401).
+    // Delegate the SHA-bound merge cleanly to `omega12_auto_builder.yml` (`merge_mode: true`), which re-verifies D1 CANARY + live CI GREEN
+    // and merges via GitHub Actions' native GITHUB_TOKEN (`contents: write`, `pull-requests: write`).
+    if (resp.status === 403 || resp.status === 401) {
+      const dispResp = await fetchImpl(
+        `https://api.github.com/repos/${repo}/actions/workflows/omega12_auto_builder.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'P2Media-OMEGA12-Gate2MergeDelegate/1.0',
+          },
+          body: JSON.stringify({
+            ref: 'main',
+            inputs: {
+              proposal_id: String(proposalId || ''),
+              triggered_by: 'telegram_gate2_founder_merge',
+              repair_mode: 'false',
+              merge_mode: 'true',
+              pr_number: String(Number(prNumber)),
+              expected_sha: String(expectedSha),
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (dispResp.status === 204 || dispResp.ok) {
+        return {
+          ok: true,
+          merged: false,
+          merge_dispatched: true,
+          via: 'github_actions_merge_workflow',
+          http_status: dispResp.status,
+          direct_merge_http_status: resp.status,
+          message: 'Delegated SHA-bound merge to omega12_auto_builder.yml (merge_mode=true)',
+        };
+      }
+    }
     return {
-      ok: Boolean(resp.ok && data?.merged),
-      merged: Boolean(resp.ok && data?.merged),
+      ok: false,
+      merged: false,
       http_status: resp.status,
       merge_sha: data?.sha || null,
       message: data?.message || null,
