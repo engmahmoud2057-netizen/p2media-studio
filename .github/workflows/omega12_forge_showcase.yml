@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: omega12-forge-showcase-${{ github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   forge_validation_and_dress_rehearsal:
     if: github.ref == 'refs/heads/feat/omega-12-forge'

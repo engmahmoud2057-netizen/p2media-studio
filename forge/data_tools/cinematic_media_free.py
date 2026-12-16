@@ -277,7 +277,8 @@ def build_stock_transcode_cmd(
             f"zoompan=z='min(zoom+0.0022,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=15,"
             f"fps=30,eq=contrast=1.06:brightness=-0.04:saturation=1.08,vignette=PI/5,format=yuv420p"
         )
-        cmd = ["ffmpeg", "-y", "-loop", "1", "-t", f"{dur:.2f}", "-i", str(input_path), "-vf", vf]
+        # Single-frame input (NO -loop 1!) so zoompan generates exactly `d={frames}` frames (~2s render) instead of 150*d frames
+        cmd = ["ffmpeg", "-y", "-i", str(input_path), "-vf", vf, "-t", f"{dur:.2f}"]
     else:
         vf = (
             "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,"

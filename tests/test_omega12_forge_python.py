@@ -95,6 +95,10 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertIn("-an", cmd_tam)
         cmd_open = media_v3.build_stock_transcode_cmd("/tmp/in.mp4", "/tmp/out.mp4", duration_sec=5.0, channel_id="p2tech_yt")
         self.assertNotIn("-an", cmd_open)
+        # Image Ken Burns must NOT combine `-loop 1` with `zoompan:d=` (which multiplies frame count by 25*dur)
+        cmd_img = media_v3.build_stock_transcode_cmd("/tmp/still.png", "/tmp/out.mp4", duration_sec=6.0, channel_id="tamanina_space", media_type="image")
+        self.assertNotIn("-loop", cmd_img)
+        self.assertIn("-an", cmd_img)
 
         # 4) Hybrid multi-scene xfade filtergraph chains 3 visual modes seamlessly
         fg, out_lbl = media_v3.build_hybrid_xfade_filtergraph([5.5, 6.0, 4.5], ["fade", "dissolve"], xfade_sec=0.5)
