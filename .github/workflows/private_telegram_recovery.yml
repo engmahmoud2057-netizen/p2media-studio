@@ -57,7 +57,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          echo "=== 0. Pre-Sweep Live Read-Only YouTube Comment Sync (when Verify OMEGA 12 p0-comments-reasoning) ==="
+          echo "=== 0. Pre-Sweep Live Read-Only YouTube Comment Sync (API-key + OAuth fallback) ==="
           if [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-comments-reasoning:"* ]]; then
             http_c=$(curl -sS --max-time 60 -o /tmp/p0_comments_sync.json -w '%{http_code}' -X POST "https://p2media-studio.pages.dev/api/audience-intelligence" \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
