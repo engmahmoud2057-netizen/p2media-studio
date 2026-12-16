@@ -2411,6 +2411,20 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
             : `\n• ⚙️ البناء التلقائي: جاهز للإطلاق (\`${dispatchRes.code || 'HTTP_' + dispatchRes.http_status}\`).`;
         }
       }
+      // End-to-End Automation: Gate 2 Revise (`🔄 تعديل`) -> auto-dispatch Auto-Builder PR Self-Repair (<= 3 attempts)
+      if (gateRes?.ok && !gateRes.deduplicated && gateRes.gate === 'g2' && gateRes.verdict === 'REVISION_REQUESTED') {
+        const repairDispatch = await dispatchForgeAutoBuilderWorkflow(env, {
+          proposalId: gateRes.proposal_id,
+          triggeredBy: 'telegram_gate2_founder_revise',
+          repairMode: true,
+        });
+        gateRes.auto_builder_dispatch = repairDispatch;
+        if (gateRes.receipt_ar) {
+          gateRes.receipt_ar += repairDispatch.dispatched
+            ? `\n• 🛠️ الإصلاح الذاتي: تم إيقاظ \`omega12_auto_builder.yml\` تلقائياً لقراءة سجل CI وإصلاح الفرع وإعادة تشغيل الاختبارات وتحديث بوابة 2.`
+            : `\n• ⚙️ حالة إيقاظ الإصلاح الذاتي: \`${repairDispatch.code || 'HTTP_' + repairDispatch.http_status}\`.`;
+        }
+      }
       // End-to-End Automation: Gate 2 Approve (CI GREEN + SHA verified) -> auto-merge PR into main
       if (gateRes?.ok && !gateRes.deduplicated && gateRes.gate === 'g2' && gateRes.verdict === 'APPROVED_MERGE_CANARY') {
         const mergeRes = await mergeForgeApprovedPr(env, {

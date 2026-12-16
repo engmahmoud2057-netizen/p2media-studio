@@ -409,6 +409,55 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertEqual(res_429["repair_iterations_executed"], 0)
         self.assertIsNone(res_429["total_score"])
 
+    def test_auto_builder_ci_red_self_repair_helpers_and_3_attempt_cap(self):
+        """PR CI RED -> Auto-Builder Self-Repair loop helpers: branch ID extraction, zero-bypass check-run evaluation, and <= 3 repair cap."""
+        from forge.directors import auto_builder_agent as ab
+
+        # 1) Extract proposal ID from feat/omega-auto-* branch names
+        self.assertEqual(ab.extract_proposal_id_from_branch("feat/omega-auto-frg_prp_1389dc13"), "FRG-PRP-1389DC13")
+        self.assertEqual(ab.extract_proposal_id_from_branch("feat/omega-auto-frg_prp_abc12345-m2"), "FRG-PRP-ABC12345")
+        self.assertEqual(ab.extract_proposal_id_from_branch("main"), "")
+
+        # 2) Zero-bypass check-run evaluation (matches _omega-forge-core.js)
+        pr16_old = ab.evaluate_pr_check_runs([
+            {"name": "Workers Builds: p2media-cron", "status": "completed", "conclusion": "failure", "app": {"slug": "cloudflare-workers-and-pages"}},
+            {"name": "Workers Builds: p2media-cron-dispatcher", "status": "completed", "conclusion": "failure", "app": {"slug": "cloudflare-workers-and-pages"}},
+            {"name": "Cloudflare Pages", "status": "completed", "conclusion": "success", "app": {"slug": "cloudflare-workers-and-pages"}},
+        ])
+        self.assertEqual(pr16_old["ci_status"], "RED")
+        self.assertFalse(pr16_old["controls_present"])
+
+        pr16_controls_fail = ab.evaluate_pr_check_runs([
+            {"name": "controls", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"}},
+            {"name": "Cloudflare Pages", "status": "completed", "conclusion": "success", "app": {"slug": "cloudflare-workers-and-pages"}},
+        ])
+        self.assertEqual(pr16_controls_fail["ci_status"], "RED")
+        self.assertIn("controls", pr16_controls_fail["failed_required_checks"])
+
+        pr16_green = ab.evaluate_pr_check_runs([
+            {"name": "controls", "status": "completed", "conclusion": "success", "html_url": "https://github.com/run/1", "app": {"slug": "github-actions"}},
+            {"name": "Cloudflare Pages", "status": "completed", "conclusion": "success", "app": {"slug": "cloudflare-workers-and-pages"}},
+            {"name": "Workers Builds: p2media-cron", "status": "completed", "conclusion": "failure", "app": {"slug": "cloudflare-workers-and-pages"}},
+        ])
+        self.assertEqual(pr16_green["ci_status"], "GREEN")
+        self.assertTrue(pr16_green["controls_present"])
+        self.assertEqual(pr16_green["controls_url"], "https://github.com/run/1")
+
+        # 3) Durable <= 3 CI self-repair attempt counter merges D1 metadata + git commit tags
+        self.assertEqual(ab.MAX_PR_CI_REPAIR_ATTEMPTS, 3)
+        self.assertEqual(ab.count_prior_ci_repair_attempts({"metadata": {"ci_repair_attempts": 1}}, []), 1)
+        self.assertEqual(
+            ab.count_prior_ci_repair_attempts(
+                {"metadata": {"ci_repair_attempts": 1}},
+                [
+                    "OMEGA 12 Auto-Build (FRG-PRP-1389DC13) [ci-repair 3/3]: fix",
+                    "OMEGA 12 Auto-Build (FRG-PRP-1389DC13) [ci-repair 2/3]: fix",
+                    "OMEGA 12 Auto-Build (FRG-PRP-1389DC13) [ci-repair 1/3]: fix",
+                ],
+            ),
+            3,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

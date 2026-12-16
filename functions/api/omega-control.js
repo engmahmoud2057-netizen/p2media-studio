@@ -3526,12 +3526,18 @@ async function arenaAction(action,env,body) {
     const reviewerAgentId = body.reviewer_agent_id ? String(body.reviewer_agent_id).trim() : null;
     const reviewVerdict = body.review_verdict ? String(body.review_verdict).trim() : null;
     const testProofSummary = body.test_proof_summary ? String(body.test_proof_summary).trim() : null;
+    const repairAttempt = Number(body.ci_repair_attempt || 0);
+    const ciFailureDiagnosis = body.ci_failure_diagnosis ? String(body.ci_failure_diagnosis).slice(0, 600) : null;
+    const ciControlsRunUrl = body.ci_controls_run_url ? String(body.ci_controls_run_url).slice(0, 240) : null;
     const prevMeta = (() => { try { return JSON.parse(row.metadata_json || '{}'); } catch { return {}; } })();
     const nextMeta = {
       ...prevMeta,
       ...(epicMilestone ? { epic_milestone: epicMilestone } : {}),
       ...(reviewerAgentId ? { reviewer_agent_id: reviewerAgentId, review_verdict: reviewVerdict || 'PASS' } : {}),
       ...(testProofSummary ? { test_proof_summary: testProofSummary } : {}),
+      ...(repairAttempt > 0 ? { ci_repair_attempts: Math.max(Number(prevMeta.ci_repair_attempts || 0), repairAttempt) } : {}),
+      ...(ciFailureDiagnosis ? { last_ci_repair_diagnosis: ciFailureDiagnosis } : {}),
+      ...(ciControlsRunUrl ? { ci_controls_run_url: ciControlsRunUrl } : {}),
     };
     await env.DB.prepare(
       "UPDATE omega_forge_proposals SET stage = 'GATE2_MERGE_PENDING', pr_number = ?, pr_commit_sha = ?, metadata_json = ?, updated_at = ? WHERE id = ?"
@@ -3546,6 +3552,7 @@ async function arenaAction(action,env,body) {
       reviewerAgentId,
       reviewVerdict,
       testProofSummary,
+      repairAttempt,
     });
     let tgMessageId = null;
     const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
@@ -3574,6 +3581,54 @@ async function arenaAction(action,env,body) {
       stage: 'GATE2_MERGE_PENDING',
       pr_number: prNumber,
       commit_sha: commitSha,
+      ci_status: ciStatus,
+      ci_repair_attempts: Number(nextMeta.ci_repair_attempts || 0),
+      telegram_message_id: tgMessageId,
+    });
+  }
+
+  if (action === 'forge_record_ci_repair_status') {
+    const { ensureForgeTables } = await import('../_omega-forge-core.js');
+    const { configuredPrivateFounderChat } = await import('../_omega-telegram-acceptance-report.js');
+    await ensureForgeTables(env.DB);
+    const proposalId = String(body.proposal_id || '').trim();
+    if (!proposalId) return jsonResponse(400, { ok: false, error: 'proposal_id is required' });
+    const row = await env.DB.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+    if (!row) return jsonResponse(404, { ok: false, error: 'PROPOSAL_NOT_FOUND' });
+    const prevMeta = (() => { try { return JSON.parse(row.metadata_json || '{}'); } catch { return {}; } })();
+    const attempts = Math.max(Number(prevMeta.ci_repair_attempts || 0), Number(body.ci_repair_attempts || 0));
+    const statusLabel = String(body.status || 'CI_REPAIR_RECORDED').trim();
+    const diagnosis = String(body.diagnosis || '').slice(0, 600);
+    const nextMeta = {
+      ...prevMeta,
+      ci_repair_attempts: attempts,
+      last_ci_repair_status: statusLabel,
+      last_ci_repair_diagnosis: diagnosis,
+      last_ci_repair_at: new Date().toISOString(),
+    };
+    await env.DB.prepare(
+      'UPDATE omega_forge_proposals SET metadata_json = ?, updated_at = ? WHERE id = ?'
+    ).bind(JSON.stringify(nextMeta), new Date().toISOString(), proposalId).run();
+
+    let tgMessageId = null;
+    if (body.notify_founder_ar) {
+      const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+      const founderChat = configuredPrivateFounderChat(env);
+      if (token && founderChat) {
+        const sent = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat_id: founderChat, text: String(body.notify_founder_ar).slice(0, 3500) }),
+          signal: AbortSignal.timeout(10000),
+        }).then((r) => r.json().catch(() => null)).catch(() => null);
+        tgMessageId = sent?.result?.message_id ?? null;
+      }
+    }
+    return jsonResponse(200, {
+      ok: true,
+      proposal_id: proposalId,
+      ci_repair_attempts: attempts,
+      status: statusLabel,
       telegram_message_id: tgMessageId,
     });
   }

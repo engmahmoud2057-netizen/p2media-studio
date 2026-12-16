@@ -611,6 +611,7 @@ export function buildForgeGate2TelegramMessage(proposal, {
   reviewerAgentId = null,
   reviewVerdict = null,
   testProofSummary = null,
+  repairAttempt = 0,
 } = {}) {
   const id = String(proposal.id || proposal.proposal_id);
   const sha12 = String(commitSha || '').slice(0, 12);
@@ -621,11 +622,15 @@ export function buildForgeGate2TelegramMessage(proposal, {
   const reviewLine = reviewerAgentId
     ? `• 🔍 المراجعة المستقلة: \`${reviewerAgentId}\` (${reviewVerdict || 'PASS'})${testProofSummary ? ` | ${String(testProofSummary).slice(0, 90)}` : ''}`
     : null;
+  const repairLine = Number(repairAttempt || 0) > 0
+    ? `• 🛠️ الإصلاح الذاتي (Auto-Builder Self-Repair): محاولة \`${Number(repairAttempt)}/3\` — تم إصلاح الـ PR والتحقق الحي من CI.`
+    : null;
   const text = [
     `🚀 *OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)*`,
     `• المعرّف: \`${id}\``,
     `• PR: \`#${prNumber}\` | Commit SHA المربوط: \`${sha12}\``,
     `• حالة CI: \`${ciStatus}\` | تقييم Gemini Vision: \`${visionLabel}\``,
+    ...(repairLine ? [repairLine] : []),
     ...(milestoneLine ? [milestoneLine] : []),
     ...(reviewLine ? [reviewLine] : []),
     `• العنوان: *${proposal.title_ar}*`,
@@ -648,6 +653,31 @@ export function buildForgeGate2TelegramMessage(proposal, {
   };
 }
 
+export function evaluateCommitCheckRunsStatus(runs = []) {
+  const list = Array.isArray(runs) ? runs : [];
+  if (list.length === 0) return 'UNKNOWN';
+  const isFailure = (r) => r?.status === 'completed' && ['failure', 'timed_out', 'cancelled'].includes(String(r?.conclusion || ''));
+  const isRequiredCiRun = (r) => {
+    const name = String(r?.name || '');
+    const appSlug = String(r?.app?.slug || '').toLowerCase();
+    return appSlug === 'github-actions'
+      || /controls|isolated validation|forge_validation|cloudflare pages/i.test(name);
+  };
+  // Zero CI bypassing: ANY failed GitHub Actions check or Cloudflare Pages check immediately fails closed -> RED
+  if (list.some((r) => isRequiredCiRun(r) && isFailure(r))) {
+    return 'RED';
+  }
+  const validation = list.find((r) => /controls|isolated validation/i.test(String(r?.name || '')));
+  if (validation) {
+    if (validation.status !== 'completed') return 'PENDING';
+    if (validation.conclusion === 'success') return 'GREEN';
+    return 'RED';
+  }
+  // If `controls` never ran on this commit and another check failed, fail closed -> RED
+  if (list.some((r) => isFailure(r))) return 'RED';
+  return 'PENDING';
+}
+
 async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
   const sha = String(commitSha || '').trim();
   if (!/^[0-9a-f]{7,40}$/i.test(sha)) return 'UNKNOWN';
@@ -667,14 +697,7 @@ async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
     if (!resp.ok) return 'UNKNOWN';
     const data = await resp.json().catch(() => null);
     const runs = Array.isArray(data?.check_runs) ? data.check_runs : [];
-    if (runs.length === 0) return 'UNKNOWN';
-    const validation = runs.find((r) => /controls|isolated validation/i.test(String(r?.name || '')));
-    if (validation && validation.status === 'completed' && validation.conclusion === 'success') {
-      return 'GREEN';
-    }
-    const anyFailed = runs.some((r) => r.status === 'completed' && ['failure', 'timed_out', 'cancelled'].includes(String(r.conclusion || '')));
-    if (anyFailed) return 'RED';
-    return 'PENDING';
+    return evaluateCommitCheckRunsStatus(runs);
   } catch {
     return 'UNKNOWN';
   }
@@ -946,9 +969,17 @@ export async function processForgeTelegramGateAction(db, env, {
 }
 
 /**
- * Trigger isolated GitHub Actions Auto-Builder (`omega12_auto_builder.yml`) right after Gate 1 Approval.
+ * Trigger isolated GitHub Actions Auto-Builder (`omega12_auto_builder.yml`) right after
+ * Gate 1 Approval, Gate 2 Revise (`🔄 تعديل`), or automated PR CI RED Self-Repair.
  */
-export async function dispatchForgeAutoBuilderWorkflow(env, { proposalId, fetchImpl = fetch } = {}) {
+export async function dispatchForgeAutoBuilderWorkflow(env, {
+  proposalId,
+  triggeredBy = 'telegram_gate1_founder_approval',
+  repairMode = false,
+  failedRunId = '',
+  milestoneIndex = '1',
+  fetchImpl = fetch,
+} = {}) {
   const token = String(env?.GITHUB_DISPATCH_TOKEN || env?.GITHUB_TOKEN || '').trim();
   const repo = String(env?.GITHUB_REPOSITORY || 'engmahmoud2057-netizen/p2media-studio').trim();
   if (!token) {
@@ -964,13 +995,16 @@ export async function dispatchForgeAutoBuilderWorkflow(env, { proposalId, fetchI
           Accept: 'application/vnd.github+json',
           'Content-Type': 'application/json',
           'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'P2Media-OMEGA12-Gate1Dispatcher/1.0',
+          'User-Agent': 'P2Media-OMEGA12-AutoBuilderDispatcher/2.0',
         },
         body: JSON.stringify({
           ref: 'main',
           inputs: {
             proposal_id: String(proposalId || ''),
-            triggered_by: 'telegram_gate1_founder_approval',
+            triggered_by: String(triggeredBy || 'telegram_gate1_founder_approval'),
+            milestone_index: String(milestoneIndex || '1'),
+            repair_mode: repairMode ? 'true' : 'false',
+            failed_run_id: String(failedRunId || ''),
           },
         }),
         signal: AbortSignal.timeout(8000),
@@ -982,6 +1016,8 @@ export async function dispatchForgeAutoBuilderWorkflow(env, { proposalId, fetchI
       http_status: resp.status,
       workflow: 'omega12_auto_builder.yml',
       proposal_id: proposalId,
+      repair_mode: Boolean(repairMode),
+      triggered_by: triggeredBy,
     };
   } catch (err) {
     return { ok: false, dispatched: false, code: 'AUTO_BUILDER_DISPATCH_ERROR', error: String(err?.message || err).slice(0, 140) };

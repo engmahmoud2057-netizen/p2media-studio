@@ -1,11 +1,16 @@
-name: OMEGA 12 FORGE — Isolated Auto-Builder (Gate 1 -> PR -> Gate 2)
+name: OMEGA 12 FORGE — Isolated Auto-Builder (Gate 1 -> PR -> CI Self-Repair -> Gate 2)
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows:
+      - "OMEGA 11 isolated validation"
+      - "OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase"
+    types: [completed]
   workflow_dispatch:
     inputs:
       proposal_id:
-        description: 'Approved Gate 1 FORGE Proposal ID (FRG-PRP-...)'
+        description: 'Approved Gate 1/2 FORGE Proposal ID (FRG-PRP-...)'
         required: true
         type: string
       triggered_by:
@@ -18,20 +23,36 @@ on:
         required: false
         default: '1'
         type: string
+      repair_mode:
+        description: 'Run PR CI Self-Repair mode (reads failing CI logs, patches PR branch, <= 3 attempts)'
+        required: false
+        default: 'false'
+        type: string
+      failed_run_id:
+        description: 'Optional failing GitHub Actions run ID to diagnose'
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: write
   pull-requests: write
+  actions: read
+  checks: read
 concurrency:
-  group: omega12-auto-builder-${{ inputs.proposal_id || 'push' }}
+  group: omega12-auto-builder-${{ inputs.proposal_id || github.event.workflow_run.head_branch || 'push' }}
   cancel-in-progress: false
 jobs:
   build_and_open_pr:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build:FRG-PRP-')
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[build:FRG-PRP-') || contains(github.event.head_commit.message, '[repair:FRG-PRP-'))) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && startsWith(github.event.workflow_run.head_branch, 'feat/omega-auto-'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           token: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
@@ -40,10 +61,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run OMEGA 12 Isolated Auto-Builder (Kernel Guard + Tests + PR + Gate 2 Telegram Card)
+      - name: Run OMEGA 12 Isolated Auto-Builder & PR CI Self-Repair Loop (<= 3 Attempts)
         env:
           FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
           FORGE_EPIC_MILESTONE: ${{ inputs.milestone_index || '1' }}
+          FORGE_REPAIR_MODE: ${{ (github.event_name == 'workflow_run' || contains(github.event.head_commit.message, '[repair:FRG-PRP-')) && 'true' || inputs.repair_mode || 'false' }}
+          FORGE_TRIGGERED_BY: ${{ github.event_name == 'workflow_run' && 'ci_red_workflow_run_auto_repair' || (contains(github.event.head_commit.message, '[repair:FRG-PRP-') && 'ci_red_repair_tag' || inputs.triggered_by || 'commit_tag') }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id || inputs.failed_run_id || '' }}
+          WORKFLOW_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch || '' }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha || '' }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

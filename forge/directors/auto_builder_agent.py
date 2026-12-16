@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,307 @@ from forge.directors.epic_decomposer import (  # noqa: E402
 )
 
 MAX_SELF_REPAIR_ATTEMPTS = 3
+MAX_PR_CI_REPAIR_ATTEMPTS = 3
+
+
+def extract_proposal_id_from_branch(branch_name: str) -> str:
+    """Extract canonical FORGE proposal ID (`FRG-PRP-...`) from a `feat/omega-auto-*` branch name."""
+    raw = str(branch_name or "").strip()
+    m = re.search(r"feat/omega-auto-(frg[_-]prp[_-][a-z0-9]+)", raw, re.IGNORECASE)
+    if not m:
+        return ""
+    return m.group(1).replace("_", "-").upper()
+
+
+def evaluate_pr_check_runs(check_runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Fail-closed PR check-run evaluator matching `_omega-forge-core.js` (ZERO CI bypassing)."""
+    runs = [r for r in (check_runs or []) if isinstance(r, dict)]
+    if not runs:
+        return {
+            "ci_status": "PENDING",
+            "controls_present": False,
+            "controls_url": None,
+            "failed_required_checks": [],
+            "failed_other_checks": [],
+        }
+
+    def _is_fail(r: dict[str, Any]) -> bool:
+        return r.get("status") == "completed" and str(r.get("conclusion") or "") in ("failure", "timed_out", "cancelled")
+
+    def _is_required(r: dict[str, Any]) -> bool:
+        name = str(r.get("name") or "")
+        app_slug = str((r.get("app") or {}).get("slug") or "").lower()
+        return app_slug == "github-actions" or bool(re.search(r"controls|isolated validation|forge_validation|cloudflare pages", name, re.I))
+
+    failed_req = [str(r.get("name") or "unknown") for r in runs if _is_required(r) and _is_fail(r)]
+    failed_other = [str(r.get("name") or "unknown") for r in runs if (not _is_required(r)) and _is_fail(r)]
+    controls = next((r for r in runs if re.search(r"controls|isolated validation", str(r.get("name") or ""), re.I)), None)
+    controls_url = (controls.get("html_url") or controls.get("details_url")) if controls else None
+
+    if failed_req:
+        return {
+            "ci_status": "RED",
+            "controls_present": bool(controls),
+            "controls_url": controls_url,
+            "failed_required_checks": failed_req,
+            "failed_other_checks": failed_other,
+        }
+    if controls:
+        if controls.get("status") != "completed":
+            return {
+                "ci_status": "PENDING",
+                "controls_present": True,
+                "controls_url": controls_url,
+                "failed_required_checks": [],
+                "failed_other_checks": failed_other,
+            }
+        if controls.get("conclusion") == "success":
+            return {
+                "ci_status": "GREEN",
+                "controls_present": True,
+                "controls_url": controls_url,
+                "failed_required_checks": [],
+                "failed_other_checks": failed_other,
+            }
+        return {
+            "ci_status": "RED",
+            "controls_present": True,
+            "controls_url": controls_url,
+            "failed_required_checks": [str(controls.get("name") or "controls")],
+            "failed_other_checks": failed_other,
+        }
+    if failed_other:
+        return {
+            "ci_status": "RED",
+            "controls_present": False,
+            "controls_url": None,
+            "failed_required_checks": [],
+            "failed_other_checks": failed_other,
+        }
+    return {
+        "ci_status": "PENDING",
+        "controls_present": False,
+        "controls_url": None,
+        "failed_required_checks": [],
+        "failed_other_checks": [],
+    }
+
+
+def count_prior_ci_repair_attempts(proposal: dict[str, Any], branch_commit_subjects: list[str] | None = None) -> int:
+    """Count prior PR CI self-repair attempts durably from BOTH D1 metadata and git branch history."""
+    meta = (proposal or {}).get("metadata") if isinstance((proposal or {}).get("metadata"), dict) else {}
+    db_attempts = max(0, int(meta.get("ci_repair_attempts") or 0))
+    git_attempts = sum(1 for s in (branch_commit_subjects or []) if "[ci-repair" in str(s or "").lower())
+    return max(db_attempts, git_attempts)
+
+
+def _gh_request_json(url: str, tokens: list[tuple[str, str]], payload: dict[str, Any] | None = None, method: str = "GET", timeout: int = 30) -> Any:
+    last_err: Exception | None = None
+    for _, tok in tokens:
+        if not tok:
+            continue
+        headers = {
+            "Authorization": f"Bearer {tok}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "P2Media-OMEGA12-AutoBuilder/3.0",
+        }
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            return _http_json(url, payload, headers, method=method, timeout=timeout)
+        except Exception as exc:
+            last_err = exc
+    if last_err:
+        raise last_err
+    raise RuntimeError("NO_GITHUB_TOKEN_AVAILABLE")
+
+
+def _gh_fetch_text(url: str, tokens: list[tuple[str, str]], timeout: int = 30) -> str:
+    for _, tok in tokens:
+        if not tok:
+            continue
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "P2Media-OMEGA12-AutoBuilder/3.0",
+            },
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except Exception:
+            continue
+    return ""
+
+
+def diagnose_pr_ci_failure(
+    repo: str,
+    head_sha: str,
+    failed_run_id: str,
+    tokens: list[tuple[str, str]],
+) -> dict[str, Any]:
+    """Read live GitHub check-runs and failing GitHub Actions job logs for a PR commit SHA."""
+    diag: dict[str, Any] = {
+        "head_sha": head_sha,
+        "ci_status": "UNKNOWN",
+        "controls_present": False,
+        "failed_required_checks": [],
+        "failed_other_checks": [],
+        "failed_run_id": failed_run_id or None,
+        "log_excerpt": "",
+        "summary": "",
+    }
+    if head_sha and re.match(r"^[0-9a-f]{7,40}$", head_sha, re.I):
+        try:
+            cr_data = _gh_request_json(
+                f"https://api.github.com/repos/{repo}/commits/{head_sha}/check-runs?per_page=30",
+                tokens,
+                method="GET",
+            )
+            ev = evaluate_pr_check_runs(cr_data.get("check_runs") or [])
+            diag.update(ev)
+        except Exception as exc:
+            diag["summary"] = f"check_runs_lookup_err:{type(exc).__name__}"
+
+    run_id = str(failed_run_id or "").strip()
+    if not run_id and head_sha and re.match(r"^[0-9a-f]{7,40}$", head_sha, re.I):
+        try:
+            wr = _gh_request_json(
+                f"https://api.github.com/repos/{repo}/actions/runs?head_sha={head_sha}&per_page=10",
+                tokens,
+                method="GET",
+            )
+            failed_wf = next(
+                (r for r in (wr.get("workflow_runs") or []) if r.get("conclusion") in ("failure", "timed_out")),
+                None,
+            )
+            if failed_wf:
+                run_id = str(failed_wf.get("id") or "")
+                diag["failed_run_id"] = run_id
+        except Exception:
+            pass
+
+    if run_id:
+        try:
+            jobs_data = _gh_request_json(
+                f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=10",
+                tokens,
+                method="GET",
+            )
+            failed_job = next(
+                (j for j in (jobs_data.get("jobs") or []) if j.get("conclusion") in ("failure", "timed_out")),
+                None,
+            )
+            if failed_job and failed_job.get("id"):
+                raw_log = _gh_fetch_text(
+                    f"https://api.github.com/repos/{repo}/actions/jobs/{failed_job['id']}/logs",
+                    tokens,
+                    timeout=35,
+                )
+                if raw_log:
+                    lines = [ln for ln in raw_log.splitlines() if ln.strip()]
+                    diag["log_excerpt"] = "\n".join(lines[-55:])[-3000:]
+        except Exception:
+            pass
+
+    parts = [f"prior_sha={head_sha[:12] or 'none'}", f"ci={diag['ci_status']}"]
+    if diag["failed_required_checks"]:
+        parts.append(f"failed_required={','.join(diag['failed_required_checks'][:4])}")
+    if diag["failed_other_checks"]:
+        parts.append(f"failed_other={','.join(diag['failed_other_checks'][:4])}")
+    if not diag["controls_present"]:
+        parts.append("controls_ci_missing_on_prior_sha")
+    if diag["failed_run_id"]:
+        parts.append(f"failed_run_id={diag['failed_run_id']}")
+    diag["summary"] = " | ".join(parts)
+    return diag
+
+
+def wait_for_pr_ci_verdict(
+    repo: str,
+    commit_sha: str,
+    tokens: list[tuple[str, str]],
+    *,
+    branch: str = "",
+    timeout_sec: int = 420,
+    poll_sec: int = 15,
+) -> dict[str, Any]:
+    """Wait for live `OMEGA 11 isolated validation` (`controls`) check-run on `commit_sha` before emitting Gate 2 GREEN."""
+    start = time.monotonic()
+    deadline = start + max(30, int(timeout_sec))
+    controls_appear_deadline = start + 120
+    dispatched_validation_once = False
+    last_eval: dict[str, Any] = {
+        "ci_status": "PENDING",
+        "controls_present": False,
+        "controls_url": None,
+        "failed_required_checks": [],
+        "failed_other_checks": [],
+    }
+    while time.monotonic() < deadline:
+        try:
+            cr_data = _gh_request_json(
+                f"https://api.github.com/repos/{repo}/commits/{commit_sha}/check-runs?per_page=30",
+                tokens,
+                method="GET",
+            )
+            last_eval = evaluate_pr_check_runs(cr_data.get("check_runs") or [])
+            if last_eval["controls_present"] and last_eval["ci_status"] in ("GREEN", "RED"):
+                return last_eval
+            if last_eval["failed_required_checks"]:
+                return last_eval
+            # Fail-safe: if GitHub didn't auto-start `omega11_validation.yml` within 25s, dispatch it explicitly on the PR branch!
+            if (not last_eval["controls_present"]) and (not dispatched_validation_once) and branch and (time.monotonic() - start >= 25):
+                dispatched_validation_once = True
+                try:
+                    _gh_request_json(
+                        f"https://api.github.com/repos/{repo}/actions/workflows/omega11_validation.yml/dispatches",
+                        tokens,
+                        payload={"ref": branch},
+                        method="POST",
+                    )
+                    print(f"::notice title=OMEGA12_PR_CI_DISPATCH::Explicitly dispatched omega11_validation.yml on {branch}", flush=True)
+                except Exception:
+                    pass
+            if not last_eval["controls_present"] and time.monotonic() > controls_appear_deadline and last_eval["ci_status"] == "RED":
+                return last_eval
+        except Exception:
+            pass
+        time.sleep(max(5, int(poll_sec)))
+    return last_eval
+
+
+def _update_pr_and_comment(
+    repo: str,
+    pr_number: int,
+    pr_body: str,
+    comment_body: str | None,
+    tokens: list[tuple[str, str]],
+) -> None:
+    try:
+        _gh_request_json(
+            f"https://api.github.com/repos/{repo}/pulls/{pr_number}",
+            tokens,
+            payload={"body": pr_body},
+            method="PATCH",
+        )
+    except Exception:
+        pass
+    if comment_body:
+        try:
+            _gh_request_json(
+                f"https://api.github.com/repos/{repo}/issues/{pr_number}/comments",
+                tokens,
+                payload={"body": comment_body},
+                method="POST",
+            )
+        except Exception:
+            pass
 
 
 def _http_json(url: str, payload: dict[str, Any] | None, headers: dict[str, str], method: str = "POST", timeout: int = 60) -> dict[str, Any]:
@@ -563,9 +865,17 @@ def _run_verification_suite(changed_files: list[str], test_paths: list[str]) -> 
 
 
 def main() -> int:
+    repair_mode = str(os.environ.get("FORGE_REPAIR_MODE") or "false").strip().lower() in ("1", "true", "yes")
+    triggered_by = (os.environ.get("FORGE_TRIGGERED_BY") or "manual").strip()
+    failed_run_id = (os.environ.get("WORKFLOW_RUN_ID") or "").strip()
+    wf_head_branch = (os.environ.get("WORKFLOW_HEAD_BRANCH") or "").strip()
+    wf_head_sha = (os.environ.get("WORKFLOW_HEAD_SHA") or "").strip()
+
     proposal_id = (os.environ.get("FORGE_PROPOSAL_ID") or "").strip()
+    if not proposal_id and wf_head_branch:
+        proposal_id = extract_proposal_id_from_branch(wf_head_branch)
     if not proposal_id:
-        m = re.search(r"\[build:(FRG-PRP-[A-Za-z0-9_-]+)\]", os.environ.get("COMMIT_MSG") or "")
+        m = re.search(r"\[(?:build|repair):(FRG-PRP-[A-Za-z0-9_-]+)\]", os.environ.get("COMMIT_MSG") or "")
         if m:
             proposal_id = m.group(1).strip()
     milestone_req = int(os.environ.get("FORGE_EPIC_MILESTONE") or "1")
@@ -574,6 +884,7 @@ def main() -> int:
     gh_builtin = (os.environ.get("GITHUB_TOKEN") or "").strip()
     gh_dispatch = (os.environ.get("DISPATCH_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
     repo = (os.environ.get("GITHUB_REPOSITORY") or "engmahmoud2057-netizen/p2media-studio").strip()
+    ordered_tokens = [("DISPATCH_TOKEN", gh_dispatch), ("GITHUB_TOKEN", gh_builtin)]
 
     if not proposal_id or not bridge_key:
         raise RuntimeError("FORGE_PROPOSAL_ID and STUDIO_BRIDGE_KEY are required")
@@ -581,15 +892,16 @@ def main() -> int:
     bridge_headers = {
         "Authorization": f"Bearer {bridge_key}",
         "Content-Type": "application/json",
-        "User-Agent": "P2Media-OMEGA12-AutoBuilder/2.0",
+        "User-Agent": "P2Media-OMEGA12-AutoBuilder/3.0",
     }
     resp = _http_json(f"{base_url}/api/omega-control", {"action": "forge_get_proposal", "proposal_id": proposal_id}, bridge_headers)
     if not resp.get("ok") or not resp.get("proposal"):
         raise RuntimeError(f"PROPOSAL_FETCH_FAILED:{resp}")
 
     prop = resp["proposal"]
-    if prop.get("stage") not in ("ISOLATED_DEV", "EXPERIMENTATION", "VALIDATION"):
-        raise RuntimeError(f"PROPOSAL_NOT_APPROVED_FOR_BUILD:stage={prop.get('stage')}")
+    allowed_stages = ("ISOLATED_DEV", "EXPERIMENTATION", "VALIDATION", "GATE2_MERGE_PENDING") if repair_mode else ("ISOLATED_DEV", "EXPERIMENTATION", "VALIDATION")
+    if prop.get("stage") not in allowed_stages:
+        raise RuntimeError(f"PROPOSAL_NOT_APPROVED_FOR_BUILD:stage={prop.get('stage')}:repair_mode={repair_mode}")
 
     meta = prop.get("metadata") or {}
     kernel = load_immutable_kernel()
@@ -602,8 +914,51 @@ def main() -> int:
     branch = milestone["branch"]
     slug = _safe_slug(proposal_id)
 
-    # Functional Generation + Targeted Self-Repair Loop (max 3 attempts)
-    last_error = ""
+    # Inspect remote PR branch history & enforce durable <= 3 CI self-repair attempts cap
+    branch_subjects: list[str] = []
+    try:
+        subprocess.run(["git", "fetch", "origin", branch], cwd=REPO_ROOT, capture_output=True, text=True)
+        log_out = subprocess.check_output(
+            ["git", "log", "-n", "12", "--pretty=format:%s", f"origin/{branch}"],
+            cwd=REPO_ROOT, text=True, stderr=subprocess.DEVNULL,
+        )
+        branch_subjects = [ln.strip() for ln in log_out.splitlines() if ln.strip()]
+    except Exception:
+        branch_subjects = []
+
+    prior_ci_repairs = count_prior_ci_repair_attempts(prop, branch_subjects)
+    ci_repair_attempt = (prior_ci_repairs + 1) if repair_mode else 0
+    if repair_mode and prior_ci_repairs >= MAX_PR_CI_REPAIR_ATTEMPTS:
+        esc_msg = (
+            f"⚠️ OMEGA 12 Auto-Builder — إيقاف آمن للإصلاح الذاتي ({proposal_id})\n"
+            f"• بلغ المقترح الحد الأقصى لمحاولات إصلاح CI الذاتية ({prior_ci_repairs}/{MAX_PR_CI_REPAIR_ATTEMPTS}).\n"
+            f"• لم يتم تجاوز CI أو دمج الكود. يلزم فحص بشري للـ PR #{prop.get('pr_number') or '?'}."
+        )
+        _http_json(
+            f"{base_url}/api/omega-control",
+            {
+                "action": "forge_record_ci_repair_status",
+                "proposal_id": proposal_id,
+                "ci_repair_attempts": prior_ci_repairs,
+                "status": "CI_REPAIR_CAP_REACHED_ESCALATED",
+                "diagnosis": f"Exceeded {MAX_PR_CI_REPAIR_ATTEMPTS} PR CI repair attempts (triggered_by={triggered_by})",
+                "notify_founder_ar": esc_msg,
+            },
+            bridge_headers,
+        )
+        print(f"::warning title=OMEGA12_CI_REPAIR_CAP::{proposal_id} reached {prior_ci_repairs}/{MAX_PR_CI_REPAIR_ATTEMPTS} attempts; escalated cleanly.", flush=True)
+        return 0
+
+    # Diagnose live failing CI check-runs & logs BEFORE patching the PR branch
+    prior_pr_sha = wf_head_sha or str(prop.get("pr_commit_sha") or "").strip()
+    ci_diag = diagnose_pr_ci_failure(repo, prior_pr_sha, failed_run_id, ordered_tokens) if (repair_mode or prior_pr_sha) else None
+    ci_error_context = ""
+    if ci_diag:
+        ci_error_context = f"LIVE PR CI DIAGNOSIS: {ci_diag['summary']}\n{ci_diag.get('log_excerpt', '')[:1200]}"
+        print(f"::notice title=OMEGA12_PR_CI_DIAGNOSIS::{ci_diag['summary']}", flush=True)
+
+    # Functional Generation + Targeted Self-Repair Loop (max 3 local attempts)
+    last_error = ci_error_context
     bundle: dict[str, Any] | None = None
     kernel_check: dict[str, Any] = {}
     test_results: dict[str, Any] = {}
@@ -662,19 +1017,19 @@ def main() -> int:
     else:
         raise RuntimeError(f"AUTO_BUILDER_ABORTED_MAX_REPAIRS:{last_error}")
 
-    # Commit & push isolated milestone branch
+    # Commit & push isolated milestone branch on top of latest main (triggers live PR CI via DISPATCH_TOKEN!)
     subprocess.run(["git", "config", "user.name", "OMEGA 12 FORGE Auto-Builder"], cwd=REPO_ROOT, check=True)
     subprocess.run(["git", "config", "user.email", "omega12-forge@p2media.local"], cwd=REPO_ROOT, check=True)
     subprocess.run(["git", "checkout", "-B", branch], cwd=REPO_ROOT, check=True)
     subprocess.run(["git", "add", *changed_files], cwd=REPO_ROOT, check=True)
     milestone_tag = f" [M{milestone['milestone_index']}/{milestone['total_milestones']}]" if milestone["total_milestones"] > 1 else ""
-    subprocess.run(
-        ["git", "commit", "-m", f"OMEGA 12 Auto-Build ({proposal_id}{milestone_tag}): {str(prop.get('title_ar', ''))[:64]}"],
-        cwd=REPO_ROOT, check=True,
-    )
+    repair_tag = f" [ci-repair {ci_repair_attempt}/{MAX_PR_CI_REPAIR_ATTEMPTS}]" if repair_mode else ""
+    commit_subject = f"OMEGA 12 Auto-Build ({proposal_id}{milestone_tag}){repair_tag}: {str(prop.get('title_ar', ''))[:56]}"
+    subprocess.run(["git", "commit", "-m", commit_subject], cwd=REPO_ROOT, check=True)
     commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
     subprocess.run(["git", "push", "-f", "origin", branch], cwd=REPO_ROOT, check=True)
 
+    diag_line = f"- **CI Self-Repair ({ci_repair_attempt}/{MAX_PR_CI_REPAIR_ATTEMPTS})**: `{ci_diag['summary']}`\n" if (repair_mode and ci_diag) else ""
     pr_body = (
         f"## OMEGA 12 FORGE Functional Auto-Built Pull Request (`{proposal_id}`)\n\n"
         f"- **Lab**: `{prop.get('lab')}` | **Proposer**: `{prop.get('proposer_employee_id')}`\n"
@@ -682,6 +1037,7 @@ def main() -> int:
         f"- **Independent Reviewer**: `{review['reviewer_agent_id']}` (`verdict: {review['verdict']}`, `functional_exports: {review['functional_exports_count']}`)\n"
         f"- **Real Test Proof**: `{test_results.get('summary')}`\n"
         f"- **IMMUTABLE_KERNEL Guard**: `{kernel_check.get('verdict')}`\n"
+        f"{diag_line}"
         f"- **Pricing Tier**: `{meta.get('pricing_tier', 'free')}` (`$0.00` auto-spend enforced)\n"
         f"- **Commit SHA Bound to Gate 2**: `{commit_sha}`\n"
     )
@@ -690,8 +1046,41 @@ def main() -> int:
         branch,
         f"[OMEGA 12 FORGE]{milestone_tag} {proposal_id}: {str(prop.get('title_ar', ''))[:72]}",
         pr_body,
-        [("GITHUB_TOKEN", gh_builtin), ("DISPATCH_TOKEN", gh_dispatch)],
+        ordered_tokens,
     )
+
+    # Wait for REAL live GitHub PR CI (`OMEGA 11 isolated validation` / `controls`) on the new commit SHA!
+    live_ci = wait_for_pr_ci_verdict(repo, commit_sha, ordered_tokens, branch=branch, timeout_sec=420, poll_sec=15)
+    ci_status_verified = str(live_ci.get("ci_status") or "PENDING")
+    controls_url = live_ci.get("controls_url")
+
+    repair_comment = None
+    if repair_mode:
+        repair_comment = (
+            f"### 🛠️ OMEGA 12 Auto-Builder Self-Repair (Attempt `{ci_repair_attempt}/{MAX_PR_CI_REPAIR_ATTEMPTS}`)\n"
+            f"- **Triggered By**: `{triggered_by}`\n"
+            f"- **Prior Diagnosis**: `{ci_diag['summary'] if ci_diag else 'none'}`\n"
+            f"- **Repaired Commit SHA**: `{commit_sha}`\n"
+            f"- **Local Proof**: `{test_results.get('summary')}` | `{kernel_check.get('verdict')}`\n"
+            f"- **Live GitHub PR CI Verdict**: **`{ci_status_verified}`**"
+            + (f" ([controls run]({controls_url}))" if controls_url else "")
+            + "\n"
+        )
+    _update_pr_and_comment(repo, pr_number, pr_body, repair_comment, ordered_tokens)
+
+    if ci_status_verified != "GREEN":
+        _http_json(
+            f"{base_url}/api/omega-control",
+            {
+                "action": "forge_record_ci_repair_status",
+                "proposal_id": proposal_id,
+                "ci_repair_attempts": ci_repair_attempt or prior_ci_repairs,
+                "status": f"LIVE_PR_CI_{ci_status_verified}",
+                "diagnosis": f"new_sha={commit_sha[:12]} failed_req={live_ci.get('failed_required_checks')} controls_present={live_ci.get('controls_present')}",
+            },
+            bridge_headers,
+        )
+        raise RuntimeError(f"LIVE_PR_CI_NOT_GREEN:{ci_status_verified}:{live_ci}")
 
     g2_res = _http_json(
         f"{base_url}/api/omega-control",
@@ -702,6 +1091,9 @@ def main() -> int:
             "commit_sha": commit_sha,
             "ci_status": "GREEN",
             "vision_score": None,
+            "ci_repair_attempt": ci_repair_attempt,
+            "ci_failure_diagnosis": ci_diag["summary"] if ci_diag else None,
+            "ci_controls_run_url": controls_url,
             "epic_milestone": {
                 "epic_id": epic_plan["epic_id"],
                 "milestone_index": milestone["milestone_index"],
@@ -717,12 +1109,17 @@ def main() -> int:
     print("::notice title=OMEGA12_AUTO_BUILDER_RECEIPTS::" + json.dumps({
         "ok": True,
         "proposal_id": proposal_id,
+        "repair_mode": repair_mode,
+        "ci_repair_attempt": ci_repair_attempt,
+        "prior_diagnosis": ci_diag["summary"] if ci_diag else None,
         "epic_id": epic_plan["epic_id"],
         "milestone": f"{milestone['milestone_index']}/{milestone['total_milestones']}",
         "branch": branch,
         "pr_number": pr_number,
         "pr_token_used": pr_token_used,
         "commit_sha": commit_sha,
+        "live_ci_status": ci_status_verified,
+        "controls_url": controls_url,
         "reviewer_agent_id": review["reviewer_agent_id"],
         "review_verdict": review["verdict"],
         "test_proof_summary": test_results.get("summary"),
