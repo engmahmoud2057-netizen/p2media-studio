@@ -143,6 +143,145 @@ async function fetchRecentGitHubRunsCompact(env = {}) {
   }
 }
 
+export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {}) {
+  const safeLimit = Math.min(25, Math.max(1, Number(limit || 5)));
+  const countMap = (rows, keyField) => {
+    const byKey = {};
+    let total = 0;
+    for (const r of (rows || [])) {
+      const k = String(r?.[keyField] || 'UNKNOWN');
+      const n = Number(r?.cnt || 0);
+      byKey[k] = n;
+      total += n;
+    }
+    return { total, byKey };
+  };
+
+  const [
+    dynCountsRes,
+    dynRecentRes,
+    evCountsRes,
+    evRecentRes,
+    propCountsRes,
+    propRecentRes,
+    skillCountsRes,
+    skillRecentRes,
+  ] = await Promise.all([
+    db.prepare('SELECT verdict, COUNT(*) AS cnt FROM omega_dynamic_publish_decisions WHERE channel_id = ? GROUP BY verdict')
+      .bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, episode_id, decision_kind, operating_mode, initiated_by_agent_id,
+        participating_agents_json, outside_scheduled_meeting, new_value_json,
+        verdict, block_code, explanation_ar, execution_trace_id, created_at
+      FROM omega_dynamic_publish_decisions
+      WHERE channel_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?`).bind(channelId, safeLimit).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_collab_events WHERE channel_scope = ? GROUP BY status')
+      .bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT event_id, correlation_id, sender_agent_id, recipient_agent_ids_json,
+        objective_ar, budget_calls_cap, round_number, status, created_at, updated_at
+      FROM omega_collab_events
+      WHERE channel_scope = ?
+      ORDER BY updated_at DESC
+      LIMIT ?`).bind(channelId, safeLimit).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT outcome, COUNT(*) AS cnt FROM omega_collab_proposals WHERE channel_id = ? GROUP BY outcome')
+      .bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, event_id, correlation_id, discovery_id, participants_json,
+        rounds_executed, outcome, proposal_summary_ar, dissent_notes_ar,
+        shadow_mode, approved_for_live, created_at
+      FROM omega_collab_proposals
+      WHERE channel_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?`).bind(channelId, safeLimit).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_proposed_skills WHERE channel_id = ? GROUP BY status')
+      .bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, proposer_agent_id, category, name, execution_mode,
+        sandbox_verified, status, shadow_mode, correlation_id, created_at
+      FROM omega_proposed_skills
+      WHERE channel_id = ?
+      ORDER BY created_at DESC
+      LIMIT ?`).bind(channelId, safeLimit).all().catch(() => ({ results: [] })),
+  ]);
+
+  const dynStats = countMap(dynCountsRes?.results, 'verdict');
+  const evStats = countMap(evCountsRes?.results, 'status');
+  const propStats = countMap(propCountsRes?.results, 'outcome');
+  const skillStats = countMap(skillCountsRes?.results, 'status');
+
+  return {
+    channel_id: channelId,
+    omega_dynamic_publish_decisions: {
+      total: dynStats.total,
+      by_verdict: dynStats.byKey,
+      recent: (dynRecentRes?.results || []).map((r) => ({
+        id: r.id,
+        episode_id: r.episode_id || null,
+        decision_kind: r.decision_kind || null,
+        operating_mode: r.operating_mode || null,
+        initiated_by_agent_id: r.initiated_by_agent_id || null,
+        participating_agents: extractJsonSafe(r.participating_agents_json) || [],
+        outside_scheduled_meeting: Number(r.outside_scheduled_meeting || 0) === 1,
+        new_value: extractJsonSafe(r.new_value_json) ?? null,
+        verdict: r.verdict || null,
+        block_code: r.block_code || null,
+        explanation_ar: r.explanation_ar || null,
+        execution_trace_id: r.execution_trace_id || null,
+        created_at: r.created_at || null,
+      })),
+    },
+    omega_collab_events: {
+      total: evStats.total,
+      by_status: evStats.byKey,
+      recent: (evRecentRes?.results || []).map((r) => ({
+        event_id: r.event_id,
+        correlation_id: r.correlation_id || null,
+        sender_agent_id: r.sender_agent_id || null,
+        recipient_agent_ids: extractJsonSafe(r.recipient_agent_ids_json) || [],
+        objective_ar: r.objective_ar || null,
+        budget_calls_cap: r.budget_calls_cap ?? null,
+        round_number: r.round_number ?? null,
+        status: r.status || null,
+        created_at: r.created_at || null,
+        updated_at: r.updated_at || null,
+      })),
+    },
+    omega_collab_proposals: {
+      total: propStats.total,
+      by_outcome: propStats.byKey,
+      recent: (propRecentRes?.results || []).map((r) => ({
+        id: r.id,
+        event_id: r.event_id || null,
+        correlation_id: r.correlation_id || null,
+        discovery_id: r.discovery_id || null,
+        participants: extractJsonSafe(r.participants_json) || [],
+        rounds_executed: Number(r.rounds_executed || 0),
+        outcome: r.outcome || null,
+        proposal_summary_ar: r.proposal_summary_ar || null,
+        dissent_notes_ar: r.dissent_notes_ar || null,
+        shadow_mode: Number(r.shadow_mode || 0) === 1,
+        approved_for_live: Number(r.approved_for_live || 0) === 1,
+        created_at: r.created_at || null,
+      })),
+    },
+    omega_proposed_skills: {
+      total: skillStats.total,
+      by_status: skillStats.byKey,
+      recent: (skillRecentRes?.results || []).map((r) => ({
+        id: r.id,
+        proposer_agent_id: r.proposer_agent_id || null,
+        category: r.category || null,
+        name: r.name || null,
+        execution_mode: r.execution_mode || null,
+        sandbox_verified: Number(r.sandbox_verified || 0) === 1,
+        status: r.status || null,
+        shadow_mode: Number(r.shadow_mode || 0) === 1,
+        correlation_id: r.correlation_id || null,
+        created_at: r.created_at || null,
+      })),
+    },
+  };
+}
+
 export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
   sync_channel_analytics_live: {
     name: 'sync_channel_analytics_live',
@@ -325,9 +464,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L8',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'Inspect latest Council meeting, recent episodes queue, and live GitHub Actions Studio workflow runs. Args: {}.',
+    description: 'Inspect latest Council meeting, recent episodes queue, live GitHub Actions Studio workflow runs, provider budget ledger, workday task counts, and read-only autonomy tables summary (dynamic publish decisions, collab events, collab proposals, proposed skills). Args: {}.',
     async execute({ db, env, channelId }) {
-      const [meeting, episodes, gh, activeWorkday, studioReleases, provHealth, dsDaily, cfBudget] = await Promise.all([
+      const [meeting, episodes, gh, activeWorkday, studioReleases, provHealth, dsDaily, cfBudget, autonomySummary] = await Promise.all([
         db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
         fetchRecentGitHubRunsCompact(env),
@@ -341,6 +480,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         db.prepare('SELECT provider, status, last_error_code, cooldown_until, last_success_at, updated_at FROM omega_provider_health ORDER BY provider').all().catch(() => ({ results: [] })),
         db.prepare('SELECT usage_key, requests_count, error_429_count, total_tokens FROM omega_deepseek_quota_daily ORDER BY rowid DESC LIMIT 2').all().catch(() => ({ results: [] })),
         db.prepare("SELECT day_utc, ceiling_neurons, used_neurons, reserved_neurons FROM creator_budget_daily WHERE provider='cloudflare_workers_ai' ORDER BY rowid DESC LIMIT 2").all().catch(() => ({ results: [] })),
+        readAutonomyTablesSummary(db, channelId, { limit: 3 }),
       ]);
       const wdTaskCountsRes = activeWorkday?.correlation_id
         ? await db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? GROUP BY status')
@@ -389,9 +529,10 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           },
           recent_meetings: parsedMeetings,
           recent_episodes: episodes?.results || [],
+          autonomy_tables_summary: autonomySummary,
           github_actions_runs: gh,
         },
-        summary_ar: `تم فحص الإنتاج والمحاضر (${parsedMeetings.length}) والحلقات (${(episodes?.results || []).length}) وسجل GitHub Actions.`,
+        summary_ar: `تم فحص الإنتاج والمحاضر (${parsedMeetings.length}) والحلقات (${(episodes?.results || []).length}) وسجل GitHub Actions وملخص جداول الاستقلالية (قرارات النشر=${autonomySummary.omega_dynamic_publish_decisions.total}، أحداث التعاون=${autonomySummary.omega_collab_events.total}، مقترحات التعاون=${autonomySummary.omega_collab_proposals.total}، المهارات المقترحة=${autonomySummary.omega_proposed_skills.total}).`,
       };
     },
   },
@@ -828,6 +969,24 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         ok: true,
         data: { count: tasks.length, counts_by_status: countsByStatus, tasks },
         summary_ar: `تم قراءة ${tasks.length} مهمة من سجل omega_tasks (إجمالي القناة: COMPLETED=${countsByStatus.COMPLETED}, PENDING=${countsByStatus.PENDING}, RUNNING=${countsByStatus.RUNNING}, OUTCOME_UNVERIFIED=${countsByStatus.OUTCOME_UNVERIFIED}, FAILED=${countsByStatus.FAILED}) مع إرفاق سبب الفشل الفعلي من آثار التنفيذ لأي مهمة غير مكتملة.`,
+      };
+    },
+  },
+
+  inspect_autonomy_decisions_and_collaboration: {
+    name: 'inspect_autonomy_decisions_and_collaboration',
+    domain: 'governance',
+    layer: 'L2+L6+L8+L11',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Read-only live D1 summary of the 4 autonomy tables for this channel: omega_dynamic_publish_decisions (sovereign publish/episode count decisions), omega_collab_events (multi-agent collaboration rounds), omega_collab_proposals (proposals, dissent & consensus), and omega_proposed_skills (proposed institutional skills). Optional args: {"limit":10}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(25, Math.max(1, Number(args.limit || 10)));
+      const summary = await readAutonomyTablesSummary(db, channelId, { limit });
+      return {
+        ok: true,
+        data: summary,
+        summary_ar: `ملخص جداول الاستقلالية للقناة (${channelId}): قرارات النشر السيادية=${summary.omega_dynamic_publish_decisions.total}، جولات التعاون=${summary.omega_collab_events.total}، مقترحات التعاون=${summary.omega_collab_proposals.total}، المهارات المقترحة=${summary.omega_proposed_skills.total}.`,
       };
     },
   },

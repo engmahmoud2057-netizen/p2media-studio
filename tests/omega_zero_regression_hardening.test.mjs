@@ -347,3 +347,100 @@ test('CI LOCK 8: No hardcoded DAILY_SHORTS_TARGET=2 quota in creator_os_studio.y
   assert.equal(resolveCronJob(OMEGA_AUDIT_CRON, dec(21, 15))?.cairo_slot, '23:15');
   assert.equal(resolveCronJob(OMEGA_AUDIT_CRON, dec(21, 45))?.label, '23:45_CAIRO_OMEGA_AUDIT');
 });
+
+test('CI LOCK 9: _omega-executive-tools exposes read-only channel-isolated summaries for all 4 autonomy tables (dynamic publish decisions, collab events, collab proposals, proposed skills)', async () => {
+  const db = await createMemoryD1();
+  const sha = '983bde9664feddd8af5568ed8974fb0f63cf3b38';
+  const env = { DB: db, CF_PAGES_COMMIT_SHA: sha, P2MEDIA_RUNTIME_ENV: 'production', P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true' };
+
+  db.raw.exec(`
+    INSERT INTO omega_dynamic_publish_decisions (
+      id, channel_id, episode_id, decision_kind, operating_mode, initiated_by_agent_id,
+      participating_agents_json, outside_scheduled_meeting, idempotency_key,
+      trigger_evidence_ids_json, analytics_basis_json, previous_value_json, new_value_json,
+      guard_checks_json, verdict, block_code, explanation_ar, execution_trace_id, correlation_id, created_at
+    ) VALUES
+      ('DYN-TAM-1', 'tamanina_space', 'EP-CEC3F8BA', 'SOVEREIGN_EPISODE_COUNT', 'LIVE_ADAPTIVE', 'AGT-10',
+       '["AGT-10","AGT-01","AGT-03"]', 0, 'idem-dyn-1', '[]', '{}', '{}', '{"episode_count":1,"publish_action":"PUBLISH"}',
+       '{}', 'APPROVED', NULL, 'قرار سيادي بنشر حلقة واحدة لقياس الاحتفاظ.', 'OMG-TRC-DYN1', 'CORR-DYN-1', '2026-12-16T00:10:00Z'),
+      ('DYN-ZOZO-LEAK', 'zozo_crew', NULL, 'PAUSE_HOLD', 'SHADOW', 'AGT-10',
+       '["AGT-10"]', 0, 'idem-dyn-zozo', '[]', '{}', '{}', '{"episode_count":0}',
+       '{}', 'BLOCKED', 'CHANNEL_PAUSED', 'زوزو متوقفة', 'OMG-TRC-ZOZO', 'CORR-ZOZO', '2026-12-16T00:12:00Z');
+
+    INSERT INTO omega_collab_events (
+      event_id, idempotency_key, correlation_id, sender_agent_id, recipient_agent_ids_json,
+      channel_scope, evidence_ids_json, objective_ar, objective_hash, budget_calls_cap,
+      round_number, expires_at, status, created_at, updated_at
+    ) VALUES
+      ('EVT-TAM-1', 'idem-evt-1', 'CORR-COL-1', 'AGT-01', '["AGT-03","AGT-11"]',
+       'tamanina_space', '[]', 'مراجعة خطاف البداية في طمأنينة', 'hash-1', 4, 2, '2026-12-16T02:00:00Z', 'COMPLETED', '2026-12-16T00:15:00Z', '2026-12-16T00:16:00Z'),
+      ('EVT-ZOZO-LEAK', 'idem-evt-zozo', 'CORR-COL-Z', 'AGT-01', '["AGT-02"]',
+       'zozo_crew', '[]', 'حدث زوزو يجب عزله', 'hash-z', 4, 1, '2026-12-16T02:00:00Z', 'COMPLETED', '2026-12-16T00:17:00Z', '2026-12-16T00:17:00Z');
+
+    INSERT INTO omega_collab_proposals (
+      id, event_id, correlation_id, channel_id, discovery_id, participants_json,
+      rounds_executed, independent_proposals_json, discussion_critiques_json, outcome,
+      proposal_summary_ar, dissent_notes_ar, evidence_ids_json, shadow_mode, approved_for_live, created_at
+    ) VALUES
+      ('PRP-TAM-1', 'EVT-TAM-1', 'CORR-COL-1', 'tamanina_space', NULL, '["AGT-01","AGT-03","AGT-11"]',
+       2, '[]', '[]', 'CONSENSUS_REACHED', 'بدء الخاطرة بتلاوة بشرية معتمدة في أول 3 ثوانٍ.', 'نقد سلمى: اختبار طول المقدمة.', '[]', 0, 1, '2026-12-16T00:18:00Z'),
+      ('PRP-ZOZO-LEAK', 'EVT-ZOZO-LEAK', 'CORR-COL-Z', 'zozo_crew', NULL, '["AGT-01"]',
+       1, '[]', '[]', 'CONSENSUS_REACHED', 'مقترح زوزو معزول', '', '[]', 1, 0, '2026-12-16T00:19:00Z');
+
+    INSERT INTO omega_proposed_skills (
+      id, channel_id, proposer_agent_id, category, name, execution_mode,
+      sandbox_verified, spec_json, isolation_audit_json, status, shadow_mode, correlation_id, created_at
+    ) VALUES
+      ('SKL-TAM-1', 'tamanina_space', 'AGT-08', 'seo', 'uthmani_hook_retention_audit', 'deterministic',
+       1, '{}', '{}', 'PROPOSED', 0, 'CORR-SKL-1', '2026-12-16T00:20:00Z'),
+      ('SKL-ZOZO-LEAK', 'zozo_crew', 'AGT-08', 'seo', 'zozo_skill_isolated', 'deterministic',
+       0, '{}', '{}', 'PROPOSED', 1, 'CORR-SKL-Z', '2026-12-16T00:21:00Z');
+  `);
+
+  // 1) Dedicated read-only tool
+  const toolDef = EXECUTIVE_TOOL_REGISTRY.inspect_autonomy_decisions_and_collaboration;
+  assert.ok(toolDef, 'inspect_autonomy_decisions_and_collaboration must be registered');
+  assert.equal(toolDef.mode, 'read_live');
+  assert.equal(toolDef.allowed_on_paused, true);
+
+  const dedicated = await toolDef.execute({ db, env, channelId: 'tamanina_space' }, { limit: 10 });
+  assert.equal(dedicated.ok, true);
+  assert.equal(dedicated.data.omega_dynamic_publish_decisions.total, 1);
+  assert.equal(dedicated.data.omega_dynamic_publish_decisions.by_verdict.APPROVED, 1);
+  assert.equal(dedicated.data.omega_dynamic_publish_decisions.recent[0].id, 'DYN-TAM-1');
+  assert.deepEqual(dedicated.data.omega_dynamic_publish_decisions.recent[0].new_value, { episode_count: 1, publish_action: 'PUBLISH' });
+
+  assert.equal(dedicated.data.omega_collab_events.total, 1);
+  assert.equal(dedicated.data.omega_collab_events.by_status.COMPLETED, 1);
+  assert.equal(dedicated.data.omega_collab_events.recent[0].event_id, 'EVT-TAM-1');
+  assert.equal(dedicated.data.omega_collab_events.recent[0].round_number, 2);
+
+  assert.equal(dedicated.data.omega_collab_proposals.total, 1);
+  assert.equal(dedicated.data.omega_collab_proposals.by_outcome.CONSENSUS_REACHED, 1);
+  assert.equal(dedicated.data.omega_collab_proposals.recent[0].id, 'PRP-TAM-1');
+  assert.equal(dedicated.data.omega_collab_proposals.recent[0].approved_for_live, true);
+
+  assert.equal(dedicated.data.omega_proposed_skills.total, 1);
+  assert.equal(dedicated.data.omega_proposed_skills.by_status.PROPOSED, 1);
+  assert.equal(dedicated.data.omega_proposed_skills.recent[0].id, 'SKL-TAM-1');
+  assert.equal(dedicated.data.omega_proposed_skills.recent[0].sandbox_verified, true);
+
+  // Strict channel isolation: zero zozo_crew leaks
+  const serialized = JSON.stringify(dedicated.data);
+  assert.doesNotMatch(serialized, /ZOZO|zozo_crew|زوزو/);
+
+  // 2) Also embedded in inspect_production_and_schedule so AGT-10 sees live autonomy counts on every ops check
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ workflow_runs: [] });
+  try {
+    const prod = await EXECUTIVE_TOOL_REGISTRY.inspect_production_and_schedule.execute({ db, env, channelId: 'tamanina_space' });
+    assert.equal(prod.ok, true);
+    assert.ok(prod.data.autonomy_tables_summary, 'inspect_production_and_schedule must expose autonomy_tables_summary');
+    assert.equal(prod.data.autonomy_tables_summary.omega_dynamic_publish_decisions.total, 1);
+    assert.equal(prod.data.autonomy_tables_summary.omega_collab_events.total, 1);
+    assert.equal(prod.data.autonomy_tables_summary.omega_collab_proposals.total, 1);
+    assert.equal(prod.data.autonomy_tables_summary.omega_proposed_skills.total, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
