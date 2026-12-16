@@ -36,7 +36,11 @@ import {
 } from './_omega-creative-evolution.js';
 import { recordShadowObservation } from './_omega-shadow-observer.js';
 import { detectStagnationAndRecommend, listVerifiedFractalSkills } from './_omega-fractal-engine.js';
-import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
+import {
+  readTrustedSynapseScope,
+  recordAutonomousLearning,
+  selectSynapseV2AdvisoryHints,
+} from './_omega-synapse-layer.js';
 import { INDEPENDENT_EVIDENCE_CLASS, resolveVerifiedLearningEnvironment, verifyIndependentExecution } from './_omega-independent-evidence.js';
 
 export const OMEGA_OPERATING_MODES = Object.freeze({
@@ -1132,6 +1136,10 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   youtubeVideoId = null,
   youtubeUrl = null,
   officialAnalytics = null, // { views, avg_pct_viewed, ctr_percent, subs_gained } — NULL if delayed!
+  targetEmployeeId = 'AGT-04',
+  taskQueryAr = '',
+  taskDifficulty = 0.65,
+  taskUncertainty = 0.65,
   correlationId = '',
 } = {}) {
   const state = await getOmegaActivationState(db, env);
@@ -1179,13 +1187,36 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   if (stage === 'pre_generate') {
     const skills = (await listVerifiedFractalSkills(db, { env, channelId, limit: 3 })).filter(s => s.procedure_ar);
     const rules = []; // Do not execute unverified, historical distillations.
-    if (scope.drives_live && (skills.length || rules.length)) {
+    // Section 07 — Selective SYNAPSE v2 retrieval (strict G16 signed trust scope + uncertainty/difficulty gate + negative-transfer suppression + micro-rule compression)
+    const trustedSynapse = await readTrustedSynapseScope(db, {
+      env,
+      channelId,
+      employeeId: targetEmployeeId,
+    }).catch(() => ({ experiences: [] }));
+    const synapseExps = (Array.isArray(trustedSynapse) ? trustedSynapse : (trustedSynapse?.experiences || [])).map((row) => {
+      const orig = (() => { try { return typeof row.original_experience_json === 'string' ? JSON.parse(row.original_experience_json) : (row.original_experience || {}); } catch { return {}; } })();
+      const vec = (() => { try { return typeof row.vector_json === 'string' ? JSON.parse(row.vector_json) : row.vector_json; } catch { return null; } })();
+      return { ...row, original_experience: orig, vector_json: vec };
+    });
+    const synapseSelection = selectSynapseV2AdvisoryHints(synapseExps, {
+      taskDifficulty,
+      taskUncertainty,
+      taskQuery: String(taskQueryAr || `${channelId} سكريبت حلقة قصيرة احتفاظ هوك شرعي`),
+    });
+    const appliedSynapseCount = synapseSelection?.injected ? synapseSelection.selected_ids.length : 0;
+
+    if (scope.drives_live && (skills.length || rules.length || appliedSynapseCount > 0)) {
       promptHintAr = [
         skills.length ? `مهارات FRACTAL المعتمدة للحلقة: ${skills.map((s) => s.procedure_ar).join(' | ')}` : '',
+        synapseSelection?.injected ? synapseSelection.advisory_block_ar : '',
         rules.length ? `قواعد توفير الموارد الحتمية: ${rules.map((r) => r.problem_pattern_ar).join(' | ')}` : '',
       ].filter(Boolean).join('\n');
     }
     detail.skills_count = skills.length;
+    detail.synapse_hints_count = appliedSynapseCount;
+    detail.synapse_selected_ids = synapseSelection?.selected_ids || [];
+    detail.synapse_suppressed_negative_transfer_ids = synapseSelection?.suppressed_negative_transfer_ids || [];
+    detail.synapse_gate_reason = synapseSelection?.skipped_reason || null;
     detail.rules_count = rules.length;
   } else if (stage === 'post_publish_receipt') {
     // Analytics are NOT immediately available upon upload -> strictly PENDING_OUTCOME (zero fabricated learning!)
@@ -1209,6 +1240,21 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
       outcomeStatus = 'ANALYTICS_OBSERVED_NOT_VALIDATED_LEARNING';
       detail.analytics_status = outcomeStatus;
       detail.official_analytics = measurements;
+      // Section 07 — Experience -> Candidate (strictly CANDIDATE awaiting independent validation + G16/Founder promotion!)
+      const candLearn = await recordAutonomousLearning(db, {
+        channelId,
+        employeeId: 'AGT-03',
+        problemContextAr: `رصد أداء فعلي للحلقة ${episodeId || 'غير_محدد'} على قناة ${channelId}`,
+        lessonAr: `بيانات يوتيوب الرسمية المرصودة للحلقة ${episodeId || ''}: views=${measurements.views ?? 'N/A'}, avg_pct_viewed=${measurements.avg_pct_viewed ?? 'N/A'}%, ctr=${measurements.ctr_percent ?? 'N/A'}%, subs_gained=${measurements.subs_gained ?? 'N/A'} (ملاحظة مرشحة غير مرقّاة بعد).`,
+        evidenceIds: [episodeId || `ep:${channelId}`, youtubeVideoId].filter(Boolean),
+        confidence: 0.55,
+        limitationsAr: 'مرشح خبرة أولي (CANDIDATE) من رصد حلقة واحدة — لا يُعتمد كدرس مثبت قبل التحقق المستقل وبوابة الترقية.',
+        correlationId: corr,
+      }).catch(() => null);
+      if (candLearn?.experience_id) {
+        detail.synapse_candidate_experience_id = candLearn.experience_id;
+        detail.synapse_candidate_status = 'CANDIDATE';
+      }
     }
   }
 
@@ -1222,17 +1268,19 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     correlationId: corr,
   }).catch(() => ({ id: null }));
 
+  const synapseUsedCount = Number(detail.synapse_hints_count || 0);
   await db.prepare(
     `INSERT INTO omega_live_execution_records
       (id, operating_mode, stage, channel_id, meeting_id, replay_of_meeting_id, episode_id,
        youtube_video_id, youtube_url, model_used, employees_invoked_json, memories_used_count,
        synapse_playbooks_used, fractal_skills_used, distilled_rules_used, outcome_status,
        evidence_id, correlation_id, detail_json, created_at)
-     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     execId, scope.mode, stage, channelId, meetingId || null, episodeId || null,
     youtubeVideoId || null, youtubeUrl || null, modelUsed || null,
     '[]',
+    synapseUsedCount,
     Number(detail.skills_count || 0), Number(detail.rules_count || 0),
     outcomeStatus, ev?.id || null, corr, JSON.stringify(detail), nowIso()
   ).run().catch(() => {});
@@ -1240,6 +1288,7 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
   // Automatically emit 16-field Execution Trace + 10-stage Video Intelligence Lineage!
   const epMods = [
     'omega_foundation',
+    ...(synapseUsedCount > 0 ? ['synapse'] : []),
     ...(Number(detail.skills_count || 0) > 0 || Number(detail.rules_count || 0) > 0 ? ['fractal'] : []),
   ];
   const epTrace = await recordIntelligenceExecutionTrace(db, {
@@ -1308,6 +1357,12 @@ export async function runEpisodeLifecycleIntelligenceHook(db, env, {
     evidence_id: ev?.id || null,
     outcome_status: outcomeStatus,
     prompt_hint_ar: promptHintAr,
+    promptHintAr,
+    skills_count: Number(detail.skills_count || 0),
+    synapse_hints_count: Number(detail.synapse_hints_count || 0),
+    synapse_selected_ids: detail.synapse_selected_ids || [],
+    synapse_suppressed_negative_transfer_ids: detail.synapse_suppressed_negative_transfer_ids || [],
+    synapse_candidate_experience_id: detail.synapse_candidate_experience_id || null,
     correlation_id: corr,
   };
 }

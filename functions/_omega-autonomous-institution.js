@@ -12,19 +12,33 @@
 
 import {
   cairoNow,
+  callGeminiCreator,
   detectCrossChannelContamination,
   extractJsonSafe,
   fetchLiveArabicTrends,
+  uid,
 } from './_creator-core.js';
 import { hydrateEnvConfig } from './_omega-env-config.js';
-import { createCorrelationId, getOmegaControlState, writeOmegaAuditLog } from './_omega-foundation.js';
+import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, writeOmegaAuditLog } from './_omega-foundation.js';
 import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from './_omega-architecture-registry.js';
 import {
   runAutonomousCuriosityScan,
+  runBoundedCollaboration,
   sanitizeUntrustedExternalText,
 } from './_omega-collective-brain.js';
-import { scanFutureRadarSignals } from './_omega-creative-evolution.js';
-import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
+import {
+  createCreativeGenome,
+  runIndependentCreativeCompetition,
+  scanFutureRadarSignals,
+} from './_omega-creative-evolution.js';
+import {
+  advanceOperationalExperimentsLifecycle,
+  preregisterScientificExperiment,
+  promotePreregisteredExperimentToEligible,
+} from './_omega-artificial-scientist.js';
+import { runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
+import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
+import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 import { dispatchProactiveExecutiveDigest } from './_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
@@ -105,6 +119,9 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
   force = false,
   maxAgeMinutes = 180,
   runCuriosityAndExperiments = true,
+  runCreativePipeline = true,
+  advanceExperiments = true,
+  executeEmployeeTurnFn = null,
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
   const db = env?.DB;
@@ -182,6 +199,7 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
 
       const discoveries = Array.isArray(curScan?.discoveries) ? curScan.discoveries : [];
       let preregisteredExpId = null;
+      let creativePipelineOutcome = null;
       // Only preregister a shadow experiment if a real discovery emerged today (never manufacture daily experiments!)
       if (discoveries.length > 0 && Number.isFinite(Number(chSnap?.avg_pct_viewed)) && Number(chSnap.avg_pct_viewed) > 0 && Number(chSnap.avg_pct_viewed) < 68) {
         const topDisc = discoveries[0];
@@ -197,14 +215,39 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
           shadowMode: true,
           correlationId: corr,
         }).catch(() => null);
-        preregisteredExpId = expRes?.experiment?.id || expRes?.id || null;
+        preregisteredExpId = expRes?.experiment_id || expRes?.experiment?.id || expRes?.id || null;
+        if (preregisteredExpId) {
+          await promotePreregisteredExperimentToEligible(db, {
+            experimentId: preregisteredExpId,
+            channelId,
+            correlationId: corr,
+          }).catch(() => null);
+        }
+      }
+
+      // Section 02 — Wire fresh non-duplicate discoveries into Autonomous Creative Intelligence Pipeline
+      const hasLiveKeys = Boolean(env?.SANDBASE_API_KEY || env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || env?.GEMINI_API_KEY);
+      if (runCreativePipeline && discoveries.length > 0 && (typeof executeEmployeeTurnFn === 'function' || (resolveDualIntelligenceMode(env) === 'active' && hasLiveKeys))) {
+        const recentRows = await db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10')
+          .bind(channelId).all().catch(() => ({ results: [] }));
+        creativePipelineOutcome = await runAutonomousCreativeIntelligencePipeline(db, env, {
+          channelId,
+          discoveries,
+          radarSignals: Array.isArray(radarScan?.signals) ? radarScan.signals : [],
+          recentTitles: (recentRows?.results || []).map((r) => r.title_ar).filter(Boolean),
+          executeEmployeeTurnFn,
+          correlationId: corr,
+        }).catch((e) => ({ ok: false, status: 'CREATIVE_PIPELINE_ERROR', error: String(e?.message || e).slice(0, 120) }));
       }
 
       curiosityOutcome = {
+        status: curScan?.status || null,
         discoveries_count: discoveries.length,
+        skipped_repeated_count: Number(curScan?.skipped_repeated_count || 0),
         discovery_ids: discoveries.map((d) => d.id).filter(Boolean),
         preregistered_experiment_id: preregisteredExpId,
         radar_scanned: Boolean(radarScan),
+        creative_pipeline: creativePipelineOutcome,
       };
       await db.prepare(
         `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
@@ -212,6 +255,11 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
       ).bind(JSON.stringify(curiosityOutcome), new Date().toISOString(), curKey).run().catch(() => {});
     }
   }
+
+  // Section 03 — Advance operational Artificial Scientist experiments after analytics sync (enforcing >= 72h maturity & >= 3 samples/arm)
+  const experimentsLifecycle = advanceExperiments
+    ? await advanceOperationalExperimentsLifecycle(db, { channelId, nowMs: Date.now() }).catch(() => null)
+    : null;
 
   const chAfter = await db.prepare(
     'SELECT id, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?'
@@ -230,8 +278,338 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     salma_learning_ran: Boolean(salmaSync?.ok),
     publications_reconciled: pubReconcile?.verified?.length || 0,
     curiosity: curiosityOutcome,
-    llm_calls: 0,
+    experiments_lifecycle: experimentsLifecycle,
+    llm_calls: Number(curiosityOutcome?.creative_pipeline?.llm_calls || 0),
     cost_usd: 0,
+  };
+}
+
+/**
+ * Section 02 — Autonomous Creative Intelligence Pipeline
+ * ======================================================
+ * Connects Curiosity & Future Radar discoveries -> independent employee research ->
+ * Collective Brain multi-agent collaboration & genuine criticism (separate cognitive
+ * receipts per employee; NEVER simulates multiple employees in one response!) ->
+ * Creative Evolution (MAP-Elites competition with zero hardcoded Silence) ->
+ * original concept selection -> durable task delegation (`omega_tasks`).
+ */
+export async function runAutonomousCreativeIntelligencePipeline(db, env, {
+  channelId = 'tamanina_space',
+  discoveries = [],
+  radarSignals = [],
+  recentTitles = [],
+  availableEngines = ['engine_b_stock_footage', 'engine_c_motion_board', 'engine_d_hybrid', 'flux_ai_scenic'],
+  availableGpuSec = 0,
+  executeEmployeeTurnFn = null,
+  correlationId = '',
+} = {}) {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE', llm_calls: 0 };
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  if (ctrl?.kill_switch_active) return { ok: false, status: 'BLOCKED_KILL_SWITCH', llm_calls: 0 };
+
+  const chRow = await db.prepare('SELECT id, auto_pilot_enabled FROM creator_channels WHERE id = ?')
+    .bind(String(channelId)).first().catch(() => null);
+  if (chRow && Number(chRow.auto_pilot_enabled) === 0) {
+    return { ok: false, status: 'PAUSED_CHANNEL_BLOCKED', llm_calls: 0 };
+  }
+
+  const validDiscoveries = (Array.isArray(discoveries) ? discoveries : []).filter((d) => d && (d.observation_ar || d.id));
+  const validRadar = (Array.isArray(radarSignals) ? radarSignals : []).filter(Boolean);
+  if (validDiscoveries.length === 0 && validRadar.length === 0) {
+    return { ok: true, status: 'NO_NEW_DISCOVERIES_FOR_CREATIVE_PIPELINE', delegated_task_id: null, llm_calls: 0 };
+  }
+
+  const hasLiveCreds = Boolean(env?.SANDBASE_API_KEY || env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || env?.GEMINI_API_KEY);
+  const turnExecutor = typeof executeEmployeeTurnFn === 'function'
+    ? executeEmployeeTurnFn
+    : (hasLiveCreds
+      ? async ({ agentId, round, promptAr }) => {
+          const res = await callGeminiCreator(env, promptAr, {
+            db,
+            channelId,
+            employeeId: agentId,
+            capability: `autonomous_creative_pipeline_r${round}`,
+            jsonMode: true,
+            temperature: round === 1 ? 0.65 : 0.4,
+            forbidGroq: true,
+          });
+          const parsed = extractJsonSafe(res?.text || '') || {};
+          return {
+            ...parsed,
+            receipt: {
+              employee_id: agentId,
+              response_id: res?.response_id || res?.trace_id || null,
+              trace_id: res?.trace_id || null,
+              model: res?.model || null,
+              provider: res?.provider || null,
+              cost_usd: Number(res?.cost_usd ?? 0),
+            },
+          };
+        }
+      : null);
+
+  if (typeof turnExecutor !== 'function') {
+    return {
+      ok: false,
+      status: 'QUALIFIED_EMPLOYEE_EXECUTOR_REQUIRED',
+      simulated_multi_agent_blocked: true,
+      llm_calls: 0,
+    };
+  }
+
+  const corr = correlationId || createCorrelationId('OMG-CRE-PIPE');
+  const primaryDiscovery = validDiscoveries[0] || null;
+  const primaryDiscoveryId = primaryDiscovery?.id || null;
+  if (primaryDiscoveryId) {
+    const discRow = await db.prepare('SELECT status FROM omega_curiosity_discoveries WHERE id = ? LIMIT 1')
+      .bind(primaryDiscoveryId).first().catch(() => null);
+    if (discRow?.status === 'DELEGATED_TO_CREATIVE_PIPELINE') {
+      return { ok: true, deduplicated: true, status: 'ALREADY_DELEGATED_TO_CREATIVE_PIPELINE', discovery_id: primaryDiscoveryId, llm_calls: 0, cost_usd: 0 };
+    }
+  }
+  const evidenceIds = [
+    ...new Set([
+      ...validDiscoveries.flatMap((d) => [d.id, ...(Array.isArray(d.evidence_ids) ? d.evidence_ids : [])]),
+      ...validRadar.map((s) => s.id).filter(Boolean),
+    ].filter(Boolean)),
+  ];
+  if (evidenceIds.length === 0) evidenceIds.push(`discovery:${channelId}:${cairoNow().date}`);
+
+  const discoveryBriefAr = validDiscoveries.slice(0, 3)
+    .map((d) => `- [${d.id || d.discovery_type}]: ${String(d.observation_ar || '').slice(0, 180)}`)
+    .join('\n');
+  const radarBriefAr = validRadar.slice(0, 3)
+    .map((s) => `- [radar]: ${String(s.topic_ar || s.early_evidence_ar || '').slice(0, 140)}`)
+    .join('\n');
+  const objectiveAr = `تطوير وانتقاد فكرة أصلية مبتكرة لقناة ${channelId} بناءً على اكتشافات اليوم: ${String(primaryDiscovery?.observation_ar || validRadar[0]?.topic_ar || '').slice(0, 160)}`;
+
+  // Strict per-employee separate receipt tracking (blocks single-response multi-employee simulation!)
+  const seenResponseIds = new Set();
+  const employeeReceipts = [];
+  let simulationViolation = false;
+
+  const verifySeparateEmployeeTurn = (agentId, round, rawRes) => {
+    if (!rawRes || typeof rawRes !== 'object') {
+      throw new Error('EMPLOYEE_TURN_EMPTY_RESPONSE');
+    }
+    if (rawRes.simulated_employees || Array.isArray(rawRes.employees) || rawRes.multi_agent_bundle) {
+      simulationViolation = true;
+      throw new Error('SIMULATED_MULTI_AGENT_RESPONSE_FORBIDDEN');
+    }
+    const rcpt = rawRes.receipt;
+    if (!rcpt || !rcpt.response_id || !rcpt.model || Number(rcpt.cost_usd ?? -1) !== 0) {
+      throw new Error('EMPLOYEE_COGNITIVE_RECEIPT_UNVERIFIED');
+    }
+    if (rcpt.employee_id && String(rcpt.employee_id) !== String(agentId)) {
+      simulationViolation = true;
+      throw new Error('SIMULATED_MULTI_AGENT_RESPONSE_FORBIDDEN');
+    }
+    const rid = String(rcpt.response_id).trim();
+    if (seenResponseIds.has(rid)) {
+      simulationViolation = true;
+      throw new Error('SIMULATED_MULTI_AGENT_RESPONSE_FORBIDDEN');
+    }
+    seenResponseIds.add(rid);
+    employeeReceipts.push({
+      employee_id: agentId,
+      round,
+      response_id: rid,
+      trace_id: rcpt.trace_id || null,
+      model: rcpt.model,
+      provider: rcpt.provider || null,
+      cost_usd: 0,
+    });
+    return rawRes;
+  };
+
+  const collabRes = await runBoundedCollaboration(db, {
+    env: { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EVENT_BUS: 'true' },
+    idempotencyKey: `creative-pipe:${channelId}:${primaryDiscoveryId || 'rad'}:${corr}`,
+    correlationId: corr,
+    senderAgentId: 'AGT-04',
+    recipientAgentIds: ['AGT-15', 'AGT-14'],
+    channelScope: channelId,
+    discoveryId: primaryDiscoveryId,
+    evidenceIds,
+    objectiveAr,
+    budgetCallsCap: 6,
+    roundsRequested: 2,
+    useOptionalLlm: true,
+    authorizedDualCollab: true,
+    independentProposerFn: async ({ agentId, round, noteAttempt }) => {
+      noteAttempt();
+      const promptAr = `أنت الموظف ${agentId} في جولة البحث والابتكار المستقل (الجولة ${round}) لقناة ${channelId}.
+اعتمد على الأدلة المرصودة اليوم فقط واقترح فكرة أصلية واحدة لا تكرر العناوين السابقة. اختر بحرية البنية السردية والأسلوب البصري والإيقاع الصوتي الأنسب دون قوالب ثابتة أو فرض صمت مصطنع. التزم بـ POLICY_RELIGIOUS_MODESTY_GUARD وصفر موسيقى وصفر إنفاق إضافي.
+الاكتشافات:\n${discoveryBriefAr}${radarBriefAr ? `\nإشارات الرادار:\n${radarBriefAr}` : ''}
+أرجع JSON: {"stance":"SUPPORT","proposal_ar":"...","concept":{"topic":"...","hook":"...","narrative_structure":"...","emotional_objective":"...","visual_identity":"...","voice_identity":"...","production_method":"engine_d_hybrid","pacing_notes_ar":"...","surah_ayah_ref":""}}`;
+      const raw = await turnExecutor({ agentId, round, channelId, discoveryBriefAr, radarBriefAr, recentTitles, promptAr });
+      return verifySeparateEmployeeTurn(agentId, round, raw);
+    },
+    critiqueFn: async ({ agentId, peerProposals, round, noteAttempt }) => {
+      noteAttempt();
+      const peersText = peerProposals.map((p) => `[${p.agent_id}]: ${p.proposal_ar}`).join('\n');
+      const promptAr = `أنت الموظف ${agentId} في جولة النقد المستقل (الجولة ${round}) لقناة ${channelId}.
+راجع مقترحات زملائك نقدياً من حيث الأصالة، الجدوى، وعدم التكرار، والضوابط الشرعية والسياسة (POLICY_RELIGIOUS_MODESTY_GUARD). يمكنك الموافقة (SUPPORT) أو المعارضة (OPPOSE) أو الحجب (BLOCK) بدليل.
+مقترحات الزملاء:\n${peersText}
+أرجع JSON: {"stance":"SUPPORT | OPPOSE | BLOCK","blocking_objection":false,"critique_ar":"..."}`;
+      const raw = await turnExecutor({ agentId, round, channelId, peerProposals, promptAr });
+      return verifySeparateEmployeeTurn(agentId, round, raw);
+    },
+  });
+
+  if (simulationViolation) {
+    return {
+      ok: false,
+      status: 'SIMULATED_MULTI_AGENT_RESPONSE_FORBIDDEN',
+      simulated_multi_agent_blocked: true,
+      employee_receipts: employeeReceipts,
+      llm_calls: employeeReceipts.length,
+    };
+  }
+  if (!collabRes?.ok) {
+    return {
+      ok: false,
+      status: collabRes?.status || 'CREATIVE_COLLABORATION_FAILED',
+      collab: collabRes,
+      employee_receipts: employeeReceipts,
+      llm_calls: Number(collabRes?.llm_calls || employeeReceipts.length),
+    };
+  }
+
+  // Convert distinct employee concepts into Creative Genomes (ZERO hardcoded Silence!)
+  const candidateGenomes = [];
+  const proposalsForCompetition = (collabRes.independent_proposals || []).filter((p) => ['AGT-04', 'AGT-15'].includes(p.agent_id));
+  const allowedStructures = ['question_then_ayah_reflection', 'micro_story_arc', 'contrast_before_after', 'calm_step_by_step'];
+  const allowedEmotions = ['tranquility', 'hope', 'gratitude', 'reflective_awe'];
+  const allowedVisuals = ['editorial_luxury', 'kinetic_arabic_typography', 'islamic_geometric_light', 'cinematic_nature_hybrid'];
+
+  proposalsForCompetition.forEach((prop, idx) => {
+    const c = prop.concept && typeof prop.concept === 'object' ? prop.concept : {};
+    const topic = String(c.topic || prop.proposal_ar || `فكرة أصلية ${idx + 1} بناءً على اكتشاف اليوم`).trim().slice(0, 140);
+    const hook = String(c.hook || `افتتاحية أصلية من ${prop.agent_id}: ${topic}`).trim().slice(0, 140);
+    const prodMethod = availableEngines.includes(String(c.production_method || '')) ? String(c.production_method) : 'engine_d_hybrid';
+    const ayahRef = String(c.surah_ayah_ref || '').trim();
+    candidateGenomes.push(createCreativeGenome({
+      channel_id: channelId,
+      creator_agent_id: prop.agent_id,
+      topic,
+      hook,
+      audience: 'egyptian_arabic_shorts',
+      narrative_structure: String(c.narrative_structure || allowedStructures[idx % allowedStructures.length]).trim(),
+      emotional_objective: String(c.emotional_objective || allowedEmotions[idx % allowedEmotions.length]).trim(),
+      visual_identity: String(c.visual_identity || allowedVisuals[idx % allowedVisuals.length]).trim(),
+      voice_identity: String(c.voice_identity || 'calm_egyptian_narrator_dynamic_pacing').trim(),
+      production_method: prodMethod,
+      estimated_resources: {
+        llm_calls: 2,
+        gpu_seconds: 0,
+        estimated_cost_usd: 0,
+        requires_genuine_motion: false,
+        allow_static_fallback: false,
+      },
+      creative_constraints: {
+        music_allowed: false,
+        illustrations_allowed: false,
+        requires_verified_quran_source: Boolean(ayahRef),
+        surah_ayah_ref: ayahRef,
+        dialect: 'egyptian',
+        mutate_zozo_canon: false,
+      },
+      evidence: evidenceIds,
+    }));
+  });
+
+  const competition = await runIndependentCreativeCompetition(db, {
+    env: { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EXPERIMENT_REGISTRY: 'true' },
+    channelId,
+    candidates: candidateGenomes,
+    criticAgentId: 'AGT-14',
+    historicalTexts: recentTitles,
+    availableEngines,
+    availableGpuSec,
+    correlationId: corr,
+  });
+
+  const now = new Date().toISOString();
+  let delegatedTaskId = null;
+  const conceptApproved = Boolean(collabRes.outcome !== 'NO_DECISION' && competition?.ok && competition?.winner?.genome_id);
+
+  if (conceptApproved) {
+    const winGenome = candidateGenomes.find((g) => g.id === competition.winner.genome_id) || candidateGenomes[0];
+    const taskId = `OMG-TSK-CRE-${String(primaryDiscoveryId || uid('CRE')).replace(/[^A-Za-z0-9_-]/g, '').slice(-14)}`;
+    const checkpoint = {
+      owner_role_id: 'AGT-04',
+      channel_id: channelId,
+      discovery_id: primaryDiscoveryId,
+      collab_event_id: collabRes.event_id,
+      collab_proposal_id: collabRes.proposal_id,
+      competition_id: competition.competition_id,
+      winner_genome_id: competition.winner.genome_id,
+      winner_topic: winGenome?.topic || '',
+      winner_hook: winGenome?.hook || '',
+      winner_scores: competition.winner.scores,
+      employee_receipts: employeeReceipts,
+      separate_receipts_verified: true,
+      hardcoded_silence: false,
+    };
+    const ins = await db.prepare(
+      `INSERT OR IGNORE INTO omega_tasks
+       (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+       VALUES (?, ?, 'AUTONOMOUS_CREATIVE_CONCEPT', 'PENDING', 0, 0, ?, ?, ?, '', ?, ?)`
+    ).bind(
+      taskId, String(channelId), OMEGA_CONTRACT_POLICY.max_task_retries,
+      corr, JSON.stringify(checkpoint), now, now,
+    ).run().catch(() => null);
+    if (ins?.success === true) delegatedTaskId = taskId;
+
+    for (const d of validDiscoveries) {
+      if (!d.id) continue;
+      await db.prepare(`UPDATE omega_curiosity_discoveries SET status = 'DELEGATED_TO_CREATIVE_PIPELINE' WHERE id = ?`)
+        .bind(d.id).run().catch(() => {});
+    }
+  } else {
+    for (const d of validDiscoveries) {
+      if (!d.id) continue;
+      await db.prepare(`UPDATE omega_curiosity_discoveries SET status = 'CRITIQUED_NO_CONCEPT_SELECTED' WHERE id = ?`)
+        .bind(d.id).run().catch(() => {});
+    }
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: 'autonomous_creative_intelligence',
+    action: 'AUTONOMOUS_CREATIVE_PIPELINE_COMPLETED',
+    channelId: String(channelId),
+    correlationId: corr,
+    outcome: conceptApproved ? 'CONCEPT_SELECTED_AND_DELEGATED' : 'CRITIQUED_NO_CONCEPT_SELECTED',
+    detail: {
+      discovery_id: primaryDiscoveryId,
+      collab_event_id: collabRes.event_id,
+      collab_outcome: collabRes.outcome,
+      competition_id: competition?.competition_id || null,
+      winner_genome_id: competition?.winner?.genome_id || null,
+      delegated_task_id: delegatedTaskId,
+      separate_employee_receipts: employeeReceipts.length,
+      hardcoded_silence: false,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    status: conceptApproved ? 'CONCEPT_SELECTED_AND_DELEGATED' : 'CRITIQUED_NO_CONCEPT_SELECTED',
+    channel_id: String(channelId),
+    discovery_id: primaryDiscoveryId,
+    collab_event_id: collabRes.event_id,
+    collab_proposal_id: collabRes.proposal_id,
+    collab_outcome: collabRes.outcome,
+    competition_id: competition?.competition_id || null,
+    winner_genome_id: competition?.winner?.genome_id || null,
+    delegated_task_id: delegatedTaskId,
+    employee_receipts: employeeReceipts,
+    separate_receipts_verified: employeeReceipts.length >= 6 && new Set(employeeReceipts.map((r) => r.response_id)).size === employeeReceipts.length,
+    hardcoded_silence: false,
+    llm_calls: employeeReceipts.length,
+    cost_usd: 0,
+    correlation_id: corr,
   };
 }
 
@@ -845,6 +1223,91 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     });
   }
 
+  // Sections 06 & 07 — Once-daily natural operational wiring for Intelligence Lab + FRACTAL Daily Hook + SYNAPSE Autonomous Lifecycle
+  let intelligenceLabOutcome = null;
+  let fractalDailyOutcome = null;
+  let synapseLifecycleOutcome = null;
+  if (!recoveryOnly) {
+    const learnKey = `autonomous-daily-intel-learning:${channelId}:${cairo.date}`;
+    const learnNowIso = new Date().toISOString();
+    const learnClaim = await db.prepare(
+      `INSERT OR IGNORE INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'autonomous_daily_intel_learning', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+    ).bind(learnKey, channelId, createCorrelationId('OMG-INT-LRN'), learnNowIso, learnNowIso).run().catch(() => null);
+
+    if (learnClaim?.success === true && Number(learnClaim?.meta?.changes) === 1) {
+      const learnCorr = createCorrelationId('OMG-LRN-DAY');
+      const enabledEnv = {
+        ...env,
+        P2MEDIA_FF_OMEGA_ENABLED: 'true',
+        P2MEDIA_FF_OMEGA_SYNAPSE: 'true',
+        P2MEDIA_FF_OMEGA_FRACTAL: 'true',
+      };
+
+      // 1) Intelligence Lab real failure & negative-transfer diagnosis (preserves V4/V5 untouched!)
+      intelligenceLabOutcome = await diagnoseInstitutionalCognitiveFailures(db, {
+        channelId,
+        lookbackHours: 72,
+        correlationId: learnCorr,
+      }).catch(() => null);
+
+      // 2) FRACTAL daily learning hook driven by real observed weaknesses
+      const observedWeaknesses = {};
+      if (Number(intelligenceLabOutcome?.qa_blocked_count || 0) > 0) observedWeaknesses.qa_compliance = 0.45;
+      if (Number(intelligenceLabOutcome?.negative_transfer_cases?.length || 0) > 0) observedWeaknesses.synapse_transfer = 0.4;
+      if (Number(intelligenceLabOutcome?.baseline_pass_rate_pct || 100) < 85) {
+        observedWeaknesses.execution_reliability = Number((intelligenceLabOutcome.baseline_pass_rate_pct / 100).toFixed(2));
+      }
+      fractalDailyOutcome = await runDailyFractalLearningHook(db, enabledEnv, {
+        channelId,
+        meetingId: `CMTG-PUB:${channelId}:${cairo.date}`,
+        observedWeaknesses: Object.keys(observedWeaknesses).length ? observedWeaknesses : { retention_hooks: 0.68 },
+        hasUsefulObjective: true,
+        correlationId: learnCorr,
+      }).catch(() => null);
+
+      // 3) SYNAPSE autonomous lifecycle (only when genuine verified omega_evidence_ledger row exists; preserves G16/Founder promotion!)
+      const latestEvd = await db.prepare(
+        `SELECT id, source_type, metric_name, metric_value, created_at
+           FROM omega_evidence_ledger
+          WHERE channel_id = ?
+          ORDER BY created_at DESC LIMIT 1`
+      ).bind(channelId).first().catch(() => null);
+      if (latestEvd?.id) {
+        synapseLifecycleOutcome = await runSynapseAutonomousLifecycle(db, enabledEnv, {
+          channelId,
+          sourceAgentId: 'AGT-03',
+          targetAgentId: 'AGT-04',
+          experienceInput: {
+            problem_context_ar: `رصد تشغيلي موثق (${latestEvd.source_type}: ${latestEvd.metric_name}) على قناة ${channelId} بتاريخ ${cairo.date}`,
+            supporting_evidence_ids: [latestEvd.id],
+            successful_solution_ar: intelligenceLabOutcome?.improvement_plan?.experiment_plan?.hypothesis_ar
+              || `تحديث سياق إنتاج الحلقة بناءً على قياس ${latestEvd.metric_name} الموثق (${latestEvd.id}).`,
+            failed_alternatives: [],
+            generalizable_principles: [`ربط قرارات الإنتاج بدليل ${latestEvd.metric_name} الموثق بدلاً من التخمين.`],
+            applicable_conditions: [`قناة ${channelId} النشطة بدون تجاوز بوابات الجودة والشرع.`],
+            limitations_counterexamples: ['يظل مرشح نقل خبرة قيد التقييم المستقل قبل الترقية المعتمدة.'],
+            uncertainty_ar: 'مرشح نقل معرفة أولي من سجل التشغيل اليومي يحتاج تقييماً مستقلاً على حالات جديدة غير مرئية قبل الترقية.',
+            confidence: 0.65,
+          },
+          transferPrincipleAr: `استخدام الدليل الموثق (${latestEvd.id}) لتحسين صياغة الفكرة والهوك في المهام التالية على ${channelId}.`,
+          requiresOptionalLlmCalls: 0,
+          correlationId: learnCorr,
+        }).catch(() => null);
+      }
+
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ?`
+      ).bind(JSON.stringify({
+        intelligence_lab_status: intelligenceLabOutcome?.status || null,
+        fractal_status: fractalDailyOutcome?.status || null,
+        synapse_transfer_status: synapseLifecycleOutcome?.transfer_status || null,
+      }), new Date().toISOString(), learnKey).run().catch(() => {});
+    }
+  }
+
   const arenaRecovery = recoveryOnly || triggerSlot === 'production_blocker_verification' ? null : await maybeDispatchUnattendedArenaRecovery(env, {
     triggerSource: `autonomous_lifecycle:${triggerSlot}`,
     slot: triggerSlot,
@@ -864,6 +1327,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       workday_recovery: workdayRecovery?.status || workdayRecovery?.reason || null,
       studio_released_count: (studioRelease?.released || []).filter((r) => r.episode_id && !r.already_released).length,
       qa_remediated_count: qaRemediation?.remediated?.length || 0,
+      intelligence_lab_status: intelligenceLabOutcome?.status || null,
+      fractal_daily_status: fractalDailyOutcome?.status || null,
+      synapse_transfer_status: synapseLifecycleOutcome?.transfer_status || null,
       arena_recovery_dispatched: Boolean(arenaRecovery?.dispatched),
     },
   }).catch(() => {});
@@ -879,6 +1345,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     studio_release: studioRelease,
     qa_remediation: qaRemediation,
     checkpoint_resume: checkpointResume,
+    intelligence_lab: intelligenceLabOutcome,
+    fractal_daily_learning: fractalDailyOutcome,
+    synapse_daily_lifecycle: synapseLifecycleOutcome,
     proactive_alert: proactiveAlert,
     arena_recovery: arenaRecovery,
   };

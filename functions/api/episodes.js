@@ -41,6 +41,8 @@ import {
   syncAutonomousOperationalFreshness,
 } from '../_omega-autonomous-institution.js';
 import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
+import { assignEpisodeToOperationalExperiment } from '../_omega-artificial-scientist.js';
+import { recordNaturalWorkdayPublishingDecision } from '../_omega-public-workday.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -2206,7 +2208,58 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
   const requestedSlots = (Array.isArray(slots) ? slots : ['primary', 'secondary'])
     .filter((s) => s === 'primary' || s === 'secondary');
-  const activeSlots = hasVerifiedCanonicalMtg ? requestedSlots : requestedSlots.slice(0, 1);
+  const explicitSovereignCount = Number.isInteger(Number(mtgDec?.sovereign_episode_count))
+    ? Math.max(0, Number(mtgDec.sovereign_episode_count))
+    : (Number.isInteger(Number(wdJson?.sovereign_episode_count))
+      ? Math.max(0, Number(wdJson.sovereign_episode_count))
+      : null);
+  const rawActiveSlots = hasVerifiedCanonicalMtg ? requestedSlots : requestedSlots.slice(0, 1);
+  const effectiveSovereignCount = explicitSovereignCount !== null ? explicitSovereignCount : rawActiveSlots.length;
+  const activeSlots = rawActiveSlots.slice(0, effectiveSovereignCount);
+
+  const sovereignTopics = [
+    mtgDec?.today_primary_slot?.topic_ar,
+    mtgDec?.today_secondary_slot?.topic_ar,
+    ...(Array.isArray(wdJson?.agenda) ? wdJson.agenda.map((a) => a?.topic_ar || a?.title_ar || (typeof a === 'string' ? a : '')) : []),
+  ].map((t) => String(t || '').trim()).filter(Boolean);
+  const sovereignWindows = [
+    mtgDec?.today_primary_slot?.recommended_publish_time_cairo,
+    mtgDec?.today_secondary_slot?.recommended_publish_time_cairo,
+  ].map((w) => String(w || '').trim()).filter(Boolean);
+  const sovereignDecision = await recordNaturalWorkdayPublishingDecision(db, env, {
+    channelId,
+    workdayId: wdJson.workday_id || wdRow.idempotency_key,
+    workdayDate: wdDate,
+    meetingId: effectiveMeetingId,
+    episodeCount: effectiveSovereignCount,
+    topics: [...new Set(sovereignTopics)].slice(0, 4),
+    creativeDirectionAr: String(mtgDec?.today_primary_slot?.motion_mode || mtgDec?.creative_direction_ar || 'توجيه إبداعي مستقل لوردية العمل').slice(0, 260),
+    targetDurationSec: Number.isFinite(Number(mtgDec?.today_primary_slot?.target_duration_sec))
+      ? Number(mtgDec.today_primary_slot.target_duration_sec)
+      : null,
+    publishWindowsCairo: sovereignWindows,
+    initiatedByAgentId: 'AGT-01',
+    participatingAgents: [...new Set(['AGT-01', 'AGT-04', ...completedTasks.map((t) => t.data?.owner_role_id).filter(Boolean)])],
+    triggerEvidenceIds: [wdJson.workday_id || wdRow.idempotency_key, wdCouncilReceipt.response_id].filter(Boolean),
+    executionTraceId: wdCouncilReceipt.trace_id || null,
+    correlationId: wdRow.correlation_id || createCorrelationId('OMG-SOV'),
+    createProductionTasks: false,
+  }).catch(() => null);
+
+  if (effectiveSovereignCount === 0) {
+    return {
+      ok: true,
+      status: 'POSTPONED_BY_SOVEREIGN_DECISION',
+      channel_id: channelId,
+      workday_id: wdJson.workday_id || null,
+      workday_date: wdDate,
+      meeting_id: effectiveMeetingId,
+      operating_mode: actState.operating_mode,
+      episode_count: 0,
+      sovereign_decision_id: sovereignDecision?.decision_id || null,
+      released: [],
+    };
+  }
 
   const bible = extractJsonSafe(chRow.character_bible_json) || {};
   const isReligiousChannel = channelId === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
@@ -2376,8 +2429,9 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       stage: 'pre_generate',
       channelId,
       meetingId: effectiveMeetingId,
+      taskQueryAr: effTopic,
       correlationId: corr,
-    }).catch(() => ({ promptHintAr: '' }));
+    }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' }));
 
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
@@ -2663,8 +2717,20 @@ ${shariaRules}
       outcomeStatus: 'RECORDED',
     }).catch(() => null);
 
+    // Section 03 — Automatically enroll newly released episode into any eligible operational Artificial Scientist experiment
+    const expAssignment = await assignEpisodeToOperationalExperiment(db, {
+      channelId,
+      episodeId: epIdT,
+      correlationId: corr,
+    }).catch(() => null);
+
     recentTitles.unshift(finalEpData.title_ar);
-    released.push({ ok: true, already_released: false, ...claimSummary });
+    released.push({
+      ok: true,
+      already_released: false,
+      ...claimSummary,
+      ...(expAssignment?.assigned ? { experiment_assignment: { experiment_id: expAssignment.experiment_id, arm: expAssignment.arm, stage: expAssignment.stage } } : {}),
+    });
     await syncMeetingReleasedState();
   }
 
@@ -2695,6 +2761,7 @@ ${shariaRules}
     workday_date: wdDate,
     meeting_id: effectiveMeetingId,
     operating_mode: actState.operating_mode,
+    sovereign_decision_id: sovereignDecision?.decision_id || null,
     released,
   };
 }

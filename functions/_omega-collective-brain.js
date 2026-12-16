@@ -798,7 +798,33 @@ export async function runAutonomousCuriosityScan(db, {
   }
 
   const persisted = [];
+  const skippedRepeated = [];
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
   for (const d of discoveries) {
+    // Section 02 Anti-Repetition Guard: prevent re-inserting identical unprogressed discoveries
+    // day after day when no experiment/competition/delegation has progressed the prior observation.
+    const prior = await db.prepare(
+      `SELECT id, status, created_at
+         FROM omega_curiosity_discoveries
+        WHERE channel_id = ? AND discovery_type = ? AND observation_ar = ?
+          AND status = 'OBSERVATION_ONLY'
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(String(channelId), d.discovery_type, d.observation_ar).first().catch(() => null);
+    if (prior?.id) {
+      const priorMs = Date.parse(String(prior.created_at || ''));
+      const withinWindow = !Number.isFinite(priorMs) || (nowMs - priorMs) <= sevenDaysMs;
+      if (withinWindow) {
+        skippedRepeated.push({
+          existing_id: prior.id,
+          discovery_type: d.discovery_type,
+          observation_ar: d.observation_ar,
+          prior_created_at: prior.created_at,
+        });
+        continue;
+      }
+    }
+
     const id = uid('OMG-DSC');
     const write = await db.prepare(
       `INSERT INTO omega_curiosity_discoveries
@@ -812,10 +838,25 @@ export async function runAutonomousCuriosityScan(db, {
     persisted.push({ id, ...d, shadow_mode: true, status: 'OBSERVATION_ONLY' });
   }
 
+  if (persisted.length === 0 && skippedRepeated.length > 0) {
+    return {
+      ok: true,
+      status: 'REPEATED_DISCOVERIES_SUPPRESSED_NO_PROGRESS',
+      discoveries: [],
+      skipped_repeated_discoveries: skippedRepeated,
+      skipped_repeated_count: skippedRepeated.length,
+      quarantined_untrusted_count: quarantinedInputs.length,
+      shadow_mode: true,
+      correlation_id: corr,
+    };
+  }
+
   return {
     ok: true,
     status: 'DISCOVERIES_RECORDED_SHADOW',
     discoveries: persisted,
+    skipped_repeated_discoveries: skippedRepeated,
+    skipped_repeated_count: skippedRepeated.length,
     quarantined_untrusted_count: quarantinedInputs.length,
     shadow_mode: true,
     correlation_id: corr,

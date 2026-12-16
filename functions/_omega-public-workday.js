@@ -1,6 +1,6 @@
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
-import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe } from './_creator-core.js';
-import { createCorrelationId, OMEGA_CONTRACT_POLICY, recordOmegaEvidence } from './_omega-foundation.js';
+import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from './_creator-core.js';
+import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recordOmegaEvidence, writeOmegaAuditLog } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
@@ -704,6 +704,31 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
         .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,finalState,completion);
       if (!(await db.batch([settle,task,...corrections])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
+      // Section 04 — Record real natural workday publishing decision & convert eligible decisions into executable production tasks
+      if (!nextJob && (finalState === 'COMPLETED' || finalState === 'PARTIAL')) {
+        const agendaList = Array.isArray(record.agenda) ? record.agenda : [];
+        const declaredCount = Number.isInteger(Number(record?.sovereign_episode_count))
+          ? Math.max(0, Number(record.sovereign_episode_count))
+          : Math.min(2, agendaList.length || 1);
+        await recordNaturalWorkdayPublishingDecision(db, env, {
+          channelId: channel,
+          workdayId,
+          workdayDate: date,
+          meetingId: record.scheduledMeeting || `CMTG-PUB:${channel}:${date}`,
+          episodeCount: declaredCount,
+          topics: agendaList.map((a) => String(a?.topic_ar || a?.title_ar || a || '').trim()).filter(Boolean),
+          creativeDirectionAr: String(artifact?.text_ar || record.council?.summary_ar || 'توجيه إبداعي مستقل مبني على مخرجات الوردية').slice(0, 280),
+          targetDurationSec: Number.isFinite(Number(record?.target_duration_sec)) ? Number(record.target_duration_sec) : null,
+          publishWindowsCairo: Array.isArray(record?.publish_windows_cairo) ? record.publish_windows_cairo : [],
+          initiatedByAgentId: 'AGT-01',
+          participatingAgents: [...new Set(['AGT-01', ...(history || []).map((h) => h?.job?.owner_role_id).filter(Boolean)])],
+          rationaleAr: `قرار نشر سيادي تلقائي بعد اكتمال مهام وردية العمل (${workdayId}) بحالة ${finalState} دون حصص جامدة.`,
+          triggerEvidenceIds: [workdayId, record.council?.receipt?.response_id, artifact?.receipt?.response_id].filter(Boolean),
+          executionTraceId: artifact?.receipt?.trace_id || record.council?.receipt?.trace_id || null,
+          correlationId: previous.correlation_id,
+          createProductionTasks: true,
+        }).catch(() => null);
+      }
     } else if (!savedOnce(await settle.run())) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
     return {ok:true,status:nextJob?'JOB_ASSIGNED':live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
       workday_id:workdayId,artifact,...(corrections.length?{additional_tasks:corrections.length}:{}),council:record.council,...(live?{job:record.job}:{})};
@@ -814,5 +839,226 @@ export async function reconcileOutcomeUnverifiedTasks(db, {
     requeued_zero_exec: requeuedZeroExec,
     fenced_ambiguous: fencedAmbiguous,
     details,
+  };
+}
+
+/**
+ * Section 04 — Natural Workday Decision Sovereignty (Zero Hardcoded Quotas)
+ * =========================================================================
+ * Persists genuine workday publishing decisions into `omega_dynamic_publish_decisions`
+ * (including `episode_count = 0` for autonomous postponement, dynamic topics, creative
+ * direction, target duration, and Cairo timing windows) and converts eligible positive
+ * decisions directly into executable `omega_tasks` under `FOUNDER_STANDING_RELEASE_AUTH`
+ * without requiring routine Founder approval.
+ */
+export async function recordNaturalWorkdayPublishingDecision(db, env, {
+  channelId = 'tamanina_space',
+  workdayId = '',
+  workdayDate = '',
+  meetingId = '',
+  episodeCount = null,
+  topics = [],
+  creativeDirectionAr = '',
+  targetDurationSec = null,
+  publishWindowsCairo = [],
+  initiatedByAgentId = 'AGT-01',
+  participatingAgents = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-08', 'AGT-15'],
+  rationaleAr = '',
+  triggerEvidenceIds = [],
+  analyticsBasis = {},
+  executionTraceId = null,
+  correlationId = '',
+  createProductionTasks = true,
+  nowIso = '',
+} = {}) {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE' };
+
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS omega_dynamic_publish_decisions (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      episode_id TEXT,
+      decision_kind TEXT NOT NULL,
+      operating_mode TEXT NOT NULL,
+      initiated_by_agent_id TEXT NOT NULL,
+      participating_agents_json TEXT NOT NULL DEFAULT '[]',
+      outside_scheduled_meeting INTEGER NOT NULL DEFAULT 0,
+      idempotency_key TEXT UNIQUE,
+      trigger_evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+      analytics_basis_json TEXT NOT NULL DEFAULT '{}',
+      previous_value_json TEXT NOT NULL DEFAULT '{}',
+      new_value_json TEXT NOT NULL DEFAULT '{}',
+      guard_checks_json TEXT NOT NULL DEFAULT '{}',
+      verdict TEXT NOT NULL,
+      block_code TEXT,
+      explanation_ar TEXT NOT NULL,
+      execution_trace_id TEXT,
+      correlation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  ).run().catch(() => {});
+
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  if (ctrl?.kill_switch_active) {
+    return { ok: false, status: 'BLOCKED_KILL_SWITCH', production_tasks_created: [] };
+  }
+
+  const chRow = await db.prepare('SELECT id, auto_pilot_enabled FROM creator_channels WHERE id = ?')
+    .bind(String(channelId)).first().catch(() => null);
+  if (chRow && Number(chRow.auto_pilot_enabled) === 0) {
+    return { ok: false, status: 'PAUSED_CHANNEL_SOVEREIGN_DECISION_BLOCKED', production_tasks_created: [] };
+  }
+
+  const parsedCount = Number(episodeCount);
+  if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 4) {
+    return { ok: false, status: 'INVALID_SOVEREIGN_EPISODE_COUNT', production_tasks_created: [] };
+  }
+
+  const effectiveDate = (workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate)) ? workdayDate : cairoNow().date;
+  const ts = nowIso || new Date().toISOString();
+  const corr = correlationId || createCorrelationId('OMG-SOV');
+  const standingAuth = String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
+  const cleanTopics = (Array.isArray(topics) ? topics : []).map((t) => String(t || '').trim()).filter(Boolean).slice(0, 4);
+  const cleanWindows = (Array.isArray(publishWindowsCairo) ? publishWindowsCairo : []).map((w) => String(w || '').trim()).filter(Boolean).slice(0, 4);
+  const cleanDirection = String(creativeDirectionAr || '').trim().slice(0, 320);
+  const cleanDuration = (targetDurationSec !== null && targetDurationSec !== undefined && Number.isFinite(Number(targetDurationSec)) && Number(targetDurationSec) >= 8 && Number(targetDurationSec) <= 175)
+    ? Math.round(Number(targetDurationSec))
+    : null;
+  const cleanAgents = [...new Set((Array.isArray(participatingAgents) ? participatingAgents : [initiatedByAgentId]).filter((id) => Object.hasOwn(CANONICAL_AGENT_BY_ID, id)))];
+  const publishAction = parsedCount === 0 ? 'POSTPONE_ZERO_EPISODES' : 'PUBLISH';
+  const verdict = parsedCount === 0
+    ? 'EXECUTED_POSTPONE'
+    : (standingAuth ? 'AUTHORIZED_BY_STANDING_RELEASE' : 'RECORDED_PENDING_RELEASE_AUTH');
+
+  const idemKey = `natural-workday-sovereign:${channelId}:${effectiveDate}:${workdayId || meetingId || 'daily'}`;
+  const existing = await db.prepare(
+    `SELECT id, verdict, new_value_json FROM omega_dynamic_publish_decisions WHERE idempotency_key = ? LIMIT 1`
+  ).bind(idemKey).first().catch(() => null);
+
+  let decisionId = existing?.id || uid('OMG-DYN');
+  const deduplicated = Boolean(existing?.id);
+  const newValue = {
+    workday_id: workdayId || null,
+    meeting_id: meetingId || null,
+    workday_date: effectiveDate,
+    episode_count: parsedCount,
+    publish_action: publishAction,
+    topics: cleanTopics,
+    creative_direction_ar: cleanDirection,
+    target_duration_sec: cleanDuration,
+    publish_windows_cairo: cleanWindows,
+    hardcoded_quota_used: false,
+    standing_release_auth_applied: standingAuth,
+    routine_founder_approval_required: false,
+  };
+  const guardChecks = {
+    kill_switch_active: false,
+    channel_active: true,
+    additional_spend_usd: 0,
+    standing_release_auth: standingAuth,
+    hardcoded_daily_shorts_target_removed: true,
+  };
+  const explanationAr = String(
+    rationaleAr
+    || (parsedCount === 0
+      ? `قرر الفريق السيادي تأجيل النشر اليوم (${effectiveDate}) بعدد 0 حلقات بناءً على تقييم الموارد والجودة بدون حصص مفروضة.`
+      : `قرر الفريق السيادي نشر ${parsedCount} حلقة ليوم ${effectiveDate} (${cleanTopics.join(' | ') || 'موضوعات الوردية'}) بموجب التفويض الدائم بدون موافقة روتينية.`)
+  ).slice(0, 420);
+
+  if (!deduplicated) {
+    await db.prepare(
+      `INSERT INTO omega_dynamic_publish_decisions
+        (id, channel_id, episode_id, decision_kind, operating_mode, initiated_by_agent_id,
+         participating_agents_json, outside_scheduled_meeting, idempotency_key,
+         trigger_evidence_ids_json, analytics_basis_json, previous_value_json, new_value_json,
+         guard_checks_json, verdict, block_code, explanation_ar, execution_trace_id,
+         correlation_id, created_at)
+       VALUES (?, ?, NULL, 'NATURAL_WORKDAY_SOVEREIGN_DECISION', 'LIVE_ADAPTIVE', ?, ?, 0, ?, ?, ?, '{}', ?, ?, ?, NULL, ?, ?, ?, ?)`
+    ).bind(
+      decisionId, String(channelId), String(initiatedByAgentId || 'AGT-01'),
+      JSON.stringify(cleanAgents.length ? cleanAgents : ['AGT-01']),
+      idemKey,
+      JSON.stringify((Array.isArray(triggerEvidenceIds) ? triggerEvidenceIds : []).filter(Boolean)),
+      JSON.stringify(analyticsBasis && typeof analyticsBasis === 'object' ? analyticsBasis : {}),
+      JSON.stringify(newValue),
+      JSON.stringify(guardChecks),
+      verdict,
+      explanationAr,
+      executionTraceId || null,
+      corr,
+      ts,
+    ).run();
+  }
+
+  // Directly convert eligible sovereign decisions (episodeCount > 0) into executable production tasks without routine Founder approval
+  const createdTasks = [];
+  if (createProductionTasks && parsedCount > 0 && standingAuth) {
+    const slotNames = ['primary', 'secondary', 'tertiary', 'quaternary'];
+    for (let i = 0; i < parsedCount; i += 1) {
+      const slot = slotNames[i] || `slot_${i + 1}`;
+      const taskId = `OMG-TSK-SOV-${channelId}-${effectiveDate}-${slot}`;
+      const checkpoint = {
+        sovereign_decision_id: decisionId,
+        workday_id: workdayId || null,
+        meeting_id: meetingId || null,
+        workday_date: effectiveDate,
+        slot,
+        owner_role_id: 'AGT-04',
+        topic_ar: cleanTopics[i] || cleanTopics[0] || `موضوع الوردية السيادية (${slot})`,
+        creative_direction_ar: cleanDirection,
+        target_duration_sec: cleanDuration,
+        publish_window_cairo: cleanWindows[i] || null,
+        standing_release_auth_applied: true,
+        routine_founder_approval_required: false,
+      };
+      const ins = await db.prepare(
+        `INSERT OR IGNORE INTO omega_tasks
+         (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+         VALUES (?, ?, 'SOVEREIGN_PRODUCTION_SLOT', 'PENDING', 0, 0, ?, ?, ?, '', ?, ?)`
+      ).bind(
+        taskId, String(channelId), OMEGA_CONTRACT_POLICY.max_task_retries,
+        corr, JSON.stringify(checkpoint), ts, ts,
+      ).run().catch(() => null);
+      if (ins?.success === true && Number(ins?.meta?.changes) === 1) {
+        createdTasks.push({ task_id: taskId, slot, topic_ar: checkpoint.topic_ar, publish_window_cairo: checkpoint.publish_window_cairo });
+      }
+    }
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: 'sovereign_decision_engine',
+    action: 'NATURAL_WORKDAY_SOVEREIGN_DECISION_RECORDED',
+    channelId: String(channelId),
+    correlationId: corr,
+    outcome: verdict,
+    detail: {
+      decision_id: decisionId,
+      deduplicated,
+      episode_count: parsedCount,
+      publish_action: publishAction,
+      production_tasks_created: createdTasks.length,
+      standing_release_auth: standingAuth,
+      hardcoded_quota_used: false,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    decision_id: decisionId,
+    deduplicated,
+    channel_id: String(channelId),
+    workday_date: effectiveDate,
+    episode_count: parsedCount,
+    publish_action: publishAction,
+    verdict,
+    topics: cleanTopics,
+    creative_direction_ar: cleanDirection,
+    target_duration_sec: cleanDuration,
+    publish_windows_cairo: cleanWindows,
+    standing_release_auth_applied: standingAuth,
+    routine_founder_approval_required: false,
+    hardcoded_quota_used: false,
+    production_tasks_created: createdTasks,
+    correlation_id: corr,
   };
 }
