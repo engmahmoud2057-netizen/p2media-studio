@@ -22,23 +22,47 @@
         "forbids_search_list_routine": true,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["youtube_readonly", "public_http_read"],
+      "permissions": [
+        "youtube_readonly",
+        "public_http_read"
+      ],
       "dependencies": [],
       "input_schema": {
         "type": "object",
-        "required": ["channel_uploads_playlist_ids"],
+        "required": [
+          "channel_uploads_playlist_ids"
+        ],
         "properties": {
-          "channel_uploads_playlist_ids": { "type": "array", "items": { "type": "string" } },
-          "max_results_per_playlist": { "type": "integer", "minimum": 1, "maximum": 20 }
+          "channel_uploads_playlist_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_results_per_playlist": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "quota_units_used", "videos"],
+        "required": [
+          "ok",
+          "quota_units_used",
+          "videos"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "quota_units_used": { "type": "integer" },
-          "videos": { "type": "array" }
+          "ok": {
+            "type": "boolean"
+          },
+          "quota_units_used": {
+            "type": "integer"
+          },
+          "videos": {
+            "type": "array"
+          }
         }
       },
       "provenance": {
@@ -65,24 +89,50 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["public_http_read"],
-      "dependencies": ["forge.connector.youtube_quota_safe"],
+      "permissions": [
+        "public_http_read"
+      ],
+      "dependencies": [
+        "forge.connector.youtube_quota_safe"
+      ],
       "input_schema": {
         "type": "object",
-        "required": ["channel_id"],
+        "required": [
+          "channel_id"
+        ],
         "properties": {
-          "channel_id": { "type": "string" },
-          "sources": { "type": "array", "items": { "type": "string" } }
+          "channel_id": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "observed_evidence", "predicted_opportunities", "sources_queried"],
+        "required": [
+          "ok",
+          "observed_evidence",
+          "predicted_opportunities",
+          "sources_queried"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "observed_evidence": { "type": "array" },
-          "predicted_opportunities": { "type": "array" },
-          "sources_queried": { "type": "array" }
+          "ok": {
+            "type": "boolean"
+          },
+          "observed_evidence": {
+            "type": "array"
+          },
+          "predicted_opportunities": {
+            "type": "array"
+          },
+          "sources_queried": {
+            "type": "array"
+          }
         }
       },
       "provenance": {
@@ -109,25 +159,50 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["public_http_read", "registry_read"],
+      "permissions": [
+        "public_http_read",
+        "registry_read"
+      ],
       "dependencies": [],
       "input_schema": {
         "type": "object",
-        "required": ["capability_need", "requester_employee_id"],
+        "required": [
+          "capability_need",
+          "requester_employee_id"
+        ],
         "properties": {
-          "capability_need": { "type": "string" },
-          "requester_employee_id": { "type": "string" },
-          "channel_id": { "type": "string" }
+          "capability_need": {
+            "type": "string"
+          },
+          "requester_employee_id": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "existing_matches", "external_candidates", "recommendation"],
+        "required": [
+          "ok",
+          "existing_matches",
+          "external_candidates",
+          "recommendation"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "existing_matches": { "type": "array" },
-          "external_candidates": { "type": "array" },
-          "recommendation": { "type": "string" }
+          "ok": {
+            "type": "boolean"
+          },
+          "existing_matches": {
+            "type": "array"
+          },
+          "external_candidates": {
+            "type": "array"
+          },
+          "recommendation": {
+            "type": "string"
+          }
         }
       },
       "provenance": {
@@ -154,24 +229,49 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["public_http_read"],
-      "dependencies": ["forge.connector.youtube_quota_safe", "forge.data.trend_radar"],
+      "permissions": [
+        "public_http_read"
+      ],
+      "dependencies": [
+        "forge.connector.youtube_quota_safe",
+        "forge.data.trend_radar"
+      ],
       "input_schema": {
         "type": "object",
-        "required": ["channel_id", "competitor_samples"],
+        "required": [
+          "channel_id",
+          "competitor_samples"
+        ],
         "properties": {
-          "channel_id": { "type": "string" },
-          "competitor_samples": { "type": "array" }
+          "channel_id": {
+            "type": "string"
+          },
+          "competitor_samples": {
+            "type": "array"
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "normalized_outliers", "original_principles", "anti_clone_verified"],
+        "required": [
+          "ok",
+          "normalized_outliers",
+          "original_principles",
+          "anti_clone_verified"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "normalized_outliers": { "type": "array" },
-          "original_principles": { "type": "array" },
-          "anti_clone_verified": { "type": "boolean" }
+          "ok": {
+            "type": "boolean"
+          },
+          "normalized_outliers": {
+            "type": "array"
+          },
+          "original_principles": {
+            "type": "array"
+          },
+          "anti_clone_verified": {
+            "type": "boolean"
+          }
         }
       },
       "provenance": {
@@ -198,25 +298,52 @@
         "defer_on_429_cairo": "10:05",
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["local_media_read", "gemini_vision_free"],
+      "permissions": [
+        "local_media_read",
+        "gemini_vision_free"
+      ],
       "dependencies": [],
       "input_schema": {
         "type": "object",
-        "required": ["media_path", "channel_id"],
+        "required": [
+          "media_path",
+          "channel_id"
+        ],
         "properties": {
-          "media_path": { "type": "string" },
-          "channel_id": { "type": "string" },
-          "min_score": { "type": "number", "minimum": 0, "maximum": 100 }
+          "media_path": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "min_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "total_score", "passed", "dimensions"],
+        "required": [
+          "ok",
+          "total_score",
+          "passed",
+          "dimensions"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "total_score": { "type": "number" },
-          "passed": { "type": "boolean" },
-          "dimensions": { "type": "object" }
+          "ok": {
+            "type": "boolean"
+          },
+          "total_score": {
+            "type": "number"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "dimensions": {
+            "type": "object"
+          }
         }
       },
       "provenance": {
@@ -243,26 +370,61 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["local_media_write", "alquran_cloud_read"],
-      "dependencies": ["forge.video_fx.effect_genome_and_vision_qa", "forge.data.competitive_outlier_scout"],
+      "permissions": [
+        "local_media_write",
+        "alquran_cloud_read"
+      ],
+      "dependencies": [
+        "forge.video_fx.effect_genome_and_vision_qa",
+        "forge.data.competitive_outlier_scout"
+      ],
       "input_schema": {
         "type": "object",
-        "required": ["channel_id", "surah", "ayah", "output_dir"],
+        "required": [
+          "channel_id",
+          "surah",
+          "ayah",
+          "output_dir"
+        ],
         "properties": {
-          "channel_id": { "type": "string" },
-          "surah": { "type": "integer", "minimum": 1, "maximum": 114 },
-          "ayah": { "type": "integer", "minimum": 1 },
-          "output_dir": { "type": "string" }
+          "channel_id": {
+            "type": "string"
+          },
+          "surah": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 114
+          },
+          "ayah": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "output_dir": {
+            "type": "string"
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "showcase_video", "comparison_video", "thumbnail_png"],
+        "required": [
+          "ok",
+          "showcase_video",
+          "comparison_video",
+          "thumbnail_png"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "showcase_video": { "type": "string" },
-          "comparison_video": { "type": "string" },
-          "thumbnail_png": { "type": "string" }
+          "ok": {
+            "type": "boolean"
+          },
+          "showcase_video": {
+            "type": "string"
+          },
+          "comparison_video": {
+            "type": "string"
+          },
+          "thumbnail_png": {
+            "type": "string"
+          }
         }
       },
       "provenance": {
@@ -287,24 +449,50 @@
         "provider": "sandbase_deepseek_free",
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["arena_readonly", "synapse_stage_only"],
-      "dependencies": ["forge.data.tool_gap_radar", "forge.skills.cia_100x_telemetry"],
+      "permissions": [
+        "arena_readonly",
+        "synapse_stage_only"
+      ],
+      "dependencies": [
+        "forge.data.tool_gap_radar",
+        "forge.skills.cia_100x_telemetry"
+      ],
       "input_schema": {
         "type": "object",
-        "required": ["target_layer", "baseline_metric", "hypothesis_ar"],
+        "required": [
+          "target_layer",
+          "baseline_metric",
+          "hypothesis_ar"
+        ],
         "properties": {
-          "target_layer": { "type": "string" },
-          "baseline_metric": { "type": "number" },
-          "hypothesis_ar": { "type": "string" }
+          "target_layer": {
+            "type": "string"
+          },
+          "baseline_metric": {
+            "type": "number"
+          },
+          "hypothesis_ar": {
+            "type": "string"
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "experiment_plan", "cia_100x_snapshot"],
+        "required": [
+          "ok",
+          "experiment_plan",
+          "cia_100x_snapshot"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "experiment_plan": { "type": "object" },
-          "cia_100x_snapshot": { "type": "object" }
+          "ok": {
+            "type": "boolean"
+          },
+          "experiment_plan": {
+            "type": "object"
+          },
+          "cia_100x_snapshot": {
+            "type": "object"
+          }
         }
       },
       "provenance": {
@@ -330,25 +518,53 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["d1_readonly"],
+      "permissions": [
+        "d1_readonly"
+      ],
       "dependencies": [],
       "input_schema": {
         "type": "object",
-        "required": ["verified_skills_count", "elapsed_days", "total_tokens"],
+        "required": [
+          "verified_skills_count",
+          "elapsed_days",
+          "total_tokens"
+        ],
         "properties": {
-          "verified_skills_count": { "type": "integer", "minimum": 0 },
-          "elapsed_days": { "type": "number", "minimum": 0.01 },
-          "total_tokens": { "type": "integer", "minimum": 0 }
+          "verified_skills_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "elapsed_days": {
+            "type": "number",
+            "minimum": 0.01
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "skills_per_day", "skills_per_million_tokens", "claims_100x"],
+        "required": [
+          "ok",
+          "skills_per_day",
+          "skills_per_million_tokens",
+          "claims_100x"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "skills_per_day": { "type": "number" },
-          "skills_per_million_tokens": { "type": "number" },
-          "claims_100x": { "type": "boolean" }
+          "ok": {
+            "type": "boolean"
+          },
+          "skills_per_day": {
+            "type": "number"
+          },
+          "skills_per_million_tokens": {
+            "type": "number"
+          },
+          "claims_100x": {
+            "type": "boolean"
+          }
         }
       },
       "provenance": {
@@ -373,24 +589,46 @@
         "llm_calls": 0,
         "uses_workers_ai_neurons": false
       },
-      "permissions": ["read_immutable_kernel"],
+      "permissions": [
+        "read_immutable_kernel"
+      ],
       "dependencies": [],
       "input_schema": {
         "type": "object",
-        "required": ["proposal"],
+        "required": [
+          "proposal"
+        ],
         "properties": {
-          "proposal": { "type": "object" },
-          "max_files_per_pr": { "type": "integer", "minimum": 1 }
+          "proposal": {
+            "type": "object"
+          },
+          "max_files_per_pr": {
+            "type": "integer",
+            "minimum": 1
+          }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["ok", "is_epic", "total_milestones", "milestones"],
+        "required": [
+          "ok",
+          "is_epic",
+          "total_milestones",
+          "milestones"
+        ],
         "properties": {
-          "ok": { "type": "boolean" },
-          "is_epic": { "type": "boolean" },
-          "total_milestones": { "type": "integer" },
-          "milestones": { "type": "array" }
+          "ok": {
+            "type": "boolean"
+          },
+          "is_epic": {
+            "type": "boolean"
+          },
+          "total_milestones": {
+            "type": "integer"
+          },
+          "milestones": {
+            "type": "array"
+          }
         }
       },
       "provenance": {
@@ -399,6 +637,20 @@
         "created_at": "2026-12-16T19:45:00Z",
         "evidence_ref": "FORGE-BATCH3-EPIC-DECOMPOSER"
       }
+    },
+    {
+      "tool_id": "forge.intelligence.provider_quota_guard",
+      "version": "1.0.0",
+      "lab": "intelligence",
+      "category": "auto_built_functional",
+      "entrypoint": "forge/data_tools/provider_quota_guard.mjs",
+      "status": "CANDIDATE",
+      "pricing_tier": "free",
+      "estimated_cost_usd_monthly": 0.0,
+      "cost_usd_per_call": 0,
+      "proposal_id": "FRG-PRP-1389DC13",
+      "epic_id": "EPIC-FRG_PRP_1389DC13",
+      "total_milestones": 1
     }
   ]
 }
