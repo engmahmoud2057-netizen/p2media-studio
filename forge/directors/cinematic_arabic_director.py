@@ -1122,7 +1122,7 @@ def render_cinema_v3_hybrid_multiscene(
         "audio_stripped_from_stock": comp_res["audio_stripped_from_stock"],
         "showcase_video": str(showcase_v3_mp4),
         "showcase_size_bytes": showcase_v3_mp4.stat().st_size,
-        "showcase_duration_sec": round(_ffprobe_duration(showcase_v3_mp4), 2),
+        "showcase_duration_sec": round(probe_duration_sec(showcase_v3_mp4), 2),
         "thumbnail_png": str(thumb_v3_png),
         "contact_sheet_png": str(contact_v3_png),
         "vision_qa": vision_res,
