@@ -121,33 +121,41 @@ async function main() {
 
   async function invokeQualifiedFreeTurn({ employeeId, capability, prompt, temperature = 0.55 }) {
     if (useCloudBridge) {
-      const resp = await fetch(`${bridgeBase}/api/omega-control`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bridgeKey}`,
-          'User-Agent': 'P2Media-Controlled-Integration-Proof/1.0',
-        },
-        body: JSON.stringify({
-          action: 'controlled_integration_proof_turn',
-          employee_id: employeeId,
-          capability,
-          prompt,
-          json_mode: true,
-          temperature,
-        }),
-        signal: AbortSignal.timeout(180000),
-      });
-      const data = await resp.json().catch(() => null);
-      if (resp.ok && data?.ok && data?.text && data?.response_id) {
-        return {
-          text: data.text,
-          model: data.model,
-          provider: data.provider,
-          provider_response: { response_id: data.response_id, model: data.model, provider: data.provider, usage: { cost_usd: 0 } },
-          dual_trace_id: data.trace_id || null,
-          cost_usd: 0,
-        };
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const resp = await fetch(`${bridgeBase}/api/omega-control`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeKey}`,
+            'User-Agent': 'P2Media-Controlled-Integration-Proof/1.0',
+          },
+          body: JSON.stringify({
+            action: 'controlled_integration_proof_turn',
+            employee_id: employeeId,
+            capability,
+            prompt,
+            json_mode: true,
+            temperature,
+          }),
+          signal: AbortSignal.timeout(120000),
+        }).catch(() => null);
+        const data = resp ? await resp.json().catch(() => null) : null;
+        if (resp?.ok && data?.ok && data?.text && data?.response_id) {
+          return {
+            text: data.text,
+            model: data.model,
+            provider: data.provider,
+            provider_response: { response_id: data.response_id, model: data.model, provider: data.provider, usage: { cost_usd: 0 } },
+            dual_trace_id: data.trace_id || null,
+            cost_usd: 0,
+          };
+        }
+        const status = resp?.status || 0;
+        if (attempt < 2 && [0, 502, 503, 524].includes(status)) {
+          await new Promise((r) => setTimeout(r, 3000));
+          continue;
+        }
+        return null;
       }
       return null;
     }

@@ -3746,6 +3746,7 @@ async function arenaAction(action,env,body) {
       employeeId,
       capability,
       jsonMode: body.json_mode !== false,
+      thinkingLevel: 'medium',
       temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.55,
       forbidGroq: true,
       checkpointOnDualFailure: false,
