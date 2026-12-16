@@ -138,10 +138,10 @@ export function runCompetitiveOutlierAnalysis({
   // Extract 3 original, abstract visual/pacing principles (strictly anti-clone, zero content copying)
   const rawPrinciples = [
     {
-      id: 'PRIN-01-OPENING-BREATH',
+      id: 'PRIN-01-OPENING-PACING',
       axis: 'pacing_and_audio_envelope',
-      principle_ar: 'تخصيص 0.45 ثانية من السكون البصري والسمعي المنضبط قبل بدء التلاوة البشرية المعتمدة لرفع الانتباه في أول 3 ثوانٍ دون مؤثرات صاخبة.',
-      cinema_genome_target: 'dramatic_pre_ayah_silence',
+      principle_ar: 'ضبط إيقاع الدخول الصوتي والبصري بوضوح وهدوء متزن في أول ثانيتين قبل التلاوة البشرية المعتمدة لرفع الانتباه دون مؤثرات صاخبة أو قوالب ثابتة.',
+      cinema_genome_target: 'dynamic_serene_opening_pacing',
       epistemic_status: 'HYPOTHESIS_FOR_CONTROLLED_TEST',
     },
     {
@@ -154,7 +154,7 @@ export function runCompetitiveOutlierAnalysis({
     {
       id: 'PRIN-03-SERENE-GEOMETRIC-DEPTH',
       axis: 'visual_polish_and_brand_safety',
-      principle_ar: 'استخدام عمق بصري متدرج عبر حركة كاميرا بطيئة وجسيمات ضوئية وهندسة إسلامية مجردة بلا أي كائنات حية أو موسيقى.',
+      principle_ar: 'استخدام عمق بصري متدرج عبر حركة كاميرا بطيئة وإضاءة طبيعية أو هندسة إسلامية معاصرة بالالتزام الكامل بضابط الحشمة الشرعية POLICY_RELIGIOUS_MODESTY_GUARD وصفر موسيقى.',
       cinema_genome_target: 'serene_aurora_geometric_parallax',
       epistemic_status: 'HYPOTHESIS_FOR_CONTROLLED_TEST',
     },

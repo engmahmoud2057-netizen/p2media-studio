@@ -761,6 +761,19 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     };
   };
 
+  const tryVideoMetricsByIds = async (metricsStr, shortVideoIds) => {
+    const filterParam = encodeURIComponent(`video==${shortVideoIds.join(',')}`);
+    const url = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=video&metrics=${encodeURIComponent(metricsStr)}&filters=${filterParam}&sort=-views&maxResults=15`;
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(12000) });
+    if (!r.ok) return { ok: false, status: r.status, err: (await r.text().catch(() => '')).slice(0, 200) };
+    const j = await r.json();
+    return {
+      ok: true,
+      headers: (j?.columnHeaders || []).map((c) => c.name),
+      rows: Array.isArray(j?.rows) ? j.rows : [],
+    };
+  };
+
   let vRes = await tryVideoMetrics('views,engagedViews,averageViewDuration,averageViewPercentage,shares,comments,subscribersGained');
   if (vRes.ok) {
     engagedViewsSupported = true;
@@ -774,12 +787,46 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     }
   }
 
+  let usedVerifiedShortIdsFallback = false;
+  if (vRes.ok && ['creatorContentType', 'video', 'views'].every((h) => metricHeaders.includes(h))) {
+    engagedViewsSupported = metricHeaders.includes('engagedViews');
+    videoRows = videoRows.filter((row) => row[metricHeaders.indexOf('creatorContentType')] === 'SHORTS');
+  } else {
+    videoRows = [];
+  }
+
+  // Section 01 Sensor Repair: Some channels (including newer Shorts channels like tamanina_space) return empty or HTTP 400
+  // on `creatorContentType` dimension. When that happens, query official YouTube Analytics v2 strictly filtered to verified
+  // `format = 'short'` published video IDs owned by `channelId` (NEVER includes long-form, NEVER fabricates metrics!).
+  if (videoRows.length === 0) {
+    const knownShortsRes = await db.prepare(
+      `SELECT DISTINCT youtube_video_id FROM creator_episodes
+        WHERE channel_id = ? AND format = 'short'
+          AND youtube_video_id IS NOT NULL AND TRIM(youtube_video_id) != ''
+        ORDER BY created_at DESC LIMIT 15`
+    ).bind(channelId).all().catch(() => ({ results: [] }));
+    const knownShortIds = (knownShortsRes?.results || [])
+      .map((r) => String(r.youtube_video_id || '').trim())
+      .filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id));
+    if (knownShortIds.length > 0) {
+      let fbRes = await tryVideoMetricsByIds('views,engagedViews,averageViewDuration,averageViewPercentage,shares,comments,subscribersGained', knownShortIds);
+      if (!fbRes.ok) {
+        fbRes = await tryVideoMetricsByIds('views,averageViewDuration,averageViewPercentage,shares,comments,subscribersGained', knownShortIds);
+      }
+      if (fbRes.ok && ['video', 'views'].every((h) => fbRes.headers.includes(h))) {
+        vRes = fbRes;
+        metricHeaders = fbRes.headers;
+        engagedViewsSupported = metricHeaders.includes('engagedViews');
+        videoRows = fbRes.rows;
+        usedVerifiedShortIdsFallback = true;
+      }
+    }
+  }
+
   if (!vRes.ok) return { ok: false, reason: 'youtube_video_report_unavailable', provider_status: vRes.status };
-  if (!['creatorContentType', 'video', 'views'].every((h) => metricHeaders.includes(h))) {
+  if (!usedVerifiedShortIdsFallback && !['creatorContentType', 'video', 'views'].every((h) => metricHeaders.includes(h))) {
     return { ok: false, reason: 'youtube_video_report_dimensions_unavailable' };
   }
-  engagedViewsSupported = metricHeaders.includes('engagedViews');
-  videoRows = videoRows.filter((row) => row[metricHeaders.indexOf('creatorContentType')] === 'SHORTS');
 
   // 2) Channel-level Traffic Sources breakdown (official Analytics v2!)
   const channelTrafficSources = [];

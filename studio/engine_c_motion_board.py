@@ -145,7 +145,7 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _svg_islamic_pattern(accent: str, progress: float, t_sec: float | None = None) -> str:
-    """Pure procedural 8-fold Islamic star geometry (Khatam) + animated golden light motes — ZERO living-creature illustrations."""
+    """Pure procedural 8-fold Islamic star geometry (Khatam) + animated golden light motes — POLICY_RELIGIOUS_MODESTY_GUARD."""
     t = float(t_sec) if t_sec is not None else (progress * 3.5)
     rot = round(t * 14.0, 2)
     rot_rev = round(-t * 9.5, 2)

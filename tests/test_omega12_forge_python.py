@@ -223,6 +223,192 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertNotEqual(real_review["reviewer_agent_id"], real_review["proposer_agent_id"])
         self.assertGreaterEqual(real_review["functional_exports_count"], 4)
 
+    def test_batch1_cinema_debug_text_stripped_and_topic_relevance_stock_filter(self):
+        """Batch 1 Section 05: Strip internal debug text (Cinema Lab v3) & reject off-topic clips (indoor cats on Quran verses) while preserving POLICY_RELIGIOUS_MODESTY_GUARD."""
+        sys.path.insert(0, str(REPO_ROOT / "forge" / "data_tools"))
+        import cinematic_media_free as media_v3
+        import engine_b_stock_footage as engine_b
+
+        # 1) Viewer-facing overlay HTML must NEVER expose internal debug labels (`Cinema Lab v3`, `OMEGA 12`)
+        ov_html = director.build_transparent_arabic_overlay_html(
+            badge_ar="✦ سورة الرعد • Cinema Lab v3 ✦",
+            main_ar="﴿ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ ﴾",
+            sub_ar="تلاوة: مشاري راشد العفاسي",
+            brand_label_ar="مساحة طمأنينة • Cinema Lab v3",
+            is_ayah=True,
+        )
+        self.assertIn("مساحة طمأنينة", ov_html)
+        self.assertNotIn("Cinema Lab", ov_html)
+        self.assertNotIn("v3", ov_html)
+        self.assertNotIn("OMEGA 12", ov_html)
+
+        # 2) Off-topic indoor cat / party / unrelated tag-spam clips MUST be rejected on Quran / tamanina_space scenes
+        cat_chk = media_v3.check_stock_topic_relevance(
+            "calm sunrise mountain clouds peaceful golden light",
+            "cute fluffy tabby cat sleeping on living room sofa indoor pet",
+            channel_id="tamanina_space",
+            is_quran_scene=True,
+        )
+        self.assertTrue(cat_chk["blocked"])
+        self.assertEqual(cat_chk["code"], "OFF_TOPIC_STOCK_CLIP_REJECTED")
+
+        party_chk = media_v3.check_stock_topic_relevance(
+            "mosque architecture golden sunrise light",
+            "nightclub disco party dj remix drinks",
+            channel_id="tamanina_space",
+            is_quran_scene=False,
+        )
+        self.assertTrue(party_chk["blocked"])
+        self.assertEqual(party_chk["code"], "OFF_TOPIC_STOCK_CLIP_REJECTED")
+
+        # 3) Topic-relevant serene nature, birds flying at dawn, and praying man silhouettes MUST PASS (NO blanket animate-beings ban!)
+        for good_clip in (
+            "flock of birds soaring over calm golden sunrise ocean waves",
+            "praying man silhouette in tranquil mosque courtyard dawn light",
+            "gentle rain drops on dark window night peaceful reflection",
+            "aurora borealis stars night sky earth space",
+        ):
+            ok_chk = media_v3.check_stock_topic_relevance(
+                "calm sunrise ocean peaceful",
+                good_clip,
+                channel_id="tamanina_space",
+                is_quran_scene=True,
+            )
+            self.assertFalse(ok_chk["blocked"], f"Must allow topic-relevant clip: {good_clip} -> {ok_chk}")
+
+        # 4) Uncovered woman / immodest attire STILL blocked by POLICY_RELIGIOUS_MODESTY_GUARD
+        mod_chk = media_v3.check_stock_topic_relevance(
+            "calm ocean waves sunset",
+            "woman with flowing blonde hair walking on sunset ocean beach",
+            channel_id="tamanina_space",
+            is_quran_scene=False,
+        )
+        self.assertTrue(mod_chk["blocked"])
+        self.assertEqual(mod_chk["code"], "POLICY_RELIGIOUS_MODESTY_GUARD")
+
+        # 5) engine_b_stock_footage.filter_candidates_by_topic_relevance rejects indoor cat BEFORE download/render
+        cands = [
+            engine_b.LicensedMediaCandidate(
+                provider="pixabay", media_type="video", asset_id="px_cat",
+                title="indoor tabby cat on couch", source_url="https://pixabay.com/videos/cat-1/",
+                download_url="https://cdn.pixabay.com/video/cat.mp4", license_name="Pixabay",
+                license_url="https://pixabay.com/service/license-summary/", creator_attribution="u1",
+                width=1080, height=1920, duration_sec=6.0, query_used="calm sunrise mountain clouds",
+            ),
+            engine_b.LicensedMediaCandidate(
+                provider="pixabay", media_type="video", asset_id="px_dawn",
+                title="misty sunrise mountain clouds golden light", source_url="https://pixabay.com/videos/dawn-2/",
+                download_url="https://cdn.pixabay.com/video/dawn.mp4", license_name="Pixabay",
+                license_url="https://pixabay.com/service/license-summary/", creator_attribution="u2",
+                width=1080, height=1920, duration_sec=6.0, query_used="calm sunrise mountain clouds",
+            ),
+        ]
+        kept, rejected = engine_b.filter_candidates_by_topic_relevance(cands, channel_id="tamanina_space", is_quran_scene=True)
+        self.assertEqual([c.asset_id for c in kept], ["px_dawn"])
+        self.assertEqual([r["asset_id"] for r in rejected], ["px_cat"])
+        self.assertEqual(rejected[0]["code"], "OFF_TOPIC_STOCK_CLIP_REJECTED")
+
+    def test_batch1_studio_free_visual_mode_genome_and_vision_self_repair_fallback(self):
+        """Batch 1 Section 05: Free AGT-15 visual mode selection (never forces hybrid), Effect Genome Registry, and Vision Self-Repair max-3 + champion fallback."""
+        import render_episode as studio_render
+
+        # 1) Effect Genome Registry loads cleanly into Studio production with POLICY_RELIGIOUS_MODESTY_GUARD
+        reg = studio_render.load_cinema_effect_genome_registry()
+        self.assertEqual(reg["registry_id"], "OMEGA-12-CINEMA-EFFECT-GENOME")
+        self.assertEqual(reg["pass_threshold"], 85.0)
+        self.assertTrue(reg["tamanina_hard_policies"]["POLICY_RELIGIOUS_MODESTY_GUARD"])
+        self.assertIn("warm_amber_calm_lut", reg["genomes_by_id"])
+        self.assertIn("kinetic_arabic_editorial_rtl", reg["genomes_by_id"])
+
+        # 2) AGT-15 can freely pick ANY visual mode without ever being forced into hybrid
+        for req_mode, exp_mode, exp_eng in (
+            ("pure_stock_4k", "pure_stock_4k", "engine_b_stock_footage"),
+            ("pure_flux", "pure_flux", "flux_ai_scenic"),
+            ("pure_typography_canvas", "pure_typography_canvas", "engine_c_motion_board"),
+            ("hybrid", "hybrid", "engine_d_hybrid"),
+        ):
+            plan = studio_render.resolve_episode_visual_mode({"script": {"visual_mode": req_mode}})
+            self.assertEqual(plan["visual_mode"], exp_mode)
+            self.assertEqual(plan["production_engine"], exp_eng)
+            self.assertFalse(plan["forced_hybrid"])
+
+        # 3) Vision Self-Repair succeeds honestly on iteration 2 with distinct strategies
+        scores_pass = [74.0, 81.0, 89.5]
+        eval_calls = []
+        seen_strategies = []
+
+        def fake_eval_pass(art):
+            sc = scores_pass[len(eval_calls)]
+            eval_calls.append(art["tag"])
+            return {
+                "ok": True,
+                "status": "VISION_QA_PASS" if sc >= 85.0 else "VISION_QA_BELOW_THRESHOLD",
+                "passed": sc >= 85.0,
+                "total_score": sc,
+                "immodest_content_detected": False,
+                "provider": "google_gemini",
+                "model": "gemini-3.8-flash",
+                "defects": ["low contrast"] if sc < 85.0 else [],
+            }
+
+        def fake_repair(iter_num, strategy, defects, champ):
+            seen_strategies.append(strategy)
+            return {"tag": f"repair_{iter_num}_{strategy}"}
+
+        res_pass = studio_render.run_cinema_vision_self_repair_loop(
+            {"tag": "champion"},
+            evaluate_fn=fake_eval_pass,
+            repair_render_fn=fake_repair,
+            min_score=85.0,
+            max_repairs=3,
+        )
+        self.assertTrue(res_pass["passed"])
+        self.assertEqual(res_pass["status"], "VISION_SELF_REPAIR_PASS")
+        self.assertEqual(res_pass["total_score"], 89.5)
+        self.assertEqual(res_pass["repair_iterations_executed"], 2)
+        self.assertEqual(len(set(seen_strategies)), 2)
+        self.assertFalse(res_pass["fallback_to_champion_used"])
+
+        # 4) Vision Self-Repair runs max 3 distinct repairs & restores Production champion when all fail (NEVER manipulates scores!)
+        restored = {"called": False}
+        fail_strategies = []
+        res_fallback = studio_render.run_cinema_vision_self_repair_loop(
+            {"tag": "qualified_champion"},
+            evaluate_fn=lambda art: {
+                "ok": True,
+                "status": "VISION_QA_BELOW_THRESHOLD",
+                "passed": False,
+                "total_score": 78.0 if art["tag"] == "qualified_champion" else 76.0,
+                "immodest_content_detected": False,
+                "defects": ["weak framing"],
+            },
+            repair_render_fn=lambda i, st, d, c: (fail_strategies.append(st) or {"tag": f"cand_{i}"}),
+            restore_champion_fn=lambda: restored.__setitem__("called", True),
+            min_score=85.0,
+            max_repairs=3,
+        )
+        self.assertFalse(res_fallback["passed"])
+        self.assertEqual(res_fallback["status"], "CHAMPION_FALLBACK_PRESERVED_BELOW_THRESHOLD")
+        self.assertEqual(res_fallback["repair_iterations_executed"], 3)
+        self.assertEqual(len(set(fail_strategies)), 3)
+        self.assertTrue(res_fallback["fallback_to_champion_used"])
+        self.assertTrue(restored["called"])
+        self.assertEqual(res_fallback["active_artifact"]["tag"], "qualified_champion")
+        self.assertEqual(res_fallback["total_score"], 78.0)
+
+        # 5) DEFERRED_GEMINI_429 exits immediately with 0 repairs and NEVER fabricates PASS
+        res_429 = studio_render.run_cinema_vision_self_repair_loop(
+            {"tag": "qualified_champion"},
+            evaluate_fn=lambda art: {"ok": False, "status": "DEFERRED_GEMINI_429", "passed": False, "total_score": None},
+            repair_render_fn=lambda *a: (_ for _ in ()).throw(AssertionError("Must not repair on 429")),
+            min_score=85.0,
+            max_repairs=3,
+        )
+        self.assertFalse(res_429["passed"])
+        self.assertEqual(res_429["status"], "DEFERRED_GEMINI_429")
+        self.assertEqual(res_429["repair_iterations_executed"], 0)
+        self.assertIsNone(res_429["total_score"])
+
 
 if __name__ == "__main__":
     unittest.main()

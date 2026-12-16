@@ -38,8 +38,11 @@ import {
 } from './_omega-artificial-scientist.js';
 import { runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
-import { recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
+import { ensureForgeTables, recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
+import { runTrendRadarScan } from '../forge/data_tools/trend_radar.mjs';
+import { isBrandSafeForChannel, runCompetitiveOutlierAnalysis } from '../forge/data_tools/competitive_lab.mjs';
+import { fetchPublicYouTubeChannelRss } from '../forge/connectors/youtube_quota_safe.mjs';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 import { dispatchProactiveExecutiveDigest } from './_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
@@ -122,6 +125,10 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
   runCuriosityAndExperiments = true,
   runCreativePipeline = true,
   advanceExperiments = true,
+  runInstitutionalRadars = true,
+  competitorChannelIds = [],
+  competitorSamples = [],
+  fetchImpl = globalThis.fetch,
   executeEmployeeTurnFn = null,
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
@@ -268,6 +275,17 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   }
 
+  // Section 01 — Wire Trend Radar & Competitive Lab into natural daily workdays (channel-isolated, $0.00, 0 LLM calls)
+  const institutionalRadars = runInstitutionalRadars
+    ? await syncInstitutionalRadarsAndCompetitiveSensors(db, env, {
+        channelId,
+        competitorChannelIds,
+        competitorSamples,
+        fetchImpl,
+        force,
+      }).catch((e) => ({ ok: false, status: 'RADAR_SYNC_ERROR', error: String(e?.message || e).slice(0, 120) }))
+    : null;
+
   // Section 03 — Advance operational Artificial Scientist experiments after analytics sync (enforcing >= 72h maturity & >= 3 samples/arm)
   const experimentsLifecycle = advanceExperiments
     ? await advanceOperationalExperimentsLifecycle(db, { channelId, nowMs: Date.now() }).catch(() => null)
@@ -289,11 +307,204 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     shorts_intel_synced: Boolean(shortsSync?.ok),
     salma_learning_ran: Boolean(salmaSync?.ok),
     publications_reconciled: pubReconcile?.verified?.length || 0,
+    institutional_radars: institutionalRadars,
     curiosity: curiosityOutcome,
     experiments_lifecycle: experimentsLifecycle,
     llm_calls: Number(curiosityOutcome?.creative_pipeline?.llm_calls || 0),
     cost_usd: 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Section 01 — Channel-Isolated Trend Radar & Competitive Lab Sensor Ingestion
+// ---------------------------------------------------------------------------
+const TAMANINA_NICHE_RELEVANCE_RE = /(?:قرآن|رمضان|طمأنين|سكين|دعاء|تلاو|صبر|توكل|رزق|فجر|صلاة|ذكر|خشوع|مسجد|إيمان|قلق|نفس|مصر|شباب|quran|ramadan|islamic|serenity|arabic|typography|motion|cinema|ffmpeg|playwright)/i;
+const TAMANINA_IRRELEVANT_NOISE_RE = /\b(?:crypto|memecoin|bitcoin|nft|gambling|betting|poker|sportsbook|dating\s*app|celebrity\s*gossip|pop\s*album|nightclub|dj\s*remix)\b/i;
+
+export function filterRelevantSignalsForChannel(signals = [], channelId = 'tamanina_space') {
+  const cid = String(channelId || 'tamanina_space');
+  const kept = [];
+  const rejected = [];
+  for (const s of (Array.isArray(signals) ? signals : [])) {
+    if (!s || !s.topic) continue;
+    const topic = String(s.topic || '').trim();
+    const contam = detectCrossChannelContamination(cid, topic);
+    const brandSafe = isBrandSafeForChannel(topic, cid);
+    if (contam.contaminated || !brandSafe.brand_safe) {
+      rejected.push({ topic: topic.slice(0, 80), reason: contam.contaminated ? 'CROSS_CHANNEL_CONTAMINATION' : brandSafe.reason });
+      continue;
+    }
+    if (cid === 'tamanina_space') {
+      if (TAMANINA_IRRELEVANT_NOISE_RE.test(topic)) {
+        rejected.push({ topic: topic.slice(0, 80), reason: 'IRRELEVANT_NICHE_NOISE' });
+        continue;
+      }
+      // Require genuine topical relevance (Arabic/spiritual/Egypt audience OR relevant Cinema/tooling signal) so irrelevant noise is never dumped into prompts!
+      const isRelevant = TAMANINA_NICHE_RELEVANCE_RE.test(topic) || (s.source === 'google_trends_rss' && /[\u0600-\u06FF]/.test(topic) && Number(s.relevance_score || 0) >= 0.7);
+      if (!isRelevant) {
+        rejected.push({ topic: topic.slice(0, 80), reason: 'LOW_CHANNEL_RELEVANCE' });
+        continue;
+      }
+    }
+    kept.push(s);
+  }
+  return { kept, rejected };
+}
+
+export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {}, {
+  channelId = 'tamanina_space',
+  competitorChannelIds = [],
+  competitorSamples = [],
+  fetchImpl = globalThis.fetch,
+  force = false,
+  nowIso = '',
+} = {}) {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE', cost_usd: 0 };
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: false }));
+  if (ctrl?.kill_switch_active) return { ok: false, skipped: true, status: 'OMEGA_KILL_SWITCH_ACTIVE', cost_usd: 0 };
+
+  const chRow = await db.prepare('SELECT id, auto_pilot_enabled, youtube_channel_id FROM creator_channels WHERE id = ?')
+    .bind(String(channelId)).first().catch(() => null);
+  if (chRow && (channelId === 'zozo_crew' || Number(chRow.auto_pilot_enabled) !== 1)) {
+    return { ok: false, skipped: true, status: 'CHANNEL_PAUSED_OR_INACTIVE', channel_id: channelId, cost_usd: 0 };
+  }
+
+  await ensureForgeTables(db);
+  const cairo = cairoNow();
+  const ts = nowIso || new Date().toISOString();
+  const radarKey = `institutional-radars-sync:${channelId}:${cairo.date}`;
+
+  if (!force) {
+    const existing = await db.prepare(
+      `SELECT status, response_json FROM omega_idempotency_keys
+        WHERE idempotency_key = ? AND scope = 'institutional_radars_sync' AND status = 'COMPLETED' LIMIT 1`
+    ).bind(radarKey).first().catch(() => null);
+    if (existing?.response_json) {
+      const prev = extractJsonSafe(existing.response_json) || {};
+      return { ok: true, deduplicated: true, status: 'RADARS_ALREADY_SYNCED_TODAY', ...prev, cost_usd: 0 };
+    }
+  }
+
+  // 1) Deterministic Trend Radar Scan ($0.00, 0 LLM calls) + strict channel relevance filtering
+  const trendScan = await runTrendRadarScan({
+    channelId,
+    sources: ['google_trends_rss', 'hacker_news', 'arxiv', 'github'],
+    fetchImpl,
+    bypassCache: force,
+  }).catch(() => ({ ok: false, observed_evidence: [], source_health: {} }));
+
+  const filteredTrends = filterRelevantSignalsForChannel(trendScan?.observed_evidence || [], channelId);
+  let persistedTrendCount = 0;
+  const persistedTrendIds = [];
+
+  for (const sig of filteredTrends.kept.slice(0, 8)) {
+    const sigId = uid('FRG-TRD');
+    const payload = {
+      topic: sig.topic,
+      source: sig.source,
+      published_at: sig.published_at || null,
+      freshness_score: sig.freshness_score ?? null,
+      growth_velocity: sig.growth_velocity ?? null,
+      relevance_score: sig.relevance_score ?? null,
+      evidence_class: 'OBSERVED_EVIDENCE',
+      channel_isolated: true,
+      ingested_at_utc: ts,
+    };
+    const ins = await db.prepare(
+      `INSERT INTO omega_forge_radar_signals
+        (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+       VALUES (?, 'trend_radar', ?, ?, 'trend_signal', 'OBSERVED', ?, ?, ?)`
+    ).bind(
+      sigId, String(channelId), String(sig.source || 'trend_radar'),
+      Number(sig.growth_velocity || sig.relevance_score || 0.5),
+      JSON.stringify(payload), ts,
+    ).run().catch(() => null);
+    if (ins?.success === true) {
+      persistedTrendCount += 1;
+      persistedTrendIds.push(sigId);
+    }
+  }
+
+  // 2) Competitive Lab Outlier Ingestion (0-quota YouTube RSS + caller/DB verified samples — NEVER fabricates samples!)
+  const gatheredSamples = Array.isArray(competitorSamples) ? [...competitorSamples] : [];
+  const configuredRssChannels = [
+    ...(Array.isArray(competitorChannelIds) ? competitorChannelIds : []),
+    ...String(env?.P2MEDIA_COMPETITOR_RSS_CHANNELS || '').split(',').map((s) => s.trim()).filter((s) => /^UC[A-Za-z0-9_-]{20,}$/.test(s)),
+  ];
+  const uniqueRssIds = [...new Set(configuredRssChannels)].slice(0, 4);
+  for (const ytCid of uniqueRssIds) {
+    const rss = await fetchPublicYouTubeChannelRss(ytCid, { fetchImpl, limit: 6 }).catch(() => ({ ok: false, videos: [] }));
+    if (rss?.ok && Array.isArray(rss.videos)) {
+      for (const v of rss.videos) {
+        if (v.views !== null && Number.isFinite(Number(v.views))) {
+          gatheredSamples.push({
+            video_id: v.video_id,
+            channel_id: v.channel_id,
+            channel_title: v.channel_title,
+            title: v.title,
+            views: Number(v.views),
+            published_at: v.published_at,
+            format: 'short_9_16',
+          });
+        }
+      }
+    }
+  }
+
+  let competitiveSummary = null;
+  let persistedCompCount = 0;
+  const persistedCompIds = [];
+  if (gatheredSamples.length > 0) {
+    competitiveSummary = runCompetitiveOutlierAnalysis({
+      channelId,
+      competitorSamples: gatheredSamples,
+    });
+    for (const out of (competitiveSummary?.normalized_outliers || []).slice(0, 5)) {
+      const compId = uid('FRG-CMP');
+      const payload = {
+        ...out,
+        anti_clone_verified: Boolean(competitiveSummary.anti_clone_verified),
+        correlation_vs_causation_separated: true,
+        original_principles: (competitiveSummary.original_principles || []).slice(0, 3),
+        ingested_at_utc: ts,
+      };
+      const ins = await db.prepare(
+        `INSERT INTO omega_forge_radar_signals
+          (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+         VALUES (?, 'competitive_lab', ?, 'youtube_rss_and_outlier_lab', 'competitor_outlier', 'OBSERVED', ?, ?, ?)`
+      ).bind(
+        compId, String(channelId), Number(out.outlier_score || 0), JSON.stringify(payload), ts,
+      ).run().catch(() => null);
+      if (ins?.success === true) {
+        persistedCompCount += 1;
+        persistedCompIds.push(compId);
+      }
+    }
+  }
+
+  const summary = {
+    channel_id: String(channelId),
+    status: (persistedTrendCount > 0 || persistedCompCount > 0) ? 'INSTITUTIONAL_SENSORS_SYNCED' : 'NO_NEW_VERIFIED_SIGNALS',
+    trend_signals_persisted: persistedTrendCount,
+    trend_signals_rejected_irrelevant: filteredTrends.rejected.length,
+    trend_signal_ids: persistedTrendIds,
+    trend_source_health: trendScan?.source_health || {},
+    competitive_samples_analyzed: gatheredSamples.length,
+    competitive_outliers_persisted: persistedCompCount,
+    competitive_signal_ids: persistedCompIds,
+    anti_clone_verified: competitiveSummary ? Boolean(competitiveSummary.anti_clone_verified) : null,
+    synced_at_utc: ts,
+    llm_calls_used: 0,
+    cost_usd: 0,
+  };
+
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_idempotency_keys
+      (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'institutional_radars_sync', ?, ?, 'COMPLETED', ?, ?, ?)`
+  ).bind(radarKey, String(channelId), createCorrelationId('OMG-RAD'), JSON.stringify(summary), ts, ts).run().catch(() => {});
+
+  return { ok: true, deduplicated: false, ...summary };
 }
 
 /**
@@ -634,7 +845,7 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
   includeLiveTrends = false,
 } = {}) {
   if (!db) return null;
-  const [ch, recentEpsRes, reachRes, salmaFindings, indivMems, tomorrowPlanRow, discRes] = await Promise.all([
+  const [ch, recentEpsRes, reachRes, salmaFindings, indivMems, tomorrowPlanRow, discRes, shortsIntelRes, recentCommentsRes, forgeRadarRes] = await Promise.all([
     db.prepare(
       'SELECT id, name, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?'
     ).bind(channelId).first().catch(() => null),
@@ -658,6 +869,20 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
     db.prepare(
       `SELECT id, discovered_by_agent_id, observation_ar, prediction_ar FROM omega_curiosity_discoveries
         WHERE channel_id = ? ORDER BY created_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT video_id, window_label, views, engaged_views, avg_pct_viewed, subscribers_gained, source, evaluated_at
+         FROM yt_shorts_intelligence WHERE channel_id = ? ORDER BY evaluated_at DESC, views DESC LIMIT 6`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
+         FROM yt_recent_comments WHERE channel_id = ? ORDER BY fetched_at DESC LIMIT 6`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, radar_type, source, signal_kind, observed_vs_predicted, score, payload_json, created_at
+         FROM omega_forge_radar_signals
+        WHERE channel_id = ? AND radar_type IN ('trend_radar', 'competitive_lab')
+        ORDER BY created_at DESC LIMIT 8`
     ).bind(channelId).all().catch(() => ({ results: [] })),
   ]);
 
@@ -712,6 +937,35 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
       by: d.discovered_by_agent_id,
       observation_ar: d.observation_ar,
     })),
+    shorts_intelligence_rows: (shortsIntelRes?.results || []).map((s) => ({
+      video_id: s.video_id,
+      window_label: s.window_label,
+      views: classifyMetricValue(s.views, { pendingIfNull: true }),
+      avg_pct_viewed: classifyMetricValue(s.avg_pct_viewed, { pendingIfNull: true }),
+      source: s.source,
+      evaluated_at: s.evaluated_at,
+    })),
+    recent_audience_comments: (recentCommentsRes?.results || []).map((c) => ({
+      video_id: c.video_id,
+      viewer_anon_id: c.viewer_anon_id,
+      text: c.comment_text,
+      likes: Number(c.likes_count || 0),
+      published_at: c.published_at,
+      fetched_at: c.fetched_at,
+    })),
+    institutional_radar_signals: (forgeRadarRes?.results || []).map((r) => {
+      const p = extractJsonSafe(r.payload_json) || {};
+      return {
+        id: r.id,
+        radar_type: r.radar_type,
+        source: r.source,
+        signal_kind: r.signal_kind,
+        observed_vs_predicted: r.observed_vs_predicted,
+        score: Number(r.score || 0),
+        topic: p.topic || p.channel_title || null,
+        created_at: r.created_at,
+      };
+    }),
     egypt_trending_titles_sanitized: trendsSample,
   };
 }

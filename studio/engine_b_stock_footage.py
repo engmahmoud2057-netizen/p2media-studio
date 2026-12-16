@@ -109,7 +109,7 @@ def generate_segment_search_queries(narration_ar: str, topic_hint_en: str = "") 
         (["فرامل", "جنوط", "إطارات", "brake", "wheel", "rim", "tire"], "sports car wheel brake caliper"),
         (["سيارة", "عربية", "سيارات", "lamborghini", "ferrari", "porsche", "car"], "modern sports car highway cinema"),
         (["تكنولوجيا", "بطارية", "كهرباء", "electric", "ev", "tech"], "electric car futuristic technology"),
-        # Calm reflective nature & Islamic architecture (for «مساحة طمأنينة» & contemplative channels — ZERO living creatures!)
+        # Calm reflective nature & Islamic architecture (for «مساحة طمأنينة» & contemplative channels — POLICY_RELIGIOUS_MODESTY_GUARD + strict topic relevance)
         (["مسجد", "صلاة", "قرآن", "مئذنة", "mosque", "islamic", "quran"], "mosque architecture sunset peaceful light"),
         (["بحر", "موج", "شاطئ", "ماء", "sea", "ocean", "waves", "water"], "calm ocean waves golden sunrise peaceful"),
         (["مطر", "شتاء", "سحاب", "غيم", "rain", "clouds", "window"], "gentle rain drops window night peaceful"),
@@ -385,6 +385,43 @@ def search_archive_org_videos(query: str, limit: int = 4) -> list[LicensedMediaC
     return out
 
 
+def filter_candidates_by_topic_relevance(
+    candidates: list[LicensedMediaCandidate],
+    *,
+    channel_id: str = "tamanina_space",
+    is_quran_scene: bool = False,
+) -> tuple[list[LicensedMediaCandidate], list[dict[str, Any]]]:
+    """Filter stock candidates BEFORE download/render via Cinema Lab strict topic-relevance & modesty gate."""
+    import sys as _sys
+    forge_data_dir = str(Path(__file__).resolve().parents[1] / "forge" / "data_tools")
+    if forge_data_dir not in _sys.path:
+        _sys.path.insert(0, forge_data_dir)
+    from cinematic_media_free import check_stock_topic_relevance
+
+    kept: list[LicensedMediaCandidate] = []
+    rejected: list[dict[str, Any]] = []
+    for cand in candidates:
+        meta_text = f"{cand.title or ''} {cand.source_url or ''}"
+        chk = check_stock_topic_relevance(
+            cand.query_used or "",
+            meta_text,
+            channel_id=channel_id,
+            is_quran_scene=is_quran_scene,
+        )
+        if chk.get("blocked"):
+            rejected.append({
+                "asset_id": cand.asset_id,
+                "provider": cand.provider,
+                "title": cand.title,
+                "code": chk.get("code"),
+                "reason": chk.get("reason"),
+                "matched_terms": chk.get("matched_terms") or [],
+            })
+            continue
+        kept.append(cand)
+    return kept, rejected
+
+
 def select_best_licensed_clip(
     narration_ar: str,
     topic_hint_en: str = "",
@@ -393,8 +430,10 @@ def select_best_licensed_clip(
     pixabay_key: str = "",
     used_asset_ids: set[str] | None = None,
     prefer_archive_cc: bool = False,
+    channel_id: str = "tamanina_space",
+    is_quran_scene: bool = False,
 ) -> tuple[LicensedMediaCandidate | None, list[LicensedMediaCandidate]]:
-    """Queries Pexels, Pixabay, Internet Archive (CC/PD), and Wikimedia Commons, ranks candidates, and avoids duplicate reuse."""
+    """Queries Pexels, Pixabay, Internet Archive (CC/PD), and Wikimedia Commons, enforces topic-relevance & modesty filtering BEFORE render, ranks candidates, and avoids duplicate reuse."""
     used = used_asset_ids or set()
     queries = generate_segment_search_queries(narration_ar, topic_hint_en)
     candidates: list[LicensedMediaCandidate] = []
@@ -426,6 +465,14 @@ def select_best_licensed_clip(
                 pass
         if len(candidates) >= 4:
             break
+
+    candidates, rejected_offtopic = filter_candidates_by_topic_relevance(
+        candidates,
+        channel_id=channel_id,
+        is_quran_scene=is_quran_scene,
+    )
+    if rejected_offtopic:
+        print(f"[STOCK TOPIC FILTER] Rejected {len(rejected_offtopic)} off-topic/immodest clip(s): {[r['title'][:40] for r in rejected_offtopic[:3]]}")
 
     for c in candidates:
         c.rank_score = score_media_candidate(c, c.query_used, target_duration_sec=target_duration_sec)

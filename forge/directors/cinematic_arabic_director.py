@@ -426,7 +426,7 @@ function drawCanvas(t) {{
   ctx.scale(zoom, zoom);
   ctx.translate(-W/2, -H/2);
 
-  // 1) Volumetric golden & teal aurora light beams (pure geometry/light, zero animate beings!)
+  // 1) Volumetric golden & teal aurora light beams (pure geometry/light, POLICY_RELIGIOUS_MODESTY_GUARD)
   const rays = SB.motion_fx.light_rays_count || 7;
   for (let i = 0; i < rays; i++) {{
     const angle = -0.35 + (i / Math.max(1, rays - 1)) * 0.7 + Math.sin(t * 0.45 + i) * 0.04;
@@ -808,20 +808,44 @@ def render_agent_authored_v2_with_vision_repair(
     }
 
 
-def _render_transparent_arabic_overlay_png(
-    page: Any,
-    out_png: Path,
+INTERNAL_DEBUG_BRAND_RE = re.compile(
+    r"(?:\s*[•·|\-–—]\s*)?\b(?:cinema\s*lab(?:\s*v\d+)?|omega\s*1[12](?:\.\d+)?|forge\s*v\d+|debug\s*mode)\b",
+    re.IGNORECASE,
+)
+
+
+def strip_internal_debug_brand_text(text: str, fallback: str = "مساحة طمأنينة") -> str:
+    """Ensure viewer-facing overlays NEVER expose internal lab/version debug strings (e.g., Cinema Lab v3, OMEGA 12)."""
+    cleaned = INTERNAL_DEBUG_BRAND_RE.sub("", str(text or "")).strip()
+    cleaned = re.sub(r"\s*[•·|\-–—]\s*$", "", cleaned).strip()
+    cleaned = re.sub(r"^\s*[•·|\-–—]\s*", "", cleaned).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or fallback
+
+
+def load_effect_genome_registry() -> dict[str, Any]:
+    """Load the versioned Cinema Lab Effect Genome Registry (`forge/video_fx/effect_genome_registry.json`)."""
+    reg_path = Path(__file__).resolve().parents[1] / "video_fx" / "effect_genome_registry.json"
+    return json.loads(reg_path.read_text(encoding="utf-8"))
+
+
+def build_transparent_arabic_overlay_html(
     *,
     badge_ar: str,
     main_ar: str,
     sub_ar: str,
     accent_gold: str = "#F6C967",
     is_ayah: bool = False,
-) -> Path:
-    """Render razor-sharp transparent RTL Arabic typography card via Chromium to composite over Stock/FLUX footage."""
+    brand_label_ar: str = "مساحة طمأنينة",
+) -> str:
+    """Build clean viewer-facing transparent RTL Arabic typography HTML (zero internal debug labels)."""
     card_font = "'Amiri', 'Noto Naskh Arabic', serif" if is_ayah else "'Cairo', 'IBM Plex Sans Arabic', sans-serif"
     main_size = "74px" if is_ayah else "86px"
-    html = f"""<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+    clean_brand = strip_internal_debug_brand_text(brand_label_ar, fallback="مساحة طمأنينة")
+    clean_badge = strip_internal_debug_brand_text(badge_ar, fallback="")
+    clean_main = strip_internal_debug_brand_text(main_ar, fallback="")
+    clean_sub = strip_internal_debug_brand_text(sub_ar, fallback="")
+    return f"""<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&family=Cairo:wght@700;900&family=IBM+Plex+Sans+Arabic:wght@700&display=swap">
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -859,13 +883,35 @@ def _render_transparent_arabic_overlay_png(
   }}
 </style></head><body>
   <div class="scrim"></div>
-  <div class="brand">✦ مساحة طمأنينة • Cinema Lab v3 ✦</div>
+  <div class="brand">✦ {clean_brand} ✦</div>
   <div class="wrap">
-    <div class="badge">{badge_ar}</div>
-    <div class="main-card">{main_ar}</div>
-    <div class="sub">{sub_ar}</div>
+    <div class="badge">{clean_badge}</div>
+    <div class="main-card">{clean_main}</div>
+    <div class="sub">{clean_sub}</div>
   </div>
 </body></html>"""
+
+
+def _render_transparent_arabic_overlay_png(
+    page: Any,
+    out_png: Path,
+    *,
+    badge_ar: str,
+    main_ar: str,
+    sub_ar: str,
+    accent_gold: str = "#F6C967",
+    is_ayah: bool = False,
+    brand_label_ar: str = "مساحة طمأنينة",
+) -> Path:
+    """Render razor-sharp transparent RTL Arabic typography card via Chromium to composite over Stock/FLUX footage."""
+    html = build_transparent_arabic_overlay_html(
+        badge_ar=badge_ar,
+        main_ar=main_ar,
+        sub_ar=sub_ar,
+        accent_gold=accent_gold,
+        is_ayah=is_ayah,
+        brand_label_ar=brand_label_ar,
+    )
     page.set_content(html, wait_until="networkidle")
     page.evaluate("document.fonts.ready")
     page.screenshot(path=str(out_png), type="png", omit_background=True)

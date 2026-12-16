@@ -167,7 +167,9 @@ jobs:
       - name: Claim and render the Studio episode, then only upload if attested
         env:
           P2MEDIA_STUDIO_RUNTIME: production
+          CINEMA_LAB_PRODUCTION_ENABLED: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_ZEROGPU_SPACE_ID: ${{ secrets.HF_ZEROGPU_SPACE_ID }}

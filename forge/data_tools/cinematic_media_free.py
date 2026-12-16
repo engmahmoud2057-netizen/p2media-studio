@@ -108,6 +108,96 @@ def check_media_policy(text: str, channel_id: str = "tamanina_space") -> dict[st
     return {"blocked": False, "code": None, "matched_terms": []}
 
 
+OFF_TOPIC_CONTEMPLATIVE_JARRING_RE = re.compile(
+    r"\b(?:cat|cats|kitten|kittens|kitty|feline|tabby|persian\s+cat|dog|dogs|puppy|puppies|pet|pets|hamster|guinea\s+pig|"
+    r"sofa|couch|living\s+room|bedroom|kitchen|burger|pizza|fast\s+food|cocktail|beer|wine|alcohol|vodka|whiskey|"
+    r"nightclub|clubbing|party|rave|disco|casino|poker|gambling|slot\s+machine|"
+    r"sports\s+car|supercar|drift|racing\s+car|boxing|treadmill|gym\s+workout|bodybuilder|"
+    r"meme|prank|comedy|funny\s+fail|tiktok\s+dance|makeup\s+tutorial|cosmetics|lipstick|wedding\s+dance|"
+    r"office\s+meeting|laptop\s+typing|cryptocurrency|bitcoin|memecoin|stock\s+market\s+chart)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:قط|قطة|قطط|كلب|كلاب|مطبخ|ملهى|حفلة|مكياج|خمور|كازينو|ميمز)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+
+CONTEMPLATIVE_VISUAL_DOMAIN_RE = re.compile(
+    r"\b(?:sky|star|stars|starry|moon|moonlight|sun|sunrise|sunset|dawn|dusk|twilight|cloud|clouds|rain|raindrop|raindrops|"
+    r"water|ocean|sea|wave|waves|river|lake|waterfall|stream|mountain|mountains|valley|forest|tree|trees|leaf|leaves|flower|garden|"
+    r"desert|dune|dunes|sand|mosque|masjid|minaret|arch|courtyard|islamic|lantern|candle|light|sunlight|golden|amber|glow|"
+    r"aurora|nebula|cosmos|galaxy|earth|space|planet|nature|landscape|horizon|mist|fog|wind|breeze|bird|birds|dove|eagle|deer|horse|"
+    r"man|men|pray|prayer|praying|worship|quran|book|pages|calligraphy|geometry|geometric|silhouette|night|calm|peace|peaceful|"
+    r"serene|serenity|tranquil|quiet|reflection|shadow|window|glass|haram|kaaba|makkah|mecca|madinah|medina|crescent|dome)\b"
+    r"|(?<![\u0600-\u06FF])(?:سماء|نجوم|قمر|شمس|فجر|غروب|سحاب|مطر|بحر|موج|ماء|نهر|جبل|غابة|صحراء|مسجد|مئذنة|قرآن|ضوء|نور|طبيعة|طمأنينة|سكينة|طير|طيور)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+
+
+def check_stock_topic_relevance(
+    query: str,
+    clip_text: str,
+    *,
+    channel_id: str = "tamanina_space",
+    is_quran_scene: bool = False,
+) -> dict[str, Any]:
+    """Strict pre-render topic-relevance & modesty gate for stock footage.
+    1. Always enforces POLICY_RELIGIOUS_MODESTY_GUARD on tamanina_space (never a blanket animate-beings ban).
+    2. Rejects jarring off-topic clips (e.g. indoor cats, pets, nightclubs, fast food, memes) on Quran / contemplative
+       tamanina_space scenes unless explicitly requested in the query.
+    3. Verifies semantic overlap or contemplative-domain alignment on non-empty clip metadata so tag-spam clips fail closed.
+    """
+    modesty = check_media_policy(clip_text, channel_id)
+    if modesty["blocked"]:
+        return {
+            "relevant": False,
+            "blocked": True,
+            "code": modesty["code"],
+            "matched_terms": modesty["matched_terms"],
+            "reason": "Blocked by POLICY_RELIGIOUS_MODESTY_GUARD",
+        }
+
+    cid = str(channel_id or "tamanina_space").strip().lower()
+    enforce_contemplative = (cid == "tamanina_space") or bool(is_quran_scene)
+    if not enforce_contemplative:
+        return {"relevant": True, "blocked": False, "code": None, "matched_terms": [], "reason": "open_channel_policy"}
+
+    q_str = str(query or "").strip().lower()
+    c_str = str(clip_text or "").strip()
+    if not c_str:
+        return {"relevant": True, "blocked": False, "code": None, "matched_terms": [], "reason": "no_metadata_to_reject"}
+
+    # Reject jarring off-topic subjects (e.g., indoor cats on Quran verses) unless explicitly requested in query
+    off_matches = []
+    for m in OFF_TOPIC_CONTEMPLATIVE_JARRING_RE.finditer(c_str):
+        term = m.group(0).strip().lower()
+        if term and not re.search(rf"\b{re.escape(term)}\b", q_str, re.IGNORECASE):
+            off_matches.append(term)
+    if off_matches:
+        return {
+            "relevant": False,
+            "blocked": True,
+            "code": "OFF_TOPIC_STOCK_CLIP_REJECTED",
+            "matched_terms": sorted(set(off_matches)),
+            "reason": f"Jarring off-topic subject on contemplative/Quran scene: {', '.join(sorted(set(off_matches)))}",
+        }
+
+    # Verify semantic relevance when descriptive clip metadata is available (prevent unrelated tag spam)
+    stop_words = {"the", "and", "for", "with", "from", "into", "over", "free", "video", "stock", "clip", "file", "pexels", "pixabay", "mp4", "jpg", "png", "https", "http", "www", "com", "videos"}
+    q_tokens = {w for w in re.findall(r"[a-z]{3,}|[\u0600-\u06FF]{2,}", q_str) if w not in stop_words}
+    c_tokens = {w for w in re.findall(r"[a-z]{3,}|[\u0600-\u06FF]{2,}", c_str.lower()) if w not in stop_words}
+    if len(c_tokens) >= 2:
+        has_query_overlap = bool(q_tokens and (q_tokens & c_tokens))
+        has_domain_alignment = bool(CONTEMPLATIVE_VISUAL_DOMAIN_RE.search(c_str))
+        if not has_query_overlap and not has_domain_alignment:
+            return {
+                "relevant": False,
+                "blocked": True,
+                "code": "OFF_TOPIC_STOCK_CLIP_REJECTED",
+                "matched_terms": sorted(list(c_tokens))[:6],
+                "reason": "Zero query-token overlap and zero contemplative visual domain alignment",
+            }
+
+    return {"relevant": True, "blocked": False, "code": None, "matched_terms": [], "reason": "topic_relevant"}
+
+
 def _http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 20) -> Any:
     hdrs = {"User-Agent": USER_AGENT, **(headers or {})}
     req = urllib.request.Request(url, headers=hdrs, method="GET")
@@ -123,7 +213,7 @@ def _download_file(url: str, dest: Path, headers: dict[str, str] | None = None, 
     return dest
 
 
-def search_nasa_videos(query: str, channel_id: str = "tamanina_space", limit: int = 5) -> list[dict[str, Any]]:
+def search_nasa_videos(query: str, channel_id: str = "tamanina_space", limit: int = 5, *, is_quran_scene: bool = False) -> list[dict[str, Any]]:
     """Keyless public-domain 4K Earth / aurora / nebula / stars footage via NASA Image & Video Library."""
     q_check = check_media_policy(query, channel_id)
     if q_check["blocked"]:
@@ -140,7 +230,7 @@ def search_nasa_videos(query: str, channel_id: str = "tamanina_space", limit: in
         meta = ((item.get("data") or [{}])[0]) or {}
         title = str(meta.get("title") or "")
         desc = str(meta.get("description") or "")
-        if check_media_policy(f"{title} {desc}", channel_id)["blocked"]:
+        if check_stock_topic_relevance(query, f"{title} {desc}", channel_id=channel_id, is_quran_scene=is_quran_scene)["blocked"]:
             continue
         manifest_href = str(item.get("href") or "").strip()
         if not manifest_href:
@@ -170,7 +260,7 @@ def search_nasa_videos(query: str, channel_id: str = "tamanina_space", limit: in
     return results
 
 
-def search_pexels_videos(query: str, channel_id: str = "tamanina_space", limit: int = 4) -> list[dict[str, Any]]:
+def search_pexels_videos(query: str, channel_id: str = "tamanina_space", limit: int = 4, *, is_quran_scene: bool = False) -> list[dict[str, Any]]:
     """Free 4K Pexels Video API (auto-enabled when PEXELS_API_KEY is present in env/secrets)."""
     api_key = (os.environ.get("PEXELS_API_KEY") or "").strip()
     if not api_key or check_media_policy(query, channel_id)["blocked"]:
@@ -183,8 +273,9 @@ def search_pexels_videos(query: str, channel_id: str = "tamanina_space", limit: 
         return []
     out: list[dict[str, Any]] = []
     for vid in (data.get("videos") or []):
-        meta_txt = f"{vid.get('url', '')} {' '.join(str(t) for t in (vid.get('tags') or []))}"
-        if check_media_policy(meta_txt, channel_id)["blocked"]:
+        slug = str(vid.get("url") or "").rstrip("/").split("/")[-1].replace("-", " ")
+        meta_txt = f"{slug} {' '.join(str(t) for t in (vid.get('tags') or []))}"
+        if check_stock_topic_relevance(query, meta_txt, channel_id=channel_id, is_quran_scene=is_quran_scene)["blocked"]:
             continue
         files = [f for f in (vid.get("video_files") or []) if f.get("file_type") == "video/mp4" and f.get("link")]
         if not files:
@@ -204,7 +295,7 @@ def search_pexels_videos(query: str, channel_id: str = "tamanina_space", limit: 
     return out
 
 
-def search_pixabay_videos(query: str, channel_id: str = "tamanina_space", limit: int = 4) -> list[dict[str, Any]]:
+def search_pixabay_videos(query: str, channel_id: str = "tamanina_space", limit: int = 4, *, is_quran_scene: bool = False) -> list[dict[str, Any]]:
     """Free 4K Pixabay Video API (auto-enabled when PIXABAY_API_KEY is present in env/secrets)."""
     api_key = (os.environ.get("PIXABAY_API_KEY") or "").strip()
     if not api_key or check_media_policy(query, channel_id)["blocked"]:
@@ -218,7 +309,7 @@ def search_pixabay_videos(query: str, channel_id: str = "tamanina_space", limit:
     out: list[dict[str, Any]] = []
     for hit in (data.get("hits") or []):
         tags = str(hit.get("tags") or "")
-        if check_media_policy(tags, channel_id)["blocked"]:
+        if check_stock_topic_relevance(query, tags, channel_id=channel_id, is_quran_scene=is_quran_scene)["blocked"]:
             continue
         vids = hit.get("videos") or {}
         chosen = (vids.get("large") or vids.get("medium") or vids.get("small") or {})
@@ -239,7 +330,7 @@ def search_pixabay_videos(query: str, channel_id: str = "tamanina_space", limit:
     return out
 
 
-def search_wikimedia_commons_media(query: str, channel_id: str = "tamanina_space", limit: int = 4) -> list[dict[str, Any]]:
+def search_wikimedia_commons_media(query: str, channel_id: str = "tamanina_space", limit: int = 4, *, is_quran_scene: bool = False) -> list[dict[str, Any]]:
     """Keyless public-domain / CC0 media fallback via Wikimedia Commons API."""
     if check_media_policy(query, channel_id)["blocked"]:
         return []
@@ -257,7 +348,7 @@ def search_wikimedia_commons_media(query: str, channel_id: str = "tamanina_space
     out: list[dict[str, Any]] = []
     for pg in pages:
         title = str(pg.get("title") or "")
-        if check_media_policy(title, channel_id)["blocked"]:
+        if check_stock_topic_relevance(query, title, channel_id=channel_id, is_quran_scene=is_quran_scene)["blocked"]:
             continue
         info = ((pg.get("imageinfo") or [{}])[0]) or {}
         mime = str(info.get("mime") or "")
@@ -315,25 +406,30 @@ def acquire_free_stock_clip(
     *,
     duration_sec: float = 5.0,
     channel_id: str = "tamanina_space",
+    is_quran_scene: bool = False,
+    exclude_urls: set[str] | None = None,
 ) -> dict[str, Any]:
     """Mode A — Fetch real 4K stock/space footage ($0.00) from Pexels/Pixabay/NASA/Wikimedia & strip audio if policy requires."""
     q_gate = check_media_policy(query, channel_id)
     if q_gate["blocked"]:
         return {"ok": False, "code": q_gate["code"], "matched_terms": q_gate["matched_terms"]}
 
+    blocked_urls = set(exclude_urls or ())
     candidates: list[dict[str, Any]] = []
-    candidates.extend(search_pexels_videos(query, channel_id=channel_id, limit=2))
-    candidates.extend(search_pixabay_videos(query, channel_id=channel_id, limit=2))
-    candidates.extend(search_nasa_videos(query, channel_id=channel_id, limit=3))
+    candidates.extend(search_pexels_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
+    candidates.extend(search_pixabay_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
+    candidates.extend(search_nasa_videos(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
     if not candidates:
-        candidates.extend(search_nasa_videos("aurora earth stars nebula", channel_id=channel_id, limit=3))
+        candidates.extend(search_nasa_videos("aurora earth stars nebula", channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
     if not candidates:
-        candidates.extend(search_wikimedia_commons_media(query, channel_id=channel_id, limit=3))
+        candidates.extend(search_wikimedia_commons_media(query, channel_id=channel_id, limit=3, is_quran_scene=is_quran_scene))
 
     out_path = Path(output_mp4)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="omega12_stock_") as tmp:
         for cand in candidates:
+            if cand.get("url") in blocked_urls:
+                continue
             ext = ".mp4" if cand["media_type"] == "video" else ".jpg"
             raw_file = Path(tmp) / f"raw{ext}"
             try:
@@ -350,7 +446,9 @@ def acquire_free_stock_clip(
                     "source": cand["source"],
                     "license": cand["license"],
                     "title": cand["title"],
+                    "url": cand["url"],
                     "audio_stripped_an": get_channel_cinema_policy(channel_id)["strip_stock_audio"],
+                    "topic_relevance_verified": True,
                     "cost_usd": 0.0,
                     "clip_path": str(out_path),
                 }

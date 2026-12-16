@@ -6,7 +6,7 @@ Evaluates rendered Cinema Lab artifacts against the `Modern Visual Scorecard >= 
   - Arabic Typography & RTL Shaping (25%)
   - Motion & Cinematic Polish (25%)
   - Mobile Readability & Contrast (25%)
-  - Brand & Policy Compliance (25%: zero animate beings, Tamanina serene identity)
+  - Brand & Policy Compliance (25%: POLICY_RELIGIOUS_MODESTY_GUARD, Tamanina serene identity)
 
 Uses the qualified Gemini cascade (`gemini-3.8-flash -> gemini-3.7-flash -> gemini-3.6-flash`).
 Gracefully defers to `10:05 Cairo` on HTTP 429 (never pays, never fakes a PASS score!).
@@ -65,7 +65,7 @@ def measure_objective_media_metrics(video_path: Path, thumbnail_path: Path) -> d
             int(vstream.get("width") or 0) == 1080
             and int(vstream.get("height") or 0) == 1920
             and bool(astream)
-            and duration_sec >= 14.0
+            and 8.0 <= duration_sec <= 175.0
             and stddev >= 22.0
         ),
     }

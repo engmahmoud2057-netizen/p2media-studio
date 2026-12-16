@@ -2595,13 +2595,272 @@ def _send_telegram_alert(text: str) -> bool:
         return False
 
 
+CINEMA_VISUAL_MODE_MAP: dict[str, tuple[str, str]] = {
+    # Canonical AGT-15 visual modes -> (canonical_visual_mode, production_engine)
+    "pure_stock_4k": ("pure_stock_4k", "engine_b_stock_footage"),
+    "pure_4k_stock": ("pure_stock_4k", "engine_b_stock_footage"),
+    "stock_4k": ("pure_stock_4k", "engine_b_stock_footage"),
+    "stock_only": ("pure_stock_4k", "engine_b_stock_footage"),
+    "mode_a": ("pure_stock_4k", "engine_b_stock_footage"),
+    "engine_b_stock_footage": ("pure_stock_4k", "engine_b_stock_footage"),
+    "pure_flux": ("pure_flux", "flux_ai_scenic"),
+    "flux_only": ("pure_flux", "flux_ai_scenic"),
+    "flux_ken_burns": ("pure_flux", "flux_ai_scenic"),
+    "mode_b": ("pure_flux", "flux_ai_scenic"),
+    "flux_ai_scenic": ("pure_flux", "flux_ai_scenic"),
+    "pure_typography_canvas": ("pure_typography_canvas", "engine_c_motion_board"),
+    "pure_typography": ("pure_typography_canvas", "engine_c_motion_board"),
+    "pure_canvas": ("pure_typography_canvas", "engine_c_motion_board"),
+    "typography_only": ("pure_typography_canvas", "engine_c_motion_board"),
+    "motion_board_only": ("pure_typography_canvas", "engine_c_motion_board"),
+    "mode_c": ("pure_typography_canvas", "engine_c_motion_board"),
+    "engine_c_motion_board": ("pure_typography_canvas", "engine_c_motion_board"),
+    "hybrid": ("hybrid", "engine_d_hybrid"),
+    "multi_mode": ("hybrid", "engine_d_hybrid"),
+    "mode_d": ("hybrid", "engine_d_hybrid"),
+    "engine_d_hybrid": ("hybrid", "engine_d_hybrid"),
+}
+
+CINEMA_VISION_REPAIR_STRATEGIES: tuple[str, ...] = (
+    "layout_and_contrast_swap",
+    "offtopic_stock_clip_swap",
+    "effect_genome_typography_refinement",
+)
+
+
+def _import_cinema_lab_modules() -> dict[str, Any]:
+    """Import Cinema Lab modules (`cinematic_arabic_director`, `cinematic_media_free`, `vision_scorecard`) cleanly."""
+    repo_root = Path(__file__).resolve().parents[1]
+    for sub in ("forge/directors", "forge/data_tools", "forge/video_fx"):
+        p_str = str(repo_root / sub)
+        if p_str not in sys.path:
+            sys.path.insert(0, p_str)
+    import cinematic_arabic_director as director_mod
+    import cinematic_media_free as media_free_mod
+    import vision_scorecard as vision_mod
+    return {
+        "director": director_mod,
+        "media_free": media_free_mod,
+        "vision": vision_mod,
+    }
+
+
+def load_cinema_effect_genome_registry() -> dict[str, Any]:
+    """Load `forge/video_fx/effect_genome_registry.json` into Studio production so genomes actively drive color/typography/QA."""
+    reg_path = Path(__file__).resolve().parents[1] / "forge" / "video_fx" / "effect_genome_registry.json"
+    raw = json.loads(reg_path.read_text(encoding="utf-8"))
+    genomes_by_id = {
+        str(g.get("genome_id")): g
+        for g in (raw.get("genomes") or [])
+        if isinstance(g, dict) and g.get("genome_id")
+    }
+    return {
+        "registry_id": str(raw.get("registry_id") or "OMEGA-12-CINEMA-EFFECT-GENOME"),
+        "version": str(raw.get("version") or "1.0.0"),
+        "pass_threshold": float(((raw.get("modern_visual_scorecard") or {}).get("pass_threshold")) or 85.0),
+        "tamanina_hard_policies": raw.get("tamanina_hard_policies") or {},
+        "genomes_by_id": genomes_by_id,
+        "active_genome_ids": sorted(genomes_by_id.keys()),
+    }
+
+
+def resolve_episode_visual_mode(episode: dict[str, Any]) -> dict[str, Any]:
+    """Let AGT-15 freely select the best visual mode per episode (`pure_stock_4k`, `pure_flux`, `pure_typography_canvas`, or `hybrid`).
+    NEVER forces hybrid when AGT-15 selects a pure mode!"""
+    sc = (episode or {}).get("script") if isinstance((episode or {}).get("script"), dict) else {}
+    raw_choice = str(
+        sc.get("visual_mode")
+        or sc.get("cinema_visual_mode")
+        or sc.get("production_engine")
+        or sc.get("visual_engine")
+        or ""
+    ).strip().lower()
+    if raw_choice in CINEMA_VISUAL_MODE_MAP:
+        canonical, prod_engine = CINEMA_VISUAL_MODE_MAP[raw_choice]
+        return {
+            "visual_mode": canonical,
+            "production_engine": prod_engine,
+            "requested_raw": raw_choice,
+            "selected_by": "agt15_episode_choice",
+            "forced_hybrid": False,
+        }
+
+    # Infer from explicit per-scene choices if episode-level mode was left blank
+    scenes = sc.get("scenes") if isinstance(sc.get("scenes"), list) else []
+    explicit_sources = {
+        str(s.get("visual_source") or "").strip().lower()
+        for s in scenes
+        if isinstance(s, dict) and str(s.get("visual_source") or "").strip()
+    }
+    if len(explicit_sources) == 1:
+        only_src = next(iter(explicit_sources))
+        if only_src in ("stock_footage", "stock", "video", "nature_stock", "archive_clip", "public_domain_clip"):
+            return {"visual_mode": "pure_stock_4k", "production_engine": "engine_b_stock_footage", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
+        if only_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art"):
+            return {"visual_mode": "pure_flux", "production_engine": "flux_ai_scenic", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
+        if only_src in ("motion_board", "motion", "graphics", "typography_canvas"):
+            return {"visual_mode": "pure_typography_canvas", "production_engine": "engine_c_motion_board", "requested_raw": only_src, "selected_by": "agt15_scene_unanimous", "forced_hybrid": False}
+
+    return {
+        "visual_mode": "hybrid",
+        "production_engine": "engine_d_hybrid",
+        "requested_raw": raw_choice or "unspecified",
+        "selected_by": "default_when_unspecified",
+        "forced_hybrid": False,
+    }
+
+
+def run_cinema_vision_self_repair_loop(
+    champion_artifact: dict[str, Any],
+    *,
+    evaluate_fn: Any,
+    repair_render_fn: Any,
+    restore_champion_fn: Any = None,
+    min_score: float = 85.0,
+    max_repairs: int = 3,
+) -> dict[str, Any]:
+    """Targeted Vision Self-Repair (max 3 distinct repair iterations) with independent evaluation & Production champion fallback.
+    NEVER manipulates or inflates Vision scores to reach `min_score`.
+    """
+    max_iters = max(0, min(3, int(max_repairs)))
+    eval0 = evaluate_fn(champion_artifact) or {}
+    status0 = str(eval0.get("status") or "VISION_QA_UNAVAILABLE")
+    score0 = eval0.get("total_score")
+    immodest0 = bool(eval0.get("immodest_content_detected", False))
+    passed0 = bool(
+        eval0.get("passed") is True
+        and isinstance(score0, (int, float))
+        and float(score0) >= float(min_score)
+        and not immodest0
+    )
+
+    history: list[dict[str, Any]] = [
+        {
+            "iteration": 0,
+            "strategy": "initial_production_champion",
+            "status": status0,
+            "total_score": score0,
+            "passed": passed0,
+            "immodest_content_detected": immodest0,
+            "provider": eval0.get("provider"),
+            "model": eval0.get("model"),
+            "response_id": eval0.get("response_id"),
+            "defects": eval0.get("defects") or [],
+        }
+    ]
+
+    # Deferred/unavailable Vision API -> never fake PASS, never run blind repair loop
+    if status0 in ("DEFERRED_GEMINI_429", "VISION_API_KEY_MISSING", "VISION_QA_UNAVAILABLE") or score0 is None:
+        return {
+            "ok": False,
+            "status": status0,
+            "passed": False,
+            "total_score": score0,
+            "pass_threshold": float(min_score),
+            "repair_iterations_executed": 0,
+            "strategies_attempted": [],
+            "fallback_to_champion_used": False,
+            "active_artifact": champion_artifact,
+            "vision_evaluation": eval0,
+            "iterations_history": history,
+        }
+
+    if passed0:
+        return {
+            "ok": True,
+            "status": "VISION_QA_PASS",
+            "passed": True,
+            "total_score": float(score0),
+            "pass_threshold": float(min_score),
+            "repair_iterations_executed": 0,
+            "strategies_attempted": [],
+            "fallback_to_champion_used": False,
+            "active_artifact": champion_artifact,
+            "vision_evaluation": eval0,
+            "iterations_history": history,
+        }
+
+    strategies_attempted: list[str] = []
+    last_eval = eval0
+    for idx in range(max_iters):
+        strategy = CINEMA_VISION_REPAIR_STRATEGIES[idx]
+        strategies_attempted.append(strategy)
+        candidate = repair_render_fn(idx + 1, strategy, last_eval.get("defects") or [], champion_artifact)
+        if not candidate:
+            history.append({
+                "iteration": idx + 1,
+                "strategy": strategy,
+                "status": "REPAIR_RENDER_SKIPPED",
+                "total_score": None,
+                "passed": False,
+            })
+            continue
+        ev = evaluate_fn(candidate) or {}
+        st = str(ev.get("status") or "VISION_QA_UNAVAILABLE")
+        sc_val = ev.get("total_score")
+        imm = bool(ev.get("immodest_content_detected", False))
+        ok_pass = bool(
+            ev.get("passed") is True
+            and isinstance(sc_val, (int, float))
+            and float(sc_val) >= float(min_score)
+            and not imm
+        )
+        history.append({
+            "iteration": idx + 1,
+            "strategy": strategy,
+            "status": st,
+            "total_score": sc_val,
+            "passed": ok_pass,
+            "immodest_content_detected": imm,
+            "provider": ev.get("provider"),
+            "model": ev.get("model"),
+            "response_id": ev.get("response_id"),
+            "defects": ev.get("defects") or [],
+        })
+        last_eval = ev
+        if st in ("DEFERRED_GEMINI_429", "VISION_API_KEY_MISSING", "VISION_QA_UNAVAILABLE"):
+            break
+        if ok_pass:
+            return {
+                "ok": True,
+                "status": "VISION_SELF_REPAIR_PASS",
+                "passed": True,
+                "total_score": float(sc_val),
+                "pass_threshold": float(min_score),
+                "repair_iterations_executed": len(strategies_attempted),
+                "strategies_attempted": strategies_attempted,
+                "fallback_to_champion_used": False,
+                "active_artifact": candidate,
+                "vision_evaluation": ev,
+                "iterations_history": history,
+            }
+
+    # All candidate repairs failed to reach honest pass threshold -> preserve/restore last qualified Production Champion!
+    if callable(restore_champion_fn):
+        restore_champion_fn()
+    return {
+        "ok": True,
+        "status": "CHAMPION_FALLBACK_PRESERVED_BELOW_THRESHOLD",
+        "passed": False,
+        "total_score": float(score0),
+        "pass_threshold": float(min_score),
+        "repair_iterations_executed": len(strategies_attempted),
+        "strategies_attempted": strategies_attempted,
+        "fallback_to_champion_used": True,
+        "active_artifact": champion_artifact,
+        "vision_evaluation": eval0,
+        "iterations_history": history,
+    }
+
+
 def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[int], dict[str, Any], dict[str, Any]]:
-    """CPU-Only (0s GPU, $0.00) Adaptive Multi-Engine Producer for «مساحة طمأنينة» (tamanina_space).
-    Supports 100% autonomous employee creative freedom per episode AND per scene across:
-      - Engine B (`engine_b_stock_footage`): Real licensed nature/mosque/sky/sea/rain clips from Pixabay, Pexels & Wikimedia Commons + HarfBuzz Arabic overlay
-      - Engine C (`engine_c_motion_board`): All 8 procedural CPU motion-graphics modes
-      - Engine D (`engine_d_hybrid`): Scene-level autonomous mix (`visual_source`: `stock_footage` | `motion_board`)
-    Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, ZERO living-creature illustrations."""
+    """CPU-Only (0s GPU, $0.00) Cinema Lab-Integrated Multi-Mode Producer for «مساحة طمأنينة» (tamanina_space) & general channels.
+    Integrates Cinema Lab (`cinematic_arabic_director.py`, `cinematic_media_free.py`, `vision_scorecard.py`, `effect_genome_registry.json`):
+      - Allows AGT-15 to freely pick per episode: `pure_stock_4k`, `pure_flux`, `pure_typography_canvas`, or `hybrid` (NEVER forces hybrid)
+      - Strips internal debug text (`Cinema Lab v3`, `OMEGA 12`) from all viewer-facing overlays
+      - Enforces strict topic-relevance & POLICY_RELIGIOUS_MODESTY_GUARD stock filtering BEFORE download/render (rejecting off-topic clips like indoor cats on Quran verses)
+      - Executes targeted Vision Self-Repair (up to 3 distinct repair iterations) with independent Gemini Vision evaluation & Production champion fallback
+      - Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, and POLICY_RELIGIOUS_MODESTY_GUARD."""
     try:
         from studio.religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from studio.engine_c_motion_board import (
@@ -2648,9 +2907,22 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     is_religious_channel = (ch_id == "tamanina_space") or bool(sc.get("surah_ayah_ref")) or any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
     music_allowed = bool(sc.get("music_allowed", False)) if not is_religious_channel else False
     illustrations_allowed = bool(sc.get("illustrations_allowed", False)) if not is_religious_channel else False
-    ep_engine = str(sc.get("production_engine") or sc.get("visual_engine") or "engine_d_hybrid").strip().lower()
-    if ep_engine not in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
-        ep_engine = "engine_d_hybrid"
+    cinema_mods = _import_cinema_lab_modules()
+    cinema_director = cinema_mods["director"]
+    cinema_media_free = cinema_mods["media_free"]
+    cinema_vision = cinema_mods["vision"]
+    genome_reg = load_cinema_effect_genome_registry()
+    warm_lut_eq = str(
+        ((genome_reg["genomes_by_id"].get("warm_amber_calm_lut") or {}).get("params") or {}).get("ffmpeg_eq")
+        or "contrast=1.06:brightness=0.01:saturation=1.10"
+    )
+    genome_highlight_hex = str(
+        ((genome_reg["genomes_by_id"].get("kinetic_arabic_editorial_rtl") or {}).get("params") or {}).get("highlight_color")
+        or "#F3C669"
+    )
+    visual_mode_plan = resolve_episode_visual_mode(episode)
+    ep_visual_mode = visual_mode_plan["visual_mode"]
+    ep_engine = visual_mode_plan["production_engine"]
     ep_stock_query = str(sc.get("stock_nature_query") or "").strip()
 
     has_quran_scene = any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
@@ -2745,6 +3017,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     scene_engines_used: list[str] = []
     stock_attributions: list[dict[str, Any]] = []
     used_stock_ids: set[str] = set()
+    used_stock_urls: set[str] = set()
 
     for idx, s in enumerate(raw_scenes):
         is_quran = bool(s.get("is_quran_recitation"))
@@ -2797,9 +3070,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             scene_spec = {
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
-                "eyebrow_ar": str(s["eyebrow_ar"]) if "eyebrow_ar" in s else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ""),
-                "headline_ar": str(s.get("on_screen_title_ar") or line[:56]),
-                "body_ar": str(s.get("on_screen_subtitle_ar") or line),
+                "eyebrow_ar": cinema_director.strip_internal_debug_brand_text(
+                    str(s["eyebrow_ar"]) if "eyebrow_ar" in s else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ""),
+                    fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "",
+                ),
+                "headline_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_title_ar") or line[:56]), fallback=line[:56]),
+                "body_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_subtitle_ar") or line), fallback=line),
                 "citation_ar": str(s.get("citation_ar") or ""),
                 "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else ""),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
@@ -2821,19 +3097,21 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "is_quran_recitation": False,
             }
 
-        # Decide this scene's visual source 100% freely from the employees' autonomous script JSON!
+        # Decide this scene's visual source 100% freely from AGT-15's visual_mode + per-scene script (NEVER force hybrid!)
         explicit_src = str(s.get("visual_source") or "").strip().lower()
-        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (not explicit_src and ep_engine == "flux_ai_scenic")
+        want_flux_scenic = explicit_src in ("flux_ai_scenic", "flux", "ai_scenic", "ai_art") or (not explicit_src and ep_visual_mode == "pure_flux")
         prefer_archive_cc = explicit_src in ("archive_clip", "trending_cc_clip", "public_domain_clip", "religious_clip")
         if want_flux_scenic:
             want_stock = False
         elif prefer_archive_cc or explicit_src in ("stock_footage", "stock", "video", "nature_stock"):
             want_stock = True
-        elif explicit_src in ("motion_board", "motion", "graphics"):
+        elif explicit_src in ("motion_board", "motion", "graphics", "typography_canvas"):
             want_stock = False
-        elif ep_engine == "engine_b_stock_footage":
+        elif ep_visual_mode == "pure_stock_4k":
             want_stock = True
-        elif ep_engine == "engine_d_hybrid":
+        elif ep_visual_mode == "pure_typography_canvas":
+            want_stock = False
+        elif ep_visual_mode == "hybrid":
             want_stock = not is_quran
         else:
             want_stock = False
@@ -2846,7 +3124,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         if want_flux_scenic:
             base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
             bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
-            raw_flux_prompt = str(s.get("flux_prompt_en") or s.get("stock_query_en") or ep_stock_query or "").strip()
+            raw_flux_prompt = str(
+                s.get("flux_prompt_en")
+                or s.get("stock_query_en")
+                or ep_stock_query
+                or nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]
+            ).strip()
             if base_url and bridge_key and raw_flux_prompt:
                 try:
                     safe_flux_prompt = assert_tamanina_modesty_prompt_safe(raw_flux_prompt, channel_id=ch_id)
@@ -2902,13 +3185,17 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     pixabay_key=pixabay_key,
                     used_asset_ids=used_stock_ids,
                     prefer_archive_cc=prefer_archive_cc,
+                    channel_id=ch_id,
+                    is_quran_scene=is_quran,
                 )
-                # Pick a fresh clip from top ranked candidates using episode seed so consecutive episodes NEVER pick the exact same Pixabay clip #1!
+                # Pick a fresh clip from top ranked topic-relevant candidates so consecutive episodes never repeat clip #1!
                 fresh_pool = [c for c in (all_clips or []) if c.asset_id not in used_stock_ids][:4]
                 if fresh_pool:
                     best_clip = fresh_pool[(ep_seed + idx) % len(fresh_pool)]
                 if best_clip:
                     used_stock_ids.add(best_clip.asset_id)
+                    if best_clip.download_url:
+                        used_stock_urls.add(best_clip.download_url)
                     dl_path = download_licensed_media_file(best_clip, work / "stock")
                     attr_rec = {
                         "scene_index": idx,
@@ -2920,6 +3207,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "license_url": best_clip.license_url,
                         "creator_attribution": best_clip.creator_attribution,
                         "query_used": best_clip.query_used,
+                        "topic_relevance_verified": True,
                     }
                     if best_clip.media_type == "video" and dl_path.exists() and dl_path.stat().st_size > 20_000:
                         overlay_png = work / f"seg_{idx:02d}_overlay.png"
@@ -2930,7 +3218,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             "-i", str(overlay_png),
                             "-i", str(wav_p),
                             "-filter_complex",
-                            "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq=brightness=-0.05:saturation=0.92[bg];"
+                            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
                             "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
                             "-map", "[v]", "-map", "2:a",
                             "-t", f"{dur_s:.2f}",
@@ -2966,8 +3254,56 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             stock_attributions.append(attr_rec)
                             scene_engines_used.append(f"engine_d_stock_photo_motion:{best_clip.provider}")
                             print(f"[TAMANINA ENGINE D] Scene {idx+1}: licensed {best_clip.provider} photo + motion ({best_clip.asset_id})")
+                # Cinema Lab Multi-Source Free Stock Toolbox fallback (NASA 4K / Pexels / Pixabay / Wikimedia with -an & topic filter)
+                if not rendered_stock:
+                    cinema_raw = work / f"seg_{idx:02d}_cinema_stock.mp4"
+                    c_stock = cinema_media_free.acquire_free_stock_clip(
+                        scene_query,
+                        cinema_raw,
+                        duration_sec=dur_s,
+                        channel_id=ch_id,
+                        is_quran_scene=is_quran,
+                        exclude_urls=used_stock_urls,
+                    )
+                    if c_stock.get("ok") and cinema_raw.exists() and cinema_raw.stat().st_size > 20_000:
+                        if c_stock.get("url"):
+                            used_stock_urls.add(str(c_stock["url"]))
+                        overlay_png = work / f"seg_{idx:02d}_overlay.png"
+                        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
+                        run_cmd([
+                            "ffmpeg", "-y",
+                            "-stream_loop", "-1", "-i", str(cinema_raw),
+                            "-i", str(overlay_png),
+                            "-i", str(wav_p),
+                            "-filter_complex",
+                            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
+                            "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                            "-map", "[v]", "-map", "2:a",
+                            "-t", f"{dur_s:.2f}",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                            "-movflags", "+faststart",
+                            str(seg_mp4),
+                        ])
+                        if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
+                            rendered_stock = True
+                            used_stock_video_path = cinema_raw
+                            stock_attributions.append({
+                                "scene_index": idx,
+                                "provider": c_stock.get("source"),
+                                "media_type": "video",
+                                "asset_id": f"cinema_{idx}_{c_stock.get('source')}",
+                                "source_url": c_stock.get("url") or "",
+                                "license_name": c_stock.get("license") or "free_public_media",
+                                "license_url": "",
+                                "creator_attribution": c_stock.get("title") or "Cinema Lab Free Stock",
+                                "query_used": scene_query,
+                                "topic_relevance_verified": True,
+                            })
+                            scene_engines_used.append(f"cinema_lab_stock_4k:{c_stock.get('source')}")
+                            print(f"[CINEMA LAB STOCK 4K] Scene {idx+1}: {c_stock.get('source')} query='{scene_query}'")
             except Exception as stock_err:
-                print(f"[WARN] Tamanina Engine B stock scene {idx+1} fallback to Engine C Motion Board: {stock_err}")
+                print(f"[WARN] Tamanina Engine B / Cinema Lab stock scene {idx+1} fallback to Engine C Motion Board: {stock_err}")
 
         if not rendered_stock:
             mb_res = render_motion_board_mp4(
@@ -2995,6 +3331,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             "dur_s": dur_s,
             "scene_spec": scene_spec,
             "stock_video_path": used_stock_video_path,
+            "narration_for_query": narration_for_query,
+            "is_quran": is_quran,
+            "scene_query": str(s.get("stock_query_en") or nature_queries_pool[(ep_seed + idx * 2) % len(nature_queries_pool)]).strip(),
         })
 
     if not scene_segments:
@@ -3023,8 +3362,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
     run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
-    viral_headline = str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip()
-    channel_badge_ar = "مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id)
+    viral_headline = cinema_director.strip_internal_debug_brand_text(
+        str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip(),
+        fallback="مساحة طمأنينة",
+    )
+    channel_badge_ar = cinema_director.strip_internal_debug_brand_text(
+        "مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id),
+        fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ch_id,
+    )
     thumb_cta_ar = "🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔" if ch_id == "tamanina_space" else ""
     try:
         render_tamanina_viral_thumbnail_jpg(
@@ -3183,26 +3528,233 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         print(f"[WARN] AGT-05 Yara Vision Art Director review skipped (non-fatal): {art_err}")
         art_review = {"status": "skipped_quota_or_network", "error": str(art_err)[:180], "upgraded": False}
 
-    used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") for e in scene_engines_used)
+    # Cinema Lab Independent Vision Scorecard & Targeted Self-Repair Loop (max 3 distinct iterations + Production champion fallback!)
+    def _build_4frame_contact_sheet_png(target_mp4: Path, target_png: Path) -> Path:
+        from PIL import Image as _PILImg
+        dur_probe = max(1.0, float(probe_duration(target_mp4)))
+        stamps = [round(dur_probe * f, 2) for f in (0.12, 0.36, 0.62, 0.86)]
+        frames = []
+        for fi, ts in enumerate(stamps):
+            fp = work / f"cs_{target_png.stem}_{fi}.png"
+            run_cmd(["ffmpeg", "-y", "-ss", str(ts), "-i", str(target_mp4), "-vframes", "1", str(fp)])
+            if fp.exists():
+                frames.append(_PILImg.open(fp).convert("RGB").resize((360, 640)))
+        while len(frames) < 4 and frames:
+            frames.append(frames[-1].copy())
+        sheet = _PILImg.new("RGB", (360 * 4, 640), (7, 18, 30))
+        for fi, img in enumerate(frames[:4]):
+            sheet.paste(img, (fi * 360, 0))
+        sheet.save(target_png, "PNG")
+        return target_png
+
+    cinema_vision_repair: dict[str, Any] = {
+        "ok": False,
+        "status": "SKIPPED_NO_GEMINI_KEY",
+        "passed": False,
+        "total_score": None,
+        "repair_iterations_executed": 0,
+        "strategies_attempted": [],
+        "fallback_to_champion_used": False,
+    }
+    try:
+        champion_mp4_bak = work / f"{ep_clean}_champion_snapshot.mp4"
+        champion_thumb_bak = work / f"{ep_clean}_champion_snapshot.jpg"
+        shutil.copy2(out_mp4, champion_mp4_bak)
+        shutil.copy2(thumb_jpg, champion_thumb_bak)
+        champion_cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_0.png")
+
+        def _eval_cinema_artifact(art: dict[str, Any]) -> dict[str, Any]:
+            return cinema_vision.evaluate_with_gemini_vision(
+                art["contact_sheet_png"],
+                art["thumb_jpg"],
+                art["mp4"],
+                min_score=float(genome_reg["pass_threshold"]),
+            )
+
+        def _restore_champion_files() -> None:
+            nonlocal total_dur
+            if champion_mp4_bak.exists():
+                shutil.copy2(champion_mp4_bak, out_mp4)
+                total_dur = round(probe_duration(out_mp4), 2)
+            if champion_thumb_bak.exists():
+                shutil.copy2(champion_thumb_bak, thumb_jpg)
+            print("[CINEMA VISION SELF-REPAIR] Candidate repairs below threshold -> restored qualified Production champion.")
+
+        def _repair_cinema_candidate(iter_num: int, strategy: str, defects: list[Any], _champ: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal ep_layout_style, ep_thumb_style, accent_hex, total_dur
+            cand_segments: list[Path] = []
+            if strategy == "layout_and_contrast_swap":
+                ep_layout_style = "editorial_luxury" if ep_layout_style != "editorial_luxury" else "kinetic_spotlight"
+                ep_thumb_style = "curiosity_spotlight" if ep_thumb_style != "curiosity_spotlight" else "editorial_poster"
+                accent_hex = genome_highlight_hex
+            elif strategy == "effect_genome_typography_refinement":
+                ep_layout_style = "modern_bento_glass"
+                accent_hex = "#F6C967"
+
+            for rec in rendered_scene_records:
+                spec = dict(rec["scene_spec"])
+                spec["accent_hex"] = accent_hex
+                if not spec.get("is_quran_recitation"):
+                    spec["graphic_style"] = ep_layout_style
+                    spec["layout_style"] = ep_layout_style
+                cand_seg = work / f"seg_{rec['idx']:02d}_repair_{iter_num}.mp4"
+                stock_path = rec.get("stock_video_path")
+
+                # Strategy 2: Swap stock clip using strict topic-relevance filter excluding prior clips!
+                if strategy == "offtopic_stock_clip_swap" and stock_path is not None:
+                    alt_clip_mp4 = work / f"seg_{rec['idx']:02d}_swap_{iter_num}.mp4"
+                    alt_q = nature_queries_pool[(ep_seed + rec["idx"] + iter_num) % len(nature_queries_pool)]
+                    alt_res = cinema_media_free.acquire_free_stock_clip(
+                        alt_q,
+                        alt_clip_mp4,
+                        duration_sec=float(rec["dur_s"]),
+                        channel_id=ch_id,
+                        is_quran_scene=bool(rec.get("is_quran")),
+                        exclude_urls=used_stock_urls,
+                    )
+                    if alt_res.get("ok") and alt_clip_mp4.exists():
+                        stock_path = alt_clip_mp4
+                        if alt_res.get("url"):
+                            used_stock_urls.add(str(alt_res["url"]))
+                    else:
+                        stock_path = None  # cleanly swap to procedural serene geometric backdrop
+
+                if stock_path and Path(stock_path).exists():
+                    ov_png = work / f"seg_{rec['idx']:02d}_repair_{iter_num}_ov.png"
+                    render_transparent_arabic_overlay_png(spec, ov_png, width=1080, height=1920, rtl=True)
+                    lut_filter = warm_lut_eq if strategy == "effect_genome_typography_refinement" else "contrast=1.08:brightness=-0.02:saturation=1.08"
+                    run_cmd([
+                        "ffmpeg", "-y",
+                        "-stream_loop", "-1", "-i", str(stock_path),
+                        "-i", str(ov_png),
+                        "-i", str(rec["wav_p"]),
+                        "-filter_complex",
+                        f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={lut_filter}[bg];"
+                        "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                        "-map", "[v]", "-map", "2:a",
+                        "-t", f"{float(rec['dur_s']):.2f}",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                        "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                        "-movflags", "+faststart",
+                        str(cand_seg),
+                    ])
+                else:
+                    render_motion_board_mp4(
+                        {
+                            "title_ar": str(episode.get("title_ar") or ch_id),
+                            "width": 1080,
+                            "height": 1920,
+                            "fps": 24,
+                            "music_allowed": music_allowed,
+                            "illustrations_allowed": illustrations_allowed,
+                            "scenes": [spec],
+                        },
+                        cand_seg,
+                        audio_path=rec["wav_p"],
+                    )
+                cand_segments.append(cand_seg)
+
+            total_dur = _concat_segments(cand_segments, out_mp4)
+            run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+            render_tamanina_viral_thumbnail_jpg(
+                headline_ar=viral_headline,
+                citation_ar=str(verified_ayah.get("citation") or "") if is_religious_channel else "",
+                channel_name_ar=channel_badge_ar,
+                accent_hex=accent_hex,
+                bg_hex=bg_hex,
+                bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
+                output_jpg=thumb_jpg,
+                thumbnail_style=ep_thumb_style,
+                highlight_keywords_ar=ep_highlight_keywords,
+                cta_badge_ar=thumb_cta_ar,
+                show_ornament=is_religious_channel,
+            )
+            cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_{iter_num}.png")
+            return {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": cs_png}
+
+        cinema_vision_repair = run_cinema_vision_self_repair_loop(
+            {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": champion_cs_png},
+            evaluate_fn=_eval_cinema_artifact,
+            repair_render_fn=_repair_cinema_candidate,
+            restore_champion_fn=_restore_champion_files,
+            min_score=float(genome_reg["pass_threshold"]),
+            max_repairs=3,
+        )
+        # Strip non-JSON Path objects from summary stored in render_meta
+        cinema_vision_repair = {
+            k: v for k, v in cinema_vision_repair.items() if k != "active_artifact"
+        }
+        print(
+            f"[CINEMA LAB VISION SELF-REPAIR] status={cinema_vision_repair.get('status')} "
+            f"score={cinema_vision_repair.get('total_score')}/100 "
+            f"repairs={cinema_vision_repair.get('repair_iterations_executed')} "
+            f"fallback_champion={cinema_vision_repair.get('fallback_to_champion_used')}"
+        )
+    except Exception as cv_err:
+        print(f"[WARN] Cinema Lab Vision Self-Repair skipped (non-fatal): {cv_err}")
+        cinema_vision_repair = {
+            "ok": False,
+            "status": "VISION_SELF_REPAIR_ERROR",
+            "error": str(cv_err)[:180],
+            "passed": False,
+            "total_score": None,
+            "repair_iterations_executed": 0,
+            "strategies_attempted": [],
+            "fallback_to_champion_used": False,
+        }
+
+    used_stock = any(e.startswith("engine_b_") or e.startswith("engine_d_") or e.startswith("cinema_lab_stock_") for e in scene_engines_used)
+    used_flux = any(e.startswith("flux_ai_") for e in scene_engines_used)
     used_motion = any(e.startswith("engine_c_") for e in scene_engines_used)
-    effective_engine = "engine_d_hybrid" if (used_stock and used_motion) else ("engine_b_stock_footage" if used_stock else "engine_c_motion_board")
+    modes_active = sum([1 if used_stock else 0, 1 if used_flux else 0, 1 if used_motion else 0])
+    if modes_active > 1:
+        effective_engine = "engine_d_hybrid"
+        effective_visual_mode = "hybrid"
+    elif used_stock:
+        effective_engine = "engine_b_stock_footage"
+        effective_visual_mode = "pure_stock_4k"
+    elif used_flux:
+        effective_engine = "flux_ai_scenic"
+        effective_visual_mode = "pure_flux"
+    else:
+        effective_engine = "engine_c_motion_board"
+        effective_visual_mode = "pure_typography_canvas"
+
+    cinema_lab_integration = {
+        "enabled": True,
+        "visual_mode_selected": ep_visual_mode,
+        "visual_mode_effective": effective_visual_mode,
+        "visual_mode_selected_by": visual_mode_plan["selected_by"],
+        "forced_hybrid": False,
+        "effect_genome_registry_id": genome_reg["registry_id"],
+        "effect_genome_registry_version": genome_reg["version"],
+        "effect_genomes_applied": genome_reg["active_genome_ids"],
+        "debug_text_stripped": True,
+        "topic_relevance_filter_active": True,
+        "religious_modesty_guard_active": bool(is_religious_channel),
+        "vision_self_repair": cinema_vision_repair,
+    }
 
     religious_ok = rel_audit.get("can_autonomous_publish") is True
     qa_report = {
-        "agent": "Religious Content Guard (deterministic) + partial Art Director review",
-        "score": None,
+        "agent": "Religious Content Guard (deterministic) + Cinema Lab Vision Scorecard + Art Director",
+        "score": cinema_vision_repair.get("total_score"),
         "verdict": "QA_UNVERIFIED" if religious_ok else "RELIGIOUS_REVIEW_REQUIRED",
         "can_export_publish": False,
         "issues": [*(rel_audit.get("issues") or []), "Full audiovisual Vision QA did not run on the final artifact."],
         "summary_ar": "الرندر تم؛ النشر محجوز حتى التحقق السمعي والبصري من النسخة النهائية.",
         "religious_audit": rel_audit,
         "art_director_review": art_review,
+        "cinema_vision_self_repair": cinema_vision_repair,
         "verified_quran_source": verified_ayah,
         "stock_attributions": stock_attributions,
     }
     render_meta = {
         "engine": effective_engine,
         "requested_engine": ep_engine,
+        "visual_mode": effective_visual_mode,
+        "requested_visual_mode": ep_visual_mode,
+        "cinema_lab_integration": cinema_lab_integration,
         "graphic_style": ep_layout_style,
         "thumbnail_style": ep_thumb_style,
         "art_director_review": art_review,
@@ -3287,7 +3839,12 @@ def main() -> int:
         )
 
     # Universal Free-Creative Studio Branch for ALL channels EXCEPT zozo_crew (which preserves its dedicated Engine A Cat Cinema pipeline!)
-    if channel_id != "zozo_crew" or str((episode.get("script") or {}).get("production_engine") or "") in ("engine_b_stock_footage", "engine_c_motion_board", "engine_d_hybrid", "flux_ai_scenic"):
+    ep_req_mode_or_eng = str(
+        (episode.get("script") or {}).get("visual_mode")
+        or (episode.get("script") or {}).get("production_engine")
+        or ""
+    ).strip().lower()
+    if channel_id != "zozo_crew" or ep_req_mode_or_eng in CINEMA_VISUAL_MODE_MAP:
         try:
             mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
         except Exception as exc:
