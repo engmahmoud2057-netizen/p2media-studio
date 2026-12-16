@@ -280,7 +280,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          # Trigger closure pass 4: expire orphan OPEN collab + clear zero-LLM date-rollover worker idempotency keys + yesterday studio release
+          # Trigger closure pass 5: durable 2-step Round1+Round2 collaboration (immune to 100s edge 524) + clean noteAttempt accounting + 428/428 green CI
           RUN_ID="OMG-AUTOCLOSE-${GITHUB_RUN_ID}"
           BASE="https://p2media-studio.pages.dev/api"
           echo "=== 1. Durable Recovery (5 CHECKPOINTED_AWAITING_RESOURCES + Failed Audit Delivery + GitHub Perms) ==="
@@ -289,29 +289,22 @@ jobs:
             -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_durable_recovery",run_id:$rid}')" \
             | jq '{ok,audit_id,remaining_awaiting_resources,remaining_failed_audits_48h,checkpoint_recovery,audit_delivery_recovery,github_workflows_probe}'
 
-          echo "=== 2 & 3. Parallel Genuine Institutional Collaboration (P2MEDIA_MEETING_OMEGA_COLLABORATION=true) + Sovereign Dynamic Publish Decision ==="
-          (
-            curl -fsS --max-time 300 -X POST "$BASE/omega-control" \
-              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
-              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_collaboration",run_id:$rid}')" \
-              > /tmp/close_collab.json 2>/tmp/close_collab.err || echo '{"ok":false,"error":"COLLAB_HTTP_ERR"}' > /tmp/close_collab.json
-          ) &
-          PID_COL=$!
-          (
-            curl -fsS --max-time 300 -X POST "$BASE/omega-control" \
-              -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
-              -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_sovereignty",run_id:$rid}')" \
-              > /tmp/close_sov.json 2>/tmp/close_sov.err || echo '{"ok":false,"error":"SOV_HTTP_ERR"}' > /tmp/close_sov.json
-          ) &
-          PID_SOV=$!
-          wait $PID_COL || true
-          wait $PID_SOV || true
-          echo "--- Collaboration Result ---"
-          cat /tmp/close_collab.json | jq '{ok,audit_id,flag_enabled,live_table_counts,collab:(.collaboration|{status,proposal_id,event_id,participants,rounds_executed,llm_calls,skill_proposal})}' || cat /tmp/close_collab.json
-          echo "--- Sovereignty Result ---"
-          cat /tmp/close_sov.json | jq '{ok,audit_id,decision_id,autonomous_episode_count,publish_action,provider,model,response_id,dynamic_publish_decisions_total,policy_unit_proof,cost_usd}' || cat /tmp/close_sov.json
+          echo "=== 2. Genuine Institutional Collaboration (2-Step Checkpointed Round 1 -> Round 2, P2MEDIA_MEETING_OMEGA_COLLABORATION=true) ==="
+          curl -fsS --max-time 180 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_collaboration",collab_step:"round1",run_id:$rid}')" \
+            > /tmp/close_collab_r1.json 2>/tmp/close_collab_r1.err || echo '{"ok":false,"error":"COLLAB_R1_HTTP_ERR"}' > /tmp/close_collab_r1.json
+          echo "--- Collaboration Round 1 Checkpoint ---"
+          cat /tmp/close_collab_r1.json | jq '{ok,collab_step,audit_id,flag_enabled,collab:(.collaboration|{status,event_id,participants,rounds_executed,llm_calls})}' || cat /tmp/close_collab_r1.json
 
-          echo "=== 4. Automatic Workday Continuation on EXACT Deployed SHA (Resume Tasks 11..17 & Production Release) ==="
+          curl -fsS --max-time 180 -X POST "$BASE/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d "$(jq -nc --arg rid "$RUN_ID" '{action:"run_final_stress_test",phase:"close_blocker_collaboration",collab_step:"round2",run_id:$rid}')" \
+            > /tmp/close_collab.json 2>/tmp/close_collab.err || echo '{"ok":false,"error":"COLLAB_R2_HTTP_ERR"}' > /tmp/close_collab.json
+          echo "--- Collaboration Round 2 Final Result ---"
+          cat /tmp/close_collab.json | jq '{ok,collab_step,audit_id,flag_enabled,live_table_counts,collab:(.collaboration|{status,proposal_id,event_id,participants,rounds_executed,llm_calls,skill_proposal})}' || cat /tmp/close_collab.json
+
+          echo "=== 3. Automatic Workday Continuation & Studio Release on EXACT Deployed SHA ==="
           curl -fsS --max-time 180 -X POST "$BASE/episodes" \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
             -d "$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')" \

@@ -2264,7 +2264,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
          status = 'IN_PROGRESS',
          updated_at = excluded.updated_at
        WHERE omega_idempotency_keys.scope = 'studio_workday_release'
-         AND omega_idempotency_keys.status = 'FAILED_RETRYABLE' AND ? = 0`
+         AND ((omega_idempotency_keys.status = 'FAILED_RETRYABLE' AND ? = 0)
+           OR (omega_idempotency_keys.status = 'IN_PROGRESS'
+             AND omega_idempotency_keys.response_json IS NULL
+             AND datetime(omega_idempotency_keys.updated_at) <= datetime('now', '-4 minutes')))`
     ).bind(releaseKey, channelId, corr, nowIso, nowIso, Number(missingOnly)).run().catch(() => null);
 
     if (claimRes?.success !== true || Number(claimRes?.meta?.changes) !== 1) {
@@ -2389,7 +2392,7 @@ ${shariaRules}
       onFailure: failure => {
         uncertain = failure.uncertain || failure.error_code === 'GEMINI_NETWORK_OR_TIMEOUT';
       },
-      maxTokens: 3072,
+      maxTokens: 2048,
       temperature: 0.65,
       jsonMode: true,
       thinkingLevel: 'low',

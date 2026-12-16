@@ -858,6 +858,7 @@ export async function runBoundedCollaboration(db, {
   spareQuotaRemaining = 0,
   useOptionalLlm = false,
   authorizedDualCollab = false,
+  checkpointRound1Only = false,
   nowMs = Date.now(),
 } = {}) {
   await ensureOmegaPhase2Tables(db);
@@ -910,15 +911,33 @@ export async function runBoundedCollaboration(db, {
   }
 
   // 6) Duplicate task / event idempotency detection
-  // Expire orphaned OPEN collaboration events past expires_at (e.g. edge timeout) so they never permanently deadlock retries.
+  // Expire orphaned OPEN collaboration events past expires_at (or >3m old for live LLM calls that hit edge 524) so they never permanently deadlock retries.
   const nowUtcIso = new Date(nowMs).toISOString();
+  const orphanCairoCutoff = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }).format(new Date(nowMs - 3 * 60 * 1000)).replace(' ', 'T');
   await db.prepare(
-    "UPDATE omega_collab_events SET status = 'TIMED_OUT_ORPHAN', updated_at = ? WHERE channel_scope = ? AND status = 'OPEN' AND expires_at IS NOT NULL AND expires_at <= ?"
-  ).bind(cairoNow().iso, String(channelScope), nowUtcIso).run().catch(() => {});
+    `UPDATE omega_collab_events SET status = 'TIMED_OUT_ORPHAN', updated_at = ?
+      WHERE channel_scope = ? AND status = 'OPEN'
+        AND ((expires_at IS NOT NULL AND expires_at <= ?) OR (? = 1 AND created_at <= ?))`
+  ).bind(cairoNow().iso, String(channelScope), nowUtcIso, useOptionalLlm ? 1 : 0, orphanCairoCutoff).run().catch(() => {});
 
   const objHash = await sha256Short(`${channelScope}|${normalizeArabicForNgrams(objectiveAr)}`);
   const effKey = String(idempotencyKey || `collab:${channelScope}:${objHash}`).trim();
-  const existingEv = await db.prepare(
+  const r1CheckpointKey = `collab-r1:${effKey}`;
+  const r1SavedRow = await db.prepare(
+    `SELECT correlation_id, response_json FROM omega_idempotency_keys
+      WHERE idempotency_key = ? AND scope = 'omega_collab_round1' AND status = 'ROUND1_DONE' LIMIT 1`
+  ).bind(r1CheckpointKey).first().catch(() => null);
+  const r1Saved = (() => { try { return r1SavedRow?.response_json ? JSON.parse(r1SavedRow.response_json) : null; } catch { return null; } })();
+  const hasDurableR1 = Boolean(
+    !checkpointRound1Only
+    && r1Saved?.event_id
+    && Array.isArray(r1Saved?.independent_proposals)
+    && r1Saved.independent_proposals.length === participants.length
+  );
+  const existingEv = hasDurableR1 ? null : await db.prepare(
     'SELECT event_id, status FROM omega_collab_events WHERE idempotency_key = ? OR (channel_scope = ? AND objective_hash = ? AND status IN (\'OPEN\', \'COMPLETED\')) LIMIT 1'
   ).bind(effKey, String(channelScope), objHash).first().catch(() => null);
   if (existingEv) {
@@ -972,33 +991,77 @@ export async function runBoundedCollaboration(db, {
     responseIds.add(responseId);
   };
 
-  const eventId = uid('OMG-CEV');
+  const eventId = hasDurableR1 ? r1Saved.event_id : uid('OMG-CEV');
+  const effectiveCorr = hasDurableR1 && r1Saved.correlation_id ? r1Saved.correlation_id : corr;
   const now = cairoNow().iso;
   const independentProposals = [];
   const critiques = [];
   let roundsExecuted = 1;
-  let eventWritten = false;
+  let eventWritten = hasDurableR1;
   let stoppedReason = null;
   try {
-    await db.prepare(
-      `INSERT INTO omega_collab_events
-       (event_id, idempotency_key, correlation_id, sender_agent_id, recipient_agent_ids_json, channel_scope, evidence_ids_json, objective_ar, objective_hash, budget_calls_cap, round_number, expires_at, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'OPEN', ?, ?)`
-    ).bind(
-      eventId, effKey, corr, String(senderAgentId), JSON.stringify(participants.filter((p) => p !== senderAgentId)),
-      String(channelScope), JSON.stringify(evidenceIds), String(objectiveAr), objHash, safeBudgetCap, expIso, now, now,
-    ).run();
+    if (hasDurableR1) {
+      for (const p of r1Saved.independent_proposals) {
+        if (useOptionalLlm) {
+          noteAttempt();
+          checkResponse(p, 'proposal_ar');
+        }
+        independentProposals.push(p);
+      }
+      await db.prepare("UPDATE omega_collab_events SET status = 'OPEN', updated_at = ? WHERE event_id = ?")
+        .bind(now, eventId).run().catch(() => {});
+    } else {
+      await db.prepare(
+        `INSERT INTO omega_collab_events
+         (event_id, idempotency_key, correlation_id, sender_agent_id, recipient_agent_ids_json, channel_scope, evidence_ids_json, objective_ar, objective_hash, budget_calls_cap, round_number, expires_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'OPEN', ?, ?)`
+      ).bind(
+        eventId, effKey, effectiveCorr, String(senderAgentId), JSON.stringify(participants.filter((p) => p !== senderAgentId)),
+        String(channelScope), JSON.stringify(evidenceIds), String(objectiveAr), objHash, safeBudgetCap, expIso, now, now,
+      ).run();
 
-    // Round 1: INDEPENDENT proposals collected in parallel BEFORE shared discussion (prevents groupthink & edge timeouts!)
-    eventWritten = true;
-    const r1Results = await Promise.all(
-      participants.map(async (agentId) => {
-        const prop = await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [], noteAttempt });
-        checkResponse(prop, 'proposal_ar');
-        return { ...prop, agent_id: agentId, independent_round: 1 };
-      })
-    );
-    independentProposals.push(...r1Results);
+      // Round 1: INDEPENDENT proposals collected in parallel BEFORE shared discussion (prevents groupthink & edge timeouts!)
+      eventWritten = true;
+      const r1Results = await Promise.all(
+        participants.map(async (agentId) => {
+          const prop = await independentProposerFn({ agentId, objectiveAr, evidenceIds, channelScope, round: 1, seenPeerProposals: [], noteAttempt });
+          checkResponse(prop, 'proposal_ar');
+          return { ...prop, agent_id: agentId, independent_round: 1 };
+        })
+      );
+      independentProposals.push(...r1Results);
+
+      // Persist durable Round 1 checkpoint immediately so edge timeouts never waste Round 1 inference.
+      await db.prepare(
+        `INSERT OR REPLACE INTO omega_idempotency_keys
+         (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'omega_collab_round1', ?, ?, 'ROUND1_DONE', ?, ?, ?)`
+      ).bind(
+        r1CheckpointKey, String(channelScope), effectiveCorr,
+        JSON.stringify({ event_id: eventId, correlation_id: effectiveCorr, independent_proposals: independentProposals }),
+        now, now,
+      ).run().catch(() => {});
+
+      if (checkpointRound1Only && Number(roundsRequested) >= 2) {
+        await db.prepare("UPDATE omega_collab_events SET round_number = 1, status = 'ROUND1_CHECKPOINTED', updated_at = ? WHERE event_id = ?")
+          .bind(cairoNow().iso, eventId).run().catch(() => {});
+        if (reservationId) {
+          await reconcileOmegaBudget(db, { reservationId, actualUnits: attempts }).catch(() => null);
+        }
+        return {
+          ok: true,
+          status: 'ROUND1_CHECKPOINTED',
+          event_id: eventId,
+          correlation_id: effectiveCorr,
+          channel_scope: channelScope,
+          participants,
+          rounds_executed: 1,
+          independent_proposals: independentProposals,
+          llm_calls: attempts,
+          shadow_mode: true,
+        };
+      }
+    }
 
     // Round 2 (optional, bounded <= 2): Shared critique & disagreement check (parallel across participants)
     if (Number(roundsRequested) >= 2) {
@@ -1057,7 +1120,7 @@ export async function runBoundedCollaboration(db, {
      (id, event_id, correlation_id, channel_id, discovery_id, participants_json, rounds_executed, independent_proposals_json, discussion_critiques_json, outcome, proposal_summary_ar, dissent_notes_ar, evidence_ids_json, shadow_mode, approved_for_live, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
   ).bind(
-    propId, eventId, corr, String(channelScope), discoveryId, JSON.stringify(participants),
+    propId, eventId, effectiveCorr, String(channelScope), discoveryId, JSON.stringify(participants),
     roundsExecuted, JSON.stringify(independentProposals), JSON.stringify(critiques),
     outcome, summaryAr, dissentNotes, JSON.stringify(evidenceIds), now,
   ).run();
@@ -1070,7 +1133,7 @@ export async function runBoundedCollaboration(db, {
     ok: true,
     proposal_id: propId,
     event_id: eventId,
-    correlation_id: corr,
+    correlation_id: effectiveCorr,
     channel_scope: channelScope,
     participants,
     rounds_executed: roundsExecuted,
@@ -1095,6 +1158,7 @@ export async function proposeFromCouncilObservations(db, env, {
   recipientAgentIds = ['AGT-04'],
   idempotencyKey = null,
   proposeSkill = false,
+  checkpointRound1Only = false,
 } = {}) {
   if (env?.P2MEDIA_MEETING_OMEGA_COLLABORATION !== 'true') return { status: 'DISABLED', llm_calls: 0 };
   const qualification = String(env?.P2MEDIA_OMEGA_COLLAB_QUALIFICATION_REF || '').trim();
@@ -1143,9 +1207,12 @@ export async function proposeFromCouncilObservations(db, env, {
     let response = await callGeminiCreator(callEnv, prompt, {
       geminiOnly: !dualActive, preferredModels: dualActive ? [...APPROVED_GEMINI_CASCADE] : [model], thinkingLevel: dualActive ? 'low' : 'high',
       channelId, employeeId: reviewer.id, capability: 'collective_brain',
-      maxTokens: 1024, jsonMode: true, onAttempt: noteAttempt,
+      maxTokens: 1024, jsonMode: true, onAttempt: dualActive ? undefined : noteAttempt,
     }).catch(() => null);
     let provName = response?.text ? 'google_gemini' : null;
+    if (response?.text && dualActive) {
+      noteAttempt?.();
+    }
     if (!response?.text && dualActive && String(env?.SANDBASE_API_KEY || '').trim()) {
       const { callDeepSeekProvider } = await import('./_omega-dual-intelligence.js');
       const dsRes = await callDeepSeekProvider(env, prompt, {
@@ -1204,6 +1271,7 @@ export async function proposeFromCouncilObservations(db, env, {
     evidenceIds: observations.map(({ id }) => id), objectiveAr: objective,
     idempotencyKey: idempotencyKey || `council-shadow:${channelId}:${cairoNow().date}`,
     budgetCallsCap: budgetCap, roundsRequested: 2, useOptionalLlm: true, authorizedDualCollab,
+    checkpointRound1Only,
     verifiedSpareQuota: true, spareQuotaRemaining, independentProposerFn: generate, critiqueFn: generate,
   });
   let skillProposalResult = null;

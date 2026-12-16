@@ -794,12 +794,14 @@ export async function runFinalStressTestPhase(env, body = {}) {
         ORDER BY rowid DESC LIMIT 4`
     ).all().catch(() => ({ results: [] }))).results || [];
     const evidenceIds = evRows.map((r) => r.id);
+    const collabStep = String(body?.collab_step || 'all');
     const collab = await proposeFromCouncilObservations(env.DB, env, {
       channelId: 'tamanina_space',
       evidenceIds,
       recipientAgentIds: ['AGT-04', 'AGT-14'],
       idempotencyKey: `autonomy-closure-collab:${runId}`,
       proposeSkill: true,
+      checkpointRound1Only: collabStep === 'round1',
     });
     const counts = await env.DB.prepare(`
       SELECT
@@ -807,9 +809,11 @@ export async function runFinalStressTestPhase(env, body = {}) {
         (SELECT COUNT(*) FROM omega_collab_proposals) AS collab_proposals,
         (SELECT COUNT(*) FROM omega_proposed_skills) AS proposed_skills
     `).first().catch(() => null);
+    const isR1Checkpoint = collabStep === 'round1' && collab?.status === 'ROUND1_CHECKPOINTED';
     const report = {
-      ok: Boolean(collab?.proposal_id && collab?.event_id && Number(counts?.collab_proposals) >= 1 && Number(counts?.collab_events) >= 1),
+      ok: isR1Checkpoint || Boolean(collab?.proposal_id && collab?.event_id && Number(counts?.collab_proposals) >= 1 && Number(counts?.collab_events) >= 1),
       phase,
+      collab_step: collabStep,
       run_id: runId,
       deployed_commit_sha: sha,
       wall_ms: Date.now() - startedAt,

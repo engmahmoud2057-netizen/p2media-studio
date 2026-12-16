@@ -476,7 +476,8 @@ test('Genuine Collaboration Recovery: expired orphan OPEN collab events transiti
   const objectiveAr = 'اقتراح تجربة محتوى صغيرة قابلة للدحض وتحديد تفسير بديل ونقد قائم على الأدلة من الملاحظات المتاحة. لا تنفيذ ولا نشر.';
   const nowMs = Date.parse('2026-12-16T00:05:00.000Z');
   // Seed an expired orphan OPEN event with the exact same objective hash
-  const firstRun = await runBoundedCollaboration(db, env, {
+  const firstRun = await runBoundedCollaboration(db, {
+    env,
     senderAgentId: 'AGT-03',
     recipientAgentIds: ['AGT-04'],
     channelScope: 'tamanina_space',
@@ -494,7 +495,8 @@ test('Genuine Collaboration Recovery: expired orphan OPEN collab events transiti
   assert.equal(firstRun.ok, true);
   // Simulate an edge timeout leaving the event stuck OPEN past expires_at
   db.raw.exec("UPDATE omega_collab_events SET status = 'OPEN', expires_at = '2026-12-16T00:01:00.000Z' WHERE event_id = '" + firstRun.event_id + "'");
-  const retryRun = await runBoundedCollaboration(db, env, {
+  const retryRun = await runBoundedCollaboration(db, {
+    env,
     senderAgentId: 'AGT-03',
     recipientAgentIds: ['AGT-04'],
     channelScope: 'tamanina_space',
@@ -513,4 +515,67 @@ test('Genuine Collaboration Recovery: expired orphan OPEN collab events transiti
   assert.ok(retryRun.proposal_id, 'Fresh collaboration must complete and record a proposal');
   const oldEv = await db.prepare('SELECT status FROM omega_collab_events WHERE event_id = ?').bind(firstRun.event_id).first();
   assert.equal(oldEv.status, 'TIMED_OUT_ORPHAN');
+});
+
+test('Durable 2-Step Collaboration: checkpointRound1Only persists Round 1 and Round 2 resumes without repeating Round 1 LLM calls', async () => {
+  const db = await createMemoryD1();
+  const env = { ...makeProdEnv(db), P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EVENT_BUS: 'true' };
+  let r1Calls = 0;
+  let r2Calls = 0;
+  const r1 = await runBoundedCollaboration(db, {
+    env,
+    senderAgentId: 'AGT-03',
+    recipientAgentIds: ['AGT-04', 'AGT-14'],
+    channelScope: 'tamanina_space',
+    evidenceIds: ['OMG-EVD-2STEP'],
+    objectiveAr: 'اختبار التعاون المرحلي المتين عبر جولتين بدون تكرار استدلال الجولة الأولى',
+    roundsRequested: 2,
+    budgetCallsCap: 6,
+    useOptionalLlm: true,
+    authorizedDualCollab: true,
+    checkpointRound1Only: true,
+    idempotencyKey: 'durable-2step-collab',
+    independentProposerFn: async ({ agentId, noteAttempt }) => {
+      r1Calls += 1;
+      noteAttempt();
+      return { proposal_ar: `مقترح مستقل من ${agentId}`, stance: 'SUPPORT', receipt: { response_id: `r1-${agentId}`, model: 'deepseek/deepseek-v4.1-flash:free' } };
+    },
+    critiqueFn: async () => { throw new Error('Round 2 must not run during checkpointRound1Only'); },
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.status, 'ROUND1_CHECKPOINTED');
+  assert.equal(r1Calls, 3);
+  assert.equal(r1.rounds_executed, 1);
+
+  const r2 = await runBoundedCollaboration(db, {
+    env,
+    senderAgentId: 'AGT-03',
+    recipientAgentIds: ['AGT-04', 'AGT-14'],
+    channelScope: 'tamanina_space',
+    evidenceIds: ['OMG-EVD-2STEP'],
+    objectiveAr: 'اختبار التعاون المرحلي المتين عبر جولتين بدون تكرار استدلال الجولة الأولى',
+    roundsRequested: 2,
+    budgetCallsCap: 6,
+    useOptionalLlm: true,
+    authorizedDualCollab: true,
+    checkpointRound1Only: false,
+    idempotencyKey: 'durable-2step-collab',
+    independentProposerFn: async () => { throw new Error('Round 1 must NOT be repeated on Round 2 resume'); },
+    critiqueFn: async ({ agentId, peerProposals, noteAttempt }) => {
+      r2Calls += 1;
+      assert.equal(peerProposals.length, 2, 'Each critic must inspect peer Round 1 proposals');
+      noteAttempt();
+      return { critique_ar: `نقد قائم على الأدلة من ${agentId}`, stance: agentId === 'AGT-14' ? 'OPPOSE' : 'SUPPORT', receipt: { response_id: `r2-${agentId}`, model: 'deepseek/deepseek-v4.1-flash:free' } };
+    },
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.event_id, r1.event_id, 'Round 2 must complete the exact same collaboration event');
+  assert.ok(r2.proposal_id, 'Round 2 must record omega_collab_proposals');
+  assert.equal(r1Calls, 3, 'Round 1 must not be re-executed');
+  assert.equal(r2Calls, 3);
+  assert.equal(r2.rounds_executed, 2);
+  assert.equal(r2.llm_calls, 6);
+  const ev = await db.prepare('SELECT status, round_number FROM omega_collab_events WHERE event_id = ?').bind(r1.event_id).first();
+  assert.equal(ev.status, 'COMPLETED');
+  assert.equal(ev.round_number, 2);
 });

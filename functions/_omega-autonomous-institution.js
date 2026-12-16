@@ -708,7 +708,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
       const yHasPendingStudioRelease = Boolean(
         yWd && ['COMPLETED', 'PARTIAL'].includes(yWd.status) && !(await db.prepare(
-          `SELECT 1 FROM omega_idempotency_keys WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ? LIMIT 1`
+          `SELECT 1 FROM omega_idempotency_keys WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ? AND status IN ('COMPLETED','COMPLETED_REJECTED','OUTCOME_UNVERIFIED') LIMIT 1`
         ).bind(channelId, `studio-workday-release:${channelId}:${yesterdayCairo}:%`).first().catch(() => null))
       );
       const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
@@ -779,9 +779,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       let slots = ['primary','secondary'];
       if (recoveryOnly) {
         const claimed = await db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
-          WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?`)
+          WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
+            AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
-        slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot)));
+        slots = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
     }
