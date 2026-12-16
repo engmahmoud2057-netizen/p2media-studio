@@ -143,7 +143,7 @@ function sanitizeReply(text = '') {
     .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
     .replace(/AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]')
     .trim()
-    .slice(0, 3800);
+    .slice(0, 24000);
 }
 
 async function checkSynapseGate(db, env) {

@@ -15,8 +15,35 @@
 import { buildCognitivePolicySummary } from './_omega-cognitive-policy.js';
 
 export const ARCHITECTURE_KNOWLEDGE_ID = 'ARCH-SPEC-OMEGA-11-v2';
-export const ARCHITECTURE_KNOWLEDGE_VERSION = '2026.12.15-v2';
+export const ARCHITECTURE_KNOWLEDGE_VERSION = '2026.12.16-v3-omega12-forge';
+export const ARCHITECTURE_OMEGA12_FORGE_VERSION = 'OMEGA-12-FORGE-v1';
 export const CAIRO_UTC_OFFSET_HOURS = 2; // Standard winter Africa/Cairo UTC+2 (Dec 2026)
+
+export const OMEGA_12_LAYERS_REGISTRY = Object.freeze([
+  { id: 'L01', code: 'L01_FOUNDATION_ORCHESTRATION', name_ar: 'التأسيس والتنسيق التنفيذي والحوكمة', module: 'functions/_omega-foundation.js' },
+  { id: 'L02', code: 'L02_COLLECTIVE_BRAIN_MEMORY', name_ar: 'العقل الجمعي والذاكرة المؤسسية', module: 'functions/_omega-collective-brain.js' },
+  { id: 'L03', code: 'L03_CREATIVE_EVOLUTION', name_ar: 'التطور الإبداعي ورادار المستقبل', module: 'functions/_omega-creative-evolution.js' },
+  { id: 'L04', code: 'L04_ARTIFICIAL_SCIENTIST', name_ar: 'العالم الاصطناعي والتجارب السببية', module: 'functions/_omega-artificial-scientist.js' },
+  { id: 'L05', code: 'L05_SYNAPSE_EXPERIENCE_TRANSFER', name_ar: 'نقل الخبرات المعرفية SYNAPSE', module: 'functions/_omega-synapse-layer.js' },
+  { id: 'L06', code: 'L06_BOUNDED_RECURSIVE_AUTONOMY', name_ar: 'الاستقلالية المتكررة المنضبطة والتعاون', module: 'functions/_omega-bounded-recursive.js' },
+  { id: 'L07', code: 'L07_CHAOS_RESILIENCE_ROLLBACK', name_ar: 'المرونة والكناري والاسترجاع التلقائي', module: 'functions/_omega-continuous-assurance.js' },
+  { id: 'L08', code: 'L08_EXECUTION_DURABILITY_WORKDAYS', name_ar: 'ديمومة التنفيذ والورديات والاستدلال الصبور', module: 'functions/_omega-public-workday.js' },
+  { id: 'L09', code: 'L09_AUDIENCE_ANALYTICS_INTELLIGENCE', name_ar: 'ذكاء الجمهور والتحليلات والاحتفاظ', module: 'functions/_audience-intelligence.js' },
+  { id: 'L10', code: 'L10_FRACTAL_SKILL_COMPOSITION', name_ar: 'تركيب المهارات الإجرائية FRACTAL', module: 'functions/_omega-fractal-engine.js' },
+  { id: 'L11', code: 'L11_META_LEARNING_PORTABILITY', name_ar: 'التعلّم الفوقي وقابلية النقل عبر النماذج', module: 'functions/_omega-dual-intelligence.js' },
+  {
+    id: 'L12',
+    code: 'L12_OMEGA_FORGE',
+    name_ar: 'محرك الاختراع المؤسسي OMEGA FORGE (المختبرات الثلاثة + الراداران)',
+    module: 'functions/_omega-forge-core.js',
+    laboratories: ['OMEGA_CINEMA_LAB', 'OMEGA_INTELLIGENCE_LAB', 'OMEGA_COMPETITIVE_LAB'],
+    shared_radars: ['TREND_RADAR', 'TOOL_GAP_RADAR'],
+    resource_ceiling_req_per_day: 100,
+    lab_planning_allocation: { cinema: 35, intelligence: 40, competitive: 25 },
+    immutable_kernel_ref: 'forge/IMMUTABLE_KERNEL.json',
+    tool_graph_ref: 'forge/registry.json',
+  },
+]);
 
 export function computeUtcCairoTimeContract(nowInput = new Date()) {
   const nowMs = nowInput instanceof Date ? nowInput.getTime() : Date.parse(String(nowInput));
@@ -133,8 +160,12 @@ export function buildAuthoritativeArchitectureKnowledge(env = {}, { nowUtc = new
         'functions/api/tts.js',
         'functions/api/vision-qa.js',
         'functions/api/telegram.js',
+        'functions/_omega-forge-core.js',
+        'forge/IMMUTABLE_KERNEL.json',
+        'forge/registry.json',
       ],
     },
+    omega_layers: OMEGA_12_LAYERS_REGISTRY,
     cognitive_quality_policy: buildCognitivePolicySummary(env),
     timezone_contract: timeContract,
     provider_resource_isolation: PROVIDER_RESOURCE_ISOLATION,
@@ -158,6 +189,8 @@ export function buildCompactArchitectureDigest(env = {}, { nowUtc = new Date() }
   return {
     id: full.id,
     version: full.version,
+    layers_count: OMEGA_12_LAYERS_REGISTRY.length,
+    forge_layer_active: true,
     commit_sha: full.provenance.commit_sha.slice(0, 12),
     timezone: {
       utc: full.timezone_contract.utc_hhmm,

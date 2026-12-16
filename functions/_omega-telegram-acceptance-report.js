@@ -145,7 +145,7 @@ export function chunkTelegramText(text, maxChunkLen = 3800) {
   return chunks;
 }
 
-export async function sendPrivateFounderAcceptanceReport(env, text) {
+export async function sendPrivateFounderAcceptanceReport(env, text, { useMarkdown = false } = {}) {
   const chatId = configuredPrivateFounderChat(env);
   const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
   if (!chatId || !BOT_TOKEN.test(token)) return { ok: false, code: 'PRIVATE_FOUNDER_TELEGRAM_NOT_CONFIGURED' };
@@ -153,15 +153,27 @@ export async function sendPrivateFounderAcceptanceReport(env, text) {
   const chunks = chunkTelegramText(text, 3800);
   let lastMessageId = null;
   const messageIds = [];
+  const hasMarkdownTokens = (s) => /(?:\*\*|\*[^*\n]+\*|`[^`\n]+`|```)/.test(String(s || ''));
   try {
     for (const chunk of chunks) {
-      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      const wantMd = Boolean(useMarkdown || hasMarkdownTokens(chunk));
+      let response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(7000),
-        body: JSON.stringify({ chat_id: chatId, text: chunk }),
+        body: JSON.stringify(wantMd ? { chat_id: chatId, text: chunk, parse_mode: 'Markdown' } : { chat_id: chatId, text: chunk }),
       });
-      const payload = await response.json().catch(() => null);
+      let payload = await response.json().catch(() => null);
+      // Safe automatic plain-text fallback if Telegram rejects Markdown entity parsing (HTTP 400)
+      if (wantMd && (!response.ok || payload?.ok !== true) && response.status === 400) {
+        response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(7000),
+          body: JSON.stringify({ chat_id: chatId, text: chunk }),
+        });
+        payload = await response.json().catch(() => null);
+      }
       if (!response.ok || payload?.ok !== true) {
         return { ok: false, code: 'TELEGRAM_PROVIDER_REJECTED', provider_http_status: response.status, retry_safe: false, ...(messageIds.length > 0 ? { chunks_sent: messageIds.length } : {}) };
       }

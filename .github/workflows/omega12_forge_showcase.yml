@@ -1,0 +1,66 @@
+name: OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase
+on:
+  push:
+    branches: [feat/omega-12-forge]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega12-forge-isolated-showcase
+  cancel-in-progress: false
+jobs:
+  forge_validation_and_dress_rehearsal:
+    if: github.ref == 'refs/heads/feat/omega-12-forge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated Cinema Lab fast CI runtime (Playwright Chromium + FFmpeg + Arabic fonts)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q wasmtime==51.0.0 playwright pillow
+          playwright install chromium --with-deps
+      - name: Check Cloudflare env budget
+        run: node scripts/check_cf_env_budget.mjs
+      - name: Full Node 24 regression suite (OMEGA 11 + OMEGA 12 FORGE)
+        run: node --test --test-concurrency=4 tests/*.test.mjs
+      - name: Full Python + Wasm + OMEGA 12 Forge regression suite
+        run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Verify OMEGA 12 Arena A/B/C/D campaign manifest (isolated from V4/V5)
+        run: |
+          mkdir -p /tmp/omega12_showcase
+          python studio/arena_omega12_forge_suite.py "$GITHUB_SHA" > /tmp/omega12_showcase/arena_omega12_manifest.json
+          jq -e '.campaign_id == "CONF-OMEGA12-FORGE-ABCD" and .total_expected_cells == 64 and .omega11_v4_v5_untouched == true' /tmp/omega12_showcase/arena_omega12_manifest.json
+      - name: Execute Full Pre-Production Dress Rehearsal (Radars, Analytics Read-Only, 2-Gate SHA, 3 Red-Team Proofs)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_showcase/dress_rehearsal_report.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs
+      - name: Execute Live Watchable Visual Showcase (15s Short + 10s Before/After + Thumbnail + Gemini Vision + Telegram Delivery)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_SHOWCASE_OUT_DIR: /tmp/omega12_showcase
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python forge/directors/run_showcase_and_notify.py
+      - name: Upload OMEGA 12 Showcase & Dress Rehearsal Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega12-showcase-and-rehearsal-artifacts
+          path: /tmp/omega12_showcase
+          retention-days: 30
+          overwrite: true

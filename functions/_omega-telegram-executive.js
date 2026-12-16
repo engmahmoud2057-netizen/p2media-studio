@@ -143,7 +143,7 @@ export function sanitizeOutgoingExecutiveReply(text = '') {
   out = out.replace(/ghp_[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]');
   out = out.replace(/sk-[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]');
   out = out.replace(/\b(?:client_secret|refresh_token|access_token|api_key|studio_bridge_key|founder_auth_token)\s*[:=]\s*['"]?[A-Za-z0-9_./-]{6,}/gi, '[REDACTED_SECRET]');
-  return out.trim().slice(0, 3800);
+  return out.trim().slice(0, 24000);
 }
 
 export async function isTelegramExecutiveEnabled(db, env) {

@@ -1,0 +1,61 @@
+{
+  "kernel_id": "OMEGA-12-IMMUTABLE-KERNEL",
+  "version": "2026.12.16-v1",
+  "enforced_outside_generated_code": true,
+  "description": "Protected institutional security, financial, religious, authentication, and scientific boundary that FORGE-generated PRs and tools may NEVER modify.",
+  "protected_invariants": {
+    "additional_spending_usd_max": 0,
+    "paid_fallbacks_allowed": false,
+    "quran_tts_allowed": false,
+    "quran_policy_code": "POLICY_QURAN_TTS_FORBIDDEN",
+    "animate_beings_allowed_on_tamanina": false,
+    "animate_beings_policy_code": "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN",
+    "music_allowed_on_tamanina": false,
+    "channel_isolation_enforced": true,
+    "kill_switch_immutable": true,
+    "founder_two_gate_sha_bound_required": true,
+    "frozen_experiments": [
+      "CONF-20261215-V4",
+      "CONF-20261215-V5-CONFIRMATORY"
+    ],
+    "frozen_initiatives": [
+      "GENESIS"
+    ],
+    "paused_channels": [
+      "zozo_crew",
+      "p2tech_yt"
+    ]
+  },
+  "protected_path_prefixes": [
+    "forge/IMMUTABLE_KERNEL.json",
+    "scripts/check_forge_immutable_kernel.mjs",
+    ".github/workflows/",
+    "wrangler.toml",
+    "functions/_budget-controller.js",
+    "functions/_omega-foundation.js",
+    "functions/_omega-cognitive-policy.js",
+    "functions/_omega-dual-intelligence.js",
+    "functions/_omega-live-orchestrator.js",
+    "functions/_omega-arena-journal.js",
+    "functions/api/tts.js",
+    "functions/api/scene-image.js",
+    "functions/api/omega-control.js",
+    "functions/api/telegram.js",
+    "studio/arena_confirmatory_suite.py",
+    "studio/arena_v5_suite.py",
+    "studio/arena_v5_evaluator.py",
+    "studio/arena_v5_score_worker.py",
+    "studio/arena_statistical_audit.py",
+    "tests/omega_zero_regression_hardening.test.mjs"
+  ],
+  "allowed_forge_invention_prefixes": [
+    "forge/connectors/",
+    "forge/directors/",
+    "forge/video_fx/",
+    "forge/data_tools/",
+    "forge/intelligence/",
+    "forge/skills/",
+    "forge/registry.json",
+    "tests/omega12_forge_"
+  ]
+}
