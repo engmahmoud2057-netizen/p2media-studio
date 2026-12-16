@@ -2716,12 +2716,18 @@ async function arenaAction(action,env,body) {
     if (!token) return jsonResponse(503, { ok: false, error: 'TELEGRAM_BOT_TOKEN_MISSING' });
 
     const tgPost = async (method, payload = null) => {
-      const resp = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-        method: payload ? 'POST' : 'GET',
-        headers: payload ? { 'content-type': 'application/json' } : {},
-        body: payload ? JSON.stringify(payload) : undefined,
-        signal: AbortSignal.timeout(10000),
-      });
+      const opts = payload
+        ? {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(10000),
+          }
+        : {
+            method: 'GET',
+            signal: AbortSignal.timeout(10000),
+          };
+      const resp = await fetch(`https://api.telegram.org/bot${token}/${method}`, opts);
       return resp.json().catch(() => ({ ok: false, http_status: resp.status }));
     };
 
@@ -2779,10 +2785,15 @@ async function arenaAction(action,env,body) {
           id: prop.proposal_id,
           lab: 'cinema',
           proposer_employee_id: 'AGT-15',
-          title_ar: `اختبار حي لبوابة 1 — تفعيل callback_query (${sha || 'main'})`,
+          title_ar: `اختبار حي لبوابة 1 — تفعيل الأزرار التفاعلية (${sha || 'main'})`,
           summary_ar: 'بطاقة اختبار حية على Production webhook — اضغط الزر للتحقق الفوري من الإشعار وإيصال D1 (التكلفة $0.00).',
         });
-        const sendRes = await tgPost('sendMessage', { chat_id: founderChat, ...msg });
+        let sendRes = await tgPost('sendMessage', { chat_id: founderChat, ...msg });
+        if (!sendRes?.ok) {
+          const plainMsg = { ...msg };
+          delete plainMsg.parse_mode;
+          sendRes = await tgPost('sendMessage', { chat_id: founderChat, ...plainMsg });
+        }
         testCard = {
           ok: Boolean(sendRes?.ok),
           proposal_id: prop.proposal_id,
