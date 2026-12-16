@@ -119,45 +119,52 @@ async function main() {
     process.exit(1);
   }
 
-  async function invokeQualifiedFreeTurn({ employeeId, capability, prompt, temperature = 0.55 }) {
+  let bridgeQueue = Promise.resolve();
+  async function invokeQualifiedFreeTurn({ employeeId, capability, prompt, temperature = 0.5 }) {
     if (useCloudBridge) {
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        const resp = await fetch(`${bridgeBase}/api/omega-control`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${bridgeKey}`,
-            'User-Agent': 'P2Media-Controlled-Integration-Proof/1.0',
-          },
-          body: JSON.stringify({
-            action: 'controlled_integration_proof_turn',
-            employee_id: employeeId,
-            capability,
-            prompt,
-            json_mode: true,
-            temperature,
-          }),
-          signal: AbortSignal.timeout(120000),
-        }).catch(() => null);
-        const data = resp ? await resp.json().catch(() => null) : null;
-        if (resp?.ok && data?.ok && data?.text && data?.response_id) {
-          return {
-            text: data.text,
-            model: data.model,
-            provider: data.provider,
-            provider_response: { response_id: data.response_id, model: data.model, provider: data.provider, usage: { cost_usd: 0 } },
-            dual_trace_id: data.trace_id || null,
-            cost_usd: 0,
-          };
-        }
-        const status = resp?.status || 0;
-        if (attempt < 2 && [0, 502, 503, 524].includes(status)) {
-          await new Promise((r) => setTimeout(r, 3000));
-          continue;
+      const runSerialized = async () => {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          const resp = await fetch(`${bridgeBase}/api/omega-control`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${bridgeKey}`,
+              'User-Agent': 'P2Media-Controlled-Integration-Proof/1.0',
+            },
+            body: JSON.stringify({
+              action: 'controlled_integration_proof_turn',
+              employee_id: employeeId,
+              capability,
+              prompt: `${prompt}\n(ملاحظة: أجب بـ JSON موجز ومباشر في أقل من 120 كلمة).`,
+              json_mode: true,
+              max_tokens: 900,
+              temperature,
+            }),
+            signal: AbortSignal.timeout(110000),
+          }).catch(() => null);
+          const data = resp ? await resp.json().catch(() => null) : null;
+          if (resp?.ok && data?.ok && data?.text && data?.response_id) {
+            return {
+              text: data.text,
+              model: data.model,
+              provider: data.provider,
+              provider_response: { response_id: data.response_id, model: data.model, provider: data.provider, usage: { cost_usd: 0 } },
+              dual_trace_id: data.trace_id || null,
+              cost_usd: 0,
+            };
+          }
+          const status = resp?.status || 0;
+          if (attempt < 3 && [0, 502, 503, 524].includes(status)) {
+            await new Promise((r) => setTimeout(r, 2500 * attempt));
+            continue;
+          }
+          return null;
         }
         return null;
-      }
-      return null;
+      };
+      const next = bridgeQueue.then(runSerialized, runSerialized);
+      bridgeQueue = next.then(() => {}, () => {});
+      return next;
     }
     return callGeminiCreator(env, prompt, {
       db,

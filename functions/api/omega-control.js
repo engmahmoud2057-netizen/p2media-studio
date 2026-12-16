@@ -3745,9 +3745,10 @@ async function arenaAction(action,env,body) {
       channelId: 'tamanina_space',
       employeeId,
       capability,
+      maxTokens: Number.isFinite(Number(body.max_tokens)) ? Math.min(2048, Math.max(256, Number(body.max_tokens))) : 900,
       jsonMode: body.json_mode !== false,
-      thinkingLevel: 'medium',
-      temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.55,
+      thinkingLevel: 'low',
+      temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.5,
       forbidGroq: true,
       checkpointOnDualFailure: false,
     });
