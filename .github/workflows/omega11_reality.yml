@@ -540,7 +540,7 @@ jobs:
               done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
               per_cohort[tag] = f"{done}/{exp}(ckpt={has_checkpoint})"
               total_done += done
-              if next_suite == "NONE" and done < exp and has_checkpoint:
+              if next_suite == "NONE" and done < exp:
                   next_suite = tag
                   run_suites = suite_name
 
@@ -672,7 +672,7 @@ jobs:
               done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
               per_cohort[tag] = f"{done}/{exp}(ckpt={has_checkpoint})"
               total_done += done
-              if next_suite == "NONE" and done < exp and has_checkpoint:
+              if next_suite == "NONE" and done < exp:
                   next_suite = tag
                   next_suite_name = suite_name
 
