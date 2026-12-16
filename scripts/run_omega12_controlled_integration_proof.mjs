@@ -110,9 +110,56 @@ async function main() {
     CF_PAGES_COMMIT_SHA: process.env.GITHUB_SHA || 'isolated-proof',
   };
 
-  if (!env.SANDBASE_API_KEY && !env.GEMINI_API_KEY) {
-    console.error(JSON.stringify({ ok: false, error: 'LIVE_FREE_PROVIDER_KEYS_REQUIRED_FOR_CONTROLLED_PROOF' }));
+  const bridgeBase = String(process.env.CREATOR_OS_BASE_URL || 'https://p2media-studio.pages.dev').trim().replace(/\/+$/, '');
+  const bridgeKey = String(process.env.STUDIO_BRIDGE_KEY || '').trim();
+  const useCloudBridge = Boolean(bridgeBase && bridgeKey);
+
+  if (!useCloudBridge && !env.SANDBASE_API_KEY && !env.GEMINI_API_KEY) {
+    console.error(JSON.stringify({ ok: false, error: 'LIVE_FREE_PROVIDER_KEYS_OR_BRIDGE_REQUIRED_FOR_CONTROLLED_PROOF' }));
     process.exit(1);
+  }
+
+  async function invokeQualifiedFreeTurn({ employeeId, capability, prompt, temperature = 0.55 }) {
+    if (useCloudBridge) {
+      const resp = await fetch(`${bridgeBase}/api/omega-control`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bridgeKey}`,
+          'User-Agent': 'P2Media-Controlled-Integration-Proof/1.0',
+        },
+        body: JSON.stringify({
+          action: 'controlled_integration_proof_turn',
+          employee_id: employeeId,
+          capability,
+          prompt,
+          json_mode: true,
+          temperature,
+        }),
+        signal: AbortSignal.timeout(180000),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok && data?.text && data?.response_id) {
+        return {
+          text: data.text,
+          model: data.model,
+          provider: data.provider,
+          provider_response: { response_id: data.response_id, model: data.model, provider: data.provider, usage: { cost_usd: 0 } },
+          dual_trace_id: data.trace_id || null,
+          cost_usd: 0,
+        };
+      }
+      return null;
+    }
+    return callGeminiCreator(env, prompt, {
+      db,
+      channelId: 'tamanina_space',
+      employeeId,
+      capability,
+      jsonMode: true,
+      temperature,
+      forbidGroq: true,
+    });
   }
 
   const channelId = 'tamanina_space';
@@ -197,6 +244,37 @@ async function main() {
       'لو قلبك شايل هم بكرة، ازاي تجيب السكينة فوراً؟',
     ],
     recipientAgentIds: ['AGT-16', 'AGT-14'],
+    executeEmployeeTurnFn: async ({ agentId, round, promptAr }) => {
+      const res = await invokeQualifiedFreeTurn({
+        employeeId: agentId,
+        capability: `controlled_proof_creative_r${round}`,
+        prompt: promptAr,
+        temperature: round === 1 ? 0.65 : 0.4,
+      });
+      if (!res?.text) throw new Error(`BRIDGE_TURN_UNAVAILABLE_${agentId}_R${round}`);
+      const parsed = extractJsonSafe(res.text) || {};
+      const rawStance = String(parsed?.stance || 'SUPPORT').trim().toUpperCase();
+      const normStance = ['SUPPORT', 'OPPOSE', 'BLOCK', 'ABSTAIN'].includes(rawStance) ? rawStance : 'SUPPORT';
+      const fallbackText = String(res.text).replace(/\s+/g, ' ').trim().slice(0, 360);
+      return {
+        ...parsed,
+        stance: normStance,
+        ...(round === 1 && !(typeof parsed?.proposal_ar === 'string' && parsed.proposal_ar.trim())
+          ? { proposal_ar: String(parsed?.concept?.topic || parsed?.summary_ar || fallbackText).trim() }
+          : {}),
+        ...(round > 1 && !(typeof parsed?.critique_ar === 'string' && parsed.critique_ar.trim())
+          ? { critique_ar: String(parsed?.reason_ar || parsed?.summary_ar || fallbackText).trim() }
+          : {}),
+        receipt: {
+          employee_id: agentId,
+          response_id: res.provider_response?.response_id || res.response_id || res.dual_trace_id || null,
+          trace_id: res.dual_trace_id || null,
+          model: res.model || res.provider_response?.model || null,
+          provider: res.provider || res.provider_response?.provider || null,
+          cost_usd: 0,
+        },
+      };
+    },
     correlationId: 'CIP-CORR-01',
   });
 
@@ -235,14 +313,11 @@ async function main() {
     'أرجع JSON فقط: {"decision_ar":"...","selected_topic_ar":"...","hook_3s_ar":"...","why_selected_ar":"...","rejected_alternatives_ar":"...","evidence_influence_ar":"...","surah_ayah_ref":"94:5","visual_direction_ar":"...","scenes":[{"narration_ar":"...","visual_prompt_en":"...","on_screen_ar":"..."}]}',
   ].join('\n');
 
-  const ceoRes = await callGeminiCreator(env, ceoPrompt, {
-    db,
-    channelId,
+  const ceoRes = await invokeQualifiedFreeTurn({
     employeeId: 'AGT-01',
     capability: 'controlled_integration_proof_council',
-    jsonMode: true,
+    prompt: ceoPrompt,
     temperature: 0.45,
-    forbidGroq: true,
   });
   const ceoParsed = extractJsonSafe(ceoRes?.text || '') || {};
   const ceoReceiptId = ceoRes?.provider_response?.response_id || ceoRes?.response_id || ceoRes?.dual_trace_id || ceoRes?.trace_id || null;

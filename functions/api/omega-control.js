@@ -3733,5 +3733,44 @@ async function arenaAction(action,env,body) {
     return jsonResponse(200, result);
   }
 
+  if (action === 'controlled_integration_proof_turn') {
+    const { callGeminiCreator } = await import('../_creator-core.js');
+    const prompt = String(body.prompt || '').trim();
+    const employeeId = String(body.employee_id || 'AGT-01').trim();
+    const capability = String(body.capability || 'controlled_integration_proof').trim().slice(0, 64);
+    if (!prompt || prompt.length > 10000) return jsonResponse(400, { ok: false, error: 'INVALID_PROMPT' });
+    // Stateless isolated inference ($0.00 free tier only, zero live D1 mutations!)
+    const res = await callGeminiCreator(env, prompt, {
+      db: null,
+      channelId: 'tamanina_space',
+      employeeId,
+      capability,
+      jsonMode: body.json_mode !== false,
+      temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.55,
+      forbidGroq: true,
+      checkpointOnDualFailure: false,
+    });
+    const responseId = res?.provider_response?.response_id || res?.response_id || res?.dual_trace_id || res?.trace_id || null;
+    const costUsd = Number(res?.provider_response?.usage?.cost_usd ?? res?.cost_usd ?? 0);
+    if (!res?.text || !responseId || costUsd !== 0) {
+      return jsonResponse(503, {
+        ok: false,
+        error: 'CONTROLLED_PROOF_PROVIDER_UNAVAILABLE',
+        model: res?.model || null,
+        provider: res?.provider || null,
+      });
+    }
+    return jsonResponse(200, {
+      ok: true,
+      employee_id: employeeId,
+      text: res.text,
+      model: res.model || res.provider_response?.model || null,
+      provider: res.provider || res.provider_response?.provider || null,
+      response_id: responseId,
+      trace_id: res.dual_trace_id || res.trace_id || null,
+      cost_usd: 0,
+    });
+  }
+
   return jsonResponse(400, { ok: false, error: `Unsupported omega-control action: ${action || 'missing'}` });
 }
