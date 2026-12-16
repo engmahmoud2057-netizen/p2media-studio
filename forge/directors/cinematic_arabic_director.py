@@ -34,8 +34,8 @@ from pathlib import Path
 from typing import Any
 
 ANIMATE_NEGATION_RE = re.compile(
-    r"(?:no|zero|without|never|avoid|forbid(?:den)?|exclude)\s+(?:any\s+)?(?:human|people|person|man|woman|child|face|portrait|figure|silhouette|character|animal|bird|cat|dog|creature|living\s+being|animate\s+being)s?"
-    r"|(?:بدون|صفر|لا\s*يوجد|ممنوع|تجنب|خالي\s*من)\s+(?:أي\s+)?(?:بشر|إنسان|انسان|شخص|أشخاص|رجل|امرأة|طفل|وجه|وجوه|ذوات\s*أرواح|كائنات\s*حية|حيوان|طائر|قط|قطة)",
+    r"(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:human|people|person|man|woman|child|face|portrait|figure|silhouette|character|animal|bird|cat|dog|creature|living\s+being|animate\s+being)s?"
+    r"|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خالي(?:اً|ا)?\s*من|خالٍ\s*من|بعيد(?:اً|ا)?\s*عن)\s+(?:أي\s+)?(?:بشر|إنسان|انسان|شخص|أشخاص|رجل|امرأة|طفل|وجه|وجوه|ذوات\s*أرواح|كائنات\s*حية|حيوان|طائر|قط|قطة)",
     re.IGNORECASE,
 )
 ANIMATE_FORBIDDEN_RE = re.compile(
@@ -181,7 +181,12 @@ def build_storyboard_json(
     pal = spec.get("palette") if isinstance(spec.get("palette"), dict) else {}
     fx = spec.get("motion_fx") if isinstance(spec.get("motion_fx"), dict) else {}
     visual_desc = f"Agent-authored serene geometry ({fx.get('geometric_style', 'octagram')}), zero animate beings, zero music"
-    gate = enforce_no_animate_beings_python(json.dumps(spec, ensure_ascii=False) + " " + visual_desc, "tamanina_space")
+    rendered_fields = {
+        k: v for k, v in spec.items() if k not in ("rationale_ar",)
+    }
+    if isinstance(rendered_fields.get("custom_svg_ornament"), str):
+        rendered_fields["custom_svg_ornament"] = re.sub(r"<!--.*?-->", "", rendered_fields["custom_svg_ornament"], flags=re.S)
+    gate = enforce_no_animate_beings_python(json.dumps(rendered_fields, ensure_ascii=False) + " " + visual_desc, "tamanina_space")
     if gate["blocked"]:
         raise RuntimeError(f"{gate['code']}:{gate['matched_terms']}")
     return {
