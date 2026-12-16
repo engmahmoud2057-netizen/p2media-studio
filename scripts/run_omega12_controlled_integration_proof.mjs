@@ -189,6 +189,7 @@ async function main() {
       'لماذا يرهقك التعلّق بالبشر؟ وكيف يستريح قلبك؟',
       'لو قلبك شايل هم بكرة، ازاي تجيب السكينة فوراً؟',
     ],
+    recipientAgentIds: ['AGT-16', 'AGT-15', 'AGT-14'],
     correlationId: 'CIP-CORR-01',
   });
 

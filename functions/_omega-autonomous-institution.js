@@ -264,11 +264,14 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
       if (runCreativePipeline && discoveries.length > 0 && (typeof executeEmployeeTurnFn === 'function' || (resolveDualIntelligenceMode(env) === 'active' && hasLiveKeys))) {
         const recentRows = await db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 10')
           .bind(channelId).all().catch(() => ({ results: [] }));
+        const discText = discoveries.map((d) => String(d?.observation_ar || '')).join(' ');
+        const psychRelevant = /(?:احتفاظ|مشترك|نقر|ctr|هوك|قلق|تعلق|نفس|مشاعر|جمهور|تعليق|hook|retention|emotion|audience|psych)/i.test(discText);
         creativePipelineOutcome = await runAutonomousCreativeIntelligencePipeline(db, env, {
           channelId,
           discoveries,
           radarSignals: Array.isArray(radarScan?.signals) ? radarScan.signals : [],
           recentTitles: (recentRows?.results || []).map((r) => r.title_ar).filter(Boolean),
+          recipientAgentIds: psychRelevant ? ['AGT-16', 'AGT-15', 'AGT-14'] : ['AGT-15', 'AGT-14'],
           executeEmployeeTurnFn,
           correlationId: corr,
         }).catch((e) => ({ ok: false, status: 'CREATIVE_PIPELINE_ERROR', error: String(e?.message || e).slice(0, 120) }));
@@ -387,7 +390,7 @@ export function filterRelevantSignalsForChannel(signals = [], channelId = 'taman
       rejected.push({ topic: topic.slice(0, 80), reason: contam.contaminated ? 'CROSS_CHANNEL_CONTAMINATION' : brandSafe.reason });
       continue;
     }
-    if (cid === 'tamanina_space') {
+    if (cid === 'tamanina_space' && s.radar_type !== 'competitive_lab') {
       if (TAMANINA_IRRELEVANT_NOISE_RE.test(topic)) {
         rejected.push({ topic: topic.slice(0, 80), reason: 'IRRELEVANT_NICHE_NOISE' });
         continue;
@@ -580,6 +583,7 @@ export async function runAutonomousCreativeIntelligencePipeline(db, env, {
   recentTitles = [],
   availableEngines = ['engine_b_stock_footage', 'engine_c_motion_board', 'engine_d_hybrid', 'flux_ai_scenic'],
   availableGpuSec = 0,
+  recipientAgentIds = null,
   executeEmployeeTurnFn = null,
   correlationId = '',
 } = {}) {
@@ -702,24 +706,22 @@ export async function runAutonomousCreativeIntelligencePipeline(db, env, {
     return rawRes;
   };
 
-  // Relevance-driven specialist selection (never forcing all 16 employees):
-  // Include AGT-16 (Behavioral Psychology) when discovery touches emotional hooks/retention/audience psychology;
-  // include AGT-15 (Cinema) for visual/motion angles, always pairing with AGT-14 for policy/originality criticism.
-  const combinedDiscText = `${discoveryBriefAr} ${radarBriefAr}`.toLowerCase();
-  const psychRelevant = /(?:احتفاظ|مشترك|نقر|ctr|هوك|قلق|تعلق|نفس|مشاعر|جمهور|تعليق|hook|retention|emotion|audience|psych)/i.test(combinedDiscText);
-  const recipientAgentIds = psychRelevant ? ['AGT-16', 'AGT-14'] : ['AGT-15', 'AGT-14'];
+  const resolvedRecipients = Array.isArray(recipientAgentIds) && recipientAgentIds.length >= 2
+    ? recipientAgentIds
+    : ['AGT-15', 'AGT-14'];
+  const budgetCap = Math.max(6, (1 + resolvedRecipients.length) * 2);
 
   const collabRes = await runBoundedCollaboration(db, {
     env: { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EVENT_BUS: 'true' },
     idempotencyKey: `creative-pipe:${channelId}:${primaryDiscoveryId || 'rad'}:${corr}`,
     correlationId: corr,
     senderAgentId: 'AGT-04',
-    recipientAgentIds,
+    recipientAgentIds: resolvedRecipients,
     channelScope: channelId,
     discoveryId: primaryDiscoveryId,
     evidenceIds,
     objectiveAr,
-    budgetCallsCap: 6,
+    budgetCallsCap: budgetCap,
     roundsRequested: 2,
     useOptionalLlm: true,
     authorizedDualCollab: true,
