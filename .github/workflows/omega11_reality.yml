@@ -80,7 +80,8 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: ${{ (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory'))) && 'omega11-v5-confirmatory' || (github.event_name == 'schedule' && github.event.schedule == '15 2,6,10,14,18,22 * * *') && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
+  group: >-
+    ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY') || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))) && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
   cancel-in-progress: false
 jobs:
   recovery:
@@ -102,7 +103,7 @@ jobs:
           jq -r 'if .completed_days == [1,2,3,4,5,6] and .finalization.DELIVERED.sent == true and .finalization.FINAL_SUMMARY and .finalization.CORRECTION_REPORT then "incomplete=false" else "incomplete=true" end' "$RUNNER_TEMP/state.json" >> "$GITHUB_OUTPUT"
   trial:
     needs: recovery
-    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) }}
+    if: ${{ always() && !cancelled() && (needs.recovery.result == 'success' || needs.recovery.result == 'skipped') && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id != 'CONF-20261215-V5-CONFIRMATORY') || (github.event_name == 'schedule' && needs.recovery.outputs.incomplete == 'true') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 isolated week') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 confirmatory suite') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 mission') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram') || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
@@ -478,17 +479,95 @@ jobs:
           overwrite: true
           if-no-files-found: warn
 
-  v5_confirmatory:
+  v5_gate:
     if: >-
       github.ref == 'refs/heads/main' && (
         (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))
-        || (github.event_name == 'schedule' && github.event.schedule == '15 2,6,10,14,18,22 * * *')
+        || github.event_name == 'schedule'
         || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY')
       )
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      completed_cells: ${{ steps.check.outputs.completed_cells }}
+      remaining_cells: ${{ steps.check.outputs.remaining_cells }}
+      next_suite: ${{ steps.check.outputs.next_suite }}
+    steps:
+      - id: check
+        name: Check Arena D1 V5 confirmatory completion before allocating runner
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          V5_ORIGIN: https://99e80076.p2media-studio.pages.dev
+          V5_BATCH_BASE: CONF-20261215-V5-CONFIRMATORY
+          V5_DEADLINE_UTC: '2026-12-18T00:00:00Z'
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, urllib.request
+
+          origin = os.environ["V5_ORIGIN"].rstrip("/")
+          bridge = os.environ["BRIDGE"]
+          base = os.environ["V5_BATCH_BASE"]
+          deadline = datetime.datetime.fromisoformat(os.environ["V5_DEADLINE_UTC"].replace("Z", "+00:00"))
+          now = datetime.datetime.now(datetime.timezone.utc)
+
+          cohorts = [
+              ("SYN16", 64),
+              ("FRA16", 80),
+              ("PORT16", 64),
+              ("MOT16", 32),
+          ]
+          total_expected = sum(exp for _, exp in cohorts)
+          total_done = 0
+          next_suite = "NONE"
+          per_cohort = {}
+
+          for tag, exp in cohorts:
+              req = urllib.request.Request(
+                  f"{origin}/api/omega-control",
+                  data=json.dumps({"action": "arena_confirmatory_state", "batch_id": f"{base}-{tag}"}).encode(),
+                  headers={"Authorization": f"Bearer {bridge}", "Content-Type": "application/json", "User-Agent": "p2media-v5-gate/1.0"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  data = json.loads(resp.read().decode())
+              obs_n = len(data.get("observations") or {})
+              rep = data.get("report") or {}
+              done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
+              per_cohort[tag] = f"{done}/{exp}"
+              total_done += done
+              if next_suite == "NONE" and done < exp:
+                  next_suite = tag
+
+          remaining = max(0, total_expected - total_done)
+          should_run = remaining > 0 and now < deadline
+          print(f"[V5_GATE] done={total_done}/{total_expected} remaining={remaining} next={next_suite} cohorts={per_cohort} deadline_ok={now < deadline} should_run={should_run}", flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"should_run={'true' if should_run else 'false'}\n")
+              fh.write(f"completed_cells={total_done}\n")
+              fh.write(f"remaining_cells={remaining}\n")
+              fh.write(f"next_suite={next_suite}\n")
+          PY
+
+  v5_confirmatory:
+    needs: v5_gate
+    if: ${{ needs.v5_gate.result == 'success' && needs.v5_gate.outputs.should_run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    permissions:
+      contents: read
+      actions: write
+    env:
+      V5_FROZEN_RELEASE_SHA: c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c
+      V5_FROZEN_ORIGIN: https://99e80076.p2media-studio.pages.dev
+      V5_BATCH_BASE: CONF-20261215-V5-CONFIRMATORY
+      V5_DEADLINE_UTC: '2026-12-18T00:00:00Z'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -498,21 +577,22 @@ jobs:
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
           python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
           playwright install chromium --with-deps
-      - name: Confirm deployed SHA before launching V5 Confirmatory
+      - name: Confirm frozen V5 release origin before launching V5 Confirmatory
         run: |
           set -eu
-          for attempt in {1..45}; do
-            if curl -fsS --max-time 10 "https://p2media-studio.pages.dev/api/health" | jq -e --arg sha "$GITHUB_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
-              sleep 15
+          test "$(git rev-parse HEAD)" = "$V5_FROZEN_RELEASE_SHA"
+          for attempt in {1..15}; do
+            if curl -fsS --max-time 10 "$V5_FROZEN_ORIGIN/api/health" | jq -e --arg sha "$V5_FROZEN_RELEASE_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
               exit 0
             fi
-            sleep 8
+            sleep 5
           done
           exit 1
-      - name: Execute V5 Full Confirmatory Campaign (Fresh Holdouts, Gemini <-> DeepSeek PORT16, Zero Dev Obs)
+      - id: v5_run
+        name: Execute V5 Full Confirmatory Campaign (Fresh Holdouts, Gemini <-> DeepSeek PORT16, Zero Dev Obs)
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
-          CREATOR_OS_BASE_URL: https://p2media-studio.pages.dev
+          CREATOR_OS_BASE_URL: https://99e80076.p2media-studio.pages.dev
           ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
           ARENA_WEEK_ID: W11-49165149325
           ARENA_COHORT_LABEL: omega11-6day-optimized-v1
@@ -524,13 +604,13 @@ jobs:
           ARENA_FRACTAL_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
           ARENA_PORTABILITY_PINNED_MODEL: gemini-3.6-flash
           ARENA_MOTION_PINNED_MODEL: gemini-3.6-flash
-          ARENA_MAX_RUNTIME_MINUTES: '240'
+          ARENA_MAX_RUNTIME_MINUTES: ${{ github.event.inputs.max_runtime_minutes || '162' }}
           ARENA_CAMPAIGN_DEADLINE_UTC: '2026-12-18T00:00:00Z'
           # V5 Confirmatory bank: HOLDOUT_THEMES_V5_CONF_64 (64/64 disjoint from Historical+V1..V5-LIVE)
-          ARENA_DISPATCH_CLASS: ${{ github.event_name == 'schedule' && 'UNATTENDED_SCHEDULE' || 'AUTHORIZED_V5_CONFIRMATORY_LAUNCH' }}
+          ARENA_DISPATCH_CLASS: ${{ github.event_name == 'schedule' && 'UNATTENDED_SCHEDULE' || (github.event.inputs.recovery_source == 'v5_self_chain' && 'UNATTENDED_SELF_CHAIN' || 'AUTHORIZED_V5_CONFIRMATORY_LAUNCH') }}
         run: |
           set -eu
-          GITHUB_SHA="$(git rev-parse HEAD)" python studio/arena_v5_suite.py
+          GITHUB_SHA="$V5_FROZEN_RELEASE_SHA" python studio/arena_v5_suite.py
       - name: Upload V5 Confirmatory Artifacts
         if: ${{ always() && hashFiles('confirmatory_v5_out/*.json') != '' }}
         uses: actions/upload-artifact@v4
@@ -539,3 +619,139 @@ jobs:
           path: confirmatory_v5_out
           retention-days: 30
           overwrite: true
+      - name: Self-chain next V5 Confirmatory run if incomplete and providers healthy
+        if: ${{ always() && !cancelled() && steps.v5_run.outcome != 'skipped' }}
+        env:
+          BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib, urllib.error, urllib.request
+
+          origin = os.environ["V5_FROZEN_ORIGIN"].rstrip("/")
+          bridge = os.environ["BRIDGE"]
+          base = os.environ["V5_BATCH_BASE"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = (os.environ.get("DISPATCH_TOKEN") or "").strip()
+          deadline = datetime.datetime.fromisoformat(os.environ["V5_DEADLINE_UTC"].replace("Z", "+00:00"))
+          now = datetime.datetime.now(datetime.timezone.utc)
+
+          def api_post(url, payload, headers):
+              req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers=headers, method="POST")
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  body = resp.read().decode()
+                  return resp.status, (json.loads(body) if body.strip() else {})
+
+          cohorts = [("SYN16", 64), ("FRA16", 80), ("PORT16", 64), ("MOT16", 32)]
+          total_expected = sum(exp for _, exp in cohorts)
+          total_done = 0
+          next_suite = "NONE"
+          per_cohort = {}
+
+          for tag, exp in cohorts:
+              _, data = api_post(
+                  f"{origin}/api/omega-control",
+                  {"action": "arena_confirmatory_state", "batch_id": f"{base}-{tag}"},
+                  {"Authorization": f"Bearer {bridge}", "Content-Type": "application/json", "User-Agent": "p2media-v5-self-chain/1.0"},
+              )
+              obs_n = len(data.get("observations") or {})
+              rep = data.get("report") or {}
+              done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
+              per_cohort[tag] = f"{done}/{exp}"
+              total_done += done
+              if next_suite == "NONE" and done < exp:
+                  next_suite = tag
+
+          remaining = max(0, total_expected - total_done)
+          print(f"[V5_SELF_CHAIN] progress={total_done}/{total_expected} remaining={remaining} next={next_suite} cohorts={per_cohort}", flush=True)
+
+          if remaining <= 0:
+              print("[V5_SELF_CHAIN_SKIP] ALL_240_CELLS_COMPLETE — will not re-dispatch", flush=True)
+              raise SystemExit(0)
+
+          if now >= deadline:
+              print("[V5_SELF_CHAIN_SKIP] CAMPAIGN_DEADLINE_REACHED", flush=True)
+              raise SystemExit(0)
+
+          # Check confirmatory_summary.json for genuine provider quota/cooldown pause vs healthy TIME_BUDGET_REACHED
+          summary_path = pathlib.Path("confirmatory_v5_out/confirmatory_summary.json")
+          quota_markers = ("429", "QUOTA", "COOLDOWN", "NEURON", "RATE_LIMIT", "UNAVAILABLE", "503", "DEADLINE_REACHED")
+          if summary_path.exists():
+              try:
+                  summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                  for sname, sinfo in (summary.get("suites") or {}).items():
+                      st = str((sinfo or {}).get("status") or "")
+                      reason = str((sinfo or {}).get("pause_reason") or "").upper()
+                      if st == "PAUSED_QUOTA" and "TIME_BUDGET_REACHED" not in reason:
+                          if not reason or any(m in reason for m in quota_markers):
+                              print(f"[V5_SELF_CHAIN_SKIP] PROVIDER_PAUSED_QUOTA suite={sname} reason={reason}", flush=True)
+                              raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  print(f"[V5_SELF_CHAIN_WARN] summary parse note: {exc}", flush=True)
+
+          # Verify required provider health before chaining (SandBase for SYN16/FRA16)
+          if next_suite in ("SYN16", "FRA16"):
+              try:
+                  _, sb = api_post(
+                      f"{origin}/api/omega-control",
+                      {"action": "verify_sandbase_silver"},
+                      {"Authorization": f"Bearer {bridge}", "Content-Type": "application/json", "User-Agent": "p2media-v5-self-chain/1.0"},
+                  )
+                  rem_free = sb.get("remaining_free_requests")
+                  if isinstance(rem_free, (int, float)) and rem_free <= 10:
+                      print(f"[V5_SELF_CHAIN_SKIP] SANDBASE_QUOTA_LOW remaining_free_requests={rem_free}", flush=True)
+                      raise SystemExit(0)
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  print(f"[V5_SELF_CHAIN_WARN] sandbase health probe note: {exc}", flush=True)
+
+          if not token:
+              print("[V5_SELF_CHAIN_SKIP] NO_DISPATCH_TOKEN_AVAILABLE", flush=True)
+              raise SystemExit(0)
+
+          gh_headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "p2media-v5-self-chain",
+              "Content-Type": "application/json",
+          }
+
+          # Idempotency guard: skip if a queued run already exists
+          q_req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/actions/workflows/omega11_reality.yml/runs?status=queued&per_page=10",
+              headers=gh_headers,
+          )
+          with urllib.request.urlopen(q_req, timeout=20) as q_resp:
+              q_data = json.loads(q_resp.read().decode())
+              queued_n = len(q_data.get("workflow_runs") or [])
+              if queued_n > 0:
+                  print(f"[V5_SELF_CHAIN_SKIP] ALREADY_QUEUED runs={queued_n}", flush=True)
+                  raise SystemExit(0)
+
+          payload = {
+              "ref": "main",
+              "inputs": {
+                  "mode": "confirmatory",
+                  "batch_id": base,
+                  "suites": "synapse_causal_n16,fractal_procedural_n16,portability_meta_n16,creative_motion_n16",
+                  "max_runtime_minutes": "162",
+                  "campaign_deadline_utc": os.environ["V5_DEADLINE_UTC"],
+                  "recovery_source": "v5_self_chain",
+              },
+          }
+          try:
+              status, _ = api_post(
+                  f"https://api.github.com/repos/{repo}/actions/workflows/omega11_reality.yml/dispatches",
+                  payload,
+                  gh_headers,
+              )
+              print(f"[V5_SELF_CHAIN_DISPATCHED] http_status={status} remaining={remaining} next={next_suite}", flush=True)
+          except urllib.error.HTTPError as exc:
+              print(f"[V5_SELF_CHAIN_DISPATCH_FAILED] http_status={exc.code} reason={exc.reason}", flush=True)
+              raise SystemExit(0)
+          PY
