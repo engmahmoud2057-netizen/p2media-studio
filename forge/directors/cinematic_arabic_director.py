@@ -702,30 +702,36 @@ def render_agent_authored_v2_with_vision_repair(
     best_bundle: dict[str, Any] | None = None
 
     for it in range(1, max(1, min(3, max_iterations)) + 1):
-        author_res = request_agent_authored_cinema_spec(
-            ayah_info,
-            base_url=base_url,
-            bridge_key=bridge_key,
-            scout_principles=scout_principles,
-            synapse_v2_hint=synapse_v2_hint,
-            vision_feedback=vision_feedback,
-            forbidden_signatures=forbidden_sigs,
-            iteration=it,
-        )
-        spec = author_res["authored_spec"]
-        anti_rep = verify_anti_repetition(spec, forbidden_sigs)
-        forbidden_sigs.append(anti_rep["signature_hash"])
-        if anti_rep["design_signature"]:
-            forbidden_sigs.append(anti_rep["design_signature"])
+        try:
+            author_res = request_agent_authored_cinema_spec(
+                ayah_info,
+                base_url=base_url,
+                bridge_key=bridge_key,
+                scout_principles=scout_principles,
+                synapse_v2_hint=synapse_v2_hint,
+                vision_feedback=vision_feedback,
+                forbidden_signatures=forbidden_sigs,
+                iteration=it,
+            )
+            spec = author_res["authored_spec"]
+            anti_rep = verify_anti_repetition(spec, forbidden_sigs)
+            forbidden_sigs.append(anti_rep["signature_hash"])
+            if anti_rep["design_signature"]:
+                forbidden_sigs.append(anti_rep["design_signature"])
 
-        storyboard = build_storyboard_json(ayah_info, principles=scout_principles, authored_spec=spec)
-        render_res = render_v2_from_storyboard(output_dir, storyboard, fps=fps, render_comparison=(it == 1))
-        vision_res = evaluate_with_gemini_vision(
-            render_res["contact_sheet_png"],
-            render_res["thumbnail_png"],
-            render_res["showcase_video"],
-            min_score=min_vision_score,
-        )
+            storyboard = build_storyboard_json(ayah_info, principles=scout_principles, authored_spec=spec)
+            render_res = render_v2_from_storyboard(output_dir, storyboard, fps=fps, render_comparison=(it == 1))
+            vision_res = evaluate_with_gemini_vision(
+                render_res["contact_sheet_png"],
+                render_res["thumbnail_png"],
+                render_res["showcase_video"],
+                min_score=min_vision_score,
+            )
+        except Exception as exc:
+            if best_bundle is not None:
+                history.append({"iteration": it, "repair_error": f"{type(exc).__name__}: {exc}"})
+                break
+            raise
         score_val = float(vision_res.get("total_score") or 0.0)
         entry = {
             "iteration": it,

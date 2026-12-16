@@ -482,7 +482,7 @@ jobs:
   v5_gate:
     if: >-
       github.ref == 'refs/heads/main' && (
-        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))
+        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory') || startsWith(github.event.head_commit.message, 'Promote OMEGA 12 FORGE:')))
         || github.event_name == 'schedule'
         || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY')
       )
@@ -614,8 +614,12 @@ jobs:
           # V5 Confirmatory bank: HOLDOUT_THEMES_V5_CONF_64 (64/64 disjoint from Historical+V1..V5-LIVE)
           ARENA_DISPATCH_CLASS: ${{ github.event_name == 'schedule' && 'UNATTENDED_SCHEDULE' || (github.event.inputs.recovery_source == 'v5_self_chain' && 'UNATTENDED_SELF_CHAIN' || 'AUTHORIZED_V5_CONFIRMATORY_LAUNCH') }}
         run: |
-          set -eu
-          GITHUB_SHA="$V5_FROZEN_RELEASE_SHA" python studio/arena_v5_suite.py
+          set -euo pipefail
+          if ! GITHUB_SHA="$V5_FROZEN_RELEASE_SHA" python studio/arena_v5_suite.py 2>&1 | tee /tmp/v5_run.log; then
+            ERR_MSG=$(tail -n 20 /tmp/v5_run.log | tr '\n' ' ' | cut -c1-900)
+            echo "::error title=V5_CONF_ERROR::${ERR_MSG}"
+            exit 1
+          fi
       - name: Upload V5 Confirmatory Artifacts
         if: ${{ always() && hashFiles('confirmatory_v5_out/*.json') != '' }}
         uses: actions/upload-artifact@v4

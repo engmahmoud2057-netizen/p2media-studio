@@ -153,7 +153,7 @@ def main() -> int:
         reciter="ar.alafasy",
         scout_principles=scout_principles,
         synapse_v2_hint=synapse_hint_for_cinema,
-        max_iterations=3,
+        max_iterations=2,
         min_vision_score=85.0,
         fps=15,
     )

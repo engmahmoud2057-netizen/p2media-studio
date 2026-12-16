@@ -134,7 +134,7 @@ def evaluate_with_gemini_vision(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
             text = (
                 (((raw.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
