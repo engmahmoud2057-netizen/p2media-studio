@@ -1498,28 +1498,33 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       actionSummary = 'UNAVAILABLE: فشل سحب ترندات مصر الحية الآن (count=0) — ممنوع اختلاق أي ترند بديل.';
     }
   } else if (canExecute('render')) {
-    const ghToken = env?.GITHUB_DISPATCH_TOKEN;
-    if (ghToken) {
-      const targetRef = String(env?.GITHUB_WORKFLOW_REF || 'main').trim();
-      const livePub = String(env?.ENABLE_LIVE_PUBLISHING || 'true').trim().toLowerCase() === 'false' ? 'false' : 'true';
-      const disp = await fetch('https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Telegram-GM/1.0', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ref: targetRef, inputs: { channel_id: channelId, format: 'short', dialect: 'egyptian', publish_youtube: livePub } }),
-      });
-      executedAction = disp.ok ? `studio_dispatched:${targetRef}` : `studio_dispatch_http_${disp.status}`;
-      actionSummary = disp.ok
-        ? `شغّلنا استوديو GitHub Actions فوراً (فرع ${targetRef} — Short من 5 مشاهد، النشر التلقائي=${livePub}) لإنتاج الفيديو وفحصه بواسطة ليلى AGT-11 وبعتهولك هنا مع الـ Viral Thumbnail!`
-        : `تعذّر تشغيل الاستوديو (HTTP ${disp.status}).`;
+    // P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED: free-text chat NEVER dispatches creator_os_studio.yml
+    // or mutates the Studio queue directly. Inspect D1 first and send an inline Founder confirmation card.
+    const { prepareFounderStudioConfirmation } = await import('../_omega-telegram-studio-control.js');
+    const epMatch = String(userText || '').match(/\b(EP-[A-Za-z0-9_-]{4,64})\b/);
+    const prep = await prepareFounderStudioConfirmation(db, env, {
+      channelId,
+      episodeId: epMatch ? epMatch[1] : '',
+      actionType: 'dispatch_studio_render',
+      publishYoutube: String(env?.ENABLE_LIVE_PUBLISHING || 'true').trim().toLowerCase() !== 'false',
+      requestedByEmployeeId: 'AGT-10',
+      reasonAr: 'طلب المؤسس عبر تليجرام تشغيل رندر ونشر الحلقة (محمي بزر التأكيد المباشر).',
+      sendTelegram: true,
+      fetchImpl: fetchImpl || fetch,
+    });
+    if (prep?.ok) {
+      executedAction = `studio_confirmation_pending:${prep.action_id}:${prep.episode_id}`;
+      executionState = 'PROPOSED';
+      actionSummary = prep.summary_ar;
     } else {
-      const ep = await generateEpisodeWithAgents(env, { channelId, slot: 'primary' });
-      executedAction = `episode_queued_for_studio:${ep.id}`;
-      actionSummary = `جهّزنا الشورت (${ep.id}): "${ep.title_ar}" (5 مشاهد، تقييم كوميديا مازن ${Number.isFinite(ep.comedy_report?.comedy_score) ? ep.comedy_report.comedy_score + '/100' : 'غير مقاس'} + YPP ${ep.ypp_score}/100) وهو أول شورت في طابور الرندر التلقائي!`;
+      executedAction = `studio_confirmation_blocked:${prep?.code || 'PRECHECK_FAILED'}`;
+      executionState = 'FAILED';
+      actionSummary = `⛔ تعذر تجهيز بطاقة تأكيد الاستوديو: ${prep?.reason_ar || prep?.code || 'PRECHECK_FAILED'}`;
     }
   }
 
-  if (command && executedAction) {
-    executionState = /failed|studio_dispatch_http_/.test(executedAction) ? 'FAILED' : 'EXECUTED';
+  if (command && executedAction && executionState !== 'PROPOSED') {
+    executionState = /failed|studio_dispatch_http_|studio_confirmation_blocked/.test(executedAction) ? 'FAILED' : 'EXECUTED';
   }
 
   const [latestMtg, recentEps, history, ghRunsSummary] = await Promise.all(privateRead ? [] : [
@@ -2511,6 +2516,93 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     // Always return HTTP 200 to Telegram after authenticating the webhook secret so Telegram
     // never marks the webhook as failing or retries rejected/deduplicated clicks infinitely.
     return jsonResponse(200, gateRes);
+  }
+
+  // 0b. Founder-Confirmed Telegram Studio Control Callback Handler (`stact:ok:<id>` | `stact:no:<id>`)
+  // Queue updates and `creator_os_studio.yml` dispatches execute ONLY here after explicit Founder button tap.
+  if (body.callback_query?.data && String(body.callback_query.data).startsWith('stact:')) {
+    const secret = env?.CREATOR_TELEGRAM_WEBHOOK_SECRET;
+    if (secret && request.headers.get('x-telegram-bot-api-secret-token') !== secret) {
+      return jsonResponse(401, { detail: 'Invalid Telegram webhook secret' });
+    }
+    const cbId = String(body.callback_query.id || '');
+    const cbChatId = String(body.callback_query?.message?.chat?.id || body.callback_query?.from?.id || '');
+    const cbMessageId = body.callback_query?.message?.message_id || null;
+    const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+    let studioRes;
+    try {
+      const { processFounderStudioCallbackAction } = await import('../_omega-telegram-studio-control.js');
+      studioRes = await processFounderStudioCallbackAction(env.DB, env, {
+        callbackData: String(body.callback_query.data),
+        chatId: cbChatId,
+        callbackQueryId: cbId,
+      });
+    } catch (err) {
+      studioRes = {
+        ok: false,
+        code: 'STUDIO_CALLBACK_EXCEPTION',
+        verdict: 'ERROR',
+        error: String(err?.message || err).slice(0, 140),
+        toast_ar: '⛔ حدث خطأ تقني أثناء تنفيذ إجراء الاستوديو — لم يحدث أي نشر غير آمن.',
+        receipt_ar: null,
+      };
+    }
+
+    const answerText = String(
+      studioRes?.toast_ar || (studioRes?.ok ? `✅ ${studioRes.verdict}` : `⛔ ${studioRes?.code || 'ERROR'}`)
+    ).slice(0, 190);
+
+    if (token && cbId) {
+      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({
+          callback_query_id: cbId,
+          text: answerText,
+          show_alert: !studioRes?.ok,
+        }),
+      }).catch(() => {});
+    }
+
+    if (token && cbChatId && studioRes?.receipt_ar) {
+      if (studioRes.ok && !studioRes.deduplicated && cbMessageId) {
+        await fetch(`https://api.telegram.org/bot${token}/editMessageReplyMarkup`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            reply_markup: { inline_keyboard: [] },
+          }),
+        }).catch(() => {});
+      }
+      const sendPayload = {
+        chat_id: cbChatId,
+        text: studioRes.receipt_ar,
+        parse_mode: 'Markdown',
+        ...(cbMessageId ? { reply_to_message_id: cbMessageId } : {}),
+      };
+      const sent = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(6000),
+        body: JSON.stringify(sendPayload),
+      }).catch(() => null);
+      if (sent && !sent.ok) {
+        const plainPayload = { ...sendPayload };
+        delete plainPayload.parse_mode;
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(6000),
+          body: JSON.stringify(plainPayload),
+        }).catch(() => {});
+      }
+    }
+
+    return jsonResponse(200, studioRes);
   }
 
   // 1. Live Telegram Webhook path (secured by X-Telegram-Bot-Api-Secret-Token when set)

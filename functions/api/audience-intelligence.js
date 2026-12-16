@@ -4,6 +4,7 @@
  * POST /api/audience-intelligence { action: "sync_all" | "sync_reporting" | "sync_shorts_intelligence" | "run_salma_learning" | "import_studio_csv" | "update_portfolio_allocation" }
  */
 import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { hydrateEnvConfig } from '../_omega-env-config.js';
 import {
   collectOfficialShortsIntelligence,
   computeImpressionWeightedCtr,
@@ -15,7 +16,8 @@ import {
   syncYouTubeReportingJobsAndReports,
 } from '../_audience-intelligence.js';
 
-export async function onRequest({ request, env }) {
+export async function onRequest({ request, env: rawEnv }) {
+  const env = hydrateEnvConfig(rawEnv);
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { ok: false, detail: 'Unauthorized' });
   }

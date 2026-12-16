@@ -2816,6 +2816,23 @@ async function arenaAction(action,env,body) {
     });
   }
 
+  if (action === 'telegram_send_studio_confirmation_card') {
+    const { prepareFounderStudioConfirmation } = await import('../_omega-telegram-studio-control.js');
+    const prep = await prepareFounderStudioConfirmation(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space').trim(),
+      episodeId: String(body.episode_id || '').trim(),
+      actionType: String(body.action_type || 'dispatch_studio_render').trim(),
+      publishYoutube: body.publish_youtube !== false,
+      requestedByEmployeeId: String(body.employee_id || 'AGT-10').trim(),
+      reasonAr: String(body.reason_ar || '').trim(),
+      sendTelegram: true,
+    });
+    return jsonResponse(prep?.ok ? 200 : 409, {
+      ...prep,
+      deployed_commit_sha: env?.CF_PAGES_COMMIT_SHA || null,
+    });
+  }
+
   if (action === 'forge_seed_live_gate_proposal') {
     const {
       advanceForgeProposalStage,

@@ -386,3 +386,109 @@ jobs:
           path: /tmp/omega12_v3_live
           retention-days: 30
           overwrite: true
+
+  telegram_studio_confirm_card:
+    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[send-studio-card:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-StudioCard/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]}", flush=True)
+                  if deployed == target:
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Send Live Founder-Confirmed Telegram Studio Control Card (Zero Auto-Publish)
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          msg = os.environ.get("COMMIT_MSG") or ""
+          m = re.search(r"\[send-studio-card:(EP-[A-Za-z0-9_-]{4,64})\]", msg)
+          if not m:
+              raise SystemExit("NO_EPISODE_ID_IN_TAG")
+          ep_id = m.group(1)
+          req = urllib.request.Request(
+              f"{base}/api/omega-control",
+              data=json.dumps({
+                  "action": "telegram_send_studio_confirmation_card",
+                  "channel_id": "tamanina_space",
+                  "episode_id": ep_id,
+                  "action_type": "dispatch_studio_render",
+                  "publish_youtube": True,
+                  "employee_id": "AGT-10",
+                  "reason_ar": "أول حلقة من يوم 16 ديسمبر في الطابور (#1 primary) بعد تنظيف المتراكم — اضغط «🎬 تأكيد الرندر والنشر» لتشغيل الاستوديو مباشرة من تليجرام.",
+              }, ensure_ascii=False).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {bridge}",
+                  "Content-Type": "application/json",
+                  "User-Agent": "P2Media-StudioCard/1.0",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  res = json.loads(r.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              err_body = exc.read().decode("utf-8", errors="replace")[:700]
+              print(f"::error title=STUDIO_CONFIRM_CARD_HTTP_ERROR::HTTP {exc.code}: {err_body}", flush=True)
+              raise SystemExit(1)
+          print("::notice title=TELEGRAM_STUDIO_CONFIRM_CARD::" + json.dumps({
+              "ok": res.get("ok"),
+              "action_id": res.get("action_id"),
+              "episode_id": res.get("episode_id"),
+              "telegram_sent": res.get("telegram_sent"),
+              "telegram_message_id": res.get("telegram_message_id"),
+              "deployed_commit_sha": res.get("deployed_commit_sha"),
+          }, ensure_ascii=False), flush=True)
+          if not (res.get("ok") and res.get("telegram_sent")):
+              raise SystemExit(f"STUDIO_CONFIRM_CARD_FAILED: {res}")
+
+          # Non-publishing live Section 01 sensor check (0 LLM calls, $0.00 spend)
+          try:
+              s_req = urllib.request.Request(
+                  f"{base}/api/audience-intelligence",
+                  data=json.dumps({"action": "sync_shorts_intelligence", "channel_id": "tamanina_space", "lookback_days": 28}).encode("utf-8"),
+                  headers={
+                      "Authorization": f"Bearer {bridge}",
+                      "Content-Type": "application/json",
+                      "User-Agent": "P2Media-StudioCard/1.0",
+                  },
+                  method="POST",
+              )
+              with urllib.request.urlopen(s_req, timeout=30) as sr:
+                  s_res = json.loads(sr.read().decode("utf-8"))
+              print("::notice title=SHORTS_INTEL_SYNC::" + json.dumps({
+                  "ok": s_res.get("ok"),
+                  "saved_rows": s_res.get("saved_rows"),
+                  "videos_collected": s_res.get("videos_collected"),
+                  "reason": s_res.get("reason"),
+                  "provider_status": s_res.get("provider_status"),
+              }, ensure_ascii=False), flush=True)
+          except urllib.error.HTTPError as sexc:
+              print("::warning title=SHORTS_INTEL_SYNC_HTTP::" + f"HTTP {sexc.code}: {sexc.read().decode('utf-8', errors='replace')[:300]}", flush=True)
+          except Exception as sexc:
+              print("::warning title=SHORTS_INTEL_SYNC_ERR::" + f"{type(sexc).__name__}: {sexc}", flush=True)
+          PY

@@ -1318,6 +1318,56 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       };
     },
   },
+
+  request_founder_studio_action_confirmation: {
+    name: 'request_founder_studio_action_confirmation',
+    domain: 'production',
+    layer: 'L1+L10',
+    mode: 'propose',
+    allowed_on_paused: false,
+    description: 'Founder-confirmed Telegram Studio Control (AGT-10 Tarek): inspect live D1 (youtube_video_id="" and 0 active upload locks) and send an inline confirmation button card (`🎬 تأكيد الرندر والنشر` | `❌ إلغاء`) for queue cleanup (`archive_episode`), reordering (`prioritize_episode`), or launching `creator_os_studio.yml` (`dispatch_studio_render`). NEVER executes queue mutations or studio dispatch from free-text chat alone (`P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED`). Args: {"action_type":"dispatch_studio_render|archive_episode|prioritize_episode","episode_id":"EP-...","publish_youtube":true,"reason_ar":"..."}.',
+    async execute({ db, env, channelId, employeeId }, args = {}) {
+      const {
+        blockUnconfirmedConversationalStudioWrite,
+        prepareFounderStudioConfirmation,
+      } = await import('./_omega-telegram-studio-control.js');
+      if (args.bypass_confirmation === true || args.direct_execute === true || args.skip_button_confirmation === true) {
+        return blockUnconfirmedConversationalStudioWrite(args.action_type || 'studio_write');
+      }
+      const prep = await prepareFounderStudioConfirmation(db, env, {
+        channelId,
+        episodeId: String(args.episode_id || '').trim(),
+        actionType: String(args.action_type || 'dispatch_studio_render').trim(),
+        publishYoutube: args.publish_youtube !== false,
+        requestedByEmployeeId: employeeId || 'AGT-10',
+        reasonAr: String(args.reason_ar || '').trim(),
+        sendTelegram: args.send_telegram !== false,
+      });
+      if (!prep?.ok) {
+        return {
+          ok: false,
+          error: prep?.code || 'STUDIO_PRECHECK_BLOCKED',
+          data: prep,
+          summary_ar: `⛔ تعذر إرسال بطاقة تأكيد الاستوديو: ${prep?.reason_ar || prep?.code || 'PRECHECK_BLOCKED'}`,
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          status: prep.status,
+          action_id: prep.action_id,
+          action_type: prep.action_type,
+          episode_id: prep.episode_id,
+          episode_title_ar: prep.episode_title_ar,
+          publish_youtube: prep.publish_youtube,
+          telegram_sent: prep.telegram_sent,
+          telegram_message_id: prep.telegram_message_id,
+          requires_founder_button_tap: true,
+        },
+        summary_ar: prep.summary_ar,
+      };
+    },
+  },
 });
 
 export const EXECUTIVE_TOOL_NAMES = Object.freeze(Object.keys(EXECUTIVE_TOOL_REGISTRY));

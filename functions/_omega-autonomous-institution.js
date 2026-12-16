@@ -183,6 +183,20 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   } else {
     pubReconcile = await reconcileStudioYouTubePublications(env, { channelId }).catch(() => null);
+    // Prevent yt_shorts_intelligence starvation when creator_channels.updated_at was bumped by a lighter
+    // status/metadata update without executing the official Shorts Intelligence collector.
+    const [shortsCntRow, pubShortRow] = await Promise.all([
+      db.prepare('SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ?')
+        .bind(channelId).first().catch(() => null),
+      db.prepare(`SELECT 1 AS has_pub FROM creator_episodes
+        WHERE channel_id = ? AND format = 'short'
+          AND NULLIF(TRIM(COALESCE(youtube_video_id, '')), '') IS NOT NULL
+        LIMIT 1`).bind(channelId).first().catch(() => null),
+    ]);
+    if (shortsCntRow && Number(shortsCntRow.c || 0) === 0 && pubShortRow) {
+      shortsSync = await collectOfficialShortsIntelligence(env, { channelId, lookbackDays: 28 })
+        .catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
+    }
   }
 
   // Once-daily autonomous curiosity scan, Future Radar, and optional shadow experiment preregistration (0 LLM calls)
