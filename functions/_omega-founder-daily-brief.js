@@ -73,7 +73,7 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
          FROM omega_knowledge WHERE channel_id = ?`
     ).bind(channelId).first().catch(() => ({ total: 0, quar: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_curiosity_discoveries WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
-    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_collab_events WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_collab_events WHERE channel_scope = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE (source_channel_id = ? OR target_channel_id = ?) AND status = 'VALIDATED_TRANSFER'`).bind(channelId, channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_compositions WHERE channel_scope = ? AND status = 'VALIDATED_COMPOSITION'`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_strategy_genomes WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),

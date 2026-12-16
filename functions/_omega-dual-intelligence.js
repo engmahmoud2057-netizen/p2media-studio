@@ -1681,7 +1681,7 @@ async function executePublicNumericTask(db, env = {}, {
   const compactRoleBrief = liveWorkday && roleContext && typeof roleContext === 'object'
     ? (() => {
       try {
-        const sanitized = sanitizeScopedReasoningContext(JSON.stringify({
+        const payload = {
           channel_metrics: roleContext.shared_channel_snapshot || null,
           employee_id: roleContext.employee_id || null,
           focus: roleContext.role_focus || null,
@@ -1689,9 +1689,37 @@ async function executePublicNumericTask(db, env = {}, {
           salma_guidance: (roleContext.salma_role_guidance || []).slice(0, 2),
           skills: (roleContext.acquired_skills || []).slice(0, 3),
           discoveries: (roleContext.recent_discoveries || []).slice(0, 2),
-        }), { channelId });
-        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 1200);
-        return txt ? `Institutional role context (internal verified data, cite if relevant, never invent): ${txt}` : '';
+        };
+        if (Array.isArray(roleContext.institutional_radar_signals) && roleContext.institutional_radar_signals.length) {
+          payload.radar_signals = roleContext.institutional_radar_signals.slice(0, 4);
+        }
+        if (Array.isArray(roleContext.shorts_intelligence_rows) && roleContext.shorts_intelligence_rows.length) {
+          payload.shorts_intel = roleContext.shorts_intelligence_rows.slice(0, 4);
+        }
+        if (Array.isArray(roleContext.recent_audience_comments) && roleContext.recent_audience_comments.length) {
+          payload.audience_comments = roleContext.recent_audience_comments.slice(0, 3);
+        }
+        if (roleContext.agt16_psychology_brief) {
+          payload.agt16_psychology = roleContext.agt16_psychology_brief;
+        }
+        if (Array.isArray(roleContext.eligible_scientific_experiments) && roleContext.eligible_scientific_experiments.length) {
+          payload.eligible_experiments = roleContext.eligible_scientific_experiments.slice(0, 2);
+        }
+        if (Array.isArray(roleContext.validated_synapse_knowledge) && roleContext.validated_synapse_knowledge.length) {
+          payload.validated_synapse = roleContext.validated_synapse_knowledge.slice(0, 3);
+        }
+        if (roleContext.active_tool_gaps_and_forge) {
+          const fg = roleContext.active_tool_gaps_and_forge;
+          if ((fg.tool_gaps?.length || 0) + (fg.forge_proposals?.length || 0) + (fg.active_forge_tools?.length || 0) > 0) {
+            payload.forge_and_gaps = fg;
+          }
+        }
+        if (Array.isArray(roleContext.recent_creative_proposals) && roleContext.recent_creative_proposals.length) {
+          payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
+        }
+        const sanitized = sanitizeScopedReasoningContext(JSON.stringify(payload), { channelId });
+        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 2600);
+        return txt ? `Institutional role context (internal verified cross-layer data, cite IDs if relevant, never invent): ${txt}` : '';
       } catch {
         return '';
       }

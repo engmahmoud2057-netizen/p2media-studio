@@ -485,12 +485,12 @@ await runCheck('PF-09', '10-Class Edge-Case & Step 3 Preview Reliability Regress
     stdio: 'pipe',
     encoding: 'utf8',
   });
-  execFileSync(process.execPath, ['--test', 'tests/omega12_edge_cases.test.mjs', 'tests/omega12_preview_delivery.test.mjs'], {
+  execFileSync(process.execPath, ['--test', 'tests/omega12_edge_cases.test.mjs', 'tests/omega12_preview_delivery.test.mjs', 'tests/omega12_cross_layer_integration.test.mjs'], {
     cwd: REPO_ROOT,
     stdio: 'pipe',
     encoding: 'utf8',
   });
-  return 'EC-01..EC-10 + Step 3 Preview Reliability Python + Node 24 PASS';
+  return 'EC-01..EC-10 + Step 3 Preview + Cross-Layer Integration Python + Node 24 PASS';
 });
 
 const failed = checks.filter((c) => c.status !== 'PASS');

@@ -234,6 +234,7 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
     remaining = 0
     reports = []
     failed = False
+    structured_report = None
     while True:
         request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
@@ -275,11 +276,13 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
                 return 1
             reports.append(f"{artifact['employee_id']} · {receipt['response_id']}\n"
                            + str(artifact["text_ar"])[:900])
+        if outcome.get("council_transparency_report_ar"):
+            structured_report = str(outcome["council_transparency_report_ar"]).strip()
         if not remaining:
             break
-    message = f"نتائج دورة كريم {workday_id} على الإصدار {sha[:8]}\n" + "\n".join(reports)
-    recorded = _send_telegram(message[:3900], verify_private=True)
-    print(f"[WORKDAY] Persisted outcomes: {len(reports)}. Private delivery verified: {recorded}")
+    message = structured_report if structured_report else (f"نتائج دورة كريم {workday_id} على الإصدار {sha[:8]}\n" + "\n".join(reports))
+    recorded = _send_telegram(message, verify_private=True)
+    print(f"[WORKDAY] Persisted outcomes: {len(reports)}. Structured report: {bool(structured_report)}. Private delivery verified: {recorded}")
     return 2 if not recorded else int(failed)
 
 
@@ -446,9 +449,18 @@ def main() -> int:
             )
             print(f"[ARENA COUNCIL] Held and isolated. Telegram verified: {delivered}")
             return 0 if delivered else 2
-        delivered = _send_telegram(f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
-                                   "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج.",
-                                   verify_private=not strict_council)
+        wd_st = str(meeting.get("workday_status") or "").strip()
+        if wd_st in ("QUEUED", "WORKDAY_DISPATCHED", "JOB_ASSIGNED", "RESUMED"):
+            stage1_msg = (
+                f"اتسجل محضر المرحلة 1 لمجلس {channel_id} ({meeting['id']}) بإيصال {receipt} (التكلفة $0.00)، "
+                f"وتم تفويض وردية الموظفين المستقلين تلقائيًا ({wd_st}) — سيصلك تقرير المجلس التفصيلي بالقرارات والأدلة ومعرّفات المهام فور اكتمالها."
+            )
+        else:
+            stage1_msg = (
+                f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
+                "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج."
+            )
+        delivered = _send_telegram(stage1_msg, verify_private=not strict_council)
         if not strict_council:
             if not delivered:
                 print("[COUNCIL SAVED; TELEGRAM UNCONFIRMED] No resend, Council rerun or episode requests sent.")

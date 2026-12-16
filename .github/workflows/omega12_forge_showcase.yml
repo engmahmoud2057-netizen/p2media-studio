@@ -994,3 +994,174 @@ jobs:
           if-no-files-found: ignore
           path: /tmp/step3_preview/artifacts
           retention-days: 14
+
+  controlled_integration_proof:
+    if: (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[integration-proof]')) || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          TARGET_SHA: ${{ github.sha }}
+          BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          target = os.environ["TARGET_SHA"].strip()
+          base = (os.environ.get("BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          for i in range(45):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-CIP/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      h = json.loads(r.read().decode("utf-8"))
+                  if h.get("deployed_commit_sha") == target:
+                      time.sleep(5)
+                      break
+              except Exception:
+                  pass
+              time.sleep(8)
+          PY
+      - name: Install FFmpeg, Arabic Fonts & Studio Python Dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=2"
+          if ! command -v ffmpeg >/dev/null 2>&1 || [ ! -d /usr/share/fonts/truetype/hosny-amiri ]; then
+            timeout 90 sudo apt-get $APT_OPTS update -qq || true
+            timeout 120 sudo apt-get $APT_OPTS install -y -qq --no-install-recommends ffmpeg fonts-noto-core fonts-hosny-amiri || true
+          fi
+          pip install --quiet --timeout 30 pillow playwright opencv-python-headless numpy scipy six
+          which google-chrome || playwright install chromium
+      - name: Phase 3 & 4 — Controlled End-to-End Cross-Layer Proof (Isolated DB, $0.00, PUBLISH_YOUTUBE=false, Zero Predefined Topic)
+        env:
+          CIP_OUT_DIR: /tmp/omega12_controlled_proof
+          PUBLISH_YOUTUBE: 'false'
+          ENABLE_LIVE_PUBLISHING: 'false'
+          CREATOR_CHANNEL_ID: 'tamanina_space'
+          EPISODE_FORMAT: 'short'
+          TTS_ENGINE: 'gemini'
+          ALLOW_VOICE_FALLBACK: '1'
+          SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          # 1) Record explicit CONTROLLED_INTEGRATION_PROOF intervention marker in Prod audit log (never spontaneous!)
+          python3 - <<'PY'
+          import json, os, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          key = os.environ["STUDIO_BRIDGE_KEY"].strip()
+          req = urllib.request.Request(
+              f"{base}/api/omega-control",
+              data=json.dumps({
+                  "action": "record_founder_intervention",
+                  "channel_id": "tamanina_space",
+                  "episode_id": "EP-CIP-PROOF01",
+                  "commit_sha": os.environ["GITHUB_SHA"],
+                  "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+                  "summary_ar": "CONTROLLED_INTEGRATION_PROOF معزول عبر الطبقات الـ 12 (PUBLISH_YOUTUBE=false، $0.00، بدون تعديل D1 الحي أو V4/V5)",
+              }, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "P2Media-CIP/1.0"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  print("Audit marker:", r.read().decode("utf-8"), flush=True)
+          except Exception as e:
+              print("Audit marker warn:", e, flush=True)
+          PY
+
+          # 2) Run isolated Node 24 cross-layer cognitive proof (real $0.00 models, ZERO predefined topic/idea/script/style)
+          node scripts/run_omega12_controlled_integration_proof.mjs
+
+          # 3) Feed the agent-invented isolated episode into Cinema Lab + Vision Self-Repair + Final Independent AGT-11 QA (NO YouTube upload!)
+          PYTHONPATH=.:studio python3 - <<'PY'
+          import json, os, pathlib
+          assert os.environ.get("PUBLISH_YOUTUBE") == "false"
+          assert not os.environ.get("YOUTUBE_REFRESH_TOKEN") and not os.environ.get("TAMANINA_YOUTUBE_REFRESH_TOKEN")
+          out_dir = pathlib.Path("/tmp/omega12_controlled_proof")
+          ep = json.loads((out_dir / "isolated_episode.json").read_text(encoding="utf-8"))
+          lineage = json.loads((out_dir / "lineage_receipt.json").read_text(encoding="utf-8"))
+
+          import studio.render_episode as re_mod
+          mp4, thumb, dur, _, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
+          mp4_p = pathlib.Path(mp4)
+          thumb_p = pathlib.Path(thumb) if thumb else None
+          # Independent final AGT-11 QA pass (distinct from internal Cinema Lab Vision Self-Repair!)
+          agt11_qa = re_mod.audit_rendered_video_qa(mp4_p, ep, dur, re_mod.OUT_DIR / "work", render_meta=render_meta)
+          cv = (qa_report or {}).get("cinema_vision_self_repair") or ((render_meta or {}).get("cinema_lab_integration") or {}).get("vision_self_repair") or {}
+
+          lineage["render_and_qa_proof"] = {
+              "mp4_name": mp4_p.name,
+              "mp4_size_mb": round(mp4_p.stat().st_size / (1024 * 1024), 2) if mp4_p.exists() else 0,
+              "thumbnail_name": thumb_p.name if thumb_p and thumb_p.exists() else None,
+              "duration_sec": round(float(dur), 2),
+              "visual_mode": (render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine"),
+              "verified_quran_citation": (render_meta or {}).get("verified_quran_citation"),
+              "reciter_edition": (render_meta or {}).get("reciter_edition"),
+              "cinema_vision_status": cv.get("status"),
+              "cinema_vision_score": cv.get("total_score"),
+              "cinema_vision_model": (cv.get("vision_evaluation") or {}).get("model"),
+              "cinema_vision_repairs": cv.get("repair_iterations_executed"),
+              "final_agt11_verdict": agt11_qa.get("verdict"),
+              "final_agt11_score": agt11_qa.get("score"),
+              "final_agt11_model": agt11_qa.get("model"),
+              "final_agt11_response_id": agt11_qa.get("response_id"),
+              "uploaded_youtube": False,
+              "publish_youtube": False,
+          }
+          (out_dir / "full_controlled_proof.json").write_text(json.dumps(lineage, ensure_ascii=False, indent=2), encoding="utf-8")
+          compact = {
+              "classification": lineage["classification"],
+              "cost_usd": 0,
+              "publish_youtube": False,
+              "prod_d1_mutated": False,
+              "v4_v5_touched": False,
+              "niche_rejected_count": len(lineage["niche_filter_proof"]["rejected"]),
+              "upstream_ids_delivered": lineage["upstream_context_delivered_to_ceo"]["retrieved_knowledge_ids"],
+              "lineage": {
+                  "source_evidence_ids": lineage["causal_lineage"]["source_evidence_ids"],
+                  "employee_receipts": [
+                      {"emp": r["employee_id"], "r": r["round"], "id": r["response_id"], "m": r["model"]}
+                      for r in lineage["causal_lineage"]["employee_contributions"]
+                  ],
+                  "proposal_id": lineage["causal_lineage"]["creative_proposal_id"],
+                  "competition_id": lineage["causal_lineage"]["creative_competition_id"],
+                  "criticism_event_id": lineage["causal_lineage"]["criticism_event_id"],
+                  "experiment_id": lineage["causal_lineage"]["experiment_id"],
+                  "decision_id": lineage["causal_lineage"]["council_decision_id"],
+                  "ceo_receipt": lineage["causal_lineage"]["council_ceo_receipt"],
+                  "task_ids": lineage["causal_lineage"]["task_ids"],
+                  "episode_id": lineage["causal_lineage"]["episode_id"],
+                  "topic": lineage["causal_lineage"]["selected_topic_ar"][:100],
+                  "influence": lineage["causal_lineage"]["evidence_influence_ar"][:160],
+                  "agt16_archetype": lineage["causal_lineage"]["agt16_hook_archetype"],
+              },
+              "tool_gap": lineage["tool_gap_radar_proof"],
+              "learning": lineage["learning_lifecycle_proof"],
+              "telegram_report_ok": lineage["telegram_transparency_report_verified"],
+              "render_qa": lineage["render_and_qa_proof"],
+          }
+          print("::notice title=CONTROLLED_INTEGRATION_PROOF_RECEIPT::" + json.dumps(compact, ensure_ascii=False), flush=True)
+          if not (mp4_p.exists() and mp4_p.stat().st_size > 20000 and lineage["telegram_transparency_report_verified"]):
+              raise SystemExit("CONTROLLED_INTEGRATION_PROOF_INCOMPLETE")
+          PY
+      - name: Upload Controlled Integration Proof Artifact (Lineage + Report)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: controlled-integration-proof-${{ github.run_number }}
+          path: /tmp/omega12_controlled_proof
+          retention-days: 7

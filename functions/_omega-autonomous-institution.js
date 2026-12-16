@@ -36,7 +36,7 @@ import {
   preregisterScientificExperiment,
   promotePreregisteredExperimentToEligible,
 } from './_omega-artificial-scientist.js';
-import { runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
+import { evaluateTransferredKnowledgeIndependently, runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
 import { ensureForgeTables, recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
@@ -370,8 +370,9 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 45, now
 // ---------------------------------------------------------------------------
 // Section 01 — Channel-Isolated Trend Radar & Competitive Lab Sensor Ingestion
 // ---------------------------------------------------------------------------
-const TAMANINA_NICHE_RELEVANCE_RE = /(?:قرآن|رمضان|طمأنين|سكين|دعاء|تلاو|صبر|توكل|رزق|فجر|صلاة|ذكر|خشوع|مسجد|إيمان|قلق|نفس|مصر|شباب|quran|ramadan|islamic|serenity|arabic|typography|motion|cinema|ffmpeg|playwright)/i;
-const TAMANINA_IRRELEVANT_NOISE_RE = /\b(?:crypto|memecoin|bitcoin|nft|gambling|betting|poker|sportsbook|dating\s*app|celebrity\s*gossip|pop\s*album|nightclub|dj\s*remix)\b/i;
+const TAMANINA_NICHE_RELEVANCE_RE = /(?:قرآن|رمضان|طمأنين|سكين|دعاء|تلاو|صبر|توكل|رزق|فجر|صلاة|ذكر|خشوع|مسجد|إيمان|قلق|نفس|تعلق|هموم|استغفار|تأمل|روحان|بركة|هدوء|عائلة|أسرة|ضغوط\s*الحياة|quran|ramadan|islamic|serenity|tranquility|calligraphy|arabic\s*typography|motion\s*graphics|cinema\s*lab|ffmpeg|playwright)/i;
+const TAMANINA_GITHUB_CRAFT_RE = /\b(?:ffmpeg|playwright|remotion|motion|cinema|typography|calligraphy|quran|subtitle|video|svg|canvas|render)\b/i;
+const TAMANINA_IRRELEVANT_NOISE_RE = /(?:ضد|مباراة|الدوري|كأس|نادي|الأهلي|الزمالك|المصري\s+ضد|غزل\s*المحلة|بيراميدز|الإسماعيلي|كورة|كرة\s*القدم|تشكيل\s+مباراة|أهداف\s+مباراة|ترتيب\s+الدوري|برشلونة|ريال\s*مدريد|ليفربول|\b(?:crypto|memecoin|bitcoin|nft|gambling|betting|poker|sportsbook|dating\s*app|celebrity\s*gossip|pop\s*album|nightclub|dj\s*remix|football|soccer|premier\s*league|nlp\s*datasets?|open-data|wolof|pulaar|soninke|kubernetes|terraform)\b)/i;
 
 export function filterRelevantSignalsForChannel(signals = [], channelId = 'tamanina_space') {
   const cid = String(channelId || 'tamanina_space');
@@ -391,8 +392,12 @@ export function filterRelevantSignalsForChannel(signals = [], channelId = 'taman
         rejected.push({ topic: topic.slice(0, 80), reason: 'IRRELEVANT_NICHE_NOISE' });
         continue;
       }
-      // Require genuine topical relevance (Arabic/spiritual/Egypt audience OR relevant Cinema/tooling signal) so irrelevant noise is never dumped into prompts!
-      const isRelevant = TAMANINA_NICHE_RELEVANCE_RE.test(topic) || (s.source === 'google_trends_rss' && /[\u0600-\u06FF]/.test(topic) && Number(s.relevance_score || 0) >= 0.7);
+      if (String(s.source || '').toLowerCase() === 'github' && !TAMANINA_GITHUB_CRAFT_RE.test(topic)) {
+        rejected.push({ topic: topic.slice(0, 80), reason: 'OFF_NICHE_GITHUB_REPO' });
+        continue;
+      }
+      // Require genuine topical relevance (Arabic spiritual/psychological/wellbeing OR relevant Cinema/video craft) so irrelevant noise never enters prompts!
+      const isRelevant = TAMANINA_NICHE_RELEVANCE_RE.test(topic);
       if (!isRelevant) {
         rejected.push({ topic: topic.slice(0, 80), reason: 'LOW_CHANNEL_RELEVANCE' });
         continue;
@@ -613,11 +618,11 @@ export async function runAutonomousCreativeIntelligencePipeline(db, env, {
             ...parsed,
             receipt: {
               employee_id: agentId,
-              response_id: res?.response_id || res?.trace_id || null,
-              trace_id: res?.trace_id || null,
-              model: res?.model || null,
-              provider: res?.provider || null,
-              cost_usd: Number(res?.cost_usd ?? 0),
+              response_id: res?.provider_response?.response_id || res?.response_id || res?.dual_trace_id || res?.trace_id || null,
+              trace_id: res?.dual_trace_id || res?.trace_id || null,
+              model: res?.model || res?.provider_response?.model || null,
+              provider: res?.provider || res?.provider_response?.provider || null,
+              cost_usd: Number(res?.provider_response?.usage?.cost_usd ?? res?.cost_usd ?? 0),
             },
           };
         }
@@ -697,12 +702,19 @@ export async function runAutonomousCreativeIntelligencePipeline(db, env, {
     return rawRes;
   };
 
+  // Relevance-driven specialist selection (never forcing all 16 employees):
+  // Include AGT-16 (Behavioral Psychology) when discovery touches emotional hooks/retention/audience psychology;
+  // include AGT-15 (Cinema) for visual/motion angles, always pairing with AGT-14 for policy/originality criticism.
+  const combinedDiscText = `${discoveryBriefAr} ${radarBriefAr}`.toLowerCase();
+  const psychRelevant = /(?:احتفاظ|مشترك|نقر|ctr|هوك|قلق|تعلق|نفس|مشاعر|جمهور|تعليق|hook|retention|emotion|audience|psych)/i.test(combinedDiscText);
+  const recipientAgentIds = psychRelevant ? ['AGT-16', 'AGT-14'] : ['AGT-15', 'AGT-14'];
+
   const collabRes = await runBoundedCollaboration(db, {
     env: { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_EVENT_BUS: 'true' },
     idempotencyKey: `creative-pipe:${channelId}:${primaryDiscoveryId || 'rad'}:${corr}`,
     correlationId: corr,
     senderAgentId: 'AGT-04',
-    recipientAgentIds: ['AGT-15', 'AGT-14'],
+    recipientAgentIds,
     channelScope: channelId,
     discoveryId: primaryDiscoveryId,
     evidenceIds,
@@ -897,7 +909,12 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
   includeLiveTrends = false,
 } = {}) {
   if (!db) return null;
-  const [ch, recentEpsRes, reachRes, salmaFindings, indivMems, tomorrowPlanRow, discRes, shortsIntelRes, recentCommentsRes, forgeRadarRes] = await Promise.all([
+  const [
+    ch, recentEpsRes, reachRes, salmaFindings, indivMems, tomorrowPlanRow, discRes,
+    shortsIntelRes, recentCommentsRes, forgeRadarRes,
+    eligibleExpsRes, validatedSynExpRes, validatedSynPbRes, toolGapRes, forgePropRes, forgeToolsRes, collabPropRes,
+    agt16PsychBrief,
+  ] = await Promise.all([
     db.prepare(
       'SELECT id, name, subscribers, views_28d, watch_hours_28d, avg_pct_viewed, ctr_percent, updated_at FROM creator_channels WHERE id = ?'
     ).bind(channelId).first().catch(() => null),
@@ -911,7 +928,7 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
          FROM yt_reach_daily_metrics WHERE channel_id = ? AND report_type_id = 'channel_reach_basic_a1'
          ORDER BY report_date DESC LIMIT 60`
     ).bind(channelId).all().catch(() => ({ results: [] })),
-    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
+    loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-15', 'AGT-16'] }).catch(() => []),
     loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
     db.prepare(
       `SELECT decision_summary_ar, rationale_ar, created_at FROM company_decision_ledger
@@ -934,8 +951,53 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
       `SELECT id, radar_type, source, signal_kind, observed_vs_predicted, score, payload_json, created_at
          FROM omega_forge_radar_signals
         WHERE channel_id = ? AND radar_type IN ('trend_radar', 'competitive_lab')
-        ORDER BY created_at DESC LIMIT 8`
+        ORDER BY created_at DESC LIMIT 12`
     ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, proposer_agent_id, stage, question_ar, hypothesis_ar, challenger_spec_json, success_criteria_json, shadow_mode
+         FROM omega_scientific_experiments
+        WHERE channel_id = ? AND stage IN ('ELIGIBLE', 'EXECUTING', 'MEASURING')
+        ORDER BY updated_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, source_agent_id, problem_context_ar, generalizable_principles_json, confidence
+         FROM omega_synapse_experiences
+        WHERE channel_scope = ? AND status = 'VALIDATED'
+        ORDER BY updated_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, employee_id, version, bullets_json, shadow_mode
+         FROM omega_synapse_playbooks
+        WHERE channel_id = ? AND shadow_mode = 0
+        ORDER BY updated_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, source, signal_kind, payload_json, created_at
+         FROM omega_forge_radar_signals
+        WHERE channel_id = ? AND radar_type = 'tool_gap'
+        ORDER BY created_at DESC LIMIT 2`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, lab, stage, title_ar, updated_at
+         FROM omega_forge_proposals
+        WHERE channel_id = ? AND stage NOT IN ('REJECTED', 'ROLLED_BACK')
+        ORDER BY updated_at DESC LIMIT 3`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT tool_id, lab, status, version
+         FROM omega_forge_tools
+        WHERE status = 'ACTIVE'
+        ORDER BY updated_at DESC LIMIT 3`
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, outcome, participants_json, proposal_summary_ar, dissent_notes_ar, created_at
+         FROM omega_collab_proposals
+        WHERE channel_id = ?
+        ORDER BY created_at DESC LIMIT 2`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    import('./_omega-behavioral-psychology.js')
+      .then((m) => m.analyzeAudiencePsychologyFromD1(db, { channelId, limit: 15 }))
+      .catch(() => null),
   ]);
 
   const freshness = computeFreshnessClassification(ch?.updated_at);
@@ -1005,27 +1067,88 @@ export async function buildVerifiedOperationalContextForDecisions(db, env, {
       published_at: c.published_at,
       fetched_at: c.fetched_at,
     })),
-    institutional_radar_signals: (forgeRadarRes?.results || []).map((r) => {
-      const p = extractJsonSafe(r.payload_json) || {};
-      return {
-        id: r.id,
-        radar_type: r.radar_type,
-        source: r.source,
-        signal_kind: r.signal_kind,
-        observed_vs_predicted: r.observed_vs_predicted,
-        score: Number(r.score || 0),
-        topic: p.topic || p.channel_title || null,
-        created_at: r.created_at,
-      };
-    }),
+    institutional_radar_signals: filterRelevantSignalsForChannel(
+      (forgeRadarRes?.results || []).map((r) => {
+        const p = extractJsonSafe(r.payload_json) || {};
+        return {
+          id: r.id,
+          radar_type: r.radar_type,
+          source: r.source,
+          signal_kind: r.signal_kind,
+          observed_vs_predicted: r.observed_vs_predicted,
+          score: Number(r.score || 0),
+          topic: p.topic || p.channel_title || '',
+          created_at: r.created_at,
+        };
+      }),
+      channelId,
+    ).kept.slice(0, 6),
+    eligible_scientific_experiments: (eligibleExpsRes?.results || []).map((e) => ({
+      id: e.id,
+      proposer: e.proposer_agent_id,
+      stage: e.stage,
+      question_ar: String(e.question_ar || '').slice(0, 140),
+      challenger: extractJsonSafe(e.challenger_spec_json) || null,
+      criteria: extractJsonSafe(e.success_criteria_json) || null,
+    })),
+    validated_synapse_knowledge: [
+      ...(validatedSynPbRes?.results || []).map((p) => {
+        const bullets = extractJsonSafe(p.bullets_json);
+        const firstBullet = Array.isArray(bullets) && bullets[0] ? String(bullets[0]) : '';
+        return {
+          id: p.id,
+          kind: 'playbook',
+          by: p.employee_id,
+          rule_ar: firstBullet.slice(0, 140),
+        };
+      }),
+      ...(validatedSynExpRes?.results || []).map((x) => {
+        const principles = extractJsonSafe(x.generalizable_principles_json);
+        const firstRule = Array.isArray(principles) && principles[0] ? String(principles[0]) : String(x.problem_context_ar || '');
+        return {
+          id: x.id,
+          kind: 'validated_experience',
+          by: x.source_agent_id,
+          rule_ar: firstRule.slice(0, 140),
+          confidence: Number(x.confidence || 0),
+        };
+      }),
+    ].slice(0, 4),
+    active_tool_gaps_and_forge: {
+      tool_gaps: (toolGapRes?.results || []).map((g) => {
+        const p = extractJsonSafe(g.payload_json) || {};
+        return { id: g.id, remedy_class: g.signal_kind, gap: String(p.capability_gap || p.error_code || '').slice(0, 110) };
+      }),
+      forge_proposals: (forgePropRes?.results || []).map((f) => ({
+        id: f.id, lab: f.lab, stage: f.stage, title_ar: String(f.title_ar || '').slice(0, 90),
+      })),
+      active_forge_tools: (forgeToolsRes?.results || []).map((t) => ({
+        tool_id: t.tool_id, lab: t.lab, version: t.version,
+      })),
+    },
+    recent_creative_proposals: (collabPropRes?.results || []).map((c) => ({
+      id: c.id,
+      outcome: c.outcome,
+      participants: extractJsonSafe(c.participants_json) || [],
+      summary_ar: String(c.proposal_summary_ar || '').slice(0, 150),
+      dissent_ar: String(c.dissent_notes_ar || '').slice(0, 120),
+    })),
+    agt16_psychology_brief: agt16PsychBrief ? {
+      comments_sample_size: Number(agt16PsychBrief.comments_sample_size || 0),
+      shorts_sample_size: Number(agt16PsychBrief.shorts_sample_size || 0),
+      top_pain_points: (agt16PsychBrief.top_pain_points || []).slice(0, 3),
+      recommended_archetype: agt16PsychBrief.recommended_hook_archetype || null,
+      grounded_note_ar: String(agt16PsychBrief.grounded_note_ar || '').slice(0, 180),
+    } : null,
     egypt_trending_titles_sanitized: trendsSample,
   };
 }
 
 /**
- * Phase 07 — Intelligent Council (Shared Common Context + Compact Role-Specific Retrieval for All 15 Employees):
- * Deduplicates shared channel analytics/CTR/retention/trends while retrieving each employee's own
- * individual lessons, acquired skills, prior decisions, and role-relevant discoveries/constraints.
+ * Phase 07 — Intelligent Council (Shared Common Context + Relevance-Driven Retrieval for All 16 Employees):
+ * Deduplicates shared channel analytics/CTR/retention/trends while delivering only role-relevant
+ * cross-layer signals (Trend/Competitive Radar, Shorts Intel, AGT-16 Psychology, Artificial Scientist,
+ * Validated SYNAPSE, FRACTAL Skills, Creative Proposals, Tool Gaps & FORGE) without bloated prompts.
  */
 const ROLE_FOCUS_MAP = Object.freeze({
   'AGT-01': ['executive_strategy', 'portfolio', 'approvals'],
@@ -1043,6 +1166,7 @@ const ROLE_FOCUS_MAP = Object.freeze({
   'AGT-13': ['competitors', 'outliers', 'growth'],
   'AGT-14': ['policy', 'ypp', 'monetization', 'safety'],
   'AGT-15': ['motion', 'rendering', 'visual_engineering'],
+  'AGT-16': ['behavioral_psychology', 'sociology', 'emotional_hooks', 'retention_ctr_psychology', 'audience_pain_points'],
 });
 
 export async function buildRoleSpecificEmployeeContext(db, env, {
@@ -1101,6 +1225,24 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     id: d.id, by: d.discovered_by_agent_id, observation_ar: String(d.observation_ar || '').slice(0, 140),
   }));
 
+  // Relevance-driven cross-layer signal routing (never forces every tool into every employee!)
+  const wantsRadar = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-13', 'AGT-15'].includes(employeeId);
+  const wantsShortsAndComments = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-08', 'AGT-12', 'AGT-13', 'AGT-16'].includes(employeeId);
+  const wantsPsychology = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'].includes(employeeId);
+  const wantsExperiments = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-11', 'AGT-13', 'AGT-16'].includes(employeeId);
+  const wantsSynapse = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-11', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
+  const wantsForgeAndGaps = ['AGT-01', 'AGT-10', 'AGT-11', 'AGT-14', 'AGT-15'].includes(employeeId);
+  const wantsCreativeProposals = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
+
+  const relevantRadar = wantsRadar ? (shared?.institutional_radar_signals || []).slice(0, employeeId === 'AGT-01' ? 4 : 3) : [];
+  const relevantShorts = wantsShortsAndComments ? (shared?.shorts_intelligence_rows || []).slice(0, 4) : [];
+  const relevantComments = wantsShortsAndComments ? (shared?.recent_audience_comments || []).slice(0, 4) : [];
+  const relevantPsych = wantsPsychology ? (shared?.agt16_psychology_brief || null) : null;
+  const relevantExperiments = wantsExperiments ? (shared?.eligible_scientific_experiments || []).slice(0, 2) : [];
+  const relevantSynapse = wantsSynapse ? (shared?.validated_synapse_knowledge || []).slice(0, 3) : [];
+  const relevantForgeAndGaps = wantsForgeAndGaps ? (shared?.active_tool_gaps_and_forge || null) : null;
+  const relevantCreativeProposals = wantsCreativeProposals ? (shared?.recent_creative_proposals || []).slice(0, 2) : [];
+
   const archDigest = buildCompactArchitectureDigest(env);
   const retrievedIds = [
     `arch:${ARCHITECTURE_KNOWLEDGE_ID}`,
@@ -1108,6 +1250,12 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     ...roleDecisions.map((d) => `dec:${d.id}`),
     ...roleSalma.map((f) => `salma:${f.id}`),
     ...discoveries.map((d) => `disc:${d.id}`),
+    ...relevantRadar.map((r) => `radar:${r.id}`),
+    ...relevantExperiments.map((e) => `exp:${e.id}`),
+    ...relevantSynapse.map((s) => `syn:${s.id}`),
+    ...relevantCreativeProposals.map((c) => `cre:${c.id}`),
+    ...(relevantForgeAndGaps?.tool_gaps || []).map((g) => `gap:${g.id}`),
+    ...(relevantPsych ? [`psych:AGT-16:s${relevantPsych.shorts_sample_size}:c${relevantPsych.comments_sample_size}`] : []),
   ];
   const appliedSkillIds = roleSkills.map((s) => s.id);
 
@@ -1130,6 +1278,14 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     salma_role_guidance: roleSalma,
     acquired_skills: roleSkills,
     recent_discoveries: discoveries,
+    institutional_radar_signals: relevantRadar,
+    shorts_intelligence_rows: relevantShorts,
+    recent_audience_comments: relevantComments,
+    agt16_psychology_brief: relevantPsych,
+    eligible_scientific_experiments: relevantExperiments,
+    validated_synapse_knowledge: relevantSynapse,
+    active_tool_gaps_and_forge: relevantForgeAndGaps,
+    recent_creative_proposals: relevantCreativeProposals,
     retrieved_knowledge_ids: retrievedIds,
     applied_skill_ids: appliedSkillIds,
     _shared_raw: shared || null,
@@ -1615,7 +1771,40 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }).catch(() => null);
       }
 
-      // Section 08 — Classify real recurring cognitive/QA failures via In-Flight Tool Gap Radar (never spams Forge!)
+      // 3b) Natural Production independent evaluation of pending SYNAPSE transfers
+      // ONLY evaluates when genuine post-transfer observed execution traces exist (never fabricates or promotes unvalidated knowledge!)
+      const synapseEvalOutcomes = [];
+      const pendingTransfers = await db.prepare(
+        `SELECT id, target_agent_id, experience_id, created_at
+           FROM omega_synapse_transfers
+          WHERE target_channel_id = ? AND status = 'PENDING_INDEPENDENT_EVAL'
+          ORDER BY created_at ASC LIMIT 2`
+      ).bind(channelId).all().catch(() => ({ results: [] }));
+      for (const trf of (pendingTransfers?.results || [])) {
+        const postTrace = await db.prepare(
+          `SELECT execution_id, observed_outcome, decision_actually_executed, intelligence_changed_decision
+             FROM omega_execution_traces
+            WHERE channel_id = ? AND employee_id = ? AND created_at > ?
+              AND observed_outcome NOT IN ('PENDING_OUTCOME', 'NOT_EXECUTED')
+            ORDER BY created_at DESC LIMIT 1`
+        ).bind(channelId, trf.target_agent_id, trf.created_at).first().catch(() => null);
+        if (!postTrace?.execution_id) continue;
+        const positiveOutcome = ['VERIFIED_PASS', 'COMPLETED', 'DELIVERED', 'SUCCESS'].includes(String(postTrace.observed_outcome || '').toUpperCase());
+        const evalRes = await evaluateTransferredKnowledgeIndependently(db, enabledEnv, {
+          channelId,
+          transferId: trf.id,
+          record: {
+            evaluator_agent_id: 'AGT-11',
+            evaluation_context_ar: `تقييم تشغيلي مستقل لنقل الخبرة ${trf.id} بناءً على أثر التنفيذ الحقيقي ${postTrace.execution_id} (${postTrace.observed_outcome}).`,
+            evidence_ids: [postTrace.execution_id],
+            passed: positiveOutcome && Number(postTrace.decision_actually_executed || 0) === 1,
+            observed_delta_pct: positiveOutcome ? 1.0 : -1.0,
+            negative_transfer_detected: !positiveOutcome,
+            uncertainty_ar: 'تقييم تشغيلي أولي على عينة محدودة — الترقية لقاعدة دائمة تخضع لبوابة G16 وموافقة المؤسس.',
+          },
+        }).catch(() => null);
+        if (evalRes) synapseEvalOutcomes.push({ transfer_id: trf.id, trace_id: postTrace.execution_id, status: evalRes.status || evalRes.verdict || 'EVALUATED' });
+      }
       let toolGapOutcome = null;
       if (intelligenceLabOutcome?.status === 'FAILURES_DIAGNOSED_PLAN_GENERATED') {
         const topErr = intelligenceLabOutcome.recurring_reasoning_errors?.[0] || null;
