@@ -20,7 +20,7 @@ class TestOmega12ForgePython(unittest.TestCase):
         self.assertEqual(bad["code"], "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN")
 
         good = director.enforce_no_animate_beings_python(
-            "Serene midnight Islamic geometric star lattice, zero animate beings, no human figures",
+            "Serene midnight Islamic geometric star lattice, zero animate beings, no human figures, بشرى للقلوب، تلاوة بشرية معتمدة",
             "tamanina_space",
         )
         self.assertFalse(good["blocked"])

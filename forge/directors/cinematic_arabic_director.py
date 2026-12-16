@@ -40,7 +40,7 @@ ANIMATE_NEGATION_RE = re.compile(
 )
 ANIMATE_FORBIDDEN_RE = re.compile(
     r"\b(?:human|person|people|man|woman|boy|girl|child|children|face|faces|portrait|silhouette|human\s+figure|animal|animals|bird|birds|cat|cats|dog|dogs|creature|animate\s+being|living\s+being)\b"
-    r"|(?:إنسان|انسان|بشر|شخص|رجل|امرأة|طفل|وجه\s+إنسان|بورتريه|حيوان|طائر|قطة|كلب|ذوات\s+أرواح|كائنات\s+حية)",
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:إنسان|انسان|بشر|شخص|أشخاص|رجل|امرأة|طفل|أطفال|وجه\s+إنسان|بورتريه|حيوان|حيوانات|طائر|طيور|قطة|كلب|ذوات\s+أرواح|كائنات\s+حية)(?![\u0600-\u06FF])",
     re.IGNORECASE,
 )
 
