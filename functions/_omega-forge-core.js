@@ -575,35 +575,95 @@ export function buildForgeGate1TelegramMessage(proposal) {
     parse_mode: 'Markdown',
     reply_markup: {
       inline_keyboard: [[
-        { text: '✅ اعتماد البناء (Approve Build)', callback_data: `forge:g1:approve:${id}` },
-        { text: '❌ رفض (Reject)', callback_data: `forge:g1:reject:${id}` },
+        { text: '✅ اعتماد البناء', callback_data: `forge:g1:approve:${id}` },
+        { text: '❌ رفض', callback_data: `forge:g1:reject:${id}` },
       ]],
     },
   };
 }
 
+export function formatForgeVisionScoreLabel(visionScore) {
+  if (visionScore === null || visionScore === undefined || visionScore === '') {
+    return 'مؤجّل (كوتا Gemini 429)';
+  }
+  const num = Number(visionScore);
+  if (!Number.isFinite(num)) return 'مؤجّل (كوتا Gemini 429)';
+  return `${num}/100`;
+}
+
 export function buildForgeGate2TelegramMessage(proposal, { prNumber, commitSha, visionScore = null, ciStatus = 'GREEN' } = {}) {
   const id = String(proposal.id || proposal.proposal_id);
   const sha12 = String(commitSha || '').slice(0, 12);
+  const visionLabel = formatForgeVisionScoreLabel(visionScore);
   const text = [
     `🚀 *OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)*`,
     `• المعرّف: \`${id}\``,
     `• PR: \`#${prNumber}\` | Commit SHA المربوط: \`${sha12}\``,
-    `• حالة CI: \`${ciStatus}\`${visionScore !== null ? ` | تقييم Gemini Vision: \`${visionScore}/100\`` : ''}`,
+    `• حالة CI: \`${ciStatus}\` | تقييم Gemini Vision: \`${visionLabel}\``,
     `• العنوان: *${proposal.title_ar}*`,
-    `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر Canary 10% + Auto-Rollback.`,
+    `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر 100% Production + Auto-Rollback.`,
   ].join('\n');
   return {
     text,
     parse_mode: 'Markdown',
     reply_markup: {
-      inline_keyboard: [[
-        { text: '✅ اعتماد الدمج (Approve Merge)', callback_data: `forge:g2:approve:${id}:${prNumber}:${sha12}` },
-        { text: '🔁 تعديل (Revise)', callback_data: `forge:g2:revise:${id}:${prNumber}:${sha12}` },
-        { text: '❌ رفض (Reject)', callback_data: `forge:g2:reject:${id}:${prNumber}:${sha12}` },
-      ]],
+      inline_keyboard: [
+        [
+          { text: '✅ اعتماد الدمج', callback_data: `forge:g2:approve:${id}:${prNumber}:${sha12}` },
+        ],
+        [
+          { text: '🔄 تعديل', callback_data: `forge:g2:revise:${id}:${prNumber}:${sha12}` },
+          { text: '❌ رفض', callback_data: `forge:g2:reject:${id}:${prNumber}:${sha12}` },
+        ],
+      ],
     },
   };
+}
+
+async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
+  const sha = String(commitSha || '').trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(sha)) return 'UNKNOWN';
+  const repo = String(env?.GITHUB_REPOSITORY || 'engmahmoud2057-netizen/p2media-studio').trim();
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'P2Media-OMEGA12-Gate2/1.0',
+  };
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || env?.GITHUB_TOKEN || '').trim();
+  if (ghToken) headers.Authorization = `Bearer ${ghToken}`;
+  try {
+    const resp = await fetchImpl(`https://api.github.com/repos/${repo}/commits/${sha}/check-runs?per_page=30`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return 'UNKNOWN';
+    const data = await resp.json().catch(() => null);
+    const runs = Array.isArray(data?.check_runs) ? data.check_runs : [];
+    if (runs.length === 0) return 'UNKNOWN';
+    const validation = runs.find((r) => /controls|isolated validation/i.test(String(r?.name || '')));
+    if (validation && validation.status === 'completed' && validation.conclusion === 'success') {
+      return 'GREEN';
+    }
+    const anyFailed = runs.some((r) => r.status === 'completed' && ['failure', 'timed_out', 'cancelled'].includes(String(r.conclusion || '')));
+    if (anyFailed) return 'RED';
+    return 'PENDING';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
+function buildGateReceiptAr({ proposalId, gate, decisionAr, nextStage, commitSha = null, nowIso = '' }) {
+  const gateLabel = gate === 'g2' ? 'بوابة 2 (الدمج والإطلاق)' : 'بوابة 1 (اعتماد الفكرة)';
+  const lines = [
+    `📌 *إيصال تنفيذ قرار FORGE — ${gateLabel}*`,
+    `• المعرّف: \`${proposalId}\``,
+    `• القرار: *${decisionAr}*`,
+    ...(nextStage ? [`• المرحلة الجديدة: \`${nextStage}\``] : []),
+    ...(commitSha ? [`• الـ Commit SHA الموثّق: \`${String(commitSha).slice(0, 12)}\``] : []),
+    `• التوقيت (القاهرة): \`${nowIso || cairoNow().iso}\``,
+    `• التكلفة الإضافية: \`$0.00\``,
+  ];
+  return lines.join('\n');
 }
 
 /**
@@ -619,16 +679,33 @@ export async function processForgeTelegramGateAction(db, env, {
   callbackQueryId = '',
   currentPrSha = null,
   liveCiStatus = null,
+  allowLiveCiLookup = false,
+  fetchImpl = null,
 } = {}) {
   await ensureForgeTables(db);
+  const now = cairoNow().iso;
   const founderChat = configuredPrivateFounderChat(env);
   if (!founderChat || String(chatId || '').trim() !== founderChat) {
-    return { ok: false, code: 'UNAUTHORIZED_FOUNDER_CHAT', verdict: 'REJECTED' };
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED_FOUNDER_CHAT',
+      verdict: 'REJECTED',
+      toast_ar: '⛔ غير مصرح: هذا الإجراء محصور في محادثة المؤسس فقط.',
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
 
   const parts = String(callbackData || '').trim().split(':');
   if (parts[0] !== 'forge' || !['g1', 'g2'].includes(parts[1])) {
-    return { ok: false, code: 'INVALID_FORGE_CALLBACK', verdict: 'REJECTED' };
+    return {
+      ok: false,
+      code: 'INVALID_FORGE_CALLBACK',
+      verdict: 'REJECTED',
+      toast_ar: '⛔ صيغة الزر غير صالحة.',
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
   const gate = parts[1];
   const action = parts[2];
@@ -648,15 +725,24 @@ export async function processForgeTelegramGateAction(db, env, {
       code: 'DUPLICATE_CALLBACK_IGNORED',
       verdict: prior.verdict,
       proposal_id: prior.proposal_id,
+      toast_ar: `ℹ️ تم تسجيل القرار مسبقاً (${prior.proposal_id}: ${prior.verdict}).`,
+      receipt_ar: null,
+      timestamp_cairo: now,
     };
   }
 
   const prop = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
   if (!prop) {
-    return { ok: false, code: 'PROPOSAL_NOT_FOUND', verdict: 'REJECTED' };
+    return {
+      ok: false,
+      code: 'PROPOSAL_NOT_FOUND',
+      verdict: 'REJECTED',
+      toast_ar: `⛔ المقترح غير موجود في قاعدة البيانات (${proposalId}).`,
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
 
-  const now = cairoNow().iso;
   const recordApproval = async (verdict, reason, shaUsed = null, ciUsed = null) => {
     await db.prepare(`
       INSERT INTO omega_forge_approvals (
@@ -668,29 +754,78 @@ export async function processForgeTelegramGateAction(db, env, {
   if (gate === 'g1') {
     if (prop.stage !== 'GATE1_IDEA_PENDING') {
       await recordApproval('BLOCKED', `UNEXPECTED_STAGE:${prop.stage}`);
-      return { ok: false, code: `UNEXPECTED_STAGE:${prop.stage}`, verdict: 'BLOCKED' };
+      return {
+        ok: false,
+        code: `UNEXPECTED_STAGE:${prop.stage}`,
+        verdict: 'BLOCKED',
+        proposal_id: proposalId,
+        toast_ar: `ℹ️ المقترح ${proposalId} لم يعد في انتظار بوابة 1 (الحالة: ${prop.stage}).`,
+        receipt_ar: null,
+        timestamp_cairo: now,
+      };
     }
     if (action === 'approve') {
       await advanceForgeProposalStage(db, proposalId, 'ISOLATED_DEV');
       await recordApproval('APPROVED_BUILD', 'GATE1_FOUNDER_APPROVED');
-      return { ok: true, gate: 'g1', verdict: 'APPROVED_BUILD', next_stage: 'ISOLATED_DEV', proposal_id: proposalId };
+      return {
+        ok: true,
+        gate: 'g1',
+        verdict: 'APPROVED_BUILD',
+        next_stage: 'ISOLATED_DEV',
+        proposal_id: proposalId,
+        timestamp_cairo: now,
+        toast_ar: `✅ تم اعتماد بناء ${proposalId} بنجاح`,
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: '✅ اعتماد البناء (APPROVED_BUILD)', nextStage: 'ISOLATED_DEV', nowIso: now }),
+      };
     }
     if (action === 'reject') {
       await advanceForgeProposalStage(db, proposalId, 'REJECTED');
       await recordApproval('REJECTED', 'GATE1_FOUNDER_REJECTED');
-      return { ok: true, gate: 'g1', verdict: 'REJECTED', next_stage: 'REJECTED', proposal_id: proposalId };
+      return {
+        ok: true,
+        gate: 'g1',
+        verdict: 'REJECTED',
+        next_stage: 'REJECTED',
+        proposal_id: proposalId,
+        timestamp_cairo: now,
+        toast_ar: `❌ تم رفض المقترح ${proposalId}`,
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: '❌ رفض المقترح (REJECTED)', nextStage: 'REJECTED', nowIso: now }),
+      };
     }
-    return { ok: false, code: 'INVALID_G1_ACTION', verdict: 'REJECTED' };
+    return {
+      ok: false,
+      code: 'INVALID_G1_ACTION',
+      verdict: 'REJECTED',
+      toast_ar: '⛔ إجراء غير معروف لبوابة 1.',
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
 
   // Gate 2: Merge Gate — strict PR number + commit SHA binding + live CI GREEN re-check!
   if (prop.stage !== 'GATE2_MERGE_PENDING') {
     await recordApproval('BLOCKED', `UNEXPECTED_STAGE:${prop.stage}`, boundShaPrefix, liveCiStatus);
-    return { ok: false, code: `UNEXPECTED_STAGE:${prop.stage}`, verdict: 'BLOCKED' };
+    return {
+      ok: false,
+      code: `UNEXPECTED_STAGE:${prop.stage}`,
+      verdict: 'BLOCKED',
+      proposal_id: proposalId,
+      toast_ar: `ℹ️ المقترح ${proposalId} لم يعد في انتظار بوابة 2 (الحالة: ${prop.stage}).`,
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
   if (!prNumber || Number(prop.pr_number) !== prNumber) {
     await recordApproval('INVALIDATED', 'PR_NUMBER_MISMATCH', boundShaPrefix, liveCiStatus);
-    return { ok: false, code: 'PR_NUMBER_MISMATCH', verdict: 'INVALIDATED' };
+    return {
+      ok: false,
+      code: 'PR_NUMBER_MISMATCH',
+      verdict: 'INVALIDATED',
+      proposal_id: proposalId,
+      toast_ar: '⛔ رقم الـ PR غير مطابق — تم إبطال الموافقة.',
+      receipt_ar: null,
+      timestamp_cairo: now,
+    };
   }
   const effectiveSha = String(currentPrSha || prop.pr_commit_sha || '').trim();
   if (!boundShaPrefix || !effectiveSha.startsWith(boundShaPrefix) || (prop.pr_commit_sha && currentPrSha && prop.pr_commit_sha !== currentPrSha)) {
@@ -699,25 +834,62 @@ export async function processForgeTelegramGateAction(db, env, {
       ok: false,
       code: 'STALE_COMMIT_SHA_APPROVAL_INVALIDATED',
       verdict: 'INVALIDATED',
+      proposal_id: proposalId,
       bound_sha_prefix: boundShaPrefix,
       current_pr_sha: effectiveSha,
+      timestamp_cairo: now,
+      toast_ar: '⛔ تغيّر الـ Commit SHA — تم إبطال زر الموافقة القديم تلقائياً.',
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '⛔ إبطال تلقائي (تغيّر Commit SHA)', nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
     };
   }
 
   if (action === 'reject') {
     await advanceForgeProposalStage(db, proposalId, 'REJECTED');
     await recordApproval('REJECTED', 'GATE2_FOUNDER_REJECTED', effectiveSha, liveCiStatus);
-    return { ok: true, gate: 'g2', verdict: 'REJECTED', next_stage: 'REJECTED', proposal_id: proposalId };
+    return {
+      ok: true,
+      gate: 'g2',
+      verdict: 'REJECTED',
+      next_stage: 'REJECTED',
+      proposal_id: proposalId,
+      verified_commit_sha: effectiveSha,
+      timestamp_cairo: now,
+      toast_ar: `❌ تم رفض دمج ${proposalId}`,
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '❌ رفض الدمج (REJECTED)', nextStage: 'REJECTED', commitSha: effectiveSha, nowIso: now }),
+    };
   }
   if (action === 'revise') {
     await advanceForgeProposalStage(db, proposalId, 'ISOLATED_DEV');
     await recordApproval('REVISION_REQUESTED', 'GATE2_FOUNDER_REVISE', effectiveSha, liveCiStatus);
-    return { ok: true, gate: 'g2', verdict: 'REVISION_REQUESTED', next_stage: 'ISOLATED_DEV', proposal_id: proposalId };
+    return {
+      ok: true,
+      gate: 'g2',
+      verdict: 'REVISION_REQUESTED',
+      next_stage: 'ISOLATED_DEV',
+      proposal_id: proposalId,
+      verified_commit_sha: effectiveSha,
+      timestamp_cairo: now,
+      toast_ar: `🔄 تم إعادة ${proposalId} للتعديل`,
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '🔄 طلب تعديل (REVISION_REQUESTED)', nextStage: 'ISOLATED_DEV', commitSha: effectiveSha, nowIso: now }),
+    };
   }
   if (action === 'approve') {
-    if (String(liveCiStatus || '').toUpperCase() !== 'GREEN') {
-      await recordApproval('BLOCKED', `CI_NOT_GREEN:${liveCiStatus || 'UNKNOWN'}`, effectiveSha, liveCiStatus);
-      return { ok: false, code: 'CI_NOT_GREEN_MERGE_BLOCKED', verdict: 'BLOCKED', ci_status: liveCiStatus || 'UNKNOWN' };
+    let resolvedCi = liveCiStatus;
+    if (!resolvedCi && allowLiveCiLookup) {
+      resolvedCi = await resolveLiveCommitCiStatus(effectiveSha, env, fetchImpl || fetch);
+    }
+    if (String(resolvedCi || '').toUpperCase() !== 'GREEN') {
+      await recordApproval('BLOCKED', `CI_NOT_GREEN:${resolvedCi || 'UNKNOWN'}`, effectiveSha, resolvedCi);
+      return {
+        ok: false,
+        code: 'CI_NOT_GREEN_MERGE_BLOCKED',
+        verdict: 'BLOCKED',
+        proposal_id: proposalId,
+        ci_status: resolvedCi || 'UNKNOWN',
+        timestamp_cairo: now,
+        toast_ar: `⛔ تم منع الدمج: حالة CI هي ${resolvedCi || 'UNKNOWN'} وليست GREEN.`,
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: `⛔ منع الدمج (CI=${resolvedCi || 'UNKNOWN'})`, nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
+      };
     }
     await advanceForgeProposalStage(db, proposalId, 'CANARY');
     await recordApproval('APPROVED_MERGE_CANARY', 'GATE2_SHA_AND_CI_VERIFIED', effectiveSha, 'GREEN');
@@ -729,9 +901,20 @@ export async function processForgeTelegramGateAction(db, env, {
       proposal_id: proposalId,
       pr_number: prNumber,
       verified_commit_sha: effectiveSha,
+      ci_status: 'GREEN',
+      timestamp_cairo: now,
+      toast_ar: `✅ تم اعتماد دمج ${proposalId} (CI GREEN + SHA مطابق)`,
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '✅ اعتماد الدمج والإطلاق 100% Production + Auto-Rollback', nextStage: 'CANARY', commitSha: effectiveSha, nowIso: now }),
     };
   }
-  return { ok: false, code: 'INVALID_G2_ACTION', verdict: 'REJECTED' };
+  return {
+    ok: false,
+    code: 'INVALID_G2_ACTION',
+    verdict: 'REJECTED',
+    toast_ar: '⛔ إجراء غير معروف لبوابة 2.',
+    receipt_ar: null,
+    timestamp_cairo: now,
+  };
 }
 
 /**

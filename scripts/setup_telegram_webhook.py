@@ -69,7 +69,7 @@ def main() -> int:
         res = _tg_call(token, "setWebhook", {
             "url": wh_url,
             "secret_token": secret,
-            "allowed_updates": ["message"],
+            "allowed_updates": ["message", "callback_query"],
         })
         print(f"[WEBHOOK] url={wh_url} ok={res.get('ok')} desc={res.get('description')}")
 

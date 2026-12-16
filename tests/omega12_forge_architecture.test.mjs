@@ -416,3 +416,121 @@ test('OMEGA 12 [v2 UPGRADES]: SYNAPSE v2 selective gate & negative-transfer deca
   const recoveredBody = await recoveredResp.json();
   assert.equal(recoveredBody.ok, true);
 });
+
+test('OMEGA 12 [TELEGRAM GATE CALLBACK UX & ROUND-TRIP]: answerCallbackQuery on success+error, D1 receipt, null Vision score label, 100% Production copy & mobile-safe buttons', async () => {
+  const db = await createMemoryD1();
+  const env = {
+    DB: db,
+    CREATOR_TELEGRAM_CHAT_ID: '555000111',
+    CREATOR_TELEGRAM_BOT_TOKEN: '12345:AAtestToken_123',
+    CREATOR_TELEGRAM_WEBHOOK_SECRET: 'sec-123',
+  };
+
+  // 1) Null Vision score MUST NEVER render as 0/100; Gate 2 copy uses 100% Production + Auto-Rollback & 2-row mobile buttons
+  const sha = '909c1689f2739addde50502e824c156f9516127b';
+  const g1 = buildForgeGate1TelegramMessage({ id: 'FRG-PRP-TEST1', lab: 'cinema', proposer_employee_id: 'AGT-15', title_ar: 'اختبار', summary_ar: 'ملخص' });
+  assert.equal(g1.reply_markup.inline_keyboard.length, 1);
+  assert.ok(g1.reply_markup.inline_keyboard[0].every((b) => b.text.length <= 18));
+
+  const g2Null = buildForgeGate2TelegramMessage({ id: 'FRG-PRP-TEST2', title_ar: 'اختبار 2' }, { prNumber: 12, commitSha: sha, visionScore: null, ciStatus: 'GREEN' });
+  assert.doesNotMatch(g2Null.text, /0\/100/);
+  assert.match(g2Null.text, /مؤجّل \(كوتا Gemini 429\)/);
+  assert.match(g2Null.text, /100% Production \+ Auto-Rollback/);
+  assert.doesNotMatch(g2Null.text, /Canary 10%/);
+  assert.equal(g2Null.reply_markup.inline_keyboard.length, 2);
+  assert.ok(g2Null.reply_markup.inline_keyboard.flat().every((b) => b.text.length <= 18));
+
+  // 2) Full Gate 1 callback_data round-trip: builder -> telegramPost -> answerCallbackQuery + editMessageReplyMarkup + sendMessage receipt + D1 update
+  const p = await createForgeProposal(db, { lab: 'cinema', titleAr: 'اختبار حي', summaryAr: 'ملخص حي', proposerEmployeeId: 'AGT-15' });
+  for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL', 'GATE1_IDEA_PENDING']) {
+    await advanceForgeProposalStage(db, p.proposal_id, st);
+  }
+  const built = buildForgeGate1TelegramMessage({ id: p.proposal_id, lab: 'cinema', proposer_employee_id: 'AGT-15', title_ar: 'اختبار حي', summary_ar: 'ملخص حي' });
+  const approveData = built.reply_markup.inline_keyboard[0][0].callback_data;
+
+  const tgCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    const body = init?.body ? JSON.parse(init.body) : null;
+    tgCalls.push({ url: u, body });
+    if (u.includes('/commits/') && u.includes('/check-runs')) {
+      return Response.json({ check_runs: [{ name: 'controls', status: 'completed', conclusion: 'success' }] });
+    }
+    return Response.json({ ok: true, result: { message_id: 999 } });
+  };
+  try {
+    const reqOk = new Request('https://p2media-studio.pages.dev/api/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'sec-123' },
+      body: JSON.stringify({
+        callback_query: {
+          id: 'cb-roundtrip-1',
+          from: { id: 555000111 },
+          message: { message_id: 952, chat: { id: 555000111 } },
+          data: approveData,
+        },
+      }),
+    });
+    const respOk = await telegramPost({ request: reqOk, env });
+    assert.equal(respOk.status, 200);
+    const bodyOk = await respOk.json();
+    assert.equal(bodyOk.ok, true);
+    assert.equal(bodyOk.verdict, 'APPROVED_BUILD');
+    assert.ok(tgCalls.some((c) => c.url.endsWith('/answerCallbackQuery') && c.body?.text?.includes(p.proposal_id)));
+    assert.ok(tgCalls.some((c) => c.url.endsWith('/editMessageReplyMarkup') && c.body?.message_id === 952));
+    assert.ok(tgCalls.some((c) => c.url.endsWith('/sendMessage') && c.body?.text?.includes(p.proposal_id) && c.body?.reply_to_message_id === 952));
+
+    const updatedProp = await db.prepare('SELECT stage FROM omega_forge_proposals WHERE id = ?').bind(p.proposal_id).first();
+    assert.equal(updatedProp.stage, 'ISOLATED_DEV');
+    const approvalRow = await db.prepare('SELECT verdict FROM omega_forge_approvals WHERE proposal_id = ?').bind(p.proposal_id).first();
+    assert.equal(approvalRow.verdict, 'APPROVED_BUILD');
+
+    // 3) Rejection/error path STILL calls answerCallbackQuery with show_alert=true and returns HTTP 200 so Telegram never retries forever
+    tgCalls.length = 0;
+    const reqErr = new Request('https://p2media-studio.pages.dev/api/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'sec-123' },
+      body: JSON.stringify({
+        callback_query: {
+          id: 'cb-roundtrip-missing',
+          from: { id: 555000111 },
+          message: { message_id: 952, chat: { id: 555000111 } },
+          data: 'forge:g1:approve:FRG-PRP-DOESNOTEXIST',
+        },
+      }),
+    });
+    const respErr = await telegramPost({ request: reqErr, env });
+    assert.equal(respErr.status, 200);
+    const bodyErr = await respErr.json();
+    assert.equal(bodyErr.ok, false);
+    assert.equal(bodyErr.code, 'PROPOSAL_NOT_FOUND');
+    assert.ok(tgCalls.some((c) => c.url.endsWith('/answerCallbackQuery') && c.body?.show_alert === true));
+
+    // 4) Live Gate 2 approve resolves GitHub check-runs automatically when Telegram webhook does not pass live_ci_status
+    await advanceForgeProposalStage(db, p.proposal_id, 'EXPERIMENTATION');
+    await advanceForgeProposalStage(db, p.proposal_id, 'VALIDATION');
+    await advanceForgeProposalStage(db, p.proposal_id, 'GATE2_MERGE_PENDING', { pr_number: 12, pr_commit_sha: sha });
+    const builtG2 = buildForgeGate2TelegramMessage({ id: p.proposal_id, title_ar: 'اختبار حي' }, { prNumber: 12, commitSha: sha, visionScore: null });
+    const reqG2 = new Request('https://p2media-studio.pages.dev/api/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': 'sec-123' },
+      body: JSON.stringify({
+        callback_query: {
+          id: 'cb-roundtrip-g2',
+          from: { id: 555000111 },
+          message: { message_id: 953, chat: { id: 555000111 } },
+          data: builtG2.reply_markup.inline_keyboard[0][0].callback_data,
+        },
+      }),
+    });
+    const respG2 = await telegramPost({ request: reqG2, env });
+    assert.equal(respG2.status, 200);
+    const bodyG2 = await respG2.json();
+    assert.equal(bodyG2.ok, true);
+    assert.equal(bodyG2.verdict, 'APPROVED_MERGE_CANARY');
+    assert.equal(bodyG2.ci_status, 'GREEN');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

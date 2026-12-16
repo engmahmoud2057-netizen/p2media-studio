@@ -2708,6 +2708,103 @@ async function arenaAction(action,env,body) {
     });
   }
 
+  if (action === 'sync_telegram_webhook_updates') {
+    const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+    const secret = String(env?.CREATOR_TELEGRAM_WEBHOOK_SECRET || '').trim();
+    const baseUrl = String(body.base_url || 'https://p2media-studio.pages.dev').replace(/\/+$/, '');
+    const targetUrl = `${baseUrl}/api/telegram`;
+    if (!token) return jsonResponse(503, { ok: false, error: 'TELEGRAM_BOT_TOKEN_MISSING' });
+
+    const tgPost = async (method, payload = null) => {
+      const resp = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: payload ? 'POST' : 'GET',
+        headers: payload ? { 'content-type': 'application/json' } : {},
+        body: payload ? JSON.stringify(payload) : undefined,
+        signal: AbortSignal.timeout(10000),
+      });
+      return resp.json().catch(() => ({ ok: false, http_status: resp.status }));
+    };
+
+    const pickWebhook = (info) => {
+      const r = info?.result || {};
+      return {
+        ok: Boolean(info?.ok),
+        url: r.url ?? null,
+        has_custom_certificate: Boolean(r.has_custom_certificate),
+        pending_update_count: r.pending_update_count ?? null,
+        allowed_updates: Array.isArray(r.allowed_updates) ? r.allowed_updates : null,
+        last_error_date: r.last_error_date ?? null,
+        last_error_message: r.last_error_message ?? null,
+      };
+    };
+
+    const beforeInfo = await tgPost('getWebhookInfo');
+    const beforeWebhook = pickWebhook(beforeInfo);
+
+    const setPayload = {
+      url: targetUrl,
+      allowed_updates: ['message', 'callback_query'],
+      ...(secret ? { secret_token: secret } : {}),
+    };
+    const setRes = await tgPost('setWebhook', setPayload);
+    const afterInfo = await tgPost('getWebhookInfo');
+    const afterWebhook = pickWebhook(afterInfo);
+
+    let testCard = null;
+    if (body.send_live_gate1_test_card === true) {
+      const { configuredPrivateFounderChat } = await import('../_omega-telegram-acceptance-report.js');
+      const {
+        advanceForgeProposalStage,
+        buildForgeGate1TelegramMessage,
+        createForgeProposal,
+      } = await import('../_omega-forge-core.js');
+      const founderChat = configuredPrivateFounderChat(env);
+      const sha = String(body.commit_sha || env?.CF_PAGES_COMMIT_SHA || '').slice(0, 12);
+      if (founderChat) {
+        const prop = await createForgeProposal(env.DB, {
+          channelId: 'tamanina_space',
+          lab: 'cinema',
+          titleAr: `اختبار حي لأزرار بوابة 1 بعد تفعيل callback_query (${sha || 'main'})`,
+          summaryAr: 'بطاقة اختبار حية بأزرار قصيرة مهيأة للجوّال — اضغط «✅ اعتماد البناء» أو «❌ رفض» لتأكيد الاستجابة الفورية وإيصال D1 العربي.',
+          proposerEmployeeId: 'AGT-15',
+          targetToolId: 'forge.directors.cinematic_arabic_director',
+        });
+        for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL']) {
+          await advanceForgeProposalStage(env.DB, prop.proposal_id, st);
+        }
+        await env.DB.prepare("UPDATE omega_forge_proposals SET stage = 'GATE1_IDEA_PENDING', updated_at = ? WHERE id = ?")
+          .bind(new Date().toISOString(), prop.proposal_id).run();
+
+        const msg = buildForgeGate1TelegramMessage({
+          id: prop.proposal_id,
+          lab: 'cinema',
+          proposer_employee_id: 'AGT-15',
+          title_ar: `اختبار حي لبوابة 1 — تفعيل callback_query (${sha || 'main'})`,
+          summary_ar: 'بطاقة اختبار حية على Production webhook — اضغط الزر للتحقق الفوري من الإشعار وإيصال D1 (التكلفة $0.00).',
+        });
+        const sendRes = await tgPost('sendMessage', { chat_id: founderChat, ...msg });
+        testCard = {
+          ok: Boolean(sendRes?.ok),
+          proposal_id: prop.proposal_id,
+          telegram_message_id: sendRes?.result?.message_id ?? null,
+          callback_data_approve: msg.reply_markup.inline_keyboard[0][0].callback_data,
+          callback_data_reject: msg.reply_markup.inline_keyboard[0][1].callback_data,
+          buttons: msg.reply_markup.inline_keyboard,
+        };
+      }
+    }
+
+    return jsonResponse(200, {
+      ok: Boolean(setRes?.ok && afterWebhook.ok && Array.isArray(afterWebhook.allowed_updates) && afterWebhook.allowed_updates.includes('callback_query')),
+      deployed_commit_sha: env?.CF_PAGES_COMMIT_SHA || null,
+      before_webhook: beforeWebhook,
+      set_webhook_ok: Boolean(setRes?.ok),
+      set_webhook_description: setRes?.description || null,
+      after_webhook: afterWebhook,
+      live_gate1_test_card: testCard,
+    });
+  }
+
   if (action === 'forge_seed_live_gate_proposal') {
     const {
       advanceForgeProposalStage,
@@ -2718,7 +2815,9 @@ async function arenaAction(action,env,body) {
     const channelId = String(body.channel_id || 'tamanina_space').trim();
     const sha = String(body.commit_sha || env.CF_PAGES_COMMIT_SHA || '').trim();
     const prNumber = Number(body.pr_number || 12);
-    const visionScore = body.vision_score !== undefined ? Number(body.vision_score) : null;
+    const visionScore = (body.vision_score !== undefined && body.vision_score !== null && body.vision_score !== '' && Number.isFinite(Number(body.vision_score)))
+      ? Number(body.vision_score)
+      : null;
 
     // Seed live Gate 1 proposal (ready for Founder click)
     const p1 = await createForgeProposal(env.DB, {

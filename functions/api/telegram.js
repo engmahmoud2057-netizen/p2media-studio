@@ -2332,29 +2332,91 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     if (secret && request.headers.get('x-telegram-bot-api-secret-token') !== secret) {
       return jsonResponse(401, { detail: 'Invalid Telegram webhook secret' });
     }
+    const cbId = String(body.callback_query.id || '');
     const cbChatId = String(body.callback_query?.message?.chat?.id || body.callback_query?.from?.id || '');
-    const { processForgeTelegramGateAction } = await import('../_omega-forge-core.js');
-    const gateRes = await processForgeTelegramGateAction(env.DB, env, {
-      callbackData: String(body.callback_query.data),
-      chatId: cbChatId,
-      callbackQueryId: String(body.callback_query.id || ''),
-      currentPrSha: body.current_pr_sha || null,
-      liveCiStatus: body.live_ci_status || null,
-    });
+    const cbMessageId = body.callback_query?.message?.message_id || null;
     const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
-    if (token && body.callback_query.id) {
+    let gateRes;
+    try {
+      const { processForgeTelegramGateAction } = await import('../_omega-forge-core.js');
+      gateRes = await processForgeTelegramGateAction(env.DB, env, {
+        callbackData: String(body.callback_query.data),
+        chatId: cbChatId,
+        callbackQueryId: cbId,
+        currentPrSha: body.current_pr_sha || null,
+        liveCiStatus: body.live_ci_status || null,
+        allowLiveCiLookup: true,
+      });
+    } catch (err) {
+      gateRes = {
+        ok: false,
+        code: 'FORGE_CALLBACK_EXCEPTION',
+        verdict: 'ERROR',
+        error: String(err?.message || err).slice(0, 140),
+        toast_ar: '⛔ حدث خطأ تقني أثناء تنفيذ القرار — أُبلغ السجل دون أي تغيير غير آمن.',
+        receipt_ar: null,
+      };
+    }
+
+    const answerText = String(
+      gateRes?.toast_ar || (gateRes?.ok ? `✅ ${gateRes.verdict}` : `⛔ ${gateRes?.code || gateRes?.verdict || 'ERROR'}`)
+    ).slice(0, 190);
+
+    if (token && cbId) {
       await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
-          callback_query_id: body.callback_query.id,
-          text: gateRes.ok ? `✅ ${gateRes.verdict}` : `⛔ ${gateRes.code || gateRes.verdict}`,
-          show_alert: !gateRes.ok,
+          callback_query_id: cbId,
+          text: answerText,
+          show_alert: !gateRes?.ok,
         }),
       }).catch(() => {});
     }
-    return jsonResponse(gateRes.ok ? 200 : 403, gateRes);
+
+    if (token && cbChatId && gateRes?.receipt_ar) {
+      // Clear inline buttons on the original card once a terminal decision is applied cleanly
+      if (gateRes.ok && !gateRes.deduplicated && cbMessageId) {
+        await fetch(`https://api.telegram.org/bot${token}/editMessageReplyMarkup`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            reply_markup: { inline_keyboard: [] },
+          }),
+        }).catch(() => {});
+      }
+      // Send immediate Arabic confirmation receipt with Proposal ID, decision, SHA, and timestamp
+      const sendPayload = {
+        chat_id: cbChatId,
+        text: gateRes.receipt_ar,
+        parse_mode: 'Markdown',
+        ...(cbMessageId ? { reply_to_message_id: cbMessageId } : {}),
+      };
+      const sent = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(6000),
+        body: JSON.stringify(sendPayload),
+      }).catch(() => null);
+      if (sent && !sent.ok) {
+        const plainPayload = { ...sendPayload };
+        delete plainPayload.parse_mode;
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(6000),
+          body: JSON.stringify(plainPayload),
+        }).catch(() => {});
+      }
+    }
+
+    // Always return HTTP 200 to Telegram after authenticating the webhook secret so Telegram
+    // never marks the webhook as failing or retries rejected/deduplicated clicks infinitely.
+    return jsonResponse(200, gateRes);
   }
 
   // 1. Live Telegram Webhook path (secured by X-Telegram-Bot-Api-Secret-Token when set)

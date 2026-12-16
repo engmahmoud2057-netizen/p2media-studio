@@ -243,3 +243,63 @@ jobs:
           path: /tmp/omega12_live_3labs
           retention-days: 30
           overwrite: true
+
+  telegram_webhook_repair_and_verify:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Fix Telegram Forge Gate:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-WebhookRepair/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]}", flush=True)
+                  if deployed == target:
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Sync Telegram Webhook allowed_updates (message + callback_query) and Send Clean Live Gate 1 Test Card
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          req = urllib.request.Request(
+              f"{base}/api/omega-control",
+              data=json.dumps({
+                  "action": "sync_telegram_webhook_updates",
+                  "base_url": base,
+                  "commit_sha": os.environ.get("GITHUB_SHA", ""),
+                  "send_live_gate1_test_card": True,
+              }).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {bridge}",
+                  "Content-Type": "application/json",
+                  "User-Agent": "P2Media-WebhookRepair/1.0",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=30) as r:
+              res = json.loads(r.read().decode("utf-8"))
+          print("::notice title=TELEGRAM_WEBHOOK_REPAIR_RECEIPTS::" + json.dumps(res, ensure_ascii=False), flush=True)
+          if not res.get("ok"):
+              raise SystemExit(f"WEBHOOK_REPAIR_FAILED: {res}")
+          PY
