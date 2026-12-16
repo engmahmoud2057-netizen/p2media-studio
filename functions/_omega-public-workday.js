@@ -1148,92 +1148,108 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
   let creativeDirectionLine = '';
   let reviewDecisionAr = '';
 
+  const channelLabelAr = ch === 'tamanina_space' ? 'قناة طمأنينة' : ch;
+  const cleanLine = (s, max = 180) => String(s ?? '')
+    .replace(/[*`]+/g, '')
+    .replace(/\byt_shorts_intelligence\b/g, 'بيانات الشورتس')
+    .replace(/\byt_recent_comments\b/g, 'تعليقات الجمهور')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+  const receiptRefs = [];
+
   for (const item of entries) {
     const job = item?.job || {};
     const art = item?.artifact || {};
     const empId = String(art.employee_id || job.owner_role_id || '').trim();
-    if (job.task_id) taskIds.push(`${job.task_id} (${empId || 'AGT'})`);
+    if (job.task_id) taskIds.push(`${job.task_id} (${empId || 'فريق'})`);
     const meta = CANONICAL_AGENT_BY_ID[empId] || { name_ar: empId, role_ar: 'متخصص' };
-    const rcptId = art?.receipt?.response_id || 'بدون إيصال';
-    const rawTxt = String(art?.text_ar || '').replace(/\s+/g, ' ').trim();
+    const rcptId = art?.receipt?.response_id || '';
+    if (rcptId) receiptRefs.push(rcptId);
+    const rawTxt = cleanLine(art?.text_ar || '', 400);
     if (job.review && rawTxt) {
       const parsedRev = extractJsonSafe(art.text_ar);
-      reviewDecisionAr = String(parsedRev?.decision_ar || rawTxt).slice(0, 260);
+      reviewDecisionAr = cleanLine(parsedRev?.decision_ar || rawTxt, 260);
     }
     if (empId) {
-      participantLines.push(`• ${meta.name_ar} (${empId} — ${meta.role_ar}) [${rcptId}]: ${rawTxt.slice(0, 150)}`);
+      participantLines.push(`• ${meta.name_ar} (${meta.role_ar}): ${rawTxt.slice(0, 150)}`);
     }
     if (['AGT-14', 'AGT-11', 'AGT-07'].includes(empId) && rawTxt) {
-      critiqueLines.push(`• [${empId} ${meta.name_ar}]: ${rawTxt.slice(0, 140)}`);
+      critiqueLines.push(`• ${meta.name_ar}: ${rawTxt.slice(0, 140)}`);
     }
     if (['AGT-15', 'AGT-05'].includes(empId) && rawTxt && !creativeDirectionLine) {
-      creativeDirectionLine = `${meta.name_ar} (${empId}): ${rawTxt.slice(0, 180)}`;
+      creativeDirectionLine = `${meta.name_ar}: ${rawTxt.slice(0, 180)}`;
     }
   }
 
   for (const cp of (collabRes?.results || [])) {
-    if (cp.dissent_notes_ar) critiqueLines.push(`• [تعاون ${cp.id}]: ${String(cp.dissent_notes_ar).slice(0, 140)}`);
+    if (cp.dissent_notes_ar) critiqueLines.push(`• ملاحظة مراجعة: ${cleanLine(cp.dissent_notes_ar, 140)}`);
   }
 
   const agenda = Array.isArray(record?.agenda) && record.agenda.length
     ? record.agenda
     : [mtgDec.today_primary_slot, mtgDec.today_secondary_slot].filter(Boolean);
-  const selectedConcepts = agenda.map((a, i) => `${i + 1}) ${String(a?.topic_ar || a?.title_ar || a || '').slice(0, 110)}`).filter(Boolean);
+  const selectedConcepts = agenda.map((a, i) => `${i + 1}) ${cleanLine(a?.topic_ar || a?.title_ar || a || '', 110)}`).filter(Boolean);
 
   const competingIdeas = [];
-  if (mtgDec.today_primary_slot?.topic_ar) competingIdeas.push(`• فكرة رئيسية: ${String(mtgDec.today_primary_slot.topic_ar).slice(0, 100)}`);
-  if (mtgDec.today_secondary_slot?.topic_ar) competingIdeas.push(`• فكرة بديلة/ثانية: ${String(mtgDec.today_secondary_slot.topic_ar).slice(0, 100)}`);
+  if (mtgDec.today_primary_slot?.topic_ar) competingIdeas.push(`• فكرة رئيسية: ${cleanLine(mtgDec.today_primary_slot.topic_ar, 100)}`);
+  if (mtgDec.today_secondary_slot?.topic_ar) competingIdeas.push(`• فكرة بديلة: ${cleanLine(mtgDec.today_secondary_slot.topic_ar, 100)}`);
   for (const cp of (collabRes?.results || [])) {
-    competingIdeas.push(`• مقترح تعاوني (${cp.id} | ${cp.outcome}): ${String(cp.proposal_summary_ar || '').slice(0, 110)}`);
+    competingIdeas.push(`• مقترح الفريق: ${cleanLine(cp.proposal_summary_ar || '', 110)}`);
   }
   const compRow = (compRes?.results || [])[0];
   const rejectedNote = compRow?.runner_up_genome_id
-    ? `استُبعد البديل ${compRow.runner_up_genome_id} لصالح ${compRow.winner_genome_id}: ${String(compRow.decision_rationale_ar || '').slice(0, 130)}`
-    : 'لم تُرفض بدائل إضافية صراحةً في هذه الدورة (تُعرض فقط البدائل المسجّلة فعليًا دون اختلاق).';
+    ? `تم استبعاد فكرة بديلة لصالح الفكرة الفائزة: ${cleanLine(compRow.decision_rationale_ar || '', 130)}`
+    : 'لم تُرفض بدائل إضافية صراحةً في هذه الدورة (تُعرض فقط البدائل المسجّلة فعلياً).';
 
-  const discoveries = (discRes?.results || []).map((d) => `• [${d.id} | ${d.discovered_by_agent_id}]: ${String(d.observation_ar || '').slice(0, 120)}`);
+  const discoveries = (discRes?.results || []).map((d) => `• ${cleanLine(d.observation_ar || '', 120)}`);
   const radarLines = (radarRes?.results || []).map((r) => {
     const p = extractJsonSafe(r.payload_json) || {};
-    return `• [${r.radar_type}/${r.id}]: ${String(p.topic || p.capability_gap || p.error_code || r.source).slice(0, 95)}`;
+    const radarLabel = r.radar_type === 'trend_radar' ? 'ترند السوق' : (r.radar_type === 'competitive_lab' ? 'ملاحظة منافسين' : 'فرصة تطوير');
+    return `• ${radarLabel}: ${cleanLine(p.topic || p.capability_gap || p.error_code || r.source, 95)}`;
   });
   const shortsSummary = (shortsRes?.results || []).length
-    ? (shortsRes.results || []).map((s) => `${s.video_id}(مشاهدات=${s.views ?? '?'}, احتفاظ=${s.avg_pct_viewed ?? '?'}%)`).join(' | ')
-    : 'لا توجد صفوف yt_shorts_intelligence حديثة';
+    ? (shortsRes.results || []).map((s) => `${s.video_id} (مشاهدات ${s.views ?? '?'}، احتفاظ ${s.avg_pct_viewed ?? '?'}%)`).join(' • ')
+    : 'لا توجد قياسات أداء شورتس حديثة بعد';
   const commentsCount = Number(commentsRes?.cnt || 0);
 
   const expLines = (expRes?.results || []).map((e) => {
     const sc = extractJsonSafe(e.success_criteria_json) || {};
-    return `• [${e.id} | ${e.stage}]: ${String(e.question_ar || '').slice(0, 110)} (معيار: ${sc.metric_name || 'avg_pct_viewed'} >= +${sc.min_delta ?? 3}pp، n>=${sc.min_samples_per_arm ?? 3})`;
+    const metricLabel = sc.metric_name === 'avg_pct_viewed' ? 'نسبة الاحتفاظ' : (sc.metric_name || 'نسبة الاحتفاظ');
+    return `• ${cleanLine(e.question_ar || '', 110)} (هدف القياس: +${sc.min_delta ?? 3}% على الأقل • مرجع ${e.id})`;
   });
 
   const psychLine = psychBrief
-    ? `${psychBrief.grounded_note_ar || 'موجز نفسي متاح'} (عينات: shorts=${psychBrief.shorts_sample_size || 0}, تعليقات=${psychBrief.comments_sample_size || 0})`
-    : 'لم يتوفر موجز AGT-16 لهذه الدورة.';
+    ? `${cleanLine(psychBrief.grounded_note_ar || 'موجز نفسي متاح', 180)} (بناءً على ${psychBrief.shorts_sample_size || 0} شورتس و${psychBrief.comments_sample_size || 0} تعليق)`
+    : 'لم يتوفر تحليل سلوكي إضافي لهذه الدورة.';
 
   const prodTasks = [
     ...taskIds,
     ...((sovereignDecision?.production_tasks_created || []).map((t) => `${t.task_id || t} (إنتاج)`)),
   ];
-  const pubAction = sovereignDecision?.publish_action || (agenda.length ? 'PUBLISH_ELIGIBLE' : 'POSTPONE_OR_ZERO');
+  const rawPubAction = sovereignDecision?.publish_action || (agenda.length ? 'PUBLISH_ELIGIBLE' : 'POSTPONE_OR_ZERO');
+  const pubActionAr = rawPubAction === 'PUBLISH_ELIGIBLE'
+    ? 'مؤهّل للإنتاج والنشر'
+    : (rawPubAction === 'POSTPONE_OR_ZERO' ? 'تأجيل النشر اليوم' : cleanLine(rawPubAction, 60));
   const epCount = sovereignDecision?.episode_count ?? agenda.length;
   const uncertainties = [
-    mtgDec.limitation_ar ? String(mtgDec.limitation_ar).slice(0, 140) : null,
-    commentsCount === 0 ? 'تعليقات الجمهور=0 (لن نفترض آلام جمهور غير مقاسة).' : null,
-    'القرارات الروتينية نُفّذت بتفويض FOUNDER_STANDING_RELEASE_AUTH دون تعطيل، والتكلفة الإضافية $0.00.',
+    mtgDec.limitation_ar ? cleanLine(mtgDec.limitation_ar, 140) : null,
+    commentsCount === 0 ? 'لا توجد تعليقات جمهور جديدة بعد (الاعتماد على الأرقام المقاسة فقط).' : null,
+    'تم اعتماد الخطوات الروتينية بالتفويض التنفيذي الدائم دون تعطيل • التكلفة الإضافية $0.00.',
   ].filter(Boolean);
 
   return [
-    `📋 تقرير شفافية المجلس التنفيذي — ${ch} (${date} | ${workdayId} | ${shaShort})`,
+    `📋 تقرير شفافية المجلس التنفيذي — ${channelLabelAr} (${date})`,
     '',
     `1) الفرص المكتشفة والأبحاث الداعمة:`,
-    ...(discoveries.length ? discoveries : ['• لا توجد اكتشافات فضول جديدة مسجّلة اليوم.']),
-    ...(radarLines.length ? radarLines.slice(0, 3) : ['• إشارات الرادار المطابقة للتخصص: 0 حالياً.']),
-    `• أداء الشورتس: ${shortsSummary} | التعليقات المحفوظة: ${commentsCount}`,
+    ...(discoveries.length ? discoveries : ['• لا توجد اكتشافات جديدة مسجّلة اليوم.']),
+    ...(radarLines.length ? radarLines.slice(0, 3) : ['• لا توجد إشارات سوق جديدة مطابقة للقناة حالياً.']),
+    `• أداء الشورتس: ${shortsSummary} • التعليقات المحفوظة: ${commentsCount}`,
     '',
     `2) الأفكار المتنافسة والمفهوم المختار والبدائل المرفوضة:`,
-    ...(competingIdeas.length ? competingIdeas.slice(0, 4) : ['• اعتمدت الوردية جدول أعمال المجلس المباشر.']),
-    `• المختار: ${selectedConcepts.join(' || ') || 'حسب قرار المجلس'}`,
-    `• سبب الاختيار وحكم المراجعة: ${reviewDecisionAr || sovereignDecision?.rationale_ar || mtgDec.today_primary_slot?.why_chosen_ar || 'مبني على مخرجات الموظفين المستقلين.'}`,
+    ...(competingIdeas.length ? competingIdeas.slice(0, 4) : ['• اعتمد الفريق جدول أعمال المجلس المباشر.']),
+    `• المختار: ${selectedConcepts.join(' • ') || 'حسب قرار المجلس'}`,
+    `• سبب الاختيار: ${reviewDecisionAr || cleanLine(sovereignDecision?.rationale_ar || mtgDec.today_primary_slot?.why_chosen_ar || 'مبني على مخرجات الفريق المستقلة.', 220)}`,
     `• البدائل المرفوضة: ${rejectedNote}`,
     '',
     `3) الموظفون المشاركون ومساهماتهم الموثّقة (${participantLines.length}):`,
@@ -1243,18 +1259,19 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
     ...(critiqueLines.length ? critiqueLines.slice(0, 4) : ['• لم تُسجّل اعتراضات حجب في هذه الجولة.']),
     '',
     `5) التوجيه الإبداعي والسينمائي + تحليل AGT-16 السلوكي:`,
-    `• التوجيه السينمائي: ${creativeDirectionLine || sovereignDecision?.creative_direction_ar || 'مختبر السينما المفتوح متعدد الأساليب (بدون قوالب ثابتة).'}`,
-    `• تحليل يوسف (AGT-16): ${psychLine}`,
+    `• التوجيه السينمائي: ${creativeDirectionLine || cleanLine(sovereignDecision?.creative_direction_ar || 'إخراج مرئي مفتوح متعدد الأساليب بدون قوالب ثابتة.', 180)}`,
+    `• تحليل يوسف السلوكي: ${psychLine}`,
     '',
     `6) التجارب العلمية المختارة ومعايير النجاح:`,
-    ...(expLines.length ? expLines : ['• لا توجد تجارب نشطة في حالة ELIGIBLE/EXECUTING حالياً.']),
+    ...(expLines.length ? expLines : ['• لا توجد تجارب قياس نشطة حالياً.']),
     '',
-    `7) القرارات السيادية والمهام المفوّضة (${sovereignDecision?.decision_id || workdayId}):`,
-    `• قرار النشر/التأجيل: ${pubAction} (عدد الحلقات المقرر=${epCount}) — التفويض الدائم مفعّل (لا يلزم اعتماد روتيني).`,
-    `• معرّفات المهام: ${prodTasks.slice(0, 10).join('، ') || 'لا توجد مهام'}`,
+    `7) القرارات السيادية والمهام المفوّضة:`,
+    `• قرار النشر: ${pubActionAr} (عدد الحلقات المقرر: ${epCount}) • التفويض التنفيذي الدائم مفعّل.`,
+    `• المهام المسندة: ${prodTasks.slice(0, 10).join('، ') || 'لا توجد مهام'}`,
     '',
     `8) أوجه عدم اليقين والموارد والمعوّقات:`,
     ...uncertainties.map((u) => `• ${u}`),
-    `• الموارد: تسلسل Gemini 3.8→3.6 + DeepSeek V4.1 المجاني + استوديو CPU/Cinema Lab | التكلفة: $0.00.`,
+    `• التكلفة الإضافية: $0.00 • حماية الجودة والمراجعة التلقائية مفعّلة.`,
+    `مرجع: ${sovereignDecision?.decision_id || workdayId} • ${shaShort}${receiptRefs.length ? ` • ${receiptRefs.slice(0, 4).join(',')}` : ''}`,
   ].join('\n');
 }

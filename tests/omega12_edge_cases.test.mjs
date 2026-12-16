@@ -123,8 +123,8 @@ test('EC-08: Cairo midnight rollover, expired COOLDOWN heal, stale >45m lock rea
 
 test('EC-09: Telegram Gate 1/2 & Studio cards use safe HTML escaping (no broken Markdown `_`, `*`, `` ` ``, `<`)', () => {
   assert.equal(escapeTelegramHtml('a < b & c > d'), 'a &lt; b &amp; c &gt; d');
-  assert.equal(formatForgeVisionScoreLabel(null), 'مؤجّل (كوتا Gemini 429)');
-  assert.equal(formatForgeVisionScoreLabel(undefined), 'مؤجّل (كوتا Gemini 429)');
+  assert.equal(formatForgeVisionScoreLabel(null), 'مؤجّل مؤقتاً');
+  assert.equal(formatForgeVisionScoreLabel(undefined), 'مؤجّل مؤقتاً');
   assert.equal(formatForgeVisionScoreLabel(87), '87/100');
 
   const trickyTitle = 'إصلاح sync_youtube_stats *مهم* `code` <tag> & اختبار';
@@ -138,7 +138,8 @@ test('EC-09: Telegram Gate 1/2 & Studio cards use safe HTML escaping (no broken 
   assert.equal(g1.parse_mode, 'HTML');
   assert.doesNotMatch(g1.text, /<script>/);
   assert.match(g1.text, /&lt;script&gt;/);
-  assert.match(g1.text, /<b>.*sync_youtube_stats.*<\/b>/);
+  assert.doesNotMatch(g1.text, /[*`]/);
+  assert.match(g1.text, /الأداة \/ التحديث:<\/b>.*sync_youtube_stats/);
 
   const g2 = buildForgeGate2TelegramMessage(
     { id: 'FRG-PRP-EC09', title_ar: trickyTitle },
@@ -147,6 +148,7 @@ test('EC-09: Telegram Gate 1/2 & Studio cards use safe HTML escaping (no broken 
   assert.equal(g2.parse_mode, 'HTML');
   assert.doesNotMatch(g2.text, /0\/100/);
   assert.doesNotMatch(g2.text, /<tag>/);
+  assert.doesNotMatch(g2.text, /[*`]/);
   assert.match(g2.text, /&lt;tag&gt;/);
 
   const st = buildFounderStudioConfirmationCard({
@@ -160,5 +162,6 @@ test('EC-09: Telegram Gate 1/2 & Studio cards use safe HTML escaping (no broken 
   });
   assert.equal(st.parse_mode, 'HTML');
   assert.doesNotMatch(st.text, /<tag>/);
-  assert.match(st.text, /<code>tamanina_space<\/code>/);
+  assert.doesNotMatch(st.text, /[*`]/);
+  assert.match(st.text, /قناة طمأنينة/);
 });

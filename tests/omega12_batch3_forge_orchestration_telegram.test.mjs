@@ -185,7 +185,7 @@ test('Batch 3 [Section 09] — Multi-PR Epic Kernel Scope (allows forge/ & studi
     assert.equal(blocked.verdict, 'FORGE_IMMUTABLE_KERNEL_VIOLATION');
   }
 
-  // 3) Gate 2 Telegram card includes Multi-PR Epic Milestone & independent reviewer receipt
+  // 3) Gate 2 Telegram card includes Multi-PR Epic Milestone in plain Business Arabic (zero raw dev jargon)
   const sha = 'c'.repeat(40);
   const g2 = buildForgeGate2TelegramMessage(
     { id: 'FRG-PRP-EPIC1', title_ar: 'محرك مونتاج متعدد المراحل' },
@@ -199,9 +199,9 @@ test('Batch 3 [Section 09] — Multi-PR Epic Kernel Scope (allows forge/ & studi
       testProofSummary: 'js_tests=1+arch PASS',
     },
   );
-  assert.ok(g2.text.includes('1/3'));
-  assert.ok(g2.text.includes('AGT-14'));
-  assert.ok(g2.text.includes('100% Production + Auto-Rollback'));
+  assert.ok(g2.text.includes('المرحلة 1 من 3'));
+  assert.ok(g2.text.includes('تراجع تلقائي عند أي خطأ'));
+  assert.ok(!g2.text.includes('js_tests=1+arch'));
 
   // 4) Outcome Measurement closes CANARY -> PRODUCTION -> LEARNING with CANDIDATE experience at $0.00
   const { sql, DB } = await seedDb();

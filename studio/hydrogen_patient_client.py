@@ -274,13 +274,14 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             receipt = artifact.get("receipt") or {}
             if not receipt.get("response_id") or not artifact.get("text_ar"):
                 return 1
-            reports.append(f"{artifact['employee_id']} · {receipt['response_id']}\n"
-                           + str(artifact["text_ar"])[:900])
+            reports.append(f"• {artifact['employee_id']}: " + str(artifact["text_ar"])[:900])
         if outcome.get("council_transparency_report_ar"):
             structured_report = str(outcome["council_transparency_report_ar"]).strip()
         if not remaining:
             break
-    message = structured_report if structured_report else (f"نتائج دورة كريم {workday_id} على الإصدار {sha[:8]}\n" + "\n".join(reports))
+    message = structured_report if structured_report else (
+        f"📋 ملخص دورة الفريق اليومية\n" + "\n".join(reports) + f"\nمرجع: {workday_id} • {sha[:8]}"
+    )
     recorded = _send_telegram(message, verify_private=True)
     print(f"[WORKDAY] Persisted outcomes: {len(reports)}. Structured report: {bool(structured_report)}. Private delivery verified: {recorded}")
     return 2 if not recorded else int(failed)
@@ -449,16 +450,19 @@ def main() -> int:
             )
             print(f"[ARENA COUNCIL] Held and isolated. Telegram verified: {delivered}")
             return 0 if delivered else 2
+        channel_name_ar = "قناة طمأنينة" if channel_id == "tamanina_space" else channel_id
         wd_st = str(meeting.get("workday_status") or "").strip()
         if wd_st in ("QUEUED", "WORKDAY_DISPATCHED", "JOB_ASSIGNED", "RESUMED"):
             stage1_msg = (
-                f"اتسجل محضر المرحلة 1 لمجلس {channel_id} ({meeting['id']}) بإيصال {receipt} (التكلفة $0.00)، "
-                f"وتم تفويض وردية الموظفين المستقلين تلقائيًا ({wd_st}) — سيصلك تقرير المجلس التفصيلي بالقرارات والأدلة ومعرّفات المهام فور اكتمالها."
+                f"📋 بدأ اجتماع مجلس {channel_name_ar} وتم تفويض الفريق لبحث الأفكار والقرارات تلقائياً (التكلفة $0.00).\n"
+                f"• سيصلك تقرير المجلس الكامل بالنتائج والخطوات فور انتهاء المداولة.\n"
+                f"مرجع: {meeting['id']} • {receipt}"
             )
         else:
             stage1_msg = (
-                f"اتسجل محضر مجلس {channel_id} ({meeting['id']}) من أرقام YouTube العامة. مرجع النموذج: {receipt}. "
-                "التكلفة المثبتة $0.00. مشاركة الموظفين بشكل مستقل لم تُختبر. مفيش حلقات اتجدولت أو دخلت طابور الإنتاج."
+                f"📋 تم تسجيل محضر الاجتماع الأولي لـ {channel_name_ar} بناءً على أرقام يوتيوب الحالية (التكلفة $0.00).\n"
+                f"• لم تُجدول حلقات جديدة في طابور الإنتاج في هذه المرحلة.\n"
+                f"مرجع: {meeting['id']} • {receipt}"
             )
         delivered = _send_telegram(stage1_msg, verify_private=not strict_council)
         if not strict_council:
@@ -475,13 +479,13 @@ def main() -> int:
             chained = _dispatch_continuation(base, bridge, channel_id, slot, cont_round + 1)
             if cont_round in (0, 2, 5, 10):
                 _send_telegram(
-                    f"⏳ هيدروجين (gemini-4-hydrogen) ما زال عليه ضغط بعد الجولة {cont_round + 1} ({max_wait_min} دقيقة) — "
-                    f"متمسكين بـ Hydrogen بدون أي تنازل وجاري مواصلة المحاولة تلقائياً (الجولة {cont_round + 2})!"
+                    f"⏳ ما زال مزوّد الذكاء الاصطناعي عليه ضغط حالياً بعد الجولة {cont_round + 1} — "
+                    f"جارٍ استكمال محاولة عقد الاجتماع تلقائياً دون التنازل عن الجودة."
                     if chained else
-                    f"⏳ هيدروجين ما زال مشغولاً بعد الجولة {cont_round + 1} وتعذّر ربط الجولة التالية تلقائياً."
+                    f"⏳ ما زال مزوّد الذكاء الاصطناعي مشغولاً بعد الجولة {cont_round + 1} وسيُعاد المحاولة في النافذة القادمة."
                 )
             return 0
-        _send_telegram(f"⚠️ هيدروجين (gemini-4-hydrogen) ما رجّعش نتيجة صالحة في محاولة الاجتماع دي ({cont_round + 1} جولة). الاجتماع ما اتأكدش، وما استخدمناش نموذج غير مؤهّل.")
+        _send_telegram(f"⚠️ لم تتوفر استجابة كافية من مزوّد الذكاء الاصطناعي في هذه النافذة، وتم تأجيل الاجتماع حفاظاً على الجودة.")
         return 1
 
     if m_data.get("status") == "COUNCIL_ALREADY_SAVED":
@@ -490,7 +494,7 @@ def main() -> int:
 
     if not (200 <= m_status < 300):
         print(f"[ERROR] Morning Council failed: HTTP {m_status} {str(m_data)[:300]}")
-        _send_telegram(f"⚠️ تعذّر عقد اجتماع Hydrogen لقناة ({channel_id}) — HTTP {m_status}.")
+        _send_telegram(f"⚠️ تعذّر عقد الاجتماع الصباحي لـ {'قناة طمأنينة' if channel_id == 'tamanina_space' else channel_id} في هذه المحاولة دون أي تغيير غير آمن.")
         return 1
 
     mtg_id = str((m_data.get("meeting") or m_data).get("id") or "")

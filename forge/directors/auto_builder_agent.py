@@ -1035,10 +1035,9 @@ def _run_merge_phase() -> int:
             "status": "PR_MERGED_TO_MAIN_VERIFIED",
             "diagnosis": f"merged_pr=#{pr_number} expected_sha={expected_sha[:12]} merge_sha={merge_sha[:12]}",
             "notify_founder_ar": (
-                f"✅ تم تنفيذ الدمج التلقائي الموثّق في `main`\n"
-                f"• المقترح: `{proposal_id}` | PR: `#{pr_number}`\n"
-                f"• Commit SHA المعتمد: `{expected_sha[:12]}` | Merge SHA: `{merge_sha[:12]}`\n"
-                f"• حالة CI: `GREEN` | التكلفة: `$0.00`"
+                f"✅ تم تفعيل التحديث الجديد بنجاح على القناة\n"
+                f"• الأمان والتكلفة: فحص ناجح وآمن • التكلفة $0.00 • تراجع تلقائي عند أي خطأ\n"
+                f"مرجع: {proposal_id} • {merge_sha[:8]}"
             ),
         },
         bridge_headers,
@@ -1122,9 +1121,10 @@ def main() -> int:
     ci_repair_attempt = (prior_ci_repairs + 1) if repair_mode else 0
     if repair_mode and prior_ci_repairs >= MAX_PR_CI_REPAIR_ATTEMPTS:
         esc_msg = (
-            f"⚠️ OMEGA 12 Auto-Builder — إيقاف آمن للإصلاح الذاتي ({proposal_id})\n"
-            f"• بلغ المقترح الحد الأقصى لمحاولات إصلاح CI الذاتية ({prior_ci_repairs}/{MAX_PR_CI_REPAIR_ATTEMPTS}).\n"
-            f"• لم يتم تجاوز CI أو دمج الكود. يلزم فحص بشري للـ PR #{prop.get('pr_number') or '?'}."
+            f"⚠️ إيقاف آمن للإصلاح التلقائي\n"
+            f"• وصل التحديث للحد الأقصى لمحاولات الإصلاح الذاتي ({prior_ci_repairs}/{MAX_PR_CI_REPAIR_ATTEMPTS}) دون إكمال فحص الأمان.\n"
+            f"• لم يتم تفعيل أي تغيير على القناة حمايةً للاستقرار.\n"
+            f"مرجع: {proposal_id}"
         )
         _http_json(
             f"{base_url}/api/omega-control",

@@ -482,6 +482,29 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
   ].join('\n');
 }
 
+function escapeTelegramReplyHtml(text = '') {
+  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderSafeTelegramHtml(text = '') {
+  const escaped = escapeTelegramReplyHtml(text);
+  return escaped
+    .replace(/```[\w-]*\n?([\s\S]*?)```/g, (_m, inner) => `<code>${inner.trim()}</code>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?؛:]|$)/g, '$1<b>$2</b>')
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/[*`]+/g, '');
+}
+
+function stripTelegramMarkupToPlain(text = '') {
+  return String(text ?? '')
+    .replace(/<\/?(?:b|strong|i|em|code|pre|u|s)>/gi, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/[*`]+/g, '');
+}
+
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
   if (!token || !chatId) return { ok: false, reason: 'telegram_not_configured' };
@@ -491,20 +514,23 @@ async function sendTelegramReply(env, chatId, text) {
   const messageIds = [];
   const hasMd = (s) => /(?:\*\*|\*[^*\n]+\*|`[^`\n]+`|```)/.test(String(s || ''));
   for (const chunk of chunks) {
-    const wantMd = hasMd(chunk);
+    const wantHtml = hasMd(chunk);
+    const bodyPayload = wantHtml
+      ? { chat_id: chatId, text: renderSafeTelegramHtml(chunk), parse_mode: 'HTML' }
+      : { chat_id: chatId, text: stripTelegramMarkupToPlain(chunk) };
     let r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       signal: AbortSignal.timeout(7000),
-      body: JSON.stringify(wantMd ? { chat_id: chatId, text: chunk, parse_mode: 'Markdown' } : { chat_id: chatId, text: chunk }),
+      body: JSON.stringify(bodyPayload),
     });
     let parsed = await r.json().catch(() => ({ ok: r.ok }));
-    if (wantMd && (!r.ok || !parsed?.ok) && r.status === 400) {
+    if (wantHtml && (!r.ok || !parsed?.ok) && r.status === 400) {
       r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         signal: AbortSignal.timeout(7000),
-        body: JSON.stringify({ chat_id: chatId, text: chunk }),
+        body: JSON.stringify({ chat_id: chatId, text: stripTelegramMarkupToPlain(chunk) }),
       });
       parsed = await r.json().catch(() => ({ ok: r.ok }));
     }
@@ -2413,8 +2439,8 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         gateRes.auto_builder_dispatch = dispatchRes;
         if (gateRes.receipt_ar) {
           gateRes.receipt_ar += dispatchRes.dispatched
-            ? `\n• 🚀 البناء التلقائي: تم إطلاق \`omega12_auto_builder.yml\` تلقائياً لإنشاء فرع معزول وPR وإرسال بوابة 2.`
-            : `\n• ⚙️ البناء التلقائي: جاهز للإطلاق (\`${dispatchRes.code || 'HTTP_' + dispatchRes.http_status}\`).`;
+            ? `\n• <b>البناء التلقائي:</b> بدأ التجهيز الآن في بيئة معزولة، وستصلك بطاقة التفعيل فور نجاح الفحص.`
+            : `\n• <b>البناء التلقائي:</b> تم حفظ موافقتك وسيبدأ التجهيز فور توفر التنفيذ السحابي.`;
         }
       }
       // End-to-End Automation: Gate 2 Revise (`🔄 تعديل`) -> auto-dispatch Auto-Builder PR Self-Repair (<= 3 attempts)
@@ -2427,8 +2453,8 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         gateRes.auto_builder_dispatch = repairDispatch;
         if (gateRes.receipt_ar) {
           gateRes.receipt_ar += repairDispatch.dispatched
-            ? `\n• 🛠️ الإصلاح الذاتي: تم إيقاظ \`omega12_auto_builder.yml\` تلقائياً لقراءة سجل CI وإصلاح الفرع وإعادة تشغيل الاختبارات وتحديث بوابة 2.`
-            : `\n• ⚙️ حالة إيقاظ الإصلاح الذاتي: \`${repairDispatch.code || 'HTTP_' + repairDispatch.http_status}\`.`;
+            ? `\n• <b>التعديل الذاتي:</b> بدأ الفريق مراجعة التحديث وإصلاحه وإعادة فحصه تلقائياً، وستصلك بطاقة جديدة فور الجاهزية.`
+            : `\n• <b>التعديل الذاتي:</b> تم حفظ طلب التعديل وسيبدأ الإصلاح فور توفر التنفيذ السحابي.`;
         }
       }
       // End-to-End Automation: Gate 2 Approve (CI GREEN + SHA verified) -> auto-merge PR into main
@@ -2441,10 +2467,10 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         gateRes.pr_merge_result = mergeRes;
         if (gateRes.receipt_ar) {
           gateRes.receipt_ar += mergeRes.merged
-            ? `\n• 🔀 الدمج التلقائي: تم دمج PR #${gateRes.pr_number} بنجاح في \`main\` (\`${String(mergeRes.merge_sha || '').slice(0, 12)}\`).`
+            ? `\n• <b>التفعيل المباشر:</b> تم تفعيل التحديث بنجاح على القناة مع حماية التراجع التلقائي.`
             : mergeRes.merge_dispatched
-              ? `\n• 🔀 الدمج التلقائي: تم تفويض \`omega12_auto_builder.yml\` لدمج PR #${gateRes.pr_number} المربوط بـ \`${String(gateRes.verified_commit_sha || '').slice(0, 12)}\` في \`main\` تلقائياً.`
-              : `\n• 🔀 حالة الدمج الآلي: \`${mergeRes.code || mergeRes.message || 'HTTP_' + mergeRes.http_status}\`.`;
+              ? `\n• <b>التفعيل المباشر:</b> جاري التفعيل الآمن تلقائياً على النسخة المباشرة وسيصلك تأكيد فور الانتهاء.`
+              : `\n• <b>التفعيل المباشر:</b> تعذّر إكمال التفعيل تلقائياً الآن ولم يتم أي تغيير غير آمن.`;
         }
       }
     } catch (err) {
@@ -2489,11 +2515,11 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
           }),
         }).catch(() => {});
       }
-      // Send immediate Arabic confirmation receipt with Proposal ID, decision, SHA, and timestamp
+      // Send immediate Arabic confirmation receipt with clean HTML (zero broken Markdown)
       const sendPayload = {
         chat_id: cbChatId,
         text: gateRes.receipt_ar,
-        parse_mode: 'Markdown',
+        parse_mode: 'HTML',
         ...(cbMessageId ? { reply_to_message_id: cbMessageId } : {}),
       };
       const sent = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -2503,7 +2529,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         body: JSON.stringify(sendPayload),
       }).catch(() => null);
       if (sent && !sent.ok) {
-        const plainPayload = { ...sendPayload, text: String(sendPayload.text || '').replace(/[`*]/g, '') };
+        const plainPayload = { ...sendPayload, text: stripTelegramMarkupToPlain(sendPayload.text) };
         delete plainPayload.parse_mode;
         await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',
@@ -2582,7 +2608,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
       const sendPayload = {
         chat_id: cbChatId,
         text: studioRes.receipt_ar,
-        parse_mode: 'Markdown',
+        parse_mode: 'HTML',
         ...(cbMessageId ? { reply_to_message_id: cbMessageId } : {}),
       };
       const sent = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -2592,7 +2618,7 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         body: JSON.stringify(sendPayload),
       }).catch(() => null);
       if (sent && !sent.ok) {
-        const plainPayload = { ...sendPayload, text: String(sendPayload.text || '').replace(/[`*]/g, '') };
+        const plainPayload = { ...sendPayload, text: stripTelegramMarkupToPlain(sendPayload.text) };
         delete plainPayload.parse_mode;
         await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',

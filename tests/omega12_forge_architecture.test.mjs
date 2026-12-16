@@ -434,7 +434,7 @@ test('OMEGA 12 [TELEGRAM GATE CALLBACK UX & ROUND-TRIP]: answerCallbackQuery on 
     CREATOR_TELEGRAM_WEBHOOK_SECRET: 'sec-123',
   };
 
-  // 1) Null Vision score MUST NEVER render as 0/100; Gate 2 copy uses 100% Production + Auto-Rollback & 2-row mobile buttons
+  // 1) Null Vision score MUST NEVER render as 0/100; Gate 2 copy uses Business Arabic + Auto-Rollback & 2-row mobile buttons
   const sha = '909c1689f2739addde50502e824c156f9516127b';
   const g1 = buildForgeGate1TelegramMessage({ id: 'FRG-PRP-TEST1', lab: 'cinema', proposer_employee_id: 'AGT-15', title_ar: 'اختبار', summary_ar: 'ملخص' });
   assert.equal(g1.reply_markup.inline_keyboard.length, 1);
@@ -442,8 +442,8 @@ test('OMEGA 12 [TELEGRAM GATE CALLBACK UX & ROUND-TRIP]: answerCallbackQuery on 
 
   const g2Null = buildForgeGate2TelegramMessage({ id: 'FRG-PRP-TEST2', title_ar: 'اختبار 2' }, { prNumber: 12, commitSha: sha, visionScore: null, ciStatus: 'GREEN' });
   assert.doesNotMatch(g2Null.text, /0\/100/);
-  assert.match(g2Null.text, /مؤجّل \(كوتا Gemini 429\)/);
-  assert.match(g2Null.text, /100% Production \+ Auto-Rollback/);
+  assert.match(g2Null.text, /فحص ناجح وآمن/);
+  assert.match(g2Null.text, /تراجع تلقائي عند أي خطأ/);
   assert.doesNotMatch(g2Null.text, /Canary 10%/);
   assert.equal(g2Null.reply_markup.inline_keyboard.length, 2);
   assert.ok(g2Null.reply_markup.inline_keyboard.flat().every((b) => b.text.length <= 18));
@@ -707,7 +707,7 @@ test('OMEGA 12 [COMPLEXITY ROUTER + PAID PROPOSALS + GATE 1 AUTO-BUILDER DISPATC
 
   const paidG1 = buildForgeGate1TelegramMessage({ id: 'FRG-PRP-PAID1', ...paidRadar.forge_proposal_draft });
   assert.match(paidG1.text, /\$29\/شهر/);
-  assert.match(paidG1.text, /الصرف التلقائي = <code>\$0\.00<\/code>/);
+  assert.match(paidG1.text, /الصرف التلقائي \$0\.00/);
 
   // 6) Gate 1 Auto-Builder workflow_dispatch helper targets omega12_auto_builder.yml cleanly
   let dispatchedUrl = '';

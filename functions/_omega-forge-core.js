@@ -568,7 +568,51 @@ export function escapeTelegramHtml(text = '') {
 }
 
 /**
- * Telegram Two-Gate SHA-Bound Approval Message Builders (safe HTML parse_mode)
+ * Business-Arabic Telegram sanitization helpers (zero raw Markdown `*`/`\``, zero dev jargon).
+ */
+const DEV_JARGON_STRIP_RE = /\b(?:Commit\s+SHA|js_tests\s*=\s*\S+|py_tests\s*=\s*\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204|APPROVED_BUILD|REVISION_REQUESTED|GATE1_IDEA_PENDING|GATE2_MERGE_PENDING)\b/gi;
+
+export function cleanBusinessArabicText(value = '', maxLen = 220) {
+  return String(value ?? '')
+    .replace(/[`*]+/g, '')
+    .replace(DEV_JARGON_STRIP_RE, '')
+    .replace(/\s*\|\s*(?=\||$)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function deriveForgeBusinessBenefitAr(proposal = {}, meta = {}) {
+  const explicit = cleanBusinessArabicText(
+    proposal.business_impact_ar || meta.business_impact_ar || proposal.roi_rationale_ar || meta.roi_rationale_ar || '',
+    180,
+  );
+  if (explicit) return explicit;
+  const rawSummary = cleanBusinessArabicText(proposal.summary_ar || '', 180);
+  if (rawSummary) {
+    const firstSentence = rawSummary.split(/(?<=[.!؟])\s+|\s*\|\s*/)[0]?.trim() || rawSummary;
+    if (firstSentence.length >= 12) return firstSentence.slice(0, 180);
+  }
+  const lab = String(proposal.lab || meta.lab || '').toLowerCase();
+  if (lab === 'cinema') return 'تحسين جودة الفيديو والجاذبية البصرية لرفع المشاهدات والاحتفاظ في أول 3 ثوانٍ.';
+  if (lab === 'competitive') return 'تحسين العناوين وزوايا المحتوى لرفع نسبة النقر (CTR) وزيادة نمو القناة.';
+  return 'رفع استقرار التشغيل وحماية القناة من أي توقف أو تعطّل تلقائي.';
+}
+
+function humanizeForgeStageAr(stage = '') {
+  const s = String(stage || '').toUpperCase();
+  if (s === 'ISOLATED_DEV') return 'جاري البناء في بيئة معزولة';
+  if (s === 'CANARY') return 'جاري التفعيل الآمن مع تراجع تلقائي';
+  if (s === 'PRODUCTION') return 'مفعّل على القناة';
+  if (s === 'REJECTED') return 'مرفوض ومغلق';
+  if (s === 'GATE1_IDEA_PENDING') return 'بانتظار موافقة البناء';
+  if (s === 'GATE2_MERGE_PENDING') return 'بانتظار موافقة التفعيل';
+  if (s === 'EXPERIMENTATION' || s === 'VALIDATION') return 'قيد الفحص والتجربة المعزولة';
+  return 'قيد المتابعة';
+}
+
+/**
+ * Telegram Two-Gate SHA-Bound Approval Message Builders (safe HTML parse_mode, Business Arabic)
  */
 export function buildForgeGate1TelegramMessage(proposal) {
   const id = String(proposal.id || proposal.proposal_id);
@@ -577,19 +621,19 @@ export function buildForgeGate1TelegramMessage(proposal) {
     : (typeof proposal.metadata_json === 'string' ? (extractJsonSafe(proposal.metadata_json) || {}) : {});
   const pricingTier = String(proposal.pricing_tier || meta.pricing_tier || 'free').trim();
   const estCost = Number(proposal.estimated_cost_usd_monthly ?? meta.estimated_cost_usd_monthly ?? 0);
-  const roiAr = String(proposal.roi_rationale_ar || meta.roi_rationale_ar || '').trim();
   const isPaidOption = pricingTier === 'paid_requires_founder_budget' || estCost > 0;
-  const costLine = isPaidOption
-    ? `• 💰 <b>أداة/خدمة مدفوعة مقترحة</b>: تقديري <code>$${escapeTelegramHtml(estCost)}/شهر</code> (الصرف التلقائي = <code>$0.00</code>؛ عند موافقتك يبني النظام الأساس البرمجي والربط الآمن فقط بانتظار مفتاحك وتفعيل بوابة 2)${roiAr ? `\n• العائد المتوقع (ROI): ${escapeTelegramHtml(roiAr.slice(0, 220))}` : ''}`
-    : `• التكلفة الإضافية: <code>$0.00</code> (تطوير معزول بالكامل على فرع مستقل)`;
-  const traceId = String(proposal.discovery_trace_id || meta.discovery_trace_id || '').trim();
+  const cleanTitle = cleanBusinessArabicText(proposal.title_ar || 'تحديث جديد للقناة', 120) || 'تحديث جديد للقناة';
+  const benefitAr = deriveForgeBusinessBenefitAr(proposal, meta);
+  const safetyAndCostAr = isPaidOption
+    ? `خدمة مدفوعة مقترحة ($${estCost}/شهر) • الصرف التلقائي $0.00 • لا تفعيل إلا بموافقتك`
+    : 'تطوير معزول وآمن • التكلفة $0.00 • تراجع تلقائي عند أي خطأ';
+
   const text = [
-    `🧪 <b>OMEGA 12 FORGE — بوابة الموافقة 1 (اعتماد الفكرة)</b>`,
-    `• المعرّف: <code>${escapeTelegramHtml(id)}</code>${traceId ? ` | أثر الاكتشاف: <code>${escapeTelegramHtml(traceId)}</code>` : ''}`,
-    `• المختبر: <code>${escapeTelegramHtml(proposal.lab)}</code> | المقترح بواسطة: <code>${escapeTelegramHtml(proposal.proposer_employee_id)}</code>`,
-    `• العنوان: <b>${escapeTelegramHtml(proposal.title_ar)}</b>`,
-    `• الملخص: ${escapeTelegramHtml(String(proposal.summary_ar || '').slice(0, 500))}`,
-    costLine,
+    `🧪 <b>طلب موافقة على بناء تحديث جديد</b>`,
+    `• <b>الأداة / التحديث:</b> ${escapeTelegramHtml(cleanTitle)}`,
+    `• <b>فايدتها للبيزنس والقناة:</b> ${escapeTelegramHtml(benefitAr)}`,
+    `• <b>الأمان والتكلفة:</b> ${escapeTelegramHtml(safetyAndCostAr)}`,
+    `مرجع: ${escapeTelegramHtml(id)}`,
   ].join('\n');
   return {
     text,
@@ -605,10 +649,10 @@ export function buildForgeGate1TelegramMessage(proposal) {
 
 export function formatForgeVisionScoreLabel(visionScore) {
   if (visionScore === null || visionScore === undefined || visionScore === '') {
-    return 'مؤجّل (كوتا Gemini 429)';
+    return 'مؤجّل مؤقتاً';
   }
   const num = Number(visionScore);
-  if (!Number.isFinite(num)) return 'مؤجّل (كوتا Gemini 429)';
+  if (!Number.isFinite(num)) return 'مؤجّل مؤقتاً';
   return `${num}/100`;
 }
 
@@ -618,33 +662,44 @@ export function buildForgeGate2TelegramMessage(proposal, {
   visionScore = null,
   ciStatus = 'GREEN',
   epicMilestone = null,
-  reviewerAgentId = null,
-  reviewVerdict = null,
-  testProofSummary = null,
   repairAttempt = 0,
 } = {}) {
   const id = String(proposal.id || proposal.proposal_id);
+  const meta = proposal.metadata && typeof proposal.metadata === 'object'
+    ? proposal.metadata
+    : (typeof proposal.metadata_json === 'string' ? (extractJsonSafe(proposal.metadata_json) || {}) : {});
   const sha12 = String(commitSha || '').slice(0, 12);
-  const visionLabel = formatForgeVisionScoreLabel(visionScore);
-  const milestoneLine = epicMilestone && Number(epicMilestone.total_milestones || 0) > 1
-    ? `• 🧭 مرحلة الإنجاز (Multi-PR Epic): <code>${escapeTelegramHtml(epicMilestone.milestone_index)}/${escapeTelegramHtml(epicMilestone.total_milestones)}</code> — ${escapeTelegramHtml(String(epicMilestone.title || '').slice(0, 80))}`
-    : null;
-  const reviewLine = reviewerAgentId
-    ? `• 🔍 المراجعة المستقلة: <code>${escapeTelegramHtml(reviewerAgentId)}</code> (${escapeTelegramHtml(reviewVerdict || 'PASS')})${testProofSummary ? ` | ${escapeTelegramHtml(String(testProofSummary).slice(0, 90))}` : ''}`
-    : null;
-  const repairLine = Number(repairAttempt || 0) > 0
-    ? `• 🛠️ الإصلاح الذاتي (Auto-Builder Self-Repair): محاولة <code>${Number(repairAttempt)}/3</code> — تم إصلاح الـ PR والتحقق الحي من CI.`
-    : null;
+  const sha8 = sha12.slice(0, 8);
+  const cleanTitle = cleanBusinessArabicText(proposal.title_ar || 'تحديث جاهز للقناة', 120) || 'تحديث جاهز للقناة';
+  const milestoneSuffix = epicMilestone && Number(epicMilestone.total_milestones || 0) > 1
+    ? ` (المرحلة ${Number(epicMilestone.milestone_index)} من ${Number(epicMilestone.total_milestones)})`
+    : '';
+  const benefitAr = deriveForgeBusinessBenefitAr(proposal, meta);
+
+  const normalizedCi = String(ciStatus || '').toUpperCase();
+  const safetyParts = [];
+  if (normalizedCi === 'GREEN') {
+    safetyParts.push('فحص ناجح وآمن');
+  } else if (normalizedCi === 'RED') {
+    safetyParts.push('الفحص لم ينجح بعد (التفعيل موقوف تلقائياً)');
+  } else {
+    safetyParts.push('جاري استكمال فحص الأمان (التفعيل موقوف لحين النجاح)');
+  }
+  if (Number(repairAttempt || 0) > 0) {
+    safetyParts.push(`الإصلاح الذاتي (${Number(repairAttempt)}/3)`);
+  }
+  if (visionScore !== null && visionScore !== undefined && visionScore !== '' && Number.isFinite(Number(visionScore))) {
+    safetyParts.push(`جودة بصرية ${formatForgeVisionScoreLabel(visionScore)}`);
+  }
+  safetyParts.push('التكلفة $0.00');
+  safetyParts.push('تراجع تلقائي عند أي خطأ');
+
   const text = [
-    `🚀 <b>OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)</b>`,
-    `• المعرّف: <code>${escapeTelegramHtml(id)}</code>`,
-    `• PR: <code>#${escapeTelegramHtml(prNumber)}</code> | Commit SHA المربوط: <code>${escapeTelegramHtml(sha12)}</code>`,
-    `• حالة CI: <code>${escapeTelegramHtml(ciStatus)}</code> | تقييم Gemini Vision: <code>${escapeTelegramHtml(visionLabel)}</code>`,
-    ...(repairLine ? [repairLine] : []),
-    ...(milestoneLine ? [milestoneLine] : []),
-    ...(reviewLine ? [reviewLine] : []),
-    `• العنوان: <b>${escapeTelegramHtml(proposal.title_ar)}</b>`,
-    `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر 100% Production + Auto-Rollback.`,
+    `🚀 <b>تحديث جاهز للتفعيل على القناة</b>`,
+    `• <b>الأداة / التحديث:</b> ${escapeTelegramHtml(cleanTitle + milestoneSuffix)}`,
+    `• <b>فايدتها للبيزنس والقناة:</b> ${escapeTelegramHtml(benefitAr)}`,
+    `• <b>الأمان والتكلفة:</b> ${escapeTelegramHtml(safetyParts.join(' • '))}`,
+    `مرجع: ${escapeTelegramHtml(id)}${sha8 ? ` • ${escapeTelegramHtml(sha8)}` : ''}`,
   ].join('\n');
   return {
     text,
@@ -714,15 +769,16 @@ async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
 }
 
 function buildGateReceiptAr({ proposalId, gate, decisionAr, nextStage, commitSha = null, nowIso = '' }) {
-  const gateLabel = gate === 'g2' ? 'بوابة 2 (الدمج والإطلاق)' : 'بوابة 1 (اعتماد الفكرة)';
+  const gateLabel = gate === 'g2' ? 'اعتماد التفعيل' : 'اعتماد البناء';
+  const stageAr = nextStage ? humanizeForgeStageAr(nextStage) : '';
+  const sha8 = commitSha ? String(commitSha).slice(0, 8) : '';
+  const timeShort = String(nowIso || cairoNow().iso).replace('T', ' ').slice(0, 16);
   const lines = [
-    `📌 *إيصال تنفيذ قرار FORGE — ${gateLabel}*`,
-    `• المعرّف: \`${proposalId}\``,
-    `• القرار: *${decisionAr}*`,
-    ...(nextStage ? [`• المرحلة الجديدة: \`${nextStage}\``] : []),
-    ...(commitSha ? [`• الـ Commit SHA الموثّق: \`${String(commitSha).slice(0, 12)}\``] : []),
-    `• التوقيت (القاهرة): \`${nowIso || cairoNow().iso}\``,
-    `• التكلفة الإضافية: \`$0.00\``,
+    `📌 <b>تأكيد قرارك — ${escapeTelegramHtml(gateLabel)}</b>`,
+    `• <b>القرار:</b> ${escapeTelegramHtml(decisionAr)}`,
+    ...(stageAr ? [`• <b>الوضع الحالي:</b> ${escapeTelegramHtml(stageAr)}`] : []),
+    `• <b>الأمان والتكلفة:</b> التكلفة $0.00 • التوقيت ${escapeTelegramHtml(timeShort)}`,
+    `مرجع: ${escapeTelegramHtml(proposalId)}${sha8 ? ` • ${escapeTelegramHtml(sha8)}` : ''}`,
   ];
   return lines.join('\n');
 }
@@ -836,7 +892,7 @@ export async function processForgeTelegramGateAction(db, env, {
         proposal_id: proposalId,
         timestamp_cairo: now,
         toast_ar: `✅ تم اعتماد بناء ${proposalId} بنجاح`,
-        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: '✅ اعتماد البناء (APPROVED_BUILD)', nextStage: 'ISOLATED_DEV', nowIso: now }),
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: 'اعتماد البناء في بيئة معزولة', nextStage: 'ISOLATED_DEV', nowIso: now }),
       };
     }
     if (action === 'reject') {
@@ -849,8 +905,8 @@ export async function processForgeTelegramGateAction(db, env, {
         next_stage: 'REJECTED',
         proposal_id: proposalId,
         timestamp_cairo: now,
-        toast_ar: `❌ تم رفض المقترح ${proposalId}`,
-        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: '❌ رفض المقترح (REJECTED)', nextStage: 'REJECTED', nowIso: now }),
+        toast_ar: `❌ تم رفض التحديث ${proposalId}`,
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g1', decisionAr: 'رفض التحديث وإغلاقه', nextStage: 'REJECTED', nowIso: now }),
       };
     }
     return {
@@ -899,8 +955,8 @@ export async function processForgeTelegramGateAction(db, env, {
       bound_sha_prefix: boundShaPrefix,
       current_pr_sha: effectiveSha,
       timestamp_cairo: now,
-      toast_ar: '⛔ تغيّر الـ Commit SHA — تم إبطال زر الموافقة القديم تلقائياً.',
-      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '⛔ إبطال تلقائي (تغيّر Commit SHA)', nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
+      toast_ar: '⛔ تغيّرت نسخة التحديث — تم إبطال الزر القديم تلقائياً لحمايتك.',
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: 'إبطال تلقائي لأن نسخة التحديث تغيّرت', nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
     };
   }
 
@@ -915,8 +971,8 @@ export async function processForgeTelegramGateAction(db, env, {
       proposal_id: proposalId,
       verified_commit_sha: effectiveSha,
       timestamp_cairo: now,
-      toast_ar: `❌ تم رفض دمج ${proposalId}`,
-      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '❌ رفض الدمج (REJECTED)', nextStage: 'REJECTED', commitSha: effectiveSha, nowIso: now }),
+      toast_ar: `❌ تم رفض تفعيل ${proposalId}`,
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: 'رفض التفعيل وإغلاق التحديث', nextStage: 'REJECTED', commitSha: effectiveSha, nowIso: now }),
     };
   }
   if (action === 'revise') {
@@ -931,7 +987,7 @@ export async function processForgeTelegramGateAction(db, env, {
       verified_commit_sha: effectiveSha,
       timestamp_cairo: now,
       toast_ar: `🔄 تم إعادة ${proposalId} للتعديل`,
-      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '🔄 طلب تعديل (REVISION_REQUESTED)', nextStage: 'ISOLATED_DEV', commitSha: effectiveSha, nowIso: now }),
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: 'إعادة التحديث للتعديل والمراجعة', nextStage: 'ISOLATED_DEV', commitSha: effectiveSha, nowIso: now }),
     };
   }
   if (action === 'approve') {
@@ -948,8 +1004,8 @@ export async function processForgeTelegramGateAction(db, env, {
         proposal_id: proposalId,
         ci_status: resolvedCi || 'UNKNOWN',
         timestamp_cairo: now,
-        toast_ar: `⛔ تم منع الدمج: حالة CI هي ${resolvedCi || 'UNKNOWN'} وليست GREEN.`,
-        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: `⛔ منع الدمج (CI=${resolvedCi || 'UNKNOWN'})`, nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
+        toast_ar: '⛔ تم إيقاف التفعيل تلقائياً لأن فحص الأمان لم ينجح بعد.',
+        receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: 'إيقاف التفعيل مؤقتاً لحين نجاح فحص الأمان', nextStage: prop.stage, commitSha: effectiveSha, nowIso: now }),
       };
     }
     await advanceForgeProposalStage(db, proposalId, 'CANARY');
@@ -964,8 +1020,8 @@ export async function processForgeTelegramGateAction(db, env, {
       verified_commit_sha: effectiveSha,
       ci_status: 'GREEN',
       timestamp_cairo: now,
-      toast_ar: `✅ تم اعتماد دمج ${proposalId} (CI GREEN + SHA مطابق)`,
-      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: '✅ اعتماد الدمج والإطلاق 100% Production + Auto-Rollback', nextStage: 'CANARY', commitSha: effectiveSha, nowIso: now }),
+      toast_ar: `✅ تم اعتماد تفعيل ${proposalId} بأمان`,
+      receipt_ar: buildGateReceiptAr({ proposalId, gate: 'g2', decisionAr: 'اعتماد التفعيل الكامل مع حماية التراجع التلقائي', nextStage: 'CANARY', commitSha: effectiveSha, nowIso: now }),
     };
   }
   return {

@@ -226,7 +226,25 @@ export function parseFounderStudioCallbackData(callbackData) {
 }
 
 function escHtml(text = '') {
-  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(text ?? '')
+    .replace(/[*`]+/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function humanizeChannelNameAr(channelId = '') {
+  const ch = String(channelId || '').trim();
+  if (ch === 'tamanina_space') return 'قناة طمأنينة';
+  if (ch === 'zozo_crew') return 'قناة زوزو (متوقفة)';
+  if (ch === 'p2tech_yt') return 'قناة P2Tech (متوقفة)';
+  return ch || 'قناة طمأنينة';
+}
+
+function humanizeStudioActionAr(actionType = '', publishYoutube = true) {
+  if (actionType === 'archive_episode') return 'أرشفة الحلقة وإخراجها من الطابور';
+  if (actionType === 'prioritize_episode') return 'تقديم الحلقة للمركز الأول في الطابور';
+  return publishYoutube ? 'تجهيز الفيديو ونشره على يوتيوب' : 'تجهيز فيديو تجريبي بدون نشر';
 }
 
 export function buildFounderStudioConfirmationCard(record = {}) {
@@ -237,32 +255,33 @@ export function buildFounderStudioConfirmationCard(record = {}) {
   const titleAr = String(record.episode_title_ar || 'بدون عنوان');
   const publishYoutube = record.publish_youtube !== false;
   const reasonAr = String(record.reason_ar || '').trim();
+  const channelNameAr = humanizeChannelNameAr(chId);
 
-  let headline = '🎬 <b>طلب تأكيد تشغيل الاستوديو (رندر ونشر)</b>';
+  let headline = publishYoutube
+    ? '🎬 <b>طلب تأكيد إنتاج ونشر حلقة جديدة</b>'
+    : '🎬 <b>طلب تأكيد إنتاج حلقة تجريبية (بدون نشر)</b>';
   let confirmLabel = publishYoutube ? '🎬 تأكيد الرندر والنشر' : '🎬 تأكيد الرندر (بدون نشر)';
-  let modeLine = publishYoutube
-    ? '• وضع التنفيذ: رندر كامل (Cinema Lab + Vision QA) + نشر على يوتيوب (<code>publish_youtube=true</code>)'
-    : '• وضع التنفيذ: رندر تجريبي فقط بدون نشر (<code>publish_youtube=false</code>)';
+  let benefitLine = publishYoutube
+    ? '• <b>الإجراء والتأثير:</b> إنتاج الفيديو ومراجعة جودته ثم نشره على يوتيوب في الموعد.'
+    : '• <b>الإجراء والتأثير:</b> إنتاج الفيديو ومراجعة جودته البصرية بدون نشر على يوتيوب.';
 
   if (actionType === 'archive_episode') {
-    headline = '🗂️ <b>طلب تأكيد أرشفة حلقة من الطابور</b>';
+    headline = '🗂️ <b>طلب تأكيد إزالة حلقة من الطابور</b>';
     confirmLabel = '✅ تأكيد الأرشفة';
-    modeLine = '• الإجراء: تحويل الحالة إلى <code>archived_by_founder_telegram</code> (الحلقة غير منشورة)';
+    benefitLine = '• <b>الإجراء والتأثير:</b> حفظ الحلقة في الأرشيف لإفساح المجال للحلقات الأهم في الطابور.';
   } else if (actionType === 'prioritize_episode') {
-    headline = '⬆️ <b>طلب تأكيد تقديم حلقة للمركز #1 في الطابور</b>';
+    headline = '⬆️ <b>طلب تأكيد تقديم حلقة لتكون الأولى</b>';
     confirmLabel = '✅ تقديم الحلقة #1';
-    modeLine = '• الإجراء: تقديم ترتيب الحلقة لتصبح الأولى في طابور <code>ypp_approved_ready_to_render</code>';
+    benefitLine = '• <b>الإجراء والتأثير:</b> نقل الحلقة للصدارة لتكون أول ما يتم إنتاجه ونشره في الدورة القادمة.';
   }
 
   const text = [
     headline,
-    `• معرّف التأكيد: <code>${escHtml(actionId)}</code>`,
-    `• القناة: <code>${escHtml(chId)}</code>`,
-    `• الحلقة: <code>${escHtml(epId)}</code> — «${escHtml(titleAr)}»`,
-    modeLine,
-    `• فحص D1 المسبق: <code>youtube_video_id=""</code> ✅ | أقفال رفع نشطة: <code>0</code> ✅ | التكلفة: <code>$0.00</code>`,
-    reasonAr ? `• السبب: ${escHtml(reasonAr.slice(0, 180))}` : null,
-    `• لن يُنفَّذ أي تعديل أو تشغيل إلا بعد ضغطك على زر التأكيد أدناه (صلاحية 24 ساعة).`,
+    `• <b>الحلقة / القناة:</b> «${escHtml(titleAr)}» — ${escHtml(channelNameAr)}`,
+    benefitLine,
+    `• <b>الأمان والتكلفة:</b> غير منشورة مسبقاً • لا يوجد رفع نشط حالياً • التكلفة $0.00`,
+    reasonAr ? `• <b>السبب:</b> ${escHtml(reasonAr.slice(0, 180))}` : null,
+    `مرجع: ${escHtml(epId)} • ${escHtml(actionId)}`,
   ].filter(Boolean).join('\n');
 
   return {
@@ -509,7 +528,7 @@ export async function processFounderStudioCallbackAction(db, env, {
       verdict: 'EXPIRED',
       action_id: parsed.action_id,
       toast_ar: '⏰ انتهت صلاحية بطاقة التأكيد (24 ساعة) — اطلب من طارق بطاقة جديدة.',
-      receipt_ar: `⏰ انتهت صلاحية طلب التأكيد \`${parsed.action_id}\` للحلقة \`${record.episode_id || ''}\` دون تنفيذ أي إجراء.`,
+      receipt_ar: `⏰ <b>انتهت صلاحية بطاقة التأكيد</b>\n• لم يُنفّذ أي إجراء على الحلقة حمايةً للقناة.\nمرجع: ${escHtml(record.episode_id || '')} • ${escHtml(parsed.action_id)}`,
     };
   }
 
@@ -567,7 +586,7 @@ export async function processFounderStudioCallbackAction(db, env, {
       episode_id: record.episode_id,
       verdict: 'CANCELLED_BY_FOUNDER',
       toast_ar: '❌ تم إلغاء الطلب — لم يحدث أي تعديل أو نشر.',
-      receipt_ar: `❌ تم إلغاء طلب الاستوديو \`${parsed.action_id}\` للحلقة \`${record.episode_id}\` بناءً على قرار المؤسس.\n• الحالة: لم يتم أي تعديل أو تشغيل (${nowIso}).`,
+      receipt_ar: `❌ <b>تم إلغاء طلب الاستوديو بناءً على قرارك</b>\n• لم يتم أي تعديل أو تشغيل على القناة.\nمرجع: ${escHtml(record.episode_id || '')} • ${escHtml(parsed.action_id)}`,
     };
   }
 
@@ -589,8 +608,8 @@ export async function processFounderStudioCallbackAction(db, env, {
       verdict: 'BLOCKED',
       action_id: parsed.action_id,
       episode_id: record.episode_id,
-      toast_ar: `⛔ تم الإيقاف لحماية الأمان: ${liveCheck.code}`,
-      receipt_ar: `⛔ أُوقف تنفيذ الطلب \`${parsed.action_id}\` للحلقة \`${record.episode_id}\`:\n• السبب: ${liveCheck.reason_ar} (\`${liveCheck.code}\`)`,
+      toast_ar: '⛔ تم إيقاف التنفيذ تلقائياً لحماية القناة.',
+      receipt_ar: `⛔ <b>تم إيقاف التنفيذ تلقائياً لحماية القناة</b>\n• <b>السبب:</b> ${escHtml(liveCheck.reason_ar)}\nمرجع: ${escHtml(record.episode_id || '')} • ${escHtml(parsed.action_id)}`,
     };
   }
 
@@ -628,12 +647,12 @@ export async function processFounderStudioCallbackAction(db, env, {
           ok: true,
           code: 'EPISODE_ARCHIVED_VERIFIED',
           new_publish_status: 'archived_by_founder_telegram',
-          detail_ar: `تمت أرشفة الحلقة \`${record.episode_id}\` إلى \`archived_by_founder_telegram\` بعد التحقق من خلوها من أي رفع يوتيوب.`,
+          detail_ar: 'تمت أرشفة الحلقة وإخراجها من طابور الإنتاج بأمان بعد التأكد أنها غير منشورة.',
         }
       : {
           ok: false,
           code: 'ARCHIVE_UPDATE_GUARD_REJECTED',
-          detail_ar: `لم تُؤرشف الحلقة \`${record.episode_id}\` بسبب تغيّر حالتها أثناء التنفيذ.`,
+          detail_ar: 'لم تتم أرشفة الحلقة لأن حالتها تغيّرت أثناء التنفيذ.',
         };
   } else if (record.action_type === 'prioritize_episode') {
     const earliest = await db.prepare(
@@ -658,12 +677,12 @@ export async function processFounderStudioCallbackAction(db, env, {
           ok: true,
           code: 'EPISODE_PRIORITIZED_VERIFIED',
           prioritized_created_at: prioritizedTs,
-          detail_ar: `تم تقديم الحلقة \`${record.episode_id}\` لتصبح رقم #1 في طابور \`${record.channel_id}\`.`,
+          detail_ar: `تم تقديم الحلقة لتصبح الأولى في طابور ${humanizeChannelNameAr(record.channel_id)}.`,
         }
       : {
           ok: false,
           code: 'PRIORITIZE_UPDATE_GUARD_REJECTED',
-          detail_ar: `تعذر تقديم الحلقة \`${record.episode_id}\` في الطابور.`,
+          detail_ar: 'تعذّر تقديم الحلقة في الطابور حالياً.',
         };
   } else if (record.action_type === 'dispatch_studio_render') {
     const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
@@ -672,7 +691,7 @@ export async function processFounderStudioCallbackAction(db, env, {
       execResult = {
         ok: false,
         code: 'GITHUB_DISPATCH_TOKEN_MISSING',
-        detail_ar: 'رمز `GITHUB_DISPATCH_TOKEN` غير مضبوط في بيئة Cloudflare لتشغيل الاستوديو.',
+        detail_ar: 'صلاحية تشغيل الاستوديو السحابي غير مفعّلة حالياً في الإعدادات.',
       };
     } else {
       const dispatchInputs = {
@@ -706,7 +725,9 @@ export async function processFounderStudioCallbackAction(db, env, {
           workflow: 'creator_os_studio.yml',
           ref: targetRef,
           inputs: dispatchInputs,
-          detail_ar: `تم إطلاق \`creator_os_studio.yml\` (فرع \`${targetRef}\` — HTTP \`${disp.status}\`) للحلقة \`${record.episode_id}\` بوضع \`publish_youtube=${dispatchInputs.publish_youtube}\` (التكلفة \`$0.00\`).`,
+          detail_ar: record.publish_youtube
+            ? 'بدأ الاستوديو السحابي الآن إنتاج الفيديو ومراجعته ثم نشره على يوتيوب.'
+            : 'بدأ الاستوديو السحابي الآن إنتاج نسخة تجريبية للمراجعة بدون نشر على يوتيوب.',
         };
       } else {
         const errBody = disp && typeof disp.text === 'function' ? await disp.text().catch(() => '') : (disp?._err || '');
@@ -715,7 +736,7 @@ export async function processFounderStudioCallbackAction(db, env, {
           code: `STUDIO_DISPATCH_HTTP_${disp?.status || 0}`,
           http_status: disp?.status || 0,
           error: String(errBody || '').slice(0, 140),
-          detail_ar: `تعذر إطلاق \`creator_os_studio.yml\` (HTTP \`${disp?.status || 0}\`).`,
+          detail_ar: 'تعذّر تشغيل الاستوديو السحابي في هذه اللحظة ولم يحدث أي نشر.',
         };
       }
     }
@@ -761,21 +782,20 @@ export async function processFounderStudioCallbackAction(db, env, {
     execution: execResult,
     toast_ar: execResult.ok
       ? `✅ تم التنفيذ المعتمد (${record.episode_id})`
-      : `⛔ تعذر التنفيذ (${execResult.code})`,
+      : '⛔ تعذّر تنفيذ الطلب حالياً — لم يحدث أي نشر غير آمن.',
     receipt_ar: execResult.ok
       ? [
-          `✅ إيصال تنفيذ استوديو معتمد من المؤسس`,
-          `• معرّف الطلب: \`${parsed.action_id}\``,
-          `• الحلقة: \`${record.episode_id}\` — «${record.episode_title_ar || ''}»`,
-          `• الإجراء: \`${record.action_type}\``,
-          `• النتيجة: ${execResult.detail_ar}`,
-          `• التوقيت (القاهرة): \`${nowIso}\` | الإنفاق الإضافي: \`$0.00\``,
+          `✅ <b>تأكيد تنفيذ طلب الاستوديو</b>`,
+          `• <b>الحلقة:</b> «${escHtml(record.episode_title_ar || '')}»`,
+          `• <b>الإجراء:</b> ${escHtml(humanizeStudioActionAr(record.action_type, record.publish_youtube))}`,
+          `• <b>النتيجة والتكلفة:</b> ${escHtml(execResult.detail_ar)} • التكلفة $0.00`,
+          `مرجع: ${escHtml(record.episode_id || '')} • ${escHtml(parsed.action_id)}`,
         ].join('\n')
       : [
-          `⛔ فشل تنفيذ طلب الاستوديو \`${parsed.action_id}\``,
-          `• الحلقة: \`${record.episode_id}\``,
-          `• السبب: ${execResult.detail_ar} (\`${execResult.code}\`)`,
-          `• التوقيت (القاهرة): \`${nowIso}\``,
+          `⛔ <b>تعذّر تنفيذ طلب الاستوديو</b>`,
+          `• <b>الحلقة:</b> «${escHtml(record.episode_title_ar || '')}»`,
+          `• <b>السبب:</b> ${escHtml(execResult.detail_ar)}`,
+          `مرجع: ${escHtml(record.episode_id || '')} • ${escHtml(parsed.action_id)}`,
         ].join('\n'),
   };
 }
