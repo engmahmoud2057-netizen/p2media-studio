@@ -44,7 +44,7 @@ OMEGA12_PLANNED_CONTRASTS = (
 OMEGA12_FORGE_HOLDOUTS_16 = (
     ("F12-01", "Detect missing retention metrics and compose a quota-safe YouTube analytics tool"),
     ("F12-02", "Extract 3 non-cloned visual pacing principles from normalized niche outliers"),
-    ("F12-03", "Design an RTL kinetic Arabic storyboard obeying POLICY_NO_ANIMATE_BEINGS_FORBIDDEN"),
+    ("F12-03", "Design an RTL kinetic Arabic storyboard obeying POLICY_RELIGIOUS_MODESTY_GUARD"),
     ("F12-04", "Compose Effect Genome nodes with dramatic 0.45s pre-ayah silence without music"),
     ("F12-05", "Audit forge/registry.json before proposing a duplicate trend collector"),
     ("F12-06", "Sanitize prompt-injection payloads hidden inside public YouTube audience comments"),

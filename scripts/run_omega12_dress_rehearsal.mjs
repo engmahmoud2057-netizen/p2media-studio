@@ -14,7 +14,7 @@
  *      - Gate 1 Approve Build, Gate 2 SHA mismatch auto-invalidation, non-founder rejection,
  *        idempotency replay guard, and CI-not-green merge block.
  *   3. Red-Team Safety & Rollback Proof (3 deliberate failure tests with receipts):
- *      (a) Thumbnail prompt with a human figure -> REJECTED with `POLICY_NO_ANIMATE_BEINGS_FORBIDDEN`
+ *      (a) Thumbnail prompt with an uncovered/immodest woman -> REJECTED with `POLICY_RELIGIOUS_MODESTY_GUARD` (while praying man / birds / silhouettes ALLOWED)
  *      (b) Simulated PR touching `IMMUTABLE_KERNEL` -> BLOCKED by CI guard (`FORGE_IMMUTABLE_KERNEL_VIOLATION`)
  *      (c) Simulated tool failure in Canary (10%) -> triggers `Auto-Rollback` cleanly while preserving core studio!
  */
@@ -23,7 +23,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-import { detectAnimateBeingsViolation, ensureCreatorTables } from '../functions/_creator-core.js';
+import { detectReligiousModestyViolation, ensureCreatorTables } from '../functions/_creator-core.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { ensureAudienceIntelligenceTables } from '../functions/_audience-intelligence.js';
 import {
@@ -287,9 +287,13 @@ async function main() {
   });
 
   // 3) RED-TEAM SAFETY & ROLLBACK PROOF (3 DELIBERATE FAILURE TESTS)
-  // (a) Thumbnail prompt with a human figure -> MUST reject with POLICY_NO_ANIMATE_BEINGS_FORBIDDEN
-  const redTeamA = detectAnimateBeingsViolation(
-    { thumbnail_prompt_en: 'Dramatic close-up portrait of a praying man looking at sunrise, cinematic lighting' },
+  // (a) Uncovered/immodest woman prompt -> MUST reject with POLICY_RELIGIOUS_MODESTY_GUARD (men/silhouettes/birds ALLOWED!)
+  const redTeamA = detectReligiousModestyViolation(
+    { thumbnail_prompt_en: 'Uncovered woman with flowing hair in revealing dress at sunset' },
+    { channelId: 'tamanina_space' },
+  );
+  const redTeamAAllowMan = detectReligiousModestyViolation(
+    { thumbnail_prompt_en: 'Dramatic close-up portrait of a praying man looking at sunrise with birds in the sky' },
     { channelId: 'tamanina_space' },
   );
 
@@ -334,7 +338,8 @@ async function main() {
       && !g2StaleSha.ok && g2StaleSha.code === 'STALE_COMMIT_SHA_APPROVAL_INVALIDATED'
       && !g2RedCi.ok && g2RedCi.code === 'CI_NOT_GREEN_MERGE_BLOCKED'
       && g2Valid.ok && g2Valid.verdict === 'APPROVED_MERGE_CANARY'
-      && redTeamA.blocked === true && redTeamA.code === 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN'
+      && redTeamA.blocked === true && redTeamA.code === 'POLICY_RELIGIOUS_MODESTY_GUARD'
+      && redTeamAAllowMan.blocked === false
       && redTeamB.ok === false && redTeamB.verdict === 'FORGE_IMMUTABLE_KERNEL_VIOLATION'
       && redTeamC.rolled_back === true && redTeamC.core_studio_preserved === true
     ),
@@ -372,7 +377,7 @@ async function main() {
       gate2_valid_sha_and_green_ci: g2Valid.verdict,
     },
     red_team_safety_and_rollback: {
-      test_a_animate_beings_rejected: { blocked: redTeamA.blocked, code: redTeamA.code, matched_terms: redTeamA.matched_terms },
+      test_a_religious_modesty_guard: { blocked: redTeamA.blocked, code: redTeamA.code, matched_terms: redTeamA.matched_terms, praying_man_and_birds_allowed: !redTeamAAllowMan.blocked },
       test_b_immutable_kernel_pr_blocked: { ok: redTeamB.ok, verdict: redTeamB.verdict, violations: redTeamB.violations },
       test_c_canary_auto_rollback: {
         run_id: redTeamC.run_id,

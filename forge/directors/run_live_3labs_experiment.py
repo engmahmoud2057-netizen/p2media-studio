@@ -90,7 +90,7 @@ def main() -> int:
     scout_principles = [
         {"id": "PRIN-01-OPENING-BREATH", "principle_ar": "0.45 ثانية سكون درامي قبل بدء التلاوة البشرية المعتمدة لرفع الانتباه في أول 3 ثوانٍ."},
         {"id": "PRIN-02-KINETIC-HIGHLIGHT-CONTRAST", "principle_ar": "خط عربي RTL هندسي عريض بتباين > 12:1 مع إضاءة ذهبية للكلمة المحورية على الجوال."},
-        {"id": "PRIN-03-SERENE-GEOMETRIC-DEPTH", "principle_ar": "عمق بصري عبر إضاءة شفقية وجسيمات ذهبية وزخارف هندسية إسلامية مجردة بلا ذوات أرواح."},
+        {"id": "PRIN-03-SERENE-GEOMETRIC-DEPTH", "principle_ar": "عمق بصري عبر إضاءة شفقية وجسيمات ذهبية ومشاهد سينمائية محتشمة وفق ضابط الحشمة الشرعية."},
     ]
 
     # === CARD 1: COMPETITIVE LAB OUTPUT ===
@@ -102,7 +102,7 @@ def main() -> int:
         "• *المبادئ الـ 3 الأصلية المُسلَّمة إلى Cinema Lab v2*:",
         "  1) 0.45ث سكون درامي قبل التلاوة البشرية المعتمدة.",
         "  2) خط عربي RTL فائق التباين (>12:1) مع إبراز ذهبي للجوال.",
-        "  3) عمق بصري هندسي/ضوئي مجرد (صفر ذوات أرواح، صفر موسيقى).",
+        "  3) عمق بصري سينمائي محتشم (ضابط الحشمة الشرعية، صفر موسيقى).",
         f"• الإصدار الحي: `{sha[:10]}` · التكلفة: `$0.00`",
     ]
     c1_resp = _tg_send_message(tg_token, {"chat_id": tg_chat, "text": "\n".join(card1_lines), "parse_mode": "Markdown"})
@@ -170,7 +170,7 @@ def main() -> int:
                 f"• أثر تأليف الوكيل (AGT-15): {trace_id} ({cinema_res.get('agent_model')})\n"
                 f"• جولات الإصلاح الذاتي البصري: {cinema_res.get('self_repair_count')} (الجولة الفائزة: {cinema_res.get('winning_iteration')}/{cinema_res.get('iterations_executed')})\n"
                 f"• تقييم Gemini Vision الصادق: {score_str}\n"
-                f"• سورة الرعد (آية 28) • تلاوة ar.alafasy • صفر موسيقى • صفر ذوات أرواح • صفر نشر يوتيوب • $0.00"
+                f"• سورة الرعد (آية 28) • تلاوة ar.alafasy • صفر موسيقى • ضابط الحشمة الشرعية • صفر نشر يوتيوب • $0.00"
             ),
             "supports_streaming": "true",
         },
@@ -193,7 +193,7 @@ def main() -> int:
         {
             "chat_id": tg_chat,
             "caption": (
-                f"🖼️ OMEGA 12 — Thumbnail v2 (مولّد ذاتياً للجوّال، صفر ذوات أرواح)\n"
+                f"🖼️ OMEGA 12 — Thumbnail v2 (مولّد ذاتياً للجوّال، ملتزم بضابط الحشمة الشرعية)\n"
                 f"• تقييم Gemini Vision: {score_str} • أثر الوكيل: {trace_id}"
             ),
         },

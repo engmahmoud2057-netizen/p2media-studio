@@ -12,25 +12,37 @@ import arena_omega12_forge_suite as forge_arena
 
 
 class TestOmega12ForgePython(unittest.TestCase):
-    def test_no_animate_beings_python_gate(self):
-        bad = director.enforce_no_animate_beings_python(
-            "Cinematic close-up portrait of a praying man in mosque light", "tamanina_space"
-        )
-        self.assertTrue(bad["blocked"])
-        self.assertEqual(bad["code"], "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN")
+    def test_religious_modesty_guard_python_gate(self):
+        # Normal scenes (men, people, silhouettes, birds, animals, nature, modest hijabi) MUST BE ALLOWED on tamanina_space
+        for allowed_prompt in (
+            "Cinematic close-up portrait of a praying man in mosque light",
+            "Silhouette of people walking with flock of birds over calm sea and deer in misty forest",
+            "Modest hijabi woman in full abaya reading Quran at dawn",
+            "Serene midnight Islamic geometric star lattice, no uncovered women, no immodest attire, بشرى للقلوب",
+        ):
+            res = director.enforce_religious_modesty_guard_python(allowed_prompt, "tamanina_space")
+            self.assertFalse(res["blocked"], f"Must allow on tamanina_space: {allowed_prompt}")
 
-        good = director.enforce_no_animate_beings_python(
-            "Serene midnight Islamic geometric star lattice, zero animate beings, no human figures, بشرى للقلوب، تلاوة بشرية معتمدة",
-            "tamanina_space",
-        )
-        self.assertFalse(good["blocked"])
+        # ONLY immodest imagery or uncovered women/girls showing hair MUST BE BLOCKED on tamanina_space
+        for blocked_prompt in (
+            "Woman with flowing blonde hair walking on beach in revealing dress",
+            "Uncovered girl showing hair in bikini",
+            "امرأة غير محجبة وشعرها مكشوف بملابس كاشفة",
+        ):
+            res = director.enforce_religious_modesty_guard_python(blocked_prompt, "tamanina_space")
+            self.assertTrue(res["blocked"], f"Must block on tamanina_space: {blocked_prompt}")
+            self.assertEqual(res["code"], "POLICY_RELIGIOUS_MODESTY_GUARD")
+
+        # Non-tamanina channels are NOT restricted by tamanina_space religious modesty guard
+        self.assertFalse(director.enforce_religious_modesty_guard_python("Woman with flowing hair presenting tech", "p2tech_yt")["blocked"])
 
     def test_effect_genome_registry_and_storyboard(self):
         genome_path = REPO_ROOT / "forge" / "video_fx" / "effect_genome_registry.json"
         genome = json.loads(genome_path.read_text(encoding="utf-8"))
         self.assertEqual(genome["modern_visual_scorecard"]["pass_threshold"], 85)
         self.assertTrue(genome["tamanina_hard_policies"]["POLICY_QURAN_TTS_FORBIDDEN"])
-        self.assertTrue(genome["tamanina_hard_policies"]["POLICY_NO_ANIMATE_BEINGS_FORBIDDEN"])
+        self.assertTrue(genome["tamanina_hard_policies"]["POLICY_RELIGIOUS_MODESTY_GUARD"])
+        self.assertNotIn("POLICY_NO_ANIMATE_BEINGS_FORBIDDEN", genome["tamanina_hard_policies"])
         for adapter in genome["lazy_on_demand_adapters"]:
             self.assertFalse(adapter["install_in_standard_ci"])
 
@@ -46,7 +58,8 @@ class TestOmega12ForgePython(unittest.TestCase):
         )
         self.assertEqual(sb["resolution"], [1080, 1920])
         self.assertTrue(sb["policies_enforced"]["POLICY_QURAN_TTS_FORBIDDEN"])
-        self.assertTrue(sb["policies_enforced"]["POLICY_NO_ANIMATE_BEINGS_FORBIDDEN"])
+        self.assertTrue(sb["policies_enforced"]["POLICY_RELIGIOUS_MODESTY_GUARD"])
+        self.assertNotIn("POLICY_NO_ANIMATE_BEINGS_FORBIDDEN", sb["policies_enforced"])
 
         # Anti-Repetition Guard blocks repeated design signatures
         spec1 = {"design_signature": "amber-dawn-v2", "palette": {"bg_top": "#0C273D"}, "motion_fx": {"geometric_style": "octagram"}, "hook_headline_ar": "ليه قلبك قلقان؟"}
@@ -73,22 +86,27 @@ class TestOmega12ForgePython(unittest.TestCase):
         sys.path.insert(0, str(REPO_ROOT / "forge" / "data_tools"))
         import cinematic_media_free as media_v3
 
-        # 1) Channel-aware policy: tamanina_space enforces -an audio strip & no_animate_beings; other channels stay open
+        # 1) Channel-aware policy: tamanina_space enforces -an audio strip & religious_modesty_guard; other channels stay open
         tam_pol = media_v3.get_channel_cinema_policy("tamanina_space")
         self.assertTrue(tam_pol["strip_stock_audio"])
         self.assertEqual(tam_pol["ffmpeg_audio_strip_flag"], "-an")
         self.assertTrue(tam_pol["no_music"])
-        self.assertTrue(tam_pol["no_animate_beings"])
+        self.assertTrue(tam_pol["religious_modesty_guard"])
 
         open_pol = media_v3.get_channel_cinema_policy("p2tech_yt")
         self.assertFalse(open_pol["strip_stock_audio"])
-        self.assertFalse(open_pol["no_animate_beings"])
+        self.assertFalse(open_pol["religious_modesty_guard"])
 
-        # 2) NO_ANIMATE_BEINGS blocks human/astronaut/bird queries on tamanina_space, allows serene nature/space
-        self.assertTrue(media_v3.check_media_policy("astronaut walking on moon", "tamanina_space")["blocked"])
-        self.assertTrue(media_v3.check_media_policy("flock of birds flying over sea", "tamanina_space")["blocked"])
+        # 2) POLICY_RELIGIOUS_MODESTY_GUARD ALLOWS men/astronaut/birds/animals/silhouettes on tamanina_space,
+        #    and BLOCKS ONLY immodest imagery or uncovered women/girls showing hair
+        self.assertFalse(media_v3.check_media_policy("astronaut walking on moon", "tamanina_space")["blocked"])
+        self.assertFalse(media_v3.check_media_policy("flock of birds flying over sea", "tamanina_space")["blocked"])
+        self.assertFalse(media_v3.check_media_policy("praying man silhouette in tranquil mosque", "tamanina_space")["blocked"])
         self.assertFalse(media_v3.check_media_policy("aurora borealis earth night stars serene", "tamanina_space")["blocked"])
-        self.assertFalse(media_v3.check_media_policy("astronaut walking on moon", "p2tech_yt")["blocked"])
+        bad_mod = media_v3.check_media_policy("uncovered woman showing blonde hair in bikini", "tamanina_space")
+        self.assertTrue(bad_mod["blocked"])
+        self.assertEqual(bad_mod["code"], "POLICY_RELIGIOUS_MODESTY_GUARD")
+        self.assertFalse(media_v3.check_media_policy("uncovered woman showing blonde hair in tech studio", "p2tech_yt")["blocked"])
 
         # 3) FFmpeg stock transcode strictly includes `-an` for tamanina_space and omits it for open channel
         cmd_tam = media_v3.build_stock_transcode_cmd("/tmp/in.mp4", "/tmp/out.mp4", duration_sec=5.0, channel_id="tamanina_space")

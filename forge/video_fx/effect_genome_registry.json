@@ -11,7 +11,7 @@
   ],
   "tamanina_hard_policies": {
     "POLICY_QURAN_TTS_FORBIDDEN": true,
-    "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN": true,
+    "POLICY_RELIGIOUS_MODESTY_GUARD": true,
     "NO_MUSIC_FORBIDDEN": true,
     "NO_UNLICENSED_ASSETS": true,
     "APPROVED_HUMAN_RECITER": "ar.alafasy",
@@ -60,7 +60,7 @@
         "particle_count": 42,
         "geometric_lattice_opacity": 0.14,
         "camera_drift_scale": [1.0, 1.07],
-        "animate_beings_allowed": false
+        "religious_modesty_guard": true
       }
     },
     {
@@ -79,7 +79,7 @@
       "params": {
         "size": [1280, 720],
         "max_words": 6,
-        "animate_beings_allowed": false
+        "religious_modesty_guard": true
       }
     }
   ],

@@ -2583,7 +2583,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
       - Engine D (`engine_d_hybrid`): Scene-level autonomous mix (`visual_source`: `stock_footage` | `motion_board`)
     Strictly enforces verified Quranic Uthmani text + verified human reciter audio (ZERO TTS for Quran), ZERO music, ZERO living-creature illustrations."""
     try:
-        from studio.religious_content_guard import assert_flux_scenic_prompt_safe, audit_religious_content, fetch_verified_quran_verse
+        from studio.religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from studio.engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2595,7 +2595,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             select_best_licensed_clip,
         )
     except ImportError:
-        from religious_content_guard import assert_flux_scenic_prompt_safe, audit_religious_content, fetch_verified_quran_verse
+        from religious_content_guard import assert_tamanina_modesty_prompt_safe, audit_religious_content, fetch_verified_quran_verse
         from engine_c_motion_board import (
             SUPPORTED_MOTION_MODES,
             render_motion_board_mp4,
@@ -2822,14 +2822,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         rendered_stock = False
         used_stock_video_path: Path | None = None
 
-        # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop (9,000 free neurons/day, 0s GPU — enforces zero living creatures when illustrations_allowed=False!)
+        # Optional 100% Free Cloudflare FLUX.2 Klein 4B Scenic Backdrop (9,000 free neurons/day, 0s GPU — enforces POLICY_RELIGIOUS_MODESTY_GUARD on tamanina_space!)
         if want_flux_scenic:
             base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
             bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
             raw_flux_prompt = str(s.get("flux_prompt_en") or s.get("stock_query_en") or ep_stock_query or "").strip()
             if base_url and bridge_key and raw_flux_prompt:
                 try:
-                    safe_flux_prompt = assert_flux_scenic_prompt_safe(raw_flux_prompt, illustrations_allowed=illustrations_allowed)
+                    safe_flux_prompt = assert_tamanina_modesty_prompt_safe(raw_flux_prompt, channel_id=ch_id)
                     f_req = urllib.request.Request(
                         f"{base_url}/api/scene-image",
                         data=json.dumps({

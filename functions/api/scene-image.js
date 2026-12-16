@@ -5,7 +5,7 @@
 // - Zero GrabCut stickers: Generates ONE integrated full-bleed photograph with matching lighting, shadows & canonical DNA!
 // - Optional FLUX.2 Dev fallback strictly disabled by default unless explicitly authorized + budget permits.
 
-import { detectAnimateBeingsViolation, isAuthorizedRequest, jsonResponse, ZOZO_CANONICAL_CHARACTER_BIBLE } from '../_creator-core.js';
+import { detectReligiousModestyViolation, isAuthorizedRequest, jsonResponse, ZOZO_CANONICAL_CHARACTER_BIBLE } from '../_creator-core.js';
 import {
   estimateFluxKleinNeurons,
   reconcileProviderBudget,
@@ -54,14 +54,14 @@ export async function onRequestPost({ request, env }) {
   const body = await request.json().catch(() => ({}));
   const reqChannelId = String(body.channel_id || '').trim().toLowerCase();
   if (reqChannelId === 'tamanina_space') {
-    const animateCheck = detectAnimateBeingsViolation(body, { channelId: 'tamanina_space' });
-    if (animateCheck.blocked) {
+    const modestyCheck = detectReligiousModestyViolation(body, { channelId: 'tamanina_space' });
+    if (modestyCheck.blocked) {
       return jsonResponse(403, {
         ok: false,
         status: 'BLOCKED',
-        code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
-        matched_terms: animateCheck.matched_terms,
-        reason: animateCheck.reason_ar,
+        code: 'POLICY_RELIGIOUS_MODESTY_GUARD',
+        matched_terms: modestyCheck.matched_terms,
+        reason: modestyCheck.reason_ar,
       });
     }
   }

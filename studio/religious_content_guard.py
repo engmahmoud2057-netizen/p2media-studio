@@ -101,6 +101,46 @@ def assert_flux_scenic_prompt_safe(prompt_en: str, illustrations_allowed: bool =
         return f"{clean}, pure serene landscape and architecture only, strictly NO humans, NO faces, NO animals, NO birds, NO living creatures, clean textless cinematic art"
     return raw_full[:360]
 
+
+_MODESTY_NEG_RE = re.compile(
+    r"(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:uncovered\s+(?:women|woman|girls|girl|female|hair)|unveiled\s+(?:women|woman|girls|girl)|immodest\s+(?:imagery|attire|clothing|outfit|dress|women|woman)|revealing\s+(?:attire|clothing|outfit|dress)|nudity|bikini|swimwear|lingerie|nsfw)"
+    r"|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خال(?:ٍ|ي|ياً|يا)?\s*من)\s+(?:أي\s+)?(?:نساء\s+غير\s+محجبات|امرأة\s+غير\s+محجبة|تبرج|متبرجة|متبرجات|سافرة|صور\s+غير\s+محتشمة|ملابس\s+كاشفة|شعر\s+مكشوف)",
+    re.I,
+)
+_IMMODEST_BLOCK_RE = re.compile(
+    r"\b(?:bikini|swimsuit|swimwear|lingerie|underwear|bra|panties|nude|naked|topless|nsfw|sexy|sensual|seductive|provocative|scantily\s+clad|revealing\s+(?:dress|outfit|clothes|attire|clothing)|cleavage|miniskirt|mini\s+skirt|crop\s+top|tank\s+top|backless|strapless|tight\s+dress|immodest|boudoir|pin[- ]?up|erotic|glamour\s+model)\b"
+    r"|\b(?:without\s+(?:a\s+)?hijab|no\s+hijab|uncovered\s+(?:woman|women|girl|girls|female|hair)|unveiled(?:\s+(?:woman|women|girl|girls|female))?|showing\s+hair|bare\s+hair|(?:woman|women|girl|girls|female|lady|bride|model)\s+(?:with\s+)?(?:flowing|long|loose|wavy|curly|blonde|brunette|uncovered|bare)\s+hair|(?:blonde|brunette|long|flowing|wavy|curly|loose)\s+hair\s+(?:woman|women|girl|girls|female|lady|model))\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:تبرج|متبرجة|متبرجات|سافرة|سافرات|غير\s+محتشمة|ملابس\s+كاشفة|ملابس\s+عارية|عارية|عري|بيكيني|مايوه|ملابس\s+داخلية|مكشوفة\s+الشعر|كاشفة\s+الشعر|شعرها\s+مكشوف|بدون\s+حجاب|بلا\s+حجاب|غير\s+محجبة|غير\s+محجبات|إغراء|مفاتن)(?![\u0600-\u06FF])",
+    re.I,
+)
+_FEMALE_SUBJ_RE = re.compile(
+    r"\b(?:woman|women|girl|girls|female|lady|ladies|actress|bride|fashion\s+model)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:امرأة|امراة|نساء|فتاة|فتيات|بنت|بنات|سيدة|سيدات|عارضة\s+أزياء)(?![\u0600-\u06FF])",
+    re.I,
+)
+_MODEST_HIJAB_RE = re.compile(
+    r"\b(?:hijab|hijabi|niqab|abaya|headscarf|veiled|modestly\s+covered|fully\s+covered)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:محجبة|محجبات|منتقبة|حجاب|عباءة\s+محتشمة|محتشمة)(?![\u0600-\u06FF])",
+    re.I,
+)
+
+
+def assert_tamanina_modesty_prompt_safe(prompt_en: str, channel_id: str = "tamanina_space") -> str:
+    """Production Founder policy `POLICY_RELIGIOUS_MODESTY_GUARD` for `tamanina_space`:
+    ALLOWS normal cinematic scenes (men, people, silhouettes, birds, animals, nature);
+    BLOCKS ONLY immodest imagery or uncovered women/girls showing hair."""
+    raw_full = str(prompt_en or "").strip()
+    if not raw_full:
+        raw_full = "serene golden sunrise over misty mountains and quiet sea, atmospheric cinematic photography"
+    if str(channel_id or "").strip().lower() == "tamanina_space":
+        cleaned = _MODESTY_NEG_RE.sub(" ", raw_full)
+        if _IMMODEST_BLOCK_RE.search(cleaned):
+            raise ValueError("POLICY_RELIGIOUS_MODESTY_GUARD: immodest or uncovered-woman imagery detected")
+        if _FEMALE_SUBJ_RE.search(cleaned) and not _MODEST_HIJAB_RE.search(cleaned):
+            raise ValueError("POLICY_RELIGIOUS_MODESTY_GUARD: unqualified/uncovered female depiction detected")
+        return f"{raw_full[:360]}, respectful modest cinematic photography, no uncovered women, no immodest attire, clean textless art"
+    return raw_full[:360]
+
 FORBIDDEN_QURAN_TTS_ENGINES = frozenset({
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",

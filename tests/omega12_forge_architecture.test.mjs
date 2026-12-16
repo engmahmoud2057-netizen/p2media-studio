@@ -25,14 +25,14 @@ import {
   selectForgeCognitiveRoute,
   validatePayloadAgainstSchema,
 } from '../functions/_omega-forge-core.js';
-import { detectAnimateBeingsViolation, ensureCreatorTables } from '../functions/_creator-core.js';
+import { detectReligiousModestyViolation, ensureCreatorTables } from '../functions/_creator-core.js';
 import { ensureOmegaTables } from '../functions/_omega-foundation.js';
 import { ensureAudienceIntelligenceTables } from '../functions/_audience-intelligence.js';
 import { sanitizeOutgoingExecutiveReply } from '../functions/_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from '../functions/_omega-telegram-acceptance-report.js';
 import { EXECUTIVE_TOOL_REGISTRY } from '../functions/_omega-executive-tools.js';
 import { onRequestPost as sceneImagePost } from '../functions/api/scene-image.js';
-import { enforceTamaninaNoAnimateBeingsGate } from '../functions/api/episodes.js';
+import { enforceTamaninaReligiousModestyGate } from '../functions/api/episodes.js';
 import { onRequestPost as telegramPost } from '../functions/api/telegram.js';
 import { evaluateForgeDiffAgainstKernel } from '../scripts/check_forge_immutable_kernel.mjs';
 import { assertQuotaSafeEndpoint, channelIdToUploadsPlaylistId } from '../forge/connectors/youtube_quota_safe.mjs';
@@ -171,24 +171,32 @@ test('OMEGA 12 [04]: Intelligence Lab refuses frozen V4/V5 protocol edits & CIA-
   assert.equal(ciaHonest.claims_100x, false);
 });
 
-test('OMEGA 12 [06 — GAP CLOSURES]: Hard POLICY_NO_ANIMATE_BEINGS_FORBIDDEN gate, zero 3650-char truncation, Markdown fallback, and 4 Evidence-First analytics tools', async () => {
-  // 1) Hard POLICY_NO_ANIMATE_BEINGS_FORBIDDEN across detector, episodes.js, and scene-image.js
-  const badThumb = detectAnimateBeingsViolation({ thumbnail_prompt_en: 'Close-up portrait of a praying man at dawn' }, { channelId: 'tamanina_space' });
-  assert.equal(badThumb.blocked, true);
-  assert.equal(badThumb.code, 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN');
+test('OMEGA 12 [06 — GAP CLOSURES]: Hard POLICY_RELIGIOUS_MODESTY_GUARD gate (allows men/people/birds/animals; blocks uncovered/immodest women), zero 3650-char truncation, Markdown fallback, and 4 Evidence-First analytics tools', async () => {
+  // 1) POLICY_RELIGIOUS_MODESTY_GUARD across detector, episodes.js, and scene-image.js
+  // Normal cinematic scenes including men, people, silhouettes, birds, animals, nature, and modest hijabi women MUST BE ALLOWED:
+  assert.equal(detectReligiousModestyViolation({ thumbnail_prompt_en: 'Close-up portrait of a praying man at dawn' }, { channelId: 'tamanina_space' }).blocked, false);
+  assert.equal(detectReligiousModestyViolation({ thumbnail_prompt_en: 'Silhouette of people walking with flock of birds over calm sea and deer in forest' }, { channelId: 'tamanina_space' }).blocked, false);
+  assert.equal(detectReligiousModestyViolation({ thumbnail_prompt_en: 'Modest hijabi woman in full abaya reading Quran at dawn' }, { channelId: 'tamanina_space' }).blocked, false);
+  assert.equal(detectReligiousModestyViolation({ thumbnail_prompt_en: 'Golden sunrise over mountains, no uncovered women, no immodest attire' }, { channelId: 'tamanina_space' }).blocked, false);
+  // Non-religious channels are unrestricted by tamanina_space religious modesty guard:
+  assert.equal(detectReligiousModestyViolation({ thumbnail_prompt_en: 'Woman with flowing hair coding at desk' }, { channelId: 'p2tech_yt' }).blocked, false);
 
-  const safeThumb = detectAnimateBeingsViolation({ thumbnail_prompt_en: 'Golden Islamic geometric star lattice over midnight ocean, zero animate beings, no human figures' }, { channelId: 'tamanina_space' });
-  assert.equal(safeThumb.blocked, false);
+  // Uncovered women / girls showing hair or immodest imagery on tamanina_space MUST BE BLOCKED with POLICY_RELIGIOUS_MODESTY_GUARD:
+  const badUncovered = detectReligiousModestyViolation({ thumbnail_prompt_en: 'Woman with flowing blonde hair watching sunrise in revealing dress' }, { channelId: 'tamanina_space' });
+  assert.equal(badUncovered.blocked, true);
+  assert.equal(badUncovered.code, 'POLICY_RELIGIOUS_MODESTY_GUARD');
 
-  const epGate = enforceTamaninaNoAnimateBeingsGate({ thumbnail_prompt_en: 'A serene woman watching sunrise' }, 'tamanina_space');
+  const epGate = enforceTamaninaReligiousModestyGate({ thumbnail_prompt_en: 'A serene woman watching sunrise without hijab' }, 'tamanina_space');
   assert.equal(epGate.ok, false);
-  assert.equal(epGate.code, 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN');
+  assert.equal(epGate.code, 'POLICY_RELIGIOUS_MODESTY_GUARD');
+  const epAllow = enforceTamaninaReligiousModestyGate({ thumbnail_prompt_en: 'A praying man in mosque light with birds soaring at dawn' }, 'tamanina_space');
+  assert.equal(epAllow.ok, true);
 
   let aiCalled = false;
   const sceneReq = new Request('https://p2media-studio.pages.dev/api/scene-image', {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer bridge-sec' },
-    body: JSON.stringify({ channel_id: 'tamanina_space', scene_image_prompt_en: 'Portrait of a man smiling warmly in sunlight' }),
+    body: JSON.stringify({ channel_id: 'tamanina_space', scene_image_prompt_en: 'Uncovered woman with long flowing hair in bikini on beach' }),
   });
   const sceneResp = await sceneImagePost({
     request: sceneReq,
@@ -196,7 +204,7 @@ test('OMEGA 12 [06 — GAP CLOSURES]: Hard POLICY_NO_ANIMATE_BEINGS_FORBIDDEN ga
   });
   assert.equal(sceneResp.status, 403);
   const sceneBody = await sceneResp.json();
-  assert.equal(sceneBody.code, 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN');
+  assert.equal(sceneBody.code, 'POLICY_RELIGIOUS_MODESTY_GUARD');
   assert.equal(aiCalled, false);
 
   // 2) Zero ~3,650-char truncation in sanitizeOutgoingExecutiveReply

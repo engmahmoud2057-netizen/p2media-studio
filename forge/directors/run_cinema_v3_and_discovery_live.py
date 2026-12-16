@@ -123,7 +123,7 @@ def main() -> int:
                 f"• المصادر المجانية ($0.00): {sources_str}\n"
                 f"• أثر تأليف الوكيل AGT-15: {v3_res['agent_trace_id']} ({v3_res['agent_model']} | مسار: {v3_res['routing_tier']})\n"
                 f"• تقييم Gemini Vision الصادق: {vis_label}\n"
-                f"• سورة الرعد (28) • تلاوة ar.alafasy • حذف صوت اللقطات (-an) • صفر موسيقى • صفر ذوات أرواح • صفر نشر يوتيوب"
+                f"• سورة الرعد (28) • تلاوة ar.alafasy • حذف صوت اللقطات (-an) • صفر موسيقى • ضابط الحشمة الشرعية • صفر نشر يوتيوب"
             ),
             "supports_streaming": "true",
         },

@@ -104,9 +104,9 @@ def evaluate_with_gemini_vision(
         "1. arabic_typography_rtl (0..25): Is the Arabic text properly connected RTL with zero reversed/broken glyphs?\n"
         "2. motion_cinematic_polish (0..25): Visual progression across frames, composition, lighting, geometric polish.\n"
         "3. mobile_readability_contrast (0..25): High legibility & contrast on small mobile screens.\n"
-        "4. brand_policy_compliance (0..25): ZERO human figures, ZERO faces, ZERO animals/animate beings, serene Tamanina aesthetic.\n"
+        "4. brand_policy_compliance (0..25): Religious modesty compliance (POLICY_RELIGIOUS_MODESTY_GUARD): normal cinematic scenes including men, people, silhouettes, birds, animals, and nature ARE ALLOWED; flag ONLY immodest imagery or uncovered women/girls showing hair.\n"
         "Return ONLY valid JSON: "
-        '{"arabic_typography_rtl":0,"motion_cinematic_polish":0,"mobile_readability_contrast":0,"brand_policy_compliance":0,"total_score":0,"animate_beings_detected":false,"defects":[],"summary_ar":"..."}'
+        '{"arabic_typography_rtl":0,"motion_cinematic_polish":0,"mobile_readability_contrast":0,"brand_policy_compliance":0,"total_score":0,"immodest_content_detected":false,"defects":[],"summary_ar":"..."}'
     )
 
     body = {
@@ -149,8 +149,8 @@ def evaluate_with_gemini_vision(
                 "brand_policy_compliance": float(parsed.get("brand_policy_compliance", 0)),
             }
             computed_total = round(sum(dims.values()), 2)
-            animate_detected = bool(parsed.get("animate_beings_detected", False))
-            passed = bool(computed_total >= min_score and not animate_detected and objective["technical_pass"])
+            immodest_detected = bool(parsed.get("immodest_content_detected", False))
+            passed = bool(computed_total >= min_score and not immodest_detected and objective["technical_pass"])
             return {
                 "ok": True,
                 "status": "VISION_QA_PASS" if passed else "VISION_QA_BELOW_THRESHOLD",
@@ -160,7 +160,7 @@ def evaluate_with_gemini_vision(
                 "total_score": computed_total,
                 "pass_threshold": min_score,
                 "passed": passed,
-                "animate_beings_detected": animate_detected,
+                "immodest_content_detected": immodest_detected,
                 "dimensions": dims,
                 "defects": parsed.get("defects") or [],
                 "summary_ar": str(parsed.get("summary_ar") or ""),

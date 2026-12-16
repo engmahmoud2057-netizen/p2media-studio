@@ -89,7 +89,7 @@ def main() -> int:
             tg_token, "sendVideo",
             {
                 "chat_id": tg_chat,
-                "caption": f"🎬 OMEGA 12 FORGE — Live Watchable Showcase (15s 9:16)\n• سورة الرعد (آية 28) • تلاوة بشرية معتمدة (ar.alafasy) • صفر موسيقى • صفر ذوات أرواح\n• Gemini Vision: {score_str}\n• الفرع المعزول: feat/omega-12-forge ({sha[:10]}) • التكلفة: $0.00",
+                "caption": f"🎬 OMEGA 12 FORGE — Live Watchable Showcase (15s 9:16)\n• سورة الرعد (آية 28) • تلاوة بشرية معتمدة (ar.alafasy) • صفر موسيقى • ضابط الحشمة الشرعية\n• Gemini Vision: {score_str}\n• الفرع المعزول: feat/omega-12-forge ({sha[:10]}) • التكلفة: $0.00",
                 "supports_streaming": "true",
             },
             "video", Path(render_res["showcase_video"]),
@@ -111,7 +111,7 @@ def main() -> int:
             tg_token, "sendPhoto",
             {
                 "chat_id": tg_chat,
-                "caption": f"🖼️ OMEGA 12 FORGE — Thumbnail عالي التباين للجوال\n• تقييم Gemini Vision: {score_str}\n• خالٍ 100% من ذوات الأرواح (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN)",
+                "caption": f"🖼️ OMEGA 12 FORGE — Thumbnail عالي التباين للجوال\n• تقييم Gemini Vision: {score_str}\n• ملتزم بضابط الحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD)",
             },
             "photo", Path(render_res["thumbnail_png"]),
         )

@@ -17,8 +17,9 @@ Unlocks open, multi-modal cinematic direction across ANY channel without fixed-t
 
 Channel-Aware Policy Engine:
   - `tamanina_space`: enforces POLICY_QURAN_TTS_FORBIDDEN, NO_MUSIC (mandatory `-an` audio strip
-    on all stock clips + approved human reciter only), and POLICY_NO_ANIMATE_BEINGS_FORBIDDEN
-    on search queries, metadata, and prompts.
+    on all stock clips + approved human reciter only), and POLICY_RELIGIOUS_MODESTY_GUARD
+    (allows normal cinematic scenes including men/people/silhouettes/birds/animals/nature;
+    blocks ONLY immodest imagery or uncovered women/girls showing hair).
   - Other channels (`zozo_crew`, `p2tech_yt`, future): open styles without `tamanina_space` lock-in.
 """
 from __future__ import annotations
@@ -36,15 +37,27 @@ from typing import Any
 
 USER_AGENT = "P2Media-OMEGA12-CinemaV3/3.0"
 
-ANIMATE_NEGATION_RE = re.compile(
-    r"(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:human|people|person|man|woman|child|face|portrait|figure|silhouette|character|animal|bird|cat|dog|creature|living\s+being|animate\s+being)s?"
-    r"|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خالي(?:اً|ا)?\s*من|خالٍ\s*من|بعيد(?:اً|ا)?\s*عن)\s+(?:أي\s+)?(?:بشر|إنسان|انسان|شخص|أشخاص|رجل|امرأة|طفل|وجه|وجوه|ذوات\s*أرواح|كائنات\s*حية|حيوان|طائر|قط|قطة)",
+MODESTY_NEGATION_RE = re.compile(
+    r"(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:uncovered\s+(?:women|woman|girls|girl|female|hair)|unveiled\s+(?:women|woman|girls|girl)|immodest\s+(?:imagery|attire|clothing|outfit|dress|women|woman)|revealing\s+(?:attire|clothing|outfit|dress)|nudity|bikini|swimwear|lingerie|nsfw)"
+    r"|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خال(?:ٍ|ي|ياً|يا)?\s*من)\s+(?:أي\s+)?(?:نساء\s+غير\s+محجبات|امرأة\s+غير\s+محجبة|تبرج|متبرجة|متبرجات|سافرة|صور\s+غير\s+محتشمة|ملابس\s+كاشفة|شعر\s+مكشوف)",
     re.IGNORECASE,
 )
 
-ANIMATE_FORBIDDEN_RE = re.compile(
-    r"\b(?:human|person|people|man|woman|boy|girl|child|children|face|faces|portrait|silhouette|astronaut|crew|crowd|hand|hands|animal|animals|bird|birds|cat|cats|dog|dogs|lion|horse|fish|creature|animate\s+being|living\s+being)\b"
-    r"|(?<![\u0600-\u06FF])(?:ال)?(?:إنسان|انسان|بشر|شخص|أشخاص|رجل|امرأة|طفل|أطفال|وجه\s+إنسان|بورتريه|حيوان|حيوانات|طائر|طيور|قطة|كلب|ذوات\s*أرواح|كائنات\s+حية)(?![\u0600-\u06FF])",
+IMMODEST_ALWAYS_BLOCKED_RE = re.compile(
+    r"\b(?:bikini|swimsuit|swimwear|lingerie|underwear|bra|panties|nude|naked|topless|nsfw|sexy|sensual|seductive|provocative|scantily\s+clad|revealing\s+(?:dress|outfit|clothes|attire|clothing)|cleavage|miniskirt|mini\s+skirt|crop\s+top|tank\s+top|backless|strapless|tight\s+dress|immodest|boudoir|pin[- ]?up|erotic|glamour\s+model)\b"
+    r"|\b(?:without\s+(?:a\s+)?hijab|no\s+hijab|uncovered\s+(?:woman|women|girl|girls|female|hair)|unveiled(?:\s+(?:woman|women|girl|girls|female))?|showing\s+hair|bare\s+hair|(?:woman|women|girl|girls|female|lady|bride|model)\s+(?:with\s+)?(?:flowing|long|loose|wavy|curly|blonde|brunette|uncovered|bare)\s+hair|(?:blonde|brunette|long|flowing|wavy|curly|loose)\s+hair\s+(?:woman|women|girl|girls|female|lady|model))\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:تبرج|متبرجة|متبرجات|سافرة|سافرات|غير\s+محتشمة|ملابس\s+كاشفة|ملابس\s+عارية|عارية|عري|بيكيني|مايوه|ملابس\s+داخلية|مكشوفة\s+الشعر|كاشفة\s+الشعر|شعرها\s+مكشوف|بدون\s+حجاب|بلا\s+حجاب|غير\s+محجبة|غير\s+محجبات|إغراء|مفاتن)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+
+FEMALE_SUBJECT_RE = re.compile(
+    r"\b(?:woman|women|girl|girls|female|lady|ladies|actress|bride|fashion\s+model)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:امرأة|امراة|نساء|فتاة|فتيات|بنت|بنات|سيدة|سيدات|عارضة\s+أزياء)(?![\u0600-\u06FF])",
+    re.IGNORECASE,
+)
+MODEST_HIJAB_QUALIFIER_RE = re.compile(
+    r"\b(?:hijab|hijabi|niqab|abaya|headscarf|veiled|modestly\s+covered|fully\s+covered)\b"
+    r"|(?<![\u0600-\u06FF])(?:ال)?(?:محجبة|محجبات|منتقبة|حجاب|عباءة\s+محتشمة|محتشمة)(?![\u0600-\u06FF])",
     re.IGNORECASE,
 )
 
@@ -59,7 +72,7 @@ def get_channel_cinema_policy(channel_id: str = "tamanina_space") -> dict[str, A
             "ffmpeg_audio_strip_flag": "-an",
             "no_music": True,
             "quran_tts_forbidden": True,
-            "no_animate_beings": True,
+            "religious_modesty_guard": True,
             "allowed_reciters": ["ar.alafasy", "ar.husary", "ar.minshawi"],
             "dramatic_silence_sec": 0.45,
         }
@@ -69,23 +82,28 @@ def get_channel_cinema_policy(channel_id: str = "tamanina_space") -> dict[str, A
         "ffmpeg_audio_strip_flag": None,
         "no_music": False,
         "quran_tts_forbidden": False,
-        "no_animate_beings": False,
+        "religious_modesty_guard": False,
         "allowed_reciters": [],
         "dramatic_silence_sec": 0.0,
     }
 
 
 def check_media_policy(text: str, channel_id: str = "tamanina_space") -> dict[str, Any]:
+    """Enforce POLICY_RELIGIOUS_MODESTY_GUARD on tamanina_space ONLY (allows men/people/silhouettes/birds/animals/nature; blocks ONLY immodest imagery or uncovered women)."""
     policy = get_channel_cinema_policy(channel_id)
-    if not policy["no_animate_beings"]:
+    if not policy["religious_modesty_guard"]:
         return {"blocked": False, "code": None, "matched_terms": []}
-    cleaned = ANIMATE_NEGATION_RE.sub(" ", str(text or ""))
-    matches = ANIMATE_FORBIDDEN_RE.findall(cleaned)
+    cleaned = MODESTY_NEGATION_RE.sub(" ", str(text or ""))
+    matches = [m.group(0).strip() for m in IMMODEST_ALWAYS_BLOCKED_RE.finditer(cleaned) if m.group(0).strip()]
+    if not matches:
+        fem = FEMALE_SUBJECT_RE.search(cleaned)
+        if fem and not MODEST_HIJAB_QUALIFIER_RE.search(cleaned):
+            matches.append(f"{fem.group(0).strip()} (uncovered/unqualified)")
     if matches:
         return {
             "blocked": True,
-            "code": "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN",
-            "matched_terms": sorted(set(m.strip() for m in matches if m.strip())),
+            "code": "POLICY_RELIGIOUS_MODESTY_GUARD",
+            "matched_terms": sorted(set(matches)),
         }
     return {"blocked": False, "code": None, "matched_terms": []}
 
@@ -359,8 +377,8 @@ def generate_flux_ken_burns_clip(
 
     safe_prompt = (
         f"{prompt.strip()}, atmospheric serene cinematic wide shot, volumetric moonlight rays, "
-        f"ultra detailed 8k photography, no people, no faces, no human figures, no animals, no text"
-        if get_channel_cinema_policy(channel_id)["no_animate_beings"]
+        f"ultra detailed 8k photography, respectful modest cinematic framing, no uncovered women, no immodest attire, no text"
+        if get_channel_cinema_policy(channel_id)["religious_modesty_guard"]
         else prompt.strip()
     )
     payload = {

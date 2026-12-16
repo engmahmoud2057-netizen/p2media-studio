@@ -2871,7 +2871,7 @@ async function arenaAction(action,env,body) {
   }
 
   if (action === 'forge_author_cinema_v2') {
-    const { callGeminiCreator, detectAnimateBeingsViolation, extractJsonSafe, uid } = await import('../_creator-core.js');
+    const { callGeminiCreator, detectReligiousModestyViolation, extractJsonSafe, uid } = await import('../_creator-core.js');
     const { callDeepSeekProvider } = await import('../_omega-dual-intelligence.js');
     const { reserveForgeCognitiveBudget } = await import('../_omega-forge-core.js');
     const channelId = String(body.channel_id || 'tamanina_space').trim();
@@ -2896,7 +2896,7 @@ async function arenaAction(action,env,body) {
       visionFeedback ? `ملاحظات Gemini Vision للجولة السابقة (عالج كل نقطة لرفع الدرجة فوق 88/100!): ${JSON.stringify(visionFeedback)}` : '',
       forbiddenSignatures.length ? `ممنوع تكرار الألوان/التوقيعات السابقة (Anti-Repetition): ${JSON.stringify(forbiddenSignatures)}` : '',
       'الضوابط الإلزامية غير القابلة للتجاوز:',
-      '1) صفر ذوات أرواح (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN: ممنوع أي بشر أو وجوه أو حيوانات أو طيور أو ظلال بشرية في CSS أو SVG أو Canvas).',
+      '1) ضابط الحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD: يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء/الفتيات غير المحجبات).',
       '2) صفر موسيقى؛ صمت درامي 0.45 ثانية قبل التلاوة البشرية المعتمدة (ar.alafasy).',
       '3) خط عربي RTL متصل فائق الوضوح (IBM Plex Sans Arabic / Cairo / Amiri)، تباين WCAG > 12:1، قراءة مثالية على الجوال، إضاءة سينمائية متدرجة + زخارف هندسية/طبيعية ساكنة (سماء فجر، ضوء قمر، موجات ضوئية هادئة، جسيمات ذهبية متحركة عبر Canvas/SVG).',
       'أرجع JSON صالحاً فقط بالمفاتيح التالية:',
@@ -2979,7 +2979,7 @@ async function arenaAction(action,env,body) {
       return jsonResponse(422, { ok: false, code: 'FORGE_CINEMA_AUTHOR_INVALID_JSON', trace_id: traceId, provider, model });
     }
 
-    // Hard code-level POLICY_NO_ANIMATE_BEINGS_FORBIDDEN validation on all rendered visual/copy/SVG fields!
+    // Hard code-level POLICY_RELIGIOUS_MODESTY_GUARD validation on all rendered visual/copy/SVG fields!
     const renderedAuditPayload = JSON.stringify({
       design_signature: spec.design_signature,
       emotion_ar: spec.emotion_ar,
@@ -2994,11 +2994,11 @@ async function arenaAction(action,env,body) {
       motion_fx: spec.motion_fx,
       custom_svg_ornament: spec.custom_svg_ornament,
     });
-    const policyCheck = detectAnimateBeingsViolation(renderedAuditPayload, { channelId });
+    const policyCheck = detectReligiousModestyViolation(renderedAuditPayload, { channelId });
     if (policyCheck.blocked) {
       return jsonResponse(403, {
         ok: false,
-        code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
+        code: 'POLICY_RELIGIOUS_MODESTY_GUARD',
         matched_terms: policyCheck.matched_terms,
         trace_id: traceId,
       });
@@ -3031,7 +3031,7 @@ async function arenaAction(action,env,body) {
           design_signature: spec.design_signature || null,
         }),
         JSON.stringify([`surah:${surahName}:ayah:${ayahNum}`, `iteration:${iteration}`]),
-        JSON.stringify({ ok: true, policy_no_animate_beings_passed: true, design_signature: spec.design_signature || null }),
+        JSON.stringify({ ok: true, policy_religious_modesty_passed: true, design_signature: spec.design_signature || null }),
         JSON.stringify({ llm_calls: 1, usage: usage || null, cost_usd: 0 }),
         channelId,
         traceId,
@@ -3053,13 +3053,13 @@ async function arenaAction(action,env,body) {
       latency_ms: latencyMs,
       cost_usd: 0,
       iteration,
-      policy_no_animate_beings_passed: true,
+      policy_religious_modesty_passed: true,
       authored_spec: spec,
     });
   }
 
   if (action === 'forge_author_cinema_v3') {
-    const { callGeminiCreator, detectAnimateBeingsViolation, extractJsonSafe, uid } = await import('../_creator-core.js');
+    const { callGeminiCreator, detectReligiousModestyViolation, extractJsonSafe, uid } = await import('../_creator-core.js');
     const { callDeepSeekProvider } = await import('../_omega-dual-intelligence.js');
     const { reserveForgeCognitiveBudget } = await import('../_omega-forge-core.js');
     const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
@@ -3078,13 +3078,13 @@ async function arenaAction(action,env,body) {
     const prompt = [
       'أنت المخرج السينمائي المفتوح متعدد الأساليب «مالك» (AGT-15) في OMEGA 12 Cinema Lab v3.',
       `القناة: ${channelId}. صمّم خطة إخراج هجينة مفتوحة (Hybrid Multi-Scene) لـ Short مدته 15 ثانية (9:16) تجمع 3 أوضاع بصرية مختلفة في فيديو واحد:`,
-      '- المشهد 1 (Mode A — Stock 4K حقيقي من NASA/Pexels/Pixabay/Wikimedia): اقترح عبارة بحث إنجليزية دقيقة `stock_query_en` (طبيعة/سماء/شفق/أرض/مطر/صحراء بدون أي بشر أو حيوانات).',
-      '- المشهد 2 (Mode B — FLUX AI + حركة كاميرا Ken Burns): اقترح وصف مشهد إنجليزي سينمائي `flux_prompt_en` (معمار إسلامي مضاء بالفجر أو سماء صافية وانعكاس ماء بدون أي بشر أو وجوه أو حيوانات).',
+      '- المشهد 1 (Mode A — Stock 4K حقيقي من NASA/Pexels/Pixabay/Wikimedia): اقترح عبارة بحث إنجليزية دقيقة `stock_query_en` (طبيعة/سماء/شفق/طيور/أشخاص أو رجال في مشهد هادئ/ظلال/عمارة مع الالتزام بالحشمة الشرعية وعدم إظهار نساء غير محجبات).',
+      '- المشهد 2 (Mode B — FLUX AI + حركة كاميرا Ken Burns): اقترح وصف مشهد إنجليزي سينمائي `flux_prompt_en` (معمار إسلامي مضاء بالفجر أو شخص يدعو في سكون أو سماء صافية وانعكاس ماء أو طيور في السماء، مع الالتزام بالحشمة الشرعية).',
       '- المشهد 3 (Mode C — موشن جرافيك وتايبوغرافي عربي متحرك HTML5/CSS/Canvas): لوحة ألوان + نصوص عربية قوية.',
       `الآية العثمانية الرسمية (ممنوع تغيير حرف واحد): «${ayahText}» (${surahName} - آية ${ayahNum}).`,
       scoutPrinciples.length ? `مبادئ Competitive Lab: ${JSON.stringify(scoutPrinciples)}` : '',
       synapseHint ? `${synapseHint}` : '',
-      'ضوابط صارمة لقناة tamanina_space: صفر ذوات أرواح (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN)، صفر موسيقى، تلاوة بشرية معتمدة فقط.',
+      'ضوابط صارمة لقناة tamanina_space: ضابط الحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD — يُسمح بالرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات)، صفر موسيقى، تلاوة بشرية معتمدة فقط.',
       'أرجع JSON صالحاً فقط بالمفاتيح:',
       '{"design_signature":"unique-v3-hybrid-slug","emotion_ar":"...","stock_query_en":"aurora earth stars night sky serene","flux_prompt_en":"...","palette":{"bg_top":"#...","bg_mid":"#...","bg_bottom":"#...","accent_gold":"#...","accent_glow":"#...","text_primary":"#FFFFFF","text_secondary":"#...","card_bg":"rgba(4,14,25,0.78)"},"hook_kicker_ar":"...","hook_headline_ar":"...","hook_pill_ar":"...","outro_headline_ar":"...","outro_pill_ar":"...","thumbnail_badge_ar":"...","thumbnail_hook_main_ar":"...","thumbnail_highlight_word_ar":"...","motion_fx":{"camera_zoom_end":1.09,"particle_count":54,"light_rays_count":7,"geometric_style":"octagram","glow_pulse_speed":1.6},"custom_svg_ornament":"<svg viewBox=\\"0 0 1080 1920\\" xmlns=\\"http://www.w3.org/2000/svg\\"></svg>"}',
     ].filter(Boolean).join('\n');
@@ -3150,7 +3150,7 @@ async function arenaAction(action,env,body) {
     if (!spec || typeof spec !== 'object') {
       return jsonResponse(422, { ok: false, code: 'FORGE_CINEMA_V3_INVALID_JSON', trace_id: traceId, provider, model });
     }
-    const policyCheck = detectAnimateBeingsViolation(JSON.stringify({
+    const policyCheck = detectReligiousModestyViolation(JSON.stringify({
       stock_query_en: spec.stock_query_en,
       flux_prompt_en: spec.flux_prompt_en,
       custom_svg_ornament: spec.custom_svg_ornament,
@@ -3158,7 +3158,7 @@ async function arenaAction(action,env,body) {
       outro_headline_ar: spec.outro_headline_ar,
     }), { channelId });
     if (policyCheck.blocked) {
-      return jsonResponse(403, { ok: false, code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN', matched_terms: policyCheck.matched_terms, trace_id: traceId });
+      return jsonResponse(403, { ok: false, code: 'POLICY_RELIGIOUS_MODESTY_GUARD', matched_terms: policyCheck.matched_terms, trace_id: traceId });
     }
 
     const latencyMs = Date.now() - startedAt;

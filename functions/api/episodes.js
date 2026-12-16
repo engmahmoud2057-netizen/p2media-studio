@@ -6,7 +6,7 @@ import {
   cairoNow,
   callGeminiCreator,
   constantTimeEq,
-  detectAnimateBeingsViolation,
+  detectReligiousModestyViolation,
   detectCrossChannelContamination,
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
@@ -709,17 +709,17 @@ function hasPassingStudioAvQa(qa) {
 }
 
 /**
- * OMEGA 12 Hard Gate across AGT-05, AGT-01, and Director prompts:
- * Rejects any human/animal/animate-being visual or thumbnail prompt on `tamanina_space`
- * with explicit `POLICY_NO_ANIMATE_BEINGS_FORBIDDEN` before approval or rendering.
+ * OMEGA 12 Religious Modesty Guard (`POLICY_RELIGIOUS_MODESTY_GUARD`) for `tamanina_space` ONLY:
+ * Allows normal cinematic scenes (men, people, silhouettes, birds, animals, nature),
+ * and blocks ONLY immodest imagery or uncovered women/girls showing hair before approval or rendering.
  */
-export function enforceTamaninaNoAnimateBeingsGate(episodePayload = {}, channelId = 'tamanina_space') {
-  const check = detectAnimateBeingsViolation(episodePayload, { channelId });
+export function enforceTamaninaReligiousModestyGate(episodePayload = {}, channelId = 'tamanina_space') {
+  const check = detectReligiousModestyViolation(episodePayload, { channelId });
   if (check.blocked) {
     return {
       ok: false,
       status: 'BLOCKED',
-      code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
+      code: 'POLICY_RELIGIOUS_MODESTY_GUARD',
       matched_terms: check.matched_terms,
       reason_ar: check.reason_ar,
     };
@@ -795,7 +795,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
         ? `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
    • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
-   • صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`) حتى في أوصاف \`flux_prompt_en\`.`
+   • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.`
         : `3) مراجعة الضوابط الشرعية والأخلاقية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — معمّمة على كل القنوات):
    • يمنع أي محتوى يخالف الضوابط الشرعية أو الأخلاقية أو فيه شبهة أو فتاوى خلافية أو أحاديث غير موثقة أو تنجيم/أبراج أو إساءة.
    • يمنع تنزيل فيديوهات غير مرخّصة من TikTok/Instagram/YouTube (استخدم فقط Stock مرخّص أو FLUX أو Motion Board).`;
@@ -809,7 +809,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
    • مصدر الصورة/الفيديو لكل مشهد على حدة (\`visual_source\`) — صفر تقييد ولا Hardcoding:
      - \`"archive_clip"\` + استعلام بحثي في \`stock_query_en\`: دمج مقطع فيديو ديني/تراثي/وثائقي/حرمين/واقعي حقيقي مرخّص (Creative Commons / Public Domain من Internet Archive أو Wikimedia) يُؤكّد المعنى بدمج تحويلي أصيل مع تعليقكم المصري وتايبوجرافي حديث (آمن 100% لسياسات الربح YPP وصفر Copyright Strikes!)
      - \`"stock_footage"\` + أي وصف إنجليزي سينمائي حر في \`stock_query_en\` (من Pixabay/Pexels/Wikimedia)
-     - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حديث حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX بدون ذوات أرواح لو القناة تمنعها)
+     - \`"flux_ai_scenic"\` + أي وصف فني إنجليزي حديث حر في \`flux_prompt_en\` (توليد لوحة أصلية مجاناً بـ Cloudflare FLUX مع مراعاة الحشمة الشرعية على القنوات الإيمانية)
      - \`"motion_board"\` + أي نمط موشن (\`islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics\`)
    • **معيار الجودة والحرية التصميمية (صفر قوالب ثابتة):** الأنماط المتاحة (\`editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic\`) مجرد أدوات انطلاق؛ تقدروا تخصّصوا بحرية \`highlight_mode\` (\`glow | pill | underline | none\`), \`show_progress_bar\` (\`true | false\`), \`cta_ar\` (عبارة مبتكرة منكم أو \`""\` لمشهد سينمائي صافي), \`eyebrow_ar\`, \`card_opacity\`, وأي ألوان \`bg_hex\` و\`accent_hex\` بأعلى معيار خبراء جودة!
    • **تصميم الـ Viral Thumbnail (مسؤولية يارا AGT-05 + آدم AGT-08):** اختاروا \`thumbnail_style\` (\`curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow\`) + \`thumbnail_hook_ar\` قصير جداً وقاتل للفضول (**3 إلى 6 كلمات فقط** مش عنوان طويل!) + \`highlight_keywords_ar\` (أقوى كلمتين يضويان بلون متباين في الغلاف وأول مشهد!).
@@ -2382,7 +2382,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
    • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
-   • صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`) حتى في أوصاف \`flux_prompt_en\`.
+   • صفر موسيقى (\`music_allowed: false\`)، والالتزام بضابط الحشمة الشرعية (\`POLICY_RELIGIOUS_MODESTY_GUARD\`): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات.
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
     const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}

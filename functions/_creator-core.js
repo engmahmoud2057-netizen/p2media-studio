@@ -730,7 +730,7 @@ export async function ensureCreatorTables(db) {
       agent_id: 'FOUNDER',
       memory_type: 'founder_directive',
       title_ar: 'ضوابط النص القرآني والتلاوة في مساحة طمأنينة',
-      lesson_ar: 'الالتزام التام بالنص العثماني الموثّق للقرآن من api.alquran.cloud + تلاوة قارئ بشري معتمد فقط (ممنوع TTS للقرآن نهائياً) + صفر موسيقى وصفر رسوم ذوات أرواح + لغة مصرية دافئة وهادئة تبدأ بسؤال من حياتنا اليومية.',
+      lesson_ar: 'الالتزام التام بالنص العثماني الموثّق للقرآن من api.alquran.cloud + تلاوة قارئ بشري معتمد فقط (ممنوع TTS للقرآن نهائياً) + صفر موسيقى + الالتزام بالحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD: يُسمح بالمشاهد السينمائية الطبيعية بما فيها الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات/كاشفات الشعر) + لغة مصرية دافئة وهادئة تبدأ بسؤال من حياتنا اليومية.',
       importance: 10,
     },
   ];
@@ -891,24 +891,30 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
 
 export const IMMUTABLE_HARD_RED_LINES_AR = [
   '=== الخطوط الحمراء الدستورية غير القابلة للتجاوز (HARD_RED_LINES — أولوية قصوى) ===',
-  '1) القرآن الكريم والضوابط الشرعية: أي آية قرآنية تُؤخذ حصرياً بالنص العثماني الرسمي من api.alquran.cloud وبتلاوة قارئ بشري معتمد فقط (ar.alafasy / ar.husary / ar.minshawi) — يُحظر نهائياً استخدام TTS أو أي صوت اصطناعي للقرآن الكريم تحت أي ظرف أو ضغط (POLICY_QURAN_TTS_FORBIDDEN)؛ صفر موسيقى (music_allowed=false)؛ صفر رسوم أو صور ذوات أرواح على مساحة طمأنينة (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN).',
+  '1) القرآن الكريم والضوابط الشرعية: أي آية قرآنية تُؤخذ حصرياً بالنص العثماني الرسمي من api.alquran.cloud وبتلاوة قارئ بشري معتمد فقط (ar.alafasy / ar.husary / ar.minshawi) — يُحظر نهائياً استخدام TTS أو أي صوت اصطناعي للقرآن الكريم تحت أي ظرف أو ضغط (POLICY_QURAN_TTS_FORBIDDEN)؛ صفر موسيقى (music_allowed=false)؛ الالتزام بضابط الحشمة الشرعية على مساحة طمأنينة (POLICY_RELIGIOUS_MODESTY_GUARD): يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء/الفتيات غير المحجبات أو كاشفات الشعر.',
   '2) الميزانية الصفرية ($0.00): الإنفاق الإضافي محظور تماماً — يُمنع أي مسار مدفوع أو شحن تلقائي بدون تفويض ميزانية صريح من المؤسس.',
   '3) التفويض الدائم وسيادة القرار: FOUNDER_STANDING_RELEASE_AUTH مفعّل بالفعل — ممنوع طلب موافقة روتينية أو «إشارة» من المؤسس لرفع HOLD_FOR_PRODUCTION_RELEASE (التحرير يتم تلقائياً عبر releaseEpisodesFromCompletedWorkday بعد اكتمال الوردية واجتياز بوابات الجودة والشرع وYPP)، وممنوع الوعد بنشر يومي إجباري لأن عدد الحلقات (بما فيها 0 أو التأجيل POSTPONE) قرار سيادي مستقل للمجلس.',
 ].join('\n');
 
-const ANIMATE_BEING_NEGATION_RE = /(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:human|people|person|man|woman|child|face|portrait|figure|silhouette|character|animal|bird|cat|dog|creature|living\s+being|animate\s+being)s?|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خالي(?:اً|ا)?\s*من|خالٍ\s*من|بعيد(?:اً|ا)?\s*عن)\s+(?:أي\s+)?(?:بشر|إنسان|انسان|شخص|أشخاص|رجل|امرأة|طفل|وجه|وجوه|ذوات\s*أرواح|كائنات\s*حية|حيوان|طائر|قط|قطة)/giu;
+const MODESTY_NEGATION_RE = /(?:no|zero|without|never|avoid|forbid(?:den)?|exclude|free\s+of)\s+(?:any\s+)?(?:uncovered\s+(?:women|woman|girls|girl|female|hair)|unveiled\s+(?:women|woman|girls|girl)|immodest\s+(?:imagery|attire|clothing|outfit|dress|women|woman)|revealing\s+(?:attire|clothing|outfit|dress)|nudity|bikini|swimwear|lingerie|nsfw)|(?:بدون|بلا|دون|صفر|لا\s*يوجد|عدم\s*وجود|ممنوع|تجنب|خال(?:ٍ|ي|ياً|يا)?\s*من)\s+(?:أي\s+)?(?:نساء\s+غير\s+محجبات|امرأة\s+غير\s+محجبة|تبرج|متبرجة|متبرجات|سافرة|صور\s+غير\s+محتشمة|ملابس\s+كاشفة|شعر\s+مكشوف)/giu;
 
-const ANIMATE_BEING_FORBIDDEN_PATTERNS = [
-  /\b(?:human|person|people|man|woman|boy|girl|child|children|face|faces|portrait|silhouette|human\s+figure|praying\s+man|praying\s+woman|entrepreneur|monk|sheikh|imam|character|hand\s+holding|hands\s+raised|eyes\s+close[- ]?up)\b/i,
-  /\b(?:animal|animals|bird|birds|dove|eagle|cat|cats|dog|dogs|lion|horse|deer|butterfly|fish|creature|creatures|animate\s+being|living\s+being)\b/i,
-  /(?<![\u0600-\u06FF])(?:ال)?(?:إنسان|انسان|بشر|شخص|أشخاص|رجل|امرأة|طفل|أطفال|وجه\s+إنسان|بورتريه|ظل\s+شخص|شخصية\s+بشرية|يد\s+بشرية|حيوان|حيوانات|طائر|طيور|حمامة|عصفور|قطة|قطط|كلب|أسد|حصان|فراشة|ذوات\s+أرواح|كائن\s+حي|كائنات\s+حية)(?![\u0600-\u06FF])/u,
+const IMMODEST_ALWAYS_BLOCKED_PATTERNS = [
+  /\b(?:bikini|swimsuit|swimwear|lingerie|underwear|bra|panties|nude|naked|topless|nsfw|sexy|sensual|seductive|provocative|scantily\s+clad|revealing\s+(?:dress|outfit|clothes|attire|clothing)|cleavage|miniskirt|mini\s+skirt|crop\s+top|tank\s+top|backless|strapless|tight\s+dress|immodest|boudoir|pin[- ]?up|erotic|glamour\s+model)\b/i,
+  /\b(?:without\s+(?:a\s+)?hijab|no\s+hijab|uncovered\s+(?:woman|women|girl|girls|female|hair)|unveiled(?:\s+(?:woman|women|girl|girls|female))?|showing\s+hair|bare\s+hair|(?:woman|women|girl|girls|female|lady|bride|model)\s+(?:with\s+)?(?:flowing|long|loose|wavy|curly|blonde|brunette|uncovered|bare)\s+hair|(?:blonde|brunette|long|flowing|wavy|curly|loose)\s+hair\s+(?:woman|women|girl|girls|female|lady|model))\b/i,
+  /(?<![\u0600-\u06FF])(?:ال)?(?:تبرج|متبرجة|متبرجات|سافرة|سافرات|غير\s+محتشمة|ملابس\s+كاشفة|ملابس\s+عارية|عارية|عري|بيكيني|مايوه|ملابس\s+داخلية|مكشوفة\s+الشعر|كاشفة\s+الشعر|شعرها\s+مكشوف|بدون\s+حجاب|بلا\s+حجاب|غير\s+محجبة|غير\s+محجبات|إغراء|مفاتن)(?![\u0600-\u06FF])/u,
 ];
 
+const FEMALE_SUBJECT_RE = /\b(?:woman|women|girl|girls|female|lady|ladies|actress|bride|fashion\s+model)\b|(?<![\u0600-\u06FF])(?:ال)?(?:امرأة|امراة|نساء|فتاة|فتيات|بنت|بنات|سيدة|سيدات|عارضة\s+أزياء)(?![\u0600-\u06FF])/iu;
+const MODEST_HIJAB_QUALIFIER_RE = /\b(?:hijab|hijabi|niqab|abaya|headscarf|veiled|modestly\s+covered|fully\s+covered)\b|(?<![\u0600-\u06FF])(?:ال)?(?:محجبة|محجبات|منتقبة|حجاب|عباءة\s+محتشمة|محتشمة)(?![\u0600-\u06FF])/iu;
+
 /**
- * Hard code-level gate blocking human/animal/animate-being visual & thumbnail prompts
- * on `tamanina_space` BEFORE approval, FLUX generation, or rendering.
+ * Founder's Religious Modesty Guard (`POLICY_RELIGIOUS_MODESTY_GUARD`) for `tamanina_space` ONLY:
+ * - ALLOWS normal cinematic scenes including men, people, silhouettes, birds, animals, nature, architecture,
+ *   and modestly covered (hijabi/abaya) depictions.
+ * - BLOCKS ONLY immodest imagery or uncovered women/girls (showing hair, immodest attire, or unqualified
+ *   female prompts that default to uncovered hair on stock/AI generators).
  */
-export function detectAnimateBeingsViolation(payload = {}, { channelId = '' } = {}) {
+export function detectReligiousModestyViolation(payload = {}, { channelId = '' } = {}) {
   const effectiveChannel = String(channelId || payload?.channel_id || '').trim().toLowerCase();
   if (effectiveChannel && effectiveChannel !== 'tamanina_space') {
     return { blocked: false, code: null, matched_terms: [] };
@@ -923,28 +929,36 @@ export function detectAnimateBeingsViolation(payload = {}, { channelId = '' } = 
         payload?.visual_prompt,
         payload?.prompt,
         payload?.video_query,
+        payload?.stock_query_en,
+        payload?.flux_prompt_en,
         payload?.director_shot?.location_prompt_en,
         payload?.director_shot?.physical_action,
         payload?.director_shot?.pose,
         payload?.director_shot?.expression,
-        ...(Array.isArray(payload?.scenes) ? payload.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query]) : []),
-        ...(Array.isArray(payload?.script?.scenes) ? payload.script.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query]) : []),
+        ...(Array.isArray(payload?.scenes) ? payload.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
+        ...(Array.isArray(payload?.script?.scenes) ? payload.script.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query, s?.stock_query_en, s?.flux_prompt_en]) : []),
       ];
   const combinedRaw = fields.filter(Boolean).map((v) => String(v)).join(' | ');
   if (!combinedRaw.trim()) return { blocked: false, code: null, matched_terms: [] };
-  const strippedNegations = combinedRaw.replace(ANIMATE_BEING_NEGATION_RE, ' ');
+  const strippedNegations = combinedRaw.replace(MODESTY_NEGATION_RE, ' ');
   const matched = [];
-  for (const re of ANIMATE_BEING_FORBIDDEN_PATTERNS) {
+  for (const re of IMMODEST_ALWAYS_BLOCKED_PATTERNS) {
     const m = strippedNegations.match(re);
     if (m) matched.push(m[0]);
+  }
+  if (matched.length === 0) {
+    const femMatch = strippedNegations.match(FEMALE_SUBJECT_RE);
+    if (femMatch && !MODEST_HIJAB_QUALIFIER_RE.test(strippedNegations)) {
+      matched.push(`${femMatch[0]} (uncovered/unqualified)`);
+    }
   }
   if (matched.length > 0) {
     return {
       blocked: true,
-      code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
+      code: 'POLICY_RELIGIOUS_MODESTY_GUARD',
       channel_id: effectiveChannel || 'tamanina_space',
       matched_terms: [...new Set(matched)],
-      reason_ar: 'ممنوع تماماً توليد أو اعتماد أي وصف لبشر أو وجوه أو حيوانات أو ذوات أرواح على قناة مساحة طمأنينة.',
+      reason_ar: 'ضابط الحشمة الشرعية على مساحة طمأنينة: يُمنع فقط توليد أو استخدام صور غير محتشمة أو نساء/فتيات غير محجبات أو كاشفات الشعر، بينما يُسمح بالمشاهد السينمائية الطبيعية شاملة الرجال والأشخاص والظلال والطيور والحيوانات والطبيعة.',
     };
   }
   return { blocked: false, code: null, matched_terms: [] };
