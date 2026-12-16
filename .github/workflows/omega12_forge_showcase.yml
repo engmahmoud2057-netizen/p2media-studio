@@ -124,6 +124,38 @@ jobs:
 
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
               fh.write("\n".join(lines) + "\n")
+
+          # Emit non-secret structured receipts as workflow notice annotations for machine verification
+          if dr.exists():
+              d = json.loads(dr.read_text(encoding="utf-8"))
+              print("::notice title=OMEGA12_DRESS_REHEARSAL_RECEIPTS::" + json.dumps({
+                  "ok": d.get("ok"),
+                  "radars": d.get("data_and_radars_dry_run"),
+                  "two_gate": d.get("telegram_two_gate_verification"),
+                  "red_team": d.get("red_team_safety_and_rollback"),
+              }, ensure_ascii=False))
+          if sr.exists():
+              s = json.loads(sr.read_text(encoding="utf-8"))
+              print("::notice title=OMEGA12_SHOWCASE_RECEIPTS::" + json.dumps({
+                  "ok": s.get("ok"),
+                  "youtube_published": s.get("youtube_published"),
+                  "additional_spend_usd": s.get("additional_spend_usd"),
+                  "render_dur": {
+                      "15s": (s.get("render") or {}).get("showcase_duration_sec"),
+                      "15s_bytes": (s.get("render") or {}).get("showcase_size_bytes"),
+                      "10s": (s.get("render") or {}).get("comparison_duration_sec"),
+                      "thumb_bytes": (s.get("render") or {}).get("thumbnail_size_bytes"),
+                  },
+                  "vision_qa": {
+                      "status": (s.get("vision_qa") or {}).get("status"),
+                      "model": (s.get("vision_qa") or {}).get("model"),
+                      "response_id": (s.get("vision_qa") or {}).get("response_id"),
+                      "total_score": (s.get("vision_qa") or {}).get("total_score"),
+                      "passed": (s.get("vision_qa") or {}).get("passed"),
+                      "dimensions": (s.get("vision_qa") or {}).get("dimensions"),
+                  },
+                  "telegram_receipts": s.get("telegram_receipts"),
+              }, ensure_ascii=False))
           PY
       - name: Upload OMEGA 12 Showcase & Dress Rehearsal Artifacts
         if: always()

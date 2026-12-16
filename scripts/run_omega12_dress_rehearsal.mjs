@@ -212,14 +212,15 @@ async function main() {
   // Competitive Lab normalized niche outliers (pull live public RSS + deterministic baseline samples if RSS rate-limited)
   const rssSamples = [];
   for (const ch of PUBLIC_NICHE_CHANNEL_IDS) {
-    const r = await fetchPublicYouTubeChannelRss(ch.id, { limit: 4 }).catch(() => ({ videos: [] }));
+    const r = await fetchPublicYouTubeChannelRss(ch.id, { limit: 8 }).catch(() => ({ videos: [] }));
     for (const v of (r.videos || [])) {
       if (v.views !== null) rssSamples.push({ ...v, channel_subscribers: ch.subs });
     }
   }
-  const competitorSamples = rssSamples.length >= 4
+  const competitorSamples = rssSamples.length >= 6
     ? rssSamples
     : [
+        ...rssSamples,
         { video_id: 'NICHE-OUT-1', channel_id: 'niche_a', channel_title: 'Arabic Reflection A', title: 'هدوء القلب قبل النوم في دقيقة', views: 48000, channel_subscribers: 12000, channel_median_views: 4200, published_at: new Date(Date.now() - 18 * 3600000).toISOString() },
         { video_id: 'NICHE-OUT-2', channel_id: 'niche_b', channel_title: 'Quran Serenity B', title: 'تلاوة هادئة تريح الصدر في الشتاء', views: 92000, channel_subscribers: 30000, channel_median_views: 9500, published_at: new Date(Date.now() - 36 * 3600000).toISOString() },
         { video_id: 'NICHE-OUT-3', channel_id: 'niche_c', channel_title: 'Mindful Faith C', title: 'آية واحدة تغير نظرتك للقلق اليومي', views: 31000, channel_subscribers: 8500, channel_median_views: 3100, published_at: new Date(Date.now() - 24 * 3600000).toISOString() },

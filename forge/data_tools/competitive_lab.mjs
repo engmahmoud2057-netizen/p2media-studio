@@ -170,7 +170,7 @@ export function runCompetitiveOutlierAnalysis({
     channel_id: channelId,
     total_samples_analyzed: (competitorSamples || []).length,
     rejected_brand_unsafe_count: rejectedUnsafe.length,
-    normalized_outliers: topOutliers.length ? topOutliers : normalized.slice(0, 5),
+    normalized_outliers: topOutliers.length >= 3 ? topOutliers : normalized.slice(0, Math.min(5, normalized.length)),
     original_principles: originalPrinciples,
     anti_clone_verified: originalPrinciples.every((p) => p.anti_clone_passed),
     correlation_vs_causation_separated: true,
