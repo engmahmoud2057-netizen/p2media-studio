@@ -2460,7 +2460,10 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     const recoverableRunning = (await env.DB.prepare(`SELECT id, payload_json, attempts FROM omega_reasoning_checkpoints
       WHERE capability='private_telegram' AND channel_id='tamanina_space'
         AND status='TG_RUNNING'
-        AND datetime(updated_at) < datetime('now','-15 minutes')
+        AND (
+          datetime(updated_at) < datetime('now','-15 minutes')
+          OR (COALESCE(last_error,'') LIKE 'STAGE_SAVED:%' AND datetime(updated_at) < datetime('now','-6 minutes'))
+        )
         AND attempts < ?
         AND (COALESCE(json_array_length(json_extract(payload_json,'$.initialTools')), 0) > 0
              OR COALESCE(json_array_length(json_extract(payload_json,'$.completedSubtasks')), 0) > 0)
