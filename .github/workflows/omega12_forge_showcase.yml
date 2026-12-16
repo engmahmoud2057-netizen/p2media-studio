@@ -27,20 +27,30 @@ jobs:
         run: |
           (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
           sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
-          python -m pip install -q wasmtime==51.0.0 playwright pillow
+          python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
           playwright install chromium --with-deps
+          mkdir -p /tmp/omega12_showcase
       - name: Check Cloudflare env budget
         run: node scripts/check_cf_env_budget.mjs
-      - name: Full Node 24 regression suite (OMEGA 11 + OMEGA 12 FORGE)
-        run: node --test --test-concurrency=4 tests/*.test.mjs
-      - name: Full Python + Wasm + OMEGA 12 Forge regression suite
-        run: python -m unittest discover -s tests -p 'test_*.py'
-      - name: Verify OMEGA 12 Arena A/B/C/D campaign manifest (isolated from V4/V5)
+      - id: node_tests
+        name: Full Node 24 regression suite (OMEGA 11 + OMEGA 12 FORGE)
+        continue-on-error: true
         run: |
-          mkdir -p /tmp/omega12_showcase
+          set -o pipefail
+          node --test --test-concurrency=4 tests/*.test.mjs 2>&1 | tee /tmp/omega12_showcase/node_tests.log
+      - id: py_tests
+        name: Full Python + Wasm + OMEGA 12 Forge regression suite
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee /tmp/omega12_showcase/python_tests.log
+      - id: arena_manifest
+        name: Verify OMEGA 12 Arena A/B/C/D campaign manifest (isolated from V4/V5)
+        run: |
           python studio/arena_omega12_forge_suite.py "$GITHUB_SHA" > /tmp/omega12_showcase/arena_omega12_manifest.json
           jq -e '.campaign_id == "CONF-OMEGA12-FORGE-ABCD" and .total_expected_cells == 64 and .omega11_v4_v5_untouched == true' /tmp/omega12_showcase/arena_omega12_manifest.json
-      - name: Execute Full Pre-Production Dress Rehearsal (Radars, Analytics Read-Only, 2-Gate SHA, 3 Red-Team Proofs)
+      - id: dress_rehearsal
+        name: Execute Full Pre-Production Dress Rehearsal (Radars, Analytics Read-Only, 2-Gate SHA, 3 Red-Team Proofs)
         env:
           GITHUB_SHA: ${{ github.sha }}
           OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_showcase/dress_rehearsal_report.json
@@ -48,7 +58,8 @@ jobs:
           TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
           TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
         run: node scripts/run_omega12_dress_rehearsal.mjs
-      - name: Execute Live Watchable Visual Showcase (15s Short + 10s Before/After + Thumbnail + Gemini Vision + Telegram Delivery)
+      - id: live_showcase
+        name: Execute Live Watchable Visual Showcase (15s Short + 10s Before/After + Thumbnail + Gemini Vision + Telegram Delivery)
         env:
           GITHUB_SHA: ${{ github.sha }}
           OMEGA12_SHOWCASE_OUT_DIR: /tmp/omega12_showcase
@@ -56,6 +67,64 @@ jobs:
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
         run: python forge/directors/run_showcase_and_notify.py
+      - name: Publish Evidence Summary (zero secrets)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+
+          out = pathlib.Path("/tmp/omega12_showcase")
+          lines = ["## OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase Evidence"]
+
+          nt = out / "node_tests.log"
+          if nt.exists():
+              txt = nt.read_text(encoding="utf-8", errors="replace")
+              summary_lines = [l for l in txt.splitlines() if l.startswith("ℹ ") or "✖ " in l or "AssertionError" in l or "Error:" in l]
+              lines.append("### Node 24 Tests")
+              lines.append("```")
+              lines.extend(summary_lines[-25:])
+              lines.append("```")
+
+          pt = out / "python_tests.log"
+          if pt.exists():
+              lines.append("### Python + Wasm Tests")
+              lines.append("```")
+              lines.extend(pt.read_text(encoding="utf-8", errors="replace").splitlines()[-10:])
+              lines.append("```")
+
+          dr = out / "dress_rehearsal_report.json"
+          if dr.exists():
+              lines.append("### Dress Rehearsal Report")
+              lines.append("```json")
+              lines.append(dr.read_text(encoding="utf-8"))
+              lines.append("```")
+
+          sr = out / "showcase_report.json"
+          if sr.exists():
+              data = json.loads(sr.read_text(encoding="utf-8"))
+              compact = {
+                  "ok": data.get("ok"),
+                  "commit_sha": data.get("commit_sha"),
+                  "youtube_published": data.get("youtube_published"),
+                  "additional_spend_usd": data.get("additional_spend_usd"),
+                  "render_summary": {
+                      "showcase_duration_sec": (data.get("render") or {}).get("showcase_duration_sec"),
+                      "showcase_size_bytes": (data.get("render") or {}).get("showcase_size_bytes"),
+                      "comparison_duration_sec": (data.get("render") or {}).get("comparison_duration_sec"),
+                      "thumbnail_size_bytes": (data.get("render") or {}).get("thumbnail_size_bytes"),
+                      "ayah": ((data.get("render") or {}).get("ayah_provenance") or {}).get("surah_name_ar"),
+                  },
+                  "vision_qa": data.get("vision_qa"),
+                  "telegram_receipts": data.get("telegram_receipts"),
+              }
+              lines.append("### Live Showcase & Telegram Receipts")
+              lines.append("```json")
+              lines.append(json.dumps(compact, ensure_ascii=False, indent=2))
+              lines.append("```")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
       - name: Upload OMEGA 12 Showcase & Dress Rehearsal Artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -64,3 +133,7 @@ jobs:
           path: /tmp/omega12_showcase
           retention-days: 30
           overwrite: true
+      - name: Enforce Strict Green Gate (fail closed if Node or Python CI failed)
+        run: |
+          test "${{ steps.node_tests.outcome }}" = "success"
+          test "${{ steps.py_tests.outcome }}" = "success"
