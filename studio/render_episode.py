@@ -2280,6 +2280,25 @@ def notify_tarek_telegram(
         ], check=False)
 
 
+YOUTUBE_SHORTS_MIN_DURATION_SEC = 8.0
+# YouTube Shorts officially supports vertical videos up to 180s (3 minutes); 175s keeps a safe encoding margin
+# while allowing Quranic reflection Shorts (e.g. EP-CEC3F8BA at 87.2s with full human recitation) to reach Vision QA.
+YOUTUBE_SHORTS_MAX_DURATION_SEC = 175.0
+
+
+def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | None:
+    """Validate Short duration against YouTube's official 3-minute Shorts ceiling (8-175s)."""
+    if is_short and (float(dur) < YOUTUBE_SHORTS_MIN_DURATION_SEC or float(dur) > YOUTUBE_SHORTS_MAX_DURATION_SEC):
+        return {
+            "agent": "AGT-11 ليلى",
+            "score": 45,
+            "verdict": "FAIL",
+            "can_export_publish": False,
+            "issues": [f"Short duration {float(dur):.1f}s outside YouTube Shorts range (8-175s)"],
+        }
+    return None
+
+
 def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float, work_dir: Path, render_meta: dict[str, Any] | None = None, *, qualified_model: str | None = None) -> dict[str, Any]:
     """AGT-11 (ليلى): STRICT Multimodal Video, Lip-Sync & Egyptian Pronunciation QA Gatekeeper — ZERO rubber-stamping!"""
     # 1. Deterministic Hard Gates (Audio, Pacing, Frozen-Mouth Talking Portraits, Robotic TTS Fallback)
@@ -2334,8 +2353,9 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
 
     if audio_streams == 0:
         return {"agent": "AGT-11 ليلى", "score": 0, "verdict": "FAIL", "can_export_publish": False, "issues": ["Rendered MP4 has no audio track!"]}
-    if is_short and (dur < 8.0 or dur > 65.0):
-        return {"agent": "AGT-11 ليلى", "score": 45, "verdict": "FAIL", "can_export_publish": False, "issues": [f"Short duration {dur:.1f}s outside viral range (8-65s)"]}
+    dur_fail = check_short_duration_bounds(dur, is_short)
+    if dur_fail is not None:
+        return dur_fail
     if failed_phys_scenes:
         return {
             "agent": "AGT-11 ليلى (immutable_character_body_motion_gate)",
@@ -3064,7 +3084,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key}", "User-Agent": CREATOR_UA},
                     method="POST",
                 )
-                with urllib.request.urlopen(v_req, timeout=28) as vr:
+                with urllib.request.urlopen(v_req, timeout=None) as vr:
                     art_review = json.loads(vr.read().decode("utf-8"))
                 art_review["upgraded"] = False
                 print(

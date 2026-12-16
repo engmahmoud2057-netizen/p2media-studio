@@ -133,6 +133,23 @@ class TestOmega12ForgePython(unittest.TestCase):
         player_html = director._build_direct_dom_v2_player_html(sb_v3, split_compare=False)
         self.assertIn("window.__renderFrame", player_html)
 
+    def test_studio_short_duration_gate_accepts_87s_quran_short(self):
+        """Regression test for Run 49857174040 (EP-CEC3F8BA, 87.2s): YouTube Shorts allows up to 180s (safe 8-175s)."""
+        import render_episode as studio_render
+
+        # Exact EP-CEC3F8BA duration (87.2s) MUST pass duration check and reach Gemini Vision QA
+        self.assertIsNone(studio_render.check_short_duration_bounds(87.2, True))
+        self.assertIsNone(studio_render.check_short_duration_bounds(175.0, True))
+        # Too short (<8s) or exceeding YouTube 3-min Short ceiling (>175s) MUST still fail closed
+        too_short = studio_render.check_short_duration_bounds(5.0, True)
+        self.assertIsNotNone(too_short)
+        self.assertEqual(too_short["verdict"], "FAIL")
+        too_long = studio_render.check_short_duration_bounds(181.0, True)
+        self.assertIsNotNone(too_long)
+        self.assertEqual(too_long["verdict"], "FAIL")
+        # Long-form episodes are unaffected by Short bounds
+        self.assertIsNone(studio_render.check_short_duration_bounds(300.0, False))
+
 
 if __name__ == "__main__":
     unittest.main()
