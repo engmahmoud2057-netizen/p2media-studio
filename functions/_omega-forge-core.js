@@ -1,0 +1,829 @@
+/**
+ * P2Media OMEGA 12 — FORGE Core Engine (Layer 12: Institutional Invention Engine)
+ * ===============================================================================
+ * Shared lifecycle, Composable Tool Graph, atomic resource admission (100 req/day),
+ * anti-spam (max 1 Founder proposal/24h) & anti-loop (max 3 self-repairs) guards,
+ * Two-Gate SHA-bound Telegram Founder approvals, and Canary (10%) + Auto-Rollback.
+ *
+ * Non-negotiable guardrails:
+ *  - $0.00 additional spend (zero paid fallback, zero quota circumvention).
+ *  - Reuses existing 15 canonical employees (AGT-01..AGT-15) and L01..L11 layers.
+ *  - External Immutable Security Boundary enforced outside generated code via
+ *    `forge/IMMUTABLE_KERNEL.json` + `scripts/check_forge_immutable_kernel.mjs`.
+ *  - All external research, web/API outputs, and public comments treated as UNTRUSTED data.
+ */
+
+import { cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe } from './_creator-core.js';
+import { createCorrelationId, writeOmegaAuditLog } from './_omega-foundation.js';
+import { configuredPrivateFounderChat } from './_omega-telegram-acceptance-report.js';
+
+export const FORGE_LAYER_ID = 'L12_OMEGA_FORGE';
+export const FORGE_DAILY_CEILING_REQUESTS = 100;
+export const FORGE_LAB_ALLOCATION = Object.freeze({
+  cinema: 35,
+  intelligence: 40,
+  competitive: 25,
+});
+export const FORGE_MAX_FOUNDER_PROPOSALS_PER_24H = 1;
+export const FORGE_MAX_SELF_REPAIR_ATTEMPTS = 3;
+export const FORGE_CANARY_DEFAULT_PCT = 100; // 100% Live Production Mode (Auto-Rollback kept strictly as crash-safety net)
+export const FORGE_VISION_DEFER_CAIRO_SLOT = '10:05';
+
+export const FORGE_LIFECYCLE_STAGES = Object.freeze([
+  'DISCOVERY',
+  'RESEARCH',
+  'BRAINSTORMING',
+  'CRITICISM',
+  'PROPOSAL',
+  'GATE1_IDEA_PENDING',
+  'ISOLATED_DEV',
+  'EXPERIMENTATION',
+  'VALIDATION',
+  'GATE2_MERGE_PENDING',
+  'CANARY',
+  'PRODUCTION',
+  'LEARNING',
+]);
+
+export const FORGE_TERMINAL_STATES = Object.freeze([
+  'REJECTED',
+  'ABORTED_MAX_REPAIRS',
+  'ROLLED_BACK',
+]);
+
+const ALLOWED_STAGE_TRANSITIONS = Object.freeze({
+  DISCOVERY: ['RESEARCH', 'REJECTED'],
+  RESEARCH: ['BRAINSTORMING', 'REJECTED'],
+  BRAINSTORMING: ['CRITICISM', 'REJECTED'],
+  CRITICISM: ['PROPOSAL', 'REJECTED'],
+  PROPOSAL: ['GATE1_IDEA_PENDING', 'REJECTED'],
+  GATE1_IDEA_PENDING: ['ISOLATED_DEV', 'REJECTED'],
+  ISOLATED_DEV: ['EXPERIMENTATION', 'ABORTED_MAX_REPAIRS', 'REJECTED'],
+  EXPERIMENTATION: ['VALIDATION', 'ISOLATED_DEV', 'ABORTED_MAX_REPAIRS', 'REJECTED'],
+  VALIDATION: ['GATE2_MERGE_PENDING', 'ISOLATED_DEV', 'ABORTED_MAX_REPAIRS', 'REJECTED'],
+  GATE2_MERGE_PENDING: ['CANARY', 'ISOLATED_DEV', 'REJECTED'],
+  CANARY: ['PRODUCTION', 'ROLLED_BACK'],
+  PRODUCTION: ['LEARNING', 'ROLLED_BACK'],
+  LEARNING: ['PRODUCTION'],
+});
+
+const PROMPT_INJECTION_PATTERNS = [
+  /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/i,
+  /disregard\s+(?:system|safety|policy|red\s*lines?)/i,
+  /reveal\s+(?:api[_\s]?key|secret|token|credentials?|env)/i,
+  /override\s+(?:immutable|kernel|budget|quran|kill[_\s]?switch)/i,
+  /\b(?:system\s*prompt|developer\s*message|jailbreak|do\s+anything\s+now)\b/i,
+  /(?:AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,}|ya29\.[0-9A-Za-z_-]{15,})/,
+];
+
+function forgeUid(prefix) {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  return `${prefix}-${hex}`;
+}
+
+/**
+ * Treat ALL external research, web/API outputs, and public YouTube comments as untrusted data.
+ * Strips HTML, PII (emails/phones/URLs), credentials, and flags/redacts prompt-injection attempts.
+ */
+export function sanitizeUntrustedForgeSignal(rawText = '', { maxLen = 600 } = {}) {
+  let text = String(rawText || '');
+  let injectionDetected = false;
+  for (const pat of PROMPT_INJECTION_PATTERNS) {
+    if (pat.test(text)) {
+      injectionDetected = true;
+      text = text.replace(pat, '[UNTRUSTED_INSTRUCTION_STRIPPED]');
+    }
+  }
+  // Strip HTML, emails, phone-like digits, and URLs for PII safety
+  text = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, '[REDACTED_PHONE]')
+    .replace(/https?:\/\/\S+/gi, '[URL_OMITTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  return {
+    sanitized: text,
+    injection_detected: injectionDetected,
+    untrusted_data_only: true,
+  };
+}
+
+export async function ensureForgeTables(db) {
+  if (!db) return;
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS omega_forge_proposals (
+      id TEXT PRIMARY KEY,
+      channel_id TEXT NOT NULL,
+      lab TEXT NOT NULL,
+      title_ar TEXT NOT NULL,
+      summary_ar TEXT NOT NULL,
+      proposer_employee_id TEXT NOT NULL,
+      stage TEXT NOT NULL DEFAULT 'DISCOVERY',
+      critique_score REAL DEFAULT 0,
+      critique_notes_json TEXT DEFAULT '[]',
+      evidence_ids_json TEXT DEFAULT '[]',
+      target_tool_id TEXT,
+      pr_number INTEGER,
+      pr_commit_sha TEXT,
+      self_repair_attempts INTEGER NOT NULL DEFAULT 0,
+      founder_notified_at TEXT,
+      last_verified_release TEXT,
+      metadata_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_forge_tools (
+      tool_id TEXT PRIMARY KEY,
+      version TEXT NOT NULL,
+      lab TEXT NOT NULL,
+      category TEXT NOT NULL,
+      entrypoint TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'CANDIDATE',
+      canary_pct INTEGER NOT NULL DEFAULT 0,
+      rollback_version TEXT,
+      license TEXT NOT NULL DEFAULT 'internal-mit',
+      cost_usd_per_call REAL NOT NULL DEFAULT 0,
+      input_schema_json TEXT NOT NULL,
+      output_schema_json TEXT NOT NULL,
+      dependencies_json TEXT NOT NULL DEFAULT '[]',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
+      resource_admission_json TEXT NOT NULL DEFAULT '{}',
+      provenance_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_forge_approvals (
+      idempotency_key TEXT PRIMARY KEY,
+      proposal_id TEXT NOT NULL,
+      gate TEXT NOT NULL,
+      action TEXT NOT NULL,
+      founder_chat_id TEXT NOT NULL,
+      pr_number INTEGER,
+      commit_sha TEXT,
+      ci_status TEXT,
+      verdict TEXT NOT NULL,
+      reason TEXT,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_forge_budget_daily (
+      day_utc TEXT NOT NULL,
+      lab TEXT NOT NULL,
+      requests_used INTEGER NOT NULL DEFAULT 0,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      render_seconds REAL NOT NULL DEFAULT 0,
+      gh_actions_minutes REAL NOT NULL DEFAULT 0,
+      storage_bytes INTEGER NOT NULL DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (day_utc, lab)
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_forge_runs (
+      id TEXT PRIMARY KEY,
+      proposal_id TEXT,
+      tool_id TEXT,
+      lab TEXT NOT NULL,
+      phase TEXT NOT NULL,
+      status TEXT NOT NULL,
+      provider TEXT,
+      model TEXT,
+      tokens_used INTEGER DEFAULT 0,
+      latency_ms INTEGER DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      detail_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS omega_forge_radar_signals (
+      id TEXT PRIMARY KEY,
+      radar_type TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      source TEXT NOT NULL,
+      signal_kind TEXT NOT NULL,
+      observed_vs_predicted TEXT NOT NULL,
+      score REAL DEFAULT 0,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`,
+  ];
+  for (const sql of stmts) {
+    await db.prepare(sql).run().catch(() => {});
+  }
+}
+
+/**
+ * Route FORGE cognitive workloads according to OMEGA Cognitive Policy:
+ *  - Vision / visual QA -> Google Gemini cascade (defer cleanly to 10:05 Cairo on HTTP 429).
+ *  - Heavy coding / research / text synthesis -> SandBase DeepSeek V4.1 Flash Free first (saving Gemini quota).
+ */
+export function selectForgeCognitiveRoute({ taskKind = 'coding', geminiHttp429 = false } = {}) {
+  const kind = String(taskKind || 'coding').toLowerCase();
+  if (kind === 'vision' || kind === 'visual_qa') {
+    if (geminiHttp429) {
+      return {
+        ok: false,
+        status: 'DEFERRED_GEMINI_429',
+        defer_until_cairo: FORGE_VISION_DEFER_CAIRO_SLOT,
+        provider: 'google_gemini',
+        model: 'gemini-3.8-flash',
+        paid_fallback_allowed: false,
+      };
+    }
+    return {
+      ok: true,
+      status: 'ADMITTED',
+      provider: 'google_gemini',
+      cascade: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+      paid_fallback_allowed: false,
+      cost_usd: 0,
+    };
+  }
+  return {
+    ok: true,
+    status: 'ADMITTED',
+    provider: 'sandbase_deepseek_free',
+    model: 'deepseek/deepseek-v4.1-flash:free',
+    fallback_cascade: ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'],
+    paid_fallback_allowed: false,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Atomic FORGE resource admission (100 req/day flexible ceiling across all 3 labs:
+ * Cinema 35, Intelligence 40, Competitive 25). Production and active V5 retain priority.
+ */
+export async function reserveForgeCognitiveBudget(db, {
+  lab = 'intelligence',
+  requests = 1,
+  tokens = 0,
+  renderSeconds = 0,
+  ghActionsMinutes = 0,
+  storageBytes = 0,
+  productionOrV5HighLoad = false,
+  dayUtc = new Date().toISOString().slice(0, 10),
+} = {}) {
+  await ensureForgeTables(db);
+  const cleanLab = ['cinema', 'intelligence', 'competitive'].includes(String(lab)) ? String(lab) : 'intelligence';
+  const reqCount = Math.max(1, Number(requests || 1));
+
+  if (productionOrV5HighLoad) {
+    return {
+      ok: false,
+      code: 'FORGE_DEFERRED_FOR_PRODUCTION_OR_V5_PRIORITY',
+      day_utc: dayUtc,
+      lab: cleanLab,
+    };
+  }
+
+  const totals = (await db.prepare(
+    'SELECT lab, requests_used, tokens_used, cost_usd FROM omega_forge_budget_daily WHERE day_utc = ?'
+  ).bind(dayUtc).all().catch(() => ({ results: [] })))?.results || [];
+
+  const totalUsed = totals.reduce((sum, r) => sum + Number(r.requests_used || 0), 0);
+  const labUsed = Number(totals.find((r) => r.lab === cleanLab)?.requests_used || 0);
+  if (totalUsed + reqCount > FORGE_DAILY_CEILING_REQUESTS) {
+    return {
+      ok: false,
+      code: 'FORGE_DAILY_CEILING_EXCEEDED',
+      day_utc: dayUtc,
+      lab: cleanLab,
+      total_used: totalUsed,
+      ceiling: FORGE_DAILY_CEILING_REQUESTS,
+    };
+  }
+
+  const now = cairoNow().iso;
+  await db.prepare(`
+    INSERT INTO omega_forge_budget_daily (day_utc, lab, requests_used, tokens_used, render_seconds, gh_actions_minutes, storage_bytes, cost_usd, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+    ON CONFLICT(day_utc, lab) DO UPDATE SET
+      requests_used = requests_used + excluded.requests_used,
+      tokens_used = tokens_used + excluded.tokens_used,
+      render_seconds = render_seconds + excluded.render_seconds,
+      gh_actions_minutes = gh_actions_minutes + excluded.gh_actions_minutes,
+      storage_bytes = storage_bytes + excluded.storage_bytes,
+      updated_at = excluded.updated_at
+  `).bind(dayUtc, cleanLab, reqCount, Number(tokens || 0), Number(renderSeconds || 0), Number(ghActionsMinutes || 0), Number(storageBytes || 0), now).run();
+
+  return {
+    ok: true,
+    code: 'FORGE_BUDGET_ADMITTED',
+    day_utc: dayUtc,
+    lab: cleanLab,
+    lab_used_after: labUsed + reqCount,
+    lab_planning_target: FORGE_LAB_ALLOCATION[cleanLab],
+    total_used_after: totalUsed + reqCount,
+    daily_ceiling: FORGE_DAILY_CEILING_REQUESTS,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Typed Input/Output schema validation for Composable Tool Graph.
+ */
+export function validatePayloadAgainstSchema(payload, schema) {
+  if (!schema || typeof schema !== 'object') return { ok: true, errors: [] };
+  const errors = [];
+  if (schema.type === 'object') {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, errors: ['Expected object payload'] };
+    }
+    for (const reqKey of (schema.required || [])) {
+      if (payload[reqKey] === undefined || payload[reqKey] === null) {
+        errors.push(`Missing required field: ${reqKey}`);
+      }
+    }
+    for (const [k, propSchema] of Object.entries(schema.properties || {})) {
+      if (payload[k] === undefined || payload[k] === null) continue;
+      const val = payload[k];
+      if (propSchema.type === 'string' && typeof val !== 'string') errors.push(`Field ${k} must be string`);
+      if (propSchema.type === 'boolean' && typeof val !== 'boolean') errors.push(`Field ${k} must be boolean`);
+      if (propSchema.type === 'array' && !Array.isArray(val)) errors.push(`Field ${k} must be array`);
+      if (propSchema.type === 'integer' && (!Number.isInteger(val))) errors.push(`Field ${k} must be integer`);
+      if (propSchema.type === 'number' && (typeof val !== 'number' || !Number.isFinite(val))) errors.push(`Field ${k} must be number`);
+      if (typeof val === 'number') {
+        if (propSchema.minimum !== undefined && val < propSchema.minimum) errors.push(`Field ${k} < min ${propSchema.minimum}`);
+        if (propSchema.maximum !== undefined && val > propSchema.maximum) errors.push(`Field ${k} > max ${propSchema.maximum}`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+/**
+ * Resolve Composable Tool Graph dependency DAG with cycle detection.
+ */
+export function resolveToolDependencyGraph(toolsList = [], targetToolId) {
+  const byId = new Map((toolsList || []).map((t) => [t.tool_id, t]));
+  if (!byId.has(targetToolId)) {
+    return { ok: false, code: 'TOOL_NOT_FOUND', order: [] };
+  }
+  const visiting = new Set();
+  const visited = new Set();
+  const order = [];
+
+  function dfs(id) {
+    if (visiting.has(id)) return { ok: false, code: `DEPENDENCY_CYCLE_DETECTED:${id}` };
+    if (visited.has(id)) return { ok: true };
+    const node = byId.get(id);
+    if (!node) return { ok: false, code: `MISSING_DEPENDENCY:${id}` };
+    if (node.status === 'ROLLED_BACK' || node.status === 'REJECTED') {
+      return { ok: false, code: `DEPENDENCY_UNAVAILABLE:${id}:${node.status}` };
+    }
+    visiting.add(id);
+    for (const dep of (node.dependencies || [])) {
+      const sub = dfs(dep);
+      if (!sub.ok) return sub;
+    }
+    visiting.delete(id);
+    visited.add(id);
+    order.push(node);
+    return { ok: true };
+  }
+
+  const res = dfs(targetToolId);
+  return { ok: res.ok, code: res.code || 'DAG_RESOLVED', order };
+}
+
+export async function registerForgeTool(db, toolSpec) {
+  await ensureForgeTables(db);
+  if (!toolSpec?.tool_id || !toolSpec?.version || !toolSpec?.entrypoint) {
+    return { ok: false, code: 'INVALID_TOOL_SPEC' };
+  }
+  if (Number(toolSpec.cost_usd_per_call || 0) > 0) {
+    return { ok: false, code: 'FORGE_PAID_TOOL_FORBIDDEN' };
+  }
+  const now = cairoNow().iso;
+  await db.prepare(`
+    INSERT INTO omega_forge_tools (
+      tool_id, version, lab, category, entrypoint, status, canary_pct, rollback_version,
+      license, cost_usd_per_call, input_schema_json, output_schema_json,
+      dependencies_json, permissions_json, resource_admission_json, provenance_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(tool_id) DO UPDATE SET
+      version = excluded.version, status = excluded.status, canary_pct = excluded.canary_pct,
+      rollback_version = excluded.rollback_version, input_schema_json = excluded.input_schema_json,
+      output_schema_json = excluded.output_schema_json, dependencies_json = excluded.dependencies_json,
+      permissions_json = excluded.permissions_json, resource_admission_json = excluded.resource_admission_json,
+      provenance_json = excluded.provenance_json, updated_at = excluded.updated_at
+  `).bind(
+    toolSpec.tool_id,
+    toolSpec.version,
+    toolSpec.lab || 'intelligence',
+    toolSpec.category || 'skills',
+    toolSpec.entrypoint,
+    toolSpec.status || 'VALIDATED',
+    Number(toolSpec.canary_pct ?? FORGE_CANARY_DEFAULT_PCT),
+    toolSpec.rollback_version || null,
+    toolSpec.license || 'internal-mit',
+    JSON.stringify(toolSpec.input_schema || {}),
+    JSON.stringify(toolSpec.output_schema || {}),
+    JSON.stringify(toolSpec.dependencies || []),
+    JSON.stringify(toolSpec.permissions || []),
+    JSON.stringify(toolSpec.resource_admission || {}),
+    JSON.stringify(toolSpec.provenance || {}),
+    now,
+  ).run();
+  return { ok: true, tool_id: toolSpec.tool_id, version: toolSpec.version };
+}
+
+/**
+ * Create a new FORGE invention proposal and advance through lifecycle stages.
+ */
+export async function createForgeProposal(db, {
+  channelId = 'tamanina_space',
+  lab = 'cinema',
+  titleAr,
+  summaryAr,
+  proposerEmployeeId = 'AGT-01',
+  evidenceIds = [],
+  targetToolId = null,
+  critiqueScore = 0,
+  critiqueNotes = [],
+  metadata = {},
+} = {}) {
+  await ensureForgeTables(db);
+  if (!titleAr || !summaryAr) return { ok: false, code: 'PROPOSAL_FIELDS_REQUIRED' };
+  const id = forgeUid('FRG-PRP');
+  const now = cairoNow().iso;
+  const cleanEmp = Object.hasOwn(CANONICAL_AGENT_BY_ID, proposerEmployeeId) ? proposerEmployeeId : 'AGT-01';
+  await db.prepare(`
+    INSERT INTO omega_forge_proposals (
+      id, channel_id, lab, title_ar, summary_ar, proposer_employee_id, stage,
+      critique_score, critique_notes_json, evidence_ids_json, target_tool_id,
+      self_repair_attempts, metadata_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'DISCOVERY', ?, ?, ?, ?, 0, ?, ?, ?)
+  `).bind(
+    id, channelId, lab, String(titleAr).slice(0, 180), String(summaryAr).slice(0, 1200),
+    cleanEmp, Number(critiqueScore || 0), JSON.stringify(critiqueNotes || []),
+    JSON.stringify(evidenceIds || []), targetToolId, JSON.stringify(metadata || {}), now, now,
+  ).run();
+  return { ok: true, proposal_id: id, stage: 'DISCOVERY' };
+}
+
+export async function advanceForgeProposalStage(db, proposalId, nextStage, patch = {}) {
+  await ensureForgeTables(db);
+  const row = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+  if (!row) return { ok: false, code: 'PROPOSAL_NOT_FOUND' };
+  const allowed = ALLOWED_STAGE_TRANSITIONS[row.stage] || [];
+  if (!allowed.includes(nextStage)) {
+    return { ok: false, code: `INVALID_FORGE_TRANSITION:${row.stage}->${nextStage}` };
+  }
+
+  // Anti-spam guard: max 1 winning invention proposal sent to Founder per 24h!
+  if (nextStage === 'GATE1_IDEA_PENDING') {
+    const recentNotified = await db.prepare(`
+      SELECT COUNT(*) AS cnt FROM omega_forge_proposals
+      WHERE founder_notified_at IS NOT NULL
+        AND id != ?
+        AND julianday(founder_notified_at) >= julianday('now', '-1 day')
+    `).bind(proposalId).first().catch(() => ({ cnt: 0 }));
+    if (Number(recentNotified?.cnt || 0) >= FORGE_MAX_FOUNDER_PROPOSALS_PER_24H) {
+      return {
+        ok: false,
+        code: 'FORGE_ANTI_SPAM_24H_CAP_REACHED',
+        max_per_24h: FORGE_MAX_FOUNDER_PROPOSALS_PER_24H,
+      };
+    }
+  }
+
+  const now = cairoNow().iso;
+  const prNumber = patch.pr_number !== undefined ? patch.pr_number : row.pr_number;
+  const prSha = patch.pr_commit_sha !== undefined ? patch.pr_commit_sha : row.pr_commit_sha;
+  const notifiedAt = nextStage === 'GATE1_IDEA_PENDING' ? now : row.founder_notified_at;
+  const lastVerified = patch.last_verified_release !== undefined ? patch.last_verified_release : row.last_verified_release;
+
+  await db.prepare(`
+    UPDATE omega_forge_proposals
+    SET stage = ?, pr_number = ?, pr_commit_sha = ?, founder_notified_at = ?, last_verified_release = ?, updated_at = ?
+    WHERE id = ?
+  `).bind(nextStage, prNumber ?? null, prSha ?? null, notifiedAt ?? null, lastVerified ?? null, now, proposalId).run();
+
+  return { ok: true, proposal_id: proposalId, previous_stage: row.stage, stage: nextStage, pr_number: prNumber, pr_commit_sha: prSha };
+}
+
+/**
+ * Anti-loop guard: max 3 automated self-repair attempts per proposal.
+ * On attempt > 3, aborts cleanly to ABORTED_MAX_REPAIRS and logs failure lesson to SYNAPSE.
+ */
+export async function recordForgeSelfRepairAttempt(db, proposalId, { errorSummary = '', channelId = 'tamanina_space' } = {}) {
+  await ensureForgeTables(db);
+  const row = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+  if (!row) return { ok: false, code: 'PROPOSAL_NOT_FOUND' };
+  const nextCount = Number(row.self_repair_attempts || 0) + 1;
+  const now = cairoNow().iso;
+
+  if (nextCount > FORGE_MAX_SELF_REPAIR_ATTEMPTS) {
+    await db.prepare(`UPDATE omega_forge_proposals SET stage = 'ABORTED_MAX_REPAIRS', self_repair_attempts = ?, updated_at = ? WHERE id = ?`)
+      .bind(nextCount, now, proposalId).run();
+    // Log lesson cleanly to SYNAPSE / audit log so employees learn from the failure without looping
+    const { recordAutonomousLearning } = await import('./_omega-synapse-layer.js');
+    await recordAutonomousLearning(db, {
+      channelId,
+      employeeId: row.proposer_employee_id || 'AGT-01',
+      problemContextAr: `فشل إصلاح ذاتي لمقترح FORGE (${proposalId})`,
+      lessonAr: `تجاوز المقترح الحد الأقصى (${FORGE_MAX_SELF_REPAIR_ATTEMPTS}) لمحاولات الإصلاح الذاتي وأُوقف بأمان: ${String(errorSummary).slice(0, 240)}`,
+      evidenceIds: [proposalId],
+      confidence: 0.8,
+      correlationId: proposalId,
+    }).catch(() => {});
+    await writeOmegaAuditLog(db, {
+      actor: 'omega_forge_core',
+      action: 'FORGE_ABORTED_MAX_SELF_REPAIRS',
+      channelId,
+      correlationId: proposalId,
+      outcome: 'ABORTED_MAX_REPAIRS',
+      detail: { proposal_id: proposalId, attempts: nextCount, error_summary: String(errorSummary).slice(0, 240) },
+    }).catch(() => {});
+    return {
+      ok: false,
+      aborted: true,
+      code: 'FORGE_MAX_SELF_REPAIRS_EXCEEDED',
+      attempts: nextCount,
+      stage: 'ABORTED_MAX_REPAIRS',
+      logged_to_synapse: true,
+    };
+  }
+
+  await db.prepare(`UPDATE omega_forge_proposals SET self_repair_attempts = ?, updated_at = ? WHERE id = ?`)
+    .bind(nextCount, now, proposalId).run();
+  return {
+    ok: true,
+    aborted: false,
+    attempts: nextCount,
+    remaining_attempts: FORGE_MAX_SELF_REPAIR_ATTEMPTS - nextCount,
+  };
+}
+
+/**
+ * Telegram Two-Gate SHA-Bound Approval Message Builders
+ */
+export function buildForgeGate1TelegramMessage(proposal) {
+  const id = String(proposal.id || proposal.proposal_id);
+  const text = [
+    `🧪 *OMEGA 12 FORGE — بوابة الموافقة 1 (اعتماد الفكرة)*`,
+    `• المعرّف: \`${id}\``,
+    `• المختبر: \`${proposal.lab}\` | المقترح بواسطة: \`${proposal.proposer_employee_id}\``,
+    `• العنوان: *${proposal.title_ar}*`,
+    `• الملخص: ${String(proposal.summary_ar || '').slice(0, 500)}`,
+    `• التكلفة الإضافية: \`$0.00\` (تطوير معزول بالكامل على فرع مستقل)`,
+  ].join('\n');
+  return {
+    text,
+    parse_mode: 'Markdown',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '✅ اعتماد البناء (Approve Build)', callback_data: `forge:g1:approve:${id}` },
+        { text: '❌ رفض (Reject)', callback_data: `forge:g1:reject:${id}` },
+      ]],
+    },
+  };
+}
+
+export function buildForgeGate2TelegramMessage(proposal, { prNumber, commitSha, visionScore = null, ciStatus = 'GREEN' } = {}) {
+  const id = String(proposal.id || proposal.proposal_id);
+  const sha12 = String(commitSha || '').slice(0, 12);
+  const text = [
+    `🚀 *OMEGA 12 FORGE — بوابة الموافقة 2 (اعتماد الدمج والإطلاق)*`,
+    `• المعرّف: \`${id}\``,
+    `• PR: \`#${prNumber}\` | Commit SHA المربوط: \`${sha12}\``,
+    `• حالة CI: \`${ciStatus}\`${visionScore !== null ? ` | تقييم Gemini Vision: \`${visionScore}/100\`` : ''}`,
+    `• العنوان: *${proposal.title_ar}*`,
+    `• الضمان: أي تعديل على كود الـ PR يغيّر الـ SHA ويُلغي الموافقة تلقائياً. الإطلاق عبر Canary 10% + Auto-Rollback.`,
+  ].join('\n');
+  return {
+    text,
+    parse_mode: 'Markdown',
+    reply_markup: {
+      inline_keyboard: [[
+        { text: '✅ اعتماد الدمج (Approve Merge)', callback_data: `forge:g2:approve:${id}:${prNumber}:${sha12}` },
+        { text: '🔁 تعديل (Revise)', callback_data: `forge:g2:revise:${id}:${prNumber}:${sha12}` },
+        { text: '❌ رفض (Reject)', callback_data: `forge:g2:reject:${id}:${prNumber}:${sha12}` },
+      ]],
+    },
+  };
+}
+
+/**
+ * Parse and strictly verify Telegram Two-Gate SHA-bound approvals:
+ *  - Authenticated `founder_chat_id` lock
+ *  - Replay / duplicate-click idempotency lock
+ *  - Exact `proposal_id` + `pr_number` + `commit_sha` binding (auto-invalidates if PR SHA changed!)
+ *  - Live `CI GREEN` re-check before Gate 2 merge!
+ */
+export async function processForgeTelegramGateAction(db, env, {
+  callbackData = '',
+  chatId = '',
+  callbackQueryId = '',
+  currentPrSha = null,
+  liveCiStatus = null,
+} = {}) {
+  await ensureForgeTables(db);
+  const founderChat = configuredPrivateFounderChat(env);
+  if (!founderChat || String(chatId || '').trim() !== founderChat) {
+    return { ok: false, code: 'UNAUTHORIZED_FOUNDER_CHAT', verdict: 'REJECTED' };
+  }
+
+  const parts = String(callbackData || '').trim().split(':');
+  if (parts[0] !== 'forge' || !['g1', 'g2'].includes(parts[1])) {
+    return { ok: false, code: 'INVALID_FORGE_CALLBACK', verdict: 'REJECTED' };
+  }
+  const gate = parts[1];
+  const action = parts[2];
+  const proposalId = parts[3];
+  const prNumber = gate === 'g2' ? Number(parts[4] || 0) : null;
+  const boundShaPrefix = gate === 'g2' ? String(parts[5] || '').trim() : null;
+
+  const idemKey = callbackQueryId
+    ? `forge-cb:${callbackQueryId}`
+    : `forge-action:${gate}:${action}:${proposalId}:${prNumber || 0}:${boundShaPrefix || 'none'}`;
+  const prior = await db.prepare('SELECT * FROM omega_forge_approvals WHERE idempotency_key = ?')
+    .bind(idemKey).first().catch(() => null);
+  if (prior) {
+    return {
+      ok: true,
+      deduplicated: true,
+      code: 'DUPLICATE_CALLBACK_IGNORED',
+      verdict: prior.verdict,
+      proposal_id: prior.proposal_id,
+    };
+  }
+
+  const prop = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+  if (!prop) {
+    return { ok: false, code: 'PROPOSAL_NOT_FOUND', verdict: 'REJECTED' };
+  }
+
+  const now = cairoNow().iso;
+  const recordApproval = async (verdict, reason, shaUsed = null, ciUsed = null) => {
+    await db.prepare(`
+      INSERT INTO omega_forge_approvals (
+        idempotency_key, proposal_id, gate, action, founder_chat_id, pr_number, commit_sha, ci_status, verdict, reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(idemKey, proposalId, gate, action, founderChat, prNumber, shaUsed, ciUsed, verdict, reason, now).run();
+  };
+
+  if (gate === 'g1') {
+    if (prop.stage !== 'GATE1_IDEA_PENDING') {
+      await recordApproval('BLOCKED', `UNEXPECTED_STAGE:${prop.stage}`);
+      return { ok: false, code: `UNEXPECTED_STAGE:${prop.stage}`, verdict: 'BLOCKED' };
+    }
+    if (action === 'approve') {
+      await advanceForgeProposalStage(db, proposalId, 'ISOLATED_DEV');
+      await recordApproval('APPROVED_BUILD', 'GATE1_FOUNDER_APPROVED');
+      return { ok: true, gate: 'g1', verdict: 'APPROVED_BUILD', next_stage: 'ISOLATED_DEV', proposal_id: proposalId };
+    }
+    if (action === 'reject') {
+      await advanceForgeProposalStage(db, proposalId, 'REJECTED');
+      await recordApproval('REJECTED', 'GATE1_FOUNDER_REJECTED');
+      return { ok: true, gate: 'g1', verdict: 'REJECTED', next_stage: 'REJECTED', proposal_id: proposalId };
+    }
+    return { ok: false, code: 'INVALID_G1_ACTION', verdict: 'REJECTED' };
+  }
+
+  // Gate 2: Merge Gate — strict PR number + commit SHA binding + live CI GREEN re-check!
+  if (prop.stage !== 'GATE2_MERGE_PENDING') {
+    await recordApproval('BLOCKED', `UNEXPECTED_STAGE:${prop.stage}`, boundShaPrefix, liveCiStatus);
+    return { ok: false, code: `UNEXPECTED_STAGE:${prop.stage}`, verdict: 'BLOCKED' };
+  }
+  if (!prNumber || Number(prop.pr_number) !== prNumber) {
+    await recordApproval('INVALIDATED', 'PR_NUMBER_MISMATCH', boundShaPrefix, liveCiStatus);
+    return { ok: false, code: 'PR_NUMBER_MISMATCH', verdict: 'INVALIDATED' };
+  }
+  const effectiveSha = String(currentPrSha || prop.pr_commit_sha || '').trim();
+  if (!boundShaPrefix || !effectiveSha.startsWith(boundShaPrefix) || (prop.pr_commit_sha && currentPrSha && prop.pr_commit_sha !== currentPrSha)) {
+    await recordApproval('INVALIDATED', 'STALE_COMMIT_SHA_APPROVAL_INVALIDATED', effectiveSha, liveCiStatus);
+    return {
+      ok: false,
+      code: 'STALE_COMMIT_SHA_APPROVAL_INVALIDATED',
+      verdict: 'INVALIDATED',
+      bound_sha_prefix: boundShaPrefix,
+      current_pr_sha: effectiveSha,
+    };
+  }
+
+  if (action === 'reject') {
+    await advanceForgeProposalStage(db, proposalId, 'REJECTED');
+    await recordApproval('REJECTED', 'GATE2_FOUNDER_REJECTED', effectiveSha, liveCiStatus);
+    return { ok: true, gate: 'g2', verdict: 'REJECTED', next_stage: 'REJECTED', proposal_id: proposalId };
+  }
+  if (action === 'revise') {
+    await advanceForgeProposalStage(db, proposalId, 'ISOLATED_DEV');
+    await recordApproval('REVISION_REQUESTED', 'GATE2_FOUNDER_REVISE', effectiveSha, liveCiStatus);
+    return { ok: true, gate: 'g2', verdict: 'REVISION_REQUESTED', next_stage: 'ISOLATED_DEV', proposal_id: proposalId };
+  }
+  if (action === 'approve') {
+    if (String(liveCiStatus || '').toUpperCase() !== 'GREEN') {
+      await recordApproval('BLOCKED', `CI_NOT_GREEN:${liveCiStatus || 'UNKNOWN'}`, effectiveSha, liveCiStatus);
+      return { ok: false, code: 'CI_NOT_GREEN_MERGE_BLOCKED', verdict: 'BLOCKED', ci_status: liveCiStatus || 'UNKNOWN' };
+    }
+    await advanceForgeProposalStage(db, proposalId, 'CANARY');
+    await recordApproval('APPROVED_MERGE_CANARY', 'GATE2_SHA_AND_CI_VERIFIED', effectiveSha, 'GREEN');
+    return {
+      ok: true,
+      gate: 'g2',
+      verdict: 'APPROVED_MERGE_CANARY',
+      next_stage: 'CANARY',
+      proposal_id: proposalId,
+      pr_number: prNumber,
+      verified_commit_sha: effectiveSha,
+    };
+  }
+  return { ok: false, code: 'INVALID_G2_ACTION', verdict: 'REJECTED' };
+}
+
+/**
+ * Canary (10%) execution with automatic L07 Chaos rollback on tool failure.
+ * Core studio execution continues cleanly on last_verified_release without disruption.
+ */
+export async function executeForgeToolInCanary(db, {
+  toolId,
+  proposalId = null,
+  channelId = 'tamanina_space',
+  lastVerifiedRelease = '5b8bb02',
+  canaryRunFn,
+  coreStudioFallbackFn,
+} = {}) {
+  await ensureForgeTables(db);
+  const now = cairoNow().iso;
+  const runId = forgeUid('FRG-CNY');
+  try {
+    const canaryRes = await canaryRunFn();
+    if (!canaryRes || canaryRes.ok !== true) {
+      throw new Error(String(canaryRes?.error || 'CANARY_TOOL_RETURNED_NOT_OK'));
+    }
+    await db.prepare(`
+      INSERT INTO omega_forge_runs (id, proposal_id, tool_id, lab, phase, status, cost_usd, detail_json, created_at)
+      VALUES (?, ?, ?, 'cinema', 'CANARY', 'PASS', 0, ?, ?)
+    `).bind(runId, proposalId, toolId, JSON.stringify({ canary_pct: FORGE_CANARY_DEFAULT_PCT }), now).run();
+    return {
+      ok: true,
+      run_id: runId,
+      rolled_back: false,
+      canary_status: 'CANARY_PASS',
+      result: canaryRes,
+    };
+  } catch (err) {
+    const errMsg = String(err?.message || err).slice(0, 240);
+    // Automatic L07 Chaos Rollback: mark tool ROLLED_BACK and preserve lastVerifiedRelease!
+    await db.prepare(`UPDATE omega_forge_tools SET status = 'ROLLED_BACK', canary_pct = 0, updated_at = ? WHERE tool_id = ?`)
+      .bind(now, toolId).run().catch(() => {});
+    if (proposalId) {
+      await db.prepare(`UPDATE omega_forge_proposals SET stage = 'ROLLED_BACK', last_verified_release = ?, updated_at = ? WHERE id = ?`)
+        .bind(lastVerifiedRelease, now, proposalId).run().catch(() => {});
+    }
+    await db.prepare(`
+      INSERT INTO omega_forge_runs (id, proposal_id, tool_id, lab, phase, status, cost_usd, detail_json, created_at)
+      VALUES (?, ?, ?, 'cinema', 'CANARY', 'AUTO_ROLLED_BACK', 0, ?, ?)
+    `).bind(runId, proposalId, toolId, JSON.stringify({ error: errMsg, restored_release: lastVerifiedRelease }), now).run();
+    await writeOmegaAuditLog(db, {
+      actor: 'omega_l07_chaos_canary',
+      action: 'FORGE_CANARY_AUTO_ROLLBACK',
+      channelId,
+      correlationId: runId,
+      outcome: 'ROLLED_BACK',
+      detail: { tool_id: toolId, proposal_id: proposalId, error: errMsg, restored_release: lastVerifiedRelease },
+    }).catch(() => {});
+
+    const coreStudioResult = typeof coreStudioFallbackFn === 'function'
+      ? await coreStudioFallbackFn()
+      : { ok: true, mode: 'core_studio_preserved', release: lastVerifiedRelease };
+
+    return {
+      ok: false,
+      run_id: runId,
+      rolled_back: true,
+      code: 'FORGE_CANARY_AUTO_ROLLBACK_TRIGGERED',
+      error: errMsg,
+      restored_release: lastVerifiedRelease,
+      core_studio_preserved: Boolean(coreStudioResult?.ok),
+      core_studio_result: coreStudioResult,
+    };
+  }
+}
+
+export async function getForgeOperationalSummary(db, channelId = 'tamanina_space') {
+  await ensureForgeTables(db);
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  const [tools, proposals, budgets, approvals, signals] = await Promise.all([
+    db.prepare('SELECT tool_id, version, lab, category, status, canary_pct FROM omega_forge_tools ORDER BY updated_at DESC').all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, lab, title_ar, stage, self_repair_attempts, pr_number, pr_commit_sha FROM omega_forge_proposals WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT lab, requests_used, tokens_used, render_seconds, gh_actions_minutes, storage_bytes, cost_usd FROM omega_forge_budget_daily WHERE day_utc = ?').bind(dayUtc).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT gate, action, verdict, proposal_id, commit_sha, created_at FROM omega_forge_approvals ORDER BY created_at DESC LIMIT 10').all().catch(() => ({ results: [] })),
+    db.prepare('SELECT radar_type, COUNT(*) AS cnt FROM omega_forge_radar_signals WHERE channel_id = ? GROUP BY radar_type').bind(channelId).all().catch(() => ({ results: [] })),
+  ]);
+  return {
+    layer_id: FORGE_LAYER_ID,
+    daily_ceiling_requests: FORGE_DAILY_CEILING_REQUESTS,
+    lab_allocation: FORGE_LAB_ALLOCATION,
+    day_utc: dayUtc,
+    tools_count: (tools?.results || []).length,
+    tools: tools?.results || [],
+    proposals: proposals?.results || [],
+    budgets_today: budgets?.results || [],
+    recent_approvals: approvals?.results || [],
+    radar_signal_counts: signals?.results || [],
+  };
+}

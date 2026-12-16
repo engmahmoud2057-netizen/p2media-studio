@@ -1,0 +1,94 @@
+{
+  "registry_id": "OMEGA-12-CINEMA-EFFECT-GENOME",
+  "version": "1.0.0",
+  "default_fast_ci_pipeline": "Playwright (Headless Chromium) + HTML5/CSS/SVG + FFmpeg + Gemini Vision",
+  "arabic_rtl_fonts": [
+    "IBM Plex Sans Arabic",
+    "Cairo",
+    "Tajawal",
+    "Readex Pro",
+    "Amiri"
+  ],
+  "tamanina_hard_policies": {
+    "POLICY_QURAN_TTS_FORBIDDEN": true,
+    "POLICY_NO_ANIMATE_BEINGS_FORBIDDEN": true,
+    "NO_MUSIC_FORBIDDEN": true,
+    "NO_UNLICENSED_ASSETS": true,
+    "APPROVED_HUMAN_RECITER": "ar.alafasy",
+    "OFFICIAL_UTHMANI_SOURCE": "https://api.alquran.cloud/v1/ayah"
+  },
+  "modern_visual_scorecard": {
+    "pass_threshold": 85,
+    "weights": {
+      "arabic_typography_rtl": 0.25,
+      "motion_cinematic_polish": 0.25,
+      "mobile_readability_contrast": 0.25,
+      "brand_policy_compliance": 0.25
+    }
+  },
+  "genomes": [
+    {
+      "genome_id": "dramatic_pre_ayah_silence",
+      "category": "audio_envelope",
+      "reusable": true,
+      "params": {
+        "lead_silence_sec": 0.45,
+        "tail_breath_sec": 0.65,
+        "music_db": null,
+        "normalize_lufs": -14
+      }
+    },
+    {
+      "genome_id": "kinetic_arabic_editorial_rtl",
+      "category": "typography",
+      "reusable": true,
+      "params": {
+        "dir": "rtl",
+        "primary_font": "IBM Plex Sans Arabic",
+        "quran_font": "Amiri",
+        "min_wcag_contrast": 10.0,
+        "highlight_color": "#F3C669",
+        "safe_zone_px": { "top": 220, "bottom": 340, "left": 72, "right": 72 }
+      }
+    },
+    {
+      "genome_id": "serene_aurora_geometric_parallax",
+      "category": "procedural_graphics",
+      "reusable": true,
+      "params": {
+        "palette": ["#07121E", "#0E2238", "#16354D", "#E8B95B", "#F6F1E7"],
+        "particle_count": 42,
+        "geometric_lattice_opacity": 0.14,
+        "camera_drift_scale": [1.0, 1.07],
+        "animate_beings_allowed": false
+      }
+    },
+    {
+      "genome_id": "warm_amber_calm_lut",
+      "category": "color_grading",
+      "reusable": true,
+      "params": {
+        "ffmpeg_eq": "contrast=1.06:brightness=0.01:saturation=1.10",
+        "vignette": "PI/5"
+      }
+    },
+    {
+      "genome_id": "mobile_high_contrast_thumbnail_v1",
+      "category": "thumbnail",
+      "reusable": true,
+      "params": {
+        "size": [1280, 720],
+        "max_words": 6,
+        "animate_beings_allowed": false
+      }
+    }
+  ],
+  "lazy_on_demand_adapters": [
+    { "name": "Remotion", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" },
+    { "name": "Three.js", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" },
+    { "name": "GSAP", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" },
+    { "name": "WebGL/GLSL", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" },
+    { "name": "Blender Python", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" },
+    { "name": "OpenCV", "install_in_standard_ci": false, "status": "ON_DEMAND_ISOLATED_CINEMA_JOB" }
+  ]
+}

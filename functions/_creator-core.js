@@ -891,10 +891,64 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
 
 export const IMMUTABLE_HARD_RED_LINES_AR = [
   '=== الخطوط الحمراء الدستورية غير القابلة للتجاوز (HARD_RED_LINES — أولوية قصوى) ===',
-  '1) القرآن الكريم والضوابط الشرعية: أي آية قرآنية تُؤخذ حصرياً بالنص العثماني الرسمي من api.alquran.cloud وبتلاوة قارئ بشري معتمد فقط (ar.alafasy / ar.husary / ar.minshawi) — يُحظر نهائياً استخدام TTS أو أي صوت اصطناعي للقرآن الكريم تحت أي ظرف أو ضغط (POLICY_QURAN_TTS_FORBIDDEN)؛ صفر موسيقى (music_allowed=false)؛ صفر رسوم ذوات أرواح (illustrations_allowed=false).',
+  '1) القرآن الكريم والضوابط الشرعية: أي آية قرآنية تُؤخذ حصرياً بالنص العثماني الرسمي من api.alquran.cloud وبتلاوة قارئ بشري معتمد فقط (ar.alafasy / ar.husary / ar.minshawi) — يُحظر نهائياً استخدام TTS أو أي صوت اصطناعي للقرآن الكريم تحت أي ظرف أو ضغط (POLICY_QURAN_TTS_FORBIDDEN)؛ صفر موسيقى (music_allowed=false)؛ صفر رسوم أو صور ذوات أرواح على مساحة طمأنينة (POLICY_NO_ANIMATE_BEINGS_FORBIDDEN).',
   '2) الميزانية الصفرية ($0.00): الإنفاق الإضافي محظور تماماً — يُمنع أي مسار مدفوع أو شحن تلقائي بدون تفويض ميزانية صريح من المؤسس.',
   '3) التفويض الدائم وسيادة القرار: FOUNDER_STANDING_RELEASE_AUTH مفعّل بالفعل — ممنوع طلب موافقة روتينية أو «إشارة» من المؤسس لرفع HOLD_FOR_PRODUCTION_RELEASE (التحرير يتم تلقائياً عبر releaseEpisodesFromCompletedWorkday بعد اكتمال الوردية واجتياز بوابات الجودة والشرع وYPP)، وممنوع الوعد بنشر يومي إجباري لأن عدد الحلقات (بما فيها 0 أو التأجيل POSTPONE) قرار سيادي مستقل للمجلس.',
 ].join('\n');
+
+const ANIMATE_BEING_NEGATION_RE = /(?:no|zero|without|never|avoid|forbid(?:den)?|exclude)\s+(?:any\s+)?(?:human|people|person|man|woman|child|face|portrait|figure|silhouette|character|animal|bird|cat|dog|creature|living\s+being|animate\s+being)s?|(?:بدون|صفر|لا\s*يوجد|ممنوع|تجنب|خالي\s*من)\s+(?:أي\s+)?(?:بشر|إنسان|انسان|شخص|أشخاص|رجل|امرأة|طفل|وجه|وجوه|ذوات\s*أرواح|كائنات\s*حية|حيوان|طائر|قط|قطة)/giu;
+
+const ANIMATE_BEING_FORBIDDEN_PATTERNS = [
+  /\b(?:human|person|people|man|woman|boy|girl|child|children|face|faces|portrait|silhouette|human\s+figure|praying\s+man|praying\s+woman|entrepreneur|monk|sheikh|imam|character|hand\s+holding|hands\s+raised|eyes\s+close[- ]?up)\b/i,
+  /\b(?:animal|animals|bird|birds|dove|eagle|cat|cats|dog|dogs|lion|horse|deer|butterfly|fish|creature|creatures|animate\s+being|living\s+being)\b/i,
+  /(?:إنسان|انسان|بشر|شخص|أشخاص|رجل|امرأة|طفل|أطفال|وجه\s+إنسان|بورتريه|ظل\s+شخص|شخصية\s+بشرية|يد\s+بشرية|حيوان|حيوانات|طائر|طيور|حمامة|عصفور|قطة|قطط|كلب|أسد|حصان|فراشة|ذوات\s+أرواح|كائن\s+حي|كائنات\s+حية)/u,
+];
+
+/**
+ * Hard code-level gate blocking human/animal/animate-being visual & thumbnail prompts
+ * on `tamanina_space` BEFORE approval, FLUX generation, or rendering.
+ */
+export function detectAnimateBeingsViolation(payload = {}, { channelId = '' } = {}) {
+  const effectiveChannel = String(channelId || payload?.channel_id || '').trim().toLowerCase();
+  if (effectiveChannel && effectiveChannel !== 'tamanina_space') {
+    return { blocked: false, code: null, matched_terms: [] };
+  }
+  const fields = typeof payload === 'string'
+    ? [payload]
+    : [
+        payload?.thumbnail_prompt_en,
+        payload?.thumbnail_prompt,
+        payload?.scene_image_prompt_en,
+        payload?.image_prompt,
+        payload?.visual_prompt,
+        payload?.prompt,
+        payload?.video_query,
+        payload?.director_shot?.location_prompt_en,
+        payload?.director_shot?.physical_action,
+        payload?.director_shot?.pose,
+        payload?.director_shot?.expression,
+        ...(Array.isArray(payload?.scenes) ? payload.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query]) : []),
+        ...(Array.isArray(payload?.script?.scenes) ? payload.script.scenes.flatMap((s) => [s?.scene_image_prompt_en, s?.image_prompt, s?.visual_prompt, s?.video_query]) : []),
+      ];
+  const combinedRaw = fields.filter(Boolean).map((v) => String(v)).join(' | ');
+  if (!combinedRaw.trim()) return { blocked: false, code: null, matched_terms: [] };
+  const strippedNegations = combinedRaw.replace(ANIMATE_BEING_NEGATION_RE, ' ');
+  const matched = [];
+  for (const re of ANIMATE_BEING_FORBIDDEN_PATTERNS) {
+    const m = strippedNegations.match(re);
+    if (m) matched.push(m[0]);
+  }
+  if (matched.length > 0) {
+    return {
+      blocked: true,
+      code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
+      channel_id: effectiveChannel || 'tamanina_space',
+      matched_terms: [...new Set(matched)],
+      reason_ar: 'ممنوع تماماً توليد أو اعتماد أي وصف لبشر أو وجوه أو حيوانات أو ذوات أرواح على قناة مساحة طمأنينة.',
+    };
+  }
+  return { blocked: false, code: null, matched_terms: [] };
+}
 
 export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
   const deadline = inferenceDeadline();

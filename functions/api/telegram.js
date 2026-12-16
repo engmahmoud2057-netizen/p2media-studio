@@ -484,18 +484,29 @@ export function buildPrivateTelegramPrompt({ channel, channelId, specialist, use
 async function sendTelegramReply(env, chatId, text) {
   const token = env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN;
   if (!token || !chatId) return { ok: false, reason: 'telegram_not_configured' };
-  const chunks = chunkTelegramText(text, 3950);
+  const chunks = chunkTelegramText(text, 3800);
   if (!chunks.length) return { ok: false, reason: 'empty_text' };
   let lastResult = { ok: false };
   const messageIds = [];
+  const hasMd = (s) => /(?:\*\*|\*[^*\n]+\*|`[^`\n]+`|```)/.test(String(s || ''));
   for (const chunk of chunks) {
-    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    const wantMd = hasMd(chunk);
+    let r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       signal: AbortSignal.timeout(7000),
-      body: JSON.stringify({ chat_id: chatId, text: chunk }),
+      body: JSON.stringify(wantMd ? { chat_id: chatId, text: chunk, parse_mode: 'Markdown' } : { chat_id: chatId, text: chunk }),
     });
-    const parsed = await r.json().catch(() => ({ ok: r.ok }));
+    let parsed = await r.json().catch(() => ({ ok: r.ok }));
+    if (wantMd && (!r.ok || !parsed?.ok) && r.status === 400) {
+      r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(7000),
+        body: JSON.stringify({ chat_id: chatId, text: chunk }),
+      });
+      parsed = await r.json().catch(() => ({ ok: r.ok }));
+    }
     lastResult = parsed;
     if (!parsed?.ok) return { ...parsed, chunks_sent: messageIds.length };
     if (parsed?.result?.message_id) messageIds.push(parsed.result.message_id);
@@ -2314,6 +2325,37 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
     return jsonResponse(200,{status:'IDLE', ...maintenanceMeta});
   }
   if (body.action==='resume_private_reasoning') return resumePrivateReply(request,env,body);
+
+  // 0. OMEGA 12 FORGE Two-Gate SHA-Bound Founder Callback Query Handler
+  if (body.callback_query?.data && String(body.callback_query.data).startsWith('forge:')) {
+    const secret = env?.CREATOR_TELEGRAM_WEBHOOK_SECRET;
+    if (secret && request.headers.get('x-telegram-bot-api-secret-token') !== secret) {
+      return jsonResponse(401, { detail: 'Invalid Telegram webhook secret' });
+    }
+    const cbChatId = String(body.callback_query?.message?.chat?.id || body.callback_query?.from?.id || '');
+    const { processForgeTelegramGateAction } = await import('../_omega-forge-core.js');
+    const gateRes = await processForgeTelegramGateAction(env.DB, env, {
+      callbackData: String(body.callback_query.data),
+      chatId: cbChatId,
+      callbackQueryId: String(body.callback_query.id || ''),
+      currentPrSha: body.current_pr_sha || null,
+      liveCiStatus: body.live_ci_status || null,
+    });
+    const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+    if (token && body.callback_query.id) {
+      await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({
+          callback_query_id: body.callback_query.id,
+          text: gateRes.ok ? `✅ ${gateRes.verdict}` : `⛔ ${gateRes.code || gateRes.verdict}`,
+          show_alert: !gateRes.ok,
+        }),
+      }).catch(() => {});
+    }
+    return jsonResponse(gateRes.ok ? 200 : 403, gateRes);
+  }
 
   // 1. Live Telegram Webhook path (secured by X-Telegram-Bot-Api-Secret-Token when set)
   if (body.message?.chat?.id && body.message?.text) {

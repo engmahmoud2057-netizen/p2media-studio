@@ -143,7 +143,7 @@ function sanitizeReply(text = '') {
     .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
     .replace(/AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{15,}|1\/\/[0-9A-Za-z_-]{20,}|GOCSPX-[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z]{20,}|sk-[0-9A-Za-z]{20,}/g, '[REDACTED_SECRET]')
     .trim()
-    .slice(0, 3800);
+    .slice(0, 24000);
 }
 
 async function checkSynapseGate(db, env) {
@@ -1094,4 +1094,223 @@ export async function retrieveRelevantSynapseExperiences(db, {
   });
   scored.sort((a, b) => b.similarity_score - a.similarity_score || String(b.created_at).localeCompare(String(a.created_at)));
   return scored.filter(unit => unit.similarity_score > 0).slice(0, Math.max(1, Math.min(8, Number(topK || 3))));
+}
+
+/**
+ * OMEGA 12 — SYNAPSE v2 Selective Advisory Retrieval & Negative-Transfer Decay
+ * ============================================================================
+ * Addresses SYN16 (-40pp negative transfer on high-baseline tasks) via 4 deterministic guards:
+ *  1. Selective Uncertainty/Difficulty Gate (skip injection on easy/low-uncertainty tasks).
+ *  2. Strict Relevance Threshold (>= 0.35 cosine/token relevance).
+ *  3. Negative-Transfer Decay (penalize and suppress experiences with negative transfer history).
+ *  4. Advisory Micro-Rule Compression (max 2–3 lines, <= 260 chars total, strictly advisory).
+ */
+export const SYNAPSE_V2_CONFIG = Object.freeze({
+  version: 'SYNAPSE-v2-omega12',
+  min_uncertainty_or_difficulty_gate: 0.45,
+  strict_relevance_threshold: 0.35,
+  max_advisory_lines: 3,
+  max_advisory_chars: 260,
+  negative_transfer_decay_factor: 0.5,
+  negative_transfer_suppress_count: 2,
+  negative_transfer_suppress_delta_pp: -10.0,
+});
+
+export function compressToAdvisoryMicroRule(text = '', maxChars = 84) {
+  const clean = sanitizeReply(String(text || ''))
+    .replace(/\s+/g, ' ')
+    .replace(/^[-•*\s]+/, '')
+    .trim();
+  if (!clean) return '';
+  if (clean.length <= maxChars) return clean;
+  const cut = clean.lastIndexOf(' ', maxChars - 1);
+  return `${clean.slice(0, cut > 30 ? cut : maxChars - 1).trim()}…`;
+}
+
+export function selectSynapseV2AdvisoryHints(experiences = [], {
+  taskDifficulty = 0.5,
+  taskUncertainty = 0.5,
+  taskQuery = '',
+  maxLines = SYNAPSE_V2_CONFIG.max_advisory_lines,
+  maxChars = SYNAPSE_V2_CONFIG.max_advisory_chars,
+} = {}) {
+  const gateScore = Math.max(clamp01(taskDifficulty), clamp01(taskUncertainty));
+  if (gateScore < SYNAPSE_V2_CONFIG.min_uncertainty_or_difficulty_gate) {
+    return {
+      ok: true,
+      version: SYNAPSE_V2_CONFIG.version,
+      injected: false,
+      skipped_reason: 'LOW_UNCERTAINTY_HIGH_BASELINE_GATE',
+      gate_score: round4(gateScore),
+      selected_ids: [],
+      suppressed_negative_transfer_ids: [],
+      advisory_lines: [],
+      advisory_block_ar: '',
+    };
+  }
+
+  const qVec = buildCharNgramVector(String(taskQuery || ''));
+  const qTokens = new Set(String(taskQuery || '').toLowerCase().split(/[^a-z0-9\u0600-\u06FF]+/u).filter((t) => t.length >= 2));
+
+  const suppressedNeg = [];
+  const scored = [];
+  for (const exp of (experiences || [])) {
+    const negCount = Number(exp.negative_transfer_count || exp.original_experience?.negative_transfer_count || 0);
+    const avgDelta = Number(exp.avg_transfer_delta_pp ?? exp.original_experience?.avg_transfer_delta_pp ?? 0);
+    if (negCount >= SYNAPSE_V2_CONFIG.negative_transfer_suppress_count || avgDelta <= SYNAPSE_V2_CONFIG.negative_transfer_suppress_delta_pp) {
+      suppressedNeg.push(exp.id || 'unknown');
+      continue;
+    }
+
+    const bodyText = `${exp.problem_context_ar || ''} ${exp.successful_solution_ar || ''} ${exp.compressed_summary_ar || ''}`;
+    const eVec = exp.vector_json && typeof exp.vector_json === 'object' ? exp.vector_json : buildCharNgramVector(bodyText);
+    const cosSim = Object.keys(qVec).length ? cosineVec(qVec, eVec) : 0;
+    const eTokens = new Set(bodyText.toLowerCase().split(/[^a-z0-9\u0600-\u06FF]+/u).filter((t) => t.length >= 2));
+    let overlap = 0;
+    for (const t of qTokens) if (eTokens.has(t)) overlap += 1;
+    const tokSim = qTokens.size > 0 ? overlap / Math.min(qTokens.size, Math.max(1, eTokens.size)) : 0;
+    const relevance = Math.max(cosSim, tokSim, Number(exp.similarity_score || 0));
+
+    if (relevance < SYNAPSE_V2_CONFIG.strict_relevance_threshold) continue;
+
+    const decay = Math.pow(SYNAPSE_V2_CONFIG.negative_transfer_decay_factor, negCount) * (avgDelta < 0 ? 0.25 : 1.0);
+    const rankScore = relevance * clamp01(exp.confidence ?? 0.7) * decay;
+    const micro = compressToAdvisoryMicroRule(exp.compressed_summary_ar || exp.successful_solution_ar || exp.problem_context_ar, 82);
+    if (!micro) continue;
+    scored.push({
+      id: exp.id,
+      relevance: round4(relevance),
+      decay_weight: round4(decay),
+      rank_score: round4(rankScore),
+      micro_rule_ar: micro,
+    });
+  }
+
+  scored.sort((a, b) => b.rank_score - a.rank_score);
+  const lines = [];
+  const selectedIds = [];
+  let charBudget = 0;
+  for (const item of scored) {
+    if (lines.length >= Math.min(3, Math.max(1, maxLines))) break;
+    const line = `• ${item.micro_rule_ar}`;
+    if (charBudget + line.length + 1 > maxChars && lines.length > 0) break;
+    lines.push(line);
+    selectedIds.push(item.id);
+    charBudget += line.length + 1;
+  }
+
+  return {
+    ok: true,
+    version: SYNAPSE_V2_CONFIG.version,
+    injected: lines.length > 0,
+    skipped_reason: lines.length > 0 ? null : 'BELOW_STRICT_RELEVANCE_OR_SUPPRESSED',
+    gate_score: round4(gateScore),
+    selected_ids: selectedIds,
+    suppressed_negative_transfer_ids: suppressedNeg,
+    advisory_lines: lines,
+    advisory_block_ar: lines.length > 0 ? `تلميح استشاري اختياري (SYNAPSE v2):\n${lines.join('\n')}` : '',
+  };
+}
+
+/**
+ * OMEGA 12 — Autonomous Learning Recorder (`recordAutonomousLearning`)
+ * Allows any canonical employee (AGT-01..AGT-15) to persist verified operational/cognitive
+ * learnings into `omega_synapse_experiences` without waiting for Founder prompts.
+ */
+export async function recordAutonomousLearning(db, {
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-11',
+  problemContextAr = '',
+  lessonAr = '',
+  evidenceIds = [],
+  confidence = 0.75,
+  sourceTraceId = null,
+  limitationsAr = '',
+  correlationId = '',
+} = {}) {
+  if (!db) return { ok: false, code: 'DB_UNAVAILABLE' };
+  const cleanEmp = VALID_AGENT_IDS.has(String(employeeId || '').trim()) ? String(employeeId).trim() : 'AGT-11';
+  const cleanCtx = sanitizeReply(String(problemContextAr || '')).slice(0, 420);
+  const cleanLesson = sanitizeReply(String(lessonAr || '')).slice(0, 600);
+  if (!cleanCtx || !cleanLesson) return { ok: false, code: 'LEARNING_FIELDS_REQUIRED' };
+  if (containsCredentialPattern(cleanCtx) || containsCredentialPattern(cleanLesson)) {
+    return { ok: false, code: 'LEARNING_CREDENTIAL_BLOCKED' };
+  }
+  if (detectPromptInjection(cleanCtx).suspicious || detectPromptInjection(cleanLesson).suspicious) {
+    return { ok: false, code: 'LEARNING_PROMPT_INJECTION_BLOCKED' };
+  }
+
+  const evIds = [...new Set((Array.isArray(evidenceIds) ? evidenceIds : []).map((v) => String(v || '').trim()).filter(Boolean))];
+  if (sourceTraceId) evIds.push(String(sourceTraceId));
+  if (evIds.length === 0) {
+    return { ok: false, code: 'VERIFIED_EVIDENCE_ID_REQUIRED' };
+  }
+
+  const now = nowIso();
+  const id = uid('OMG-EXP');
+  const microSummary = compressToAdvisoryMicroRule(cleanLesson, 82);
+  const dedupeHash = stableHash(`${channelId}:${cleanEmp}:${cleanCtx.slice(0, 120)}:${microSummary}`);
+  const vec = buildCharNgramVector(`${cleanCtx} ${cleanLesson}`);
+  const corr = correlationId || createCorrelationId('SYN2-AUTO');
+
+  const existing = await db.prepare('SELECT id, compressed_summary_ar FROM omega_synapse_experiences WHERE dedupe_hash = ? LIMIT 1')
+    .bind(dedupeHash).first().catch(() => null);
+  if (existing?.id) {
+    return {
+      ok: true,
+      deduplicated: true,
+      experience_id: existing.id,
+      compressed_summary_ar: existing.compressed_summary_ar || microSummary,
+      channel_scope: channelId,
+      source_agent_id: cleanEmp,
+      synapse_version: SYNAPSE_V2_CONFIG.version,
+    };
+  }
+
+  await db.prepare(`
+    INSERT INTO omega_synapse_experiences (
+      id, channel_scope, source_agent_id, version, status, dedupe_hash,
+      original_experience_json, problem_context_ar, supporting_evidence_ids_json,
+      successful_solution_ar, failed_alternatives_json, generalizable_principles_json,
+      applicable_conditions_json, limitations_counterexamples_json, confidence,
+      uncertainty_ar, compressed_summary_ar, vector_json, invalidation_reason,
+      shadow_mode, correlation_id, created_at, updated_at
+    ) VALUES (?, ?, ?, 1, 'CANDIDATE', ?, ?, ?, ?, ?, '[]', ?, '[]', ?, ?, ?, ?, ?, '', 0, ?, ?, ?)
+  `).bind(
+    id,
+    channelId,
+    cleanEmp,
+    dedupeHash,
+    JSON.stringify({
+      source: 'autonomous_employee_learning',
+      synapse_version: SYNAPSE_V2_CONFIG.version,
+      source_trace_id: sourceTraceId || null,
+      negative_transfer_count: 0,
+      avg_transfer_delta_pp: 0,
+    }),
+    cleanCtx,
+    JSON.stringify(evIds),
+    cleanLesson,
+    JSON.stringify([microSummary]),
+    JSON.stringify(limitationsAr ? [sanitizeReply(limitationsAr).slice(0, 200)] : []),
+    clamp01(confidence),
+    'يتطلب التحقق المتكرر عبر حالات جديدة مع تطبيق تلاشي النقل السلبي SYNAPSE v2.',
+    microSummary,
+    JSON.stringify(vec),
+    corr,
+    now,
+    now,
+  ).run();
+
+  return {
+    ok: true,
+    deduplicated: false,
+    experience_id: id,
+    compressed_summary_ar: microSummary,
+    channel_scope: channelId,
+    source_agent_id: cleanEmp,
+    supporting_evidence_ids: evIds,
+    synapse_version: SYNAPSE_V2_CONFIG.version,
+    created_at: now,
+  };
 }

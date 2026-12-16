@@ -25,6 +25,8 @@ export async function onRequestGet({ env }) {
       youtube_api_configured: Boolean(env?.YOUTUBE_API_KEY || env?.YOUTUBE_REFRESH_TOKEN),
       tiktok_api_configured: Boolean(env?.TIKTOK_ACCESS_TOKEN),
       telegram_gm_configured: Boolean(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN),
+      omega_forge_enabled: String(env?.P2MEDIA_OMEGA_FORGE_ENABLED || env?.OMEGA_FORGE_ENABLED || '').toLowerCase() === 'true',
+      omega_forge_mode: env?.P2MEDIA_OMEGA_FORGE_MODE || env?.OMEGA_FORGE_MODE || null,
     },
   });
 }

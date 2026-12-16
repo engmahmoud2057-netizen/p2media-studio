@@ -1209,8 +1209,10 @@ export async function proposeFromCouncilObservations(db, env, {
       channelId, employeeId: reviewer.id, capability: 'collective_brain',
       jsonMode: true, onAttempt: dualActive ? undefined : noteAttempt,
     }).catch(() => null);
+    let resolvedModel = response?.provider_response?.model || response?.model || null;
+    let resolvedResponseId = response?.provider_response?.response_id || response?.response_id || null;
     let provName = response?.text
-      ? (response?.provider_response?.provider || (String(response?.provider_response?.model || response?.model || '').includes('deepseek') ? 'sandbase_deepseek_free' : 'google_gemini'))
+      ? (response?.provider_response?.provider || response?.provider || (String(resolvedModel || '').includes('deepseek') ? 'sandbase_deepseek_free' : 'google_gemini'))
       : null;
     if (response?.text && dualActive) {
       noteAttempt?.();
@@ -1231,7 +1233,9 @@ export async function proposeFromCouncilObservations(db, env, {
       }).catch(() => null);
       if (dsRes?.ok && dsRes?.text && dsRes?.provider_response?.usage?.cost_usd === 0) {
         noteAttempt?.();
-        response = { text: dsRes.text, provider_response: { model: dsRes.model, response_id: dsRes.provider_response.response_id, usage: dsRes.provider_response.usage } };
+        resolvedModel = dsRes.model || dsRes?.provider_response?.model || 'deepseek/deepseek-v4.1-flash:free';
+        resolvedResponseId = dsRes?.provider_response?.response_id || dsRes?.response_id || null;
+        response = { text: dsRes.text, provider: dsRes.provider || 'sandbase_deepseek_free', model: resolvedModel, provider_response: { provider: dsRes.provider || 'sandbase_deepseek_free', model: resolvedModel, response_id: resolvedResponseId, usage: dsRes.provider_response.usage } };
         provName = dsRes.provider || 'sandbase_deepseek_free';
       }
     }
@@ -1251,9 +1255,9 @@ export async function proposeFromCouncilObservations(db, env, {
     const rcpt = {
       agent_id: reviewer.id,
       round,
-      provider: provName,
-      model: response?.provider_response?.model || null,
-      response_id: response?.provider_response?.response_id || null,
+      provider: provName || 'unknown',
+      model: resolvedModel,
+      response_id: resolvedResponseId,
       qualification_ref: qualification,
       cost_usd: 0,
     };

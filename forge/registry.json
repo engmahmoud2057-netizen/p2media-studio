@@ -1,0 +1,362 @@
+{
+  "registry_id": "OMEGA-12-FORGE-TOOL-GRAPH",
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-16T12:45:00Z",
+  "layer": "L12_OMEGA_FORGE",
+  "immutable_kernel_ref": "forge/IMMUTABLE_KERNEL.json",
+  "tools": [
+    {
+      "tool_id": "forge.connector.youtube_quota_safe",
+      "version": "1.0.0",
+      "lab": "competitive",
+      "category": "connectors",
+      "entrypoint": "forge/connectors/youtube_quota_safe.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "youtube_data_api",
+        "quota_units_per_call": 1,
+        "forbids_search_list_routine": true,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["youtube_readonly", "public_http_read"],
+      "dependencies": [],
+      "input_schema": {
+        "type": "object",
+        "required": ["channel_uploads_playlist_ids"],
+        "properties": {
+          "channel_uploads_playlist_ids": { "type": "array", "items": { "type": "string" } },
+          "max_results_per_playlist": { "type": "integer", "minimum": 1, "maximum": 20 }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "quota_units_used", "videos"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "quota_units_used": { "type": "integer" },
+          "videos": { "type": "array" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_COMPETITIVE_LAB",
+        "author_employee_id": "AGT-03",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-YT-PLAYLIST-1UNIT"
+      }
+    },
+    {
+      "tool_id": "forge.data.trend_radar",
+      "version": "1.0.0",
+      "lab": "competitive",
+      "category": "data_tools",
+      "entrypoint": "forge/data_tools/trend_radar.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "public_rss_and_apis",
+        "deterministic": true,
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["public_http_read"],
+      "dependencies": ["forge.connector.youtube_quota_safe"],
+      "input_schema": {
+        "type": "object",
+        "required": ["channel_id"],
+        "properties": {
+          "channel_id": { "type": "string" },
+          "sources": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "observed_evidence", "predicted_opportunities", "sources_queried"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "observed_evidence": { "type": "array" },
+          "predicted_opportunities": { "type": "array" },
+          "sources_queried": { "type": "array" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_COMPETITIVE_LAB",
+        "author_employee_id": "AGT-08",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-TREND-RADAR"
+      }
+    },
+    {
+      "tool_id": "forge.data.tool_gap_radar",
+      "version": "1.0.0",
+      "lab": "intelligence",
+      "category": "data_tools",
+      "entrypoint": "forge/data_tools/tool_gap_radar.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "public_registries",
+        "deterministic": true,
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["public_http_read", "registry_read"],
+      "dependencies": [],
+      "input_schema": {
+        "type": "object",
+        "required": ["capability_need", "requester_employee_id"],
+        "properties": {
+          "capability_need": { "type": "string" },
+          "requester_employee_id": { "type": "string" },
+          "channel_id": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "existing_matches", "external_candidates", "recommendation"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "existing_matches": { "type": "array" },
+          "external_candidates": { "type": "array" },
+          "recommendation": { "type": "string" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_INTELLIGENCE_LAB",
+        "author_employee_id": "AGT-01",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-TOOL-GAP-RADAR"
+      }
+    },
+    {
+      "tool_id": "forge.data.competitive_outlier_scout",
+      "version": "1.0.0",
+      "lab": "competitive",
+      "category": "data_tools",
+      "entrypoint": "forge/data_tools/competitive_lab.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "public_rss_and_apis",
+        "deterministic": true,
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["public_http_read"],
+      "dependencies": ["forge.connector.youtube_quota_safe", "forge.data.trend_radar"],
+      "input_schema": {
+        "type": "object",
+        "required": ["channel_id", "competitor_samples"],
+        "properties": {
+          "channel_id": { "type": "string" },
+          "competitor_samples": { "type": "array" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "normalized_outliers", "original_principles", "anti_clone_verified"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "normalized_outliers": { "type": "array" },
+          "original_principles": { "type": "array" },
+          "anti_clone_verified": { "type": "boolean" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_COMPETITIVE_LAB",
+        "author_employee_id": "AGT-13",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-COMPETITIVE-SCOUT"
+      }
+    },
+    {
+      "tool_id": "forge.video_fx.effect_genome_and_vision_qa",
+      "version": "1.0.0",
+      "lab": "cinema",
+      "category": "video_fx",
+      "entrypoint": "forge/video_fx/vision_scorecard.py",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "google_gemini",
+        "vision_only": true,
+        "defer_on_429_cairo": "10:05",
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["local_media_read", "gemini_vision_free"],
+      "dependencies": [],
+      "input_schema": {
+        "type": "object",
+        "required": ["media_path", "channel_id"],
+        "properties": {
+          "media_path": { "type": "string" },
+          "channel_id": { "type": "string" },
+          "min_score": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "total_score", "passed", "dimensions"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "total_score": { "type": "number" },
+          "passed": { "type": "boolean" },
+          "dimensions": { "type": "object" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_CINEMA_LAB",
+        "author_employee_id": "AGT-05",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-VISION-SCORECARD"
+      }
+    },
+    {
+      "tool_id": "forge.directors.cinematic_arabic_director",
+      "version": "1.0.0",
+      "lab": "cinema",
+      "category": "directors",
+      "entrypoint": "forge/directors/cinematic_arabic_director.py",
+      "status": "VALIDATED",
+      "canary_pct": 10,
+      "rollback_version": "0.0.0-baseline",
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "github_actions_render",
+        "deterministic": true,
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["local_media_write", "alquran_cloud_read"],
+      "dependencies": ["forge.video_fx.effect_genome_and_vision_qa", "forge.data.competitive_outlier_scout"],
+      "input_schema": {
+        "type": "object",
+        "required": ["channel_id", "surah", "ayah", "output_dir"],
+        "properties": {
+          "channel_id": { "type": "string" },
+          "surah": { "type": "integer", "minimum": 1, "maximum": 114 },
+          "ayah": { "type": "integer", "minimum": 1 },
+          "output_dir": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "showcase_video", "comparison_video", "thumbnail_png"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "showcase_video": { "type": "string" },
+          "comparison_video": { "type": "string" },
+          "thumbnail_png": { "type": "string" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_CINEMA_LAB",
+        "author_employee_id": "AGT-15",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-CINEMATIC-ARABIC-DIRECTOR"
+      }
+    },
+    {
+      "tool_id": "forge.intelligence.cognitive_experiment_engine",
+      "version": "1.0.0",
+      "lab": "intelligence",
+      "category": "intelligence",
+      "entrypoint": "forge/intelligence/intelligence_lab.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "sandbase_deepseek_free",
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["arena_readonly", "synapse_stage_only"],
+      "dependencies": ["forge.data.tool_gap_radar", "forge.skills.cia_100x_telemetry"],
+      "input_schema": {
+        "type": "object",
+        "required": ["target_layer", "baseline_metric", "hypothesis_ar"],
+        "properties": {
+          "target_layer": { "type": "string" },
+          "baseline_metric": { "type": "number" },
+          "hypothesis_ar": { "type": "string" }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "experiment_plan", "cia_100x_snapshot"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "experiment_plan": { "type": "object" },
+          "cia_100x_snapshot": { "type": "object" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_INTELLIGENCE_LAB",
+        "author_employee_id": "AGT-11",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-INTELLIGENCE-LAB"
+      }
+    },
+    {
+      "tool_id": "forge.skills.cia_100x_telemetry",
+      "version": "1.0.0",
+      "lab": "intelligence",
+      "category": "skills",
+      "entrypoint": "forge/skills/cia_100x_metrics.mjs",
+      "status": "VALIDATED",
+      "canary_pct": 100,
+      "rollback_version": null,
+      "license": "internal-mit",
+      "cost_usd_per_call": 0,
+      "resource_admission": {
+        "provider": "deterministic",
+        "llm_calls": 0,
+        "uses_workers_ai_neurons": false
+      },
+      "permissions": ["d1_readonly"],
+      "dependencies": [],
+      "input_schema": {
+        "type": "object",
+        "required": ["verified_skills_count", "elapsed_days", "total_tokens"],
+        "properties": {
+          "verified_skills_count": { "type": "integer", "minimum": 0 },
+          "elapsed_days": { "type": "number", "minimum": 0.01 },
+          "total_tokens": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "skills_per_day", "skills_per_million_tokens", "claims_100x"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "skills_per_day": { "type": "number" },
+          "skills_per_million_tokens": { "type": "number" },
+          "claims_100x": { "type": "boolean" }
+        }
+      },
+      "provenance": {
+        "author_lab": "OMEGA_INTELLIGENCE_LAB",
+        "author_employee_id": "AGT-12",
+        "created_at": "2026-12-16T12:45:00Z",
+        "evidence_ref": "FORGE-BOOT-CIA-100X"
+      }
+    }
+  ]
+}

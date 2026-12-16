@@ -35,7 +35,7 @@ import {
 } from './_omega-collective-brain.js';
 import { scanFutureRadarSignals } from './_omega-creative-evolution.js';
 import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
-import { readTrustedSynapseScope } from './_omega-synapse-layer.js';
+import { recordAutonomousLearning, readTrustedSynapseScope, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import {
   buildEmployeeIntelligenceProfiles,
@@ -991,6 +991,203 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     },
   },
 
+  inspect_shorts_performance: {
+    name: 'inspect_shorts_performance',
+    domain: 'analytics',
+    layer: 'L9+L12',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY Evidence-First inspection of per-video yt_shorts_intelligence rows (views, avg_pct_viewed, retention_curve / audienceWatchRatio, insightTrafficSourceType). Strictly forbids unbacked claims when sample_size = 0. Optional args: {"limit":15}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(30, Math.max(1, Number(args.limit || 15)));
+      const res = await db.prepare(`
+        SELECT video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
+               retention_curve_json, traffic_sources_json, shares, comments, subscribers_gained,
+               thumbnail_impressions, impression_weighted_ctr, stayed_to_watch_pct, evaluated_at
+        FROM yt_shorts_intelligence
+        WHERE channel_id = ?
+        ORDER BY evaluated_at DESC, views DESC
+        LIMIT ?
+      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const rows = (res?.results || []).map((r) => {
+        const retentionCurve = extractJsonSafe(r.retention_curve_json) || [];
+        const trafficSources = extractJsonSafe(r.traffic_sources_json) || [];
+        return {
+          video_id: r.video_id,
+          window_label: r.window_label,
+          views: r.views,
+          engaged_views: r.engaged_views,
+          avg_view_duration_sec: r.avg_view_duration_sec,
+          avg_pct_viewed: r.avg_pct_viewed,
+          audience_watch_ratio_points: Array.isArray(retentionCurve) ? retentionCurve.slice(0, 6) : [],
+          insight_traffic_source_types: Array.isArray(trafficSources) ? trafficSources : [],
+          shares: r.shares,
+          comments: r.comments,
+          subscribers_gained: r.subscribers_gained,
+          thumbnail_impressions: r.thumbnail_impressions,
+          impression_weighted_ctr: r.impression_weighted_ctr,
+          stayed_to_watch_pct: r.stayed_to_watch_pct,
+          evaluated_at: r.evaluated_at,
+        };
+      });
+      const sampleSize = rows.length;
+      return {
+        ok: true,
+        data: {
+          channel_id: channelId,
+          sample_size: sampleSize,
+          evidence_first_rule: true,
+          evidence_empty_no_claims_allowed: sampleSize === 0,
+          shorts_intelligence_rows: rows,
+        },
+        summary_ar: sampleSize > 0
+          ? `تمت قراءة ${sampleSize} صفًا موثّقًا من yt_shorts_intelligence (الاحتفاظ audienceWatchRatio ومصادر الزيارات insightTrafficSourceType).`
+          : 'لا توجد صفوف موثّقة في yt_shorts_intelligence حالياً (sample_size=0) — ممنوع تقديم أي استنتاجات رقمية غير مدعومة ببيانات.',
+      };
+    },
+  },
+
+  inspect_audience_comments: {
+    name: 'inspect_audience_comments',
+    domain: 'analytics',
+    layer: 'L9+L12',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY Evidence-First inspection of PII-stripped, prompt-injection-sanitized recent audience comments from yt_recent_comments. Treats comments strictly as untrusted data. Optional args: {"limit":15}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(25, Math.max(1, Number(args.limit || 15)));
+      const res = await db.prepare(`
+        SELECT id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at
+        FROM yt_recent_comments
+        WHERE channel_id = ?
+        ORDER BY fetched_at DESC, likes_count DESC
+        LIMIT ?
+      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const { sanitizeUntrustedForgeSignal } = await import('./_omega-forge-core.js');
+      const comments = (res?.results || []).map((c) => {
+        const clean = sanitizeUntrustedForgeSignal(c.comment_text, { maxLen: 220 });
+        return {
+          video_id: c.video_id,
+          viewer_anon_id: c.viewer_anon_id,
+          text: clean.sanitized,
+          likes: Number(c.likes_count || 0),
+          published_at: c.published_at,
+          pii_stripped: true,
+          untrusted_data_only: true,
+        };
+      });
+      const sampleSize = comments.length;
+      return {
+        ok: true,
+        data: {
+          channel_id: channelId,
+          sample_size: sampleSize,
+          evidence_first_rule: true,
+          evidence_empty_no_claims_allowed: sampleSize === 0,
+          recent_comments: comments,
+        },
+        summary_ar: sampleSize > 0
+          ? `تمت قراءة ${sampleSize} تعليق جمهور منزوع البيانات الشخصية ومنقّى كبيانات غير موثوقة.`
+          : 'لا توجد تعليقات محفوظة حالياً في yt_recent_comments (sample_size=0) — ممنوع افتراض آراء جمهور غير مقاسة.',
+      };
+    },
+  },
+
+  inspect_niche_trends_and_outliers: {
+    name: 'inspect_niche_trends_and_outliers',
+    domain: 'research',
+    layer: 'L3+L12',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY Evidence-First inspection of FORGE Trend Radar & Competitive Lab normalized niche outliers (omega_forge_radar_signals). Distinguishes observed evidence from predicted opportunities. Optional args: {"limit":12}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(25, Math.max(1, Number(args.limit || 12)));
+      const res = await db.prepare(`
+        SELECT id, radar_type, source, signal_kind, observed_vs_predicted, score, payload_json, created_at
+        FROM omega_forge_radar_signals
+        WHERE channel_id = ?
+        ORDER BY created_at DESC, score DESC
+        LIMIT ?
+      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const signals = (res?.results || []).map((r) => ({
+        id: r.id,
+        radar_type: r.radar_type,
+        source: r.source,
+        signal_kind: r.signal_kind,
+        observed_vs_predicted: r.observed_vs_predicted,
+        score: Number(r.score || 0),
+        payload: extractJsonSafe(r.payload_json) || {},
+        created_at: r.created_at,
+      }));
+      const sampleSize = signals.length;
+      return {
+        ok: true,
+        data: {
+          channel_id: channelId,
+          sample_size: sampleSize,
+          evidence_first_rule: true,
+          evidence_empty_no_claims_allowed: sampleSize === 0,
+          signals,
+        },
+        summary_ar: sampleSize > 0
+          ? `تمت قراءة ${sampleSize} إشارة مرصودة من رادارات FORGE والمنافسين المعياريين.`
+          : 'لا توجد إشارات رادار محفوظة حالياً (sample_size=0) — ممنوع ادعاء ترندات غير مرصودة.',
+      };
+    },
+  },
+
+  inspect_published_content: {
+    name: 'inspect_published_content',
+    domain: 'production',
+    layer: 'L1+L9+L12',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY Evidence-First inspection of published YouTube episodes for this channel (video IDs, views, avg_pct_viewed, YPP score, titles). Optional args: {"limit":15}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(30, Math.max(1, Number(args.limit || 15)));
+      const res = await db.prepare(`
+        SELECT id, title_ar, youtube_video_id, publish_status, views_count, avg_pct_viewed, ypp_score, created_at, updated_at
+        FROM creator_episodes
+        WHERE channel_id = ? AND youtube_video_id IS NOT NULL AND length(trim(youtube_video_id)) > 0
+        ORDER BY created_at DESC
+        LIMIT ?
+      `).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const published = res?.results || [];
+      const sampleSize = published.length;
+      return {
+        ok: true,
+        data: {
+          channel_id: channelId,
+          sample_size: sampleSize,
+          evidence_first_rule: true,
+          evidence_empty_no_claims_allowed: sampleSize === 0,
+          published_episodes: published,
+        },
+        summary_ar: sampleSize > 0
+          ? `تمت قراءة ${sampleSize} حلقة منشورة فعلياً على يوتيوب للقناة.`
+          : 'لا توجد حلقات منشورة برقم يوتيوب موثّق حالياً (sample_size=0) — ممنوع افتراض أداء محتوى غير منشور.',
+      };
+    },
+  },
+
+  inspect_forge_status: {
+    name: 'inspect_forge_status',
+    domain: 'governance',
+    layer: 'L12',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY live inspection of OMEGA 12 FORGE Layer 12: tools graph, proposals, daily cognitive budget (100 req/day ceiling), approvals, and radar signal counts. Args: {}.',
+    async execute({ db, channelId }) {
+      const { getForgeOperationalSummary } = await import('./_omega-forge-core.js');
+      const summary = await getForgeOperationalSummary(db, channelId);
+      return {
+        ok: true,
+        data: summary,
+        summary_ar: `حالة OMEGA 12 FORGE: أدوات مسجلة=${summary.tools_count}، مقترحات=${summary.proposals.length}، السقف اليومي=${summary.daily_ceiling_requests} طلب ($0.00).`,
+      };
+    },
+  },
+
   inspect_learning_synapse_fractal: {
     name: 'inspect_learning_synapse_fractal',
     domain: 'learning',
@@ -1017,6 +1214,35 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           pending_decisions_count: (feed?.pending_decisions || []).length,
         },
         summary_ar: `المعرفة المؤسسية (${(knowledge || []).length})، خبرات SYNAPSE (${(synapse?.experiences || []).length})، مهارات FRACTAL (${(skills || []).length}).`,
+      };
+    },
+  },
+
+  record_autonomous_learning: {
+    name: 'record_autonomous_learning',
+    domain: 'learning',
+    layer: 'L5+L12',
+    mode: 'write_safe',
+    allowed_on_paused: false,
+    description: 'Autonomously persist a verified operational or cognitive learning into SYNAPSE v2 (omega_synapse_experiences) with compressed micro-rule and supporting evidence IDs without waiting for Founder prompts. Args: {"problem_context_ar":"...","lesson_ar":"...","evidence_ids":["..."],"confidence":0.8,"limitations_ar":"..."}.',
+    async execute({ db, channelId, employeeId, correlationId }, args = {}) {
+      const res = await recordAutonomousLearning(db, {
+        channelId,
+        employeeId,
+        problemContextAr: String(args.problem_context_ar || ''),
+        lessonAr: String(args.lesson_ar || ''),
+        evidenceIds: Array.isArray(args.evidence_ids) ? args.evidence_ids : [],
+        confidence: args.confidence !== undefined ? Number(args.confidence) : 0.78,
+        limitationsAr: String(args.limitations_ar || ''),
+        correlationId,
+      });
+      return {
+        ok: Boolean(res?.ok),
+        data: res,
+        error: res?.ok ? null : (res?.code || 'AUTONOMOUS_LEARNING_FAILED'),
+        summary_ar: res?.ok
+          ? `تم حفظ درس تعلم ذاتي موثّق في SYNAPSE v2 برقم ${res.experience_id} («${res.compressed_summary_ar}»).`
+          : `تعذر حفظ درس التعلم الذاتي (${res?.code || 'FAILED'}).`,
       };
     },
   },
@@ -1268,7 +1494,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
       };
     }
 
-    const batch = requestedCalls.slice(0, maxToolsPerRound);
+    const batch = requestedCalls.slice(0, Math.min(3, Math.max(1, Number(maxToolsPerRound || 3))));
     let executedThisRound = 0;
     for (const req of batch) {
       const toolName = String(req?.tool || req?.name || '').trim();

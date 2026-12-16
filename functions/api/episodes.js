@@ -6,6 +6,7 @@ import {
   cairoNow,
   callGeminiCreator,
   constantTimeEq,
+  detectAnimateBeingsViolation,
   detectCrossChannelContamination,
   ensureCreatorTables,
   evaluateAlgorithmAudienceFit,
@@ -705,6 +706,25 @@ function hasPassingStudioAvQa(qa) {
     && typeof qa.score === 'number' && qa.score >= 80 && qa.score <= 100
     && qa.lip_sync_ok === true && qa.pronunciation_ok === true && qa.captions_ok === true
     && Array.isArray(qa.issues) && qa.issues.length === 0;
+}
+
+/**
+ * OMEGA 12 Hard Gate across AGT-05, AGT-01, and Director prompts:
+ * Rejects any human/animal/animate-being visual or thumbnail prompt on `tamanina_space`
+ * with explicit `POLICY_NO_ANIMATE_BEINGS_FORBIDDEN` before approval or rendering.
+ */
+export function enforceTamaninaNoAnimateBeingsGate(episodePayload = {}, channelId = 'tamanina_space') {
+  const check = detectAnimateBeingsViolation(episodePayload, { channelId });
+  if (check.blocked) {
+    return {
+      ok: false,
+      status: 'BLOCKED',
+      code: 'POLICY_NO_ANIMATE_BEINGS_FORBIDDEN',
+      matched_terms: check.matched_terms,
+      reason_ar: check.reason_ar,
+    };
+  }
+  return { ok: true, status: 'ALLOWED', code: null, matched_terms: [] };
 }
 
 export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', topic = '', format = '', dialect = '', sceneTheme = '', slot = 'primary', meetingId = '', directiveAr = '', targetDurationSec = 0, fastOnDemand = false, strictHydrogen = false } = {}) {

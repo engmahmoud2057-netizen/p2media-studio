@@ -276,7 +276,29 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
             }
           }
           if (recentComments.length) {
-            const digest = recentComments.slice(0, 5).map((c) => `«${c.text.slice(0, 70)}» (${c.author})`).join(' | ');
+            await db.prepare(`CREATE TABLE IF NOT EXISTS yt_recent_comments (
+              id TEXT PRIMARY KEY,
+              channel_id TEXT NOT NULL,
+              video_id TEXT NOT NULL,
+              viewer_anon_id TEXT NOT NULL,
+              comment_text TEXT NOT NULL,
+              likes_count INTEGER DEFAULT 0,
+              published_at TEXT,
+              fetched_at TEXT NOT NULL
+            )`).run().catch(() => {});
+            const { sanitizeUntrustedForgeSignal } = await import('../_omega-forge-core.js');
+            for (const c of recentComments) {
+              const cleanTxt = sanitizeUntrustedForgeSignal(c.text, { maxLen: 220 }).sanitized;
+              let h = 0;
+              for (let i = 0; i < c.author.length; i += 1) h = ((h << 5) - h + c.author.charCodeAt(i)) | 0;
+              const anonId = `viewer_${Math.abs(h).toString(16).slice(0, 8)}`;
+              const cidKey = `${channelId}:${c.video_id || 'ch'}:${anonId}:${cleanTxt.slice(0, 32)}`;
+              await db.prepare(`
+                INSERT OR REPLACE INTO yt_recent_comments (id, channel_id, video_id, viewer_anon_id, comment_text, likes_count, published_at, fetched_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              `).bind(cidKey, channelId, c.video_id || '', anonId, cleanTxt, c.likes, endDate, now).run().catch(() => {});
+            }
+            const digest = recentComments.slice(0, 5).map((c) => `«${c.text.slice(0, 70)}»`).join(' | ');
             await recordAgentMemory(db, {
               channelId,
               agentId: 'AGT-03',

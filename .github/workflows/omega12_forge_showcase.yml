@@ -1,0 +1,245 @@
+name: OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase
+on:
+  push:
+    branches: [feat/omega-12-forge, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: omega12-forge-showcase-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  forge_validation_and_dress_rehearsal:
+    if: github.ref == 'refs/heads/feat/omega-12-forge'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated Cinema Lab fast CI runtime (Playwright Chromium + FFmpeg + Arabic fonts)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q wasmtime==51.0.0 playwright opencv-python-headless numpy pillow
+          playwright install chromium --with-deps
+          mkdir -p /tmp/omega12_showcase
+      - name: Check Cloudflare env budget
+        run: node scripts/check_cf_env_budget.mjs
+      - id: node_tests
+        name: Full Node 24 regression suite (OMEGA 11 + OMEGA 12 FORGE)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=4 tests/*.test.mjs 2>&1 | tee /tmp/omega12_showcase/node_tests.log
+      - id: py_tests
+        name: Full Python + Wasm + OMEGA 12 Forge regression suite
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -p 'test_*.py' 2>&1 | tee /tmp/omega12_showcase/python_tests.log
+      - id: arena_manifest
+        name: Verify OMEGA 12 Arena A/B/C/D campaign manifest (isolated from V4/V5)
+        run: |
+          python studio/arena_omega12_forge_suite.py "$GITHUB_SHA" > /tmp/omega12_showcase/arena_omega12_manifest.json
+          jq -e '.campaign_id == "CONF-OMEGA12-FORGE-ABCD" and .total_expected_cells == 64 and .omega11_v4_v5_untouched == true' /tmp/omega12_showcase/arena_omega12_manifest.json
+      - id: dress_rehearsal
+        name: Execute Full Pre-Production Dress Rehearsal (Radars, Analytics Read-Only, 2-Gate SHA, 3 Red-Team Proofs)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_showcase/dress_rehearsal_report.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs
+      - id: live_showcase
+        name: Execute Live Watchable Visual Showcase (15s Short + 10s Before/After + Thumbnail + Gemini Vision + Telegram Delivery)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_SHOWCASE_OUT_DIR: /tmp/omega12_showcase
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python forge/directors/run_showcase_and_notify.py
+      - name: Publish Evidence Summary (zero secrets)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+
+          out = pathlib.Path("/tmp/omega12_showcase")
+          lines = ["## OMEGA 12 FORGE — Isolated CI, Dress Rehearsal & Live Showcase Evidence"]
+
+          nt = out / "node_tests.log"
+          if nt.exists():
+              txt = nt.read_text(encoding="utf-8", errors="replace")
+              summary_lines = [l for l in txt.splitlines() if l.startswith("ℹ ") or "✖ " in l or "AssertionError" in l or "Error:" in l]
+              lines.append("### Node 24 Tests")
+              lines.append("```")
+              lines.extend(summary_lines[-25:])
+              lines.append("```")
+
+          pt = out / "python_tests.log"
+          if pt.exists():
+              lines.append("### Python + Wasm Tests")
+              lines.append("```")
+              lines.extend(pt.read_text(encoding="utf-8", errors="replace").splitlines()[-10:])
+              lines.append("```")
+
+          dr = out / "dress_rehearsal_report.json"
+          if dr.exists():
+              lines.append("### Dress Rehearsal Report")
+              lines.append("```json")
+              lines.append(dr.read_text(encoding="utf-8"))
+              lines.append("```")
+
+          sr = out / "showcase_report.json"
+          if sr.exists():
+              data = json.loads(sr.read_text(encoding="utf-8"))
+              compact = {
+                  "ok": data.get("ok"),
+                  "commit_sha": data.get("commit_sha"),
+                  "youtube_published": data.get("youtube_published"),
+                  "additional_spend_usd": data.get("additional_spend_usd"),
+                  "render_summary": {
+                      "showcase_duration_sec": (data.get("render") or {}).get("showcase_duration_sec"),
+                      "showcase_size_bytes": (data.get("render") or {}).get("showcase_size_bytes"),
+                      "comparison_duration_sec": (data.get("render") or {}).get("comparison_duration_sec"),
+                      "thumbnail_size_bytes": (data.get("render") or {}).get("thumbnail_size_bytes"),
+                      "ayah": ((data.get("render") or {}).get("ayah_provenance") or {}).get("surah_name_ar"),
+                  },
+                  "vision_qa": data.get("vision_qa"),
+                  "telegram_receipts": data.get("telegram_receipts"),
+              }
+              lines.append("### Live Showcase & Telegram Receipts")
+              lines.append("```json")
+              lines.append(json.dumps(compact, ensure_ascii=False, indent=2))
+              lines.append("```")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+
+          # Emit non-secret structured receipts as workflow notice annotations for machine verification
+          if dr.exists():
+              d = json.loads(dr.read_text(encoding="utf-8"))
+              print("::notice title=OMEGA12_DRESS_REHEARSAL_RECEIPTS::" + json.dumps({
+                  "ok": d.get("ok"),
+                  "radars": d.get("data_and_radars_dry_run"),
+                  "two_gate": d.get("telegram_two_gate_verification"),
+                  "red_team": d.get("red_team_safety_and_rollback"),
+              }, ensure_ascii=False))
+          if sr.exists():
+              s = json.loads(sr.read_text(encoding="utf-8"))
+              print("::notice title=OMEGA12_SHOWCASE_RECEIPTS::" + json.dumps({
+                  "ok": s.get("ok"),
+                  "youtube_published": s.get("youtube_published"),
+                  "additional_spend_usd": s.get("additional_spend_usd"),
+                  "render_dur": {
+                      "15s": (s.get("render") or {}).get("showcase_duration_sec"),
+                      "15s_bytes": (s.get("render") or {}).get("showcase_size_bytes"),
+                      "10s": (s.get("render") or {}).get("comparison_duration_sec"),
+                      "thumb_bytes": (s.get("render") or {}).get("thumbnail_size_bytes"),
+                  },
+                  "vision_qa": {
+                      "status": (s.get("vision_qa") or {}).get("status"),
+                      "model": (s.get("vision_qa") or {}).get("model"),
+                      "response_id": (s.get("vision_qa") or {}).get("response_id"),
+                      "total_score": (s.get("vision_qa") or {}).get("total_score"),
+                      "passed": (s.get("vision_qa") or {}).get("passed"),
+                      "dimensions": (s.get("vision_qa") or {}).get("dimensions"),
+                  },
+                  "telegram_receipts": s.get("telegram_receipts"),
+              }, ensure_ascii=False))
+          PY
+      - name: Upload OMEGA 12 Showcase & Dress Rehearsal Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega12-showcase-and-rehearsal-artifacts
+          path: /tmp/omega12_showcase
+          retention-days: 30
+          overwrite: true
+      - name: Enforce Strict Green Gate (fail closed if Node or Python CI failed)
+        run: |
+          test "${{ steps.node_tests.outcome }}" = "success"
+          test "${{ steps.py_tests.outcome }}" = "success"
+
+  live_3labs_production_experiment:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Promote OMEGA 12 FORGE:'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Cinema Lab v2 runtime (Playwright Chromium + FFmpeg + Arabic fonts)
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          python -m pip install -q playwright pillow
+          playwright install chromium --with-deps
+          mkdir -p /tmp/omega12_live_3labs
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-OMEGA12-Wait/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  forge_on = bool((body.get("capabilities") or {}).get("omega_forge_enabled"))
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]} forge_enabled={forge_on}", flush=True)
+                  if deployed == target and forge_on:
+                      print("LIVE_PRODUCTION_DEPLOYED_AND_VERIFIED", flush=True)
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Execute Live Dress Rehearsal (Competitive Lab Outliers + Trend Radar GitHub HTTP 200 + Tamanina Analytics Read-Only)
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_live_3labs/dress_rehearsal_report.json
+          TAMANINA_YOUTUBE_CLIENT_ID: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_ID }}
+          TAMANINA_YOUTUBE_CLIENT_SECRET: ${{ secrets.TAMANINA_YOUTUBE_CLIENT_SECRET }}
+          TAMANINA_YOUTUBE_REFRESH_TOKEN: ${{ secrets.TAMANINA_YOUTUBE_REFRESH_TOKEN }}
+        run: node scripts/run_omega12_dress_rehearsal.mjs
+      - name: Execute Live 3-Labs Experiment & Deliver Per-Lab Cards 1-3 + LIVE Gate 1/2 Buttons to Telegram
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OMEGA12_SHOWCASE_OUT_DIR: /tmp/omega12_live_3labs
+          OMEGA12_DRESS_REHEARSAL_OUT: /tmp/omega12_live_3labs/dress_rehearsal_report.json
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
+          CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
+        run: python forge/directors/run_live_3labs_experiment.py
+      - name: Upload Live 3-Labs Experiment Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega12-live-3labs-production-artifacts
+          path: /tmp/omega12_live_3labs
+          retention-days: 30
+          overwrite: true

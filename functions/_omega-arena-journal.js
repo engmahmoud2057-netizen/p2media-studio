@@ -1,16 +1,32 @@
-// Only authenticated runner mutations. Unknown outcomes stay claimed until reconciled.
-export async function checkpointArena(db, op, payload, run) {
+// Only authenticated runner mutations. Unknown outcomes stay claimed until reconciled,
+// except stale locks (>45m with result IS NULL and no active runner) which auto-recover cleanly.
+const STALE_LOCK_RECOVERY_MINUTES = 45;
+
+export async function checkpointArena(db, op, payload, run, { activeRunnerAlive = false, staleMinutes = STALE_LOCK_RECOVERY_MINUTES } = {}) {
   const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)));
   const digest = Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
   await db.prepare(`CREATE TABLE IF NOT EXISTS arena_action_journal
     (op TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`).run();
-  const claim = await db.prepare('INSERT OR IGNORE INTO arena_action_journal(op,digest) VALUES(?,?)')
+  let staleRecovered = false;
+  let claim = await db.prepare('INSERT OR IGNORE INTO arena_action_journal(op,digest) VALUES(?,?)')
     .bind(op,digest).run();
   if (claim.meta?.changes !== 1) {
-    const prior = await db.prepare('SELECT digest,result FROM arena_action_journal WHERE op=?').bind(op).first();
+    const prior = await db.prepare('SELECT digest,result,created_at FROM arena_action_journal WHERE op=?').bind(op).first();
     if (prior?.digest !== digest) return Response.json({ok:false,code:'CHECKPOINT_INPUT_CHANGED'},{status:409});
-    if (!prior.result) return Response.json({ok:false,code:'CHECKPOINT_PENDING'},{status:503});
-    return new Response(prior.result,{headers:{'content-type':'application/json','cache-control':'no-store','x-arena-journal-replay':'1'}});
+    if (!prior.result) {
+      const createdMs = Date.parse(String(prior.created_at || '').includes('T') ? prior.created_at : `${String(prior.created_at || '').replace(' ', 'T')}Z`);
+      const ageMin = Number.isFinite(createdMs) ? (Date.now() - createdMs) / 60000 : 0;
+      if (!activeRunnerAlive && ageMin >= staleMinutes) {
+        await db.prepare('DELETE FROM arena_action_journal WHERE op=? AND digest=? AND result IS NULL').bind(op, digest).run();
+        claim = await db.prepare('INSERT OR IGNORE INTO arena_action_journal(op,digest) VALUES(?,?)').bind(op, digest).run();
+        if (claim.meta?.changes !== 1) return Response.json({ok:false,code:'CHECKPOINT_PENDING'},{status:503});
+        staleRecovered = true;
+      } else {
+        return Response.json({ok:false,code:'CHECKPOINT_PENDING'},{status:503});
+      }
+    } else {
+      return new Response(prior.result,{headers:{'content-type':'application/json','cache-control':'no-store','x-arena-journal-replay':'1'}});
+    }
   }
   const response = await run();
   const text = await response.clone().text();
@@ -19,6 +35,9 @@ export async function checkpointArena(db, op, payload, run) {
     const saved = await db.prepare('UPDATE arena_action_journal SET result=? WHERE op=? AND digest=?')
       .bind(text,op,digest).run();
     if (saved.meta?.changes !== 1) throw new Error('ARENA_CHECKPOINT_NOT_SAVED');
+    if (staleRecovered) {
+      return new Response(text, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-arena-stale-lock-recovered': 'STALE_LOCK_RECOVERED' } });
+    }
   } else {
     const detail = String(result.detail || result.code || '').toUpperCase();
     // Invalid output can follow paid-in-quota inference. Only a definitive
