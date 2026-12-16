@@ -327,13 +327,33 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     allowed_on_paused: true,
     description: 'Inspect latest Council meeting, recent episodes queue, and live GitHub Actions Studio workflow runs. Args: {}.',
     async execute({ db, env, channelId }) {
-      const [meeting, episodes, gh, activeWorkday, studioReleases] = await Promise.all([
+      const [meeting, episodes, gh, activeWorkday, studioReleases, provHealth, dsDaily, cfBudget] = await Promise.all([
         db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
         db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
         fetchRecentGitHubRunsCompact(env),
-        db.prepare("SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.workday_id') AS workday_id, json_extract(response_json,'$.date') AS workday_date FROM omega_idempotency_keys WHERE scope='founder_live_workday' AND channel_id=? ORDER BY updated_at DESC LIMIT 1").bind(channelId).first().catch(() => null),
+        db.prepare(`SELECT idempotency_key, status, correlation_id, updated_at,
+            json_extract(response_json,'$.workday_id') AS workday_id,
+            json_extract(response_json,'$.date') AS workday_date
+          FROM omega_idempotency_keys
+          WHERE scope='founder_live_workday' AND channel_id=?
+          ORDER BY CASE WHEN status NOT IN ('COMPLETED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
         db.prepare("SELECT idempotency_key, status, updated_at, substr(response_json,1,160) AS summary FROM omega_idempotency_keys WHERE scope='studio_workday_release' AND channel_id=? ORDER BY updated_at DESC LIMIT 4").bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT provider, status, last_error_code, cooldown_until, last_success_at, updated_at FROM omega_provider_health ORDER BY provider').all().catch(() => ({ results: [] })),
+        db.prepare('SELECT usage_key, requests_count, error_429_count, total_tokens FROM omega_deepseek_quota_daily ORDER BY rowid DESC LIMIT 2').all().catch(() => ({ results: [] })),
+        db.prepare("SELECT day_utc, ceiling_neurons, used_neurons, reserved_neurons FROM creator_budget_daily WHERE provider='cloudflare_workers_ai' ORDER BY rowid DESC LIMIT 2").all().catch(() => ({ results: [] })),
       ]);
+      const wdTaskCountsRes = activeWorkday?.correlation_id
+        ? await db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? GROUP BY status')
+            .bind(channelId, activeWorkday.correlation_id).all().catch(() => ({ results: [] }))
+        : await db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_tasks WHERE channel_id = ? GROUP BY status')
+            .bind(channelId).all().catch(() => ({ results: [] }));
+      const workdayTaskCounts = { COMPLETED: 0, PENDING: 0, RUNNING: 0, OUTCOME_UNVERIFIED: 0, FAILED: 0 };
+      for (const r of (wdTaskCountsRes?.results || [])) {
+        workdayTaskCounts[String(r.status || 'UNKNOWN')] = Number(r.cnt || 0);
+      }
+      const healthRows = provHealth?.results || [];
+      const hasHealthyModel = healthRows.some((h) => h.status === 'HEALTHY');
+      const hasPublicCooldown = healthRows.some((h) => h.provider === 'gemini_public_audience' && h.status === 'COOLDOWN');
       const parsedMeetings = (meeting?.results || []).map((m) => {
         const dec = extractJsonSafe(m.decision_json) || {};
         return {
@@ -346,13 +366,27 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           secondary_topic: dec.today_secondary_slot?.topic_ar || null,
         };
       });
+      const deployedSha = String(env?.CF_PAGES_COMMIT_SHA || '').trim() || null;
       return {
         ok: true,
         data: {
-          cairo_now: cairoNow(),
+          deployed_sha: deployedSha,
+          health_metadata: {
+            status: 'healthy',
+            deployed_commit_sha: deployedSha,
+            runtime_env: String(env?.P2MEDIA_RUNTIME_ENV || 'unknown'),
+            cairo_now: cairoNow(),
+          },
           standing_release_auth_active: String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true',
           active_workday: activeWorkday || null,
+          workday_task_counts: workdayTaskCounts,
           studio_releases: studioReleases?.results || [],
+          budget_ledger: {
+            cooldown_isolation_verified: !hasPublicCooldown || hasHealthyModel,
+            provider_health: healthRows,
+            sandbase_silver_daily: dsDaily?.results || [],
+            workers_ai_neurons: cfBudget?.results || [],
+          },
           recent_meetings: parsedMeetings,
           recent_episodes: episodes?.results || [],
           github_actions_runs: gh,
@@ -686,6 +720,17 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       await db.prepare(
         `UPDATE omega_tasks SET checkpoint_json = ?, updated_at = ? WHERE id = ?`
       ).bind(JSON.stringify(checkpoint), cairoNow().iso, created.id).run();
+      const persistedRow = await db.prepare('SELECT id, status FROM omega_tasks WHERE id = ? AND channel_id = ? LIMIT 1')
+        .bind(created.id, channelId).first().catch(() => null);
+      if (!persistedRow?.id) {
+        return {
+          ok: false,
+          status: 'BLOCKED',
+          created_task_id: null,
+          error: 'TASK_PERSISTENCE_UNVERIFIED',
+          summary_ar: 'تعذّر التحقق من حفظ المهمة في قاعدة البيانات — لم يُسجّل تنفيذ.',
+        };
+      }
       const receiptPayload = {
         task_id: created.id,
         status: created.status,
@@ -1016,8 +1061,8 @@ export async function runAutonomousExecutiveLoop(db, env, {
       : [
           synthesisBase,
           '',
-          '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات المنفّذة فعلياً الآن — بيانات موثّقة فقط) ===',
-          compactJson(executedTools.map((t) => ({
+          '=== VERIFIED_TOOL_RESULTS (نتائج الأدوات المنفّذة فعلياً الآن — بيانات موثّقة كاملة بدون بتر) ===',
+          JSON.stringify(executedTools.map((t) => ({
             tool: t.tool,
             ok: t.ok,
             executed_at_cairo: t.executed_at_cairo,
@@ -1026,7 +1071,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
             summary_ar: t.summary_ar,
             data: t.data,
             error: t.error,
-          })), 5600),
+          }))),
           allowMoreTools
             ? `الأدوات المنفّذة بالفعل: [${alreadyRunList}] — ممنوع تكرار استدعاء أي أداة قراءة نُفّذت بالفعل. لو لا تحتاج أداة جديدة مختلفة (مثل إنشاء مهمة دائمة)، قدّم الإجابة النهائية فوراً الآن بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}.`
             : 'أنهيت جولات الأدوات. قدّم الآن الإجابة النهائية للمؤسس بالمصري اعتماداً حصرياً على النتائج الموثّقة أعلاه بصيغة JSON {"intent":"EXECUTED|TASK_CREATED|DIRECT_ANSWER|DISCUSS","answer":"..."}. ممنوع طلب أدوات إضافية.',

@@ -13,6 +13,7 @@ import {
   fetchLiveArabicTrends,
   formatHelperPodBrief,
   getCairoSeasonContext,
+  IMMUTABLE_HARD_RED_LINES_AR,
   isAuthorizedRequest,
   jsonResponse,
   loadAgentMemoryContext,
@@ -2364,7 +2365,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
    • صفر موسيقى (\`music_allowed: false\`)، صفر رسوم ذوات أرواح (\`illustrations_allowed: false\`) حتى في أوصاف \`flux_prompt_en\`.
    • ممنوع تماماً ذكر أي شخصيات أو عبارات تخص أي قناة أخرى.`;
 
-    const tamPrompt = `أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
+    const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
+أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
 الموضوع المعتمد من المجلس (${slot}): ${effTopic} | الفصل: ${cairoSeasonT.season_ar}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
@@ -2418,7 +2420,6 @@ ${shariaRules}
       onFailure: failure => {
         uncertain = failure.uncertain || failure.error_code === 'GEMINI_NETWORK_OR_TIMEOUT';
       },
-      maxTokens: 8192,
       temperature: 0.65,
       jsonMode: true,
       thinkingLevel: 'low',

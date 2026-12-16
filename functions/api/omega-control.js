@@ -1979,7 +1979,7 @@ async function arenaAction(action,env,body) {
             body: JSON.stringify({
               contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
               generationConfig: {
-                temperature: 0.1, maxOutputTokens: depth === 'high' ? 8192 : 4096,
+                temperature: 0.1,
                 responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: depth },
               },
             }),
@@ -2068,7 +2068,6 @@ async function arenaAction(action,env,body) {
               contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
               generationConfig: {
                 temperature: 0.1,
-                maxOutputTokens: 16384,
                 responseMimeType: 'application/json',
                 thinkingConfig: { thinkingLevel: 'high' },
               },
@@ -2229,7 +2228,6 @@ async function arenaAction(action,env,body) {
               contents: [{ role: 'user', parts: [{ text: evalPrompt }] }],
               generationConfig: {
                 temperature: 0.1,
-                maxOutputTokens: 16384,
                 responseMimeType: 'application/json',
                 thinkingConfig: { thinkingLevel: 'high' },
               },

@@ -73,23 +73,75 @@ export async function buildTelegramAcceptanceReport(db, env) {
   ].join('\n');
 }
 
+const OMEGA_FOOTER_RE = /\n*(🧬\s*\[OMEGA[^\]]*\])\s*$/u;
+
+function balanceMarkdownChunk(chunk) {
+  let out = String(chunk || '');
+  const reopen = [];
+  // Track fenced code blocks (```)
+  const fenceMatches = out.match(/```/g) || [];
+  if (fenceMatches.length % 2 === 1) {
+    out += '\n```';
+    reopen.push('```\n');
+  }
+  // Track bold markers (**) outside fenced code blocks
+  const strippedFences = out.replace(/```[\s\S]*?```/g, '');
+  const boldMatches = strippedFences.match(/\*\*/g) || [];
+  if (boldMatches.length % 2 === 1) {
+    out += '**';
+    reopen.push('**');
+  }
+  // Track inline code (`) outside fenced code blocks
+  const singleTicks = strippedFences.replace(/```/g, '').match(/`/g) || [];
+  if (singleTicks.length % 2 === 1) {
+    out += '`';
+    reopen.push('`');
+  }
+  return { closed: out, reopenPrefix: reopen.join('') };
+}
+
 export function chunkTelegramText(text, maxChunkLen = 3800) {
   const clean = String(text || '').trim();
   if (!clean) return [];
   const cap = Math.min(4000, Math.max(500, Number(maxChunkLen) || 3800));
   if (clean.length <= cap) return [clean];
+
+  // Separate provenance footer so it is NEVER split and ALWAYS lands intact on the final chunk.
+  const footerMatch = clean.match(OMEGA_FOOTER_RE);
+  const footer = footerMatch ? footerMatch[1].trim() : '';
+  const body = footerMatch ? clean.slice(0, footerMatch.index).trim() : clean;
+
   const chunks = [];
-  let remaining = clean;
-  while (remaining.length > cap) {
-    let cut = remaining.lastIndexOf('\n\n', cap);
-    if (cut < Math.floor(cap * 0.45)) cut = remaining.lastIndexOf('\n', cap);
-    if (cut < Math.floor(cap * 0.45)) cut = remaining.lastIndexOf(' ', cap);
-    if (cut < Math.floor(cap * 0.3)) cut = cap;
-    const part = remaining.slice(0, cut).trim();
-    if (part) chunks.push(part);
-    remaining = remaining.slice(cut).trim();
+  let remaining = body;
+  const reserveForClosers = 12;
+  const effectiveCap = Math.max(400, cap - reserveForClosers);
+
+  while (remaining.length > effectiveCap) {
+    // Priority: paragraph -> newline -> sentence boundary -> space (never mid-word if avoidable)
+    let cut = remaining.lastIndexOf('\n\n', effectiveCap);
+    if (cut < Math.floor(effectiveCap * 0.4)) cut = remaining.lastIndexOf('\n', effectiveCap);
+    if (cut < Math.floor(effectiveCap * 0.4)) {
+      const slice = remaining.slice(0, effectiveCap);
+      const sentIdx = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('؟ '), slice.lastIndexOf('! '), slice.lastIndexOf('، '));
+      if (sentIdx >= Math.floor(effectiveCap * 0.4)) cut = sentIdx + 1;
+    }
+    if (cut < Math.floor(effectiveCap * 0.4)) cut = remaining.lastIndexOf(' ', effectiveCap);
+    if (cut < Math.floor(effectiveCap * 0.25)) cut = effectiveCap;
+
+    const rawPart = remaining.slice(0, cut).trim();
+    const { closed, reopenPrefix } = balanceMarkdownChunk(rawPart);
+    if (closed) chunks.push(closed);
+    remaining = (reopenPrefix + remaining.slice(cut).trim()).trim();
   }
   if (remaining) chunks.push(remaining);
+
+  if (footer) {
+    if (chunks.length > 0 && chunks[chunks.length - 1].length + 2 + footer.length <= cap) {
+      chunks[chunks.length - 1] = `${chunks[chunks.length - 1]}\n\n${footer}`;
+    } else {
+      chunks.push(footer);
+    }
+  }
   return chunks;
 }
 

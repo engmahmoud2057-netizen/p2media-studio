@@ -265,7 +265,7 @@ export async function createChannelOnboardingProject(env, {
 جهّز مسودة مختصرة واحترافية بالعربية تتضمن: اسم قناة جذاب، Handle، وصف قناة، بحث سوق قصير، هوية بصرية، و5 أفكار فيديوهات أولية مع هوك قوي.
 أرجع JSON صالح فقط:
 {"name_ar":"...","handle":"@...","description_ar":"...","niche_summary_ar":"...","competition_gap_ar":"...","initial_video_ideas":[{"no":1,"title_ar":"...","hook_ar":"...","format":"short"}]}`;
-    const g = await callGeminiCreator(env, prompt, { maxTokens: 8192, temperature: 0.5, jsonMode: true, thinkingLevel: 'adaptive', capability: 'strategic_channel_blueprint', forbidGroq: String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' }).catch(() => null);
+    const g = await callGeminiCreator(env, prompt, { temperature: 0.5, jsonMode: true, thinkingLevel: 'adaptive', capability: 'strategic_channel_blueprint', forbidGroq: String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production' }).catch(() => null);
     const parsed = extractJsonSafe(g?.text);
     if (parsed?.name_ar) {
       blueprint.channel_name_and_handle.name_ar = String(parsed.name_ar).slice(0, 70);

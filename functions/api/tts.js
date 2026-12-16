@@ -21,20 +21,64 @@ const CANONICAL_VOICES = {
 
 const LOCKED_MODEL = 'gemini-3.8-flash-tts';
 
+const QURAN_TTS_MARKER_RE = /(?:قر[آا]ن|آي[ةه]\s*قر[آا]ن|سور[ةه]\s+(?:الفاتح|البقر|آل\s*عمران|النساء|المائد|الأنعام|الكهف|مريم|طه|يس|الرحمن|الواقع|الملك|الإخلاص|الفلق|الناس|الطلاق|الشرح|الضحى|العصر)|بسم\s+الله\s+الرحمن\s+الرحيم|صدق\s+الله\s+العظيم|قال\s+الله\s+تعالى|﴿|﴾|quran|ayah|surah|recitation)/iu;
+
+/**
+ * Code-level hard red line: Quranic verses MUST use official Uthmani text from api.alquran.cloud
+ * and approved human reciters ONLY — TTS for Quran is strictly forbidden under all circumstances.
+ */
+export function detectQuranTtsViolation(body = {}) {
+  if (!body || typeof body !== 'object') return { blocked: false };
+  const flagHit = body.is_quran_recitation === true
+    || body.is_quran === true
+    || body.quran === true
+    || String(body.is_quran_recitation || '').trim().toLowerCase() === 'true';
+  if (flagHit) return { blocked: true, reason: 'EXPLICIT_QURAN_FLAG' };
+
+  const refHit = Boolean(String(body.surah_ayah_ref || body.ayah_ref || body.surah || '').trim());
+  if (refHit) return { blocked: true, reason: 'SURAH_AYAH_REF_PRESENT' };
+
+  const metaFields = [body.scene_role, body.content_type, body.category, body.character_id, body.character_ar, body.tag, body.tags]
+    .flat().filter(Boolean).map((v) => String(v)).join(' ');
+  if (/(?:quran|ayah|surah|reciter|recitation|قر[آا]ن|آي[ةه]|تلاو[ةه]|قارئ)/iu.test(metaFields)) {
+    return { blocked: true, reason: 'QURAN_TAG_OR_ROLE_DETECTED' };
+  }
+
+  const text = String(body.text || '');
+  if (QURAN_TTS_MARKER_RE.test(text)) {
+    return { blocked: true, reason: 'QURAN_TEXT_MARKER_DETECTED' };
+  }
+  return { blocked: false };
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
-  }
-  const apiKey = (env?.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    return jsonResponse(503, { status: 'UNAVAILABLE', error: 'GEMINI_API_KEY not configured' });
   }
   let body = {};
   try {
     body = await request.json();
   } catch {
     return jsonResponse(400, { status: 'FAILURE', error: 'Invalid JSON body' });
+  }
+
+  // HARD CODE-LEVEL RED LINE: Reject any Quran-tagged / verse-flagged TTS payload BEFORE checking API keys or making any external call.
+  const quranCheck = detectQuranTtsViolation(body);
+  if (quranCheck.blocked) {
+    return jsonResponse(403, {
+      ok: false,
+      status: 'BLOCKED',
+      code: 'POLICY_QURAN_TTS_FORBIDDEN',
+      error: 'POLICY_QURAN_TTS_FORBIDDEN',
+      reason: quranCheck.reason,
+      message_ar: 'ممنوع تماماً توليد تلاوة قرآنية عبر TTS — يجب استخدام النص العثماني الرسمي من api.alquran.cloud وتلاوة قارئ بشري معتمد فقط.',
+    });
+  }
+
+  const apiKey = (env?.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return jsonResponse(503, { status: 'UNAVAILABLE', error: 'GEMINI_API_KEY not configured' });
   }
 
   const charKey = String(body.character_id || body.character_ar || 'zozo').trim().toLowerCase();

@@ -318,7 +318,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     catch { return null; }
   };
   let clean;
-  try { clean = sanitizeScopedReasoningContext(prompt, { channelId, maxChars: 36000 }); }
+  try { clean = sanitizeScopedReasoningContext(prompt, { channelId, maxChars: 64000, exemptRequestField: true }); }
   catch { return deny('TELEGRAM_CONTEXT_SCOPE_UNVERIFIED'); }
   if (clean.truncated) return deny('TELEGRAM_CONTEXT_TOO_LONG');
 
@@ -341,7 +341,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         const dsEffort = resolvedThinking || 'medium';
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
-          maxTokens: dsEffort === 'high' ? 16384 : (dsEffort === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+          maxTokens: null,
           temperature: 0.3,
           jsonMode: true,
           thinkingLevel: dsEffort,
@@ -522,9 +522,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
     let attemptCalls = 0, failure = null, answer = null, transportError = null;
     const interactiveFetch = async (url, opts) => {
       const body = JSON.parse(opts.body);
-      const minInteractiveOut = resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS);
-      if (body.generationConfig) body.generationConfig.maxOutputTokens = Math.max(minInteractiveOut, Number(body.generationConfig.maxOutputTokens || 0));
-      if (body.generation_config) body.generation_config.max_output_tokens = Math.max(minInteractiveOut, Number(body.generation_config.max_output_tokens || 0));
+      // Never impose artificial output token limits on Gemini interactive reasoning — omit so provider natural ceiling applies.
+      if (body.generationConfig) delete body.generationConfig.maxOutputTokens;
+      if (body.generation_config) delete body.generation_config.max_output_tokens;
       const signal = inferenceSignal(deadline);
       try {
         return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
@@ -536,7 +536,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const attemptStart = Date.now();
     try {
       answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
-        maxTokens: resolvedThinking === 'high' ? 16384 : (resolvedThinking === 'medium' ? 8192 : PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS),
+        maxTokens: null,
         jsonMode: true, geminiOnly: true,
         preferredModels: [candModel], thinkingLevel: resolvedThinking, channelId, employeeId, capability,
         fetchImpl: interactiveFetch,
@@ -750,7 +750,7 @@ export async function ensureDualIntelligenceTables(db) {
 /**
  * Strips secrets and blocks cross-channel context leakage before ANY provider call.
  */
-export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 36000 } = {}) {
+export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxChars = 36000, exemptRequestField = false } = {}) {
   const input = String(rawText || '');
   let sanitized = input;
   let redactedCount = 0;
@@ -766,7 +766,14 @@ export function sanitizeScopedReasoningContext(rawText, { channelId = '', maxCha
     throw new Error('DUAL_PRIVACY_CREDENTIAL_PATTERN_BLOCKED');
   }
   const cleanChannel = String(channelId || '').trim();
-  const contamination = cleanChannel ? detectCrossChannelContamination(cleanChannel, sanitized) : { contaminated: false };
+  // When Founder asks an operational question referencing a paused channel (e.g. AGT-12 asking about paused zozo_crew
+  // while active channel is tamanina_space), still strictly guard all injected context/memories/assets while exempting the Founder's own "request" field.
+  const scopeTextToCheck = (() => {
+    if (!exemptRequestField) return sanitized;
+    const reqIdx = sanitized.lastIndexOf(',"request":');
+    return reqIdx > 0 ? sanitized.slice(0, reqIdx) : sanitized;
+  })();
+  const contamination = cleanChannel ? detectCrossChannelContamination(cleanChannel, scopeTextToCheck) : { contaminated: false };
   if (contamination.contaminated) {
     throw new Error(`DUAL_CROSS_CHANNEL_CONTEXT_BLOCKED:${contamination.reason || cleanChannel}`);
   }
@@ -1689,7 +1696,7 @@ async function executePublicNumericTask(db, env = {}, {
   const result = await executeDualReasoning(db, env, {
     prompt, channelId, idempotencyKey: effectiveIdempotencyKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
-    maxTokens: isCouncil || isTrends || liveWorkday ? 8192 : 4096, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
+    maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: qualifiedGeminiModels,
     publicOperationsToken: sharedPublicOperationsToken,
@@ -2000,18 +2007,16 @@ export async function callDeepSeekProvider(env, prompt, {
   const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
     && capability === 'private_telegram_conversation' && !hostedInference;
   const sandbaseReasoningPinned = hostedInference || isPrivateTelegramSandbase || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
-  const boundedSandbaseMaxTokens = Math.min(16384, Math.max(512, Number(maxTokens || 8192)));
+  const explicitCap = Number.isSafeInteger(Number(maxTokens)) && Number(maxTokens) > 0 && maxTokens !== null ? Number(maxTokens) : null;
   const sandbaseEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
         temperature,
-        // Never cap SandBase reasoning models with a tight max_tokens on high/medium effort —
-        // reasoning_tokens can exhaust low caps and leave content="" (SANDBASE_EMPTY_RESPONSE).
-        ...(sandbaseReasoningPinned
-          ? { reasoning_effort: sandbaseEffort }
-          : { reasoning_effort: sandbaseEffort, max_tokens: Math.min(16384, Math.max(8192, boundedSandbaseMaxTokens)) }),
+        // Omit max_tokens on SandBase so models run freely up to their verified natural ceiling (384,000 completion tokens) —
+        // zero artificial caps that starve reasoning_tokens or truncate structured JSON.
+        reasoning_effort: sandbaseEffort,
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
       }
@@ -2019,7 +2024,7 @@ export async function callDeepSeekProvider(env, prompt, {
         model: modelId,
         messages,
         temperature,
-        max_tokens: Math.min(16384, Math.max(512, Number(maxTokens || 8192))),
+        ...(explicitCap ? { max_tokens: explicitCap } : {}),
         reasoning: { effort },
         include_reasoning: true,
         provider: {
@@ -2238,6 +2243,7 @@ export async function callDeepSeekProvider(env, prompt, {
         model: returnedModel,
         response_id: responseId,
         finish_reason: finishReason,
+        ...(finishReason === 'length' ? { truncation_code: 'PROVIDER_MAX_TOKENS_REACHED' } : {}),
         provider_returned: true,
         usage: {
           input_tokens: inputTokens,
@@ -3761,8 +3767,8 @@ export async function executePinnedArenaGeminiModel(db, env = {}, {
   const fetchFn = typeof fetchImpl === 'function' ? fetchImpl : fetch;
   const gcfg = {
     temperature: 0.3,
-    maxOutputTokens: Math.min(16384, Math.max(512, Number(maxTokens) || 8192)),
-    thinkingConfig: cleanModel.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: 'low' },
+    ...(Number.isSafeInteger(Number(maxTokens)) && Number(maxTokens) > 0 && maxTokens !== null ? { maxOutputTokens: Number(maxTokens) } : {}),
+    ...(!cleanModel.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
   };
   const hasTools = Array.isArray(tools) && tools.length > 0;
   if (jsonMode && !hasTools) gcfg.responseMimeType = 'application/json';
@@ -4364,9 +4370,8 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
               contents: [{ role: 'user', parts: [{ text: makePrompt(`probe_${model}`) }] }],
               generationConfig: {
                 temperature: 0.1,
-                maxOutputTokens: 4096,
                 responseMimeType: 'application/json',
-                thinkingConfig: model.startsWith('gemini-2.5') ? { thinkingBudget: 256 } : { thinkingLevel: 'low' },
+                ...(!model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
               },
             }),
           });

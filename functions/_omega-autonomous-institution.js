@@ -735,9 +735,6 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
 
     const cairoHour = Number(String(cairo.hhmm || '00:00').split(':')[0]);
-    if (recoveryOnly && await hasActiveMorningWorkflowRun(String(env.GITHUB_DISPATCH_TOKEN || '').trim(),fetchImpl) !== false) {
-      return { ok:true, skipped:true, status:'RUNNER_ACTIVE_OR_UNVERIFIED' };
-    }
     if (!todayMtg && cairoHour >= 11 && typeof conveneMeetingFn === 'function') {
       meetingRecovery = await conveneMeetingFn(env, {
         channelId,

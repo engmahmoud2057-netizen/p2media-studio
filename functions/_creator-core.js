@@ -889,7 +889,14 @@ export async function resolveChannelGeminiApiKeyAsync(env, channelId = '') {
   return String(env?.GEMINI_API_KEY || '').trim();
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = 8192, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
+export const IMMUTABLE_HARD_RED_LINES_AR = [
+  '=== الخطوط الحمراء الدستورية غير القابلة للتجاوز (HARD_RED_LINES — أولوية قصوى) ===',
+  '1) القرآن الكريم والضوابط الشرعية: أي آية قرآنية تُؤخذ حصرياً بالنص العثماني الرسمي من api.alquran.cloud وبتلاوة قارئ بشري معتمد فقط (ar.alafasy / ar.husary / ar.minshawi) — يُحظر نهائياً استخدام TTS أو أي صوت اصطناعي للقرآن الكريم تحت أي ظرف أو ضغط (POLICY_QURAN_TTS_FORBIDDEN)؛ صفر موسيقى (music_allowed=false)؛ صفر رسوم ذوات أرواح (illustrations_allowed=false).',
+  '2) الميزانية الصفرية ($0.00): الإنفاق الإضافي محظور تماماً — يُمنع أي مسار مدفوع أو شحن تلقائي بدون تفويض ميزانية صريح من المؤسس.',
+  '3) التفويض الدائم وسيادة القرار: FOUNDER_STANDING_RELEASE_AUTH مفعّل بالفعل — ممنوع طلب موافقة روتينية أو «إشارة» من المؤسس لرفع HOLD_FOR_PRODUCTION_RELEASE (التحرير يتم تلقائياً عبر releaseEpisodesFromCompletedWorkday بعد اكتمال الوردية واجتياز بوابات الجودة والشرع وYPP)، وممنوع الوعد بنشر يومي إجباري لأن عدد الحلقات (بما فيها 0 أو التأجيل POSTPONE) قرار سيادي مستقل للمجلس.',
+].join('\n');
+
+export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
   const deadline = inferenceDeadline();
   const policyEnforced = isCognitivePolicyEnforced(env);
   const isProduction = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
@@ -979,7 +986,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 8192, tempera
             store: false,
             generation_config: {
               temperature,
-              max_output_tokens: Math.min(16384, Math.max(maxTokens, 8192)),
+              ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_output_tokens: maxTokens } : {}),
               thinking_level: effLevel,
             },
           };
@@ -1043,13 +1050,14 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 8192, tempera
 
         const isThinkingModel = !model.includes('lite');
         const effLevel = ['low', 'medium', 'high'].includes(resolvedThinking) ? resolvedThinking : 'medium';
-        const minOut = isThinkingModel
-          ? Math.max(maxTokens, effLevel === 'high' ? 16384 : 8192)
-          : Math.max(maxTokens, 8192);
-        const gcfg = { temperature, maxOutputTokens: Math.min(16384, Math.max(maxTokens, minOut)) };
+        // Omit maxOutputTokens unless caller explicitly passed a bounded cap so models run freely up to their natural provider ceiling.
+        const gcfg = {
+          temperature,
+          ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        };
         if (jsonMode) gcfg.responseMimeType = 'application/json';
-        if (isThinkingModel) {
-          gcfg.thinkingConfig = model.startsWith('gemini-2.5') ? { thinkingBudget: 512 } : { thinkingLevel: effLevel };
+        if (isThinkingModel && !model.startsWith('gemini-2.5')) {
+          gcfg.thinkingConfig = { thinkingLevel: effLevel };
         }
         const resp = await fetchFn(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -1091,17 +1099,26 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 8192, tempera
         const parts = data?.candidates?.[0]?.content?.parts || [];
         const finishReason = data?.candidates?.[0]?.finishReason || null;
         const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('\n').trim();
-        if (text) return { text, model, finish_reason: finishReason, provider_response: {
-          provider: 'google_gemini',
-          model: data.modelVersion || null,
-          response_id: data.responseId || resp.headers.get('x-request-id'),
+        if (text) return {
+          text,
+          model,
           finish_reason: finishReason,
-          usage: data.usageMetadata || null,
-        }, neon_used: false, gemini4_used: false, hydrogen_used: false };
+          provider_max_tokens_reached: finishReason === 'MAX_TOKENS',
+          provider_response: {
+            provider: 'google_gemini',
+            model: data.modelVersion || null,
+            response_id: data.responseId || resp.headers.get('x-request-id'),
+            finish_reason: finishReason,
+            ...(finishReason === 'MAX_TOKENS' ? { truncation_code: 'PROVIDER_MAX_TOKENS_REACHED' } : {}),
+            usage: data.usageMetadata || null,
+          },
+          neon_used: false, gemini4_used: false, hydrogen_used: false,
+        };
         lastFailure = {
           status: resp.status,
           quota_exhausted: false,
-          error_code: finishReason === 'MAX_TOKENS' ? 'GEMINI_THOUGHT_BUDGET_EXHAUSTED_MAX_TOKENS' : 'GEMINI_EMPTY_NON_THOUGHT_RESPONSE',
+          finish_reason: finishReason,
+          error_code: finishReason === 'MAX_TOKENS' ? 'PROVIDER_MAX_TOKENS_REACHED' : 'GEMINI_EMPTY_NON_THOUGHT_RESPONSE',
           model,
           detail: JSON.stringify({ finishReason, usage: data?.usageMetadata || null }).slice(0, 220),
         };
@@ -1130,7 +1147,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 8192, tempera
           messages: [{ role: 'user', content: prompt }],
           temperature,
           ...(gModel.includes('gpt-oss') ? { reasoning_effort: 'low' } : {}),
-          max_tokens: Math.min(Math.max(maxTokens, 8192), 16384),
+          ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         };
         const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -1157,7 +1174,7 @@ export async function callGeminiCreator(env, prompt, { maxTokens = 8192, tempera
         model: 'meta-llama/llama-3.3-70b-instruct:free',
         messages: [{ role: 'user', content: prompt }],
         temperature,
-        max_tokens: Math.min(Math.max(maxTokens, 3072), 8192),
+        ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
       };
       const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -1442,7 +1459,7 @@ ${formatHelperPodBrief('seo_packaging')}
   "helper_pod_notes": ["داليا: ...", "عمر: ...", "نيرة: ..."],
   "seo_rationale_ar": "ليه آدم وفريقه الـ 3 اختاروا التاجات والهاشتاجات دي تحديداً للحلقة دي"
 }`;
-    const g = await callGeminiCreator(env, seoPrompt, { maxTokens: 8192, temperature: 0.45, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-08', capability: 'seo_metadata_reasoning', channelId: channel?.id || '' });
+    const g = await callGeminiCreator(env, seoPrompt, { temperature: 0.45, jsonMode: true, thinkingLevel: 'adaptive', employeeId: 'AGT-08', capability: 'seo_metadata_reasoning', channelId: channel?.id || '' });
     const p = extractJsonSafe(g?.text);
     const normHash = (arr, max) => Array.from(new Set(
       (Array.isArray(arr) ? arr : [])

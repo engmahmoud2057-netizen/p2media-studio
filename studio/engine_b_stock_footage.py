@@ -294,7 +294,7 @@ def verify_frame_with_gemini_vision(image_bytes: bytes, narration_ar: str, api_k
                 {"inlineData": {"mimeType": "image/jpeg", "data": b64}},
             ],
         }],
-        "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 1024, "temperature": 0.1},
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent"
     req = urllib.request.Request(

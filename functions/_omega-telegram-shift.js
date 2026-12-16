@@ -24,12 +24,23 @@ export async function readTelegramShift(env, channelId, day) {
   let effectiveDay = day;
   let row = await queryShift(day);
   if (!row) return null;
-  // Post-midnight Cairo fallback: if today's workday hasn't convened yet, load yesterday's active/latest workday so live_shift is NEVER blind!
-  if (!row.workday_id && yesterdayCairo !== day) {
-    const yRow = await queryShift(yesterdayCairo).catch(() => null);
-    if (yRow?.workday_id) {
-      row = yRow;
-      effectiveDay = yesterdayCairo;
+  // Cross-day rollover: if today's workday hasn't convened yet, resolve the latest open/non-terminal workday
+  // across ANY calendar day (falling back to latest settled workday) so live_shift NEVER returns workday_id=null!
+  if (!row.workday_id) {
+    const fallbackWd = await db.prepare(`SELECT idempotency_key, json_extract(response_json,'$.date') AS wd_date
+      FROM omega_idempotency_keys
+      WHERE channel_id = ? AND scope = 'founder_live_workday'
+        AND idempotency_key LIKE 'founder-live-workday:' || ? || ':____-__-__'
+      ORDER BY CASE WHEN status NOT IN ('COMPLETED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`)
+      .bind(channelId, channelId).first().catch(() => null);
+    const fbDate = String(fallbackWd?.wd_date || '').trim()
+      || (fallbackWd?.idempotency_key ? String(fallbackWd.idempotency_key).split(':').pop() : yesterdayCairo);
+    if (fbDate && fbDate !== day) {
+      const fbRow = await queryShift(fbDate).catch(() => null);
+      if (fbRow?.workday_id) {
+        row = fbRow;
+        effectiveDay = fbDate;
+      }
     }
   }
   const { correlation_id, ...shift } = row;

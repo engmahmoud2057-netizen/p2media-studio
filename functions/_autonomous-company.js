@@ -13,6 +13,7 @@ import {
   callGeminiCreator,
   ensureCreatorTables,
   extractJsonSafe,
+  IMMUTABLE_HARD_RED_LINES_AR,
   recordAgentMemory,
   uid,
 } from './_creator-core.js';
@@ -431,7 +432,8 @@ export async function runEndOfDayCompanyReview(env, { channelId = 'zozo_crew', s
       publish_optimizer: publishOpt,
     });
 
-    const reflectPrompt = `أنت اجتماع المراجعة المسائية المستقل لشركة P2Media (الساعة 11 مساءً بتوقيت القاهرة) الموظفون المتاحون حسب الحاجة: ${CREATOR_AGENTS_10.map(a => a.id + ' ' + a.name_ar).join('، ')}.
+    const reflectPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
+أنت اجتماع المراجعة المسائية المستقل لشركة P2Media (الساعة 11 مساءً بتوقيت القاهرة) الموظفون المتاحون حسب الحاجة: ${CREATOR_AGENTS_10.map(a => a.id + ' ' + a.name_ar).join('، ')}.
 قواعد صارمة لا تقبل التهاون:
 1. ممنوع اختلاق أي إنجاز أو درس مستفاد أو أرقام غير موجودة في بيانات اليوم الحقيقية أدناه!
 2. لو لم توجد بيانات ناضجة لدرس جديد، اكتب بصراحة أن الدرس بانتظار اكتمال نوافذ 24h/72h/7d.
@@ -458,7 +460,6 @@ ${factsJson}
       employeeId: 'AGT-10',
       capability: 'production_eod_reflection',
       forbidGroq: production,
-      maxTokens: 8192,
       temperature: 0.35,
       jsonMode: true,
       thinkingLevel: 'adaptive',

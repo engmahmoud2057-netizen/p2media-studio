@@ -287,7 +287,7 @@ jobs:
         run: |
           set -eu
           test -n "$BRIDGE"
-          # Pre-blackout live verification: flip CMTG-PUB out of HOLD via syncMeetingReleasedState + verify GitHub 200 + live Telegram executive loop ($0.00)
+          # Zero-regression hardening verification: flip CMTG-PUB out of HOLD immediately (decoupled from Telegram mutex) + verify GitHub 200 + live Telegram executive loop ($0.00)
           RUN_ID="OMG-PREBLK-${GITHUB_RUN_ID}"
           BASE="https://p2media-studio.pages.dev/api"
           echo "=== 1. Flip CMTG-PUB:tamanina_space:2026-12-15 out of HOLD & Verify Studio Release ==="
