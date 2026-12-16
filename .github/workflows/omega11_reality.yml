@@ -494,6 +494,7 @@ jobs:
       completed_cells: ${{ steps.check.outputs.completed_cells }}
       remaining_cells: ${{ steps.check.outputs.remaining_cells }}
       next_suite: ${{ steps.check.outputs.next_suite }}
+      run_suites: ${{ steps.check.outputs.run_suites }}
     steps:
       - id: check
         name: Check Arena D1 V5 confirmatory completion before allocating runner
@@ -513,17 +514,18 @@ jobs:
           now = datetime.datetime.now(datetime.timezone.utc)
 
           cohorts = [
-              ("SYN16", 64),
-              ("FRA16", 80),
-              ("PORT16", 64),
-              ("MOT16", 32),
+              ("SYN16", "synapse_causal_n16", 64),
+              ("PORT16", "portability_meta_n16", 64),
+              ("FRA16", "fractal_procedural_n16", 80),
+              ("MOT16", "creative_motion_n16", 32),
           ]
-          total_expected = sum(exp for _, exp in cohorts)
+          total_expected = sum(exp for _, _, exp in cohorts)
           total_done = 0
           next_suite = "NONE"
+          run_suites = ""
           per_cohort = {}
 
-          for tag, exp in cohorts:
+          for tag, suite_name, exp in cohorts:
               req = urllib.request.Request(
                   f"{origin}/api/omega-control",
                   data=json.dumps({"action": "arena_confirmatory_state", "batch_id": f"{base}-{tag}"}).encode(),
@@ -534,20 +536,23 @@ jobs:
                   data = json.loads(resp.read().decode())
               obs_n = len(data.get("observations") or {})
               rep = data.get("report") or {}
+              has_checkpoint = isinstance(data.get("prereg"), dict) or isinstance(data.get("paused"), dict)
               done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
-              per_cohort[tag] = f"{done}/{exp}"
+              per_cohort[tag] = f"{done}/{exp}(ckpt={has_checkpoint})"
               total_done += done
-              if next_suite == "NONE" and done < exp:
+              if next_suite == "NONE" and done < exp and has_checkpoint:
                   next_suite = tag
+                  run_suites = suite_name
 
           remaining = max(0, total_expected - total_done)
-          should_run = remaining > 0 and now < deadline
-          print(f"[V5_GATE] done={total_done}/{total_expected} remaining={remaining} next={next_suite} cohorts={per_cohort} deadline_ok={now < deadline} should_run={should_run}", flush=True)
+          should_run = remaining > 0 and bool(run_suites) and now < deadline
+          print(f"[V5_GATE] done={total_done}/{total_expected} remaining={remaining} next={next_suite} run_suites={run_suites} cohorts={per_cohort} deadline_ok={now < deadline} should_run={should_run}", flush=True)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"should_run={'true' if should_run else 'false'}\n")
               fh.write(f"completed_cells={total_done}\n")
               fh.write(f"remaining_cells={remaining}\n")
               fh.write(f"next_suite={next_suite}\n")
+              fh.write(f"run_suites={run_suites}\n")
           PY
 
   v5_confirmatory:
@@ -599,7 +604,7 @@ jobs:
           ARENA_REQUIRE_COMPLETE: '1'
           ARENA_CONF_OUT_DIR: confirmatory_v5_out
           ARENA_CONF_BATCH_ID: CONF-20261215-V5-CONFIRMATORY
-          ARENA_CONF_SUITES: synapse_causal_n16,fractal_procedural_n16,portability_meta_n16,creative_motion_n16
+          ARENA_CONF_SUITES: ${{ github.event.inputs.suites || needs.v5_gate.outputs.run_suites }}
           ARENA_SYNAPSE_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
           ARENA_FRACTAL_PINNED_MODEL: deepseek/deepseek-v4.1-flash:free
           ARENA_PORTABILITY_PINNED_MODEL: gemini-3.6-flash
@@ -620,7 +625,7 @@ jobs:
           retention-days: 30
           overwrite: true
       - name: Self-chain next V5 Confirmatory run if incomplete and providers healthy
-        if: ${{ always() && !cancelled() && steps.v5_run.outcome != 'skipped' }}
+        if: ${{ steps.v5_run.outcome == 'success' }}
         env:
           BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
           DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
@@ -643,13 +648,19 @@ jobs:
                   body = resp.read().decode()
                   return resp.status, (json.loads(body) if body.strip() else {})
 
-          cohorts = [("SYN16", 64), ("FRA16", 80), ("PORT16", 64), ("MOT16", 32)]
-          total_expected = sum(exp for _, exp in cohorts)
+          cohorts = [
+              ("SYN16", "synapse_causal_n16", 64),
+              ("PORT16", "portability_meta_n16", 64),
+              ("FRA16", "fractal_procedural_n16", 80),
+              ("MOT16", "creative_motion_n16", 32),
+          ]
+          total_expected = sum(exp for _, _, exp in cohorts)
           total_done = 0
           next_suite = "NONE"
+          next_suite_name = ""
           per_cohort = {}
 
-          for tag, exp in cohorts:
+          for tag, suite_name, exp in cohorts:
               _, data = api_post(
                   f"{origin}/api/omega-control",
                   {"action": "arena_confirmatory_state", "batch_id": f"{base}-{tag}"},
@@ -657,17 +668,23 @@ jobs:
               )
               obs_n = len(data.get("observations") or {})
               rep = data.get("report") or {}
+              has_checkpoint = isinstance(data.get("prereg"), dict) or isinstance(data.get("paused"), dict)
               done = exp if rep.get("status") == "CONFIRMATORY_COMPLETED" else min(exp, obs_n)
-              per_cohort[tag] = f"{done}/{exp}"
+              per_cohort[tag] = f"{done}/{exp}(ckpt={has_checkpoint})"
               total_done += done
-              if next_suite == "NONE" and done < exp:
+              if next_suite == "NONE" and done < exp and has_checkpoint:
                   next_suite = tag
+                  next_suite_name = suite_name
 
           remaining = max(0, total_expected - total_done)
-          print(f"[V5_SELF_CHAIN] progress={total_done}/{total_expected} remaining={remaining} next={next_suite} cohorts={per_cohort}", flush=True)
+          print(f"[V5_SELF_CHAIN] progress={total_done}/{total_expected} remaining={remaining} next={next_suite} suite={next_suite_name} cohorts={per_cohort}", flush=True)
 
           if remaining <= 0:
               print("[V5_SELF_CHAIN_SKIP] ALL_240_CELLS_COMPLETE — will not re-dispatch", flush=True)
+              raise SystemExit(0)
+
+          if not next_suite_name:
+              print("[V5_SELF_CHAIN_SKIP] NO_CHECKPOINTED_SUITE_ELIGIBLE — remaining cohorts await holdout claim reconciliation", flush=True)
               raise SystemExit(0)
 
           if now >= deadline:
@@ -738,7 +755,7 @@ jobs:
               "inputs": {
                   "mode": "confirmatory",
                   "batch_id": base,
-                  "suites": "synapse_causal_n16,fractal_procedural_n16,portability_meta_n16,creative_motion_n16",
+                  "suites": next_suite_name,
                   "max_runtime_minutes": "162",
                   "campaign_deadline_utc": os.environ["V5_DEADLINE_UTC"],
                   "recovery_source": "v5_self_chain",
