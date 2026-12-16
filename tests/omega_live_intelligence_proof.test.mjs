@@ -277,7 +277,7 @@ test('Proof #4: 12-Metric Multi-Horizon Evolution, 15 Employee Profiles (0 IQ), 
 
   // 15 Employee Profiles (ZERO fictional IQ scores!)
   const profiles = await buildEmployeeIntelligenceProfiles(db, { channelId: 'tamanina_space' });
-  assert.equal(profiles.employee_count, 15);
+  assert.equal(profiles.employee_count, 16);
   assert.equal(profiles.fictional_iq_scores_present, false);
   for (const p of profiles.profiles) {
     assert.equal('iq_score' in p, false);

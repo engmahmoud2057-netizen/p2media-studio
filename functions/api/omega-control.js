@@ -2388,7 +2388,7 @@ async function arenaAction(action,env,body) {
         && routerDirect?.ok
         && routerPerModel503?.ok
         && routerPerModel503?.shared_gemini_not_poisoned
-        && employeeCoverage.length === 15
+        && employeeCoverage.length === CREATOR_AGENTS_10.length
         && employeeCoverage.every((e) => e.cascade_bound)
         && Number(paidTraces?.cnt) === 0
       ),
@@ -2413,7 +2413,8 @@ async function arenaAction(action,env,body) {
       coverage: {
         employees_covered: employeeCoverage.filter((e) => e.cascade_bound).length,
         employees_total: employeeCoverage.length,
-        all_15_employees_verified: employeeCoverage.length === 15 && employeeCoverage.every((e) => e.cascade_bound),
+        all_15_employees_verified: employeeCoverage.length === CREATOR_AGENTS_10.length && employeeCoverage.every((e) => e.cascade_bound),
+        all_16_employees_verified: employeeCoverage.length === CREATOR_AGENTS_10.length && employeeCoverage.every((e) => e.cascade_bound),
         mandatory_scope_count: MANDATORY_INSTITUTION_SCOPE.length,
         dual_intelligence_layers_count: layerDepthAudit.length,
         layer_adaptive_depths: layerDepthAudit,
@@ -2830,6 +2831,61 @@ async function arenaAction(action,env,body) {
     return jsonResponse(prep?.ok ? 200 : 409, {
       ...prep,
       deployed_commit_sha: env?.CF_PAGES_COMMIT_SHA || null,
+    });
+  }
+
+  if (action === 'agt16_enrich_episode_preview') {
+    const {
+      analyzeAudiencePsychologyFromD1,
+      evaluateAndEnrichEpisodePsychology,
+      persistPsychologyHookTag,
+    } = await import('../_omega-behavioral-psychology.js');
+    const channelId = String(body.channel_id || 'tamanina_space').trim();
+    const episodeId = String(body.episode_id || '').trim();
+    const useLiveLlm = body.use_live_llm === true;
+    const persistTag = body.persist_tag === true;
+    let ep = episodeId
+      ? await env.DB.prepare('SELECT id, channel_id, title_ar, hook_ar, script_json FROM creator_episodes WHERE id = ? AND channel_id = ?')
+          .bind(episodeId, channelId).first().catch(() => null)
+      : await env.DB.prepare(`SELECT id, channel_id, title_ar, hook_ar, script_json FROM creator_episodes
+          WHERE channel_id = ? AND publish_status = 'ypp_approved_ready_to_render' ORDER BY created_at ASC LIMIT 1`)
+          .bind(channelId).first().catch(() => null);
+    if (!ep) {
+      return jsonResponse(404, { ok: false, error: 'EPISODE_NOT_FOUND', channel_id: channelId, episode_id: episodeId || null });
+    }
+    const brief = await analyzeAudiencePsychologyFromD1(env.DB, { channelId, limit: 20 });
+    const enrichment = await evaluateAndEnrichEpisodePsychology({
+      db: env.DB,
+      env,
+      channelId,
+      episode: {
+        id: ep.id,
+        channel_id: ep.channel_id,
+        title_ar: ep.title_ar,
+        hook_ar: ep.hook_ar,
+        script: (() => { try { return JSON.parse(ep.script_json || '{}'); } catch { return {}; } })(),
+      },
+      audienceBrief: brief,
+      useLiveLlm,
+    });
+    if (persistTag && enrichment?.ok) {
+      await persistPsychologyHookTag(env.DB, { channelId, episodeId: ep.id, enrichment }).catch(() => null);
+    }
+    const agentsCnt = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM agents').first().catch(() => null);
+    const agt16Row = await env.DB.prepare('SELECT id, name_ar, role_en, routing_tier, status FROM agents WHERE id = ?').bind('AGT-16').first().catch(() => null);
+    return jsonResponse(200, {
+      ok: Boolean(enrichment?.ok),
+      deployed_commit_sha: env?.CF_PAGES_COMMIT_SHA || null,
+      agents_count_d1: Number(agentsCnt?.cnt ?? 0),
+      agt16_row: agt16Row,
+      audience_brief: {
+        comments_sample_size: brief.comments_sample_size,
+        shorts_sample_size: brief.shorts_sample_size,
+        top_pain_points: brief.top_pain_points,
+        retention_summary: brief.retention_summary,
+      },
+      enrichment,
+      cost_usd: 0,
     });
   }
 

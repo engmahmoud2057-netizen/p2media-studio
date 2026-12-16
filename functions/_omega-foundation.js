@@ -18,7 +18,7 @@ import { PROTECTED_CHANNELS } from './_feature-flags.js';
 
 export const OMEGA_CONTRACT_POLICY = Object.freeze({
   version: '1.0.0-phase1',
-  expected_employee_count: 15,
+  expected_employee_count: 16,
   additional_spend_usd_max: 0,
   billing_activation_allowed: false,
   autonomous_code_modification_allowed: false,
@@ -161,10 +161,10 @@ export function assertOmegaContractInvariants({
   requestResearchGpuSec = 0,
 } = {}) {
   if (!Array.isArray(agents) || agents.length !== OMEGA_CONTRACT_POLICY.expected_employee_count) {
-    throw new Error(`OMEGA_CONTRACT_VIOLATION (OMEGA-INV-01): expected exactly 15 employees, found ${agents?.length}`);
+    throw new Error(`OMEGA_CONTRACT_VIOLATION (OMEGA-INV-01): expected exactly ${OMEGA_CONTRACT_POLICY.expected_employee_count} employees, found ${agents?.length}`);
   }
   const ids = new Set(agents.map((a) => a?.id));
-  for (let i = 1; i <= 15; i += 1) {
+  for (let i = 1; i <= OMEGA_CONTRACT_POLICY.expected_employee_count; i += 1) {
     const id = `AGT-${String(i).padStart(2, '0')}`;
     if (!ids.has(id)) {
       throw new Error(`OMEGA_CONTRACT_VIOLATION (OMEGA-INV-01): missing canonical employee identity ${id}`);

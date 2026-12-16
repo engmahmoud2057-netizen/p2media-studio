@@ -29,8 +29,8 @@ test('all 15 employee profiles use canonical names and roles; simulations do not
 
     const same = await buildEmployeeIntelligenceProfiles(db, { channelId: 'test-a' });
     const other = await buildEmployeeIntelligenceProfiles(db, { channelId: 'test-b' });
-    assert.equal(same.employee_count, 15);
-    assert.equal(other.employee_count, 15);
+    assert.equal(same.employee_count, 16);
+    assert.equal(other.employee_count, 16);
     assert.equal(same.fictional_iq_scores_present, false);
     for (const [index, emp] of CREATOR_AGENTS_10.entries()) {
       assert.equal(same.profiles[index].employee_id, emp.id);

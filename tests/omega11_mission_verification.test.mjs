@@ -405,7 +405,7 @@ test('Phase 07: Intelligent Council retrieves deduplicated shared metrics and ro
   assert.ok(ctx01.retrieved_knowledge_ids.includes('disc:OMG-DSC-1'));
 
   // Reuse shared context across all 15 canonical employees without re-querying shared channel data
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   for (const emp of CREATOR_AGENTS_10) {
     const ctx = await buildRoleSpecificEmployeeContext(db, { DB: db }, {
       channelId: 'tamanina_space',

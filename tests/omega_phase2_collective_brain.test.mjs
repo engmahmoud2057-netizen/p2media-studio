@@ -516,7 +516,7 @@ test('OMEGA Phase 2 Gate #4: Disagreement -> NO_DECISION, Circular Delegation, S
     evidenceIds: ['E1'], objectiveAr: 'تعاون بين أربعة موظفين', roundsRequested: 1,
     independentProposerFn: async ({ agentId }) => ({ agent_id: agentId, stance: 'SUPPORT', proposal_ar: 'مقترح من بيانات الاختبار' }),
   });
-  assert.equal(MAX_COLLAB_PARTICIPANTS, 15);
+  assert.equal(MAX_COLLAB_PARTICIPANTS, 16);
   assert.equal(capRes.participants.length, 4);
 
   // 5) Disagreement / Sharia blocking objection -> explicit NO_DECISION recorded in shadow mode!

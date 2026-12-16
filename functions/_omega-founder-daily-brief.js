@@ -104,7 +104,7 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
     publishing_integrity: (dupVidRow || Number(pausedPubRow?.cnt || 0) > 0)
       ? 'FAIL'
       : (episodesTableVerified ? 'PASS' : 'INSUFFICIENT_EVIDENCE'),
-    employee_availability: (ALL_15_AGENT_IDS.length !== 15 || CREATOR_AGENTS_10.length !== 15)
+    employee_availability: (ALL_15_AGENT_IDS.length !== 16 || CREATOR_AGENTS_10.length !== 16)
       ? 'FAIL'
       : (Number(empTraceRes?.cnt || 0) >= 1 ? 'PASS' : 'INSUFFICIENT_EVIDENCE'),
     channel_isolation: (zozoPaused && tamActive && arenaIsolated && Number(pausedPubRow?.cnt || 0) === 0) ? 'PASS' : 'FAIL',

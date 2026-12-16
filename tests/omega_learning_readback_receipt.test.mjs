@@ -26,7 +26,7 @@ test('offline receipt verification fixture: profile rejects unsigned, fixture, s
   }; }}; }};
   async function count(input = env) {
     const r = await buildEmployeeIntelligenceProfiles(db,{channelId,env:input});
-    assert.equal(r.employee_count,15);
+    assert.equal(r.employee_count,16);
     return r.profiles.find(p=>p.employee_id==='AGT-03').independent_evaluations_count;
   }
   assert.equal(await count(),0);

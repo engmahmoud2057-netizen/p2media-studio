@@ -27,10 +27,10 @@ import {
   truncateOnWordBoundary,
 } from '../functions/api/episodes.js';
 
-test('CreatorOS registers all 15 specialized agents including AGT-14 Khaled & AGT-15 Malek Dynamic Film Director', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+test('CreatorOS registers all 16 specialized agents including AGT-14 Khaled, AGT-15 Malek & AGT-16 Youssef Behavioral Psychologist', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14', 'AGT-15']);
+  assert.deepEqual(ids, ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-09', 'AGT-10', 'AGT-11', 'AGT-12', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16']);
   assert.ok(AI_COMEDY_CLICHE_BANLIST.includes('يا عباقرة'));
   assert.ok(GOLD_CAIRO_SITCOM_EXAMPLES.includes('بندق'));
 });

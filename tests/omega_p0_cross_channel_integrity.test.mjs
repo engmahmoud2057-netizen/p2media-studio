@@ -335,8 +335,8 @@ function createP0AuditMockDb() {
   };
 }
 
-test('P0-SEC-01: ALL 15 canonical employees (AGT-01..AGT-15) route with exact ID+name integrity across all 3 channels', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+test('P0-SEC-01: ALL 16 canonical employees (AGT-01..AGT-16) route with exact ID+name integrity across all 3 channels', () => {
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   const expectedPairs = [
     ['AGT-01', 'كريم', 'يا كريم إيه وضع الكوتا والموارد؟'],
     ['AGT-02', 'مروان', 'يا مروان إيه الترندات النهاردة؟'],
@@ -353,6 +353,7 @@ test('P0-SEC-01: ALL 15 canonical employees (AGT-01..AGT-15) route with exact ID
     ['AGT-13', 'نادية', 'يا نادية إيه خطة نمو المشتركين؟'],
     ['AGT-14', 'خالد', 'يا خالد اعترض على طريقة تفكيرنا'],
     ['AGT-15', 'مالك', 'يا مالك إيه أسلوب الإخراج والمشاهد؟'],
+    ['AGT-16', 'يوسف', 'يا يوسف إيه التحليل النفسي للهوك ده؟'],
   ];
 
   for (const [expId, expName, prompt] of expectedPairs) {

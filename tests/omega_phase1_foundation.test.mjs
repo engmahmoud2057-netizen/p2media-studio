@@ -306,7 +306,7 @@ test('OMEGA Gate #1: Contract invariants enforce 15 employees, $0 spend, no GPU 
   // Baseline contract check passes with actual 15 employees & Zozo DNA untouched
   const verdict = assertOmegaContractInvariants({ agents: CREATOR_AGENTS_10, env: {} });
   assert.equal(verdict.ok, true);
-  assert.equal(verdict.employees_verified, 15);
+  assert.equal(verdict.employees_verified, 16);
   assert.equal(ZOZO_CANONICAL_CHARACTER_BIBLE.characters.length, 4);
 
   // Disabled OMEGA by default: every flag strictly false, even if sub-flags are true while master OMEGA_ENABLED is false!

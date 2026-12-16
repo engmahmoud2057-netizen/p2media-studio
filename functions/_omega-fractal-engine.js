@@ -300,7 +300,7 @@ export async function registerCompositionalSkillNode(db, env, {
   }
   const corr = correlationId || createCorrelationId('OMG-FRC-SKILL');
   if (!VALID_AGENT_IDS.has(String(ownerAgentId || ''))) {
-    return { ok: false, rejected: true, code: 'INVALID_EMPLOYEE_ID', detail: 'Only existing 15 employees (AGT-01..AGT-15) may own skills.' };
+    return { ok: false, rejected: true, code: 'INVALID_EMPLOYEE_ID', detail: 'Only canonical employees (AGT-01..AGT-16) may own skills.' };
   }
   const evIds = (Array.isArray(supportingEvidenceIds) ? supportingEvidenceIds : []).map((x) => String(x || '').trim()).filter(Boolean);
   if (evIds.length === 0) {

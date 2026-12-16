@@ -359,10 +359,10 @@ test('ADV-15: Dependency & License Manifest keeps ALL restricted/GPU-only models
   assert.equal(byName('real-esrgan').enabled_in_production, false);
 });
 
-test('ADV-16: Zero duplicate employees — exact 15 specialized agents preserved (AGT-01..AGT-15)', () => {
+test('ADV-16: Zero duplicate employees — exact 16 specialized agents preserved (AGT-01..AGT-16)', () => {
   const ids = CREATOR_AGENTS_10.map((a) => a.id);
-  assert.equal(new Set(ids).size, 15);
-  assert.equal(ids.length, 15);
+  assert.equal(new Set(ids).size, 16);
+  assert.equal(ids.length, 16);
 });
 
 test('ADV-17: AI comedy cliché banlist actively catches generic robotic Arabic phrases', () => {

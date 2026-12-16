@@ -4,7 +4,7 @@ import { CREATOR_AGENTS_10 } from '../functions/_creator-core.js';
 import { buildGroundedTelegramSystemPrompt, routeQuestionToResponsibleEmployee } from '../functions/api/telegram.js';
 
 test('offline Telegram routing and prompt preserve the 15 canonical identities and follow-ups', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   for (const employee of CREATOR_AGENTS_10) {
     const userText = `يا ${employee.name_ar} عندي سؤال يخص دورك`;
     const specialist = routeQuestionToResponsibleEmployee(userText);

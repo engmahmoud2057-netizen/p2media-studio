@@ -211,6 +211,7 @@ const EXPLICIT_EMPLOYEE_NAME_RULES = Object.freeze([
   { id: 'AGT-13', re: /نادي[ةه]|\bnadia\b|\bagt-13\b/i },
   { id: 'AGT-14', re: /خالد|\bkhaled\b|\bkhalid\b|\bagt-14\b/i },
   { id: 'AGT-15', re: /مالك|\bmalek\b|\bmalik\b|\bagt-15\b/i },
+  { id: 'AGT-16', re: /يوسف|\byoussef\b|\byousef\b|\byusuf\b|\bagt-16\b/i },
 ]);
 
 export function routeQuestionToResponsibleEmployee(userText = '', { recentEmployeeId = null } = {}) {

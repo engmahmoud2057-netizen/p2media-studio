@@ -114,14 +114,14 @@ function createMultiChannelDb() {
 }
 
 test('Phase 5 Isolation: reuses exact 15 employees, strictly isolates channel_id context & blocks contamination', async () => {
-  assert.equal(CREATOR_AGENTS_10.length, 15, 'Must never duplicate employees');
+  assert.equal(CREATOR_AGENTS_10.length, 16, 'Must never duplicate employees');
   const db = createMultiChannelDb();
 
   const zozoEnv = await loadChannelContextEnvelope(db, 'zozo_crew');
   const carsEnv = await loadChannelContextEnvelope(db, 'cars_world');
 
-  assert.equal(zozoEnv.employee_roster_count, 15);
-  assert.equal(carsEnv.employee_roster_count, 15);
+  assert.equal(zozoEnv.employee_roster_count, 16);
+  assert.equal(carsEnv.employee_roster_count, 16);
   assert.equal(zozoEnv.individual_employee_memories[0].lesson_ar, 'درس زوزو الخاص فقط');
   assert.equal(carsEnv.individual_employee_memories[0].lesson_ar, 'درس عالم السيارات الخاص فقط');
   assert.deepEqual(zozoEnv.assigned_resources.map((r) => r.id), ['RES-ZOZO-HF']);
@@ -194,7 +194,7 @@ test('Phase 5 Tarek Multi-Channel Routing, Daily Executive Report & Auth Guard (
 
   const rep = await generateMultiChannelDailyFounderReport({ DB: db }, { sendTelegram: false });
   assert.equal(rep.ok, true);
-  assert.equal(rep.employee_count_preserved, 15);
+  assert.equal(rep.employee_count_preserved, 16);
   assert.equal(rep.channels_reported, 3);
   assert.ok(rep.report_text_ar.includes('عائلة زوزو'));
   assert.ok(rep.report_text_ar.includes('عالم السيارات'));

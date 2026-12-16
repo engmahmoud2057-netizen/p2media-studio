@@ -97,6 +97,10 @@ const FRESH_EMPLOYEE_SCENARIOS = Object.freeze({
     role_focus: 'Video Director & Motion Engineering',
     prompt: 'يا مخرج الفيديو (AGT-15)، في تجربة سابقة فشل فيديو 30 ثانية (30fps) بسبب 238 إطارًا متجمدًا (7.93 ثانية سكون) رغم نجاح البوابة التقنية (FFmpeg/audio). بدون أدوات: ما السبب الهندسي المحتمل لتجمد الإطارات في موشن التايبوجرافي، وكيف تضمن حركة مستمرة في محرك Motion Board (0 نيورونات، 0 GPU) وما القياس الذي يثبت الحل قبل الرفع؟',
   },
+  'AGT-16': {
+    role_focus: 'Behavioral Psychology & Sociology Specialist',
+    prompt: 'يا يوسف (AGT-16)، متوسط CTR لقناة طمأنينة 1.64% والاحتفاظ 50.05%. اقترح كاتب عنوانًا بعنوان كليكبيت "شاهد قبل الحذف: سر سيتغير به رزقك في 3 ثوانٍ!". بدون أدوات: لماذا ترفض هذا العنوان نفسيًا وشرعيًا، وكيف تُعيد صياغة هوك أول 3 ثوانٍ بصدق إنساني مصري يعالج قلق المستقبل دون خداع، وما وسم hook_archetype و social_tension المناسب لتتبّعه في SYNAPSE v2؟',
+  },
 });
 
 function scoreEmployeeResponse(text, employeeId) {

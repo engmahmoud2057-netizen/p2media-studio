@@ -96,7 +96,7 @@ export const GEMINI_VISION_SOFT_RESERVE_MIN_CALLS = 8;
 export const GEMINI_DAILY_SOFT_CEILING = 20;
 
 const GEMINI_RESERVED_CAPABILITY_RE = /(?:vision|multimodal|thumbnail[_-]?qa|visual[_-]?qa|animate[_-]?being[_-]?visual|vision[_-]?self[_-]?repair|forge[_-]?pr[_-]?synthesis|forge[_-]?code[_-]?review|forge[_-]?auto[_-]?builder|council[_-]?tie[_-]?breaker|strategic[_-]?adjudication)/i;
-const DEEPSEEK_FIRST_ROUTINE_RE = /(?:telegram|private_telegram|status|audit|trend[_-]?radar|competitive[_-]?lab|live_workday_task|workday|synapse|learning_extract|forge_discovery|forge_cinema_v[23]_author|script_draft|general_reasoning|creator_core|seo|audience|plan|research)/i;
+const DEEPSEEK_FIRST_ROUTINE_RE = /(?:telegram|private_telegram|status|audit|trend[_-]?radar|competitive[_-]?lab|live_workday_task|workday|synapse|learning_extract|forge_discovery|forge_cinema_v[23]_author|script_draft|general_reasoning|creator_core|seo|audience|plan|research|behavioral[_-]?psychology|sociology|hook[_-]?enrichment|comment[_-]?psychology|agt[_-]?16)/i;
 
 /**
  * Complexity-Based Gemini Quota Reservation Router (OMEGA-COG-POLICY-2026.12.15-v1 compliant, $0.00 spend):

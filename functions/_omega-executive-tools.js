@@ -671,7 +671,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L2+L5+L10+L11',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'Inspect any employee’s (AGT-01..AGT-15) real completed work, active plans and reasons, acquired individual memories, discoveries (truthful if none), validated/rejected hypotheses, skills/tools, and SYNAPSE transfers. Args: {"employee_id":"AGT-01..AGT-15"}.',
+    description: 'Inspect any employee’s (AGT-01..AGT-16) real completed work, active plans and reasons, acquired individual memories, discoveries (truthful if none), validated/rejected hypotheses, skills/tools, and SYNAPSE transfers. Args: {"employee_id":"AGT-01..AGT-16"}.',
     async execute({ db, channelId, employeeId }, args = {}) {
       const targetId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.employee_id || '').trim())
         ? String(args.employee_id).trim()
@@ -839,7 +839,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L6+L8',
     mode: 'task_create',
     allowed_on_paused: true,
-    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-15). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
+    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-16). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
     async execute({ db, channelId, employeeId, correlationId }, args = {}) {
       const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first().catch(() => null);
       if (Number(ctrl?.kill_switch_active) === 1) {
@@ -1315,6 +1315,24 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         ok: Boolean(memId),
         data: { memory_id: memId, target_employee_id: targetAgent, title_ar: titleAr },
         summary_ar: `تم حفظ توجيه المؤسس في الذاكرة المؤسسية للقناة (${memId}).`,
+      };
+    },
+  },
+
+  inspect_audience_psychology_agt16: {
+    name: 'inspect_audience_psychology_agt16',
+    domain: 'psychology',
+    layer: 'L1+L4+L7',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY AGT-16 (يوسف — Behavioral Psychology & Sociology) inspection of yt_recent_comments and yt_shorts_intelligence for recurring viewer emotional pain points, retention vs 50.05%, and CTR vs 1.64% (never fabricates signals when sample_size=0). Optional args: {"limit":20}.',
+    async execute({ db, channelId }, args = {}) {
+      const { analyzeAudiencePsychologyFromD1 } = await import('./_omega-behavioral-psychology.js');
+      const brief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: Number(args.limit || 20) });
+      return {
+        ok: Boolean(brief?.ok),
+        data: brief,
+        summary_ar: brief?.grounded_note_ar || 'تعذر قراءة التحليل النفسي للجمهور.',
       };
     },
   },

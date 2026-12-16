@@ -125,6 +125,7 @@ const EMPLOYEE_NAME_ALIASES = Object.freeze([
   { id: 'AGT-13', patterns: [/نادي[ةه]/i, /nadia/i, /\bagt-13\b/i] },
   { id: 'AGT-14', patterns: [/خالد/i, /khaled/i, /khalid/i, /\bagt-14\b/i] },
   { id: 'AGT-15', patterns: [/مالك/i, /malek/i, /malik/i, /\bagt-15\b/i] },
+  { id: 'AGT-16', patterns: [/يوسف/i, /youssef/i, /yousef/i, /yusuf/i, /\bagt-16\b/i] },
 ]);
 
 const AGENT_BY_ID = new Map(CREATOR_AGENTS_10.map((a) => [a.id, a]));

@@ -43,6 +43,10 @@ import {
 import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 import { assignEpisodeToOperationalExperiment } from '../_omega-artificial-scientist.js';
 import { recordNaturalWorkdayPublishingDecision } from '../_omega-public-workday.js';
+import {
+  evaluateAndEnrichEpisodePsychology,
+  persistPsychologyHookTag,
+} from '../_omega-behavioral-psychology.js';
 
 const ALLOWED_MOTION_REFS = new Set([
   'podcast_hard_cut',
@@ -2635,6 +2639,27 @@ ${shariaRules}
     }
 
     const epIdT = uid('EP');
+    // Section 02 & 07 — AGT-16 (يوسف) Behavioral Psychology evaluation & SYNAPSE v2 hook tagging ($0.00 deterministic during release)
+    const agt16Psych = await evaluateAndEnrichEpisodePsychology({
+      db,
+      env,
+      channelId,
+      episode: { id: epIdT, channel_id: channelId, title_ar: finalEpData.title_ar, hook_ar: finalEpData.hook_ar, script: finalEpData.script },
+      useLiveLlm: false,
+    }).catch(() => null);
+    if (agt16Psych?.ok) {
+      finalEpData.script = {
+        ...(finalEpData.script || {}),
+        psychology_profile: {
+          employee_id: agt16Psych.employee_id,
+          hook_archetype: agt16Psych.hook_archetype,
+          social_tension: agt16Psych.social_tension,
+          enriched_hook_3s_ar: agt16Psych.enriched_hook_3s_ar,
+          narrative_tension_arc_ar: agt16Psych.narrative_tension_arc_ar,
+          synapse_metadata: agt16Psych.synapse_metadata,
+        },
+      };
+    }
     const publishStatusT = yppT.can_auto_publish ? 'ypp_approved_ready_to_render' : 'needs_ypp_fix';
     const createdIso = cairoNow().iso;
     const claimSummary = {
@@ -2723,6 +2748,16 @@ ${shariaRules}
       episodeId: epIdT,
       correlationId: corr,
     }).catch(() => null);
+
+    // Section 07 — Persist AGT-16 structured hook_archetype/social_tension tag for SYNAPSE v2 & Artificial Scientist
+    if (agt16Psych?.ok) {
+      await persistPsychologyHookTag(db, {
+        channelId,
+        episodeId: epIdT,
+        enrichment: agt16Psych,
+        correlationId: corr,
+      }).catch(() => null);
+    }
 
     recentTitles.unshift(finalEpData.title_ar);
     released.push({

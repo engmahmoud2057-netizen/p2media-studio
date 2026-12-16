@@ -42,6 +42,10 @@ import {
   runPostMeetingIntelligenceRecording,
   runPreMeetingIntelligenceEnrichment,
 } from '../_omega-live-orchestrator.js';
+import {
+  analyzeAudiencePsychologyFromD1,
+  summarizePsychologyBriefForPrompt,
+} from '../_omega-behavioral-psychology.js';
 
 export const SHORTS_ONLY_POLICY = Object.freeze({
   strategy_mode: 'shorts_only_2_per_day',
@@ -528,6 +532,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     videos_collected: Number((await db.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = ? AND window_label = 'rolling_28d'").bind(channelId).first().catch(() => ({ c: 0 })))?.c || 0),
   };
   const salmaLearning = await runSalmaAudienceLearningEngine(db, { channelId }).catch(() => null);
+  const agt16PsychBrief = await analyzeAudiencePsychologyFromD1(db, { channelId, limit: 15 }).catch(() => null);
+  const agt16PsychPromptLine = summarizePsychologyBriefForPrompt(agt16PsychBrief);
   const publishOptimizer = await computeOptimalPublishSchedule(db, { channelId }).catch(() => unavailablePublishSchedule('observation_read_unavailable'));
   const portfolioStrategy = await getOrUpdatePortfolioStrategy(db, { channelId }).catch(() => ({ proven_pct: 60, variation_pct: 30, experimental_pct: 10 }));
   const salmaFeedbackList = await loadLatestSalmaFeedbackForAgents(db, { channelId }).catch(() => []);
@@ -644,7 +650,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
     : '';
   if (env?.GEMINI_API_KEY) {
     const prompt = isTamanina
-      ? `أنت مجلس الخبراء التنفيذي المستقل (15 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
+      ? `أنت مجلس الخبراء التنفيذي المستقل (16 موظفاً في P2Media) لقناة «${chRow.name}» (${chRow.handle}) بتاريخ ${cairo.date}.
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
 مبدأ القيادة والحرية المطلقة للموظفين (توجيه المؤسس الصريح — عقلية الانتشار الفيروسي وأعلى Modern Graphic):
 - لكم **مطلق الحرية الإبداعية الكاملة 100%** في الكتابة (3 إلى 6 مشاهد، اختيار الموضوع والأسلوب والإيقاع) والإخراج (فيديوهات طبيعة/عمارة/كون/مشاهد سينمائية هادئة مرخّصة من Pixabay/Pexels/Wikimedia، أو لوحات أصلية بـ Cloudflare FLUX مع الالتزام بضابط الحشمة الشرعية، أو موشن جرافيك/تايبوجرافي/وايت بورد/إنفوجرافيك، وتصميم الكادر بحرية بدون أي قوالب مكررة!).
@@ -662,7 +668,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 - **أعلى دول الجمهور:** ${liveCountriesStr} | **الـ CTR الحقيقي:** ${liveCtrDisplay}
 - **آخر تعليقات الجمهور الحية (لاستلهام أسئلتهم ومشاكلهم):** ${liveCommentsStr}
 - **توصيات سلمى (AGT-04 تحليل الجمهور):** ${salmaFeedbackStr}
-- **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
+${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
 - **الآيات القرآنية المستخدمة في آخر 14 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}${omegaPromptBlock}

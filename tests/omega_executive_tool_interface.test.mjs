@@ -369,7 +369,7 @@ test('All 15 employees map to real executable tools and security boundaries (aut
   const env = makeFounderEnv(db);
 
   // Every canonical employee AGT-01..AGT-15 has real executable tools in EXECUTIVE_TOOL_REGISTRY
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   assert.equal(DUAL_INTELLIGENCE_CAPABILITIES.length, 11);
   for (const emp of CREATOR_AGENTS_10) {
     const tools = EMPLOYEE_AUTHORIZED_TOOLS[emp.id];

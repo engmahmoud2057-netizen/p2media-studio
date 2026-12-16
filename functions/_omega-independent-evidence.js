@@ -60,7 +60,7 @@ export async function verifyIndependentExecution(env, record, expected, options 
     }
     if (doc.schema !== INDEPENDENT_EVIDENCE_CLASS || doc.environment !== expectedEnvironment
         || Object.entries(expected).some(([key, value]) => !(typeof value === 'string' && value && doc[key] === value))
-        || !/^AGT-(0[1-9]|1[0-5])$/.test(doc.evaluator_agent_id || '')
+        || !/^AGT-(0[1-9]|1[0-6])$/.test(doc.evaluator_agent_id || '')
         || doc.evaluator_agent_id === doc.subject_agent_id || !digest(doc.protected_set_sha256) || !digest(doc.rubric_sha256)
         || doc.unseen !== true || doc.safety_pass !== true || doc.additional_spend_usd !== 0) return null;
     const frozen = Date.parse(doc.frozen_at);

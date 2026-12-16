@@ -170,6 +170,7 @@ export const CREATOR_AGENTS_10 = [
   { id: 'AGT-13', name_ar: 'نادية', role_ar: 'مسؤولة الهوية والخوارزمية والجمهور (Algorithm & Audience Strategist)', role_en: 'Audience Identity, Dialect Cohesion & Algorithm Strategist', focus: 'Protects channel algorithm clustering (blocks harmful dialect/niche splits below 1,000 subs using real geo/AVP/CTR data)' },
   { id: 'AGT-14', name_ar: 'خالد', role_ar: 'ناقد الضحك والشارع المصري وكاشف كلام الـ AI (Hostile Comedy Critic)', role_en: 'Hostile Egyptian Street Comedy Critic & AI-Cliché Killer', focus: 'Independently roasts competing drafts, enforces the Character Swap Test, bans robotic AI clichés, and rejects unfunny scripts before Mazen final polish' },
   { id: 'AGT-15', name_ar: 'مالك', role_ar: 'المخرج السينمائي ومصمم الأماكن واللقطات والتحريك (Dynamic Scene & Animation Director)', role_en: 'Autonomous Dynamic Location, Storyboard & Animation Director', focus: 'Reads every episode script and dynamically directs custom story locations (zero hardcoded sets), new character-in-scene image prompts, locked podcast studio continuity, expressions, gaze, framing & light fast animation' },
+  { id: 'AGT-16', name_ar: 'يوسف', role_ar: 'أخصائي علم النفس السلوكي وعلم الاجتماع (Behavioral Psychology & Sociology Specialist)', role_en: 'Behavioral Psychology & Sociology Specialist', focus: 'Arabic/Egyptian audience psychology, social dynamics, emotional hooks, retention & CTR psychology, comment pain-point extraction, and SYNAPSE v2 hook_archetype/social_tension tagging (strictly rejecting clickbait lies and enforcing POLICY_RELIGIOUS_MODESTY_GUARD and sacred Quran rules)', routing_tier: 'deepseek_first' },
 ];
 
 export const CANONICAL_AGENT_BY_ID = Object.freeze(
@@ -177,7 +178,7 @@ export const CANONICAL_AGENT_BY_ID = Object.freeze(
 );
 
 /**
- * Single Source of Truth for canonical employee identity (AGT-01..AGT-15).
+ * Single Source of Truth for canonical employee identity (AGT-01..AGT-16).
  * Guarantees employee IDs and Arabic names ALWAYS agree (Salma=AGT-03, Nour=AGT-04, Jana=AGT-09).
  */
 export function getCanonicalEmployee(idOrName = 'AGT-10') {
@@ -195,7 +196,7 @@ export function getExplicitlyAddressedEmployeeIds(text = '') {
   const value = String(text ?? '').normalize('NFKC').replace(/[\u064B-\u065F\u0670]/gu, '')
     .replace(/[أإآ]/gu, 'ا').replace(/ى/gu, 'ي').replace(/ة/gu, 'ه');
   const hits = [];
-  for (const match of value.matchAll(/(?<![\p{L}\p{N}_])AGT-(?:0[1-9]|1[0-5])(?![\p{L}\p{N}_])/giu)) {
+  for (const match of value.matchAll(/(?<![\p{L}\p{N}_])AGT-(?:0[1-9]|1[0-6])(?![\p{L}\p{N}_])/giu)) {
     hits.push([match.index, match[0].toUpperCase()]);
   }
   const names = new Map(CREATOR_AGENTS_10.map(agent => [
@@ -519,6 +520,16 @@ export async function isStrictFounderAuthorized(request, env) {
 export async function ensureCreatorTables(db) {
   if (!db) return;
   await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS agents (
+      id TEXT PRIMARY KEY,
+      name_ar TEXT NOT NULL,
+      role_ar TEXT NOT NULL,
+      role_en TEXT NOT NULL,
+      focus TEXT NOT NULL,
+      routing_tier TEXT NOT NULL DEFAULT 'deepseek_first',
+      status TEXT NOT NULL DEFAULT 'ACTIVE',
+      updated_at TEXT NOT NULL
+    )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS creator_channels (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -741,6 +752,13 @@ export async function ensureCreatorTables(db) {
         id, channel_id, agent_id, memory_type, title_ar, lesson_ar, importance, times_applied, source_episode_id, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)`
     ).bind(m.id, m.channel_id, m.agent_id, m.memory_type, m.title_ar, m.lesson_ar, m.importance, now, now).run().catch(() => {});
+  }
+  for (const ag of CREATOR_AGENTS_10) {
+    const tier = ag.routing_tier || ((ag.id === 'AGT-05' || ag.id === 'AGT-11') ? 'gemini_reserved' : 'deepseek_first');
+    await db.prepare(
+      `INSERT OR IGNORE INTO agents (id, name_ar, role_ar, role_en, focus, routing_tier, status, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`
+    ).bind(ag.id, ag.name_ar, ag.role_ar, ag.role_en, ag.focus, tier, now).run().catch(() => {});
   }
 }
 

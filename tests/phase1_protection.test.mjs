@@ -41,7 +41,7 @@ test('Phase 1 Production Protection Guard: protects zozo_crew from deletion, DNA
 });
 
 test('Phase 1 Preservation Check: all 15 employees and Zozo 4 canonical voices remain intact', () => {
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   const voiceMap = Object.fromEntries(ZOZO_CANONICAL_CHARACTER_BIBLE.characters.map((c) => [c.id, c.locked_voice]));
   assert.deepEqual(voiceMap, { zozo: 'Aoede', sambo: 'Puck', bondoq: 'Charon', tota: 'Leda' });
 });

@@ -285,7 +285,7 @@ test('All 15 employees and all 11 OMEGA layers preserve identity, operational me
   await seedStudioProof(db);
   const env = makeFounderEnv(db);
 
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   assert.equal(DUAL_INTELLIGENCE_CAPABILITIES.length, 11);
 
   const sampleTools = [{
@@ -451,7 +451,7 @@ test('All 15 private Telegram identities start on qualified Gemini with healthy 
   const db = createMemoryD1();
   await seedStudioProof(db);
   const env = makeFounderEnv(db);
-  assert.equal(new Set(CREATOR_AGENTS_10.map(e => e.id)).size, 15);
+  assert.equal(new Set(CREATOR_AGENTS_10.map(e => e.id)).size, 16);
   for (const { id } of CREATOR_AGENTS_10) {
     const callsLog = [];
     const result = await runTelegramReasoning(env, 'Return JSON.', {

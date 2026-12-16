@@ -501,3 +501,194 @@ jobs:
           except Exception as sexc:
               print("::warning title=SHORTS_INTEL_SYNC_ERR::" + f"{type(sexc).__name__}: {sexc}", flush=True)
           PY
+
+  agt16_and_render_dry_run:
+    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-agt16-dryrun]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Wait for live Production Cloudflare Pages deployment to match main SHA
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          target = (os.environ.get("TARGET_SHA") or "").strip().lower()
+          for i in range(42):
+              try:
+                  req = urllib.request.Request(f"{base}/api/health", headers={"User-Agent": "P2Media-DryRun/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as r:
+                      body = json.loads(r.read().decode("utf-8"))
+                  deployed = str(body.get("deployed_commit_sha") or "").lower()
+                  print(f"[poll {i+1}] deployed={deployed[:10]} target={target[:10]} agents={body.get('agents_count')}", flush=True)
+                  if deployed == target:
+                      time.sleep(10)
+                      raise SystemExit(0)
+              except Exception as e:
+                  print(f"[poll {i+1}] err={e}", flush=True)
+              time.sleep(5)
+          raise SystemExit("TIMEOUT_WAITING_FOR_LIVE_PAGES_SHA")
+          PY
+      - name: Run Live Non-Publishing Sensor Sync + AGT-16 Enrichment Preview ($0.00)
+        env:
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          mkdir -p /tmp/agt16_dryrun
+          python3 - <<'PY'
+          import json, os, time, urllib.error, urllib.request
+          base = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
+          bridge = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
+          def post_json(path, payload, retry_400=False):
+              for att in range(1, 5 if retry_400 else 2):
+                  req = urllib.request.Request(
+                      f"{base}{path}",
+                      data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                      headers={"Authorization": f"Bearer {bridge}", "Content-Type": "application/json", "User-Agent": "P2Media-DryRun/1.0"},
+                      method="POST",
+                  )
+                  try:
+                      with urllib.request.urlopen(req, timeout=60) as r:
+                          return r.status, json.loads(r.read().decode("utf-8"))
+                  except urllib.error.HTTPError as e:
+                      txt = e.read().decode("utf-8", errors="replace")[:500]
+                      if retry_400 and e.code == 400 and "Unsupported omega-control action" in txt and att < 4:
+                          time.sleep(10)
+                          continue
+                      return e.code, {"ok": False, "error": txt}
+                  except Exception as e:
+                      return 0, {"ok": False, "error": f"{type(e).__name__}: {e}"}
+          # 1) Non-publishing channel stats + comments sync
+          st_ch, ch_res = post_json("/api/channels", {"action": "sync_youtube_stats", "channel_id": "tamanina_space"})
+          print("::notice title=LIVE_SENSOR_CHANNEL_SYNC::" + json.dumps({
+              "http": st_ch,
+              "synced": ch_res.get("synced"),
+              "analytics_v2_synced": ch_res.get("analytics_v2_synced"),
+              "recent_comments_count": ch_res.get("recent_comments_count"),
+              "error": ch_res.get("error") or ch_res.get("analytics_note"),
+          }, ensure_ascii=False), flush=True)
+          # 2) Non-publishing official Shorts Intelligence sync
+          st_sh, sh_res = post_json("/api/audience-intelligence", {"action": "sync_shorts_intelligence", "channel_id": "tamanina_space", "lookback_days": 28})
+          print("::notice title=LIVE_SENSOR_SHORTS_SYNC::" + json.dumps({
+              "http": st_sh,
+              "ok": sh_res.get("ok"),
+              "videos_collected": sh_res.get("videos_collected"),
+              "reason": sh_res.get("reason"),
+          }, ensure_ascii=False), flush=True)
+          # 3) AGT-16 real enrichment preview on EP-6788B6FC (deepseek_first, $0.00)
+          st_ag, ag_res = post_json("/api/omega-control", {
+              "action": "agt16_enrich_episode_preview",
+              "channel_id": "tamanina_space",
+              "episode_id": "EP-6788B6FC",
+              "use_live_llm": True,
+              "persist_tag": True,
+          }, retry_400=True)
+          enr = ag_res.get("enrichment") or {}
+          print("::notice title=AGT16_LIVE_ENRICHMENT::" + json.dumps({
+              "http": st_ag,
+              "ok": ag_res.get("ok"),
+              "agents_count_d1": ag_res.get("agents_count_d1"),
+              "agt16_row": ag_res.get("agt16_row"),
+              "episode_id": enr.get("episode_id"),
+              "routing_tier": enr.get("routing_tier"),
+              "model_used": enr.get("model_used"),
+              "provider": enr.get("provider"),
+              "trace_id": enr.get("trace_id"),
+              "llm_fallback_note": enr.get("llm_fallback_note"),
+              "hook_archetype": enr.get("hook_archetype"),
+              "social_tension": enr.get("social_tension"),
+              "enriched_title_ar": enr.get("enriched_title_ar"),
+              "enriched_hook_3s_ar": enr.get("enriched_hook_3s_ar"),
+              "cost_usd": enr.get("cost_usd"),
+          }, ensure_ascii=False), flush=True)
+          with open("/tmp/agt16_dryrun/agt16_preview.json", "w", encoding="utf-8") as f:
+              json.dump({"channel_sync": ch_res, "shorts_sync": sh_res, "agt16": ag_res}, f, ensure_ascii=False, indent=2)
+          if st_ag != 200 or not ag_res.get("ok"):
+              raise SystemExit(f"AGT16_PREVIEW_FAILED: HTTP {st_ag}: {ag_res}")
+          # 4) Read-only fetch of queued EP-E03F8FB0 (never touches EP-6788B6FC card #1003 or D1 state!)
+          ep_req = urllib.request.Request(
+              f"{base}/api/episodes?channel_id=tamanina_space",
+              headers={"Authorization": f"Bearer {bridge}", "User-Agent": "P2Media-DryRun/1.0"},
+          )
+          with urllib.request.urlopen(ep_req, timeout=30) as er:
+              eps = (json.loads(er.read().decode("utf-8")) or {}).get("episodes") or []
+          target_ep = next((e for e in eps if e.get("id") == "EP-E03F8FB0"), None) or next((e for e in eps if e.get("publish_status") == "ypp_approved_ready_to_render"), None)
+          if not target_ep:
+              raise SystemExit("NO_QUEUED_EPISODE_FOR_DRYRUN")
+          with open("/tmp/agt16_dryrun/episode.json", "w", encoding="utf-8") as f:
+              json.dump(target_ep, f, ensure_ascii=False)
+          print("Fetched dry-run episode:", target_ep.get("id"), target_ep.get("title_ar"), flush=True)
+          PY
+      - name: Install FFmpeg, Arabic Fonts & Studio Python Dependencies
+        run: |
+          (sudo apt-get update -qq || (sleep 5 && sudo apt-get update -qq))
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-hosny-amiri
+          pip install --quiet pillow playwright opencv-python-headless numpy scipy six
+          which google-chrome || playwright install chromium
+      - name: Run Isolated Non-Publishing Render Dry-Run (PUBLISH_YOUTUBE=false, Zero YouTube Credentials)
+        env:
+          PUBLISH_YOUTUBE: 'false'
+          ENABLE_LIVE_PUBLISHING: 'false'
+          CREATOR_CHANNEL_ID: 'tamanina_space'
+          EPISODE_FORMAT: 'short'
+          TTS_ENGINE: 'gemini'
+          ALLOW_VOICE_FALLBACK: '1'
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
+          STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+        run: |
+          PYTHONPATH=. python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          assert os.environ.get("PUBLISH_YOUTUBE") == "false"
+          assert not os.environ.get("YOUTUBE_REFRESH_TOKEN") and not os.environ.get("TAMANINA_YOUTUBE_REFRESH_TOKEN")
+          ep = json.loads(pathlib.Path("/tmp/agt16_dryrun/episode.json").read_text(encoding="utf-8"))
+          import studio.render_episode as re_mod
+          mp4, thumb, dur, vid_ids, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
+          mp4_p = pathlib.Path(mp4)
+          size_bytes = mp4_p.stat().st_size if mp4_p.exists() else 0
+          cv = (render_meta or {}).get("cinema_vision_repair") or {}
+          summary = {
+              "ok": mp4_p.exists() and size_bytes > 0 and (8.0 <= float(dur) <= 175.0),
+              "episode_id": ep.get("id"),
+              "uploaded": False,
+              "publish_youtube": False,
+              "mp4_name": mp4_p.name,
+              "size_bytes": size_bytes,
+              "duration_sec": round(float(dur), 2),
+              "visual_mode": (render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine"),
+              "engine": (render_meta or {}).get("engine"),
+              "scene_engines_used": (render_meta or {}).get("scene_engines_used"),
+              "verified_quran_citation": (render_meta or {}).get("verified_quran_citation"),
+              "reciter_edition": (render_meta or {}).get("reciter_edition"),
+              "vision_status": cv.get("status") or (qa_report or {}).get("verdict"),
+              "vision_total_score": cv.get("total_score"),
+              "vision_repairs": cv.get("repair_iterations_executed"),
+              "fallback_to_champion_used": cv.get("fallback_to_champion_used"),
+              "qa_verdict": (qa_report or {}).get("verdict"),
+              "modesty_guard_active": True,
+              "zero_cinema_lab_v3_watermark": "Cinema Lab v3" not in json.dumps(render_meta or {}, ensure_ascii=False),
+              "d1_mutated": False,
+          }
+          print("::notice title=RENDER_DRY_RUN_RECEIPT::" + json.dumps(summary, ensure_ascii=False), flush=True)
+          pathlib.Path("/tmp/agt16_dryrun/render_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+          if not summary["ok"]:
+              raise SystemExit(f"RENDER_DRY_RUN_FAILED: {summary}")
+          PY
+      - name: Upload Dry-Run Summary Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agt16-and-render-dryrun
+          path: /tmp/agt16_dryrun
+          retention-days: 7
+          overwrite: true

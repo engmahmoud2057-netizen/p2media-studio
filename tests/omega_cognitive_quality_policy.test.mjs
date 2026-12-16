@@ -393,7 +393,7 @@ test('uncertain transport drop on 3.8-flash stops immediately without duplicate 
 test('all 15 canonical employees and all 11 intelligence layers are covered by ARCH-SPEC-OMEGA-11-v2 with zero cross-channel contamination', async () => {
   const db = await createSqliteD1();
   const env = makeProductionPolicyEnv(db);
-  assert.equal(CREATOR_AGENTS_10.length, 15);
+  assert.equal(CREATOR_AGENTS_10.length, 16);
   assert.equal(ARCHITECTURE_KNOWLEDGE_ID, 'ARCH-SPEC-OMEGA-11-v2');
   assert.ok(MANDATORY_INSTITUTION_SCOPE.length >= 17);
   assert.ok(DUAL_INTELLIGENCE_CAPABILITIES.length >= 10);

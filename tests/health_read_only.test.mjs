@@ -18,7 +18,7 @@ test('health reads only counts and reports the SHA supplied by the hosting platf
   assert.equal(body.channels_count, 0);
   assert.equal(body.episodes_count, 7);
   assert.equal(body.deployed_commit_sha, deploy);
-  assert.equal(body.agents_count, 15);
+  assert.equal(body.agents_count, 16);
   assert.equal(seen.length, 2);
 });
 
