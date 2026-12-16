@@ -441,6 +441,23 @@ async function main() {
         { narration_ar: ceoParsed.hook_3s_ar || ceoParsed.selected_topic_ar, visual_prompt_en: 'calm sunrise over quiet sea waves at dawn, peaceful atmosphere', on_screen_ar: ceoParsed.selected_topic_ar },
         { narration_ar: ceoParsed.why_selected_ar || 'حين يهدأ القلب بالتوكل تستريح النفس من قلق الغد.', visual_prompt_en: 'gentle light rays through mosque window onto stone floor, serene nature', on_screen_ar: 'السكينة في التوكل' },
       ];
+  const surahAyah = /^\d{1,3}:\d{1,3}$/.test(String(ceoParsed.surah_ayah_ref || '').trim()) ? String(ceoParsed.surah_ayah_ref).trim() : '94:5';
+  const mappedScenes = rawScenes.map((s, i) => ({
+    index: i,
+    voiceover: String(s.narration_ar || s.voiceover || ceoParsed.selected_topic_ar).slice(0, 220),
+    on_screen_text: String(s.on_screen_ar || ceoParsed.selected_topic_ar).slice(0, 90),
+    visual_prompt_en: String(s.visual_prompt_en || 'calm golden horizon over quiet ocean waves').slice(0, 220),
+    is_quran_recitation: false,
+  }));
+  // Insert verified human-recited Quran reflection scene chosen by AGT-01 (ZERO TTS for Quran!)
+  mappedScenes.splice(1, 0, {
+    index: 1,
+    voiceover: '',
+    on_screen_text: '',
+    visual_prompt_en: 'serene sunrise light over calm sea horizon, peaceful Islamic geometric accents',
+    is_quran_recitation: true,
+    motion_mode: 'islamic_geometric_patterns',
+  });
   const isolatedEpisode = {
     id: episodeId,
     channel_id: channelId,
@@ -452,16 +469,12 @@ async function main() {
     script: {
       format: 'short',
       dialect: 'egyptian',
-      surah_ayah_ref: /^\d{1,3}:\d{1,3}$/.test(String(ceoParsed.surah_ayah_ref || '').trim()) ? String(ceoParsed.surah_ayah_ref).trim() : '94:5',
+      surah_ayah_ref: surahAyah,
+      reciter_edition: 'ar.alafasy',
       directing_style_ar: ceoParsed.visual_direction_ar || 'إخراج سينمائي حر',
       hook_archetype: psychEnrich?.hook_archetype || null,
       social_tension: psychEnrich?.social_tension || null,
-      scenes: rawScenes.map((s, i) => ({
-        index: i,
-        narration_ar: String(s.narration_ar || ceoParsed.selected_topic_ar).slice(0, 220),
-        visual_prompt_en: String(s.visual_prompt_en || 'calm golden horizon over quiet ocean waves').slice(0, 220),
-        on_screen_ar: String(s.on_screen_ar || ceoParsed.selected_topic_ar).slice(0, 90),
-      })),
+      scenes: mappedScenes.map((scItem, i) => ({ ...scItem, index: i })),
     },
     seo: { youtube_hashtags: ['#طمأنينة', '#سكينة', '#قرآن'] },
   };

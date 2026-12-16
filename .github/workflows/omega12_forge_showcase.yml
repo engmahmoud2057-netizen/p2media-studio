@@ -1096,32 +1096,37 @@ jobs:
           lineage = json.loads((out_dir / "lineage_receipt.json").read_text(encoding="utf-8"))
 
           import studio.render_episode as re_mod
-          mp4, thumb, dur, _, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
-          mp4_p = pathlib.Path(mp4)
-          thumb_p = pathlib.Path(thumb) if thumb else None
-          # Independent final AGT-11 QA pass (distinct from internal Cinema Lab Vision Self-Repair!)
-          agt11_qa = re_mod.audit_rendered_video_qa(mp4_p, ep, dur, re_mod.OUT_DIR / "work", render_meta=render_meta)
-          cv = (qa_report or {}).get("cinema_vision_self_repair") or ((render_meta or {}).get("cinema_lab_integration") or {}).get("vision_self_repair") or {}
-
-          lineage["render_and_qa_proof"] = {
-              "mp4_name": mp4_p.name,
-              "mp4_size_mb": round(mp4_p.stat().st_size / (1024 * 1024), 2) if mp4_p.exists() else 0,
-              "thumbnail_name": thumb_p.name if thumb_p and thumb_p.exists() else None,
-              "duration_sec": round(float(dur), 2),
-              "visual_mode": (render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine"),
-              "verified_quran_citation": (render_meta or {}).get("verified_quran_citation"),
-              "reciter_edition": (render_meta or {}).get("reciter_edition"),
-              "cinema_vision_status": cv.get("status"),
-              "cinema_vision_score": cv.get("total_score"),
-              "cinema_vision_model": (cv.get("vision_evaluation") or {}).get("model"),
-              "cinema_vision_repairs": cv.get("repair_iterations_executed"),
-              "final_agt11_verdict": agt11_qa.get("verdict"),
-              "final_agt11_score": agt11_qa.get("score"),
-              "final_agt11_model": agt11_qa.get("model"),
-              "final_agt11_response_id": agt11_qa.get("response_id"),
-              "uploaded_youtube": False,
-              "publish_youtube": False,
-          }
+          render_err = None
+          mp4_p = None
+          try:
+              mp4, thumb, dur, _, render_meta, qa_report = re_mod.build_tamanina_motion_episode_mp4(ep)
+              mp4_p = pathlib.Path(mp4)
+              thumb_p = pathlib.Path(thumb) if thumb else None
+              # Independent final AGT-11 QA pass (distinct from internal Cinema Lab Vision Self-Repair!)
+              agt11_qa = re_mod.audit_rendered_video_qa(mp4_p, ep, dur, re_mod.OUT_DIR / "work", render_meta=render_meta)
+              cv = (qa_report or {}).get("cinema_vision_self_repair") or ((render_meta or {}).get("cinema_lab_integration") or {}).get("vision_self_repair") or {}
+              lineage["render_and_qa_proof"] = {
+                  "mp4_name": mp4_p.name,
+                  "mp4_size_mb": round(mp4_p.stat().st_size / (1024 * 1024), 2) if mp4_p.exists() else 0,
+                  "thumbnail_name": thumb_p.name if thumb_p and thumb_p.exists() else None,
+                  "duration_sec": round(float(dur), 2),
+                  "visual_mode": (render_meta or {}).get("visual_mode") or (render_meta or {}).get("engine"),
+                  "verified_quran_citation": (render_meta or {}).get("verified_quran_citation"),
+                  "reciter_edition": (render_meta or {}).get("reciter_edition"),
+                  "cinema_vision_status": cv.get("status"),
+                  "cinema_vision_score": cv.get("total_score"),
+                  "cinema_vision_model": (cv.get("vision_evaluation") or {}).get("model"),
+                  "cinema_vision_repairs": cv.get("repair_iterations_executed"),
+                  "final_agt11_verdict": agt11_qa.get("verdict"),
+                  "final_agt11_score": agt11_qa.get("score"),
+                  "final_agt11_model": agt11_qa.get("model"),
+                  "final_agt11_response_id": agt11_qa.get("response_id"),
+                  "uploaded_youtube": False,
+                  "publish_youtube": False,
+              }
+          except Exception as exc:
+              render_err = f"{type(exc).__name__}: {str(exc)[:220]}"
+              lineage["render_and_qa_proof"] = {"error": render_err, "uploaded_youtube": False, "publish_youtube": False}
           (out_dir / "full_controlled_proof.json").write_text(json.dumps(lineage, ensure_ascii=False, indent=2), encoding="utf-8")
           compact = {
               "classification": lineage["classification"],
@@ -1155,8 +1160,8 @@ jobs:
               "render_qa": lineage["render_and_qa_proof"],
           }
           print("::notice title=CONTROLLED_INTEGRATION_PROOF_RECEIPT::" + json.dumps(compact, ensure_ascii=False), flush=True)
-          if not (mp4_p.exists() and mp4_p.stat().st_size > 20000 and lineage["telegram_transparency_report_verified"]):
-              raise SystemExit("CONTROLLED_INTEGRATION_PROOF_INCOMPLETE")
+          if render_err or not (mp4_p and mp4_p.exists() and mp4_p.stat().st_size > 20000 and lineage["telegram_transparency_report_verified"]):
+              raise SystemExit(f"CONTROLLED_INTEGRATION_PROOF_INCOMPLETE: {render_err}")
           PY
       - name: Upload Controlled Integration Proof Artifact (Lineage + Report)
         if: always()
