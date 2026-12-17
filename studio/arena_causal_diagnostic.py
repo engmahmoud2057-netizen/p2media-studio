@@ -386,7 +386,9 @@ def _run_condition_on_cases(
                                 "reused_by_agent_id": subject_agent_id,
                                 "cross_employee": bool(author_id and author_id != subject_agent_id),
                             })
-                    tool_obs.append({"request": request, "observation": obs})
+                    # Strip volatile wall-clock `observed_at` so replayed tool observations produce a deterministic checkpoint digest!
+                    obs_stable = {k: v for k, v in obs.items() if k != "observed_at"} if isinstance(obs, dict) else obs
+                    tool_obs.append({"request": request, "observation": obs_stable})
                 if executed_any_new:
                     continue
             break

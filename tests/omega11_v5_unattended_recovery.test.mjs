@@ -141,9 +141,11 @@ test('V5 Unattended Recovery: protects tamanina_space Gemini Vision QA reserve a
   assert.equal(dispatched[0].inputs.suites, 'synapse_causal_n16');
 });
 
-test('V5 Harness Crash Guard: studio/arena_v5_suite.py safely catches TRIAL_PAUSED/ without crashing at line 2117', () => {
+test('V5 Harness Crash Guard: studio/arena_v5_suite.py safely catches TRIAL_PAUSED/ without crashing at line 2117 & strips volatile observed_at from replayed tool_obs', () => {
   const src = fs.readFileSync(new URL('../studio/arena_v5_suite.py', import.meta.url), 'utf8');
   assert.match(src, /except RuntimeError as exc:/);
   assert.match(src, /err_txt\.startswith\("TRIAL_PAUSED\/"\)/);
   assert.match(src, /"CHECKPOINT_PENDING"/);
+  const diagSrc = fs.readFileSync(new URL('../studio/arena_causal_diagnostic.py', import.meta.url), 'utf8');
+  assert.match(diagSrc, /k != "observed_at"/);
 });
