@@ -3117,19 +3117,18 @@ ${shariaRules}
           : { today_primary_slot: { surah_ayah_ref: finalAyahRef, title_ar: resolvedTitle.title_ar, topic_ar: effTopic } },
         recentRepWindow,
       );
-      const titleKwCheck = detectDominantTitleKeywordRepetition(resolvedTitle.title_ar, recentRepWindow.last_5_published_titles);
-      const allRepReasons = [
-        ...postSlotCheck.reasons,
-        ...(titleKwCheck.repeated ? [`REPEATED_TITLE_KEYWORD_LAST5:${slot}:${titleKwCheck.matched_keywords.join(',')}`] : []),
-      ];
-      if (allRepReasons.length > 0) {
+      // Hard-block ONLY exact 30d verse repeats or near-duplicate topics (>=0.65 Jaccard);
+      // same-Surah different-ayah & single-stem keyword overlaps are logged as soft advisory memory only.
+      const hardRepReasons = [...new Set(postSlotCheck.reasons || [])];
+      if (hardRepReasons.length > 0) {
         const repPostPayload = {
           slot,
           rejected: true,
           status: 'ANTI_REPETITION_BLOCKED',
           code: 'ANTI_REPETITION_BLOCKED',
-          reasons: [...new Set(allRepReasons)],
-          reason_ar: `تم حظر تحرير الحلقة لمنع تكرار آية/سورة أو كلمة عنوان مهيمنة (${[...new Set(allRepReasons)].join(' | ')}).`,
+          reasons: hardRepReasons,
+          advisory_warnings: postSlotCheck.advisory_warnings || [],
+          reason_ar: `تم حظر تحرير الحلقة لمنع تكرار نفس الآية خلال 30 يوماً أو تكرار الموضوع (${hardRepReasons.join(' | ')}).`,
         };
         await db.prepare(
           `UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED', response_json = ?, updated_at = ?
@@ -3440,23 +3439,23 @@ export async function onRequest({ request, env: rawEnv }) {
             AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = e.channel_id AND c.auto_pilot_enabled = 1)` : '');
         const explicitAllowed = !production ? ''
           : canResumePaused
-            ? " AND e.publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')"
+            ? " AND e.publish_status IN ('paused_quota_resume_pending', 'rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render', 'qa_recheck_pending')"
             : wantsStudioClaim
-              ? " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render', 'qa_blocked_needs_fix')"
-              : " AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
+              ? " AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render', 'qa_recheck_pending', 'qa_blocked_needs_fix')"
+              : " AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')";
         row = requestedId
           ? await env.DB.prepare(`SELECT e.* FROM creator_episodes e
               WHERE e.id = ? AND e.channel_id = ? AND ${eligibleState}${explicitAllowed} LIMIT 1`).bind(requestedId, channelId).first()
           : await env.DB.prepare(
               canResumePaused
                 ? `SELECT e.* FROM creator_episodes e
-                   WHERE e.channel_id = ? AND e.publish_status IN ('paused_quota_resume_pending', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   WHERE e.channel_id = ? AND e.publish_status IN ('paused_quota_resume_pending', 'rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
-                   ORDER BY CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
+                   ORDER BY CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'rendered_artifact_ready' THEN 1 WHEN 'remediated_ready_to_rerender' THEN 2 ELSE 3 END, e.created_at ASC LIMIT 1`
                 : `SELECT e.* FROM creator_episodes e
-                   WHERE e.channel_id = ? AND e.publish_status IN ('remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
+                   WHERE e.channel_id = ? AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
-                   ORDER BY CASE e.publish_status WHEN 'remediated_ready_to_rerender' THEN 0 ELSE 1 END, e.created_at ASC LIMIT 1`
+                   ORDER BY CASE e.publish_status WHEN 'rendered_artifact_ready' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
             ).bind(channelId).first();
       } catch {
         return jsonResponse(503, { ok: false, status: 'STUDIO_QUEUE_READ_UNVERIFIED', retryable: false, episode: null });

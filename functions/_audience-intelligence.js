@@ -1332,11 +1332,11 @@ export async function syncYouTubeAudienceComments(env, {
     `CREATE INDEX IF NOT EXISTS idx_yt_recent_comments_ch_vid ON yt_recent_comments(channel_id, video_id, published_at DESC)`
   ).run().catch(() => {});
 
+  // Use ONLY dedicated YouTube/Google Data API keys — NEVER fall back to GEMINI_API_KEY (AI Studio keys lack YouTube Data v3 and trigger 401/403 subrequest exhaustion).
   const ytApiKey = String(
     env?.YOUTUBE_API_KEY
     || env?.GEMINI_YOUTUBE_API_KEY
     || env?.GOOGLE_API_KEY
-    || env?.GEMINI_API_KEY
     || ''
   ).trim();
 
@@ -1459,17 +1459,26 @@ export async function syncYouTubeAudienceComments(env, {
   };
 
   // Helper: fetch a read-only GET commentThreads page using authorized credentials with transparent fallback
+  // and immediate auth-scope short-circuiting (prevents Cloudflare Worker subrequest exhaustion across 10 videos).
+  const blockedAuthModes = new Set();
+  const isTerminalAuthError = (status, reason) => (
+    status === 401
+    || (status === 403 && /insufficientPermissions|accessNotConfigured|keyInvalid|forbidden|quotaExceeded/i.test(String(reason || '')))
+  );
   const fetchCommentThreadsPage = async (baseUrlNoKey, { endpointLabel, videoId = '' }) => {
     const attempts = [];
     // When OAuth is available, try OAuth first on channel-wide or when no API key exists;
     // when API key exists, ALWAYS fall back to API key on 401/403 (and prefer API key on per-video public reads).
     const preferApiKeyFirst = Boolean(ytApiKey && endpointLabel === 'video_commentThreads');
     if (preferApiKeyFirst) {
-      attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
-      if (oauthToken) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
+      if (ytApiKey && !blockedAuthModes.has('apikey')) attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
+      if (oauthToken && !blockedAuthModes.has('oauth')) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
     } else {
-      if (oauthToken) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
-      if (ytApiKey) attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
+      if (oauthToken && !blockedAuthModes.has('oauth')) attempts.push({ mode: 'oauth', url: baseUrlNoKey, headers: { Authorization: `Bearer ${oauthToken}` } });
+      if (ytApiKey && !blockedAuthModes.has('apikey')) attempts.push({ mode: 'apikey', url: `${baseUrlNoKey}&key=${encodeURIComponent(ytApiKey)}`, headers: {} });
+    }
+    if (attempts.length === 0) {
+      return { ok: false, auth_exhausted: true, error: null };
     }
 
     let lastErr = null;
@@ -1487,6 +1496,9 @@ export async function syncYouTubeAudienceComments(env, {
         }
         const detail = await parseErrorPayload(resp);
         lastErr = { video_id: videoId || null, endpoint: endpointLabel, auth_mode: att.mode, http_status: resp.status, ...detail };
+        if (isTerminalAuthError(resp.status, detail.reason)) {
+          blockedAuthModes.add(att.mode);
+        }
         // Do not retry with second auth mode if comments are explicitly disabled on the video
         if (detail.reason === 'commentsDisabled') break;
       } catch (e) {
@@ -1501,7 +1513,7 @@ export async function syncYouTubeAudienceComments(env, {
       }
     }
     if (lastErr) errors.push(lastErr);
-    return { ok: false, error: lastErr };
+    return { ok: false, auth_exhausted: blockedAuthModes.size >= ((ytApiKey ? 1 : 0) + (oauthToken ? 1 : 0)), error: lastErr };
   };
 
   const recentComments = [];
@@ -1567,14 +1579,19 @@ export async function syncYouTubeAudienceComments(env, {
   if (needPerVideoScan) {
     for (const vid of targetVideoIds) {
       if (recentComments.length >= safeMaxComments) break;
+      if (blockedAuthModes.size >= ((ytApiKey ? 1 : 0) + (oauthToken ? 1 : 0))) break;
       videosScanned.push(vid);
       let pageToken = '';
       const cursorPub = latestPubByVideo.get(vid) || '';
+      let authExhausted = false;
       for (let page = 0; page < safeMaxPages; page += 1) {
         if (recentComments.length >= safeMaxComments) break;
         const vUrl = `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&videoId=${encodeURIComponent(vid)}&maxResults=50&order=time${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
         const vRes = await fetchCommentThreadsPage(vUrl, { endpointLabel: 'video_commentThreads', videoId: vid });
-        if (!vRes.ok) break;
+        if (!vRes.ok) {
+          if (vRes.auth_exhausted) authExhausted = true;
+          break;
+        }
         pagesFetched += 1;
         anyRequestSucceeded = true;
         if (!channelWideSucceededMode) {
@@ -1594,6 +1611,7 @@ export async function syncYouTubeAudienceComments(env, {
         }
         pageToken = nextTok;
       }
+      if (authExhausted) break;
     }
   }
 
@@ -1641,6 +1659,20 @@ export async function syncYouTubeAudienceComments(env, {
     .bind(channelId).first().catch(() => ({ cnt: existingIdSet.size }));
   const totalStored = Number(totalRow?.cnt || 0);
 
+  const hasCredentialOrScopeGap = !anyRequestSucceeded && (
+    blockedAuthModes.size > 0
+    || errors.some((e) => e?.http_status === 401 || e?.http_status === 403 || /insufficientPermissions|accessNotConfigured/i.test(String(e?.reason || '')))
+  );
+  const credentialGap = hasCredentialOrScopeGap
+    ? {
+        required: true,
+        reason: blockedAuthModes.has('oauth') && !ytApiKey
+          ? 'YOUTUBE_OAUTH_MISSING_COMMENTS_SCOPE_AND_NO_YOUTUBE_API_KEY'
+          : 'YOUTUBE_DATA_API_V3_PERMISSION_REQUIRED',
+        minimum_founder_action_ar: 'الحد الأدنى المطلوب من المؤسس: إضافة مفتاح YOUTUBE_API_KEY مجاني لقراءة التعليقات العامة (تفعيل YouTube Data API v3) في أسرار Cloudflare Pages، أو إعادة تفويض OAuth بصلاحية youtube.force-ssl.',
+      }
+    : null;
+
   // Explicit audit trail (including any API errors so ingestion never fails silently!)
   try {
     const { createCorrelationId, writeOmegaAuditLog } = await import('./_omega-foundation.js');
@@ -1653,6 +1685,8 @@ export async function syncYouTubeAudienceComments(env, {
       detail: {
         comments_source: commentsSource,
         auth_modes_tried: [...authModesTried],
+        blocked_auth_modes: [...blockedAuthModes],
+        credential_gap: credentialGap,
         videos_scanned: videosScanned.length,
         video_ids_scanned: videosScanned,
         pages_fetched: pagesFetched,
@@ -1669,10 +1703,12 @@ export async function syncYouTubeAudienceComments(env, {
     ok: anyRequestSucceeded,
     status: anyRequestSucceeded
       ? (recentComments.length > 0 ? 'COMMENTS_SYNCED' : 'SYNCED_ZERO_COMMENTS_FOUND')
-      : 'COMMENTS_SYNC_FAILED',
+      : (hasCredentialOrScopeGap ? 'CREDENTIAL_OR_API_SCOPE_REQUIRED' : 'COMMENTS_SYNC_FAILED'),
     channel_id: channelId,
     comments_source: anyRequestSucceeded ? commentsSource : 'none',
     auth_modes_tried: [...authModesTried],
+    blocked_auth_modes: [...blockedAuthModes],
+    credential_gap: credentialGap,
     videos_scanned: videosScanned.length,
     video_ids_scanned: videosScanned,
     pages_fetched: pagesFetched,

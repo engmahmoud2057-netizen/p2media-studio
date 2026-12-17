@@ -1739,20 +1739,48 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     return { ok: false, recovered: false, code: 'PARENT_WORKDAY_ACTIVE_OR_LOCKED', workday_status: wdRow.status };
   }
 
-  // For WORKER_RUNNER_LOST, reconcile against omega_execution_traces first!
-  // Only recover if ZERO provider traces exist for this employee after task creation (proving zero provider replay risk).
+  // For WORKER_RUNNER_LOST, NEVER assume absence of an execution trace proves zero external action!
+  // Require ALL FOUR safety proofs before allowing bounded recovery:
+  //   (1) Strictly text-only internal `COUNCIL_ASSIGNMENT` task_type (zero external side-effect scope),
+  //   (2) ZERO matching provider traces in `omega_execution_traces`,
+  //   (3) ZERO matching active/historical reservations in `omega_resource_reservations`,
+  //   (4) ZERO matching external side-effect records in `omega_external_reconciliation`.
   let reconciliationMode = 'VERIFIED_NON_AMBIGUOUS_ARTIFACT_RETRY';
   if (isRunnerLost) {
     if (!ownerRoleId) {
       return { ok: false, recovered: false, code: 'RUNNER_LOST_OWNER_UNVERIFIED' };
     }
-    const existingTrace = await db.prepare(
-      `SELECT execution_id, observed_outcome, created_at
-         FROM omega_execution_traces
-        WHERE channel_id = ? AND employee_id = ?
-          AND (correlation_id = ? OR created_at >= ?)
-        ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId, ownerRoleId, taskRow.correlation_id, taskRow.created_at).first().catch(() => null);
+    if (String(taskRow.task_type || '').toUpperCase() !== 'COUNCIL_ASSIGNMENT') {
+      return {
+        ok: false,
+        recovered: false,
+        code: 'RUNNER_LOST_NON_TEXT_TASK_TYPE_DO_NOT_REPLAY',
+        task_type: taskRow.task_type,
+      };
+    }
+    const [existingTrace, existingReservation, existingExternalRec] = await Promise.all([
+      db.prepare(
+        `SELECT execution_id, observed_outcome, created_at
+           FROM omega_execution_traces
+          WHERE channel_id = ? AND employee_id = ?
+            AND (correlation_id = ? OR created_at >= ?)
+          ORDER BY created_at DESC LIMIT 1`
+      ).bind(channelId, ownerRoleId, taskRow.correlation_id, taskRow.created_at).first().catch(() => null),
+      db.prepare(
+        `SELECT id, call_category, status, created_at
+           FROM omega_resource_reservations
+          WHERE channel_id = ?
+            AND (correlation_id = ? OR id LIKE ? OR idempotency_key LIKE ?)
+          ORDER BY created_at DESC LIMIT 1`
+      ).bind(channelId, taskRow.correlation_id, `%${taskRow.id}%`, `%${taskRow.id}%`).first().catch(() => null),
+      db.prepare(
+        `SELECT id, external_target, status, external_ref_id, created_at
+           FROM omega_external_reconciliation
+          WHERE channel_id = ?
+            AND (correlation_id = ? OR id LIKE ? OR COALESCE(reconciliation_note, '') LIKE ?)
+          ORDER BY created_at DESC LIMIT 1`
+      ).bind(channelId, taskRow.correlation_id, `%${taskRow.id}%`, `%${taskRow.id}%`).first().catch(() => null),
+    ]);
     if (existingTrace?.execution_id) {
       return {
         ok: false,
@@ -1760,6 +1788,25 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
         code: 'RUNNER_LOST_PROVIDER_TRACE_EXISTS_DO_NOT_REPLAY',
         existing_trace_id: existingTrace.execution_id,
         observed_outcome: existingTrace.observed_outcome,
+      };
+    }
+    if (existingReservation?.id) {
+      return {
+        ok: false,
+        recovered: false,
+        code: 'RUNNER_LOST_RESOURCE_RESERVATION_EXISTS_DO_NOT_REPLAY',
+        existing_reservation_id: existingReservation.id,
+        reservation_status: existingReservation.status,
+      };
+    }
+    if (existingExternalRec?.id) {
+      return {
+        ok: false,
+        recovered: false,
+        code: 'RUNNER_LOST_EXTERNAL_RECONCILIATION_EXISTS_DO_NOT_REPLAY',
+        existing_reconciliation_id: existingExternalRec.id,
+        external_target: existingExternalRec.external_target,
+        external_status: existingExternalRec.status,
       };
     }
     reconciliationMode = 'ZERO_PROVIDER_TRACE_RECONCILED_RETRY';
@@ -1820,32 +1867,15 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
   }
 
   // Dispatch production_continuation.yml when GitHub dispatch token is available (graceful in offline tests)
-  let dispatchStatus = 'LOCAL_QUEUED_NO_DISPATCH_TOKEN';
-  const ghToken = String(rawEnv?.GITHUB_DISPATCH_TOKEN || '').trim();
   const commitSha = String(rawEnv?.CF_PAGES_COMMIT_SHA || record.commit_sha || '').trim();
-  if (ghToken && /^[a-f0-9]{40}$/.test(commitSha)) {
-    const resp = await fetchImpl(
-      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/production_continuation.yml/dispatches',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${ghToken}`,
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'P2Media-Autonomous-Task-Recovery/1.0',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ref: 'main',
-          inputs: {
-            workday_date: String(record.date || cairoNow().date),
-            trigger_reason: `autonomous_recovery:${taskRow.id}`,
-          },
-        }),
-        signal: AbortSignal.timeout(10000),
-      },
-    ).catch(() => null);
-    dispatchStatus = resp?.ok ? 'CONTINUATION_DISPATCHED' : `CONTINUATION_DISPATCH_HTTP_${resp?.status || 0}`;
-  }
+  const dispatchOutcome = /^[a-f0-9]{40}$/.test(commitSha)
+    ? await dispatchProductionContinuationWorkflow(rawEnv, {
+        workdayDate: String(record.date || cairoNow().date),
+        triggerReason: `autonomous_recovery:${taskRow.id}`,
+        fetchImpl,
+      })
+    : { dispatched: false, status: 'LOCAL_QUEUED_NO_COMMIT_SHA', http_status: 0, fallback_without_inputs: false };
+  const dispatchStatus = dispatchOutcome.status;
 
   await writeOmegaAuditLog(db, {
     actor: ownerRoleId || 'AGT-10',
@@ -1860,7 +1890,16 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
       retry_attempt: nextRetry,
       max_retries: maxRetries,
       reconciliation_mode: reconciliationMode,
+      reconciliation_checks: isRunnerLost
+        ? {
+            text_only_council_assignment: true,
+            zero_provider_traces: true,
+            zero_resource_reservations: true,
+            zero_external_reconciliation: true,
+          }
+        : null,
       dispatch_status: dispatchStatus,
+      fallback_without_inputs: Boolean(dispatchOutcome.fallback_without_inputs),
       workday_key: wdRow.idempotency_key,
     },
   }).catch(() => {});
@@ -1872,6 +1911,161 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     workday_key: wdRow.idempotency_key,
     retry_attempt: nextRetry,
     reconciliation_mode: reconciliationMode,
+    reconciliation_checks: isRunnerLost
+      ? {
+          text_only_council_assignment: true,
+          zero_provider_traces: true,
+          zero_resource_reservations: true,
+          zero_external_reconciliation: true,
+        }
+      : null,
     dispatch_status: dispatchStatus,
   };
+}
+
+/**
+ * Contract-aligned dispatcher for `.github/workflows/production_continuation.yml`.
+ * Sends declared `inputs: { workday_date, trigger_reason }` first, and if GitHub
+ * returns HTTP 422 (e.g. transient workflow schema lag), falls back once to `{ ref: 'main' }`.
+ */
+export async function dispatchProductionContinuationWorkflow(rawEnv, {
+  workdayDate = '',
+  triggerReason = 'autonomous_recovery',
+  fetchImpl = fetch,
+} = {}) {
+  const ghToken = String(rawEnv?.GITHUB_DISPATCH_TOKEN || '').trim();
+  if (!ghToken) {
+    return { dispatched: false, status: 'LOCAL_QUEUED_NO_DISPATCH_TOKEN', http_status: 0, fallback_without_inputs: false };
+  }
+  const url = 'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/production_continuation.yml/dispatches';
+  const headers = {
+    Authorization: `Bearer ${ghToken}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'P2Media-Autonomous-Task-Recovery/1.0',
+    'Content-Type': 'application/json',
+  };
+  const primaryBody = JSON.stringify({
+    ref: 'main',
+    inputs: {
+      workday_date: String(workdayDate || cairoNow().date).slice(0, 32),
+      trigger_reason: String(triggerReason || 'autonomous_recovery').slice(0, 120),
+    },
+  });
+  const resp = await fetchImpl(url, {
+    method: 'POST',
+    headers,
+    body: primaryBody,
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
+  if (resp?.ok || resp?.status === 204) {
+    return { dispatched: true, status: 'CONTINUATION_DISPATCHED', http_status: Number(resp?.status || 204), fallback_without_inputs: false };
+  }
+  if (Number(resp?.status) === 422) {
+    const fallbackResp = await fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ref: 'main' }),
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
+    if (fallbackResp?.ok || fallbackResp?.status === 204) {
+      return { dispatched: true, status: 'CONTINUATION_DISPATCHED_NO_INPUTS_FALLBACK', http_status: Number(fallbackResp?.status || 204), fallback_without_inputs: true };
+    }
+    return { dispatched: false, status: `CONTINUATION_DISPATCH_HTTP_${fallbackResp?.status || 422}`, http_status: Number(fallbackResp?.status || 422), fallback_without_inputs: true };
+  }
+  return { dispatched: false, status: `CONTINUATION_DISPATCH_HTTP_${resp?.status || 0}`, http_status: Number(resp?.status || 0), fallback_without_inputs: false };
+}
+
+/**
+ * Deterministic, zero-LLM critical workday recovery sweep.
+ * NEVER starved by discretionary ownership cooldowns (6/day) or proposal limits:
+ *   1) If today's workday is already in `JOB_ASSIGNED` with a `PENDING` task (e.g. after a prior HTTP 422),
+ *      dispatches `production_continuation.yml` immediately (with 10-minute idempotency dedup).
+ *   2) If today's workday is `PARTIAL` / `WORKER_FAILED` / `WORKER_OUTCOME_UNVERIFIED` with an eligible
+ *      recoverable task (`WORKDAY_ARTIFACT_UNVERIFIED` or verified zero-external-action `WORKER_RUNNER_LOST`),
+ *      executes `dispatchBoundedWorkdayTaskRecovery` immediately.
+ */
+export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
+  channelId = 'tamanina_space',
+  workdayDate = cairoNow().date,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  const db = rawEnv?.DB;
+  if (!db) return { ok: false, action: 'DB_UNAVAILABLE' };
+
+  const wdKey = `founder-live-workday:${channelId}:${workdayDate}`;
+  const wdRow = await db.prepare(
+    `SELECT idempotency_key, status, correlation_id, response_json, updated_at
+       FROM omega_idempotency_keys
+      WHERE idempotency_key = ? AND scope = 'founder_live_workday' AND channel_id = ?
+      LIMIT 1`
+  ).bind(wdKey, channelId).first().catch(() => null);
+  if (!wdRow) return { ok: true, action: 'NO_WORKDAY_FOR_DATE', workday_key: wdKey };
+
+  // Case 1: Workday is already JOB_ASSIGNED with a PENDING task awaiting runner pickup
+  if (wdRow.status === 'JOB_ASSIGNED') {
+    const pendingTask = await db.prepare(
+      `SELECT id, task_type, status, retry_count
+         FROM omega_tasks
+        WHERE channel_id = ? AND correlation_id = ? AND status = 'PENDING'
+        ORDER BY updated_at ASC LIMIT 1`
+    ).bind(channelId, wdRow.correlation_id).first().catch(() => null);
+    if (pendingTask?.id) {
+      const bucket10m = Math.floor(nowMs / (10 * 60 * 1000));
+      const dedupKey = `det-continuation-dispatch:${pendingTask.id}:b${bucket10m}`;
+      const nowIso = new Date(nowMs).toISOString();
+      const claim = await db.prepare(
+        `INSERT OR IGNORE INTO omega_idempotency_keys
+          (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'deterministic_continuation_dispatch', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+      ).bind(dedupKey, channelId, wdRow.correlation_id, nowIso, nowIso).run().catch(() => null);
+      if (claim?.success !== true || Number(claim?.meta?.changes || 0) !== 1) {
+        return { ok: true, action: 'CONTINUATION_DISPATCH_DEDUPLICATED', task_id: pendingTask.id, workday_key: wdKey };
+      }
+      const disp = await dispatchProductionContinuationWorkflow(rawEnv, {
+        workdayDate,
+        triggerReason: `deterministic_pending_resume:${pendingTask.id}`,
+        fetchImpl,
+      });
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+      ).bind(disp.dispatched ? 'COMPLETED' : 'FAILED_RETRYABLE', JSON.stringify({ task_id: pendingTask.id, ...disp }), new Date().toISOString(), dedupKey).run().catch(() => {});
+      await writeOmegaAuditLog(db, {
+        actor: 'deterministic_workday_recovery',
+        action: 'DETERMINISTIC_CONTINUATION_DISPATCHED',
+        channelId,
+        correlationId: wdRow.correlation_id,
+        outcome: disp.dispatched ? 'OK' : 'ERROR',
+        detail: { task_id: pendingTask.id, workday_key: wdKey, ...disp },
+      }).catch(() => {});
+      return { ok: true, action: 'PENDING_TASK_CONTINUATION_DISPATCHED', task_id: pendingTask.id, workday_key: wdKey, ...disp };
+    }
+    return { ok: true, action: 'JOB_ASSIGNED_NO_PENDING_TASK', workday_key: wdKey };
+  }
+
+  // Case 2: Workday stalled on recoverable FAILED or verified-clean WORKER_RUNNER_LOST task
+  if (['PARTIAL', 'WORKER_FAILED', 'WORKER_OUTCOME_UNVERIFIED'].includes(String(wdRow.status || ''))) {
+    const candidate = await db.prepare(
+      `SELECT id, status, error_msg, retry_count, max_retries
+         FROM omega_tasks
+        WHERE channel_id = ? AND correlation_id = ? AND task_type = 'COUNCIL_ASSIGNMENT'
+          AND retry_count < COALESCE(max_retries, 2)
+          AND (
+            (status = 'FAILED' AND error_msg LIKE 'WORKDAY_ARTIFACT_UNVERIFIED%' AND error_msg NOT LIKE '%CREDENTIAL_PATTERN_DETECTED%')
+            OR (status = 'OUTCOME_UNVERIFIED' AND error_msg = 'WORKER_RUNNER_LOST')
+          )
+        ORDER BY CASE WHEN status = 'FAILED' THEN 0 ELSE 1 END, updated_at ASC
+        LIMIT 1`
+    ).bind(channelId, wdRow.correlation_id).first().catch(() => null);
+    if (candidate?.id) {
+      const rec = await dispatchBoundedWorkdayTaskRecovery(rawEnv, {
+        channelId,
+        taskId: candidate.id,
+        fetchImpl,
+      });
+      return { ok: true, action: rec?.recovered ? 'DETERMINISTIC_TASK_RECOVERED' : 'DETERMINISTIC_TASK_RECOVERY_SKIPPED', task_id: candidate.id, workday_key: wdKey, recovery: rec };
+    }
+  }
+
+  return { ok: true, action: 'NO_DETERMINISTIC_RECOVERY_NEEDED', workday_key: wdKey, workday_status: wdRow.status };
 }

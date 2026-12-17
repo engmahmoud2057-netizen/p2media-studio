@@ -35,7 +35,7 @@ import {
 } from './_omega-collective-brain.js';
 import { scanFutureRadarSignals } from './_omega-creative-evolution.js';
 import { preregisterScientificExperiment } from './_omega-artificial-scientist.js';
-import { recordAutonomousLearning, readTrustedSynapseScope, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
+import { measureActualLearningMetrics, recordAutonomousLearning, readTrustedSynapseScope, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import {
   buildVerifiedPartialDeliveryReply,
@@ -267,6 +267,27 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
     };
   });
 
+  const [learningMetrics, resTotals7d, resReservations7d] = await Promise.all([
+    measureActualLearningMetrics(db, channelId).catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS traces,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.llm_calls'), 1)), 0) AS llm_calls,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.input_tokens'), json_extract(resource_consumption_json, '$.prompt_tokens'), 0)), 0) AS input_tokens,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.output_tokens'), json_extract(resource_consumption_json, '$.completion_tokens'), 0)), 0) AS output_tokens,
+              ROUND(AVG(NULLIF(json_extract(resource_consumption_json, '$.latency_ms'), 0)), 1) AS avg_latency_ms,
+              MAX(json_extract(resource_consumption_json, '$.latency_ms')) AS max_latency_ms,
+              ROUND(COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0)), 0), 4) AS cost_usd
+         FROM omega_execution_traces
+        WHERE created_at >= datetime('now', '-7 days')`
+    ).first().catch(() => null),
+    db.prepare(
+      `SELECT status, COUNT(*) AS cnt, COALESCE(SUM(units_reserved), 0) AS units_reserved, COALESCE(SUM(units_actual), 0) AS units_actual
+         FROM omega_resource_reservations
+        WHERE created_at >= datetime('now', '-7 days')
+        GROUP BY status`
+    ).all().catch(() => ({ results: [] })),
+  ]);
+
   return {
     channel_id: channelId,
     omega_dynamic_publish_decisions: {
@@ -352,6 +373,160 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
       invoked_runtime_count: guardRuns.filter((g) => g.guard_module_invoked).length,
       recent: guardRuns,
     },
+    learning_metrics: learningMetrics,
+    measured_resource_usage_7d: resTotals7d
+      ? {
+          traces: Number(resTotals7d.traces || 0),
+          llm_calls: Number(resTotals7d.llm_calls || 0),
+          input_tokens: Number(resTotals7d.input_tokens || 0),
+          output_tokens: Number(resTotals7d.output_tokens || 0),
+          avg_latency_ms: resTotals7d.avg_latency_ms ?? null,
+          max_latency_ms: resTotals7d.max_latency_ms ?? null,
+          cost_usd: Number(resTotals7d.cost_usd || 0),
+          reservations_by_status: resReservations7d?.results || [],
+        }
+      : null,
+  };
+}
+
+export const PREAUTHORIZED_INTERNAL_TASK_TYPES = new Set([
+  'INTERNAL_INVESTIGATION',
+  'QUALITY_AUDIT',
+  'CREATIVE_REFINEMENT',
+  'TELEMETRY_DIAGNOSTIC',
+  'REMEDIATION_PLAN',
+  'RESEARCH_ANALYSIS',
+  'FOLLOWUP_REVIEW',
+  'FOLLOW_UP',
+  'COMMENT_ANALYSIS',
+]);
+
+export const PAUSED_CHANNEL_READONLY_TASK_TYPES = new Set([
+  'INTERNAL_INVESTIGATION',
+  'QUALITY_AUDIT',
+  'TELEMETRY_DIAGNOSTIC',
+  'RESEARCH_ANALYSIS',
+]);
+
+const FORBIDDEN_EXECUTIVE_TASK_PATTERN = /(?:\b(?:PUBLISH|UPLOAD|YOUTUBE_UPLOAD|TIKTOK_UPLOAD|SPEND|BILLING|PAYMENT|DEPLOY|MERGE_PR|GENESIS|IMMUTABLE_KERNEL|CREDENTIAL|OAUTH|SECRET_KEY|API_KEY|DROP_TABLE|DELETE_DB)\b|\bV4\b|\bV5\b|نشر على يوتيوب|رفع على يوتيوب|رفع يوتيوب|تعديل الميزانية|صرف فلوس|تعديل النواة|فتح جينيسيس)/i;
+
+/**
+ * Server-validated authorization gate for `create_durable_executive_task`.
+ * A correlation ID or prefix NEVER grants permission on its own:
+ *   1) Kill switch must be inactive (`kill_switch_active === 0`).
+ *   2) Canonical owner employee must exist in `CANONICAL_AGENT_BY_ID`.
+ *   3) Objective and task_type must pass forbidden side-effect/governance blocklist.
+ *   4) Server-authenticated `founderAuthorized === true` is mandatory.
+ *   5) `task_type` must be in `PREAUTHORIZED_INTERNAL_TASK_TYPES` (and `PAUSED_CHANNEL_READONLY_TASK_TYPES` on paused channels).
+ *   6) Durable authorization receipt (`EXECUTIVE_TASK_AUTHORIZED_RECEIPT`) must be persisted in `omega_audit_log`
+ *      BEFORE task creation; only then is a receipt-bound correlation ID (`OMG-AUTHTSK-...`) minted.
+ */
+export async function authorizeDurableExecutiveTaskCreation(db, {
+  channelId,
+  employeeId,
+  ownerId,
+  taskType,
+  objectiveAr,
+  correlationId,
+  founderAuthorized = false,
+  isChannelPaused = false,
+} = {}) {
+  const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first().catch(() => null);
+  if (Number(ctrl?.kill_switch_active) === 1) {
+    return { ok: false, allowed: false, non_retryable: true, blocked_by_safety_gate: true, code: 'KILL_SWITCH_ACTIVE', summary_ar: 'مفتاح الإيقاف الطارئ مفعّل — لا يمكن إنشاء مهام تنفيذية جديدة.' };
+  }
+  if (!ownerId || !Object.hasOwn(CANONICAL_AGENT_BY_ID, ownerId)) {
+    return { ok: false, allowed: false, non_retryable: true, blocked_by_safety_gate: true, code: 'INVALID_TASK_OWNER', summary_ar: 'الموظف المكلّف غير مسجّل في الهيكل الرسمي.' };
+  }
+  if (FORBIDDEN_EXECUTIVE_TASK_PATTERN.test(`${taskType} ${objectiveAr}`)) {
+    return {
+      ok: false,
+      allowed: false,
+      non_retryable: true,
+      blocked_by_safety_gate: true,
+      code: 'EXECUTIVE_TASK_FORBIDDEN_SCOPE',
+      summary_ar: 'تم رفض إنشاء المهمة لأن نطاقها يمسّ النشر أو الإنفاق أو النواة المحمية أو V4/V5 أو GENESIS.',
+    };
+  }
+  if (founderAuthorized !== true) {
+    return {
+      ok: false,
+      allowed: false,
+      non_retryable: true,
+      blocked_by_safety_gate: true,
+      code: 'EXECUTIVE_TASK_SERVER_AUTH_REQUIRED',
+      summary_ar: 'يتطلب إنشاء المهام الداخلية تفويضاً مُتحقّقاً منه على مستوى الخادم (معرف الارتباط وحده لا يمنح صلاحية).',
+    };
+  }
+  const inAllowlist = PREAUTHORIZED_INTERNAL_TASK_TYPES.has(taskType);
+  if (!inAllowlist) {
+    // Generic/un-allowlisted conversational task types from OMG-TG-EX-* remain blocked by P0 conversational guard!
+    if (/^OMG-TG-EX-/i.test(String(correlationId || ''))) {
+      return { ok: true, allowed: false, delegate_to_p0_trigger: true, code: 'CONVERSATIONAL_UNALLOWLISTED_TASK_TYPE' };
+    }
+    return {
+      ok: false,
+      allowed: false,
+      non_retryable: true,
+      blocked_by_safety_gate: true,
+      code: 'EXECUTIVE_TASK_TYPE_NOT_ALLOWLISTED',
+      summary_ar: `نوع المهمة (${taskType}) غير مدرج في قائمة المهام الداخلية المصرّح بها مسبقاً.`,
+    };
+  }
+  if (isChannelPaused && !PAUSED_CHANNEL_READONLY_TASK_TYPES.has(taskType)) {
+    return {
+      ok: false,
+      allowed: false,
+      non_retryable: true,
+      blocked_by_safety_gate: true,
+      code: 'PAUSED_CHANNEL_TASK_TYPE_BLOCKED',
+      summary_ar: `القناة ${channelId} متوقفة حالياً — يُسمح فقط بمهام التشخيص والتحقيق القرائية.`,
+    };
+  }
+
+  const authReceiptId = createCorrelationId('OMG-AUTH-RCPT');
+  const nowIso = cairoNow().iso;
+  try {
+    const receiptRes = await db.prepare(
+      `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+       VALUES (?, ?, 'EXECUTIVE_TASK_AUTHORIZED_RECEIPT', ?, ?, 'AUTHORIZED', ?, ?)`
+    ).bind(
+      authReceiptId,
+      employeeId,
+      channelId,
+      String(correlationId || authReceiptId),
+      JSON.stringify({
+        auth_receipt_id: authReceiptId,
+        policy: 'PREAUTHORIZED_INTERNAL_ALLOWLIST_V1',
+        source_correlation_id: String(correlationId || ''),
+        owner_employee_id: ownerId,
+        task_type: taskType,
+        is_channel_paused: Boolean(isChannelPaused),
+        objective_preview: String(objectiveAr || '').slice(0, 140),
+      }),
+      nowIso,
+    ).run();
+    if (receiptRes?.success === false) {
+      throw new Error('AUTH_RECEIPT_INSERT_FAILED');
+    }
+  } catch {
+    return {
+      ok: false,
+      allowed: false,
+      non_retryable: true,
+      blocked_by_safety_gate: true,
+      code: 'EXECUTIVE_TASK_AUTH_RECEIPT_FAILED',
+      summary_ar: 'تعذّر حفظ إيصال التفويض الدائم في سجل التدقيق — تم إيقاف إنشاء المهمة بأمان.',
+    };
+  }
+
+  const suffix = authReceiptId.replace(/[^A-Za-z0-9]/g, '').slice(-10) || uid('AT').replace(/[^A-Za-z0-9]/g, '').slice(-10);
+  return {
+    ok: true,
+    allowed: true,
+    auth_receipt_id: authReceiptId,
+    policy: 'PREAUTHORIZED_INTERNAL_ALLOWLIST_V1',
+    authorized_correlation_id: `OMG-AUTHTSK-${suffix}`,
   };
 }
 
@@ -901,12 +1076,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L6+L8',
     mode: 'task_create',
     allowed_on_paused: true,
-    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-16). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
-    async execute({ db, channelId, employeeId, correlationId }, args = {}) {
-      const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id = 'global'").first().catch(() => null);
-      if (Number(ctrl?.kill_switch_active) === 1) {
-        return { ok: false, error: 'KILL_SWITCH_ACTIVE', summary_ar: 'مفتاح الإيقاف الطارئ مفعّل — لا يمكن إنشاء مهام تنفيذية جديدة.' };
-      }
+    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-16) for allowlisted pre-authorized internal task types (INTERNAL_INVESTIGATION, QUALITY_AUDIT, CREATIVE_REFINEMENT, TELEMETRY_DIAGNOSTIC, REMEDIATION_PLAN, RESEARCH_ANALYSIS, FOLLOWUP_REVIEW, COMMENT_ANALYSIS). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
+    async execute({ db, channelId, employeeId, correlationId, founderAuthorized = false, isChannelPaused = false, runtime }, args = {}) {
+      const serverFounderAuth = Boolean(founderAuthorized || runtime?.founderAuthorized === true);
       const ownerId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.owner_employee_id || '').trim())
         ? String(args.owner_employee_id).trim()
         : employeeId;
@@ -916,6 +1088,28 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       }
       const cleanType = String(args.task_type || 'FOUNDER_EXECUTIVE_TASK')
         .toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 48) || 'FOUNDER_EXECUTIVE_TASK';
+
+      const authz = await authorizeDurableExecutiveTaskCreation(db, {
+        channelId,
+        employeeId,
+        ownerId,
+        taskType: cleanType,
+        objectiveAr,
+        correlationId,
+        founderAuthorized: serverFounderAuth,
+        isChannelPaused: Boolean(isChannelPaused || runtime?.isChannelPaused === true),
+      });
+      if (!authz.allowed && !authz.delegate_to_p0_trigger) {
+        return {
+          ok: false,
+          blocked_by_safety_gate: Boolean(authz.blocked_by_safety_gate),
+          non_retryable: Boolean(authz.non_retryable),
+          created_task_id: null,
+          error: authz.code,
+          summary_ar: authz.summary_ar,
+        };
+      }
+
       const idemKey = String(args.idempotency_key || `exec-task:${channelId}:${ownerId}:${cleanType}:${objectiveAr.slice(0, 64)}:${cairoNow().date}`).trim();
       const existingTask = await db.prepare(
         `SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'executive_task_create' AND status = 'COMPLETED' LIMIT 1`
@@ -933,13 +1127,14 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           };
         }
       }
+      const effectiveCorrelationId = authz.allowed ? authz.authorized_correlation_id : correlationId;
       let created;
       try {
         created = await createOmegaTask(db, {
           channelId,
           taskType: cleanType,
           depth: 0,
-          correlationId,
+          correlationId: effectiveCorrelationId,
         });
       } catch (err) {
         const msg = String(err?.message || err);
@@ -950,13 +1145,13 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
             non_retryable: true,
             created_task_id: null,
             error: 'P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED',
-            summary_ar: 'إنشاء مهام مباشرة في omega_tasks من المحادثة النصية محظور أمنياً ببوابة P0 (بدون تجاوز). لتكليف المتخصصين بالتحقيق والتحليل الفوري الآن مع إيصالات موثّقة استخدم أداة delegate_specialist_subtask.',
+            summary_ar: 'إنشاء مهام عامة مباشرة في omega_tasks من المحادثة النصية محظور أمنياً ببوابة P0. استخدم نوع مهمة داخلي مصرّح به (مثل INTERNAL_INVESTIGATION أو RESEARCH_ANALYSIS) أو أداة delegate_specialist_subtask.',
           };
         }
         throw err;
       }
       const checkpoint = {
-        source: 'founder_telegram_executive',
+        source: authz.allowed ? 'preauthorized_internal_executive_task' : 'founder_telegram_executive',
         requested_by: 'founder',
         created_by_employee_id: employeeId,
         owner_employee_id: ownerId,
@@ -964,6 +1159,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         objective_ar: objectiveAr,
         acceptance_criteria_ar: String(args.acceptance_criteria_ar || '').trim(),
         idempotency_key: idemKey,
+        auth_receipt_id: authz.auth_receipt_id || null,
+        authorization_policy: authz.policy || null,
+        source_correlation_id: correlationId,
         created_at_cairo: cairoNow().iso,
       };
       await db.prepare(
@@ -988,18 +1186,28 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         owner_name_ar: checkpoint.owner_name_ar,
         objective_ar: objectiveAr,
         idempotency_key: idemKey,
+        auth_receipt_id: authz.auth_receipt_id || null,
+        authorization_policy: authz.policy || null,
       };
       await db.prepare(
         `INSERT OR REPLACE INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
          VALUES (?, 'executive_task_create', ?, ?, 'COMPLETED', ?, ?, ?)`
-      ).bind(idemKey, channelId, correlationId, JSON.stringify(receiptPayload), cairoNow().iso, cairoNow().iso).run().catch(() => {});
+      ).bind(idemKey, channelId, effectiveCorrelationId, JSON.stringify(receiptPayload), cairoNow().iso, cairoNow().iso).run().catch(() => {});
       await writeOmegaAuditLog(db, {
         actor: employeeId,
         action: 'EXECUTIVE_TASK_CREATED',
         channelId,
-        correlationId,
+        correlationId: effectiveCorrelationId,
         outcome: 'OK',
-        detail: { task_id: created.id, owner_employee_id: ownerId, task_type: cleanType, idempotency_key: idemKey, objective_ar: objectiveAr.slice(0, 180) },
+        detail: {
+          task_id: created.id,
+          owner_employee_id: ownerId,
+          task_type: cleanType,
+          idempotency_key: idemKey,
+          auth_receipt_id: authz.auth_receipt_id || null,
+          source_correlation_id: correlationId,
+          objective_ar: objectiveAr.slice(0, 180),
+        },
       }).catch(() => {});
       return {
         ok: true,
@@ -1999,7 +2207,16 @@ export async function executeAuthorizedExecutiveTool(db, env, {
     const fn = toolImplOverrides && typeof toolImplOverrides[name] === 'function'
       ? toolImplOverrides[name]
       : tool.execute;
-    outcome = await fn({ db, env, channelId, employeeId, correlationId: corr, runtime }, cleanArgs);
+    outcome = await fn({
+      db,
+      env,
+      channelId,
+      employeeId,
+      correlationId: corr,
+      founderAuthorized: Boolean(founderAuthorized),
+      isChannelPaused: Boolean(isChannelPaused),
+      runtime,
+    }, cleanArgs);
   } catch (e) {
     outcome = {
       ok: false,

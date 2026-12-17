@@ -121,6 +121,130 @@ def find_reusable_rendered_artifact(
     return best_mp4, best_thumb
 
 
+def download_github_actions_episode_artifact(
+    episode_id: str,
+    dest_dir: Path,
+    *,
+    gh_token: str,
+    gh_repo: str,
+    artifact_pointer: dict[str, Any] | None = None,
+    expected_sha256: str = "",
+    urlopen_fn: Callable[..., Any] | None = None,
+) -> tuple[Path | None, Path | None, dict[str, Any]]:
+    """Retrieve a previously rendered MP4 (+ thumbnail) from GitHub Actions Artifacts on a fresh runner.
+
+    Security & integrity guarantees:
+      - Strictly rejects path traversal in zip entries (writes flat validated basenames into `dest_dir`).
+      - Verifies `is_valid_video_artifact(mp4)` before returning.
+      - If `expected_sha256` is supplied, requires exact SHA-256 match; mismatched files are discarded.
+    """
+    import io
+    import zipfile
+
+    ep = str(episode_id or "").strip()
+    token = str(gh_token or "").strip()
+    repo = str(gh_repo or "").strip()
+    exp_sha = str(expected_sha256 or "").strip().lower()
+    if not ep or not token or not repo or "/" not in repo:
+        return None, None, {"ok": False, "reason": "MISSING_GITHUB_ARTIFACT_CONTEXT"}
+
+    opener = urlopen_fn or urllib.request.urlopen
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": CREATOR_UA,
+    }
+    ptr = artifact_pointer if isinstance(artifact_pointer, dict) else {}
+    run_id = str(ptr.get("github_run_id") or "").strip()
+    preferred_name = str(ptr.get("artifact_name") or "").strip()
+
+    urls: list[str] = []
+    if run_id.isdigit():
+        urls.append(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=20")
+    urls.append(f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=30")
+
+    artifacts: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for api_url in urls:
+        try:
+            req = urllib.request.Request(api_url, headers=headers, method="GET")
+            with opener(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for item in (data.get("artifacts") or []):
+                aid = int(item.get("id") or 0)
+                if not aid or aid in seen_ids or item.get("expired") is True:
+                    continue
+                name = str(item.get("name") or "")
+                if preferred_name and name == preferred_name:
+                    artifacts.insert(0, item)
+                    seen_ids.add(aid)
+                elif name.startswith("creator-os-") or ep in name:
+                    artifacts.append(item)
+                    seen_ids.add(aid)
+        except Exception:
+            continue
+
+    if not artifacts:
+        return None, None, {"ok": False, "reason": "NO_MATCHING_GITHUB_ARTIFACTS"}
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for art in artifacts[:8]:
+        dl_url = str(art.get("archive_download_url") or "").strip()
+        if not dl_url:
+            continue
+        try:
+            req = urllib.request.Request(dl_url, headers=headers, method="GET")
+            with opener(req, timeout=60) as resp:
+                raw_zip = resp.read()
+        except Exception:
+            continue
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                extracted_mp4: Path | None = None
+                extracted_thumb: Path | None = None
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    base_name = Path(member.filename).name
+                    if not base_name or base_name.startswith(".") or ".." in member.filename:
+                        continue
+                    lower = base_name.lower()
+                    if lower.endswith("_tg_preview_48mb.mp4"):
+                        continue
+                    if ep not in base_name:
+                        continue
+                    if lower.endswith(".mp4"):
+                        out_p = dest_dir / base_name
+                        out_p.write_bytes(zf.read(member))
+                        if not is_valid_video_artifact(out_p):
+                            out_p.unlink(missing_ok=True)
+                            continue
+                        actual_sha = sha256_file(out_p).lower()
+                        if exp_sha and actual_sha != exp_sha:
+                            out_p.unlink(missing_ok=True)
+                            continue
+                        extracted_mp4 = out_p
+                    elif lower.endswith((".jpg", ".jpeg", ".png")):
+                        out_t = dest_dir / base_name
+                        out_t.write_bytes(zf.read(member))
+                        if is_valid_image_artifact(out_t):
+                            extracted_thumb = out_t
+                        else:
+                            out_t.unlink(missing_ok=True)
+                if extracted_mp4:
+                    return extracted_mp4, extracted_thumb, {
+                        "ok": True,
+                        "source": "github_actions_artifact",
+                        "artifact_id": art.get("id"),
+                        "artifact_name": art.get("name"),
+                        "artifact_sha256": sha256_file(extracted_mp4),
+                    }
+        except Exception:
+            continue
+
+    return None, None, {"ok": False, "reason": "EPISODE_MP4_NOT_FOUND_OR_SHA_MISMATCH_IN_ARTIFACTS"}
+
+
 def classify_rejection_reason(
     studio_status: str = "",
     qa_report: dict[str, Any] | None = None,

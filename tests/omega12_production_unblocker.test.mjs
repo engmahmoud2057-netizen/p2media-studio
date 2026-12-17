@@ -386,12 +386,12 @@ test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / la
   assert.ok(recent.surahs_14d.includes(65));
   assert.ok(!recent.surahs_14d.includes(2), '22-day-old surah 2 must be outside 14-day surah cooldown');
 
-  // (b) 65:2 rejected within 14 days of published 65:3 (same surah)
+  // (b) 65:2 (different ayah in same Surah within 14d) is a SOFT advisory warning (NOT a hard block!)
   const check652 = detect14DayMeetingRepetition({
     today_primary_slot: { surah_ayah_ref: '65:2', topic_ar: 'الفرج بعد الشدة واليقين' },
   }, recent);
-  assert.equal(check652.repeated, true);
-  assert.ok(check652.reasons.some((r) => r.includes('REPEATED_SURAH_14D:primary:surah_65(65:2)')));
+  assert.equal(check652.repeated, false);
+  assert.ok(check652.advisory_warnings.some((r) => r.includes('REPEATED_SURAH_14D:primary:surah_65(65:2)')));
 
   // (c) 65:3 and 2:186 rejected within 30 days of publication (same exact ayah), while 2:286 is allowed (>14d surah)
   const check653 = detect14DayMeetingRepetition({
@@ -429,7 +429,7 @@ test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / la
       provenance: { response_id: 'mtg-resp-test', cost_usd: 0 },
       sovereign_episode_count: 2,
       today_primary_slot: { topic_ar: 'موضوع جديد بدون آية', surah_ayah_ref: '' },
-      today_secondary_slot: { topic_ar: 'الفرج واليقين بالله', surah_ayah_ref: '65:2' },
+      today_secondary_slot: { topic_ar: 'الفرج واليقين بالله', surah_ayah_ref: '65:3' },
     }),
     '2026-12-17T08:15:00Z',
   );
@@ -465,6 +465,6 @@ test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / la
   assert.equal(relRes.released.length, 2);
   assert.equal(relRes.released[0].status, 'MISSING_SURAH_AYAH_REF');
   assert.equal(relRes.released[1].status, 'ANTI_REPETITION_BLOCKED');
-  assert.ok(relRes.released[1].reasons.some((r) => r.includes('REPEATED_SURAH_14D:secondary:surah_65(65:2)')));
+  assert.ok(relRes.released[1].reasons.some((r) => r.includes('REPEATED_VERSE_30D:secondary:65:3')));
   sql.close();
 });

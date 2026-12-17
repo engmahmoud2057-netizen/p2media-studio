@@ -1061,7 +1061,7 @@ export function isDirectOperationalShiftQuestion(userText = '') {
   }
   const norm = normalizeTelegramWords(txt).replace(/ة/gu, 'ه').replace(/[٠-٩]/gu, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
   // Natural Arabic & Egyptian Arabic fast-path status queries (0 LLM calls, ~2-3s, live D1 facts)
-  if (/(?:^|\s)(?:اخبار\s+(?:اليوم|النهارده|الورديه|البروفه|المجلس|القناه|الشغل)|مجلس\s+(?:(?:ال)?ساعه\s*)?(?:10|١٠)\s*(?:وربع|:15)|حاله\s+(?:الورديه|المؤسسه|القناه|التشغيل|المجلس)|هل\s+(?:احنا|المجلس|القناه|بريفننج|البريفنج|حلقه\s+اليوم)\s+هولد|ليه\s+هولد|وضع\s+(?:اليوم|الورديه|الانتاج|القناه)|طابور\s+الرندر|عدد\s+المشتركين|كام\s+مشترك|المشتركين\s+كام)/u.test(norm)) {
+  if (/(?:^|\s)(?:اخبار\s+(?:اليوم|النهارده|الورديه|البروفه|المجلس|القناه|الشغل|v4|v5|التجارب|الكوتا|الموارد|التعلم|الاحتفاظ)|مجلس\s+(?:(?:ال)?ساعه\s*)?(?:10|١٠)\s*(?:وربع|:15)|حاله\s+(?:الورديه|المؤسسه|القناه|التشغيل|المجلس|المزودين|الكوتا|الموارد|v4|v5)|هل\s+(?:احنا|المجلس|القناه|بريفننج|البريفنج|حلقه\s+اليوم)\s+هولد|ليه\s+هولد|وضع\s+(?:اليوم|الورديه|الانتاج|القناه|الموارد|الكوتا)|طابور\s+الرندر|عدد\s+(?:المشتركين|المشاهدات|التعليقات)|كام\s+(?:مشترك|مشاهده|تعليق)|المشتركين\s+كام|وصلنا\s+لفين\s+في\s*(?:v4|v5|الشغل|اليوم)|استهلاك\s+(?:الموارد|الكوتا|التوكنز))/u.test(norm)) {
     return true;
   }
   const asksOperational = /(?:تحديث\s+مباشر|حالة\s+(?:المؤسس|الورد[يى]|النظام|التشغيل|الموظف)|وضع\s+(?:الإنتاج|الانتاج|التشغيل|المؤسس|الورد[يى])|الورد[يى]ة?\s+(?:الحال|النهارد)|إيه\s+اللي\s+بيحصل\s+(?:داخل\s+)?(?:المؤسس|القنا)|(?:تفاصيل\s+)?المهام\s+(?:اللي|التي|المعلق|المكتمل|المتبق)|أسباب\s+التعطيل|عوائق\s+التشغيل|عقبات\s+تقني|ايه\s+المهام\s+اللي\s+اكتمل)/iu.test(txt);
@@ -1070,7 +1070,7 @@ export function isDirectOperationalShiftQuestion(userText = '') {
 }
 
 export async function buildDeterministicLiveShiftReportAr(db, env, { channelId = 'tamanina_space', specialist, cairo }) {
-  const [shift, mtgRow, healthRes, todayEpsRes, chRow] = await Promise.all([
+  const [shift, mtgRow, healthRes, todayEpsRes, chRow, resUsageRow, learnRow] = await Promise.all([
     readTelegramShift(env, channelId, cairo.date).catch(() => null),
     db.prepare(`SELECT id, meeting_date, model_used,
       json_extract(decision_json,'$.studio_state') AS studio_state,
@@ -1080,7 +1080,20 @@ export async function buildDeterministicLiveShiftReportAr(db, env, { channelId =
       FROM creator_meetings WHERE channel_id=? ORDER BY meeting_date DESC, created_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
     db.prepare(`SELECT provider, status, last_error_code, cooldown_until FROM omega_provider_health`).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, title_ar, publish_status FROM creator_episodes WHERE channel_id=? AND created_at >= ? ORDER BY created_at DESC LIMIT 4`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
-    db.prepare(`SELECT subscribers, updated_at FROM creator_channels WHERE id = ?`).bind(channelId).first().catch(() => null),
+    db.prepare(`SELECT subscribers, views_28d, ctr_percent, updated_at FROM creator_channels WHERE id = ?`).bind(channelId).first().catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS traces,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.llm_calls'), 1)), 0) AS calls,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.input_tokens'), json_extract(resource_consumption_json, '$.prompt_tokens'), 0)), 0) AS tok_in,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.output_tokens'), json_extract(resource_consumption_json, '$.completion_tokens'), 0)), 0) AS tok_out,
+              ROUND(AVG(NULLIF(json_extract(resource_consumption_json, '$.latency_ms'), 0)), 0) AS avg_lat_ms
+         FROM omega_execution_traces WHERE created_at >= datetime('now', '-24 hours')`
+    ).first().catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS cand_cnt,
+              (SELECT COUNT(*) FROM omega_synapse_transfers WHERE target_channel_id = ? AND status = 'PENDING_INDEPENDENT_EVAL') AS pending_trf
+         FROM omega_synapse_experiences WHERE channel_scope = ? AND status = 'CANDIDATE'`
+    ).bind(channelId, channelId).first().catch(() => null),
   ]);
 
   const tasks = Array.isArray(shift?.assignments) ? shift.assignments : [];
@@ -1123,7 +1136,7 @@ export async function buildDeterministicLiveShiftReportAr(db, env, { channelId =
   const lines = [
     `[بيانات حية حتمية من D1 · 0 استدعاء نموذج · $0.00 · ${cairo.iso.slice(0, 16)} القاهرة]`,
     `• وضع التشغيل والتفويض: ${modeLabel} | ${authNote}`,
-    Number.isSafeInteger(chRow?.subscribers) ? `• المشتركون المسجلون: ${chRow.subscribers} مشترك (آخر تحديث ${chRow.updated_at || '—'})` : '',
+    Number.isSafeInteger(chRow?.subscribers) ? `• إحصائيات القناة الموثقة: ${chRow.subscribers} مشترك | مشاهدات 28 يوم=${chRow.views_28d ?? '—'} | CTR=${chRow.ctr_percent ?? '—'}% (آخر تحديث ${chRow.updated_at || '—'})` : '',
     mtgRow?.id ? `• آخر محضر مجلس (${mtgRow.id}): ${mtgRow.studio_state || 'مسجل'} | الفكرة الرئيسية: «${mtgRow.primary_topic || '—'}»` : '',
     shift?.workday_id
       ? `• الوردية الحالية (${shift.date_cairo}): ${shift.workday_id} | الحالة: ${shift.status} | توافق الإصدار: ${shift.same_release ? 'مطابق' : 'إصدار سابق'} | إجمالي المهام: ${tasks.length}`
@@ -1136,6 +1149,8 @@ export async function buildDeterministicLiveShiftReportAr(db, env, { channelId =
       ? `• حلقات اليوم المحررة (${todayEpsRes.results.length}): ${todayEpsRes.results.map((e) => `${e.id}(${e.publish_status})`).join('، ')}`
       : `• حلقات اليوم في طابور الاستوديو: 0 (بانتظار إتمام مهام الوردية وبوابات التحرير).`,
     `• صحة المزوّدين: ${provLine} | Workers AI احتياطي الإنتاج: مفعّل ($0.00)`,
+    resUsageRow ? `• استهلاك الموارد الفعلي (24س): ${resUsageRow.calls || 0} استدعاء | توكنز=${resUsageRow.tok_in || 0} داخل / ${resUsageRow.tok_out || 0} خارج | متوسط زمن الرد=${resUsageRow.avg_lat_ms ? `${Math.round(resUsageRow.avg_lat_ms / 1000)}ث` : '—'} | التكلفة=$0.00` : '',
+    learnRow ? `• التعلم الموثق (SYNAPSE/G16): ${learnRow.cand_cnt || 0} مرشح خبرة | ${learnRow.pending_trf || 0} نقل بانتظار التقييم المستقل الموقّع (G16)` : '',
   ].filter(Boolean);
 
   return {

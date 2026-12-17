@@ -848,6 +848,17 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     channelId, recentIdeaSimilarityAvg: pairCount ? sumSimilarity / pairCount : null,
   }), observed_pair_count: pairCount, independent_employee_review: false };
 
+  // 4b. Optional weakness-targeted FRACTAL curriculum consumption (ONLY when real observed weaknesses exist in recent daily check!)
+  const latestFractalEvt = await db.prepare(
+    `SELECT payload_json, created_at FROM omega_events
+      WHERE channel_id = ? AND event_type = 'FRACTAL_DAILY_LEARNING_CHECK'
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  const latestFractalPayload = safeJsonParse(latestFractalEvt?.payload_json, null);
+  const fractalWeaknessTasks = Array.isArray(latestFractalPayload?.weakness_focus_ar)
+    ? latestFractalPayload.weakness_focus_ar.filter(Boolean).slice(0, 2)
+    : [];
+
   // 5. Optional read-only historical meeting context for Replay (NEVER mutates original meeting!)
   let replayContextAr = '';
   if (replayOfMeetingId) {
@@ -868,6 +879,9 @@ export async function runPreMeetingIntelligenceEnrichment(db, env, {
     !rankedKnowledge.length ? '• الذاكرة المؤسسية: اعتمد على الإحصائيات الحية وتجنب التكرار مع آخر 14 يوم.' : '',
     distilledRules.length
       ? `• قواعد FRACTAL الحتمية الموفّرة للموارد (${distilledRules.length}): ${distilledRules.map((r) => r.problem_pattern_ar).join(' | ')}`
+      : '',
+    fractalWeaknessTasks.length
+      ? `• تركيز FRACTAL الموجه لنقاط ضعف تشغيلية مرصودة (${fractalWeaknessTasks.length}): ${fractalWeaknessTasks.join(' | ')}`
       : '',
     pairCount
       ? `• قياس تشابه العناوين فقط، من ${pairCount} مقارنة: ${stagnation.stagnation_detected ? 'ظهر تكرار مرتفع بالعينة' : 'لم تتجاوز العينة عتبة التكرار'}. المؤشرات الأخرى غير مقاسة.`

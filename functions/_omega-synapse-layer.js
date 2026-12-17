@@ -1259,12 +1259,43 @@ export async function recordAutonomousLearning(db, {
     return {
       ok: true,
       deduplicated: true,
+      dedup_mode: 'EXACT_HASH',
       experience_id: existing.id,
       compressed_summary_ar: existing.compressed_summary_ar || microSummary,
       channel_scope: channelId,
       source_agent_id: cleanEmp,
       synapse_version: SYNAPSE_V2_CONFIG.version,
     };
+  }
+
+  // Semantic duplicate guard against recent active candidates for the same channel & employee
+  // so repeated workday/council events (e.g. multiple runs of same workday) never inflate candidate count!
+  const recentSameEmp = (await db.prepare(
+    `SELECT id, problem_context_ar, successful_solution_ar, compressed_summary_ar, vector_json
+       FROM omega_synapse_experiences
+      WHERE channel_scope = ? AND source_agent_id = ? AND status IN ('CANDIDATE', 'VALIDATED')
+      ORDER BY created_at DESC LIMIT 20`
+  ).bind(channelId, cleanEmp).all().catch(() => ({ results: [] })))?.results || [];
+  for (const prev of recentSameEmp) {
+    let prevVec = null;
+    try { prevVec = JSON.parse(prev.vector_json || 'null'); } catch { prevVec = null; }
+    if (!prevVec || typeof prevVec !== 'object' || Object.keys(prevVec).length === 0) {
+      prevVec = buildCharNgramVector(`${prev.problem_context_ar || ''} ${prev.successful_solution_ar || ''}`);
+    }
+    const sim = cosineVec(vec, prevVec);
+    if (sim >= OMEGA_SYNAPSE_CONSTANTS.SEMANTIC_DEDUPE_THRESHOLD) {
+      return {
+        ok: true,
+        deduplicated: true,
+        dedup_mode: 'SEMANTIC_CANDIDATE_DEDUP',
+        semantic_similarity: round4(sim),
+        experience_id: prev.id,
+        compressed_summary_ar: prev.compressed_summary_ar || microSummary,
+        channel_scope: channelId,
+        source_agent_id: cleanEmp,
+        synapse_version: SYNAPSE_V2_CONFIG.version,
+      };
+    }
   }
 
   await db.prepare(`
@@ -1312,5 +1343,156 @@ export async function recordAutonomousLearning(db, {
     supporting_evidence_ids: evIds,
     synapse_version: SYNAPSE_V2_CONFIG.version,
     created_at: now,
+  };
+}
+
+/**
+ * Honest G16-compliant evaluation readiness & dispatch tracker for pending SYNAPSE transfers
+ * and untransferred candidates.
+ *
+ * STRICT G16 INVARIANTS (NON-NEGOTIABLE):
+ *   - NEVER fabricates Ed25519 signatures or bypasses `verifyIndependentExecution`.
+ *   - NEVER promotes an unvalidated `CANDIDATE` or unsigned `PENDING_INDEPENDENT_EVAL` transfer.
+ *   - When a genuine cryptographically signed G16 receipt IS provided, routes directly to
+ *     `evaluateTransferredKnowledgeIndependently` (full Ed25519 + held-out paired McNemar verification).
+ *   - Otherwise (in Cloudflare Worker runtime where the isolated evaluator private key intentionally
+ *     does not exist), measures genuine post-transfer observational traces, verifies whether
+ *     `P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK` is provisioned, and emits a structured, auditable
+ *     dispatch readiness packet instead of silently failing on an unsigned plain JS object!
+ */
+export async function evaluateOrDispatchPendingSynapseTransfers(db, env, {
+  channelId = 'tamanina_space',
+  signedReceiptsByTransferId = null,
+  maxPending = 5,
+  correlationId = '',
+} = {}) {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE', pending_transfers: 0, results: [] };
+  const corr = correlationId || createCorrelationId('SYN-EVAL-Q');
+  const verifierConfigured = Boolean(String(env?.P2MEDIA_LEARNING_EVALUATOR_PUBLIC_JWK || '').trim());
+  const pendingRows = (await db.prepare(
+    `SELECT t.id, t.experience_id, t.source_agent_id, t.target_agent_id, t.transfer_scope,
+            t.transferred_principle_ar, t.created_at
+       FROM omega_synapse_transfers t
+      WHERE t.target_channel_id = ? AND t.status = 'PENDING_INDEPENDENT_EVAL'
+      ORDER BY t.created_at ASC LIMIT ?`
+  ).bind(channelId, Math.max(1, Math.min(10, Number(maxPending || 5)))).all().catch(() => ({ results: [] })))?.results || [];
+
+  const candidateCountRow = await db.prepare(
+    `SELECT COUNT(*) AS total_candidates,
+            COUNT(DISTINCT dedupe_hash) AS distinct_candidates
+       FROM omega_synapse_experiences
+      WHERE channel_scope = ? AND status = 'CANDIDATE'`
+  ).bind(channelId).first().catch(() => ({ total_candidates: 0, distinct_candidates: 0 }));
+
+  const results = [];
+  for (const trf of pendingRows) {
+    const providedSigned = signedReceiptsByTransferId && typeof signedReceiptsByTransferId === 'object'
+      ? signedReceiptsByTransferId[trf.id] || null
+      : null;
+
+    if (providedSigned && typeof providedSigned.receipt === 'string' && typeof providedSigned.signature === 'string') {
+      const evalRes = await evaluateTransferredKnowledgeIndependently(db, env, {
+        channelId,
+        transferId: trf.id,
+        record: providedSigned,
+      }).catch((e) => ({ ok: false, rejected: true, code: String(e?.message || 'EVAL_ERROR') }));
+      results.push({
+        transfer_id: trf.id,
+        experience_id: trf.experience_id,
+        mode: 'G16_SIGNED_INDEPENDENT_EVAL',
+        ok: Boolean(evalRes?.ok),
+        status: evalRes?.status || evalRes?.code || 'REJECTED',
+        delta_pp: evalRes?.delta_pp ?? null,
+      });
+      continue;
+    }
+
+    // Observational post-transfer trace check (READ-ONLY telemetry — NEVER promotes!)
+    const postTraces = (await db.prepare(
+      `SELECT execution_id, observed_outcome, decision_actually_executed
+         FROM omega_execution_traces
+        WHERE channel_id = ? AND employee_id = ? AND created_at > ?
+          AND observed_outcome NOT IN ('PENDING_OUTCOME', 'NOT_EXECUTED')
+        ORDER BY created_at DESC LIMIT 10`
+    ).bind(channelId, trf.target_agent_id, trf.created_at).all().catch(() => ({ results: [] })))?.results || [];
+    const passedObs = postTraces.filter((r) => ['VERIFIED_PASS', 'COMPLETED', 'DELIVERED', 'SUCCESS'].includes(String(r.observed_outcome || '').toUpperCase())).length;
+
+    results.push({
+      transfer_id: trf.id,
+      experience_id: trf.experience_id,
+      target_agent_id: trf.target_agent_id,
+      mode: 'OBSERVATIONAL_AWAITING_G16_SIGNED_EVALUATOR',
+      ok: true,
+      promoted: false,
+      status: verifierConfigured ? 'READY_FOR_ISOLATED_G16_EVALUATOR' : 'G16_VERIFIER_KEY_NOT_CONFIGURED_IN_RUNTIME',
+      observational_post_traces: postTraces.length,
+      observational_positive_count: passedObs,
+      requires_signed_heldout_cases: true,
+    });
+  }
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    correlation_id: corr,
+    verifier_public_jwk_configured: verifierConfigured,
+    total_candidates: Number(candidateCountRow?.total_candidates || 0),
+    distinct_candidates: Number(candidateCountRow?.distinct_candidates || 0),
+    pending_transfers: pendingRows.length,
+    evaluated_signed_count: results.filter((r) => r.mode === 'G16_SIGNED_INDEPENDENT_EVAL' && r.ok).length,
+    awaiting_signed_evaluator_count: results.filter((r) => r.mode === 'OBSERVATIONAL_AWAITING_G16_SIGNED_EVALUATOR').length,
+    results,
+  };
+}
+
+/**
+ * Measures real, non-inflated learning, transfer, retention, and reuse metrics from D1.
+ */
+export async function measureActualLearningMetrics(db, channelId = 'tamanina_space') {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE' };
+  const [expStats, trfStats, skillStats, reuseStats, discStats] = await Promise.all([
+    db.prepare(
+      `SELECT status, COUNT(*) AS cnt, COUNT(DISTINCT dedupe_hash) AS distinct_cnt
+         FROM omega_synapse_experiences WHERE channel_scope = ? GROUP BY status`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT status, COUNT(*) AS cnt, ROUND(AVG(transfer_delta), 3) AS avg_delta
+         FROM omega_synapse_transfers WHERE target_channel_id = ? GROUP BY status`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT status, COUNT(*) AS cnt FROM omega_fractal_skill_nodes WHERE channel_scope = ? GROUP BY status`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT COUNT(*) AS total_traces_7d,
+              SUM(CASE WHEN retrieved_knowledge_ids_json IS NOT NULL AND retrieved_knowledge_ids_json != '[]' THEN 1 ELSE 0 END) AS traces_reusing_knowledge,
+              SUM(CASE WHEN applied_skill_ids_json IS NOT NULL AND applied_skill_ids_json != '[]' THEN 1 ELSE 0 END) AS traces_reusing_skills
+         FROM omega_execution_traces
+        WHERE channel_id = ? AND created_at >= datetime('now', '-7 days')`
+    ).bind(channelId).first().catch(() => ({ total_traces_7d: 0, traces_reusing_knowledge: 0, traces_reusing_skills: 0 })),
+    db.prepare(
+      `SELECT COUNT(*) AS total_discoveries, COUNT(DISTINCT discovery_type || ':' || substr(summary_ar, 1, 60)) AS distinct_discoveries
+         FROM omega_curiosity_discoveries WHERE channel_id = ?`
+    ).bind(channelId).first().catch(() => ({ total_discoveries: 0, distinct_discoveries: 0 })),
+  ]);
+
+  const byExp = Object.fromEntries((expStats?.results || []).map((r) => [r.status, { total: Number(r.cnt || 0), distinct: Number(r.distinct_cnt || 0) }]));
+  const byTrf = Object.fromEntries((trfStats?.results || []).map((r) => [r.status, { count: Number(r.cnt || 0), avg_delta: r.avg_delta ?? null }]));
+  const bySkill = Object.fromEntries((skillStats?.results || []).map((r) => [r.status, Number(r.cnt || 0)]));
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    synapse_experiences: byExp,
+    synapse_transfers: byTrf,
+    fractal_skills: bySkill,
+    discoveries: {
+      total: Number(discStats?.total_discoveries || 0),
+      distinct: Number(discStats?.distinct_discoveries || 0),
+    },
+    reuse_7d: {
+      total_traces: Number(reuseStats?.total_traces_7d || 0),
+      traces_reusing_knowledge: Number(reuseStats?.traces_reusing_knowledge || 0),
+      traces_reusing_skills: Number(reuseStats?.traces_reusing_skills || 0),
+    },
   };
 }

@@ -950,11 +950,11 @@ test('live 10:15 public council path injects 30d blocked ayahs, 14d blocked sura
   assert.equal(fetches.providerInputs.length, 1);
 
   const prompt = JSON.stringify(fetches.providerInputs[0]);
-  assert.match(prompt, /Blocked surah:ayah refs \(30d cooldown.*65:3/);
+  assert.match(prompt, /Blocked surah:ayah refs \(30d exact-verse policy.*65:3/);
   assert.match(prompt, /39:53/);
-  assert.match(prompt, /Blocked surah numbers \(14d cooldown.*65/);
-  assert.match(prompt, /Recent published titles.*ليه بنخاف من الفقد في برد الشتاء؟/);
-  assert.match(prompt, /Cooldown dominant keywords.*برد.*شتاء.*فقد.*تعلق.*بكرة/);
+  assert.match(prompt, /Recent surah numbers \(14d historical memory.*65/);
+  assert.match(prompt, /Recent published titles \(historical memory.*ليه بنخاف من الفقد في برد الشتاء؟/);
+  assert.match(prompt, /Recent dominant keywords \(historical memory.*برد.*شتاء.*فقد.*تعلق.*بكرة/);
   // Privacy invariant still intact: never leaks internal channel slug or private memories
   assert.doesNotMatch(prompt, /NEVER_SEND|fixture|tamanina_space|private founder/);
 });

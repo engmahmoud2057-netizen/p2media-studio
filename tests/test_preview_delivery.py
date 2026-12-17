@@ -229,6 +229,75 @@ class Step3PreviewReliabilityTests(unittest.TestCase):
             self.assertFalse(r_amb2["sent"])
             self.assertTrue(r_amb2["blocked_ambiguous"])
 
+    def test_adversarial_missing_corrupted_sha_mismatch_and_zip_traversal_artifacts(self):
+        import hashlib, io, zipfile
+        from studio.preview_delivery import download_github_actions_episode_artifact
+
+        valid_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + (b"\x00" * 25_000)
+        valid_sha = hashlib.sha256(valid_mp4).hexdigest()
+        corrupt_html = b"<!DOCTYPE html><html>error</html>" + (b"x" * 25_000)
+        png_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 2048)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("../escape_EP-ADV09.mp4", valid_mp4)
+            zf.writestr("EP-ADV09_corrupt.mp4", corrupt_html)
+            zf.writestr("EP-ADV09_valid.mp4", valid_mp4)
+            zf.writestr("EP-ADV09_viral_thumb.png", png_bytes)
+        zip_bytes = buf.getvalue()
+
+        class _Resp:
+            def __init__(self, data: bytes):
+                self._d = data
+            def read(self):
+                return self._d
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def _fake_open(req, timeout=20):
+            url = req.full_url
+            if "/actions/runs/777/artifacts" in url:
+                return _Resp(json.dumps({
+                    "artifacts": [{"id": 501, "name": "creator-os-tamanina_space-7", "expired": False,
+                                   "archive_download_url": "https://api.github.com/repos/o/r/actions/artifacts/501/zip"}]
+                }).encode())
+            if url.endswith("/artifacts/501/zip"):
+                return _Resp(zip_bytes)
+            return _Resp(b'{"artifacts":[]}')
+
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td)
+            # 1) Valid SHA accepts valid MP4, rejects corrupt HTML MP4, and blocks ../ path traversal
+            mp4, thumb, meta = download_github_actions_episode_artifact(
+                "EP-ADV09", dest, gh_token="tok", gh_repo="o/r",
+                artifact_pointer={"github_run_id": "777", "artifact_name": "creator-os-tamanina_space-7"},
+                expected_sha256=valid_sha, urlopen_fn=_fake_open,
+            )
+            self.assertIsNotNone(mp4)
+            self.assertEqual(mp4.name, "EP-ADV09_valid.mp4")
+            self.assertIsNotNone(thumb)
+            self.assertTrue(meta["ok"])
+            self.assertFalse((dest.parent / "escape_EP-ADV09.mp4").exists())
+            self.assertFalse((dest / "EP-ADV09_corrupt.mp4").exists())
+
+            # 2) Mismatched SHA strictly refuses reuse
+            mp4_bad, _, meta_bad = download_github_actions_episode_artifact(
+                "EP-ADV09", Path(td) / "bad", gh_token="tok", gh_repo="o/r",
+                artifact_pointer={"github_run_id": "777"}, expected_sha256="0" * 64, urlopen_fn=_fake_open,
+            )
+            self.assertIsNone(mp4_bad)
+            self.assertFalse(meta_bad["ok"])
+
+            # 3) Missing artifact returns clean failure
+            mp4_miss, _, meta_miss = download_github_actions_episode_artifact(
+                "EP-MISSING", Path(td) / "miss", gh_token="tok", gh_repo="o/r",
+                artifact_pointer={"github_run_id": "777"}, urlopen_fn=_fake_open,
+            )
+            self.assertIsNone(mp4_miss)
+            self.assertFalse(meta_miss["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

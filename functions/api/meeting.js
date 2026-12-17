@@ -331,11 +331,12 @@ export async function loadRecent14DayTopicsAndVerses(
 
 export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { verses: [], topics: [] }) {
   const reasons = [];
+  const advisoryWarnings = [];
   const p1 = parsedDecision?.today_primary_slot || {};
   const p2 = parsedDecision?.today_secondary_slot || {};
   const rawVerses30d = Array.isArray(recent14d?.verses_30d) ? recent14d.verses_30d : (recent14d?.verses || []);
   const bannedVerses30d = new Set(rawVerses30d.map(normalizeVerseRef).filter(Boolean));
-  const bannedSurahs14d = new Set(
+  const recentSurahs14d = new Set(
     Array.isArray(recent14d?.surahs_14d)
       ? recent14d.surahs_14d.map((n) => Number(n)).filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= 114)
       : (recent14d?.verses || []).map(extractSurahNumber).filter(Boolean)
@@ -348,22 +349,24 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   const s1 = extractSurahNumber(v1);
   const s2 = extractSurahNumber(v2);
 
+  // HARD FAIL-CLOSED: Exact same surah:ayah within 30 days.
+  // SOFT ADVISORY (historical memory, NOT hard block): Different ayah from a Surah used within 14 days.
   if (v1 && bannedVerses30d.has(v1)) {
     reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
     reasons.push(`REPEATED_VERSE_30D:primary:${v1}`);
-  } else if (s1 && bannedSurahs14d.has(s1)) {
-    reasons.push(`REPEATED_SURAH_14D:primary:surah_${s1}(${v1})`);
+  } else if (s1 && recentSurahs14d.has(s1)) {
+    advisoryWarnings.push(`REPEATED_SURAH_14D:primary:surah_${s1}(${v1})`);
   }
 
   if (v2 && bannedVerses30d.has(v2)) {
     reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
     reasons.push(`REPEATED_VERSE_30D:secondary:${v2}`);
-  } else if (s2 && bannedSurahs14d.has(s2)) {
-    reasons.push(`REPEATED_SURAH_14D:secondary:surah_${s2}(${v2})`);
+  } else if (s2 && recentSurahs14d.has(s2)) {
+    advisoryWarnings.push(`REPEATED_SURAH_14D:secondary:surah_${s2}(${v2})`);
   }
 
   if (v1 && v2 && v1 === v2) reasons.push(`DUPLICATE_VERSE_SAME_DAY:${v1}`);
-  else if (s1 && s2 && s1 === s2) reasons.push(`DUPLICATE_SURAH_SAME_DAY:surah_${s1}`);
+  else if (s1 && s2 && s1 === s2) advisoryWarnings.push(`DUPLICATE_SURAH_SAME_DAY:surah_${s1}`);
 
   const t1 = String(p1.topic_ar || '').trim();
   const t2 = String(p2.topic_ar || '').trim();
@@ -381,10 +384,10 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
     }
     const kwCheck = detectDominantTitleKeywordRepetition(String(slotObj?.title_ar || slotObj?.hook_ar || topic || ''), last5Published);
     if (kwCheck.repeated) {
-      reasons.push(`REPEATED_TITLE_KEYWORD_LAST5:${label}:${kwCheck.matched_keywords.join(',')}`);
+      advisoryWarnings.push(`REPEATED_TITLE_KEYWORD_LAST5:${label}:${kwCheck.matched_keywords.join(',')}`);
     }
   }
-  return { repeated: reasons.length > 0, reasons };
+  return { repeated: reasons.length > 0, reasons, advisory_warnings: advisoryWarnings };
 }
 
 // Observations reuse the Council's channel-verified, already fetched analytics.

@@ -4015,27 +4015,62 @@ def main() -> int:
     if channel_id != "zozo_crew" or ep_req_mode_or_eng in CINEMA_VISUAL_MODE_MAP:
         reused_mp4 = None
         reused_thumb = None
-        if qa_recheck_only:
+        ep_qa_saved = episode.get("qa_report") if isinstance(episode.get("qa_report"), dict) else {}
+        if not ep_qa_saved and episode.get("qa_report_json"):
             try:
-                from preview_delivery import find_reusable_rendered_artifact, probe_video_duration_sec
+                ep_qa_saved = json.loads(str(episode.get("qa_report_json") or "{}"))
+            except Exception:
+                ep_qa_saved = {}
+        saved_recheck = ep_qa_saved.get("qa_recheck") if isinstance(ep_qa_saved.get("qa_recheck"), dict) else {}
+        expected_sha = str(saved_recheck.get("artifact_sha256") or ep_qa_saved.get("artifact_sha256") or "").strip()
+        saved_pointer = saved_recheck.get("artifact_pointer") or ep_qa_saved.get("artifact_pointer")
+        can_reuse_prior_artifact = qa_recheck_only or (str(episode.get("publish_status") or "").strip() == "rendered_artifact_ready")
+        if can_reuse_prior_artifact:
+            try:
+                from preview_delivery import (
+                    download_github_actions_episode_artifact,
+                    find_reusable_rendered_artifact,
+                    probe_video_duration_sec,
+                    sha256_file,
+                )
                 reused_mp4, reused_thumb = find_reusable_rendered_artifact(str(episode.get("id") or ""), [OUT_DIR])
-                expected_sha = str(((episode.get("qa_report") or {}).get("qa_recheck") or {}).get("artifact_sha256") or "").strip()
                 if reused_mp4 and expected_sha:
-                    actual_sha = hashlib.sha256(reused_mp4.read_bytes()).hexdigest()
+                    actual_sha = sha256_file(reused_mp4)
                     if actual_sha != expected_sha:
-                        print(f"[QA_RECHECK_ONLY] Artifact SHA mismatch ({actual_sha[:12]} != {expected_sha[:12]}) — refusing re-render.")
-                        return 1
+                        if qa_recheck_only:
+                            print(f"[QA_RECHECK_ONLY] Artifact SHA mismatch ({actual_sha[:12]} != {expected_sha[:12]}) — refusing re-render.")
+                            return 1
+                        reused_mp4, reused_thumb = None, None
+                if not reused_mp4:
+                    gh_tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+                    gh_repo = os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
+                    if gh_tok and gh_repo:
+                        reused_mp4, reused_thumb, dl_meta = download_github_actions_episode_artifact(
+                            str(episode.get("id") or ""),
+                            OUT_DIR,
+                            gh_token=gh_tok,
+                            gh_repo=gh_repo,
+                            artifact_pointer=saved_pointer if isinstance(saved_pointer, dict) else None,
+                            expected_sha256=expected_sha,
+                        )
+                        print(f"[ARTIFACT REUSE] github_actions lookup={dl_meta}")
             except Exception as exc:
-                print(f"[QA_RECHECK_ONLY] Artifact lookup error: {type(exc).__name__}")
+                if qa_recheck_only:
+                    print(f"[QA_RECHECK_ONLY] Artifact lookup error: {type(exc).__name__}")
+                    return 1
+                reused_mp4, reused_thumb = None, None
+            if qa_recheck_only and not reused_mp4:
+                print(f"[QA_RECHECK_ONLY] Existing rendered MP4 for {episode.get('id')} not present locally or in GitHub Actions artifacts — skipping re-render safely.")
                 return 1
-            if not reused_mp4:
-                print(f"[QA_RECHECK_ONLY] Existing rendered MP4 for {episode.get('id')} not present — skipping re-render safely.")
-                return 1
-            mp4, thumb = reused_mp4, reused_thumb
-            dur = float(probe_video_duration_sec(mp4) or 30.0)
-            render_meta = {"engine": "qa_recheck_only_reused_artifact", "reused_existing_artifact": True}
-            qa_report = {"verdict": "QA_UNVERIFIED", "can_export_publish": False}
-        else:
+            if reused_mp4:
+                mp4, thumb = reused_mp4, reused_thumb
+                dur = float(probe_video_duration_sec(mp4) or 30.0)
+                render_meta = {
+                    "engine": "qa_recheck_only_reused_artifact" if qa_recheck_only else "rendered_artifact_ready_reused",
+                    "reused_existing_artifact": True,
+                }
+                qa_report = {"verdict": "QA_UNVERIFIED", "can_export_publish": False}
+        if not reused_mp4:
             try:
                 mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
             except Exception as exc:
@@ -4074,6 +4109,27 @@ def main() -> int:
                 f"• الحجم: {size_mb:.2f} MB | المدة: {dur:.1f}ث | الآية: {render_meta.get('verified_quran_citation')}\n"
                 f"• اعتماد النسخة النهائية: {qa_report.get('verdict')}"
             )
+        # Persist artifact SHA-256 + GitHub Actions pointer inside qa_report before settlement
+        # when running inside GitHub Actions (GITHUB_RUN_NUMBER present) so future QA_RECHECK_ONLY
+        # or rendered_artifact_ready publish windows can retrieve the exact uploaded MP4 without re-render.
+        try:
+            gh_run_id_now = os.environ.get("GITHUB_RUN_ID", "").strip()
+            gh_run_num_now = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+            if gh_run_num_now and mp4 and mp4.exists():
+                mp4_sha = qa_report.get("artifact_sha256") or hashlib.sha256(mp4.read_bytes()).hexdigest()
+                qa_report = {
+                    **qa_report,
+                    "artifact_sha256": mp4_sha,
+                    "artifact_pointer": {
+                        "github_run_id": gh_run_id_now or None,
+                        "github_run_number": gh_run_num_now,
+                        "artifact_name": f"creator-os-{channel_id}-{gh_run_num_now}",
+                        "mp4_filename": mp4.name,
+                        "thumb_filename": thumb.name if thumb else None,
+                    },
+                }
+        except Exception:
+            pass
         studio_receipt = None
         if claim is not None:
             try:

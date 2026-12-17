@@ -1955,12 +1955,49 @@ export async function deliverForgeProposalToFounderImmediately(db, env = {}, pro
   };
 }
 
+function normalizeForgeSemanticTokens(text = '') {
+  const cleaned = String(text || '')
+    .toLowerCase()
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^a-z0-9\u0621-\u064A]+/g, ' ')
+    .trim();
+  const stop = new Set(['في', 'من', 'على', 'الي', 'عن', 'مع', 'هذا', 'هذه', 'التي', 'الذي', 'أداة', 'اداه', 'مقترح', 'تحسين', 'تطوير', 'نظام', 'جديد', 'جديده', 'the', 'and', 'for', 'with', 'tool']);
+  const stemWord = (raw) => {
+    let w = raw;
+    if (/^[وبلفك]ال/.test(w) && w.length >= 6) w = w.slice(3);
+    else if (w.startsWith('ال') && w.length >= 5) w = w.slice(2);
+    else if (/^[وبلفك]/.test(w) && w.length >= 5 && /[\u0621-\u064A]/.test(w[0])) w = w.slice(1);
+    return w;
+  };
+  return new Set(
+    cleaned
+      .split(/\s+/)
+      .map(stemWord)
+      .filter((w) => (/[0-9]/.test(w) || w.length >= 3) && !stop.has(w)),
+  );
+}
+
+export function computeForgeProposalSemanticSimilarity(aText = '', bText = '') {
+  const a = normalizeForgeSemanticTokens(aText);
+  const b = normalizeForgeSemanticTokens(bText);
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const tok of a) {
+    if (b.has(tok)) inter += 1;
+  }
+  const union = a.size + b.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
 /**
  * Institution-wide entrypoint allowing ANY of the 16 employees (AGT-01..AGT-16) to
  * independently propose an invention, tool, architectural improvement, or new capability
  * at any time with immediate durable Founder Telegram delivery (zero daily cap / zero 24h wait).
- * Duplicate proposals (same channel + normalized title + target_tool_id while open) are
- * cleanly deduplicated without duplicate Telegram notifications.
+ * Duplicate proposals (exact fingerprint OR high semantic similarity >= 0.72 against open proposals)
+ * are cleanly deduplicated without duplicate Telegram notifications.
  */
 export async function proposeAndDeliverForgeInvention(db, env = {}, {
   channelId = 'tamanina_space',
@@ -1994,15 +2031,46 @@ export async function proposeAndDeliverForgeInvention(db, env = {}, {
     : 'intelligence';
   const fingerprint = await computeForgeProposalFingerprint(channelId, cleanTitle, targetToolId || '');
 
-  // Deduplicate exact open/recent identical proposals so repeated calls never spam identical cards
-  const dup = await db.prepare(
-    `SELECT id, stage, founder_notified_at, metadata_json
+  // 1) Deduplicate exact fingerprint match against open proposals
+  let dup = await db.prepare(
+    `SELECT id, stage, title_ar, summary_ar, target_tool_id, founder_notified_at, metadata_json
        FROM omega_forge_proposals
       WHERE channel_id = ?
         AND stage NOT IN ('REJECTED', 'ABORTED_MAX_REPAIRS', 'ROLLED_BACK')
         AND json_extract(metadata_json, '$.proposal_fingerprint') = ?
       ORDER BY created_at DESC LIMIT 1`
   ).bind(channelId, fingerprint).first().catch(() => null);
+  let dedupMode = dup?.id ? 'EXACT_FINGERPRINT' : null;
+  let dedupSimilarity = dup?.id ? 1.0 : 0;
+
+  // 2) Semantic deduplication against recent open proposals (prevents rephrased duplicate Telegram cards
+  //    while allowing distinct proposals immediately with zero daily cap!)
+  if (!dup?.id) {
+    const openRows = (await db.prepare(
+      `SELECT id, stage, title_ar, summary_ar, target_tool_id, founder_notified_at, metadata_json
+         FROM omega_forge_proposals
+        WHERE channel_id = ?
+          AND stage NOT IN ('REJECTED', 'ABORTED_MAX_REPAIRS', 'ROLLED_BACK')
+        ORDER BY created_at DESC LIMIT 40`
+    ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
+    const candCombined = `${cleanTitle} ${cleanSummary}`;
+    const normTarget = String(targetToolId || '').trim().toLowerCase();
+    for (const row of openRows) {
+      const rowTarget = String(row.target_tool_id || '').trim().toLowerCase();
+      // Two proposals explicitly targeting DIFFERENT tool IDs are distinct capabilities, never semantic duplicates!
+      if (normTarget && rowTarget && normTarget !== rowTarget) continue;
+      const titleSim = computeForgeProposalSemanticSimilarity(cleanTitle, row.title_ar || '');
+      const fullSim = computeForgeProposalSemanticSimilarity(candCombined, `${row.title_ar || ''} ${row.summary_ar || ''}`);
+      const bestSim = Math.max(titleSim, fullSim);
+      const sameTool = Boolean(normTarget && rowTarget === normTarget);
+      if (bestSim >= 0.72 || (sameTool && bestSim >= 0.55)) {
+        dup = row;
+        dedupMode = 'SEMANTIC_SIMILARITY';
+        dedupSimilarity = Number(bestSim.toFixed(3));
+        break;
+      }
+    }
+  }
 
   if (dup?.id) {
     const dupMeta = extractJsonSafe(dup.metadata_json || '{}') || {};
@@ -2013,6 +2081,8 @@ export async function proposeAndDeliverForgeInvention(db, env = {}, {
       return {
         ok: true,
         deduplicated: true,
+        dedup_mode: dedupMode,
+        semantic_similarity: dedupSimilarity,
         proposal_id: dup.id,
         stage: recoveryDelivery.stage || dup.stage,
         delivery: recoveryDelivery,
@@ -2023,6 +2093,8 @@ export async function proposeAndDeliverForgeInvention(db, env = {}, {
     return {
       ok: true,
       deduplicated: true,
+      dedup_mode: dedupMode,
+      semantic_similarity: dedupSimilarity,
       proposal_id: dup.id,
       stage: dup.stage,
       delivery: {

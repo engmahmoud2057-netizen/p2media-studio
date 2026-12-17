@@ -10,7 +10,7 @@ const NON_PUBLISHING_SETTLE_STATUSES = [
   'qa_recheck_pending',
   'failed',
 ];
-const ELIGIBLE_STUDIO_CLAIM_STATUSES_SQL = "('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending')";
+const ELIGIBLE_STUDIO_CLAIM_STATUSES_SQL = "('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending','rendered_artifact_ready')";
 const PRIOR_QA_WAS_SKIPPED = 'Full audiovisual Vision QA did not run on the final artifact.';
 
 async function qualifiedStudioQaModel(env, { channelId, runId, runAttempt, deploySha, keyProof }) {
@@ -55,7 +55,7 @@ export async function claimStudioEpisode(db, env, {
        FROM creator_episodes e JOIN creator_channels c ON c.id = e.channel_id
        JOIN omega_control_state o ON o.id = 'global'
        WHERE e.id = ? AND e.channel_id = ? AND e.script_json = ?
-         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending')
+         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending','rendered_artifact_ready')
          AND c.auto_pilot_enabled = 1 AND o.kill_switch_active = 0 AND o.kill_epoch >= 0
          AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL
          AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
@@ -98,14 +98,18 @@ export async function claimStudioEpisode(db, env, {
           return denied('STUDIO_QA_RECOVERY_NOT_ELIGIBLE');
         }
       } else if (existing.status === 'COMPLETED'
-          && ['qa_blocked_needs_fix', 'qa_recheck_pending'].includes(old?.outcome)
+          && ['qa_blocked_needs_fix', 'qa_recheck_pending', 'rendered_artifact_ready'].includes(old?.outcome)
           && old.external_id === null
-          && (old.outcome === 'qa_recheck_pending' || old.script_sha256 !== scriptHash)
+          && (old.outcome === 'qa_recheck_pending'
+            || (old.outcome === 'rendered_artifact_ready' && old.script_sha256 === scriptHash)
+            || old.script_sha256 !== scriptHash)
           && Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) < (old.outcome === 'qa_recheck_pending' ? 3 : 2)) {
         const nextCycle = Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) + 1;
         const replacement = JSON.stringify({ ...JSON.parse(base), kill_epoch: old.kill_epoch,
           qa_recovery: {
-            mode: old.outcome === 'qa_recheck_pending' ? 'qa_recheck_only' : 'autonomous_remediation',
+            mode: old.outcome === 'qa_recheck_pending'
+              ? 'qa_recheck_only'
+              : (old.outcome === 'rendered_artifact_ready' ? 'publish_verified_artifact' : 'autonomous_remediation'),
             cycle: nextCycle,
             prior_run_id: old.run_id,
             prior_script_sha256: old.script_sha256,
@@ -116,7 +120,7 @@ export async function claimStudioEpisode(db, env, {
             JOIN omega_control_state o ON o.id='global'
             WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
             AND o.kill_switch_active=0 AND o.kill_epoch=?
-            AND e.publish_status IN ('remediated_ready_to_rerender','qa_recheck_pending')
+            AND e.publish_status IN ('remediated_ready_to_rerender','qa_recheck_pending','rendered_artifact_ready')
             AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
             AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
               AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL)))`)
@@ -141,7 +145,7 @@ export async function claimStudioEpisode(db, env, {
             JOIN omega_control_state o ON o.id='global'
             WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
             AND o.kill_switch_active=0 AND o.kill_epoch=?
-            AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render')
+            AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending','rendered_artifact_ready')
             AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
             AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
               AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL)))`)
@@ -237,7 +241,7 @@ export async function authorizeStudioUpload(db, env, options) {
       AND EXISTS (SELECT 1 FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
         JOIN omega_control_state o ON o.id='global'
         WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
-         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render')
+         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending','rendered_artifact_ready')
          AND o.kill_switch_active=0 AND o.kill_epoch=?
          AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
          AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id

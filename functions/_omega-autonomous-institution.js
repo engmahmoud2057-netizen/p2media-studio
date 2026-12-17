@@ -37,7 +37,13 @@ import {
   preregisterScientificExperiment,
   promotePreregisteredExperimentToEligible,
 } from './_omega-artificial-scientist.js';
-import { evaluateTransferredKnowledgeIndependently, recordAutonomousLearning, runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
+import {
+  evaluateOrDispatchPendingSynapseTransfers,
+  evaluateTransferredKnowledgeIndependently,
+  measureActualLearningMetrics,
+  recordAutonomousLearning,
+  runSynapseAutonomousLifecycle,
+} from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
 import {
   drainQueuedForgeProposalsToGate1,
@@ -76,7 +82,83 @@ import {
 } from './_autonomous-company.js';
 import { syncLiveYouTubeChannelStats } from './api/channels.js';
 import { reconcileStudioYouTubePublications } from './_studio-atomic-claim.js';
-import { dispatchBoundedWorkdayTaskRecovery, queueVerifiedFounderPublicWorkday, recoverMissingWorkdayReport } from './_omega-public-workday.js';
+import {
+  dispatchBoundedWorkdayTaskRecovery,
+  queueVerifiedFounderPublicWorkday,
+  recoverMissingWorkdayReport,
+  runDeterministicWorkdayRecoverySweep,
+} from './_omega-public-workday.js';
+
+/**
+ * Shared live runtime invoker for `forge/data_tools/provider_quota_guard.mjs` (`evaluateProviderAndLockHealth`).
+ * Called deterministically by both `recoverAutonomousDailyProductionLifecycle` and `runCloudflareHeartbeatSweep`
+ * (0 LLM calls, $0.00 spend) to inspect stale locks, check FLUX budget, heal expired provider cooldowns,
+ * and report measured runtime telemetry.
+ */
+export async function runLiveProviderQuotaGuardSweep(db, channelId = 'tamanina_space') {
+  if (!db) return { guard_module_invoked: false, status: 'DB_UNAVAILABLE' };
+  const [activeLocksRes, providerRowsRes, fluxBudgetRow, ctrlSnap] = await Promise.all([
+    db.prepare(
+      `SELECT id AS idempotency_key, external_target AS scope, status, created_at, updated_at
+         FROM omega_external_reconciliation
+        WHERE channel_id = ? AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
+          AND COALESCE(external_ref_id, '') = ''
+        ORDER BY updated_at ASC LIMIT 25`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT provider AS provider_id, status, last_error_code AS reason FROM omega_provider_health`).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT COALESCE(SUM(neurons_used), 0) AS used FROM creator_budget_daily WHERE day_utc = ?`)
+      .bind(new Date().toISOString().slice(0, 10)).first().catch(() => ({ used: 0 })),
+    getOmegaControlState(db).catch(() => null),
+  ]);
+  const normalizedLocks = (activeLocksRes?.results || []).map((r) => ({
+    ...r,
+    status: ['PENDING', 'PENDING_OUTCOME', 'INPROGRESS'].includes(String(r.status || '').toUpperCase()) ? 'IN_PROGRESS' : r.status,
+  }));
+  const guardVerdict = evaluateProviderAndLockHealth(
+    {
+      locks: normalizedLocks,
+      flux_used_neurons: Number(fluxBudgetRow?.used || 0),
+      providers: providerRowsRes?.results || [],
+    },
+    { killSwitchActive: Number(ctrlSnap?.kill_switch_active || 0) === 1 },
+  );
+
+  let reapedByGuard = 0;
+  if (guardVerdict?.ok && Number(guardVerdict?.stale_locks?.abandoned_count || 0) > 0) {
+    const nowGuardIso = new Date().toISOString();
+    for (const ab of (guardVerdict.stale_locks.abandoned_locks || [])) {
+      const reapRes = await db.prepare(
+        `UPDATE omega_external_reconciliation
+            SET status = 'RECONCILED_CANCELLED',
+                reconciliation_note = ?,
+                updated_at = ?
+          WHERE id = ? AND channel_id = ?
+            AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
+            AND COALESCE(external_ref_id, '') = ''`
+      ).bind(`provider_quota_guard auto-reaped stale lock (${ab.age_minutes}m > 45m)`, nowGuardIso, ab.idempotency_key, channelId).run().catch(() => null);
+      reapedByGuard += Number(reapRes?.meta?.changes || 0);
+    }
+  }
+  const degradedBeforeCnt = (providerRowsRes?.results || []).filter((p) => String(p.status || '').toUpperCase() !== 'HEALTHY').length;
+  await healExpiredProviderCooldowns(db).catch(() => null);
+  const degradedAfterRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`).first().catch(() => ({ cnt: degradedBeforeCnt }));
+  const degradedAfterCnt = Number(degradedAfterRow?.cnt || 0);
+
+  return {
+    guard_module_invoked: true,
+    module_path: 'forge/data_tools/provider_quota_guard.mjs',
+    status: guardVerdict?.status || 'ALL_CLEAR',
+    locks_scanned: Number(guardVerdict?.stale_locks?.scanned_count || 0),
+    locks_flagged_stale: Number(guardVerdict?.stale_locks?.abandoned_count || 0),
+    locks_reaped: reapedByGuard,
+    flux_used_neurons: Number(guardVerdict?.flux_budget?.used_neurons || 0),
+    flux_status: guardVerdict?.flux_budget?.status || 'HEALTHY',
+    provider_route_ok: Boolean(guardVerdict?.provider_routing?.ok),
+    degraded_providers_before: degradedBeforeCnt,
+    degraded_providers_after: degradedAfterCnt,
+    _guard_verdict: guardVerdict,
+  };
+}
 
 /**
  * Phase 4 — Distinguishes FRESH, STALE, CRITICAL_STALE, and UNAVAILABLE timestamps
@@ -1885,8 +1967,252 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
     });
   }
 
+  // 7) Visual Quality Sensor — recent episodes blocked or awaiting Vision QA recheck (72h)
+  const qaBlockedEps = await db.prepare(
+    `SELECT id, title_ar, publish_status, updated_at
+       FROM creator_episodes
+      WHERE channel_id = ?
+        AND publish_status IN ('qa_blocked_needs_fix', 'qa_recheck_pending', 'qa_exhausted_escalated', 'blocked_by_religious_guard')
+        AND updated_at >= ?
+      ORDER BY updated_at DESC LIMIT 3`
+  ).bind(channelId, recent72hIso).all().catch(() => ({ results: [] }));
+  for (const ep of (qaBlockedEps?.results || [])) {
+    const isExhausted = ep.publish_status === 'qa_exhausted_escalated';
+    signals.push({
+      signal_type: 'visual_quality_blocker',
+      severity: isExhausted ? 'HIGH' : 'MEDIUM',
+      severity_rank: isExhausted ? 4 : 3,
+      fingerprint: `visual_qa:${ep.id}:${ep.publish_status}`,
+      evidence_id: String(ep.id),
+      owner_employee_id: 'AGT-15',
+      critic_employee_id: 'AGT-11',
+      suggested_safe_action: isExhausted ? 'RECORD_TOOL_GAP_AND_PROPOSAL' : 'OBSERVE_AND_LOG',
+      summary_ar: `حاجز جودة بصرية/شرعية للحلقة ${ep.id} («${String(ep.title_ar || '').slice(0, 55)}») بحالة ${ep.publish_status}.`,
+      detail: ep,
+    });
+  }
+
+  // 8) Resource Limitation Sensor — FLUX daily neuron headroom pressure or stale >25m RESERVED reservations
+  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
+  const [fluxRow, staleResRow] = await Promise.all([
+    db.prepare(`SELECT COALESCE(SUM(neurons_used), 0) AS used FROM creator_budget_daily WHERE day_utc = ?`).bind(todayUtc).first().catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_resource_reservations
+        WHERE channel_id = ? AND status = 'RESERVED' AND updated_at < ?`
+    ).bind(channelId, staleCutoffIso).first().catch(() => null),
+  ]);
+  const fluxUsed = Number(fluxRow?.used || 0);
+  const staleResCnt = Number(staleResRow?.cnt || 0);
+  if (fluxUsed >= 6500 || staleResCnt > 0) {
+    signals.push({
+      signal_type: 'resource_headroom_pressure',
+      severity: fluxUsed >= 7500 ? 'HIGH' : 'MEDIUM',
+      severity_rank: fluxUsed >= 7500 ? 4 : 3,
+      fingerprint: `resource_pressure:${channelId}:${todayUtc}:${fluxUsed >= 6500 ? 'flux' : 'res'}`,
+      evidence_id: `budget:${todayUtc}`,
+      owner_employee_id: 'AGT-01',
+      critic_employee_id: 'AGT-13',
+      suggested_safe_action: staleResCnt > 0 ? 'REAP_STALE_LOCK' : 'OBSERVE_AND_LOG',
+      summary_ar: `ضغط موارد مرصود (${todayUtc}): استهلاك FLUX=${fluxUsed}/9000 نيرون، حجوزات RESERVED معلّقة >25د=${staleResCnt}.`,
+      detail: { flux_used_neurons: fluxUsed, stale_reservations: staleResCnt, day_utc: todayUtc },
+    });
+  }
+
+  // 9) Goal Deviation Sensor (ZERO hardcoded daily quotas — detects real multi-day drought or measured retention decline)
+  const [latestPubRow, shortsRetRow, activeChRow] = await Promise.all([
+    db.prepare(
+      `SELECT id, updated_at FROM creator_episodes
+        WHERE channel_id = ? AND publish_status = 'published_youtube_verified'
+        ORDER BY updated_at DESC LIMIT 1`
+    ).bind(channelId).first().catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS sample_cnt, ROUND(AVG(avg_pct_viewed), 2) AS avg_ret
+         FROM yt_shorts_intelligence
+        WHERE channel_id = ? AND avg_pct_viewed IS NOT NULL AND views >= 50`
+    ).bind(channelId).first().catch(() => null),
+    db.prepare(`SELECT auto_pilot_enabled FROM creator_channels WHERE id = ?`).bind(channelId).first().catch(() => null),
+  ]);
+  const chActive = Number(activeChRow?.auto_pilot_enabled ?? 1) === 1;
+  if (chActive && latestPubRow?.updated_at) {
+    const pubMs = Date.parse(latestPubRow.updated_at);
+    const droughtHours = Number.isFinite(pubMs) ? Math.round((nowMs - pubMs) / 3600000) : 0;
+    if (droughtHours >= 72) {
+      signals.push({
+        signal_type: 'goal_deviation_publishing_drought',
+        severity: droughtHours >= 120 ? 'HIGH' : 'MEDIUM',
+        severity_rank: droughtHours >= 120 ? 3 : 2,
+        fingerprint: `goal_dev:pub_drought:${channelId}:${cairoNowObj.date}`,
+        evidence_id: String(latestPubRow.id),
+        owner_employee_id: 'AGT-01',
+        critic_employee_id: 'AGT-14',
+        suggested_safe_action: 'OBSERVE_AND_LOG',
+        summary_ar: `انحراف عن هدف الاستمرارية الإنتاجية: لم يُوثَّق أي نشر جديد على يوتيوب منذ ${droughtHours} ساعة (آخر حلقة منشورة: ${latestPubRow.id}؛ دون فرض حصة يومية ثابتة).`,
+        detail: { last_published_episode_id: latestPubRow.id, last_published_at: latestPubRow.updated_at, drought_hours: droughtHours },
+      });
+    }
+  }
+  if (Number(shortsRetRow?.sample_cnt || 0) >= 3 && Number(shortsRetRow?.avg_ret ?? 100) < 38) {
+    signals.push({
+      signal_type: 'goal_deviation_retention',
+      severity: 'MEDIUM',
+      severity_rank: 2,
+      fingerprint: `goal_dev:retention:${channelId}:${cairoNowObj.date}`,
+      evidence_id: `yt_shorts_intelligence:${channelId}`,
+      owner_employee_id: 'AGT-16',
+      critic_employee_id: 'AGT-03',
+      suggested_safe_action: 'OBSERVE_AND_LOG',
+      summary_ar: `انحراف عن هدف الاحتفاظ بالمشاهدين: متوسط نسبة المشاهدة ${shortsRetRow.avg_ret}% عبر ${shortsRetRow.sample_cnt} فيديو (< 38%).`,
+      detail: { sample_count: Number(shortsRetRow.sample_cnt), avg_pct_viewed: Number(shortsRetRow.avg_ret) },
+    });
+  }
+
   signals.sort((a, b) => (b.severity_rank - a.severity_rank));
   return signals;
+}
+
+/**
+ * Section 7 — Goal-Directed Institutional Priority Evaluator ($0.00, 0 LLM calls).
+ * Maps discovered live signals to authoritative institutional objectives, prioritizes competing
+ * objectives transparently without hardcoded production quotas, detects recurring strategy failures
+ * (>= 2 occurrences in 48h), and attaches justified subgoals for owning employees.
+ */
+export const INSTITUTIONAL_OBJECTIVES = Object.freeze({
+  OBJ_OPERATIONAL_RELIABILITY: { id: 'OBJ_OPERATIONAL_RELIABILITY', title_ar: 'موثوقية التنفيذ الذاتي وصفر أعطال معلّقة', weight: 1.25 },
+  OBJ_QUALITY_SHARIA: { id: 'OBJ_QUALITY_SHARIA', title_ar: 'الجودة البصرية والضوابط الشرعية والاحتشام', weight: 1.2 },
+  OBJ_RESOURCE_STEWARDSHIP: { id: 'OBJ_RESOURCE_STEWARDSHIP', title_ar: 'كفاءة الموارد والالتزام الصارم بـ $0.00', weight: 1.15 },
+  OBJ_PRODUCTION_GROWTH: { id: 'OBJ_PRODUCTION_GROWTH', title_ar: 'استمرارية الإنتاج الموثّق ونمو الاحتفاظ بالجمهور', weight: 1.1 },
+  OBJ_VERIFIED_LEARNING: { id: 'OBJ_VERIFIED_LEARNING', title_ar: 'التعلم التراكمي المثبت وسد فجوات الأدوات', weight: 1.0 },
+});
+
+export async function evaluateInstitutionalGoalAlignment(db, {
+  channelId = 'tamanina_space',
+  signals = [],
+  nowMs = Date.now(),
+} = {}) {
+  const recent48hIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
+  const recurringCounts = new Map();
+  if (db) {
+    const pastTasks = (await db.prepare(
+      `SELECT json_extract(checkpoint_json, '$.signal_type') AS sig_type, COUNT(*) AS cnt
+         FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'autonomous_problem_ownership' AND created_at >= ?
+        GROUP BY sig_type`
+    ).bind(channelId, recent48hIso).all().catch(() => ({ results: [] })))?.results || [];
+    for (const r of pastTasks) {
+      if (r?.sig_type) recurringCounts.set(String(r.sig_type), Number(r.cnt || 0));
+    }
+  }
+
+  const mapSignalToObjective = (sigType) => {
+    if (['stale_lock', 'failed_or_unverified_task', 'telegram_checkpoint_stuck', 'report_delivery_failed', 'missing_workday_report', 'incomplete_delegation', 'missed_scheduled_council'].includes(sigType)) {
+      return INSTITUTIONAL_OBJECTIVES.OBJ_OPERATIONAL_RELIABILITY;
+    }
+    if (['visual_quality_blocker'].includes(sigType)) {
+      return INSTITUTIONAL_OBJECTIVES.OBJ_QUALITY_SHARIA;
+    }
+    if (['resource_headroom_pressure', 'expired_provider_cooldown', 'degraded_provider', 'telegram_high_latency'].includes(sigType)) {
+      return INSTITUTIONAL_OBJECTIVES.OBJ_RESOURCE_STEWARDSHIP;
+    }
+    if (['goal_deviation_publishing_drought', 'goal_deviation_retention'].includes(sigType)) {
+      return INSTITUTIONAL_OBJECTIVES.OBJ_PRODUCTION_GROWTH;
+    }
+    return INSTITUTIONAL_OBJECTIVES.OBJ_VERIFIED_LEARNING;
+  };
+
+  const enriched = (Array.isArray(signals) ? signals : []).map((sig) => {
+    const obj = mapSignalToObjective(sig.signal_type);
+    const prior48hCount = recurringCounts.get(sig.signal_type) || 0;
+    const recurringStrategyRevision = prior48hCount >= 2;
+    const priorityScore = Number(((Number(sig.severity_rank || 1) * obj.weight) + (recurringStrategyRevision ? 1.5 : 0)).toFixed(2));
+    const justifiedSubgoalAr = recurringStrategyRevision
+      ? `مراجعة الاستراتيجية المتكررة الفشل (${sig.signal_type} تكرّر ${prior48hCount}× خلال 48 ساعة) واقتراح تعديل جذري أو أداة مفقودة لخدمة هدف «${obj.title_ar}».`
+      : `معالجة العائق (${sig.signal_type}) والتحقق من الأثر الملموس لخدمة هدف «${obj.title_ar}».`;
+    return {
+      ...sig,
+      objective_id: obj.id,
+      objective_title_ar: obj.title_ar,
+      goal_priority_score: priorityScore,
+      prior_48h_occurrences: prior48hCount,
+      recurring_strategy_revision_required: recurringStrategyRevision,
+      justified_subgoal_ar: justifiedSubgoalAr,
+    };
+  });
+
+  enriched.sort((a, b) => (b.goal_priority_score - a.goal_priority_score) || (b.severity_rank - a.severity_rank));
+  return {
+    ok: true,
+    channel_id: channelId,
+    evaluated_count: enriched.length,
+    recurring_revisions_needed: enriched.filter((s) => s.recurring_strategy_revision_required).length,
+    prioritized_signals: enriched,
+  };
+}
+
+/**
+ * Section 8 — Actual Measured Institutional Resource Consumption ($0.00, 0 LLM calls).
+ * Measures real provider calls, input/output tokens, avg/max latency, cost, and reservation counts
+ * directly from `omega_execution_traces` and `omega_resource_reservations` (never infers from trace counts alone!).
+ */
+export async function measureInstitutionalResourceUsage(db, {
+  channelId = null,
+  lookbackDays = 7,
+} = {}) {
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE' };
+  const days = Math.max(1, Math.min(30, Number(lookbackDays || 7)));
+  const windowSql = `-${days} days`;
+  const whereCh = channelId ? ' AND channel_id = ?' : '';
+  const bindCh = channelId ? [windowSql, channelId] : [windowSql];
+
+  const [totalsRow, byProviderRes, reservationsRes] = await Promise.all([
+    db.prepare(
+      `SELECT COUNT(*) AS traces,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.llm_calls'), 1)), 0) AS llm_calls,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.input_tokens'), json_extract(resource_consumption_json, '$.prompt_tokens'), 0)), 0) AS input_tokens,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.output_tokens'), json_extract(resource_consumption_json, '$.completion_tokens'), 0)), 0) AS output_tokens,
+              ROUND(AVG(NULLIF(json_extract(resource_consumption_json, '$.latency_ms'), 0)), 1) AS avg_latency_ms,
+              MAX(json_extract(resource_consumption_json, '$.latency_ms')) AS max_latency_ms,
+              ROUND(COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.cost_usd'), 0)), 0), 4) AS cost_usd
+         FROM omega_execution_traces
+        WHERE created_at >= datetime('now', ?)${whereCh}`
+    ).bind(...bindCh).first().catch(() => null),
+    db.prepare(
+      `SELECT COALESCE(json_extract(actual_model_and_provider_json, '$.provider'), 'unknown') AS provider,
+              COALESCE(json_extract(actual_model_and_provider_json, '$.capability'), 'unspecified') AS capability,
+              COUNT(*) AS traces,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.llm_calls'), 1)), 0) AS llm_calls,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.input_tokens'), json_extract(resource_consumption_json, '$.prompt_tokens'), 0)), 0) AS input_tokens,
+              COALESCE(SUM(COALESCE(json_extract(resource_consumption_json, '$.output_tokens'), json_extract(resource_consumption_json, '$.completion_tokens'), 0)), 0) AS output_tokens,
+              ROUND(AVG(NULLIF(json_extract(resource_consumption_json, '$.latency_ms'), 0)), 1) AS avg_latency_ms
+         FROM omega_execution_traces
+        WHERE created_at >= datetime('now', ?)${whereCh}
+        GROUP BY provider, capability
+        ORDER BY llm_calls DESC LIMIT 12`
+    ).bind(...bindCh).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT call_category, status, COUNT(*) AS rows_count,
+              COALESCE(SUM(units_reserved), 0) AS units_reserved,
+              COALESCE(SUM(units_actual), 0) AS units_actual
+         FROM omega_resource_reservations
+        WHERE created_at >= datetime('now', ?)${whereCh}
+        GROUP BY call_category, status
+        ORDER BY rows_count DESC LIMIT 12`
+    ).bind(...bindCh).all().catch(() => ({ results: [] })),
+  ]);
+
+  return {
+    ok: true,
+    lookback_days: days,
+    channel_id: channelId || 'ALL',
+    measured_traces: Number(totalsRow?.traces || 0),
+    measured_llm_calls: Number(totalsRow?.llm_calls || 0),
+    measured_input_tokens: Number(totalsRow?.input_tokens || 0),
+    measured_output_tokens: Number(totalsRow?.output_tokens || 0),
+    avg_latency_ms: totalsRow?.avg_latency_ms ?? null,
+    max_latency_ms: totalsRow?.max_latency_ms ?? null,
+    total_cost_usd: Number(totalsRow?.cost_usd || 0),
+    by_provider_capability: byProviderRes?.results || [],
+    reservations_breakdown: reservationsRes?.results || [],
+  };
 }
 
 /**
@@ -1929,7 +2255,9 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
   const corrId = createCorrelationId('OMG-AUTO-OWN');
   const actState = await getOmegaActivationState(db, env, { readOnly: true }).catch(() => ({ operating_mode: 'LIVE_ADAPTIVE' }));
 
-  const allSignals = await discoverLiveInstitutionalSignals(db, channelId);
+  const rawSignals = await discoverLiveInstitutionalSignals(db, channelId);
+  const goalEval = await evaluateInstitutionalGoalAlignment(db, { channelId, signals: rawSignals }).catch(() => ({ prioritized_signals: rawSignals }));
+  const allSignals = goalEval.prioritized_signals || rawSignals;
   if (allSignals.length === 0) {
     return {
       ok: true,
@@ -1987,6 +2315,11 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     owner_employee_id: ownerId,
     critic_employee_id: criticId,
     signal_type: selected.signal_type,
+    objective_id: selected.objective_id || null,
+    objective_title_ar: selected.objective_title_ar || null,
+    goal_priority_score: selected.goal_priority_score ?? null,
+    justified_subgoal_ar: selected.justified_subgoal_ar || null,
+    recurring_strategy_revision_required: Boolean(selected.recurring_strategy_revision_required),
     evidence_id: selected.evidence_id,
     summary_ar: selected.summary_ar,
     started_at: nowIso,
@@ -2058,6 +2391,9 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     `أنت ${ownerProfile.name_ar} (${ownerId} — ${ownerProfile.role_ar}) في مؤسسة P2Media OMEGA 12.0.`,
     `رصد النظام تلقائياً (دون أي طلب من المؤسس) الإشارة الحقيقية التالية على قناة ${channelId}:`,
     `• النوع: ${selected.signal_type} | الشدة: ${selected.severity} | الدليل: ${selected.evidence_id}`,
+    selected.objective_title_ar ? `• الهدف المؤسسي المرتبط: ${selected.objective_title_ar} (${selected.objective_id}) | الأولوية: ${selected.goal_priority_score}` : '',
+    selected.justified_subgoal_ar ? `• الهدف الفرعي المبرر: ${selected.justified_subgoal_ar}` : '',
+    selected.recurring_strategy_revision_required ? `• ⚠️ تنبيه مراجعة استراتيجية: تكرّر هذا العطل (${selected.prior_48h_occurrences}× في 48 ساعة) — تجنّب تكرار نفس المحاولة الفاشلة وقيّم تعديل الاستراتيجية أو اقتراح أداة مفقودة.` : '',
     `• الوصف الموثق: ${selected.summary_ar}`,
     `• التفاصيل: ${JSON.stringify(selected.detail || {}).slice(0, 500)}`,
     `• ملخص البنية: ${String(archDigest || '').slice(0, 500)}`,
@@ -2821,22 +3157,23 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         correlationId: learnCorr,
       }).catch(() => null);
 
-      // 2) FRACTAL daily learning hook driven by real observed weaknesses
+      // 2) FRACTAL daily learning hook driven ONLY by real observed weaknesses mapped to canonical FRACTAL domains
+      //    (never fabricates synthetic weaknesses when all metrics are healthy!)
       const observedWeaknesses = {};
-      if (Number(intelligenceLabOutcome?.qa_blocked_count || 0) > 0) observedWeaknesses.qa_compliance = 0.45;
-      if (Number(intelligenceLabOutcome?.negative_transfer_cases?.length || 0) > 0) observedWeaknesses.synapse_transfer = 0.4;
+      if (Number(intelligenceLabOutcome?.qa_blocked_count || 0) > 0) observedWeaknesses.production_optimization = 0.45;
+      if (Number(intelligenceLabOutcome?.negative_transfer_cases?.length || 0) > 0) observedWeaknesses.knowledge_transfer = 0.4;
       if (Number(intelligenceLabOutcome?.baseline_pass_rate_pct || 100) < 85) {
-        observedWeaknesses.execution_reliability = Number((intelligenceLabOutcome.baseline_pass_rate_pct / 100).toFixed(2));
+        observedWeaknesses.reasoning = Number((intelligenceLabOutcome.baseline_pass_rate_pct / 100).toFixed(2));
       }
       fractalDailyOutcome = await runDailyFractalLearningHook(db, enabledEnv, {
         channelId,
         meetingId: `CMTG-PUB:${channelId}:${cairo.date}`,
-        observedWeaknesses: Object.keys(observedWeaknesses).length ? observedWeaknesses : { retention_hooks: 0.68 },
-        hasUsefulObjective: true,
+        observedWeaknesses,
+        hasUsefulObjective: Object.keys(observedWeaknesses).length > 0,
         correlationId: learnCorr,
       }).catch(() => null);
 
-      // 3) SYNAPSE autonomous lifecycle (only when genuine verified omega_evidence_ledger row exists; preserves G16/Founder promotion!)
+      // 3) SYNAPSE autonomous lifecycle (ONLY when genuine verified omega_evidence_ledger row exists AND not already compiled -> zero duplicate inflation!)
       const latestEvd = await db.prepare(
         `SELECT id, source_type, metric_name, metric_value, created_at
            FROM omega_evidence_ledger
@@ -2844,61 +3181,57 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           ORDER BY created_at DESC LIMIT 1`
       ).bind(channelId).first().catch(() => null);
       if (latestEvd?.id) {
-        synapseLifecycleOutcome = await runSynapseAutonomousLifecycle(db, enabledEnv, {
-          channelId,
-          sourceAgentId: 'AGT-03',
-          targetAgentId: 'AGT-04',
-          experienceInput: {
-            problem_context_ar: `رصد تشغيلي موثق (${latestEvd.source_type}: ${latestEvd.metric_name}) على قناة ${channelId} بتاريخ ${cairo.date}`,
-            supporting_evidence_ids: [latestEvd.id],
-            successful_solution_ar: intelligenceLabOutcome?.improvement_plan?.experiment_plan?.hypothesis_ar
-              || `تحديث سياق إنتاج الحلقة بناءً على قياس ${latestEvd.metric_name} الموثق (${latestEvd.id}).`,
-            failed_alternatives: [],
-            generalizable_principles: [`ربط قرارات الإنتاج بدليل ${latestEvd.metric_name} الموثق بدلاً من التخمين.`],
-            applicable_conditions: [`قناة ${channelId} النشطة بدون تجاوز بوابات الجودة والشرع.`],
-            limitations_counterexamples: ['يظل مرشح نقل خبرة قيد التقييم المستقل قبل الترقية المعتمدة.'],
-            uncertainty_ar: 'مرشح نقل معرفة أولي من سجل التشغيل اليومي يحتاج تقييماً مستقلاً على حالات جديدة غير مرئية قبل الترقية.',
-            confidence: 0.65,
-          },
-          transferPrincipleAr: `استخدام الدليل الموثق (${latestEvd.id}) لتحسين صياغة الفكرة والهوك في المهام التالية على ${channelId}.`,
-          requiresOptionalLlmCalls: 0,
-          correlationId: learnCorr,
-        }).catch(() => null);
+        const alreadyCompiled = await db.prepare(
+          `SELECT id FROM omega_synapse_experiences
+            WHERE channel_scope = ? AND supporting_evidence_ids_json LIKE ? LIMIT 1`
+        ).bind(channelId, `%${latestEvd.id}%`).first().catch(() => null);
+        if (!alreadyCompiled?.id) {
+          synapseLifecycleOutcome = await runSynapseAutonomousLifecycle(db, enabledEnv, {
+            channelId,
+            sourceAgentId: 'AGT-03',
+            targetAgentId: 'AGT-04',
+            experienceInput: {
+              problem_context_ar: `رصد تشغيلي موثق (${latestEvd.source_type}: ${latestEvd.metric_name}) على قناة ${channelId} بتاريخ ${cairo.date}`,
+              supporting_evidence_ids: [latestEvd.id],
+              successful_solution_ar: intelligenceLabOutcome?.improvement_plan?.experiment_plan?.hypothesis_ar
+                || `تحديث سياق إنتاج الحلقة بناءً على قياس ${latestEvd.metric_name} الموثق (${latestEvd.id}).`,
+              failed_alternatives: [],
+              generalizable_principles: [`ربط قرارات الإنتاج بدليل ${latestEvd.metric_name} الموثق بدلاً من التخمين.`],
+              applicable_conditions: [`قناة ${channelId} النشطة بدون تجاوز بوابات الجودة والشرع.`],
+              limitations_counterexamples: ['يظل مرشح نقل خبرة قيد التقييم المستقل قبل الترقية المعتمدة.'],
+              uncertainty_ar: 'مرشح نقل معرفة أولي من سجل التشغيل اليومي يحتاج تقييماً مستقلاً على حالات جديدة غير مرئية قبل الترقية.',
+              confidence: 0.65,
+            },
+            transferPrincipleAr: `استخدام الدليل الموثق (${latestEvd.id}) لتحسين صياغة الفكرة والهوك في المهام التالية على ${channelId}.`,
+            requiresOptionalLlmCalls: 0,
+            correlationId: learnCorr,
+          }).catch(() => null);
+        } else {
+          synapseLifecycleOutcome = { ok: true, deduplicated: true, experience_id: alreadyCompiled.id, transfer_status: 'EVIDENCE_ALREADY_COMPILED_NO_DUPLICATE' };
+        }
       }
 
-      // 3b) Natural Production independent evaluation of pending SYNAPSE transfers
-      // ONLY evaluates when genuine post-transfer observed execution traces exist (never fabricates or promotes unvalidated knowledge!)
-      const synapseEvalOutcomes = [];
-      const pendingTransfers = await db.prepare(
-        `SELECT id, target_agent_id, experience_id, created_at
-           FROM omega_synapse_transfers
-          WHERE target_channel_id = ? AND status = 'PENDING_INDEPENDENT_EVAL'
-          ORDER BY created_at ASC LIMIT 2`
-      ).bind(channelId).all().catch(() => ({ results: [] }));
-      for (const trf of (pendingTransfers?.results || [])) {
-        const postTrace = await db.prepare(
-          `SELECT execution_id, observed_outcome, decision_actually_executed, intelligence_changed_decision
-             FROM omega_execution_traces
-            WHERE channel_id = ? AND employee_id = ? AND created_at > ?
-              AND observed_outcome NOT IN ('PENDING_OUTCOME', 'NOT_EXECUTED')
-            ORDER BY created_at DESC LIMIT 1`
-        ).bind(channelId, trf.target_agent_id, trf.created_at).first().catch(() => null);
-        if (!postTrace?.execution_id) continue;
-        const positiveOutcome = ['VERIFIED_PASS', 'COMPLETED', 'DELIVERED', 'SUCCESS'].includes(String(postTrace.observed_outcome || '').toUpperCase());
-        const evalRes = await evaluateTransferredKnowledgeIndependently(db, enabledEnv, {
+      // 3b) Honest G16 evaluation queue & readiness audit (NEVER passes unsigned objects to Ed25519 verifier or promotes unvalidated knowledge!)
+      const synapseEvalQueue = await evaluateOrDispatchPendingSynapseTransfers(db, enabledEnv, {
+        channelId,
+        correlationId: learnCorr,
+      }).catch(() => null);
+      if (synapseEvalQueue?.ok) {
+        await writeOmegaAuditLog(db, {
+          actor: 'AGT-11',
+          action: 'SYNAPSE_TRANSFER_EVAL_QUEUE_STATUS',
           channelId,
-          transferId: trf.id,
-          record: {
-            evaluator_agent_id: 'AGT-11',
-            evaluation_context_ar: `تقييم تشغيلي مستقل لنقل الخبرة ${trf.id} بناءً على أثر التنفيذ الحقيقي ${postTrace.execution_id} (${postTrace.observed_outcome}).`,
-            evidence_ids: [postTrace.execution_id],
-            passed: positiveOutcome && Number(postTrace.decision_actually_executed || 0) === 1,
-            observed_delta_pct: positiveOutcome ? 1.0 : -1.0,
-            negative_transfer_detected: !positiveOutcome,
-            uncertainty_ar: 'تقييم تشغيلي أولي على عينة محدودة — الترقية لقاعدة دائمة تخضع لبوابة G16 وموافقة المؤسس.',
+          correlationId: learnCorr,
+          outcome: 'OK',
+          detail: {
+            verifier_public_jwk_configured: synapseEvalQueue.verifier_public_jwk_configured,
+            total_candidates: synapseEvalQueue.total_candidates,
+            distinct_candidates: synapseEvalQueue.distinct_candidates,
+            pending_transfers: synapseEvalQueue.pending_transfers,
+            evaluated_signed_count: synapseEvalQueue.evaluated_signed_count,
+            awaiting_signed_evaluator_count: synapseEvalQueue.awaiting_signed_evaluator_count,
           },
-        }).catch(() => null);
-        if (evalRes) synapseEvalOutcomes.push({ transfer_id: trf.id, trace_id: postTrace.execution_id, status: evalRes.status || evalRes.verdict || 'EVALUATED' });
+        }).catch(() => {});
       }
       let toolGapOutcome = null;
       if (intelligenceLabOutcome?.status === 'FAILURES_DIAGNOSED_PLAN_GENERATED') {
@@ -2998,6 +3331,17 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
   } catch { /* non-fatal */ }
 
+  // Deterministic critical workday task recovery (0 LLM calls, $0.00):
+  // Runs BEFORE and COMPLETELY INDEPENDENT OF discretionary problem-ownership cooldowns (6/day) or proposal limits!
+  let deterministicWorkdayRecovery = null;
+  if (triggerSlot !== 'production_blocker_verification') {
+    deterministicWorkdayRecovery = await runDeterministicWorkdayRecoverySweep(env, {
+      channelId,
+      workdayDate: cairo.date,
+      fetchImpl,
+    }).catch((err) => ({ ok: false, action: 'DETERMINISTIC_RECOVERY_ERROR', error: String(err?.message || err).slice(0, 140) }));
+  }
+
   // P0 Executive Autonomy — Natural hourly bounded autonomous problem discovery, ownership & recovery loop
   // (replaces the old 6-hour single-signal bottleneck while preserving max 6/day cap + per-signal 24h dedup + $0.00 spend)
   let problemOwnershipOutcome = null;
@@ -3041,66 +3385,13 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   let forgeGate1DrainOutcome = null;
   {
     await ensureForgeTables(db).catch(() => {});
-    const [activeLocksRes, providerRowsRes, fluxBudgetRow, ctrlSnap] = await Promise.all([
-      db.prepare(
-        `SELECT id AS idempotency_key, external_target AS scope, status, created_at, updated_at
-           FROM omega_external_reconciliation
-          WHERE channel_id = ? AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
-            AND COALESCE(external_ref_id, '') = ''
-          ORDER BY updated_at ASC LIMIT 25`
-      ).bind(channelId).all().catch(() => ({ results: [] })),
-      db.prepare(`SELECT provider AS provider_id, status, last_error_code AS reason FROM omega_provider_health`).all().catch(() => ({ results: [] })),
-      db.prepare(`SELECT COALESCE(SUM(neurons_used), 0) AS used FROM creator_budget_daily WHERE day_utc = ?`)
-        .bind(new Date().toISOString().slice(0, 10)).first().catch(() => ({ used: 0 })),
-      getOmegaControlState(db).catch(() => null),
-    ]);
-    const normalizedLocks = (activeLocksRes?.results || []).map((r) => ({
-      ...r,
-      status: ['PENDING', 'PENDING_OUTCOME', 'INPROGRESS'].includes(String(r.status || '').toUpperCase()) ? 'IN_PROGRESS' : r.status,
-    }));
-    const guardVerdict = evaluateProviderAndLockHealth(
-      {
-        locks: normalizedLocks,
-        flux_used_neurons: Number(fluxBudgetRow?.used || 0),
-        providers: providerRowsRes?.results || [],
-      },
-      { killSwitchActive: Number(ctrlSnap?.kill_switch_active || 0) === 1 },
-    );
-
-    let reapedByGuard = 0;
-    if (guardVerdict?.ok && Number(guardVerdict?.stale_locks?.abandoned_count || 0) > 0) {
-      const nowGuardIso = new Date().toISOString();
-      for (const ab of (guardVerdict.stale_locks.abandoned_locks || [])) {
-        const reapRes = await db.prepare(
-          `UPDATE omega_external_reconciliation
-              SET status = 'RECONCILED_CANCELLED',
-                  reconciliation_note = ?,
-                  updated_at = ?
-            WHERE id = ? AND channel_id = ?
-              AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
-              AND COALESCE(external_ref_id, '') = ''`
-        ).bind(`provider_quota_guard auto-reaped stale lock (${ab.age_minutes}m > 45m)`, nowGuardIso, ab.idempotency_key, channelId).run().catch(() => null);
-        reapedByGuard += Number(reapRes?.meta?.changes || 0);
-      }
-    }
-    const degradedBeforeCnt = (providerRowsRes?.results || []).filter((p) => String(p.status || '').toUpperCase() !== 'HEALTHY').length;
-    await healExpiredProviderCooldowns(db).catch(() => null);
-    const degradedAfterRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`).first().catch(() => ({ cnt: degradedBeforeCnt }));
-    const degradedAfterCnt = Number(degradedAfterRow?.cnt || 0);
-
-    providerQuotaGuardRun = {
-      guard_module_invoked: true,
-      module_path: 'forge/data_tools/provider_quota_guard.mjs',
-      status: guardVerdict?.status || 'ALL_CLEAR',
-      locks_scanned: Number(guardVerdict?.stale_locks?.scanned_count || 0),
-      locks_flagged_stale: Number(guardVerdict?.stale_locks?.abandoned_count || 0),
-      locks_reaped: reapedByGuard,
-      flux_used_neurons: Number(guardVerdict?.flux_budget?.used_neurons || 0),
-      flux_status: guardVerdict?.flux_budget?.status || 'HEALTHY',
-      provider_route_ok: Boolean(guardVerdict?.provider_routing?.ok),
-      degraded_providers_before: degradedBeforeCnt,
-      degraded_providers_after: degradedAfterCnt,
-    };
+    const guardFull = await runLiveProviderQuotaGuardSweep(db, channelId);
+    const guardVerdict = guardFull._guard_verdict;
+    const reapedByGuard = Number(guardFull.locks_reaped || 0);
+    const degradedBeforeCnt = Number(guardFull.degraded_providers_before || 0);
+    const degradedAfterCnt = Number(guardFull.degraded_providers_after || 0);
+    const { _guard_verdict, ...guardSummary } = guardFull;
+    providerQuotaGuardRun = guardSummary;
 
     const activeTools = await db.prepare(
       `SELECT tool_id, version, lab, entrypoint, status, provenance_json
@@ -3240,6 +3531,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       synapse_transfer_status: synapseLifecycleOutcome?.transfer_status || null,
       problem_ownership_status: problemOwnershipOutcome?.status || null,
       problem_ownership_task_id: problemOwnershipOutcome?.task_id || null,
+      deterministic_workday_recovery_action: deterministicWorkdayRecovery?.action || null,
       expired_collab_reaped: expiredCollabReaped,
       provider_quota_guard_invoked: Boolean(providerQuotaGuardRun?.guard_module_invoked),
       provider_quota_guard_locks_reaped: Number(providerQuotaGuardRun?.locks_reaped || 0),
@@ -3263,6 +3555,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     fractal_daily_learning: fractalDailyOutcome,
     synapse_daily_lifecycle: synapseLifecycleOutcome,
     problem_ownership: problemOwnershipOutcome,
+    deterministic_workday_recovery: deterministicWorkdayRecovery,
     expired_collab_reaped: expiredCollabReaped,
     provider_quota_guard: providerQuotaGuardRun,
     forge_gate1_drain: forgeGate1DrainOutcome,
@@ -3298,10 +3591,22 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   }
 
   const reaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  const { _guard_verdict: _hbGuardInternal, ...providerQuotaGuard } = await runLiveProviderQuotaGuardSweep(db, channelId)
+    .catch(() => ({ guard_module_invoked: false, status: 'GUARD_SWEEP_ERROR' }));
   const signals = await discoverLiveInstitutionalSignals(db, channelId).catch(() => []);
 
-  // (a) Workday continuation / release check if workday is stalled >25m or completed awaiting release
+  // (a.0) Deterministic critical workday recovery (0 LLM calls, NEVER starved by ownership cooldowns or 25m wait)
   const cairo = cairoNow();
+  let deterministicWorkdayRecovery = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    deterministicWorkdayRecovery = await runDeterministicWorkdayRecoverySweep(env, {
+      channelId,
+      workdayDate: cairo.date,
+      fetchImpl,
+    }).catch((err) => ({ ok: false, action: 'DETERMINISTIC_RECOVERY_ERROR', error: String(err?.message || err).slice(0, 140) }));
+  }
+
+  // (a) Workday continuation / release check if workday is stalled >25m or completed awaiting release
   const wdRow = await db.prepare(
     `SELECT idempotency_key, status, updated_at FROM omega_idempotency_keys
       WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
@@ -3360,6 +3665,17 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       sendTelegram: true,
       limit: 20,
     }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
+  }
+
+  // (b.7) Independent background V4/V5 Arena continuity whenever resource reserves permit
+  // (NEVER postpones scientific experiments for any 7-day observation window; strictly preserves Production reserves & fail-closed active-run check!)
+  let arenaBackgroundRecovery = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && env?.ARENA_DB && env.ARENA_DB !== db) {
+    arenaBackgroundRecovery = await maybeDispatchUnattendedArenaRecovery(env, {
+      triggerSource: 'cloudflare_heartbeat',
+      slot: 'heartbeat_background_arena',
+      fetchImpl,
+    }).catch(() => null);
   }
 
   // (c) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
@@ -3422,6 +3738,11 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       reaped_locks: reaped.reaped_count || 0,
       reaped_delegations: reaped.reaped_delegations || 0,
       reaped_sandbase_reservations: reaped.reaped_sandbase_reservations || 0,
+      provider_quota_guard_invoked: Boolean(providerQuotaGuard?.guard_module_invoked),
+      provider_quota_guard_status: providerQuotaGuard?.status || null,
+      provider_quota_guard_locks_reaped: Number(providerQuotaGuard?.locks_reaped || 0),
+      deterministic_workday_recovery_action: deterministicWorkdayRecovery?.action || null,
+      deterministic_workday_recovery_dispatch: deterministicWorkdayRecovery?.status || deterministicWorkdayRecovery?.recovery?.dispatch_status || null,
       signals_detected: signals.length,
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
       workday_lifecycle_triggered: needsWorkdayLifecycle,
@@ -3433,6 +3754,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       qa_substantive_remediated: Number(qaAutoRemediation?.substantive_remediation?.remediated_count || 0),
       forge_proposals_delivered: Number(forgeProposalDelivery?.delivered_count || 0),
       forge_proposals_status: forgeProposalDelivery?.status || null,
+      arena_background_dispatched: Boolean(arenaBackgroundRecovery?.dispatched),
+      arena_background_reason: arenaBackgroundRecovery?.reason || (arenaBackgroundRecovery?.dispatched ? 'DISPATCHED' : null),
       telegram_recovery: telegramRecoveryDispatch,
       spend_usd: 0,
     },
@@ -3442,6 +3765,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     ok: true,
     channel_id: channelId,
     reaped,
+    provider_quota_guard: providerQuotaGuard,
+    deterministic_workday_recovery: deterministicWorkdayRecovery,
     signals_count: signals.length,
     signal_types: [...new Set(signals.map((s) => s.signal_type))],
     workday_lifecycle_triggered: needsWorkdayLifecycle,
@@ -3450,6 +3775,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     missing_workday_report_recovery: missingWorkdayReportRecovery,
     qa_auto_remediation: qaAutoRemediation,
     forge_proposal_delivery: forgeProposalDelivery,
+    arena_background_recovery: arenaBackgroundRecovery,
     telegram_recovery: telegramRecoveryDispatch,
     spend_usd: 0,
   };

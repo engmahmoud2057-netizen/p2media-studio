@@ -1403,10 +1403,29 @@ export async function runDailyFractalLearningHook(db, env, {
 
   const activeSkills = await listVerifiedFractalSkills(db, { env, channelId, limit: 8 });
 
+  const domainAliases = {
+    qa_compliance: 'production_optimization',
+    synapse_transfer: 'knowledge_transfer',
+    execution_reliability: 'reasoning',
+    retention_hooks: 'audience_understanding',
+  };
+  const normalizedWeaknesses = {};
+  for (const [rawDomain, scoreVal] of Object.entries(observedWeaknesses || {})) {
+    const mapped = domainAliases[rawDomain] || rawDomain;
+    if (CURRICULUM_DOMAIN_SET.has(mapped)) {
+      const score = Number(scoreVal);
+      if (Number.isFinite(score)) {
+        normalizedWeaknesses[mapped] = normalizedWeaknesses[mapped] === undefined
+          ? score
+          : Math.min(normalizedWeaknesses[mapped], score);
+      }
+    }
+  }
+
   const curriculum = generateWeaknessTargetedFractalCurriculum({
     channelId,
     agentId: 'AGT-04',
-    evaluationScoresByDomain: observedWeaknesses,
+    evaluationScoresByDomain: normalizedWeaknesses,
   });
 
   const stagnation = detectStagnationAndRecommend({
@@ -1424,6 +1443,7 @@ export async function runDailyFractalLearningHook(db, env, {
       meeting_id: meetingId || null,
       active_skills_count: activeSkills.length,
       curriculum_tasks_count: curriculum.tasks.length,
+      weakness_focus_ar: curriculum.tasks.slice(0, 3).map((t) => `${t.domain || 'general'}: ${String(t.objective_ar || t.focus_ar || t.title_ar || '').slice(0, 90)}`).filter((s) => s.length > 10),
       stagnation_decision: stagnation.decision,
     },
   }).catch(() => ({ event_id: null }));

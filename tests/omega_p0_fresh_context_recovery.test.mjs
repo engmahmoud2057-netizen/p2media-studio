@@ -649,11 +649,11 @@ test('Phase 2 Complete live_shift, list_executive_tasks full visibility, idempot
   assert.equal(listed.data.tasks.filter((t) => t.status === 'OUTCOME_UNVERIFIED').length, 3);
 
   const t1 = await EXECUTIVE_TOOL_REGISTRY.create_durable_executive_task.execute(
-    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-1' },
+    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-1', founderAuthorized: true },
     { owner_employee_id: 'AGT-04', task_type: 'FOLLOW_UP', objective_ar: 'تحديث خطة المحتوى', idempotency_key: 'idem-exec-1' },
   );
   const t2 = await EXECUTIVE_TOOL_REGISTRY.create_durable_executive_task.execute(
-    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-2' },
+    { db, env, channelId: 'tamanina_space', employeeId: 'AGT-10', correlationId: 'CORR-EXEC-2', founderAuthorized: true },
     { owner_employee_id: 'AGT-04', task_type: 'FOLLOW_UP', objective_ar: 'تحديث خطة المحتوى', idempotency_key: 'idem-exec-1' },
   );
   assert.equal(t1.ok, true);

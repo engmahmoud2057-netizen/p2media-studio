@@ -1766,16 +1766,16 @@ async function executePublicNumericTask(db, env = {}, {
         .slice(0, 16);
       const lines = [];
       if (safeTitles.length) {
-        lines.push(`Recent published titles (do NOT repeat these themes/titles): ${safeTitles.join(' | ')}`);
+        lines.push(`Recent published titles (historical memory for creative variety — avoid repeating near-identical themes): ${safeTitles.join(' | ')}`);
       }
       if (safeVerses.length) {
-        lines.push(`Blocked surah:ayah refs (30d cooldown — do NOT reuse): ${safeVerses.join(', ')}`);
+        lines.push(`Blocked surah:ayah refs (30d exact-verse policy — do NOT reuse these exact ayahs): ${safeVerses.join(', ')}`);
       }
       if (safeSurahs.length) {
-        lines.push(`Blocked surah numbers (14d cooldown — pick fresh surahs): ${safeSurahs.join(', ')}`);
+        lines.push(`Recent surah numbers (14d historical memory — prefer fresh surahs; different ayahs remain permitted if creatively justified): ${safeSurahs.join(', ')}`);
       }
       if (safeKeywords.length) {
-        lines.push(`Cooldown dominant keywords (avoid reusing in new titles/themes so selection stays fresh): ${safeKeywords.join('، ')}`);
+        lines.push(`Recent dominant keywords (historical memory — prefer fresh phrasing unless genuinely needed): ${safeKeywords.join('، ')}`);
       }
       return lines;
     })()
