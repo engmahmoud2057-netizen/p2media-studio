@@ -148,4 +148,7 @@ test('V5 Harness Crash Guard: studio/arena_v5_suite.py safely catches TRIAL_PAUS
   assert.match(src, /"CHECKPOINT_PENDING"/);
   const diagSrc = fs.readFileSync(new URL('../studio/arena_causal_diagnostic.py', import.meta.url), 'utf8');
   assert.match(diagSrc, /k != "observed_at"/);
+  const wfSrc = fs.readFileSync(new URL('../.github/workflows/omega11_reality.yml', import.meta.url), 'utf8');
+  assert.match(wfSrc, /ZERO_PROGRESS_GUARD/);
+  assert.match(wfSrc, /PREV_COMPLETED_CELLS/);
 });

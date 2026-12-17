@@ -634,6 +634,7 @@ jobs:
           BRIDGE: ${{ secrets.STUDIO_BRIDGE_KEY }}
           DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN || github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PREV_COMPLETED_CELLS: ${{ needs.v5_gate.outputs.completed_cells }}
         run: |
           python3 - <<'PY'
           import datetime, json, os, pathlib, urllib.error, urllib.request
@@ -695,9 +696,15 @@ jobs:
               print("[V5_SELF_CHAIN_SKIP] CAMPAIGN_DEADLINE_REACHED", flush=True)
               raise SystemExit(0)
 
+          # Zero-progress loop breaker: never self-chain immediately if zero cells advanced in this run
+          prev_done = int(os.environ.get("PREV_COMPLETED_CELLS") or "0")
+          if total_done <= prev_done:
+              print(f"[V5_SELF_CHAIN_SKIP] ZERO_PROGRESS_GUARD prev={prev_done} now={total_done} — waiting for scheduled recovery", flush=True)
+              raise SystemExit(0)
+
           # Check confirmatory_summary.json for genuine provider quota/cooldown pause vs healthy TIME_BUDGET_REACHED
           summary_path = pathlib.Path("confirmatory_v5_out/confirmatory_summary.json")
-          quota_markers = ("429", "QUOTA", "COOLDOWN", "NEURON", "RATE_LIMIT", "UNAVAILABLE", "503", "DEADLINE_REACHED")
+          quota_markers = ("429", "QUOTA", "COOLDOWN", "NEURON", "RATE_LIMIT", "UNAVAILABLE", "503", "DEADLINE_REACHED", "RESERVATION_NOT_ACQUIRED", "CHECKPOINT_INPUT_CHANGED")
           if summary_path.exists():
               try:
                   summary = json.loads(summary_path.read_text(encoding="utf-8"))
