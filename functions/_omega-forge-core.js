@@ -1258,13 +1258,30 @@ export async function executeForgeToolInCanary(db, {
 export async function getForgeOperationalSummary(db, channelId = 'tamanina_space') {
   await ensureForgeTables(db);
   const dayUtc = new Date().toISOString().slice(0, 10);
-  const [tools, proposals, budgets, approvals, signals] = await Promise.all([
+  const [tools, proposals, budgets, approvals, signals, outcomeRuns] = await Promise.all([
     db.prepare('SELECT tool_id, version, lab, category, status, canary_pct FROM omega_forge_tools ORDER BY updated_at DESC').all().catch(() => ({ results: [] })),
-    db.prepare('SELECT id, lab, title_ar, stage, self_repair_attempts, pr_number, pr_commit_sha FROM omega_forge_proposals WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, lab, title_ar, stage, self_repair_attempts, pr_number, pr_commit_sha, founder_notified_at, created_at, updated_at FROM omega_forge_proposals WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 10').bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare('SELECT lab, requests_used, tokens_used, render_seconds, gh_actions_minutes, storage_bytes, cost_usd FROM omega_forge_budget_daily WHERE day_utc = ?').bind(dayUtc).all().catch(() => ({ results: [] })),
     db.prepare('SELECT gate, action, verdict, proposal_id, commit_sha, created_at FROM omega_forge_approvals ORDER BY created_at DESC LIMIT 10').all().catch(() => ({ results: [] })),
     db.prepare('SELECT radar_type, COUNT(*) AS cnt FROM omega_forge_radar_signals WHERE channel_id = ? GROUP BY radar_type').bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare('SELECT id, proposal_id, tool_id, lab, phase, status, cost_usd, detail_json, created_at FROM omega_forge_runs ORDER BY created_at DESC LIMIT 10').all().catch(() => ({ results: [] })),
   ]);
+  const parsedRuns = (outcomeRuns?.results || []).map((r) => {
+    let detail = null;
+    try { detail = JSON.parse(r.detail_json || 'null'); } catch { detail = null; }
+    return {
+      id: r.id,
+      proposal_id: r.proposal_id,
+      tool_id: r.tool_id,
+      lab: r.lab,
+      phase: r.phase,
+      status: r.status,
+      cost_usd: Number(r.cost_usd || 0),
+      guard_module_invoked: Boolean(detail?.metrics_after?.guard_module_invoked || detail?.guard_module_invoked),
+      detail,
+      created_at: r.created_at,
+    };
+  });
   return {
     layer_id: FORGE_LAYER_ID,
     daily_ceiling_requests: FORGE_DAILY_CEILING_REQUESTS,
@@ -1273,9 +1290,11 @@ export async function getForgeOperationalSummary(db, channelId = 'tamanina_space
     tools_count: (tools?.results || []).length,
     tools: tools?.results || [],
     proposals: proposals?.results || [],
+    queued_proposals_awaiting_gate1: (proposals?.results || []).filter((p) => p.stage === 'PROPOSAL' && !p.founder_notified_at).map((p) => p.id),
     budgets_today: budgets?.results || [],
     recent_approvals: approvals?.results || [],
     radar_signal_counts: signals?.results || [],
+    recent_outcome_runs: parsedRuns,
   };
 }
 
@@ -1613,6 +1632,88 @@ export async function recordForgeProductionOutcomeMeasurement(db, {
     stage: 'LEARNING',
     verdict,
     learning_experience_id: learnRes?.experience_id || null,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Promotes at most ONE queued `PROPOSAL` (previously deferred by the 24h anti-spam cap)
+ * to `GATE1_IDEA_PENDING` once the 24h window clears, and sends its Business-Arabic
+ * Gate 1 approval card to the private Founder Telegram chat. Strictly $0.00, never self-approves.
+ */
+export async function drainQueuedForgeProposalsToGate1(db, env = {}, {
+  channelId = 'tamanina_space',
+  fetchImpl = fetch,
+  sendTelegram = true,
+} = {}) {
+  if (!db) return { ok: false, skipped: true, reason: 'DB_UNAVAILABLE', cost_usd: 0 };
+  await ensureForgeTables(db);
+  const queued = await db.prepare(
+    `SELECT * FROM omega_forge_proposals
+      WHERE channel_id = ? AND stage = 'PROPOSAL' AND founder_notified_at IS NULL
+      ORDER BY created_at ASC LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  if (!queued?.id) {
+    return { ok: true, status: 'NO_QUEUED_PROPOSALS', promoted_proposal_id: null, cost_usd: 0 };
+  }
+
+  const adv = await advanceForgeProposalStage(db, queued.id, 'GATE1_IDEA_PENDING');
+  if (!adv?.ok) {
+    return {
+      ok: true,
+      status: adv?.code || 'DEFERRED_BY_GATE1_RATE_LIMIT',
+      deferred_proposal_id: queued.id,
+      promoted_proposal_id: null,
+      cost_usd: 0,
+    };
+  }
+
+  let telegramMessageId = null;
+  let telegramStatus = sendTelegram ? 'SKIPPED_NO_CREDENTIALS' : 'SKIPPED_SUPPRESSED';
+  const botToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
+  if (sendTelegram && botToken && chatId) {
+    const card = buildForgeGate1TelegramMessage(queued);
+    const resp = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: card.text,
+        parse_mode: card.parse_mode,
+        reply_markup: card.reply_markup,
+      }),
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
+    const payload = resp ? await resp.json().catch(() => null) : null;
+    if (resp?.ok && payload?.ok && payload?.result?.message_id) {
+      telegramMessageId = Number(payload.result.message_id);
+      telegramStatus = 'SENT_VERIFIED';
+    } else {
+      telegramStatus = 'SEND_FAILED_UNCONFIRMED';
+    }
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: 'forge_core',
+    action: 'FORGE_QUEUED_PROPOSAL_PROMOTED_TO_GATE1',
+    channelId,
+    correlationId: createCorrelationId('FRG-G1-DRN'),
+    outcome: 'OK',
+    detail: {
+      proposal_id: queued.id,
+      target_tool_id: queued.target_tool_id || null,
+      telegram_status: telegramStatus,
+      telegram_message_id: telegramMessageId,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    status: 'PROMOTED_TO_GATE1_IDEA_PENDING',
+    promoted_proposal_id: queued.id,
+    telegram_status: telegramStatus,
+    telegram_message_id: telegramMessageId,
     cost_usd: 0,
   };
 }

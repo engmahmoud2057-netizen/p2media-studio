@@ -183,6 +183,8 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
     propRecentRes,
     skillCountsRes,
     skillRecentRes,
+    ownTasksRes,
+    guardRunsRes,
   ] = await Promise.all([
     db.prepare('SELECT verdict, COUNT(*) AS cnt FROM omega_dynamic_publish_decisions WHERE channel_id = ? GROUP BY verdict')
       .bind(channelId).all().catch(() => ({ results: [] })),
@@ -196,7 +198,7 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
     db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_collab_events WHERE channel_scope = ? GROUP BY status')
       .bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT event_id, correlation_id, sender_agent_id, recipient_agent_ids_json,
-        objective_ar, budget_calls_cap, round_number, status, created_at, updated_at
+        objective_ar, budget_calls_cap, round_number, status, expires_at, created_at, updated_at
       FROM omega_collab_events
       WHERE channel_scope = ?
       ORDER BY updated_at DESC
@@ -218,12 +220,52 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
       WHERE channel_id = ?
       ORDER BY created_at DESC
       LIMIT ?`).bind(channelId, safeLimit).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, status, correlation_id, checkpoint_json, created_at, updated_at
+      FROM omega_tasks
+      WHERE channel_id = ? AND task_type = 'autonomous_problem_ownership'
+      ORDER BY created_at DESC
+      LIMIT 10`).bind(channelId).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT id, proposal_id, tool_id, phase, status, detail_json, created_at
+      FROM omega_forge_runs
+      WHERE tool_id = 'forge.intelligence.provider_quota_guard'
+      ORDER BY created_at DESC
+      LIMIT 5`).all().catch(() => ({ results: [] })),
   ]);
 
   const dynStats = countMap(dynCountsRes?.results, 'verdict');
   const evStats = countMap(evCountsRes?.results, 'status');
   const propStats = countMap(propCountsRes?.results, 'outcome');
   const skillStats = countMap(skillCountsRes?.results, 'status');
+  const evStatusBreakdownStr = Object.entries(evStats.byKey).map(([k, v]) => `${k}=${v}`).join('، ') || 'لا توجد جولات';
+  const ownList = (ownTasksRes?.results || []).map((r) => {
+    const cp = extractJsonSafe(r.checkpoint_json || '{}') || {};
+    const trig = String(cp.trigger_slot || '');
+    const origin = /controlled|codex|manual|founder/i.test(trig) ? 'CONTROLLED_OR_MANUAL' : 'NATURAL_AUTONOMOUS';
+    return {
+      task_id: r.id,
+      status: r.status,
+      origin,
+      trigger_slot: trig || null,
+      signal_type: cp.signal_type || null,
+      owner_employee_id: cp.owner_employee_id || null,
+      critic_employee_id: cp.critic_employee_id || null,
+      final_action: cp.final_action || null,
+      executed: Boolean(cp.execution_outcome?.executed),
+      verified: Boolean(cp.execution_outcome?.verified),
+      created_at: r.created_at,
+    };
+  });
+  const guardRuns = (guardRunsRes?.results || []).map((r) => {
+    const d = extractJsonSafe(r.detail_json || '{}') || {};
+    return {
+      run_id: r.id,
+      status: r.status,
+      guard_module_invoked: Boolean(d?.metrics_after?.guard_module_invoked || d?.guard_module_invoked),
+      metrics_before: d?.metrics_before || null,
+      metrics_after: d?.metrics_after || null,
+      created_at: r.created_at,
+    };
+  });
 
   return {
     channel_id: channelId,
@@ -249,6 +291,8 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
     omega_collab_events: {
       total: evStats.total,
       by_status: evStats.byKey,
+      status_breakdown_exact_ar: evStatusBreakdownStr,
+      accounting_verified: Object.values(evStats.byKey).reduce((s, n) => s + Number(n || 0), 0) === evStats.total,
       recent: (evRecentRes?.results || []).map((r) => ({
         event_id: r.event_id,
         correlation_id: r.correlation_id || null,
@@ -258,6 +302,7 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
         budget_calls_cap: r.budget_calls_cap ?? null,
         round_number: r.round_number ?? null,
         status: r.status || null,
+        expires_at: r.expires_at || null,
         created_at: r.created_at || null,
         updated_at: r.updated_at || null,
       })),
@@ -295,6 +340,17 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
         correlation_id: r.correlation_id || null,
         created_at: r.created_at || null,
       })),
+    },
+    autonomous_problem_ownership: {
+      total_recent: ownList.length,
+      natural_autonomous_count: ownList.filter((o) => o.origin === 'NATURAL_AUTONOMOUS').length,
+      controlled_or_manual_count: ownList.filter((o) => o.origin === 'CONTROLLED_OR_MANUAL').length,
+      recent: ownList,
+    },
+    provider_quota_guard_runs: {
+      total_recent: guardRuns.length,
+      invoked_runtime_count: guardRuns.filter((g) => g.guard_module_invoked).length,
+      recent: guardRuns,
     },
   };
 }
@@ -1272,28 +1328,98 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L2+L5+L10+L11',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'Inspect channel-isolated institutional knowledge, SYNAPSE experiences, verified FRACTAL skills, and founder intelligence feed. Optional args: {"query_ar":"..."}.',
+    description: 'Inspect channel-isolated institutional knowledge, G16 approved vs candidate SYNAPSE experiences/transfers, FRACTAL skill nodes/compositions, operational memories, and founder intelligence feed. Optional args: {"query_ar":"..."}.',
     async execute({ db, env, channelId, employeeId }, args = {}) {
-      const [knowledge, synapse, skills, feed] = await Promise.all([
-        retrieveInstitutionalKnowledge(db, { channelId, employeeId, queryAr: String(args.query_ar || ''), topK: 4, includeCompanyWide: false }).catch(() => []),
+      const [
+        knowledge,
+        synapse,
+        skills,
+        feed,
+        synapseExpStatusRes,
+        synapseRecentRes,
+        synapseTrfStatusRes,
+        fractalNodeStatusRes,
+        fractalDistillRes,
+        knowledgeClassRes,
+        opMemCountsRes,
+      ] = await Promise.all([
+        retrieveInstitutionalKnowledge(db, { channelId, employeeId, queryAr: String(args.query_ar || ''), topK: 5, includeCompanyWide: false }).catch(() => []),
         readTrustedSynapseScope(db, { env, channelId, employeeId }).catch(() => ({ experiences: [], transfers: [] })),
         listVerifiedFractalSkills(db, { env, channelId, limit: 5 }).catch(() => []),
         import('./_omega-telegram-executive.js')
           .then((m) => m.buildCompactFounderIntelligenceFeed(db, env, { channelId }))
           .catch(() => null),
+        db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_synapse_experiences WHERE channel_scope = ? GROUP BY status')
+          .bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare(`SELECT id, source_agent_id, status, confidence, substr(compressed_summary_ar, 1, 180) AS summary_ar, created_at
+          FROM omega_synapse_experiences WHERE channel_scope = ? ORDER BY created_at DESC LIMIT 6`)
+          .bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_synapse_transfers WHERE target_channel_id = ? GROUP BY status')
+          .bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT status, COUNT(*) AS cnt FROM omega_fractal_skill_nodes WHERE channel_scope = ? GROUP BY status')
+          .bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT COUNT(*) AS cnt FROM omega_fractal_distillations WHERE channel_scope = ?')
+          .bind(channelId).first().catch(() => ({ cnt: 0 })),
+        db.prepare('SELECT knowledge_class, COUNT(*) AS cnt FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0 AND source_deleted_at IS NULL GROUP BY knowledge_class')
+          .bind(channelId).all().catch(() => ({ results: [] })),
+        Promise.all([
+          db.prepare('SELECT COUNT(*) AS cnt FROM creator_agent_memory WHERE channel_id = ?').bind(channelId).first().catch(() => ({ cnt: 0 })),
+          db.prepare('SELECT COUNT(*) AS cnt FROM employee_individual_memory WHERE channel_id = ?').bind(channelId).first().catch(() => ({ cnt: 0 })),
+          db.prepare('SELECT COUNT(*) AS cnt FROM salma_learning_findings WHERE channel_id = ?').bind(channelId).first().catch(() => ({ cnt: 0 })),
+        ]),
       ]);
+
+      const toCountMap = (rows, key) => {
+        const map = {};
+        let total = 0;
+        for (const r of (rows || [])) {
+          const k = String(r?.[key] || 'UNKNOWN');
+          const c = Number(r?.cnt || 0);
+          map[k] = c;
+          total += c;
+        }
+        return { total, byKey: map };
+      };
+      const synExp = toCountMap(synapseExpStatusRes?.results, 'status');
+      const synTrf = toCountMap(synapseTrfStatusRes?.results, 'status');
+      const frcNodes = toCountMap(fractalNodeStatusRes?.results, 'status');
+      const knwClasses = toCountMap(knowledgeClassRes?.results, 'knowledge_class');
+      const g16ApprovedSynapse = (synapse?.experiences || []).length;
+      const g16VerifiedFractal = (skills || []).length;
+      const g16ApprovedKnowledge = Number(knwClasses.byKey.VALIDATED_LESSON || 0);
+      const opMemory = {
+        creator_agent_memory: Number(opMemCountsRes?.[0]?.cnt || 0),
+        employee_individual_memory: Number(opMemCountsRes?.[1]?.cnt || 0),
+        salma_learning_findings: Number(opMemCountsRes?.[2]?.cnt || 0),
+      };
+
       return {
         ok: true,
         data: {
-          knowledge_count: (knowledge || []).length,
-          knowledge: (knowledge || []).slice(0, 4).map((k) => ({ id: k.id, title_ar: k.title_ar, content_ar: k.content_ar, limitations_ar: k.limitations_ar })),
+          // Strict G16 promoted / cryptographically verified counts (NEVER conflated with candidates!)
+          g16_approved_knowledge_count: g16ApprovedKnowledge,
+          g16_approved_synapse_transfers_count: g16ApprovedSynapse,
+          g16_verified_fractal_compositions_count: g16VerifiedFractal,
+          // Full truthful storage visibility (distinguishing candidate / historical vs promoted)
+          knowledge_count: Math.max((knowledge || []).length, knwClasses.total),
+          knowledge_by_class: knwClasses.byKey,
+          knowledge: (knowledge || []).slice(0, 5).map((k) => ({ id: k.id, knowledge_class: k.knowledge_class, title_ar: k.title_ar, content_ar: k.content_ar, limitations_ar: k.limitations_ar })),
           synapse_experiences: synapse?.experiences || [],
-          synapse_experiences_count: (synapse?.experiences || []).length,
-          fractal_skills_count: (skills || []).length,
-          fractal_skills: (skills || []).slice(0, 4).map((s) => ({ id: s.id, title_ar: s.title_ar, procedure_ar:s.procedure_ar, evidence_id:s.evidence_id })),
+          synapse_experiences_count: g16ApprovedSynapse,
+          synapse_stored_experiences_total: synExp.total,
+          synapse_experiences_by_status: synExp.byKey,
+          synapse_recent_candidates: (synapseRecentRes?.results || []),
+          synapse_transfers_total: synTrf.total,
+          synapse_transfers_by_status: synTrf.byKey,
+          fractal_skills_count: g16VerifiedFractal,
+          fractal_skills: (skills || []).slice(0, 4).map((s) => ({ id: s.id, title_ar: s.title_ar, procedure_ar: s.procedure_ar, evidence_id: s.evidence_id })),
+          fractal_stored_skill_nodes_total: frcNodes.total,
+          fractal_stored_skill_nodes_by_status: frcNodes.byKey,
+          fractal_distillations_total: Number(fractalDistillRes?.cnt || 0),
+          operational_memory_counts: opMemory,
           pending_decisions_count: (feed?.pending_decisions || []).length,
         },
-        summary_ar: `المعرفة المؤسسية (${(knowledge || []).length})، خبرات SYNAPSE (${(synapse?.experiences || []).length})، مهارات FRACTAL (${(skills || []).length}).`,
+        summary_ar: `المعرفة المؤسسية المخزّنة (${knwClasses.total}، منها G16 معتمدة=${g16ApprovedKnowledge})، SYNAPSE المخزّنة (${synExp.total}: مرشحة=${synExp.byKey.CANDIDATE || 0}، تاريخية=${synExp.byKey.VALIDATED || 0}، انتقالات قيد التقييم المستقل=${synTrf.byKey.PENDING_INDEPENDENT_EVAL || 0}، معتمدة G16=${g16ApprovedSynapse})، FRACTAL (تركيبات G16 معتمدة=${g16VerifiedFractal}، عقد مهارات مخزّنة=${frcNodes.total}، تقطيرات=${Number(fractalDistillRes?.cnt || 0)})، والذاكرة التشغيلية (المؤسسة=${opMemory.creator_agent_memory}، فردية=${opMemory.employee_individual_memory}، سلمى=${opMemory.salma_learning_findings}).`,
       };
     },
   },

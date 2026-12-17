@@ -903,14 +903,15 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
         outcome_unverified: state === 'WORKER_OUTCOME_UNVERIFIED',
       };
-      // Bounded in-workday recovery (max 1 deterministic retry for non-terminal multi-task workday items):
-      // recovers verified non-ambiguous artifact validation failures (like AGT-05 #17 mid-workday) in-place
-      // without abandoning the task or blindly replaying uncertain/timeout provider calls, while preserving
-      // terminal single-task WORKER_FAILED settlement for restoreRejectedDeliverables on corrected releases.
+      // Bounded in-workday recovery (max 1 deterministic retry for multi-task workday items,
+      // including the final task when prior tasks already completed): recovers verified non-ambiguous
+      // artifact validation failures (like AGT-05 #17) in-place without abandoning the task or blindly
+      // replaying uncertain/timeout provider calls, while preserving terminal single-task WORKER_FAILED
+      // settlement (history.length === 0 && !nextJob) for restoreRejectedDeliverables on corrected releases.
       const priorRetries = Number(record.job.retry || 0);
       const canBoundedRetry = Boolean(
         live
-        && Boolean(nextJob)
+        && Boolean(nextJob || (Array.isArray(history) && history.length > 0))
         && state === 'WORKER_FAILED'
         && status === 'WORKDAY_ARTIFACT_UNVERIFIED'
         && failureSubreason !== 'CREDENTIAL_PATTERN_DETECTED'
@@ -1677,5 +1678,200 @@ export async function recoverMissingWorkdayReport(rawEnv, {
     workday_status: row.status,
     workday_date: date,
     report_delivery: delivery,
+  };
+}
+
+/**
+ * Autonomous bounded recovery for failed (`WORKDAY_ARTIFACT_UNVERIFIED`) or trace-verified
+ * zero-provider-call (`WORKER_RUNNER_LOST`) workday tasks WITHOUT requiring a Codex deploy.
+ *
+ * Strict safety invariants:
+ *   - NEVER blindly replays an `OUTCOME_UNVERIFIED` task if ANY provider trace exists in
+ *     `omega_execution_traces` for that employee after task creation.
+ *   - NEVER retries past `max_retries` or `CREDENTIAL_PATTERN_DETECTED`.
+ *   - NEVER alters completed tasks, V4/V5 protocols, or forces YouTube publication.
+ *   - Strictly $0.00 spend.
+ */
+export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
+  channelId = 'tamanina_space',
+  taskId,
+  fetchImpl = fetch,
+} = {}) {
+  const db = rawEnv?.DB;
+  if (!db || !taskId) return { ok: false, recovered: false, code: 'TASK_ID_REQUIRED' };
+
+  const taskRow = await db.prepare(
+    `SELECT id, channel_id, task_type, status, retry_count, max_retries, correlation_id,
+            checkpoint_json, error_msg, created_at, updated_at
+       FROM omega_tasks
+      WHERE id = ? AND channel_id = ?
+      LIMIT 1`
+  ).bind(String(taskId), channelId).first().catch(() => null);
+  if (!taskRow) return { ok: false, recovered: false, code: 'TASK_NOT_FOUND' };
+
+  const retries = Number(taskRow.retry_count || 0);
+  const maxRetries = Math.max(1, Number(taskRow.max_retries || 2));
+  if (retries >= maxRetries) {
+    return { ok: false, recovered: false, code: 'MAX_RETRIES_EXHAUSTED', task_id: taskRow.id, retry_count: retries, max_retries: maxRetries };
+  }
+
+  const errMsg = String(taskRow.error_msg || '');
+  const isArtifactUnverified = taskRow.status === 'FAILED'
+    && (errMsg === 'WORKDAY_ARTIFACT_UNVERIFIED' || errMsg.startsWith('WORKDAY_ARTIFACT_UNVERIFIED:'))
+    && !errMsg.includes('CREDENTIAL_PATTERN_DETECTED');
+  const isRunnerLost = taskRow.status === 'OUTCOME_UNVERIFIED' && errMsg === 'WORKER_RUNNER_LOST';
+  if (!isArtifactUnverified && !isRunnerLost) {
+    return { ok: false, recovered: false, code: 'TASK_NOT_ELIGIBLE_FOR_AUTONOMOUS_RECOVERY', status: taskRow.status, error_msg: errMsg };
+  }
+
+  const cp = extractJsonSafe(taskRow.checkpoint_json || '{}') || {};
+  const ownerRoleId = String(cp.owner_role_id || '').trim();
+  const wdRow = await db.prepare(
+    `SELECT idempotency_key, status, correlation_id, response_json
+       FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND correlation_id = ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, taskRow.correlation_id).first().catch(() => null);
+  if (!wdRow?.response_json) {
+    return { ok: false, recovered: false, code: 'PARENT_WORKDAY_NOT_FOUND', task_id: taskRow.id };
+  }
+  if (!['PARTIAL', 'WORKER_FAILED', 'WORKER_OUTCOME_UNVERIFIED', 'COMPLETED'].includes(String(wdRow.status || ''))) {
+    return { ok: false, recovered: false, code: 'PARENT_WORKDAY_ACTIVE_OR_LOCKED', workday_status: wdRow.status };
+  }
+
+  // For WORKER_RUNNER_LOST, reconcile against omega_execution_traces first!
+  // Only recover if ZERO provider traces exist for this employee after task creation (proving zero provider replay risk).
+  let reconciliationMode = 'VERIFIED_NON_AMBIGUOUS_ARTIFACT_RETRY';
+  if (isRunnerLost) {
+    if (!ownerRoleId) {
+      return { ok: false, recovered: false, code: 'RUNNER_LOST_OWNER_UNVERIFIED' };
+    }
+    const existingTrace = await db.prepare(
+      `SELECT execution_id, observed_outcome, created_at
+         FROM omega_execution_traces
+        WHERE channel_id = ? AND employee_id = ?
+          AND (correlation_id = ? OR created_at >= ?)
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(channelId, ownerRoleId, taskRow.correlation_id, taskRow.created_at).first().catch(() => null);
+    if (existingTrace?.execution_id) {
+      return {
+        ok: false,
+        recovered: false,
+        code: 'RUNNER_LOST_PROVIDER_TRACE_EXISTS_DO_NOT_REPLAY',
+        existing_trace_id: existingTrace.execution_id,
+        observed_outcome: existingTrace.observed_outcome,
+      };
+    }
+    reconciliationMode = 'ZERO_PROVIDER_TRACE_RECONCILED_RETRY';
+  }
+
+  const record = extractJsonSafe(wdRow.response_json) || {};
+  const allEntries = [
+    ...(Array.isArray(record.history) ? record.history : []),
+    ...(record.job ? [{ job: record.job, artifact: record.artifact, worker_failure: record.worker_failure }] : []),
+  ];
+  const matched = allEntries.find((e) => e?.job?.task_id === taskRow.id);
+  const jobSpec = matched?.job || { ...cp, task_id: taskRow.id };
+  if (isArtifactUnverified && matched?.worker_failure?.outcome_unverified === true) {
+    return { ok: false, recovered: false, code: 'ARTIFACT_OUTCOME_AMBIGUOUS_DO_NOT_REPLAY' };
+  }
+
+  const remainingHistory = allEntries.filter((e) => e?.job?.task_id !== taskRow.id);
+  const nextRetry = retries + 1;
+  const recoveredJob = {
+    ...jobSpec,
+    task_id: taskRow.id,
+    retry: nextRetry,
+    recovery_mode: reconciliationMode,
+    retry_guidance_ar: isRunnerLost
+      ? `استرداد ذاتي آمن (${nextRetry}/${maxRetries}) بعد فقدان العامل (WORKER_RUNNER_LOST) والتأكد من عدم وجود أي أثر مزوّد سابق (0 traces). أنجز المطلوب بدقة.`
+      : `إعادة محاولة تصحيحية ذاتية (${nextRetry}/${maxRetries}) بعد رفض المخرج السابق (${errMsg}): قدّم مخرجاً نصياً موافقاً للدور بدون روابط أو صيغ غير صالحة.`,
+  };
+
+  const nowIso = new Date().toISOString();
+  const nextRecord = {
+    ...record,
+    history: remainingHistory,
+    job: recoveredJob,
+    pending: Array.isArray(record.pending) ? record.pending.filter((p) => p?.task_id !== taskRow.id) : [],
+    prior_failures: [
+      ...(Array.isArray(record.prior_failures) ? record.prior_failures : []),
+      ...(matched ? [matched] : [{ job: jobSpec, worker_failure: { status: errMsg, outcome_unverified: isRunnerLost } }]),
+    ],
+  };
+  delete nextRecord.artifact;
+  delete nextRecord.worker_failure;
+
+  const updWd = db.prepare(
+    `UPDATE omega_idempotency_keys
+        SET status = 'JOB_ASSIGNED', response_json = ?, updated_at = ?
+      WHERE idempotency_key = ? AND status = ? AND response_json = ?`
+  ).bind(JSON.stringify(nextRecord), nowIso, wdRow.idempotency_key, wdRow.status, wdRow.response_json);
+
+  const updTask = db.prepare(
+    `UPDATE omega_tasks
+        SET status = 'PENDING', retry_count = retry_count + 1, lease_id = NULL, error_msg = '', updated_at = ?
+      WHERE id = ? AND status = ? AND retry_count = ? AND changes() = 1`
+  ).bind(nowIso, taskRow.id, taskRow.status, retries);
+
+  const settled = await db.batch([updWd, updTask]).catch(() => null);
+  if (!settled || !settled.every(savedOnce)) {
+    return { ok: false, recovered: false, code: 'RECOVERY_SETTLEMENT_CONFLICT' };
+  }
+
+  // Dispatch production_continuation.yml when GitHub dispatch token is available (graceful in offline tests)
+  let dispatchStatus = 'LOCAL_QUEUED_NO_DISPATCH_TOKEN';
+  const ghToken = String(rawEnv?.GITHUB_DISPATCH_TOKEN || '').trim();
+  const commitSha = String(rawEnv?.CF_PAGES_COMMIT_SHA || record.commit_sha || '').trim();
+  if (ghToken && /^[a-f0-9]{40}$/.test(commitSha)) {
+    const resp = await fetchImpl(
+      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/production_continuation.yml/dispatches',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ghToken}`,
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'P2Media-Autonomous-Task-Recovery/1.0',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          ref: 'main',
+          inputs: {
+            workday_date: String(record.date || cairoNow().date),
+            trigger_reason: `autonomous_recovery:${taskRow.id}`,
+          },
+        }),
+        signal: AbortSignal.timeout(10000),
+      },
+    ).catch(() => null);
+    dispatchStatus = resp?.ok ? 'CONTINUATION_DISPATCHED' : `CONTINUATION_DISPATCH_HTTP_${resp?.status || 0}`;
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: ownerRoleId || 'AGT-10',
+    action: 'AUTONOMOUS_WORKDAY_TASK_RECOVERY_DISPATCHED',
+    channelId,
+    correlationId: taskRow.correlation_id,
+    outcome: 'OK',
+    detail: {
+      task_id: taskRow.id,
+      previous_status: taskRow.status,
+      previous_error: errMsg,
+      retry_attempt: nextRetry,
+      max_retries: maxRetries,
+      reconciliation_mode: reconciliationMode,
+      dispatch_status: dispatchStatus,
+      workday_key: wdRow.idempotency_key,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    recovered: true,
+    task_id: taskRow.id,
+    workday_key: wdRow.idempotency_key,
+    retry_attempt: nextRetry,
+    reconciliation_mode: reconciliationMode,
+    dispatch_status: dispatchStatus,
   };
 }

@@ -519,7 +519,31 @@ export async function retrieveInstitutionalKnowledge(db, {
     return false;
   });
 
-  const qVec = buildCharNgramVector(queryAr);
+  const trimmedQuery = String(queryAr || '').trim();
+  const safeTopK = Math.max(1, Math.min(12, topK));
+  if (!trimmedQuery) {
+    // Inspection / browse mode (empty queryAr): return scoped non-quarantined knowledge ordered by recency
+    // instead of computing cosineSim({}, vec) === 0 < minScore and falsely returning empty [].
+    const ordered = [...scoped].sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+    return ordered.slice(0, safeTopK).map((r) => ({
+      id: r.id,
+      scope_type: r.scope_type,
+      scope_id: r.scope_id,
+      channel_id: r.channel_id,
+      knowledge_class: r.knowledge_class,
+      topic_key: r.topic_key,
+      title_ar: r.title_ar,
+      content_ar: r.content_ar,
+      confidence: Number(r.confidence),
+      limitations_ar: r.limitations_ar,
+      contradicts_id: r.contradicts_id,
+      embedding_version: r.embedding_version,
+      retriever_used: 'scoped_recency_browse',
+      score: 1,
+    }));
+  }
+
+  const qVec = buildCharNgramVector(trimmedQuery);
   const scored = [];
   for (const r of scoped) {
     let score = 0;
@@ -532,7 +556,7 @@ export async function retrieveInstitutionalKnowledge(db, {
       score = cosineSim(qVec, docVec);
     } else {
       // Safe fallback to existing BM25 when embedding_version changed or vector corrupted!
-      score = bm25FallbackScore(queryAr, `${r.title_ar} ${r.content_ar}`);
+      score = bm25FallbackScore(trimmedQuery, `${r.title_ar} ${r.content_ar}`);
       retrieverUsed = 'existing_bm25_fallback';
     }
     // Slight preference boost for VALIDATED_LESSON & FACT over unverified HYPOTHESIS (never overrides semantic relevance!)
@@ -557,7 +581,7 @@ export async function retrieveInstitutionalKnowledge(db, {
     }
   }
   scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, Math.max(1, Math.min(12, topK)));
+  return scored.slice(0, safeTopK);
 }
 
 export async function markKnowledgeSourceDeleted(db, { sourceRefId, reason = 'upstream_source_deleted' } = {}) {

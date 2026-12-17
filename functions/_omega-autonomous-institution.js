@@ -39,7 +39,13 @@ import {
 } from './_omega-artificial-scientist.js';
 import { evaluateTransferredKnowledgeIndependently, recordAutonomousLearning, runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
-import { ensureForgeTables, recordForgeProductionOutcomeMeasurement, recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
+import {
+  drainQueuedForgeProposalsToGate1,
+  ensureForgeTables,
+  recordForgeProductionOutcomeMeasurement,
+  recordInFlightToolGapIfJustified,
+} from './_omega-forge-core.js';
+import { evaluateProviderAndLockHealth } from '../forge/data_tools/provider_quota_guard.mjs';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
 import { runTrendRadarScan } from '../forge/data_tools/trend_radar.mjs';
 import { isBrandSafeForChannel, runCompetitiveOutlierAnalysis } from '../forge/data_tools/competitive_lab.mjs';
@@ -70,7 +76,7 @@ import {
 } from './_autonomous-company.js';
 import { syncLiveYouTubeChannelStats } from './api/channels.js';
 import { reconcileStudioYouTubePublications } from './_studio-atomic-claim.js';
-import { queueVerifiedFounderPublicWorkday, recoverMissingWorkdayReport } from './_omega-public-workday.js';
+import { dispatchBoundedWorkdayTaskRecovery, queueVerifiedFounderPublicWorkday, recoverMissingWorkdayReport } from './_omega-public-workday.js';
 
 /**
  * Phase 4 — Distinguishes FRESH, STALE, CRITICAL_STALE, and UNAVAILABLE timestamps
@@ -1567,6 +1573,7 @@ export async function emitProactiveInstitutionalAlert(rawEnv, {
 const SAFE_AUTONOMOUS_ACTIONS = new Set([
   'HEAL_EXPIRED_COOLDOWN',
   'REAP_STALE_LOCK',
+  'DISPATCH_WORKDAY_TASK_RECOVERY',
   'RECONCILE_STALE_TASK',
   'FOLLOWUP_INCOMPLETE_DELEGATION',
   'RETRY_FAILED_REPORT_DELIVERY',
@@ -1637,7 +1644,7 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
 
   // 3) Unresolved failed / unverified / stale running tasks (> 25m) & orphaned delegations
   const stuckTasks = await db.prepare(
-    `SELECT id, task_type, status, error_msg, correlation_id, created_at, updated_at
+    `SELECT id, task_type, status, retry_count, max_retries, error_msg, checkpoint_json, correlation_id, created_at, updated_at
        FROM omega_tasks
       WHERE channel_id = ?
         AND (
@@ -1648,16 +1655,25 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
       ORDER BY updated_at DESC LIMIT 6`
   ).bind(channelId, staleCutoffIso, recent72hIso).all().catch(() => ({ results: [] }));
   for (const t of (stuckTasks?.results || [])) {
+    const errText = String(t.error_msg || '');
+    const retries = Number(t.retry_count || 0);
+    const maxRetries = Math.max(1, Number(t.max_retries || 2));
+    const isRecoverableWorkdayFailure = t.task_type === 'COUNCIL_ASSIGNMENT'
+      && retries < maxRetries
+      && (
+        (t.status === 'FAILED' && (errText === 'WORKDAY_ARTIFACT_UNVERIFIED' || errText.startsWith('WORKDAY_ARTIFACT_UNVERIFIED:')) && !errText.includes('CREDENTIAL_PATTERN_DETECTED'))
+        || (t.status === 'OUTCOME_UNVERIFIED' && errText === 'WORKER_RUNNER_LOST')
+      );
     signals.push({
       signal_type: 'failed_or_unverified_task',
-      severity: ['RUNNING', 'IN_PROGRESS'].includes(t.status) ? 'HIGH' : 'MEDIUM',
-      severity_rank: ['RUNNING', 'IN_PROGRESS'].includes(t.status) ? 4 : 2,
+      severity: (isRecoverableWorkdayFailure || ['RUNNING', 'IN_PROGRESS'].includes(t.status)) ? 'HIGH' : 'MEDIUM',
+      severity_rank: (isRecoverableWorkdayFailure || ['RUNNING', 'IN_PROGRESS'].includes(t.status)) ? 4 : 2,
       fingerprint: `task:${t.id}:${t.status}`,
       evidence_id: String(t.id),
       owner_employee_id: 'AGT-10',
       critic_employee_id: 'AGT-11',
-      suggested_safe_action: 'RECONCILE_STALE_TASK',
-      summary_ar: `مهمة غير محسومة (${t.id} · ${t.task_type}) بحالة ${t.status}${t.error_msg ? ` — ${String(t.error_msg).slice(0, 120)}` : ''}.`,
+      suggested_safe_action: isRecoverableWorkdayFailure ? 'DISPATCH_WORKDAY_TASK_RECOVERY' : 'RECONCILE_STALE_TASK',
+      summary_ar: `مهمة غير محسومة (${t.id} · ${t.task_type}) بحالة ${t.status}${t.error_msg ? ` — ${errText.slice(0, 120)}` : ''}${isRecoverableWorkdayFailure ? ` (قابلة للاسترداد الذاتي ${retries}/${maxRetries})` : ''}.`,
       detail: t,
     });
   }
@@ -1793,11 +1809,16 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
     }
   }
 
-  // 4) Incomplete / open specialist delegations needing follow-up
+  // 4) Incomplete / open / expired specialist delegations needing follow-up
+  // Compare `expires_at` via julianday('now') to avoid Cairo-vs-UTC string mismatch on `updated_at`!
   const openDelegations = await db.prepare(
-    `SELECT event_id, sender_agent_id, recipient_agent_ids_json, objective_ar, status, created_at, updated_at
+    `SELECT event_id, sender_agent_id, recipient_agent_ids_json, objective_ar, status, expires_at, created_at, updated_at
        FROM omega_collab_events
-      WHERE channel_scope = ? AND status IN ('OPEN', 'INCOMPLETE') AND updated_at < ?
+      WHERE channel_scope = ? AND status IN ('OPEN', 'INCOMPLETE')
+        AND (
+          (expires_at IS NOT NULL AND julianday(expires_at) < julianday('now'))
+          OR julianday(updated_at) < julianday(?)
+        )
       ORDER BY updated_at ASC LIMIT 3`
   ).bind(channelId, staleCollabIso).all().catch(() => ({ results: [] }));
   for (const ev of (openDelegations?.results || [])) {
@@ -2041,7 +2062,7 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     `• التفاصيل: ${JSON.stringify(selected.detail || {}).slice(0, 500)}`,
     `• ملخص البنية: ${String(archDigest || '').slice(0, 500)}`,
     `قواعد الصلاحية الصارمة: التكلفة = $0.00، ممنوع النشر على يوتيوب، ممنوع لمس تجارب V4/V5 أو GENESIS، وممنوع تجاوز صلاحيات المؤسس أو الأسرار الخارجية.`,
-    `اختر إجراءً واحداً فقط من القائمة المعتمدة: HEAL_EXPIRED_COOLDOWN | REAP_STALE_LOCK | RECONCILE_STALE_TASK | FOLLOWUP_INCOMPLETE_DELEGATION | RETRY_FAILED_REPORT_DELIVERY | RECOVER_MISSING_WORKDAY_REPORT | RECORD_TOOL_GAP_AND_PROPOSAL | ESCALATE_EXTERNAL_BOUNDARY | OBSERVE_AND_LOG.`,
+    `اختر إجراءً واحداً فقط من القائمة المعتمدة: HEAL_EXPIRED_COOLDOWN | REAP_STALE_LOCK | DISPATCH_WORKDAY_TASK_RECOVERY | RECONCILE_STALE_TASK | FOLLOWUP_INCOMPLETE_DELEGATION | RETRY_FAILED_REPORT_DELIVERY | RECOVER_MISSING_WORKDAY_REPORT | RECORD_TOOL_GAP_AND_PROPOSAL | ESCALATE_EXTERNAL_BOUNDARY | OBSERVE_AND_LOG.`,
     `أعد JSON فقط بهذا الشكل الدقيق:`,
     `{"diagnosis_ar":"...","root_cause_ar":"...","proposed_action":"...","action_rationale_ar":"...","requires_founder_escalation":false,"escalation_reason_ar":"","expected_verification_ar":"...","uncertainty_ar":"..."}`,
   ].join('\n');
@@ -2223,6 +2244,18 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     executionOutcome.summary_ar = changes > 0
       ? `تم تحرير القفل المتوقف (${selected.evidence_id}) بأمان بعد التأكد من عدم وجود أي رفع على يوتيوب.`
       : `القفل (${selected.evidence_id}) لم يعد بحاجة للتحرير (تمت معالجته مسبقاً أو تغيّرت حالته).`;
+  } else if (finalAction === 'DISPATCH_WORKDAY_TASK_RECOVERY' && selected.signal_type === 'failed_or_unverified_task') {
+    const rec = await dispatchBoundedWorkdayTaskRecovery(env, {
+      channelId,
+      taskId: selected.evidence_id,
+      fetchImpl,
+    }).catch((err) => ({ ok: false, recovered: false, code: String(err?.message || err) }));
+    executionOutcome.executed = Boolean(rec?.recovered);
+    executionOutcome.verified = Boolean(rec?.recovered);
+    executionOutcome.affected_ids = rec?.recovered ? [selected.evidence_id, rec.workday_key].filter(Boolean) : [selected.evidence_id];
+    executionOutcome.summary_ar = rec?.recovered
+      ? `تم استرداد وإعادة جدولة المهمة المتعثرة (${selected.evidence_id}) ذاتياً (المحاولة ${rec.retry_attempt} · ${rec.reconciliation_mode} · ${rec.dispatch_status}) بدون تدخل Codex وبتكلفة $0.00.`
+      : `تعذّر إعادة جدولة المهمة (${selected.evidence_id}) تلقائياً لحماية عدم التكرار (${rec?.code || 'RECOVERY_BLOCKED'})؛ بقيت موثّقة بأمان.`;
   } else if (finalAction === 'RECONCILE_STALE_TASK' && selected.signal_type === 'failed_or_unverified_task') {
     const res = await db.prepare(
       `UPDATE omega_tasks
@@ -2239,15 +2272,19 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
       ? `تمت مراجعة وتسوية المهمة العالقة (${selected.evidence_id}) بأمان دون إعادة تشغيل مكرر أو إنفاق إضافي.`
       : `المهمة (${selected.evidence_id}) تغيّرت حالتها مسبقاً فلم يلزم تعديلها.`;
   } else if (finalAction === 'FOLLOWUP_INCOMPLETE_DELEGATION' && selected.signal_type === 'incomplete_delegation') {
+    const expMs = selected.detail?.expires_at ? Date.parse(selected.detail.expires_at) : NaN;
+    const nextCollabStatus = Number.isFinite(expMs) && expMs < Date.now() ? 'TIMED_OUT_ORPHAN' : 'FOLLOWED_UP';
     const res = await db.prepare(
-      `UPDATE omega_collab_events SET status = 'FOLLOWED_UP', updated_at = ? WHERE event_id = ? AND status IN ('OPEN', 'INCOMPLETE')`
-    ).bind(new Date().toISOString(), selected.evidence_id).run().catch(() => null);
+      `UPDATE omega_collab_events SET status = ?, updated_at = ? WHERE event_id = ? AND status IN ('OPEN', 'INCOMPLETE')`
+    ).bind(nextCollabStatus, new Date().toISOString(), selected.evidence_id).run().catch(() => null);
     const changes = Number(res?.meta?.changes || 0);
     executionOutcome.executed = changes > 0;
     executionOutcome.verified = changes > 0;
     executionOutcome.affected_ids = changes > 0 ? [selected.evidence_id] : [];
     executionOutcome.summary_ar = changes > 0
-      ? `تمت متابعة التفويض غير المكتمل (${selected.evidence_id}) وتحديث حالته للمتابعة التنفيذية.`
+      ? (nextCollabStatus === 'TIMED_OUT_ORPHAN'
+        ? `تم إغلاق جولة التعاون المنتهية الصلاحية (${selected.evidence_id}) إلى TIMED_OUT_ORPHAN بأمان مع حفظ سجلها.`
+        : `تمت متابعة التفويض غير المكتمل (${selected.evidence_id}) وتحديث حالته للمتابعة التنفيذية.`)
       : `التفويض (${selected.evidence_id}) أُغلق مسبقاً.`;
   } else if (finalAction === 'RETRY_FAILED_REPORT_DELIVERY' && selected.signal_type === 'report_delivery_failed') {
     const ret = await retryFailedProactiveOutbox(db, env, {
@@ -2431,6 +2468,7 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     owner_diagnosis_ar: diagnosisText,
     critic_verdict: criticVerdict,
     critic_note_ar: critiqueText,
+    final_action: finalAction,
     executed_action: executionOutcome,
     synapse_learning: synapseLearning ? {
       ok: synapseLearning.ok,
@@ -2937,37 +2975,133 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
   }
 
-  // P0 Executive Autonomy — Natural 6-hour bounded autonomous problem discovery, ownership & proactive communication loop
+  // Deterministic expired-collaboration hygiene (zero LLM calls, $0.00):
+  // Any OPEN collaboration event whose `expires_at` passed > 30 minutes ago is cleanly retired to TIMED_OUT_ORPHAN.
+  let expiredCollabReaped = 0;
+  try {
+    const reapCollabRes = await db.prepare(
+      `UPDATE omega_collab_events
+          SET status = 'TIMED_OUT_ORPHAN', updated_at = ?
+        WHERE channel_scope = ? AND status = 'OPEN'
+          AND expires_at IS NOT NULL AND julianday(expires_at) < julianday('now', '-30 minutes')`
+    ).bind(new Date().toISOString(), channelId).run();
+    expiredCollabReaped = Number(reapCollabRes?.meta?.changes || 0);
+    if (expiredCollabReaped > 0) {
+      await writeOmegaAuditLog(db, {
+        actor: 'autonomous_institution',
+        action: 'EXPIRED_COLLAB_EVENTS_RECONCILED',
+        channelId,
+        correlationId: createCorrelationId('OMG-CLB-REAP'),
+        outcome: 'OK',
+        detail: { reaped_count: expiredCollabReaped, trigger_slot: triggerSlot },
+      }).catch(() => {});
+    }
+  } catch { /* non-fatal */ }
+
+  // P0 Executive Autonomy — Natural hourly bounded autonomous problem discovery, ownership & recovery loop
+  // (replaces the old 6-hour single-signal bottleneck while preserving max 6/day cap + per-signal 24h dedup + $0.00 spend)
   let problemOwnershipOutcome = null;
   if (triggerSlot !== 'production_blocker_verification') {
-    const slotBucket = Math.floor(Date.now() / (6 * 3600 * 1000));
-    const ownKey = `autonomous-problem-ownership-slot:${channelId}:${slotBucket}`;
-    const ownNowIso = new Date().toISOString();
-    const ownClaim = await db.prepare(
-      `INSERT OR IGNORE INTO omega_idempotency_keys
-        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
-       VALUES (?, 'autonomous_problem_ownership_slot', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
-    ).bind(ownKey, channelId, createCorrelationId('OMG-OWN-SLOT'), ownNowIso, ownNowIso).run().catch(() => null);
-    if (ownClaim?.success === true && Number(ownClaim?.meta?.changes) === 1) {
-      problemOwnershipOutcome = await runAutonomousProblemOwnershipCycle(env, {
-        channelId,
-        triggerSlot: `natural_lifecycle:${triggerSlot}`,
-        fetchImpl,
-        sendProactiveTelegram: !suppressProactiveTelegram,
-      }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
-      await db.prepare(
-        `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`
-      ).bind(JSON.stringify({
-        status: problemOwnershipOutcome?.status || null,
-        task_id: problemOwnershipOutcome?.task_id || null,
-        telegram_message_id: problemOwnershipOutcome?.telegram_message_id || null,
-      }), new Date().toISOString(), ownKey).run().catch(() => {});
+    const dailyOwned = await db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_idempotency_keys
+        WHERE scope = 'autonomous_problem_ownership_slot' AND channel_id = ?
+          AND created_at >= ?`
+    ).bind(channelId, `${cairo.date}T00:00:00`).first().catch(() => ({ cnt: 0 }));
+    if (Number(dailyOwned?.cnt || 0) < 6) {
+      const hourBucket = Math.floor(Date.now() / (3600 * 1000));
+      const ownKey = `autonomous-problem-ownership-slot:${channelId}:h${hourBucket}`;
+      const ownNowIso = new Date().toISOString();
+      const ownClaim = await db.prepare(
+        `INSERT OR IGNORE INTO omega_idempotency_keys
+          (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'autonomous_problem_ownership_slot', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+      ).bind(ownKey, channelId, createCorrelationId('OMG-OWN-SLOT'), ownNowIso, ownNowIso).run().catch(() => null);
+      if (ownClaim?.success === true && Number(ownClaim?.meta?.changes) === 1) {
+        problemOwnershipOutcome = await runAutonomousProblemOwnershipCycle(env, {
+          channelId,
+          triggerSlot: `natural_lifecycle:${triggerSlot}`,
+          fetchImpl,
+          sendProactiveTelegram: !suppressProactiveTelegram,
+        }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+        await db.prepare(
+          `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+        ).bind(JSON.stringify({
+          status: problemOwnershipOutcome?.status || null,
+          task_id: problemOwnershipOutcome?.task_id || null,
+          final_action: problemOwnershipOutcome?.final_action || null,
+          telegram_message_id: problemOwnershipOutcome?.telegram_message_id || null,
+        }), new Date().toISOString(), ownKey).run().catch(() => {});
+      }
     }
   }
 
-  // P0-5 — Connect `recordForgeProductionOutcomeMeasurement` to actual authorized Production tool execution (1/day per active merged tool, $0.00)
+  // P0-5 — Actually invoke `forge/data_tools/provider_quota_guard.mjs` (`evaluateProviderAndLockHealth`)
+  // in Production (real runtime execution + safe stale-lock reaping + FLUX budget check + honest outcome measurement, $0.00)
+  let providerQuotaGuardRun = null;
+  let forgeGate1DrainOutcome = null;
   {
     await ensureForgeTables(db).catch(() => {});
+    const [activeLocksRes, providerRowsRes, fluxBudgetRow, ctrlSnap] = await Promise.all([
+      db.prepare(
+        `SELECT id AS idempotency_key, external_target AS scope, status, created_at, updated_at
+           FROM omega_external_reconciliation
+          WHERE channel_id = ? AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
+            AND COALESCE(external_ref_id, '') = ''
+          ORDER BY updated_at ASC LIMIT 25`
+      ).bind(channelId).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT provider AS provider_id, status, last_error_code AS reason FROM omega_provider_health`).all().catch(() => ({ results: [] })),
+      db.prepare(`SELECT COALESCE(SUM(neurons_used), 0) AS used FROM creator_budget_daily WHERE day_utc = ?`)
+        .bind(new Date().toISOString().slice(0, 10)).first().catch(() => ({ used: 0 })),
+      getOmegaControlState(db).catch(() => null),
+    ]);
+    const normalizedLocks = (activeLocksRes?.results || []).map((r) => ({
+      ...r,
+      status: ['PENDING', 'PENDING_OUTCOME', 'INPROGRESS'].includes(String(r.status || '').toUpperCase()) ? 'IN_PROGRESS' : r.status,
+    }));
+    const guardVerdict = evaluateProviderAndLockHealth(
+      {
+        locks: normalizedLocks,
+        flux_used_neurons: Number(fluxBudgetRow?.used || 0),
+        providers: providerRowsRes?.results || [],
+      },
+      { killSwitchActive: Number(ctrlSnap?.kill_switch_active || 0) === 1 },
+    );
+
+    let reapedByGuard = 0;
+    if (guardVerdict?.ok && Number(guardVerdict?.stale_locks?.abandoned_count || 0) > 0) {
+      const nowGuardIso = new Date().toISOString();
+      for (const ab of (guardVerdict.stale_locks.abandoned_locks || [])) {
+        const reapRes = await db.prepare(
+          `UPDATE omega_external_reconciliation
+              SET status = 'RECONCILED_CANCELLED',
+                  reconciliation_note = ?,
+                  updated_at = ?
+            WHERE id = ? AND channel_id = ?
+              AND status IN ('PENDING', 'PENDING_OUTCOME', 'INPROGRESS', 'IN_PROGRESS')
+              AND COALESCE(external_ref_id, '') = ''`
+        ).bind(`provider_quota_guard auto-reaped stale lock (${ab.age_minutes}m > 45m)`, nowGuardIso, ab.idempotency_key, channelId).run().catch(() => null);
+        reapedByGuard += Number(reapRes?.meta?.changes || 0);
+      }
+    }
+    const degradedBeforeCnt = (providerRowsRes?.results || []).filter((p) => String(p.status || '').toUpperCase() !== 'HEALTHY').length;
+    await healExpiredProviderCooldowns(db).catch(() => null);
+    const degradedAfterRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`).first().catch(() => ({ cnt: degradedBeforeCnt }));
+    const degradedAfterCnt = Number(degradedAfterRow?.cnt || 0);
+
+    providerQuotaGuardRun = {
+      guard_module_invoked: true,
+      module_path: 'forge/data_tools/provider_quota_guard.mjs',
+      status: guardVerdict?.status || 'ALL_CLEAR',
+      locks_scanned: Number(guardVerdict?.stale_locks?.scanned_count || 0),
+      locks_flagged_stale: Number(guardVerdict?.stale_locks?.abandoned_count || 0),
+      locks_reaped: reapedByGuard,
+      flux_used_neurons: Number(guardVerdict?.flux_budget?.used_neurons || 0),
+      flux_status: guardVerdict?.flux_budget?.status || 'HEALTHY',
+      provider_route_ok: Boolean(guardVerdict?.provider_routing?.ok),
+      degraded_providers_before: degradedBeforeCnt,
+      degraded_providers_after: degradedAfterCnt,
+    };
+
     const activeTools = await db.prepare(
       `SELECT tool_id, version, lab, entrypoint, status, provenance_json
          FROM omega_forge_tools
@@ -2984,17 +3118,6 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       ).bind(measKey, channelId, createCorrelationId('FRG-MEAS'), mNow, mNow).run().catch(() => null);
       if (mClaim?.success !== true || Number(mClaim?.meta?.changes || 0) !== 1) continue;
 
-      const staleBefore = await db.prepare(
-        `SELECT COUNT(*) AS cnt FROM omega_external_reconciliation WHERE channel_id = ? AND status IN ('PENDING','PENDING_OUTCOME','INPROGRESS') AND COALESCE(external_ref_id,'') = ''`
-      ).bind(channelId).first().catch(() => ({ cnt: 0 }));
-      const degradedBefore = await db.prepare(
-        `SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`
-      ).first().catch(() => ({ cnt: 0 }));
-      await healExpiredProviderCooldowns(db).catch(() => null);
-      const degradedAfter = await db.prepare(
-        `SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`
-      ).first().catch(() => ({ cnt: 0 }));
-
       let linkedProposalId = null;
       try { linkedProposalId = JSON.parse(tool.provenance_json || '{}')?.proposal_id || null; } catch (_) {}
       if (!linkedProposalId) {
@@ -3004,18 +3127,41 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         linkedProposalId = pRow?.id || null;
       }
       if (linkedProposalId) {
+        const improved = reapedByGuard > 0 || degradedAfterCnt < degradedBeforeCnt;
+        const verdict = degradedAfterCnt > degradedBeforeCnt
+          ? 'OBSERVED_DEGRADED'
+          : (improved ? 'OBSERVED_REMEDIATED_VERIFIED' : 'OBSERVED_HEALTHY_NO_INTERVENTION_NEEDED');
         forgeOutcomeMeasurement = await recordForgeProductionOutcomeMeasurement(db, {
           proposalId: linkedProposalId,
           toolId: tool.tool_id,
           channelId,
-          metricsBefore: { stale_locks: Number(staleBefore?.cnt || 0), degraded_providers: Number(degradedBefore?.cnt || 0) },
-          metricsAfter: { stale_locks: Number(staleBefore?.cnt || 0), degraded_providers: Number(degradedAfter?.cnt || 0) },
-          verdict: Number(degradedAfter?.cnt || 0) <= Number(degradedBefore?.cnt || 0) ? 'OBSERVED_STABLE_OR_IMPROVED' : 'OBSERVED_DEGRADED',
+          metricsBefore: {
+            stale_locks: Number(guardVerdict?.stale_locks?.abandoned_count || 0),
+            degraded_providers: degradedBeforeCnt,
+            flux_used_neurons: Number(guardVerdict?.flux_budget?.used_neurons || 0),
+          },
+          metricsAfter: {
+            guard_module_invoked: true,
+            stale_locks_reaped: reapedByGuard,
+            stale_locks_remaining: Math.max(0, Number(guardVerdict?.stale_locks?.abandoned_count || 0) - reapedByGuard),
+            degraded_providers: degradedAfterCnt,
+            flux_status: guardVerdict?.flux_budget?.status || 'HEALTHY',
+          },
+          verdict,
         }).catch(() => null);
       }
       await db.prepare(
         `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`
-      ).bind(JSON.stringify(forgeOutcomeMeasurement || { ok: true, tool_id: tool.tool_id }), new Date().toISOString(), measKey).run().catch(() => {});
+      ).bind(JSON.stringify(forgeOutcomeMeasurement || { ok: true, tool_id: tool.tool_id, guard_module_invoked: true }), new Date().toISOString(), measKey).run().catch(() => {});
+    }
+
+    // Drain at most 1 queued FORGE `PROPOSAL` to `GATE1_IDEA_PENDING` + Telegram card once the 24h cap clears
+    if (triggerSlot !== 'production_blocker_verification') {
+      forgeGate1DrainOutcome = await drainQueuedForgeProposalsToGate1(db, env, {
+        channelId,
+        fetchImpl,
+        sendTelegram: !suppressProactiveTelegram,
+      }).catch(() => null);
     }
   }
 
@@ -3094,6 +3240,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       synapse_transfer_status: synapseLifecycleOutcome?.transfer_status || null,
       problem_ownership_status: problemOwnershipOutcome?.status || null,
       problem_ownership_task_id: problemOwnershipOutcome?.task_id || null,
+      expired_collab_reaped: expiredCollabReaped,
+      provider_quota_guard_invoked: Boolean(providerQuotaGuardRun?.guard_module_invoked),
+      provider_quota_guard_locks_reaped: Number(providerQuotaGuardRun?.locks_reaped || 0),
+      forge_gate1_drain_status: forgeGate1DrainOutcome?.status || null,
       arena_recovery_dispatched: Boolean(arenaRecovery?.dispatched),
     },
   }).catch(() => {});
@@ -3113,6 +3263,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     fractal_daily_learning: fractalDailyOutcome,
     synapse_daily_lifecycle: synapseLifecycleOutcome,
     problem_ownership: problemOwnershipOutcome,
+    expired_collab_reaped: expiredCollabReaped,
+    provider_quota_guard: providerQuotaGuardRun,
+    forge_gate1_drain: forgeGate1DrainOutcome,
     proactive_alert: proactiveAlert,
     proactive_outbox_retry: proactiveRetryOutcome,
     forge_outcome_measurement: forgeOutcomeMeasurement,
