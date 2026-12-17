@@ -885,6 +885,9 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     const parsedSlotAyah = parseValidSurahAyahRef(mtgSlot?.surah_ayah_ref || '');
     const effAyahRef = parsedSlotAyah ? parsedSlotAyah.ref : '';
     if (isReligiousChannel && !effAyahRef) {
+      if (production && !env?.GEMINI_API_KEY && !env?.SANDBASE_API_KEY) {
+        return { ok: false, skipped: false, status: 'TAMANINA_GENERATION_UNVERIFIED', episode: null };
+      }
       return {
         ok: false,
         skipped: false,

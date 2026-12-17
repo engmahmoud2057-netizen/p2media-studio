@@ -62,8 +62,15 @@ import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import { executeDualReasoning, executePublicAudienceSummary, classifyAuthorizedCouncilRecovery, isFounderAuthorizedSandBaseFallback, runPrivateTelegramGemini, readPrivateTelegramProviderCooldown, resolveDualIntelligenceMode, resolveTelegramFreeGeminiApiKey, sanitizeScopedReasoningContext } from '../_omega-dual-intelligence.js';
 import {
   describeExecutiveToolCatalogForPrompt,
+  EXECUTIVE_TOOL_REGISTRY,
+  executeAuthorizedExecutiveTool,
   runAutonomousExecutiveLoop,
 } from '../_omega-executive-tools.js';
+import {
+  buildVerifiedPartialDeliveryReply,
+  recoverBlockedExecutiveSynthesis,
+  validateGroundedExecutiveReply,
+} from '../_omega-synthesis-recovery.js';
 import {
   ACCEPTANCE_REPORT_COMMAND,
   buildTelegramAcceptanceReport,
@@ -1710,6 +1717,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   }
 
   let fallbackReason = null;
+  let synthesisRecoveryTelemetry = null;
   let executionKind = actionSummary ? 'DETERMINISTIC_EXECUTION' : 'UNKNOWN';
   if (actionSummary) {
     modelMetadata = { model: command ? null : 'deterministic_tool', provider: 'deterministic' };
@@ -1902,6 +1910,18 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         if (!specAnswer || specAnswer.length < 10) {
           return { ok: false, error: 'SPECIALIST_EMPTY_ANSWER' };
         }
+        const specCheck = validateGroundedExecutiveReply({
+          body: specAnswer,
+          channelId,
+          isChannelPaused,
+          specialistId: targetEmployeeId,
+          allEmployeeIds: CREATOR_EMPLOYEE_IDS,
+          executedTools: [{ tool: 'delegate_specialist_subtask', ok: true, created_task_id: subtaskId }],
+          userText: objectiveAr,
+        });
+        if (!specCheck.ok) {
+          return { ok: false, error: `SPECIALIST_UNVERIFIED_REPLY:${specCheck.failure_code}` };
+        }
         const specTraceRes = await recordIntelligenceExecutionTrace(db, {
           employeeId: targetEmployeeId,
           channelId,
@@ -2020,27 +2040,47 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     if (inference.metadata) modelMetadata = inference.metadata;
     const allowedIntents = execAuthorized ? EXECUTIVE_INTENTS : READ_ONLY_INTENTS;
     if (inference.reason) {
-      fallbackReason = inference.reason;
-      reply = inference.reason === 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW'
-        ? 'الطلب اتحفظ، لكن Gemini لسه في فترة توقف أطول من مدة صلاحيته.'
-        : inference.checkpointed && inference.checkpoint_id
-        ? `مسار النموذج المجاني مش متاح دلوقتي. طلبك اتحفظ برقم (${inference.checkpoint_id})، لكن الاستئناف التلقائي للمحادثة لسه مش متاح.`
-        : (llmCalls
-            ? 'حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد.'
-            : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.');
-    } else if (!allowedIntents.has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim()) {
-      const okTools = executedTools.filter((t) => t?.ok);
-      if (resume && (okTools.length > 0 || completedSubtasks.length > 0)) {
-        // Honest verified partial delivery when bounded synthesis retries are exhausted in a hosted checkpoint
-        const partialLines = [
-          'تم إنجاز المراحل التالية بنتائج موثّقة (تعذّر إتمام الصياغة النهائية الكاملة من المزوّد فتم تسليم النتائج الموثّقة حتى هذه المرحلة):',
-          ...okTools.slice(0, 6).map((t) => `• ${t.tool}: ${String(t.summary_ar || 'تم الفحص').slice(0, 220)}`),
-          ...completedSubtasks.slice(0, 4).map((s) => `• ${s.target_name_ar} (${s.target_employee_id} • ${s.trace_id || s.subtask_id}): ${String(s.answer_ar || '').slice(0, 260)}`),
-        ];
+      const okToolsOnErr = executedTools.filter((t) => t?.ok);
+      if (resume && !resume.canRetry && (okToolsOnErr.length > 0 || completedSubtasks.length > 0)) {
+        const partialErr = buildVerifiedPartialDeliveryReply({
+          specialistId: specialist.id,
+          executedTools,
+          completedSubtasks,
+          unavailableTools: executedTools.filter((t) => t && !t.ok).map((t) => t.tool),
+          failureCode: inference.reason,
+          channelId,
+        });
         intentMode = 'DIRECT_ANSWER';
         executionKind = 'PARTIAL_VERIFIED_DELIVERY';
         executionState = 'PARTIAL_EXECUTION';
-        reply = sanitizeOutgoingExecutiveReply(partialLines.join('\n'));
+        reply = sanitizeOutgoingExecutiveReply(partialErr.text);
+        synthesisRecoveryTelemetry = { mode: 'VERIFIED_PARTIAL_DELIVERY', reason: inference.reason, attempts: 0 };
+      } else {
+        fallbackReason = inference.reason;
+        reply = inference.reason === 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW'
+          ? 'الطلب اتحفظ، لكن Gemini لسه في فترة توقف أطول من مدة صلاحيته.'
+          : inference.checkpointed && inference.checkpoint_id
+          ? `مسار النموذج المجاني مش متاح دلوقتي. طلبك اتحفظ برقم (${inference.checkpoint_id})، لكن الاستئناف التلقائي للمحادثة لسه مش متاح.`
+          : (llmCalls
+              ? 'حاولت أوصل لمزوّد النموذج، لكن ماقدرتش أتحقق من الرد.'
+              : 'مسار النموذج المجاني للمحادثة مش متاح دلوقتي. مفيش استدعاء لنموذج.');
+      }
+    } else if (!allowedIntents.has(answer?.intent) || typeof answer?.answer !== 'string' || !answer.answer.trim()) {
+      const okTools = executedTools.filter((t) => t?.ok);
+      if (okTools.length > 0 || completedSubtasks.length > 0) {
+        const partialBuilt = buildVerifiedPartialDeliveryReply({
+          specialistId: specialist.id,
+          executedTools,
+          completedSubtasks,
+          unavailableTools: executedTools.filter((t) => t && !t.ok).map((t) => t.tool),
+          failureCode: 'PROVIDER_RESPONSE_INVALID',
+          channelId,
+        });
+        intentMode = 'DIRECT_ANSWER';
+        executionKind = 'PARTIAL_VERIFIED_DELIVERY';
+        executionState = 'PARTIAL_EXECUTION';
+        reply = sanitizeOutgoingExecutiveReply(partialBuilt.text);
+        synthesisRecoveryTelemetry = { mode: 'VERIFIED_PARTIAL_DELIVERY', reason: 'PROVIDER_RESPONSE_INVALID', attempts: 0 };
       } else {
         fallbackReason = 'PROVIDER_RESPONSE_INVALID';
         executionKind = 'BLOCKED';
@@ -2048,26 +2088,118 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       }
     } else {
       const body = sanitizeOutgoingExecutiveReply(stripSig(answer.answer));
-      const contamination = detectCrossChannelContamination(channelId, body);
-      const falseActivePausedClaim = isChannelPaused && /(?:القناة\s*شغال|مفيش\s*أي\s*إيقاف|الرفع\s*والجدولة\s*ماشيين)/i.test(body);
-      const mentionedTaskIds = body.match(/OMG-TSK-[A-Z0-9]+/g) || [];
-      const verifiedTaskIdSet = new Set([
-        ...createdTaskIds,
-        ...executedTools.flatMap((t) => (Array.isArray(t.data?.tasks) ? t.data.tasks.map((row) => row.id) : [])),
-      ]);
-      const unverifiedTaskIdMention = mentionedTaskIds.some((id) => !verifiedTaskIdSet.has(id));
-      const falseAction = executedTools.length === 0
-        ? /OMG-TSK-|(?:سجلت|سجّلت)\s+مقترح|(?:أنشأت|انشات|فتحنا|فتحت|عملت|سجلت|سجّلت|تم إنشاء|تم فتح)\s+(?:(?:لك|أي|اي|متابعة|تنفيذ)\s+)?(?:مهمة|المهمة|task)|(?:I created|we created|created a task|task was created)|(?:تم تعديل|عدّلت|رفعت|جدولت)\s+(?:العنوان|عناوين|الفيديو|الحلقة)/i.test(body)
-        : unverifiedTaskIdMention;
-      const declaredEmployee = /^\s*(?:معاك|أنا|انا)\s+([^\s،.(]+)/i.exec(body)?.[1];
-      const wrongEmployee = declaredEmployee && CREATOR_EMPLOYEE_IDS.some((id) => {
-        const other = getCanonicalEmployee(id);
-        return id !== specialist.id && other.name_ar === declaredEmployee;
+      const initialValidation = validateGroundedExecutiveReply({
+        body,
+        channelId,
+        isChannelPaused,
+        specialistId: specialist.id,
+        allEmployeeIds: CREATOR_EMPLOYEE_IDS,
+        executedTools,
+        completedSubtasks,
+        createdTaskIds,
+        userText,
       });
-      if (!body || contamination.contaminated || falseActivePausedClaim || falseAction || wrongEmployee) {
-        fallbackReason = contamination.reason || 'UNVERIFIED_MODEL_REPLY';
-        executionKind = 'BLOCKED';
-        reply = 'وصلت إجابة من النموذج، ووقفت إرسالها عشان فيها بيانات أو ادعاء مش متحقق.';
+      if (!initialValidation.ok) {
+        const readOnlyToolSet = new Set(
+          Object.entries(EXECUTIVE_TOOL_REGISTRY)
+            .filter(([, meta]) => meta?.mode === 'read_live')
+            .map(([name]) => name)
+        );
+        const recovery = await recoverBlockedExecutiveSynthesis({
+          initialValidation,
+          initialBody: body,
+          channelId,
+          isChannelPaused,
+          specialistId: specialist.id,
+          allEmployeeIds: CREATOR_EMPLOYEE_IDS,
+          userText,
+          executedTools,
+          completedSubtasks,
+          createdTaskIds,
+          allowedReadTools: readOnlyToolSet,
+          maxRetries: 2,
+          deadlineMs: Number.isFinite(Number(resume?.expires)) ? Number(resume.expires) : null,
+          sanitizeReply: (txt) => sanitizeOutgoingExecutiveReply(stripSig(txt)),
+          onStageCheckpoint: typeof resume?.onStageCheckpoint === 'function' ? resume.onStageCheckpoint : null,
+          checkAlreadyDelivered: async () => {
+            if (!db || !telegramExecutive?.correlation_id) return { delivered: false };
+            const prev = await db.prepare(
+              `SELECT execution_id, json_extract(actual_model_and_provider_json,'$.delivery.message_id') AS msg_id
+                 FROM omega_execution_traces
+                WHERE correlation_id = ?
+                  AND (json_extract(final_decision_json,'$.generated_reply_accepted') = 1
+                       OR json_extract(actual_model_and_provider_json,'$.execution_kind') = 'PARTIAL_VERIFIED_DELIVERY')
+                  AND json_extract(actual_model_and_provider_json,'$.delivery.status') = 'SENT_VERIFIED'
+                LIMIT 1`
+            ).bind(telegramExecutive.correlation_id).first().catch(() => null);
+            return prev ? { delivered: true, trace_id: prev.execution_id, message_id: prev.msg_id } : { delivered: false };
+          },
+          retrieveEvidenceTool: execAuthorized
+            ? (toolName) => executeAuthorizedExecutiveTool(db, env, {
+                toolName,
+                args: {},
+                channelId,
+                employeeId: specialist.id,
+                correlationId: telegramExecutive?.correlation_id || createCorrelationId('OMG-TG-REC'),
+                founderAuthorized: true,
+                isChannelPaused,
+                toolImplOverrides,
+              })
+            : null,
+          invokeRegenerate: async (correctionPrompt, { attempt, plainText }) => {
+            const regenInf = await runTelegramReasoning(env, correctionPrompt, {
+              channelId,
+              employeeId: specialist.id,
+              userText,
+              correlationId: `${telegramExecutive?.correlation_id || createCorrelationId('OMG-TG-REC')}:srec${attempt}`,
+              deadline: resume?.expires,
+              hosted: Boolean(resume || telegramExecutive?.hosted),
+              fetchImpl,
+            });
+            if (!regenInf || regenInf.reason || !regenInf.text) return regenInf;
+            const parsedRegen = extractJsonSafe(regenInf.text);
+            const extractedAns = (typeof parsedRegen?.answer === 'string' && parsedRegen.answer.trim())
+              ? parsedRegen.answer
+              : (plainText ? regenInf.text : '');
+            return {
+              ...regenInf,
+              intent: allowedIntents.has(parsedRegen?.intent) ? parsedRegen.intent : 'DIRECT_ANSWER',
+              answer: extractedAns,
+            };
+          },
+        });
+        llmCalls += Number(recovery.regen_calls || 0);
+        if (recovery.metadata) modelMetadata = recovery.metadata;
+        executedTools = recovery.executed_tools || executedTools;
+        completedSubtasks = recovery.completed_subtasks || completedSubtasks;
+        synthesisRecoveryTelemetry = {
+          mode: recovery.mode,
+          attempts: recovery.attempts,
+          retrieved_evidence_tools: recovery.retrieved_evidence_tools,
+          unavailable_tools: recovery.unavailable_tools,
+          rejection_history: recovery.rejection_history,
+          duplicate_prevented: Boolean(recovery.duplicate_prevented),
+        };
+        if (recovery.duplicate_prevented) {
+          return {
+            duplicate_prevented: true,
+            trace_id: recovery.existing_trace_id,
+            model_verified: true,
+            notice_suppressed: true,
+          };
+        }
+        if (recovery.recovered && recovery.reply) {
+          intentMode = recovery.intent || 'DIRECT_ANSWER';
+          reply = recovery.reply;
+          if (recovery.mode === 'VERIFIED_PARTIAL_DELIVERY') {
+            executionKind = 'PARTIAL_VERIFIED_DELIVERY';
+            executionState = 'PARTIAL_EXECUTION';
+          }
+        } else {
+          fallbackReason = recovery.fallback_reason || initialValidation.primary_reason || 'UNVERIFIED_MODEL_REPLY';
+          executionKind = 'BLOCKED';
+          reply = 'وصلت إجابة من النموذج، ووقفت إرسالها عشان فيها بيانات أو ادعاء مش متحقق.';
+        }
       } else {
         intentMode = answer.intent;
         reply = body;
@@ -2076,15 +2208,17 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     // Fail-closed executionState (Section 11): distinguish READ_ONLY vs PROPOSED vs EXECUTED vs VERIFIED vs BLOCKED!
     const taskCreateAttempts = executedTools.filter((t) => t.tool === 'create_durable_executive_task');
     const failedTaskCreate = taskCreateAttempts.some((t) => !t.ok || !t.created_task_id);
-    executionState = resolveHonestExecutionState({
-      fallbackReason,
-      executedTools,
-      intentMode,
-      createdTaskIds,
-      failedTaskCreate,
-      execAuthorized,
-      defaultState: executionState,
-    });
+    executionState = executionKind === 'PARTIAL_VERIFIED_DELIVERY'
+      ? 'PARTIAL_EXECUTION'
+      : resolveHonestExecutionState({
+          fallbackReason,
+          executedTools,
+          intentMode,
+          createdTaskIds,
+          failedTaskCreate,
+          execAuthorized,
+          defaultState: executionState,
+        });
     if (executedTools.length > 0) {
       modelMetadata = {
         ...modelMetadata,
@@ -2113,7 +2247,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       retrievedKnowledgeIds: allRetrievedKnowledgeIds,
       evidenceReferences: [...allRetrievedKnowledgeIds, ...retrievedSkillIds],
       originalDecision: { route: 'telegram', channel_id: channelId },
-      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: generatedReplyAccepted, retrieved_skill_ids: retrievedSkillIds },
+      finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: generatedReplyAccepted, retrieved_skill_ids: retrievedSkillIds, ...(synthesisRecoveryTelemetry ? { synthesis_recovery: synthesisRecoveryTelemetry } : {}) },
       intelligenceChangedDecision: Boolean(modelMetadata.tools_executed?.length),
       decisionActuallyExecuted: Boolean(!fallbackReason && ((command !== null && executedAction && executionState !== 'FAILED') || (Array.isArray(modelMetadata.tools_executed) && modelMetadata.tools_executed.some((t) => t.ok)))),
       resourceConsumption: {
@@ -2605,7 +2739,8 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
           noticeTrace: priorNotice.resumed_trace_id || pCtx.noticeTrace || 'prior_failure_notice',
           refreshContext: true,
           founderExecutiveAuthorized: pCtx.founderExecutiveAuthorized !== false,
-          initialTools: [],
+          initialTools: Array.isArray(pCtx.initialTools) ? pCtx.initialTools : [],
+          completedSubtasks: Array.isArray(pCtx.completedSubtasks) ? pCtx.completedSubtasks : [],
           expires: Date.now() + 1200000,
         });
         await env.DB.prepare(`UPDATE omega_reasoning_checkpoints

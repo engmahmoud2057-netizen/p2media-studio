@@ -38,6 +38,11 @@ import { preregisterScientificExperiment } from './_omega-artificial-scientist.j
 import { recordAutonomousLearning, readTrustedSynapseScope, selectSynapseV2AdvisoryHints } from './_omega-synapse-layer.js';
 import { listVerifiedFractalSkills } from './_omega-fractal-engine.js';
 import {
+  buildVerifiedPartialDeliveryReply,
+  recoverBlockedExecutiveSynthesis,
+  validateGroundedExecutiveReply,
+} from './_omega-synthesis-recovery.js';
+import {
   buildEmployeeIntelligenceProfiles,
   truthfulOmegaStatus,
 } from './_omega-continuous-assurance.js';
@@ -2129,10 +2134,21 @@ export async function runAutonomousExecutiveLoop(db, env, {
           await persistStage('synthesis_pending_verified_tools');
         }
       }
+      const verifiedPartial = (!parsed || toolOnlyOnFinalRound) && (executedTools.some((t) => t?.ok) || snapshotSubtasks().length > 0)
+        ? buildVerifiedPartialDeliveryReply({
+            specialistId: employeeId,
+            executedTools,
+            completedSubtasks: snapshotSubtasks(),
+            unavailableTools: executedTools.filter((t) => t && !t.ok).map((t) => t.tool),
+            failureCode: toolOnlyOnFinalRound ? 'TOOLS_ONLY_SYNTHESIS_EXHAUSTED' : 'SYNTHESIS_INVALID_AFTER_REPAIR',
+            channelId,
+          })
+        : null;
       return {
         inference: { ...(lastInference || inf), calls: totalCalls },
         parsed,
         synthesis_failed_tool_only: Boolean(toolOnlyOnFinalRound),
+        ...(verifiedPartial ? { verified_partial_reply: verifiedPartial.text, verified_partial_meta: verifiedPartial } : {}),
         executed_tools: executedTools,
         completed_subtasks: snapshotSubtasks(),
         created_task_ids: createdTaskIds,

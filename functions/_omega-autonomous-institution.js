@@ -3287,3 +3287,83 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     spend_usd: 0,
   };
 }
+
+/**
+ * Institution-wide synthesis verification & bounded autonomous recovery entry point for ALL 16 employees
+ * across non-Telegram workflows (collaboration, autonomous problem ownership, executive synthesis).
+ */
+export async function validateAndRecoverInstitutionalSynthesis(env, {
+  body = '',
+  channelId = 'tamanina_space',
+  isChannelPaused = false,
+  employeeId = 'AGT-10',
+  userText = '',
+  executedTools = [],
+  completedSubtasks = [],
+  createdTaskIds = [],
+  correlationId = null,
+  maxRetries = 2,
+  deadlineMs = null,
+  invokeRegenerate = null,
+  onStageCheckpoint = null,
+  checkAlreadyDelivered = null,
+} = {}) {
+  const {
+    recoverBlockedExecutiveSynthesis,
+    validateGroundedExecutiveReply,
+  } = await import('./_omega-synthesis-recovery.js');
+  const {
+    EXECUTIVE_TOOL_REGISTRY,
+    executeAuthorizedExecutiveTool,
+  } = await import('./_omega-executive-tools.js');
+  const readOnlyTools = new Set(
+    Object.entries(EXECUTIVE_TOOL_REGISTRY)
+      .filter(([, meta]) => meta?.mode === 'read_live')
+      .map(([name]) => name)
+  );
+  const { CANONICAL_AGENT_BY_ID: canonicalMap } = await import('./_creator-core.js');
+  const allIds = Object.keys(canonicalMap || {});
+  const initialValidation = validateGroundedExecutiveReply({
+    body,
+    channelId,
+    isChannelPaused,
+    specialistId: employeeId,
+    allEmployeeIds: allIds,
+    executedTools,
+    completedSubtasks,
+    createdTaskIds,
+    userText,
+  });
+  if (initialValidation.ok) {
+    return { recovered: true, mode: 'ALREADY_VALID', reply: String(body || '').trim(), attempts: 0 };
+  }
+  return recoverBlockedExecutiveSynthesis({
+    initialValidation,
+    initialBody: body,
+    channelId,
+    isChannelPaused,
+    specialistId: employeeId,
+    allEmployeeIds: allIds,
+    userText,
+    executedTools,
+    completedSubtasks,
+    createdTaskIds,
+    allowedReadTools: readOnlyTools,
+    maxRetries,
+    deadlineMs,
+    onStageCheckpoint,
+    checkAlreadyDelivered,
+    retrieveEvidenceTool: env?.DB
+      ? (toolName) => executeAuthorizedExecutiveTool(env.DB, env, {
+          toolName,
+          args: {},
+          channelId,
+          employeeId,
+          correlationId: correlationId || createCorrelationId('OMG-INST-REC'),
+          founderAuthorized: true,
+          isChannelPaused,
+        })
+      : null,
+    invokeRegenerate,
+  });
+}
