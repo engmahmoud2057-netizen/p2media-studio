@@ -11,7 +11,24 @@ import { extractJsonSafe, isAuthorizedRequest, jsonResponse } from '../_creator-
 
 const WORKERS_AI_VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
 
-function validateVisionVerdict(verdict, isArtDirectorReview) {
+export function stripMarkdownCodeFences(rawText) {
+  if (typeof rawText !== 'string') return '';
+  let text = rawText.trim();
+  const fenced = text.match(/```(?:json|JSON)?\s*([\s\S]*?)```/);
+  if (fenced && fenced[1]) text = fenced[1].trim();
+  return text.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim();
+}
+
+export function validateVisionVerdict(verdictOrRaw, isArtDirectorReview) {
+  let verdict = verdictOrRaw;
+  if (typeof verdictOrRaw === 'string') {
+    const cleaned = stripMarkdownCodeFences(verdictOrRaw);
+    try {
+      verdict = JSON.parse(cleaned);
+    } catch {
+      verdict = extractJsonSafe(cleaned);
+    }
+  }
   if (!verdict || typeof verdict !== 'object') return false;
   if (!Array.isArray(verdict.panel_issues) || !['none', 'minor', 'critical'].includes(verdict.severity)) return false;
   if (isArtDirectorReview) {
@@ -19,6 +36,16 @@ function validateVisionVerdict(verdict, isArtDirectorReview) {
       && typeof verdict.needs_art_upgrade === 'boolean';
   }
   return typeof verdict.passed === 'boolean';
+}
+
+function parseVisionVerdictPayload(rawText) {
+  const cleaned = stripMarkdownCodeFences(rawText);
+  if (!cleaned) return null;
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    return extractJsonSafe(cleaned);
+  }
 }
 
 function buildVisionSuccessResponse(verdict, { isArtDirectorReview, model, provider, channelId, episodeId, fallbackUsed = false, fallbackReason = null }) {
@@ -61,21 +88,63 @@ function buildVisionSuccessResponse(verdict, { isArtDirectorReview, model, provi
   });
 }
 
-async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId, fallbackReason }) {
-  if (!env?.AI || typeof env.AI.run !== 'function') return null;
+export async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType = 'image/jpeg', isArtDirectorReview, channelId, episodeId, fallbackReason, errorOut = null }) {
+  if (!env?.AI || typeof env.AI.run !== 'function') {
+    const msg = 'WORKERS_AI_BINDING_MISSING';
+    if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
+    console.error('[vision-qa] Workers AI fallback unavailable:', msg);
+    return null;
+  }
   try {
-    const rawBytes = Uint8Array.from(atob(imageBase64), (c) => c.charCodeAt(0));
-    const aiOut = await env.AI.run(WORKERS_AI_VISION_MODEL, {
-      prompt: `${prompt}\nReturn ONLY strict valid JSON matching the exact schema above.`,
-      image: [...rawBytes],
-      max_tokens: 1024,
-      temperature: 0.1,
-    });
+    const cleanedBase64 = String(imageBase64 || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '');
+    if (!cleanedBase64) {
+      const msg = 'WORKERS_AI_EMPTY_IMAGE_BASE64';
+      if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
+      console.error('[vision-qa] Workers AI fallback image invalid:', msg);
+      return null;
+    }
+    const rawBytes = Uint8Array.from(atob(cleanedBase64), (c) => c.charCodeAt(0));
+    if (rawBytes.length < 32) {
+      const msg = `WORKERS_AI_IMAGE_TOO_SMALL:${rawBytes.length}`;
+      if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
+      console.error('[vision-qa] Workers AI fallback image invalid:', msg);
+      return null;
+    }
+    const promptWithFormat = `${prompt}\nReturn ONLY strict valid JSON matching the exact schema above (no markdown code fences).`;
+    let aiOut;
+    try {
+      aiOut = await env.AI.run(WORKERS_AI_VISION_MODEL, {
+        prompt: promptWithFormat,
+        image: [...rawBytes],
+        max_tokens: 1024,
+        temperature: 0.1,
+      });
+    } catch (primaryErr) {
+      console.error('[vision-qa] Workers AI primary image-bytes payload failed, trying data-URI messages payload:', String(primaryErr?.message || primaryErr).slice(0, 260));
+      aiOut = await env.AI.run(WORKERS_AI_VISION_MODEL, {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: promptWithFormat },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${cleanedBase64}` } },
+            ],
+          },
+        ],
+        max_tokens: 1024,
+        temperature: 0.1,
+      });
+    }
     const rawText = typeof aiOut === 'string'
       ? aiOut
-      : String(aiOut?.response || aiOut?.description || aiOut?.text || '');
-    const verdict = extractJsonSafe(rawText);
-    if (!validateVisionVerdict(verdict, isArtDirectorReview)) return null;
+      : String(aiOut?.response || aiOut?.description || aiOut?.text || aiOut?.choices?.[0]?.message?.content || '');
+    const verdict = parseVisionVerdictPayload(rawText);
+    if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
+      const msg = `WORKERS_AI_VERDICT_INVALID:${rawText.slice(0, 180)}`;
+      if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
+      console.error('[vision-qa] Workers AI fallback returned invalid verdict:', msg);
+      return null;
+    }
     return buildVisionSuccessResponse(verdict, {
       isArtDirectorReview,
       model: WORKERS_AI_VISION_MODEL,
@@ -85,7 +154,15 @@ async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType, 
       fallbackUsed: true,
       fallbackReason,
     });
-  } catch {
+  } catch (err) {
+    const msg = String(err?.message || err || 'WORKERS_AI_UNKNOWN_ERROR').slice(0, 260);
+    if (errorOut && typeof errorOut === 'object') errorOut.reason = msg;
+    console.error('[vision-qa] Workers AI fallback failed:', {
+      episode_id: episodeId,
+      channel_id: channelId,
+      model: WORKERS_AI_VISION_MODEL,
+      error: msg,
+    });
     return null;
   }
 }
@@ -205,8 +282,7 @@ export async function onRequestPost(context) {
       }
       const data = await resp.json();
       const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-      let verdict;
-      try { verdict = JSON.parse(raw); } catch { verdict = null; }
+      const verdict = parseVisionVerdictPayload(raw);
       if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
         return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, reason: 'MODEL_QA_VERDICT_UNVERIFIED' });
       }
@@ -227,14 +303,22 @@ export async function onRequestPost(context) {
         cooldownSeconds: lastStatus === 429 ? 600 : 180,
       }).catch(() => {});
     }
+    const fallbackError = { reason: null };
     if (hasWorkersAi) {
       const fbResp = await runWorkersAiVisionFallback(env, {
         prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
         fallbackReason: `GEMINI_VISION_HTTP_${lastStatus}`,
+        errorOut: fallbackError,
       });
       if (fbResp) return fbResp;
     }
-    return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, http_status: lastStatus, error: lastErr || 'All Gemini vision models busy' });
+    return jsonResponse(502, {
+      status: 'UNAVAILABLE',
+      passed: false,
+      http_status: lastStatus,
+      error: lastErr || 'All Gemini vision models busy',
+      ...(fallbackError.reason ? { workers_ai_fallback_error: fallbackError.reason } : {}),
+    });
   } catch (err) {
     return jsonResponse(500, { status: 'FAILURE', passed: false, error: String(err) });
   }

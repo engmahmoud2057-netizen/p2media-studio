@@ -39,9 +39,15 @@ on:
         required: false
         default: false
         type: boolean
+      qa_recheck_only:
+        description: 'إعادة فحص QA فقط على الفيديو المصيّر مسبقاً بدون إعادة رندر'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   render-and-publish-episode:
@@ -209,6 +215,9 @@ jobs:
           VOICETUT_BACKEND: cpu
           ENABLE_LIVE_PUBLISHING: ${{ vars.ENABLE_LIVE_PUBLISHING || 'false' }}
           PUBLISH_YOUTUBE: ${{ (github.event_name == 'workflow_dispatch' && (github.event.inputs.publish_youtube == 'true' || inputs.publish_youtube == true)) || (github.event_name != 'workflow_dispatch' && vars.ENABLE_LIVE_PUBLISHING == 'true') }}
+          QA_RECHECK_ONLY: ${{ (github.event_name == 'workflow_dispatch' && (github.event.inputs.qa_recheck_only == 'true' || inputs.qa_recheck_only == true)) && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           # Sync GITHUB_SHA & working copy with live Cloudflare Pages deployed_commit_sha right before
           # atomic episode claim so an intervening push to main during dependency install never triggers

@@ -174,3 +174,60 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertEqual(len(self.requests), {'arm_failure': 2, 'wrong_target': 3, 'put_failure': 4}[mode])
                 self.assertIn('NO EXTERNAL UPLOAD' if mode == 'arm_failure' else 'UPLOAD OR SETTLEMENT UNVERIFIED',
                               self.log.getvalue())
+
+    def test_qa_chain_steps_down_on_503_with_retry_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}):
+            folder = Path(root)
+            video = folder / 'output.mp4'
+            video.write_bytes(b'fixture-video-qa')
+            verdict = {'score': 92, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                       'captions_ok': True, 'issues_ar': [], 'summary_ar': 'passed on 3.7'}
+            ok_37 = {'modelVersion': 'gemini-3.7-flash', 'responseId': 'resp-37-ok',
+                     'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
+            calls = []
+            def fake_open(req, timeout=85):
+                calls.append(req.full_url)
+                if 'gemini-3.8-flash' in req.full_url:
+                    raise renderer.urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, None)
+                return Response(ok_37)
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = fake_open
+                res = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertTrue(res['can_export_publish'])
+                self.assertEqual(res['model'], 'gemini-3.7-flash')
+                self.assertEqual(res['verifying_model'], 'gemini-3.7-flash')
+                # 2 attempts on 3.8 (initial + 1 retry) then 1 success on 3.7
+                self.assertEqual(len([u for u in calls if 'gemini-3.8-flash' in u]), 2)
+                self.assertEqual(len([u for u in calls if 'gemini-3.7-flash' in u]), 1)
+
+            # All 3 models 503 -> strict Fail-Closed QA_UNVERIFIED + technical_provider_unavailable
+            all_calls = []
+            def all_503(req, timeout=85):
+                all_calls.append(req.full_url)
+                raise renderer.urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, None)
+            with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = all_503
+                res_fail = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertFalse(res_fail['can_export_publish'])
+                self.assertEqual(res_fail['verdict'], 'QA_UNVERIFIED')
+                self.assertEqual(res_fail['qa_failure_kind'], 'technical_provider_unavailable')
+                self.assertEqual(res_fail['models_attempted'], ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'])
+                self.assertEqual(len(all_calls), 6)
+
+    def test_pre_upload_settlement_failure_sets_upload_not_started(self):
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+            self.setup_run(Path(root), stack, env={**ENV, 'PUBLISH_YOUTUBE': 'false'})
+            qa_unverified = {'can_export_publish': False, 'verdict': 'QA_UNVERIFIED', 'score': None, 'issues': ['503']}
+            self.render.return_value = (Path(root) / 'fixture.mp4', Path(root) / 'not-present.jpg', 12.0, [], {}, qa_unverified)
+            def fail_settle(request, **_):
+                body = json.loads(request.data)
+                if body['action'] == 'claim_studio_episode':
+                    return Response({'ok': True, 'episode': EP, 'studio_claim': PROOF})
+                raise renderer.StudioClaimError('STUDIO_RECEIPT_RECONCILIATION_REQUIRED')
+            self.opener.side_effect = fail_settle
+            self.assertEqual(renderer.main(), 1)
+            status_file = Path(root) / 'studio_run_status.json'
+            status_data = json.loads(status_file.read_text(encoding='utf-8'))
+            self.assertEqual(status_data['upload_state'], 'UPLOAD_NOT_STARTED')

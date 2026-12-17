@@ -99,14 +99,144 @@ const validDependencies = (ordinals, before) => ordinals === undefined || ordina
   && ordinals.every(n => Number.isSafeInteger(n) && n > 0 && n < before)
 );
 
-function workdayPeerContext(history, job) {
-  const prior = history.filter(entry => entry.job).map((entry,index) => ({
-    ...entry, taskNumber: Number.isSafeInteger(entry.job.ordinal) ? entry.job.ordinal : index+1,
+const MANDATORY_WORKDAY_ROLES = new Set(['AGT-01', 'AGT-04', 'AGT-07', 'AGT-11', 'AGT-13']);
+const SCRIPT_CONSUMER_ROLES = new Set(['AGT-01', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-11', 'AGT-13', 'AGT-15']);
+
+async function computeArtifactSha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function isOptionalWorkdayTask(job, allJobs = []) {
+  if (!job || typeof job !== 'object') return false;
+  if (job.optional === true) return true;
+  if (job.mandatory === true || job.review === true) return false;
+  if (MANDATORY_WORKDAY_ROLES.has(job.owner_role_id)) return false;
+  const ord = Number(job.ordinal || 0);
+  if (ord > 0 && Array.isArray(allJobs)) {
+    const dependedByMandatory = allJobs.some((other) => (
+      other
+      && (other.mandatory === true || other.review === true || MANDATORY_WORKDAY_ROLES.has(other.owner_role_id))
+      && Array.isArray(other.depends_on)
+      && other.depends_on.includes(ord)
+    ));
+    if (dependedByMandatory) return false;
+  }
+  return true;
+}
+
+export function resolveTransitiveDependencies(history = [], job = {}) {
+  const prior = (Array.isArray(history) ? history : []).filter((entry) => entry?.job).map((entry, index) => ({
+    ...entry,
+    taskNumber: Number.isSafeInteger(entry.job.ordinal) ? entry.job.ordinal : index + 1,
   }));
-  const requested = new Set(job.depends_on);
-  const ranked = job.depends_on ? prior.filter(entry => requested.has(entry.taskNumber)) : prior.slice().reverse();
+  const byOrdinal = new Map(prior.map((entry) => [entry.taskNumber, entry]));
+  const direct = Array.isArray(job?.depends_on) ? job.depends_on.filter((n) => Number.isSafeInteger(n) && n > 0) : [];
+  const resolved = new Set();
+  const queue = [...direct];
+
+  // Expand full transitive dependency closure (e.g. Task 10 -> Task 4 -> Task 3)
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (resolved.has(cur)) continue;
+    resolved.add(cur);
+    const entry = byOrdinal.get(cur);
+    const parents = Array.isArray(entry?.job?.depends_on) ? entry.job.depends_on : [];
+    for (const p of parents) {
+      if (Number.isSafeInteger(p) && p > 0 && !resolved.has(p)) queue.push(p);
+    }
+  }
+
+  // Ensure completed upstream AGT-04 script artifacts (e.g., Task 3 / Task 14) are always available
+  // to downstream editorial/QA/production roles even when the council only listed an intermediate task.
+  if (SCRIPT_CONSUMER_ROLES.has(job?.owner_role_id) && direct.length > 0) {
+    for (const entry of prior) {
+      if (entry.job.owner_role_id === 'AGT-04' && entry.artifact?.receipt?.response_id && entry.artifact?.text_ar) {
+        resolved.add(entry.taskNumber);
+      }
+    }
+  }
+
+  return { prior, byOrdinal, direct: new Set(direct), resolved };
+}
+
+export async function validateWorkdayDependencyArtifacts(db, history = [], job = {}, { correlationId = null, channelId = 'tamanina_space' } = {}) {
+  const { prior, byOrdinal, direct, resolved } = resolveTransitiveDependencies(history, job);
+  const hydratedHistory = prior.map((entry) => ({ ...entry }));
+  const hydratedMap = new Map(hydratedHistory.map((entry) => [entry.taskNumber, entry]));
+  const missingMandatoryDeps = [];
+  const checksumFailures = [];
+
+  for (const ord of resolved) {
+    let entry = hydratedMap.get(ord);
+    // Hydrate from persisted omega_tasks.checkpoint_json if history entry lacked artifact text
+    if (db && correlationId && (!entry?.artifact?.text_ar || !entry?.artifact?.receipt?.response_id)) {
+      const taskRow = await db.prepare(
+        `SELECT id, status, checkpoint_json FROM omega_tasks
+          WHERE channel_id = ? AND correlation_id = ? AND status = 'COMPLETED'
+            AND json_extract(checkpoint_json, '$.ordinal') = ?
+          LIMIT 1`
+      ).bind(channelId, correlationId, ord).first().catch(() => null);
+      if (taskRow?.checkpoint_json) {
+        const cp = extractJsonSafe(taskRow.checkpoint_json);
+        if (cp?.artifact?.text_ar && cp?.artifact?.receipt?.response_id) {
+          if (entry) {
+            entry.artifact = cp.artifact;
+          } else {
+            const synth = { job: { ...cp, task_id: taskRow.id, ordinal: ord }, artifact: cp.artifact, taskNumber: ord };
+            hydratedHistory.push(synth);
+            hydratedMap.set(ord, synth);
+            entry = synth;
+          }
+        }
+      }
+    }
+
+    const art = entry?.artifact;
+    const isDirect = direct.has(ord);
+    const depRole = entry?.job?.owner_role_id || '';
+    const depIsMandatory = !entry?.job || !isOptionalWorkdayTask(entry.job, prior.map((p) => p.job));
+    if (!art?.receipt?.response_id || typeof art?.text_ar !== 'string' || !art.text_ar.trim()) {
+      if (isDirect && depIsMandatory) {
+        missingMandatoryDeps.push({ task: ord, role: depRole || 'UNKNOWN', reason: entry?.worker_failure?.status || 'ARTIFACT_MISSING' });
+      }
+      continue;
+    }
+    if (typeof art.sha256 === 'string' && /^[a-f0-9]{64}$/.test(art.sha256)) {
+      const actualSha = await computeArtifactSha256Hex(art.text_ar);
+      if (actualSha !== art.sha256) {
+        checksumFailures.push({ task: ord, role: depRole, expected: art.sha256, actual: actualSha });
+        if (isDirect && depIsMandatory) {
+          missingMandatoryDeps.push({ task: ord, role: depRole || 'UNKNOWN', reason: 'ARTIFACT_CHECKSUM_MISMATCH' });
+        }
+      }
+    }
+  }
+
+  return {
+    ok: missingMandatoryDeps.length === 0 && checksumFailures.length === 0,
+    hydratedHistory,
+    missingMandatoryDeps,
+    checksumFailures,
+    resolvedOrdinals: [...resolved].sort((a, b) => a - b),
+  };
+}
+
+export function workdayPeerContext(history, job) {
+  const { prior, direct, resolved } = resolveTransitiveDependencies(history, job);
+  const hasExplicitDeps = Array.isArray(job?.depends_on) && job.depends_on.length > 0;
+  const ranked = hasExplicitDeps
+    ? prior
+        .filter((entry) => resolved.has(entry.taskNumber))
+        .sort((a, b) => {
+          const aDirect = direct.has(a.taskNumber) ? 0 : 1;
+          const bDirect = direct.has(b.taskNumber) ? 0 : 1;
+          return aDirect - bDirect || a.taskNumber - b.taskNumber;
+        })
+    : prior.slice().reverse();
   const results = new Map();
-  let remaining = 9600;
+  let remaining = 28000;
   for (const entry of ranked) {
     const product = entry.artifact;
     const text = product?.text_ar;
@@ -119,7 +249,12 @@ function workdayPeerContext(history, job) {
       results.set(entry.taskNumber,{status:'OMITTED_CONTEXT_LIMIT'});
       continue;
     }
-    results.set(entry.taskNumber,{status:'COMPLETE',output:text});
+    results.set(entry.taskNumber,{
+      status:'COMPLETE',
+      ...(product.sha256 ? { sha256: product.sha256 } : {}),
+      transitive: hasExplicitDeps && !direct.has(entry.taskNumber),
+      output:text,
+    });
     remaining -= serializedLength;
   }
   const manifest = prior.map(entry => ({
@@ -127,7 +262,7 @@ function workdayPeerContext(history, job) {
     role:entry.job.owner_role_id,
     ...(results.get(entry.taskNumber) || {status:'NOT_REQUESTED'}),
   }));
-  for (const ordinal of requested) {
+  for (const ordinal of resolved) {
     if (!prior.some(entry => entry.taskNumber === ordinal)) manifest.push({task:ordinal,status:'UNAVAILABLE'});
   }
   return manifest;
@@ -616,14 +751,57 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (!record.council?.receipt || !record.public_source || (live
       ? record.job?.task_id!==`OMG-TSK-${record.origin_workday_id || workdayId}-${record.job?.owner_role_id}${record.job?.ordinal ? '-'+record.job.ordinal : ''}`
       : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind))) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
-    const claim = live ? await db.prepare(`UPDATE omega_tasks SET status='RUNNING',updated_at=?
+    // Validate & hydrate upstream dependency artifacts (existence + SHA-256 checksum) BEFORE claiming the task.
+    const depCheck = live
+      ? await validateWorkdayDependencyArtifacts(db, record.history || [], record.job, {
+          correlationId: previous.correlation_id,
+          channelId: channel,
+        })
+      : { ok: true, hydratedHistory: record.history || [], missingMandatoryDeps: [], checksumFailures: [] };
+    if (live && !depCheck.ok && !record.job.review) {
+      let [nextJob, ...pending] = record.pending || [];
+      const blockedFailure = {
+        status: 'BLOCKED_ON_UPSTREAM_DEPENDENCY',
+        missing_dependencies: depCheck.missingMandatoryDeps,
+        checksum_failures: depCheck.checksumFailures,
+        outcome_unverified: false,
+        receipt_verified: false,
+      };
+      const nextState = nextJob ? 'JOB_ASSIGNED' : 'PARTIAL';
+      const blockedPayload = JSON.stringify(
+        nextJob
+          ? { ...record, job: nextJob, pending, history: [...(record.history || []), { job: record.job, worker_failure: blockedFailure }] }
+          : { ...record, worker_failure: blockedFailure }
+      );
+      const settleBlocked = write(active, nextState, blockedPayload, previous.response_json);
+      const blockTask = db.prepare(
+        `UPDATE omega_tasks SET status='FAILED', error_msg=?, updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING' AND changes()=1`
+      ).bind(`BLOCKED_ON_UPSTREAM_DEPENDENCY:${depCheck.missingMandatoryDeps.map((d) => d.task).join(',')}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id);
+      if (!(await db.batch([settleBlocked, blockTask])).every(savedOnce)) return fail('WORKDAY_DEPENDENCY_BLOCK_UNVERIFIED');
+      return {
+        ok: true,
+        status: nextState,
+        workday_id: workdayId,
+        blocked_task: record.job.task_id,
+        missing_dependencies: depCheck.missingMandatoryDeps,
+      };
+    }
+    const leaseId = createCorrelationId('OMG-LEASE');
+    const leaseEpoch = Number(record.lease_epoch || 0) + 1;
+    const claim = live ? await db.prepare(`UPDATE omega_tasks SET status='RUNNING',lease_id=?,updated_at=?
       WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING'`)
-      .bind(new Date().toISOString(),record.job.task_id,channel,previous.correlation_id).run() : null;
+      .bind(leaseId, new Date().toISOString(),record.job.task_id,channel,previous.correlation_id).run() : null;
     if (live && !savedOnce(claim)) return fail('WORKDAY_TASK_NOT_ACQUIRED');
+    const leasedRecord = { ...record, active_lease_id: leaseId, lease_epoch: leaseEpoch };
+    const leasedJson = JSON.stringify(leasedRecord);
+    const leaseStamp = await write(active, active, leasedJson, previous.response_json).run();
+    if (!savedOnce(leaseStamp)) return fail('WORKDAY_LEASE_FENCE_LOST');
+    const expectedActiveJson = leasedJson;
     const readEvidence=tool=>readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId:record.youtube_channel_id});
     const observation=live && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
-    const peers=live ? workdayPeerContext(record.history || [],record.job) : [];
-    const peerReadback=peers.map(({output,...source})=>source);
+    const peers=live ? workdayPeerContext(depCheck.hydratedHistory || record.history || [],record.job) : [];
+    const peerReadback=peers.map(({task,role,status})=>({task,role,status}));
     const workerRoleContext = live ? await import('./_omega-autonomous-institution.js')
       .then((m) => m.buildRoleSpecificEmployeeContext(db, env, {
         channelId: channel,
@@ -709,10 +887,17 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const knownReject = /^SANDBASE_HTTP_(?:400|401|402|403|404|422|429)$/.test(deepseekCode || '');
       const knownResponse = Boolean(result?.ok || result?.deepseek_failure?.rejected_provider_receipt?.response_id);
       const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
+      const allPlannedJobs = [
+        ...(history || []).map((h) => h.job).filter(Boolean),
+        record.job,
+        ...(record.pending || []),
+      ];
+      const optionalTask = isOptionalWorkdayTask(record.job, allPlannedJobs);
       const worker_failure = {
         ...(toolSelectionReceipt ? {tool_selection_receipt:toolSelectionReceipt,selected_read:selectedEvidence} : {}),
         status,
         failure_subreason: failureSubreason,
+        optional_task: optionalTask,
         trace_id: result?.trace_id || null,
         receipt_verified:Boolean(receipt),text_length:typeof result?.text==='string'?result.text.length:null,
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
@@ -739,15 +924,15 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/1) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.`,
         };
         const retryState = JSON.stringify({
-          ...record,
+          ...leasedRecord,
           job: retriedJob,
           prior_failures: [...(record.prior_failures || []), { job: record.job, worker_failure }],
         });
-        const retryWrite = write(active, 'JOB_ASSIGNED', retryState, previous.response_json);
-        const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg=?,updated_at=?
-          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND retry_count<max_retries AND changes()=1
+        const retryWrite = write(active, 'JOB_ASSIGNED', retryState, expectedActiveJson);
+        const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',lease_id=NULL,retry_count=retry_count+1,error_msg=?,updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND retry_count<max_retries AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=?)`)
-          .bind(`${status}:${failureSubreason}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id, key, retryState);
+          .bind(`${status}:${failureSubreason}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id, leaseId, key, retryState);
         if ((await db.batch([retryWrite, retryTask])).every(savedOnce)) {
           return {
             ok: true,
@@ -759,21 +944,26 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           };
         }
       }
-      const outcome=JSON.stringify(nextJob ? advance({worker_failure}) : {...record,worker_failure});
-      const nextState=nextJob?'JOB_ASSIGNED':state;
-      const terminal = write(active,nextState,outcome,previous.response_json);
+      const outcome=JSON.stringify(nextJob ? { ...advance({worker_failure}), active_lease_id: leaseId, lease_epoch: leaseEpoch } : { ...leasedRecord, worker_failure });
+      const nextState=nextJob ? 'JOB_ASSIGNED' : (optionalTask ? 'PARTIAL' : state);
+      const terminal = write(active,nextState,outcome,expectedActiveJson);
       if (live) {
         const taskErrMsg = status === 'WORKDAY_ARTIFACT_UNVERIFIED' ? `${status}:${failureSubreason}` : status;
-        const task = db.prepare(`UPDATE omega_tasks SET status=?,error_msg=?,updated_at=?
-          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND changes()=1
+        const task = db.prepare(`UPDATE omega_tasks SET status=?,lease_id=NULL,error_msg=?,updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
           .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',taskErrMsg,new Date().toISOString(),
-            record.job.task_id,channel,previous.correlation_id,key,nextState,outcome);
+            record.job.task_id,channel,previous.correlation_id,leaseId,key,nextState,outcome);
         if (!(await db.batch([terminal,task])).every(savedOnce)) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
       } else if (!savedOnce(await terminal.run())) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
-      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id,failure_subreason:failureSubreason};
+      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id,optional_task:optionalTask,failure_subreason:failureSubreason};
+      if (optionalTask) return {ok:true,status:'PARTIAL',workday_id:workdayId,failed_optional_task:record.job.task_id,failure_subreason:failureSubreason};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
+    const artifactTextAr = selectedEvidence && !analyzeRead
+      ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
+      : sanitizedText.text;
+    const artifactSha256 = await computeArtifactSha256Hex(artifactTextAr);
     const artifact={
       ...(peerReadback.length ? {peer_readback:peerReadback} : {}),
       ...(observation ? {observation} : {}),
@@ -784,13 +974,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       employee_id:record.job.owner_role_id,
       ...(workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),
       external_mutation_executed:false,
-      text_ar:selectedEvidence && !analyzeRead
-        ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
-        : sanitizedText.text,
+      sha256: artifactSha256,
+      text_ar: artifactTextAr,
       receipt,
     };
     const corrections=[];
-    if (live && record.job.review && actions.length) {
+    const currentReviewRound = Number(record.review_round || 0);
+    if (live && record.job.review && actions.length && currentReviewRound < 2) {
       const now=new Date().toISOString();
       const jobs=actions.map((action,index)=>{
         const ordinal=record.job.ordinal+index+1;
@@ -804,14 +994,19 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       });
       [nextJob,...pending]=jobs;
     }
-    const completion=JSON.stringify(nextJob ? advance({artifact}) : {...record,artifact,approved_for_release:false});
-    const finalState=nextJob?'JOB_ASSIGNED':history.some(item=>item.worker_failure)?'PARTIAL':'COMPLETED';
-    const settle=write(active,finalState,completion,previous.response_json);
+    const nextReviewRound = (live && record.job.review && actions.length) ? currentReviewRound + 1 : currentReviewRound;
+    const completionObj = nextJob
+      ? { ...advance({artifact}), active_lease_id: leaseId, lease_epoch: leaseEpoch, review_round: nextReviewRound }
+      : { ...leasedRecord, artifact, approved_for_release: false, review_round: nextReviewRound };
+    const completion=JSON.stringify(completionObj);
+    const hasMandatoryFailure = history.some((item) => item.worker_failure && item.worker_failure.optional_task !== true);
+    const finalState=nextJob?'JOB_ASSIGNED':hasMandatoryFailure?'PARTIAL':'COMPLETED';
+    const settle=write(active,finalState,completion,expectedActiveJson);
     if (live) {
-      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',checkpoint_json=?,updated_at=?
-        WHERE id=? AND correlation_id=? AND status='RUNNING' AND changes()=1 AND EXISTS
+      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',lease_id=NULL,checkpoint_json=?,updated_at=?
+        WHERE id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1 AND EXISTS
           (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
-        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,key,finalState,completion);
+        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,leaseId,key,finalState,completion);
       if (!(await db.batch([settle,task,...corrections])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
       let sovereignDecisionRes = null;
       let transparencyReportAr = null;

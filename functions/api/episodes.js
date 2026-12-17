@@ -704,15 +704,129 @@ const councilReleaseBlocked = () => ({
   ok: false, status: 'COUNCIL_STUDIO_RELEASE_UNVERIFIED', retryable: false, episode: null,
 });
 
-function hasPassingStudioAvQa(qa) {
+const APPROVED_STUDIO_QA_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash']);
+
+export function hasPassingStudioAvQa(qa) {
   return qa?.can_export_publish === true && qa.verdict === 'PASS'
     && qa.evidence_scope === 'FULL_AUDIOVISUAL_MODEL_REVIEW'
-    && qa.model === 'gemini-3.8-flash'
+    && APPROVED_STUDIO_QA_MODELS.has(qa.model)
     && typeof qa.response_id === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(qa.response_id)
     && typeof qa.artifact_sha256 === 'string' && /^[a-f0-9]{64}$/.test(qa.artifact_sha256)
     && typeof qa.score === 'number' && qa.score >= 80 && qa.score <= 100
     && qa.lip_sync_ok === true && qa.pronunciation_ok === true && qa.captions_ok === true
     && Array.isArray(qa.issues) && qa.issues.length === 0;
+}
+
+export function extractApprovedAgt08Title(completedTasks = [], mtgSlot = null) {
+  const explicitSlotTitle = String(mtgSlot?.approved_title_ar || '').trim();
+  if (explicitSlotTitle.length >= 6 && explicitSlotTitle.length <= 72) return explicitSlotTitle;
+  const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
+    .filter((t) => {
+      const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '';
+      return role === 'AGT-08';
+    })
+    .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
+  for (const t of agt08Tasks) {
+    const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
+    const m = txt.match(/\*{0,2}(?:العنوان النهائي|العنوان المعتمد|العنوان المقترح)\s*[:：]\*{0,2}\s*[«"']?([^\n»"']{6,72})[»"']?/);
+    if (m && m[1]) {
+      const cleaned = m[1].replace(/^\*+|\*+$/g, '').trim();
+      if (cleaned.length >= 6 && cleaned.length <= 72) return cleaned;
+    }
+  }
+  return '';
+}
+
+export function resolveLockedEpisodeTitle({ agt08ApprovedTitle = '', agt04GeneratedTitle = '', recentTitles = [], channelId = 'tamanina_space' } = {}) {
+  const locked = String(agt08ApprovedTitle || '').trim().slice(0, 72);
+  const generated = String(agt04GeneratedTitle || '').trim().slice(0, 72);
+  if (!locked) return { title_ar: generated, title_locked_by_agt08: false };
+  const norm = (s) => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const isDup = (Array.isArray(recentTitles) ? recentTitles : []).some((t) => norm(t) === norm(locked));
+  const contam = detectCrossChannelContamination(channelId, locked);
+  if (isDup || contam?.contaminated) {
+    return { title_ar: generated || locked, title_locked_by_agt08: false };
+  }
+  return { title_ar: locked, title_locked_by_agt08: true };
+}
+
+export function classifyAndBuildQaRejectionPayload(qa = {}, { artifactSha256 = null } = {}) {
+  const issues = Array.isArray(qa?.issues) ? qa.issues.map((x) => String(x || '').trim()).filter(Boolean) : [];
+  const summary = String(qa?.summary_ar || '').trim();
+  const blob = `${issues.join(' | ')} ${summary}`.toLowerCase();
+  const verdict = String(qa?.verdict || '').toUpperCase();
+  const isTechnical = verdict === 'QA_UNVERIFIED'
+    && (qa?.qa_failure_kind === 'technical_provider_unavailable'
+      || /503|429|unavailable|cooldown|timeout|busy|provider/i.test(blob));
+
+  if (isTechnical) {
+    return {
+      is_technical_qa_failure: true,
+      defect_category: 'technical_qa_unavailable',
+      actionable_fix_instructions: 'إعادة تشغيل الفحص السمعي البصري فقط (QA_RECHECK_ONLY) على نفس الملف المصيّر دون إعادة رندر.',
+      failed_checks: ['technical_vision_qa_unavailable'],
+      artifact_sha256: artifactSha256 || qa?.artifact_sha256 || null,
+      unresolvable_policy: false,
+    };
+  }
+
+  let defectCategory = 'visual_render';
+  let ownerRoute = 'studio_rerender';
+  let unresolvablePolicy = false;
+  const failedChecks = [];
+
+  if (verdict === 'RELIGIOUS_REVIEW_REQUIRED' || /policy_religious_modesty_guard|policy_quran_tts_forbidden|حشمة|شرع|قرآن|آية|حديث|تلاوة غير|موسيقى/i.test(blob)) {
+    defectCategory = 'policy_compliance';
+    ownerRoute = 'editorial_policy_rework_agt11';
+    failedChecks.push('policy_compliance');
+    if (/policy_quran_tts_forbidden|تلاوة غير معتمدة|غير قابل للإصلاح|unresolvable/i.test(blob)) {
+      unresolvablePolicy = true;
+      failedChecks.push('unresolvable_policy_violation');
+    }
+  } else if (/عنوان|ميتاداتا|وصف|title|metadata|duplicate_title|مكرر/i.test(blob)) {
+    defectCategory = 'title_metadata';
+    ownerRoute = 'agt08_title_rework';
+    failedChecks.push('title_metadata');
+  } else if (/سكربت|نص|هوك|لهجة|تحرير|script|hook|editorial|رواية/i.test(blob)) {
+    defectCategory = 'script_editorial';
+    ownerRoute = 'agt04_script_rework';
+    failedChecks.push('script_editorial');
+  } else if (qa?.pronunciation_ok === false || qa?.lip_sync_ok === false || /صوت|توقيت|مدة|نطق|تزامن|audio|timing|duration|lufs|silence/i.test(blob)) {
+    defectCategory = 'audio_timing';
+    ownerRoute = 'studio_audio_timing_fix';
+    if (qa?.pronunciation_ok === false) failedChecks.push('pronunciation_ok');
+    if (qa?.lip_sync_ok === false) failedChecks.push('lip_sync_ok');
+    failedChecks.push('audio_timing');
+  } else {
+    defectCategory = 'visual_render';
+    ownerRoute = 'studio_visual_rerender';
+    if (qa?.captions_ok === false) failedChecks.push('captions_ok');
+    failedChecks.push('visual_render');
+  }
+
+  for (const iss of issues.slice(0, 6)) {
+    const normCode = iss.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+    if (normCode) failedChecks.push(normCode);
+  }
+  const uniqueChecks = [...new Set(failedChecks)].sort();
+
+  const fixByCategory = {
+    visual_render: `تطبيق توجيهات إصلاح بصرية وإعادة الرندر (تباين النص العربي، الهوامش الآمنة، وتنوع المشاهد): ${issues.slice(0, 3).join('؛ ') || summary}`,
+    audio_timing: `ضبط التوقيت الصوتي والمدد الزمنية والنطق وإعادة الرندر: ${issues.slice(0, 3).join('؛ ') || summary}`,
+    script_editorial: `إحالة السكربت إلى AGT-04 لإعادة الصياغة التحريرية ثم الاعتماد وإعادة الرندر: ${issues.slice(0, 3).join('؛ ') || summary}`,
+    title_metadata: `إحالة العنوان والميتاداتا إلى AGT-08 للتعديل وإعادة الاعتماد ثم الرندر: ${issues.slice(0, 3).join('؛ ') || summary}`,
+    policy_compliance: `تعديل تحريري إلزامي للضوابط الشرعية/الحشمة مع توقيع AGT-11 قبل إعادة الرندر: ${issues.slice(0, 3).join('؛ ') || summary}`,
+  };
+
+  return {
+    is_technical_qa_failure: false,
+    defect_category: defectCategory,
+    owner_route: ownerRoute,
+    actionable_fix_instructions: fixByCategory[defectCategory],
+    failed_checks: uniqueChecks,
+    artifact_sha256: artifactSha256 || qa?.artifact_sha256 || null,
+    unresolvable_policy: unresolvablePolicy,
+  };
 }
 
 /**
@@ -1733,20 +1847,28 @@ export async function runAutonomousCtrSweep(env, { channelId = 'zozo_crew', thre
   return { channel_id: channelId, threshold_ctr: thresholdCtr, rescued_count: rescued.length, rescued };
 }
 
-// AGT-11 (ليلى) + AGT-05 (يارا) + AGT-04 (نور): Closed-Loop Autonomous QA Remediation!
-// Never leaves qa_blocked_needs_fix episodes sitting dead in D1 — diagnoses Laila's issues, fixes visual engine/format/captions, and requeues for automatic re-render!
-export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', episodeId = '', maxRemediations = 2 } = {}) {
+// AGT-11 (ليلى) + AGT-05 (يارا) + AGT-04 (نور) + AGT-08 (آدم): Closed-Loop Autonomous QA Remediation!
+// Supports bounded QA-recheck-only (max 3, zero re-render) for technical QA failures, and bounded max-2
+// substantive repair cycles with structured defect routing, revision checksums, rejected-artifact tracking,
+// and zero-progress guard escalating cleanly to `qa_exhausted_escalated` so the queue never stalls.
+export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', episodeId = '', maxRemediations = 2, maxSubstantiveCycles = 2 } = {}) {
   const db = env?.DB;
   await ensureCreatorTables(db);
   const now = cairoNow().iso;
+  const cycleCap = Math.max(1, Math.min(3, Number(maxSubstantiveCycles || 2)));
 
   const rows = episodeId
     ? ((await db.prepare('SELECT * FROM creator_episodes WHERE id = ? LIMIT 1').bind(episodeId).all().catch(() => ({ results: [] }))).results || [])
     : ((await db.prepare(
         `SELECT * FROM creator_episodes
-         WHERE channel_id = ? AND publish_status = 'qa_blocked_needs_fix' AND COALESCE(remediation_count, 0) < 3
+         WHERE channel_id = ? AND publish_status = 'qa_blocked_needs_fix'
          ORDER BY updated_at DESC LIMIT ?`
       ).bind(channelId, Math.max(1, Math.min(4, maxRemediations))).all().catch(() => ({ results: [] }))).results || []);
+
+  const sha256Hex = async (text) => {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '')));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  };
 
   const remediated = [];
   for (const row of rows) {
@@ -1756,6 +1878,116 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
     const issueBlob = `${issues.join(' | ')} ${qa.summary_ar || ''}`;
     const scenes = Array.isArray(script.scenes) ? script.scenes : [];
     const actionsTaken = [];
+    const prevCount = Number(row.remediation_count || 0);
+    const structured = classifyAndBuildQaRejectionPayload(qa, { artifactSha256: qa.artifact_sha256 || null });
+
+    // (A) Technical QA failure -> NEVER re-render! Transition to `qa_recheck_pending` (max 3 bounded rechecks).
+    if (structured.is_technical_qa_failure) {
+      const recheckRetries = Number(qa?.qa_recheck?.retries || 0);
+      if (recheckRetries >= 3) {
+        const escalatedQa = {
+          ...qa,
+          structured_rejection: structured,
+          escalation_reason: 'TECHNICAL_QA_RECHECK_EXHAUSTED_3',
+          escalated_at: now,
+        };
+        await db.prepare(
+          `UPDATE creator_episodes SET publish_status = 'qa_exhausted_escalated', qa_report_json = ?, updated_at = ? WHERE id = ?`
+        ).bind(JSON.stringify(escalatedQa), now, row.id).run();
+        remediated.push({
+          episode_id: row.id,
+          title_ar: row.title_ar,
+          new_status: 'qa_exhausted_escalated',
+          escalation_reason: 'TECHNICAL_QA_RECHECK_EXHAUSTED_3',
+          re_render_triggered: false,
+        });
+        continue;
+      }
+      const nextQa = {
+        ...qa,
+        structured_rejection: structured,
+        qa_recheck: {
+          artifact_sha256: structured.artifact_sha256,
+          artifact_pointer: qa?.artifact_pointer || null,
+          retries: recheckRetries,
+          max_retries: 3,
+          queued_at: now,
+        },
+      };
+      await db.prepare(
+        `UPDATE creator_episodes SET publish_status = 'qa_recheck_pending', qa_report_json = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(nextQa), now, row.id).run();
+      remediated.push({
+        episode_id: row.id,
+        title_ar: row.title_ar,
+        defect_category: structured.defect_category,
+        artifact_sha256: structured.artifact_sha256,
+        new_status: 'qa_recheck_pending',
+        re_render_triggered: false,
+      });
+      continue;
+    }
+
+    // (B) Zero-progress guard & max-2 substantive cycle cap -> escalate cleanly to `qa_exhausted_escalated`
+    const prevHistory = Array.isArray(script.remediation_history) ? script.remediation_history : [];
+    const lastFailedChecks = prevHistory.length ? prevHistory[prevHistory.length - 1]?.failed_checks : null;
+    const identicalRepeat = Boolean(
+      Array.isArray(lastFailedChecks)
+      && lastFailedChecks.length > 0
+      && JSON.stringify(lastFailedChecks) === JSON.stringify(structured.failed_checks)
+    );
+    const shouldEscalate = Boolean(
+      structured.unresolvable_policy
+      || prevCount >= cycleCap
+      || (prevCount >= 1 && identicalRepeat)
+    );
+    if (shouldEscalate) {
+      const escReason = structured.unresolvable_policy
+        ? 'UNRESOLVABLE_POLICY_COMPLIANCE'
+        : (identicalRepeat ? 'ZERO_PROGRESS_IDENTICAL_FAILED_CHECKS' : `MAX_SUBSTANTIVE_CYCLES_EXHAUSTED_${cycleCap}`);
+      const escalatedQa = {
+        ...qa,
+        structured_rejection: structured,
+        escalation_reason: escReason,
+        escalated_at: now,
+      };
+      await db.prepare(
+        `UPDATE creator_episodes SET publish_status = 'qa_exhausted_escalated', qa_report_json = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(escalatedQa), now, row.id).run();
+      if (isProduction(env)) {
+        const { deliverInstitutionalTelegramReport } = await import('../_omega-telegram-executive.js').catch(() => ({}));
+        if (typeof deliverInstitutionalTelegramReport === 'function') {
+          await deliverInstitutionalTelegramReport(env.DB, env, {
+            channelId: row.channel_id || channelId,
+            category: 'qa_exhausted_escalated',
+            reportKey: `qa_exhausted:${row.id}:${escReason}`,
+            titleAr: `تصعيد وأرشفة حلقة بعد استنفاد تصليح الجودة (${row.id})`,
+            bodyAr: `تم إيقاف وأرشفة الحلقة «${row.title_ar || row.id}» بدون نشر (${escReason}). الفئة: ${structured.defect_category}. العيوب: ${(structured.failed_checks || []).join(', ')}.`,
+            evidenceIds: [row.id, structured.artifact_sha256].filter(Boolean),
+            priority: 'NORMAL',
+            actorEmployeeId: 'AGT-11',
+          }).catch(() => {});
+        }
+      }
+      remediated.push({
+        episode_id: row.id,
+        title_ar: row.title_ar,
+        defect_category: structured.defect_category,
+        failed_checks: structured.failed_checks,
+        escalation_reason: escReason,
+        new_status: 'qa_exhausted_escalated',
+        archived: true,
+        published: false,
+      });
+      continue;
+    }
+
+    // Record rejected artifact hash so rejected artifacts are NEVER reused
+    const rejectedArtifacts = Array.isArray(script.rejected_artifact_sha256s) ? [...script.rejected_artifact_sha256s] : [];
+    if (structured.artifact_sha256 && !rejectedArtifacts.includes(structured.artifact_sha256)) {
+      rejectedArtifacts.push(structured.artifact_sha256);
+    }
+    script.rejected_artifact_sha256s = rejectedArtifacts;
 
     // 1. Clean any speaker prefixes & mild profanity
     for (const sc of scenes) {
@@ -1776,6 +2008,7 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
 
     // 2. Fix Format-Duration mismatch (prevent 16s video being rendered as 16:9 cropped 'long')
     let newFormat = row.format || 'short';
+    let updatedTitleAr = String(row.title_ar || '');
     const totalWords = scenes.reduce((a, s) => a + String(s?.voiceover || '').trim().split(/\s+/).filter(Boolean).length, 0);
     if (newFormat === 'long' && totalWords < 85) {
       newFormat = 'short';
@@ -1783,12 +2016,53 @@ export async function remediateBlockedEpisodes(env, { channelId = 'zozo_crew', e
       actionsTaken.push(`تحويل الفورمات من long (${totalWords} كلمة فقط) إلى short 9:16 لمنع قص كادر الوجه تحت الترجمة`);
     }
 
-    // 3. Agent-Driven Directing Remediation: Ask AGT-05 (يارا) + AGT-11 (ليلى) via Gemini to choose the best directing fix freely (NO hardcoded single style!)
+    // 2.5 Route structured defects cleanly for tamanina_space & general channels
+    const isTamanina = (row.channel_id || channelId) === 'tamanina_space';
+    if (isTamanina) {
+      script.qa_repair_directives = {
+        cycle: prevCount + 1,
+        defect_category: structured.defect_category,
+        owner_route: structured.owner_route,
+        actionable_fix_instructions: structured.actionable_fix_instructions,
+        failed_checks: structured.failed_checks,
+        requires_agt11_signoff: structured.defect_category === 'policy_compliance',
+        applied_at: now,
+      };
+      if (structured.defect_category === 'visual_render' || structured.defect_category === 'audio_timing') {
+        script.studio_repair_applied = true;
+        actionsTaken.push(`توجيه إصلاح استوديو (${structured.defect_category}): ${structured.actionable_fix_instructions.slice(0, 140)}`);
+      } else if (structured.defect_category === 'script_editorial' || structured.defect_category === 'title_metadata') {
+        const ownerAgent = structured.defect_category === 'title_metadata' ? 'AGT-08' : 'AGT-04';
+        if (env?.SANDBASE_API_KEY) {
+          const reworkPrompt = `أنت ${ownerAgent} في قناة مساحة طمأنينة. أصلح العيب المرفوض من AGT-11 فقط بدون تغيير الهوية الشرعية:
+الفئة: ${structured.defect_category}
+التعليمات: ${structured.actionable_fix_instructions}
+العنوان الحالي: ${updatedTitleAr}
+أرجع JSON فقط: {"title_ar": "...", "editorial_fix_note_ar": "..."}`;
+          const gFix = await callGeminiCreator(env, reworkPrompt, {
+            db, channelId: 'tamanina_space', employeeId: ownerAgent, capability: 'qa_substantive_remediation',
+            temperature: 0.35, jsonMode: true, thinkingLevel: 'low', forbidGroq: true,
+          }).catch(() => null);
+          const pFix = extractJsonSafe(gFix?.text);
+          if (structured.defect_category === 'title_metadata' && pFix?.title_ar && String(pFix.title_ar).trim().length >= 6) {
+            updatedTitleAr = String(pFix.title_ar).trim().slice(0, 72);
+          }
+          actionsTaken.push(`إصلاح ${ownerAgent} (${gFix?.model || 'structured'}): ${pFix?.editorial_fix_note_ar || structured.actionable_fix_instructions.slice(0, 120)}`);
+        } else {
+          actionsTaken.push(`توجيه إصلاح تحريري إلى ${ownerAgent}: ${structured.actionable_fix_instructions.slice(0, 140)}`);
+        }
+      } else if (structured.defect_category === 'policy_compliance') {
+        script.requires_agt11_signoff = true;
+        actionsTaken.push(`إصلاح ضوابط شرعية إلزامي بتوقيع AGT-11: ${structured.actionable_fix_instructions.slice(0, 140)}`);
+      }
+    }
+
+    // 3. Agent-Driven Directing Remediation for zozo_crew (preserving existing behavior!)
     const allowedEngines = new Set(['real_video_broll', 'cinematic_ai_scenes', 'hybrid_per_scene', 'podcast_lip_sync']);
     const allowedSources = new Set(['pixabay_video', 'ai_scene', 'podcast_studio']);
-    let aiDirectedFix = false;
+    let aiDirectedFix = isTamanina;
 
-    if (env?.GEMINI_API_KEY || env?.SANDBASE_API_KEY) {
+    if (!isTamanina && (env?.GEMINI_API_KEY || env?.SANDBASE_API_KEY)) {
       const remMemory = await loadAgentMemoryContext(db, { channelId: row.channel_id || channelId, limit: 8 });
       const remPrompt = `أنتِ «يارا» (AGT-05 المخرجة البصرية) مع «ليلى» (AGT-11 مراجعة الجودة) في P2Media لقناة «عائلة زوزو» المصرية.
 ${formatHelperPodBrief('qa_remediation')}
@@ -1863,29 +2137,49 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
       }
     }
 
-    const prevCount = Number(row.remediation_count || 0);
+    const nextRevision = Math.max(Number(script.revision_number || 1), prevCount + 1) + 1;
+    script.revision_number = nextRevision;
     script.remediation_history = [
-      ...(Array.isArray(script.remediation_history) ? script.remediation_history : []),
+      ...prevHistory,
       {
         attempt: prevCount + 1,
+        revision_number: nextRevision,
         at: now,
+        defect_category: structured.defect_category,
+        failed_checks: structured.failed_checks,
+        rejected_artifact_sha256: structured.artifact_sha256,
         laila_score_before: qa.score ?? null,
         laila_issues: issues,
         fixes_applied: actionsTaken,
       },
     ];
+    script.revision_checksum = await sha256Hex(JSON.stringify({
+      episode_id: row.id,
+      revision_number: nextRevision,
+      title_ar: updatedTitleAr,
+      scenes: script.scenes,
+      qa_repair_directives: script.qa_repair_directives || null,
+    }));
+    const updatedQa = {
+      ...qa,
+      structured_rejection: structured,
+    };
 
     await db.prepare(
       `UPDATE creator_episodes
-       SET format = ?, script_json = ?, remediation_count = COALESCE(remediation_count, 0) + 1,
+       SET title_ar = ?, format = ?, script_json = ?, qa_report_json = ?, remediation_count = COALESCE(remediation_count, 0) + 1,
            publish_status = 'remediated_ready_to_rerender', updated_at = ?
        WHERE id = ?`
-    ).bind(newFormat, JSON.stringify(script), now, row.id).run();
+    ).bind(updatedTitleAr, newFormat, JSON.stringify(script), JSON.stringify(updatedQa), now, row.id).run();
 
     remediated.push({
       episode_id: row.id,
-      title_ar: row.title_ar,
+      title_ar: updatedTitleAr,
       attempt: prevCount + 1,
+      revision_number: nextRevision,
+      revision_checksum: script.revision_checksum,
+      defect_category: structured.defect_category,
+      failed_checks: structured.failed_checks,
       old_format: row.format,
       new_format: newFormat,
       new_visual_engine: script.visual_engine,
@@ -1897,6 +2191,130 @@ ${remMemory.formatted_ar ? `\nذاكرة الفريق طويلة المدى:\n${
   }
 
   return { channel_id: channelId, remediated_count: remediated.length, remediated };
+}
+
+/**
+ * Heartbeat-invoked Closed-Loop QA Auto-Remediation Sweep ($0.00):
+ *  1) `qa_recheck_pending` (technical QA failure): keeps rendered artifact (NO re-render),
+ *     dispatches QA-recheck-only up to max 3 bounded retries once Gemini Vision cooldown clears,
+ *     or transitions cleanly to `qa_exhausted_escalated` at 3 retries.
+ *  2) `qa_blocked_needs_fix` (substantive QA rejection): runs `remediateBlockedEpisodes`
+ *     (max 2 bounded cycles + zero-progress guard -> `qa_exhausted_escalated`).
+ */
+export async function runQaAutoRemediationSweep(env, {
+  channelId = 'tamanina_space',
+  fetchImpl = fetch,
+  maxRechecks = 2,
+  maxSubstantive = 2,
+} = {}) {
+  const db = env?.DB;
+  if (!db) return { ok: false, rechecks_dispatched: 0, rechecks_escalated: 0, substantive: null };
+  await ensureCreatorTables(db);
+  const now = new Date().toISOString();
+
+  const recheckRows = (await db.prepare(
+    `SELECT id, title_ar, qa_report_json, updated_at
+       FROM creator_episodes
+      WHERE channel_id = ? AND publish_status = 'qa_recheck_pending'
+        AND NULLIF(TRIM(youtube_video_id), '') IS NULL
+      ORDER BY updated_at ASC LIMIT ?`
+  ).bind(channelId, Math.max(1, Math.min(4, Number(maxRechecks || 2)))).all().catch(() => ({ results: [] }))).results || [];
+
+  let rechecksDispatched = 0;
+  let rechecksEscalated = 0;
+  const recheckDetails = [];
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+
+  for (const row of recheckRows) {
+    const qa = (() => { try { return JSON.parse(row.qa_report_json || '{}'); } catch { return {}; } })();
+    const recheck = qa?.qa_recheck || {};
+    const retries = Number(recheck.retries || 0);
+    const maxRetries = Math.min(3, Math.max(1, Number(recheck.max_retries || 3)));
+    if (retries >= maxRetries) {
+      const escQa = {
+        ...qa,
+        escalation_reason: `TECHNICAL_QA_RECHECK_EXHAUSTED_${maxRetries}`,
+        escalated_at: now,
+      };
+      await db.prepare(
+        `UPDATE creator_episodes SET publish_status = 'qa_exhausted_escalated', qa_report_json = ?, updated_at = ?
+          WHERE id = ? AND publish_status = 'qa_recheck_pending'`
+      ).bind(JSON.stringify(escQa), now, row.id).run().catch(() => {});
+      rechecksEscalated += 1;
+      recheckDetails.push({ episode_id: row.id, action: 'ESCALATED_QA_EXHAUSTED', retries });
+      continue;
+    }
+
+    // Increment bounded retry count & dispatch QA-recheck-only (zero re-render!) if GitHub dispatch token is present
+    const nextQa = {
+      ...qa,
+      qa_recheck: {
+        ...recheck,
+        artifact_sha256: recheck.artifact_sha256 || qa.artifact_sha256 || null,
+        artifact_pointer: recheck.artifact_pointer || qa.artifact_pointer || null,
+        retries: retries + 1,
+        max_retries: maxRetries,
+        last_dispatched_at: now,
+      },
+    };
+    let dispatched = false;
+    if (ghToken) {
+      try {
+        const resp = await fetchImpl(
+          'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'User-Agent': 'P2Media-QA-Recheck-Heartbeat/1.0',
+            },
+            signal: AbortSignal.timeout(8000),
+            body: JSON.stringify({
+              ref: 'main',
+              inputs: {
+                channel_id: channelId,
+                episode_id: row.id,
+                publish_youtube: 'false',
+                qa_recheck_only: 'true',
+              },
+            }),
+          },
+        );
+        dispatched = resp?.status === 204 || resp?.ok === true;
+      } catch {
+        dispatched = false;
+      }
+    }
+    if (dispatched) {
+      await db.prepare(
+        `UPDATE creator_episodes SET qa_report_json = ?, updated_at = ? WHERE id = ? AND publish_status = 'qa_recheck_pending'`
+      ).bind(JSON.stringify(nextQa), now, row.id).run().catch(() => {});
+      rechecksDispatched += 1;
+      recheckDetails.push({ episode_id: row.id, action: 'DISPATCHED_QA_RECHECK_ONLY', retry: retries + 1, artifact_sha256: nextQa.qa_recheck.artifact_sha256 });
+    } else {
+      recheckDetails.push({ episode_id: row.id, action: 'DEFERRED_PENDING_DISPATCH', retries });
+    }
+  }
+
+  const substantive = Number(maxSubstantive) > 0
+    ? await remediateBlockedEpisodes(env, {
+        channelId,
+        maxRemediations: maxSubstantive,
+        maxSubstantiveCycles: 2,
+      }).catch((err) => ({ ok: false, remediated_count: 0, error: String(err?.message || err).slice(0, 140) }))
+    : { ok: true, channel_id: channelId, remediated_count: 0, remediated: [] };
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    rechecks_checked: recheckRows.length,
+    rechecks_dispatched: rechecksDispatched,
+    rechecks_escalated: rechecksEscalated,
+    recheck_details: recheckDetails,
+    substantive_remediation: substantive,
+  };
 }
 
 // Long-Form Podcast -> Auto-Clip up to 3 Viral 9:16 Shorts (inspired by darkzOGx/youtube-automation-agent)
@@ -2454,6 +2872,11 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       correlationId: corr,
     }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' }));
 
+    const agt08ApprovedTitle = extractApprovedAgt08Title(completedTasks, mtgSlot);
+    const titleLockDirectiveAr = agt08ApprovedTitle
+      ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
+      : '';
+
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • لو فيه آية قرآنية: ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
    • ممنوع أي حديث ضعيف أو غير موثّق، ممنوع الفتاوى الخلافية أو الشبهات أو التنجيم أو الطائفية.
@@ -2463,7 +2886,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
-الموضوع المعتمد من المجلس (${slot}): ${effTopic} | الفصل: ${cairoSeasonT.season_ar}
+الموضوع المعتمد من المجلس (${slot}): ${effTopic}
+توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
 ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
@@ -2601,13 +3025,21 @@ ${shariaRules}
       tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
     };
 
+    const resolvedTitle = resolveLockedEpisodeTitle({
+      agt08ApprovedTitle,
+      agt04GeneratedTitle: pTam.title_ar,
+      recentTitles,
+      channelId,
+    });
     let finalEpData = {
-      title_ar: String(pTam.title_ar).slice(0, 72),
-      hook_ar: String(pTam.hook_ar || pTam.title_ar),
+      title_ar: resolvedTitle.title_ar,
+      hook_ar: String(pTam.hook_ar || resolvedTitle.title_ar),
       description_ar: String(pTam.description_ar || `خاطرة إيمانية هادئة من مساحة طمأنينة.\n#مساحة_طمأنينة #القرآن_الكريم #طمأنينة #shorts`),
       pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍'),
       script: {
         ...pTam.script,
+        title_locked_by_agt08: resolvedTitle.title_locked_by_agt08,
+        seasonal_visual_mood_only: cairoSeasonT.season_ar,
         production_engine: pTam.script.production_engine || effEngine,
         visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
         motion_mode: pTam.script.motion_mode || effMode,
@@ -3354,29 +3786,51 @@ export async function onRequest({ request, env: rawEnv }) {
         return jsonResponse(200, { ok: true, status: verifiedPublic ? 'episode_marked_published' : 'studio_youtube_upload_recorded',
           episode_id: epId, publish_verified: verifiedPublic });
       }
-      if (!['rendered_artifact_ready','blocked_by_religious_guard','qa_blocked_needs_fix'].includes(rawStatus) ||
+      if (!['rendered_artifact_ready','blocked_by_religious_guard','qa_blocked_needs_fix','qa_recheck_pending','failed'].includes(rawStatus) ||
           (rawStatus === 'rendered_artifact_ready' ? qa.can_export_publish !== true : qa.can_export_publish !== false)) {
         return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_OR_ARTIFACT_RECEIPT_REQUIRED' });
       }
-      const result = await completeStudioReceipt(env.DB, env, studioInput, { status: rawStatus, qaJson });
+      const structuredQa = (rawStatus === 'qa_blocked_needs_fix' || rawStatus === 'qa_recheck_pending')
+        ? classifyAndBuildQaRejectionPayload(qa, { artifactSha256: qa.artifact_sha256 || null })
+        : null;
+      const effectiveStatus = (rawStatus === 'qa_blocked_needs_fix' && structuredQa?.is_technical_qa_failure)
+        ? 'qa_recheck_pending'
+        : rawStatus;
+      const enrichedQaJson = structuredQa
+        ? JSON.stringify({
+            ...qa,
+            structured_rejection: structuredQa,
+            ...(effectiveStatus === 'qa_recheck_pending'
+              ? {
+                  qa_recheck: {
+                    artifact_sha256: structuredQa.artifact_sha256,
+                    artifact_pointer: qa?.artifact_pointer || null,
+                    retries: Number(qa?.qa_recheck?.retries || 0),
+                    max_retries: 3,
+                    queued_at: new Date().toISOString(),
+                  },
+                }
+              : {}),
+          })
+        : qaJson;
+      const result = await completeStudioReceipt(env.DB, env, studioInput, { status: effectiveStatus, qaJson: enrichedQaJson });
       if (!result.ok) return jsonResponse(409, result);
       let autoRemediation = null;
-      if (rawStatus === 'qa_blocked_needs_fix') {
-        const epRemCheck = await env.DB.prepare('SELECT remediation_count FROM creator_episodes WHERE id = ? LIMIT 1')
-          .bind(epId).first().catch(() => null);
-        if (Number(epRemCheck?.remediation_count || 0) < 1) {
-          autoRemediation = await remediateBlockedEpisodes(env, {
-            channelId: studioInput.channelId,
-            episodeId: epId,
-            maxRemediations: 1,
-          }).catch(() => null);
-        }
+      if (effectiveStatus === 'qa_blocked_needs_fix') {
+        autoRemediation = await remediateBlockedEpisodes(env, {
+          channelId: studioInput.channelId,
+          episodeId: epId,
+          maxRemediations: 1,
+          maxSubstantiveCycles: 2,
+        }).catch(() => null);
       }
       return jsonResponse(200, {
         ok: true,
-        status: rawStatus,
+        status: effectiveStatus,
         episode_id: epId,
         publish_verified: false,
+        render_deploy_sha: result.render_deploy_sha || null,
+        deploy_sha_drifted: Boolean(result.deploy_sha_drifted),
         ...(autoRemediation ? { auto_remediation: autoRemediation } : {}),
       });
     }

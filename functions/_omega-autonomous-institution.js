@@ -3133,6 +3133,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   channelId = 'tamanina_space',
   releaseWorkdayFn = null,
   conveneMeetingFn = null,
+  qaRemediationSweepFn = null,
   fetchImpl = fetch,
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
@@ -3184,6 +3185,17 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
         workdayDate: cairo.date,
       }).catch(() => null);
     }
+  }
+
+  // (b.5) Closed-loop QA auto-remediation sweep (`qa_recheck_pending` + `qa_blocked_needs_fix`)
+  let qaAutoRemediation = null;
+  if (typeof qaRemediationSweepFn === 'function') {
+    qaAutoRemediation = await qaRemediationSweepFn(env, {
+      channelId,
+      fetchImpl,
+      maxRechecks: 2,
+      maxSubstantive: 2,
+    }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
   }
 
   // (c) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
@@ -3252,6 +3264,9 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
       missing_workday_report_status: missingWorkdayReportRecovery?.status || null,
+      qa_rechecks_dispatched: Number(qaAutoRemediation?.rechecks_dispatched || 0),
+      qa_rechecks_escalated: Number(qaAutoRemediation?.rechecks_escalated || 0),
+      qa_substantive_remediated: Number(qaAutoRemediation?.substantive_remediation?.remediated_count || 0),
       telegram_recovery: telegramRecoveryDispatch,
       spend_usd: 0,
     },
@@ -3267,6 +3282,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     lifecycle,
     outbox_retry: outboxRetry,
     missing_workday_report_recovery: missingWorkdayReportRecovery,
+    qa_auto_remediation: qaAutoRemediation,
     telegram_recovery: telegramRecoveryDispatch,
     spend_usd: 0,
   };

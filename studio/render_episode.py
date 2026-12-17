@@ -2582,90 +2582,141 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
-    # BAN weaker/unapproved models from QA; use authorized Gemini cascade (3.8 -> 3.7 -> 3.6 Flash) when unqualified,
-    # and preserve strict single-model attestation when `qualified_model` is pinned by the atomic claim bridge.
-    for model in ([qualified_model] if qualified_model else ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]):
-        try:
-            if model.startswith("gemini-4"):
-                int_media = (
-                    {"type": "video", "uri": file_uri, "mime_type": "video/mp4"}
-                    if file_uri
-                    else {"type": "image", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii"), "mime_type": "image/jpeg"}
-                )
-                req = urllib.request.Request(
-                    "https://generativelanguage.googleapis.com/v1beta/interactions",
-                    data=json.dumps({
-                        "model": model,
-                        "input": [int_media, {"type": "text", "text": qa_prompt}],
-                        "generation_config": {"temperature": 0.15, "thinking_level": "low"},
-                    }, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=90) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                txt = "".join(
-                    str(b.get("text", ""))
-                    for st in (d.get("steps") or []) if st.get("type") == "model_output"
-                    for b in (st.get("content") or []) if b.get("type") == "text"
-                ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
-            else:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
-                body = {
-                    "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
-                    "generationConfig": gcfg,
-                }
-                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                             headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-                open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
-                with open_request(req, timeout=85) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                    response_id = d.get("responseId") or r.headers.get("x-request-id")
-                if qualified_model and (d.get("modelVersion") != model
-                        or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
-                        or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
-                    print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+    # Approved Gemini Vision QA chain (`3.8 -> 3.7 -> 3.6 Flash`, strictly zero downgrade to weaker models).
+    # When `qualified_model` is pinned by the atomic claim bridge, preserve strict provider receipt verification
+    # on each approved model in order, with 1 short 5-10s jittered retry on HTTP 503/429 before stepping down.
+    approved_qa_chain = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]
+    if qualified_model:
+        if qualified_model in approved_qa_chain:
+            qa_models = [qualified_model] + [m for m in approved_qa_chain if m != qualified_model]
+        else:
+            qa_models = [qualified_model]
+    else:
+        qa_models = list(approved_qa_chain)
+    attempted_models: list[str] = []
+    provider_errors: list[dict[str, Any]] = []
+    for model in qa_models:
+        attempted_models.append(model)
+        max_attempts = 2
+        for attempt_idx in range(max_attempts):
+            try:
+                if model.startswith("gemini-4"):
+                    int_media = (
+                        {"type": "video", "uri": file_uri, "mime_type": "video/mp4"}
+                        if file_uri
+                        else {"type": "image", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii"), "mime_type": "image/jpeg"}
+                    )
+                    req = urllib.request.Request(
+                        "https://generativelanguage.googleapis.com/v1beta/interactions",
+                        data=json.dumps({
+                            "model": model,
+                            "input": [int_media, {"type": "text", "text": qa_prompt}],
+                            "generation_config": {"temperature": 0.15, "thinking_level": "low"},
+                        }, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=90) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                    txt = "".join(
+                        str(b.get("text", ""))
+                        for st in (d.get("steps") or []) if st.get("type") == "model_output"
+                        for b in (st.get("content") or []) if b.get("type") == "text"
+                    ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
+                else:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                    body = {
+                        "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
+                        "generationConfig": gcfg,
+                    }
+                    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
+                    open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                    with open_request(req, timeout=85) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                        response_id = d.get("responseId") or r.headers.get("x-request-id")
+                    if qualified_model and (d.get("modelVersion") != model
+                            or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
+                            or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
+                        print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                        return {
+                            "agent": f"AGT-11 ليلى ({model} receipt unverified)",
+                            "score": None,
+                            "verdict": "QA_UNVERIFIED",
+                            "can_export_publish": False,
+                            "model": model,
+                            "verifying_model": None,
+                            "models_attempted": attempted_models,
+                            "artifact_sha256": artifact_sha256,
+                            "issues": ["Complete response or exact Gemini provider receipt missing."],
+                            "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
+                        }
+                    txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+                parsed = extract_json_obj(txt)
+                if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
+                        or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                        or not isinstance(parsed.get("issues_ar"), list)):
                     break
-                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
-            parsed = extract_json_obj(txt)
-            if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
-                    or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
-                    or not isinstance(parsed.get("issues_ar"), list)):
-                continue
-            raw_score = int(parsed["score"])
-            score = max(0, min(100, raw_score - hard_penalty))
-            lip_ok = parsed["lip_sync_ok"]
-            pron_ok = parsed["pronunciation_ok"]
-            if not lip_ok or not pron_ok:
-                score = min(score, 68)
-            raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
-            verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and full_video and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
-            return {
-                "agent": f"AGT-11 ليلى ({model} {'full_mp4' if full_video else 'contact_sheet'})",
-                "score": score,
-                "verdict": verdict,
-                "can_export_publish": verdict == "PASS",
-                "lip_sync_ok": lip_ok,
-                "pronunciation_ok": pron_ok,
-                "captions_ok": parsed["captions_ok"],
-                "model": model,
-                "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if full_video else "CONTACT_SHEET_ONLY",
-                **({"response_id": response_id, "artifact_sha256": artifact_sha256,
-                    "usage": d.get("usageMetadata")} if qualified_model else {}),
-                "issues": hard_issues + list(parsed.get("issues_ar") or []),
-                "summary_ar": str(parsed.get("summary_ar") or ""),
-            }
-        except Exception as e:
-            provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
-            print(f"[WARN] AGT-11 QA ({model}) failed: {type(e).__name__} ({provider_status})")
+                raw_score = int(parsed["score"])
+                score = max(0, min(100, raw_score - hard_penalty))
+                lip_ok = parsed["lip_sync_ok"]
+                pron_ok = parsed["pronunciation_ok"]
+                if not lip_ok or not pron_ok:
+                    score = min(score, 68)
+                raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
+                verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and full_video and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
+                return {
+                    "agent": f"AGT-11 ليلى ({model} {'full_mp4' if full_video else 'contact_sheet'})",
+                    "score": score,
+                    "verdict": verdict,
+                    "can_export_publish": verdict == "PASS",
+                    "lip_sync_ok": lip_ok,
+                    "pronunciation_ok": pron_ok,
+                    "captions_ok": parsed["captions_ok"],
+                    "model": model,
+                    "verifying_model": model,
+                    "models_attempted": attempted_models,
+                    "provider_errors": provider_errors,
+                    "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if full_video else "CONTACT_SHEET_ONLY",
+                    **({"response_id": response_id, "artifact_sha256": artifact_sha256,
+                        "usage": d.get("usageMetadata")} if qualified_model else {"artifact_sha256": artifact_sha256}),
+                    "issues": hard_issues + list(parsed.get("issues_ar") or []),
+                    "summary_ar": str(parsed.get("summary_ar") or ""),
+                }
+            except Exception as e:
+                provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
+                provider_errors.append({"model": model, "attempt": attempt_idx + 1, "status": provider_status, "error": type(e).__name__})
+                print(f"[WARN] AGT-11 QA ({model}, attempt {attempt_idx + 1}/{max_attempts}) failed: {type(e).__name__} ({provider_status})")
+                if isinstance(e, urllib.error.HTTPError) and e.code in (503, 429) and attempt_idx == 0:
+                    delay_override = os.environ.get("STUDIO_QA_RETRY_DELAY_SEC", "").strip()
+                    retry_wait = float(delay_override) if delay_override else random.uniform(5.0, 10.0)
+                    if retry_wait > 0:
+                        time.sleep(retry_wait)
+                    continue
+                break
 
+    all_transient = bool(provider_errors) and all(
+        (err.get("status") in (503, 429, "unavailable")) for err in provider_errors
+    )
     return {
         "agent": "AGT-11 ليلى (Vision QA unavailable)",
         "score": None,
         "verdict": "QA_UNVERIFIED",
         "can_export_publish": False,
-        "issues": hard_issues + ["Real audiovisual Vision QA unavailable; publication held."],
+        "model": None,
+        "verifying_model": None,
+        "models_attempted": attempted_models,
+        "provider_errors": provider_errors,
+        "qa_failure_kind": "technical_provider_unavailable" if all_transient else "qa_unverified",
+        "artifact_sha256": artifact_sha256,
+        "artifact_pointer": {
+            "mp4_name": mp4_path.name,
+            "run_id": os.environ.get("GITHUB_RUN_ID", "").strip() or None,
+            "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", "").strip() or None,
+        },
+        "issues": hard_issues + [f"All approved Gemini QA models ({', '.join(attempted_models)}) failed or returned 503/429."],
+        "summary_ar": "تعذر إتمام الفحص السمعي البصري النهائي بسبب انشغال مزود Gemini — تم حفظ الفيديو لإعادة الفحص فقط بدون إعادة رندر.",
     }
 
 
@@ -3955,23 +4006,47 @@ def main() -> int:
         or (episode.get("script") or {}).get("production_engine")
         or ""
     ).strip().lower()
+    qa_recheck_only = os.environ.get("QA_RECHECK_ONLY", "false").strip().lower() in ("1", "true", "yes")
     if channel_id != "zozo_crew" or ep_req_mode_or_eng in CINEMA_VISUAL_MODE_MAP:
-        try:
-            mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
-        except Exception as exc:
-            _write_studio_run_status(
-                status="RENDER_FAILED",
-                upload_state="UPLOAD_NOT_STARTED",
-                failing_step="build_tamanina_motion_episode_mp4",
-                root_cause_code=type(exc).__name__,
-                root_cause_ar=f"فشل الرندر قبل الرفع: {type(exc).__name__}: {str(exc)[:180]}",
-                episode_id=str(episode.get("id") or episode_id),
-                channel_id=channel_id,
-            )
-            if claim is not None:
-                print(f"[STUDIO PRE-UPLOAD RENDER FAILED] {type(exc).__name__}; no upload or retry.")
+        reused_mp4 = None
+        reused_thumb = None
+        if qa_recheck_only:
+            try:
+                from preview_delivery import find_reusable_rendered_artifact, probe_video_duration_sec
+                reused_mp4, reused_thumb = find_reusable_rendered_artifact(str(episode.get("id") or ""), [OUT_DIR])
+                expected_sha = str(((episode.get("qa_report") or {}).get("qa_recheck") or {}).get("artifact_sha256") or "").strip()
+                if reused_mp4 and expected_sha:
+                    actual_sha = hashlib.sha256(reused_mp4.read_bytes()).hexdigest()
+                    if actual_sha != expected_sha:
+                        print(f"[QA_RECHECK_ONLY] Artifact SHA mismatch ({actual_sha[:12]} != {expected_sha[:12]}) — refusing re-render.")
+                        return 1
+            except Exception as exc:
+                print(f"[QA_RECHECK_ONLY] Artifact lookup error: {type(exc).__name__}")
                 return 1
-            raise
+            if not reused_mp4:
+                print(f"[QA_RECHECK_ONLY] Existing rendered MP4 for {episode.get('id')} not present — skipping re-render safely.")
+                return 1
+            mp4, thumb = reused_mp4, reused_thumb
+            dur = float(probe_video_duration_sec(mp4) or 30.0)
+            render_meta = {"engine": "qa_recheck_only_reused_artifact", "reused_existing_artifact": True}
+            qa_report = {"verdict": "QA_UNVERIFIED", "can_export_publish": False}
+        else:
+            try:
+                mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)
+            except Exception as exc:
+                _write_studio_run_status(
+                    status="RENDER_FAILED",
+                    upload_state="UPLOAD_NOT_STARTED",
+                    failing_step="build_tamanina_motion_episode_mp4",
+                    root_cause_code=type(exc).__name__,
+                    root_cause_ar=f"فشل الرندر قبل الرفع: {type(exc).__name__}: {str(exc)[:180]}",
+                    episode_id=str(episode.get("id") or episode_id),
+                    channel_id=channel_id,
+                )
+                if claim is not None:
+                    print(f"[STUDIO PRE-UPLOAD RENDER FAILED] {type(exc).__name__}; no upload or retry.")
+                    return 1
+                raise
         size_mb = mp4.stat().st_size / (1024 * 1024)
         print(f"[TAMANINA RENDERED CPU 0s GPU] {mp4.name} ({size_mb:.2f} MB, {dur:.1f}s, engine={render_meta.get('engine')}, reciter={render_meta.get('reciter_edition')})")
         if qa_report.get("verdict") == "QA_UNVERIFIED" and claim is not None:
@@ -4000,7 +4075,14 @@ def main() -> int:
                 yt_res, tk_res, studio_receipt = settle_guarded_studio(claim, publish_yt, qa_report, mp4, thumb, episode)
             except Exception as exc:
                 stage_msg = claim.failure_stage()
-                up_state = "UPLOAD_NOT_STARTED" if "NO EXTERNAL UPLOAD" in stage_msg else "UPLOAD_UNCERTAIN"
+                up_state = (
+                    "UPLOAD_NOT_STARTED"
+                    if (
+                        "NO EXTERNAL UPLOAD" in stage_msg
+                        or (not getattr(claim, "external_upload_started", False) and not getattr(claim, "_arm_attempted", False))
+                    )
+                    else "UPLOAD_UNCERTAIN"
+                )
                 _write_studio_run_status(
                     status="SETTLEMENT_OR_UPLOAD_FAILED",
                     upload_state=up_state,
@@ -4074,7 +4156,7 @@ def main() -> int:
         )
         if claim is None or studio_receipt.get("publish_verified") is True:
             notify_tarek_telegram(mp4, episode, dur, yt_res, tk_res, render_meta=render_meta)
-        elif studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix"):
+        elif studio_receipt["status"] in ("blocked_by_religious_guard", "qa_blocked_needs_fix", "qa_recheck_pending"):
             # STEP 3 — PERMANENT PREVIEW RELIABILITY:
             # Reuse the already-rendered MP4 & thumbnail (zero re-render) and send an explicitly labeled
             # UNAPPROVED PREVIEW to the authenticated private Founder chat with D1 receipt & dedup.

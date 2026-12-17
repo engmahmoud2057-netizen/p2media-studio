@@ -1,7 +1,16 @@
 import { createCorrelationId } from './_omega-foundation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 
-const FINAL_QA_MODEL = 'gemini-3.8-flash';
+const APPROVED_FINAL_QA_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'];
+const FINAL_QA_MODEL = APPROVED_FINAL_QA_MODELS[0];
+const NON_PUBLISHING_SETTLE_STATUSES = [
+  'rendered_artifact_ready',
+  'blocked_by_religious_guard',
+  'qa_blocked_needs_fix',
+  'qa_recheck_pending',
+  'failed',
+];
+const ELIGIBLE_STUDIO_CLAIM_STATUSES_SQL = "('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending')";
 const PRIOR_QA_WAS_SKIPPED = 'Full audiovisual Vision QA did not run on the final artifact.';
 
 async function qualifiedStudioQaModel(env, { channelId, runId, runAttempt, deploySha, keyProof }) {
@@ -46,7 +55,7 @@ export async function claimStudioEpisode(db, env, {
        FROM creator_episodes e JOIN creator_channels c ON c.id = e.channel_id
        JOIN omega_control_state o ON o.id = 'global'
        WHERE e.id = ? AND e.channel_id = ? AND e.script_json = ?
-         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render')
+         AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render','qa_recheck_pending')
          AND c.auto_pilot_enabled = 1 AND o.kill_switch_active = 0 AND o.kill_epoch >= 0
          AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL
          AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
@@ -88,17 +97,26 @@ export async function claimStudioEpisode(db, env, {
         if (!changes.every(change => change?.success === true && change.meta?.changes === 1)) {
           return denied('STUDIO_QA_RECOVERY_NOT_ELIGIBLE');
         }
-      } else if (existing.status === 'COMPLETED' && old?.outcome === 'qa_blocked_needs_fix'
-          && old.external_id === null && old.script_sha256 !== scriptHash && !old.qa_recovery) {
+      } else if (existing.status === 'COMPLETED'
+          && ['qa_blocked_needs_fix', 'qa_recheck_pending'].includes(old?.outcome)
+          && old.external_id === null
+          && (old.outcome === 'qa_recheck_pending' || old.script_sha256 !== scriptHash)
+          && Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) < (old.outcome === 'qa_recheck_pending' ? 3 : 2)) {
+        const nextCycle = Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) + 1;
         const replacement = JSON.stringify({ ...JSON.parse(base), kill_epoch: old.kill_epoch,
-          qa_recovery: { mode: 'autonomous_remediation', prior_run_id: old.run_id, prior_script_sha256: old.script_sha256 } });
+          qa_recovery: {
+            mode: old.outcome === 'qa_recheck_pending' ? 'qa_recheck_only' : 'autonomous_remediation',
+            cycle: nextCycle,
+            prior_run_id: old.run_id,
+            prior_script_sha256: old.script_sha256,
+          } });
         const movedRem = await db.prepare(`UPDATE omega_idempotency_keys SET status='IN_PROGRESS',response_json=?,correlation_id=?,updated_at=?
           WHERE idempotency_key=? AND status='COMPLETED' AND response_json=? AND correlation_id=?
           AND EXISTS (SELECT 1 FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
             JOIN omega_control_state o ON o.id='global'
             WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
             AND o.kill_switch_active=0 AND o.kill_epoch=?
-            AND e.publish_status='remediated_ready_to_rerender'
+            AND e.publish_status IN ('remediated_ready_to_rerender','qa_recheck_pending')
             AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
             AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
               AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL)))`)
@@ -167,12 +185,13 @@ async function verifyFailedStudioAttemptBeforeUpload(env, previous) {
 
 const claimCheckFailed = () => ({ ok: false, status: 'STUDIO_CLAIM_CONTEXT_UNVERIFIED' });
 
-async function loadActiveClaim(db, env, options, allowUploadArmed) {
+async function loadActiveClaim(db, env, options, allowUploadArmed, { allowDeployShaDrift = false } = {}) {
   const { claimId, channelId, episodeId, runId, runAttempt, deploySha } = options || {};
   if (channelId !== 'tamanina_space' || !/^EP-[A-Za-z0-9_-]{1,64}$/.test(episodeId || '')
       || claimId !== `studio-active:${channelId}:${episodeId}`
       || !/^[1-9]\d{0,19}$/.test(String(runId || '')) || !Number.isSafeInteger(runAttempt) || runAttempt < 1
-      || !/^[a-f0-9]{40}$/.test(deploySha || '') || deploySha !== env?.CF_PAGES_COMMIT_SHA
+      || !/^[a-f0-9]{40}$/.test(deploySha || '')
+      || (!allowDeployShaDrift && deploySha !== env?.CF_PAGES_COMMIT_SHA)
       || String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production') return null;
   const row = await db.prepare(`SELECT k.status,k.response_json,k.correlation_id,e.script_json,o.kill_epoch
     FROM omega_idempotency_keys k JOIN creator_episodes e ON e.id = ? AND e.channel_id = k.channel_id
@@ -181,7 +200,7 @@ async function loadActiveClaim(db, env, options, allowUploadArmed) {
       AND (k.status = 'IN_PROGRESS' OR (? = 1 AND k.status = 'UPLOAD_ARMED'))
       AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0
       AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
-      AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render')
+      AND e.publish_status IN ${ELIGIBLE_STUDIO_CLAIM_STATUSES_SQL}
       AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
        AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL))`)
     .bind(episodeId, claimId, channelId, Number(allowUploadArmed)).first();
@@ -192,7 +211,8 @@ async function loadActiveClaim(db, env, options, allowUploadArmed) {
   const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(row.script_json)))]
     .map(byte => byte.toString(16).padStart(2,'0')).join('');
   if (evidence?.run_id !== String(runId) || evidence.run_attempt !== runAttempt || evidence.deploy_sha !== deploySha
-      || evidence.deployment_id !== deployment || evidence.kill_epoch !== row.kill_epoch || evidence.script_sha256 !== digest) return null;
+      || (!allowDeployShaDrift && evidence.deployment_id !== deployment)
+      || evidence.kill_epoch !== row.kill_epoch || evidence.script_sha256 !== digest) return null;
   return { row, evidence };
 }
 
@@ -238,16 +258,26 @@ export async function completeStudioReceipt(db, env, options, {
   if (externalId !== null && !external) return failed();
   if (external ? (verifiedPublic ? status !== 'published_youtube_verified'
     : !['youtube_upload_scheduled','youtube_upload_not_public_verified'].includes(status))
-    : (verifiedPublic || youtubeUrl !== null || !['rendered_artifact_ready','blocked_by_religious_guard','qa_blocked_needs_fix'].includes(status))) return failed();
+    : (verifiedPublic || youtubeUrl !== null || !NON_PUBLISHING_SETTLE_STATUSES.includes(status))) return failed();
   if (external && youtubeUrl !== 'https://www.youtube.com/watch?v=' + externalId
       && youtubeUrl !== 'https://youtu.be/' + externalId && youtubeUrl !== 'https://youtube.com/shorts/' + externalId) return failed();
   try {
-    const loaded = await loadActiveClaim(db, env, options, external);
+    const allowDeployShaDrift = !external && ['qa_blocked_needs_fix', 'qa_recheck_pending', 'failed'].includes(status);
+    const loaded = await loadActiveClaim(db, env, options, external, { allowDeployShaDrift });
     if (!loaded || loaded.row.status !== (external ? 'UPLOAD_ARMED' : 'IN_PROGRESS')) return failed();
     const { evidence, row } = loaded;
     const nonce = createCorrelationId('STUDIO-DONE');
     const now = new Date().toISOString();
-    const terminal = JSON.stringify({ ...evidence, completion_nonce: nonce, outcome: status, external_id: externalId });
+    const terminalObj = {
+      ...evidence,
+      render_deploy_sha: evidence.deploy_sha,
+      settlement_deploy_sha: env?.CF_PAGES_COMMIT_SHA || null,
+      deploy_sha_drifted: Boolean(env?.CF_PAGES_COMMIT_SHA && evidence.deploy_sha !== env.CF_PAGES_COMMIT_SHA),
+      completion_nonce: nonce,
+      outcome: status,
+      external_id: externalId,
+    };
+    const terminal = JSON.stringify(terminalObj);
     const { episodeId, channelId, claimId } = options;
     const results = await db.batch([
       db.prepare(`UPDATE omega_idempotency_keys SET status='COMPLETED',response_json=?,updated_at=?
@@ -255,7 +285,7 @@ export async function completeStudioReceipt(db, env, options, {
         AND EXISTS (SELECT 1 FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
          JOIN omega_control_state o ON o.id='global'
          WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
-          AND e.publish_status IN ('remediated_ready_to_rerender','ypp_approved_ready_to_render')
+          AND e.publish_status IN ${ELIGIBLE_STUDIO_CLAIM_STATUSES_SQL}
           AND o.kill_switch_active=0 AND o.kill_epoch=?
           AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
           AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
@@ -275,7 +305,14 @@ export async function completeStudioReceipt(db, env, options, {
     ]);
     if (!Array.isArray(results) || results.length !== (verifiedPublic ? 3 : 2)
       || !results.every(result => result?.success === true && Number(result.meta?.changes) === 1)) return failed();
-    return { ok: true, status: 'STUDIO_RECEIPT_COMMITTED', outcome: status };
+    return {
+      ok: true,
+      status: 'STUDIO_RECEIPT_COMMITTED',
+      outcome: status,
+      render_deploy_sha: evidence.deploy_sha,
+      settlement_deploy_sha: env?.CF_PAGES_COMMIT_SHA || null,
+      deploy_sha_drifted: terminalObj.deploy_sha_drifted,
+    };
   } catch { return failed(); }
 }
 

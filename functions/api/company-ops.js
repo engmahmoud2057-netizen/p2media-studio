@@ -92,10 +92,12 @@ export async function onRequest({ request, env: rawEnv }) {
 
   if (action === 'cloudflare_heartbeat_sweep') {
     const targetChannel = String(body?.channel_id || 'tamanina_space');
+    const { runQaAutoRemediationSweep } = await import('./episodes.js');
     const res = await runCloudflareHeartbeatSweep(env, {
       channelId: targetChannel,
       releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
       conveneMeetingFn: conveneChannelExecutiveMeeting,
+      qaRemediationSweepFn: runQaAutoRemediationSweep,
     });
     return jsonResponse(res.ok ? 200 : 503, res);
   }

@@ -24,6 +24,9 @@ def studio_production_required(env, publish_youtube=False):
     )) or env.get('P2MEDIA_STUDIO_RUNTIME') == 'production'
 
 
+APPROVED_FINAL_QA_MODELS = ('gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash')
+
+
 class StudioClaim:
     def __init__(self, env, channel, episode_id):
         base = str(env.get('CREATOR_OS_BASE_URL') or '').strip().rstrip('/')
@@ -52,6 +55,7 @@ class StudioClaim:
         self.external_upload_started = False
         self._settlement_attempted = False
         self.final_qa_model = None
+        self.final_qa_models = []
         gemini_key = str(env.get('GEMINI_API_KEY') or '').strip()
         proof_context = f'studio-final-qa:{channel}:{run_id}:{int(attempt)}:{deploy_sha}'
         self._qa_key_proof = hmac.new(gemini_key.encode(), proof_context.encode(), 'sha256').hexdigest() if gemini_key else None
@@ -109,8 +113,9 @@ class StudioClaim:
             raise StudioClaimError('STUDIO_CLAIM_RECEIPT_INVALID')
         self._tuple['episode_id'] = episode_id
         self._tuple['claim_id'] = claim['claim_id']
-        if self._qa_key_proof and claim.get('final_qa_model') == 'gemini-3.8-flash':
+        if self._qa_key_proof and claim.get('final_qa_model') in APPROVED_FINAL_QA_MODELS:
             self.final_qa_model = claim['final_qa_model']
+            self.final_qa_models = [self.final_qa_model] + [m for m in APPROVED_FINAL_QA_MODELS if m != self.final_qa_model]
         return episode
 
     def arm_upload(self, qa_report):
@@ -144,9 +149,15 @@ class StudioClaim:
         if youtube is None:
             if self._arm_attempted:
                 raise StudioClaimError('STUDIO_UPLOAD_OUTCOME_REQUIRES_RECONCILIATION')
-            expected = ('rendered_artifact_ready' if qa_report['can_export_publish'] else
-                        'blocked_by_religious_guard' if qa_report.get('verdict') == 'RELIGIOUS_REVIEW_REQUIRED'
-                        else 'qa_blocked_needs_fix')
+            expected = (
+                'rendered_artifact_ready' if qa_report['can_export_publish'] else
+                'blocked_by_religious_guard' if qa_report.get('verdict') == 'RELIGIOUS_REVIEW_REQUIRED' else
+                'qa_recheck_pending' if (
+                    qa_report.get('verdict') == 'QA_UNVERIFIED'
+                    and qa_report.get('qa_failure_kind') == 'technical_provider_unavailable'
+                ) else
+                'qa_blocked_needs_fix'
+            )
             fields = {'publish_status': expected}
         else:
             video_id = youtube.get('video_id')
