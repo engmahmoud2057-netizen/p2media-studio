@@ -14,15 +14,15 @@ on:
       title_ar:
         description: 'Episode Arabic title'
         required: false
-        default: 'قلبك في برد القاهرة.. مين دافي؟'
+        default: ''
       hook_ar:
         description: 'Episode Arabic hook'
         required: false
-        default: 'في برد القاهرة، أول سؤال بيصحى جوه القلب: لو اللي بتحبه راح… مين هيدفّيك؟'
+        default: ''
       qa_status:
         description: 'QA status summary'
         required: false
-        default: 'QA_UNVERIFIED (UNAPPROVED PREVIEW — لم يُرفع على يوتيوب)'
+        default: ''
   push:
     branches: [main]
     paths:
@@ -53,9 +53,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ARTIFACT_ID: ${{ github.event.inputs.artifact_id || '17127650542' }}
           EPISODE_ID: ${{ github.event.inputs.episode_id || 'EP-A5B167ED' }}
-          TITLE_AR: ${{ github.event.inputs.title_ar || 'قلبك في برد القاهرة.. مين دافي؟' }}
-          HOOK_AR: ${{ github.event.inputs.hook_ar || 'في برد القاهرة، أول سؤال بيصحى جوه القلب: لو اللي بتحبه راح… مين هيدفّيك؟' }}
-          QA_STATUS: ${{ github.event.inputs.qa_status || 'QA_UNVERIFIED (UNAPPROVED PREVIEW — لم يُرفع على يوتيوب)' }}
+          TITLE_AR: ${{ github.event.inputs.title_ar || '' }}
+          HOOK_AR: ${{ github.event.inputs.hook_ar || '' }}
+          QA_STATUS: ${{ github.event.inputs.qa_status || '' }}
           CREATOR_TELEGRAM_BOT_TOKEN: ${{ secrets.CREATOR_TELEGRAM_BOT_TOKEN }}
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
         run: |
@@ -64,11 +64,11 @@ jobs:
 
           gh_token = os.environ["GH_TOKEN"].strip()
           repo = os.environ["GH_REPO"].strip()
-          artifact_id = os.environ["ARTIFACT_ID"].strip()
-          episode_id = os.environ["EPISODE_ID"].strip()
-          title_ar = os.environ["TITLE_AR"].strip()
-          hook_ar = os.environ["HOOK_AR"].strip()
-          qa_status = os.environ["QA_STATUS"].strip()
+          artifact_id = (os.environ.get("ARTIFACT_ID") or "17127650542").strip()
+          episode_id = (os.environ.get("EPISODE_ID") or "EP-A5B167ED").strip()
+          title_ar = (os.environ.get("TITLE_AR") or "قلبك في برد القاهرة.. مين دافي؟").strip()
+          hook_ar = (os.environ.get("HOOK_AR") or "في برد القاهرة، أول سؤال بيصحى جوه القلب: لو اللي بتحبه راح… مين هيدفّيك؟").strip()
+          qa_status = (os.environ.get("QA_STATUS") or "QA_UNVERIFIED (UNAPPROVED PREVIEW — لم يُرفع على يوتيوب)").strip()
           tg_tok = os.environ["CREATOR_TELEGRAM_BOT_TOKEN"].strip()
           tg_cid = os.environ["CREATOR_TELEGRAM_CHAT_ID"].strip()
           if not tg_tok or not tg_cid:
