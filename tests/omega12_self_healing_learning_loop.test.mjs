@@ -560,12 +560,12 @@ test('P0-5: recoverAutonomousDailyProductionLifecycle actually invokes provider_
   assert.equal(tgPosts.length, 1);
   assert.equal(tgPosts[0].reply_markup.inline_keyboard[0][0].callback_data, `forge:g1:approve:${queuedProp.proposal_id}`);
 
-  // Second queued proposal within 24h MUST be deferred cleanly by GATE1_RATE_LIMIT_24H (anti-spam preserved)
+  // Second queued proposal within 24h MUST also be delivered immediately (zero 24h cap!)
   const queuedProp2 = await createForgeProposal(db, {
     channelId: 'tamanina_space',
     lab: 'intelligence',
     titleAr: 'مقترح ثانٍ خلال 24 ساعة',
-    summaryAr: 'يجب تأجيله لحماية عدم الإزعاج',
+    summaryAr: 'يجب تسليمه فوراً بدون أي سقف يومي',
     proposerEmployeeId: 'AGT-11',
   });
   await advanceForgeProposalStage(db, queuedProp2.proposal_id, 'RESEARCH');
@@ -579,6 +579,7 @@ test('P0-5: recoverAutonomousDailyProductionLifecycle actually invokes provider_
     { channelId: 'tamanina_space', fetchImpl: mockFetch, sendTelegram: true },
   );
   assert.equal(drain2.ok, true);
-  assert.equal(drain2.status, 'FORGE_ANTI_SPAM_24H_CAP_REACHED');
-  assert.equal(drain2.promoted_proposal_id, null);
+  assert.equal(drain2.status, 'PROMOTED_TO_GATE1_IDEA_PENDING');
+  assert.equal(drain2.promoted_proposal_id, queuedProp2.proposal_id);
+  assert.equal(drain2.delivered_count, 1);
 });

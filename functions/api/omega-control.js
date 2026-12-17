@@ -3570,15 +3570,13 @@ async function arenaAction(action,env,body) {
         auto_spend_allowed: false,
       },
     });
-    for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL']) {
-      await advanceForgeProposalStage(env.DB, created.proposal_id, st);
-    }
-    let gateAdvance = await advanceForgeProposalStage(env.DB, created.proposal_id, 'GATE1_IDEA_PENDING');
-    if (!gateAdvance.ok && bypassAntiSpam && gateAdvance.code === 'FORGE_ANTI_SPAM_24H_CAP_REACHED') {
-      await env.DB.prepare("UPDATE omega_forge_proposals SET stage = 'GATE1_IDEA_PENDING', founder_notified_at = ?, updated_at = ? WHERE id = ?")
-        .bind(nowIso, nowIso, created.proposal_id).run();
-      gateAdvance = { ok: true, stage: 'GATE1_IDEA_PENDING', bypassed_for_explicit_live_discovery: true };
-    }
+    const {
+      deliverForgeProposalToFounderImmediately,
+      drainQueuedForgeProposalsToGate1,
+    } = await import('../_omega-forge-core.js');
+    const delivery = await deliverForgeProposalToFounderImmediately(env.DB, env, created.proposal_id, {
+      sendTelegram: Boolean(sendTelegramGate1),
+    }).catch((err) => ({ ok: false, delivered: false, status: 'DELIVERY_FAILED_RETRY_SCHEDULED', error: String(err?.message || err) }));
 
     const learningRec = await recordAutonomousLearning(env.DB, {
       channelId,
@@ -3590,47 +3588,22 @@ async function arenaAction(action,env,body) {
       sourceTraceId: traceId,
     }).catch(() => null);
 
-    let tgMessageId = null;
-    if (sendTelegramGate1 && gateAdvance.ok) {
-      const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
-      const founderChat = configuredPrivateFounderChat(env);
-      if (token && founderChat) {
-        const g1Msg = buildForgeGate1TelegramMessage({
-          id: created.proposal_id,
-          lab,
-          proposer_employee_id: proposerEmp,
-          title_ar: String(proposalSpec.title_ar),
-          summary_ar: String(proposalSpec.summary_ar),
-          pricing_tier: pricingTier,
-          estimated_cost_usd_monthly: estCost,
-          roi_rationale_ar: String(proposalSpec.roi_rationale_ar || ''),
-          discovery_trace_id: traceId,
-        });
-        const sendOne = async (payload) => {
-          const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-            signal: AbortSignal.timeout(10000),
-          });
-          return r.json().catch(() => ({ ok: false }));
-        };
-        let sent = await sendOne({ chat_id: founderChat, ...g1Msg });
-        if (!sent?.ok) {
-          const plain = { ...g1Msg };
-          delete plain.parse_mode;
-          sent = await sendOne({ chat_id: founderChat, ...plain });
-        }
-        tgMessageId = sent?.result?.message_id ?? null;
-      }
-    }
+    // Also immediately deliver any other pending historical proposals (zero daily cap!)
+    const drained = await drainQueuedForgeProposalsToGate1(env.DB, env, {
+      channelId,
+      sendTelegram: Boolean(sendTelegramGate1),
+    }).catch(() => null);
+
+    const tgMessageId = delivery?.telegram_message_id ?? null;
 
     return jsonResponse(200, {
       ok: true,
       proposal_id: created.proposal_id,
-      stage: gateAdvance.ok ? 'GATE1_IDEA_PENDING' : 'PROPOSAL',
+      stage: delivery?.stage || 'GATE1_IDEA_PENDING',
       gate1_notified: Boolean(tgMessageId),
       telegram_message_id: tgMessageId,
+      delivery_status: delivery?.status || null,
+      drained_pending_count: Number(drained?.delivered_count || 0),
       discovery_trace_id: traceId,
       provider,
       model,
@@ -3645,6 +3618,17 @@ async function arenaAction(action,env,body) {
       autonomous_learning_id: learningRec?.experience_id || null,
       cost_usd: 0,
     });
+  }
+
+  if (action === 'deliver_pending_forge_proposals') {
+    const channelId = String(body.channel_id || 'tamanina_space').trim();
+    const { drainQueuedForgeProposalsToGate1 } = await import('../_omega-forge-core.js');
+    const result = await drainQueuedForgeProposalsToGate1(env.DB, env, {
+      channelId,
+      sendTelegram: body.send_telegram !== false,
+      limit: Number(body.limit || 20),
+    });
+    return jsonResponse(200, { ok: Boolean(result?.ok), channel_id: channelId, ...result });
   }
 
   if (action === 'forge_get_proposal') {

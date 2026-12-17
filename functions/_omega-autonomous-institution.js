@@ -3351,6 +3351,17 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
   }
 
+  // (b.6) Immediate durable delivery & retry sweep for all pending/interrupted FORGE invention proposals (zero daily cap!)
+  let forgeProposalDelivery = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    forgeProposalDelivery = await drainQueuedForgeProposalsToGate1(db, env, {
+      channelId,
+      fetchImpl,
+      sendTelegram: true,
+      limit: 20,
+    }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
+  }
+
   // (c) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
   const openTgRow = await db.prepare(
     `SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints
@@ -3420,6 +3431,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       qa_rechecks_dispatched: Number(qaAutoRemediation?.rechecks_dispatched || 0),
       qa_rechecks_escalated: Number(qaAutoRemediation?.rechecks_escalated || 0),
       qa_substantive_remediated: Number(qaAutoRemediation?.substantive_remediation?.remediated_count || 0),
+      forge_proposals_delivered: Number(forgeProposalDelivery?.delivered_count || 0),
+      forge_proposals_status: forgeProposalDelivery?.status || null,
       telegram_recovery: telegramRecoveryDispatch,
       spend_usd: 0,
     },
@@ -3436,6 +3449,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     outbox_retry: outboxRetry,
     missing_workday_report_recovery: missingWorkdayReportRecovery,
     qa_auto_remediation: qaAutoRemediation,
+    forge_proposal_delivery: forgeProposalDelivery,
     telegram_recovery: telegramRecoveryDispatch,
     spend_usd: 0,
   };

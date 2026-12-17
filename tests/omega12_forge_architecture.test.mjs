@@ -267,7 +267,7 @@ test('OMEGA 12 [07/08/09/11 — RED-TEAM & 2-GATE SHA-BOUND]: Anti-spam, anti-lo
     CREATOR_TELEGRAM_WEBHOOK_SECRET: 'sec-123',
   };
 
-  // Anti-spam: max 1 winning proposal sent to Founder per 24h
+  // Immediate proposal delivery policy: zero 24h cap — both p1 and p2 advance to GATE1_IDEA_PENDING immediately
   const p1 = await createForgeProposal(db, { lab: 'cinema', titleAr: 'مقترح 1', summaryAr: 'ملخص 1', proposerEmployeeId: 'AGT-15' });
   for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL', 'GATE1_IDEA_PENDING']) {
     const r = await advanceForgeProposalStage(db, p1.proposal_id, st);
@@ -277,9 +277,9 @@ test('OMEGA 12 [07/08/09/11 — RED-TEAM & 2-GATE SHA-BOUND]: Anti-spam, anti-lo
   for (const st of ['RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL']) {
     await advanceForgeProposalStage(db, p2.proposal_id, st);
   }
-  const spamBlocked = await advanceForgeProposalStage(db, p2.proposal_id, 'GATE1_IDEA_PENDING');
-  assert.equal(spamBlocked.ok, false);
-  assert.equal(spamBlocked.code, 'FORGE_ANTI_SPAM_24H_CAP_REACHED');
+  const p2Gate1 = await advanceForgeProposalStage(db, p2.proposal_id, 'GATE1_IDEA_PENDING');
+  assert.equal(p2Gate1.ok, true);
+  assert.equal(p2Gate1.stage, 'GATE1_IDEA_PENDING');
 
   // Gate 1 & Gate 2 Telegram webhook wiring + SHA invalidation + CI check
   const g1Msg = buildForgeGate1TelegramMessage({ id: p1.proposal_id, lab: 'cinema', proposer_employee_id: 'AGT-15', title_ar: 'مقترح 1', summary_ar: 'ملخص' });

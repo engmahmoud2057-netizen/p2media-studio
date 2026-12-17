@@ -1322,6 +1322,46 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     },
   },
 
+  propose_forge_invention: {
+    name: 'propose_forge_invention',
+    domain: 'governance',
+    layer: 'L12',
+    mode: 'write_safe',
+    allowed_on_paused: true,
+    description: 'Allow ANY canonical employee (AGT-01..AGT-16) to independently propose a new invention, tool, architectural improvement, or capability at any time and immediately persist & deliver it to the Founder on Telegram with Gate 1 approval options (no daily cap, no 24h wait; notification never authorizes implementation or deployment). Args: {"lab":"intelligence|cinema|competitive","title_ar":"...","problem_or_opportunity_ar":"...","expected_benefit_ar":"...","technical_feasibility_ar":"...","required_resources_ar":"...","risks_and_limitations_ar":"...","estimated_cost_usd_monthly":0,"target_tool_id":"optional","evidence_ids":["..."]}.',
+    async execute({ db, env, channelId, employeeId }, args = {}) {
+      const { proposeAndDeliverForgeInvention } = await import('./_omega-forge-core.js');
+      const res = await proposeAndDeliverForgeInvention(db, env, {
+        channelId,
+        lab: String(args.lab || 'intelligence'),
+        proposerEmployeeId: employeeId || 'AGT-01',
+        titleAr: String(args.title_ar || ''),
+        problemOrOpportunityAr: String(args.problem_or_opportunity_ar || args.summary_ar || ''),
+        summaryAr: String(args.summary_ar || args.problem_or_opportunity_ar || ''),
+        expectedBenefitAr: String(args.expected_benefit_ar || ''),
+        technicalFeasibilityAr: String(args.technical_feasibility_ar || ''),
+        requiredResourcesAr: String(args.required_resources_ar || ''),
+        risksAndLimitationsAr: String(args.risks_and_limitations_ar || ''),
+        pricingTier: Number(args.estimated_cost_usd_monthly || 0) > 0 ? 'paid_requires_founder_budget' : 'free',
+        estimatedCostUsdMonthly: Number(args.estimated_cost_usd_monthly || 0),
+        evidenceIds: Array.isArray(args.evidence_ids) ? args.evidence_ids : [],
+        targetToolId: args.target_tool_id ? String(args.target_tool_id) : null,
+      });
+      return {
+        ok: Boolean(res?.ok),
+        data: res,
+        error: res?.ok ? null : (res?.code || 'FORGE_PROPOSAL_FAILED'),
+        summary_ar: res?.ok
+          ? (res.deduplicated
+            ? `المقترح مسجل مسبقاً بدون تكرار (${res.proposal_id}).`
+            : (res.telegram_message_id
+              ? `تم تسجيل مقترح الاختراع (${res.proposal_id}) وإرساله فوراً للمؤسس على تليجرام بإيصال #${res.telegram_message_id} بانتظار بوابة 1 (بدون تنفيذ قبل الاعتماد).`
+              : `تم تسجيل مقترح الاختراع (${res.proposal_id}) وجدولة إرساله الفوري الموثوق للمؤسس بانتظار بوابة 1 (${res.delivery?.status || 'RETRY_SCHEDULED'}).`))
+          : `تعذّر تسجيل مقترح الاختراع (${res?.code || 'FAILED'}).`,
+      };
+    },
+  },
+
   inspect_learning_synapse_fractal: {
     name: 'inspect_learning_synapse_fractal',
     domain: 'learning',

@@ -2,12 +2,13 @@
  * P2Media OMEGA 12 — FORGE Core Engine (Layer 12: Institutional Invention Engine)
  * ===============================================================================
  * Shared lifecycle, Composable Tool Graph, atomic resource admission (100 req/day),
- * anti-spam (max 1 Founder proposal/24h) & anti-loop (max 3 self-repairs) guards,
- * Two-Gate SHA-bound Telegram Founder approvals, and Canary (10%) + Auto-Rollback.
+ * immediate durable Founder proposal delivery (zero daily cap / zero 24h cooldown),
+ * anti-loop (max 3 self-repairs) guard, Two-Gate SHA-bound Telegram approvals, and Auto-Rollback.
  *
  * Non-negotiable guardrails:
  *  - $0.00 additional spend (zero paid fallback, zero quota circumvention).
- *  - Reuses existing 15 canonical employees (AGT-01..AGT-15) and L01..L11 layers.
+ *  - All 16 canonical employees (AGT-01..AGT-16) may propose inventions at any time.
+ *  - Immediate notification NEVER authorizes implementation or deployment (Gate 1 & Gate 2 preserved).
  *  - External Immutable Security Boundary enforced outside generated code via
  *    `forge/IMMUTABLE_KERNEL.json` + `scripts/check_forge_immutable_kernel.mjs`.
  *  - All external research, web/API outputs, and public comments treated as UNTRUSTED data.
@@ -24,7 +25,6 @@ export const FORGE_LAB_ALLOCATION = Object.freeze({
   intelligence: 40,
   competitive: 25,
 });
-export const FORGE_MAX_FOUNDER_PROPOSALS_PER_24H = 1;
 export const FORGE_MAX_SELF_REPAIR_ATTEMPTS = 3;
 export const FORGE_CANARY_DEFAULT_PCT = 100; // 100% Live Production Mode (Auto-Rollback kept strictly as crash-safety net)
 export const FORGE_VISION_DEFER_CAIRO_SLOT = '10:05';
@@ -472,27 +472,14 @@ export async function advanceForgeProposalStage(db, proposalId, nextStage, patch
     return { ok: false, code: `INVALID_FORGE_TRANSITION:${row.stage}->${nextStage}` };
   }
 
-  // Anti-spam guard: max 1 winning invention proposal sent to Founder per 24h!
-  if (nextStage === 'GATE1_IDEA_PENDING') {
-    const recentNotified = await db.prepare(`
-      SELECT COUNT(*) AS cnt FROM omega_forge_proposals
-      WHERE founder_notified_at IS NOT NULL
-        AND id != ?
-        AND julianday(founder_notified_at) >= julianday('now', '-1 day')
-    `).bind(proposalId).first().catch(() => ({ cnt: 0 }));
-    if (Number(recentNotified?.cnt || 0) >= FORGE_MAX_FOUNDER_PROPOSALS_PER_24H) {
-      return {
-        ok: false,
-        code: 'FORGE_ANTI_SPAM_24H_CAP_REACHED',
-        max_per_24h: FORGE_MAX_FOUNDER_PROPOSALS_PER_24H,
-      };
-    }
-  }
-
+  // No daily proposal cap and no 24-hour waiting period: every distinct invention
+  // proposal advances to GATE1_IDEA_PENDING immediately. `founder_notified_at` is
+  // stamped ONLY when Telegram confirms delivery (or explicitly patched), preserving
+  // durable retry safety across worker restarts and external Telegram 429 rate limits.
   const now = cairoNow().iso;
   const prNumber = patch.pr_number !== undefined ? patch.pr_number : row.pr_number;
   const prSha = patch.pr_commit_sha !== undefined ? patch.pr_commit_sha : row.pr_commit_sha;
-  const notifiedAt = nextStage === 'GATE1_IDEA_PENDING' ? now : row.founder_notified_at;
+  const notifiedAt = patch.founder_notified_at !== undefined ? patch.founder_notified_at : row.founder_notified_at;
   const lastVerified = patch.last_verified_release !== undefined ? patch.last_verified_release : row.last_verified_release;
 
   await db.prepare(`
@@ -612,27 +599,70 @@ function humanizeForgeStageAr(stage = '') {
 }
 
 /**
- * Telegram Two-Gate SHA-Bound Approval Message Builders (safe HTML parse_mode, Business Arabic)
+ * Telegram Two-Gate SHA-Bound Approval Message Builders (safe HTML parse_mode, Business Arabic).
+ * Gate 1 card includes all 8 required institutional proposal fields:
+ *   1. Proposing employee
+ *   2. Problem or opportunity discovered
+ *   3. Proposed invention
+ *   4. Expected institutional benefit
+ *   5. Technical feasibility
+ *   6. Required resources and expected cost
+ *   7. Risks and limitations
+ *   8. Gate 1 approval options (notification alone never authorizes implementation or deployment)
  */
 export function buildForgeGate1TelegramMessage(proposal) {
   const id = String(proposal.id || proposal.proposal_id);
   const meta = proposal.metadata && typeof proposal.metadata === 'object'
     ? proposal.metadata
     : (typeof proposal.metadata_json === 'string' ? (extractJsonSafe(proposal.metadata_json) || {}) : {});
+  const proposerId = String(proposal.proposer_employee_id || meta.proposer_employee_id || 'AGT-01').trim();
+  const empProfile = CANONICAL_AGENT_BY_ID[proposerId];
+  const proposerLabel = empProfile
+    ? `${empProfile.name_ar} (${proposerId} — ${empProfile.role_ar})`
+    : proposerId;
+
   const pricingTier = String(proposal.pricing_tier || meta.pricing_tier || 'free').trim();
   const estCost = Number(proposal.estimated_cost_usd_monthly ?? meta.estimated_cost_usd_monthly ?? 0);
   const isPaidOption = pricingTier === 'paid_requires_founder_budget' || estCost > 0;
-  const cleanTitle = cleanBusinessArabicText(proposal.title_ar || 'تحديث جديد للقناة', 120) || 'تحديث جديد للقناة';
+  const cleanTitle = cleanBusinessArabicText(proposal.title_ar || 'تحديث جديد للقناة', 140) || 'تحديث جديد للقناة';
+  const problemAr = cleanBusinessArabicText(
+    proposal.problem_or_opportunity_ar
+      || meta.problem_or_opportunity_ar
+      || proposal.summary_ar
+      || 'فرصة تحسين مؤسسية مرصودة من التشغيل الحي للقناة.',
+    220,
+  ) || 'فرصة تحسين مؤسسية مرصودة من التشغيل الحي للقناة.';
   const benefitAr = deriveForgeBusinessBenefitAr(proposal, meta);
+  const feasibilityAr = cleanBusinessArabicText(
+    proposal.technical_feasibility_ar
+      || meta.technical_feasibility_ar
+      || meta.implementation_plan_ar
+      || 'قابل للتنفيذ المعزول داخل نطاق FORGE مع اختبارات تحقق كاملة وتراجع تلقائي بدون لمس النواة المحمية.',
+    200,
+  ) || 'قابل للتنفيذ المعزول داخل نطاق FORGE مع اختبارات تحقق كاملة وتراجع تلقائي.';
+  const resourcesAr = cleanBusinessArabicText(
+    proposal.required_resources_ar || meta.required_resources_ar || '',
+    120,
+  );
   const safetyAndCostAr = isPaidOption
-    ? `خدمة مدفوعة مقترحة ($${estCost}/شهر) • الصرف التلقائي $0.00 • لا تفعيل إلا بموافقتك`
-    : 'تطوير معزول وآمن • التكلفة $0.00 • تراجع تلقائي عند أي خطأ';
+    ? `${resourcesAr ? `${resourcesAr} • ` : ''}خدمة مدفوعة مقترحة ($${estCost}/شهر) • الصرف التلقائي $0.00 • لا تفعيل إلا بموافقتك`
+    : `${resourcesAr ? `${resourcesAr} • ` : ''}تطوير معزول وآمن • التكلفة $0.00 • تراجع تلقائي عند أي خطأ`;
+  const risksAr = cleanBusinessArabicText(
+    proposal.risks_and_limitations_ar
+      || meta.risks_and_limitations_ar
+      || 'يخضع للتحقق في بيئة معزولة ولا يبدأ التنفيذ أو النشر إلا بعد موافقة بوابة 1 وبوابة 2.',
+    200,
+  ) || 'يخضع للتحقق في بيئة معزولة ولا يبدأ التنفيذ أو النشر إلا بعد موافقة بوابة 1 وبوابة 2.';
 
   const text = [
-    `🧪 <b>طلب موافقة على بناء تحديث جديد</b>`,
+    `🧪 <b>طلب موافقة على بناء تحديث جديد (بوابة 1)</b>`,
+    `• <b>المقترح من:</b> ${escapeTelegramHtml(proposerLabel)}`,
+    `• <b>المشكلة / الفرصة:</b> ${escapeTelegramHtml(problemAr)}`,
     `• <b>الأداة / التحديث:</b> ${escapeTelegramHtml(cleanTitle)}`,
     `• <b>فايدتها للبيزنس والقناة:</b> ${escapeTelegramHtml(benefitAr)}`,
+    `• <b>الجدوى الفنية:</b> ${escapeTelegramHtml(feasibilityAr)}`,
     `• <b>الأمان والتكلفة:</b> ${escapeTelegramHtml(safetyAndCostAr)}`,
+    `• <b>المخاطر والحدود:</b> ${escapeTelegramHtml(risksAr)}`,
     `مرجع: ${escapeTelegramHtml(id)}`,
   ].join('\n');
   return {
@@ -1290,7 +1320,7 @@ export async function getForgeOperationalSummary(db, channelId = 'tamanina_space
     tools_count: (tools?.results || []).length,
     tools: tools?.results || [],
     proposals: proposals?.results || [],
-    queued_proposals_awaiting_gate1: (proposals?.results || []).filter((p) => p.stage === 'PROPOSAL' && !p.founder_notified_at).map((p) => p.id),
+    queued_proposals_awaiting_gate1: (proposals?.results || []).filter((p) => ['PROPOSAL', 'GATE1_IDEA_PENDING'].includes(p.stage) && !p.founder_notified_at).map((p) => p.id),
     budgets_today: budgets?.results || [],
     recent_approvals: approvals?.results || [],
     radar_signal_counts: signals?.results || [],
@@ -1543,19 +1573,21 @@ export async function recordInFlightToolGapIfJustified(db, env = {}, failureEven
         },
       });
       if (created?.ok && created.proposal_id) {
-        // Walk cleanly through valid stages up to GATE1_IDEA_PENDING (subject to 24h anti-spam cap!)
-        await advanceForgeProposalStage(db, created.proposal_id, 'RESEARCH').catch(() => {});
-        await advanceForgeProposalStage(db, created.proposal_id, 'BRAINSTORMING').catch(() => {});
-        await advanceForgeProposalStage(db, created.proposal_id, 'CRITICISM').catch(() => {});
-        await advanceForgeProposalStage(db, created.proposal_id, 'PROPOSAL').catch(() => {});
-        const gate1 = await advanceForgeProposalStage(db, created.proposal_id, 'GATE1_IDEA_PENDING');
+        // Immediately advance through lifecycle to GATE1_IDEA_PENDING and deliver to Founder Telegram
+        // (zero daily cap, zero 24h cooldown, non-blocking durable retry on external Telegram failure).
+        const delivery = await deliverForgeProposalToFounderImmediately(db, env, created.proposal_id, {
+          sendTelegram: failureEvent.sendTelegram !== false,
+          fetchImpl: failureEvent.fetchImpl || fetch,
+        }).catch((err) => ({ ok: false, status: 'DELIVERY_QUEUED_FOR_RETRY', error: String(err?.message || err) }));
         proposalResult = {
           ok: true,
           deduplicated: false,
           proposal_id: created.proposal_id,
-          stage: gate1?.ok ? 'GATE1_IDEA_PENDING' : 'PROPOSAL',
-          anti_spam_deferred: !gate1?.ok && gate1?.code === 'FORGE_ANTI_SPAM_24H_CAP_REACHED',
-          gate1_code: gate1?.code || null,
+          stage: delivery?.stage || 'GATE1_IDEA_PENDING',
+          delivered: Boolean(delivery?.delivered),
+          telegram_message_id: delivery?.telegram_message_id || null,
+          delivery_status: delivery?.status || null,
+          gate1_code: delivery?.code || null,
         };
       }
     }
@@ -1636,45 +1668,175 @@ export async function recordForgeProductionOutcomeMeasurement(db, {
   };
 }
 
+async function computeForgeProposalFingerprint(channelId, titleAr, targetToolId = '') {
+  const norm = (s) => String(s || '')
+    .toLowerCase()
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  const payload = `${String(channelId || 'tamanina_space').trim()}|${norm(titleAr)}|${norm(targetToolId)}`;
+  try {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  } catch {
+    let h = 2166136261;
+    for (let i = 0; i < payload.length; i++) { h ^= payload.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return `fp_${(h >>> 0).toString(16)}`;
+  }
+}
+
 /**
- * Promotes at most ONE queued `PROPOSAL` (previously deferred by the 24h anti-spam cap)
- * to `GATE1_IDEA_PENDING` once the 24h window clears, and sends its Business-Arabic
- * Gate 1 approval card to the private Founder Telegram chat. Strictly $0.00, never self-approves.
+ * Immediately, durably, and idempotently delivers a FORGE proposal to the Founder on Telegram
+ * with zero daily limits, zero 24-hour cooldowns, and zero batching delays.
+ *
+ * Guarantees:
+ *   - Never blocks employee execution (errors persist as FAILED_RETRYABLE for automatic retry).
+ *   - Prevents duplicate delivery via atomic `omega_idempotency_keys` claim + `founder_notified_at`.
+ *   - Respects external Telegram API HTTP 429 `retry_after` through durable scheduled retry state.
+ *   - Immediate delivery NEVER authorizes implementation or deployment (Gate 1 & Gate 2 preserved).
  */
-export async function drainQueuedForgeProposalsToGate1(db, env = {}, {
-  channelId = 'tamanina_space',
+export async function deliverForgeProposalToFounderImmediately(db, env = {}, proposalOrId, {
   fetchImpl = fetch,
   sendTelegram = true,
+  nowMs = Date.now(),
 } = {}) {
-  if (!db) return { ok: false, skipped: true, reason: 'DB_UNAVAILABLE', cost_usd: 0 };
+  if (!db) return { ok: false, delivered: false, status: 'DB_UNAVAILABLE', cost_usd: 0 };
   await ensureForgeTables(db);
-  const queued = await db.prepare(
-    `SELECT * FROM omega_forge_proposals
-      WHERE channel_id = ? AND stage = 'PROPOSAL' AND founder_notified_at IS NULL
-      ORDER BY created_at ASC LIMIT 1`
-  ).bind(channelId).first().catch(() => null);
-  if (!queued?.id) {
-    return { ok: true, status: 'NO_QUEUED_PROPOSALS', promoted_proposal_id: null, cost_usd: 0 };
+  const proposalId = typeof proposalOrId === 'string'
+    ? proposalOrId
+    : String(proposalOrId?.id || proposalOrId?.proposal_id || '').trim();
+  if (!proposalId) return { ok: false, delivered: false, status: 'PROPOSAL_ID_REQUIRED', cost_usd: 0 };
+
+  let row = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first().catch(() => null);
+  if (!row) return { ok: false, delivered: false, status: 'PROPOSAL_NOT_FOUND', proposal_id: proposalId, cost_usd: 0 };
+
+  // Walk stage cleanly to GATE1_IDEA_PENDING if currently earlier in lifecycle (no daily cap!).
+  const walkOrder = ['DISCOVERY', 'RESEARCH', 'BRAINSTORMING', 'CRITICISM', 'PROPOSAL', 'GATE1_IDEA_PENDING'];
+  const curIdx = walkOrder.indexOf(row.stage);
+  if (curIdx >= 0 && curIdx < walkOrder.length - 1) {
+    for (let i = curIdx + 1; i < walkOrder.length; i++) {
+      await advanceForgeProposalStage(db, proposalId, walkOrder[i]).catch(() => {});
+    }
+    row = await db.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first().catch(() => row);
   }
 
-  const adv = await advanceForgeProposalStage(db, queued.id, 'GATE1_IDEA_PENDING');
-  if (!adv?.ok) {
+  // Already delivered -> strict duplicate prevention!
+  const existingMeta = extractJsonSafe(row.metadata_json || '{}') || {};
+  if (row.founder_notified_at) {
     return {
       ok: true,
-      status: adv?.code || 'DEFERRED_BY_GATE1_RATE_LIMIT',
-      deferred_proposal_id: queued.id,
-      promoted_proposal_id: null,
+      delivered: false,
+      deduplicated: true,
+      already_notified: true,
+      status: 'ALREADY_DELIVERED_DEDUPLICATED',
+      proposal_id: proposalId,
+      stage: row.stage,
+      telegram_message_id: existingMeta.gate1_telegram_message_id || null,
+      founder_notified_at: row.founder_notified_at,
       cost_usd: 0,
     };
   }
 
-  let telegramMessageId = null;
-  let telegramStatus = sendTelegram ? 'SKIPPED_NO_CREDENTIALS' : 'SKIPPED_SUPPRESSED';
+  const idemKey = `forge-g1-notify:${proposalId}`;
+  const nowIso = new Date(nowMs).toISOString();
+  const staleClaimIso = new Date(nowMs - 2 * 60 * 1000).toISOString();
+  const corrId = createCorrelationId('FRG-G1-DLV');
+
+  // Check existing durable delivery claim (handles concurrent workers, 429 retry_after, and worker restarts)
+  let priorClaim = await db.prepare(
+    `SELECT status, response_json, updated_at FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`
+  ).bind(idemKey).first().catch(() => null);
+
+  if (priorClaim?.status === 'COMPLETED') {
+    const parsedPrev = extractJsonSafe(priorClaim.response_json || '{}') || {};
+    return {
+      ok: true,
+      delivered: false,
+      deduplicated: true,
+      already_notified: true,
+      status: 'ALREADY_DELIVERED_DEDUPLICATED',
+      proposal_id: proposalId,
+      stage: row.stage,
+      telegram_message_id: parsedPrev.telegram_message_id || null,
+      cost_usd: 0,
+    };
+  }
+
+  if (priorClaim?.status === 'FAILED_RETRYABLE') {
+    const prevState = extractJsonSafe(priorClaim.response_json || '{}') || {};
+    const nextRetryMs = prevState.next_retry_at ? Date.parse(prevState.next_retry_at) : 0;
+    if (Number.isFinite(nextRetryMs) && nextRetryMs > nowMs) {
+      return {
+        ok: true,
+        delivered: false,
+        retry_scheduled: true,
+        status: 'DEFERRED_EXTERNAL_TELEGRAM_RATE_LIMIT',
+        proposal_id: proposalId,
+        stage: row.stage,
+        retry_after_sec: Math.max(1, Math.ceil((nextRetryMs - nowMs) / 1000)),
+        next_retry_at: prevState.next_retry_at,
+        cost_usd: 0,
+      };
+    }
+  }
+
+  // Atomic claim (insert if new, or reclaim FAILED_RETRYABLE / stale crashed IN_PROGRESS > 2m)
+  let claimAcquired = false;
+  let retryCount = 0;
+  if (!priorClaim) {
+    const ins = await db.prepare(
+      `INSERT OR IGNORE INTO omega_idempotency_keys
+        (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'forge_gate1_notification', ?, ?, 'IN_PROGRESS', ?, ?, ?)`
+    ).bind(idemKey, row.channel_id || 'tamanina_space', corrId, JSON.stringify({ proposal_id: proposalId, retry_count: 0 }), nowIso, nowIso).run().catch(() => null);
+    claimAcquired = Boolean(ins?.success && Number(ins?.meta?.changes || 0) === 1);
+  } else if (priorClaim.status === 'FAILED_RETRYABLE' || (priorClaim.status === 'IN_PROGRESS' && String(priorClaim.updated_at || '') < staleClaimIso)) {
+    const prevState = extractJsonSafe(priorClaim.response_json || '{}') || {};
+    retryCount = Number(prevState.retry_count || 0);
+    const upd = await db.prepare(
+      `UPDATE omega_idempotency_keys
+          SET status = 'IN_PROGRESS', correlation_id = ?, updated_at = ?
+        WHERE idempotency_key = ? AND status = ? AND updated_at = ?`
+    ).bind(corrId, nowIso, idemKey, priorClaim.status, priorClaim.updated_at).run().catch(() => null);
+    claimAcquired = Boolean(upd?.success && Number(upd?.meta?.changes || 0) === 1);
+  }
+
+  if (!claimAcquired) {
+    return {
+      ok: true,
+      delivered: false,
+      deduplicated: true,
+      status: 'DELIVERY_IN_PROGRESS_BY_PEER_WORKER',
+      proposal_id: proposalId,
+      stage: row.stage,
+      cost_usd: 0,
+    };
+  }
+
   const botToken = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
-  const chatId = String(env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
-  if (sendTelegram && botToken && chatId) {
-    const card = buildForgeGate1TelegramMessage(queued);
-    const resp = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+  const chatId = String(configuredPrivateFounderChat(env) || env?.CREATOR_TELEGRAM_CHAT_ID || env?.TELEGRAM_FOUNDER_CHAT_ID || '').trim();
+  if (!sendTelegram || !botToken || !chatId) {
+    const reason = !sendTelegram ? 'SKIPPED_SUPPRESSED' : 'MISSING_TELEGRAM_CREDENTIALS';
+    await db.prepare(
+      `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+    ).bind(JSON.stringify({ proposal_id: proposalId, retry_count: retryCount, last_error: reason }), nowIso, idemKey).run().catch(() => {});
+    return {
+      ok: true,
+      delivered: false,
+      retry_scheduled: true,
+      status: reason,
+      proposal_id: proposalId,
+      stage: row.stage,
+      telegram_message_id: null,
+      cost_usd: 0,
+    };
+  }
+
+  const card = buildForgeGate1TelegramMessage(row);
+  let resp = null;
+  let fetchError = null;
+  try {
+    resp = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -1684,36 +1846,306 @@ export async function drainQueuedForgeProposalsToGate1(db, env = {}, {
         reply_markup: card.reply_markup,
       }),
       signal: AbortSignal.timeout(10000),
-    }).catch(() => null);
-    const payload = resp ? await resp.json().catch(() => null) : null;
-    if (resp?.ok && payload?.ok && payload?.result?.message_id) {
-      telegramMessageId = Number(payload.result.message_id);
-      telegramStatus = 'SENT_VERIFIED';
-    } else {
-      telegramStatus = 'SEND_FAILED_UNCONFIRMED';
-    }
+    });
+  } catch (err) {
+    fetchError = String(err?.message || err);
   }
 
-  await writeOmegaAuditLog(db, {
-    actor: 'forge_core',
-    action: 'FORGE_QUEUED_PROPOSAL_PROMOTED_TO_GATE1',
-    channelId,
-    correlationId: createCorrelationId('FRG-G1-DRN'),
-    outcome: 'OK',
-    detail: {
-      proposal_id: queued.id,
-      target_tool_id: queued.target_tool_id || null,
-      telegram_status: telegramStatus,
+  const payload = resp ? await resp.json().catch(() => null) : null;
+  if (resp?.ok && payload?.ok && payload?.result?.message_id) {
+    const telegramMessageId = Number(payload.result.message_id);
+    const updatedMeta = {
+      ...existingMeta,
+      gate1_telegram_message_id: telegramMessageId,
+      gate1_delivered_at_utc: nowIso,
+    };
+    await db.prepare(
+      `UPDATE omega_forge_proposals
+          SET founder_notified_at = ?, metadata_json = ?, updated_at = ?
+        WHERE id = ?`
+    ).bind(nowIso, JSON.stringify(updatedMeta), nowIso, proposalId).run().catch(() => {});
+    await db.prepare(
+      `UPDATE omega_idempotency_keys
+          SET status = 'COMPLETED', response_json = ?, updated_at = ?
+        WHERE idempotency_key = ?`
+    ).bind(JSON.stringify({
+      proposal_id: proposalId,
       telegram_message_id: telegramMessageId,
+      notified_at: nowIso,
+      retry_count: retryCount,
+    }), nowIso, idemKey).run().catch(() => {});
+    await writeOmegaAuditLog(db, {
+      actor: row.proposer_employee_id || 'forge_core',
+      action: 'FORGE_PROPOSAL_DELIVERED_TO_FOUNDER',
+      channelId: row.channel_id || 'tamanina_space',
+      correlationId: corrId,
+      outcome: 'SENT_VERIFIED',
+      detail: {
+        proposal_id: proposalId,
+        target_tool_id: row.target_tool_id || null,
+        proposer_employee_id: row.proposer_employee_id || null,
+        telegram_message_id: telegramMessageId,
+        retry_count: retryCount,
+      },
+    }).catch(() => {});
+    return {
+      ok: true,
+      delivered: true,
+      deduplicated: false,
+      status: 'SENT_VERIFIED',
+      proposal_id: proposalId,
+      stage: row.stage,
+      telegram_message_id: telegramMessageId,
+      founder_notified_at: nowIso,
+      cost_usd: 0,
+    };
+  }
+
+  // Handle external Telegram API HTTP 429 rate limit or transient failure durably (NEVER drop proposal!)
+  const httpStatus = Number(resp?.status || 0);
+  const isRateLimited = httpStatus === 429;
+  const retryAfterSec = isRateLimited
+    ? Math.max(1, Number(payload?.parameters?.retry_after || 5))
+    : Math.min(300, Math.pow(2, Math.min(6, retryCount + 1)) * 5);
+  const nextRetryAt = new Date(nowMs + retryAfterSec * 1000).toISOString();
+  const errSummary = fetchError || payload?.description || `TELEGRAM_HTTP_${httpStatus || 0}`;
+
+  await db.prepare(
+    `UPDATE omega_idempotency_keys
+        SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+      WHERE idempotency_key = ?`
+  ).bind(JSON.stringify({
+    proposal_id: proposalId,
+    retry_count: retryCount + 1,
+    http_status: httpStatus,
+    rate_limited: isRateLimited,
+    retry_after_sec: retryAfterSec,
+    next_retry_at: nextRetryAt,
+    last_error: String(errSummary).slice(0, 200),
+  }), nowIso, idemKey).run().catch(() => {});
+
+  await writeOmegaAuditLog(db, {
+    actor: row.proposer_employee_id || 'forge_core',
+    action: isRateLimited ? 'FORGE_PROPOSAL_TELEGRAM_429_RETRY_SCHEDULED' : 'FORGE_PROPOSAL_DELIVERY_RETRY_SCHEDULED',
+    channelId: row.channel_id || 'tamanina_space',
+    correlationId: corrId,
+    outcome: 'FAILED_RETRYABLE',
+    detail: {
+      proposal_id: proposalId,
+      http_status: httpStatus,
+      retry_after_sec: retryAfterSec,
+      next_retry_at: nextRetryAt,
+      retry_count: retryCount + 1,
+      error: String(errSummary).slice(0, 180),
     },
   }).catch(() => {});
 
   return {
     ok: true,
-    status: 'PROMOTED_TO_GATE1_IDEA_PENDING',
-    promoted_proposal_id: queued.id,
-    telegram_status: telegramStatus,
-    telegram_message_id: telegramMessageId,
+    delivered: false,
+    retry_scheduled: true,
+    rate_limited: isRateLimited,
+    status: isRateLimited ? 'TELEGRAM_RATE_LIMITED_RETRY_SCHEDULED' : 'DELIVERY_FAILED_RETRY_SCHEDULED',
+    proposal_id: proposalId,
+    stage: row.stage,
+    retry_after_sec: retryAfterSec,
+    next_retry_at: nextRetryAt,
+    error: errSummary,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Institution-wide entrypoint allowing ANY of the 16 employees (AGT-01..AGT-16) to
+ * independently propose an invention, tool, architectural improvement, or new capability
+ * at any time with immediate durable Founder Telegram delivery (zero daily cap / zero 24h wait).
+ * Duplicate proposals (same channel + normalized title + target_tool_id while open) are
+ * cleanly deduplicated without duplicate Telegram notifications.
+ */
+export async function proposeAndDeliverForgeInvention(db, env = {}, {
+  channelId = 'tamanina_space',
+  lab = 'intelligence',
+  proposerEmployeeId = 'AGT-01',
+  titleAr,
+  problemOrOpportunityAr = '',
+  summaryAr = '',
+  expectedBenefitAr = '',
+  technicalFeasibilityAr = '',
+  requiredResourcesAr = '',
+  risksAndLimitationsAr = '',
+  pricingTier = 'free',
+  estimatedCostUsdMonthly = 0,
+  evidenceIds = [],
+  targetToolId = null,
+  metadata = {},
+} = {}, {
+  fetchImpl = fetch,
+  sendTelegram = true,
+  nowMs = Date.now(),
+} = {}) {
+  await ensureForgeTables(db);
+  const cleanTitle = String(titleAr || '').trim();
+  const cleanSummary = String(summaryAr || problemOrOpportunityAr || expectedBenefitAr || '').trim();
+  if (!cleanTitle || !cleanSummary) {
+    return { ok: false, code: 'PROPOSAL_FIELDS_REQUIRED', cost_usd: 0 };
+  }
+  const safeLab = ['cinema', 'intelligence', 'competitive'].includes(String(lab || '').toLowerCase())
+    ? String(lab).toLowerCase()
+    : 'intelligence';
+  const fingerprint = await computeForgeProposalFingerprint(channelId, cleanTitle, targetToolId || '');
+
+  // Deduplicate exact open/recent identical proposals so repeated calls never spam identical cards
+  const dup = await db.prepare(
+    `SELECT id, stage, founder_notified_at, metadata_json
+       FROM omega_forge_proposals
+      WHERE channel_id = ?
+        AND stage NOT IN ('REJECTED', 'ABORTED_MAX_REPAIRS', 'ROLLED_BACK')
+        AND json_extract(metadata_json, '$.proposal_fingerprint') = ?
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId, fingerprint).first().catch(() => null);
+
+  if (dup?.id) {
+    const dupMeta = extractJsonSafe(dup.metadata_json || '{}') || {};
+    // If duplicate was created earlier but interrupted before Telegram delivery, complete its delivery now without creating a 2nd row!
+    if (!dup.founder_notified_at) {
+      const recoveryDelivery = await deliverForgeProposalToFounderImmediately(db, env, dup.id, { fetchImpl, sendTelegram, nowMs })
+        .catch(() => ({ ok: false, delivered: false, status: 'RETRY_SCHEDULED' }));
+      return {
+        ok: true,
+        deduplicated: true,
+        proposal_id: dup.id,
+        stage: recoveryDelivery.stage || dup.stage,
+        delivery: recoveryDelivery,
+        telegram_message_id: recoveryDelivery.telegram_message_id || null,
+        cost_usd: 0,
+      };
+    }
+    return {
+      ok: true,
+      deduplicated: true,
+      proposal_id: dup.id,
+      stage: dup.stage,
+      delivery: {
+        ok: true,
+        delivered: false,
+        deduplicated: true,
+        status: 'ALREADY_DELIVERED_DEDUPLICATED',
+        telegram_message_id: dupMeta.gate1_telegram_message_id || null,
+      },
+      telegram_message_id: dupMeta.gate1_telegram_message_id || null,
+      cost_usd: 0,
+    };
+  }
+
+  const fullMetadata = {
+    ...(metadata && typeof metadata === 'object' ? metadata : {}),
+    proposal_fingerprint: fingerprint,
+    problem_or_opportunity_ar: String(problemOrOpportunityAr || cleanSummary).slice(0, 320),
+    business_impact_ar: String(expectedBenefitAr || '').slice(0, 260),
+    technical_feasibility_ar: String(technicalFeasibilityAr || '').slice(0, 260),
+    required_resources_ar: String(requiredResourcesAr || '').slice(0, 180),
+    risks_and_limitations_ar: String(risksAndLimitationsAr || '').slice(0, 260),
+    pricing_tier: String(pricingTier || 'free'),
+    estimated_cost_usd_monthly: Math.max(0, Number(estimatedCostUsdMonthly || 0)),
+    auto_spend_allowed: false,
+  };
+
+  const created = await createForgeProposal(db, {
+    channelId,
+    lab: safeLab,
+    titleAr: cleanTitle,
+    summaryAr: cleanSummary,
+    proposerEmployeeId,
+    evidenceIds: Array.isArray(evidenceIds) ? evidenceIds : [],
+    targetToolId,
+    metadata: fullMetadata,
+  });
+  if (!created?.ok || !created.proposal_id) return { ok: false, code: created?.code || 'PROPOSAL_CREATE_FAILED', cost_usd: 0 };
+
+  // Non-blocking immediate delivery: any Telegram outage/429 schedules durable retry without failing proposal creation!
+  const delivery = await deliverForgeProposalToFounderImmediately(db, env, created.proposal_id, { fetchImpl, sendTelegram, nowMs })
+    .catch((err) => ({ ok: true, delivered: false, retry_scheduled: true, status: 'DELIVERY_FAILED_RETRY_SCHEDULED', error: String(err?.message || err) }));
+
+  return {
+    ok: true,
+    deduplicated: false,
+    proposal_id: created.proposal_id,
+    stage: delivery?.stage || 'GATE1_IDEA_PENDING',
+    delivery,
+    telegram_message_id: delivery?.telegram_message_id || null,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Automatically delivers ALL legitimate pending/unnotified FORGE proposals (both `PROPOSAL`
+ * and interrupted/429-queued `GATE1_IDEA_PENDING` rows with `founder_notified_at IS NULL`,
+ * including historical pending proposals such as `FRG-PRP-8F796A3A`).
+ * Zero daily cap, zero 24-hour wait, respects external Telegram HTTP 429 `retry_after`.
+ */
+export async function drainQueuedForgeProposalsToGate1(db, env = {}, {
+  channelId = 'tamanina_space',
+  fetchImpl = fetch,
+  sendTelegram = true,
+  limit = 20,
+  nowMs = Date.now(),
+} = {}) {
+  if (!db) return { ok: false, skipped: true, reason: 'DB_UNAVAILABLE', cost_usd: 0 };
+  await ensureForgeTables(db);
+  const safeLimit = Math.max(1, Math.min(50, Number(limit || 20)));
+  const pendingRows = (await db.prepare(
+    `SELECT * FROM omega_forge_proposals
+      WHERE channel_id = ?
+        AND stage IN ('PROPOSAL', 'GATE1_IDEA_PENDING')
+        AND founder_notified_at IS NULL
+        AND title_ar NOT LIKE 'اختبار حي%'
+      ORDER BY created_at ASC
+      LIMIT ?`
+  ).bind(channelId, safeLimit).all().catch(() => ({ results: [] })))?.results || [];
+
+  if (pendingRows.length === 0) {
+    return {
+      ok: true,
+      status: 'NO_QUEUED_PROPOSALS',
+      promoted_proposal_id: null,
+      promoted_proposal_ids: [],
+      delivered_count: 0,
+      deliveries: [],
+      cost_usd: 0,
+    };
+  }
+
+  const deliveries = [];
+  const promotedIds = [];
+  let rateLimitedHit = false;
+  for (const prop of pendingRows) {
+    const dlv = await deliverForgeProposalToFounderImmediately(db, env, prop.id, {
+      fetchImpl,
+      sendTelegram,
+      nowMs,
+    }).catch((err) => ({ ok: false, delivered: false, proposal_id: prop.id, status: 'DELIVERY_ERROR', error: String(err?.message || err) }));
+    deliveries.push(dlv);
+    if (dlv?.delivered) promotedIds.push(prop.id);
+    if (dlv?.rate_limited) {
+      rateLimitedHit = true;
+      break; // Respect Telegram's external retry_after immediately; remaining items stay queued for next tick
+    }
+  }
+
+  const firstDelivered = deliveries.find((d) => d?.delivered) || deliveries[0] || null;
+  return {
+    ok: true,
+    status: promotedIds.length > 0
+      ? 'PROMOTED_TO_GATE1_IDEA_PENDING'
+      : (rateLimitedHit ? 'TELEGRAM_RATE_LIMITED_RETRY_SCHEDULED' : (firstDelivered?.status || 'RETRY_SCHEDULED')),
+    promoted_proposal_id: promotedIds[0] || null,
+    promoted_proposal_ids: promotedIds,
+    delivered_count: promotedIds.length,
+    pending_scanned: pendingRows.length,
+    rate_limited: rateLimitedHit,
+    telegram_status: firstDelivered?.status || null,
+    telegram_message_id: firstDelivered?.telegram_message_id || null,
+    deliveries,
     cost_usd: 0,
   };
 }
