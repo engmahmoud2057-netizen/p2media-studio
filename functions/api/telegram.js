@@ -1829,7 +1829,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     if (liveActState.kill_switch_active || resume?.providerUnavailable) {
       inference = { calls: 0, reason: resume?.providerUnavailable ? 'GEMINI_COOLDOWN_EXCEEDS_REQUEST_WINDOW' : 'OMEGA_KILL_SWITCH_ACTIVE' };
     } else if (execAuthorized) {
-      const invokeSpecialist = async ({ subtaskId, targetEmployeeId, targetMeta, callerEmployeeId, objectiveAr, evidenceContextAr }) => {
+      const invokeSpecialist = async ({ subtaskId, mode = 'investigate', targetEmployeeId, targetMeta, callerEmployeeId, objectiveAr, evidenceContextAr }) => {
         const specCorr = `${baseCorr}:sub:${subtaskId}`;
         let roleCtxSummary = '';
         try {
@@ -1837,10 +1837,16 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           const rCtx = await buildRoleSpecificEmployeeContext(db, env, { channelId, employeeId: targetEmployeeId });
           roleCtxSummary = JSON.stringify(rCtx || {}).slice(0, 1400);
         } catch (_) {}
+        const modeInstructionAr = mode === 'critique'
+          ? 'دورك الآن هو النقد المستقل (Adversarial Critique): افحص المقترح أو التحليل الممرّر بعيون ناقدة، اكشف الثغرات والافتراضات غير الموثّقة والمخاطر، وحدّد هل توافق أم تعترض وما التعديل المطلوب.'
+          : mode === 'compare'
+            ? 'دورك الآن هو المقارنة الموضوعية بين مساهمات المتخصصين الممرّرة وترجيح الحل الأقوى بالأدلة الموثّقة.'
+            : 'دورك الآن هو التحقيق المستقل والتشخيص العملي داخل اختصاصك بناءً على الأدلة الحقيقية فقط.';
         const specPrompt = [
           IMMUTABLE_HARD_RED_LINES_AR,
           `أنت ${targetMeta.name_ar} (${targetEmployeeId} — ${targetMeta.role_ar}) بقناة ${ch.name}.`,
-          `تم تفويضك من ${specialist.name_ar} (${callerEmployeeId}) لإنجاز مهمة تحليلية/تشخيصية مستقلة داخل اختصاصك:`,
+          `تم تفويضك من ${specialist.name_ar} (${callerEmployeeId}) لإنجاز مهمة مستقلة داخل اختصاصك:`,
+          modeInstructionAr,
           `المهمة: ${objectiveAr}`,
           evidenceContextAr ? `السياق والأدلة الممرّرة: ${evidenceContextAr}` : null,
           roleCtxSummary ? `السياق الحي الخاص بدورك من D1: ${roleCtxSummary}` : null,
@@ -1917,7 +1923,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         toolImplOverrides,
         invokeSpecialist,
         delegationDepth: 0,
-        ...(resume?.synthesisOnly ? { maxToolRounds: 0 } : (!resume && !telegramExecutive?.hosted ? { maxToolRounds: 1 } : {})),
+        ...(resume?.synthesisOnly ? { maxToolRounds: 0 } : (!resume && !telegramExecutive?.hosted ? { maxToolRounds: 1 } : { maxToolRounds: 3 })),
         initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
         initialSubtasks: completedSubtasks,
         onStageCheckpoint: typeof resume?.onStageCheckpoint === 'function' ? resume.onStageCheckpoint : null,

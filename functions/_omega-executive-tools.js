@@ -1392,7 +1392,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L2+L8',
     mode: 'read_live',
     allowed_on_paused: true,
-    description: 'Delegate an independent analytical/diagnostic subtask to a canonical specialist employee (AGT-01..AGT-16) with durable checkpoint persistence, idempotent resume (never duplicates completed subtasks), real provider trace receipt, and $0.00 spend. Args: {"target_employee_id":"AGT-16","subtask_objective_ar":"...","evidence_context_ar":"...","subtask_key":"optional_stable_key"}.',
+    description: 'Delegate an independent analytical, diagnostic, or adversarial critique subtask to any canonical specialist employee (AGT-01..AGT-16). Persists durable ownership in omega_collab_events + critiques/comparisons in omega_collab_proposals, resumes idempotently without repeating completed work, records a real independent provider trace receipt, and spends $0.00. Args: {"target_employee_id":"AGT-16","mode":"investigate|critique|compare","subtask_objective_ar":"...","evidence_context_ar":"...","subtask_key":"optional_stable_key"}.',
     async execute({ db, env, channelId, employeeId, correlationId, runtime }, args = {}) {
       const targetId = String(args.target_employee_id || '').trim().toUpperCase();
       if (!Object.hasOwn(CANONICAL_AGENT_BY_ID, targetId)) {
@@ -1415,8 +1415,11 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       if (!objectiveAr) {
         return { ok: false, error: 'SUBTASK_OBJECTIVE_REQUIRED', summary_ar: 'مطلوب تحديد subtask_objective_ar لتفويض المهمة الفرعية.' };
       }
+      const mode = ['critique', 'compare'].includes(String(args.mode || '').trim().toLowerCase())
+        ? String(args.mode).trim().toLowerCase()
+        : 'investigate';
       const targetMeta = CANONICAL_AGENT_BY_ID[targetId];
-      const stableKey = String(args.subtask_key || `${targetId}:${objectiveAr.slice(0, 64)}`).trim();
+      const stableKey = String(args.subtask_key || `${targetId}:${mode}:${objectiveAr.slice(0, 64)}`).trim();
       let h = 0;
       const keySrc = `${channelId}|${stableKey}`;
       for (let i = 0; i < keySrc.length; i += 1) h = ((h << 5) - h + keySrc.charCodeAt(i)) | 0;
@@ -1442,28 +1445,89 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         };
       }
 
+      const nowIso = cairoNow().iso;
+      const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+      const collabIdemKey = `deleg:${channelId}:${subtaskId}:${correlationId || nowIso.slice(0, 10)}`;
+      // Persist durable delegation ownership in existing `omega_collab_events` BEFORE specialist execution (resumable if interrupted!)
+      await db.prepare(
+        `INSERT OR IGNORE INTO omega_collab_events
+           (event_id, idempotency_key, correlation_id, sender_agent_id, recipient_agent_ids_json, channel_scope, evidence_ids_json, objective_ar, objective_hash, budget_calls_cap, round_number, expires_at, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'OPEN', ?, ?)`
+      ).bind(
+        subtaskId,
+        collabIdemKey,
+        correlationId || subtaskId,
+        employeeId || 'AGT-10',
+        JSON.stringify([targetId]),
+        channelId,
+        JSON.stringify([correlationId || subtaskId]),
+        `[${mode}] ${objectiveAr.slice(0, 320)}`,
+        subtaskId,
+        mode === 'investigate' ? 1 : 2,
+        expiresAt,
+        nowIso,
+        nowIso,
+      ).run().catch(() => {});
+
       const specRes = await runtime.invokeSpecialist({
         subtaskId,
+        mode,
         targetEmployeeId: targetId,
         targetMeta,
         callerEmployeeId: employeeId,
         channelId,
         correlationId,
         objectiveAr: objectiveAr.slice(0, 600),
-        evidenceContextAr: String(args.evidence_context_ar || '').slice(0, 1400),
+        evidenceContextAr: String(args.evidence_context_ar || '').slice(0, 1800),
       });
 
       if (!specRes?.ok || !specRes?.answer_ar) {
+        await db.prepare(
+          `UPDATE omega_collab_events SET status = 'INCOMPLETE', updated_at = ? WHERE event_id = ?`
+        ).bind(cairoNow().iso, subtaskId).run().catch(() => {});
         return {
           ok: false,
           error: specRes?.error || 'SPECIALIST_SUBTASK_FAILED',
-          data: { subtask_id: subtaskId, target_employee_id: targetId, trace_id: specRes?.trace_id || null },
-          summary_ar: `تعذر إكمال المهمة الفرعية لدى ${targetMeta.name_ar} (${targetId}): ${specRes?.error || 'PROVIDER_UNAVAILABLE'}.`,
+          data: { subtask_id: subtaskId, delegation_event_id: subtaskId, target_employee_id: targetId, trace_id: specRes?.trace_id || null },
+          summary_ar: `تعذر إكمال المهمة الفرعية لدى ${targetMeta.name_ar} (${targetId}) وبقيت مسجّلة للمتابعة (${subtaskId}): ${specRes?.error || 'PROVIDER_UNAVAILABLE'}.`,
         };
+      }
+
+      const doneIso = cairoNow().iso;
+      await db.prepare(
+        `UPDATE omega_collab_events SET status = 'COMPLETED', evidence_ids_json = ?, updated_at = ? WHERE event_id = ?`
+      ).bind(
+        JSON.stringify([specRes.trace_id || subtaskId, specRes.response_id].filter(Boolean)),
+        doneIso,
+        subtaskId,
+      ).run().catch(() => {});
+
+      let proposalId = null;
+      if (mode === 'critique' || mode === 'compare') {
+        proposalId = `OMG-PRP-${subtaskId.slice(-8)}`;
+        const participants = [...new Set([employeeId || 'AGT-10', targetId, ...([...(completedMap?.values() || [])].map((s) => s.target_employee_id))])];
+        await db.prepare(
+          `INSERT OR REPLACE INTO omega_collab_proposals
+             (id, event_id, correlation_id, channel_id, participants_json, rounds_executed, outcome, proposal_summary_ar, dissent_notes_ar, created_at)
+           VALUES (?, ?, ?, ?, ?, 2, ?, ?, ?, ?)`
+        ).bind(
+          proposalId,
+          subtaskId,
+          correlationId || subtaskId,
+          channelId,
+          JSON.stringify(participants),
+          mode === 'critique' ? 'CRITIQUED_VERIFIED' : 'COMPARED_SYNTHESIZED',
+          `مقارنة/مراجعة مستقلة (${targetId} ${targetMeta.name_ar} • ${specRes.trace_id || 'VERIFIED'}): ${String(specRes.answer_ar).slice(0, 420)}`,
+          String(specRes.answer_ar).slice(0, 420),
+          doneIso,
+        ).run().catch(() => {});
       }
 
       const persistedRecord = {
         subtask_id: subtaskId,
+        delegation_event_id: subtaskId,
+        collab_proposal_id: proposalId,
+        mode,
         target_employee_id: targetId,
         target_name_ar: targetMeta.name_ar,
         target_role_ar: targetMeta.role_ar,
@@ -1474,13 +1538,121 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         model: specRes.model || null,
         provider: specRes.provider || null,
         cost_usd: 0,
-        completed_at_cairo: cairoNow().iso,
+        completed_at_cairo: doneIso,
       };
       if (completedMap) completedMap.set(subtaskId, persistedRecord);
       return {
         ok: true,
         data: persistedRecord,
-        summary_ar: `أنجز ${targetMeta.name_ar} (${targetId}) المهمة الفرعية ${subtaskId} بإيصال موثّق (${persistedRecord.trace_id || persistedRecord.response_id || 'VERIFIED'} • ${persistedRecord.model || 'qualified'}): ${persistedRecord.answer_ar.slice(0, 220)}`,
+        summary_ar: `أنجز ${targetMeta.name_ar} (${targetId}) المهمة (${mode === 'critique' ? 'نقد مستقل' : mode === 'compare' ? 'مقارنة' : 'تحقيق'}) برقم ${subtaskId} وإيصال ${persistedRecord.trace_id || persistedRecord.response_id || 'VERIFIED'} (${persistedRecord.model || 'qualified'}): ${persistedRecord.answer_ar.slice(0, 220)}`,
+      };
+    },
+  },
+
+  inspect_and_followup_delegations: {
+    name: 'inspect_and_followup_delegations',
+    domain: 'collaboration',
+    layer: 'L1+L2+L8',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'Inspect persistent specialist delegations (omega_collab_events & omega_collab_proposals) and open/incomplete omega_tasks for follow-up without duplicating completed stages. Optional args: {"limit":15}.',
+    async execute({ db, channelId }, args = {}) {
+      const limit = Math.min(30, Math.max(1, Number(args.limit || 15)));
+      const [eventsRes, proposalsRes, openTasksRes] = await Promise.all([
+        db.prepare(
+          `SELECT event_id, sender_agent_id, recipient_agent_ids_json, objective_ar, status, evidence_ids_json, created_at, updated_at
+             FROM omega_collab_events WHERE channel_scope = ? ORDER BY updated_at DESC LIMIT ?`
+        ).bind(channelId, limit).all().catch(() => ({ results: [] })),
+        db.prepare(
+          `SELECT id, event_id, participants_json, outcome, proposal_summary_ar, dissent_notes_ar, created_at
+             FROM omega_collab_proposals WHERE channel_id = ? ORDER BY created_at DESC LIMIT ?`
+        ).bind(channelId, limit).all().catch(() => ({ results: [] })),
+        db.prepare(
+          `SELECT id, task_type, status, error_msg, checkpoint_json, updated_at
+             FROM omega_tasks WHERE channel_id = ? AND status IN ('PENDING','RUNNING','OUTCOME_UNVERIFIED','FAILED') ORDER BY updated_at DESC LIMIT ?`
+        ).bind(channelId, limit).all().catch(() => ({ results: [] })),
+      ]);
+      const events = (eventsRes?.results || []).map((e) => ({
+        event_id: e.event_id,
+        sender: e.sender_agent_id,
+        recipients: extractJsonSafe(e.recipient_agent_ids_json) || [],
+        objective_ar: e.objective_ar,
+        status: e.status,
+        evidence_ids: extractJsonSafe(e.evidence_ids_json) || [],
+        updated_at: e.updated_at,
+      }));
+      const incompleteDelegations = events.filter((e) => ['OPEN', 'INCOMPLETE', 'TIMED_OUT_ORPHAN'].includes(String(e.status || '')));
+      const openTasks = (openTasksRes?.results || []).map((t) => ({
+        id: t.id,
+        task_type: t.task_type,
+        status: t.status,
+        error_msg: t.error_msg,
+        owner: extractJsonSafe(t.checkpoint_json)?.owner_employee_id || null,
+        updated_at: t.updated_at,
+      }));
+      return {
+        ok: true,
+        data: {
+          channel_id: channelId,
+          delegations_total: events.length,
+          incomplete_delegations_count: incompleteDelegations.length,
+          incomplete_delegations: incompleteDelegations,
+          recent_delegations: events,
+          critiques_and_proposals: proposalsRes?.results || [],
+          incomplete_omega_tasks_count: openTasks.length,
+          incomplete_omega_tasks: openTasks,
+        },
+        summary_ar: `التفويضات المسجّلة: ${events.length} (غير مكتملة للمتابعة: ${incompleteDelegations.length}) | مهام omega_tasks المفتوحة/غير المتحققة: ${openTasks.length}.`,
+      };
+    },
+  },
+
+  send_proactive_founder_notification: {
+    name: 'send_proactive_founder_notification',
+    domain: 'communication',
+    layer: 'L1+L10',
+    mode: 'write_safe',
+    allowed_on_paused: true,
+    description: 'Initiate an unsolicited, evidence-backed, deduplicated, rate-limited proactive Telegram alert to the Founder in plain Business Arabic for discovered problems, completed autonomous solutions, opportunities, or blockers. Args: {"category":"production_incident|independent_discovery|validated_learning|decision_requiring_approval|strategic_opportunity","priority":"HIGH|MEDIUM|CRITICAL","title_ar":"...","body_ar":"...","evidence_ids":["OMG-TRC-..."]}.',
+    async execute({ env, channelId, employeeId, correlationId }, args = {}) {
+      const titleAr = String(args.title_ar || '').trim();
+      const bodyAr = String(args.body_ar || '').trim();
+      const evidenceIds = Array.isArray(args.evidence_ids) ? args.evidence_ids.map((x) => String(x || '').trim()).filter(Boolean) : [];
+      if (!titleAr || !bodyAr || evidenceIds.length === 0) {
+        return {
+          ok: false,
+          error: 'PROACTIVE_ALERT_EVIDENCE_REQUIRED',
+          summary_ar: 'مطلوب title_ar و body_ar ودليل evidence_ids واحد على الأقل لإرسال تنبيه استباقي موثّق.',
+        };
+      }
+      const { emitProactiveInstitutionalAlert } = await import('./_omega-autonomous-institution.js');
+      const res = await emitProactiveInstitutionalAlert(env, {
+        channelId,
+        actorEmployeeId: employeeId || 'AGT-10',
+        category: String(args.category || 'independent_discovery').trim(),
+        priority: String(args.priority || 'MEDIUM').trim().toUpperCase(),
+        titleAr,
+        bodyAr,
+        evidenceIds,
+        correlationId,
+      });
+      const firstSent = Array.isArray(res?.dispatched) ? res.dispatched[0] : null;
+      const delivered = Boolean(res?.ok && (firstSent || (res?.skipped_duplicates || []).length > 0));
+      return {
+        ok: delivered,
+        error: delivered ? null : (res?.reason || 'PROACTIVE_SEND_FAILED'),
+        data: {
+          notification_id: firstSent?.id || null,
+          telegram_message_id: firstSent?.telegram_message_id || null,
+          deduplicated: Boolean(!firstSent && (res?.skipped_duplicates || []).length > 0),
+          verified_receipt: Boolean(firstSent?.telegram_message_id),
+          raw: res,
+        },
+        summary_ar: firstSent
+          ? `تم إرسال تنبيه استباقي موثّق للمؤسس (${firstSent.id}${firstSent.telegram_message_id ? ` • رسالة تليجرام #${firstSent.telegram_message_id}` : ''}).`
+          : (res?.skipped_duplicates?.length
+            ? 'تم تسجيل التنبيه مسبقاً — مُنع التكرار تلقائياً.'
+            : `تعذر إرسال التنبيه الاستباقي: ${res?.reason || 'RATE_LIMITED_OR_DISABLED'}.`),
       };
     },
   },

@@ -2972,7 +2972,7 @@ export async function onRequest({ request, env: rawEnv }) {
     const res = await recoverAutonomousDailyProductionLifecycle(env, {
       channelId: String(body.channel_id || 'tamanina_space'),
       triggerSlot: String(body.trigger_slot || 'studio_workflow_preflight'),
-      suppressProactiveTelegram: continuation,
+      suppressProactiveTelegram: Boolean(body.suppress_proactive_telegram === true),
       releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
       remediateBlockedFn: remediateBlockedEpisodes,
       conveneMeetingFn: conveneChannelExecutiveMeeting,

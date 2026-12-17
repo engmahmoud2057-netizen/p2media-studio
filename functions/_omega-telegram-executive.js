@@ -612,11 +612,19 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
   // Prioritize CRITICAL -> HIGH -> MEDIUM -> LOW
   const sorted = [...validItems].sort((a, b) => (PRIORITY_RANK[b.priority || 'MEDIUM'] || 2) - (PRIORITY_RANK[a.priority || 'MEDIUM'] || 2));
 
-  // Check rate limits (hourly & daily)
-  const sentTodayRow = await db.prepare(
-    `SELECT COUNT(*) AS cnt FROM omega_telegram_proactive_outbox WHERE channel_id = ? AND status = 'SENT'`
-  ).bind(channelId).first().catch(() => ({ cnt: 0 }));
-  let sentCount = Number(sentTodayRow?.cnt || 0);
+  // Check rate limits (hourly AND daily windows — never lifetime cumulative!)
+  const [sentHourRow, sentDayRow] = await Promise.all([
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'SENT' AND datetime(sent_at) >= datetime('now', '-1 hour')`
+    ).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'SENT' AND datetime(sent_at) >= datetime('now', '-24 hours')`
+    ).bind(channelId).first().catch(() => ({ cnt: 0 })),
+  ]);
+  let sentHourCount = Number(sentHourRow?.cnt || 0);
+  let sentDayCount = Number(sentDayRow?.cnt || 0);
 
   const corr = correlationId || createCorrelationId('OMG-PROACT');
   const dispatched = [];
@@ -636,9 +644,9 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
 
     const id = uid('OMG-NOTIF');
     const now = nowIso();
-    const cleanBody = sanitizeOutgoingExecutiveReply(`${item.title_ar}\n${item.body_ar}`);
+    const cleanBody = sanitizeOutgoingExecutiveReply(`${item.title_ar}\n${item.body_ar}`).replace(/[*`]+/g, '');
 
-    if (sentCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR && item.priority !== 'CRITICAL') {
+    if ((sentHourCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR || sentDayCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_DAY) && item.priority !== 'CRITICAL') {
       await db.prepare(
         `INSERT INTO omega_telegram_proactive_outbox
           (id, channel_id, category, priority, dedupe_hash, title_ar, body_ar, evidence_ids_json, status, retry_count, correlation_id, created_at)
@@ -650,9 +658,11 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
 
     let sendOk = true;
     let errMsg = '';
+    let telegramMessageId = null;
     if (typeof sendFn === 'function') {
       try {
         const r = await sendFn(cleanBody, item);
+        telegramMessageId = r?.message_id ?? r?.result?.message_id ?? null;
         if (r && r.ok === false) {
           sendOk = false;
           errMsg = String(r.error || 'telegram_send_failed');
@@ -674,8 +684,29 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
     ).run();
 
     if (sendOk) {
-      sentCount += 1;
-      dispatched.push({ id, category: item.category, priority: item.priority || 'MEDIUM', title_ar: item.title_ar });
+      sentHourCount += 1;
+      sentDayCount += 1;
+      dispatched.push({
+        id,
+        category: item.category,
+        priority: item.priority || 'MEDIUM',
+        title_ar: item.title_ar,
+        telegram_message_id: telegramMessageId,
+      });
+      await writeOmegaAuditLog(db, {
+        actor: item.actor_employee_id || 'AGT-10',
+        action: 'PROACTIVE_TELEGRAM_SENT',
+        channelId,
+        correlationId: corr,
+        outcome: 'OK',
+        detail: {
+          notification_id: id,
+          category: item.category,
+          priority: item.priority || 'MEDIUM',
+          telegram_message_id: telegramMessageId,
+          evidence_ids: item.evidence_ids,
+        },
+      }).catch(() => {});
     } else {
       failed.push({ id, category: item.category, status: 'FAILED_RETRYABLE', error: errMsg });
     }

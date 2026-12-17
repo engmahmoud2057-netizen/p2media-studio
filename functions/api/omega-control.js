@@ -24,7 +24,11 @@ import {
   selectAdaptiveReasoningDepth,
 } from '../_omega-cognitive-policy.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
-import { buildRoleSpecificEmployeeContext, buildVerifiedOperationalContextForDecisions } from '../_omega-autonomous-institution.js';
+import {
+  buildRoleSpecificEmployeeContext,
+  buildVerifiedOperationalContextForDecisions,
+  runAutonomousProblemOwnershipCycle,
+} from '../_omega-autonomous-institution.js';
 import {
   assertOmegaContractInvariants,
   assertOmegaLeaseActive,
@@ -339,6 +343,54 @@ export async function onRequest({ request, env: rawEnv }) {
       detail: { intent_id: intentId, external_ref_id: body.external_ref_id || null, note: body.note || '' },
     });
     return jsonResponse(200, { ok: true, intent_id: intentId, status: nextStatus, correlation_id: correlationId });
+  }
+
+  if (action === 'run_autonomous_problem_ownership_cycle') {
+    const res = await runAutonomousProblemOwnershipCycle(env, {
+      channelId: String(body.channel_id || 'tamanina_space'),
+      triggerSlot: String(body.trigger_slot || 'omega_control_verification'),
+      sendProactiveTelegram: body.send_proactive_telegram !== false,
+      force: Boolean(body.force),
+    });
+    return jsonResponse(res.ok ? 200 : 409, res);
+  }
+
+  if (action === 'verify_telegram_delegation_live') {
+    const chId = String(body.channel_id || 'tamanina_space');
+    const promptAr = String(
+      body.message_ar
+      || 'يا طارق، اعمل تفويض فوري لمهمة تحليلية مستقلة ليوسف (AGT-16) لتقييم أول ثانيتين في هوك القناة الحالية، ثم فوّض المدقق (AGT-11) بوضع النقد (mode=critique) لمراجعة تحليل يوسف، وتابع حالة التفويضات بأداة inspect_and_followup_delegations قبل أن تلخص لي القرار النهائي باختصار وبأرقام موثقة.'
+    );
+    const res = await handleHumanDirectorMessage(env, {
+      channelId: chId,
+      message: promptAr,
+      senderName: 'Founder (Controlled Verification)',
+      telegramExecutive: {
+        hosted: true,
+        chatId: String(env.CREATOR_TELEGRAM_CHAT_ID || env.TELEGRAM_FOUNDER_CHAT_ID || '6065493331'),
+        authorized: true,
+      },
+    });
+    return jsonResponse(res?.ok !== false ? 200 : 503, {
+      ok: Boolean(res?.reply_ar),
+      execution_class: 'CONTROLLED_VERIFICATION',
+      channel_id: chId,
+      trace_id: res?.trace_id || null,
+      provider: res?.provider || null,
+      model: res?.model || null,
+      executed_tools: (res?.executed_tools || []).map((t) => ({
+        tool: t?.tool,
+        ok: t?.ok,
+        target_employee_id: t?.data?.target_employee_id || null,
+        mode: t?.data?.mode || null,
+        subtask_id: t?.data?.subtask_id || null,
+        trace_id: t?.data?.trace_id || null,
+        proposal_id: t?.data?.proposal_id || null,
+      })),
+      completed_subtasks: res?.completed_subtasks || [],
+      reply_preview_ar: String(res?.reply_ar || '').slice(0, 600),
+      spend_usd: 0,
+    });
   }
 
   if (action === 'run_daily_audit') {
