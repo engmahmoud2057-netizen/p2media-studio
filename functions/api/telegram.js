@@ -2538,6 +2538,15 @@ export async function onRequestPost({ request, env: rawEnv, waitUntil }) {
         AND (json_extract(payload_json,'$.expires') < ? OR datetime(updated_at) < datetime('now','-25 minutes'))`)
       .bind(Date.now() - 60000).run().catch(() => null);
 
+    // 0a-3) Cleanly retire expired TG_WAITING checkpoints (> 20m past expires) so they never spam late replies or false stuck alerts
+    await env.DB.prepare(`UPDATE omega_reasoning_checkpoints
+      SET status='TG_EXPIRED', last_error=COALESCE(last_error, 'CHECKPOINT_WINDOW_EXPIRED'), updated_at=datetime('now')
+      WHERE capability='private_telegram' AND channel_id='tamanina_space'
+        AND status IN ('TG_WAITING','TG_DISPATCH_UNVERIFIED')
+        AND CAST(COALESCE(json_extract(payload_json,'$.expires'), 0) AS INTEGER) > 0
+        AND CAST(json_extract(payload_json,'$.expires') AS INTEGER) < ?`)
+      .bind(Date.now() - 1200000).run().catch(() => null);
+
     // 0b) Bounded orphan reservation reconciliation: any RESERVED row older than 25 minutes
     //     (past the 20-min inference safety ceiling) is conservatively reconciled with
     //     units_actual = units_reserved so daily quota caps remain strict with ZERO stuck RESERVED orphans.

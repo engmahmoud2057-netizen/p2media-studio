@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           test -n "$BRIDGE"
           base=https://p2media-studio.pages.dev/api
-          # Wait up to 240s for Cloudflare Pages to finish deploying GITHUB_SHA on push-triggered recovery
+          # Wait up to 240s for Cloudflare Pages to finish deploying GITHUB_SHA (+ 15s edge propagation settle)
           deployed=0
           for attempt in $(seq 1 48); do
             if curl -fsS --max-time 15 "$base/health" | jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .database=="readable" and .deployed_commit_sha==$sha' >/dev/null 2>&1; then
