@@ -983,6 +983,11 @@ def _run_merge_phase() -> int:
     proposal_id = (os.environ.get("FORGE_PROPOSAL_ID") or "").strip()
     pr_number = int(os.environ.get("FORGE_PR_NUMBER") or "0")
     expected_sha = (os.environ.get("FORGE_EXPECTED_SHA") or "").strip()
+    if not proposal_id or pr_number <= 0 or not expected_sha:
+        cmsg = (os.environ.get("COMMIT_MSG") or "").strip()
+        m = re.search(r"\[merge:(FRG-PRP-[A-Z0-9]+):(\d+):([0-9a-f]{40})\]", cmsg)
+        if m:
+            proposal_id, pr_number, expected_sha = m.group(1), int(m.group(2)), m.group(3)
     base_url = (os.environ.get("CREATOR_OS_BASE_URL") or "https://p2media-studio.pages.dev").rstrip("/")
     bridge_key = (os.environ.get("STUDIO_BRIDGE_KEY") or "").strip()
     gh_builtin = (os.environ.get("GITHUB_TOKEN") or "").strip()

@@ -59,7 +59,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   merge_approved_pr:
-    if: github.event_name == 'workflow_dispatch' && inputs.merge_mode == 'true'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.merge_mode == 'true') ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[merge:FRG-PRP-'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -75,6 +77,7 @@ jobs:
           FORGE_PROPOSAL_ID: ${{ inputs.proposal_id }}
           FORGE_PR_NUMBER: ${{ inputs.pr_number }}
           FORGE_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
