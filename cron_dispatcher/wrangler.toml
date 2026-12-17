@@ -12,8 +12,16 @@ P2MEDIA_SCHEDULED_OMEGA_AUDIT = "true"
 [triggers]
 # 2 Cloudflare Workers Free cron slots (well within the 5-cron free limit, $0.00):
 # Slot 1: Exact-second scheduled production slots (10:15, 16:15, 19:15, 22:15, 23:15, 23:45 Cairo)
-# Slot 2: Independent 15-minute Cloudflare heartbeat (workday continuation, Telegram checkpoint recovery, institutional signals)
+# Slot 2: Independent 15-minute Cloudflare heartbeat (workday continuation, Telegram checkpoint recovery, institutional signals, Arena stale-lock auto-reaper)
 crons = [
   "15,45 8,14,17,20,21 * * *",
   "*/15 * * * *"
 ]
+
+# Isolated Arena D1 binding (p2media-rebirth-preview ONLY — zero Production DB mutation, zero frozen V5 protocol mutation)
+# Used exclusively on idle ticks (0 active omega11_reality.yml runs) to reap stale >25m `result IS NULL` journal locks
+# left by the frozen c9b9ce0a origin on mid-cell disconnects so V5 never stalls permanently on CHECKPOINT_PENDING.
+[[d1_databases]]
+binding = "ARENA_DB"
+database_name = "p2media-rebirth-preview"
+database_id = "21342024-39bd-4f54-a73a-76edfcef2fc7"

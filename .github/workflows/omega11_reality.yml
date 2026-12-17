@@ -6,7 +6,7 @@ on:
   schedule:
     - cron: '37 0 * * *' # off-peak post-00:00 UTC quota-reset recovery slot (legacy/V4)
     - cron: '17 1 * * *'
-    - cron: '15 2,6,10,14,18,22 * * *' # V5 Confirmatory autonomous 4h cloud cadence (covers UTC & Pacific resets)
+    - cron: '15 2,6,10,14,18,22 * * *' # V5 Confirmatory autonomous 4h cloud cadence (backed by 15m Cloudflare stale-lock auto-reaper)
   workflow_dispatch:
     inputs:
       mode:

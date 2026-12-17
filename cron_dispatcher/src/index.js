@@ -175,6 +175,94 @@ async function dispatchJob(env, cronExpr, job) {
   return { mode: 'unconfigured', ok: false, status: 500, error: 'Neither GITHUB_DISPATCH_TOKEN nor STUDIO_BRIDGE_KEY is configured' };
 }
 
+export async function reapStaleArenaJournalLocks(env, { fetchImpl = fetch, staleMinutes = 25 } = {}) {
+  const arenaDb = env?.ARENA_DB;
+  if (!arenaDb) return { ok: false, skipped: true, reason: 'ARENA_DB_UNBOUND', reaped_locks: 0, healed_cooldowns: 0 };
+
+  // Fail-closed: check GitHub Actions first — NEVER reap if an Arena run is active OR if GitHub status is unreadable!
+  const owner = String(env?.GITHUB_OWNER || 'engmahmoud2057-netizen').trim();
+  const repo = String(env?.GITHUB_REPO || 'p2media-studio').trim();
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+  try {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'P2Media-Cloudflare-Cron-Dispatcher/1.0',
+      ...(ghToken ? { Authorization: `Bearer ${ghToken}` } : {}),
+    };
+    const runsResp = await fetchImpl(
+      `https://api.github.com/repos/${owner}/${repo}/actions/workflows/omega11_reality.yml/runs?per_page=5`,
+      { headers, signal: AbortSignal.timeout(8000) },
+    );
+    if (!runsResp?.ok) {
+      return { ok: true, skipped: true, reason: `GITHUB_RUNS_HTTP_${runsResp?.status || 0}`, reaped_locks: 0, healed_cooldowns: 0 };
+    }
+    const runsData = await runsResp.json().catch(() => null);
+    const activeRun = (runsData?.workflow_runs || []).find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
+    if (activeRun) {
+      return { ok: true, skipped: true, reason: 'ACTIVE_ARENA_RUN_PRESENT', active_run_id: activeRun.id, reaped_locks: 0, healed_cooldowns: 0 };
+    }
+  } catch (err) {
+    return { ok: true, skipped: true, reason: 'GITHUB_CHECK_UNAVAILABLE', error: String(err?.message || err).slice(0, 120), reaped_locks: 0, healed_cooldowns: 0 };
+  }
+
+  const mins = Math.max(15, Math.min(180, Number(staleMinutes || 25)));
+  // Delete ONLY stale `result IS NULL` journal locks older than `mins` minutes.
+  // NEVER touches any completed (`result IS NOT NULL`) observation or V4/V5 protocol rows!
+  const delRes = await arenaDb.prepare(
+    `DELETE FROM arena_action_journal
+      WHERE result IS NULL
+        AND datetime(created_at) <= datetime('now', '-' || ? || ' minutes')`
+  ).bind(mins).run().catch(() => null);
+  const reapedLocks = Number(delRes?.meta?.changes || 0);
+
+  // Also heal expired Arena provider cooldowns cleanly
+  const healRes = await arenaDb.prepare(
+    `UPDATE omega_provider_health
+        SET status = 'HEALTHY', cooldown_until = NULL, consecutive_failures = 0,
+            last_error_code = NULL, last_error = NULL, updated_at = datetime('now')
+      WHERE status = 'COOLDOWN'
+        AND cooldown_until IS NOT NULL
+        AND julianday(cooldown_until) <= julianday('now')`
+  ).run().catch(() => null);
+  const healedCooldowns = Number(healRes?.meta?.changes || 0);
+
+  let resumeDispatch = null;
+  if (reapedLocks > 0 || healedCooldowns > 0) {
+    const nowIso = new Date().toISOString();
+    const auditId = `OMG-AUD-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    await arenaDb.prepare(
+      `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+       VALUES (?, 'cloudflare_arena_reaper', 'ARENA_STALE_LOCK_AUTO_REAPED', 'tamanina_space', ?, 'OK', ?, ?)`
+    ).bind(
+      auditId,
+      `OMG-ARENA-REAP-${auditId.slice(-8)}`,
+      JSON.stringify({ reaped_locks: reapedLocks, healed_cooldowns: healedCooldowns, stale_minutes: mins, spend_usd: 0 }),
+      nowIso,
+    ).run().catch(() => {});
+
+    // Automatically resume V5 Confirmatory immediately after freeing a stale lock/cooldown!
+    resumeDispatch = await dispatchJob(env, OMEGA_HEARTBEAT_CRON, {
+      label: 'V5_STALE_LOCK_AUTO_RESUME',
+      type: 'github_workflow',
+      workflow: 'omega11_reality.yml',
+      inputs: {
+        mode: 'confirmatory',
+        batch_id: 'CONF-20261215-V5-CONFIRMATORY',
+        recovery_source: 'cloudflare_cron_unattended',
+      },
+    }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 120) }));
+  }
+
+  return {
+    ok: true,
+    skipped: false,
+    reaped_locks: reapedLocks,
+    healed_cooldowns: healedCooldowns,
+    resume_dispatched: Boolean(resumeDispatch?.ok),
+    resume_dispatch: resumeDispatch,
+  };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -191,6 +279,7 @@ export default {
         configured_candidate_cron: OMEGA_AUDIT_CRON,
         configured_heartbeat_cron: OMEGA_HEARTBEAT_CRON,
         omega_audit_dispatch_configured: env?.P2MEDIA_SCHEDULED_OMEGA_AUDIT === 'true',
+        arena_stale_lock_reaper_bound: Boolean(env?.ARENA_DB),
       });
     }
     return new Response('Not Found', { status: 404 });
@@ -209,8 +298,11 @@ export default {
       return;
     }
     if (baseJob.body?.action === 'cloudflare_heartbeat_sweep') {
-      const res = await dispatchJob(env, controller.cron, baseJob);
-      console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
+      const [res, arenaReap] = await Promise.all([
+        dispatchJob(env, controller.cron, baseJob),
+        reapStaleArenaJournalLocks(env).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 120) })),
+      ]);
+      console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok} arena_reaped=${arenaReap?.reaped_locks || 0} arena_healed=${arenaReap?.healed_cooldowns || 0} arena_resumed=${Boolean(arenaReap?.resume_dispatched)}${res.error ? ` err=${res.error}` : ''}`);
       return;
     }
     // Dynamic Multi-Channel Discovery: read all channels with auto_pilot_enabled=1 directly from D1!

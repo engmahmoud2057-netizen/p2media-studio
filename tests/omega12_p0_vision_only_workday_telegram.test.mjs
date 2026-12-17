@@ -27,6 +27,7 @@ import {
   OMEGA_AUDIT_CRON,
   OMEGA_HEARTBEAT_CRON,
   resolveCronJob,
+  reapStaleArenaJournalLocks,
 } from '../cron_dispatcher/src/index.js';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
 import { classifyInFlightOperationalFailure } from '../functions/_omega-forge-core.js';
@@ -295,12 +296,48 @@ test('P0-2 Workday graceful <30m checkpoint, unified 25m stale reaper, and Teleg
   assert.equal(reaped.reaped_sandbase_reservations, 1);
 });
 
-test('P0-3 Cloudflare 15m Heartbeat cron preserves OMEGA_AUDIT_CRON & resolves cloudflare_heartbeat_sweep', () => {
+test('P0-3 Cloudflare 15m Heartbeat cron preserves OMEGA_AUDIT_CRON, resolves cloudflare_heartbeat_sweep, and auto-reaps stale Arena NULL locks fail-closed', async () => {
   const hb = resolveCronJob(OMEGA_HEARTBEAT_CRON, Date.UTC(2026, 11, 17, 12, 15, 0));
   assert.equal(hb?.label, '15M_CLOUDFLARE_INSTITUTIONAL_HEARTBEAT');
   assert.equal(hb?.path, '/api/company-ops');
   assert.equal(hb?.body?.action, 'cloudflare_heartbeat_sweep');
   assert.equal(resolveCronJob(OMEGA_AUDIT_CRON, Date.UTC(2026, 11, 17, 8, 15, 0))?.cairo_slot, '10:15');
+
+  const rawArena = new DatabaseSync(':memory:');
+  rawArena.exec(`
+    CREATE TABLE arena_action_journal (op TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE omega_provider_health (provider TEXT PRIMARY KEY, status TEXT, cooldown_until TEXT, consecutive_failures INTEGER DEFAULT 0, last_error_code TEXT, last_error TEXT, updated_at TEXT);
+    CREATE TABLE omega_audit_log (id TEXT PRIMARY KEY, actor TEXT, action TEXT, channel_id TEXT, correlation_id TEXT, outcome TEXT, detail_json TEXT, created_at TEXT);
+  `);
+  rawArena.prepare(`INSERT INTO arena_action_journal (op, digest, result, created_at) VALUES ('stale_null', 'd1', NULL, datetime('now','-40 minutes'))`).run();
+  rawArena.prepare(`INSERT INTO arena_action_journal (op, digest, result, created_at) VALUES ('fresh_null', 'd2', NULL, datetime('now','-5 minutes'))`).run();
+  rawArena.prepare(`INSERT INTO arena_action_journal (op, digest, result, created_at) VALUES ('completed_cell', 'd3', '{"ok":true}', datetime('now','-90 minutes'))`).run();
+  rawArena.prepare(`INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, updated_at) VALUES ('gemini_arena_cohort', 'COOLDOWN', datetime('now','-10 minutes'), 2, 'GEMINI_HTTP_429', datetime('now','-20 minutes'))`).run();
+  const arenaDb = {
+    prepare(sql) {
+      return {
+        _p: [],
+        bind(...a) { this._p = a; return this; },
+        async run() { const info = rawArena.prepare(sql).run(...this._p); return { success: true, meta: { changes: Number(info?.changes || 0) } }; },
+      };
+    },
+  };
+  const skippedActive = await reapStaleArenaJournalLocks({ ARENA_DB: arenaDb }, {
+    fetchImpl: async () => new Response(JSON.stringify({ workflow_runs: [{ id: 1, status: 'in_progress' }] }), { status: 200 }),
+  });
+  assert.equal(skippedActive.skipped, true);
+  assert.equal(skippedActive.reason, 'ACTIVE_ARENA_RUN_PRESENT');
+  assert.equal(rawArena.prepare('SELECT COUNT(*) AS c FROM arena_action_journal').get().c, 3);
+
+  const reapedIdle = await reapStaleArenaJournalLocks({ ARENA_DB: arenaDb }, {
+    fetchImpl: async () => new Response(JSON.stringify({ workflow_runs: [{ id: 1, status: 'completed' }] }), { status: 200 }),
+  });
+  assert.equal(reapedIdle.ok, true);
+  assert.equal(reapedIdle.reaped_locks, 1);
+  assert.equal(reapedIdle.healed_cooldowns, 1);
+  const remainingOps = rawArena.prepare('SELECT op FROM arena_action_journal ORDER BY op').all().map((r) => r.op);
+  assert.deepEqual(remainingOps, ['completed_cell', 'fresh_null'], 'Must delete ONLY stale >25m NULL locks and preserve completed + fresh rows');
+  assert.equal(rawArena.prepare("SELECT status FROM omega_provider_health WHERE provider='gemini_arena_cohort'").get().status, 'HEALTHY');
 });
 
 test('P0-4 Scheduled 10:15 Council scope separated from pre-10:15 Telegram meeting + Arena fail-closed key isolation', () => {
