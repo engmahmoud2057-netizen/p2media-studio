@@ -10,12 +10,10 @@ CREATOR_OS_BASE_URL = "https://p2media-studio.pages.dev"
 P2MEDIA_SCHEDULED_OMEGA_AUDIT = "true"
 
 [triggers]
-# 1 single Cloudflare Workers Free account cron slot ($0.00 — respects 5-cron account limit!):
-# 08:15 UTC = 10:15 AM Cairo -> Morning Executive Council (15m AFTER Google 00:00 Pacific / 10:00 AM Cairo Free-Tier quota reset!)
-# 14:15 UTC = 04:15 PM Cairo -> Short #1 Render & YouTube Native publishAt Scheduling (16:30..23:30 Cairo)
-# 17:15 UTC = 07:15 PM Cairo -> Short #2 Render & YouTube Native publishAt Scheduling (19:30..23:30 Cairo)
-# 21:15 UTC = 11:15 PM Cairo -> Tarek (AGT-10) End-of-Day Autonomous Company Founder Report on Telegram
-# Preserve the four UTC production jobs; the resolver admits only 23:45 Cairo for assurance.
+# 2 Cloudflare Workers Free cron slots (well within the 5-cron free limit, $0.00):
+# Slot 1: Exact-second scheduled production slots (10:15, 16:15, 19:15, 22:15, 23:15, 23:45 Cairo)
+# Slot 2: Independent 15-minute Cloudflare heartbeat (workday continuation, Telegram checkpoint recovery, institutional signals)
 crons = [
-  "15,45 8,14,17,20,21 * * *"
+  "15,45 8,14,17,20,21 * * *",
+  "*/15 * * * *"
 ]

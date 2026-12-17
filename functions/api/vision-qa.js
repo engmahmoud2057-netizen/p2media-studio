@@ -1,12 +1,94 @@
 import { APPROVED_GEMINI_CASCADE, isApprovedProductionCognitiveModel, isCognitivePolicyEnforced } from '../_omega-cognitive-policy.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
+import { clearProviderCooldown, getProviderHealth, markProviderCooldown } from '../_omega-dual-intelligence.js';
 /**
  * P2Media V5 — AGT-11 Layla Independent Vision QA Endpoint (POST /api/vision-qa)
- * Uses existing Cloudflare GEMINI_API_KEY (gemini-3-flash-preview multimodal vision, $0 additional budget)
- * to inspect a rendered episode's 6-frame contact sheet with real visual eyes and REJECT any warped faces,
- * misplaced mouth blobs, cartoon drift, broken Arabic captions, or static reference fallbacks.
+ * Reserves production GEMINI_API_KEY exclusively for Vision / multimodal inspection ($0.00),
+ * with automatic $0.00 fallback to Cloudflare Workers AI Vision (`@cf/meta/llama-3.2-11b-vision-instruct`)
+ * on Gemini 429/503 or active Vision cooldown.
  */
-import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { extractJsonSafe, isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+
+const WORKERS_AI_VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
+
+function validateVisionVerdict(verdict, isArtDirectorReview) {
+  if (!verdict || typeof verdict !== 'object') return false;
+  if (!Array.isArray(verdict.panel_issues) || !['none', 'minor', 'critical'].includes(verdict.severity)) return false;
+  if (isArtDirectorReview) {
+    return typeof verdict.art_score === 'number' && verdict.art_score >= 0 && verdict.art_score <= 100
+      && typeof verdict.needs_art_upgrade === 'boolean';
+  }
+  return typeof verdict.passed === 'boolean';
+}
+
+function buildVisionSuccessResponse(verdict, { isArtDirectorReview, model, provider, channelId, episodeId, fallbackUsed = false, fallbackReason = null }) {
+  if (isArtDirectorReview) {
+    const score = verdict.art_score;
+    const severity = verdict.severity;
+    const needsUpgrade = Boolean(verdict.needs_art_upgrade) || score < 85 || severity === 'critical' || verdict.panel_issues.length > 0;
+    return jsonResponse(200, {
+      status: 'SUCCESS',
+      mode: 'modern_graphic_art_review',
+      agent: 'AGT-05 يارا (Senior Modern Graphic & Viral Art Director)',
+      provider,
+      model,
+      fallback_used: fallbackUsed,
+      ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
+      channel_id: channelId,
+      episode_id: episodeId,
+      art_score: score,
+      passed: !needsUpgrade,
+      needs_art_upgrade: needsUpgrade,
+      severity,
+      critique_ar: String(verdict.critique_ar || verdict.summary || ''),
+      viral_ctr_verdict_ar: String(verdict.viral_ctr_verdict_ar || ''),
+      panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
+      art_upgrade_overrides: (verdict.art_upgrade_overrides && typeof verdict.art_upgrade_overrides === 'object') ? verdict.art_upgrade_overrides : {},
+    });
+  }
+  return jsonResponse(200, {
+    status: 'SUCCESS',
+    agent: provider === 'workers_ai_vision' ? 'AGT-11 ليلى (Workers AI Vision QA Fallback)' : 'AGT-11 ليلى (Gemini Vision QA)',
+    provider,
+    model,
+    fallback_used: fallbackUsed,
+    ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
+    episode_id: episodeId,
+    passed: verdict.passed === true && verdict.severity !== 'critical' && verdict.panel_issues.length === 0,
+    severity: verdict.severity || 'unknown',
+    panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
+    summary: verdict.summary || '',
+  });
+}
+
+async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId, fallbackReason }) {
+  if (!env?.AI || typeof env.AI.run !== 'function') return null;
+  try {
+    const rawBytes = Uint8Array.from(atob(imageBase64), (c) => c.charCodeAt(0));
+    const aiOut = await env.AI.run(WORKERS_AI_VISION_MODEL, {
+      prompt: `${prompt}\nReturn ONLY strict valid JSON matching the exact schema above.`,
+      image: [...rawBytes],
+      max_tokens: 1024,
+      temperature: 0.1,
+    });
+    const rawText = typeof aiOut === 'string'
+      ? aiOut
+      : String(aiOut?.response || aiOut?.description || aiOut?.text || '');
+    const verdict = extractJsonSafe(rawText);
+    if (!validateVisionVerdict(verdict, isArtDirectorReview)) return null;
+    return buildVisionSuccessResponse(verdict, {
+      isArtDirectorReview,
+      model: WORKERS_AI_VISION_MODEL,
+      provider: 'workers_ai_vision',
+      channelId,
+      episodeId,
+      fallbackUsed: true,
+      fallbackReason,
+    });
+  } catch {
+    return null;
+  }
+}
 
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -14,7 +96,8 @@ export async function onRequestPost(context) {
     return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
   const apiKey = (env?.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
+  const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === 'function');
+  if (!apiKey && !hasWorkersAi) {
     return jsonResponse(503, { status: 'UNAVAILABLE', passed: false, reason: 'GEMINI_API_KEY not configured on Cloudflare Pages' });
   }
   let body = {};
@@ -78,12 +161,21 @@ export async function onRequestPost(context) {
     let lastStatus = 502;
     let lastErr = '';
     const deadline = inferenceDeadline();
-    for (const model of visionModels) {
+    const visionHealth = env?.DB ? await getProviderHealth(env.DB, 'gemini_vision_qa').catch(() => ({ cooldown_active: false })) : { cooldown_active: false };
+    const skipGeminiVision = !apiKey || Boolean(visionHealth?.cooldown_active);
+    if (skipGeminiVision && hasWorkersAi) {
+      const fbResp = await runWorkersAiVisionFallback(env, {
+        prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
+        fallbackReason: !apiKey ? 'GEMINI_API_KEY_MISSING' : (visionHealth.last_error_code || 'GEMINI_VISION_COOLDOWN_ACTIVE'),
+      });
+      if (fbResp) return fbResp;
+    }
+    for (const model of (skipGeminiVision ? [] : visionModels)) {
       const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
           signal: inferenceSignal(deadline),
           body: JSON.stringify({
             contents: [
@@ -115,45 +207,32 @@ export async function onRequestPost(context) {
       const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
       let verdict;
       try { verdict = JSON.parse(raw); } catch { verdict = null; }
-      const invalid = !verdict || typeof verdict !== 'object'
-        || !Array.isArray(verdict.panel_issues) || !['none', 'minor', 'critical'].includes(verdict.severity)
-        || (isArtDirectorReview
-          ? typeof verdict.art_score !== 'number' || verdict.art_score < 0 || verdict.art_score > 100 || typeof verdict.needs_art_upgrade !== 'boolean'
-          : typeof verdict.passed !== 'boolean');
-      if (invalid) {
+      if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
         return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, reason: 'MODEL_QA_VERDICT_UNVERIFIED' });
       }
-      if (isArtDirectorReview) {
-        const score = verdict.art_score;
-        const severity = verdict.severity;
-        const needsUpgrade = Boolean(verdict.needs_art_upgrade) || score < 85 || severity === 'critical' || verdict.panel_issues.length > 0;
-        return jsonResponse(200, {
-          status: 'SUCCESS',
-          mode: 'modern_graphic_art_review',
-          agent: 'AGT-05 يارا (Senior Modern Graphic & Viral Art Director)',
-          model,
-          channel_id: channelId,
-          episode_id: episodeId,
-          art_score: score,
-          passed: !needsUpgrade,
-          needs_art_upgrade: needsUpgrade,
-          severity,
-          critique_ar: String(verdict.critique_ar || verdict.summary || ''),
-          viral_ctr_verdict_ar: String(verdict.viral_ctr_verdict_ar || ''),
-          panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
-          art_upgrade_overrides: (verdict.art_upgrade_overrides && typeof verdict.art_upgrade_overrides === 'object') ? verdict.art_upgrade_overrides : {},
-        });
-      }
-      return jsonResponse(200, {
-        status: 'SUCCESS',
-        agent: 'AGT-11 ليلى (Gemini Vision QA)',
+      if (env?.DB) await clearProviderCooldown(env.DB, 'gemini_vision_qa').catch(() => {});
+      return buildVisionSuccessResponse(verdict, {
+        isArtDirectorReview,
         model,
-        episode_id: episodeId,
-        passed: verdict.passed === true && verdict.severity !== 'critical' && verdict.panel_issues.length === 0,
-        severity: verdict.severity || 'unknown',
-        panel_issues: Array.isArray(verdict.panel_issues) ? verdict.panel_issues : [],
-        summary: verdict.summary || '',
+        provider: 'google_gemini_vision',
+        channelId,
+        episodeId,
+        fallbackUsed: false,
       });
+    }
+    if (!skipGeminiVision && (lastStatus === 429 || lastStatus === 503) && env?.DB) {
+      await markProviderCooldown(env.DB, 'gemini_vision_qa', {
+        errorCode: `GEMINI_VISION_HTTP_${lastStatus}`,
+        reason: lastErr || `Gemini Vision HTTP ${lastStatus}`,
+        cooldownSeconds: lastStatus === 429 ? 600 : 180,
+      }).catch(() => {});
+    }
+    if (hasWorkersAi) {
+      const fbResp = await runWorkersAiVisionFallback(env, {
+        prompt, imageBase64, mimeType, isArtDirectorReview, channelId, episodeId,
+        fallbackReason: `GEMINI_VISION_HTTP_${lastStatus}`,
+      });
+      if (fbResp) return fbResp;
     }
     return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, http_status: lastStatus, error: lastErr || 'All Gemini vision models busy' });
   } catch (err) {

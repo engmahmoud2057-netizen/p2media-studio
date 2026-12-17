@@ -1,4 +1,5 @@
 name: CreatorOS — Cloud Council, Workday & Executive Reasoning (10:15 Cairo / 0 EGP)
+run-name: ${{ startsWith(inputs.slot, 'private-reason:') && format('Telegram Executive ({0})', inputs.slot) || format('Workday & Council ({0})', inputs.public_workday_id || inputs.slot || '10:15_morning_briefing') }}
 
 on:
   # Triggered exclusively by Cloudflare Worker `p2media-cron-dispatcher` (`15 8 * * *` = 10:15 AM Cairo)
@@ -152,8 +153,9 @@ jobs:
           HYDROGEN_RETRY_INTERVAL_SEC: '60'
           HYDROGEN_ALLOW_FALLBACK: 'false'
           HYDROGEN_MAX_CONTINUATIONS: '3'
+          WORKDAY_GRACEFUL_BUDGET_SEC: '1680'
         run: |
-          # Enforceable external OS watchdog around Python timeout=None (22m single private turn / 40m multi-task workday)
+          # Enforceable external OS watchdog around Python timeout=None (22m single private turn / 40m safety ceiling; workday checkpoints gracefully at <= 28m)
           if [[ "$SLOT" == private-reason:* ]]; then
             timeout -k 15 1320 python studio/hydrogen_patient_client.py
           else

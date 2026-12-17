@@ -9,6 +9,7 @@ import {
   isApprovedProductionCognitiveModel,
   isCognitivePolicyEnforced,
   isComplexityRouterEnabled,
+  isGeminiVisionOnlyPolicy,
   modelCooldownKey,
   resolveInstitutionGeminiCascade,
   selectAdaptiveReasoningDepth,
@@ -302,6 +303,9 @@ const privateTelegramHealthKey = env => (env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KE
   ? 'gemini_private_telegram' : 'gemini_public_audience';
 
 export async function readPrivateTelegramProviderCooldown(db, env) {
+  if (isGeminiVisionOnlyPolicy(env)) {
+    return getProviderHealth(db, 'deepseek_free');
+  }
   return getProviderHealth(db, privateTelegramHealthKey(env));
 }
 
@@ -441,6 +445,17 @@ export async function runPrivateTelegramGemini(env, prompt, {
   };
 
   const start = Date.now();
+  // Production GEMINI_VISION_ONLY isolation: text-only Telegram requests NEVER touch Gemini pools/cooldowns.
+  if (isGeminiVisionOnlyPolicy(env)) {
+    const fb = await tryDeepSeekPrivateFallback(
+      'GEMINI_VISION_ONLY_TEXT_EXCLUDED',
+      { attempted_provider: 'google_gemini', skipped: true, gemini_vision_only: true },
+      0,
+      start,
+    );
+    if (fb) return fb;
+    return deny('DEEPSEEK_TEXT_POOL_UNAVAILABLE');
+  }
   const allowedStudioModels = parseQualifiedGeminiModels(env, model || env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL);
   const rawCascade = Array.isArray(models) && models.length ? models : (model ? [model] : []);
   const requestedCascade = [...new Set(
@@ -2605,6 +2620,7 @@ export async function executeDualReasoning(db, env = {}, {
     : null;
   const fullPrompt = cleanSystem?.text ? `${cleanSystem.text}\n\n${cleanPrompt.text}` : cleanPrompt.text;
   const policyEnforced = isCognitivePolicyEnforced(env);
+  const geminiVisionOnly = isGeminiVisionOnlyPolicy(env);
   const routingPlan = selectComplexityRoutingTier({
     capability,
     prompt: fullPrompt,
@@ -2614,8 +2630,10 @@ export async function executeDualReasoning(db, env = {}, {
     isForgePrSynthesis,
     isCouncilTieBreaker,
     explicitTier: routingTier,
+    geminiVisionOnly,
   });
-  const complexityRouterActive = isComplexityRouterEnabled(env) && !forceGeminiPrimary;
+  const geminiVisionOnlyText = Boolean(geminiVisionOnly && routingPlan.allow_gemini_escalation === false);
+  const complexityRouterActive = (isComplexityRouterEnabled(env) && !forceGeminiPrimary) || geminiVisionOnlyText;
   const effectiveThinking = (thinkingLevel && String(thinkingLevel).trim().toLowerCase() !== 'adaptive')
     ? String(thinkingLevel).trim().toLowerCase()
     : (policyEnforced || String(env?.P2MEDIA_COGNITIVE_REASONING_DEPTH || '').trim().toLowerCase() === 'adaptive' || String(thinkingLevel || '').trim().toLowerCase() === 'adaptive')
@@ -2842,6 +2860,21 @@ export async function executeDualReasoning(db, env = {}, {
           cooldownSeconds: dsFirst.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED' ? 86400 : 600,
         });
       }
+      if (geminiVisionOnlyText) {
+        if (!await settleReservation()) return settlementFailure();
+        return {
+          ok: false,
+          status: dsFirst?.error_code || 'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
+          reason: 'Production GEMINI_VISION_ONLY policy excludes Gemini from text-only escalation.',
+          routing_tier: routingPlan.routing_tier,
+          routing_reason: routingPlan.routing_reason,
+          deepseek_escalation_reason: deepseekEscalationReason,
+          gemini_vision_only: true,
+          llm_calls: attempts(),
+          trace_id: traceId,
+          correlation_id: corr,
+        };
+      }
       const softReserve = await evaluateGeminiSoftReserve(db, {
         routingTier: routingPlan.routing_tier,
         isVision: false,
@@ -2865,20 +2898,26 @@ export async function executeDualReasoning(db, env = {}, {
   }
 
   // 5) Check Gemini cooldown circuit breaker (Req 12: skip redundant retries once exhaustion confirmed)
-  const geminiHealth = await getProviderHealth(db, geminiHealthKey);
+  // Under GEMINI_VISION_ONLY, text-only requests NEVER consult or attempt Gemini pools or cooldowns.
+  const geminiHealth = geminiVisionOnlyText
+    ? { provider: geminiHealthKey, status: 'SKIPPED_VISION_ONLY', cooldown_active: false, cooldown_until: null, consecutive_failures: 0 }
+    : await getProviderHealth(db, geminiHealthKey);
   let geminiResult = null;
   let geminiFailure = null;
   let geminiSkippedCooldown = false;
   let geminiLatencyMs = 0;
   // Telegram's qualification and budget belong to its selected free account.
   // Do not let the generic D1 channel resource resolver override that account.
-  const geminiEnv = sharedOps || capability === 'telegram_executive_reasoning'
-    ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) || (founderAuthorized ? String(env?.GEMINI_API_KEY || '').trim() : '') }
-    : env;
+  const geminiEnv = geminiVisionOnlyText
+    ? { GEMINI_API_KEY: '' }
+    : (sharedOps || capability === 'telegram_executive_reasoning'
+      ? { GEMINI_API_KEY: resolveTelegramFreeGeminiApiKey(env) || (founderAuthorized ? String(env?.GEMINI_API_KEY || '').trim() : '') }
+      : env);
 
   const geminiCascadeAttempts = [];
-  const studioCascadeMode = Boolean(sharedOps && reserveBudget?.studioMetered && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim() && Array.isArray(effectiveGeminiModels) && effectiveGeminiModels.length > 0);
-  if (resumedPrimary) sharedGeminiSkip = 'GEMINI_OUTCOME_UNCERTAIN';
+  const studioCascadeMode = Boolean(!geminiVisionOnlyText && sharedOps && reserveBudget?.studioMetered && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim() && Array.isArray(effectiveGeminiModels) && effectiveGeminiModels.length > 0);
+  if (geminiVisionOnlyText) sharedGeminiSkip = 'GEMINI_VISION_ONLY_TEXT_EXCLUDED';
+  else if (resumedPrimary) sharedGeminiSkip = 'GEMINI_OUTCOME_UNCERTAIN';
   if (sharedOps && !resumedPrimary && !geminiHealth.cooldown_active && String(geminiEnv?.GEMINI_API_KEY || '').trim()) {
     if (!effectiveGeminiModels?.length) {
       sharedGeminiSkip = 'GEMINI_MODEL_QUALIFICATION_UNAVAILABLE';
@@ -3953,7 +3992,8 @@ export async function executePinnedArenaGeminiModel(db, env = {}, {
   arenaDb = null,
 } = {}) {
   const cleanModel = String(modelId || '').trim();
-  const key = String(env?.ARENA_CONFIRMED_FREE_GEMINI_KEY || resolveTelegramFreeGeminiApiKey(env) || '').trim();
+  // Fail-closed: Arena Gemini calls MUST use dedicated GEMINI_ARENA_API_KEY / ARENA_CONFIRMED_FREE_GEMINI_KEY ONLY — NEVER production GEMINI_API_KEY!
+  const key = String(env?.GEMINI_ARENA_API_KEY || env?.ARENA_CONFIRMED_FREE_GEMINI_KEY || '').trim();
   if (!QUALIFIED_FREE_GEMINI_FLASH_MODELS.includes(cleanModel)) {
     return { ok: false, status: 'GEMINI_MODEL_NOT_QUALIFIED_FOR_ARENA', llm_calls: 0 };
   }
@@ -4749,7 +4789,7 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
       const ag = await executePinnedArenaGeminiModel(arenaDb, {
         ...env, DB: arenaDb, PRODUCTION_BUDGET_DB: db,
         P2MEDIA_RUNTIME_ENV: 'preview', P2MEDIA_PREVIEW_ISOLATED: 'true',
-        ARENA_CONFIRMED_FREE_GEMINI_KEY: resolveTelegramFreeGeminiApiKey(env),
+        ARENA_CONFIRMED_FREE_GEMINI_KEY: String(env?.GEMINI_ARENA_API_KEY || env?.ARENA_CONFIRMED_FREE_GEMINI_KEY || '').trim(),
       }, {
         modelId: preferredGeminiModel || String(env?.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL || 'gemini-3.6-flash'),
         employeeId: 'AGT-11',

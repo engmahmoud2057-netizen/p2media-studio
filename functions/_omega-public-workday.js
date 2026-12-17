@@ -181,7 +181,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   await db.batch([first,...updates]);
 }
 
-export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,scheduledMeeting=null,recoverStalled=false,workdayDate=null}) {
+export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,scheduledMeeting=null,recoverStalled=false,gracefulContinue=false,workdayDate=null}) {
   const db=env.DB, todayCairo=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
   const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
   const date = (workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate) && (workdayDate === todayCairo || workdayDate === yesterdayCairo))
@@ -248,7 +248,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
       if (unattended) {
         const stale = await db.prepare(`SELECT status,response_json,correlation_id,updated_at FROM omega_idempotency_keys
           WHERE idempotency_key=? AND scope='founder_live_workday' AND channel_id='tamanina_space'
-          AND status='WORKER_CLAIMED' AND datetime(updated_at)<=datetime('now','-45 minutes')`).bind(claimKey).first();
+          AND status='WORKER_CLAIMED' AND datetime(updated_at)<=datetime('now','-25 minutes')`).bind(claimKey).first();
         if (stale) {
           const state = JSON.parse(stale.response_json);
           // The HTTP client may have disappeared after submission. Preserve this
@@ -259,7 +259,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             : {...state,worker_failure};
           const fence = db.prepare(`UPDATE omega_idempotency_keys AS w SET status=?,response_json=?,updated_at=?
             WHERE idempotency_key=? AND status='WORKER_CLAIMED' AND response_json=? AND correlation_id=?
-              AND datetime(updated_at)<=datetime('now','-45 minutes')
+              AND datetime(updated_at)<=datetime('now','-25 minutes')
               AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
                 JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
                 WHERE t.id=? AND t.channel_id=w.channel_id AND t.correlation_id=w.correlation_id AND t.status='RUNNING'
@@ -319,9 +319,10 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),
         updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday'
         AND ((status='JOB_ASSIGNED' AND json_extract(response_json,'$.commit_sha')<>?)
+          OR (?=1 AND status='JOB_ASSIGNED' AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<8)
           OR (?=1 AND status IN ('JOB_ASSIGNED','QUEUED','WORKER_CLAIMED')
             AND datetime(updated_at)<=datetime('now','-25 minutes')
-            AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<5))
+            AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<8))
         AND length(json_extract(response_json,'$.council.receipt.response_id'))>0
         AND json_extract(response_json,'$.council.receipt.cost_usd')=0
         AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
@@ -331,7 +332,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id')
           AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
           AND a.auto_protection_active=0 AND ${grantSql})`)
-        .bind(id,commitSha,now,claimKey,commitSha,Number(unattended),commitSha,commitSha).run();
+        .bind(id,commitSha,now,claimKey,commitSha,Number(Boolean(gracefulContinue && unattended)),Number(unattended),commitSha,commitSha).run();
       const redelivered = unattended && !savedOnce(recovery) && await db.prepare(`UPDATE omega_idempotency_keys AS w
         SET response_json=json_set(response_json,'$.workday_id',?,'$.commit_sha',?,
           '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),updated_at=?

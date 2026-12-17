@@ -1048,18 +1048,22 @@ async function sendTelegramTypingAction(env, chatId) {
 export function isDirectOperationalShiftQuestion(userText = '') {
   const txt = String(userText || '').trim();
   if (!txt || txt.length > 360) return false;
-  // Exclude write/creative/strategy/deep-analysis asks — those MUST go to LLM executive reasoning.
-  // Anchor imperative write verbs at word boundaries so past-tense queries like "اتنفذت" are not falsely excluded.
-  if (/(?:^|\s|[،.؟!])(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|صمّم|صمم|جدول\s+حلق|ارفع|انشر)|(?:سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى)/iu.test(txt)) {
+  // Exclude write/creative/strategy/deep-analysis/multi-agent-debate asks — those MUST go to LLM executive reasoning.
+  if (/(?:^|\s|[،.؟!])(?:اكتب|اعمل|انشئ|أنشئ|نفّذ|نفذ|عدّل|عدل|اقترح\s+فكر|صمّم|صمم|جدول\s+حلق|ارفع|انشر|اجمعهم|ناقش|انتقد|قارن)|(?:سكريبت|خاطرة\s+جديدة|تحليل\s+متعمق|فكر\s+بعمق|استراتيجي|خطة\s+محتوى|مداولات\s+الفعلية|الأفكار\s+المختلفة|الاختلافات|جولتين)/iu.test(txt)) {
     return false;
   }
+  const norm = normalizeTelegramWords(txt).replace(/ة/gu, 'ه').replace(/[٠-٩]/gu, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  // Natural Arabic & Egyptian Arabic fast-path status queries (0 LLM calls, ~2-3s, live D1 facts)
+  if (/(?:^|\s)(?:اخبار\s+(?:اليوم|النهارده|الورديه|البروفه|المجلس|القناه|الشغل)|مجلس\s+(?:(?:ال)?ساعه\s*)?(?:10|١٠)\s*(?:وربع|:15)|حاله\s+(?:الورديه|المؤسسه|القناه|التشغيل|المجلس)|هل\s+(?:احنا|المجلس|القناه|بريفننج|البريفنج|حلقه\s+اليوم)\s+هولد|ليه\s+هولد|وضع\s+(?:اليوم|الورديه|الانتاج|القناه)|طابور\s+الرندر|عدد\s+المشتركين|كام\s+مشترك|المشتركين\s+كام)/u.test(norm)) {
+    return true;
+  }
   const asksOperational = /(?:تحديث\s+مباشر|حالة\s+(?:المؤسس|الورد[يى]|النظام|التشغيل|الموظف)|وضع\s+(?:الإنتاج|الانتاج|التشغيل|المؤسس|الورد[يى])|الورد[يى]ة?\s+(?:الحال|النهارد)|إيه\s+اللي\s+بيحصل\s+(?:داخل\s+)?(?:المؤسس|القنا)|(?:تفاصيل\s+)?المهام\s+(?:اللي|التي|المعلق|المكتمل|المتبق)|أسباب\s+التعطيل|عوائق\s+التشغيل|عقبات\s+تقني|ايه\s+المهام\s+اللي\s+اكتمل)/iu.test(txt);
-  const mentionsShiftOrTasks = /(?:ورد[يى]|مهام|مؤسس|تعطيل|عوائق|عقبات|مجلس|شورت|إنتاج|انتاج|موظف)/iu.test(txt);
+  const mentionsShiftOrTasks = /(?:ورد[يى]|مهام|مؤسس|تعطيل|عوائق|عقبات|مجلس|شورت|إنتاج|انتاج|موظف|بروف|هولد|رندر)/iu.test(txt);
   return asksOperational && mentionsShiftOrTasks;
 }
 
 export async function buildDeterministicLiveShiftReportAr(db, env, { channelId = 'tamanina_space', specialist, cairo }) {
-  const [shift, mtgRow, healthRes, todayEpsRes] = await Promise.all([
+  const [shift, mtgRow, healthRes, todayEpsRes, chRow] = await Promise.all([
     readTelegramShift(env, channelId, cairo.date).catch(() => null),
     db.prepare(`SELECT id, meeting_date, model_used,
       json_extract(decision_json,'$.studio_state') AS studio_state,
@@ -1069,6 +1073,7 @@ export async function buildDeterministicLiveShiftReportAr(db, env, { channelId =
       FROM creator_meetings WHERE channel_id=? ORDER BY meeting_date DESC, created_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
     db.prepare(`SELECT provider, status, last_error_code, cooldown_until FROM omega_provider_health`).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT id, title_ar, publish_status FROM creator_episodes WHERE channel_id=? AND created_at >= ? ORDER BY created_at DESC LIMIT 4`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT subscribers, updated_at FROM creator_channels WHERE id = ?`).bind(channelId).first().catch(() => null),
   ]);
 
   const tasks = Array.isArray(shift?.assignments) ? shift.assignments : [];
@@ -1111,6 +1116,8 @@ export async function buildDeterministicLiveShiftReportAr(db, env, { channelId =
   const lines = [
     `[بيانات حية حتمية من D1 · 0 استدعاء نموذج · $0.00 · ${cairo.iso.slice(0, 16)} القاهرة]`,
     `• وضع التشغيل والتفويض: ${modeLabel} | ${authNote}`,
+    Number.isSafeInteger(chRow?.subscribers) ? `• المشتركون المسجلون: ${chRow.subscribers} مشترك (آخر تحديث ${chRow.updated_at || '—'})` : '',
+    mtgRow?.id ? `• آخر محضر مجلس (${mtgRow.id}): ${mtgRow.studio_state || 'مسجل'} | الفكرة الرئيسية: «${mtgRow.primary_topic || '—'}»` : '',
     shift?.workday_id
       ? `• الوردية الحالية (${shift.date_cairo}): ${shift.workday_id} | الحالة: ${shift.status} | توافق الإصدار: ${shift.same_release ? 'مطابق' : 'إصدار سابق'} | إجمالي المهام: ${tasks.length}`
       : `• الوردية الحالية (${cairo.date}): لم تبدأ وردية تنفيذية مسجلة بعد لهذا اليوم.`,
@@ -1339,7 +1346,8 @@ async function resumePrivateReply(request, env, body) {
   const start = Date.now();
   let latestPayloadJson = row.payload_json;
   let latestCtx = { ...ctx };
-  let progressNoticeSent = Boolean(ctx.progressNoticeSent);
+  let progressNoticeCount = Number(ctx.progressNoticeCount ?? (ctx.progressNoticeSent ? 1 : 0));
+  let lastProgressNoticeMs = Number(ctx.lastProgressNoticeMs || 0);
   let lastProgressSig = String(ctx.lastProgressSig || '');
 
   const onStageCheckpoint = async ({ stageLabel = '', executedTools = [], completedSubtasks = [] } = {}) => {
@@ -1355,7 +1363,9 @@ async function resumePrivateReply(request, env, body) {
       completedSubtasks,
       lastStage: stageLabel,
       lastProgressSig,
-      progressNoticeSent,
+      progressNoticeSent: progressNoticeCount > 0,
+      progressNoticeCount,
+      lastProgressNoticeMs,
     };
     const nextPayload = JSON.stringify(latestCtx);
     const nextHash = await checkpointDigest(nextPayload);
@@ -1367,9 +1377,23 @@ async function resumePrivateReply(request, env, body) {
     if (upd?.meta?.changes === 1) {
       latestPayloadJson = nextPayload;
     }
-    if (hasRealProgress && !progressNoticeSent && env.P2MEDIA_DISABLE_SLOW_NOTICE !== 'true') {
-      progressNoticeSent = true;
+    const nowMs = Date.now();
+    const elapsedSinceStart = nowMs - start;
+    const elapsedSinceLastNotice = lastProgressNoticeMs ? (nowMs - lastProgressNoticeMs) : elapsedSinceStart;
+    const isSubtaskDone = String(stageLabel || '').startsWith('subtask:');
+    const shouldSendGroundedProgress = hasRealProgress
+      && progressNoticeCount < 2
+      && env.P2MEDIA_DISABLE_SLOW_NOTICE !== 'true'
+      && (
+        (progressNoticeCount === 0 && (elapsedSinceStart >= 15000 || isSubtaskDone))
+        || (progressNoticeCount === 1 && elapsedSinceLastNotice >= 90000)
+      );
+    if (shouldSendGroundedProgress) {
+      progressNoticeCount += 1;
+      lastProgressNoticeMs = nowMs;
       latestCtx.progressNoticeSent = true;
+      latestCtx.progressNoticeCount = progressNoticeCount;
+      latestCtx.lastProgressNoticeMs = lastProgressNoticeMs;
       const syncedPayload = JSON.stringify(latestCtx);
       const syncedHash = await checkpointDigest(syncedPayload);
       await db.prepare(
@@ -1379,14 +1403,17 @@ async function resumePrivateReply(request, env, body) {
       latestPayloadJson = syncedPayload;
       const sp = getCanonicalEmployee(row.employee_id || 'AGT-10');
       const progressBits = [];
-      if (okToolsCount > 0) progressBits.push(`فحص ${okToolsCount} مصادر حية`);
+      if (okToolsCount > 0) progressBits.push(`فحص ${okToolsCount} مصادر حية من D1`);
       if (subtasksCount > 0) {
         const names = [...new Set(completedSubtasks.map((s) => s.target_name_ar || s.target_employee_id))].slice(0, 3).join('، ');
-        progressBits.push(`استكمال مهام متخصصين (${names})`);
+        progressBits.push(`استلام مراجعة المتخصصين (${names})`);
       }
+      const nextStepAr = isSubtaskDone
+        ? 'وجاري دلوقتي استكمال باقي النقاش وصياغة الخلاصة النهائية'
+        : 'وجاري دلوقتي صياغة الخلاصة النهائية بالأدلة';
       await sendPrivateFounderAcceptanceReport(
         env,
-        `معاك ${sp.name_ar} (${sp.id})\nأنجزنا مرحلة فعلية من طلبك (${progressBits.join(' + ')}) وحفظنا النتائج الموثّقة، وجاري الآن صياغة الخلاصة النهائية.\nمرجع: ${row.id}`
+        `معاك ${sp.name_ar} (${sp.id}) — تحديث متابعة (${progressNoticeCount}/2):\nخلصنا فعليًا ${progressBits.join(' + ')} وحفظنا النتائج الموثّقة، ${nextStepAr}.\nمرجع: ${row.id}`
       ).catch(() => {});
     }
   };
@@ -1434,6 +1461,7 @@ async function resumePrivateReply(request, env, body) {
 }
 
 export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew', userText = '', telegramChatId = null, lockedEmployeeId = null, trustedOperator = false, founderExecutiveAuthorized = false, telegramExecutive = null, onReasoningReady = null, resume = null, fetchImpl = null, toolImplOverrides = null } = {}) {
+  const msgExecStartMs = Date.now();
   const db = env?.DB;
   const cairo = cairoNow();
   const privateRead = Boolean(telegramExecutive && !trustedOperator && env.P2MEDIA_RUNTIME_ENV === 'production');
@@ -1629,8 +1657,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   const execAuthorized = Boolean((founderExecutiveAuthorized || trustedOperator) && !liveActState.kill_switch_active);
   if (privateRead && !actionSummary) {
     const simpleAns = getSimpleTelegramAnswer(userText, specialist, ch);
-    // Keep zero-latency greeting replies; let executive employees evaluate freshness for metric questions.
-    if (simpleAns && (!execAuthorized || simpleAns === 'أهلًا يا محمود، معاك.')) actionSummary = simpleAns;
+    // Keep zero-latency greeting & saved subscriber count replies even for executive sessions (0 LLM calls).
+    if (simpleAns) actionSummary = simpleAns;
   }
   const identity = `معاك ${specialist.name_ar} (${specialist.id})`;
   let reply = '';
@@ -1852,6 +1880,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           roleCtxSummary ? `السياق الحي الخاص بدورك من D1: ${roleCtxSummary}` : null,
           `أرجع JSON فقط بصيغة {"intent":"DIRECT_ANSWER","answer":"تحليلك وتوصيتك العملية بالمصري بناءً على الأدلة المتاحة فقط بدون اختلاق أرقام أو ادعاء نشر"}.`,
         ].filter(Boolean).join('\n');
+        const specStartMs = Date.now();
         const specInf = await runTelegramReasoning(env, specPrompt, {
           channelId,
           employeeId: targetEmployeeId,
@@ -1898,7 +1927,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
           },
           intelligenceChangedDecision: true,
           decisionActuallyExecuted: true,
-          resourceConsumption: { llm_calls: Number(specInf.calls || 1) },
+          resourceConsumption: {
+            llm_calls: Number(specInf.calls || 1),
+            latency_ms: Math.max(0, Date.now() - specStartMs),
+          },
           observedOutcome: 'VERIFIED_SPECIALIST_SUBTASK',
           activeProductionMode: effectiveOmegaMode,
         }).catch(() => null);
@@ -2084,7 +2116,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       finalDecision: { employee: specialist.id, channel_id: channelId, intent_mode: intentMode, execution_state: executionState, action: executedAction || null, tools_executed: modelMetadata.tools_executed || [], created_task_ids: modelMetadata.created_task_ids || [], checkpoint: fallbackReason && !actionSummary ? 'AWAITING_QUALIFIED_REASONING' : null, generated_reply_accepted: generatedReplyAccepted, retrieved_skill_ids: retrievedSkillIds },
       intelligenceChangedDecision: Boolean(modelMetadata.tools_executed?.length),
       decisionActuallyExecuted: Boolean(!fallbackReason && ((command !== null && executedAction && executionState !== 'FAILED') || (Array.isArray(modelMetadata.tools_executed) && modelMetadata.tools_executed.some((t) => t.ok)))),
-      resourceConsumption: { llm_calls: llmCalls },
+      resourceConsumption: {
+        llm_calls: llmCalls,
+        latency_ms: Math.max(0, Date.now() - msgExecStartMs),
+      },
       observedOutcome,
       activeProductionMode: effectiveOmegaMode,
       fallbackReason,
@@ -2114,16 +2149,17 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   if (resume?.noticeTrace && !generatedReplyAccepted && !deterministicAccepted) {
     return {trace_id:omegaTraceRes?.execution_id,model_verified:false,notice_suppressed:true};
   }
+  const replyCompletedCairoIso = cairoNow().iso;
   if (telegramExecutive && telegramChatId) {
     await db.prepare(
       `INSERT INTO omega_telegram_conversations
        (id, chat_id, channel_id, employee_id, sender_role, intent_type, message_text, correlation_id, created_at)
        VALUES (?, ?, ?, ?, 'employee', ?, ?, ?, ?)`
     ).bind(uid('OMG-TGC'), String(telegramChatId), channelId, specialist.id, intentMode,
-      stripSig(reply), telegramExecutive.correlation_id, cairo.iso).run().catch(() => {});
+      stripSig(reply), telegramExecutive.correlation_id, replyCompletedCairoIso).run().catch(() => {});
   }
   await db.prepare('INSERT INTO creator_telegram_chat (id, channel_id, sender_role, message_text, action_taken, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(uid('MSG'), channelId, 'agent_gm', reply, `${specialist.id}:${executedAction || 'chat'}`, cairo.iso).run();
+    .bind(uid('MSG'), channelId, 'agent_gm', reply, `${specialist.id}:${executedAction || 'chat'}`, replyCompletedCairoIso).run();
 
   let tgDelivery = null;
   if (telegramChatId) {

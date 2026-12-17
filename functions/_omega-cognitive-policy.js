@@ -87,6 +87,16 @@ export function isComplexityRouterEnabled(env = {}) {
   return String(env?.P2MEDIA_COMPLEXITY_ROUTER_ENABLED || '').trim().toLowerCase() === 'true';
 }
 
+/**
+ * Production GEMINI_VISION_ONLY isolation policy:
+ * Excludes all Gemini models/pools from text-only requests in Production (Telegram, all 16 employees,
+ * Morning Council, workday tasks, delegation, Intelligence Lab, Tool Gap Radar) and reserves
+ * production GEMINI_API_KEY exclusively for Vision / multimodal inspection.
+ */
+export function isGeminiVisionOnlyPolicy(env = {}) {
+  return String(env?.P2MEDIA_GEMINI_VISION_ONLY || '').trim().toLowerCase() === 'true';
+}
+
 export const COMPLEXITY_ROUTING_TIERS = Object.freeze({
   DEEPSEEK_FIRST: 'deepseek_first',
   GEMINI_RESERVED: 'gemini_reserved',
@@ -101,7 +111,8 @@ const DEEPSEEK_FIRST_ROUTINE_RE = /(?:telegram|private_telegram|status|audit|tre
 /**
  * Complexity-Based Gemini Quota Reservation Router (OMEGA-COG-POLICY-2026.12.15-v1 compliant, $0.00 spend):
  *  - Tier A (`deepseek_first`): Routine text/JSON tasks start on SandBase DeepSeek V4.1 Flash Free
- *    (2,000 free req/day) with automatic escalation to Gemini 3.8 -> 3.7 -> 3.6 Flash on error/complexity.
+ *    (2,000 free req/day) with automatic escalation to Gemini 3.8 -> 3.7 -> 3.6 Flash on error/complexity
+ *    (unless `P2MEDIA_GEMINI_VISION_ONLY=true`, which strictly forbids Gemini on all text-only requests).
  *  - Tier B (`gemini_reserved`): Reserves Gemini strictly for Multimodal/Vision QA, complex Vision self-repair,
  *    multi-file Forge PR synthesis/review, and critical Council tie-breakers. Multimodal/Vision NEVER routes to DeepSeek.
  */
@@ -115,18 +126,32 @@ export function selectComplexityRoutingTier({
   isForgePrSynthesis = false,
   isCouncilTieBreaker = false,
   explicitTier = null,
+  geminiVisionOnly = false,
 } = {}) {
   const cap = String(capability || '').trim();
   const sample = String(userText || prompt || '').trim();
-  const multimodal = Boolean(isMultimodal || isVision || /(?:vision|multimodal|thumbnail[_-]?qa|visual[_-]?qa|animate[_-]?being[_-]?visual)/i.test(cap));
+  const multimodal = Boolean(isMultimodal || isVision || /(?:vision|multimodal|thumbnail[_-]?qa|visual[_-]?qa|contact[_-]?sheet|video[_-]?frame|animate[_-]?being[_-]?visual)/i.test(cap));
 
   if (multimodal) {
     return {
       routing_tier: COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED,
       routing_reason: 'MULTIMODAL_VISION_GEMINI_ONLY',
       allow_deepseek_fallback: false,
+      allow_gemini_escalation: true,
+      gemini_vision_only: Boolean(geminiVisionOnly),
       preferred_order: [...APPROVED_GEMINI_CASCADE],
       gemini_soft_reserve_bypass: true,
+    };
+  }
+  if (geminiVisionOnly) {
+    return {
+      routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+      routing_reason: `GEMINI_VISION_ONLY_TEXT_EXCLUDED:${cap || 'text'}`,
+      allow_deepseek_fallback: true,
+      allow_gemini_escalation: false,
+      gemini_vision_only: true,
+      preferred_order: [APPROVED_DEEPSEEK_FLOOR_MODEL],
+      gemini_soft_reserve_bypass: false,
     };
   }
   if (explicitTier === COMPLEXITY_ROUTING_TIERS.GEMINI_RESERVED) {

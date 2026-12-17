@@ -313,8 +313,8 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
     }
   }
 
-  // Pre-Flight Hygiene: reap stale >45m IN_PROGRESS idempotency locks & heal expired provider COOLDOWN rows ($0.00, 0 LLM calls)
-  const staleLocksReaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 45 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  // Pre-Flight Hygiene: reap stale >25m IN_PROGRESS locks, orphaned delegations & stale SandBase reservations ($0.00, 0 LLM calls)
+  const staleLocksReaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
   const cooldownsHealed = await healExpiredProviderCooldowns(db).catch(() => ({ ok: false, healed_count: 0 }));
 
   // Section 01 — Wire Trend Radar & Competitive Lab into natural daily workdays (channel-isolated, $0.00, 0 LLM calls)
@@ -360,12 +360,13 @@ export async function syncAutonomousOperationalFreshness(rawEnv, {
 }
 
 /**
- * Deterministic Stale-Lock Reaper (>45m IN_PROGRESS -> ABANDONED_STALE_LOCK, $0.00 spend).
- * Prevents abandoned worker/trend locks from lingering for days in `omega_idempotency_keys`.
+ * Deterministic Stale-Lock Reaper (>25m IN_PROGRESS locks, orphaned OMG-TSK-DEL-* delegations,
+ * and stale >25m RESERVED SandBase reservations — $0.00 spend).
  */
-export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 45, nowMs = Date.now() } = {}) {
-  if (!db) return { ok: false, reaped_count: 0, reaped_keys: [] };
-  const limitMs = Math.max(5, Number(thresholdMinutes || 45)) * 60 * 1000;
+export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, nowMs = Date.now() } = {}) {
+  if (!db) return { ok: false, reaped_count: 0, reaped_keys: [], reaped_delegations: 0, reaped_sandbase_reservations: 0 };
+  const safeMin = Math.max(5, Number(thresholdMinutes || 25));
+  const limitMs = safeMin * 60 * 1000;
   const rows = (await db.prepare(
     `SELECT idempotency_key, scope, channel_id, updated_at, created_at
        FROM omega_idempotency_keys
@@ -374,6 +375,7 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 45, now
   ).all().catch(() => ({ results: [] }))).results || [];
   const reapedKeys = [];
   const nowIso = new Date(nowMs).toISOString();
+  const cutoffIso = new Date(nowMs - limitMs).toISOString();
   for (const r of rows) {
     const rawTs = String(r.updated_at || r.created_at || '').trim();
     const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}Z`);
@@ -387,7 +389,41 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 45, now
       reapedKeys.push(String(r.idempotency_key));
     }
   }
-  return { ok: true, threshold_minutes: Math.max(5, Number(thresholdMinutes || 45)), reaped_count: reapedKeys.length, reaped_keys: reapedKeys, cost_usd: 0 };
+  // Anti-stall guard: reap orphaned OMG-TSK-DEL-* delegations stuck IN_PROGRESS > 25m
+  let reapedDelegations = 0;
+  const delRows = (await db.prepare(
+    `SELECT id, updated_at, created_at FROM omega_tasks
+      WHERE id LIKE 'OMG-TSK-DEL-%' AND status = 'IN_PROGRESS' LIMIT 30`
+  ).all().catch(() => ({ results: [] }))).results || [];
+  for (const d of delRows) {
+    const rawTs = String(d.updated_at || d.created_at || '').trim();
+    const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}+02:00`);
+    if (Number.isFinite(parsed) && (nowMs - parsed) > limitMs) {
+      const upd = await db.prepare(
+        `UPDATE omega_tasks SET status = 'OUTCOME_UNVERIFIED', error_msg = 'DELEGATION_RUNNER_STALE_REAPED', updated_at = ?
+          WHERE id = ? AND status = 'IN_PROGRESS'`
+      ).bind(nowIso, String(d.id)).run().catch(() => null);
+      if (upd?.meta?.changes === 1) reapedDelegations += 1;
+    }
+  }
+  // Anti-stall guard: conservatively reconcile stale >25m RESERVED SandBase reservations (preserving daily quota accounting!)
+  const sbReap = await db.prepare(
+    `UPDATE omega_resource_reservations
+        SET status = 'RECONCILED', units_actual = COALESCE(units_actual, units_reserved), updated_at = ?
+      WHERE status = 'RESERVED'
+        AND call_category LIKE '%sandbase%'
+        AND created_at < ?`
+  ).bind(nowIso, cutoffIso).run().catch(() => null);
+  const reapedSandbaseReservations = Number(sbReap?.meta?.changes || 0);
+  return {
+    ok: true,
+    threshold_minutes: safeMin,
+    reaped_count: reapedKeys.length,
+    reaped_keys: reapedKeys,
+    reaped_delegations: reapedDelegations,
+    reaped_sandbase_reservations: reapedSandbaseReservations,
+    cost_usd: 0,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1474,12 +1510,14 @@ const SAFE_AUTONOMOUS_ACTIONS = new Set([
   'OBSERVE_AND_LOG',
 ]);
 
-async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = Date.now() } = {}) {
+export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = Date.now() } = {}) {
   const signals = [];
-  const staleCutoffIso = new Date(nowMs - 45 * 60 * 1000).toISOString();
+  const staleCutoffIso = new Date(nowMs - 25 * 60 * 1000).toISOString();
   const recent72hIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
   const recent48hIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
+  const recent6hIso = new Date(nowMs - 6 * 3600 * 1000).toISOString();
   const staleCollabIso = new Date(nowMs - 15 * 60 * 1000).toISOString();
+  const staleTgSql = new Date(nowMs - 5 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
 
   // 1) Stale external locks without YouTube upload ID (never touch an uploaded episode!)
   const staleLocks = await db.prepare(
@@ -1531,23 +1569,23 @@ async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = Date.no
     });
   }
 
-  // 3) Unresolved failed / unverified / stale running tasks
+  // 3) Unresolved failed / unverified / stale running tasks (> 25m) & orphaned delegations
   const stuckTasks = await db.prepare(
     `SELECT id, task_type, status, error_msg, correlation_id, created_at, updated_at
        FROM omega_tasks
       WHERE channel_id = ?
         AND (
-          (status = 'RUNNING' AND updated_at < ?)
+          (status IN ('RUNNING', 'IN_PROGRESS') AND updated_at < ?)
           OR (status IN ('FAILED', 'OUTCOME_UNVERIFIED') AND updated_at >= ?)
         )
         AND task_type != 'autonomous_problem_ownership'
-      ORDER BY updated_at DESC LIMIT 4`
+      ORDER BY updated_at DESC LIMIT 6`
   ).bind(channelId, staleCutoffIso, recent72hIso).all().catch(() => ({ results: [] }));
   for (const t of (stuckTasks?.results || [])) {
     signals.push({
       signal_type: 'failed_or_unverified_task',
-      severity: t.status === 'RUNNING' ? 'HIGH' : 'MEDIUM',
-      severity_rank: t.status === 'RUNNING' ? 3 : 2,
+      severity: ['RUNNING', 'IN_PROGRESS'].includes(t.status) ? 'HIGH' : 'MEDIUM',
+      severity_rank: ['RUNNING', 'IN_PROGRESS'].includes(t.status) ? 4 : 2,
       fingerprint: `task:${t.id}:${t.status}`,
       evidence_id: String(t.id),
       owner_employee_id: 'AGT-10',
@@ -1556,6 +1594,77 @@ async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = Date.no
       summary_ar: `مهمة غير محسومة (${t.id} · ${t.task_type}) بحالة ${t.status}${t.error_msg ? ` — ${String(t.error_msg).slice(0, 120)}` : ''}.`,
       detail: t,
     });
+  }
+
+  // 3b) Telegram checkpoints stuck > 5 minutes (TG_RUNNING / TG_WAITING / TG_INLINE_RUNNING)
+  const stuckTgChks = await db.prepare(
+    `SELECT id, employee_id, status, last_error, correlation_id, created_at, updated_at
+       FROM omega_reasoning_checkpoints
+      WHERE channel_id = ? AND capability = 'private_telegram'
+        AND status IN ('TG_RUNNING', 'TG_WAITING', 'TG_INLINE_RUNNING')
+        AND updated_at < ?
+      ORDER BY updated_at ASC LIMIT 4`
+  ).bind(channelId, staleTgSql).all().catch(() => ({ results: [] }));
+  for (const ck of (stuckTgChks?.results || [])) {
+    signals.push({
+      signal_type: 'telegram_checkpoint_stuck',
+      severity: 'HIGH',
+      severity_rank: 4,
+      fingerprint: `tg_chk:${ck.id}:${ck.status}`,
+      evidence_id: String(ck.id),
+      owner_employee_id: 'AGT-10',
+      critic_employee_id: 'AGT-13',
+      suggested_safe_action: 'OBSERVE_AND_LOG',
+      summary_ar: `نقطة استئناف تليجرام متوقفة لأكثر من 5 دقائق (${ck.id} · ${ck.employee_id} · ${ck.status}${ck.last_error ? ` · ${ck.last_error}` : ''}).`,
+      detail: ck,
+    });
+  }
+
+  // 3c) Telegram reply latency > 60s in recent 6 hours
+  const slowTgTraces = await db.prepare(
+    `SELECT execution_id, employee_id, CAST(COALESCE(json_extract(resource_consumption_json, '$.latency_ms'), 0) AS INTEGER) AS latency_ms, correlation_id, created_at
+       FROM omega_execution_traces
+      WHERE channel_id = ? AND created_at >= ?
+        AND json_extract(original_decision_json, '$.route') LIKE 'telegram%'
+        AND CAST(COALESCE(json_extract(resource_consumption_json, '$.latency_ms'), 0) AS INTEGER) > 60000
+      ORDER BY latency_ms DESC LIMIT 3`
+  ).bind(channelId, recent6hIso).all().catch(() => ({ results: [] }));
+  for (const tr of (slowTgTraces?.results || [])) {
+    signals.push({
+      signal_type: 'telegram_high_latency',
+      severity: Number(tr.latency_ms) > 180000 ? 'HIGH' : 'MEDIUM',
+      severity_rank: Number(tr.latency_ms) > 180000 ? 3 : 2,
+      fingerprint: `tg_latency:${tr.execution_id}`,
+      evidence_id: String(tr.execution_id),
+      owner_employee_id: 'AGT-10',
+      critic_employee_id: 'AGT-14',
+      suggested_safe_action: 'RECORD_TOOL_GAP_AND_PROPOSAL',
+      summary_ar: `بطء استجابة تليجرام (${Math.round(Number(tr.latency_ms) / 1000)}ث > 60ث) في ${tr.execution_id} (${tr.employee_id}).`,
+      detail: tr,
+    });
+  }
+
+  // 3d) Missed scheduled 10:15 Cairo Morning Council report after 10:30 Cairo
+  const cairoNowObj = cairoNow();
+  const [cH, cM] = String(cairoNowObj.hhmm || '00:00').split(':').map(Number);
+  if (Number.isFinite(cH) && (cH > 10 || (cH === 10 && cM >= 30))) {
+    const schedCouncil = await db.prepare(
+      `SELECT id FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1`
+    ).bind(`CMTG-PUB:${channelId}:${cairoNowObj.date}`, channelId).first().catch(() => null);
+    if (!schedCouncil?.id) {
+      signals.push({
+        signal_type: 'missed_scheduled_council',
+        severity: 'HIGH',
+        severity_rank: 4,
+        fingerprint: `missed_council:${channelId}:${cairoNowObj.date}`,
+        evidence_id: `CMTG-PUB:${channelId}:${cairoNowObj.date}`,
+        owner_employee_id: 'AGT-01',
+        critic_employee_id: 'AGT-10',
+        suggested_safe_action: 'OBSERVE_AND_LOG',
+        summary_ar: `لم يُسجّل مجلس الصباح المجدول (CMTG-PUB:${channelId}:${cairoNowObj.date}) رغم تجاوز 10:30 بتوقيت القاهرة.`,
+        detail: { cairo_date: cairoNowObj.date, cairo_hhmm: cairoNowObj.hhmm },
+      });
+    }
   }
 
   // 4) Incomplete / open specialist delegations needing follow-up
@@ -2181,11 +2290,11 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
   };
 }
 
-async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch, { excludeSelf = false } = {}) {
+export async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch, { excludeSelf = false } = {}) {
   if (!ghToken) return null; // Unknown -> fail closed against duplicate dispatch
   try {
     const resp = await fetchImpl(
-      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/runs?per_page=8',
+      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_morning_briefing.yml/runs?per_page=12',
       {
         headers: {
           Authorization: `Bearer ${ghToken}`,
@@ -2198,8 +2307,14 @@ async function hasActiveMorningWorkflowRun(ghToken, fetchImpl = fetch, { exclude
     if (!resp?.ok) return null;
     const data = await resp.json().catch(() => null);
     if (!Array.isArray(data?.workflow_runs)) return null;
-    const activeCount = data.workflow_runs.filter((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)).length;
-    return activeCount > (excludeSelf ? 1 : 0);
+    // Decouple Telegram interactive runs (`Telegram Executive (...)` / `private-reason:*`) so live chat NEVER blocks Workday recovery!
+    const activeWorkdayRuns = data.workflow_runs.filter((r) => {
+      if (!['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)) return false;
+      const title = String(r.display_title || r.name || '');
+      if (/^Telegram Executive\b|private-reason:/i.test(title)) return false;
+      return true;
+    });
+    return activeWorkdayRuns.length > (excludeSelf ? 1 : 0);
   } catch {
     return null;
   }
@@ -2299,7 +2414,8 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   }
 
   const cairo = cairoNow();
-  const recoveryOnly = triggerSlot === 'production_continuation';
+  const recoveryOnly = triggerSlot === 'production_continuation' || triggerSlot === 'workday_graceful_continuation' || triggerSlot === 'cloudflare_heartbeat';
+  const isGracefulContinuation = triggerSlot === 'workday_graceful_continuation';
   const freshness = recoveryOnly ? null : await syncAutonomousOperationalFreshness(env, {
     channelId,
     maxAgeMinutes: 180,
@@ -2378,12 +2494,12 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       const minStallMs = (wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 : 25) * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
       const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
-      const stalledLongEnough = !wdRow || isNewReleaseSha || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
+      const stalledLongEnough = !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(
           String(env?.GITHUB_DISPATCH_TOKEN || '').trim(),
           fetchImpl,
-          { excludeSelf: triggerSlot === 'morning_council_preflight' },
+          { excludeSelf: triggerSlot === 'morning_council_preflight' || isGracefulContinuation },
         );
         if (activeMorning === false && /^[a-f0-9]{40}$/.test(String(env?.CF_PAGES_COMMIT_SHA || ''))) {
           workdayRecovery = await queueVerifiedFounderPublicWorkday(env, {
@@ -2391,6 +2507,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
             commitSha: env.CF_PAGES_COMMIT_SHA,
             scheduledMeeting: canonicalMtgId,
             recoverStalled: true,
+            gracefulContinue: isGracefulContinuation,
             workdayDate: effectiveDate,
           }).catch(() => null);
         } else {
@@ -2848,5 +2965,135 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     forge_outcome_measurement: forgeOutcomeMeasurement,
     discovery_missed_run_recovery: discoveryMissedRunRecovery,
     arena_recovery: arenaRecovery,
+  };
+}
+
+/**
+ * Independent 15-Minute Cloudflare Heartbeat (`runCloudflareHeartbeatSweep`, $0.00, 0 LLM calls):
+ * Eliminates reliance on unreliable GitHub Actions `on: schedule:` by reliably checking every 15 minutes:
+ *   (a) Reaps stale >25m IN_PROGRESS locks, orphaned OMG-TSK-DEL-* delegations, & stale RESERVED SandBase rows,
+ *   (b) Triggers workday recovery / auto-release via `recoverAutonomousDailyProductionLifecycle` when stalled/eligible,
+ *   (c) Dispatches `private_telegram_recovery.yml` if any TG_RUNNING (>5m) or TG_WAITING checkpoint is open,
+ *   (d) Runs `discoverLiveInstitutionalSignals` so employees never go blind during GitHub cron gaps.
+ */
+export async function runCloudflareHeartbeatSweep(rawEnv, {
+  channelId = 'tamanina_space',
+  releaseWorkdayFn = null,
+  conveneMeetingFn = null,
+  fetchImpl = fetch,
+} = {}) {
+  const env = hydrateEnvConfig(rawEnv);
+  const db = env?.DB;
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE' };
+  const ctrl = await getOmegaControlState(db).catch(() => ({ kill_switch_active: true }));
+  if (ctrl?.kill_switch_active) {
+    return { ok: false, skipped: true, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
+  }
+
+  const reaped = await reapStaleIdempotencyLocks(db, { thresholdMinutes: 25 }).catch(() => ({ ok: false, reaped_count: 0 }));
+  const signals = await discoverLiveInstitutionalSignals(db, channelId).catch(() => []);
+
+  // (a) Workday continuation / release check if workday is stalled >25m or completed awaiting release
+  const cairo = cairoNow();
+  const wdRow = await db.prepare(
+    `SELECT idempotency_key, status, updated_at FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+  const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
+  const needsWorkdayLifecycle = Boolean(
+    (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
+    || (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status))
+  );
+  let lifecycle = null;
+  if (needsWorkdayLifecycle && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    lifecycle = await recoverAutonomousDailyProductionLifecycle(env, {
+      channelId,
+      triggerSlot: 'cloudflare_heartbeat',
+      releaseWorkdayFn,
+      conveneMeetingFn,
+      fetchImpl,
+    }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
+  }
+
+  // (b) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
+  const openTgRow = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints
+      WHERE channel_id = ? AND capability = 'private_telegram'
+        AND (status = 'TG_WAITING'
+             OR (status IN ('TG_RUNNING', 'TG_INLINE_RUNNING') AND datetime(updated_at) <= datetime('now', '-5 minutes')))`
+  ).bind(channelId).first().catch(() => ({ cnt: 0 }));
+  const openTgCount = Number(openTgRow?.cnt || 0);
+  let telegramRecoveryDispatch = { needed: openTgCount > 0, dispatched: false, open_checkpoints: openTgCount };
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+  if (openTgCount > 0 && ghToken) {
+    try {
+      const activeResp = await fetchImpl(
+        'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/runs?per_page=5',
+        {
+          headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0' },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      const activeData = activeResp?.ok ? await activeResp.json().catch(() => null) : null;
+      const alreadyRunning = Boolean((activeData?.workflow_runs || []).some((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)));
+      if (!alreadyRunning) {
+        const disp = await fetchImpl(
+          'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/dispatches',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0',
+            },
+            signal: AbortSignal.timeout(8000),
+            body: JSON.stringify({ ref: 'main', inputs: { mode: 'general_sweep' } }),
+          },
+        );
+        telegramRecoveryDispatch = {
+          needed: true,
+          dispatched: disp?.status === 204 || disp?.ok === true,
+          http_status: disp?.status || 0,
+          open_checkpoints: openTgCount,
+        };
+      } else {
+        telegramRecoveryDispatch = { needed: true, dispatched: false, reason: 'ALREADY_RUNNING', open_checkpoints: openTgCount };
+      }
+    } catch (err) {
+      telegramRecoveryDispatch = { needed: true, dispatched: false, error: String(err?.message || err).slice(0, 120), open_checkpoints: openTgCount };
+    }
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: 'cloudflare_heartbeat',
+    action: 'CLOUDFLARE_HEARTBEAT_SWEEP',
+    channelId,
+    correlationId: createCorrelationId('OMG-HB'),
+    outcome: 'OK',
+    detail: {
+      reaped_locks: reaped.reaped_count || 0,
+      reaped_delegations: reaped.reaped_delegations || 0,
+      reaped_sandbase_reservations: reaped.reaped_sandbase_reservations || 0,
+      signals_detected: signals.length,
+      signal_types: [...new Set(signals.map((s) => s.signal_type))],
+      workday_lifecycle_triggered: needsWorkdayLifecycle,
+      workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
+      telegram_recovery: telegramRecoveryDispatch,
+      spend_usd: 0,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: true,
+    channel_id: channelId,
+    reaped,
+    signals_count: signals.length,
+    signal_types: [...new Set(signals.map((s) => s.signal_type))],
+    workday_lifecycle_triggered: needsWorkdayLifecycle,
+    lifecycle,
+    telegram_recovery: telegramRecoveryDispatch,
+    spend_usd: 0,
   };
 }

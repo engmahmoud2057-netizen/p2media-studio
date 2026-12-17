@@ -9,6 +9,7 @@
  */
 
 export const OMEGA_AUDIT_CRON = '15,45 8,14,17,20,21 * * *';
+export const OMEGA_HEARTBEAT_CRON = '*/15 * * * *';
 const LEGACY_COMBINED_CRON = '15 8,14,17,21 * * *';
 const CAIRO_TIME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -16,6 +17,18 @@ const CAIRO_TIME = new Intl.DateTimeFormat('en-GB', {
 
 export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
   const expr = String(cronExpr || '').trim();
+  if (expr === OMEGA_HEARTBEAT_CRON) {
+    return {
+      label: '15M_CLOUDFLARE_INSTITUTIONAL_HEARTBEAT',
+      type: 'pages_api',
+      path: '/api/company-ops',
+      body: {
+        action: 'cloudflare_heartbeat_sweep',
+        channel_id: 'tamanina_space',
+        scheduled_time_ms: Number.isSafeInteger(scheduledTimeMs) ? scheduledTimeMs : Date.now(),
+      },
+    };
+  }
   if (expr === OMEGA_AUDIT_CRON) {
     if (!Number.isSafeInteger(scheduledTimeMs)) return null;
     const when = new Date(scheduledTimeMs);
@@ -176,6 +189,7 @@ export default {
         repo: `${env?.GITHUB_OWNER || 'engmahmoud2057-netizen'}/${env?.GITHUB_REPO || 'p2media-studio'}`,
         ref: env?.GITHUB_REF || 'main',
         configured_candidate_cron: OMEGA_AUDIT_CRON,
+        configured_heartbeat_cron: OMEGA_HEARTBEAT_CRON,
         omega_audit_dispatch_configured: env?.P2MEDIA_SCHEDULED_OMEGA_AUDIT === 'true',
       });
     }
@@ -192,6 +206,11 @@ export default {
       if (env?.P2MEDIA_SCHEDULED_OMEGA_AUDIT !== 'true') return;
       const res = await dispatchJob(env, controller.cron, baseJob);
       console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok}`);
+      return;
+    }
+    if (baseJob.body?.action === 'cloudflare_heartbeat_sweep') {
+      const res = await dispatchJob(env, controller.cron, baseJob);
+      console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok}${res.error ? ` err=${res.error}` : ''}`);
       return;
     }
     // Dynamic Multi-Channel Discovery: read all channels with auto_pilot_enabled=1 directly from D1!

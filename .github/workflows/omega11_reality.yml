@@ -515,8 +515,8 @@ jobs:
 
           cohorts = [
               ("SYN16", "synapse_causal_n16", 64),
-              ("PORT16", "portability_meta_n16", 64),
               ("FRA16", "fractal_procedural_n16", 80),
+              ("PORT16", "portability_meta_n16", 64),
               ("MOT16", "creative_motion_n16", 32),
           ]
           total_expected = sum(exp for _, _, exp in cohorts)
@@ -597,6 +597,7 @@ jobs:
         name: Execute V5 Full Confirmatory Campaign (Fresh Holdouts, Gemini <-> DeepSeek PORT16, Zero Dev Obs)
         env:
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}
+          GEMINI_ARENA_API_KEY: ${{ secrets.GEMINI_ARENA_API_KEY }}
           CREATOR_OS_BASE_URL: https://99e80076.p2media-studio.pages.dev
           ARENA_RESUME_REPORT: OMG-AUD-D8D46E07
           ARENA_WEEK_ID: W11-49165149325
@@ -655,8 +656,8 @@ jobs:
 
           cohorts = [
               ("SYN16", "synapse_causal_n16", 64),
-              ("PORT16", "portability_meta_n16", 64),
               ("FRA16", "fractal_procedural_n16", 80),
+              ("PORT16", "portability_meta_n16", 64),
               ("MOT16", "creative_motion_n16", 32),
           ]
           total_expected = sum(exp for _, _, exp in cohorts)

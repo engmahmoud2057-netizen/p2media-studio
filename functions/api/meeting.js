@@ -401,10 +401,13 @@ export async function runIsolatedPublicCouncil(env, { independentQa = false } = 
 async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSlot, recoveryReceiptId }) {
   const db = env.DB;
   const blocked = (status) => ({ ok: false, status, retryable: false });
-  const id = `CMTG-PUB:${channelId}:${cairo.date}`;
+  // Separate Telegram founder-request meetings (`CMTG-TG:...`) from scheduled 10:15 morning councils (`CMTG-PUB:...`)
+  // so a pre-10:15 Telegram request NEVER suppresses the 10:15 Council with COUNCIL_ALREADY_SAVED or hides Telegram minutes.
+  const isTelegramAdhocSlot = meetingSlot === 'telegram_founder_request';
+  const id = isTelegramAdhocSlot ? `CMTG-TG:${channelId}:${cairo.date}` : `CMTG-PUB:${channelId}:${cairo.date}`;
   try {
-    const prior = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE channel_id = ? AND meeting_date = ? LIMIT 1')
-      .bind(channelId, cairo.date).first();
+    const prior = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1')
+      .bind(id, channelId).first();
     if (prior) return alreadySavedCouncil(prior);
     const [scope, control] = await Promise.all([
       db.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1').bind(channelId).first(),
@@ -459,10 +462,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       SELECT ?, ?, ?, ?, 'AGT-01', ?, '[]', ?, ?, ?
       WHERE EXISTS (SELECT 1 FROM creator_channels WHERE id = ? AND auto_pilot_enabled = 1)
         AND EXISTS (SELECT 1 FROM omega_control_state WHERE id = 'global' AND kill_switch_active = 0 AND kill_epoch = ?)
-        AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id = ? AND meeting_date = ?)
+        AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE id = ? AND channel_id = ?)
         AND date('now', ?) = ?`)
       .bind(id, channelId, cairo.date, meetingSlot, JSON.stringify(decision.source), JSON.stringify(decision),
-        result.model, cairoNow().iso, channelId, control.kill_epoch, channelId, cairo.date, cairo.offset, cairo.date).run();
+        result.model, cairoNow().iso, channelId, control.kill_epoch, id, channelId, cairo.offset, cairo.date).run();
     if (saved?.success !== true || saved?.meta?.changes !== 1) return blocked('RECONCILIATION_REQUIRED');
     // Only a newly persisted scheduled Council may hand off public work.
     // The daily claim is shared with Telegram. No production release is implied.

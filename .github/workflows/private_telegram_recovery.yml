@@ -33,6 +33,7 @@ jobs:
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 autonomy-closure:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 11 pre-blackout:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 12 p0-comments-reasoning:')
+        || startsWith(github.event.head_commit.message, 'Activate OMEGA 11 V5 unattended recovery:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 12 p0-executive-autonomy:')
         || startsWith(github.event.head_commit.message, 'Verify OMEGA 12 p0-final-delta:')
       )
@@ -71,7 +72,7 @@ jobs:
               -d '{"action":"sync_comments","channel_id":"tamanina_space","max_videos":10,"max_pages_per_video":3}' \
               | jq '{ok,status,comments_inserted,comments_deduplicated,total_stored_comments}' || true
           fi
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 autonomy-closure:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 pre-blackout:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-comments-reasoning:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-executive-autonomy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-final-delta:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 telegram-arch:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-verify:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 causal-audit:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 cognitive-policy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 p0-fresh-context:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 final-stress:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 autonomy-closure:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 11 pre-blackout:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-comments-reasoning:"* ]] || [[ "$COMMIT_MSG" == "Activate OMEGA 11 V5 unattended recovery:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-executive-autonomy:"* ]] || [[ "$COMMIT_MSG" == "Verify OMEGA 12 p0-final-delta:"* ]] || [[ "${{ inputs.mode }}" == "general_sweep" && -z "${{ inputs.target_digest }}" ]]; then
             data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"resume_stalled_private_reply",commit_sha:$sha}')
             http_code=$(curl -sS --max-time 1260 -o /tmp/tg_sweep.json -w '%{http_code}' -X POST https://p2media-studio.pages.dev/api/telegram \
               -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" || echo "000")

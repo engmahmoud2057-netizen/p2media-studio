@@ -168,7 +168,7 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
   const safeHours = Math.max(1, Math.min(720, Number(lookbackHours || 72)));
   const cutoffIso = new Date(Date.now() - safeHours * 3600 * 1000).toISOString();
 
-  const [traceErrRes, qaBlockedRes, negTransferRes, totalTracesRes, expRowsRes] = await Promise.all([
+  const [traceErrRes, qaBlockedRes, negTransferRes, totalTracesRes, expRowsRes, slowTgRes, stuckChkRes, staleWdRes] = await Promise.all([
     db.prepare(
       `SELECT observed_outcome, fallback_reason, COUNT(*) AS cnt
          FROM omega_execution_traces
@@ -202,13 +202,73 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
         WHERE channel_scope = ? AND status IN ('CANDIDATE', 'VALIDATED')
         ORDER BY updated_at DESC LIMIT 30`
     ).bind(String(channelId)).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT execution_id, employee_id, CAST(COALESCE(json_extract(resource_consumption_json, '$.latency_ms'), 0) AS INTEGER) AS latency_ms, created_at
+         FROM omega_execution_traces
+        WHERE channel_id = ? AND created_at >= ?
+          AND json_extract(original_decision_json, '$.route') LIKE 'telegram%'
+          AND CAST(COALESCE(json_extract(resource_consumption_json, '$.latency_ms'), 0) AS INTEGER) > 60000
+        ORDER BY latency_ms DESC LIMIT 10`
+    ).bind(String(channelId), cutoffIso).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, employee_id, status, last_error, created_at, updated_at
+         FROM omega_reasoning_checkpoints
+        WHERE channel_id = ? AND capability = 'private_telegram'
+          AND status IN ('TG_RUNNING', 'TG_WAITING', 'TG_INLINE_RUNNING')
+          AND datetime(updated_at) <= datetime('now', '-5 minutes')
+        ORDER BY updated_at ASC LIMIT 10`
+    ).bind(String(channelId)).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, task_type, status, updated_at
+         FROM omega_tasks
+        WHERE channel_id = ? AND status IN ('RUNNING', 'IN_PROGRESS')
+          AND datetime(updated_at) <= datetime('now', '-25 minutes')
+        ORDER BY updated_at ASC LIMIT 10`
+    ).bind(String(channelId)).all().catch(() => ({ results: [] })),
   ]);
 
-  const recurringErrors = (traceErrRes?.results || []).map((r) => ({
-    observed_outcome: r.observed_outcome || 'UNKNOWN',
-    fallback_reason: r.fallback_reason || 'NONE',
-    occurrences: Number(r.cnt || 0),
+  const slowTelegramTraces = (slowTgRes?.results || []).map((r) => ({
+    execution_id: r.execution_id,
+    employee_id: r.employee_id,
+    latency_ms: Number(r.latency_ms || 0),
+    created_at: r.created_at,
   }));
+  const stuckTelegramCheckpoints = (stuckChkRes?.results || []).map((r) => ({
+    checkpoint_id: r.id,
+    employee_id: r.employee_id,
+    status: r.status,
+    last_error: r.last_error || null,
+    updated_at: r.updated_at,
+  }));
+  const staleWorkdayTasks = (staleWdRes?.results || []).map((r) => ({
+    task_id: r.id,
+    task_type: r.task_type,
+    status: r.status,
+    updated_at: r.updated_at,
+  }));
+
+  const recurringErrors = [
+    ...(traceErrRes?.results || []).map((r) => ({
+      observed_outcome: r.observed_outcome || 'UNKNOWN',
+      fallback_reason: r.fallback_reason || 'NONE',
+      occurrences: Number(r.cnt || 0),
+    })),
+    ...(slowTelegramTraces.length > 0 ? [{
+      observed_outcome: 'TELEGRAM_LATENCY_EXCEEDED',
+      fallback_reason: `MAX_LATENCY_MS_${slowTelegramTraces[0].latency_ms}`,
+      occurrences: slowTelegramTraces.length,
+    }] : []),
+    ...(stuckTelegramCheckpoints.length > 0 ? [{
+      observed_outcome: 'TELEGRAM_CHECKPOINT_STUCK',
+      fallback_reason: `${stuckTelegramCheckpoints[0].status}:${stuckTelegramCheckpoints[0].checkpoint_id}`,
+      occurrences: stuckTelegramCheckpoints.length,
+    }] : []),
+    ...(staleWorkdayTasks.length > 0 ? [{
+      observed_outcome: 'WORKDAY_STALE_TASK',
+      fallback_reason: `${staleWorkdayTasks[0].status}:${staleWorkdayTasks[0].task_id}`,
+      occurrences: staleWorkdayTasks.length,
+    }] : []),
+  ];
   const qaBlocked = qaBlockedRes?.results || [];
   const negTransfers = (negTransferRes?.results || []).map((t) => ({
     transfer_id: t.id,

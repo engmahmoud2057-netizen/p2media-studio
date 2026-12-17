@@ -266,6 +266,10 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
     reports = []
     failed = False
     structured_report = None
+    workday_t0 = time.monotonic()
+    # Graceful checkpoint budget strictly below 30m (default 28m = 1680s) so multi-task workdays
+    # NEVER get hard-killed mid-task by the 2400s external OS watchdog leaving a task stuck in RUNNING.
+    graceful_budget_sec = max(300, min(1740, int(os.environ.get("WORKDAY_GRACEFUL_BUDGET_SEC", "1680") or "1680")))
     while True:
         request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
@@ -310,6 +314,27 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             structured_report = str(outcome["council_transparency_report_ar"]).strip()
         if not remaining:
             break
+        elapsed_sec = time.monotonic() - workday_t0
+        if elapsed_sec >= graceful_budget_sec:
+            print(f"[WORKDAY_GRACEFUL_CHECKPOINT] elapsed={elapsed_sec:.1f}s >= budget={graceful_budget_sec}s with {remaining} pending tasks; dispatching continuation cleanly before watchdog.")
+            try:
+                cont_req = urllib.request.Request(
+                    base + "/api/episodes",
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA},
+                    data=json.dumps({
+                        "action": "autonomous_pre_studio_sync",
+                        "channel_id": "tamanina_space",
+                        "trigger_slot": "workday_graceful_continuation",
+                        "commit_sha": effective_sha,
+                    }).encode(),
+                )
+                with opener.open(cont_req, timeout=30) as cont_resp:
+                    cont_body = cont_resp.read().decode("utf-8", errors="ignore")[:300]
+                    print(f"[WORKDAY_GRACEFUL_CONTINUATION] HTTP {cont_resp.status}: {cont_body}")
+            except Exception as exc:
+                print(f"[WORKDAY_GRACEFUL_CONTINUATION_WARN] {type(exc).__name__}: {str(exc)[:180]}")
+            return 0
     raw_message = structured_report if structured_report else (
         f"📋 ملخص دورة الفريق اليومية\n" + "\n".join(reports) + f"\nمرجع: {workday_id}"
     )

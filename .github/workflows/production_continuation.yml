@@ -1,5 +1,8 @@
 name: Resume eligible Production work
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/production_continuation.yml']
   schedule:
     # Continuous autonomous workday continuation across UTC reset, morning council, studio, and evening windows.
     - cron: '7 1,3,9,10,11,12,13,14,15,16,17,19,21 * * *'
@@ -21,9 +24,21 @@ jobs:
           set -euo pipefail
           test -n "$BRIDGE"
           base=https://p2media-studio.pages.dev/api
-          curl -fsS --max-time 15 "$base/health" |
-            jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .database=="readable" and .deployed_commit_sha==$sha' >/dev/null
+          # Wait up to 240s for Cloudflare Pages to finish deploying GITHUB_SHA on push-triggered recovery
+          deployed=0
+          for attempt in $(seq 1 48); do
+            if curl -fsS --max-time 15 "$base/health" | jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .database=="readable" and .deployed_commit_sha==$sha' >/dev/null 2>&1; then
+              deployed=1
+              break
+            fi
+            sleep 5
+          done
+          test "$deployed" -eq 1
           data=$(jq -nc --arg sha "$GITHUB_SHA" '{action:"autonomous_pre_studio_sync",channel_id:"tamanina_space",trigger_slot:"production_continuation",commit_sha:$sha}')
           curl -fsS --max-time 2580 -X POST "$base/episodes" \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' -d "$data" |
             jq -e '{ok,status,workday:.workday_recovery.status,studio:.studio_release.status} | select(.ok==true)'
+          curl -fsS --max-time 60 -X POST "$base/company-ops" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d '{"action":"cloudflare_heartbeat_sweep","channel_id":"tamanina_space","source":"production_continuation_verify"}' |
+            jq '{ok,status,reaped_locks:.reaped_locks.reaped_count,reaped_delegations:.reaped_locks.reaped_delegations,reaped_sandbase:.reaped_locks.reaped_sandbase_reservations,telegram_sweep_triggered,workday_continuation_triggered,signals_count}' || true

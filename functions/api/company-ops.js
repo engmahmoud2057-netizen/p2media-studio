@@ -6,7 +6,9 @@
 import { isAuthorizedRequest, isStrictFounderAuthorized, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { buildDailyFounderIntelligenceBriefAr, loadEmployeeKnowledgeProfile } from '../_omega-founder-daily-brief.js';
-import { syncAutonomousOperationalFreshness } from '../_omega-autonomous-institution.js';
+import { runCloudflareHeartbeatSweep, syncAutonomousOperationalFreshness } from '../_omega-autonomous-institution.js';
+import { releaseEpisodesFromCompletedWorkday } from './episodes.js';
+import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 import {
   ensureAutonomousCompanyTables,
@@ -86,6 +88,16 @@ export async function onRequest({ request, env: rawEnv }) {
       sendTelegram: body?.send_telegram !== false,
     });
     return jsonResponse(res.ok ? 200 : 500, res);
+  }
+
+  if (action === 'cloudflare_heartbeat_sweep') {
+    const targetChannel = String(body?.channel_id || 'tamanina_space');
+    const res = await runCloudflareHeartbeatSweep(env, {
+      channelId: targetChannel,
+      releaseWorkdayFn: releaseEpisodesFromCompletedWorkday,
+      conveneMeetingFn: conveneChannelExecutiveMeeting,
+    });
+    return jsonResponse(res.ok ? 200 : 503, res);
   }
 
   if (action === 'proactive_watchdog') {
