@@ -929,3 +929,32 @@ test('unattended same-release recovery resumes only stale unstarted stages, neve
   assert.equal(network.providerInputs.length,initialCalls);
   assert.equal((await queue()).ok,false);
 });
+
+test('live 10:15 public council path injects 30d blocked ayahs, 14d blocked surahs, recent titles, and DOMINANT_COOLDOWN_STEMS before selection', async (t) => {
+  const f = await fixture();
+  const recentIso = new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString();
+  const older20dIso = new Date(Date.now() - 20 * 24 * 3600 * 1000).toISOString();
+  // Seed 1 published episode within 14d (blocks verse 65:3 + surah 65 + title) and 1 published episode 20d ago (blocks verse 39:53 only, not surah 39 in 14d)
+  f.sql.prepare(
+    `INSERT INTO creator_episodes (id, channel_id, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '', ?, '{}', '{}', 'published_youtube_verified', ?, ?)`
+  ).run('EP-PUB-14D', channel, 'ليه بنخاف من الفقد في برد الشتاء؟', 'هوك تجريبي 1', JSON.stringify({ surah_ayah_ref: '65:3' }), recentIso, recentIso);
+  f.sql.prepare(
+    `INSERT INTO creator_episodes (id, channel_id, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_report_json, publish_status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, '', ?, '{}', '{}', 'published_youtube_verified', ?, ?)`
+  ).run('EP-PUB-20D', channel, 'رسالة طمأنينة لقلب متعب', 'هوك تجريبي 2', JSON.stringify({ surah_ayah_ref: '39:53' }), older20dIso, older20dIso);
+
+  const fetches = intercept(t);
+  const res = await f.post({ meeting_slot: '10:15_morning_briefing' });
+  assert.equal(res.status, 201);
+  assert.equal(fetches.providerInputs.length, 1);
+
+  const prompt = JSON.stringify(fetches.providerInputs[0]);
+  assert.match(prompt, /Blocked surah:ayah refs \(30d cooldown.*65:3/);
+  assert.match(prompt, /39:53/);
+  assert.match(prompt, /Blocked surah numbers \(14d cooldown.*65/);
+  assert.match(prompt, /Recent published titles.*ليه بنخاف من الفقد في برد الشتاء؟/);
+  assert.match(prompt, /Cooldown dominant keywords.*برد.*شتاء.*فقد.*تعلق.*بكرة/);
+  // Privacy invariant still intact: never leaks internal channel slug or private memories
+  assert.doesNotMatch(prompt, /NEVER_SEND|fixture|tamanina_space|private founder/);
+});

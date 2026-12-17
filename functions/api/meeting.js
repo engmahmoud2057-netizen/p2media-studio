@@ -191,7 +191,7 @@ function extractSurahNumber(ref = '') {
   return norm ? Number(norm.split(':')[0]) : null;
 }
 
-const DOMINANT_COOLDOWN_STEMS = new Set([
+export const DOMINANT_COOLDOWN_STEMS = new Set([
   'برد', 'شتاء', 'الشتاء', 'فقد', 'الفقد', 'تعلق', 'التعلق', 'قاهره', 'القاهره', 'بكره', 'بكرة',
 ]);
 
@@ -558,8 +558,17 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
+    const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date).catch(() => ({
+      verses_30d: [], surahs_14d: [], topics: [], last_5_published_titles: [],
+    }));
+    const antiRepetitionContext = {
+      recentTitles: Array.from(new Set([...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 6),
+      blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
+      blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
+      dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
+    };
     const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
-      resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing' });
+      resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing', antiRepetitionContext });
     if (!result?.ok) {
       const providerReason = result?.deepseek_failure?.error_code;
       if (['SANDBASE_COUNCIL_OUTPUT_TRUNCATED', 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
@@ -783,6 +792,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const recentTitles = Array.from(new Set([...recentEps.map((e) => e.title_ar), ...recent14d.topics])).filter(Boolean).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
   const bannedVerses14dStr = (recent14d.verses_30d || recent14d.verses || []).length ? (recent14d.verses_30d || recent14d.verses).join('، ') : 'لا توجد آيات محظورة حالياً';
   const bannedSurahs14dStr = (recent14d.surahs_14d || []).length ? recent14d.surahs_14d.join('، ') : 'لا توجد سور محظورة حالياً';
+  const dominantCooldownKeywordsStr = Array.from(DOMINANT_COOLDOWN_STEMS).join('، ');
 
   const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
   const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
@@ -833,7 +843,8 @@ ${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع ال�
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
 - **الآيات القرآنية المستخدمة في آخر 30 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
-- **أرقام السور المستخدمة في آخر 14 يوم (ممنوع تكرار نفس السورة نهائياً):** ${bannedSurahs14dStr}${omegaPromptBlock}
+- **أرقام السور المستخدمة في آخر 14 يوم (ممنوع تكرار نفس السورة نهائياً):** ${bannedSurahs14dStr}
+- **الكلمات المهيمنة في آخر العناوين المنشورة (ممنوع تكرارها لتفادي الرفض وتنويع المحتوى):** ${dominantCooldownKeywordsStr}${omegaPromptBlock}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",

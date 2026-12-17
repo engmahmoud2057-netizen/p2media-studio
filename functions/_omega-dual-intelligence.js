@@ -1544,7 +1544,7 @@ export const PUBLIC_WORKDAY_READ_TOOLS = Object.freeze({
 });
 
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
+  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null, antiRepetitionContext = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1740,6 +1740,46 @@ async function executePublicNumericTask(db, env = {}, {
       }
     })()
     : '';
+  const councilAntiRepetitionLines = isCouncil && antiRepetitionContext && typeof antiRepetitionContext === 'object'
+    ? (() => {
+      const cleanPubItem = (s, maxLen = 80) => String(s || '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/\b(?:tamanina_space|zozo_crew|p2tech_yt)\b/gi, '')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+      const safeTitles = (Array.isArray(antiRepetitionContext.recentTitles) ? antiRepetitionContext.recentTitles : [])
+        .map((t) => cleanPubItem(t, 75))
+        .filter((t) => t && !containsCredentialPattern(t))
+        .slice(0, 5);
+      const safeVerses = (Array.isArray(antiRepetitionContext.blockedVerses30d) ? antiRepetitionContext.blockedVerses30d : [])
+        .map((v) => String(v || '').trim())
+        .filter((v) => /^\d{1,3}:\d{1,3}$/.test(v))
+        .slice(0, 20);
+      const safeSurahs = (Array.isArray(antiRepetitionContext.blockedSurahs14d) ? antiRepetitionContext.blockedSurahs14d : [])
+        .map((s) => Number(s))
+        .filter((s) => Number.isSafeInteger(s) && s >= 1 && s <= 114)
+        .slice(0, 20);
+      const safeKeywords = (Array.isArray(antiRepetitionContext.dominantCooldownKeywords) ? antiRepetitionContext.dominantCooldownKeywords : [])
+        .map((k) => cleanPubItem(k, 24))
+        .filter((k) => k && !containsCredentialPattern(k))
+        .slice(0, 16);
+      const lines = [];
+      if (safeTitles.length) {
+        lines.push(`Recent published titles (do NOT repeat these themes/titles): ${safeTitles.join(' | ')}`);
+      }
+      if (safeVerses.length) {
+        lines.push(`Blocked surah:ayah refs (30d cooldown — do NOT reuse): ${safeVerses.join(', ')}`);
+      }
+      if (safeSurahs.length) {
+        lines.push(`Blocked surah numbers (14d cooldown — pick fresh surahs): ${safeSurahs.join(', ')}`);
+      }
+      if (safeKeywords.length) {
+        lines.push(`Cooldown dominant keywords (avoid reusing in new titles/themes so selection stays fresh): ${safeKeywords.join('، ')}`);
+      }
+      return lines;
+    })()
+    : [];
   const prompt = liveWorkday ? [publicSnapshot, editorialContext, compactRoleBrief, liveInstruction].filter(Boolean).join('\n') : isWorkdayCouncil
     ? `${publicSnapshot} Choose one useful editorial task for AGT-04: DRAFT_HOOK or DRAFT_OUTLINE. Choose the more useful deliverable for short, broadly educational content; the writer will invent the topic. Return JSON only with exactly keys job and reason_ar, reason at most 18 words in Egyptian Arabic. Do not infer an audience preference or claim actions from this snapshot.`
     : isWorkdayWorker
@@ -1748,6 +1788,7 @@ async function executePublicNumericTask(db, env = {}, {
     'You are convening an editorial Council. Write in natural Egyptian Arabic.',
     editorialContext,
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
+    ...councilAntiRepetitionLines,
     'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
@@ -1800,10 +1841,10 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil = false } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil = false, antiRepetitionContext = null } = {}) {
   return executePublicNumericTask(db, env, {
     task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
-    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil,
+    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext,
   });
 }
 
