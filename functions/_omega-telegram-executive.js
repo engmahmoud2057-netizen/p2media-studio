@@ -644,7 +644,11 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
 
     const id = uid('OMG-NOTIF');
     const now = nowIso();
-    const cleanBody = sanitizeOutgoingExecutiveReply(`${item.title_ar}\n${item.body_ar}`).replace(/[*`]+/g, '');
+    const cleanBody = sanitizeOutgoingExecutiveReply(`${item.title_ar}\n${item.body_ar}`)
+      .replace(/[*`]+/g, '')
+      .replace(/\b(?:Commit\s+SHA|js_tests\s*=\s*\S+|py_tests\s*=\s*\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204)\b/gi, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
 
     if ((sentHourCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR || sentDayCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_DAY) && item.priority !== 'CRITICAL') {
       await db.prepare(
@@ -723,6 +727,72 @@ export async function dispatchProactiveExecutiveDigest(db, env, {
     nothing_meaningful_suppressed: false,
     correlation_id: corr,
   };
+}
+
+/**
+ * P0-6 — Retry recovery for `FAILED_RETRYABLE` rows in `omega_telegram_proactive_outbox`
+ * without duplicating already-SENT notifications or exceeding hourly/daily limits.
+ */
+export async function retryFailedProactiveOutbox(db, env, {
+  channelId = 'tamanina_space',
+  sendFn = null,
+  maxItems = 2,
+  maxRetryCount = 3,
+} = {}) {
+  const gate = await isTelegramExecutiveEnabled(db, env);
+  if (!gate.enabled || typeof sendFn !== 'function') {
+    return { ok: false, skipped: true, reason: !gate.enabled ? gate.reason : 'SEND_FN_REQUIRED', recovered: [] };
+  }
+  const rows = await db.prepare(
+    `SELECT id, category, priority, title_ar, body_ar, evidence_ids_json, retry_count, correlation_id
+       FROM omega_telegram_proactive_outbox
+      WHERE channel_id = ? AND status = 'FAILED_RETRYABLE' AND retry_count < ?
+      ORDER BY created_at ASC LIMIT ?`
+  ).bind(channelId, maxRetryCount, Math.max(1, Math.min(5, Number(maxItems || 2)))).all().catch(() => ({ results: [] }));
+
+  const recovered = [];
+  const stillFailed = [];
+  for (const row of (rows?.results || [])) {
+    const cleanText = String(row.body_ar || `${row.title_ar || ''}`)
+      .replace(/[*`]+/g, '')
+      .replace(/\b(?:Commit\s+SHA|js_tests\s*=\s*\S+|py_tests\s*=\s*\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204)\b/gi, '')
+      .trim();
+    let sendOk = true;
+    let errMsg = '';
+    let telegramMessageId = null;
+    try {
+      const r = await sendFn(cleanText, row);
+      telegramMessageId = r?.message_id ?? r?.result?.message_id ?? null;
+      if (r && r.ok === false) {
+        sendOk = false;
+        errMsg = String(r.error || 'telegram_retry_failed');
+      }
+    } catch (e) {
+      sendOk = false;
+      errMsg = String(e?.message || e);
+    }
+    const now = nowIso();
+    if (sendOk) {
+      await db.prepare(
+        `UPDATE omega_telegram_proactive_outbox SET status = 'SENT', sent_at = ?, last_error = '', retry_count = retry_count + 1 WHERE id = ?`
+      ).bind(now, row.id).run().catch(() => {});
+      await writeOmegaAuditLog(db, {
+        actor: 'proactive_outbox_recovery',
+        action: 'PROACTIVE_TELEGRAM_RETRY_SENT',
+        channelId,
+        correlationId: row.correlation_id || createCorrelationId('OMG-PROACT-RET'),
+        outcome: 'OK',
+        detail: { notification_id: row.id, telegram_message_id: telegramMessageId },
+      }).catch(() => {});
+      recovered.push({ id: row.id, telegram_message_id: telegramMessageId });
+    } else {
+      await db.prepare(
+        `UPDATE omega_telegram_proactive_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ?`
+      ).bind(errMsg.slice(0, 240), row.id).run().catch(() => {});
+      stillFailed.push({ id: row.id, error: errMsg.slice(0, 140) });
+    }
+  }
+  return { ok: true, recovered_count: recovered.length, recovered, still_failed: stillFailed };
 }
 
 /**

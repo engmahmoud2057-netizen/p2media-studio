@@ -39,13 +39,13 @@ import {
 } from './_omega-artificial-scientist.js';
 import { evaluateTransferredKnowledgeIndependently, recordAutonomousLearning, runSynapseAutonomousLifecycle } from './_omega-synapse-layer.js';
 import { runDailyFractalLearningHook } from './_omega-fractal-engine.js';
-import { ensureForgeTables, recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
+import { ensureForgeTables, recordForgeProductionOutcomeMeasurement, recordInFlightToolGapIfJustified } from './_omega-forge-core.js';
 import { diagnoseInstitutionalCognitiveFailures } from '../forge/intelligence/intelligence_lab.mjs';
 import { runTrendRadarScan } from '../forge/data_tools/trend_radar.mjs';
 import { isBrandSafeForChannel, runCompetitiveOutlierAnalysis } from '../forge/data_tools/competitive_lab.mjs';
 import { fetchPublicYouTubeChannelRss } from '../forge/connectors/youtube_quota_safe.mjs';
 import { getOmegaActivationState, recordIntelligenceExecutionTrace } from './_omega-live-orchestrator.js';
-import { dispatchProactiveExecutiveDigest } from './_omega-telegram-executive.js';
+import { dispatchProactiveExecutiveDigest, retryFailedProactiveOutbox } from './_omega-telegram-executive.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
 import {
   healExpiredProviderCooldowns,
@@ -2467,11 +2467,28 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     });
   }
 
-  // Sections 06 & 07 — Once-daily natural operational wiring for Intelligence Lab + FRACTAL Daily Hook + SYNAPSE Autonomous Lifecycle
+  // Sections 06 & 07 + P0-3: Once-daily natural operational wiring for Intelligence Lab + FRACTAL + SYNAPSE + Tool Gap Radar
+  // Runs even on `production_continuation` (strictly bounded 1/day via `learnKey` at $0.00 so authorized diagnosis & learning are never silently skipped!).
   let intelligenceLabOutcome = null;
   let fractalDailyOutcome = null;
   let synapseLifecycleOutcome = null;
-  if (!recoveryOnly) {
+  let proactiveRetryOutcome = null;
+  let forgeOutcomeMeasurement = null;
+  let discoveryMissedRunRecovery = null;
+
+  if (!suppressProactiveTelegram) {
+    const ctrlLive = await getOmegaControlState(db).catch(() => null);
+    const outboxEnv = ctrlLive && ctrlLive.omega_enabled && !ctrlLive.kill_switch_active
+      ? { ...env, P2MEDIA_FF_OMEGA_ENABLED: 'true', P2MEDIA_FF_OMEGA_TELEGRAM_EXECUTIVE: 'true' }
+      : env;
+    proactiveRetryOutcome = await retryFailedProactiveOutbox(db, outboxEnv, {
+      channelId,
+      sendFn: (text) => sendPrivateFounderAcceptanceReport(outboxEnv, text),
+      maxItems: 2,
+    }).catch(() => null);
+  }
+
+  {
     const learnKey = `autonomous-daily-intel-learning:${channelId}:${cairo.date}`;
     const learnNowIso = new Date().toISOString();
     const learnClaim = await db.prepare(
@@ -2678,6 +2695,111 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
   }
 
+  // P0-5 — Connect `recordForgeProductionOutcomeMeasurement` to actual authorized Production tool execution (1/day per active merged tool, $0.00)
+  {
+    await ensureForgeTables(db).catch(() => {});
+    const activeTools = await db.prepare(
+      `SELECT tool_id, version, lab, entrypoint, status, provenance_json
+         FROM omega_forge_tools
+        WHERE status IN ('VALIDATED', 'PRODUCTION', 'CANARY')
+        ORDER BY updated_at DESC LIMIT 3`
+    ).all().catch(() => ({ results: [] }));
+    for (const tool of (activeTools?.results || [])) {
+      const measKey = `forge-prod-outcome:${tool.tool_id}:${channelId}:${cairo.date}`;
+      const mNow = new Date().toISOString();
+      const mClaim = await db.prepare(
+        `INSERT OR IGNORE INTO omega_idempotency_keys
+          (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'forge_prod_outcome_measurement', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+      ).bind(measKey, channelId, createCorrelationId('FRG-MEAS'), mNow, mNow).run().catch(() => null);
+      if (mClaim?.success !== true || Number(mClaim?.meta?.changes || 0) !== 1) continue;
+
+      const staleBefore = await db.prepare(
+        `SELECT COUNT(*) AS cnt FROM omega_external_reconciliation WHERE channel_id = ? AND status IN ('PENDING','PENDING_OUTCOME','INPROGRESS') AND COALESCE(external_ref_id,'') = ''`
+      ).bind(channelId).first().catch(() => ({ cnt: 0 }));
+      const degradedBefore = await db.prepare(
+        `SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`
+      ).first().catch(() => ({ cnt: 0 }));
+      await healExpiredProviderCooldowns(db).catch(() => null);
+      const degradedAfter = await db.prepare(
+        `SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`
+      ).first().catch(() => ({ cnt: 0 }));
+
+      let linkedProposalId = null;
+      try { linkedProposalId = JSON.parse(tool.provenance_json || '{}')?.proposal_id || null; } catch (_) {}
+      if (!linkedProposalId) {
+        const pRow = await db.prepare(
+          `SELECT id FROM omega_forge_proposals WHERE target_tool_id = ? ORDER BY updated_at DESC LIMIT 1`
+        ).bind(tool.tool_id).first().catch(() => null);
+        linkedProposalId = pRow?.id || null;
+      }
+      if (linkedProposalId) {
+        forgeOutcomeMeasurement = await recordForgeProductionOutcomeMeasurement(db, {
+          proposalId: linkedProposalId,
+          toolId: tool.tool_id,
+          channelId,
+          metricsBefore: { stale_locks: Number(staleBefore?.cnt || 0), degraded_providers: Number(degradedBefore?.cnt || 0) },
+          metricsAfter: { stale_locks: Number(staleBefore?.cnt || 0), degraded_providers: Number(degradedAfter?.cnt || 0) },
+          verdict: Number(degradedAfter?.cnt || 0) <= Number(degradedBefore?.cnt || 0) ? 'OBSERVED_STABLE_OR_IMPROVED' : 'OBSERVED_DEGRADED',
+        }).catch(() => null);
+      }
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+      ).bind(JSON.stringify(forgeOutcomeMeasurement || { ok: true, tool_id: tool.tool_id }), new Date().toISOString(), measKey).run().catch(() => {});
+    }
+  }
+
+  // P0-2 — Missed-run recovery for daily `omega12_auto_discovery.yml` (22:15 Cairo window, strictly 1/day via idempotency, $0.00)
+  if (triggerSlot !== 'production_blocker_verification') {
+    const cairoHour = Number(String(cairo.iso || '').slice(11, 13) || 0);
+    const cairoMin = Number(String(cairo.iso || '').slice(14, 16) || 0);
+    const pastDiscoveryWindow = cairoHour > 22 || (cairoHour === 22 && cairoMin >= 35);
+    const ghTok = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+    if (pastDiscoveryWindow && ghTok) {
+      const discKey = `cron-auto-discovery:${channelId}:${cairo.date}`;
+      const existingDisc = await db.prepare(
+        `SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`
+      ).bind(discKey).first().catch(() => null);
+      if (!existingDisc) {
+        const dNow = new Date().toISOString();
+        const dClaim = await db.prepare(
+          `INSERT OR IGNORE INTO omega_idempotency_keys
+            (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+           VALUES (?, 'cron_auto_discovery', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+        ).bind(discKey, channelId, createCorrelationId('OMG-DISC-REC'), dNow, dNow).run().catch(() => null);
+        if (dClaim?.success === true && Number(dClaim?.meta?.changes || 0) === 1) {
+          const dResp = await fetchImpl(
+            'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/omega12_auto_discovery.yml/dispatches',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ghTok}`,
+                Accept: 'application/vnd.github+json',
+                'User-Agent': 'P2Media-Discovery-MissedRun-Recovery/1.0',
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ ref: 'main', inputs: { channel_id: channelId, force_live_discovery: 'false' } }),
+              signal: AbortSignal.timeout(10000),
+            },
+          ).catch(() => null);
+          const okDisp = Boolean(dResp?.ok);
+          discoveryMissedRunRecovery = { dispatched: okDisp, http_status: dResp?.status || 0, idempotency_key: discKey };
+          await db.prepare(
+            `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+          ).bind(okDisp ? 'COMPLETED' : 'FAILED', JSON.stringify(discoveryMissedRunRecovery), new Date().toISOString(), discKey).run().catch(() => {});
+          await writeOmegaAuditLog(db, {
+            actor: 'autonomous_institution',
+            action: 'CRON_AUTO_DISCOVERY_MISSED_RUN_RECOVERED',
+            channelId,
+            correlationId: createCorrelationId('OMG-DISC-REC'),
+            outcome: okDisp ? 'OK' : 'ERROR',
+            detail: discoveryMissedRunRecovery,
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+
   const arenaRecovery = recoveryOnly || triggerSlot === 'production_blocker_verification' ? null : await maybeDispatchUnattendedArenaRecovery(env, {
     triggerSource: `autonomous_lifecycle:${triggerSlot}`,
     slot: triggerSlot,
@@ -2722,6 +2844,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     synapse_daily_lifecycle: synapseLifecycleOutcome,
     problem_ownership: problemOwnershipOutcome,
     proactive_alert: proactiveAlert,
+    proactive_outbox_retry: proactiveRetryOutcome,
+    forge_outcome_measurement: forgeOutcomeMeasurement,
+    discovery_missed_run_recovery: discoveryMissedRunRecovery,
     arena_recovery: arenaRecovery,
   };
 }

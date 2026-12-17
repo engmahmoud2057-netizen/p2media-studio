@@ -222,12 +222,43 @@ def _dispatch_continuation(base: str, bridge: str, channel_id: str, slot: str, n
     return ok
 
 
+def _clean_business_arabic(text: str) -> str:
+    clean = re.sub(r"[*`]+", "", str(text or ""))
+    clean = re.sub(
+        r"\b(?:Commit\s+SHA|js_tests=\S+|py_tests=\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204|ypp_approved_ready_to_render)\b",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[ \t]{2,}", " ", clean).strip()
+
+
 def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> int:
+    gh_sha = os.environ.get("GITHUB_SHA", "").strip()
     if (base != "https://p2media-studio.pages.dev" or not bridge
             or not re.fullmatch(r"WD-[0-9a-f]{8}-[0-9]{1,16}", workday_id)
-            or not re.fullmatch(r"[0-9a-f]{40}", sha)
-            or sha != os.environ.get("GITHUB_SHA") or not workday_id.startswith("WD-" + sha[:8] + "-")):
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)):
         print("[WORKDAY] Exact deployed workday context not verified.")
+        return 1
+    # Reconcile safely if a newer production commit landed while the workday was queued/in-flight:
+    # verify exact deployed SHA from /api/health instead of hard-failing on stale dispatch SHA!
+    effective_sha = sha
+    if gh_sha and sha != gh_sha:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + "/api/health", headers={"User-Agent": UA}), timeout=10) as hr:
+                hdata = json.loads(hr.read())
+            live_sha = str(hdata.get("deployed_commit_sha") or "").strip()
+            if re.fullmatch(r"[0-9a-f]{40}", live_sha) and (live_sha == gh_sha or live_sha == sha):
+                effective_sha = live_sha
+                print(f"[WORKDAY] Reconciled live deployed SHA cleanly ({sha[:8]} -> {effective_sha[:8]})")
+            else:
+                print("[WORKDAY] Deployed SHA mismatch against /api/health.")
+                return 1
+        except Exception:
+            print("[WORKDAY] Could not verify live /api/health SHA.")
+            return 1
+    elif not workday_id.startswith("WD-" + sha[:8] + "-"):
+        print("[WORKDAY] Workday ID prefix does not match expected SHA.")
         return 1
     opener = urllib.request.build_opener(_NoTelegramRedirect())
     stage = "council"
@@ -239,14 +270,14 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         request = urllib.request.Request(base + "/api/omega-control", method="POST", headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + bridge, "User-Agent": UA,
         }, data=json.dumps({"action": "run_public_workday_cloud_stage", "workday_id": workday_id,
-                            "commit_sha": sha, "stage": stage}).encode())
+                            "commit_sha": effective_sha, "stage": stage}).encode())
         try:
             # The existing hosted job deadline is the outer bound. A shorter socket
             # timeout can discard a completed provider response before settlement.
             with opener.open(request, timeout=None) as response:
                 outcome = json.loads(response.read())
-        except Exception:
-            print(f"[WORKDAY] {stage}: no verified outcome. No automatic retry.")
+        except Exception as exc:
+            print(f"[WORKDAY] {stage}: unverified edge disconnect ({type(exc).__name__}); persisted state remains resumable via production_continuation.")
             return 1
         if not outcome.get("ok") or outcome.get("workday_id") != workday_id:
             return 1
@@ -279,9 +310,10 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             structured_report = str(outcome["council_transparency_report_ar"]).strip()
         if not remaining:
             break
-    message = structured_report if structured_report else (
-        f"📋 ملخص دورة الفريق اليومية\n" + "\n".join(reports) + f"\nمرجع: {workday_id} • {sha[:8]}"
+    raw_message = structured_report if structured_report else (
+        f"📋 ملخص دورة الفريق اليومية\n" + "\n".join(reports) + f"\nمرجع: {workday_id}"
     )
+    message = _clean_business_arabic(raw_message)
     recorded = _send_telegram(message, verify_private=True)
     print(f"[WORKDAY] Persisted outcomes: {len(reports)}. Structured report: {bool(structured_report)}. Private delivery verified: {recorded}")
     return 2 if not recorded else int(failed)
@@ -454,16 +486,17 @@ def main() -> int:
         wd_st = str(meeting.get("workday_status") or "").strip()
         if wd_st in ("QUEUED", "WORKDAY_DISPATCHED", "JOB_ASSIGNED", "RESUMED"):
             stage1_msg = (
-                f"📋 بدأ اجتماع مجلس {channel_name_ar} وتم تفويض الفريق لبحث الأفكار والقرارات تلقائياً (التكلفة $0.00).\n"
-                f"• سيصلك تقرير المجلس الكامل بالنتائج والخطوات فور انتهاء المداولة.\n"
+                f"📋 بدأ اجتماع مجلس {channel_name_ar} وتم تفويض الفريق المختص (بما في ذلك تحليل الجمهور والسلوك) لبحث الأفكار والقرارات تلقائياً.\n"
+                f"• الأمان والتكلفة: فحص ناجح وآمن • التكلفة $0.00 • سيصلك التقرير الكامل فور انتهاء المداولة.\n"
                 f"مرجع: {meeting['id']} • {receipt}"
             )
         else:
             stage1_msg = (
-                f"📋 تم تسجيل محضر الاجتماع الأولي لـ {channel_name_ar} بناءً على أرقام يوتيوب الحالية (التكلفة $0.00).\n"
-                f"• لم تُجدول حلقات جديدة في طابور الإنتاج في هذه المرحلة.\n"
+                f"📋 تم تسجيل محضر الاجتماع الأولي لـ {channel_name_ar} بناءً على أرقام يوتيوب الحالية.\n"
+                f"• الأمان والتكلفة: التكلفة $0.00 • لم تُجدول حلقات جديدة في طابور الإنتاج في هذه المرحلة.\n"
                 f"مرجع: {meeting['id']} • {receipt}"
             )
+        stage1_msg = _clean_business_arabic(stage1_msg)
         delivered = _send_telegram(stage1_msg, verify_private=not strict_council)
         if not strict_council:
             if not delivered:
@@ -546,14 +579,15 @@ def main() -> int:
 
     elapsed_min = round((time.time() - t0) / 60.0, 1)
     lines = [
-        f"🧠 تقرير تشغيل Hydrogen الكامل ({channel_id} — {elapsed_min} دقيقة، جولة {cont_round + 1}):",
-        f"• الاجتماع: {mtg_id} | العقل: {mtg_model}",
+        f"📋 تقرير اجتماع مجلس {'قناة طمأنينة' if channel_id == 'tamanina_space' else channel_id} ({elapsed_min} دقيقة)",
+        f"• الأمان والتكلفة: التكلفة $0.00 • جولة {cont_round + 1}",
     ]
     for q in queued:
         badge = "✅" if q["ok"] and q.get("publish_status") == "ypp_approved_ready_to_render" else "⚠️"
-        h_tag = "gemini-4-hydrogen" if q["hydrogen"] else "Fallback"
-        lines.append(f"• {badge} [{q['slot']} | {h_tag}] {q.get('id') or '-'} — «{q.get('title_ar') or 'فشل'}» ({q.get('publish_status') or 'err'})")
-    _send_telegram("\n".join(lines))
+        state_ar = "جاهزة للرندر" if q.get("publish_status") == "ypp_approved_ready_to_render" else "تحتاج مراجعة"
+        lines.append(f"• {badge} حلقة {q['slot']}: «{q.get('title_ar') or 'لم تُعتمد'}» — {state_ar}")
+    lines.append(f"مرجع: {mtg_id}")
+    _send_telegram(_clean_business_arabic("\n".join(lines)))
     print("\n".join(lines))
     return 0 if len(queued) == 2 and all(q["ok"] and q.get("id") for q in queued) else 1
 

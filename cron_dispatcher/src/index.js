@@ -23,6 +23,15 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
     if (when.getUTCMinutes() === 15 && [8, 14, 17, 21].includes(when.getUTCHours())) {
       return resolveCronJob(LEGACY_COMBINED_CRON, scheduledTimeMs);
     }
+    if (when.getUTCMinutes() === 15 && when.getUTCHours() === 20) {
+      return {
+        label: '22:15_CAIRO_FORGE_AUTONOMOUS_DISCOVERY',
+        cairo_slot: '22:15',
+        type: 'github_workflow',
+        workflow: 'omega12_auto_discovery.yml',
+        inputs: { channel_id: 'tamanina_space', force_live_discovery: 'false' },
+      };
+    }
     if (when.getUTCMinutes() === 45 && [20, 21].includes(when.getUTCHours()) && CAIRO_TIME.format(when) === '23:45') {
       return {
         label: '23:45_CAIRO_OMEGA_AUDIT',
@@ -79,6 +88,15 @@ export function resolveCronJob(cronExpr, scheduledTimeMs = null) {
         type: 'pages_api',
         path: '/api/company-ops',
         body: { action: 'evening_founder_report', channel_id: 'tamanina_space', send_telegram: true },
+      };
+    case '15 20 * * *':
+    case '0 20 * * *':
+      return {
+        label: '22:15_CAIRO_FORGE_AUTONOMOUS_DISCOVERY',
+        cairo_slot: '22:15',
+        type: 'github_workflow',
+        workflow: 'omega12_auto_discovery.yml',
+        inputs: { channel_id: 'tamanina_space', force_live_discovery: 'false' },
       };
     default:
       return null;

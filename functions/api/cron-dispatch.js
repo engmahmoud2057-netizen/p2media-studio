@@ -3,8 +3,9 @@
  * Uses the encrypted GITHUB_DISPATCH_TOKEN already stored on Cloudflare Pages Production so the
  * free Cloudflare Cron Trigger Worker (`p2media-cron-dispatcher`) never needs a duplicate PAT.
  */
-import { isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
+import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
+import { createCorrelationId, getOmegaControlState, writeOmegaAuditLog } from '../_omega-foundation.js';
 import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { releaseEpisodesFromCompletedWorkday, remediateBlockedEpisodes } from './episodes.js';
@@ -14,6 +15,7 @@ const ALLOWED_WORKFLOWS = new Set([
   'creator_os_morning_briefing.yml',
   'creator_os_studio.yml',
   'omega11_reality.yml',
+  'omega12_auto_discovery.yml',
 ]);
 
 export function resolveScheduledWorkflow(cronExpr) {
@@ -102,6 +104,46 @@ export async function onRequest({ request, env: rawEnv }) {
     }).catch(() => null);
   }
 
+  // P0-2: Duplicate prevention, $0.00 resource admission & D1 receipt for daily omega12_auto_discovery.yml
+  const targetChannelId = String(inputs?.channel_id || 'tamanina_space').trim() || 'tamanina_space';
+  let discoveryIdemKey = null;
+  if (workflow === 'omega12_auto_discovery.yml' && !dryRun && env?.DB) {
+    const ctrl = await getOmegaControlState(env.DB).catch(() => null);
+    if (!ctrl || ctrl.kill_switch_active || !ctrl.omega_enabled) {
+      return jsonResponse(409, {
+        ok: false,
+        skipped: true,
+        reason: 'OMEGA_DISABLED_OR_KILL_SWITCH',
+        workflow,
+        channel_id: targetChannelId,
+        spend_usd: 0,
+      });
+    }
+    const todayCairo = cairoNow().date;
+    const forceDiscovery = String(inputs?.force_live_discovery || '').toLowerCase() === 'true';
+    discoveryIdemKey = `cron-auto-discovery:${targetChannelId}:${todayCairo}`;
+    if (!forceDiscovery) {
+      const nowIso = new Date().toISOString();
+      const claim = await env.DB.prepare(
+        `INSERT OR IGNORE INTO omega_idempotency_keys
+           (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+         VALUES (?, 'cron_auto_discovery', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
+      ).bind(discoveryIdemKey, targetChannelId, createCorrelationId('OMG-DISC-CRON'), nowIso, nowIso).run().catch(() => null);
+      if (!claim?.success || Number(claim?.meta?.changes || 0) !== 1) {
+        return jsonResponse(200, {
+          ok: true,
+          deduplicated: true,
+          skipped: true,
+          reason: 'DISCOVERY_ALREADY_DISPATCHED_TODAY',
+          idempotency_key: discoveryIdemKey,
+          workflow,
+          channel_id: targetChannelId,
+          spend_usd: 0,
+        });
+      }
+    }
+  }
+
   const resp = await fetch(
     `https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
     {
@@ -117,6 +159,34 @@ export async function onRequest({ request, env: rawEnv }) {
     },
   );
   const errText = resp.ok ? '' : (await resp.text().catch(() => '')).slice(0, 300);
+  if (workflow === 'omega12_auto_discovery.yml' && !dryRun && env?.DB) {
+    const corr = createCorrelationId('OMG-DISC-CRON');
+    if (discoveryIdemKey) {
+      await env.DB.prepare(
+        `UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ? WHERE idempotency_key = ?`
+      ).bind(
+        resp.ok ? 'COMPLETED' : 'FAILED',
+        JSON.stringify({ http_status: resp.status, label, workflow, channel_id: targetChannelId, spend_usd: 0 }),
+        new Date().toISOString(),
+        discoveryIdemKey,
+      ).run().catch(() => {});
+    }
+    await writeOmegaAuditLog(env.DB, {
+      actor: 'cloudflare_cron_dispatcher',
+      action: 'CRON_AUTO_DISCOVERY_DISPATCHED',
+      channelId: targetChannelId,
+      correlationId: corr,
+      outcome: resp.ok ? 'OK' : 'ERROR',
+      detail: {
+        label,
+        workflow,
+        http_status: resp.status,
+        idempotency_key: discoveryIdemKey,
+        spend_usd: 0,
+        ...(errText ? { error: errText } : {}),
+      },
+    }).catch(() => {});
+  }
   // Real post-reset Cloudflare Cron hook (08:15 UTC = 10:15 AM Cairo, 14:15 UTC, 17:15 UTC):
   // Non-fatally checks if a quota-paused Arena confirmatory cohort can resume on renewed free quota.
   let arenaRecovery = null;

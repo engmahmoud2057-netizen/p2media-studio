@@ -1469,6 +1469,35 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         nowIso,
       ).run().catch(() => {});
 
+      // P0-4: Persist authenticated Founder executive delegations into `omega_tasks` using non-conversational `OMG-EXEC-DEL-*`
+      // correlation ID (preserves `omega_p0_block_conversational_telegram_tasks` on casual `OMG-TG-EX-*` writes 100% intact!).
+      let execTaskId = null;
+      if (runtime?.founderAuthorized) {
+        execTaskId = `OMG-TSK-DEL-${subtaskId.slice(-8)}`;
+        const execCorr = `OMG-EXEC-DEL-${subtaskId.slice(-8)}`;
+        await db.prepare(
+          `INSERT OR IGNORE INTO omega_tasks
+             (id, experiment_id, channel_id, task_type, status, depth, retry_count, max_retries,
+              correlation_id, lease_id, checkpoint_json, error_msg, created_at, updated_at)
+           VALUES (?, NULL, ?, 'executive_specialist_delegation', 'IN_PROGRESS', 1, 0, 2, ?, NULL, ?, '', ?, ?)`
+        ).bind(
+          execTaskId,
+          channelId,
+          execCorr,
+          JSON.stringify({
+            subtask_id: subtaskId,
+            mode,
+            delegated_by: employeeId || 'AGT-10',
+            target_employee_id: targetId,
+            objective_ar: objectiveAr.slice(0, 240),
+            source_correlation_id: correlationId || null,
+            stage: 'DISPATCHED_TO_SPECIALIST',
+          }),
+          nowIso,
+          nowIso,
+        ).run().catch(() => { execTaskId = null; });
+      }
+
       const specRes = await runtime.invokeSpecialist({
         subtaskId,
         mode,
@@ -1482,13 +1511,20 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       });
 
       if (!specRes?.ok || !specRes?.answer_ar) {
+        const failIso = cairoNow().iso;
         await db.prepare(
           `UPDATE omega_collab_events SET status = 'INCOMPLETE', updated_at = ? WHERE event_id = ?`
-        ).bind(cairoNow().iso, subtaskId).run().catch(() => {});
+        ).bind(failIso, subtaskId).run().catch(() => {});
+        if (execTaskId) {
+          await db.prepare(
+            `UPDATE omega_tasks SET status = 'FAILED', error_msg = ?, updated_at = ? WHERE id = ?`
+          ).bind(String(specRes?.error || 'SPECIALIST_SUBTASK_FAILED').slice(0, 240), failIso, execTaskId).run().catch(() => {});
+        }
         return {
           ok: false,
+          created_task_id: execTaskId,
           error: specRes?.error || 'SPECIALIST_SUBTASK_FAILED',
-          data: { subtask_id: subtaskId, delegation_event_id: subtaskId, target_employee_id: targetId, trace_id: specRes?.trace_id || null },
+          data: { subtask_id: subtaskId, task_id: execTaskId, delegation_event_id: subtaskId, target_employee_id: targetId, trace_id: specRes?.trace_id || null },
           summary_ar: `تعذر إكمال المهمة الفرعية لدى ${targetMeta.name_ar} (${targetId}) وبقيت مسجّلة للمتابعة (${subtaskId}): ${specRes?.error || 'PROVIDER_UNAVAILABLE'}.`,
         };
       }
@@ -1501,6 +1537,25 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         doneIso,
         subtaskId,
       ).run().catch(() => {});
+      if (execTaskId) {
+        await db.prepare(
+          `UPDATE omega_tasks SET status = 'COMPLETED', checkpoint_json = ?, updated_at = ? WHERE id = ?`
+        ).bind(
+          JSON.stringify({
+            subtask_id: subtaskId,
+            mode,
+            delegated_by: employeeId || 'AGT-10',
+            target_employee_id: targetId,
+            trace_id: specRes.trace_id || null,
+            response_id: specRes.response_id || null,
+            model: specRes.model || null,
+            provider: specRes.provider || null,
+            stage: 'COMPLETED_VERIFIED',
+          }),
+          doneIso,
+          execTaskId,
+        ).run().catch(() => {});
+      }
 
       let proposalId = null;
       if (mode === 'critique' || mode === 'compare') {
@@ -1525,6 +1580,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
 
       const persistedRecord = {
         subtask_id: subtaskId,
+        task_id: execTaskId,
         delegation_event_id: subtaskId,
         collab_proposal_id: proposalId,
         mode,
@@ -1543,8 +1599,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       if (completedMap) completedMap.set(subtaskId, persistedRecord);
       return {
         ok: true,
+        created_task_id: execTaskId,
         data: persistedRecord,
-        summary_ar: `أنجز ${targetMeta.name_ar} (${targetId}) المهمة (${mode === 'critique' ? 'نقد مستقل' : mode === 'compare' ? 'مقارنة' : 'تحقيق'}) برقم ${subtaskId} وإيصال ${persistedRecord.trace_id || persistedRecord.response_id || 'VERIFIED'} (${persistedRecord.model || 'qualified'}): ${persistedRecord.answer_ar.slice(0, 220)}`,
+        summary_ar: `أنجز ${targetMeta.name_ar} (${targetId}) المهمة (${mode === 'critique' ? 'نقد مستقل' : mode === 'compare' ? 'مقارنة' : 'تحقيق'}) برقم ${subtaskId}${execTaskId ? ` / ${execTaskId}` : ''} وإيصال ${persistedRecord.trace_id || persistedRecord.response_id || 'VERIFIED'} (${persistedRecord.model || 'qualified'}): ${persistedRecord.answer_ar.slice(0, 220)}`,
       };
     },
   },
@@ -1932,7 +1989,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
   delegationDepth = 0,
   maxToolRounds = 2,
   maxToolsPerRound = 3,
-  maxSynthesisRepairs = 1,
+  maxSynthesisRepairs = 2,
   toolImplOverrides = null,
   initialTools = [],
   initialSubtasks = [],
@@ -2032,23 +2089,44 @@ export async function runAutonomousExecutiveLoop(db, env, {
     );
 
     if (!wantsTool || requestedCalls.length === 0) {
-      // Bounded in-flight synthesis-only repair if final round emitted tool-only JSON or malformed JSON!
+      // Bounded in-flight synthesis-only repair (up to 2 attempts: structured JSON first, then plain Arabic synthesis)
+      // Permanently eliminates TOOLS_ONLY_SYNTHESIS_BLOCKED when verified tool results exist, without weakening reasoning!
       if (!allowMoreTools && (!parsed || toolOnlyOnFinalRound) && executedTools.length > 0 && maxSynthesisRepairs > 0) {
-        const repairPrompt = buildSynthesisPrompt(
-          false,
-          'تصحيح إلزامي: الرد السابق طلب أداة أو جاء بصيغة JSON غير صالحة. لا تطلب أي أداة جديدة. اكتب الآن كائن JSON واحد فقط {"intent":"DIRECT_ANSWER","answer":"خلاصة عربية واضحة للمؤسس تعتمد على النتائج الموثّقة أعلاه فقط"}.'
-        );
-        const repairInf = await invokeModel(repairPrompt, { round: round + 1, executedTools, completedSubtasks: snapshotSubtasks(), synthesisRepair: true });
-        if (repairInf) {
+        const repairMax = Math.min(2, Math.max(1, Number(maxSynthesisRepairs || 2)));
+        for (let attempt = 1; attempt <= repairMax; attempt += 1) {
+          const hint = attempt === 1
+            ? 'تصحيح إلزامي: الرد السابق طلب أداة أو جاء بصيغة JSON غير صالحة. لا تطلب أي أداة جديدة. اكتب الآن كائن JSON واحد فقط {"intent":"DIRECT_ANSWER","answer":"خلاصة عربية واضحة للمؤسس تعتمد على النتائج الموثّقة أعلاه فقط"}.'
+            : 'اكتب الآن رداً عربياً مباشراً للمؤسس بنص عادي فقط (بدون JSON وبدون tool_calls وبدون نجوم * أو علامات برمجية) يلخص النتائج الموثّقة أعلاه والقرار النهائي بأمانة ووضوح.';
+          const repairPrompt = buildSynthesisPrompt(false, hint);
+          const repairInf = await invokeModel(repairPrompt, {
+            round: round + attempt,
+            executedTools,
+            completedSubtasks: snapshotSubtasks(),
+            synthesisRepair: true,
+            plainTextSynthesis: attempt >= 2,
+          });
+          if (!repairInf) continue;
           lastInference = repairInf;
           totalCalls += Number(repairInf.calls || 0);
           if (!repairInf.reason && repairInf.text) {
             const repaired = parseExecutiveModelResponse(repairInf.text, { allowMoreTools: false, executedTools });
-            if (repaired.parsed) {
+            if (repaired.parsed && !repaired.toolOnlyOnFinalRound) {
               parsed = repaired.parsed;
               toolOnlyOnFinalRound = false;
+              break;
+            }
+            // On plain-text attempt >= 2, accept genuine non-JSON Arabic prose cleanly if not a raw tool call
+            const rawPlain = String(repairInf.text || '').trim();
+            const looksLikeToolCallOnly = /^\s*\{[\s\S]*"tool_calls?"[\s\S]*\}\s*$/i.test(rawPlain);
+            if (attempt >= 2 && rawPlain.length >= 20 && !looksLikeToolCallOnly) {
+              parsed = { intent: 'DIRECT_ANSWER', answer: rawPlain.replace(/[`*]+/g, '').trim(), reply_ar: rawPlain.replace(/[`*]+/g, '').trim() };
+              toolOnlyOnFinalRound = false;
+              break;
             }
           }
+        }
+        if (!parsed || toolOnlyOnFinalRound) {
+          await persistStage('synthesis_pending_verified_tools');
         }
       }
       return {
@@ -2085,6 +2163,7 @@ export async function runAutonomousExecutiveLoop(db, env, {
         toolImplOverrides,
         runtime: {
           delegationDepth,
+          founderAuthorized,
           completedSubtasksMap,
           invokeSpecialist,
         },

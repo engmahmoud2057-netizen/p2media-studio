@@ -361,34 +361,40 @@ export async function onRequest({ request, env: rawEnv }) {
       body.message_ar
       || 'يا طارق، اعمل تفويض فوري لمهمة تحليلية مستقلة ليوسف (AGT-16) لتقييم أول ثانيتين في هوك القناة الحالية، ثم فوّض المدقق (AGT-11) بوضع النقد (mode=critique) لمراجعة تحليل يوسف، وتابع حالة التفويضات بأداة inspect_and_followup_delegations قبل أن تلخص لي القرار النهائي باختصار وبأرقام موثقة.'
     );
+    const founderChat = String(env.CREATOR_TELEGRAM_CHAT_ID || env.TELEGRAM_FOUNDER_CHAT_ID || '6065493331');
     const res = await handleHumanDirectorMessage(env, {
       channelId: chId,
-      message: promptAr,
-      senderName: 'Founder (Controlled Verification)',
+      userText: promptAr,
+      telegramChatId: founderChat,
+      trustedOperator: true,
+      founderExecutiveAuthorized: true,
       telegramExecutive: {
         hosted: true,
-        chatId: String(env.CREATOR_TELEGRAM_CHAT_ID || env.TELEGRAM_FOUNDER_CHAT_ID || '6065493331'),
+        chatId: founderChat,
         authorized: true,
       },
     });
-    return jsonResponse(res?.ok !== false ? 200 : 503, {
-      ok: Boolean(res?.reply_ar),
+    return jsonResponse(res?.reply ? 200 : 503, {
+      ok: Boolean(res?.reply),
       execution_class: 'CONTROLLED_VERIFICATION',
       channel_id: chId,
+      employee_id: res?.employee_id || 'AGT-10',
       trace_id: res?.trace_id || null,
       provider: res?.provider || null,
       model: res?.model || null,
+      created_task_ids: res?.created_task_ids || [],
       executed_tools: (res?.executed_tools || []).map((t) => ({
         tool: t?.tool,
         ok: t?.ok,
+        created_task_id: t?.created_task_id || null,
         target_employee_id: t?.data?.target_employee_id || null,
         mode: t?.data?.mode || null,
         subtask_id: t?.data?.subtask_id || null,
         trace_id: t?.data?.trace_id || null,
-        proposal_id: t?.data?.proposal_id || null,
+        proposal_id: t?.data?.collab_proposal_id || null,
       })),
       completed_subtasks: res?.completed_subtasks || [],
-      reply_preview_ar: String(res?.reply_ar || '').slice(0, 600),
+      reply_preview_ar: String(res?.reply || '').slice(0, 600),
       spend_usd: 0,
     });
   }
@@ -3712,8 +3718,61 @@ async function arenaAction(action,env,body) {
     });
   }
 
+  if (action === 'forge_reconcile_and_merge_approved_pr') {
+    const {
+      ensureForgeTables,
+      mergeForgeApprovedPr,
+      verifyForgePrCiStatus,
+    } = await import('../_omega-forge-core.js');
+    await ensureForgeTables(env.DB);
+    const proposalId = String(body.proposal_id || '').trim();
+    const expectedSha = String(body.expected_sha || '').trim();
+    const prNumber = Number(body.pr_number || 0);
+    if (!proposalId || !expectedSha || prNumber <= 0) {
+      return jsonResponse(400, { ok: false, error: 'proposal_id, pr_number, and expected_sha are required' });
+    }
+    const prop = await env.DB.prepare('SELECT * FROM omega_forge_proposals WHERE id = ?').bind(proposalId).first();
+    if (!prop || prop.stage !== 'CANARY' || Number(prop.pr_number) !== prNumber || String(prop.pr_commit_sha || '') !== expectedSha) {
+      return jsonResponse(409, { ok: false, code: 'PROPOSAL_NOT_FOUNDER_GATE2_CANARY', stage: prop?.stage || null });
+    }
+    const appr = await env.DB.prepare(
+      `SELECT idempotency_key, verdict, commit_sha, ci_status, created_at
+         FROM omega_forge_approvals
+        WHERE proposal_id = ? AND gate = 'g2' AND action = 'approve' AND verdict = 'APPROVED_MERGE_CANARY' AND commit_sha = ?
+        ORDER BY created_at DESC LIMIT 1`
+    ).bind(proposalId, expectedSha).first().catch(() => null);
+    if (!appr) {
+      return jsonResponse(409, { ok: false, code: 'FOUNDER_GATE2_APPROVAL_RECEIPT_MISSING' });
+    }
+    const ciCheck = await verifyForgePrCiStatus(env, { commitSha: expectedSha });
+    if (ciCheck?.ci_status !== 'GREEN') {
+      return jsonResponse(409, { ok: false, code: 'LIVE_CI_NOT_GREEN', ci_check: ciCheck });
+    }
+    const mergeRes = await mergeForgeApprovedPr(env, {
+      prNumber,
+      expectedSha,
+      proposalId,
+    });
+    return jsonResponse(mergeRes?.ok ? 200 : 502, {
+      ok: Boolean(mergeRes?.ok),
+      proposal_id: proposalId,
+      pr_number: prNumber,
+      expected_sha: expectedSha,
+      founder_approval_key: appr.idempotency_key,
+      founder_approved_at: appr.created_at,
+      ci_status: ciCheck.ci_status,
+      merge_result: mergeRes,
+      spend_usd: 0,
+    });
+  }
+
   if (action === 'forge_record_ci_repair_status') {
-    const { ensureForgeTables } = await import('../_omega-forge-core.js');
+    const {
+      advanceForgeProposalStage,
+      ensureForgeTables,
+      recordForgeProductionOutcomeMeasurement,
+      registerForgeTool,
+    } = await import('../_omega-forge-core.js');
     const { configuredPrivateFounderChat } = await import('../_omega-telegram-acceptance-report.js');
     await ensureForgeTables(env.DB);
     const proposalId = String(body.proposal_id || '').trim();
@@ -3735,6 +3794,49 @@ async function arenaAction(action,env,body) {
       'UPDATE omega_forge_proposals SET metadata_json = ?, updated_at = ? WHERE id = ?'
     ).bind(JSON.stringify(nextMeta), new Date().toISOString(), proposalId).run();
 
+    // P0-5: When Gate-2-approved PR merge is verified, register tool in `omega_forge_tools` (`0 -> 1`) and record initial production measurement!
+    let registeredTool = null;
+    let initialOutcome = null;
+    if (statusLabel === 'PR_MERGED_TO_MAIN_VERIFIED') {
+      const targetToolId = String(row.target_tool_id || `forge.${row.lab || 'intelligence'}.${proposalId.toLowerCase()}`);
+      const entrypoint = String(prevMeta.target_file_path || `forge/data_tools/${targetToolId.split('.').pop()}.mjs`);
+      registeredTool = await registerForgeTool(env.DB, {
+        tool_id: targetToolId,
+        version: '1.0.0',
+        lab: row.lab || 'intelligence',
+        category: 'skills',
+        entrypoint,
+        status: 'PRODUCTION',
+        canary_pct: 100,
+        license: 'internal-mit',
+        cost_usd_per_call: 0,
+        permissions: ['d1_read_only', 'cooldown_self_heal'],
+        resource_admission: { cost_usd: 0, requires_founder_budget: false },
+        provenance: {
+          proposal_id: proposalId,
+          pr_number: row.pr_number || null,
+          pr_commit_sha: row.pr_commit_sha || null,
+          merge_diagnosis: diagnosis,
+          gate2_verified: true,
+        },
+      }).catch(() => null);
+      if (row.stage === 'CANARY') {
+        await advanceForgeProposalStage(env.DB, proposalId, 'PRODUCTION').catch(() => {});
+      }
+      if (body.record_initial_outcome !== false) {
+        const degradedNow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_provider_health WHERE status != 'HEALTHY'`).first().catch(() => ({ cnt: 0 }));
+        const staleNow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM omega_external_reconciliation WHERE channel_id = ? AND status IN ('PENDING','PENDING_OUTCOME','INPROGRESS') AND COALESCE(external_ref_id,'') = ''`).bind(row.channel_id || 'tamanina_space').first().catch(() => ({ cnt: 0 }));
+        initialOutcome = await recordForgeProductionOutcomeMeasurement(env.DB, {
+          proposalId,
+          toolId: targetToolId,
+          channelId: row.channel_id || 'tamanina_space',
+          metricsBefore: { merge_state: 'CANARY', pr_number: row.pr_number || null },
+          metricsAfter: { registered_in_forge_tools: Boolean(registeredTool?.ok), degraded_providers: Number(degradedNow?.cnt || 0), stale_locks: Number(staleNow?.cnt || 0) },
+          verdict: registeredTool?.ok ? 'PRODUCTION_ACTIVATED_VERIFIED' : 'REGISTRATION_RETRY_NEEDED',
+        }).catch(() => null);
+      }
+    }
+
     let tgMessageId = null;
     if (body.notify_founder_ar) {
       const token = String(env?.CREATOR_TELEGRAM_BOT_TOKEN || env?.TELEGRAM_BOT_TOKEN || '').trim();
@@ -3754,6 +3856,8 @@ async function arenaAction(action,env,body) {
       proposal_id: proposalId,
       ci_repair_attempts: attempts,
       status: statusLabel,
+      registered_tool: registeredTool,
+      initial_outcome_measurement: initialOutcome,
       telegram_message_id: tgMessageId,
     });
   }

@@ -253,25 +253,37 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       }
     }
 
-    // Step 4: Pull recent live viewer comments (paginated, top-10 videos + channel-wide, incremental dedup, explicit error reporting, strictly read-only!)
+    // Step 4: Pull recent live viewer comments (paginated, top-10 videos including 3Eh7mU9h5bc + channel-wide,
+    // bounded timeout protection, incremental dedup, non-silent scope/HTTP error reporting, strictly read-only!)
     const commentsSyncRes = ytChannelId
-      ? await syncYouTubeAudienceComments(env, {
-          channelId,
-          accessToken,
-          youtubeChannelId: ytChannelId,
-          maxVideos: 10,
-          maxPagesPerVideo: 3,
-          liveCustomHandle,
-        }).catch((e) => ({
+      ? await Promise.race([
+          syncYouTubeAudienceComments(env, {
+            channelId,
+            accessToken,
+            youtubeChannelId: ytChannelId,
+            maxVideos: 10,
+            maxPagesPerVideo: 3,
+            liveCustomHandle,
+          }),
+          new Promise((resolve) => setTimeout(() => resolve({
+            ok: false,
+            status: 'COMMENTS_SYNC_TIMEOUT_GUARD',
+            comments_source: 'none',
+            recent_comments: [],
+            errors: [{ stage: 'channels_sync', reason: 'TIMEOUT_18S', message: 'YouTube comment sync exceeded safe 18s timeout guard' }],
+          }), 18000)),
+        ]).catch((e) => ({
           ok: false,
           status: 'COMMENTS_SYNC_EXCEPTION',
           comments_source: 'none',
           recent_comments: [],
           errors: [{ stage: 'sync', reason: 'EXCEPTION', message: String(e?.message || e).slice(0, 180) }],
         }))
-      : { ok: false, status: 'MISSING_YOUTUBE_CHANNEL_ID', comments_source: 'none', recent_comments: [], errors: [] };
+      : { ok: false, status: 'MISSING_YOUTUBE_CHANNEL_ID', comments_source: 'none', recent_comments: [], errors: [{ stage: 'init', reason: 'MISSING_YOUTUBE_CHANNEL_ID', message: 'YouTube channel ID not resolved' }] };
     const recentComments = Array.isArray(commentsSyncRes?.recent_comments) ? commentsSyncRes.recent_comments : [];
     const commentsSource = commentsSyncRes?.comments_source || 'youtube_data_v3_commentThreads_oauth';
+    const commentsSyncStatus = String(commentsSyncRes?.status || (commentsSyncRes?.ok ? 'OK' : 'COMMENTS_SYNC_ERROR'));
+    const commentsSyncErrors = Array.isArray(commentsSyncRes?.errors) ? commentsSyncRes.errors.slice(0, 5) : [];
 
     // Step 5: Pull LIVE Top Countries & LIVE Top-Performing Videos (28d) from YouTube Analytics API v2!
     // Replaces all legacy hardcoded demographics/stats so AGT-01/03/04 decide strictly from real API data!
@@ -478,6 +490,8 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
       tiktok_analytics: tiktokStatus,
       recent_comments_count: recentComments.length,
       comments_source: commentsSource,
+      comments_sync_status: commentsSyncStatus,
+      comments_sync_errors: commentsSyncErrors,
       comments_sync: commentsSyncRes,
       recent_comments: recentComments.slice(0, 5),
       analytics_note: analyticsNote,

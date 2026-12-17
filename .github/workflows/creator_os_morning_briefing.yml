@@ -151,7 +151,7 @@ jobs:
           FALLBACK_RETRY_WINDOW_MINUTES: '15'
           HYDROGEN_RETRY_INTERVAL_SEC: '60'
           HYDROGEN_ALLOW_FALLBACK: 'false'
-          HYDROGEN_MAX_CONTINUATIONS: '0'
+          HYDROGEN_MAX_CONTINUATIONS: '3'
         run: |
           # Enforceable external OS watchdog around Python timeout=None (22m single private turn / 40m multi-task workday)
           if [[ "$SLOT" == private-reason:* ]]; then

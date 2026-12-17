@@ -4912,3 +4912,187 @@ export async function runBidirectionalRouterVerification(db, env = {}, {
   }).catch(() => {});
   return report;
 }
+
+/**
+ * Target 1 — Global Durable Asynchronous Execution for ALL 16 Employees (`AGT-01..AGT-16`).
+ * Reuses existing `omega_reasoning_checkpoints` (NO new layer or table!) so any complex multi-stage
+ * workflow across any employee persists verified intermediate stage results (`STAGE_SAVED:<stage>`),
+ * skips already-completed stages on resume (never duplicating LLM calls or tool side effects),
+ * and reconciles uncertain outcomes cleanly at $0.00 spend.
+ */
+export async function runDurableEmployeeReasoning(db, env, {
+  employeeId = 'AGT-01',
+  channelId = 'tamanina_space',
+  capability = 'employee_durable_workflow',
+  taskKey = '',
+  stages = [],
+  invokeStageFn,
+  correlationId = '',
+  maxStageRetries = 1,
+} = {}) {
+  if (!db || typeof invokeStageFn !== 'function' || !Array.isArray(stages) || stages.length === 0) {
+    return { ok: false, code: 'DURABLE_REASONING_INVALID_INPUT', completed_stages: [] };
+  }
+  await ensureDualIntelligenceTables(db);
+  const empId = String(employeeId || 'AGT-01').trim().toUpperCase();
+  const corr = correlationId || createCorrelationId('OMG-DUR');
+  const stableIdemKey = `durable:${channelId}:${empId}:${capability}:${String(taskKey || corr).slice(0, 96)}`;
+  const nowIso = new Date().toISOString();
+
+  // Check if an existing durable checkpoint already holds verified completed stages!
+  const existing = await db.prepare(
+    `SELECT id, status, payload_json FROM omega_reasoning_checkpoints WHERE idempotency_key = ? LIMIT 1`
+  ).bind(stableIdemKey).first().catch(() => null);
+
+  let checkpointId = existing?.id || uid('OMG-CHK');
+  let state = {
+    employee_id: empId,
+    channel_id: channelId,
+    capability,
+    completed_stages: {},
+    last_stage: null,
+    final_output: null,
+    reconciled_from_checkpoint: Boolean(existing?.id),
+  };
+  if (existing?.payload_json) {
+    try {
+      const prev = JSON.parse(existing.payload_json);
+      if (prev && typeof prev.completed_stages === 'object' && prev.completed_stages) {
+        state.completed_stages = { ...prev.completed_stages };
+        state.last_stage = prev.last_stage || null;
+        state.final_output = prev.final_output ?? null;
+      }
+    } catch (_) {}
+  }
+
+  if (!existing?.id) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO omega_reasoning_checkpoints
+        (id, idempotency_key, channel_id, employee_id, capability, status, prompt_hash, payload_json, attempts, correlation_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'STAGE_SAVED:init', ?, ?, 1, ?, ?, ?)`
+    ).bind(
+      checkpointId,
+      stableIdemKey,
+      channelId,
+      empId,
+      capability,
+      stableIdemKey.slice(0, 64),
+      JSON.stringify(state),
+      corr,
+      nowIso,
+      nowIso,
+    ).run().catch(() => {});
+  } else if (existing.status === 'COMPLETED') {
+    return {
+      ok: true,
+      checkpoint_id: checkpointId,
+      resumed_from_checkpoint: true,
+      already_completed: true,
+      employee_id: empId,
+      completed_stages: Object.keys(state.completed_stages),
+      stage_outputs: state.completed_stages,
+      final_output: state.final_output,
+      spend_usd: 0,
+    };
+  }
+
+  const skippedStages = [];
+  const executedStages = [];
+  for (const stage of stages) {
+    const stageName = typeof stage === 'string' ? stage : String(stage?.name || '').trim();
+    if (!stageName) continue;
+    if (Object.hasOwn(state.completed_stages, stageName) && state.completed_stages[stageName]?.verified === true) {
+      skippedStages.push(stageName);
+      continue;
+    }
+
+    let stageRes = null;
+    let lastErr = '';
+    const retries = Math.max(0, Math.min(2, Number(maxStageRetries ?? 1)));
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        stageRes = await invokeStageFn({
+          stageName,
+          stage,
+          attempt,
+          employeeId: empId,
+          channelId,
+          checkpointId,
+          priorOutputs: { ...state.completed_stages },
+        });
+        if (stageRes && stageRes.ok !== false) break;
+        lastErr = String(stageRes?.error || 'STAGE_FAILED');
+        if (stageRes?.retryable === false) break;
+      } catch (err) {
+        lastErr = String(err?.message || err);
+      }
+    }
+
+    if (!stageRes || stageRes.ok === false) {
+      await db.prepare(
+        `UPDATE omega_reasoning_checkpoints
+            SET status = ?, payload_json = ?, attempts = attempts + 1, updated_at = ?
+          WHERE id = ?`
+      ).bind(
+        `CHECKPOINTED_AWAITING_RESOURCES`,
+        JSON.stringify({ ...state, failed_stage: stageName, last_error: lastErr.slice(0, 240) }),
+        new Date().toISOString(),
+        checkpointId,
+      ).run().catch(() => {});
+      return {
+        ok: false,
+        checkpoint_id: checkpointId,
+        resumable: true,
+        failed_stage: stageName,
+        error: lastErr || 'STAGE_EXECUTION_FAILED',
+        employee_id: empId,
+        completed_stages: Object.keys(state.completed_stages),
+        skipped_stages: skippedStages,
+        executed_stages: executedStages,
+        stage_outputs: state.completed_stages,
+        spend_usd: 0,
+      };
+    }
+
+    state.completed_stages[stageName] = {
+      verified: true,
+      output: stageRes.output ?? stageRes.data ?? stageRes,
+      trace_id: stageRes.trace_id || null,
+      provider: stageRes.provider || null,
+      model: stageRes.model || null,
+      response_id: stageRes.response_id || null,
+      completed_at: new Date().toISOString(),
+    };
+    state.last_stage = stageName;
+    executedStages.push(stageName);
+
+    // Durable stage checkpoint saved BEFORE next stage!
+    await db.prepare(
+      `UPDATE omega_reasoning_checkpoints
+          SET status = ?, payload_json = ?, updated_at = ?
+        WHERE id = ?`
+    ).bind(`STAGE_SAVED:${stageName}`, JSON.stringify(state), new Date().toISOString(), checkpointId).run().catch(() => {});
+  }
+
+  const finalStageName = state.last_stage;
+  const finalOutput = finalStageName ? state.completed_stages[finalStageName]?.output : null;
+  state.final_output = finalOutput ?? null;
+  await db.prepare(
+    `UPDATE omega_reasoning_checkpoints
+        SET status = 'COMPLETED', payload_json = ?, updated_at = ?
+      WHERE id = ?`
+  ).bind(JSON.stringify(state), new Date().toISOString(), checkpointId).run().catch(() => {});
+
+  return {
+    ok: true,
+    checkpoint_id: checkpointId,
+    resumed_from_checkpoint: skippedStages.length > 0,
+    employee_id: empId,
+    completed_stages: Object.keys(state.completed_stages),
+    skipped_stages: skippedStages,
+    executed_stages: executedStages,
+    stage_outputs: state.completed_stages,
+    final_output: finalOutput,
+    spend_usd: 0,
+  };
+}
