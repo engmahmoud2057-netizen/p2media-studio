@@ -280,6 +280,14 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             # timeout can discard a completed provider response before settlement.
             with opener.open(request, timeout=None) as response:
                 outcome = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")[:240]
+            except Exception:
+                pass
+            print(f"[WORKDAY] {stage}: HTTP {exc.code} ({err_body}); persisted state remains resumable via production_continuation.")
+            return 1
         except Exception as exc:
             print(f"[WORKDAY] {stage}: unverified edge disconnect ({type(exc).__name__}); persisted state remains resumable via production_continuation.")
             return 1

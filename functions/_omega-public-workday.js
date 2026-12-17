@@ -318,7 +318,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?,
           '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),
         updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday'
-        AND ((status='JOB_ASSIGNED' AND json_extract(response_json,'$.commit_sha')<>?)
+        AND ((status IN ('JOB_ASSIGNED','QUEUED') AND json_extract(response_json,'$.commit_sha')<>?)
           OR (?=1 AND status='JOB_ASSIGNED' AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<8)
           OR (?=1 AND status IN ('JOB_ASSIGNED','QUEUED','WORKER_CLAIMED')
             AND datetime(updated_at)<=datetime('now','-25 minutes')

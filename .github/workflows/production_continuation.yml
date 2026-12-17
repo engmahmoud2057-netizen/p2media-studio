@@ -29,6 +29,7 @@ jobs:
           for attempt in $(seq 1 48); do
             if curl -fsS --max-time 15 "$base/health" | jq -e --arg sha "$GITHUB_SHA" '.status=="healthy" and .database=="readable" and .deployed_commit_sha==$sha' >/dev/null 2>&1; then
               deployed=1
+              sleep 15
               break
             fi
             sleep 5
