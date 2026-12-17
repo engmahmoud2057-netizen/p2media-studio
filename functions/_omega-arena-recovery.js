@@ -20,7 +20,7 @@ import { isSandBaseSilverTier } from './_omega-dual-intelligence.js';
 const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 3200; // 2,500 Prod reserve + >=700 Arena headroom (covers 4096-token GPT-OSS)
 const SANDBASE_MAX_ARENA_USED_BRONZE = 135;            // Legacy Bronze ceiling headroom below 152 cap
 const SANDBASE_MAX_ARENA_USED_SILVER = 1920;           // Silver (2,000/day): leaves >=80 headroom (40 emergency Prod + batch margin)
-const GEMINI_MAX_ARENA_USED_PER_DAY = 180;             // Leaves generous Production Gemini reserve untouched
+const GEMINI_MAX_ARENA_USED_PER_DAY = 120;             // Leaves generous Production Gemini Vision QA reserve untouched
 
 function deriveBaseBatchId(correlationId, explicitBase = '') {
   const cleanExplicit = String(explicitBase || '').trim();
@@ -128,9 +128,11 @@ async function checkProviderRecoveryQuota(env, providerId) {
   return { eligible: false, reason: `UNSUPPORTED_RECOVERY_PROVIDER:${providerId || 'unknown'}`, telemetry: {} };
 }
 
-// Only this batch may resume on its archived deployment after main advances.
+// Registered frozen Arena confirmatory batches allowed to resume on their archived origins after main advances.
 const V4_RELEASE = 'c1eff095affbb18c48f8ceab9da94d5de7b10897';
 const V4_BATCH = 'CONF-20261215-V4';
+const V5_RELEASE = 'c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c';
+const V5_BATCH = 'CONF-20261215-V5-CONFIRMATORY';
 
 export async function maybeDispatchUnattendedArenaRecovery(env, {
   triggerSource = 'cloudflare_cron',
@@ -145,8 +147,8 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     const marker = await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
     if (marker?.purpose !== 'p2media-public-arena') return null;
 
-    // Fetch all incomplete paused/preregistered confirmatory batches for the exact deployed SHA or registered frozen ref (non-starving)
-    const allowedReleases = [...new Set([currentSha, V4_RELEASE])];
+    // Fetch all incomplete paused/preregistered confirmatory batches for current SHA or registered frozen V5/V4 refs (non-starving)
+    const allowedReleases = [...new Set([currentSha, V5_RELEASE, V4_RELEASE])];
     const placeholders = allowedReleases.map(() => '?').join(', ');
     const { results: rawCandidates } = await env.ARENA_DB.prepare(
       `SELECT correlation_id,
@@ -174,11 +176,25 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     const candidates = (rawCandidates || []).filter(c => {
       if (!c?.correlation_id || !c.suite_name) return false;
       const base = deriveBaseBatchId(c.correlation_id, c.base_batch_id);
+      if (base === V5_BATCH || c.correlation_id.startsWith(V5_BATCH + '-')) {
+        return c.cohort_release === V5_RELEASE && base === V5_BATCH
+          && deriveBaseBatchId(c.correlation_id) === V5_BATCH;
+      }
       if (base === V4_BATCH || c.correlation_id.startsWith(V4_BATCH + '-')) {
         return c.cohort_release === V4_RELEASE && base === V4_BATCH
           && deriveBaseBatchId(c.correlation_id) === V4_BATCH;
       }
       return c.cohort_release === currentSha;
+    });
+    // Prioritize active V5 confirmatory campaign cleanly over legacy V4 without touching V4 records
+    candidates.sort((a, b) => {
+      const rank = (c) => {
+        const base = deriveBaseBatchId(c.correlation_id, c.base_batch_id);
+        if (base === V5_BATCH) return 2;
+        if (base === V4_BATCH) return 0;
+        return 1;
+      };
+      return rank(b) - rank(a);
     });
     if (candidates.length === 0) return null;
 

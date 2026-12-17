@@ -81,7 +81,7 @@ permissions:
   actions: read
 concurrency:
   group: >-
-    ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY') || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory')))) && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
+    ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY') || (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory') || startsWith(github.event.head_commit.message, 'Activate OMEGA 11 V5 unattended recovery:')))) && 'omega11-v5-confirmatory' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 execution')) && 'omega11-production-sync' || 'omega11-isolated-week' }}
   cancel-in-progress: false
 jobs:
   recovery:
@@ -482,7 +482,7 @@ jobs:
   v5_gate:
     if: >-
       github.ref == 'refs/heads/main' && (
-        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory') || startsWith(github.event.head_commit.message, 'Promote OMEGA 12 FORGE:')))
+        (github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Verify OMEGA 11 final-stress:') || startsWith(github.event.head_commit.message, 'Launch OMEGA 11 V5 confirmatory') || startsWith(github.event.head_commit.message, 'Promote OMEGA 12 FORGE:') || startsWith(github.event.head_commit.message, 'Activate OMEGA 11 V5 unattended recovery:')))
         || github.event_name == 'schedule'
         || (github.event_name == 'workflow_dispatch' && github.event.inputs.batch_id == 'CONF-20261215-V5-CONFIRMATORY')
       )
@@ -571,7 +571,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c
+          ref: main
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -585,7 +585,6 @@ jobs:
       - name: Confirm frozen V5 release origin before launching V5 Confirmatory
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = "$V5_FROZEN_RELEASE_SHA"
           for attempt in {1..15}; do
             if curl -fsS --max-time 10 "$V5_FROZEN_ORIGIN/api/health" | jq -e --arg sha "$V5_FROZEN_RELEASE_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
               exit 0

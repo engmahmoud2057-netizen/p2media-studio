@@ -102,6 +102,11 @@ QUOTA_PAUSE_MARKERS = (
     "GEMINI_PRODUCTION_RESERVE_PROTECTED",
     "ARENA_GEMINI_UNCONFIGURED",
     "ARENA_GEMINI_QUOTA_EXCEEDED",
+    "CHECKPOINT_PENDING",
+    "HTTP_502",
+    "HTTP_503",
+    "HTTP_504",
+    "HTTP_524",
     "TIME_BUDGET_REACHED",
     "DEADLINE_REACHED",
     "DEV_BATCH_LIMIT_REACHED",
@@ -1132,20 +1137,27 @@ def _run_suite(
                         lineage_mode=lineage_mode,
                     )
 
-                run_row = diag._run_condition_on_cases(
-                    condition=spec["condition"],
-                    cases=[case],
-                    batch_id=batch_id,
-                    raw_original_experience=spec.get("raw_original_experience"),
-                    adapted_strategy_ar=spec.get("adapted_strategy_ar", ""),
-                    skill_texts=spec.get("skill_texts"),
-                    reusable_tools=reusable_tools,
-                    allow_tools=True,
-                    index_offset=idx,
-                    persistent_root=tool_store,
-                    cross_employee_only=bool(spec.get("cross_employee_only")),
-                    max_output_tokens=int(max_output_tokens),
-                )[0]
+                try:
+                    run_row = diag._run_condition_on_cases(
+                        condition=spec["condition"],
+                        cases=[case],
+                        batch_id=batch_id,
+                        raw_original_experience=spec.get("raw_original_experience"),
+                        adapted_strategy_ar=spec.get("adapted_strategy_ar", ""),
+                        skill_texts=spec.get("skill_texts"),
+                        reusable_tools=reusable_tools,
+                        allow_tools=True,
+                        index_offset=idx,
+                        persistent_root=tool_store,
+                        cross_employee_only=bool(spec.get("cross_employee_only")),
+                        max_output_tokens=int(max_output_tokens),
+                    )[0]
+                except RuntimeError as exc:
+                    err_txt = str(exc)
+                    if err_txt.startswith("TRIAL_PAUSED/"):
+                        run_row = {"ok": False, "error": err_txt, "receipts": []}
+                    else:
+                        raise
 
                 if not run_row.get("ok") or not run_row.get("receipts"):
                     err = run_row.get("error") or "UNKNOWN_CELL_ERROR"
