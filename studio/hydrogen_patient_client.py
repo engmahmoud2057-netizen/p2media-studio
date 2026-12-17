@@ -266,6 +266,7 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
     reports = []
     failed = False
     structured_report = None
+    server_report_delivery = None
     workday_t0 = time.monotonic()
     # Graceful checkpoint budget strictly below 30m (default 28m = 1680s) so multi-task workdays
     # NEVER get hard-killed mid-task by the 2400s external OS watchdog leaving a task stuck in RUNNING.
@@ -301,6 +302,12 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             stage = "worker"
             continue
         remaining -= 1
+        if outcome.get("retried_task"):
+            if status != "JOB_ASSIGNED":
+                return 1
+            remaining += 1
+            print(f"[WORKDAY] Bounded corrective retry queued for {outcome['retried_task']} (attempt={outcome.get('retry_attempt', 1)}, reason={outcome.get('failure_subreason', 'unknown')}).")
+            continue
         if "additional_tasks" in outcome:
             if remaining != 0 or type(outcome["additional_tasks"]) is not int or outcome["additional_tasks"] < 1 or (outcome.get("job") or {}).get("review") is not True:
                 return 1
@@ -320,6 +327,8 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             reports.append(f"• {artifact['employee_id']}: " + str(artifact["text_ar"])[:900])
         if outcome.get("council_transparency_report_ar"):
             structured_report = str(outcome["council_transparency_report_ar"]).strip()
+        if isinstance(outcome.get("report_delivery"), dict):
+            server_report_delivery = outcome["report_delivery"]
         if not remaining:
             break
         elapsed_sec = time.monotonic() - workday_t0
@@ -343,6 +352,16 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             except Exception as exc:
                 print(f"[WORKDAY_GRACEFUL_CONTINUATION_WARN] {type(exc).__name__}: {str(exc)[:180]}")
             return 0
+    if isinstance(server_report_delivery, dict):
+        recorded = server_report_delivery.get("delivered") is True
+        print(
+            f"[WORKDAY] Durable outbox delivery status={server_report_delivery.get('status')} "
+            f"outbox_id={server_report_delivery.get('outbox_id')} "
+            f"telegram_message_id={server_report_delivery.get('telegram_message_id')} "
+            f"deduplicated={server_report_delivery.get('deduplicated', False)} "
+            f"delivered={recorded}"
+        )
+        return 2 if not recorded else int(failed)
     raw_message = structured_report if structured_report else (
         f"📋 ملخص دورة الفريق اليومية\n" + "\n".join(reports) + f"\nمرجع: {workday_id}"
     )

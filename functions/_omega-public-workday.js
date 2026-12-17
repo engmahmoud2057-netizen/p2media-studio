@@ -4,6 +4,7 @@ import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recor
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
+import { deliverInstitutionalTelegramReport } from './_omega-telegram-executive.js';
 
 export function liveGrantSql(env) {
   if (String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true') {
@@ -41,6 +42,52 @@ function proof(result, env) {
 
 const safeText = (text,max) => typeof text === 'string' && text.trim().length > 0 && text.length <= max
   && !containsCredentialPattern(text) && !/https?:\/\//i.test(text);
+
+export function sanitizeWorkdayArtifactText(rawText, { maxChars = 16384 } = {}) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { safe: false, reason: 'TEXT_EMPTY', text: '', urls_redacted: 0 };
+  }
+  if (containsCredentialPattern(rawText)) {
+    return { safe: false, reason: 'CREDENTIAL_PATTERN_DETECTED', text: '', urls_redacted: 0 };
+  }
+  let urlsRedacted = 0;
+  const strippedWithoutLinks = rawText.replace(/https?:\/\/[^\s)>\]"']+/gi, '').trim();
+  const cleaned = rawText.replace(/https?:\/\/[^\s)>\]"']+/gi, () => {
+    urlsRedacted += 1;
+    return '[LINK_REDACTED]';
+  }).trim();
+  if (!cleaned) {
+    return { safe: false, reason: 'TEXT_EMPTY', text: '', urls_redacted: urlsRedacted };
+  }
+  // Reject bare-URL-only or link-spam responses (must retain genuine substantive text outside any URL)
+  if (urlsRedacted > 0 && strippedWithoutLinks.length < 40) {
+    return { safe: false, reason: 'URL_ONLY_OR_INSUFFICIENT_CONTENT', text: '', urls_redacted: urlsRedacted };
+  }
+  if (cleaned.length > maxChars) {
+    return { safe: false, reason: 'TEXT_TOO_LONG', text: '', urls_redacted: urlsRedacted };
+  }
+  return { safe: true, reason: null, text: cleaned, urls_redacted: urlsRedacted };
+}
+
+export function classifyWorkdayArtifactFailure({
+  readRequest = null,
+  selectedEvidence = null,
+  nestedRead = false,
+  validReview = true,
+  receipt = null,
+  councilResponseId = null,
+  duplicateHistoryReceipt = false,
+  sanitized = null,
+} = {}) {
+  if (readRequest && !selectedEvidence) return 'UNVERIFIED_TOOL_REQUEST';
+  if (nestedRead) return 'NESTED_TOOL_REQUEST';
+  if (!receipt) return 'MISSING_RECEIPT';
+  if (councilResponseId && receipt.response_id === councilResponseId) return 'DUPLICATE_COUNCIL_RECEIPT';
+  if (duplicateHistoryReceipt) return 'DUPLICATE_HISTORY_RECEIPT';
+  if (!validReview) return 'INVALID_REVIEW_JSON';
+  if (sanitized && !sanitized.safe) return sanitized.reason || 'UNSAFE_TEXT';
+  return 'UNSAFE_TEXT';
+}
 
 const stageKey=(date,live=false)=>live ? `founder-live-workday:tamanina_space:${date}` : `founder-public-workday:tamanina_space:${date}`;
 const savedOnce = row => row?.success === true && Number(row.meta?.changes) === 1;
@@ -157,7 +204,8 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
     }
     const task=await db.prepare(`SELECT t.retry_count FROM omega_tasks t JOIN omega_execution_traces e
       ON e.channel_id=t.channel_id AND e.employee_id=? AND e.execution_id=?
-      WHERE t.id=? AND t.correlation_id=? AND t.status='FAILED' AND t.error_msg='WORKDAY_ARTIFACT_UNVERIFIED'
+      WHERE t.id=? AND t.correlation_id=? AND t.status='FAILED'
+        AND (t.error_msg='WORKDAY_ARTIFACT_UNVERIFIED' OR t.error_msg LIKE 'WORKDAY_ARTIFACT_UNVERIFIED:%')
       AND t.retry_count<t.max_retries AND json_extract(e.actual_model_and_provider_json,'$.provider_returned')=1
       AND json_extract(e.actual_model_and_provider_json,'$.capability')='live_workday_task'
       AND json_extract(e.resource_consumption_json,'$.cost_usd')=0`)
@@ -640,8 +688,21 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       }));
     const nestedRead=analyzeRead && (receipt?.response_id===toolSelectionReceipt.response_id
       || /\{\s*["']tool_request["']\s*:/.test(result?.text || ''));
-    if ((readRequest && !selectedEvidence) || nestedRead || !validReview || history.some(item=>item.artifact?.receipt.response_id===receipt?.response_id) || !receipt || !safeText(result.text,live ? 16384 : 900) || receipt.response_id===record.council.receipt.response_id) {
+    const sanitizedText = sanitizeWorkdayArtifactText(result?.text, { maxChars: live ? 16384 : 900 });
+    const dupHistoryReceipt = Boolean(receipt?.response_id && history.some(item=>item.artifact?.receipt.response_id===receipt.response_id));
+    const dupCouncilReceipt = Boolean(receipt?.response_id && receipt.response_id===record.council.receipt.response_id);
+    if ((readRequest && !selectedEvidence) || nestedRead || !validReview || dupHistoryReceipt || !receipt || !sanitizedText.safe || dupCouncilReceipt) {
       const status=readRequest && !selectedEvidence ? 'WORKDAY_PUBLIC_READ_UNVERIFIED' : result?.ok?'WORKDAY_ARTIFACT_UNVERIFIED':result?.status || 'WORKDAY_ARTIFACT_UNVERIFIED';
+      const failureSubreason = classifyWorkdayArtifactFailure({
+        readRequest,
+        selectedEvidence,
+        nestedRead,
+        validReview,
+        receipt,
+        councilResponseId: record.council.receipt.response_id,
+        duplicateHistoryReceipt: dupHistoryReceipt,
+        sanitized: sanitizedText,
+      });
       const attempted = result?.llm_calls;
       const deepseekCode = result?.deepseek_failure?.error_code || null;
       const knownZero = attempted === 0;
@@ -650,23 +711,67 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const state = knownZero || knownReject || knownResponse ? 'WORKER_FAILED' : 'WORKER_OUTCOME_UNVERIFIED';
       const worker_failure = {
         ...(toolSelectionReceipt ? {tool_selection_receipt:toolSelectionReceipt,selected_read:selectedEvidence} : {}),
-        status, trace_id: result?.trace_id || null,
+        status,
+        failure_subreason: failureSubreason,
+        trace_id: result?.trace_id || null,
         receipt_verified:Boolean(receipt),text_length:typeof result?.text==='string'?result.text.length:null,
         provider_code: /^[A-Z0-9_]{1,100}$/.test(deepseekCode || '') ? deepseekCode : null,
         outcome_unverified: state === 'WORKER_OUTCOME_UNVERIFIED',
       };
+      // Bounded in-workday recovery (max 1 deterministic retry for non-terminal multi-task workday items):
+      // recovers verified non-ambiguous artifact validation failures (like AGT-05 #17 mid-workday) in-place
+      // without abandoning the task or blindly replaying uncertain/timeout provider calls, while preserving
+      // terminal single-task WORKER_FAILED settlement for restoreRejectedDeliverables on corrected releases.
+      const priorRetries = Number(record.job.retry || 0);
+      const canBoundedRetry = Boolean(
+        live
+        && Boolean(nextJob)
+        && state === 'WORKER_FAILED'
+        && status === 'WORKDAY_ARTIFACT_UNVERIFIED'
+        && failureSubreason !== 'CREDENTIAL_PATTERN_DETECTED'
+        && priorRetries < 1
+      );
+      if (canBoundedRetry) {
+        const nextRetry = priorRetries + 1;
+        const retriedJob = {
+          ...record.job,
+          retry: nextRetry,
+          retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/1) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.`,
+        };
+        const retryState = JSON.stringify({
+          ...record,
+          job: retriedJob,
+          prior_failures: [...(record.prior_failures || []), { job: record.job, worker_failure }],
+        });
+        const retryWrite = write(active, 'JOB_ASSIGNED', retryState, previous.response_json);
+        const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg=?,updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND retry_count<max_retries AND changes()=1
+          AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=?)`)
+          .bind(`${status}:${failureSubreason}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id, key, retryState);
+        if ((await db.batch([retryWrite, retryTask])).every(savedOnce)) {
+          return {
+            ok: true,
+            status: 'JOB_ASSIGNED',
+            workday_id: workdayId,
+            retried_task: record.job.task_id,
+            retry_attempt: nextRetry,
+            failure_subreason: failureSubreason,
+          };
+        }
+      }
       const outcome=JSON.stringify(nextJob ? advance({worker_failure}) : {...record,worker_failure});
       const nextState=nextJob?'JOB_ASSIGNED':state;
       const terminal = write(active,nextState,outcome,previous.response_json);
       if (live) {
+        const taskErrMsg = status === 'WORKDAY_ARTIFACT_UNVERIFIED' ? `${status}:${failureSubreason}` : status;
         const task = db.prepare(`UPDATE omega_tasks SET status=?,error_msg=?,updated_at=?
           WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
-          .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',status,new Date().toISOString(),
+          .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',taskErrMsg,new Date().toISOString(),
             record.job.task_id,channel,previous.correlation_id,key,nextState,outcome);
         if (!(await db.batch([terminal,task])).every(savedOnce)) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
       } else if (!savedOnce(await terminal.run())) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
-      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id};
+      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id,failure_subreason:failureSubreason};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
     const artifact={
@@ -674,13 +779,14 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ...(observation ? {observation} : {}),
       ...(Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) && !observation ? {requested_read_status:'UNAVAILABLE'} : {}),
       ...(selectedEvidence ? {selected_read:selectedEvidence,tool_selection_receipt:toolSelectionReceipt} : {}),
+      ...(sanitizedText.urls_redacted > 0 ? { urls_redacted: sanitizedText.urls_redacted } : {}),
       type:selectedEvidence && !analyzeRead?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
       employee_id:record.job.owner_role_id,
       ...(workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),
       external_mutation_executed:false,
       text_ar:selectedEvidence && !analyzeRead
         ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
-        : result.text.trim(),
+        : sanitizedText.text,
       receipt,
     };
     const corrections=[];
@@ -743,6 +849,21 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           sovereignDecision: sovereignDecisionRes,
         }).catch(() => null);
       }
+      let reportDelivery = null;
+      if (!nextJob && (finalState === 'COMPLETED' || finalState === 'PARTIAL') && transparencyReportAr) {
+        const originWid = record.origin_workday_id || workdayId;
+        reportDelivery = await deliverInstitutionalTelegramReport(db, env, {
+          channelId: channel,
+          category: 'workday_report',
+          reportKey: `workday_report:${channel}:${date}:${originWid}`,
+          titleAr: `تقرير شفافية المجلس والوردية — ${channel === 'tamanina_space' ? 'قناة طمأنينة' : channel} (${date})`,
+          bodyAr: transparencyReportAr,
+          evidenceIds: [originWid, workdayId, sovereignDecisionRes?.decision_id, artifact?.receipt?.trace_id].filter(Boolean),
+          priority: 'CRITICAL',
+          actorEmployeeId: 'AGT-10',
+          correlationId: previous.correlation_id,
+        }).catch((e) => ({ ok: false, delivered: false, status: 'OUTBOX_ERROR', error: String(e?.message || e).slice(0, 140) }));
+      }
       return {
         ok: true,
         status: nextJob ? 'JOB_ASSIGNED' : 'LIVE_WORKDAY_TASK_COMPLETED',
@@ -753,6 +874,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         job: record.job,
         ...(sovereignDecisionRes ? { sovereign_decision: sovereignDecisionRes } : {}),
         ...(transparencyReportAr ? { council_transparency_report_ar: transparencyReportAr } : {}),
+        ...(reportDelivery ? { report_delivery: reportDelivery } : {}),
       };
     } else if (!savedOnce(await settle.run())) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
     return {ok:true,status:nextJob?'JOB_ASSIGNED':live?'LIVE_WORKDAY_TASK_COMPLETED':'PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED',
@@ -1146,6 +1268,7 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
   const participantLines = [];
   const taskIds = [];
   const critiqueLines = [];
+  const failedOrUnverifiedLines = [];
   let creativeDirectionLine = '';
   let reviewDecisionAr = '';
 
@@ -1165,6 +1288,13 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
     const empId = String(art.employee_id || job.owner_role_id || '').trim();
     if (job.task_id) taskIds.push(`${job.task_id} (${empId || 'فريق'})`);
     const meta = CANONICAL_AGENT_BY_ID[empId] || { name_ar: empId, role_ar: 'متخصص' };
+    if (item?.worker_failure) {
+      const wf = item.worker_failure;
+      const failKind = wf.outcome_unverified ? 'غير مُتحقّق' : 'تعذّر اعتماده';
+      const sub = wf.failure_subreason ? ` (${wf.failure_subreason})` : (wf.status ? ` (${wf.status})` : '');
+      failedOrUnverifiedLines.push(`• مهمة #${job.ordinal ?? '?'} — ${meta.name_ar} (${empId || 'فريق'}): ${failKind}${sub}`);
+      continue;
+    }
     const rcptId = art?.receipt?.response_id || '';
     if (rcptId) receiptRefs.push(rcptId);
     const rawTxt = cleanLine(art?.text_ar || '', 400);
@@ -1271,8 +1401,86 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
     `• المهام المسندة: ${prodTasks.slice(0, 10).join('، ') || 'لا توجد مهام'}`,
     '',
     `8) أوجه عدم اليقين والموارد والمعوّقات:`,
+    ...(failedOrUnverifiedLines.length ? [`• مهام لم تُعتمد أو غير مُتحقّقة (${failedOrUnverifiedLines.length}):`, ...failedOrUnverifiedLines] : []),
     ...uncertainties.map((u) => `• ${u}`),
     `• التكلفة الإضافية: $0.00 • حماية الجودة والمراجعة التلقائية مفعّلة.`,
     `مرجع: ${sovereignDecision?.decision_id || workdayId} • ${shaShort}${receiptRefs.length ? ` • ${receiptRefs.slice(0, 4).join(',')}` : ''}`,
   ].join('\n');
+}
+
+/**
+ * Durable recovery for any COMPLETED/PARTIAL workday whose transparency report
+ * was never delivered via `omega_telegram_proactive_outbox`.
+ * Strictly deduplicated by `workday_report:${channelId}:${wdDate}:${originWorkdayId}` —
+ * NEVER duplicates a previously SENT or DELIVERY_UNCONFIRMED report.
+ */
+export async function recoverMissingWorkdayReport(rawEnv, {
+  channelId = 'tamanina_space',
+  workdayDate = null,
+  workdayId = null,
+  sendFn = null,
+} = {}) {
+  const db = rawEnv?.DB;
+  if (!db) return { ok: false, status: 'DB_UNAVAILABLE' };
+  const date = workdayDate && /^\d{4}-\d{2}-\d{2}$/.test(workdayDate) ? workdayDate : cairoNow().date;
+  const row = await db.prepare(
+    `SELECT idempotency_key, status, correlation_id, response_json, updated_at
+       FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ?
+        AND status IN ('COMPLETED', 'PARTIAL')
+      LIMIT 1`
+  ).bind(channelId, `founder-live-workday:${channelId}:${date}`).first().catch(() => null);
+  if (!row?.response_json) {
+    return { ok: false, skipped: true, status: 'NO_COMPLETED_WORKDAY_FOUND', workday_date: date };
+  }
+  const record = extractJsonSafe(row.response_json) || {};
+  const activeWid = String(workdayId || record.workday_id || `WD-${date}`);
+  const originWid = String(record.origin_workday_id || record.workday_id || activeWid);
+
+  const sovRow = await db.prepare(
+    `SELECT id, verdict, new_value_json, explanation_ar FROM omega_dynamic_publish_decisions
+      WHERE channel_id = ? AND created_at >= ?
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId, `${date}T00:00:00`).first().catch(() => null);
+  const sovVal = extractJsonSafe(sovRow?.new_value_json || '{}') || {};
+  const sovereignDecision = sovRow ? {
+    decision_id: sovRow.id,
+    publish_action: sovVal.publish_action || 'PUBLISH_ELIGIBLE',
+    episode_count: sovVal.episode_count ?? null,
+    creative_direction_ar: sovVal.creative_direction_ar || null,
+    rationale_ar: sovRow.explanation_ar || null,
+  } : null;
+
+  const reportBody = await buildStructuredCouncilTransparencyReportAr(db, rawEnv, {
+    channelId,
+    workdayId: activeWid,
+    workdayDate: date,
+    commitSha: record.commit_sha || rawEnv?.CF_PAGES_COMMIT_SHA || '',
+    record,
+    finalArtifact: record.artifact || null,
+    sovereignDecision,
+  });
+
+  const delivery = await deliverInstitutionalTelegramReport(db, rawEnv, {
+    channelId,
+    category: 'workday_report',
+    reportKey: `workday_report:${channelId}:${date}:${originWid}`,
+    titleAr: `تقرير شفافية المجلس والوردية — ${channelId === 'tamanina_space' ? 'قناة طمأنينة' : channelId} (${date})`,
+    bodyAr: reportBody,
+    evidenceIds: [originWid, activeWid, sovRow?.id, record?.artifact?.receipt?.trace_id].filter(Boolean),
+    priority: 'CRITICAL',
+    actorEmployeeId: 'AGT-10',
+    correlationId: row.correlation_id || createCorrelationId('OMG-WDRPT'),
+    sendFn,
+  });
+
+  return {
+    ok: delivery.ok === true,
+    status: delivery.deduplicated ? 'WORKDAY_REPORT_ALREADY_RECORDED' : (delivery.delivered ? 'WORKDAY_REPORT_RECOVERED' : delivery.status),
+    workday_id: activeWid,
+    origin_workday_id: originWid,
+    workday_status: row.status,
+    workday_date: date,
+    report_delivery: delivery,
+  };
 }

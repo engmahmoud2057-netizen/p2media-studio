@@ -168,7 +168,7 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
   const safeHours = Math.max(1, Math.min(720, Number(lookbackHours || 72)));
   const cutoffIso = new Date(Date.now() - safeHours * 3600 * 1000).toISOString();
 
-  const [traceErrRes, qaBlockedRes, negTransferRes, totalTracesRes, expRowsRes, slowTgRes, stuckChkRes, staleWdRes] = await Promise.all([
+  const [traceErrRes, qaBlockedRes, negTransferRes, totalTracesRes, expRowsRes, slowTgRes, stuckChkRes, staleWdRes, failedOutboxRes] = await Promise.all([
     db.prepare(
       `SELECT observed_outcome, fallback_reason, COUNT(*) AS cnt
          FROM omega_execution_traces
@@ -225,6 +225,13 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
           AND datetime(updated_at) <= datetime('now', '-25 minutes')
         ORDER BY updated_at ASC LIMIT 10`
     ).bind(String(channelId)).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, category, status, retry_count, last_error, created_at
+         FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status IN ('FAILED_RETRYABLE', 'DELIVERY_UNCONFIRMED', 'FAILED')
+          AND created_at >= ?
+        ORDER BY created_at DESC LIMIT 10`
+    ).bind(String(channelId), cutoffIso).all().catch(() => ({ results: [] })),
   ]);
 
   const slowTelegramTraces = (slowTgRes?.results || []).map((r) => ({
@@ -245,6 +252,14 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
     task_type: r.task_type,
     status: r.status,
     updated_at: r.updated_at,
+  }));
+  const failedReportDeliveries = (failedOutboxRes?.results || []).map((r) => ({
+    outbox_id: r.id,
+    category: r.category,
+    status: r.status,
+    retry_count: Number(r.retry_count || 0),
+    last_error: r.last_error || null,
+    created_at: r.created_at,
   }));
 
   const recurringErrors = [
@@ -267,6 +282,11 @@ export async function diagnoseInstitutionalCognitiveFailures(db, {
       observed_outcome: 'WORKDAY_STALE_TASK',
       fallback_reason: `${staleWorkdayTasks[0].status}:${staleWorkdayTasks[0].task_id}`,
       occurrences: staleWorkdayTasks.length,
+    }] : []),
+    ...(failedReportDeliveries.length > 0 ? [{
+      observed_outcome: 'REPORT_DELIVERY_FAILURE',
+      fallback_reason: `${failedReportDeliveries[0].category}:${failedReportDeliveries[0].status}:${failedReportDeliveries[0].outbox_id}`,
+      occurrences: failedReportDeliveries.length,
     }] : []),
   ];
   const qaBlocked = qaBlockedRes?.results || [];

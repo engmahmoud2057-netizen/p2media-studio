@@ -64,7 +64,19 @@ export const PROACTIVE_CATEGORIES = Object.freeze([
   'business_opportunity',
   'decision_requiring_approval',
 ]);
+export const INSTITUTIONAL_REPORT_CATEGORIES = Object.freeze([
+  'workday_report',
+  'council_report',
+  'studio_release_report',
+  'report_delivery_alert',
+]);
 const PROACTIVE_CATEGORY_SET = new Set(PROACTIVE_CATEGORIES);
+const INSTITUTIONAL_REPORT_CATEGORY_SET = new Set(INSTITUTIONAL_REPORT_CATEGORIES);
+const MANDATORY_INSTITUTIONAL_REPORT_CATEGORIES = new Set([
+  'workday_report',
+  'council_report',
+  'studio_release_report',
+]);
 
 const PRIORITY_RANK = Object.freeze({ CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 });
 
@@ -760,39 +772,250 @@ export async function retryFailedProactiveOutbox(db, env, {
     let sendOk = true;
     let errMsg = '';
     let telegramMessageId = null;
+    let sendResp = null;
+    let isAmbiguousTransport = false;
     try {
-      const r = await sendFn(cleanText, row);
-      telegramMessageId = r?.message_id ?? r?.result?.message_id ?? null;
-      if (r && r.ok === false) {
+      sendResp = await sendFn(cleanText, row);
+      telegramMessageId = sendResp?.message_id ?? sendResp?.result?.message_id ?? null;
+      if (sendResp && sendResp.ok === false) {
         sendOk = false;
-        errMsg = String(r.error || 'telegram_retry_failed');
+        errMsg = String(sendResp.code || sendResp.error || 'telegram_retry_failed');
+        isAmbiguousTransport = sendResp.retry_safe === false;
       }
     } catch (e) {
       sendOk = false;
       errMsg = String(e?.message || e);
+      isAmbiguousTransport = true;
     }
     const now = nowIso();
     if (sendOk) {
+      const prevEv = (() => { try { return JSON.parse(row.evidence_ids_json || '[]'); } catch { return []; } })();
+      const nextEv = telegramMessageId ? [...new Set([...(Array.isArray(prevEv) ? prevEv : []), `tg_msg:${telegramMessageId}`])] : prevEv;
       await db.prepare(
-        `UPDATE omega_telegram_proactive_outbox SET status = 'SENT', sent_at = ?, last_error = '', retry_count = retry_count + 1 WHERE id = ?`
-      ).bind(now, row.id).run().catch(() => {});
+        `UPDATE omega_telegram_proactive_outbox SET status = 'SENT', sent_at = ?, last_error = '', evidence_ids_json = ?, retry_count = retry_count + 1 WHERE id = ?`
+      ).bind(now, JSON.stringify(nextEv), row.id).run().catch(() => {});
       await writeOmegaAuditLog(db, {
         actor: 'proactive_outbox_recovery',
         action: 'PROACTIVE_TELEGRAM_RETRY_SENT',
         channelId,
         correlationId: row.correlation_id || createCorrelationId('OMG-PROACT-RET'),
         outcome: 'OK',
-        detail: { notification_id: row.id, telegram_message_id: telegramMessageId },
+        detail: { notification_id: row.id, category: row.category, telegram_message_id: telegramMessageId },
       }).catch(() => {});
-      recovered.push({ id: row.id, telegram_message_id: telegramMessageId });
+      recovered.push({ id: row.id, category: row.category, telegram_message_id: telegramMessageId });
+    } else if (isAmbiguousTransport) {
+      await db.prepare(
+        `UPDATE omega_telegram_proactive_outbox SET status = 'DELIVERY_UNCONFIRMED', retry_count = retry_count + 1, last_error = ? WHERE id = ?`
+      ).bind(errMsg.slice(0, 240), row.id).run().catch(() => {});
+      stillFailed.push({ id: row.id, status: 'DELIVERY_UNCONFIRMED', retry_safe: false, error: errMsg.slice(0, 140) });
     } else {
       await db.prepare(
         `UPDATE omega_telegram_proactive_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ?`
       ).bind(errMsg.slice(0, 240), row.id).run().catch(() => {});
-      stillFailed.push({ id: row.id, error: errMsg.slice(0, 140) });
+      stillFailed.push({ id: row.id, status: 'FAILED_RETRYABLE', retry_safe: true, error: errMsg.slice(0, 140) });
     }
   }
   return { ok: true, recovered_count: recovered.length, recovered, still_failed: stillFailed };
+}
+
+/**
+ * Durable Institutional Report Delivery via `omega_telegram_proactive_outbox`:
+ * - Single source of truth for workday_report, council_report, studio_release_report & report_delivery_alert.
+ * - Deterministic `dedupe_hash` prevents duplicate sends across workflow restarts, heartbeats, and manual recoveries.
+ * - Preserves full multi-chunk Arabic reports (never truncating to 900 chars) and persists `tg_msg:<id>` receipts.
+ * - Fail-closed on ambiguous transport (`retry_safe: false` -> `DELIVERY_UNCONFIRMED`; never blindly replays).
+ * - Safely retries `FAILED_RETRYABLE` rows in-place (up to `maxRetryCount`) with zero duplicate outbox rows.
+ */
+export async function deliverInstitutionalTelegramReport(db, env, {
+  channelId = 'tamanina_space',
+  category = 'workday_report',
+  reportKey = '',
+  titleAr = '',
+  bodyAr = '',
+  evidenceIds = [],
+  priority = 'CRITICAL',
+  actorEmployeeId = 'AGT-10',
+  correlationId = '',
+  sendFn = null,
+  maxRetryCount = 3,
+} = {}) {
+  if (!db) return { ok: false, delivered: false, status: 'DB_UNAVAILABLE' };
+  const ctrl = await getOmegaControlState(db).catch(() => null);
+  if (ctrl && Number(ctrl.kill_switch_active) === 1) {
+    return { ok: false, delivered: false, skipped: true, status: 'OMEGA_KILL_SWITCH_ACTIVE' };
+  }
+  if (!PROACTIVE_CATEGORY_SET.has(category) && !INSTITUTIONAL_REPORT_CATEGORY_SET.has(category)) {
+    return { ok: false, delivered: false, status: 'INVALID_REPORT_CATEGORY' };
+  }
+  const cleanTitle = String(titleAr || '').replace(/[*`]+/g, '').trim().slice(0, 180);
+  const cleanRawBody = sanitizeOutgoingExecutiveReply(String(bodyAr || ''))
+    .replace(/[*`]+/g, '')
+    .replace(/\b(?:Commit\s+SHA|js_tests\s*=\s*\S+|py_tests\s*=\s*\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204)\b/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  if (!cleanTitle || !cleanRawBody) {
+    return { ok: false, delivered: false, status: 'EMPTY_REPORT_BODY' };
+  }
+  const evList = Array.isArray(evidenceIds) && evidenceIds.length ? [...new Set(evidenceIds.map((e) => String(e || '').trim()).filter(Boolean))] : [reportKey || category];
+  const canonicalKey = String(reportKey || `${channelId}|${category}|${cleanTitle}|${evList.join(',')}`).trim();
+  const dedupeHash = simpleHash(canonicalKey);
+  const corr = correlationId || createCorrelationId('OMG-RPT');
+  const fullText = cleanRawBody.startsWith(cleanTitle) ? cleanRawBody : `${cleanTitle}\n${cleanRawBody}`;
+
+  const existing = await db.prepare(
+    `SELECT id, status, retry_count, sent_at, evidence_ids_json, last_error
+       FROM omega_telegram_proactive_outbox
+      WHERE dedupe_hash = ? LIMIT 1`
+  ).bind(dedupeHash).first().catch(() => null);
+
+  if (existing?.status === 'SENT') {
+    const prevEv = (() => { try { return JSON.parse(existing.evidence_ids_json || '[]'); } catch { return []; } })();
+    const msgRef = Array.isArray(prevEv) ? prevEv.find((x) => typeof x === 'string' && x.startsWith('tg_msg:')) : null;
+    return {
+      ok: true,
+      delivered: true,
+      deduplicated: true,
+      outbox_id: existing.id,
+      status: 'SENT',
+      sent_at: existing.sent_at || null,
+      telegram_message_id: msgRef ? Number(msgRef.slice(7)) : null,
+      dedupe_hash: dedupeHash,
+    };
+  }
+  if (existing?.status === 'DELIVERY_UNCONFIRMED') {
+    return {
+      ok: false,
+      delivered: false,
+      deduplicated: true,
+      retry_safe: false,
+      outbox_id: existing.id,
+      status: 'DELIVERY_UNCONFIRMED',
+      last_error: existing.last_error || 'TELEGRAM_TRANSPORT_UNCONFIRMED',
+      dedupe_hash: dedupeHash,
+    };
+  }
+  if (existing && Number(existing.retry_count || 0) >= maxRetryCount) {
+    return {
+      ok: false,
+      delivered: false,
+      outbox_id: existing.id,
+      status: 'RETRY_EXHAUSTED',
+      retry_count: Number(existing.retry_count || 0),
+      last_error: existing.last_error || '',
+      dedupe_hash: dedupeHash,
+    };
+  }
+
+  let effectiveSendFn = typeof sendFn === 'function' ? sendFn : null;
+  if (!effectiveSendFn) {
+    const { sendPrivateFounderAcceptanceReport } = await import('./_omega-telegram-acceptance-report.js');
+    effectiveSendFn = (text) => sendPrivateFounderAcceptanceReport(env, text, { useMarkdown: false });
+  }
+
+  let sendResult = null;
+  let sendOk = false;
+  let retrySafe = true;
+  let errMsg = '';
+  let telegramMessageId = null;
+  let messageIds = [];
+  try {
+    sendResult = await effectiveSendFn(fullText, { channelId, category, priority, title_ar: cleanTitle, evidence_ids: evList });
+    telegramMessageId = sendResult?.message_id ?? sendResult?.result?.message_id ?? null;
+    if (Array.isArray(sendResult?.message_ids)) messageIds = sendResult.message_ids;
+    else if (telegramMessageId) messageIds = [telegramMessageId];
+    if (sendResult?.ok === true && Number.isSafeInteger(Number(telegramMessageId)) && Number(telegramMessageId) > 0) {
+      sendOk = true;
+    } else {
+      sendOk = false;
+      errMsg = String(sendResult?.code || sendResult?.error || 'TELEGRAM_DELIVERY_UNVERIFIED');
+      // Only HTTP 429/5xx or explicit missing config before sending is retry-safe;
+      // ambiguous transport timeout or partial multi-chunk delivery must NEVER be blindly replayed.
+      const httpSt = Number(sendResult?.provider_http_status || 0);
+      const chunksSent = Number(sendResult?.chunks_sent || 0);
+      const preSendConfigErr = errMsg === 'PRIVATE_FOUNDER_TELEGRAM_NOT_CONFIGURED' || errMsg === 'INVALID_REPORT_TEXT';
+      const retryableHttp = errMsg === 'TELEGRAM_PROVIDER_REJECTED' && chunksSent === 0 && (httpSt === 429 || httpSt >= 500 || httpSt === 0);
+      retrySafe = sendResult?.retry_safe === true || (sendResult?.retry_safe !== false && chunksSent === 0) || preSendConfigErr || retryableHttp;
+    }
+  } catch (e) {
+    sendOk = false;
+    errMsg = String(e?.message || e).slice(0, 220);
+    retrySafe = false; // Unknown transport exception -> fail closed (DELIVERY_UNCONFIRMED)
+  }
+
+  const now = nowIso();
+  const finalStatus = sendOk ? 'SENT' : (retrySafe ? 'FAILED_RETRYABLE' : 'DELIVERY_UNCONFIRMED');
+  const receiptTags = messageIds.map((m) => `tg_msg:${m}`);
+  const mergedEvidence = [...new Set([...evList, ...receiptTags])];
+  const outboxId = existing?.id || uid('OMG-NOTIF');
+
+  if (existing?.id) {
+    await db.prepare(
+      `UPDATE omega_telegram_proactive_outbox
+          SET body_ar = ?, evidence_ids_json = ?, status = ?, retry_count = retry_count + 1,
+              last_error = ?, sent_at = COALESCE(?, sent_at)
+        WHERE id = ?`
+    ).bind(
+      fullText,
+      JSON.stringify(mergedEvidence),
+      finalStatus,
+      sendOk ? '' : errMsg.slice(0, 240),
+      sendOk ? now : null,
+      outboxId,
+    ).run().catch(() => {});
+  } else {
+    await db.prepare(
+      `INSERT INTO omega_telegram_proactive_outbox
+        (id, channel_id, category, priority, dedupe_hash, title_ar, body_ar, evidence_ids_json, status, retry_count, last_error, sent_at, correlation_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      outboxId,
+      channelId,
+      category,
+      MANDATORY_INSTITUTIONAL_REPORT_CATEGORIES.has(category) ? 'CRITICAL' : (priority || 'HIGH'),
+      dedupeHash,
+      cleanTitle,
+      fullText,
+      JSON.stringify(mergedEvidence),
+      finalStatus,
+      sendOk ? 0 : 1,
+      sendOk ? '' : errMsg.slice(0, 240),
+      sendOk ? now : null,
+      corr,
+      now,
+    ).run().catch(() => {});
+  }
+
+  await writeOmegaAuditLog(db, {
+    actor: String(actorEmployeeId || 'AGT-10'),
+    action: sendOk ? 'INSTITUTIONAL_REPORT_DELIVERED' : 'INSTITUTIONAL_REPORT_DELIVERY_FAILED',
+    channelId,
+    correlationId: corr,
+    outcome: sendOk ? 'OK' : 'ERROR',
+    detail: {
+      outbox_id: outboxId,
+      category,
+      dedupe_hash: dedupeHash,
+      status: finalStatus,
+      retry_safe: retrySafe,
+      telegram_message_id: telegramMessageId,
+      message_ids: messageIds,
+      error: sendOk ? null : errMsg.slice(0, 200),
+      evidence_ids: evList,
+    },
+  }).catch(() => {});
+
+  return {
+    ok: sendOk,
+    delivered: sendOk,
+    deduplicated: false,
+    outbox_id: outboxId,
+    status: finalStatus,
+    retry_safe: retrySafe,
+    telegram_message_id: telegramMessageId,
+    message_ids: messageIds,
+    dedupe_hash: dedupeHash,
+    ...(sendOk ? { sent_at: now } : { error: errMsg.slice(0, 200) }),
+  };
 }
 
 /**

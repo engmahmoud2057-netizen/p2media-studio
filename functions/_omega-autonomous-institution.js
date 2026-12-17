@@ -70,7 +70,7 @@ import {
 } from './_autonomous-company.js';
 import { syncLiveYouTubeChannelStats } from './api/channels.js';
 import { reconcileStudioYouTubePublications } from './_studio-atomic-claim.js';
-import { queueVerifiedFounderPublicWorkday } from './_omega-public-workday.js';
+import { queueVerifiedFounderPublicWorkday, recoverMissingWorkdayReport } from './_omega-public-workday.js';
 
 /**
  * Phase 4 — Distinguishes FRESH, STALE, CRITICAL_STALE, and UNAVAILABLE timestamps
@@ -1370,6 +1370,7 @@ export function evaluateAutonomousWorkdayReleaseDecision({
   proposedTopicAr = '',
   workdayJson = {},
   completedTasks = [],
+  allWorkdayTasks = [],
   recentTitles = [],
 } = {}) {
   const norm = (s) => String(s || '')
@@ -1393,15 +1394,38 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     };
   }
 
-  // Inspect Karim's review artifact (`job.review === true`) and compliance tasks (`AGT-07`, `AGT-11`)
-  const explicitBlockRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|أرفض تحرير الحلقة|يُمنع تحرير هذه الحلقة|مخالفة شرعية صريحة|حديث موضوع|حديث مكذوب)/i;
+  // Inspect Karim's review artifact (`job.review === true`), mandatory review/gate roles (`AGT-07`, `AGT-11`, `AGT-01`),
+  // and failed/unverified mandatory review tasks — episode release MUST NEVER bypass a failed, unverified, or rejecting gate.
+  const explicitBlockRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|أرفض تحرير الحلقة|يُمنع تحرير هذه الحلقة|مخالفة شرعية صريحة|حديث موضوع|حديث مكذوب|رفض نهائي|لا إنتاج ولا نشر|لا انتاج ولا نشر|مرفوض للاعتماد|غير قابل للاعتماد|لا يصلح للنشر|رفض البوابة|تأجيل الإنتاج|تاجيل الانتاج|إيقاف النشر|ايقاف النشر)/i;
+  const MANDATORY_REVIEW_ROLES = new Set(['AGT-11', 'AGT-07', 'AGT-01']);
+
   const allEntries = [
     ...(Array.isArray(workdayJson?.history) ? workdayJson.history : []),
-    ...(workdayJson?.job && workdayJson?.artifact ? [{ job: workdayJson.job, artifact: workdayJson.artifact }] : []),
+    ...(workdayJson?.job && (workdayJson?.artifact || workdayJson?.worker_failure)
+      ? [{ job: workdayJson.job, artifact: workdayJson.artifact, worker_failure: workdayJson.worker_failure }]
+      : []),
   ];
 
-  for (const entry of allEntries) {
+  // Track the highest verified passing ordinal per mandatory reviewer so a later verified review can supersede an earlier retry,
+  // while an unrecovered FAILED/OUTCOME_UNVERIFIED mandatory review ALWAYS blocks release.
+  const latestPassedOrdinalByRole = new Map();
+  const failedMandatoryReviews = [];
+
+  for (let idx = 0; idx < allEntries.length; idx += 1) {
+    const entry = allEntries[idx];
     const role = entry?.job?.owner_role_id || entry?.artifact?.employee_id || '';
+    const ord = Number(entry?.job?.ordinal || idx + 1);
+    if (entry?.worker_failure) {
+      if (MANDATORY_REVIEW_ROLES.has(role)) {
+        failedMandatoryReviews.push({
+          role,
+          ordinal: ord,
+          task_id: entry?.job?.task_id || null,
+          status: entry.worker_failure.outcome_unverified ? 'OUTCOME_UNVERIFIED' : (entry.worker_failure.status || 'FAILED'),
+        });
+      }
+      continue;
+    }
     const txt = String(entry?.artifact?.text_ar || '');
     if (entry?.job?.review) {
       const parsedRev = extractJsonSafe(txt);
@@ -1422,11 +1446,15 @@ export function evaluateAutonomousWorkdayReleaseDecision({
         reason_ar: txt.slice(0, 220),
       };
     }
+    if (MANDATORY_REVIEW_ROLES.has(role) && txt.trim()) {
+      latestPassedOrdinalByRole.set(role, Math.max(latestPassedOrdinalByRole.get(role) || 0, ord));
+    }
   }
 
   for (const t of completedTasks) {
     const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || '';
     const txt = String(t?.data?.artifact?.text_ar || '');
+    const ord = Number(t?.data?.ordinal || 0);
     if ((role === 'AGT-07' || role === 'AGT-11' || role === 'AGT-01') && explicitBlockRe.test(txt)) {
       return {
         decision: 'REJECT',
@@ -1435,13 +1463,49 @@ export function evaluateAutonomousWorkdayReleaseDecision({
         reason_ar: txt.slice(0, 220),
       };
     }
+    if (MANDATORY_REVIEW_ROLES.has(role) && txt.trim() && ord > 0) {
+      latestPassedOrdinalByRole.set(role, Math.max(latestPassedOrdinalByRole.get(role) || 0, ord));
+    }
+  }
+
+  // Also check DB-level FAILED / OUTCOME_UNVERIFIED tasks on mandatory reviewers (covers cases where history was trimmed or external task failed)
+  for (const t of (Array.isArray(allWorkdayTasks) ? allWorkdayTasks : [])) {
+    const st = String(t?.status || '').toUpperCase();
+    if (st !== 'FAILED' && st !== 'OUTCOME_UNVERIFIED') continue;
+    const data = t?.data || (typeof t?.checkpoint_json === 'string' ? (extractJsonSafe(t.checkpoint_json) || {}) : {});
+    const role = String(data?.owner_role_id || t?.owner_role_id || '').trim();
+    const ord = Number(data?.ordinal || 0);
+    if (MANDATORY_REVIEW_ROLES.has(role)) {
+      failedMandatoryReviews.push({
+        role,
+        ordinal: ord,
+        task_id: t?.id || data?.task_id || null,
+        status: st,
+        error_msg: t?.error_msg || '',
+      });
+    }
+  }
+
+  const unresolvedMandatory = failedMandatoryReviews.filter((f) => {
+    const passedOrd = latestPassedOrdinalByRole.get(f.role) || 0;
+    return passedOrd <= f.ordinal;
+  });
+  if (unresolvedMandatory.length > 0) {
+    const first = unresolvedMandatory[0];
+    return {
+      decision: 'REJECT',
+      decided_by: first.role,
+      code: 'MANDATORY_REVIEW_FAILED_OR_UNVERIFIED',
+      failed_mandatory_reviews: unresolvedMandatory,
+      reason_ar: `يُمنع تحرير الحلقة قبل إغلاق المراجعة الإلزامية غير المكتملة/الفاشلة (${first.role}${first.task_id ? ` · ${first.task_id}` : ''} · ${first.status}).`,
+    };
   }
 
   return {
     decision: 'APPROVE',
     decided_by: 'AGT-01+AGT-07+AGT-11',
     code: 'WORKDAY_DELIBERATION_ELIGIBLE_FOR_SCRIPT_GATE',
-    reason_ar: `اكتملت مداولات الفريق للخانة (${slot}) بدون اعتراض شرعي أو تكرار في الكتالوج؛ تنتقل لمراجعة النص النهائي.`,
+    reason_ar: `اكتملت مداولات الفريق للخانة (${slot}) بدون اعتراض شرعي أو مراجعة إلزامية فاشلة أو تكرار في الكتالوج؛ تنتقل لمراجعة النص النهائي.`,
   };
 }
 
@@ -1505,6 +1569,8 @@ const SAFE_AUTONOMOUS_ACTIONS = new Set([
   'REAP_STALE_LOCK',
   'RECONCILE_STALE_TASK',
   'FOLLOWUP_INCOMPLETE_DELEGATION',
+  'RETRY_FAILED_REPORT_DELIVERY',
+  'RECOVER_MISSING_WORKDAY_REPORT',
   'RECORD_TOOL_GAP_AND_PROPOSAL',
   'ESCALATE_EXTERNAL_BOUNDARY',
   'OBSERVE_AND_LOG',
@@ -1663,6 +1729,66 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
         suggested_safe_action: 'OBSERVE_AND_LOG',
         summary_ar: `لم يُسجّل مجلس الصباح المجدول (CMTG-PUB:${channelId}:${cairoNowObj.date}) رغم تجاوز 10:30 بتوقيت القاهرة.`,
         detail: { cairo_date: cairoNowObj.date, cairo_hhmm: cairoNowObj.hhmm },
+      });
+    }
+  }
+
+  // 3e) Failed or unconfirmed institutional report deliveries in durable Telegram outbox
+  const failedReports = await db.prepare(
+    `SELECT id, category, status, retry_count, last_error, created_at
+       FROM omega_telegram_proactive_outbox
+      WHERE channel_id = ? AND status IN ('FAILED_RETRYABLE', 'DELIVERY_UNCONFIRMED', 'FAILED')
+        AND created_at >= ?
+      ORDER BY created_at DESC LIMIT 3`
+  ).bind(channelId, recent48hIso).all().catch(() => ({ results: [] }));
+  for (const r of (failedReports?.results || [])) {
+    const retryable = r.status === 'FAILED_RETRYABLE' && Number(r.retry_count || 0) < 3;
+    signals.push({
+      signal_type: 'report_delivery_failed',
+      severity: 'HIGH',
+      severity_rank: 4,
+      fingerprint: `report_delivery:${r.id}:${r.status}`,
+      evidence_id: String(r.id),
+      owner_employee_id: 'AGT-10',
+      critic_employee_id: 'AGT-14',
+      suggested_safe_action: retryable ? 'RETRY_FAILED_REPORT_DELIVERY' : 'OBSERVE_AND_LOG',
+      summary_ar: `تعذّر/تأخّر تسليم التقرير المؤسسي (${r.category} · ${r.id}) بحالة ${r.status} (محاولات=${r.retry_count ?? 0}${r.last_error ? ` · ${String(r.last_error).slice(0, 80)}` : ''}).`,
+      detail: r,
+    });
+  }
+
+  // 3f) Completed/Partial workday missing its durable Telegram transparency report
+  const recentDoneWd = await db.prepare(
+    `SELECT idempotency_key, status, response_json, updated_at
+       FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND status IN ('COMPLETED', 'PARTIAL')
+        AND updated_at >= ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, new Date(nowMs - 24 * 3600 * 1000).toISOString()).first().catch(() => null);
+  if (recentDoneWd?.response_json) {
+    const wdParsed = extractJsonSafe(recentDoneWd.response_json) || {};
+    const wdDateMatch = String(recentDoneWd.idempotency_key || '').match(/(\d{4}-\d{2}-\d{2})$/);
+    const wdDateStr = wdParsed.date || (wdDateMatch ? wdDateMatch[1] : cairoNowObj.date);
+    const originWid = String(wdParsed.origin_workday_id || wdParsed.workday_id || recentDoneWd.idempotency_key);
+    const sentReport = await db.prepare(
+      `SELECT id, status FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND category = 'workday_report'
+          AND status IN ('SENT', 'DELIVERY_UNCONFIRMED')
+          AND (evidence_ids_json LIKE ? OR evidence_ids_json LIKE ? OR title_ar LIKE ?)
+        LIMIT 1`
+    ).bind(channelId, `%${originWid}%`, `%${wdParsed.workday_id || originWid}%`, `%${wdDateStr}%`).first().catch(() => null);
+    if (!sentReport?.id) {
+      signals.push({
+        signal_type: 'missing_workday_report',
+        severity: 'HIGH',
+        severity_rank: 4,
+        fingerprint: `missing_workday_report:${channelId}:${wdDateStr}:${originWid}`,
+        evidence_id: originWid,
+        owner_employee_id: 'AGT-10',
+        critic_employee_id: 'AGT-14',
+        suggested_safe_action: 'RECOVER_MISSING_WORKDAY_REPORT',
+        summary_ar: `أغلقت وردية العمل (${originWid} · ${wdDateStr}) بحالة ${recentDoneWd.status} دون إيصال تسليم موثق لتقريرها في صندوق تيليجرام الموثوق.`,
+        detail: { workday_id: wdParsed.workday_id || originWid, origin_workday_id: originWid, workday_date: wdDateStr, status: recentDoneWd.status },
       });
     }
   }
@@ -1915,7 +2041,7 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     `• التفاصيل: ${JSON.stringify(selected.detail || {}).slice(0, 500)}`,
     `• ملخص البنية: ${String(archDigest || '').slice(0, 500)}`,
     `قواعد الصلاحية الصارمة: التكلفة = $0.00، ممنوع النشر على يوتيوب، ممنوع لمس تجارب V4/V5 أو GENESIS، وممنوع تجاوز صلاحيات المؤسس أو الأسرار الخارجية.`,
-    `اختر إجراءً واحداً فقط من القائمة المعتمدة: HEAL_EXPIRED_COOLDOWN | REAP_STALE_LOCK | RECONCILE_STALE_TASK | FOLLOWUP_INCOMPLETE_DELEGATION | RECORD_TOOL_GAP_AND_PROPOSAL | ESCALATE_EXTERNAL_BOUNDARY | OBSERVE_AND_LOG.`,
+    `اختر إجراءً واحداً فقط من القائمة المعتمدة: HEAL_EXPIRED_COOLDOWN | REAP_STALE_LOCK | RECONCILE_STALE_TASK | FOLLOWUP_INCOMPLETE_DELEGATION | RETRY_FAILED_REPORT_DELIVERY | RECOVER_MISSING_WORKDAY_REPORT | RECORD_TOOL_GAP_AND_PROPOSAL | ESCALATE_EXTERNAL_BOUNDARY | OBSERVE_AND_LOG.`,
     `أعد JSON فقط بهذا الشكل الدقيق:`,
     `{"diagnosis_ar":"...","root_cause_ar":"...","proposed_action":"...","action_rationale_ar":"...","requires_founder_escalation":false,"escalation_reason_ar":"","expected_verification_ar":"...","uncertainty_ar":"..."}`,
   ].join('\n');
@@ -2123,6 +2249,33 @@ export async function runAutonomousProblemOwnershipCycle(rawEnv, {
     executionOutcome.summary_ar = changes > 0
       ? `تمت متابعة التفويض غير المكتمل (${selected.evidence_id}) وتحديث حالته للمتابعة التنفيذية.`
       : `التفويض (${selected.evidence_id}) أُغلق مسبقاً.`;
+  } else if (finalAction === 'RETRY_FAILED_REPORT_DELIVERY' && selected.signal_type === 'report_delivery_failed') {
+    const ret = await retryFailedProactiveOutbox(db, env, {
+      channelId,
+      sendFn: (text) => sendPrivateFounderAcceptanceReport(env, text, { useMarkdown: false }),
+      maxItems: 2,
+    }).catch(() => null);
+    const recCount = Number(ret?.recovered_count || 0);
+    executionOutcome.executed = Boolean(ret?.ok);
+    executionOutcome.verified = recCount > 0;
+    executionOutcome.affected_ids = (ret?.recovered || []).map((r) => r.id).filter(Boolean);
+    executionOutcome.summary_ar = recCount > 0
+      ? `تمت إعادة إرسال ${recCount} تقرير مؤسسي متعثر بنجاح عبر صندوق تيليجرام الموثوق بدون تكرار.`
+      : `تم فحص التقرير المتعثر (${selected.evidence_id}) وتأكيد حمايته من الإعادة العمياء حتى زوال سبب الخطأ.`;
+  } else if (finalAction === 'RECOVER_MISSING_WORKDAY_REPORT' && selected.signal_type === 'missing_workday_report') {
+    const rec = await recoverMissingWorkdayReport(env, {
+      channelId,
+      workdayDate: selected.detail?.workday_date || null,
+      workdayId: selected.detail?.workday_id || null,
+    }).catch(() => null);
+    executionOutcome.executed = Boolean(rec);
+    executionOutcome.verified = Boolean(rec?.report_delivery?.delivered);
+    executionOutcome.affected_ids = [rec?.report_delivery?.outbox_id, selected.evidence_id].filter(Boolean);
+    executionOutcome.summary_ar = rec?.report_delivery?.deduplicated
+      ? `تقرير الوردية (${selected.evidence_id}) مُسلَّم مسبقاً وموثّق في الصندوق (لا تكرار).`
+      : (rec?.report_delivery?.delivered
+        ? `تم استرداد وتسليم تقرير الوردية المفقود (${selected.evidence_id}) عبر صندوق تيليجرام الموثوق بإيصال #${rec.report_delivery.telegram_message_id}.`
+        : `تعذّر استرداد تقرير الوردية (${selected.evidence_id}) حالياً وسُجّل في الصندوق للمتابعة الآمنة (${rec?.report_delivery?.status || 'UNVERIFIED'}).`);
   } else if (finalAction === 'RECORD_TOOL_GAP_AND_PROPOSAL') {
     await ensureForgeTables(db).catch(() => {});
     const tgRes = await recordInFlightToolGapIfJustified(db, env, {
@@ -3016,7 +3169,24 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
   }
 
-  // (b) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
+  // (b) Retry any retry-safe FAILED_RETRYABLE outbox reports & recover missing workday report (deduplicated!)
+  let outboxRetry = null;
+  let missingWorkdayReportRecovery = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    outboxRetry = await retryFailedProactiveOutbox(db, env, {
+      channelId,
+      sendFn: (text) => sendPrivateFounderAcceptanceReport(env, text, { useMarkdown: false }),
+      maxItems: 2,
+    }).catch(() => null);
+    if (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status)) {
+      missingWorkdayReportRecovery = await recoverMissingWorkdayReport(env, {
+        channelId,
+        workdayDate: cairo.date,
+      }).catch(() => null);
+    }
+  }
+
+  // (c) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
   const openTgRow = await db.prepare(
     `SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints
       WHERE channel_id = ? AND capability = 'private_telegram'
@@ -3080,6 +3250,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
+      outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
+      missing_workday_report_status: missingWorkdayReportRecovery?.status || null,
       telegram_recovery: telegramRecoveryDispatch,
       spend_usd: 0,
     },
@@ -3093,6 +3265,8 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     signal_types: [...new Set(signals.map((s) => s.signal_type))],
     workday_lifecycle_triggered: needsWorkdayLifecycle,
     lifecycle,
+    outbox_retry: outboxRetry,
+    missing_workday_report_recovery: missingWorkdayReportRecovery,
     telegram_recovery: telegramRecoveryDispatch,
     spend_usd: 0,
   };

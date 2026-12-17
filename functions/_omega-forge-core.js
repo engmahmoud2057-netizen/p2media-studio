@@ -1359,7 +1359,7 @@ export function classifyInFlightOperationalFailure(failureEvent = {}, {
   // 3) USE_EXISTING_TOOL: audit live registered tools + built-in institutional catalog BEFORE inventing anything!
   const explicitStructuralGap = Boolean(
     failureEvent.structural_capability_missing === true
-    || /capability_missing|unsupported_format|missing_connector|missing_codec|engine_unavailable|no_adapter_installed|missing_renderer|missing_parser|stale_lock_reaper_missing|telegram_latency_exceeded|telegram_checkpoint_stuck|workday_stale_task|missed_scheduled_council|cron_starvation/i.test(hay)
+    || /capability_missing|unsupported_format|missing_connector|missing_codec|engine_unavailable|no_adapter_installed|missing_renderer|missing_parser|stale_lock_reaper_missing|telegram_latency_exceeded|telegram_checkpoint_stuck|workday_stale_task|missed_scheduled_council|report_delivery_failure|missing_workday_report|cron_starvation/i.test(hay)
   );
   const catalog = [
     ...BUILTIN_CAPABILITY_CATALOG,

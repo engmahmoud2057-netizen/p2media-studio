@@ -258,6 +258,33 @@ export async function onRequest({ request, env: rawEnv }) {
     return jsonResponse(result.ok?200:409,result);
   }
 
+  if (action === 'recover_missing_workday_report') {
+    if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)) {
+      return jsonResponse(403, { ok: false, status: 'BRIDGE_AUTH_REQUIRED' });
+    }
+    const { recoverMissingWorkdayReport } = await import('../_omega-public-workday.js');
+    const result = await recoverMissingWorkdayReport(env, {
+      channelId: String(body.channel_id || 'tamanina_space').trim(),
+      workdayDate: body.workday_date ? String(body.workday_date).trim() : null,
+      workdayId: body.workday_id ? String(body.workday_id).trim() : null,
+    });
+    return jsonResponse(result.ok || result.skipped ? 200 : 409, result);
+  }
+
+  if (action === 'retry_failed_reports') {
+    if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)) {
+      return jsonResponse(403, { ok: false, status: 'BRIDGE_AUTH_REQUIRED' });
+    }
+    const { retryFailedProactiveOutbox } = await import('../_omega-telegram-executive.js');
+    const { sendPrivateFounderAcceptanceReport } = await import('../_omega-telegram-acceptance-report.js');
+    const result = await retryFailedProactiveOutbox(env.DB, env, {
+      channelId: String(body.channel_id || 'tamanina_space').trim(),
+      sendFn: (text) => sendPrivateFounderAcceptanceReport(env, text, { useMarkdown: false }),
+      maxItems: Number(body.max_items || 3),
+    });
+    return jsonResponse(result.ok ? 200 : 409, result);
+  }
+
   if (action === 'emergency_kill_switch' || action === 'kill_switch' || action === 'disable_all') {
     const reason = String(body.reason || 'Founder triggered OMEGA emergency kill switch').trim().slice(0, 260);
     const result = await triggerOmegaEmergencyKillSwitch(env.DB, {

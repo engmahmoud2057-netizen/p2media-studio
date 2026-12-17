@@ -211,9 +211,10 @@ jobs:
           if code >= 400 and not (data.get("released") and all(item.get("rejected") for item in data["released"])):
               raise SystemExit(1)
           released = [r for r in (data.get("released") or []) if r.get("episode_id") and not r.get("already_released")]
+          outbox_delivered = bool((data.get("report_delivery") or {}).get("delivered"))
           tg_tok = (os.environ.get("CREATOR_TELEGRAM_BOT_TOKEN") or "").strip()
           tg_chat = (os.environ.get("CREATOR_TELEGRAM_CHAT_ID") or "").strip()
-          if released and tg_tok and tg_chat:
+          if released and not outbox_delivered and tg_tok and tg_chat:
               lines = [f"🎬 تم تحرير {len(released)} حلقة لطابور الاستوديو بعد اكتمال وردية {workday_id} ({channel_id}):"]
               for r in released:
                   lines.append(f"• [{r.get('slot')}] {r.get('episode_id')} — «{r.get('title_ar')}» ({r.get('publish_status')})")

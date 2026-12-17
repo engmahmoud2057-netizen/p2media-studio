@@ -42,4 +42,8 @@ jobs:
           curl -fsS --max-time 60 -X POST "$base/company-ops" \
             -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
             -d '{"action":"cloudflare_heartbeat_sweep","channel_id":"tamanina_space","source":"production_continuation_verify"}' |
-            jq '{ok,status,reaped_locks:.reaped_locks.reaped_count,reaped_delegations:.reaped_locks.reaped_delegations,reaped_sandbase:.reaped_locks.reaped_sandbase_reservations,telegram_sweep_triggered,workday_continuation_triggered,signals_count}' || true
+            jq '{ok,status,reaped_locks:.reaped_locks.reaped_count,reaped_delegations:.reaped_locks.reaped_delegations,reaped_sandbase:.reaped_locks.reaped_sandbase_reservations,outbox_recovered:.outbox_retry.recovered_count,missing_report:.missing_workday_report_recovery.status,telegram_sweep_triggered,workday_continuation_triggered,signals_count}' || true
+          curl -fsS --max-time 45 -X POST "$base/omega-control" \
+            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
+            -d '{"action":"recover_missing_workday_report","channel_id":"tamanina_space"}' |
+            jq '{ok,status,workday_id,origin_workday_id,delivered:.report_delivery.delivered,deduplicated:.report_delivery.deduplicated,outbox_id:.report_delivery.outbox_id,telegram_message_id:.report_delivery.telegram_message_id}' || true

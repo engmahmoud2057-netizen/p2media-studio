@@ -36,6 +36,30 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 self.assertTrue(all(call.kwargs == {"timeout": None} for call in transport.call_args_list))
                 self.assertEqual(notify.call_count, sent)
 
+    def test_workday_bounded_retry_and_durable_outbox_skip_duplicate_send(self):
+        sha = "b" * 40
+        run = "WD-bbbbbbbb-42"
+        council = {"ok": True, "status": "JOB_ASSIGNED", "workday_id": run, "task_count": 1}
+        retried = {"ok": True, "status": "JOB_ASSIGNED", "workday_id": run, "retried_task": "OMG-TSK-17", "retry_attempt": 1, "failure_subreason": "INVALID_REVIEW_JSON"}
+        worker_with_outbox = {
+            "ok": True,
+            "status": "LIVE_WORKDAY_TASK_COMPLETED",
+            "workday_id": run,
+            "artifact": {"employee_id": "AGT-05", "text_ar": "مخرج مصحح", "receipt": {"response_id": "rcpt-retry-ok"}},
+            "report_delivery": {"ok": True, "delivered": True, "status": "SENT", "outbox_id": "OMG-NOTIF-1", "telegram_message_id": 7711, "deduplicated": False},
+        }
+        with patch.dict(client.os.environ, {"GITHUB_SHA": sha}, clear=True), \
+                patch.object(client.urllib.request, "build_opener") as opener, \
+                patch.object(client, "_send_telegram") as notify:
+            transport = opener.return_value.open
+            transport.return_value.__enter__.return_value.read.side_effect = [
+                json.dumps(item).encode() for item in (council, retried, worker_with_outbox)
+            ]
+            rc = client._run_public_workday("https://p2media-studio.pages.dev", "fixture", run, sha)
+            self.assertEqual(rc, 0)
+            self.assertEqual(transport.call_count, 3)
+            notify.assert_not_called()
+
     def test_hosted_trend_persists_before_sending_and_distinguishes_status_from_real_analysis(self):
         sha="f"*40
         for analysis,expected in [(True,0),(False,2)]:

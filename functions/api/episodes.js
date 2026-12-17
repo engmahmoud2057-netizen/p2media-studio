@@ -43,6 +43,7 @@ import {
 import { claimStudioEpisode, authorizeStudioUpload, completeStudioReceipt, reconcileStudioYouTubePublications } from '../_studio-atomic-claim.js';
 import { assignEpisodeToOperationalExperiment } from '../_omega-artificial-scientist.js';
 import { recordNaturalWorkdayPublishingDecision } from '../_omega-public-workday.js';
+import { deliverInstitutionalTelegramReport } from '../_omega-telegram-executive.js';
 import {
   evaluateAndEnrichEpisodePsychology,
   persistPsychologyHookTag,
@@ -2177,19 +2178,34 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     };
   }
 
-  const specialistTasksRes = await db.prepare(
-    `SELECT id, checkpoint_json, updated_at FROM omega_tasks
-      WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT' AND status = 'COMPLETED'
-        AND correlation_id = ?
-        AND json_valid(checkpoint_json)
-        AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
-        AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
-      ORDER BY updated_at ASC LIMIT 8`
-  ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] }));
+  const [specialistTasksRes, allWorkdayTasksRes] = await Promise.all([
+    db.prepare(
+      `SELECT id, checkpoint_json, updated_at FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT' AND status = 'COMPLETED'
+          AND correlation_id = ?
+          AND json_valid(checkpoint_json)
+          AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
+          AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
+        ORDER BY updated_at ASC LIMIT 24`
+    ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT id, status, checkpoint_json, error_msg, updated_at FROM omega_tasks
+        WHERE channel_id = ? AND task_type = 'COUNCIL_ASSIGNMENT'
+          AND correlation_id = ?
+        ORDER BY updated_at ASC LIMIT 32`
+    ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
+  ]);
   const completedTasks = (specialistTasksRes?.results || []).map((r) => ({
     id: r.id,
     data: extractJsonSafe(r.checkpoint_json) || {},
   })).filter((t) => t.data?.artifact?.text_ar);
+  const allWorkdayTasks = (allWorkdayTasksRes?.results || []).map((r) => ({
+    id: r.id,
+    status: r.status,
+    error_msg: r.error_msg || '',
+    updated_at: r.updated_at,
+    data: extractJsonSafe(r.checkpoint_json) || {},
+  }));
 
   if (completedTasks.length === 0) {
     return {
@@ -2388,12 +2404,13 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       || 'طمأنينة القلب وحسن التوكل على الله وقت الشدائد'
     ).trim();
 
-    // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true!)
+    // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true, never bypass failed/unverified mandatory reviews!)
     const preGate = evaluateAutonomousWorkdayReleaseDecision({
       slot,
       proposedTopicAr: effTopic,
       workdayJson: wdJson,
       completedTasks,
+      allWorkdayTasks,
       recentTitles,
     });
     if (preGate.decision === 'REJECT') {
@@ -2770,10 +2787,32 @@ ${shariaRules}
   }
 
   const releasedIds = released.filter(r=>r.episode_id && readyStates.has(r.publish_status)).map(r=>r.episode_id);
+  const newlyReleased = released.filter(r => r.episode_id && !r.already_released && readyStates.has(r.publish_status));
   const anyReady = releasedIds.length > 0;
+  let reportDelivery = null;
   // Phase 06 Continuous Production: ensure creator_meetings reflects autonomous release.
   if (anyReady) {
     await syncMeetingReleasedState();
+    // OMEGA 12: Route Studio release notifications through the durable Telegram outbox (deduplicated + receipted!)
+    if (newlyReleased.length > 0) {
+      const chLabel = channelId === 'tamanina_space' ? 'قناة طمأنينة' : channelId;
+      const relLines = [
+        `🎬 تم تحرير ${newlyReleased.length} حلقة لطابور الاستوديو بعد اجتياز بوابات الجودة والشرع (${chLabel}):`,
+        ...newlyReleased.map((r) => `• [${r.slot}] ${r.episode_id} — «${r.title_ar || 'بدون عنوان'}»`),
+        `• التكلفة: $0.00 • مرجع: ${wdJson.workday_id || wdDate}`,
+      ];
+      reportDelivery = await deliverInstitutionalTelegramReport(db, env, {
+        channelId,
+        category: 'studio_release_report',
+        reportKey: `studio_release_report:${channelId}:${wdDate}:${newlyReleased.map((r) => r.episode_id).sort().join(',')}`,
+        titleAr: `تحرير حلقات الاستوديو — ${chLabel} (${wdDate})`,
+        bodyAr: relLines.join('\n'),
+        evidenceIds: [wdJson.workday_id || `WD-${wdDate}`, ...newlyReleased.map((r) => r.episode_id)],
+        priority: 'CRITICAL',
+        actorEmployeeId: 'AGT-01',
+        correlationId: wdRow.correlation_id || createCorrelationId('OMG-REL-RPT'),
+      }).catch(() => null);
+    }
     // OMEGA 12: Automatically persist post-workday release learning into SYNAPSE v2 (continuous accumulation)
     try {
       const { recordAutonomousLearning } = await import('../_omega-synapse-layer.js');
@@ -2797,6 +2836,7 @@ ${shariaRules}
     meeting_id: effectiveMeetingId,
     operating_mode: actState.operating_mode,
     sovereign_decision_id: sovereignDecision?.decision_id || null,
+    ...(reportDelivery ? { report_delivery: reportDelivery } : {}),
     released,
   };
 }
