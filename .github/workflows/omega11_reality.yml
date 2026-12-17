@@ -585,6 +585,7 @@ jobs:
       - name: Confirm frozen V5 release origin before launching V5 Confirmatory
         run: |
           set -eu
+          # Frozen V5 Pages origin (c9b9ce0a) + deterministic journaled tool_obs replay on main
           for attempt in {1..15}; do
             if curl -fsS --max-time 10 "$V5_FROZEN_ORIGIN/api/health" | jq -e --arg sha "$V5_FROZEN_RELEASE_SHA" '.status == "healthy" and .deployed_commit_sha == $sha'; then
               exit 0
