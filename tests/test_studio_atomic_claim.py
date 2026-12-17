@@ -231,3 +231,20 @@ class StudioAtomicRuntime(unittest.TestCase):
             status_file = Path(root) / 'studio_run_status.json'
             status_data = json.loads(status_file.read_text(encoding='utf-8'))
             self.assertEqual(status_data['upload_state'], 'UPLOAD_NOT_STARTED')
+
+    def test_missing_or_malformed_surah_ayah_ref_fails_closed_without_65_3_fallback(self):
+        for bad_ref in ('', '   ', 'invalid', '115:1', '65:0'):
+            with self.subTest(bad_ref=bad_ref), tempfile.TemporaryDirectory() as root, \
+                    patch.object(renderer, 'OUT_DIR', Path(root)):
+                bad_ep = {
+                    'id': 'EP-NO-AYAH',
+                    'channel_id': 'tamanina_space',
+                    'title_ar': 'حلقة بدون آية صالحة',
+                    'script': {
+                        'surah_ayah_ref': bad_ref,
+                        'scenes': [{'scene_role': 'verified_quran_ayah', 'is_quran_recitation': True, 'voiceover': ''}],
+                    },
+                }
+                with self.assertRaises(ValueError) as ctx:
+                    renderer.build_tamanina_motion_episode_mp4(bad_ep)
+                self.assertIn('MISSING_SURAH_AYAH_REF', str(ctx.exception))

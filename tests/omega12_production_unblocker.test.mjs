@@ -18,7 +18,16 @@ import {
   classifyAndBuildQaRejectionPayload,
   remediateBlockedEpisodes,
   runQaAutoRemediationSweep,
+  generateEpisodeWithAgents,
+  releaseEpisodesFromCompletedWorkday,
 } from '../functions/api/episodes.js';
+import {
+  parseValidSurahAyahRef,
+  loadRecent14DayTopicsAndVerses,
+  detect14DayMeetingRepetition,
+  detectDominantTitleKeywordRepetition,
+} from '../functions/api/meeting.js';
+import { ensureCreatorTables } from '../functions/_creator-core.js';
 import {
   isOptionalWorkdayTask,
   workdayPeerContext,
@@ -335,5 +344,127 @@ test('Area 3 & 4: Task 3 transitive handoff + checksum validation, optional task
   assert.equal(hb.ok, true);
   assert.equal(qaSweepCalled, 1);
   assert.equal(hb.qa_auto_remediation.rechecks_dispatched, 1);
+  sql.close();
+});
+
+test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / last-5 title keyword anti-repetition in meeting & workday release', async () => {
+  const sql = new DatabaseSync(':memory:');
+  const db = makeSqliteDb(sql);
+  await ensureCreatorTables(db);
+  await ensureOmegaTables(db);
+  const { ensureLiveActivationTables } = await import('../functions/_omega-live-orchestrator.js');
+  await ensureLiveActivationTables(db);
+  sql.exec("UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'");
+  sql.exec("INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, p0_blockers_cleared, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 1, 0, '2026-12-17T00:00:00Z')");
+  sql.exec("UPDATE creator_channels SET auto_pilot_enabled = 1 WHERE id = 'tamanina_space'");
+
+  // (a) Missing or malformed surah_ayah_ref fails closed in parseValidSurahAyahRef and generateEpisodeWithAgents (never 65:3/13:28)
+  assert.equal(parseValidSurahAyahRef(''), null);
+  assert.equal(parseValidSurahAyahRef('999:1'), null);
+  assert.equal(parseValidSurahAyahRef('abc'), null);
+  assert.deepEqual(parseValidSurahAyahRef('94:5'), { ref: '94:5', surah: 94, ayah: 5 });
+
+  const genMissing = await generateEpisodeWithAgents(
+    { DB: db, P2MEDIA_RUNTIME_ENV: 'test' },
+    { channelId: 'tamanina_space', topic: 'موضوع بدون آية', slot: 'primary' },
+  );
+  assert.equal(genMissing.ok, false);
+  assert.equal(genMissing.status, 'MISSING_SURAH_AYAH_REF');
+
+  // Seed published 65:3 on 2026-12-09 (8 days ago vs 2026-12-17) and 2:186 on 2026-11-25 (22 days ago: >14d, <30d)
+  sql.exec(`
+    INSERT INTO creator_episodes (id, channel_id, format, title_ar, hook_ar, description_ar, script_json, seo_json, ypp_score, ypp_report_json, publish_status, youtube_video_id, created_at, updated_at) VALUES
+      ('EP-PUB-653', 'tamanina_space', 'short', 'ليه بنخاف من الفقد في برد الشتاء؟', 'هوك 1', 'وصف', '{"surah_ayah_ref":"65:3"}', '{}', 100, '{}', 'published_youtube_verified', 'vid65300001', '2026-12-09T19:00:00', '2026-12-09T19:00:00'),
+      ('EP-PUB-2186', 'tamanina_space', 'short', 'دعاء الفجر والسكينة', 'هوك 2', 'وصف', '{"surah_ayah_ref":"2:186"}', '{}', 100, '{}', 'published_youtube_verified', 'vid21860001', '2026-11-25T19:00:00', '2026-11-25T19:00:00'),
+      ('EP-ARCH-945', 'tamanina_space', 'short', 'حلقة مؤرشفة لا تحجب الآية', 'هوك 3', 'وصف', '{"surah_ayah_ref":"94:5"}', '{}', 100, '{}', 'archived_pre_dbd2e41_release', '', '2026-12-17T10:00:00', '2026-12-17T10:00:00');
+  `);
+
+  const recent = await loadRecent14DayTopicsAndVerses(db, 'tamanina_space', '2026-12-17');
+  assert.ok(recent.verses_30d.includes('65:3'));
+  assert.ok(recent.verses_30d.includes('2:186'));
+  assert.ok(!recent.verses_30d.includes('94:5'), 'archived episodes must not block fresh verses');
+  assert.ok(recent.surahs_14d.includes(65));
+  assert.ok(!recent.surahs_14d.includes(2), '22-day-old surah 2 must be outside 14-day surah cooldown');
+
+  // (b) 65:2 rejected within 14 days of published 65:3 (same surah)
+  const check652 = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '65:2', topic_ar: 'الفرج بعد الشدة واليقين' },
+  }, recent);
+  assert.equal(check652.repeated, true);
+  assert.ok(check652.reasons.some((r) => r.includes('REPEATED_SURAH_14D:primary:surah_65(65:2)')));
+
+  // (c) 65:3 and 2:186 rejected within 30 days of publication (same exact ayah), while 2:286 is allowed (>14d surah)
+  const check653 = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '65:3', topic_ar: 'الصبر واليقين عند الابتلاء' },
+  }, recent);
+  assert.equal(check653.repeated, true);
+  assert.ok(check653.reasons.some((r) => r.includes('REPEATED_VERSE_30D:primary:65:3')));
+
+  const check2186 = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '2:186', topic_ar: 'القرب من الله وقت الصمت' },
+  }, recent);
+  assert.equal(check2186.repeated, true);
+  assert.ok(check2186.reasons.some((r) => r.includes('REPEATED_VERSE_30D:primary:2:186')));
+
+  const check2286 = detect14DayMeetingRepetition({
+    today_primary_slot: { surah_ayah_ref: '2:286', topic_ar: 'رحمة الله بقدرات الإنسان' },
+  }, recent);
+  assert.equal(check2286.repeated, false);
+
+  // (e) Repeated dominant title keyword (برد / شتاء / الفقد) caught against last 5 published titles
+  const kwHit = detectDominantTitleKeywordRepetition('قلبك في برد القاهرة وخوف الفقد', recent.last_5_published_titles);
+  assert.equal(kwHit.repeated, true);
+  assert.ok(kwHit.matched_keywords.includes('برد'));
+  assert.ok(kwHit.matched_keywords.includes('فقد'));
+
+  // (d) releaseEpisodesFromCompletedWorkday enforces MISSING_SURAH_AYAH_REF and ANTI_REPETITION_BLOCKED (65:2 after 65:3)
+  const wdDate = '2026-12-17';
+  const mtgId = `CMTG-PUB:tamanina_space:${wdDate}`;
+  sql.prepare(`INSERT INTO creator_meetings (id, channel_id, meeting_date, meeting_slot, chair_agent_id, live_stats_json, outliers_json, decision_json, model_used, created_at)
+    VALUES (?, 'tamanina_space', ?, '10:15_morning_briefing', 'AGT-01', '{}', '[]', ?, 'deepseek', ?)`).run(
+    mtgId,
+    wdDate,
+    JSON.stringify({
+      model_generated: true,
+      provenance: { response_id: 'mtg-resp-test', cost_usd: 0 },
+      sovereign_episode_count: 2,
+      today_primary_slot: { topic_ar: 'موضوع جديد بدون آية', surah_ayah_ref: '' },
+      today_secondary_slot: { topic_ar: 'الفرج واليقين بالله', surah_ayah_ref: '65:2' },
+    }),
+    '2026-12-17T08:15:00Z',
+  );
+  sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES (?, 'founder_live_workday', 'tamanina_space', 'OMG-WD-TEST1', 'COMPLETED', ?, ?, ?)`).run(
+    `founder-live-workday:tamanina_space:${wdDate}`,
+    JSON.stringify({
+      workday_id: 'WD-TEST-1',
+      date: wdDate,
+      scheduledMeeting: mtgId,
+      council: { receipt: { response_id: 'resp-c1', cost_usd: 0 } },
+      artifact: { employee_id: 'AGT-01', text_ar: 'اعتماد خطة اليوم', receipt: { response_id: 'resp-f1', cost_usd: 0 } },
+      sovereign_episode_count: 2,
+    }),
+    '2026-12-17T09:00:00Z',
+    '2026-12-17T09:30:00Z',
+  );
+  sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('founder_live_adaptive_risk:test', 'founder_live_adaptive_risk', 'tamanina_space', 'OMG-GR-1', 'FOUNDER_RISK_ACCEPTED', '{"kill_epoch":0,"actor":"founder_authenticated","commit_sha":"${'a'.repeat(40)}"}', '2026-12-17T08:00:00Z', '2026-12-17T08:00:00Z')`).run();
+  sql.prepare(`INSERT INTO omega_tasks (id, channel_id, task_type, status, depth, retry_count, max_retries, correlation_id, checkpoint_json, error_msg, created_at, updated_at)
+    VALUES ('OMG-TSK-WD-TEST-1-AGT-04-1', 'tamanina_space', 'COUNCIL_ASSIGNMENT', 'COMPLETED', 0, 0, 2, 'OMG-WD-TEST1', ?, '', '2026-12-17T09:05:00Z', '2026-12-17T09:06:00Z')`).run(
+    JSON.stringify({ ordinal: 1, owner_role_id: 'AGT-04', task_ar: 'سكربت اليوم', artifact: { employee_id: 'AGT-04', text_ar: 'نص مكتمل ومعتمد', receipt: { response_id: 'resp-t1', cost_usd: 0 } } }),
+  );
+  const relRes = await releaseEpisodesFromCompletedWorkday(
+    {
+      DB: db,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      CF_PAGES_COMMIT_SHA: 'a'.repeat(40),
+      P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH: 'true',
+    },
+    { channelId: 'tamanina_space', workdayDate: wdDate, maxSlots: 2 },
+  );
+  assert.equal(relRes.released.length, 2);
+  assert.equal(relRes.released[0].status, 'MISSING_SURAH_AYAH_REF');
+  assert.equal(relRes.released[1].status, 'ANTI_REPETITION_BLOCKED');
+  assert.ok(relRes.released[1].reasons.some((r) => r.includes('REPEATED_SURAH_14D:secondary:surah_65(65:2)')));
   sql.close();
 });

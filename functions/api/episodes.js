@@ -881,7 +881,18 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       } catch (_) {}
     }
     const effTopic = String(topic || mtgSlot?.topic_ar || 'التوكل على الله وطمأنينة القلب في مواجهة الخوف من الفقد').trim();
-    const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
+    const { parseValidSurahAyahRef } = await import('./meeting.js');
+    const parsedSlotAyah = parseValidSurahAyahRef(mtgSlot?.surah_ayah_ref || '');
+    const effAyahRef = parsedSlotAyah ? parsedSlotAyah.ref : '';
+    if (isReligiousChannel && !effAyahRef) {
+      return {
+        ok: false,
+        skipped: false,
+        status: 'MISSING_SURAH_AYAH_REF',
+        code: 'MISSING_SURAH_AYAH_REF',
+        reason_ar: 'حقل surah_ayah_ref مفقود أو غير صالح — تم الإيقاف بأمان بدلاً من السقوط الافتراضي لآية مكررة.',
+      };
+    }
     const effReciter = String(mtgSlot?.reciter_edition || (slot === 'secondary' ? 'ar.husary' : 'ar.alafasy')).trim();
     const effMode = String(mtgSlot?.motion_mode || (slot === 'secondary' ? 'arabic_kinetic_typography' : 'islamic_geometric_patterns')).trim();
     const effEngine = String(mtgSlot?.visual_engine || 'engine_d_hybrid').trim();
@@ -2857,7 +2868,56 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       released.push({ ok: false, ...rejPayload });
       continue;
     }
-    const effAyahRef = String(mtgSlot?.surah_ayah_ref || (slot === 'secondary' ? '13:28' : '65:3')).trim();
+    const {
+      parseValidSurahAyahRef,
+      loadRecent14DayTopicsAndVerses,
+      detect14DayMeetingRepetition,
+      detectDominantTitleKeywordRepetition,
+    } = await import('./meeting.js');
+    const parsedMtgAyah = parseValidSurahAyahRef(mtgSlot?.surah_ayah_ref || '');
+    const effAyahRef = parsedMtgAyah ? parsedMtgAyah.ref : '';
+    if (isReligiousChannel && !effAyahRef) {
+      const missingPayload = {
+        slot,
+        rejected: true,
+        status: 'MISSING_SURAH_AYAH_REF',
+        code: 'MISSING_SURAH_AYAH_REF',
+        reason_ar: `تم حظر تحرير الخانة (${slot}) لأن surah_ayah_ref مفقود أو غير صالح (ممنوع السقوط الافتراضي إلى 65:3 أو 13:28).`,
+      };
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify(missingPayload), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ ok: false, retryable: true, ...missingPayload });
+      continue;
+    }
+    const recentRepWindow = isReligiousChannel
+      ? await loadRecent14DayTopicsAndVerses(db, channelId, wdDate, { excludeMeetingId: effectiveMeetingId, forEpisodeRelease: true })
+      : null;
+    if (isReligiousChannel && recentRepWindow) {
+      const preSlotCheck = detect14DayMeetingRepetition(
+        slot === 'secondary'
+          ? { today_secondary_slot: { surah_ayah_ref: effAyahRef, topic_ar: effTopic } }
+          : { today_primary_slot: { surah_ayah_ref: effAyahRef, topic_ar: effTopic } },
+        recentRepWindow,
+      );
+      if (preSlotCheck.repeated) {
+        const repPayload = {
+          slot,
+          rejected: true,
+          status: 'ANTI_REPETITION_BLOCKED',
+          code: 'ANTI_REPETITION_BLOCKED',
+          reasons: preSlotCheck.reasons,
+          reason_ar: `تم حظر تحرير الخانة (${slot}) لمنع تكرار الآية/السورة/الموضوع (${preSlotCheck.reasons.join(' | ')}).`,
+        };
+        await db.prepare(
+          `UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED', response_json = ?, updated_at = ?
+            WHERE idempotency_key = ? AND correlation_id = ?`
+        ).bind(JSON.stringify(repPayload), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+        released.push({ ok: false, ...repPayload });
+        continue;
+      }
+    }
     const effReciter = ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(mtgSlot?.reciter_edition || ''))
       ? String(mtgSlot.reciter_edition)
       : (slot === 'secondary' ? 'ar.husary' : 'ar.alafasy');
@@ -3031,6 +3091,51 @@ ${shariaRules}
       recentTitles,
       channelId,
     });
+    const finalAyahRef = parseValidSurahAyahRef(pTam.script.surah_ayah_ref || effAyahRef)?.ref || '';
+    if (isReligiousChannel && !finalAyahRef) {
+      const missingFinal = {
+        slot,
+        rejected: true,
+        status: 'MISSING_SURAH_AYAH_REF',
+        code: 'MISSING_SURAH_AYAH_REF',
+        reason_ar: 'النص المولّد خالٍ من surah_ayah_ref صالح — تم الإيقاف بأمان بدون سقوط افتراضي.',
+      };
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify(missingFinal), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+      released.push({ ok: false, retryable: true, ...missingFinal });
+      continue;
+    }
+    if (isReligiousChannel && recentRepWindow) {
+      const postSlotCheck = detect14DayMeetingRepetition(
+        slot === 'secondary'
+          ? { today_secondary_slot: { surah_ayah_ref: finalAyahRef, title_ar: resolvedTitle.title_ar, topic_ar: effTopic } }
+          : { today_primary_slot: { surah_ayah_ref: finalAyahRef, title_ar: resolvedTitle.title_ar, topic_ar: effTopic } },
+        recentRepWindow,
+      );
+      const titleKwCheck = detectDominantTitleKeywordRepetition(resolvedTitle.title_ar, recentRepWindow.last_5_published_titles);
+      const allRepReasons = [
+        ...postSlotCheck.reasons,
+        ...(titleKwCheck.repeated ? [`REPEATED_TITLE_KEYWORD_LAST5:${slot}:${titleKwCheck.matched_keywords.join(',')}`] : []),
+      ];
+      if (allRepReasons.length > 0) {
+        const repPostPayload = {
+          slot,
+          rejected: true,
+          status: 'ANTI_REPETITION_BLOCKED',
+          code: 'ANTI_REPETITION_BLOCKED',
+          reasons: [...new Set(allRepReasons)],
+          reason_ar: `تم حظر تحرير الحلقة لمنع تكرار آية/سورة أو كلمة عنوان مهيمنة (${[...new Set(allRepReasons)].join(' | ')}).`,
+        };
+        await db.prepare(
+          `UPDATE omega_idempotency_keys SET status = 'COMPLETED_REJECTED', response_json = ?, updated_at = ?
+            WHERE idempotency_key = ? AND correlation_id = ?`
+        ).bind(JSON.stringify(repPostPayload), new Date().toISOString(), releaseKey, corr).run().catch(() => {});
+        released.push({ ok: false, ...repPostPayload });
+        continue;
+      }
+    }
     let finalEpData = {
       title_ar: resolvedTitle.title_ar,
       hook_ar: String(pTam.hook_ar || resolvedTitle.title_ar),
@@ -3047,7 +3152,7 @@ ${shariaRules}
         requires_gpu: false,
         music_allowed: false,
         illustrations_allowed: false,
-        surah_ayah_ref: String(pTam.script.surah_ayah_ref || effAyahRef).trim(),
+        surah_ayah_ref: finalAyahRef,
         reciter_edition: ['ar.alafasy', 'ar.husary', 'ar.minshawi'].includes(String(pTam.script.reciter_edition || ''))
           ? pTam.script.reciter_edition
           : effReciter,

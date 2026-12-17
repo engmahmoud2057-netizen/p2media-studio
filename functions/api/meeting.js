@@ -167,53 +167,165 @@ function topicSimilarityJaccard(a = '', b = '') {
   return inter / (ta.size + tb.size - inter);
 }
 
-function normalizeVerseRef(ref = '') {
-  const m = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(String(ref || ''));
-  return m ? `${Number(m[1])}:${Number(m[2])}` : '';
+export function parseValidSurahAyahRef(ref = '') {
+  const m = /^\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*$/.exec(String(ref || ''));
+  if (!m) return null;
+  const surah = Number(m[1]);
+  const ayah = Number(m[2]);
+  if (!Number.isSafeInteger(surah) || surah < 1 || surah > 114) return null;
+  if (!Number.isSafeInteger(ayah) || ayah < 1 || ayah > 286) return null;
+  return { ref: `${surah}:${ayah}`, surah, ayah };
 }
 
-export async function loadRecent14DayTopicsAndVerses(db, channelId, nowCairoDate = cairoNow().date) {
-  const verses = new Set();
+function normalizeVerseRef(ref = '') {
+  const m = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(String(ref || ''));
+  if (!m) return '';
+  const s = Number(m[1]);
+  const a = Number(m[2]);
+  if (s < 1 || s > 114 || a < 1 || a > 286) return '';
+  return `${s}:${a}`;
+}
+
+function extractSurahNumber(ref = '') {
+  const norm = normalizeVerseRef(ref);
+  return norm ? Number(norm.split(':')[0]) : null;
+}
+
+const DOMINANT_COOLDOWN_STEMS = new Set([
+  'برد', 'شتاء', 'الشتاء', 'فقد', 'الفقد', 'تعلق', 'التعلق', 'قاهره', 'القاهره', 'بكره', 'بكرة',
+]);
+
+function normalizeKeywordStem(word = '') {
+  const base = String(word || '')
+    .toLowerCase()
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\u0621-\u064A]/g, '');
+  return base.startsWith('ال') && base.length >= 5 ? base.slice(2) : base;
+}
+
+export function detectDominantTitleKeywordRepetition(candidateTitle = '', last5PublishedTitles = []) {
+  const published = (Array.isArray(last5PublishedTitles) ? last5PublishedTitles : []).filter(Boolean).slice(0, 5);
+  if (!candidateTitle || !published.length) return { repeated: false, matched_keywords: [] };
+  const candStems = new Set(normalizeArabicDedupTokens(candidateTitle).map(normalizeKeywordStem).filter((w) => w.length >= 3));
+  if (!candStems.size) return { repeated: false, matched_keywords: [] };
+
+  const pubCounts = new Map();
+  for (const title of published) {
+    const uniq = new Set(normalizeArabicDedupTokens(title).map(normalizeKeywordStem).filter((w) => w.length >= 3));
+    for (const stem of uniq) pubCounts.set(stem, (pubCounts.get(stem) || 0) + 1);
+  }
+
+  const matched = [];
+  for (const stem of candStems) {
+    const count = pubCounts.get(stem) || 0;
+    const isTrackedDominant = DOMINANT_COOLDOWN_STEMS.has(stem) || DOMINANT_COOLDOWN_STEMS.has(`ال${stem}`);
+    if ((isTrackedDominant && count >= 1) || count >= 2) {
+      matched.push(stem);
+    }
+  }
+  return { repeated: matched.length > 0, matched_keywords: matched };
+}
+
+export async function loadRecent14DayTopicsAndVerses(
+  db,
+  channelId,
+  nowCairoDate = cairoNow().date,
+  { excludeMeetingId = null, forEpisodeRelease = false } = {},
+) {
+  const verses30d = new Set();
+  const verses14d = new Set();
+  const surahs14d = new Set();
   const topics = [];
-  if (!db) return { verses: [], topics: [] };
+  const last5PublishedTitles = [];
+  if (!db) {
+    return {
+      verses: [],
+      verses_30d: [],
+      verses_14d: [],
+      surahs_14d: [],
+      topics: [],
+      last_5_published_titles: [],
+    };
+  }
 
   const baseMs = Date.parse(`${String(nowCairoDate || '').slice(0, 10)}T00:00:00Z`);
-  const cutoffDate = Number.isFinite(baseMs)
+  const cutoff14d = Number.isFinite(baseMs)
     ? new Date(baseMs - 14 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
     : '2000-01-01';
+  const cutoff30d = Number.isFinite(baseMs)
+    ? new Date(baseMs - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    : '2000-01-01';
 
-  const [mtgRows, epRows] = await Promise.all([
+  const [mtgRows, epRows, pubRows] = await Promise.all([
+    forEpisodeRelease
+      ? Promise.resolve({ results: [] })
+      : db.prepare(
+          `SELECT id, decision_json, meeting_date, created_at FROM creator_meetings
+           WHERE channel_id = ? AND (meeting_date >= ? OR created_at >= ?)
+           ORDER BY created_at DESC LIMIT 28`
+        ).bind(channelId, cutoff14d, cutoff14d).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT decision_json, meeting_date, created_at FROM creator_meetings
-       WHERE channel_id = ? AND (meeting_date >= ? OR created_at >= ?)
-       ORDER BY created_at DESC LIMIT 28`
-    ).bind(channelId, cutoffDate, cutoffDate).all().catch(() => ({ results: [] })),
+      `SELECT title_ar, script_json, publish_status, created_at FROM creator_episodes
+       WHERE channel_id = ? AND created_at >= ?
+         AND publish_status != 'cancelled'
+         AND publish_status NOT LIKE 'archived%'
+         AND publish_status != 'qa_exhausted_escalated'
+       ORDER BY created_at DESC LIMIT 60`
+    ).bind(channelId, cutoff30d).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT title_ar, script_json, created_at FROM creator_episodes
-       WHERE channel_id = ? AND created_at >= ? AND publish_status != 'cancelled'
-       ORDER BY created_at DESC LIMIT 40`
-    ).bind(channelId, cutoffDate).all().catch(() => ({ results: [] })),
+      `SELECT title_ar FROM creator_episodes
+       WHERE channel_id = ? AND publish_status = 'published_youtube_verified'
+       ORDER BY created_at DESC LIMIT 5`
+    ).bind(channelId).all().catch(() => ({ results: [] })),
   ]);
 
+  for (const r of (pubRows?.results || [])) {
+    if (r?.title_ar) last5PublishedTitles.push(String(r.title_ar).trim());
+  }
+
   for (const m of (mtgRows?.results || [])) {
+    if (excludeMeetingId && m.id === excludeMeetingId) continue;
     const dec = (() => { try { return JSON.parse(m.decision_json || '{}'); } catch { return {}; } })();
     for (const slot of [dec.today_primary_slot, dec.today_secondary_slot]) {
       if (!slot || typeof slot !== 'object') continue;
       const v = normalizeVerseRef(slot.surah_ayah_ref || slot.topic_ar || '');
-      if (v) verses.add(v);
+      if (v) {
+        verses30d.add(v);
+        verses14d.add(v);
+        const s = extractSurahNumber(v);
+        if (s) surahs14d.add(s);
+      }
       if (slot.topic_ar) topics.push(String(slot.topic_ar).trim());
       if (slot.hook_ar) topics.push(String(slot.hook_ar).trim());
     }
   }
   for (const e of (epRows?.results || [])) {
-    if (e.title_ar) topics.push(String(e.title_ar).trim());
+    const createdDay = String(e.created_at || '').slice(0, 10);
+    const within14d = !createdDay || createdDay >= cutoff14d;
+    if (within14d && e.title_ar) topics.push(String(e.title_ar).trim());
     const sc = (() => { try { return JSON.parse(e.script_json || '{}'); } catch { return {}; } })();
-    const v = normalizeVerseRef(sc.surah_ayah_ref || e.title_ar || '');
-    if (v) verses.add(v);
+    const scenes = Array.isArray(sc.scenes) ? sc.scenes : [];
+    const qScene = scenes.find((s) => s && (s.is_quran_recitation || s.surah_ayah_ref));
+    const v = normalizeVerseRef(sc.surah_ayah_ref || qScene?.surah_ayah_ref || e.title_ar || '');
+    if (v) {
+      verses30d.add(v);
+      if (within14d) {
+        verses14d.add(v);
+        const s = extractSurahNumber(v);
+        if (s) surahs14d.add(s);
+      }
+    }
   }
   return {
-    verses: Array.from(verses),
+    verses: Array.from(verses30d),
+    verses_30d: Array.from(verses30d),
+    verses_14d: Array.from(verses14d),
+    surahs_14d: Array.from(surahs14d),
     topics: Array.from(new Set(topics)).slice(0, 40),
+    last_5_published_titles: last5PublishedTitles,
   };
 }
 
@@ -221,27 +333,55 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   const reasons = [];
   const p1 = parsedDecision?.today_primary_slot || {};
   const p2 = parsedDecision?.today_secondary_slot || {};
-  const bannedVerses = new Set((recent14d?.verses || []).map(normalizeVerseRef).filter(Boolean));
+  const rawVerses30d = Array.isArray(recent14d?.verses_30d) ? recent14d.verses_30d : (recent14d?.verses || []);
+  const bannedVerses30d = new Set(rawVerses30d.map(normalizeVerseRef).filter(Boolean));
+  const bannedSurahs14d = new Set(
+    Array.isArray(recent14d?.surahs_14d)
+      ? recent14d.surahs_14d.map((n) => Number(n)).filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= 114)
+      : (recent14d?.verses || []).map(extractSurahNumber).filter(Boolean)
+  );
   const bannedTopics = Array.isArray(recent14d?.topics) ? recent14d.topics : [];
+  const last5Published = Array.isArray(recent14d?.last_5_published_titles) ? recent14d.last_5_published_titles : [];
 
   const v1 = normalizeVerseRef(p1.surah_ayah_ref || p1.topic_ar || '');
   const v2 = normalizeVerseRef(p2.surah_ayah_ref || p2.topic_ar || '');
-  if (v1 && bannedVerses.has(v1)) reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
-  if (v2 && bannedVerses.has(v2)) reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
+  const s1 = extractSurahNumber(v1);
+  const s2 = extractSurahNumber(v2);
+
+  if (v1 && bannedVerses30d.has(v1)) {
+    reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
+    reasons.push(`REPEATED_VERSE_30D:primary:${v1}`);
+  } else if (s1 && bannedSurahs14d.has(s1)) {
+    reasons.push(`REPEATED_SURAH_14D:primary:surah_${s1}(${v1})`);
+  }
+
+  if (v2 && bannedVerses30d.has(v2)) {
+    reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
+    reasons.push(`REPEATED_VERSE_30D:secondary:${v2}`);
+  } else if (s2 && bannedSurahs14d.has(s2)) {
+    reasons.push(`REPEATED_SURAH_14D:secondary:surah_${s2}(${v2})`);
+  }
+
   if (v1 && v2 && v1 === v2) reasons.push(`DUPLICATE_VERSE_SAME_DAY:${v1}`);
+  else if (s1 && s2 && s1 === s2) reasons.push(`DUPLICATE_SURAH_SAME_DAY:surah_${s1}`);
 
   const t1 = String(p1.topic_ar || '').trim();
   const t2 = String(p2.topic_ar || '').trim();
   if (t1 && t2 && topicSimilarityJaccard(t1, t2) >= 0.65) {
     reasons.push('DUPLICATE_TOPIC_SAME_DAY');
   }
-  for (const [label, topic] of [['primary', t1], ['secondary', t2]]) {
-    if (!topic) continue;
-    for (const prev of bannedTopics) {
-      if (topicSimilarityJaccard(topic, prev) >= 0.65) {
-        reasons.push(`REPEATED_TOPIC_14D:${label}:${prev.slice(0, 45)}`);
-        break;
+  for (const [label, slotObj, topic] of [['primary', p1, t1], ['secondary', p2, t2]]) {
+    if (topic) {
+      for (const prev of bannedTopics) {
+        if (topicSimilarityJaccard(topic, prev) >= 0.65) {
+          reasons.push(`REPEATED_TOPIC_14D:${label}:${prev.slice(0, 45)}`);
+          break;
+        }
       }
+    }
+    const kwCheck = detectDominantTitleKeywordRepetition(String(slotObj?.title_ar || slotObj?.hook_ar || topic || ''), last5Published);
+    if (kwCheck.repeated) {
+      reasons.push(`REPEATED_TITLE_KEYWORD_LAST5:${label}:${kwCheck.matched_keywords.join(',')}`);
     }
   }
   return { repeated: reasons.length > 0, reasons };
@@ -641,7 +781,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const charsSummary = (bible.characters || []).map((c) => `${c.name_ar} (صوت ثابت: ${c.locked_voice}, شكل ثابت: ${c.locked_appearance_en})`).join(' | ');
   const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date);
   const recentTitles = Array.from(new Set([...recentEps.map((e) => e.title_ar), ...recent14d.topics])).filter(Boolean).join(' | ') || 'لا توجد حلقات جديدة بعد عبر CreatorOS';
-  const bannedVerses14dStr = recent14d.verses.length ? recent14d.verses.join('، ') : 'لا توجد آيات محظورة حالياً';
+  const bannedVerses14dStr = (recent14d.verses_30d || recent14d.verses || []).length ? (recent14d.verses_30d || recent14d.verses).join('، ') : 'لا توجد آيات محظورة حالياً';
+  const bannedSurahs14dStr = (recent14d.surahs_14d || []).length ? recent14d.surahs_14d.join('، ') : 'لا توجد سور محظورة حالياً';
 
   const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
   const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
@@ -691,7 +832,8 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 ${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
-- **الآيات القرآنية المستخدمة في آخر 14 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}${omegaPromptBlock}
+- **الآيات القرآنية المستخدمة في آخر 30 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
+- **أرقام السور المستخدمة في آخر 14 يوم (ممنوع تكرار نفس السورة نهائياً):** ${bannedSurahs14dStr}${omegaPromptBlock}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",

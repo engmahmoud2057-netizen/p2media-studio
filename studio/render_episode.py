@@ -3077,15 +3077,19 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     reciter = str(sc.get("reciter_edition") or "ar.alafasy").strip()
     if reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
         reciter = "ar.alafasy"
-    surah_num, ayah_num = 65, 3
-    if has_quran_scene or (is_religious_channel and sc.get("surah_ayah_ref")):
-        ayah_ref = str(sc.get("surah_ayah_ref") or "65:3").strip()
-        if ":" in ayah_ref:
-            try:
-                s_p, a_p = ayah_ref.split(":", 1)
-                surah_num, ayah_num = int(s_p.strip()), int(a_p.strip())
-            except Exception:
-                pass
+    surah_num, ayah_num = None, None
+    if has_quran_scene or is_religious_channel:
+        scene_ayah_ref = next(
+            (str(s.get("surah_ayah_ref") or "").strip() for s in raw_scenes if str(s.get("surah_ayah_ref") or "").strip()),
+            "",
+        )
+        ayah_ref = str(sc.get("surah_ayah_ref") or scene_ayah_ref or "").strip()
+        m_ref = re.fullmatch(r"(\d{1,3})\s*[:：]\s*(\d{1,3})", ayah_ref)
+        if not m_ref:
+            raise ValueError(f"MISSING_SURAH_AYAH_REF: missing or malformed surah_ayah_ref={ayah_ref!r}")
+        surah_num, ayah_num = int(m_ref.group(1)), int(m_ref.group(2))
+        if not (1 <= surah_num <= 114 and 1 <= ayah_num <= 286):
+            raise ValueError(f"MISSING_SURAH_AYAH_REF: out-of-range surah_ayah_ref={ayah_ref!r}")
         # 1. Fetch verified Uthmani Quran text & human reciter MP3 from api.alquran.cloud (NEVER TTS for Quran!)
         verified_verse = fetch_verified_quran_verse(surah_num, ayah_num, reciter=reciter)
         verified_ayah = {
