@@ -3722,7 +3722,7 @@ async function arenaAction(action,env,body) {
     const {
       ensureForgeTables,
       mergeForgeApprovedPr,
-      verifyForgePrCiStatus,
+      resolveLiveCommitCiStatus,
     } = await import('../_omega-forge-core.js');
     await ensureForgeTables(env.DB);
     const proposalId = String(body.proposal_id || '').trim();
@@ -3744,9 +3744,9 @@ async function arenaAction(action,env,body) {
     if (!appr) {
       return jsonResponse(409, { ok: false, code: 'FOUNDER_GATE2_APPROVAL_RECEIPT_MISSING' });
     }
-    const ciCheck = await verifyForgePrCiStatus(env, { commitSha: expectedSha });
-    if (ciCheck?.ci_status !== 'GREEN') {
-      return jsonResponse(409, { ok: false, code: 'LIVE_CI_NOT_GREEN', ci_check: ciCheck });
+    const ciStatus = await resolveLiveCommitCiStatus(expectedSha, env);
+    if (ciStatus !== 'GREEN') {
+      return jsonResponse(409, { ok: false, code: 'LIVE_CI_NOT_GREEN', ci_status: ciStatus });
     }
     const mergeRes = await mergeForgeApprovedPr(env, {
       prNumber,
@@ -3760,7 +3760,7 @@ async function arenaAction(action,env,body) {
       expected_sha: expectedSha,
       founder_approval_key: appr.idempotency_key,
       founder_approved_at: appr.created_at,
-      ci_status: ciCheck.ci_status,
+      ci_status: ciStatus,
       merge_result: mergeRes,
       spend_usd: 0,
     });

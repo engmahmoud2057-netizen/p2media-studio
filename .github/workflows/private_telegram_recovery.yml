@@ -371,6 +371,7 @@ jobs:
             -d '{"action":"forge_reconcile_and_merge_approved_pr","proposal_id":"FRG-PRP-1389DC13","pr_number":16,"expected_sha":"9a06ad234f5042b67f5ceede4b984a207f01290a"}' || echo "000")
           echo "pr16_merge HTTP=$http_m"
           cat /tmp/p0_pr16_merge.json | jq '.' || cat /tmp/p0_pr16_merge.json
+          test "$http_m" -ge 200 -a "$http_m" -lt 300
 
           echo "=== 2. Verify /api/cron-dispatch Allows omega12_auto_discovery.yml (dry_run=true, $0.00) ==="
           http_d=$(curl -sS --max-time 30 -o /tmp/p0_cron_disc.json -w '%{http_code}' -X POST "$BASE/cron-dispatch" \
@@ -378,13 +379,7 @@ jobs:
             -d '{"workflow":"omega12_auto_discovery.yml","label":"22:15_CAIRO_FORGE_AUTONOMOUS_DISCOVERY","inputs":{"channel_id":"tamanina_space","force_live_discovery":"false"},"dry_run":true}' || echo "000")
           echo "cron_discovery_dryrun HTTP=$http_d"
           cat /tmp/p0_cron_disc.json | jq '.' || cat /tmp/p0_cron_disc.json
-
-          echo "=== 3. Live Tarek (AGT-10) Telegram Executive Delegation + omega_tasks + Critique + Follow-Up ($0.00) ==="
-          http_del=$(curl -sS --max-time 300 -o /tmp/p0_del_live.json -w '%{http_code}' -X POST "$BASE/omega-control" \
-            -H "Authorization: Bearer $BRIDGE" -H 'Content-Type: application/json' \
-            -d '{"action":"verify_telegram_delegation_live","channel_id":"tamanina_space"}' || echo "000")
-          echo "telegram_delegation_live HTTP=$http_del"
-          cat /tmp/p0_del_live.json | jq '.' || cat /tmp/p0_del_live.json
+          test "$http_d" -ge 200 -a "$http_d" -lt 300
       - name: Run 20-message consecutive live Telegram stress test under concurrent workloads
         if: >-
           (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Verify OMEGA 11 telegram-arch:'))

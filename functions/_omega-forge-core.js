@@ -743,7 +743,7 @@ export function evaluateCommitCheckRunsStatus(runs = []) {
   return 'PENDING';
 }
 
-async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
+export async function resolveLiveCommitCiStatus(commitSha, env, fetchImpl = fetch) {
   const sha = String(commitSha || '').trim();
   if (!/^[0-9a-f]{7,40}$/i.test(sha)) return 'UNKNOWN';
   const repo = String(env?.GITHUB_REPOSITORY || 'engmahmoud2057-netizen/p2media-studio').trim();
