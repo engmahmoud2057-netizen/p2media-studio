@@ -60,142 +60,149 @@ jobs:
           CREATOR_TELEGRAM_CHAT_ID: ${{ secrets.CREATOR_TELEGRAM_CHAT_ID }}
         run: |
           python3 - <<'PY'
-          import io, json, math, os, pathlib, subprocess, urllib.request, zipfile
+          import json, os, pathlib, subprocess, sys, traceback, zipfile
 
-          gh_token = os.environ["GH_TOKEN"].strip()
-          repo = os.environ["GH_REPO"].strip()
-          artifact_id = (os.environ.get("ARTIFACT_ID") or "17127650542").strip()
-          episode_id = (os.environ.get("EPISODE_ID") or "EP-A5B167ED").strip()
-          title_ar = (os.environ.get("TITLE_AR") or "قلبك في برد القاهرة.. مين دافي؟").strip()
-          hook_ar = (os.environ.get("HOOK_AR") or "في برد القاهرة، أول سؤال بيصحى جوه القلب: لو اللي بتحبه راح… مين هيدفّيك؟").strip()
-          qa_status = (os.environ.get("QA_STATUS") or "QA_UNVERIFIED (UNAPPROVED PREVIEW — لم يُرفع على يوتيوب)").strip()
-          tg_tok = os.environ["CREATOR_TELEGRAM_BOT_TOKEN"].strip()
-          tg_cid = os.environ["CREATOR_TELEGRAM_CHAT_ID"].strip()
-          if not tg_tok or not tg_cid:
-              raise SystemExit("MISSING_TELEGRAM_SECRETS")
+          try:
+              gh_token = os.environ["GH_TOKEN"].strip()
+              repo = os.environ["GH_REPO"].strip()
+              artifact_id = (os.environ.get("ARTIFACT_ID") or "17127650542").strip()
+              episode_id = (os.environ.get("EPISODE_ID") or "EP-A5B167ED").strip()
+              title_ar = (os.environ.get("TITLE_AR") or "قلبك في برد القاهرة.. مين دافي؟").strip()
+              hook_ar = (os.environ.get("HOOK_AR") or "في برد القاهرة، أول سؤال بيصحى جوه القلب: لو اللي بتحبه راح… مين هيدفّيك؟").strip()
+              qa_status = (os.environ.get("QA_STATUS") or "QA_UNVERIFIED (UNAPPROVED PREVIEW — لم يُرفع على يوتيوب)").strip()
+              tg_tok = os.environ["CREATOR_TELEGRAM_BOT_TOKEN"].strip()
+              tg_cid = os.environ["CREATOR_TELEGRAM_CHAT_ID"].strip()
+              if not tg_tok or not tg_cid:
+                  raise RuntimeError("MISSING_TELEGRAM_SECRETS")
 
-          work = pathlib.Path("/tmp/preview_delivery_only")
-          work.mkdir(parents=True, exist_ok=True)
-          dl_url = f"https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip"
-          req = urllib.request.Request(
-              dl_url,
-              headers={
-                  "Authorization": f"Bearer {gh_token}",
-                  "Accept": "application/vnd.github+json",
-                  "User-Agent": "P2Media-Preview-Delivery-Only/1.0",
-              },
-          )
-          print(f"Downloading artifact {artifact_id} from {repo}...", flush=True)
-          with urllib.request.urlopen(req, timeout=120) as resp:
-              zip_bytes = resp.read()
-          print(f"Downloaded zip: {len(zip_bytes)/(1024*1024):.2f} MB", flush=True)
-          with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-              zf.extractall(work)
+              work = pathlib.Path("/tmp/preview_delivery_only")
+              work.mkdir(parents=True, exist_ok=True)
+              zip_path = work / "artifact.zip"
+              dl_url = f"https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip"
+              print(f"Downloading artifact {artifact_id} from {repo} via curl -fsSL...", flush=True)
+              # curl -L drops Authorization automatically on cross-host redirect to Azure Blob Storage
+              dl = subprocess.run([
+                  "curl", "-sS", "-f", "-L", "--max-time", "180",
+                  "-H", f"Authorization: Bearer {gh_token}",
+                  "-H", "Accept: application/vnd.github+json",
+                  "-H", "X-GitHub-Api-Version: 2022-11-28",
+                  "-o", str(zip_path),
+                  dl_url,
+              ], capture_output=True, text=True)
+              if dl.returncode != 0 or not zip_path.exists() or zip_path.stat().st_size < 1000:
+                  raise RuntimeError(f"ARTIFACT_DOWNLOAD_FAILED(rc={dl.returncode}): {dl.stderr[:240]}")
+              print(f"Downloaded zip: {zip_path.stat().st_size/(1024*1024):.2f} MB", flush=True)
+              with zipfile.ZipFile(zip_path) as zf:
+                  zf.extractall(work)
 
-          mp4s = sorted(work.rglob("*.mp4"), key=lambda p: p.stat().st_size, reverse=True)
-          target_mp4 = next((p for p in mp4s if episode_id in p.name), mp4s[0] if mp4s else None)
-          if not target_mp4:
-              raise SystemExit("NO_MP4_FOUND_IN_ARTIFACT")
-          orig_mb = target_mp4.stat().st_size / (1024 * 1024)
+              mp4s = sorted(work.rglob("*.mp4"), key=lambda p: p.stat().st_size, reverse=True)
+              target_mp4 = next((p for p in mp4s if episode_id in p.name), mp4s[0] if mp4s else None)
+              if not target_mp4:
+                  raise RuntimeError(f"NO_MP4_FOUND_IN_ARTIFACT(files={[p.name for p in work.rglob('*')][:15]})")
+              orig_mb = target_mp4.stat().st_size / (1024 * 1024)
 
-          # Probe duration & resolution
-          probe_raw = subprocess.check_output([
-              "ffprobe", "-v", "error", "-print_format", "json",
-              "-show_format", "-show_streams", str(target_mp4),
-          ]).decode("utf-8")
-          probe = json.loads(probe_raw)
-          dur = float((probe.get("format") or {}).get("duration") or 60.0)
-          vstream = next((s for s in (probe.get("streams") or []) if s.get("codec_type") == "video"), {})
-          src_w = int(vstream.get("width") or 1080)
-          src_h = int(vstream.get("height") or 1920)
-          is_vertical = src_h >= src_w
-          scale_filter = "scale=720:-2:flags=lanczos" if is_vertical else "scale=-2:720:flags=lanczos"
+              # Probe duration & resolution
+              probe_raw = subprocess.check_output([
+                  "ffprobe", "-v", "error", "-print_format", "json",
+                  "-show_format", "-show_streams", str(target_mp4),
+              ]).decode("utf-8")
+              probe = json.loads(probe_raw)
+              dur = float((probe.get("format") or {}).get("duration") or 60.0)
+              vstream = next((s for s in (probe.get("streams") or []) if s.get("codec_type") == "video"), {})
+              src_w = int(vstream.get("width") or 1080)
+              src_h = int(vstream.get("height") or 1920)
+              is_vertical = src_h >= src_w
+              scale_filter = "scale=720:-2:flags=lanczos" if is_vertical else "scale=-2:720:flags=lanczos"
 
-          # Target <= 30 MB (strictly <= 35 MB cap) at 720p H.264/AAC
-          max_bytes = 35 * 1024 * 1024
-          target_bytes = 28 * 1024 * 1024
-          audio_kbps = 96
-          total_kbps = int((target_bytes * 8) / max(dur, 5.0) / 1000)
-          video_kbps = max(600, min(2800, total_kbps - audio_kbps))
-          out_mp4 = work / f"{episode_id}_preview_720p.mp4"
+              # Target <= 28 MB (strictly <= 35 MB cap) at 720p H.264/AAC
+              max_bytes = 35 * 1024 * 1024
+              target_bytes = 28 * 1024 * 1024
+              audio_kbps = 96
+              total_kbps = int((target_bytes * 8) / max(dur, 5.0) / 1000)
+              video_kbps = max(600, min(2800, total_kbps - audio_kbps))
+              out_mp4 = work / f"{episode_id}_preview_720p.mp4"
 
-          for pass_idx, v_kbps in enumerate([video_kbps, max(450, int(video_kbps * 0.72))], start=1):
-              cmd = [
-                  "ffmpeg", "-y", "-i", str(target_mp4),
-                  "-vf", scale_filter,
-                  "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
-                  "-pix_fmt", "yuv420p",
-                  "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.2)}k", "-bufsize", f"{int(v_kbps * 2)}k",
-                  "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "2", "-ar", "44100",
-                  "-movflags", "+faststart",
-                  str(out_mp4),
+              for pass_idx, v_kbps in enumerate([video_kbps, max(450, int(video_kbps * 0.72))], start=1):
+                  cmd = [
+                      "ffmpeg", "-y", "-i", str(target_mp4),
+                      "-vf", scale_filter,
+                      "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high", "-level", "4.0",
+                      "-pix_fmt", "yuv420p",
+                      "-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.2)}k", "-bufsize", f"{int(v_kbps * 2)}k",
+                      "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "2", "-ar", "44100",
+                      "-movflags", "+faststart",
+                      str(out_mp4),
+                  ]
+                  res_ff = subprocess.run(cmd, capture_output=True, text=True)
+                  if res_ff.returncode != 0:
+                      raise RuntimeError(f"FFMPEG_FAILED(pass={pass_idx}): {res_ff.stderr[-260:]}")
+                  if out_mp4.stat().st_size <= max_bytes:
+                      break
+                  print(f"Pass {pass_idx} produced {out_mp4.stat().st_size/(1024*1024):.2f} MB > 35 MB; retrying tighter bitrate...", flush=True)
+
+              prev_bytes = out_mp4.stat().st_size
+              prev_mb = prev_bytes / (1024 * 1024)
+              if prev_bytes > max_bytes:
+                  raise RuntimeError(f"PREVIEW_EXCEEDS_35MB:{prev_mb:.2f}")
+
+              p2 = json.loads(subprocess.check_output([
+                  "ffprobe", "-v", "error", "-print_format", "json",
+                  "-show_format", "-show_streams", str(out_mp4),
+              ]).decode("utf-8"))
+              vs2 = next((s for s in (p2.get("streams") or []) if s.get("codec_type") == "video"), {})
+              out_w = int(vs2.get("width") or 720)
+              out_h = int(vs2.get("height") or 1280)
+              out_dur = int(round(float((p2.get("format") or {}).get("duration") or dur)))
+
+              thumbs = [p for p in sorted(work.rglob("*.jpg")) + sorted(work.rglob("*.png")) if p.stat().st_size < 180_000]
+              thumb_path = thumbs[0] if thumbs else None
+
+              caption = (
+                  f"🎬 معاينة غير معتمدة للنشر (UNAPPROVED PREVIEW)\n"
+                  f"• الحلقة: {episode_id}\n"
+                  f"• العنوان: «{title_ar}»\n"
+                  f"• الخطاف: «{hook_ar}»\n"
+                  f"• حالة QA: {qa_status}\n"
+                  f"• النسخة: {out_w}x{out_h} H.264/AAC ({prev_mb:.2f} MB من أصل {orig_mb:.2f} MB • {out_dur}ث)\n"
+                  f"• قراءة فقط: بدون تعديل قاعدة البيانات أو يوتيوب • التكلفة $0.00"
+              )[:1000]
+
+              curl_cmd = [
+                  "curl", "-sS", "--max-time", "180",
+                  "-X", "POST", f"https://api.telegram.org/bot{tg_tok}/sendVideo",
+                  "-F", f"chat_id={tg_cid}",
+                  "-F", f"video=@{out_mp4};type=video/mp4",
+                  "-F", f"caption={caption}",
+                  "-F", "supports_streaming=true",
+                  "-F", f"width={out_w}",
+                  "-F", f"height={out_h}",
+                  "-F", f"duration={out_dur}",
               ]
-              subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-              if out_mp4.stat().st_size <= max_bytes:
-                  break
-              print(f"Pass {pass_idx} produced {out_mp4.stat().st_size/(1024*1024):.2f} MB > 35 MB; retrying tighter bitrate...", flush=True)
+              if thumb_path:
+                  curl_cmd.extend(["-F", f"thumbnail=@{thumb_path}"])
 
-          prev_bytes = out_mp4.stat().st_size
-          prev_mb = prev_bytes / (1024 * 1024)
-          if prev_bytes > max_bytes:
-              raise SystemExit(f"PREVIEW_EXCEEDS_35MB:{prev_mb:.2f}")
-
-          # Probe transcoded dimensions
-          p2 = json.loads(subprocess.check_output([
-              "ffprobe", "-v", "error", "-print_format", "json",
-              "-show_format", "-show_streams", str(out_mp4),
-          ]).decode("utf-8"))
-          vs2 = next((s for s in (p2.get("streams") or []) if s.get("codec_type") == "video"), {})
-          out_w = int(vs2.get("width") or 720)
-          out_h = int(vs2.get("height") or 1280)
-          out_dur = int(round(float((p2.get("format") or {}).get("duration") or dur)))
-
-          # Find optional thumbnail image inside artifact
-          thumbs = [p for p in sorted(work.rglob("*.jpg")) + sorted(work.rglob("*.png")) if p.stat().st_size < 180_000]
-          thumb_path = thumbs[0] if thumbs else None
-
-          caption = (
-              f"🎬 معاينة غير معتمدة للنشر (UNAPPROVED PREVIEW)\n"
-              f"• الحلقة: {episode_id}\n"
-              f"• العنوان: «{title_ar}»\n"
-              f"• الخطاف: «{hook_ar}»\n"
-              f"• حالة QA: {qa_status}\n"
-              f"• النسخة: {out_w}x{out_h} H.264/AAC ({prev_mb:.2f} MB من أصل {orig_mb:.2f} MB • {out_dur}ث)\n"
-              f"• القراءة فقط: بدون تعديل قاعدة البيانات أو يوتيوب • التكلفة $0.00"
-          )[:1000]
-
-          curl_cmd = [
-              "curl", "-sS", "-f", "--max-time", "180",
-              "-X", "POST", f"https://api.telegram.org/bot{tg_tok}/sendVideo",
-              "-F", f"chat_id={tg_cid}",
-              "-F", f"video=@{out_mp4};type=video/mp4",
-              "-F", f"caption={caption}",
-              "-F", "supports_streaming=true",
-              "-F", f"width={out_w}",
-              "-F", f"height={out_h}",
-              "-F", f"duration={out_dur}",
-          ]
-          if thumb_path:
-              curl_cmd.extend(["-F", f"thumbnail=@{thumb_path}"])
-
-          tg_raw = subprocess.check_output(curl_cmd).decode("utf-8")
-          tg_res = json.loads(tg_raw)
-          if not tg_res.get("ok"):
-              raise SystemExit(f"TELEGRAM_SEND_FAILED:{tg_raw[:300]}")
-          msg_id = (tg_res.get("result") or {}).get("message_id")
-          receipt = {
-              "ok": True,
-              "episode_id": episode_id,
-              "artifact_id": artifact_id,
-              "original_mb": round(orig_mb, 2),
-              "preview_mb": round(prev_mb, 2),
-              "resolution": f"{out_w}x{out_h}",
-              "duration_sec": out_dur,
-              "codec": "H.264/AAC",
-              "telegram_message_id": msg_id,
-              "d1_mutated": False,
-              "youtube_uploaded": False,
-              "spend_usd": 0,
-          }
-          print("::notice title=PREVIEW_DELIVERY_RECEIPT::" + json.dumps(receipt, ensure_ascii=False), flush=True)
+              tg_raw = subprocess.check_output(curl_cmd).decode("utf-8")
+              tg_res = json.loads(tg_raw)
+              if not tg_res.get("ok"):
+                  raise RuntimeError(f"TELEGRAM_SEND_FAILED:{tg_raw[:300]}")
+              msg_id = (tg_res.get("result") or {}).get("message_id")
+              receipt = {
+                  "ok": True,
+                  "episode_id": episode_id,
+                  "artifact_id": artifact_id,
+                  "original_mb": round(orig_mb, 2),
+                  "preview_mb": round(prev_mb, 2),
+                  "resolution": f"{out_w}x{out_h}",
+                  "duration_sec": out_dur,
+                  "codec": "H.264/AAC",
+                  "telegram_message_id": msg_id,
+                  "d1_mutated": False,
+                  "youtube_uploaded": False,
+                  "spend_usd": 0,
+              }
+              print("::notice title=PREVIEW_DELIVERY_RECEIPT::" + json.dumps(receipt, ensure_ascii=False), flush=True)
+          except Exception as exc:
+              print("::error title=PREVIEW_DELIVERY_ERROR::" + f"{type(exc).__name__}: {str(exc)[:400]}", flush=True)
+              traceback.print_exc()
+              sys.exit(1)
           PY
