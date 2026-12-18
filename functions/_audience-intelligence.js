@@ -1355,7 +1355,15 @@ export async function syncYouTubeAudienceComments(env, {
   const authModesTried = new Set();
   let commentsSource = ytApiKey ? 'youtube_data_v3_commentThreads_apikey' : 'youtube_data_v3_commentThreads_oauth';
 
+  const keyStatus = ytApiKey ? 'SET' : 'MISSING';
+  let commentsScopeDenied = false;
   if (!ytApiKey && !oauthToken) {
+    const { createCorrelationId, writeOmegaAuditLog } = await import('./_omega-foundation.js');
+    await writeOmegaAuditLog(db, {
+      actor: 'AGT-03', action: 'YOUTUBE_COMMENTS_SYNC', channelId,
+      correlationId: createCorrelationId('YT-CMT'), outcome: 'ERROR',
+      detail: { status: 'AUTH_UNAVAILABLE', youtube_api_key: keyStatus, diagnostic_status: 'YOUTUBE_API_KEY_MISSING' },
+    }).catch(() => {});
     errors.push({
       stage: 'auth',
       reason: oauthRefreshErr || 'NO_YOUTUBE_CREDENTIALS',
@@ -1364,6 +1372,8 @@ export async function syncYouTubeAudienceComments(env, {
     return {
       ok: false,
       status: 'AUTH_UNAVAILABLE',
+      youtube_api_key: keyStatus,
+      diagnostic_status: 'YOUTUBE_API_KEY_MISSING',
       channel_id: channelId,
       comments_source: 'none',
       auth_modes_tried: [],
@@ -1496,6 +1506,9 @@ export async function syncYouTubeAudienceComments(env, {
         }
         const detail = await parseErrorPayload(resp);
         lastErr = { video_id: videoId || null, endpoint: endpointLabel, auth_mode: att.mode, http_status: resp.status, ...detail };
+        if (att.mode === 'oauth' && resp.status === 403 && detail.reason === 'insufficientPermissions') {
+          commentsScopeDenied = true;
+        }
         if (isTerminalAuthError(resp.status, detail.reason)) {
           blockedAuthModes.add(att.mode);
         }
@@ -1666,14 +1679,19 @@ export async function syncYouTubeAudienceComments(env, {
   const credentialGap = hasCredentialOrScopeGap
     ? {
         required: true,
-        reason: blockedAuthModes.has('oauth') && !ytApiKey
+        reason: commentsScopeDenied && !ytApiKey
           ? 'YOUTUBE_OAUTH_MISSING_COMMENTS_SCOPE_AND_NO_YOUTUBE_API_KEY'
           : 'YOUTUBE_DATA_API_V3_PERMISSION_REQUIRED',
         minimum_founder_action_ar: 'الحد الأدنى المطلوب من المؤسس: إضافة مفتاح YOUTUBE_API_KEY مجاني لقراءة التعليقات العامة (تفعيل YouTube Data API v3) في أسرار Cloudflare Pages، أو إعادة تفويض OAuth بصلاحية youtube.force-ssl.',
       }
     : null;
 
-  // Explicit audit trail (including any API errors so ingestion never fails silently!)
+  const diagnostics = {
+    youtube_api_key: keyStatus,
+    diagnostic_status: commentsScopeDenied ? 'YOUTUBE_COMMENTS_403_INSUFFICIENT_PERMISSIONS'
+      : !ytApiKey ? 'YOUTUBE_API_KEY_MISSING' : null,
+  };
+  // Credential diagnostics are independent from a successful public-key or OAuth fallback.
   try {
     const { createCorrelationId, writeOmegaAuditLog } = await import('./_omega-foundation.js');
     await writeOmegaAuditLog(db, {
@@ -1683,6 +1701,7 @@ export async function syncYouTubeAudienceComments(env, {
       correlationId: createCorrelationId('YT-CMT'),
       outcome: anyRequestSucceeded ? 'OK' : 'ERROR',
       detail: {
+        ...diagnostics,
         comments_source: commentsSource,
         auth_modes_tried: [...authModesTried],
         blocked_auth_modes: [...blockedAuthModes],
@@ -1701,6 +1720,7 @@ export async function syncYouTubeAudienceComments(env, {
 
   return {
     ok: anyRequestSucceeded,
+    ...diagnostics,
     status: anyRequestSucceeded
       ? (recentComments.length > 0 ? 'COMMENTS_SYNCED' : 'SYNCED_ZERO_COMMENTS_FOUND')
       : (hasCredentialOrScopeGap ? 'CREDENTIAL_OR_API_SCOPE_REQUIRED' : 'COMMENTS_SYNC_FAILED'),

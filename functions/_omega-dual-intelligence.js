@@ -428,7 +428,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         if (dsRes && !dsRes.ok && !dsRes.availability && dsRes.error_code) {
           return {
             calls: priorCalls + 1,
-            reason: dsRes.error_code,
+            reason: dsRes.diagnostic_code || dsRes.error_code,
             executionKind: 'BLOCKED',
             metadata: {
               ...(primaryMeta || {}),
@@ -1997,6 +1997,20 @@ export async function executeArenaPublicReasoning(db, env = {}, {
   return primary;
 }
 
+// Raw provider messages can echo prompts or credentials. Keep only known categories.
+function rejectedRequestReason(raw) {
+  let err;
+  try { const data = JSON.parse(raw); err = data?.error ?? data; } catch { err = raw; }
+  const msg = String(err?.message ?? (typeof err === 'string' ? err : '')).toLowerCase();
+  const fields = ['reasoning_effort', 'response_format', 'temperature', 'max_tokens', 'tool_choice',
+    'tools', 'messages', 'model', 'thinking', 'reasoning', 'role', 'schema'];
+  const field = fields.find(k => k === err?.param) || fields.find(k => new RegExp('\\b' + k + '\\b').test(msg));
+  const kind = /context.length|context.window|too many tokens/.test(msg) ? 'CONTEXT_LIMIT'
+    : /unsupported|not supported|not allowed|unknown parameter/.test(msg) ? 'UNSUPPORTED'
+    : /invalid|must be|expected/.test(msg) ? 'INVALID' : 'REJECTED';
+  return kind + '_' + (field || 'request').toUpperCase();
+}
+
 export async function callDeepSeekProvider(env, prompt, {
   provider = null,
   systemPrompt = '',
@@ -2121,12 +2135,14 @@ export async function callDeepSeekProvider(env, prompt, {
     && capability === 'private_telegram_conversation' && !hostedInference;
   const sandbaseReasoningPinned = hostedInference || isPrivateTelegramSandbase || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
   const explicitCap = Number.isSafeInteger(Number(maxTokens)) && Number(maxTokens) > 0 && maxTokens !== null ? Number(maxTokens) : null;
-  const sandbaseEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
+  const productionText = isPrivateTelegramSandbase || (isHostedWorkday && env.P2MEDIA_PREVIEW_ISOLATED !== 'true');
+  const sandbaseEffort = productionText && effort === 'medium' ? 'high'
+    : ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
   const body = activeProviderKey === 'sandbase'
     ? {
         model: modelId,
         messages,
-        temperature,
+        ...(!productionText ? { temperature } : {}),
         // Omit max_tokens on SandBase so models run freely up to their verified natural ceiling (384,000 completion tokens) —
         // zero artificial caps that starve reasoning_tokens or truncate structured JSON.
         reasoning_effort: sandbaseEffort,
@@ -2203,6 +2219,8 @@ export async function callDeepSeekProvider(env, prompt, {
       const errText = await resp.text().catch(() => '');
       const errPrefix = activeProviderKey === 'sandbase' ? 'SANDBASE_HTTP' : 'OPENROUTER_HTTP';
       const errCode = `${errPrefix}_${resp.status}`;
+      const rejection = resp.status === 400 ? rejectedRequestReason(errText) : null;
+      const diagnostic = rejection ? errCode + ':' + rejection : errCode;
       let dailyExhaustion = false;
       if (activeProviderKey === 'sandbase' && resp.status === 429) {
         const now = Date.now();
@@ -2236,7 +2254,7 @@ export async function callDeepSeekProvider(env, prompt, {
           provider: activeProviderKey,
           status: resp.status,
           latencyMs: Date.now() - t0,
-          errorCode: errCode,
+          errorCode: diagnostic,
         }).catch(() => {});
       }
       return {
@@ -2245,7 +2263,8 @@ export async function callDeepSeekProvider(env, prompt, {
         model: modelId,
         status: resp.status,
         error_code: errCode,
-        error_detail: errText.slice(0, 300),
+        error_detail: rejection || errCode,
+        diagnostic_code: diagnostic,
         quota_exhausted: resp.status === 402 || dailyExhaustion,
         daily_quota_exhausted: dailyExhaustion,
         rate_limited: resp.status === 429 && !dailyExhaustion,
@@ -2802,6 +2821,7 @@ export async function executeDualReasoning(db, env = {}, {
   });
   // 4.5) Complexity-Based Gemini Quota Reservation — Tier A (`deepseek_first`)
   let deepseekPrimaryAttempted = false;
+  let rejectedPrimary = null;
   let deepseekEscalationReason = null;
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
   const hasDsKeyForFirst = Boolean(
@@ -2891,9 +2911,12 @@ export async function executeDualReasoning(db, env = {}, {
           correlation_id: corr,
         };
       }
-      deepseekEscalationReason = !jsonOk
+      // A definite request rejection may escalate to qualified Gemini under the existing policy.
+      // Never send that rejected body again if the alternative also fails.
+      if (dsFirst?.status === 400) rejectedPrimary = dsFirst;
+      deepseekEscalationReason = dsFirst?.diagnostic_code || (!jsonOk
         ? 'DEEPSEEK_SCHEMA_VALIDATION_FAILED_ESCALATE_GEMINI'
-        : (dsFirst?.error_code || 'DEEPSEEK_FAILED_ESCALATE_GEMINI');
+        : (dsFirst?.error_code || 'DEEPSEEK_FAILED_ESCALATE_GEMINI'));
       if (dsFirst?.quota_exhausted || dsFirst?.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
         await markProviderCooldown(db, 'deepseek_free', {
           errorCode: dsFirst.error_code,
@@ -2906,7 +2929,7 @@ export async function executeDualReasoning(db, env = {}, {
         return {
           ok: false,
           status: dsFirst?.error_code || 'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
-          reason: 'Production GEMINI_VISION_ONLY policy excludes Gemini from text-only escalation.',
+          reason: dsFirst?.diagnostic_code || 'Production GEMINI_VISION_ONLY policy excludes Gemini from text-only escalation.',
           routing_tier: routingPlan.routing_tier,
           routing_reason: routingPlan.routing_reason,
           deepseek_escalation_reason: deepseekEscalationReason,
@@ -3264,7 +3287,9 @@ export async function executeDualReasoning(db, env = {}, {
   const dsLabel = activeProviderKey === 'sandbase' ? 'sandbase_deepseek_free' : 'openrouter_deepseek_free';
   const dsModelDefault = activeProviderKey === 'sandbase' ? DEEPSEEK_SANDBASE_FREE_MODEL_ID : DEEPSEEK_FREE_MODEL_ID;
   let dsResult;
-  if (dsHealth.cooldown_active) {
+  if (rejectedPrimary) {
+    dsResult = rejectedPrimary;
+  } else if (dsHealth.cooldown_active) {
     dsResult = {
       ok: false,
       provider: dsLabel,
@@ -3410,7 +3435,7 @@ export async function executeDualReasoning(db, env = {}, {
 
   // 7) Account for any actual attempts before recording a checkpoint.
   if (!await settleReservation()) return settlementFailure();
-  const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.error_code || 'FAILED'}`;
+  const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.diagnostic_code || dsResult.error_code || 'FAILED'}`;
   let chk = null;
   if (checkpointOnDualFailure && dsResult.reconcile_before_retry !== true) {
     chk = await checkpointReasoningTask(db, {

@@ -130,6 +130,9 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
           choices:[{message:{content:JSON.stringify({tool_request:'public_channel_views',...(analyzeRead?{continue:true}:{})})}}],
           usage:{prompt_tokens:50,completion_tokens:10,total_tokens:60,cost:0}});
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
+        if (!council && workerFailure === 'badOption' && providerInputs.length === 2) {
+          return Response.json({error:{param:'temperature',message:'unsupported fixture-rejected'}}, {status:400});
+        }
         if (!council && workerFailure === 'rejected') return Response.json({error:'fixture-rejected'}, {status:422});
         if (!council && workerFailure==='invalid' && providerInputs.length===2) {
           return Response.json({id:'invalid-work',model,choices:[{message:{content:'https://example.invalid'}}],
@@ -697,6 +700,7 @@ test('live workday terminal worker failure preserves Council, distinguishes unce
   for (const [workerFailure,parentState,taskState,code] of [
     ['transport','WORKER_OUTCOME_UNVERIFIED','OUTCOME_UNVERIFIED','SANDBASE_WORKDAY_TRANSPORT_OUTCOME_UNVERIFIED'],
     ['rejected','WORKER_FAILED','FAILED','SANDBASE_HTTP_422'],
+    ['badOption','WORKER_FAILED','FAILED','SANDBASE_HTTP_400'],
     ['invalid','WORKER_FAILED','FAILED',null],
   ]) await t.test(workerFailure,async sub => {
     const f=await fixture(), sha='e'.repeat(40);
@@ -726,7 +730,7 @@ test('live workday terminal worker failure preserves Council, distinguishes unce
     const next={...env,CF_PAGES_COMMIT_SHA:commitSha};
     assert.equal((await applyFounderLiveRiskDecision(next.DB,next,{commitSha})).ok,true);
     const resume=await queueVerifiedFounderPublicWorkday(next,{updateId:996,commitSha});
-    assert.equal(resume.ok,workerFailure==='invalid',JSON.stringify(resume));
+    assert.equal(resume.ok,workerFailure==='invalid' || workerFailure==='badOption',JSON.stringify(resume));
     if (resume.ok) {
       const stageRequest=stage=>executePublicWorkdayCloudStage(next,{workdayId:resume.workday_id,commitSha,stage});
       assert.equal((await stageRequest('council')).task_count,1);

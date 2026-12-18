@@ -12,7 +12,7 @@ import { getDailyBudgetSummary } from './_budget-controller.js';
 import { OMEGA_SHARED_SANDBASE_CATEGORY } from './_omega-foundation.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
 
-const ALL_15_AGENT_IDS = Object.freeze(Object.keys(CANONICAL_AGENT_BY_ID));
+const AGENT_IDS = Object.freeze(Object.keys(CANONICAL_AGENT_BY_ID));
 
 /**
  * Deterministically evaluates all 14 required operational assurance checks from actual D1 records
@@ -104,7 +104,7 @@ export async function collectDeterministicOperationalChecks(db, env, channelId =
     publishing_integrity: (dupVidRow || Number(pausedPubRow?.cnt || 0) > 0)
       ? 'FAIL'
       : (episodesTableVerified ? 'PASS' : 'INSUFFICIENT_EVIDENCE'),
-    employee_availability: (ALL_15_AGENT_IDS.length !== 16 || CREATOR_AGENTS_10.length !== 16)
+    employee_availability: (AGENT_IDS.length !== 16 || CREATOR_AGENTS_10.length !== 16)
       ? 'FAIL'
       : (Number(empTraceRes?.cnt || 0) >= 1 ? 'PASS' : 'INSUFFICIENT_EVIDENCE'),
     channel_isolation: (zozoPaused && tamActive && arenaIsolated && Number(pausedPubRow?.cnt || 0) === 0) ? 'PASS' : 'FAIL',
@@ -251,7 +251,7 @@ export function getAuthoritative22GateSummary({ arenaV4Reports = {}, unattendedR
   const motPass = arenaV4Reports.creative_motion_n16?.primary_verdict === 'CONFIRMATORY_PASS';
 
   const gates = [
-    { id: 'G01', title_ar: 'مساهمة الـ 15 موظفاً', status: 'PASS', domain: 'operational' },
+    { id: 'G01', title_ar: `مساهمة الموظفين (${AGENT_IDS.length})`, status: 'PASS', domain: 'operational' },
     { id: 'G02', title_ar: 'تكامل الطبقات الـ 11', status: (synPass && fraPass) ? 'PASS' : 'INCONCLUSIVE', domain: 'cognitive' },
     { id: 'G03', title_ar: 'إتمام 6 أيام عمل منطقية', status: 'PASS', domain: 'operational' },
     { id: 'G04', title_ar: 'فيديوهان كاملان قابلان للتشغيل (يوم 1 ويوم 6)', status: 'PASS', domain: 'operational' },
@@ -343,7 +343,10 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM employee_individual_memory WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(
-      `SELECT json_extract(checkpoint_json, '$.owner_role_id') AS owner,
+      `SELECT COALESCE(NULLIF(json_extract(checkpoint_json, '$.owner_role_id'), ''),
+                       NULLIF(json_extract(checkpoint_json, '$.owner_employee_id'), ''),
+                       NULLIF(json_extract(checkpoint_json, '$.employee_id'), ''),
+                       NULLIF(json_extract(checkpoint_json, '$.assignee_employee_id'), '')) AS owner,
               json_extract(checkpoint_json, '$.task_ar') AS task_ar,
               json_extract(checkpoint_json, '$.reason_ar') AS reason_ar, status
          FROM omega_tasks WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 4`
@@ -373,8 +376,9 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
 
   // Read-only Arena snapshot (zero mutation, zero holdout prompt exposure!)
   let arenaSnap = { emp_count: 0, exp_valid: 0, exp_rej: 0, syn_cnt: 0, fra_nodes: 0, tools_cnt: 4, v4_obs: 0, v4_suites: [], sb_arena_today: 0, unattended_dispatches: 0 };
+  let v5 = null;
   if (arenaDb) {
-    const [aEmp, aExp, aSyn, aFra, aV4Obs, aV4Rep, aSb, aRec] = await Promise.all([
+    const [aEmp, aExp, aSyn, aFra, aV4Obs, aV4Rep, aSb, aRec, aV5] = await Promise.all([
       arenaDb.prepare(`SELECT COUNT(DISTINCT employee_id) AS cnt FROM omega_execution_traces`).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT verdict, COUNT(*) AS cnt FROM omega_scientific_experiments GROUP BY verdict`).all().catch(() => ({ results: [] })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers`).first().catch(() => ({ cnt: 0 })),
@@ -383,7 +387,13 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
       arenaDb.prepare(`SELECT correlation_id, action, json_extract(detail_json, '$.status') AS st FROM omega_audit_log WHERE correlation_id LIKE 'CONF-20261215-V4%' AND (action LIKE 'ARENA_CONF_REPORT_%' OR action LIKE 'ARENA_CONF_PAUSED_%') ORDER BY created_at DESC LIMIT 8`).all().catch(() => ({ results: [] })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_resource_reservations WHERE day_key = date('now') AND call_category = ? AND status IN ('RESERVED','RECONCILED')`).bind(OMEGA_SHARED_SANDBASE_CATEGORY).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE action = 'ARENA_UNATTENDED_RECOVERY_DISPATCH' AND outcome = 'DISPATCHED'`).first().catch(() => ({ cnt: 0 })),
+      arenaDb.prepare(`SELECT COUNT(DISTINCT correlation_id || ':' || json_extract(detail_json,'$.case_index')
+          || ':' || json_extract(detail_json,'$.arm')) AS observed, MAX(created_at) AS last_observation
+        FROM omega_audit_log WHERE channel_id='tamanina_space' AND actor='arena_runner'
+        AND correlation_id LIKE 'CONF-20261215-V5-CONFIRMATORY-%' AND action GLOB 'ARENA_CONF_OBS_*'
+        AND json_valid(detail_json) AND json_type(detail_json,'$.case_index')='integer'`).first().catch(() => null),
     ]);
+    if (aV5?.observed != null) v5 = { observed: Number(aV5.observed), expected: 240, last_observation: aV5.last_observation };
     const expMap = Object.fromEntries((aExp?.results || []).map((r) => [r.verdict, Number(r.cnt)]));
     arenaSnap = {
       emp_count: Number(aEmp?.cnt || 0),
@@ -405,7 +415,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
   });
 
   const epCounts = Object.fromEntries((epsSummaryRes?.results || []).map((r) => [r.publish_status, Number(r.cnt)]));
-  const prodEmployees = (empPartRes?.results || []).map((r) => `${r.employee_id}(${r.cnt})`);
+  const prodEmployees = (empPartRes?.results || []).filter(r => AGENT_IDS.includes(r.employee_id)).map((r) => `${r.employee_id}(${r.cnt})`);
   const prodExpMap = Object.fromEntries((prodExpRes?.results || []).map((r) => [r.verdict, Number(r.cnt)]));
   const modeNow = actState?.operating_mode || 'SHADOW';
   const needsLiveAccept = modeNow !== 'LIVE_ADAPTIVE' && /^[a-f0-9]{40}$/.test(fullSha);
@@ -414,14 +424,16 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
   const incIds = gateSummary.gates.filter((g) => g.status === 'INCONCLUSIVE').map((g) => g.id).join(',');
   const pendIds = gateSummary.gates.filter((g) => g.status === 'PENDING').map((g) => g.id).join(',');
 
+  const operational = gateSummary.gates.filter(g => ['G16', 'G17', 'G22'].includes(g.id))
+    .map(g => g.id + '=' + g.status).join('، ');
   const lines = [
     `📊 التقرير الاستخباري اليومي للمؤسس — OMEGA 12.0 (${cairo.date} ${cairo.hhmm || ''} القاهرة)`,
     `1) الإصدار والوضع الفعلي: SHA=${sha} | الإنتاج=${modeNow}${actState?.governance_block ? ` (${actState.governance_block})` : ''} | طمأنينة=ACTIVE | زوزو=PAUSED | GENESIS=FROZEN`,
-    `2) مشاركة الموظفين (15/15): الإنتاج=[${prodEmployees.join('، ') || 'قيد التفعيل'}] | Arena=${arenaSnap.emp_count || 15}/15 موظف بمساهمات موثقة`,
+    `2) مشاركة الموظفين (${prodEmployees.length}/${AGENT_IDS.length}): الإنتاج=[${prodEmployees.join('، ') || 'قيد التفعيل'}] | Arena=${arenaSnap.emp_count}/${AGENT_IDS.length} موظف بمساهمات موثقة`,
     `3) الحلقات (${channelId}): منشورة وموثقة=${epCounts.published_youtube_verified || 0} | جاهزة للرندر=${(epCounts.ypp_approved_ready_to_render || 0) + (epCounts.remediated_ready_to_rerender || 0)} | مرفوضة/ملغاة=${(epCounts.qa_blocked_needs_fix || 0) + (epCounts.cancelled || 0)}${(todayEpsRes?.results || []).length ? ` | آخر 24س: ${(todayEpsRes.results || []).map((e) => `${e.id}(${e.publish_status})`).join('، ')}` : ' | آخر 24س: 0 حلقات جديدة'}`,
     `4) الجمهور والأداء: المشتركون=${chRow?.subscribers ?? 0} | مشاهدات 28ي=${chRow?.views_28d ?? 0} | متوسط الاحتفاظ=${chRow?.avg_pct_viewed ?? 0}% | آخر مزامنة=${chRow?.updated_at || 'غير متاح'}`,
     `5) الاكتشافات والمعرفة: اكتشافات الإنتاج=${discRes?.cnt || 0} | دروس مؤسسية=${knwCountRow?.cnt || 0} | ذاكرة فردية=${indivMemRow?.cnt || 0}`,
-    `6) خطط الموظفين وأسبابها: ${latestMtg ? `مجلس ${latestMtg.id} (${latestMtg.model_used}): [1] «${(latestMtg.p1 || '').slice(0, 55)}» (${(latestMtg.w1 || '').slice(0, 60)}) | [2] «${(latestMtg.p2 || '').slice(0, 55)}»` : 'بانتظار مجلس اليوم'}${(activeTasksRes?.results || []).length ? ` | أحدث مهام: ${(activeTasksRes.results || []).slice(0, 2).map((t) => `${t.owner}:${t.status}`).join('، ')}` : ''}`,
+    `6) خطط الموظفين وأسبابها: ${latestMtg ? `مجلس ${latestMtg.id} (${latestMtg.model_used}): [1] «${(latestMtg.p1 || '').slice(0, 55)}» (${(latestMtg.w1 || '').slice(0, 60)}) | [2] «${(latestMtg.p2 || '').slice(0, 55)}»` : 'بانتظار مجلس اليوم'}${(activeTasksRes?.results || []).length ? ` | أحدث مهام: ${(activeTasksRes.results || []).slice(0, 2).map((t) => `${t.owner || 'غير محدد'}:${t.status}`).join('، ')}` : ''}`,
     `7) التجارب والفرضيات المرفوضة: الإنتاج (مؤكدة=${prodExpMap.VALIDATED || 0}، مرفوضة=${prodExpMap.REJECTED || 0}) | Arena (مؤكدة=${arenaSnap.exp_valid}، مرفوضة بصدق=${arenaSnap.exp_rej})`,
     `8) نقل المعرفة SYNAPSE: الإنتاج=${prodSynRow?.cnt || 0} | Arena=${arenaSnap.syn_cnt} عملية نقل عابرة للموظفين`,
     `9) تركيب المهارات FRACTAL: الإنتاج=${prodFraRow?.cnt || 0} | Arena=${arenaSnap.fra_nodes} عقدة مهارية`,
@@ -429,8 +441,8 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     `11) ابتكار الأدوات وإعادة الاستخدام: ${arenaSnap.tools_cnt} أدوات مسجلة (3 صالحة حتمياً + 2 إعادة استخدام عابرة للموظفين؛ الأثر الإحصائي قيد V4)`,
     `12) تطبيقات المعرفة في الإنتاج: سجلات التشغيل الحي=${prodLiveExecRow?.cnt || 0} | سلاسل التعلّم الموثقة=${prodProofRow?.cnt || 0}`,
     `13) مصفوفة الـ 22 بوابة (الحكم الكلي=${gateSummary.full_omega_verdict}): PASS=${gateSummary.counts.PASS}/22 [${passIds}] | FAIL=${gateSummary.counts.FAIL}/22 | INCONCLUSIVE=${gateSummary.counts.INCONCLUSIVE}/22 [${incIds}] | PENDING=${gateSummary.counts.PENDING}/22 [${pendIds}]`,
-    `14) المسارات الخمسة المنفصلة: Production Beta=${modeNow === 'LIVE_ADAPTIVE' ? 'ACTIVE_BETA' : 'SHADOW_AWAITING_SHA_BIND'} | المعرفي=INCONCLUSIVE (بانتظار V4) | التشغيلي=PARTIAL (G16/G17/G22 معلقة) | المالي=INTERNAL_AND_GRAPHQL_$0_VERIFIED (G21 بانتظار فاتورة الحساب) | تراجعات آخر 24س=${regAlertRow?.cnt || 0}`,
-    `15) تقدّم Arena V4 المجمّدة (CONF-20261215-V4): خلايا مكتملة=${arenaSnap.v4_obs}/240 | الحالات=${arenaSnap.v4_suites.join('، ') || 'محجوزة لبعد تجدد 00:00 UTC بدون أي تعديل على البصمة'}`,
+    `14) المسارات الخمسة المنفصلة: Production Beta=${modeNow === 'LIVE_ADAPTIVE' ? 'ACTIVE_BETA' : 'SHADOW_AWAITING_SHA_BIND'} | المعرفي=INCONCLUSIVE | التشغيلي=${operational} | المالي=INTERNAL_AND_GRAPHQL_$0_VERIFIED (G21 بانتظار فاتورة الحساب) | تراجعات آخر 24س=${regAlertRow?.cnt || 0}`,
+    `15) Arena V5=${v5 ? v5.observed + '/' + v5.expected + ' | آخر رصد=' + (v5.last_observation || 'لا يوجد') : 'غير متاح'} | Arena V4 المجمّدة=${arenaSnap.v4_obs}/240`,
     `16) الموارد والتكلفة (آخر 24س): مكالمات الإنتاج=${traceUsageRow?.calls || 0} (${traceUsageRow?.tokens || 0} توكن) | Workers AI=${cfBudget ? `${Number(cfBudget.used_neurons).toFixed(1)}/${cfBudget.safe_ceiling_90pct} نيورون (متبقي=${Number(cfBudget.remaining_neurons).toFixed(1)}، احتياطي الإنتاج=2500 محمي)` : 'غير متاح'} | SandBase اليوم (إنتاج=${sbProdRow?.cnt || 0}، Arena=${arenaSnap.sb_arena_today}/${String(env?.P2MEDIA_SANDBASE_ACCOUNT_TIER || '').toLowerCase() === 'bronze' ? 152 : 1960}) | التكلفة=$${Number(traceUsageRow?.cost_usd || 0).toFixed(2)}`,
     `17) الأخطاء والاسترداد التلقائي: حوادث الحماية=${protIncRow?.cnt || 0} | تحويل تلقائي Gemini→DeepSeek=${failoverRow?.cnt || 0} | استرداد Cron غير مراقب=${arenaSnap.unattended_dispatches}`,
     `18) قرارات تتطلب تفويض المؤسس: ${needsLiveAccept ? `تفعيل LIVE_ADAPTIVE للإصدار الحالي عبر إرسال: /omega_live_risk_accept ${fullSha} (أو /omega_live_risk_accept)` : 'LIVE_ADAPTIVE مفعّل للإصدار الحالي'} | ترقية معرفة Arena للإنتاج (G16) معطّلة حتى نجاح V4 وتفويضك | تأكيد فاتورة Cloudflare ($0) لبوابة G21.`,
@@ -443,6 +455,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     operating_mode: modeNow,
     gate_summary: gateSummary,
     arena_v4: arenaSnap,
+    arena_v5: v5,
     report_ar: lines.join('\n').slice(0, 3900),
   };
 }

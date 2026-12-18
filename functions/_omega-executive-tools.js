@@ -392,6 +392,7 @@ export async function readAutonomyTablesSummary(db, channelId, { limit = 5 } = {
 export const PREAUTHORIZED_INTERNAL_TASK_TYPES = new Set([
   'INTERNAL_INVESTIGATION',
   'QUALITY_AUDIT',
+  'SEO_TITLE_AUDIT',
   'CREATIVE_REFINEMENT',
   'TELEMETRY_DIAGNOSTIC',
   'REMEDIATION_PLAN',
@@ -460,9 +461,11 @@ export async function authorizeDurableExecutiveTaskCreation(db, {
   }
   const inAllowlist = PREAUTHORIZED_INTERNAL_TASK_TYPES.has(taskType);
   if (!inAllowlist) {
-    // Generic/un-allowlisted conversational task types from OMG-TG-EX-* remain blocked by P0 conversational guard!
+    // Reject before INSERT even if the database trigger is unavailable.
     if (/^OMG-TG-EX-/i.test(String(correlationId || ''))) {
-      return { ok: true, allowed: false, delegate_to_p0_trigger: true, code: 'CONVERSATIONAL_UNALLOWLISTED_TASK_TYPE' };
+      return { ok: false, allowed: false, non_retryable: true, blocked_by_safety_gate: true,
+        code: 'P0_TELEGRAM_CONVERSATIONAL_WRITE_BLOCKED',
+        summary_ar: 'يتطلب إنشاء المهمة نوعًا داخليًا مصرحًا به وتفويضًا موثقًا.' };
     }
     return {
       ok: false,
@@ -506,7 +509,7 @@ export async function authorizeDurableExecutiveTaskCreation(db, {
       }),
       nowIso,
     ).run();
-    if (receiptRes?.success === false) {
+    if (receiptRes?.success !== true || Number(receiptRes.meta?.changes) !== 1) {
       throw new Error('AUTH_RECEIPT_INSERT_FAILED');
     }
   } catch {
@@ -1076,9 +1079,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
     layer: 'L1+L6+L8',
     mode: 'task_create',
     allowed_on_paused: true,
-    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-16) for allowlisted pre-authorized internal task types (INTERNAL_INVESTIGATION, QUALITY_AUDIT, CREATIVE_REFINEMENT, TELEMETRY_DIAGNOSTIC, REMEDIATION_PLAN, RESEARCH_ANALYSIS, FOLLOWUP_REVIEW, COMMENT_ANALYSIS). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
+    description: 'Create a real durable executable task in omega_tasks assigned to any canonical employee (AGT-01..AGT-16) for allowlisted pre-authorized internal task types (INTERNAL_INVESTIGATION, QUALITY_AUDIT, SEO_TITLE_AUDIT, CREATIVE_REFINEMENT, TELEMETRY_DIAGNOSTIC, REMEDIATION_PLAN, RESEARCH_ANALYSIS, FOLLOWUP_REVIEW, COMMENT_ANALYSIS). Args: {"owner_employee_id":"AGT-..","task_type":"...","objective_ar":"...","acceptance_criteria_ar":"..."}.',
     async execute({ db, channelId, employeeId, correlationId, founderAuthorized = false, isChannelPaused = false, runtime }, args = {}) {
-      const serverFounderAuth = Boolean(founderAuthorized || runtime?.founderAuthorized === true);
+      const serverFounderAuth = founderAuthorized === true || runtime?.founderAuthorized === true;
       const ownerId = Object.hasOwn(CANONICAL_AGENT_BY_ID, String(args.owner_employee_id || '').trim())
         ? String(args.owner_employee_id).trim()
         : employeeId;
@@ -1087,7 +1090,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         return { ok: false, error: 'OBJECTIVE_REQUIRED', summary_ar: 'مطلوب objective_ar لإنشاء مهمة تنفيذية.' };
       }
       const cleanType = String(args.task_type || 'FOUNDER_EXECUTIVE_TASK')
-        .toUpperCase().replace(/[^A-Z0-9_]/g, '_').slice(0, 48) || 'FOUNDER_EXECUTIVE_TASK';
+        .trim().toUpperCase().replace(/[ -]+/g, '_') || 'FOUNDER_EXECUTIVE_TASK';
 
       const authz = await authorizeDurableExecutiveTaskCreation(db, {
         channelId,
@@ -1099,7 +1102,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         founderAuthorized: serverFounderAuth,
         isChannelPaused: Boolean(isChannelPaused || runtime?.isChannelPaused === true),
       });
-      if (!authz.allowed && !authz.delegate_to_p0_trigger) {
+      if (!authz.allowed || !authz.auth_receipt_id || !authz.authorized_correlation_id) {
         return {
           ok: false,
           blocked_by_safety_gate: Boolean(authz.blocked_by_safety_gate),
@@ -1127,7 +1130,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           };
         }
       }
-      const effectiveCorrelationId = authz.allowed ? authz.authorized_correlation_id : correlationId;
+      const effectiveCorrelationId = authz.authorized_correlation_id;
       let created;
       try {
         created = await createOmegaTask(db, {
@@ -1151,7 +1154,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         throw err;
       }
       const checkpoint = {
-        source: authz.allowed ? 'preauthorized_internal_executive_task' : 'founder_telegram_executive',
+        source: 'preauthorized_internal_executive_task',
         requested_by: 'founder',
         created_by_employee_id: employeeId,
         owner_employee_id: ownerId,
@@ -2176,7 +2179,7 @@ export async function executeAuthorizedExecutiveTool(db, env, {
     summary_ar: summaryAr || `تعذر تنفيذ الأداة ${name}: ${error}`,
   });
 
-  if (!founderAuthorized) {
+  if (founderAuthorized !== true) {
     return fail('FOUNDER_AUTHORIZATION_REQUIRED', 'يتطلب تفويض المؤسس المباشر لتنفيذ الأدوات.');
   }
   if (!db || !channelId) {

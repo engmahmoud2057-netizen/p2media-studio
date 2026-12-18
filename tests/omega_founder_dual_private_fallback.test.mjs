@@ -463,3 +463,29 @@ test('All 15 private Telegram identities start on qualified Gemini with healthy 
     assert.equal(new URL(callsLog[0]).hostname, 'generativelanguage.googleapis.com');
   }
 });
+
+test('Vision-only Telegram normalizes text options and retains only safe 400 diagnostics', async () => {
+  const db = createMemoryD1();
+  await seedStudioProof(db);
+  const env = makeFounderEnv(db, { P2MEDIA_GEMINI_VISION_ONLY: 'true' });
+  const bodies = [];
+  const mock = makeDualFetchMock({ geminiMode: 'ok', callsLog: [], capturedSandbaseBodies: bodies });
+  const run = fetchImpl => runPrivateTelegramGemini(env, 'Return JSON.', {
+    channelId: 'tamanina_space', employeeId: 'AGT-04', thinking: 'medium', fetchImpl,
+  });
+  const ok = await run(mock);
+  assert.equal(ok.metadata.provider, 'sandbase_deepseek_free');
+  assert.equal(ok.metadata.cost_usd, 0);
+  assert.equal(bodies[0].reasoning_effort, 'high');
+  assert.equal(bodies[0].temperature, undefined);
+  assert.equal(bodies[0].response_format.type, 'json_object');
+  let calls = 0;
+  const bad = await run((url, opts) => {
+    if (!String(url).endsWith('/chat/completions')) return mock(url, opts);
+    calls++;
+    return Response.json({error:{param:'response_format', message:'unsupported private-marker'}}, {status:400});
+  });
+  assert.equal(bad.reason, 'SANDBASE_HTTP_400:UNSUPPORTED_RESPONSE_FORMAT');
+  assert.doesNotMatch(JSON.stringify(bad), /private-marker/);
+  assert.equal(calls, 1);
+});

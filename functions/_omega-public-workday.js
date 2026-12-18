@@ -331,13 +331,27 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   const record=JSON.parse(prior.response_json);
   const entries=[...(record.history || []),{job:record.job,artifact:record.artifact,worker_failure:record.worker_failure}];
   const retry=[],history=[],updates=[];
+  const restoredOrdinals = new Set();
   for (const entry of entries) {
     const failure=entry.worker_failure;
-    if (failure?.status!=='WORKDAY_ARTIFACT_UNVERIFIED' || failure.outcome_unverified!==false) {
+    // Only a settled rejection after a release change can use a new bounded task idempotency key.
+    const providerReject = failure?.status === 'DUAL_PROVIDERS_UNAVAILABLE'
+      && failure.provider_code === 'SANDBASE_HTTP_400' && failure.receipt_verified === false;
+    const blocked = failure?.status === 'BLOCKED_ON_UPSTREAM_DEPENDENCY'
+      && !failure.checksum_failures?.length && failure.missing_dependencies?.length > 0
+      && failure.missing_dependencies.every(dep => restoredOrdinals.has(dep.task));
+    if (!failure || failure.outcome_unverified !== false || entry.artifact || failure.tool_selection_receipt
+        || !(providerReject || blocked || failure.status === 'WORKDAY_ARTIFACT_UNVERIFIED')) {
       history.push(entry);
       continue;
     }
-    const task=await db.prepare(`SELECT t.retry_count FROM omega_tasks t JOIN omega_execution_traces e
+    const task = providerReject || blocked
+      ? await db.prepare(`SELECT retry_count FROM omega_tasks
+          WHERE id=? AND correlation_id=? AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT'
+            AND status='FAILED' AND lease_id IS NULL AND retry_count<max_retries
+            AND (error_msg=? OR (?=1 AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'))`)
+          .bind(entry.job.task_id, prior.correlation_id, failure.status, Number(blocked)).first()
+      : await db.prepare(`SELECT t.retry_count FROM omega_tasks t JOIN omega_execution_traces e
       ON e.channel_id=t.channel_id AND e.employee_id=? AND e.execution_id=?
       WHERE t.id=? AND t.correlation_id=? AND t.status='FAILED'
         AND (t.error_msg='WORKDAY_ARTIFACT_UNVERIFIED' OR t.error_msg LIKE 'WORKDAY_ARTIFACT_UNVERIFIED:%')
@@ -346,13 +360,15 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
       AND json_extract(e.resource_consumption_json,'$.cost_usd')=0`)
       .bind(entry.job.owner_role_id,failure.trace_id,entry.job.task_id,prior.correlation_id).first();
     if (!task) { history.push(entry); continue; }
+    restoredOrdinals.add(entry.job.ordinal);
     retry.push({...entry.job,retry:task.retry_count+1});
     updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg='',updated_at=?
       WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(now,entry.job.task_id,task.retry_count));
   }
   if (!retry.length) return;
-  const restored={...record,history,job:retry[0],pending:retry.slice(1),
+  const restored={...record,history,job:retry[0],pending:[...retry.slice(1),...(record.pending || [])],
     prior_failures:[...(record.prior_failures||[]),...entries.filter(e=>!history.includes(e))]};
+  delete restored.active_lease_id;
   delete restored.artifact;
   delete restored.worker_failure;
   const first=db.prepare(`UPDATE omega_idempotency_keys SET status='JOB_ASSIGNED',response_json=?,updated_at=?
