@@ -1,6 +1,5 @@
 import {
   cairoNow,
-  ensureCreatorTables,
   recordAgentMemory,
 } from '../../../_creator-core.js';
 import {
@@ -67,6 +66,7 @@ export async function onRequestGet({ request, env }) {
   const tokResp = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    redirect: 'manual',
     signal: AbortSignal.timeout(15000),
     body: new URLSearchParams({
       code,
@@ -94,14 +94,15 @@ export async function onRequestGet({ request, env }) {
   // Verify exact YouTube Channel Identity from official YouTube Data API v3
   const chResp = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true', {
     headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: 'manual',
     signal: AbortSignal.timeout(12000),
   });
   if (!chResp.ok) {
     return redirectHomeWithParams(request.url, env, { oauth_error: `youtube_verify_http_${chResp.status}` });
   }
   const chJson = await chResp.json().catch(() => ({}));
-  const ytItem = (chJson?.items || [])[0];
-  if (!ytItem?.id) {
+  const ytItem = Array.isArray(chJson?.items) && chJson.items.length === 1 ? chJson.items[0] : null;
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(ytItem?.id || '')) {
     return redirectHomeWithParams(request.url, env, { oauth_error: 'no_youtube_channel_on_google_account' });
   }
 
@@ -112,10 +113,6 @@ export async function onRequestGet({ request, env }) {
   const ytSubs = Number(ytItem?.statistics?.subscriberCount || 0);
   const ytViews = Number(ytItem?.statistics?.viewCount || 0);
 
-  await ensureCreatorTables(db);
-  await ensureResourceManagerTables(db);
-  await ensureChannelFactoryTables(db);
-
   const cairo = cairoNow();
   let targetChannelId = String(state.channel_id || '').trim();
   const projectId = String(state.project_id || '').trim();
@@ -125,6 +122,9 @@ export async function onRequestGet({ request, env }) {
   if (projectId) {
     cfProject = await db.prepare('SELECT * FROM channel_onboarding_projects WHERE id = ?').bind(projectId).first().catch(() => null);
   }
+  if (projectId && (!cfProject || (targetChannelId && cfProject.channel_id && cfProject.channel_id !== targetChannelId))) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_project_channel_mismatch' });
+  }
   let cfPlan = {};
   if (cfProject?.blueprint_json) {
     try { cfPlan = JSON.parse(cfProject.blueprint_json); } catch (_) {}
@@ -132,26 +132,39 @@ export async function onRequestGet({ request, env }) {
 
   if (!targetChannelId) {
     // Check if this YouTube channel is already registered
-    const existingChannels = (await db.prepare('SELECT id, character_bible_json FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
-    const matched = existingChannels.find((r) => String(r.character_bible_json || '').includes(ytChannelId));
+    const existingChannels = (await db.prepare('SELECT id, youtube_channel_id, character_bible_json FROM creator_channels').all().catch(() => ({ results: [] }))).results || [];
+    const matches = existingChannels.filter(r => {
+      if (r.youtube_channel_id === ytChannelId) return true;
+      try { return JSON.parse(r.character_bible_json || '{}')?.youtube_channel_id === ytChannelId; }
+      catch { return false; }
+    });
+    if (matches.length > 1 || (matches[0] && cfProject?.channel_id && matches[0].id !== cfProject.channel_id)) {
+      return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_project_channel_mismatch' });
+    }
+    const matched = matches[0];
     targetChannelId = matched?.id || cfProject?.channel_id || slugifyChannelId(ytHandle || cfPlan?.channel_name_and_handle?.handle, ytChannelId);
   }
 
   // Upsert / promote channel into creator_channels while preserving founder approval gate (auto_pilot_enabled=0 for brand-new channels)
-  const existingRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(targetChannelId).first().catch(() => null);
+  const existingRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(targetChannelId).first();
   if (existingRow) {
     let bible = {};
     try { bible = JSON.parse(existingRow.character_bible_json || '{}'); } catch (_) {}
-    const expected = String(existingRow.youtube_channel_id || bible.youtube_channel_id || '').trim();
-    if (expected && expected !== ytChannelId) {
+    const ids = [existingRow.youtube_channel_id, bible?.youtube_channel_id].map(id => String(id || '').trim()).filter(Boolean);
+    if (!ids.length || ids.some(id => id !== ytChannelId)) {
       return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_channel_mismatch' });
     }
     bible.youtube_channel_id = ytChannelId;
     bible.youtube_handle = ytHandle;
     bible.oauth_verified_at = cairo.iso;
-    await db.prepare(
-      `UPDATE creator_channels SET handle = ?, subscribers = ?, character_bible_json = ?, updated_at = ? WHERE id = ?`,
-    ).bind(ytHandle, ytSubs, JSON.stringify(bible), cairo.iso, targetChannelId).run();
+    const saved = await db.prepare(
+      `UPDATE creator_channels SET handle = ?, subscribers = ?, character_bible_json = ?, updated_at = ?
+       WHERE id = ? AND youtube_channel_id IS ? AND character_bible_json IS ?`,
+    ).bind(ytHandle, ytSubs, JSON.stringify(bible), cairo.iso, targetChannelId,
+      existingRow.youtube_channel_id, existingRow.character_bible_json).run();
+    if (saved?.success !== true || Number(saved.meta?.changes) !== 1) {
+      return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_channel_binding_changed' });
+    }
   } else {
     const newBible = {
       channel_id: targetChannelId,
@@ -186,6 +199,9 @@ export async function onRequestGet({ request, env }) {
     ).run();
   }
 
+  await ensureResourceManagerTables(db);
+  if (projectId) await ensureChannelFactoryTables(db);
+
   // Mark Channel Factory project verified cleanly in canonical `channel_onboarding_projects`
   if (projectId) {
     const verJson = JSON.stringify({
@@ -211,20 +227,11 @@ export async function onRequestGet({ request, env }) {
     ).run().catch(() => {});
   }
 
-  // Disable any previous youtube_oauth resource bound exclusively to this channel, then store fresh AES-256-GCM encrypted token
+  // Snapshot old dedicated credentials; disable them only after verifying the replacement write.
   const prevRows = (await db.prepare(
     `SELECT id, assigned_channels_json FROM studio_resources WHERE provider = 'youtube_oauth' AND enabled = 1`,
   ).all().catch(() => ({ results: [] }))).results || [];
-  for (const pr of prevRows) {
-    try {
-      const assigned = JSON.parse(pr.assigned_channels_json || '[]');
-      if (assigned.length === 1 && assigned[0] === targetChannelId) {
-        await db.prepare(`UPDATE studio_resources SET enabled = 0, updated_at = ? WHERE id = ?`).bind(cairo.iso, pr.id).run();
-      }
-    } catch (_) {}
-  }
-
-  await addStudioResource(env, {
+  const replacement = await addStudioResource(env, {
     provider: 'youtube_oauth',
     label_ar: `YouTube OAuth — ${ytTitle} (${ytHandle})`,
     account_project_scope: `yt_${ytChannelId}`,
@@ -239,6 +246,22 @@ export async function onRequestGet({ request, env }) {
       youtube_handle: ytHandle,
     },
   });
+  const storedReplacement = await db.prepare(`SELECT id FROM studio_resources
+    WHERE id = ? AND provider = 'youtube_oauth' AND account_project_scope = ? AND enabled = 1
+      AND assigned_channels_json = ? AND LENGTH(encrypted_credentials) > 0`)
+    .bind(replacement?.id || '', `yt_${ytChannelId}`, JSON.stringify([targetChannelId])).first();
+  if (!storedReplacement) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_replacement_unverified' });
+  }
+  for (const pr of prevRows) {
+    try {
+      const assigned = JSON.parse(pr.assigned_channels_json || '[]');
+      if (assigned.length === 1 && assigned[0] === targetChannelId) {
+        await db.prepare(`UPDATE studio_resources SET enabled = 0, updated_at = ? WHERE id = ?`).bind(cairo.iso, pr.id).run();
+      }
+    } catch (_) {}
+  }
+
   await db.prepare(
     `UPDATE studio_resources SET health_status = 'HEALTHY', health_detail_ar = ?, updated_at = ?
      WHERE provider = 'youtube_oauth' AND account_project_scope = ? AND enabled = 1`,

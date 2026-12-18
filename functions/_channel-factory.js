@@ -33,6 +33,7 @@ export const YOUTUBE_OFFICIAL_CREATE_URL = 'https://www.youtube.com/create_chann
 export const YOUTUBE_OAUTH_SCOPES = Object.freeze([
   'https://www.googleapis.com/auth/youtube.readonly',
   'https://www.googleapis.com/auth/youtube.upload',
+  'https://www.googleapis.com/auth/youtube.force-ssl',
   'https://www.googleapis.com/auth/yt-analytics.readonly',
 ]);
 
