@@ -6,7 +6,7 @@
  */
 
 const state = {
-  channelId: localStorage.getItem('creator_os_channel') || 'zozo_crew',
+  channelId: localStorage.getItem('creator_os_channel') || 'tamanina_space',
   activeTab: 'home',
   channelsData: null,
   audienceIntel: null,
@@ -32,16 +32,12 @@ function showToast(msg) {
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-  const token = localStorage.getItem('creator_os_token');
-  if (token) {
-    headers['X-Creator-Token'] = token;
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const res = await fetch(path, { ...opts, headers });
-  if (path.startsWith('/api/channels?') && token === localStorage.getItem('creator_os_token')) {
+  headers['X-P2media-Dashboard'] = '1';
+  const res = await fetch(path, { ...opts, headers, cache: 'no-store' });
+  if (path.startsWith('/api/channels?')) {
     if (res.status === 401) {
-      updateFounderAuthButton(false);
-      throw new Error('جلسة المؤسس غير مفعّلة أو انتهت. اضغط 🔐 لتسجيل الدخول وعرض مؤشرات القناة.');
+      location.replace('/login');
+      throw new Error('سجّل دخول المؤسس لعرض بيانات القناة.');
     }
     if (res.ok) updateFounderAuthButton(true);
   }
@@ -1086,26 +1082,19 @@ function updateFounderAuthButton(authed = false) {
   const btn = $('btnFounderAuth');
   if (!btn) return;
   btn.textContent = authed ? '🔓' : '🔐';
-  btn.title = authed ? 'جلسة المؤسس مفعّلة (اضغط لتسجيل الخروج أو التحديث)' : 'دخول المؤسس (لتفعيل إضافة القنوات والموارد)';
+  btn.setAttribute('aria-label', authed ? 'تسجيل الخروج' : 'دخول المؤسس');
+  btn.title = authed ? 'جلسة المؤسس مفعّلة (اضغط لتسجيل الخروج)' : 'دخول المؤسس (لتفعيل إضافة القنوات والموارد)';
 }
 
 $('btnFounderAuth')?.addEventListener('click', () => {
-  const cur = localStorage.getItem('creator_os_token');
-  if (cur && window.confirm('جلسة المؤسس مفعّلة حالياً. هل تريد تسجيل الخروج من هذا المتصفح؟')) {
-    localStorage.removeItem('creator_os_token');
-    updateFounderAuthButton();
-    showToast('تم تسجيل خروج المؤسس من المتصفح.');
-    refresh().catch(() => {});
-    return;
-  }
-  const entered = window.prompt('أدخل مفتاح جلسة المؤسس (STUDIO_BRIDGE_KEY) لتفعيل مصنع القنوات وإدارة الموارد:');
-  if (entered && entered.trim()) {
-    localStorage.setItem('creator_os_token', entered.trim());
-    updateFounderAuthButton();
-    showToast('جارٍ التحقق من جلسة المؤسس...');
-    refresh().catch((err) => showToast(`تنبيه: ${err.message}`));
-  }
+  if ($('btnFounderAuth').textContent === '🔐') return location.assign('/login');
+  if (!confirm('تسجيل الخروج من الاستوديو؟')) return;
+  fetch('/api/session', {method:'DELETE', headers:{'X-P2media-Dashboard':'1'}})
+    .then(r => { if (!r.ok) throw Error(); location.replace('/login'); })
+    .catch(() => showToast('تعذّر تسجيل الخروج. حاول مرة أخرى.'));
 });
+localStorage.removeItem('creator_os_token');
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 updateFounderAuthButton();
 updateResourceProviderGuide();

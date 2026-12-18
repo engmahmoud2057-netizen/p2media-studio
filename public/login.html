@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'">
+<title>دخول المؤسس | P2Media Studio</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 80% 0%,#271b4b,transparent 60%),radial-gradient(ellipse at 0% 100%,#0b293a,transparent 60%),#090912;color:#fafaff;font:16px/1.7 system-ui,sans-serif;padding:20px}
+main{width:min(100%,430px);background:#121222f5;border:1px solid #ffffff20;padding:clamp(22px,6vw,40px);border-radius:26px;box-shadow:0 28px 90px #0006}
+header{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.3px;justify-content:flex-end}
+svg{width:36px;height:36px}
+h1{font-size:28px;margin:26px 0 4px}
+p{color:#bababf;font-size:14px;margin:0 0 24px}
+label{display:block;margin:16px 0 6px;font-size:14px}
+input,button{font:inherit;color:inherit;border:1px solid #38384d;border-radius:12px;padding:12px 14px;background:#0a0a15;width:100%}
+:focus-visible{outline:2px solid #b29aff;outline-offset:3px}
+button{cursor:pointer;font-weight:700;background:#6641d9;border:none;margin-top:24px}
+button:hover{background:#7551ef}
+button:disabled{opacity:.65}
+#msg{color:#ffb7b7;margin:12px 0 0}
+#msg:empty{display:none}
+footer{font-size:13px;color:#abaac2;text-align:center;margin-top:20px}
+</style></head>
+<body><main>
+<header dir="ltr"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#805cff"/><path d="M15 10L31 20 15 30Z" fill="white"/></svg>P2Media Studio</header>
+<h1>دخول المؤسس</h1>
+<p>تابع أداء قنواتك وأدِر الإنتاج من الاستوديو.</p>
+<form method="post" action="/api/session">
+<label for="user">اسم المستخدم</label>
+<input id="user" name="username" dir="ltr" autocomplete="username" required value="founder" autocapitalize="none" spellcheck="false">
+<label for="pass">كلمة المرور</label>
+<input id="pass" type="password" name="password" dir="ltr" autocomplete="current-password" required maxlength="128" autofocus>
+<button>دخول الاستوديو</button>
+<p id="msg" role="alert"></p>
+</form>
+<footer>تنتهي الجلسة بعد ٨ ساعات أو عند تسجيل الخروج.</footer>
+</main><script src="/login.js"></script></body></html>

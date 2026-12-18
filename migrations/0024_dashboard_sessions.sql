@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS dashboard_sessions(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);

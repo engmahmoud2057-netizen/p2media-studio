@@ -1,3 +1,4 @@
+import { dashboardAuthorized } from './_dashboard-session.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {
   APPROVED_GEMINI_CASCADE,
@@ -502,6 +503,7 @@ export async function isAuthorizedRequest(request, env) {
   if (env?.FOUNDER_AUTH_TOKEN && await constantTimeEq(fHdr, env.FOUNDER_AUTH_TOKEN)) return true;
   const auth = request.headers.get('authorization') || '';
   if (env?.STUDIO_BRIDGE_KEY && await constantTimeEq(auth, `Bearer ${env.STUDIO_BRIDGE_KEY}`)) return true;
+  if (request.headers.get('x-p2media-dashboard')) return dashboardAuthorized(request, env);
   // Open local preview mode ONLY when no auth secret is set at all (dev sandbox)
   if (!env?.CREATOR_AUTH_TOKEN && !env?.FOUNDER_AUTH_TOKEN && !env?.STUDIO_BRIDGE_KEY) return true;
   return false;

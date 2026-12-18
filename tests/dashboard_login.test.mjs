@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { onRequest } from '../functions/api/session.js';
+import { isStrictFounderAuthorized } from '../functions/_creator-core.js';
+import { DatabaseSync } from 'node:sqlite';
+test('founder login, origin, scope, logout, expiry and bridge compatibility', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE dashboard_sessions(digest TEXT PRIMARY KEY,expires INTEGER NOT NULL)');
+  const env = {DASHBOARD_PASSWORD:'fixture',STUDIO_BRIDGE_KEY:'bridge',DB:{prepare(sql){
+    const s=db.prepare(sql);
+    return {run:()=>s.run(),bind:(...args)=>({run:()=>s.run(...args),first:()=>s.get(...args)})};
+  }}};
+  const origin='https://p2media-studio.pages.dev';
+  const headers={origin,'X-P2media-Dashboard':'1','Content-Type':'application/json'};
+  const login=(password,extra={})=>onRequest({env,request:new Request(origin+'/api/session',{method:'POST',headers:{...headers,...extra},body:JSON.stringify({username:'founder',password})})});
+  assert.equal((await login('bad')).status,401);
+  assert.equal((await login('fixture',{origin:'https://example.org'})).status,403);
+  const res=await login('fixture');
+  assert.equal(res.status,204);
+  assert.match(res.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Strict/);
+  headers.cookie=res.headers.get('set-cookie').split(';')[0];
+  const auth=(path='/api/channels',extra={})=>isStrictFounderAuthorized(new Request(origin+path,{headers:{...headers,...extra}}),env);
+  assert.ok(await auth());
+  assert.equal(await auth('/api/cron'),false);
+  assert.equal(await auth(undefined,{'sec-fetch-site':'cross-site'}),false);
+  assert.ok(await auth('/api/cron',{Authorization:'Bearer bridge'}));
+  await onRequest({env,request:new Request(origin+'/api/session',{method:'DELETE',headers})});
+  assert.equal(await auth(),false);
+  headers.cookie=(await login('fixture')).headers.get('set-cookie').split(';')[0];
+  db.exec('UPDATE dashboard_sessions SET expires=0');
+  assert.equal(await auth(),false);
+  db.close();
+});
