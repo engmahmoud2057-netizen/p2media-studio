@@ -11,6 +11,7 @@ import { ensureChannelFactoryTables } from '../../../_channel-factory.js';
 import { syncLiveYouTubeChannelStats } from '../../channels.js';
 import { syncYouTubeReportingJobsAndReports } from '../../../_audience-intelligence.js';
 import {
+  YOUTUBE_OAUTH_SCOPES,
   buildOAuthRedirectUri,
   resolveOAuthAppCredentials,
   verifyOAuthState,
@@ -85,6 +86,11 @@ export async function onRequestGet({ request, env }) {
     return redirectHomeWithParams(request.url, env, { oauth_error: 'missing_refresh_token_reapprove' });
   }
 
+  const granted = new Set(String(tokJson.scope || '').split(/\s+/));
+  if (!YOUTUBE_OAUTH_SCOPES.split(' ').every(scope => granted.has(scope))) {
+    return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_scopes_incomplete' });
+  }
+
   // Verify exact YouTube Channel Identity from official YouTube Data API v3
   const chResp = await fetch('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true', {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -136,6 +142,10 @@ export async function onRequestGet({ request, env }) {
   if (existingRow) {
     let bible = {};
     try { bible = JSON.parse(existingRow.character_bible_json || '{}'); } catch (_) {}
+    const expected = String(existingRow.youtube_channel_id || bible.youtube_channel_id || '').trim();
+    if (expected && expected !== ytChannelId) {
+      return redirectHomeWithParams(request.url, env, { oauth_error: 'youtube_channel_mismatch' });
+    }
     bible.youtube_channel_id = ytChannelId;
     bible.youtube_handle = ytHandle;
     bible.oauth_verified_at = cairo.iso;

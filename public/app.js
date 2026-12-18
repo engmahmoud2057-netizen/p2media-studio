@@ -38,6 +38,13 @@ async function api(path, opts = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
   const res = await fetch(path, { ...opts, headers });
+  if (path.startsWith('/api/channels?') && token === localStorage.getItem('creator_os_token')) {
+    if (res.status === 401) {
+      updateFounderAuthButton(false);
+      throw new Error('جلسة المؤسس غير مفعّلة أو انتهت. اضغط 🔐 لتسجيل الدخول وعرض مؤشرات القناة.');
+    }
+    if (res.ok) updateFounderAuthButton(true);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
   return data;
@@ -1067,16 +1074,17 @@ $('chatForm')?.addEventListener('submit', async (e) => {
       showToast(`🎉 تم ربط وتوثيق قناة «${ytTitle || connected}» (${ytHandle}) بنجاح! جاري عرض الأرقام الحية والـ CTR...`);
       window.history.replaceState({}, '', window.location.pathname);
     } else if (oauthErr) {
-      showToast(`⚠️ تعذّر إكمال ربط يوتيوب (${oauthErr}) — أعد الضغط على «ربط يوتيوب».`);
+      if (oauthErr === 'youtube_scopes_incomplete') showToast('لم تمنح Google كل الصلاحيات. أعد الربط وحدد صلاحيات القناة والتحليلات والتعليقات.');
+      else if (oauthErr === 'youtube_channel_mismatch') showToast('القناة المختارة مختلفة. أعد الربط بنفس قناة يوتيوب المسجلة.');
+      else showToast(`⚠️ تعذّر إكمال ربط يوتيوب (${oauthErr}) — أعد الضغط على «ربط يوتيوب».`);
       window.history.replaceState({}, '', window.location.pathname);
     }
   } catch (_) {}
 })();
 
-function updateFounderAuthButton() {
+function updateFounderAuthButton(authed = false) {
   const btn = $('btnFounderAuth');
   if (!btn) return;
-  const authed = Boolean(localStorage.getItem('creator_os_token'));
   btn.textContent = authed ? '🔓' : '🔐';
   btn.title = authed ? 'جلسة المؤسس مفعّلة (اضغط لتسجيل الخروج أو التحديث)' : 'دخول المؤسس (لتفعيل إضافة القنوات والموارد)';
 }
@@ -1094,7 +1102,7 @@ $('btnFounderAuth')?.addEventListener('click', () => {
   if (entered && entered.trim()) {
     localStorage.setItem('creator_os_token', entered.trim());
     updateFounderAuthButton();
-    showToast('تم تفعيل جلسة المؤسس — جاري تحديث الصلاحيات...');
+    showToast('جارٍ التحقق من جلسة المؤسس...');
     refresh().catch((err) => showToast(`تنبيه: ${err.message}`));
   }
 });
