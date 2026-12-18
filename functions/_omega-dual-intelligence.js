@@ -1839,8 +1839,12 @@ async function executePublicNumericTask(db, env = {}, {
     ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}`
     : (resumedDualUnavailable && resumeWorkdayId ? `${idempotencyKey}:resume:${resumeWorkdayId}` : idempotencyKey);
   const roundKey=councilRound?effectiveIdempotencyKey+':defer-'+councilRound:effectiveIdempotencyKey;
-  const run = attempt => executeDualReasoning(db, env, {
-    prompt, channelId, idempotencyKey: attempt ? roundKey+':busy-'+attempt : roundKey,
+  // Never mutate the worker's shared bindings or switch the provider/model.
+  const spare = String(env.SANDBASE_BACKUP_API_KEY || '').trim();
+  const distinct = Boolean(spare && spare !== String(env.SANDBASE_API_KEY || '').trim());
+  const run = (attempt, backup=false) => executeDualReasoning(db, backup
+    ? {...env,SANDBASE_API_KEY:spare} : env, {
+    prompt, channelId, idempotencyKey: backup ? roundKey+':backup' : attempt ? roundKey+':busy-'+attempt : roundKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
     maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
@@ -1851,15 +1855,22 @@ async function executePublicNumericTask(db, env = {}, {
   const single = (liveWorkday || isCouncil) && !recovery && !arena &&
     env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true' &&
     resolveDeepSeekProvider(env)==='sandbase';
+  const backupHealth = single && distinct ? await getProviderHealth(db,'sandbase_backup').catch(()=>null) : null;
+  const hasSpare = backupHealth?.cooldown_active===false;
   const result = single ? await withSandBaseBackoff(run, async exhausted=>{
     if(exhausted) for(const provider of ['sandbase','deepseek_free'])
       await markProviderCooldown(db,provider,{errorCode:'SANDBASE_HTTP_503',reason:'temporary_unavailable',cooldownSeconds:120});
-  }) : await run(0);
+  }, undefined, hasSpare) : await run(0);
+  if(result?.backup_rejection) {
+    await markProviderCooldown(db,'sandbase_backup',{errorCode:result.backup_rejection,
+      reason:'backup_credential_unavailable',cooldownSeconds:86400}).catch(()=>null);
+  }
   // Unknown outcomes remain claimed. Retries cannot re-submit either provider.
   if (!result) return { ok: false, status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', llm_calls: null };
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
+      ...(result.backup_attempted ? {sandbase_backup_attempted:true, backup_verified:result.ok===true,backup_rejection:result.backup_rejection||null} : {}),
       ...(single && isCouncil && resumeScheduledCouncil && result.status==='DUAL_PROVIDERS_UNAVAILABLE'
         && result.deepseek_failure?.error_code==='SANDBASE_HTTP_503' && !result.deepseek_failure.rejected_provider_receipt
         ? {busy_round:councilRound,retry_after_ms:Date.now()+120000} : {}),
@@ -2069,18 +2080,34 @@ export function buildSandBaseTextPayload({model,messages,effort,jsonMode,tools,t
 
 // One reservation, admission check, settlement and trace per actual request.
 // Never replay a timeout, unknown receipt, 400, or failed settlement.
-export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)), hasSpare=false) {
   let calls=0;
-  for(let n=0;n<=2;n++) {
-    const result=await run(n);
+  const last=hasSpare ? 3 : 2;
+  let primaryBusy;
+  for(let n=0;n<=last;n++) {
+    const backup=n===3;
+    const result=await run(n,backup);
     if(!result) return null;
     calls+=result.llm_calls || 0;
     const failure=result.deepseek_failure;
+    const outcome={...result,llm_calls:result.llm_calls==null?null:calls,
+      ...(backup ? {backup_attempted:true} : {})};
+    // A rejected spare must not replace a recoverable primary outage with
+    // a terminal worker failure. Ambiguous outcomes stay fenced.
+    if(backup && !result.ok && !result.provider_response && !failure?.rejected_provider_receipt
+        && !failure?.reconcile_before_retry && result.status==='DUAL_PROVIDERS_UNAVAILABLE'
+        && ([401,402,403].includes(failure?.status) || (result.llm_calls===0 && failure?.availability))) {
+      await onBusy(true);
+      return {...primaryBusy,llm_calls:calls,backup_attempted:true,
+        backup_rejection:failure.status?'SANDBASE_HTTP_'+failure.status:'BACKUP_PREFLIGHT_FAILED'};
+    }
     if(result.ok || failure?.status!==503 || failure.error_code!=='SANDBASE_HTTP_503'
-        || result.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.rejected_provider_receipt)
-      return {...result,llm_calls:result.llm_calls==null?null:calls};
-    await onBusy(n===2);
-    if(n===2) return {...result,llm_calls:calls};
+        || result.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.rejected_provider_receipt
+        || failure.reconcile_before_retry || result.provider_response)
+      return outcome;
+    if(!backup) primaryBusy=result;
+    await onBusy(n===last);
+    if(n===last) return outcome;
     await wait(600*2**n+Math.floor(Math.random()*300));
   }
 }
@@ -3416,7 +3443,9 @@ export async function executeDualReasoning(db, env = {}, {
     if (dsResult.ok) {
       await clearProviderCooldown(db, 'deepseek_free');
       await clearProviderCooldown(db, 'sandbase').catch(() => {});
-    } else if (dsResult.quota_exhausted || dsResult.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+    } else if ((dsResult.quota_exhausted || dsResult.error_code === 'DEEPSEEK_PAID_ROUTE_BLOCKED')
+        && !(dsResult.status===402 && sharedOps && idempotencyKey.endsWith(':backup'))) {
+      // A spare's credit refusal has its own cooldown, separate from the primary.
       await markProviderCooldown(db, 'deepseek_free', {
         errorCode: dsResult.error_code,
         reason: dsResult.error_detail || 'DeepSeek free quota exhausted or paid block',

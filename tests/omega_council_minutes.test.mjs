@@ -30,3 +30,31 @@ test('two quick retries for confirmed 503 only',async()=>{
     if(status===503) assert.ok(waits[0]<waits[1]);
   }
 });
+
+test('backup exhaustion opens breaker once and never bypasses quota or uncertain outcomes',async()=>{
+  for(const status of [400,429,503,504]){
+    const keys=[],breakers=[];
+    const result=await withSandBaseBackoff(async(n,backup)=>{
+      keys.push(backup);
+      return {llm_calls:1,status:'DUAL_PROVIDERS_UNAVAILABLE',deepseek_failure:{status,error_code:'SANDBASE_HTTP_'+status}};
+    },stop=>breakers.push(stop),async()=>{},true);
+    assert.deepEqual(keys,status===503?[false,false,false,true]:[false]);
+    assert.equal(result.llm_calls,keys.length);
+    assert.deepEqual(breakers,status===503?[false,false,false,true]:[]);
+  }
+});
+
+test('backup insufficient credit defers the original task without reporting success',async()=>{
+  const circuit=[];
+  const out=await withSandBaseBackoff(async(n,backup)=>{
+    const status=backup?402:503;
+    return {ok:false,llm_calls:1,status:'DUAL_PROVIDERS_UNAVAILABLE',trace_id:'trace'+n,
+      deepseek_failure:{status,error_code:'SANDBASE_HTTP_'+status}};
+  },last=>circuit.push(last),async()=>{},true);
+  assert.equal(out.backup_rejection,'SANDBASE_HTTP_402');
+  assert.equal(out.deepseek_failure.status,503);
+  assert.equal(out.ok,false);
+  assert.equal(out.trace_id,'trace2');
+  assert.equal(out.llm_calls,4);
+  assert.equal(circuit.at(-1),true);
+});

@@ -1013,3 +1013,24 @@ test('settled scheduled 503 can resume once when due, no duplicate meeting or pr
   assert.equal(providerInputs.length,4);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_meetings').get().n,1);
 });
+
+test('production council retries primary twice then switches only the SandBase credential',async t=>{
+  const f=await fixture();
+  Object.assign(f.env,{P2MEDIA_GEMINI_VISION_ONLY:'true',SANDBASE_BACKUP_API_KEY:'fixture-backup'});
+  const {calls,providerInputs}=intercept(t,{workerFailure:'council-busy'});
+  const post=()=>f.post({meeting_slot:'10:15_morning_briefing'});
+  const result=await (await post()).json();
+  assert.equal(result.decision.provenance.llm_calls,4);
+  assert.equal(result.decision.provenance.cost_usd,0);
+  await post();
+  const requests=calls.mock.calls.filter(c=>String(c.arguments[0]).endsWith('/chat/completions'));
+  assert.deepEqual(requests.map(c=>c.arguments[1].headers.authorization),
+    ['Bearer fixture-key-secret','Bearer fixture-key-secret','Bearer fixture-key-secret','Bearer fixture-backup']);
+  assert.ok(providerInputs.every(m=>JSON.stringify(m)===JSON.stringify(providerInputs[0])));
+  assert.equal(f.env.SANDBASE_API_KEY,'fixture-key-secret');
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_resource_reservations WHERE status='RECONCILED' AND units_actual=1").get().n,4);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM creator_meetings").get().n,1);
+  const row=f.sql.prepare("SELECT response_json FROM omega_idempotency_keys WHERE scope='public_youtube_council_decision'").get();
+  assert.equal(JSON.parse(row.response_json).backup_verified,true);
+  assert.doesNotMatch(row.response_json,/fixture-backup/);
+});
