@@ -125,6 +125,22 @@ export async function onRequest({ request, env: rawEnv }) {
   if (!env?.DB) {
     return jsonResponse(503, { ok: false, error: 'D1 database binding missing' });
   }
+  if (request.method==='GET' && new URL(request.url).searchParams.get('view')==='production_priority') {
+    const now=cairoNow();
+    const row=await env.DB.prepare(`SELECT
+      EXISTS(SELECT 1 FROM omega_idempotency_keys WHERE channel_id='tamanina_space'
+        AND scope='founder_live_workday' AND status IN ('QUEUED','COUNCIL_CLAIMED','JOB_ASSIGNED','WORKER_CLAIMED')
+        AND json_extract(response_json,'$.date')=?) OR
+      EXISTS(SELECT 1 FROM omega_provider_health WHERE provider IN ('sandbase','deepseek_free')
+        AND julianday(cooldown_until)>julianday('now')) OR
+      EXISTS(SELECT 1 FROM omega_execution_traces WHERE fallback_reason LIKE '%SANDBASE_HTTP_503%'
+        AND datetime(created_at)>datetime('now','-5 minutes')) OR
+      EXISTS(SELECT 1 FROM omega_resource_reservations WHERE status='RESERVED'
+        AND datetime(created_at)>datetime('now','-5 minutes')) AS busy`).bind(now.date).first();
+    const time=now.iso.slice(11,16);
+    const window=[['10:10','10:45'],['15:55','16:30'],['18:55','19:30']].some(([a,b])=>time>=a&&time<b);
+    return Response.json({yield_arena:window||row?.busy!==0},{headers:{'Cache-Control':'no-store'}});
+  }
   await ensureOmegaTables(env.DB);
 
   if (request.method === 'GET') {

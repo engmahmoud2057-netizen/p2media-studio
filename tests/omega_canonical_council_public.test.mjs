@@ -85,6 +85,10 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       return Response.json({ok: true, result: {message_id: 10, chat: {id: 987654321, type: 'private'}}});
     }
     if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fixture-access' });
+    if (url.hostname === 'trends.google.com') return new Response('<item><title>EG fixture</title></item>'.repeat(10));
+    if (url.hostname === 'www.googleapis.com' && url.searchParams.get('chart')==='mostPopular') {
+      return Response.json({items:[{snippet:{title:'NEVER_SEND'},statistics:{viewCount:'12345'}}]});
+    }
     if (url.hostname === 'www.googleapis.com') {
       sourceCalls.push(url);
       assert.equal(init.headers.authorization, 'Bearer fixture-access');
@@ -129,6 +133,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
         if (!council && workerRead) return Response.json({id:'worker-selected-read',model,
           choices:[{message:{content:JSON.stringify({tool_request:'public_channel_views',...(analyzeRead?{continue:true}:{})})}}],
           usage:{prompt_tokens:50,completion_tokens:10,total_tokens:60,cost:0}});
+        if (!council && workerFailure === 'busy' && providerInputs.length<=4) return Response.json({}, {status:503});
         if (!council && workerFailure === 'transport') throw new TypeError('fixture-raw-error-must-not-be-persisted');
         if (!council && workerFailure === 'badOption' && providerInputs.length === 2) {
           return Response.json({error:{param:'temperature',message:'unsupported fixture-rejected'}}, {status:400});
@@ -185,6 +190,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       assert.equal(Object.hasOwn(payload, 'max_tokens'), false);
       assert.equal(Object.hasOwn(init, 'signal'), false);
       providerInputs.push(payload.messages);
+      if (workerFailure==='council-busy' && providerInputs.length<=3) return Response.json({}, {status:503});
       if (timedOut) throw new DOMException('fixture timeout', 'TimeoutError');
       return Response.json({ id: 'council-proof-01', model,
         choices: [{ finish_reason: finishReason, message: { content: JSON.stringify(response) } }],
@@ -217,6 +223,9 @@ test('existing production Council writes exactly one real, model-grounded held r
   assert.deepEqual([body.queued, body.scheduled, body.published], [false, false, false]);
   const prompt = JSON.stringify(fetches.providerInputs[0]);
   assert.match(prompt, /1200 public subscribers and 75 public videos/);
+  assert.match(prompt,/Google Trends EG sample size: 10/);
+  assert.match(prompt,/YouTube EG trending video views: 12345/);
+  assert.match(body.council_report_ar,/12345/);
   assert.match(prompt, /Canonical roster:.*AGT-13/);
   assert.doesNotMatch(prompt, /NEVER_SEND|fixture|tamanina_space|private founder|"role":"system"/);
   assert.equal(fetches.providerInputs.length, 1);
@@ -948,12 +957,16 @@ test('live 10:15 public council path injects 30d blocked ayahs, 14d blocked sura
      VALUES (?, ?, ?, ?, '', ?, '{}', '{}', 'published_youtube_verified', ?, ?)`
   ).run('EP-PUB-20D', channel, 'رسالة طمأنينة لقلب متعب', 'هوك تجريبي 2', JSON.stringify({ surah_ayah_ref: '39:53' }), older20dIso, older20dIso);
 
+  f.sql.exec("UPDATE creator_episodes SET youtube_video_id='published01' WHERE id='EP-PUB-14D'");
+  f.sql.prepare(`INSERT INTO creator_agent_memory(id,channel_id,memory_type,title_ar,lesson_ar,source_episode_id,created_at,updated_at)
+    VALUES('mem-A',?,'learning_window_24h','عنوان الذاكرة','NEVER_SEND','EP-PUB-14D',?,?)`).run(channel,recentIso,recentIso);
   const fetches = intercept(t);
   const res = await f.post({ meeting_slot: '10:15_morning_briefing' });
   assert.equal(res.status, 201);
   assert.equal(fetches.providerInputs.length, 1);
-
+  assert.match((await res.json()).council_report_ar,/mem-A.*عنوان الذاكرة/);
   const prompt = JSON.stringify(fetches.providerInputs[0]);
+  assert.doesNotMatch(prompt,/mem-A|عنوان الذاكرة/);
   assert.match(prompt, /Blocked surah:ayah refs \(30d exact-verse policy.*65:3/);
   assert.match(prompt, /39:53/);
   assert.match(prompt, /Recent surah numbers \(14d historical memory.*65/);
@@ -961,4 +974,42 @@ test('live 10:15 public council path injects 30d blocked ayahs, 14d blocked sura
   assert.match(prompt, /Recent dominant keywords \(historical memory.*برد.*شتاء.*فقد.*تعلق.*بكرة/);
   // Privacy invariant still intact: never leaks internal channel slug or private memories
   assert.doesNotMatch(prompt, /NEVER_SEND|fixture|tamanina_space|private founder/);
+});
+
+test('503 workday checkpoint survives cooldown and resumes only the same task',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  const f=await fixture(), sha='e'.repeat(40);
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now'))");
+  f.sql.exec("UPDATE omega_control_state SET omega_enabled=1 WHERE id='global'");
+  const fetches=intercept(t,{workerFailure:'busy'});
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha,P2MEDIA_GEMINI_VISION_ONLY:'true'};
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+  const queued=await queueVerifiedFounderPublicWorkday(env,{updateId:913,commitSha:sha});
+  const hosted=stage=>executePublicWorkdayCloudStage(env,{workdayId:queued.workday_id,commitSha:sha,stage});
+  assert.equal((await hosted('council')).status,'JOB_ASSIGNED');
+  assert.equal((await hosted('worker')).status,'WORKDAY_DEFERRED');
+  assert.equal((await hosted('worker')).status,'WORKDAY_DEFERRED');
+  assert.equal(fetches.providerInputs.length,4);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_tasks WHERE status='PENDING' AND error_msg='SANDBASE_HTTP_503'").get().n,1);
+  f.sql.exec("UPDATE omega_provider_health SET cooldown_until=datetime('now','-1 minute'); UPDATE omega_idempotency_keys SET response_json=json_remove(response_json,'$.resume_after') WHERE scope='founder_live_workday'");
+  assert.equal((await hosted('worker')).ok,true);
+  assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_tasks WHERE status='COMPLETED'").get().n,1);
+});
+
+test('settled scheduled 503 can resume once when due, no duplicate meeting or premature attempt',async t=>{
+  const f=await fixture();
+  f.env.P2MEDIA_GEMINI_VISION_ONLY='true';
+  const {providerInputs}=intercept(t,{workerFailure:'council-busy'});
+  const post=()=>f.post({meeting_slot:'10:15_morning_briefing'});
+  assert.equal((await post()).status,503);
+  assert.equal(providerInputs.length,3);
+  await post();
+  assert.equal(providerInputs.length,3);
+  f.sql.exec("UPDATE omega_provider_health SET cooldown_until=datetime('now','-1 minute'); UPDATE omega_idempotency_keys SET response_json=json_set(response_json,'$.retry_after_ms',0) WHERE scope='public_youtube_council_decision'");
+  assert.equal((await post()).status,201);
+  await post();
+  assert.equal(providerInputs.length,4);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_meetings').get().n,1);
 });

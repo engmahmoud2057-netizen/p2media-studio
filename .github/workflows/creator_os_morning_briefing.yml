@@ -165,7 +165,7 @@ jobs:
       - name: Release Verified Live Workday Episodes to Studio Queue (LIVE_ADAPTIVE Only)
         # A failed report must not hide a persisted eligible workday. The API
         # still requires COMPLETED/PARTIAL, receipts and the release gates.
-        if: ${{ !cancelled() && steps.workday.outcome != 'skipped' && inputs.public_workday_id != '' && inputs.public_workday_sha == github.sha }}
+        if: ${{ !cancelled() && steps.workday.outcome != 'skipped' && steps.workday.outputs.deferred != 'true' && inputs.public_workday_id != '' && inputs.public_workday_sha == github.sha }}
         env:
           CREATOR_OS_BASE_URL: ${{ secrets.CREATOR_OS_BASE_URL }}
           STUDIO_BRIDGE_KEY: ${{ secrets.STUDIO_BRIDGE_KEY }}

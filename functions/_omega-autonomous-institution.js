@@ -3007,6 +3007,12 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         notifyTelegram: false,
       }).catch(() => null);
       if (meetingRecovery?.id) todayMtg = { id: meetingRecovery.id };
+      if (!suppressProactiveTelegram && meetingRecovery?.ok && meetingRecovery.id===canonicalMtgId && meetingRecovery.council_report_ar) {
+        const {deliverInstitutionalTelegramReport}=await import('./_omega-telegram-executive.js');
+        await deliverInstitutionalTelegramReport(db,env,{channelId,category:'council_report',
+          reportKey:'recovered-minutes:'+canonicalMtgId,titleAr:'محضر المجلس المستأنف',
+          bodyAr:meetingRecovery.council_report_ar,evidenceIds:[canonicalMtgId]}).catch(()=>null);
+      }
     }
 
     const wdRow = await db.prepare(
@@ -3021,7 +3027,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       const minStallMs = (wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 : 25) * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
       const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
-      const stalledLongEnough = !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
+      const retryAt = Date.parse(extractJsonSafe(wdRow?.response_json || '{}')?.resume_after);
+      const retryDue = ['JOB_ASSIGNED','QUEUED'].includes(wdRow?.status) && retryAt<=Date.now();
+      const stalledLongEnough = retryDue || !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(
           String(env?.GITHUB_DISPATCH_TOKEN || '').trim(),
@@ -3034,7 +3042,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
             commitSha: env.CF_PAGES_COMMIT_SHA,
             scheduledMeeting: canonicalMtgId,
             recoverStalled: true,
-            gracefulContinue: isGracefulContinuation,
+            gracefulContinue: isGracefulContinuation || retryDue,
             workdayDate: effectiveDate,
           }).catch(() => null);
         } else {
@@ -3462,7 +3470,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     const cairoMin = Number(String(cairo.iso || '').slice(14, 16) || 0);
     const pastDiscoveryWindow = cairoHour > 22 || (cairoHour === 22 && cairoMin >= 35);
     const ghTok = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
-    if (pastDiscoveryWindow && ghTok) {
+    if (pastDiscoveryWindow && ghTok && !workdayRecovery?.ok) {
       const discKey = `cron-auto-discovery:${channelId}:${cairo.date}`;
       const existingDisc = await db.prepare(
         `SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`

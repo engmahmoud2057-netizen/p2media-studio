@@ -295,6 +295,12 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         if not outcome.get("ok") or outcome.get("workday_id") != workday_id:
             return 1
         status = outcome.get("status")
+        if status == "WORKDAY_DEFERRED" and outcome.get("deferred") is True:
+            print("[WORKDAY] Provider busy. Saved checkpoint for cron.")
+            if os.getenv("GITHUB_OUTPUT"):
+                with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                    output.write("deferred=true\n")
+            return 0
         if stage == "council":
             remaining = outcome.get("task_count", 1)
             if status != "JOB_ASSIGNED" or type(remaining) is not int or remaining < 1:
@@ -548,7 +554,7 @@ def main() -> int:
                 f"• الأمان والتكلفة: التكلفة $0.00 • لم تُجدول حلقات جديدة في طابور الإنتاج في هذه المرحلة.\n"
                 f"مرجع: {meeting['id']} • {receipt}"
             )
-        stage1_msg = _clean_business_arabic(stage1_msg)
+        stage1_msg = _clean_business_arabic(meeting.get("council_report_ar") or stage1_msg)
         delivered = _send_telegram(stage1_msg, verify_private=not strict_council)
         if not strict_council:
             if not delivered:

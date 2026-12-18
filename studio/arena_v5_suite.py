@@ -514,6 +514,27 @@ def paired_contrast(
     return res[f"{treat_arm}_vs_{base_arm}"]
 
 
+def production_has_priority() -> bool:
+    # Scheduling only. Never send cases, results or production data between environments.
+    if os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("STUDIO_BRIDGE_KEY"):
+        return False
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+
+    req = urllib.request.Request(
+        "https://p2media-studio.pages.dev/api/omega-control?view=production_priority",
+        headers={"Authorization": "Bearer " + os.environ["STUDIO_BRIDGE_KEY"], "User-Agent": "P2Media-priority/1"},
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=8) as resp:
+            return json.load(resp).get("yield_arena") is not False
+    except Exception:
+        return True
+
+
 def is_quota_pause_error(err: Any) -> bool:
     txt = str(err or "").upper()
     return any(m in txt for m in QUOTA_PAUSE_MARKERS)
@@ -1115,6 +1136,8 @@ def _run_suite(
                     watchdog_reason = "DEADLINE_REACHED"
                 elif run_started_monotonic is not None and max_runtime_seconds is not None and (time.monotonic() - float(run_started_monotonic)) >= float(max_runtime_seconds):
                     watchdog_reason = f"TIME_BUDGET_REACHED:{int(max_runtime_seconds)}s"
+                elif production_has_priority():
+                    watchdog_reason = "PRODUCTION_PRIORITY"
                 if watchdog_reason:
                     print(f"[{suite_name}] WATCHDOG PAUSE at case={idx} arm={arm}: {watchdog_reason} (saved={len(rows)})", flush=True)
                     _record_paused_state(

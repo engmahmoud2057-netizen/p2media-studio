@@ -1319,6 +1319,8 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
         AND EXISTS (SELECT 1 FROM creator_channels c WHERE c.id = ? AND c.auto_pilot_enabled = 1)
         AND NOT EXISTS (SELECT 1 FROM omega_provider_health h WHERE h.provider IN ('sandbase','deepseek_free')
           AND julianday(h.cooldown_until) > julianday('now'))
+        AND (?=0 OR NOT EXISTS (SELECT 1 FROM omega_resource_reservations busy
+          WHERE busy.call_category=? AND busy.status='RESERVED' AND julianday(busy.created_at)>julianday('now','-5 minutes')))
         AND (? IS NULL OR ? > (SELECT COUNT(*) FROM omega_resource_reservations
           WHERE day_key = ? AND call_category = ? AND status IN ('RESERVED','RECONCILED')))
         AND ? > (SELECT COUNT(*) FROM omega_resource_reservations r WHERE r.call_category = ?
@@ -1326,7 +1328,7 @@ async function reserveSharedPublicSandBase(db, ctrl, { channelId, correlationId,
           AND julianday(r.created_at) > julianday('now', '-60 seconds'))
      ON CONFLICT(idempotency_key) DO NOTHING`
   ).bind(resId, `shared-sandbase:${idempotencyKey}`, day, channelId, cat, correlationId, now, now,
-    ctrl.kill_epoch, day, channelId, arenaLimit ?? null, arenaLimit ?? null, day, cat, rpmCap, cat).run().catch(() => null);
+    ctrl.kill_epoch, day, channelId, Number(idempotencyKey.startsWith("public-workday:")), cat, arenaLimit ?? null, arenaLimit ?? null, day, cat, rpmCap, cat).run().catch(() => null);
   return claimed?.success === true && Number(claimed.meta?.changes) === 1 ? resId : null;
 }
 
@@ -1589,6 +1591,25 @@ async function executePublicNumericTask(db, env = {}, {
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
   let resumedDualUnavailable = false;
+  // Cron can reopen only a settled, explicitly deferred scheduled council.
+  // Keep its daily claim and fence concurrent deliveries with a compare-and-set.
+  let councilRound=0;
+  if(isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate
+      && env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true'
+      && claim.response?.retry_after_ms<=Date.now() && claim.response?.busy_round<3) {
+    const resumed=await db.prepare(`UPDATE omega_idempotency_keys SET status='IN_PROGRESS',updated_at=?
+      WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
+      AND json_extract(response_json,'$.busy_round')=? AND json_extract(response_json,'$.retry_after_ms')<=?
+      AND NOT EXISTS(SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
+      AND NOT EXISTS(SELECT 1 FROM omega_provider_health WHERE provider IN ('sandbase','deepseek_free')
+        AND julianday(cooldown_until)>julianday('now'))
+      RETURNING correlation_id`).bind(cairoNow().iso,auditKey,channelId,capability,claim.correlation_id,
+        claim.response.busy_round,Date.now(),channelId,councilDate).first();
+    if(resumed?.correlation_id) {
+      councilRound=claim.response.busy_round+1;
+      claim={claimed:true,correlation_id:resumed.correlation_id};
+    }
+  }
   const resumablePlanningFailures = ['DUAL_PROVIDERS_UNAVAILABLE', 'SANDBASE_SHARED_FREE_POOL_COOLDOWN', 'GEMINI_COOLDOWN_ACTIVE', 'DUAL_BUDGET_RECONCILIATION_REQUIRED'];
   if (((resumeScheduledCouncil && isCouncil) || (resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday))
       && !recovery && !arena && env.P2MEDIA_RUNTIME_ENV === 'production'
@@ -1740,6 +1761,7 @@ async function executePublicNumericTask(db, env = {}, {
       }
     })()
     : '';
+  const councilSignals = {};
   const councilAntiRepetitionLines = isCouncil && antiRepetitionContext && typeof antiRepetitionContext === 'object'
     ? (() => {
       const cleanPubItem = (s, maxLen = 80) => String(s || '')
@@ -1765,6 +1787,16 @@ async function executePublicNumericTask(db, env = {}, {
         .filter((k) => k && !containsCredentialPattern(k))
         .slice(0, 16);
       const lines = [];
+      Object.assign(councilSignals,{titles:safeTitles,verses:safeVerses,surahs:safeSurahs,keywords:safeKeywords});
+      const { google, youtube } = antiRepetitionContext;
+      if (Number.isSafeInteger(google) && google>0 && google<=10) {
+        councilSignals.google=google;
+        lines.push('Optional Google Trends EG sample size: '+google+' (not evidence of audience preference).');
+      }
+      if (Array.isArray(youtube) && youtube.length && youtube.length<=8 && youtube.every(numeric)) {
+        councilSignals.youtube=youtube;
+        lines.push('Optional public YouTube EG trending video views: '+youtube.join(', ')+' (not channel performance).');
+      }
       if (safeTitles.length) {
         lines.push(`Recent published titles (historical memory for creative variety — avoid repeating near-identical themes): ${safeTitles.join(' | ')}`);
       }
@@ -1806,8 +1838,9 @@ async function executePublicNumericTask(db, env = {}, {
   const effectiveIdempotencyKey = recovery
     ? `${idempotencyKey}:${recovery.retrySuffix || 'founder-new'}`
     : (resumedDualUnavailable && resumeWorkdayId ? `${idempotencyKey}:resume:${resumeWorkdayId}` : idempotencyKey);
-  const result = await executeDualReasoning(db, env, {
-    prompt, channelId, idempotencyKey: effectiveIdempotencyKey,
+  const roundKey=councilRound?effectiveIdempotencyKey+':defer-'+councilRound:effectiveIdempotencyKey;
+  const run = attempt => executeDualReasoning(db, env, {
+    prompt, channelId, idempotencyKey: attempt ? roundKey+':busy-'+attempt : roundKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
     maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
@@ -1815,15 +1848,25 @@ async function executePublicNumericTask(db, env = {}, {
     publicOperationsToken: sharedPublicOperationsToken,
     resumedPublicCouncilPrimary: Boolean(resumedPrimary && !resumedDualUnavailable),
   }).catch(() => null);
+  const single = (liveWorkday || isCouncil) && !recovery && !arena &&
+    env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true' &&
+    resolveDeepSeekProvider(env)==='sandbase';
+  const result = single ? await withSandBaseBackoff(run, async exhausted=>{
+    if(exhausted) for(const provider of ['sandbase','deepseek_free'])
+      await markProviderCooldown(db,provider,{errorCode:'SANDBASE_HTTP_503',reason:'temporary_unavailable',cooldownSeconds:120});
+  }) : await run(0);
   // Unknown outcomes remain claimed. Retries cannot re-submit either provider.
   if (!result) return { ok: false, status: 'PUBLIC_OPERATIONS_OUTCOME_UNVERIFIED', llm_calls: null };
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
+      ...(single && isCouncil && resumeScheduledCouncil && result.status==='DUAL_PROVIDERS_UNAVAILABLE'
+        && result.deepseek_failure?.error_code==='SANDBASE_HTTP_503' && !result.deepseek_failure.rejected_provider_receipt
+        ? {busy_round:councilRound,retry_after_ms:Date.now()+120000} : {}),
       ...(resumedPrimary ? { primary_uncertain: resumedPrimary.previous, refreshed_public_snapshot: { publicSubscribers, publicVideoCount } } : {}),
       ...(recovery?.retrySuffix ? { predecessor_receipt: recovery.originalReceipt, authorization: 'direct_private_founder' } : {}) }),
       cairoNow().iso, auditKey, claim.correlation_id).run().catch(() => null);
-  return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, resumed_public_council: Boolean(resumedPrimary), ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
+  return done?.success === true && Number(done.meta?.changes) === 1 ? { ...result, ...(isCouncil ? {councilSignals} : {}), resumed_public_council: Boolean(resumedPrimary), ...(recovery ? { reconciled_previous_receipt: recovery.originalReceipt } : {}) }
     : { ok: false, status: 'PUBLIC_OPERATIONS_SETTLEMENT_UNVERIFIED', llm_calls: result.llm_calls ?? null };
 }
 
@@ -1854,7 +1897,7 @@ export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSu
 }
 
 export function executePublicWorkdayStage(db, env, {
-  stage, workdayId, planningResumeId, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
+  stage, workdayId, planningResumeId, busyRound=0, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
 } = {}) {
   if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
       || (afterPublicRead && (stage !== 'worker' || !liveWorkday || assignment?.review || !observation))
@@ -1870,7 +1913,7 @@ export function executePublicWorkdayStage(db, env, {
     resumeWorkdayPlanning:Boolean(planningResumeId),
     resumeWorkdayId: planningResumeId ? workdayId : null,
     roleContext,
-    idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}${afterPublicRead ? ':after-public-read' : ''}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation, afterPublicRead});
+    idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}${afterPublicRead ? ':after-public-read' : ''}${busyRound ? ':defer-'+busyRound : ''}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation, afterPublicRead});
 }
 
 /** Strictly isolated Arena reasoning on the qualified public free route. Never runs on Production DB. */
@@ -2004,11 +2047,42 @@ function rejectedRequestReason(raw) {
   const msg = String(err?.message ?? (typeof err === 'string' ? err : '')).toLowerCase();
   const fields = ['reasoning_effort', 'response_format', 'temperature', 'max_tokens', 'tool_choice',
     'tools', 'messages', 'model', 'thinking', 'reasoning', 'role', 'schema'];
-  const field = fields.find(k => k === err?.param) || fields.find(k => new RegExp('\\b' + k + '\\b').test(msg));
+  const path=String(err?.param || err?.path || '').toLowerCase();
+  const safePath=/^(messages|tools)\[\d{1,3}\]\.(role|content|function|type)$/.test(path)?path:null;
+  const field = safePath || fields.find(k => k === err?.param) || fields.find(k => new RegExp('\\b' + k + '\\b').test(msg));
   const kind = /context.length|context.window|too many tokens/.test(msg) ? 'CONTEXT_LIMIT'
     : /unsupported|not supported|not allowed|unknown parameter/.test(msg) ? 'UNSUPPORTED'
     : /invalid|must be|expected/.test(msg) ? 'INVALID' : 'REJECTED';
   return kind + '_' + (field || 'request').toUpperCase();
+}
+
+export function buildSandBaseTextPayload({model,messages,effort,jsonMode,tools,toolChoice}) {
+  const body={model,messages:messages.map(({role,content})=>({role,content})),
+    reasoning_effort:effort==='low'||effort==='minimal'?'low':'high'};
+  if(jsonMode) body.response_format={type:'json_object'};
+  if(Array.isArray(tools)&&tools.length) {
+    body.tools=tools;
+    if(toolChoice) body.tool_choice=toolChoice;
+  }
+  return body;
+}
+
+// One reservation, admission check, settlement and trace per actual request.
+// Never replay a timeout, unknown receipt, 400, or failed settlement.
+export async function withSandBaseBackoff(run, onBusy, wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))) {
+  let calls=0;
+  for(let n=0;n<=2;n++) {
+    const result=await run(n);
+    if(!result) return null;
+    calls+=result.llm_calls || 0;
+    const failure=result.deepseek_failure;
+    if(result.ok || failure?.status!==503 || failure.error_code!=='SANDBASE_HTTP_503'
+        || result.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.rejected_provider_receipt)
+      return {...result,llm_calls:result.llm_calls==null?null:calls};
+    await onBusy(n===2);
+    if(n===2) return {...result,llm_calls:calls};
+    await wait(600*2**n+Math.floor(Math.random()*300));
+  }
 }
 
 export async function callDeepSeekProvider(env, prompt, {
@@ -2131,24 +2205,14 @@ export async function callDeepSeekProvider(env, prompt, {
         'arena_specialist_execution', 'arena_unseen_trial_before', 'arena_unseen_trial_after'].includes(capability)
         && env.P2MEDIA_PREVIEW_ISOLATED === 'true'));
   const hostedInference = isPublicCouncil || isHostedWorkday;
-  const isPrivateTelegramSandbase = activeProviderKey === 'sandbase'
-    && capability === 'private_telegram_conversation' && !hostedInference;
-  const sandbaseReasoningPinned = hostedInference || isPrivateTelegramSandbase || (activeProviderKey === 'sandbase' && founderAuthorizedSandBase);
+
   const explicitCap = Number.isSafeInteger(Number(maxTokens)) && Number(maxTokens) > 0 && maxTokens !== null ? Number(maxTokens) : null;
-  const productionText = isPrivateTelegramSandbase || (isHostedWorkday && env.P2MEDIA_PREVIEW_ISOLATED !== 'true');
-  const sandbaseEffort = productionText && effort === 'medium' ? 'high'
-    : ['low', 'medium', 'high'].includes(effort) ? effort : 'low';
   const body = activeProviderKey === 'sandbase'
-    ? {
-        model: modelId,
-        messages,
-        ...(!productionText ? { temperature } : {}),
-        // Omit max_tokens on SandBase so models run freely up to their verified natural ceiling (384,000 completion tokens) —
-        // zero artificial caps that starve reasoning_tokens or truncate structured JSON.
-        reasoning_effort: sandbaseEffort,
-        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-        ...(Array.isArray(tools) && tools.length > 0 ? { tools, ...(toolChoice ? { tool_choice: toolChoice } : {}) } : {}),
-      }
+    ? (env.P2MEDIA_PREVIEW_ISOLATED === 'true'
+      ? {model:modelId,messages,temperature,reasoning_effort:['low','medium','high'].includes(effort)?effort:'low',
+        ...(jsonMode?{response_format:{type:'json_object'}}:{}),
+        ...(tools?.length?{tools,...(toolChoice?{tool_choice:toolChoice}:{})}:{})}
+      : buildSandBaseTextPayload({model:modelId,messages,effort,jsonMode,tools,toolChoice}))
     : {
         model: modelId,
         messages,

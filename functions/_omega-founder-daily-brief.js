@@ -1,3 +1,4 @@
+import { readMinutes } from './_council-minutes.js';
 /**
  * P2Media OMEGA 11 — Continuous Dual Acceptance, 15-Employee Knowledge Transparency,
  * Deterministic 14-Check Daily Assurance & 18-Point Daily Founder Intelligence Brief ($0.00, 0 LLM Calls)
@@ -333,12 +334,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
       `SELECT id, title_ar, publish_status, youtube_video_id FROM creator_episodes
         WHERE channel_id = ? AND created_at >= date('now', '-1 day') ORDER BY created_at DESC LIMIT 4`
     ).bind(channelId).all().catch(() => ({ results: [] })),
-    db.prepare(
-      `SELECT id, meeting_date, model_used, json_extract(decision_json, '$.today_primary_slot.topic_ar') AS p1,
-              json_extract(decision_json, '$.today_primary_slot.why_chosen_ar') AS w1,
-              json_extract(decision_json, '$.today_secondary_slot.topic_ar') AS p2
-         FROM creator_meetings WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1`
-    ).bind(channelId).first().catch(() => null),
+    readMinutes(db,channelId,cairo.date).catch(()=>null),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_curiosity_discoveries WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_knowledge WHERE channel_id = ? AND quarantined = 0`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM employee_individual_memory WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
@@ -433,7 +429,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     `3) الحلقات (${channelId}): منشورة وموثقة=${epCounts.published_youtube_verified || 0} | جاهزة للرندر=${(epCounts.ypp_approved_ready_to_render || 0) + (epCounts.remediated_ready_to_rerender || 0)} | مرفوضة/ملغاة=${(epCounts.qa_blocked_needs_fix || 0) + (epCounts.cancelled || 0)}${(todayEpsRes?.results || []).length ? ` | آخر 24س: ${(todayEpsRes.results || []).map((e) => `${e.id}(${e.publish_status})`).join('، ')}` : ' | آخر 24س: 0 حلقات جديدة'}`,
     `4) الجمهور والأداء: المشتركون=${chRow?.subscribers ?? 0} | مشاهدات 28ي=${chRow?.views_28d ?? 0} | متوسط الاحتفاظ=${chRow?.avg_pct_viewed ?? 0}% | آخر مزامنة=${chRow?.updated_at || 'غير متاح'}`,
     `5) الاكتشافات والمعرفة: اكتشافات الإنتاج=${discRes?.cnt || 0} | دروس مؤسسية=${knwCountRow?.cnt || 0} | ذاكرة فردية=${indivMemRow?.cnt || 0}`,
-    `6) خطط الموظفين وأسبابها: ${latestMtg ? `مجلس ${latestMtg.id} (${latestMtg.model_used}): [1] «${(latestMtg.p1 || '').slice(0, 55)}» (${(latestMtg.w1 || '').slice(0, 60)}) | [2] «${(latestMtg.p2 || '').slice(0, 55)}»` : 'بانتظار مجلس اليوم'}${(activeTasksRes?.results || []).length ? ` | أحدث مهام: ${(activeTasksRes.results || []).slice(0, 2).map((t) => `${t.owner || 'غير محدد'}:${t.status}`).join('، ')}` : ''}`,
+    `6) خطط الموظفين وأسبابها\n${latestMtg || 'بانتظار محضر مجلس اليوم'}\nأحدث المهام · ${(activeTasksRes?.results||[]).slice(0,2).map(t=>[t.owner,t.status].join(' ')).join('، ')||'غير متاح'}`,
     `7) التجارب والفرضيات المرفوضة: الإنتاج (مؤكدة=${prodExpMap.VALIDATED || 0}، مرفوضة=${prodExpMap.REJECTED || 0}) | Arena (مؤكدة=${arenaSnap.exp_valid}، مرفوضة بصدق=${arenaSnap.exp_rej})`,
     `8) نقل المعرفة SYNAPSE: الإنتاج=${prodSynRow?.cnt || 0} | Arena=${arenaSnap.syn_cnt} عملية نقل عابرة للموظفين`,
     `9) تركيب المهارات FRACTAL: الإنتاج=${prodFraRow?.cnt || 0} | Arena=${arenaSnap.fra_nodes} عقدة مهارية`,
@@ -456,6 +452,6 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     gate_summary: gateSummary,
     arena_v4: arenaSnap,
     arena_v5: v5,
-    report_ar: lines.join('\n').slice(0, 3900),
+    report_ar: lines.join('\n'),
   };
 }

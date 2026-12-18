@@ -1,3 +1,4 @@
+import { councilInputs, readMinutes, draftWarnings } from '../_council-minutes.js';
 import { ensureOmegaTables } from '../_omega-foundation.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
 import {
@@ -564,8 +565,12 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date).catch(() => ({
       verses_30d: [], surahs_14d: [], topics: [], last_5_published_titles: [],
     }));
+    const scheduled = meetingSlot === '10:15_morning_briefing' && !recoveryReceiptId;
+    const inputs = scheduled ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
+      .catch(()=>null) : null;
     const antiRepetitionContext = {
-      recentTitles: Array.from(new Set([...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 6),
+      google: inputs?.google, youtube: inputs?.youtube,
+      recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 6),
       blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
       blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
@@ -609,6 +614,13 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
         ...(result.reconciled_previous_receipt ? { reconciled_previous_receipt: result.reconciled_previous_receipt } : {}) },
     };
+    if (scheduled) {
+      const signals = result.councilSignals || {};
+      decision.council_context = { ...signals, pool: inputs?.rows[0]?.pool ?? null,
+        memories: (inputs?.rows || []).filter(m=>signals.titles?.includes(m.published_title))
+          .map(m=>({id:m.id,title_ar:m.title_ar,injected:m.published_title})),
+        warnings: await draftWarnings(db,channelId,cairo.date,decision).catch(()=>null) };
+    }
     const saved = await db.prepare(`INSERT OR IGNORE INTO creator_meetings
       (id,channel_id,meeting_date,meeting_slot,chair_agent_id,live_stats_json,outliers_json,decision_json,model_used,created_at)
       SELECT ?, ?, ?, ?, 'AGT-01', ?, '[]', ?, ?, ?
@@ -624,7 +636,9 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const handoff = MORNING_COUNCIL_SLOTS.includes(meetingSlot) && !recoveryReceiptId
       ? await queueVerifiedFounderPublicWorkday(env,{updateId:Number(cairo.date.replaceAll('-','')),commitSha:env.CF_PAGES_COMMIT_SHA,scheduledMeeting:id})
       : null;
+    const minutes = scheduled ? await readMinutes(db,channelId,cairo.date).catch(()=>null) : null;
     return { ok: true, id, channel_id: channelId, meeting_date: cairo.date, meeting_slot: meetingSlot,
+      ...(minutes ? { council_report_ar: minutes } : {}),
       workday_status:handoff?.status, status: HOLD_FOR_PRODUCTION_RELEASE, model_used: result.model, decision, queued: false, scheduled: false, published: false,
       notify_telegram: false, retryable: false };
   } catch { return blocked('COUNCIL_PUBLIC_OUTCOME_UNVERIFIED'); }
