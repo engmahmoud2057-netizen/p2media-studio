@@ -556,6 +556,41 @@ export async function inspectCouncilEvidence(db,channelId) {
   return {verified,failed,pending};
 }
 
+export async function checkMemoryReferences(db,channel,ids){
+  const {ARCHITECTURE_KNOWLEDGE_ID}=await import('./_omega-architecture-registry.js');
+  const sources={
+    mem:"employee_individual_memory",dec:"company_decision_ledger",salma:"salma_learning_findings",
+    disc:"omega_curiosity_discoveries",cre:"omega_collab_proposals",exp:"omega_scientific_experiments",
+    gap:"omega_forge_radar_signals",radar:"omega_forge_radar_signals"
+  };
+  const groups=new Map();
+  let incomplete=false;
+  for(const ref of new Set(ids)){
+    if(typeof ref!=='string'||!ref.trim()) return 'FAIL';
+    if(ref==='arch:'+ARCHITECTURE_KNOWLEDGE_ID) continue;
+    // A sample-size summary is not a durable source ID.
+    if(/^psych:AGT-16:s[0-9]+:c[0-9]+$/.test(ref)){incomplete=true;continue;}
+    const type=ref.split(':')[0];
+    const scoped=ref.includes(':')&&(Object.hasOwn(sources,type)||type==='syn');
+    const kind=scoped?type:'raw';
+    if(!groups.has(kind)) groups.set(kind,[]);
+    groups.get(kind).push(scoped?ref.slice(type.length+1):ref);
+  }
+  for(const [kind,values] of groups){
+    let sql;
+    if(kind==='raw') sql="SELECT id FROM omega_knowledge WHERE channel_id=?1 AND quarantined=0 AND source_deleted_at IS NULL AND (expires_at IS NULL OR datetime(expires_at)>datetime('now')) UNION SELECT id FROM creator_agent_memory WHERE channel_id=?1";
+    else if(kind==='syn') sql="SELECT id FROM omega_synapse_playbooks WHERE channel_id=?1 AND shadow_mode=0 UNION SELECT id FROM omega_synapse_experiences WHERE channel_scope=?1 AND status='VALIDATED'";
+    else sql='SELECT id FROM '+sources[kind]+' WHERE channel_id=?1'+(kind==='gap'?" AND radar_type='tool_gap'":kind==='radar'?" AND radar_type IN ('trend_radar','competitive_lab')":'');
+    try{
+      const rows=await db.prepare('SELECT DISTINCT s.id FROM ('+sql+') s JOIN json_each(?2) r ON s.id=r.value')
+        .bind(channel,JSON.stringify(values)).all();
+      const available=new Set(rows.results.map(r=>r.id));
+      if(values.some(id=>!available.has(id))) return 'FAIL';
+    }catch{incomplete=true;}
+  }
+  return incomplete||!ids.length?'INSUFFICIENT_EVIDENCE':'PASS';
+}
+
 export async function runDailyAutomatedAudit(db, env, {
   channelId = 'tamanina_space',
   auditMode = 'DAILY_LIGHTWEIGHT',
@@ -660,12 +695,7 @@ export async function runDailyAutomatedAudit(db, env, {
     } catch { return [null]; }
   });
   if (references.length) {
-    const rows=await db.prepare(`SELECT DISTINCT k.id FROM omega_knowledge k JOIN json_each(?) r ON k.id=r.value
-      WHERE k.channel_id=? AND k.quarantined=0 AND k.source_deleted_at IS NULL
-        AND (k.expires_at IS NULL OR datetime(k.expires_at)>datetime('now'))`)
-      .bind(JSON.stringify(references),channelId).all().catch(()=>null);
-    const available=new Set(rows?.results?.map(r=>r.id));
-    checkResults.memory_integrity=!rows ? 'INSUFFICIENT_EVIDENCE' : references.every(id=>available.has(id))?'PASS':'FAIL';
+    checkResults.memory_integrity=await checkMemoryReferences(db,channelId,references);
   }
   const meeting=await db.prepare(`SELECT m.id,m.decision_json,e.provenance_class,e.actual_model_and_provider_json,e.resource_consumption_json
     FROM creator_meetings m LEFT JOIN omega_execution_traces e ON e.channel_id=m.channel_id AND e.employee_id=m.chair_agent_id
@@ -960,7 +990,12 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
   ).bind(channelId).all().catch(() => ({ results: [] })))?.results || [];
 
   const verifiedLearnings = await readVerifiedLearningChains(db, env, channelId, learningChains);
+  const taskErrors=await db.prepare(`SELECT json_extract(checkpoint_json,'$.owner_role_id') AS employee_id,
+      sum(status='FAILED') failed,sum(status='OUTCOME_UNVERIFIED') uncertain FROM omega_tasks
+      WHERE channel_id=? AND json_valid(checkpoint_json) AND status IN ('FAILED','OUTCOME_UNVERIFIED')
+        AND datetime(updated_at)>=datetime('now','-24 hours') GROUP BY employee_id`).bind(channelId).all().catch(()=>null);
   const profiles = CREATOR_AGENTS_10.map((agent) => {
+    const errors=taskErrors?.results?.find(row=>row.employee_id===agent.id);
     const mySkills = skills.filter((s) => s.owner_agent_id === agent.id && s.status === 'VALIDATED');
     const myTraces = traces.filter((t) => t.employee_id === agent.id);
     const myLiveTraces = myTraces.filter(hasVerifiedLiveTrace);
@@ -987,6 +1022,8 @@ export async function buildEmployeeIntelligenceProfiles(db, { channelId = 'taman
       learning_transfers_count: myTransfers.length,
       independent_evaluations_count: independentEvals,
       repeated_errors_count: repeatedErrors,
+      failed_tasks:taskErrors?.results ? Number(errors?.failed||0):null,
+      uncertain_tasks:taskErrors?.results ? Number(errors?.uncertain||0):null,
       useful_contributions_count: usefulContribs,
       resource_efficiency: totalCalls > 0 ? Math.round((usefulContribs / totalCalls) * 10000) / 10000 : null,
       evidence_status: (mySkills.length + myLiveTraces.length + myTransfers.length + independentEvals) > 0 ? 'EVIDENCE_BACKED' : 'INSUFFICIENT_EVIDENCE',

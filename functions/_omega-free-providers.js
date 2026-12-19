@@ -1,4 +1,4 @@
-// Only public Arena work. Keys and model availability alone never authorize inference.
+// Public work only. A catalog listing alone never authorizes inference.
 export const providers = Object.freeze({
   orcarouter: {base:'https://api.orcarouter.ai/v1',key:'ORCAROUTER_API_KEY',models:[
     'deepseek/deepseek-v4.1-flash-free','deepseek/deepseek-v4-flash-free',
@@ -138,6 +138,76 @@ export function parseAdaptiveCooldownSeconds(response, failure, provider, nowMs 
   return 0;
 }
 
+// The public price list describes prepaid usage, not current shared capacity.
+// Never top up, change billing, follow redirects or accept an unpriced receipt.
+async function lockedAccount(key,send){
+  const read=async path=>{
+    const res=await send('https://www.runcrate.ai/api/v1/billing/'+path,{
+      method:'GET',redirect:'error',signal:AbortSignal.timeout(5000),headers:{Authorization:'Bearer '+key}});
+    if(!res.ok) throw Error('ACCOUNT_UNAVAILABLE');
+    return (await res.json()).data;
+  };
+  try{
+    const [b,a,u]=await Promise.all(['balance','auto-recharge','usage'].map(read));
+    if(a.enabled!==false || ![b.creditsBalance,b.activeUsageCost,b.floating_balance_usd,b.burn_usd_per_hour].every(zero)
+      || u.total_cost==null || !Number.isFinite(Number(u.total_cost))) return null;
+    return String(u.total_cost);
+  }catch{return null;}
+}
+
+function zeroReceipt(res,body){
+  const costs=[res.headers.get('X-LLM-Cost'),body.cost,body.cost_usd,body.usage?.cost,body.usage?.cost_usd]
+    .filter(x=>x!=null);
+  return costs.length>0 && costs.every(zero);
+}
+
+export async function runcratePublicAdmission(db,env,send,capability){
+  const key=env.RUNCRATE_API_KEY;
+  if(!key || env.P2MEDIA_RUNTIME_ENV!=='production' || env.P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY!=='true'
+    || !['public_youtube_council_decision','live_workday_council','live_workday_task'].includes(capability)) return null;
+  const now=Date.now(),model=providers.runcrate.models[0];
+  const lock=await db.prepare(`INSERT INTO arena_free_cooldowns(provider,model,cooldown_until_ms,reason)
+    SELECT 'runcrate','*',?,'CHECKING_FREE_CAPACITY'
+    WHERE EXISTS(SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0 AND omega_enabled=1)
+    AND EXISTS(SELECT 1 FROM creator_channels WHERE id='tamanina_space' AND auto_pilot_enabled=1)
+    ON CONFLICT(provider,model) DO UPDATE SET cooldown_until_ms=excluded.cooldown_until_ms,
+    reason=excluded.reason,updated_at=CURRENT_TIMESTAMP WHERE cooldown_until_ms<=?`).bind(now+900000,now).run();
+  if(lock.meta?.changes!==1) return null;
+  const hold=async(reason,ms=900000)=>{
+    await db.prepare("UPDATE arena_free_cooldowns SET reason=?,cooldown_until_ms=? WHERE provider='runcrate' AND model='*' AND cooldown_until_ms=?")
+      .bind(reason,Date.now()+ms,now+900000).run();
+    return null;
+  };
+  const catalog=await send(providers.runcrate.base+'/models',{redirect:'error',signal:AbortSignal.timeout(6000)});
+  const rows=catalog.ok?(await catalog.json()).data?.filter(x=>x.id===model):[];
+  if(rows?.length!==1 || !positive(rows[0].context_length)) return hold('MODEL_UNVERIFIED');
+  const start=await lockedAccount(key,send);
+  if(start===null) return hold('BILLING_UNVERIFIED');
+  const nonce=crypto.randomUUID().slice(0,8);
+  const a=Number.parseInt(nonce.slice(0,2),16)+7;
+  const res=await send(providers.runcrate.base+'/chat/completions',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(25000),
+    headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    body:JSON.stringify({model,stream:false,max_tokens:512,response_format:{type:'json_object'},
+      messages:[{role:'user',content:'أعد JSON فقط. ضع الرمز '+nonce+' في tag وحاصل ضرب '+a+' في ٣ ناقص ٢ في value وجمع كتاب في word.'}]})});
+  const body=await res.json().catch(()=>({}));
+  if(res.status===402 || (res.headers.has('X-LLM-Cost')&&!zero(res.headers.get('X-LLM-Cost'))) ||
+      [body.cost,body.cost_usd,body.usage?.cost,body.usage?.cost_usd].some(x=>x!=null&&!zero(x))) return hold('FREE_COST_BLOCKED',86400000);
+  if(!res.ok){
+    const delay=parseAdaptiveCooldownSeconds(res,body.error,'runcrate');
+    return hold(body.error?.code==='free_tier_paused'?'FREE_TIER_PAUSED':'FREE_ROUTE_UNAVAILABLE',Math.max(900,delay)*1000);
+  }
+  let answer;
+  try{answer=JSON.parse(body.choices[0].message.content);}catch{return hold('UNVERIFIED_PROBE');}
+  if(!zeroReceipt(res,body)||body.model!==model||!body.id||!positive(body.usage?.total_tokens)
+    ||body.choices[0].finish_reason!=='stop'||answer?.tag!==nonce||answer.value!==a*3-2||answer.word!=='كتب'
+    ||await lockedAccount(key,send)!==start) return hold('UNVERIFIED_PROBE');
+  // Single-use admission, not a claim about weekly/session balances.
+  return {provider:'runcrate',id:model,context:rows[0].context_length,window:'public:'+nonce,
+    requests:1,tokens:rows[0].context_length,expires:new Date(Date.now()+30000).toISOString(),
+    prepaidGuard:start,probeTokens:body.usage.total_tokens};
+}
+
 export async function freeProviderFallback(db, env, options, writeTrace) {
   const {employeeId,capability,prompt,maxTokens,jsonMode,correlationId,idempotencyKey,fetchImpl}=options;
   const kind=arenaWorkClass(capability,idempotencyKey);
@@ -151,7 +221,9 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
     const preferred = r => r.provider === 'runcrate' && r.id === 'zai-org/GLM-5.3';
     routes.sort((a,b) => Number(preferred(b)) - Number(preferred(a)));
   }
-  if (!routes.length) return null;
+  const checkAccount=production && env.P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY==='true' &&
+    env.RUNCRATE_API_KEY && options.afterDeepSeek && !env.OMEGA_FREE_PROVIDER_PROFILES;
+  if (!routes.length && !checkAccount) return null;
   const hold=new TextEncoder().encode(prompt).length+maxTokens+256;
   const fetchFn=fetchImpl||fetch, catalogs=new Map();
   await db.prepare(`CREATE TABLE IF NOT EXISTS arena_free_usage
@@ -160,7 +232,13 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
   await db.prepare(`CREATE TABLE IF NOT EXISTS arena_free_cooldowns
     (provider TEXT,model TEXT,cooldown_until_ms INTEGER NOT NULL,reason TEXT,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
      PRIMARY KEY(provider,model))`).run();
-  for (const {provider,id:model,window,requests,tokens,context,expires} of routes) {
+  if(checkAccount){
+    const route=await runcratePublicAdmission(db,env,fetchFn,capability).catch(()=>null);
+    if(!route) return null;
+    catalogs.set('runcrate',[route.id]);
+    routes.push(route);
+  }
+  for (const {provider,id:model,window,requests,tokens,context,expires,prepaidGuard,probeTokens} of routes) {
     if (hold>context || hold>tokens) continue;
     const nowMs = Date.now();
     const cd = await db.prepare('SELECT cooldown_until_ms FROM arena_free_cooldowns WHERE provider=? AND model=?').bind(provider, model).first().catch(() => null);
@@ -183,6 +261,10 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
       continue;
     }
     const start=Date.now(),spec=providers[provider],key=env[spec.key];
+    if(prepaidGuard!==undefined && await lockedAccount(key,fetchFn)!==prepaidGuard){
+      await db.prepare("UPDATE arena_free_usage SET state='REJECTED',tokens=0 WHERE op=? AND provider=? AND model=?").bind(idempotencyKey,provider,model).run();
+      return null;
+    }
     const response=await fetchFn(spec.base+'/chat/completions',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(90000),
       headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',
@@ -198,7 +280,7 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
       ? (await response.clone().json().catch(()=>null))?.error : null;
     const reason=provider==='orcarouter' ? failure?.metadata?.reason : null;
     const paused=provider==='runcrate' && response.status===503 && failure?.code==='free_tier_paused';
-    if (paused || response.status===429 || (response.status===400 && reason==='err_free_prompt_cap')) {
+    if (paused || (production && response.status===503) || response.status===429 || (response.status===400 && reason==='err_free_prompt_cap')) {
       const adaptiveSec = !paused ? parseAdaptiveCooldownSeconds(response, failure, provider, Date.now()) : 0;
       const transientRate = response.status === 429 && adaptiveSec > 0 && adaptiveSec <= 300
         && (reason === 'err_free_model_rate' || (provider === 'zai' && String(failure?.code) === '1305') || provider === 'openrouter' || provider === 'aihubmix');
@@ -217,6 +299,8 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
     }
     if (!response.ok) throw new Error('INFERENCE_OUTCOME_UNVERIFIED');
     const r=await response.json(),u=r.usage,text=r.choices?.[0]?.message?.content;
+    if(prepaidGuard!==undefined && (!zeroReceipt(response,r) || await lockedAccount(key,fetchFn)!==prepaidGuard))
+      throw Error('FREE_COST_UNCONFIRMED');
     const prices=[r.cost,r.cost_usd,u?.cost,u?.cost_usd].filter(v=>v!==undefined);
     if (provider==='orcarouter' && !zero(u?.cost_usd)) throw new Error('ORCA_COST_UNCONFIRMED');
     if (provider==='orcarouter' && response.headers.get('x-orca-zdr')!=='active') throw new Error('PRIVACY_UNVERIFIED');
@@ -227,17 +311,19 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
         typeof text!=='string' || !text.trim() || text.includes(key) || r.choices[0].finish_reason!=='stop' ||
         ![u?.prompt_tokens,u?.completion_tokens,u?.total_tokens].every(positive) ||
         u.total_tokens!==u.prompt_tokens+u.completion_tokens || !prices.every(zero)) throw new Error('RECEIPT_INVALID');
-    const usage={input_tokens:u.prompt_tokens,output_tokens:u.completion_tokens,total_tokens:u.total_tokens,
+    const usage={...(probeTokens?{admission_tokens:probeTokens}:{}),input_tokens:u.prompt_tokens,output_tokens:u.completion_tokens,total_tokens:u.total_tokens,
       cost_usd:0,cost_evidence_source:prices.length?'ZERO_PRICE_AND_RECEIPT':'ZERO_PRICE_AND_FREE_ONLY_ACCOUNT'};
     const settled=await db.prepare("UPDATE arena_free_usage SET state='RETURNED',tokens=?,receipt=? WHERE op=? AND provider=? AND model=? AND state='PENDING'")
       .bind(u.total_tokens,r.id,idempotencyKey,provider,model).run();
     if (settled.meta?.changes!==1) throw new Error('FREE_USAGE_UNVERIFIED');
     const trace_id=await writeTrace(db,{executionId:'OMG-TRC-'+crypto.randomUUID(),employeeId,
       channelId:'tamanina_space',capability,provider,model,responseId:r.id,latencyMs:Date.now()-start,
-      usage,failoverTriggered:complex,geminiSkippedCooldown:false,provenanceClass:complex?'QUALIFIED_FALLBACK':'QUALIFIED_STANDARD',
-      operatingMode:production?options.operatingMode:'preview',correlationId,executed:true,llmCalls:1});
+      usage,failoverTriggered:complex,geminiSkippedCooldown:false,provenanceClass:production?'PARTIAL_OMEGA':complex?'QUALIFIED_FALLBACK':'QUALIFIED_STANDARD',
+      operatingMode:production?options.operatingMode:'preview',correlationId,executed:true,llmCalls:probeTokens?2:1});
     if (!trace_id) throw new Error('FREE_TRACE_UNVERIFIED');
-    return {ok:true,text,provider,model,trace_id,llm_calls:1,...(production?{failover_triggered:true,status:'RUNCRATE_FREE_RETURNED'}:{}),
+    if(prepaidGuard!==undefined)
+      await db.prepare("DELETE FROM arena_free_cooldowns WHERE provider='runcrate' AND model='*' AND reason='CHECKING_FREE_CAPACITY'").run();
+    return {ok:true,text,provider,model,trace_id,llm_calls:probeTokens?2:1,...(production?{failover_triggered:true,status:'RUNCRATE_FREE_RETURNED'}:{}),
       provider_response:{provider,model,response_id:r.id,provider_returned:true,usage}};
   }
   return null;

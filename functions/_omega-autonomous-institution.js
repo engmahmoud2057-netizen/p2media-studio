@@ -3622,8 +3622,17 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       ORDER BY updated_at DESC LIMIT 1`
   ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
   const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
+  // The date-scoped recovery above must not hide a pending pre-midnight job.
+  const carry= !wdRow && cairo.hhmm<'10:15' && await db.prepare(
+    `SELECT 1 pending FROM omega_idempotency_keys w JOIN omega_tasks t
+       ON t.id=json_extract(w.response_json,'$.job.task_id') AND t.correlation_id=w.correlation_id AND t.channel_id=w.channel_id
+       WHERE w.scope='founder_live_workday' AND w.channel_id=? AND w.status IN ('JOB_ASSIGNED','QUEUED')
+         AND w.idempotency_key='founder-live-workday:'||w.channel_id||':'||date(?,'-1 day')
+         AND t.status='PENDING' AND datetime(w.updated_at)<=datetime('now','-25 minutes')
+         AND coalesce(datetime(json_extract(w.response_json,'$.resume_after')),datetime('now'))<=datetime('now') LIMIT 1`
+  ).bind(channelId,cairo.date).first().catch(()=>null);
   const needsWorkdayLifecycle = Boolean(
-    (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
+    carry?.pending===1 || (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
     || (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status))
   );
   let lifecycle = null;
@@ -3679,7 +3688,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   // (b.7) Independent background V4/V5 Arena continuity whenever resource reserves permit
   // (NEVER postpones scientific experiments for any 7-day observation window; strictly preserves Production reserves & fail-closed active-run check!)
   let arenaBackgroundRecovery = null;
-  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && env?.ARENA_DB && env.ARENA_DB !== db) {
+  if (!needsWorkdayLifecycle && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && env?.ARENA_DB && env.ARENA_DB !== db) {
     arenaBackgroundRecovery = await maybeDispatchUnattendedArenaRecovery(env, {
       triggerSource: 'cloudflare_heartbeat',
       slot: 'heartbeat_background_arena',

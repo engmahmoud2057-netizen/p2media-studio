@@ -310,3 +310,41 @@ test('Runcrate production rejects HTTP 402, positive header or positive usage',a
       idempotencyKey:'test',fetchImpl},async()=> 'unexpected'),/FREE_COST_BLOCKED|RECEIPT_INVALID/);
   }
 });
+
+test('Production Runcrate shared capacity is independent of list prices and fenced by account checks',async()=>{
+  for(const scenario of ['paused','charged','recharge','missing','paid','success']){
+    const {db,sql}=fixture(),model=providers.runcrate.models[0];
+    const env={RUNCRATE_API_KEY:'fixture',P2MEDIA_RUNTIME_ENV:'production',P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY:'true'};
+    let calls=0;
+    const send=async(url,init)=>{
+      assert.equal(init.redirect,'error');
+      if(url.endsWith('/models')) return Response.json({data:[{id:model,pricing:{prompt:0.1,completion:1},context_length:10000}]});
+      if(url.includes('/billing/')){
+        assert.equal(init.method,'GET');
+        const data=url.endsWith('/balance')?{creditsBalance:scenario==='charged'?1:0,activeUsageCost:0,burn_usd_per_hour:0,floating_balance_usd:0}
+          :url.endsWith('/auto-recharge')?{enabled:scenario==='recharge'}:{total_cost:0};
+        return Response.json({data});
+      }
+      assert.equal(url,'https://api.runcrate.ai/v1/chat/completions');
+      const question=JSON.parse(init.body).messages[0].content;
+      calls++;
+      if(scenario==='paused')return Response.json({error:{code:'free_tier_paused'}},{status:503});
+      const answer=calls===1?JSON.stringify({tag:question.match(/الرمز (\w+)/)[1],value:Number(question.match(/ضرب (\d+)/)[1])*3-2,word:'كتب'}):'ok';
+      return Response.json({id:'r'+calls,model,usage:{total_tokens:3,prompt_tokens:1,completion_tokens:2,
+        ...(scenario==='missing'?{}:{cost:scenario==='paid'?1:0})},choices:[{finish_reason:'stop',message:{content:answer}}]});
+    };
+    const run=()=>freeProviderFallback(db,env,{production:true,afterDeepSeek:true,capability:'live_workday_task',
+      prompt:'public task',idempotencyKey:'op',maxTokens:80,fetchImpl:send},async()=> 'verified');
+    const result=await run();
+    if(scenario==='success'){
+      assert.equal(result.provider,'runcrate');
+      assert.equal(result.llm_calls,2);
+      assert.equal(result.provider_response.usage.cost_usd,0);
+    }else{
+      assert.equal(result,null);
+      await run();
+      assert.equal(calls,['charged','recharge'].includes(scenario)?0:1);
+      if(scenario==='paused')assert.equal(sql.prepare("SELECT reason FROM arena_free_cooldowns WHERE model='*'").get().reason,'FREE_TIER_PAUSED');
+    }
+  }
+});

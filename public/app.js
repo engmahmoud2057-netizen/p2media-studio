@@ -533,7 +533,7 @@ function renderAll(d) {
   if ($('kpiHours')) $('kpiHours').textContent = `${ch.watch_hours_28d ?? 0} ساعة مشاهدة`;
   if ($('kpiSubs')) $('kpiSubs').textContent = formatArabicCount(ch.subscribers || 0);
   if ($('kpiSubsTarget')) $('kpiSubsTarget').textContent = `هدف YPP: ${ch.ypp_progress?.tier2_full_ad_revenue?.subs_pct || 0}%`;
-  const empCount = (d.agents || []).length || 15;
+  const empCount = Array.isArray(d.agents) ? d.agents.length : '—';
   if ($('kpiEmployees')) $('kpiEmployees').textContent = String(empCount);
   if ($('agentsCountChip')) $('agentsCountChip').textContent = `${empCount} موظف`;
 
@@ -776,7 +776,7 @@ function renderCompactOmegaIntel(feed, evo) {
   }
   if (profBox && evo && Array.isArray(evo.employee_profiles)) {
     profBox.textContent = evo.employee_profiles
-      .map((p) => `${p.employee_id} ${p.name_ar}: مهارات=${p.validated_skills_count} | اكتشافات=${p.successful_discoveries_count} | معرفة=${p.applied_knowledge_count} | نقل=${p.learning_transfers_count} | أخطاء=${p.repeated_errors_count} | إسهامات=${p.useful_contributions_count} (${p.evidence_status})`)
+      .map((p) => `${p.employee_id} ${p.name_ar}: مهارات=${p.validated_skills_count} | اكتشافات=${p.successful_discoveries_count} | معرفة=${p.applied_knowledge_count} | نقل=${p.learning_transfers_count} | أخطاء النتائج=${p.repeated_errors_count} | مهام فاشلة خلال 24س=${p.failed_tasks ?? "—"} | غير مؤكدة=${p.uncertain_tasks ?? "—"} | إسهامات=${p.useful_contributions_count} (${p.evidence_status})`)
       .join('\n');
   }
 }
@@ -914,7 +914,7 @@ $('btnCancelChannelModal')?.addEventListener('click', () => $('channelFactoryMod
 $('channelFactoryForm')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('btnSubmitChannelFactory');
-  await withBusy(btn, 'الـ 15 موظفاً يجهّزون مخطط القناة الكامل (12 عنصر)...', async () => {
+  await withBusy(btn, 'الموظفون يجهّزون مخطط القناة الكامل (12 عنصر)...', async () => {
     const res = await api('/api/channel-factory', {
       method: 'POST',
       body: JSON.stringify({

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { hydrateEnvConfig, parseValidatedConfigJson } from '../functions/_omega-env-config.js';
 
@@ -44,6 +45,9 @@ test('Deployment preflight variable-count check passes with < 50 total estimated
   assert.ok(parsed.estimated_total_prod_vars < 50, `Expected < 50, got ${parsed.estimated_total_prod_vars}`);
   assert.ok(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.bytes < 5000);
   assert.ok(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.bytes < 5000);
-  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 29);
+  const bundles=[...readFileSync('wrangler.toml','utf8').matchAll(/^P2MEDIA_RUNTIME_CONFIG_JSON = '([^']+)'/gm)].map(m=>parseValidatedConfigJson(m[1]));
+  assert.equal(bundles.find(x=>x.P2MEDIA_RUNTIME_ENV==='production').P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY,'true');
+  assert.equal(bundles.find(x=>x.P2MEDIA_RUNTIME_ENV==='preview').P2MEDIA_RUNCRATE_PUBLIC_FREE_ONLY,undefined);
+  assert.equal(parsed.bundles.P2MEDIA_RUNTIME_CONFIG_JSON.keys_count, 30);
   assert.equal(parsed.bundles.P2MEDIA_TELEGRAM_CONFIG_JSON.keys_count, 16);
 });

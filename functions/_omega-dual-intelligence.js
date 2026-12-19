@@ -1880,7 +1880,9 @@ async function executePublicNumericTask(db, env = {}, {
   // Only independent text generation can continue. Never replay the timed-out operation or tools.
   if(single && (isTransientText(result) || ambiguousTimeout)) {
     const first=result;
-    const sanitized=sanitizeScopedReasoningContext(prompt,{channelId});
+    // Keep the internal employee brief within its approved provider boundary.
+    const publicPrompt=liveWorkday?[publicSnapshot,editorialContext,liveInstruction].filter(Boolean).join('\n'):prompt;
+    const sanitized=sanitizeScopedReasoningContext(publicPrompt,{channelId});
     const state=env.RUNCRATE_API_KEY && await db.prepare("SELECT active_production_mode AS operating_mode FROM omega_execution_traces WHERE execution_id=? AND channel_id=?")
       .bind(first.trace_id||'',channelId).first().catch(()=>null);
     if(state && sanitized.text?.trim() && env.RUNCRATE_API_KEY && channelId==='tamanina_space') {

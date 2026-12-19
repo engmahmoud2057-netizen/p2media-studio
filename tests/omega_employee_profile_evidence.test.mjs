@@ -53,3 +53,14 @@ test('all 15 employee profiles use canonical names and roles; simulations do not
     sql.close();
   }
 });
+
+test('memory lookup resolves typed sources, distinguishes uncertain summaries and rejects other channels',async()=>{
+  const {checkMemoryReferences}=await import('../functions/_omega-continuous-assurance.js');
+  const sql=new DatabaseSync(':memory:');
+  sql.exec("CREATE TABLE employee_individual_memory(id,channel_id); INSERT INTO employee_individual_memory VALUES ('m','a'),('private','b')");
+  const db={prepare:q=>({bind:(...args)=>({all:async()=>({results:sql.prepare(q).all(...args)})})})};
+  assert.equal(await checkMemoryReferences(db,'a',['mem:m']),'PASS');
+  assert.equal(await checkMemoryReferences(db,'a',['mem:private']),'FAIL');
+  assert.equal(await checkMemoryReferences(db,'a',['mem:m','psych:AGT-16:s3:c8']),'INSUFFICIENT_EVIDENCE');
+  sql.close();
+});
