@@ -2999,6 +2999,25 @@ def run_cinema_vision_self_repair_loop(
     }
 
 
+def episode_uses_recitation(channel_id, script):
+    """Legacy scripts may signal recitation with scene metadata instead of a mode."""
+    scenes = script.get("scenes") or []
+    marked = [s for s in scenes if s.get("is_quran_recitation") or s.get("surah_ayah_ref")
+              or s.get("scene_role") == "verified_quran_ayah" or s.get("character_id") == "quran_reciter"
+              or s.get("locked_voice") == "VERIFIED_HUMAN_RECITER_ONLY"]
+    selected = bool(marked or script.get("surah_ayah_ref") or script.get("verse_mode") == "AYAH_ANCHORED")
+    if channel_id != "tamanina_space":
+        if selected:
+            raise ValueError("UNSUPPORTED_RECITATION")
+        return False
+    if script.get("verse_mode") not in (None, "AYAH_ANCHORED" if selected else "REFLECTION_ONLY"):
+        raise ValueError("VERSE_MODE_CONFLICT")
+    if selected and (not marked or any(s.get("is_quran_recitation") is not True or str(s.get("voiceover") or "").strip()
+                                       or s.get("locked_voice") not in (None, "", "VERIFIED_HUMAN_RECITER_ONLY") for s in marked)):
+        raise ValueError("UNVERIFIED_RECITATION")
+    return selected
+
+
 def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Path, float, list[int], dict[str, Any], dict[str, Any]]:
     """CPU-Only (0s GPU, $0.00) Cinema Lab-Integrated Multi-Mode Producer for «مساحة طمأنينة» (tamanina_space) & general channels.
     Integrates Cinema Lab (`cinematic_arabic_director.py`, `cinematic_media_free.py`, `vision_scorecard.py`, `effect_genome_registry.json`):
@@ -3050,7 +3069,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     sc = episode.get("script") or {}
     raw_scenes = sc.get("scenes") or []
     ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "tamanina_space").strip()
-    is_religious_channel = (ch_id == "tamanina_space") or bool(sc.get("surah_ayah_ref")) or any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
+    is_religious_channel = ch_id == "tamanina_space"
     music_allowed = bool(sc.get("music_allowed", False)) if not is_religious_channel else False
     illustrations_allowed = bool(sc.get("illustrations_allowed", False)) if not is_religious_channel else False
     cinema_mods = _import_cinema_lab_modules()
@@ -3071,14 +3090,12 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ep_engine = visual_mode_plan["production_engine"]
     ep_stock_query = str(sc.get("stock_nature_query") or "").strip()
 
-    has_quran_scene = any(bool(s.get("is_quran_recitation")) for s in raw_scenes)
+    has_quran_scene = episode_uses_recitation(ch_id, sc)
     verified_ayah: dict[str, Any] = {}
     reciter_mp3 = work / "quran_none.mp3"
-    reciter = str(sc.get("reciter_edition") or "ar.alafasy").strip()
-    if reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
-        reciter = "ar.alafasy"
+    reciter = str(sc.get("reciter_edition") or "").strip()
     surah_num, ayah_num = None, None
-    if has_quran_scene or is_religious_channel:
+    if has_quran_scene:
         scene_ayah_ref = next(
             (str(s.get("surah_ayah_ref") or "").strip() for s in raw_scenes if str(s.get("surah_ayah_ref") or "").strip()),
             "",
@@ -3090,6 +3107,13 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         surah_num, ayah_num = int(m_ref.group(1)), int(m_ref.group(2))
         if not (1 <= surah_num <= 114 and 1 <= ayah_num <= 286):
             raise ValueError(f"MISSING_SURAH_AYAH_REF: out-of-range surah_ayah_ref={ayah_ref!r}")
+        if reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
+            raise ValueError("UNVERIFIED_RECITATION")
+        for scene in raw_scenes:
+            if scene.get("is_quran_recitation"):
+                scene_ref = str(scene.get("surah_ayah_ref") or ayah_ref).strip().replace("：", ":")
+                if scene_ref != f"{surah_num}:{ayah_num}" or scene.get("reciter_edition", reciter) != reciter:
+                    raise ValueError("UNVERIFIED_RECITATION")
         # 1. Fetch verified Uthmani Quran text & human reciter MP3 from api.alquran.cloud (NEVER TTS for Quran!)
         verified_verse = fetch_verified_quran_verse(surah_num, ayah_num, reciter=reciter)
         verified_ayah = {

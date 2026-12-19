@@ -1,4 +1,4 @@
-import { writerContext, literalReviews } from './_studio-remediation.js';
+import { writerContext, literalReviews, verseChoice } from './_studio-remediation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from './_creator-core.js';
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recordOmegaEvidence, writeOmegaAuditLog } from './_omega-foundation.js';
@@ -863,20 +863,20 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     }
     const writing = live && record.job.owner_role_id==='AGT-04' && !record.job.review;
     const drafting = writing && /سيناريو|سكري?بت|نص الحلقة|مسودة|صياغة|تعديل|مراجعة|تنقيح|إعادة كتابة|draft|script|revis/i.test(record.job.task_ar);
-    let writerBrief = '';
+    let writerBrief = '', writerWindow;
     if (writing) {
       const {loadRecent14DayTopicsAndVerses} = await import('./api/meeting.js');
-      const window = await loadRecent14DayTopicsAndVerses(db,channel,date,{forEpisodeRelease:true});
+      writerWindow = await loadRecent14DayTopicsAndVerses(db,channel,date,{forEpisodeRelease:true});
       const reviews = literalReviews((depCheck.hydratedHistory || record.history || [])
         .filter(e=>e.artifact?.receipt?.response_id && e.artifact.receipt.cost_usd===0)
         .map(e=>({...e.job,artifact:e.artifact})));
-      writerBrief = await writerContext(db,channel,date,window,reviews,Number(record.job.retry || 0));
+      writerBrief = await writerContext(db,channel,date,writerWindow,reviews,Number(record.job.retry || 0));
       if (record.job.retry) writerBrief += '\nأصلح المرجع والصيغة واتبع بنية المخرج المطلوبة بدقة.';
       // Already included literally in the writer brief. Avoid duplicating review text.
       for (const peer of peers) {
         if (peer.role==='AGT-07' && reviews.includes(peer.output)) peer.output='AGT-07: النص الكامل مرفق أعلاه';
       }
-      if (drafting) writerBrief += '\nReturn the final draft as JSON with surah_ayah_ref (string) and text_ar (complete draft).';
+      if (drafting) writerBrief += '\nReturn the final draft as JSON with verse_mode, any applicable reference, and text_ar (complete draft).';
     }
     const workerArgs={writerBrief,
       ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,roleContext:workerRoleContext,
@@ -951,10 +951,12 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const {parseValidSurahAyahRef} = await import('./api/meeting.js');
       let draft;
       try { draft=JSON.parse(sanitizedText.text); } catch { /* reject malformed draft */ }
-      if (typeof draft?.surah_ayah_ref!=='string' || !parseValidSurahAyahRef(draft.surah_ayah_ref)
+      const choice = verseChoice(channel,draft,parseValidSurahAyahRef);
+      const repeated = choice.ref && writerWindow.verses_30d.includes(choice.ref);
+      if (choice.error || repeated || !draft
           || typeof draft.text_ar!=='string' || !draft.text_ar.trim()) {
         sanitizedText.safe=false;
-        sanitizedText.reason='MISSING_SURAH_AYAH_REF';
+        sanitizedText.reason=choice.error || (repeated ? 'ANTI_REPETITION_BLOCKED' : 'INVALID_DRAFT');
       }
     }
     const dupHistoryReceipt = Boolean(receipt?.response_id && history.some(item=>item.artifact?.receipt.response_id===receipt.response_id));

@@ -1,3 +1,4 @@
+import { choicePrompt, versePolicy } from './_studio-remediation.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {
   APPROVED_DEEPSEEK_FLOOR_MODEL,
@@ -1813,12 +1814,14 @@ async function executePublicNumericTask(db, env = {}, {
       if (safeTitles.length) {
         lines.push(`Recent published titles (historical memory for creative variety — avoid repeating near-identical themes): ${safeTitles.join(' | ')}`);
       }
-      lines.push('BANNED_VERSES_14D='+JSON.stringify((antiRepetitionContext.blockedVerses14d || []).filter(v=>/^\d{1,3}:\d{1,3}$/.test(v))));
-      if (safeVerses.length) {
-        lines.push(`Blocked surah:ayah refs (30d exact-verse policy — do NOT reuse these exact ayahs): ${safeVerses.join(', ')}`);
-      }
-      if (safeSurahs.length) {
-        lines.push(`Recent surah numbers (14d historical memory — different ayahs remain permitted): ${safeSurahs.join(', ')}`);
+      if (versePolicy(channelId)==='OPTIONAL') {
+        lines.push('BANNED_VERSES_14D='+JSON.stringify((antiRepetitionContext.blockedVerses14d || []).filter(v=>/^\d{1,3}:\d{1,3}$/.test(v))));
+        if (safeVerses.length) {
+          lines.push(`Blocked surah:ayah refs (30d exact-verse policy — do NOT reuse these exact ayahs): ${safeVerses.join(', ')}`);
+        }
+        if (safeSurahs.length) {
+          lines.push(`Recent surah numbers (14d historical memory — different ayahs remain permitted): ${safeSurahs.join(', ')}`);
+        }
       }
       if (safeKeywords.length) {
         lines.push(`Recent dominant keywords (historical memory only): ${safeKeywords.join('، ')}`);
@@ -1835,12 +1838,13 @@ async function executePublicNumericTask(db, env = {}, {
     editorialContext,
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
     ...councilAntiRepetitionLines,
-    'Choose two distinct Shorts ideas independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
+    'Choose two distinct ideas and their formats independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
-    'Do not claim any real action or add dates, production instructions, external URLs, quotations, verses or unverified facts. No queue, schedule, runtime commands, or publishing.',
+    'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
     'Use at most 12 words per text field; JSON must be complete and unwrapped.',
-    'Select distinct unused valid surah_ayah_ref per slot as digits:digits without quoting verse text. Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
+    versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
+    'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
     'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
   ].join('\n') : isTrends ? [
     'You are the Egyptian public trend analyst. Give actionable editorial analysis from this one public observation, no actions or claims of execution.',

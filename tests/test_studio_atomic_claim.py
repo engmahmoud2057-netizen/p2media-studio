@@ -248,3 +248,27 @@ class StudioAtomicRuntime(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx:
                     renderer.build_tamanina_motion_episode_mp4(bad_ep)
                 self.assertIn('MISSING_SURAH_AYAH_REF', str(ctx.exception))
+
+    def test_optional_recitation_scope_and_no_tts(self):
+        plain = {"verse_mode": "REFLECTION_ONLY", "scenes": [{"voiceover": "تأمل"}]}
+        self.assertFalse(renderer.episode_uses_recitation("tamanina_space", plain))
+        self.assertFalse(renderer.episode_uses_recitation("other", {"scenes": []}))
+        scene = {"is_quran_recitation": True, "voiceover": ""}
+        script = {"verse_mode": "AYAH_ANCHORED", "surah_ayah_ref": "2:186", "scenes": [scene]}
+        self.assertTrue(renderer.episode_uses_recitation("tamanina_space", script))
+        with self.assertRaisesRegex(ValueError, "UNSUPPORTED_RECITATION"):
+            renderer.episode_uses_recitation("other", script)
+        scene["voiceover"] = "disallowed"
+        with self.assertRaisesRegex(ValueError, "UNVERIFIED_RECITATION"):
+            renderer.episode_uses_recitation("tamanina_space", script)
+
+    def test_recitation_rejects_mismatched_source(self):
+        from studio import religious_content_guard as guard
+        response = {"code": 200, "data": [
+            {"edition": {"identifier": "quran-uthmani"}, "surah": {"number": 2}, "numberInSurah": 186, "text": "fixture"},
+            {"edition": {"identifier": "ar.husary"}, "surah": {"number": 2}, "numberInSurah": 187, "audio": "https://example.invalid/audio"},
+        ]}
+        with patch.object(guard.urllib.request, "urlopen") as fetch:
+            fetch.return_value.__enter__.return_value.read.return_value = json.dumps(response).encode()
+            with self.assertRaisesRegex(RuntimeError, "QURAN_SOURCE_MISMATCH"):
+                guard.fetch_verified_quran_verse(2, 186, "ar.husary")

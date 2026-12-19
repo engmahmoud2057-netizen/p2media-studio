@@ -369,7 +369,7 @@ test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / la
     { channelId: 'tamanina_space', topic: 'موضوع بدون آية', slot: 'primary' },
   );
   assert.equal(genMissing.ok, false);
-  assert.equal(genMissing.status, 'MISSING_SURAH_AYAH_REF');
+  assert.equal(genMissing.status, 'TAMANINA_GENERATION_UNVERIFIED'); // No provider; a verse is optional.
 
   // Seed published 65:3 on 2026-12-09 (8 days ago vs 2026-12-17) and 2:186 on 2026-11-25 (22 days ago: >14d, <30d)
   sql.exec(`
@@ -428,7 +428,7 @@ test('Micro Fix: Fail-Closed MISSING_SURAH_AYAH_REF + 30d verse / 14d surah / la
       model_generated: true,
       provenance: { response_id: 'mtg-resp-test', cost_usd: 0 },
       sovereign_episode_count: 2,
-      today_primary_slot: { topic_ar: 'موضوع جديد بدون آية', surah_ayah_ref: '' },
+      today_primary_slot: { topic_ar: 'موضوع جديد بدون آية', verse_mode:'AYAH_ANCHORED', surah_ayah_ref: '' },
       today_secondary_slot: { topic_ar: 'الفرج واليقين بالله', surah_ayah_ref: '65:3' },
     }),
     '2026-12-17T08:15:00Z',

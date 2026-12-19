@@ -170,7 +170,7 @@ def fetch_verified_quran_verse(surah: int, ayah: int, reciter: str = "ar.alafasy
     if not (1 <= s_num <= 114 and 1 <= a_num <= 286):
         raise ValueError(f"INVALID_QURAN_REF:{s_num}:{a_num}")
     clean_reciter = str(reciter or "ar.alafasy").strip()
-    if not VALID_RECITER_RE.match(clean_reciter):
+    if clean_reciter not in ("ar.alafasy", "ar.husary", "ar.minshawi"):
         raise ValueError(f"INVALID_RECITER_EDITION:{clean_reciter}")
     url = f"https://{OFFICIAL_QURAN_API_HOST}/v1/ayah/{s_num}:{a_num}/editions/quran-uthmani,{clean_reciter}"
     req = urllib.request.Request(url, headers={"User-Agent": "P2Media-ReligiousGuard/1.0"})
@@ -180,10 +180,14 @@ def fetch_verified_quran_verse(surah: int, ayah: int, reciter: str = "ar.alafasy
         raise RuntimeError(f"QURAN_SOURCE_UNAVAILABLE: official API failed for {surah}:{ayah}")
     text_ed = payload["data"][0]
     audio_ed = payload["data"][1]
+    for edition, expected in ((text_ed, "quran-uthmani"), (audio_ed, clean_reciter)):
+        if ((edition.get("edition") or {}).get("identifier") != expected
+                or (edition.get("surah") or {}).get("number") != s_num or edition.get("numberInSurah") != a_num):
+            raise RuntimeError("QURAN_SOURCE_MISMATCH")
     surah_obj = text_ed.get("surah") or {}
     exact_text = str(text_ed.get("text") or "").strip()
     audio_url = str(audio_ed.get("audio") or "").strip()
-    if not exact_text or not audio_url:
+    if not exact_text or not audio_url.startswith("https://"):
         raise RuntimeError("QURAN_VERIFICATION_INCOMPLETE: missing exact text or verified reciter audio")
     surah_ar = str(surah_obj.get("name") or f"سورة {surah}")
     return VerifiedQuranVerse(

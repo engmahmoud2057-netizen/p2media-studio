@@ -245,12 +245,17 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
     );
 
     let llmCalls = 0;
-    t.mock.method(globalThis, 'fetch', async (url) => {
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
       const u = String(url);
       if (u.includes('generativelanguage.googleapis.com')) {
+        if (init?.body?.includes('revision_items مصفوفة')) return Response.json({
+          responseId:'review-'+llmCalls,candidates:[{content:{parts:[{text:JSON.stringify({decision:'APPROVE',revision_items:[],notes_ar:'تم الفحص'})}]}}],
+          usageMetadata:{promptTokenCount:50,candidatesTokenCount:30,totalTokenCount:80},
+        });
         llmCalls += 1;
         const idx = llmCalls;
         const epJson = {
+          format: 'short',
           title_ar: idx === 1
             ? 'ليه قلبك بيقلق على رزق بكرة والآية دي كفاية؟'
             : 'سر هدوء القلب وسط زحمة التفكير قبل النوم',
@@ -363,15 +368,15 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
     await t.test('D1 rejected slot → full AGT-07 revision → free choice → approval or sealed third refusal', async () => {
       const {DEEPSEEK_SANDBASE_FREE_MODEL_ID:model,DEEPSEEK_SANDBASE_MODELS_URL:models,DEEPSEEK_SANDBASE_CHAT_URL:chat} =
         await import('../functions/_omega-dual-intelligence.js');
-      const {writerContext,scriptReference} = await import('../functions/_studio-remediation.js');
+      const {writerContext,verseChoice} = await import('../functions/_studio-remediation.js');
       const {parseValidSurahAyahRef:parse} = await import('../functions/api/meeting.js');
       assert.equal(parse('114:7'),null);
       assert.equal(parse('65:13'),null);
       assert.equal(parse('2:286').ref,'2:286');
-      assert.equal(scriptReference({scenes:[]},parse),'');
+      assert.equal(verseChoice('tamanina_space',{scenes:[]},parse).mode,'REFLECTION_ONLY');
       const draft=JSON.parse(dbEps[0].script_json);
       draft.surah_ayah_ref='1:3';
-      assert.equal(scriptReference(draft,parse),'');
+      assert.equal(verseChoice('tamanina_space',draft,parse).error,'MISSING_SURAH_AYAH_REF');
       const opts={...env,P2MEDIA_DUAL_INTELLIGENCE_MODE:'active',P2MEDIA_GEMINI_VISION_ONLY:'true',
         P2MEDIA_DEEPSEEK_PROVIDER:'sandbase',P2MEDIA_DEEPSEEK_QUALIFIED:'true',
         P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS:'verified-no-charge-429',
@@ -401,8 +406,14 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
         } else {
           prompts.push(prompt);
           draft.surah_ayah_ref='2:'+(100+prompts.length);
-          draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
-          response={topic_ar:reviews<2?'حسن الكلام':'العدل في الميزان',title_ar:(reviews<2?'أثر الكلمة الطيبة في يومك ':'إزاي ننصف غيرنا وقت الخلاف ')+prompts.length,hook_ar:'فكرت مرة في أثر كلمة طيبة؟',
+          if (!reviews) draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
+          if (reviews>=1) {
+            draft.verse_mode='REFLECTION_ONLY';
+            draft.surah_ayah_ref=null;
+            draft.reciter_edition=null;
+            draft.scenes[1]={scene_role:'reflection',stock_query_en:'two neighbors sharing a meal',voiceover:'الكلمة الطيبة بتفرق في يوم غيرك.'};
+          }
+          response={format:'short',topic_ar:reviews<2?'حسن الكلام':'العدل في الميزان',title_ar:(reviews<2?'أثر الكلمة الطيبة في يومك ':'إزاي ننصف غيرنا وقت الخلاف ')+prompts.length,hook_ar:'فكرت مرة في أثر كلمة طيبة؟',
             description_ar:'تأمل هادئ مع تلاوة خاشعة',sharia_review:{passed:true},script:draft,release_decision:'APPROVE'};
         }
         return Response.json({id:'sb-revision-'+calls,model,choices:[{message:{content:JSON.stringify(response)}}],usage:{prompt_tokens:55,completion_tokens:45,total_tokens:100}});
@@ -411,13 +422,17 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
       const success=await release('primary');
       assert.ok(success.released[0]?.episode_id,JSON.stringify(success.released));
       assert.equal(success.released[0].attempts,2);
+      const saved=JSON.parse(sql.prepare('SELECT script_json FROM creator_episodes WHERE id=?').get(success.released[0].episode_id).script_json);
+      assert.equal(saved.verse_mode,'REFLECTION_ONLY');
+      assert.equal(saved.surah_ayah_ref,null);
+      assert.equal(saved.workday_provenance.agt07_review.decision,'APPROVE');
       assert.ok(prompts[0].includes(notes));
       assert.match(prompts[0],/BANNED_VERSES_14D=.*65:3/);
       assert.ok(prompts[1].includes(item) && prompts[1].includes('REVISION_ATTEMPT=2'));
       for (const prompt of prompts) {
-        assert.match(prompt,/الموضوع والزاوية والآية من اختياركم/);
+        assert.match(prompt,/الموضوع والزاوية والشكل من اختياركم/);
         assert.doesNotMatch(prompt,/غيّر الزاوية|الموضوع المعتمد من المجلس|صحح الرفض|تعتمد زاوية/);
-        assert.match(prompt,/"surah_ayah_ref": "surah:ayah"/);
+        assert.match(prompt,/REFLECTION_ONLY.*AYAH_ANCHORED/);
       }
       const stopped=await release('secondary');
       assert.equal(stopped.released[0].error.attempts,3);
@@ -576,5 +591,33 @@ test('15-Employee knowledge profile, 14-check assurance, 18-point Daily Brief, a
   } finally {
     sql.close();
     arenaSql.close();
+  }
+});
+
+test('channel policy keeps optional recitation strict without imposing it on reflections or other channels', async () => {
+  const {versePolicy,verseChoice,writerContext}=await import('../functions/_studio-remediation.js');
+  const {parseValidSurahAyahRef:parse,detect14DayMeetingRepetition:check}=await import('../functions/api/meeting.js');
+  const ch='tamanina_space';
+  const scene={is_quran_recitation:true,surah_ayah_ref:'2:186',voiceover:''};
+  const script={verse_mode:'AYAH_ANCHORED',surah_ayah_ref:'2:186',reciter_edition:'ar.husary',scenes:[scene]};
+  const choice=changes=>verseChoice(ch,{...script,...changes},parse);
+  assert.equal(versePolicy(ch),'OPTIONAL');
+  assert.equal(choice({}).ref,'2:186');
+  assert.equal(choice({surah_ayah_ref:null}).error,'MISSING_SURAH_AYAH_REF');
+  assert.equal(choice({reciter_edition:'tts'}).error,'UNVERIFIED_RECITATION');
+  assert.equal(choice({scenes:[{...scene,voiceover:'not allowed'}]}).error,'UNVERIFIED_RECITATION');
+  assert.equal(choice({verse_mode:'REFLECTION_ONLY'}).error,'VERSE_MODE_CONFLICT');
+  const topic_ar='تأملات في أثر الصدق في العمل';
+  const history={verses_14d:['2:186'],verses_30d:['2:186'],topics:[topic_ar]};
+  assert.ok(check({today_primary_slot:script},history).repeated);
+  const plain={verse_mode:'REFLECTION_ONLY',topic_ar,surah_ayah_ref:null,scenes:[{voiceover:'نص'}]};
+  assert.equal(verseChoice(ch,plain,parse).ref,null);
+  assert.ok(check({today_primary_slot:plain},history).reasons.some(r=>r.startsWith('REPEATED_TOPIC_14D')));
+  const empty={prepare:()=>({bind:()=>({all:async()=>({results:[]})})})};
+  for (const channel of ['p2tech_yt','other']) {
+    assert.equal(versePolicy(channel),'DISABLED');
+    assert.equal(verseChoice(channel,{scenes:[]},parse).mode,'DISABLED');
+    assert.doesNotMatch(await writerContext(empty,channel,'2026-12-19',history),/verse|surah|ayah|آية/i);
+    assert.ok(check({today_primary_slot:plain},{...history,verse_policy:'DISABLED'}).repeated);
   }
 });

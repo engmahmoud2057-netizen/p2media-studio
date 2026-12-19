@@ -195,6 +195,13 @@ test('Phase 7 — Offline 30-Day Zero-Founder-Intervention End-to-End Institutio
       if (u.includes('generativelanguage.googleapis.com')) {
         llmCalls += 1;
         const bodyTxt = String(init?.body || '');
+        if (bodyTxt.includes('revision_items مصفوفة')) {
+          return Response.json({
+            responseId:'review-'+llmCalls,
+            candidates:[{content:{parts:[{text:JSON.stringify({decision:'APPROVE',revision_items:[],notes_ar:'تمت مراجعة النص والتلاوة'})}]}}],
+            usageMetadata:{promptTokenCount:50,candidatesTokenCount:30,totalTokenCount:80},
+          });
+        }
         if (bodyTxt.includes('اجتماع المراجعة المسائية')) {
           return Response.json({
             responseId: `gem-eod-${llmCalls}`,
@@ -232,7 +239,7 @@ test('Phase 7 — Offline 30-Day Zero-Founder-Intervention End-to-End Institutio
               sharia_review: { passed: true, notes_ar: 'سليم شرعاً لكن مكرر إبداعياً' },
             }
           : {
-              release_decision: 'APPROVE',
+              format:'short',release_decision: 'APPROVE',
               release_rejection_reason_ar: '',
               title_ar: 'ليه قلبك بيتعب من التفكير والحل في آية واحدة؟',
               hook_ar: 'لما التفكير يسرق هدوءك بالليل اسمع الوعد الرباني ده',

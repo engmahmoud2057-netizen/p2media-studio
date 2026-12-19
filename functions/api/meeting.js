@@ -1,3 +1,4 @@
+import { choicePrompt, verseChoice, versePolicy } from '../_studio-remediation.js';
 import { councilInputs, readMinutes, draftWarnings } from '../_council-minutes.js';
 import { ensureOmegaTables } from '../_omega-foundation.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
@@ -243,6 +244,7 @@ export async function loadRecent14DayTopicsAndVerses(
   nowCairoDate = cairoNow().date,
   { excludeMeetingId = null, forEpisodeRelease = false } = {},
 ) {
+  const enabled = versePolicy(channelId)==='OPTIONAL';
   const verses30d = new Set();
   const verses14d = new Set();
   const surahs14d = new Set();
@@ -250,7 +252,7 @@ export async function loadRecent14DayTopicsAndVerses(
   const last5PublishedTitles = [];
   if (!db) {
     return {
-      verses: [],
+      verse_policy:versePolicy(channelId), verses: [],
       verses_30d: [],
       verses_14d: [],
       surahs_14d: [],
@@ -299,7 +301,7 @@ export async function loadRecent14DayTopicsAndVerses(
     const dec = (() => { try { return JSON.parse(m.decision_json || '{}'); } catch { return {}; } })();
     for (const slot of [dec.today_primary_slot, dec.today_secondary_slot]) {
       if (!slot || typeof slot !== 'object') continue;
-      const v = normalizeVerseRef(slot.surah_ayah_ref || slot.topic_ar || '');
+      const v = enabled && slot.verse_mode!=='REFLECTION_ONLY' && normalizeVerseRef(slot.surah_ayah_ref || '');
       if (v) {
         verses30d.add(v);
         verses14d.add(v);
@@ -317,7 +319,7 @@ export async function loadRecent14DayTopicsAndVerses(
     const sc = (() => { try { return JSON.parse(e.script_json || '{}'); } catch { return {}; } })();
     const scenes = Array.isArray(sc.scenes) ? sc.scenes : [];
     const qScene = scenes.find((s) => s && (s.is_quran_recitation || s.surah_ayah_ref));
-    const v = normalizeVerseRef(sc.surah_ayah_ref || qScene?.surah_ayah_ref || e.title_ar || '');
+    const v = enabled && sc.verse_mode!=='REFLECTION_ONLY' && normalizeVerseRef(sc.surah_ayah_ref || qScene?.surah_ayah_ref || '');
     if (v) {
       verses30d.add(v);
       if (within14d) {
@@ -328,7 +330,7 @@ export async function loadRecent14DayTopicsAndVerses(
     }
   }
   return {
-    verses: Array.from(verses30d),
+    verse_policy:versePolicy(channelId), verses: Array.from(verses30d),
     verses_30d: Array.from(verses30d),
     verses_14d: Array.from(verses14d),
     surahs_14d: Array.from(surahs14d),
@@ -352,8 +354,8 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   const bannedTopics = Array.isArray(recent14d?.topics) ? recent14d.topics : [];
   const last5Published = Array.isArray(recent14d?.last_5_published_titles) ? recent14d.last_5_published_titles : [];
 
-  const v1 = normalizeVerseRef(p1.surah_ayah_ref || p1.topic_ar || '');
-  const v2 = normalizeVerseRef(p2.surah_ayah_ref || p2.topic_ar || '');
+  const v1 = recent14d.verse_policy!=='DISABLED' && p1.verse_mode!=='REFLECTION_ONLY' && normalizeVerseRef(p1.surah_ayah_ref || '');
+  const v2 = recent14d.verse_policy!=='DISABLED' && p2.verse_mode!=='REFLECTION_ONLY' && normalizeVerseRef(p2.surah_ayah_ref || '');
   const s1 = extractSurahNumber(v1);
   const s2 = extractSurahNumber(v2);
 
@@ -467,7 +469,7 @@ function alreadySavedCouncil(row) {
       && decision?.independent_employee_deliberation_verified === true };
 }
 
-export function parsePublicCouncilDecision(result) {
+export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   let raw;
   try { raw = JSON.parse(result?.text); } catch { return null; }
   const field = value => typeof value === 'string' && value.trim().length >= 8 && value.length <= 220 && value.trim().split(/\s+/u).length <= 16
@@ -488,12 +490,13 @@ export function parsePublicCouncilDecision(result) {
   }
   for (const key of plans) {
     const plan = raw[key];
-    if (!plan || Object.keys(plan).some(k=>![...planFields,'owner_role_id','surah_ayah_ref'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
+    if (!plan || Object.keys(plan).some(k=>![...planFields,'owner_role_id','surah_ayah_ref','verse_mode'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
         || !planFields.every(name => field(plan[name]))) return null;
     staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
-    const ref=parseValidSurahAyahRef(plan.surah_ayah_ref??normalizeVerseRef(plan.topic_ar));
-    if(Object.hasOwn(plan,'surah_ayah_ref')&&!ref) return null;
-    if(ref) staged[key].surah_ayah_ref=ref.ref;
+    const choice = verseChoice(channelId,plan,parseValidSurahAyahRef);
+    if (choice.error) return null;
+    if (plan.verse_mode) staged[key].verse_mode=choice.mode;
+    if (choice.ref) staged[key].surah_ayah_ref=choice.ref;
   }
   const compact = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\p{M}]/gu, '');
   if (['topic_ar', 'next_action_ar'].some(key => compact(staged[plans[0]][key]) === compact(staged[plans[1]][key]))) return null;
@@ -616,7 +619,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
         || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
-    const proposed = parsePublicCouncilDecision(result);
+    const proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
@@ -834,7 +837,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   const dominantCooldownKeywordsStr = Array.from(DOMINANT_COOLDOWN_STEMS).join('، ');
 
   const isTamanina = chRow.id !== 'zozo_crew' && chRow.id !== 'p2tech_yt';
-  const isReligiousChannel = chRow.id === 'tamanina_space' || Boolean(bible?.religious_policy?.verified_quran_api_only);
+  const isReligiousChannel = versePolicy(chRow.id)==='OPTIONAL';
   let decision = null;
   let modelUsed = null;
 
@@ -869,7 +872,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
   • **يارا (AGT-05)** تختار بحرية لكل حلقة نظام Modern Graphic (\`editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic\`) + نمط Viral Thumbnail (\`curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow\`) + عبارة غلاف فيرال قصيرة تخطف العين (3–6 كلمات) + كلمتين بارزتين (\`highlight_keywords_ar\`)، وهتراجع الفريمات بعينها عبر Vision قبل النشر وترفع جودتها تلقائياً لو أقل من 85/100!
 - **مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — معمّمة على كل القنوات):**
   1) خلوّ المحتوى تماماً من أي شبهة شرعية أو أخلاقية أو فتاوى خلافية أو أحاديث غير موثّقة أو تنجيم/أبراج أو طائفية.
-  2) ${isReligiousChannel ? 'الآية القرآنية تُكتب رقمها الصحيح فقط في `surah_ayah_ref` وتُجلب تلقائياً بالرسم العثماني وتلاوة قارئ بشري معتمد (`ar.alafasy` / `ar.husary` / `ar.minshawi`) — ممنوع TTS للقرآن نهائياً! وصفر موسيقى، والالتزام بضابط الحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD: يُسمح بالرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات).' : 'مراعاة دستور القناة والضوابط الشرعية والأخلاقية، وصفر سرقة محتوى من تيك توك أو إنستجرام.'}
+  2) ${isReligiousChannel ? choicePrompt+' عند اختيار التلاوة فقط: الآية القرآنية تُكتب رقمها الصحيح فقط في `surah_ayah_ref` وتُجلب تلقائياً بالرسم العثماني وتلاوة قارئ بشري معتمد (`ar.alafasy` / `ar.husary` / `ar.minshawi`) — ممنوع TTS للقرآن نهائياً! وصفر موسيقى، والالتزام بضابط الحشمة الشرعية (POLICY_RELIGIOUS_MODESTY_GUARD: يُسمح بالرجال والأشخاص والظلال والطيور والحيوانات والطبيعة، ويُمنع فقط الصور غير المحتشمة أو النساء غير المحجبات).' : 'مراعاة دستور القناة والضوابط الشرعية والأخلاقية، وصفر سرقة محتوى من تيك توك أو إنستجرام.'}
   3) اختاروا بحرية مطلقة \`visual_engine\` (\`"engine_b_stock_footage"\` أو \`"flux_ai_scenic"\` أو \`"engine_c_motion_board"\` أو \`"engine_d_hybrid"\`) بدون أي تقييد بقالب ثابت.
 - **هدف النمو وزيادة المشتركين (YPP Growth Mission):** القناة الآن عند **${chRow.subscribers} مشترك** و **${chRow.views_28d} مشاهدة (28 يوم)** و **${chRow.watch_hours_28d} ساعة مشاهدة** ومتوسط احتفاظ **${chRow.avg_pct_viewed}%** — الهدف الأساسي لكل اجتماع هو **مضاعفة المشتركين نحو 500 ثم 1,000 مشترك (YPP)** عبر:
   • تحليل الفيديوهات اللي جابت أعلى مشتركين واحتفاظ ومشاركات أدناه والبناء على أسباب نجاحها (باستراتيجية ${portfolioStrategy.proven_pct}% أنماط ناجحة + ${portfolioStrategy.variation_pct}% تنويعات + ${portfolioStrategy.experimental_pct}% تجارب جديدة).
@@ -881,8 +884,7 @@ export async function conveneChannelExecutiveMeeting(env, { channelId = 'zozo_cr
 ${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع الزمني الآن (${cairoSeason.season_ar} — ${cairo.date}):** ${cairoSeason.guidance_ar}
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
-- **الآيات القرآنية المستخدمة في آخر 30 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
-- **أرقام السور المستخدمة في آخر 14 يوم (للسياق فقط، يجوز اختيار آية أخرى منها):** ${bannedSurahs14dStr}
+${isReligiousChannel ? 'BANNED_VERSES_14D='+JSON.stringify(recent14d.verses_14d)+' BANNED_VERSES_30D='+bannedVerses14dStr : ''}
 - **الكلمات المهيمنة في آخر العناوين المنشورة (للسياق فقط):** ${dominantCooldownKeywordsStr}${omegaPromptBlock}
 أرجع JSON صالح مختصر فقط:
 {
@@ -892,8 +894,8 @@ ${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع ال�
   "algorithm_cohesion_note_ar": "توجيه نادية AGT-13",
   "credit_crisis_solution_ar": "تشغيل 100% على CPU بدون GPU ($0.00)",
   "autonomous_actions": ["قرار 1", "قرار 2"],
-  "today_primary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية جديدة تماماً غير موجودة في قائمة الآيات الممنوعة أعلاه", "reciter_edition": "ar.alafasy | ar.husary | ar.minshawi", "recommended_publish_time_cairo": "أي ساعة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة مثل 05:30 أو 14:00 أو 19:00 أو 23:00 (توصية البيانات الحالية: ${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
-  "today_secondary_slot": {"format": "short", "dialect": "egyptian", "scenes_count": 3, "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "surah_ayah_ref": "رقم_السورة:رقم_الآية مختلفة تماماً وغير مكررة من آخر 14 يوم", "reciter_edition": "ar.husary | ar.alafasy | ar.minshawi", "recommended_publish_time_cairo": "ساعة مختلفة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة (توصية البيانات الحالية: ${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
+  "today_primary_slot": {"format": "اختيار الفريق", "dialect": "egyptian", "scene_theme": "اسم_إنجليزي_حر", "directing_style_ar": "وصف بشري بسيط للشكل البصري المختار بدون مصطلحات تقنية", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "recommended_publish_time_cairo": "أي ساعة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة مثل 05:30 أو 14:00 أو 19:00 أو 23:00 (توصية البيانات الحالية: ${publishOptimizer.recommended_primary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ في أول ثانيتين", "goal_ar": "الهدف الواضح من الحلقة (مثلاً زيادة المشتركين أو رفع الإكمال والمشاركات) بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة دي النهارده بالذات بناءً على بيانات الجمهور والواقع، بلغة مصرية بشرية طبيعية مفهومة"},
+  "today_secondary_slot": {"format": "اختيار الفريق", "dialect": "egyptian", "scene_theme": "اسم_إنجليزي_حر_مختلف", "directing_style_ar": "وصف بشري بسيط لشكل بصري مختلف ومبتكر", "hud_badge_ar": "", "visual_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic", "motion_mode": "arabic_kinetic_typography | infographics | timelines | animated_diagrams | islamic_geometric_patterns | whiteboard_animation | creative_cinematic_motion_graphics", "use_lip_sync": false, "target_duration_sec": 28, "recommended_publish_time_cairo": "ساعة مختلفة تختارها نادية وسلمى بحرية على مدار الـ 24 ساعة بصيغة HH:MM القاهرة (توصية البيانات الحالية: ${publishOptimizer.recommended_secondary_cairo || 'غير متاح من البيانات'})", "topic_ar": "...", "hook_ar": "سؤال إنساني دافئ مختلف", "goal_ar": "الهدف الواضح من الحلقة التانية بكلام بشري بسيط", "why_chosen_ar": "ليه الفريق اختار الحلقة التانية دي بالذات، بلغة مصرية بشرية طبيعية مفهومة"},
   "autonomous_initiative": {"proposed_by_agent_id": "معرّف صاحب المبادرة الفعلي من ${Object.keys(CANONICAL_AGENT_BY_ID).join(', ')}", "scope_category": "visual_direction | hook_technique | pacing_style | creative_method", "title_ar": "...", "rationale_ar": "...", "evidence_basis_ar": "..."},
   "memory_lesson_to_save_ar": "درس واحد مهم يُحفظ لذاكرة مساحة طمأنينة",
   "ypp_priority_ar": "أصالة بصرية وموشن جرافيك فريد لكل حلقة"
@@ -989,7 +991,7 @@ ${directiveAr ? `\nتوجيه/موقف تشغيلي حالي: ${String(directive
     if (parsed?.today_primary_slot?.topic_ar && parsed?.meeting_summary_ar) {
       const repCheck1 = detect14DayMeetingRepetition(parsed, recent14d);
       if (repCheck1.repeated) {
-        const retryPrompt = `${prompt}\n\n⚠️ تم رفض المسودة السابقة تلقائياً لتكرارها آية أو موضوعاً من آخر 14 يوم (${repCheck1.reasons.join(' | ')}). اختر الآن آيتين وموضوعين جديدين كلياً غير موجودين في قائمة الحظر نهائياً!`;
+        const retryPrompt = `${prompt}\n\n⚠️ تم رفض المسودة السابقة تلقائياً بسبب التكرار (${repCheck1.reasons.join(' | ')}). راجعوا المسودة بحرية وفق هوية القناة.`;
         const gRetry = await askCouncil(retryPrompt, 'council_novelty_retry', 0.72);
         const parsedRetry = extractJsonSafe(gRetry?.text);
         if (validDecision(parsedRetry, gRetry)) {
