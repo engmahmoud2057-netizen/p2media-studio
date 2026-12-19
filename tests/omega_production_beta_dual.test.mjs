@@ -478,6 +478,27 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
       const next=await writerContext(DB,'tamanina_space','2099-01-01',{});
       assert.match(next,/revised_reference_and_script_approved_by_AGT07/);
       assert.match(next,/blocked:AGT07_REVISION_REQUIRED/);
+      // Exercise the real picker in isolation: no calls for a day veto, and
+      // one replacement (without the rejected title lock) on an idea veto.
+      sql.exec("SAVEPOINT executive_verdict");
+      prompts.length=0;calls=0;reviews=0;
+      Object.assign(draft,JSON.parse(dbEps[0].script_json));
+      try {
+        sql.exec("DELETE FROM omega_idempotency_keys WHERE scope='studio_workday_release'");
+        sql.exec("UPDATE creator_meetings SET decision_json=json_set(decision_json,'$.day_decision','HOLD_DAY')");
+        assert.equal((await release('primary')).status,'HELD_BY_EXECUTIVE');
+        assert.equal(calls,0);
+        sql.exec("UPDATE creator_meetings SET decision_json=json_set(json_remove(decision_json,'$.day_decision'),'$.today_primary_slot.decision','REJECT_IDEA')");
+        await release('primary');
+        assert.ok(prompts.length>0);
+        assert.match(prompts[0],/ابتكري فكرة جديدة/);
+        assert.doesNotMatch(prompts[0],/العنوان المعتمد نهائياً/);
+        assert.ok(reviews>0);
+      } finally {
+        sql.exec('ROLLBACK TO executive_verdict; RELEASE executive_verdict');
+
+        prompts.length=0;calls=0;reviews=0;
+      }
     });
   } finally {
     sql.close();

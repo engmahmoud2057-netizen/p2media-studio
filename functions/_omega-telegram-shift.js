@@ -31,7 +31,7 @@ export async function readTelegramShift(env, channelId, day) {
       FROM omega_idempotency_keys
       WHERE channel_id = ? AND scope = 'founder_live_workday'
         AND idempotency_key LIKE 'founder-live-workday:' || ? || ':____-__-__'
-      ORDER BY CASE WHEN status NOT IN ('COMPLETED') THEN 0 ELSE 1 END, updated_at DESC LIMIT 1`)
+      ORDER BY idempotency_key DESC LIMIT 1`)
       .bind(channelId, channelId).first().catch(() => null);
     const fbDate = String(fallbackWd?.wd_date || '').trim()
       || (fallbackWd?.idempotency_key ? String(fallbackWd.idempotency_key).split(':').pop() : yesterdayCairo);
@@ -51,8 +51,8 @@ export async function readTelegramShift(env, channelId, day) {
         substr(json_extract(checkpoint_json,'$.task_ar'),1,130) AS task,
         CASE WHEN error_msg NOT GLOB '*[^A-Z0-9_]*' THEN substr(error_msg,1,64) END AS error,
         updated_at
-      FROM omega_tasks WHERE channel_id=? AND correlation_id=? AND task_type='COUNCIL_ASSIGNMENT'
-      ORDER BY CASE status WHEN 'RUNNING' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'OUTCOME_UNVERIFIED' THEN 2 WHEN 'FAILED' THEN 3 ELSE 4 END, created_at, id LIMIT 40`).bind(channelId, correlation_id).all().catch(() => null) : null,
+      FROM omega_tasks WHERE channel_id=? AND correlation_id=?
+      ORDER BY CASE status WHEN 'RUNNING' THEN 0 WHEN 'PENDING' THEN 1 WHEN 'OUTCOME_UNVERIFIED' THEN 2 WHEN 'FAILED' THEN 3 ELSE 4 END, created_at, id`).bind(channelId, correlation_id).all().catch(() => null) : null,
     db.prepare(`SELECT id, meeting_date, json_extract(decision_json,'$.studio_state') AS studio_state,
         json_extract(decision_json,'$.production_plan_approved') AS production_plan_approved
       FROM creator_meetings WHERE channel_id=? ORDER BY meeting_date DESC, created_at DESC LIMIT 1`).bind(channelId).first().catch(() => null),
@@ -75,7 +75,10 @@ export async function readTelegramShift(env, channelId, day) {
     date_cairo: day,
     workday_date_cairo: effectiveDay,
     standing_release_enabled: String(env.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH).trim().toLowerCase() === 'true',
-    counts_by_status: countsByStatus,
+    counts_by_status: tasks ? countsByStatus : null,
+    live_counts_available:Boolean(tasks), historical:effectiveDay!==day,
+    unreconciled_partials:(await db.prepare("SELECT idempotency_key,updated_at FROM omega_idempotency_keys WHERE channel_id=? AND scope='founder_live_workday' AND status='PARTIAL' AND idempotency_key<? ORDER BY idempotency_key DESC LIMIT 10")
+      .bind(channelId,'founder-live-workday:'+channelId+':'+day).all().catch(()=>null))?.results??null,
     assignments: tasks ? taskList : null,
     meeting_state: mtgRow || null,
     recent_failure_traces: failTraces?.results || [],

@@ -1,3 +1,4 @@
+import { normalizeRef } from '../_studio-remediation.js';
 import { choicePrompt, verseChoice, versePolicy } from '../_studio-remediation.js';
 import { councilInputs, readMinutes, draftWarnings } from '../_council-minutes.js';
 import { ensureOmegaTables } from '../_omega-foundation.js';
@@ -177,7 +178,7 @@ const AYAH_COUNT = [0,7,286,200,176,120,165,206,75,129,109,123,111,43,52,99,128,
   8,3,9,5,4,7,3,6,3,5,4,5,6];
 
 export function parseValidSurahAyahRef(ref = '') {
-  const m = /^\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*$/.exec(String(ref || ''));
+  const m = /^\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*$/.exec(normalizeRef(ref));
   if (!m) return null;
   const surah = Number(m[1]);
   const ayah = Number(m[2]);
@@ -187,7 +188,7 @@ export function parseValidSurahAyahRef(ref = '') {
 }
 
 function normalizeVerseRef(ref = '') {
-  const m = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(String(ref || ''));
+  const m = /(\d{1,3})\s*[:：]\s*(\d{1,3})/.exec(normalizeRef(ref));
   if (!m) return '';
   const s = Number(m[1]);
   const a = Number(m[2]);
@@ -242,7 +243,7 @@ export async function loadRecent14DayTopicsAndVerses(
   db,
   channelId,
   nowCairoDate = cairoNow().date,
-  { excludeMeetingId = null, forEpisodeRelease = false } = {},
+  { excludeMeetingId = null, excludeEpisodeId = null, forEpisodeRelease = false } = {},
 ) {
   const enabled = versePolicy(channelId)==='OPTIONAL';
   const verses30d = new Set();
@@ -278,11 +279,11 @@ export async function loadRecent14DayTopicsAndVerses(
            ORDER BY created_at DESC LIMIT 28`
         ).bind(channelId, cutoff14d, cutoff14d).all().catch(() => ({ results: [] })),
     db.prepare(
-      `SELECT title_ar, script_json, publish_status, created_at FROM creator_episodes
+      `SELECT id,title_ar, script_json, publish_status, created_at FROM creator_episodes
        WHERE channel_id = ? AND created_at >= ?
          AND publish_status != 'cancelled'
          AND publish_status NOT LIKE 'archived%'
-         AND publish_status != 'qa_exhausted_escalated'
+         AND publish_status NOT IN ('qa_exhausted_escalated','evergreen_reserved')
        ORDER BY created_at DESC`
     ).bind(channelId, cutoff30d).all(),
     db.prepare(
@@ -312,7 +313,15 @@ export async function loadRecent14DayTopicsAndVerses(
       if (slot.hook_ar) topics.push(String(slot.hook_ar).trim());
     }
   }
-  for (const e of (epRows?.results || [])) {
+  // An older approved buffer item enters the window on consumption, without
+  // rewriting the original creation timestamp. Keep pre-migration DBs readable.
+  const releasedBuffer=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind('evergreen_reserve').first()
+    ? await db.prepare(`SELECT e.id,e.title_ar,e.script_json,r.consumed_at AS created_at FROM evergreen_reserve r
+        JOIN creator_episodes e ON e.channel_id=r.channel_id AND e.id=r.episode_id
+        WHERE r.channel_id=? AND r.status='CONSUMED' AND r.consumed_at>=?`).bind(channelId,cutoff30d).all()
+    : null;
+  for (const e of [...(epRows?.results || []),...(releasedBuffer?.results||[])]) {
+    if (excludeEpisodeId && e.id===excludeEpisodeId) continue;
     const createdDay = String(e.created_at || '').slice(0, 10);
     const within14d = !createdDay || createdDay >= cutoff14d;
     if (within14d && e.title_ar) topics.push(String(e.title_ar).trim());
@@ -346,6 +355,7 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   const p2 = parsedDecision?.today_secondary_slot || {};
   const rawVerses30d = Array.isArray(recent14d?.verses_30d) ? recent14d.verses_30d : (recent14d?.verses || []);
   const bannedVerses30d = new Set(rawVerses30d.map(normalizeVerseRef).filter(Boolean));
+  const banned14=new Set((recent14d.verses_14d||rawVerses30d).map(normalizeVerseRef));
   const recentSurahs14d = new Set(
     Array.isArray(recent14d?.surahs_14d)
       ? recent14d.surahs_14d.map((n) => Number(n)).filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= 114)
@@ -362,14 +372,14 @@ export function detect14DayMeetingRepetition(parsedDecision = {}, recent14d = { 
   // HARD FAIL-CLOSED: Exact same surah:ayah within 30 days.
   // SOFT ADVISORY (historical memory, NOT hard block): Different ayah from a Surah used within 14 days.
   if (v1 && bannedVerses30d.has(v1)) {
-    reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
+    if (banned14.has(v1)) reasons.push(`REPEATED_VERSE_14D:primary:${v1}`);
     reasons.push(`REPEATED_VERSE_30D:primary:${v1}`);
   } else if (s1 && recentSurahs14d.has(s1)) {
     advisoryWarnings.push(`REPEATED_SURAH_14D:primary:surah_${s1}(${v1})`);
   }
 
   if (v2 && bannedVerses30d.has(v2)) {
-    reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
+    if (banned14.has(v2)) reasons.push(`REPEATED_VERSE_14D:secondary:${v2}`);
     reasons.push(`REPEATED_VERSE_30D:secondary:${v2}`);
   } else if (s2 && recentSurahs14d.has(s2)) {
     advisoryWarnings.push(`REPEATED_SURAH_14D:secondary:surah_${s2}(${v2})`);
@@ -477,8 +487,9 @@ export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   const textFields = ['meeting_summary_ar', 'limitation_ar', 'pre_release_check_ar'];
   const plans = ['today_primary_slot', 'today_secondary_slot'];
   const planFields = ['topic_ar', 'hook_ar', 'why_chosen_ar', 'next_action_ar', 'acceptance_metric_ar'];
-  if (!raw || Object.keys(raw).some(k=>![...textFields,...plans,'dissent_notes_ar','rejected_candidates'].includes(k)) || !textFields.every(key => field(raw[key]))) return null;
+  if (!raw || Object.keys(raw).some(k=>![...textFields,...plans,'dissent_notes_ar','rejected_candidates','day_decision'].includes(k)) || !textFields.every(key => field(raw[key]))) return null;
   const staged = Object.fromEntries(textFields.map(key => [key, raw[key].trim()]));
+  if(raw.day_decision==='HOLD_DAY') staged.day_decision='HOLD_DAY';
   if(Object.hasOwn(raw,'dissent_notes_ar')){
     if(!field(raw.dissent_notes_ar)) return null;
     staged.dissent_notes_ar=raw.dissent_notes_ar.trim();
@@ -490,9 +501,13 @@ export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   }
   for (const key of plans) {
     const plan = raw[key];
-    if (!plan || Object.keys(plan).some(k=>![...planFields,'owner_role_id','surah_ayah_ref','verse_mode'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
+    if (!plan || Object.keys(plan).some(k=>![...planFields,'decision','owner_role_id','surah_ayah_ref','verse_mode'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
         || !planFields.every(name => field(plan[name]))) return null;
     staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
+    if (plan.decision!==undefined) {
+      if (!['APPROVE_SLOT','REJECT_IDEA','HOLD_DAY'].includes(plan.decision)) return null;
+      staged[key].decision=plan.decision;
+    }
     const choice = verseChoice(channelId,plan,parseValidSurahAyahRef);
     if (choice.error) return null;
     if (plan.verse_mode) staged[key].verse_mode=choice.mode;

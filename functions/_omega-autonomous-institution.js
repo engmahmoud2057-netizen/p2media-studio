@@ -460,7 +460,7 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     `SELECT idempotency_key, scope, channel_id, updated_at, created_at
        FROM omega_idempotency_keys
       WHERE status = 'IN_PROGRESS'
-      LIMIT 50`
+      ORDER BY updated_at ASC LIMIT 50`
   ).all().catch(() => ({ results: [] }))).results || [];
   const reapedKeys = [];
   const nowIso = new Date(nowMs).toISOString();
@@ -469,7 +469,10 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     const rawTs = String(r.updated_at || r.created_at || '').trim();
     const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}Z`);
     if (!Number.isFinite(parsed)) continue;
-    if ((nowMs - parsed) > limitMs) {
+    // GitHub render jobs have a 45-minute execution limit. An armed upload
+    // is never reaped; a pre-upload bridge claim gets the whole job window.
+    const ttl=r.scope==='studio_atomic_claim'?Math.max(limitMs,45*60000):limitMs;
+    if ((nowMs - parsed) > ttl) {
       const reaped = await db.prepare(
         `UPDATE omega_idempotency_keys
             SET status = 'ABANDONED_STALE_LOCK', updated_at = ?

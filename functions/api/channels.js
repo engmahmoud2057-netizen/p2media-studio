@@ -4,7 +4,7 @@ import {
   computeYppProgress,
   ensureCreatorTables,
   fetchLiveArabicTrends,
-  isAuthorizedRequest,
+  isAuthorizedRequest, isStrictFounderAuthorized,
   jsonResponse,
   recordAgentMemory,
   resolveYouTubeOAuthCredentialsAsync,
@@ -502,6 +502,27 @@ export async function syncLiveYouTubeChannelStats(env, channelId = 'zozo_crew') 
 }
 
 export async function onRequest({ request, env }) {
+  if (request.method==='GET' && new URL(request.url).searchParams.get('view')==='studio_scope_readiness') {
+    if (!await isStrictFounderAuthorized(request,env)) return jsonResponse(401,{ok:false});
+    const channel='tamanina_space';
+    const c=await resolveYouTubeOAuthCredentialsAsync(env,channel);
+    if (!c.refreshToken || !c.clientId || !c.clientSecret) return jsonResponse(200,{ok:false,status:'YT_AUTH_ERROR'});
+    try {
+      const resp=await fetch('https://oauth2.googleapis.com/token',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(9000),
+        body:new URLSearchParams({grant_type:'refresh_token',client_id:c.clientId,client_secret:c.clientSecret,refresh_token:c.refreshToken})});
+      const data=await resp.json();
+      if (!resp.ok || !data.access_token) return jsonResponse(200,{ok:false,status:'YT_AUTH_ERROR'});
+      const mine=await fetch('https://www.googleapis.com/youtube/v3/channels?part=id&mine=true',{redirect:'manual',signal:AbortSignal.timeout(9000),
+        headers:{Authorization:'Bearer '+data.access_token}});
+      const yt=await mine.json();
+      const expected=await env.DB.prepare('SELECT youtube_channel_id FROM creator_channels WHERE id=?').bind(channel).first();
+      const matched=Boolean(expected?.youtube_channel_id && mine.ok && yt.items?.length===1 && yt.items[0].id===expected.youtube_channel_id);
+      const scopes=String(data.scope||'').split(/\s+/);
+      const grants=Object.fromEntries(['youtube.upload','youtube.readonly','youtube.force-ssl','yt-analytics.readonly']
+        .map(k=>[k,data.scope?scopes.includes('https://www.googleapis.com/auth/'+k):null]));
+      return jsonResponse(200,{matched,grants,ok:matched && grants['youtube.upload']===true,source:c.source||'channel'});
+    } catch {return jsonResponse(200,{ok:false,status:'YT_SCOPE_UNVERIFIED'});}
+  }
   if (!await isAuthorizedRequest(request, env)) return jsonResponse(401, { detail: 'Unauthorized' });
   const db = env?.DB;
   if (!db) return jsonResponse(503, { detail: 'D1 database binding missing' });

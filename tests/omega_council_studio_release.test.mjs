@@ -72,11 +72,15 @@ test('a previously queued production episode still reaches Studio without a new 
   const { iso } = cairoNow();
   f.sql.prepare(`INSERT INTO creator_episodes
     (id,channel_id,meeting_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
-    VALUES ('EP-existing','tamanina_space','CMTG-existing','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`)
+    VALUES ('EP-existing','tamanina_space','CMTG-existing','عنوان','مقدمة','وصف','{"verse_mode":"REFLECTION_ONLY","scenes":[{},{},{}],"workday_provenance":{"slot":"primary","agt07_review":{"decision":"APPROVE","trace_id":"fixture"}}}','{}','{}','ypp_approved_ready_to_render',?,?)`)
     .run(iso, iso);
   const read = await f.request('?next_for_studio=true&channel_id=tamanina_space');
   assert.equal((await read.json()).status, 'STUDIO_ATOMIC_CLAIM_REQUIRED');
   const base = {action:'claim_studio_episode', channel_id:'tamanina_space', run_attempt:1, deploy_sha:'a'.repeat(40)};
+  const approvedScript=f.sql.prepare("SELECT script_json FROM creator_episodes WHERE id='EP-existing'").get().script_json;
+  f.sql.exec("UPDATE creator_episodes SET script_json='{}' WHERE id='EP-existing'");
+  assert.equal((await (await f.request('',{...base,run_id:'1999'})).json()).status,'AGT07_HOLD');
+  f.sql.prepare("UPDATE creator_episodes SET script_json=? WHERE id='EP-existing'").run(approvedScript);
   const [scheduled, manual] = await Promise.all([
     f.request('', {...base, run_id:'2001'}),
     f.request('', {...base, run_id:'2002', episode_id:'EP-existing'}),
@@ -114,7 +118,7 @@ test('Studio artifact receipt never claims publication or mutates another channe
   const { iso } = cairoNow();
   f.sql.prepare(`INSERT INTO creator_episodes
     (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
-    VALUES ('EP-ART-1','tamanina_space','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`)
+    VALUES ('EP-ART-1','tamanina_space','عنوان','مقدمة','وصف','{"verse_mode":"REFLECTION_ONLY","scenes":[{},{},{}],"workday_provenance":{"slot":"primary","agt07_review":{"decision":"APPROVE","trace_id":"fixture"}}}','{}','{}','ypp_approved_ready_to_render',?,?)`)
     .run(iso, iso);
   const core = {episode_id:'EP-ART-1', channel_id:'tamanina_space', run_id:'2003', run_attempt:1, deploy_sha:'a'.repeat(40)};
   const claim = await (await f.request('', {...core,action:'claim_studio_episode'})).json();
@@ -139,7 +143,7 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
   const {iso}=cairoNow();
   f.sql.prepare(`INSERT INTO creator_episodes
     (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,publish_status,created_at,updated_at)
-     VALUES ('EP-ARM-1','tamanina_space','عنوان','مقدمة','وصف','{}','{}','{}','ypp_approved_ready_to_render',?,?)`).run(iso,iso);
+     VALUES ('EP-ARM-1','tamanina_space','عنوان','مقدمة','وصف','{"verse_mode":"REFLECTION_ONLY","scenes":[{},{},{}],"workday_provenance":{"slot":"primary","agt07_review":{"decision":"APPROVE","trace_id":"fixture"}}}','{}','{}','ypp_approved_ready_to_render',?,?)`).run(iso,iso);
   const args={channel_id:'tamanina_space',episode_id:'EP-ARM-1',run_id:'2004',run_attempt:1,deploy_sha:'a'.repeat(40)};
   const accepted=await (await f.request('',{...args,action:'claim_studio_episode'})).json();
   const arm={...args,claim_id:accepted.studio_claim.claim_id,action:'arm_studio_upload'};
@@ -152,6 +156,12 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
   assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,evidence_scope:'CONTACT_SHEET_ONLY'}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   const both=await Promise.all([f.request('',approved),f.request('',approved)]);
   assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
+  for (const code of ['YT_AUTH_ERROR','YT_QUOTA_EXCEEDED','YT_PUBLISH_BLOCKED']) {
+    const response=await f.request('',{...args,claim_id:accepted.studio_claim.claim_id,action:'studio_youtube_error',code});
+    assert.equal((await response.json()).status,code);
+    assert.ok(f.sql.prepare("SELECT 1 FROM omega_audit_log WHERE action='YT_PUBLISH_ERROR' AND outcome=?").get(code));
+    assert.equal(f.sql.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key=?").get(accepted.studio_claim.claim_id).status,'UPLOAD_ARMED');
+  }
   const second=await f.request('',{...args,run_id:'2005',action:'claim_studio_episode'});
   assert.equal((await second.json()).status,'STUDIO_EPISODE_ALREADY_CLAIMED');
   assert.equal(f.sql.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key=?")

@@ -1,3 +1,4 @@
+import { planVerdicts } from './_studio-remediation.js';
 import { writerContext, literalReviews, verseChoice } from './_studio-remediation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from './_creator-core.js';
@@ -1109,12 +1110,15 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         const declaredCount = Number.isInteger(Number(record?.sovereign_episode_count))
           ? Math.max(0, Number(record.sovereign_episode_count))
           : Math.min(2, agendaList.length || 1);
+        const plan=await db.prepare('SELECT decision_json FROM creator_meetings WHERE id=? AND channel_id=?')
+          .bind(record.scheduledMeeting||'CMTG-PUB:'+channel+':'+date,channel).first();
         sovereignDecisionRes = await recordNaturalWorkdayPublishingDecision(db, env, {
           channelId: channel,
           workdayId,
           workdayDate: date,
           meetingId: record.scheduledMeeting || `CMTG-PUB:${channel}:${date}`,
           episodeCount: declaredCount,
+          slotDecisions:planVerdicts(extractJsonSafe(plan?.decision_json)||record.council||{},[...history,{job:record.job,artifact}]),
           topics: agendaList.map((a) => String(a?.topic_ar || a?.title_ar || a || '').trim()).filter(Boolean),
           creativeDirectionAr: String(artifact?.text_ar || record.council?.summary_ar || 'توجيه إبداعي مستقل مبني على مخرجات الوردية').slice(0, 280),
           targetDurationSec: Number.isFinite(Number(record?.target_duration_sec)) ? Number(record.target_duration_sec) : null,
@@ -1292,6 +1296,7 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
   workdayDate = '',
   meetingId = '',
   episodeCount = null,
+  slotDecisions = null,
   topics = [],
   creativeDirectionAr = '',
   targetDurationSec = null,
@@ -1360,8 +1365,10 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
     ? Math.round(Number(targetDurationSec))
     : null;
   const cleanAgents = [...new Set((Array.isArray(participatingAgents) ? participatingAgents : [initiatedByAgentId]).filter((id) => Object.hasOwn(CANONICAL_AGENT_BY_ID, id)))];
-  const publishAction = parsedCount === 0 ? 'POSTPONE_ZERO_EPISODES' : 'PUBLISH';
-  const verdict = parsedCount === 0
+  const dayHold=Object.values(slotDecisions||{}).includes('HOLD_DAY');
+  const gated=dayHold || (slotDecisions && parsedCount>0);
+  const publishAction = dayHold?'HELD_BY_EXECUTIVE':gated?'HOLD_FOR_PRODUCTION_RELEASE':parsedCount === 0 ? 'POSTPONE_ZERO_EPISODES' : 'PUBLISH';
+  const verdict = gated?publishAction:parsedCount === 0
     ? 'EXECUTED_POSTPONE'
     : (standingAuth ? 'AUTHORIZED_BY_STANDING_RELEASE' : 'RECORDED_PENDING_RELEASE_AUTH');
 
@@ -1377,13 +1384,14 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
     meeting_id: meetingId || null,
     workday_date: effectiveDate,
     episode_count: parsedCount,
+    slot_decisions:slotDecisions,
     publish_action: publishAction,
     topics: cleanTopics,
     creative_direction_ar: cleanDirection,
     target_duration_sec: cleanDuration,
     publish_windows_cairo: cleanWindows,
     hardcoded_quota_used: false,
-    standing_release_auth_applied: standingAuth,
+    standing_release_auth_applied: standingAuth && !gated,
     routine_founder_approval_required: false,
   };
   const guardChecks = {
@@ -1394,7 +1402,7 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
     hardcoded_daily_shorts_target_removed: true,
   };
   const explanationAr = String(
-    rationaleAr
+    (gated ? publishAction+' '+JSON.stringify(slotDecisions) : rationaleAr)
     || (parsedCount === 0
       ? `قرر الفريق السيادي تأجيل النشر اليوم (${effectiveDate}) بعدد 0 حلقات بناءً على تقييم الموارد والجودة بدون حصص مفروضة.`
       : `قرر الفريق السيادي نشر ${parsedCount} حلقة ليوم ${effectiveDate} (${cleanTopics.join(' | ') || 'موضوعات الوردية'}) بموجب التفويض الدائم بدون موافقة روتينية.`)
@@ -1431,6 +1439,7 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
     const slotNames = ['primary', 'secondary', 'tertiary', 'quaternary'];
     for (let i = 0; i < parsedCount; i += 1) {
       const slot = slotNames[i] || `slot_${i + 1}`;
+      if (slotDecisions && slotDecisions[slot]!=='APPROVE_SLOT') continue;
       const taskId = `OMG-TSK-SOV-${channelId}-${effectiveDate}-${slot}`;
       const checkpoint = {
         sovereign_decision_id: decisionId,
@@ -1470,6 +1479,7 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
       decision_id: decisionId,
       deduplicated,
       episode_count: parsedCount,
+      slot_decisions:slotDecisions,
       publish_action: publishAction,
       production_tasks_created: createdTasks.length,
       standing_release_auth: standingAuth,
@@ -1484,13 +1494,14 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
     channel_id: String(channelId),
     workday_date: effectiveDate,
     episode_count: parsedCount,
+    slot_decisions:slotDecisions,
     publish_action: publishAction,
     verdict,
     topics: cleanTopics,
     creative_direction_ar: cleanDirection,
     target_duration_sec: cleanDuration,
     publish_windows_cairo: cleanWindows,
-    standing_release_auth_applied: standingAuth,
+    standing_release_auth_applied: standingAuth && !gated,
     routine_founder_approval_required: false,
     hardcoded_quota_used: false,
     production_tasks_created: createdTasks,
@@ -1654,7 +1665,7 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
   const uncertainties = [
     mtgDec.limitation_ar ? cleanLine(mtgDec.limitation_ar, 140) : null,
     commentsCount === 0 ? 'لا توجد تعليقات جمهور جديدة بعد (الاعتماد على الأرقام المقاسة فقط).' : null,
-    'تم اعتماد الخطوات الروتينية بالتفويض التنفيذي الدائم دون تعطيل • التكلفة الإضافية $0.00.',
+    'التكلفة من إيصالات المزود فقط. أي رد دون بيان تكلفة يُصنّف COST_UNREPORTED.',
   ].filter(Boolean);
 
   return [

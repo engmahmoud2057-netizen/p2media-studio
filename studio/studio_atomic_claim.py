@@ -87,6 +87,7 @@ class StudioClaim:
         fields = {'qa_key_proof': self._qa_key_proof} if self._qa_key_proof else {}
         result = self._post('claim_studio_episode', **fields)
         if not self._tuple['episode_id'] and result.get('status') == 'STUDIO_QUEUE_EMPTY' and result.get('episode') is None and 'studio_claim' not in result:
+            self.empty_reason = result.get('reason') or 'NO_READY_EPISODE'
             return None
         claim, episode = result.get('studio_claim'), result.get('episode')
         if not isinstance(claim, dict) or not isinstance(episode, dict):
@@ -117,6 +118,9 @@ class StudioClaim:
             self.final_qa_model = claim['final_qa_model']
             self.final_qa_models = [self.final_qa_model] + [m for m in APPROVED_FINAL_QA_MODELS if m != self.final_qa_model]
         return episode
+
+    def report_youtube_error(self, code):
+        self._post('studio_youtube_error', code=code)
 
     def arm_upload(self, qa_report):
         if 'claim_id' not in self._tuple or self._arm_attempted or self._settlement_attempted:
@@ -185,3 +189,18 @@ class StudioClaim:
                 )):
             raise StudioClaimError('STUDIO_SETTLEMENT_RECEIPT_INVALID')
         return result
+
+
+def youtube_failure_code(exc):
+    status = getattr(exc, 'code', None)
+    detail = str(exc)
+    if status in (400, 403):
+        try:
+            detail += exc.read(4096).decode('utf-8', errors='replace')
+        except Exception:
+            pass
+    if status == 429 or re.search('quotaExceeded|rateLimitExceeded|dailyLimitExceeded|uploadLimitExceeded', detail, re.I):
+        return 'YT_QUOTA_EXCEEDED'
+    if status in (401, 403) or re.search('invalid_grant|oauth|insufficientPermissions', detail, re.I):
+        return 'YT_AUTH_ERROR'
+    return 'YT_PUBLISH_BLOCKED'

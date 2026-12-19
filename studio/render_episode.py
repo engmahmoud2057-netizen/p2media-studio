@@ -42,7 +42,7 @@ from animate_zozo_scene import (
     render_animated_zozo_scene,
 )
 from quality_gates import run_all_six_hard_gates
-from studio_atomic_claim import StudioClaim, StudioClaimError, _NoRedirects, studio_production_required
+from studio_atomic_claim import youtube_failure_code, StudioClaim, StudioClaimError, _NoRedirects, studio_production_required
 
 ROOT = Path(__file__).resolve().parents[1]
 CHARACTERS_DIR = ROOT / "studio" / "characters"
@@ -3961,7 +3961,21 @@ def settle_guarded_studio(claim, publish_youtube, qa_report, mp4, thumb, episode
     """No public success notification until a terminal bridge receipt."""
     youtube = None
     if publish_youtube and qa_report.get("can_export_publish") is True:
-        youtube = upload_to_youtube_resumable(mp4, thumb, episode, studio_claim=claim, qa_report=qa_report)
+        try:
+            youtube = upload_to_youtube_resumable(mp4, thumb, episode, studio_claim=claim, qa_report=qa_report)
+            if str(youtube.get('status', '')).startswith(('skipped_missing_youtube_oauth','youtube_init_missing')):
+                raise StudioClaimError(youtube['status'])
+        except Exception as exc:
+            code = youtube_failure_code(exc)
+            print(f"::error::{code}")
+            # Never make another bridge call when arm or PUT outcome is unknown.
+            if code == 'YT_PUBLISH_BLOCKED' and not (getattr(exc, 'code', None) or str(exc).startswith('youtube_init_missing')):
+                raise
+            try:
+                claim.report_youtube_error(code)
+            except Exception:
+                print("::warning::YT_FAILURE_RECEIPT_UNCONFIRMED")
+            raise
     receipt = claim.settle(qa_report, youtube)
     if youtube is None:
         youtube = {"status": receipt["status"]}
@@ -3984,7 +3998,17 @@ def main() -> int:
             claim = StudioClaim(os.environ, channel_id, episode_id)
             episode = claim.claim()
             if episode is None:
-                print("[STUDIO IDLE] No released episode in the queue. No render or upload.")
+                reason = getattr(claim, 'empty_reason', 'NO_READY_EPISODE')
+                if reason not in ('HELD_BY_EXECUTIVE', 'HOLD_FOR_PRODUCTION_RELEASE', 'RESERVE_EMPTY'):
+                    reason = 'NO_READY_EPISODE'
+                level = 'notice' if reason.startswith(('HELD_', 'HOLD_')) else 'warning'
+                print(f"::{level}::{reason} — no render or upload")
+                if os.environ.get('GITHUB_STEP_SUMMARY'):
+                    with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+                        summary.write(f"## Studio — {reason}\nNo render or upload.\n")
+                _write_studio_run_status(status=reason, upload_state='UPLOAD_NOT_STARTED',
+                                         failing_step='claim_studio_episode', root_cause_code=reason,
+                                         root_cause_ar=reason, episode_id='', channel_id=channel_id)
                 return 0
         except StudioClaimError as exc:
             _write_studio_run_status(
