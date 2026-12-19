@@ -1,7 +1,7 @@
 const cookie = '__Host-p2media';
 const ttl = 8 * 3600;
 const origin = 'https://p2media-studio.pages.dev';
-const allowed = /^\/api\/(channels|audience-intelligence|company-ops|memory|resources|resource-manager|channel-factory|omega-control|meeting|episodes|telegram|oauth\/youtube\/start)$/;
+const allowed = /^\/api\/(channels|audience-intelligence|forge-review|company-ops|memory|resources|resource-manager|channel-factory|omega-control|meeting|episodes|telegram|oauth\/youtube\/start)$/;
 
 const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2,'0')).join('');
 const hash = async value => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));

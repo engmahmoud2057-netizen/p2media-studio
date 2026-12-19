@@ -2,7 +2,7 @@ import { isStrictFounderAuthorized, constantTimeEq, jsonResponse } from '../_cre
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { executeDualReasoning } from '../_omega-dual-intelligence.js';
 import { containsCredentialPattern } from '../_omega-collective-brain.js';
-import { writeOmegaAuditLog } from '../_omega-foundation.js';
+import { writeOmegaAuditLog, claimIdempotencyKey, completeIdempotencyKey } from '../_omega-foundation.js';
 import { reserveForgeCognitiveBudget } from '../_omega-forge-core.js';
 import { sendPrivateFounderAcceptanceReport } from '../_omega-telegram-acceptance-report.js';
 
@@ -101,7 +101,12 @@ export async function onRequestPost({request,env:raw}) {
       ...(result.reviews||[]).map(r=>(r.tool===liveTools[0]?'الاحتفاظ':'البقاء')+' '+r.verdict+' — '+r.evidence),
       result.trace?'إيصال '+result.trace+' | تكلفة الاستدلال $0.00':'لم يثبت إيصال الاستدلال.',
       'النسختان القديمتان لا تستوفيان متطلبات الدمج. لم يُرفع أي فيديو.'];
-    delivery=await sendPrivateFounderAcceptanceReport(env,lines.join('\n'));
+    const idempotencyKey='forge-report:'+correlation;
+    const claim=await claimIdempotencyKey(env.DB,{idempotencyKey,scope:'forge_report',channelId,correlationId:correlation});
+    if (claim.claimed) {
+      delivery=await sendPrivateFounderAcceptanceReport(env,lines.join('\n'));
+      await completeIdempotencyKey(env.DB,{idempotencyKey,status:delivery.ok?'COMPLETED':'UNVERIFIED',response:delivery});
+    } else delivery=claim.response || blocked('ALREADY_CLAIMED');
   }
   return jsonResponse(200,{result,evidence,delivery});
 }
