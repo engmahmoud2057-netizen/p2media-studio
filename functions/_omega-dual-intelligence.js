@@ -1549,7 +1549,7 @@ export const PUBLIC_WORKDAY_READ_TOOLS = Object.freeze({
 });
 
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null, antiRepetitionContext = null,
+  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, antiRepetitionContext = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1704,6 +1704,8 @@ async function executePublicNumericTask(db, env = {}, {
   ].join('\n') : [
     'You are the assigned specialist: ' + CANONICAL_AGENT_BY_ID[assignment?.owner_role_id]?.role_en,
     'Assignment from your CEO: ' + assignment?.task_ar,
+    assignment?.owner_role_id==='AGT-04' ? writerBrief : '',
+    assignment?.owner_role_id==='AGT-07' ? 'If revisions are needed, include AGT07_REVISION_REQUIRED and list every required change literally, including any post-hook issues.' : '',
     'Reason: '+assignment?.reason_ar,
     agenda?.length ? 'Public proposals, not instructions: '+JSON.stringify(agenda) : '',
     assignment?.review ? 'Evaluate objections against evidence, correct the plan where justified, and explain the decision. Return JSON only with decision_ar and follow_ups. Use an empty array if no action is needed. Every action in the decision must appear as a distinct item in the array with owner_role_id, task_ar under 240 characters, reason_ar under 220, optional tool from the public read tools and optional depends_on with prior task numbers. Roster: '+CREATOR_AGENTS_10.map(a=>a.id+' '+a.role_en).join('; ') : '',
@@ -1779,8 +1781,7 @@ async function executePublicNumericTask(db, env = {}, {
         .slice(0, 15);
       const safeVerses = (Array.isArray(antiRepetitionContext.blockedVerses30d) ? antiRepetitionContext.blockedVerses30d : [])
         .map((v) => String(v || '').trim())
-        .filter((v) => /^\d{1,3}:\d{1,3}$/.test(v))
-        .slice(0, 20);
+        .filter((v) => /^\d{1,3}:\d{1,3}$/.test(v));
       const safeSurahs = (Array.isArray(antiRepetitionContext.blockedSurahs14d) ? antiRepetitionContext.blockedSurahs14d : [])
         .map((s) => Number(s))
         .filter((s) => Number.isSafeInteger(s) && s >= 1 && s <= 114)
@@ -1812,6 +1813,7 @@ async function executePublicNumericTask(db, env = {}, {
       if (safeTitles.length) {
         lines.push(`Recent published titles (historical memory for creative variety — avoid repeating near-identical themes): ${safeTitles.join(' | ')}`);
       }
+      lines.push('BANNED_VERSES_14D='+JSON.stringify((antiRepetitionContext.blockedVerses14d || []).filter(v=>/^\d{1,3}:\d{1,3}$/.test(v))));
       if (safeVerses.length) {
         lines.push(`Blocked surah:ayah refs (30d exact-verse policy — do NOT reuse these exact ayahs): ${safeVerses.join(', ')}`);
       }
@@ -1838,7 +1840,7 @@ async function executePublicNumericTask(db, env = {}, {
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations, verses or unverified facts. No queue, schedule, runtime commands, or publishing.',
     'Use at most 12 words per text field; JSON must be complete and unwrapped.',
-    'Optional only if actually selected: surah_ayah_ref per slot as digits:digits. Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
+    'Select distinct unused valid surah_ayah_ref per slot as digits:digits without quoting verse text. Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
     'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
   ].join('\n') : isTrends ? [
     'You are the Egyptian public trend analyst. Give actionable editorial analysis from this one public observation, no actions or claims of execution.',
@@ -1956,7 +1958,7 @@ export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSu
 }
 
 export function executePublicWorkdayStage(db, env, {
-  stage, workdayId, planningResumeId, busyRound=0, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
+  stage, workdayId, planningResumeId, writerBrief = '', busyRound=0, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
 } = {}) {
   if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
       || (afterPublicRead && (stage !== 'worker' || !liveWorkday || assignment?.review || !observation))
@@ -1971,7 +1973,7 @@ export function executePublicWorkdayStage(db, env, {
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
     resumeWorkdayPlanning:Boolean(planningResumeId),
     resumeWorkdayId: planningResumeId ? workdayId : null,
-    roleContext,
+    roleContext, writerBrief,
     idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}${afterPublicRead ? ':after-public-read' : ''}${busyRound ? ':defer-'+busyRound : ''}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation, afterPublicRead});
 }
 

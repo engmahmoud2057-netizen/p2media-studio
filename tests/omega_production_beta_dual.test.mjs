@@ -359,6 +359,73 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
     assert.equal(secondRelease.released.every((r) => r.already_released === true && r.llm_calls === 0), true);
     assert.equal(llmCalls, callsAfterFirst);
     assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM creator_episodes WHERE channel_id = 'tamanina_space'").get().n, 2);
+
+    await t.test('D1 rejected slot → full AGT-07 revision → pivot → approval or sealed third refusal', async () => {
+      const {DEEPSEEK_SANDBASE_FREE_MODEL_ID:model,DEEPSEEK_SANDBASE_MODELS_URL:models,DEEPSEEK_SANDBASE_CHAT_URL:chat} =
+        await import('../functions/_omega-dual-intelligence.js');
+      const {writerContext,scriptReference} = await import('../functions/_studio-remediation.js');
+      const {parseValidSurahAyahRef:parse} = await import('../functions/api/meeting.js');
+      assert.equal(parse('114:7'),null);
+      assert.equal(parse('65:13'),null);
+      assert.equal(parse('2:286').ref,'2:286');
+      assert.equal(scriptReference({scenes:[]},parse),'');
+      const draft=JSON.parse(dbEps[0].script_json);
+      draft.surah_ayah_ref='1:3';
+      assert.equal(scriptReference(draft,parse),'');
+      const opts={...env,P2MEDIA_DUAL_INTELLIGENCE_MODE:'active',P2MEDIA_GEMINI_VISION_ONLY:'true',
+        P2MEDIA_DEEPSEEK_PROVIDER:'sandbase',P2MEDIA_DEEPSEEK_QUALIFIED:'true',
+        P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS:'verified-no-charge-429',
+        P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED:'true',P2MEDIA_SANDBASE_PRIVACY_VERIFIED:'true',
+        P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED:'true',SANDBASE_API_KEY:'fixture-sandbase-free-key'};
+      const notes='ملاحظات تفصيلية '.repeat(90)+'\n- احذف الوعد بعد الهوك';
+      sql.prepare("UPDATE omega_tasks SET checkpoint_json=json_set(checkpoint_json,'$.owner_role_id','AGT-07','$.artifact.text_ar',?) WHERE correlation_id=?").run(notes,wdCorr);
+      // Recreate two old rejected claims. The earlier episodes remain in the historical window.
+      sql.prepare("UPDATE omega_idempotency_keys SET status='COMPLETED_REJECTED',response_json=? WHERE scope='studio_workday_release'")
+        .run(JSON.stringify({code:'ANTI_REPETITION_BLOCKED',reasons:['REPEATED_VERSE_14D:primary:65:3']}));
+      let calls=0, reviews=0;
+      const prompts=[];
+      const item='غيّر الجملة التي تلي التلاوة حرفيًا';
+      globalThis.fetch=async (url,init)=>{
+        const u=String(url);
+        if (u===models) return Response.json({data:[{id:model,context_length:1048576}]});
+        if (u===models+'/'+model) return Response.json({id:model,name:model,enabled:true,model_card:{prompt_token_price:0,completion_token_price:0}});
+        if (u.includes('/v1/account/history')) return Response.json({items:[{id:new URL(u).searchParams.get('request_id'),model,status:'completed',user_cost:0}]});
+        if (u!==chat) return Response.json({ok:true});
+        calls++;
+        const prompt=JSON.parse(init.body).messages.at(-1).content;
+        let response;
+        if (prompt.includes('revision_items مصفوفة')) {
+          reviews++;
+          response=reviews===2 ? {decision:'APPROVE',revision_items:[],notes_ar:'مقبول'} :
+            {decision:'REVISE',revision_items:[item],notes_ar:'مراجعة'};
+        } else {
+          prompts.push(prompt);
+          draft.surah_ayah_ref='2:'+(100+prompts.length);
+          draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
+          response={title_ar:'أثر الكلمة الطيبة في يومك '+prompts.length,hook_ar:'فكرت مرة في أثر كلمة طيبة؟',
+            description_ar:'تأمل هادئ مع تلاوة خاشعة',sharia_review:{passed:true},script:draft,release_decision:'APPROVE'};
+        }
+        return Response.json({id:'sb-revision-'+calls,model,choices:[{message:{content:JSON.stringify(response)}}],usage:{prompt_tokens:55,completion_tokens:45,total_tokens:100}});
+      };
+      const release=slot=>releaseEpisodesFromCompletedWorkday(opts,{channelId:'tamanina_space',workdayId:wdId,slots:[slot],missingOnly:true});
+      const success=await release('primary');
+      assert.ok(success.released[0]?.episode_id,JSON.stringify(success.released));
+      assert.equal(success.released[0].attempts,2);
+      assert.ok(prompts[0].includes(notes));
+      assert.match(prompts[0],/BANNED_VERSES_14D=.*65:3/);
+      assert.ok(prompts[1].includes(item) && prompts[1].includes('غيّر الزاوية'));
+      const stopped=await release('secondary');
+      assert.equal(stopped.released[0].error.attempts,3);
+      assert.equal(stopped.released[0].error.terminal,true);
+      assert.equal(reviews,5);
+      const before=calls;
+      await release('secondary');
+      assert.equal(calls,before);
+      assert.equal(sql.prepare("SELECT count(*) n FROM employee_individual_memory WHERE evidence_source LIKE 'studio-revision:%'").get().n,2);
+      const next=await writerContext(DB,'tamanina_space','2099-01-01',{});
+      assert.match(next,/revised_reference_and_script_approved_by_AGT07/);
+      assert.match(next,/blocked:AGT07_REVISION_REQUIRED/);
+    });
   } finally {
     sql.close();
   }

@@ -1,3 +1,4 @@
+import { revisionCode } from './_studio-remediation.js';
 /**
  * P2Media OMEGA 11 — 30-Day Zero-Founder-Intervention Institutional Autonomy Engine ($0.00)
  * =========================================================================================
@@ -3051,11 +3052,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         }
       }
     } else if (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status) && typeof releaseWorkdayFn === 'function') {
-      // The normal Studio preflight owns retryable rejections. A scheduled
-      // continuation can collect only missing slots, never regenerate a prior claim.
+      // Recover missing slots and narrowly eligible revisions. Never reopen an episode.
       let slots = ['primary','secondary'];
       if (recoveryOnly) {
-        const claimed = await db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
+        const claimed = await db.prepare(`SELECT idempotency_key,status,response_json FROM omega_idempotency_keys
           WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
             AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
@@ -3063,7 +3063,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           `SELECT 1 FROM creator_meetings WHERE id = ? AND channel_id = ? AND json_extract(decision_json,'$.studio_state') = 'HOLD_FOR_PRODUCTION_RELEASE' LIMIT 1`
         ).bind(canonicalMtgId, channelId).first().catch(() => null));
         const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
-        slots = stillInHold ? [...new Set(['primary', ...uncollected])] : uncollected;
+        const revisions = slots.filter(slot => claimed.results.some(r =>
+          r.idempotency_key.endsWith(':'+slot) && ['FAILED_RETRYABLE','COMPLETED_REJECTED'].includes(r.status)
+          && revisionCode(extractJsonSafe(r.response_json) || {})));
+        slots = [...new Set([...revisions,...(stillInHold ? ['primary'] : []),...uncollected])];
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
     }

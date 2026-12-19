@@ -168,13 +168,20 @@ function topicSimilarityJaccard(a = '', b = '') {
   return inter / (ta.size + tb.size - inter);
 }
 
+// Standard Hafs verse numbering, indexed by surah.
+const AYAH_COUNT = [0,7,286,200,176,120,165,206,75,129,109,123,111,43,52,99,128,111,110,98,135,
+  112,78,118,64,77,227,93,88,69,60,34,30,73,54,45,83,182,88,75,85,54,53,89,59,37,35,
+  38,29,18,45,60,49,62,55,78,96,29,22,24,13,14,11,11,18,12,12,30,52,52,44,28,28,20,
+  56,40,31,50,40,46,42,29,19,36,25,22,17,19,26,30,20,15,21,11,8,8,19,5,8,8,11,11,
+  8,3,9,5,4,7,3,6,3,5,4,5,6];
+
 export function parseValidSurahAyahRef(ref = '') {
   const m = /^\s*(\d{1,3})\s*[:：]\s*(\d{1,3})\s*$/.exec(String(ref || ''));
   if (!m) return null;
   const surah = Number(m[1]);
   const ayah = Number(m[2]);
   if (!Number.isSafeInteger(surah) || surah < 1 || surah > 114) return null;
-  if (!Number.isSafeInteger(ayah) || ayah < 1 || ayah > 286) return null;
+  if (!Number.isSafeInteger(ayah) || ayah < 1 || ayah > AYAH_COUNT[surah]) return null;
   return { ref: `${surah}:${ayah}`, surah, ayah };
 }
 
@@ -274,8 +281,8 @@ export async function loadRecent14DayTopicsAndVerses(
          AND publish_status != 'cancelled'
          AND publish_status NOT LIKE 'archived%'
          AND publish_status != 'qa_exhausted_escalated'
-       ORDER BY created_at DESC LIMIT 60`
-    ).bind(channelId, cutoff30d).all().catch(() => ({ results: [] })),
+       ORDER BY created_at DESC`
+    ).bind(channelId, cutoff30d).all(),
     db.prepare(
       `SELECT title_ar FROM creator_episodes
        WHERE channel_id = ? AND publish_status = 'published_youtube_verified'
@@ -583,6 +590,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const antiRepetitionContext = {
       google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
       recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 15),
+      blockedVerses14d: recent14d.verses_14d || [],
       blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
       blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
