@@ -1984,7 +1984,8 @@ export async function executeArenaPublicReasoning(db, env = {}, {
   }
   // Keep shared Gemini capacity for Production until Arena has a measured spare pool.
   // Routine execution tries benchmarked standard routes before consuming DeepSeek.
-  const alternate = () => freeProviderFallback(db, env, {
+  const alternate = (afterDeepSeek = false) => freeProviderFallback(db, env, {
+    afterDeepSeek,
     employeeId, capability, prompt: sanitizedPrompt, maxTokens: boundedMaxTokens,
     jsonMode, correlationId, idempotencyKey, fetchImpl,
   }, writeDualTrace).catch(() => ({ ok: false, status: 'FREE_PROVIDER_OUTCOME_UNVERIFIED' }));
@@ -2006,10 +2007,10 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     }
     return { ok: false, status: 'ARENA_PUBLIC_ROUTE_UNAVAILABLE', llm_calls: 0 };
   }
-  const primary = await executeDualReasoning(db, env, {
+  const runPrimary = (attempt = 0) => executeDualReasoning(db, env, {
     prompt,
     channelId: 'tamanina_space',
-    idempotencyKey: `arena-settled:${idempotencyKey}`,
+    idempotencyKey: `arena-settled:${idempotencyKey}` + (attempt ? `:busy-${attempt}` : ""),
     correlationId,
     employeeId,
     capability,
@@ -2022,6 +2023,15 @@ export async function executeArenaPublicReasoning(db, env = {}, {
     preferredGeminiModels: env.ARENA_PIN_SANDBASE ? [] : /^gemini-[a-z0-9.-]+$/.test(geminiModel) ? [geminiModel] : [],
     publicOperationsToken: sharedPublicOperationsToken,
   }).catch(() => ({ ok: false, status: 'ARENA_OUTCOME_UNVERIFIED', llm_calls: null }));
+  const primary = kind === 'complex' && env.OMEGA_FREE_PROVIDER_PROFILES && env.RUNCRATE_API_KEY
+    ? await withSandBaseBackoff(runPrimary, async () => {})
+    : await runPrimary();
+  const failure = primary?.deepseek_failure;
+  const settledBusy = kind === 'complex' && primary?.status === 'DUAL_PROVIDERS_UNAVAILABLE'
+    && failure?.status === 503 && failure.error_code === 'SANDBASE_HTTP_503'
+    && !failure.rejected_provider_receipt && !failure.reconcile_before_retry
+    && !primary.provider_response && Number.isInteger(primary.llm_calls)
+    && primary.llm_calls >= 3 && env.OMEGA_FREE_PROVIDER_PROFILES && env.RUNCRATE_API_KEY;
   // Never repeat an uncertain inference. Only definitive unavailability is eligible.
   const definitiveUnavailable = !primary.ok && (
     (primary.status === 'DUAL_PROVIDERS_UNAVAILABLE'
@@ -2040,9 +2050,9 @@ export async function executeArenaPublicReasoning(db, env = {}, {
       if (pair) return { ...pair, llm_calls: (primary.llm_calls || 0) + (pair.llm_calls || 0) };
     }
   }
-  if (kind !== 'matched' && definitiveUnavailable) {
+  if (kind !== 'matched' && (definitiveUnavailable || settledBusy)) {
     if (kind === 'complex') {
-      const alternative = await alternate();
+      const alternative = await alternate(true);
       if (alternative) return { ...alternative, llm_calls: (primary.llm_calls || 0) + (alternative.llm_calls || 0) };
     }
     const wai = await workersAiAlternate();
