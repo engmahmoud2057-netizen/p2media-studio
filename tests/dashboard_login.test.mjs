@@ -29,5 +29,9 @@ test('founder login, origin, scope, logout, expiry and bridge compatibility', as
   headers.cookie=(await login('fixture')).headers.get('set-cookie').split(';')[0];
   db.exec('UPDATE dashboard_sessions SET expires=0');
   assert.equal(await auth(),false);
+  for(let i=0;i<5;i++) assert.equal((await login('bad')).status,401);
+  assert.equal((await login('fixture')).status,429);
+  db.exec('UPDATE dashboard_login_limits SET until_ms=0');
+  assert.equal((await login('fixture')).status,204);
   db.close();
 });

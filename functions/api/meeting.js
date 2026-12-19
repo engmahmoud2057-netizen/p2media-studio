@@ -22,7 +22,7 @@ import {
 import { probeLiveCapabilities } from './resources.js';
 import { proposeFromCouncilObservations, runAutonomousCuriosityScan } from '../_omega-collective-brain.js';
 import { isOmegaFeatureEnabled } from '../_omega-foundation.js';
-import { COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilQaChallenge, executePublicCouncilDecision, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from '../_omega-dual-intelligence.js';
+import { publicAlternates,COUNCIL_RECEIPT_UUID, DEEPSEEK_SANDBASE_FREE_MODEL_ID, executePublicCouncilQaChallenge, executePublicCouncilDecision, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from '../_omega-dual-intelligence.js';
 import { fetchPublicAudienceCountsDetailed } from '../_omega-telegram-public-report.js';
 import { containsCredentialPattern, sanitizeUntrustedExternalText } from '../_omega-collective-brain.js';
 import { syncLiveYouTubeChannelStats } from './channels.js';
@@ -460,7 +460,7 @@ function alreadySavedCouncil(row) {
       && decision?.independent_employee_deliberation_verified === true };
 }
 
-function parsePublicCouncilDecision(result) {
+export function parsePublicCouncilDecision(result) {
   let raw;
   try { raw = JSON.parse(result?.text); } catch { return null; }
   const field = value => typeof value === 'string' && value.trim().length >= 8 && value.length <= 220 && value.trim().split(/\s+/u).length <= 16
@@ -468,13 +468,25 @@ function parsePublicCouncilDecision(result) {
   const textFields = ['meeting_summary_ar', 'limitation_ar', 'pre_release_check_ar'];
   const plans = ['today_primary_slot', 'today_secondary_slot'];
   const planFields = ['topic_ar', 'hook_ar', 'why_chosen_ar', 'next_action_ar', 'acceptance_metric_ar'];
-  if (!raw || Object.keys(raw).length !== textFields.length + plans.length || !textFields.every(key => field(raw[key]))) return null;
+  if (!raw || Object.keys(raw).some(k=>![...textFields,...plans,'dissent_notes_ar','rejected_candidates'].includes(k)) || !textFields.every(key => field(raw[key]))) return null;
   const staged = Object.fromEntries(textFields.map(key => [key, raw[key].trim()]));
+  if(Object.hasOwn(raw,'dissent_notes_ar')){
+    if(!field(raw.dissent_notes_ar)) return null;
+    staged.dissent_notes_ar=raw.dissent_notes_ar.trim();
+  }
+  if(Object.hasOwn(raw,'rejected_candidates')){
+    const list=raw.rejected_candidates;
+    if(!Array.isArray(list)||list.length>4||!list.every(v=>field(v)||(v&&Object.keys(v).length===2&&field(v.topic_ar)&&field(v.reason_ar)))) return null;
+    staged.rejected_candidates=list;
+  }
   for (const key of plans) {
     const plan = raw[key];
-    if (!plan || Object.keys(plan).length !== planFields.length + 1 || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
+    if (!plan || Object.keys(plan).some(k=>![...planFields,'owner_role_id','surah_ayah_ref'].includes(k)) || !Object.hasOwn(CANONICAL_AGENT_BY_ID, plan.owner_role_id)
         || !planFields.every(name => field(plan[name]))) return null;
     staged[key] = { ...Object.fromEntries(planFields.map(name => [name, plan[name].trim()])), owner_role_id: plan.owner_role_id };
+    const ref=parseValidSurahAyahRef(plan.surah_ayah_ref??normalizeVerseRef(plan.topic_ar));
+    if(Object.hasOwn(plan,'surah_ayah_ref')&&!ref) return null;
+    if(ref) staged[key].surah_ayah_ref=ref.ref;
   }
   const compact = value => value.normalize('NFKC').replace(/[\p{P}\p{Z}\p{M}]/gu, '');
   if (['topic_ar', 'next_action_ar'].some(key => compact(staged[plans[0]][key]) === compact(staged[plans[1]][key]))) return null;
@@ -569,8 +581,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const inputs = scheduled ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;
     const antiRepetitionContext = {
-      google: inputs?.google, youtube: inputs?.youtube,
-      recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 6),
+      google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
+      recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 15),
       blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
       blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
@@ -590,7 +602,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && matchesQualifiedGeminiModel(receipt.model, allowedGeminiModels) && receipt.provider_returned === true
       && result.failover_triggered === false && result.llm_calls >= 1 && result.llm_calls <= allowedGeminiModels.length;
     const deepseekSecondary = receipt?.provider === 'sandbase_deepseek_free'
-      && receipt.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID;
+      && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(receipt.model) || receipt?.provider==='runcrate' && receipt.provider_returned===true;
     if ((!geminiPrimary && !deepseekSecondary) || result.provider !== receipt.provider
         || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
@@ -608,7 +620,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
         ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
-        routing: result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
+        routing: receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
@@ -616,6 +628,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     };
     if (scheduled) {
       const signals = result.councilSignals || {};
+      if(signals.metrics) Object.assign(decision.source,signals.metrics,{comments:signals.commentSample,
+        comments_status:signals.commentSample?'عينة منقحة':'غير متاح'});
       decision.council_context = { ...signals, pool: inputs?.rows[0]?.pool ?? null,
         memories: (inputs?.rows || []).filter(m=>signals.titles?.includes(m.published_title))
           .map(m=>({id:m.id,title_ar:m.title_ar,injected:m.published_title})),

@@ -1899,8 +1899,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         ).bind(failIso, subtaskId).run().catch(() => {});
         if (execTaskId) {
           await db.prepare(
-            `UPDATE omega_tasks SET status = 'FAILED', error_msg = ?, updated_at = ? WHERE id = ?`
-          ).bind(String(specRes?.error || 'SPECIALIST_SUBTASK_FAILED').slice(0, 240), failIso, execTaskId).run().catch(() => {});
+            `UPDATE omega_tasks SET status = 'FAILED', error_msg = ?, checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.failure',
+              json_object('stage','delegation','error','SPECIALIST_SUBTASK_FAILED','classification','SPECIALIST_SUBTASK_FAILED','http_status',NULL,'trace_id',NULL)), updated_at = ? WHERE id = ?`
+          ).bind(/^[A-Z0-9_]{1,96}$/.test(specRes?.error||'')?specRes.error:'SPECIALIST_SUBTASK_FAILED', failIso, execTaskId).run().catch(() => {});
         }
         return {
           ok: false,

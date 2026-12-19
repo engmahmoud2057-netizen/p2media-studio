@@ -248,7 +248,7 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             with urllib.request.urlopen(urllib.request.Request(base + "/api/health", headers={"User-Agent": UA}), timeout=10) as hr:
                 hdata = json.loads(hr.read())
             live_sha = str(hdata.get("deployed_commit_sha") or "").strip()
-            if re.fullmatch(r"[0-9a-f]{40}", live_sha) and (live_sha == gh_sha or live_sha == sha):
+            if re.fullmatch(r"[0-9a-f]{40}", live_sha) and live_sha == sha and workday_id.startswith("WD-" + sha[:8] + "-"):
                 effective_sha = live_sha
                 print(f"[WORKDAY] Reconciled live deployed SHA cleanly ({sha[:8]} -> {effective_sha[:8]})")
             else:
@@ -287,7 +287,14 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
                 err_body = exc.read().decode("utf-8", errors="ignore")[:240]
             except Exception:
                 pass
-            print(f"[WORKDAY] {stage}: HTTP {exc.code} ({err_body}); persisted state remains resumable via production_continuation.")
+            if exc.code == 409 and "WORKDAY_EXACT_STAGE_RELEASE_REQUIRED" in err_body:
+                # A stale runner cannot adopt the replacement deployment's lease.
+                if os.getenv("GITHUB_OUTPUT"):
+                    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                        output.write("deferred=true\n")
+                print("[WORKDAY] New deployment required. Yielding to fenced recovery.")
+                return 0
+            print(f"[WORKDAY] {stage}: HTTP {exc.code}; persisted state remains resumable via production_continuation.")
             return 1
         except Exception as exc:
             print(f"[WORKDAY] {stage}: unverified edge disconnect ({type(exc).__name__}); persisted state remains resumable via production_continuation.")
@@ -358,6 +365,9 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             except Exception as exc:
                 print(f"[WORKDAY_GRACEFUL_CONTINUATION_WARN] {type(exc).__name__}: {str(exc)[:180]}")
             return 0
+    if os.environ.get("GITHUB_OUTPUT") and not failed and reports:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write("workday_complete=true\n")
     if isinstance(server_report_delivery, dict):
         recorded = server_report_delivery.get("delivered") is True
         print(

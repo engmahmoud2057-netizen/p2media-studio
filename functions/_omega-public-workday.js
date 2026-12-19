@@ -2,7 +2,7 @@ import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from './_creator-core.js';
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recordOmegaEvidence, writeOmegaAuditLog } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
-import { executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
+import { isTransientText,retryCheckpoint,publicAlternates,executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { deliverInstitutionalTelegramReport } from './_omega-telegram-executive.js';
 
@@ -31,7 +31,7 @@ function proof(result, env) {
       || p.model !== result.model || p.provider !== result.provider
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
-      || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && p.model === DEEPSEEK_SANDBASE_FREE_MODEL_ID)
+      || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
         || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,cost_usd:0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
@@ -467,7 +467,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
                 AND a.auto_protection_active=0 AND ${grantSql})`)
             .bind(next?'JOB_ASSIGNED':'WORKER_OUTCOME_UNVERIFIED',JSON.stringify(saved),stale.updated_at,claimKey,
               stale.response_json,stale.correlation_id,state.job.task_id,commitSha,commitSha);
-          const task = db.prepare(`UPDATE omega_tasks SET status='OUTCOME_UNVERIFIED',error_msg='WORKER_RUNNER_LOST',checkpoint_json=json_set(checkpoint_json,'$.failure',json(?)),updated_at=?
+          const task = db.prepare(`UPDATE omega_tasks SET status='OUTCOME_UNVERIFIED',error_msg='WORKER_RUNNER_LOST',checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.failure',json(?)),updated_at=?
             WHERE id=? AND channel_id='tamanina_space' AND correlation_id=? AND status='RUNNING' AND changes()=1`)
             .bind(JSON.stringify(workdayError(null,'worker','WORKER_RUNNER_LOST')),now,state.job.task_id,stale.correlation_id);
           const fenced = await db.batch([fence,task]);
@@ -517,11 +517,12 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           '$.previous_sha',json_extract(response_json,'$.commit_sha'),'$.workday_id',?,'$.commit_sha',?,
           '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),
         updated_at=? WHERE idempotency_key=? AND scope='founder_live_workday'
+        AND coalesce(datetime(json_extract(response_json,'$.resume_after')),datetime('now'))<=datetime('now')
         AND ((status IN ('JOB_ASSIGNED','QUEUED') AND json_extract(response_json,'$.commit_sha')<>?)
-          OR (?=1 AND status='JOB_ASSIGNED' AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<8)
+          OR (?=1 AND status='JOB_ASSIGNED' AND json_extract(response_json,'$.job.task_id') IS NOT NULL)
           OR (?=1 AND status IN ('JOB_ASSIGNED','QUEUED','WORKER_CLAIMED')
             AND datetime(updated_at)<=datetime('now','-25 minutes')
-            AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<8))
+            AND json_extract(response_json,'$.job.task_id') IS NOT NULL))
         AND length(json_extract(response_json,'$.council.receipt.response_id'))>0
         AND json_extract(response_json,'$.council.receipt.cost_usd')=0
         AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
@@ -533,12 +534,12 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
           AND a.auto_protection_active=0 AND ${grantSql})`)
         .bind(id,commitSha,now,claimKey,commitSha,Number(Boolean(gracefulContinue && unattended)),Number(unattended),commitSha,commitSha).run();
       const redelivered = unattended && !savedOnce(recovery) && await db.prepare(`UPDATE omega_idempotency_keys AS w
-        SET response_json=json_set(response_json,'$.workday_id',?,'$.commit_sha',?,
+        SET response_json=json_set(json_remove(response_json,'$.resume_after','$.state','$.next_retry_at','$.retry_after_ms'),'$.workday_id',?,'$.commit_sha',?,
           '$.dispatch_recoveries',coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)+1),updated_at=?
         WHERE idempotency_key=? AND scope='founder_live_workday' AND status='QUEUED'
-          AND (datetime(updated_at)<=datetime('now','-25 minutes') OR datetime(json_extract(response_json,'$.resume_after'))<=datetime('now'))
+          AND coalesce(datetime(json_extract(response_json,'$.resume_after')),datetime(updated_at,'+25 minutes'))<=datetime('now')
           AND json_extract(response_json,'$.scheduledMeeting')=?
-          AND coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<5
+          AND (json_extract(response_json,'$.state')='WAITING_RETRY' OR coalesce(json_extract(response_json,'$.dispatch_recoveries'),0)<5)
           AND json_extract(response_json,'$.job') IS NULL AND json_extract(response_json,'$.council') IS NULL
           AND NOT EXISTS (SELECT 1 FROM omega_tasks WHERE correlation_id=w.correlation_id)
           AND EXISTS (SELECT 1 FROM creator_channels c JOIN omega_control_state o ON o.id='global'
@@ -644,14 +645,13 @@ export function workdayError(result, stage, fallback='WORKDAY_OUTCOME_UNVERIFIED
   const provider=result?.deepseek_failure;
   const trace=result?.trace_id;
   const status=code(result?.status)||code(fallback)||'WORKDAY_OUTCOME_UNVERIFIED';
-  return {stage,status,error:code(provider?.error_code)||status,
+  return {stage,status,classification:code(provider?.error_code)||status,error:code(provider?.error_code)||status,
     provider_code:code(provider?.error_code), http_status:Number.isInteger(provider?.status)?provider.status:null,
     diagnostic:/^[A-Z0-9_.\[\]]{1,90}$/.test(provider?.error_detail||'')?provider.error_detail:null,
     trace_id:typeof trace==='string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(trace) && !containsCredentialPattern(trace)?trace:null};
 }
 function transient(result) {
-  return !result?.ok && ((result?.deepseek_failure?.error_code==='SANDBASE_HTTP_503'
-    && result.status==='DUAL_PROVIDERS_UNAVAILABLE' && !result.deepseek_failure.rejected_provider_receipt)
+  return !result?.ok && (isTransientText(result)
     || (result?.llm_calls===0 && ['SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED','SANDBASE_SHARED_FREE_POOL_COOLDOWN'].includes(result.status)));
 }
 const deferred=id=>({ok:true,status:'WORKDAY_DEFERRED',workday_id:id,deferred:true});
@@ -687,12 +687,12 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (Date.parse(record.resume_after)>Date.now()) return deferred(workdayId);
     const acquired=await write(from,active,previous.response_json,previous.response_json).run();
     if (acquired?.success!==true || Number(acquired.meta?.changes)!==1) return fail('WORKDAY_STAGE_NOT_ACQUIRED');
-    delete record.resume_after;
+    for(const field of ['resume_after','state','next_retry_at','retry_after_ms']) delete record[field];
     const stageArgs={workdayId,date,liveWorkday:live,busyRound:stage==='council'?record.plan_round:record.job?.busy_round};
-    const resumeAfter=()=>new Date(Date.now()+120000).toISOString();
+
     if (stage==='council') {
       if (live && record.origin_workday_id) {
-        const ready=await write(active,'JOB_ASSIGNED',previous.response_json,previous.response_json).run();
+        const ready=await write(active,'JOB_ASSIGNED',JSON.stringify(record),previous.response_json).run();
         if (!savedOnce(ready)) return fail('WORKDAY_RESUME_UNVERIFIED');
         return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,resumed:true,task_count:1+record.pending.length};
       }
@@ -730,8 +730,8 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         if (councilRoleContext?._shared_raw) record.shared_operational_brief = councilRoleContext._shared_raw;
       }
       const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id,roleContext:councilRoleContext});
-      if(live && transient(result) && (record.plan_round||0)<3) {
-        const payload={...record,plan_round:(record.plan_round||0)+1,resume_after:resumeAfter(),last_error:workdayError(result,stage)};
+      if(live && transient(result)) {
+        const payload={...record,plan_round:(record.plan_round||0)+1,...retryCheckpoint(record.plan_round||0,result),last_error:workdayError(result,stage)};
         const saved=await write(active,'QUEUED',JSON.stringify(payload),previous.response_json).run();
         return savedOnce(saved)?deferred(workdayId):fail('WORKDAY_DEFERRAL_UNVERIFIED');
       }
@@ -817,7 +817,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       );
       const settleBlocked = write(active, nextState, blockedPayload, previous.response_json);
       const blockTask = db.prepare(
-        `UPDATE omega_tasks SET status='FAILED', error_msg=?, checkpoint_json=json_set(checkpoint_json,'$.failure',json(?)), updated_at=?
+        `UPDATE omega_tasks SET status='FAILED', error_msg=?, checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.failure',json(?)), updated_at=?
           WHERE id=? AND channel_id=? AND correlation_id=? AND status='PENDING' AND changes()=1`
       ).bind(`BLOCKED_ON_UPSTREAM_DEPENDENCY:${depCheck.missingMandatoryDeps.map((d) => d.task).join(',')}`, JSON.stringify(workdayError(null,'dependencies',blockedFailure.status)), new Date().toISOString(), record.job.task_id, channel, previous.correlation_id);
       if (!(await db.batch([settleBlocked, blockTask])).every(savedOnce)) return fail('WORKDAY_DEPENDENCY_BLOCK_UNVERIFIED');
@@ -888,15 +888,16 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       result=await executePublicWorkdayStage(db,env,{...workerArgs,observation:selectedEvidence,afterPublicRead:true});
       receipt=proof(result,env);
     }
-    if(live && transient(result) && (record.job.busy_round||0)<3) {
+    if(live && transient(result)) {
       const error=workdayError(result,analyzeRead?'after_public_read':stage);
       const job={...record.job,busy_round:(record.job.busy_round||0)+1,
         ...(analyzeRead?{read_checkpoint:{receipt:toolSelectionReceipt,evidence:selectedEvidence}}:{})};
-      const payload=JSON.stringify({...leasedRecord,job,resume_after:resumeAfter(),last_error:error});
+      const wait=retryCheckpoint(record.job.busy_round||0,result);
+      const payload=JSON.stringify({...leasedRecord,job,...wait,last_error:error});
       const task=db.prepare(`UPDATE omega_tasks SET status='PENDING',lease_id=NULL,error_msg=?,
-        checkpoint_json=json_set(checkpoint_json,'$.deferred',json(?)),updated_at=?
+        checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.deferred',json(?)),updated_at=?
         WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1`)
-        .bind(error.provider_code||error.status,JSON.stringify(error),new Date().toISOString(),job.task_id,channel,previous.correlation_id,leaseId);
+        .bind(error.provider_code||error.status,JSON.stringify({...error,...wait}),new Date().toISOString(),job.task_id,channel,previous.correlation_id,leaseId);
       const saved=await db.batch([write(active,'JOB_ASSIGNED',payload,expectedActiveJson),task]);
       return saved.every(savedOnce)?deferred(workdayId):fail('WORKDAY_DEFERRAL_UNVERIFIED');
     }
@@ -1005,7 +1006,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const terminal = write(active,nextState,outcome,expectedActiveJson);
       if (live) {
         const taskErrMsg = status === 'WORKDAY_ARTIFACT_UNVERIFIED' ? `${status}:${failureSubreason}` : worker_failure.status;
-        const task = db.prepare(`UPDATE omega_tasks SET status=?,lease_id=NULL,error_msg=?,checkpoint_json=json_set(checkpoint_json,'$.failure',json(?)),updated_at=?
+        const task = db.prepare(`UPDATE omega_tasks SET status=?,lease_id=NULL,error_msg=?,checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.failure',json(?)),updated_at=?
           WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
           .bind(state === 'WORKER_FAILED' ? 'FAILED' : 'OUTCOME_UNVERIFIED',taskErrMsg||worker_failure.status,JSON.stringify(worker_failure),new Date().toISOString(),
@@ -1059,7 +1060,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const finalState=nextJob?'JOB_ASSIGNED':hasMandatoryFailure?'PARTIAL':'COMPLETED';
     const settle=write(active,finalState,completion,expectedActiveJson);
     if (live) {
-      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',lease_id=NULL,checkpoint_json=?,updated_at=?
+      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',lease_id=NULL,error_msg='',checkpoint_json=?,updated_at=?
         WHERE id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1 AND EXISTS
           (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
         .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,leaseId,key,finalState,completion);
@@ -2064,9 +2065,9 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
     const pendingTask = await db.prepare(
       `SELECT id, task_type, status, retry_count
          FROM omega_tasks
-        WHERE channel_id = ? AND correlation_id = ? AND status = 'PENDING'
+        WHERE channel_id = ? AND correlation_id = ? AND status = 'PENDING' AND id=coalesce(?,id)
         ORDER BY updated_at ASC LIMIT 1`
-    ).bind(channelId, wdRow.correlation_id).first().catch(() => null);
+    ).bind(channelId, wdRow.correlation_id,extractJsonSafe(wdRow.response_json||'{}')?.job?.task_id||null).first().catch(() => null);
     if (pendingTask?.id) {
       const bucket10m = Math.floor(nowMs / (10 * 60 * 1000));
       const dedupKey = `det-continuation-dispatch:${pendingTask.id}:b${bucket10m}`;

@@ -143,7 +143,10 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
   const kind=arenaWorkClass(capability,idempotencyKey);
   if (kind==='matched') return null;
   const complex=kind==='complex';
-  const routes=await qualifiedRoutes(env,capability,Date.now(),complex);
+  const production=options.production===true;
+  if(production && (env.P2MEDIA_RUNTIME_ENV!=='production' || !prompt?.trim())) return null;
+  const routes=(await qualifiedRoutes(env,capability,Date.now(),complex))
+    .filter(r=>!production || r.provider==='runcrate');
   if (complex && options.afterDeepSeek) {
     const preferred = r => r.provider === 'runcrate' && r.id === 'zai-org/GLM-5.3';
     routes.sort((a,b) => Number(preferred(b)) - Number(preferred(a)));
@@ -189,6 +192,8 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
         ...(provider==='openrouter'?{provider:{allow_fallbacks:false,data_collection:'deny',require_parameters:true},usage:{include:true}}:{}),
         ...(jsonMode?{response_format:{type:'json_object'}}:{})}),
     });
+    if(response.status===402 || (response.headers.has('X-LLM-Cost') && !zero(response.headers.get('X-LLM-Cost'))))
+      throw new Error('FREE_COST_BLOCKED');
     const failure=[400,429,503].includes(response.status)
       ? (await response.clone().json().catch(()=>null))?.error : null;
     const reason=provider==='orcarouter' ? failure?.metadata?.reason : null;
@@ -230,9 +235,9 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
     const trace_id=await writeTrace(db,{executionId:'OMG-TRC-'+crypto.randomUUID(),employeeId,
       channelId:'tamanina_space',capability,provider,model,responseId:r.id,latencyMs:Date.now()-start,
       usage,failoverTriggered:complex,geminiSkippedCooldown:false,provenanceClass:complex?'QUALIFIED_FALLBACK':'QUALIFIED_STANDARD',
-      operatingMode:'preview',correlationId,executed:true,llmCalls:1});
+      operatingMode:production?options.operatingMode:'preview',correlationId,executed:true,llmCalls:1});
     if (!trace_id) throw new Error('FREE_TRACE_UNVERIFIED');
-    return {ok:true,text,provider,model,trace_id,llm_calls:1,
+    return {ok:true,text,provider,model,trace_id,llm_calls:1,...(production?{failover_triggered:true,status:'RUNCRATE_FREE_RETURNED'}:{}),
       provider_response:{provider,model,response_id:r.id,provider_returned:true,usage}};
   }
   return null;

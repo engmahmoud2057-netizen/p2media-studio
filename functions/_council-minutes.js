@@ -11,18 +11,45 @@ const list = values => Array.isArray(values) && values.length ? values.map(clean
 
 // Only published episode titles may cross the public route. Memory IDs and
 // internal titles stay in D1 and in the private founder report.
+export function audienceSignal(value){
+  if(typeof value!=='string') return '';
+  value=value.normalize('NFKC').replace(/[\p{C}]/gu,' ');
+  if(containsCredentialPattern(value)||
+    /https?:|www\.|[@_<>]|(?:\d[\s-]*){7}|(?:[٠-٩][\s-]*){7}|ignore|instructions?|system\s*:|prompt|تجاهل|تعليمات|نفذ|نفّذ|رقمي|اسمي|واتساب/i.test(value)) return '';
+  return value.replace(/[\p{C}*{}"\x60]/gu,' ').replace(/\s+/g,' ').trim().slice(0,100);
+}
 export async function councilInputs(db, channel, radar) {
   const memories = await db.prepare(`SELECT m.id,m.title_ar,e.title_ar AS published_title,
     (SELECT count(*) FROM creator_agent_memory WHERE channel_id=m.channel_id) pool
     FROM creator_agent_memory m JOIN creator_episodes e ON e.id=m.source_episode_id AND e.channel_id=m.channel_id
     WHERE m.channel_id=? AND m.memory_type IN ('learning_window_24h','learning_window_72h','learning_window_168h')
     AND e.publish_status='published_youtube_verified' AND length(e.youtube_video_id)>0
-    ORDER BY m.updated_at DESC,m.id LIMIT 5`).bind(channel).all().catch(()=>null);
-  const rows = (memories?.results || []).filter(m=>clean(m.published_title)!==missing);
+    ORDER BY m.updated_at DESC,m.id LIMIT 60`).bind(channel).all().catch(()=>null);
+  const rows = [...new Map((memories?.results || []).filter(m=>clean(m.published_title)!==missing)
+    .map(m=>[m.published_title,m])).values()].slice(0,15);
   const google = radar?.all_google_trends_eg?.length;
   const youtube = (radar?.youtube_trending_eg || []).map(v=>v.verified_public_view_count)
     .filter(n=>Number.isSafeInteger(n)&&n>=0).slice(0,8);
-  return { rows, google, youtube };
+  const query=async sql=>{try{return (await db.prepare(sql).bind(channel).all()).results||[];}catch{return [];}};
+  const [shorts,snapshots,recent]=await Promise.all([
+    query(`SELECT views,engaged_views,avg_pct_viewed,impression_weighted_ctr AS ctr_percent
+      FROM yt_shorts_intelligence WHERE channel_id=? ORDER BY evaluated_at DESC,video_id LIMIT 1`),
+    query(`SELECT avg_pct_viewed,ctr_percent FROM creator_analytics_snapshots WHERE channel_id=?
+      ORDER BY snapshot_date DESC,created_at DESC LIMIT 1`),
+    query(`SELECT comment_text FROM yt_recent_comments WHERE channel_id=? AND length(trim(comment_text))>0
+      ORDER BY published_at DESC,id LIMIT 16`)]);
+  const short=shorts[0],snap=snapshots[0];
+  const number=n=>Number.isFinite(n)&&n>=0?n:null;
+  const signals=items=>[...new Set(items.map(audienceSignal).filter(Boolean))].slice(0,6);
+  const audience={queries:signals((radar?.all_google_trends_eg||[]).map(r=>r.topic)),
+    titles:signals((radar?.youtube_trending_eg||[]).map(r=>r.title)),
+    comments:signals(recent.map(r=>r.comment_text))};
+  const metrics={views:number(short?.views),engagedViews:number(short?.engaged_views),
+    avg_pct_viewed:number(short?.avg_pct_viewed)??number(snap?.avg_pct_viewed),
+    ctr_percent:number(short?.ctr_percent)??number(snap?.ctr_percent)};
+  return {rows,google,youtube,audience,metrics,channelFallback:['avg_pct_viewed','ctr_percent']
+    .filter(k=>number(short?.[k])===null&&metrics[k]!==null)};
+
 }
 
 export async function readMinutes(db, channel, date) {
@@ -69,7 +96,7 @@ export function formatMinutes(row={}, wd={}) {
     'ذاكرة منع التكرار · '+(ctx.pool!=null?evidenceCount+' من '+clean(ctx.pool):missing)+' · '+list(ctx.memories?.map(m=>clean(m.id)+' — '+clean(m.title_ar)+' ← '+clean(m.injected))),
     'عناوين المقارنة · '+list(ctx.titles),
     'آيات منع التكرار · '+list(ctx.verses)+' | السور · '+list(ctx.surahs)+' | كلمات · '+list(ctx.keywords),
-    'مرشحات إضافية · '+ideas(d.candidates)+' | الرفض وأسبابه · '+ideas(d.rejected_ideas),
+    'مرشحات إضافية · '+ideas(d.candidates)+' | الرفض وأسبابه · '+ideas(d.rejected_candidates??d.rejected_ideas),
     'اعتراضات · '+clean(d.dissent_notes_ar),
     'المداولات الفردية · '+(d.independent_employee_deliberation_verified===false?'غير مثبتة':missing),
     'مخرجات الفريق بإيصال من أصل 16 · '+list([...participants])+' | تعثر · '+list([...failures]),

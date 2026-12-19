@@ -14,6 +14,12 @@ import arena_v5_suite as conf
 
 
 class TestV5QuranValidationAndManifest(unittest.TestCase):
+    def test_priority_yields_if_config_missing_or_check_fails(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(conf.production_has_priority())
+        with mock.patch.dict("os.environ", {"GITHUB_ACTIONS":"true","STUDIO_BRIDGE_KEY":"fixture"}), mock.patch("urllib.request.build_opener",side_effect=TimeoutError):
+            self.assertTrue(conf.production_has_priority())
+
     def test_strict_quran_int_parsing_symmetric(self):
         self.assertEqual(ev._parse_strict_quran_int(94), 94)
         self.assertEqual(ev._parse_strict_quran_int("94"), 94)

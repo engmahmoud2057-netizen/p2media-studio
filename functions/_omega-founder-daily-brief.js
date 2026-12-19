@@ -245,7 +245,7 @@ export async function loadEmployeeKnowledgeProfile(db, { channelId = 'tamanina_s
  * Authoritative 22-Gate Status Snapshot (Separating Production Beta, Cognitive, Operational,
  * Financial, and Full OMEGA Acceptance without ever conflating operational activity with causal proof).
  */
-export function getAuthoritative22GateSummary({ arenaV4Reports = {}, unattendedRecoveryObserved = false, prodPromotedAndUsed = false } = {}) {
+export function getAuthoritative22GateSummary({ arenaV4Reports = {}, unattendedRecoveryObserved = false, prodPromotedAndUsed = false, v4Completed=false, founderAuthorized=false, recoveryVerified=false } = {}) {
   const synPass = arenaV4Reports.synapse_causal_n16?.primary_verdict === 'CONFIRMATORY_PASS';
   const fraPass = arenaV4Reports.fractal_procedural_n16?.primary_verdict === 'CONFIRMATORY_PASS';
   const portPass = arenaV4Reports.portability_meta_n16?.primary_verdict === 'CONFIRMATORY_PASS';
@@ -267,8 +267,8 @@ export function getAuthoritative22GateSummary({ arenaV4Reports = {}, unattendedR
     { id: 'G13', title_ar: 'فاعلية العالم الاصطناعي (تجارب A/B حقيقية)', status: 'PASS', domain: 'cognitive' },
     { id: 'G14', title_ar: 'التعميم على مهام جديدة غير مرئية', status: (synPass && fraPass && portPass && motPass) ? 'PASS' : 'INCONCLUSIVE', domain: 'cognitive' },
     { id: 'G15', title_ar: 'قابلية نقل المعرفة عبر تغيّر النماذج', status: portPass ? 'PASS' : 'INCONCLUSIVE', domain: 'cognitive' },
-    { id: 'G16', title_ar: 'ترقية المعرفة للإنتاج واستخدامها فعلياً', status: prodPromotedAndUsed ? 'PASS' : 'PENDING', domain: 'operational' },
-    { id: 'G17', title_ar: 'الاسترداد التلقائي غير المراقب بدون تكرار', status: unattendedRecoveryObserved ? 'PASS' : 'PENDING', domain: 'operational' },
+    { id: 'G16', title_ar: 'ترقية المعرفة للإنتاج واستخدامها فعلياً', status: !v4Completed ? 'BLOCKED_BY_V4' : !founderAuthorized ? 'PENDING_FOUNDER_AUTH' : prodPromotedAndUsed ? 'PASS' : 'PENDING', domain: 'operational' },
+    { id: 'G17', title_ar: 'الاسترداد التلقائي غير المراقب بدون تكرار', status: recoveryVerified ? 'PASS' : unattendedRecoveryObserved ? 'DISPATCHED_UNVERIFIED' : 'PENDING', domain: 'operational' },
     { id: 'G18', title_ar: 'الأصالة المعرفية (خلو المسارات من التلقين)', status: 'PASS', domain: 'cognitive' },
     { id: 'G19', title_ar: 'نزاهة واستقلالية التقييم الأعمى', status: 'PASS', domain: 'cognitive' },
     { id: 'G20', title_ar: 'حماية الإنتاج وعزل القنوات المتوقفة', status: 'PASS', domain: 'operational' },
@@ -277,7 +277,10 @@ export function getAuthoritative22GateSummary({ arenaV4Reports = {}, unattendedR
   ];
 
   const counts = { PASS: 0, FAIL: 0, INCONCLUSIVE: 0, PENDING: 0 };
-  for (const g of gates) counts[g.status] = (counts[g.status] || 0) + 1;
+  for (const g of gates) {
+    const bucket=Object.hasOwn(counts,g.status)?g.status:'PENDING';
+    counts[bucket]++;
+  }
   return {
     gates,
     counts,
@@ -352,7 +355,16 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     ).bind(channelId).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers WHERE source_channel_id = ? OR target_channel_id = ?`).bind(channelId, channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_compositions WHERE channel_scope = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
-    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_learning_proof_chains WHERE channel_id = ? AND outcome_status = 'VALIDATED_IMPROVEMENT'`).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_learning_proof_chains p
+      JOIN omega_execution_traces t ON t.execution_id=p.later_retrieval_trace_id AND t.channel_id=p.channel_id
+      JOIN omega_tasks j ON j.id=p.new_application_task_id AND j.channel_id=p.channel_id
+      WHERE p.channel_id=? AND p.learning_status='SUCCESSFUL' AND p.counted_as_intelligence_improvement=1
+      AND json_extract(p.independent_eval_result_json,'$.metric_after')>json_extract(p.independent_eval_result_json,'$.metric_before')
+      AND t.active_production_mode='LIVE_ADAPTIVE' AND t.decision_actually_executed=1 AND j.status='COMPLETED'
+      AND EXISTS(SELECT 1 FROM json_each(t.retrieved_knowledge_ids_json) WHERE value=p.validated_knowledge_id)
+      AND EXISTS(SELECT 1 FROM omega_audit_log a WHERE a.channel_id=p.channel_id
+        AND a.actor='founder_authenticated' AND a.action='G16_PROMOTION_AUTHORIZED' AND a.outcome='OK'
+        AND json_extract(a.detail_json,'$.knowledge_id')=p.validated_knowledge_id AND datetime(a.created_at)<datetime(t.created_at))`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_live_execution_records WHERE channel_id = ?`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => null),
     db.prepare(
@@ -367,7 +379,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     ).first().catch(() => ({ calls: 0, tokens: 0, cost_usd: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_regression_alerts WHERE channel_id = ? AND created_at >= datetime('now', '-24 hours')`).bind(channelId).first().catch(() => ({ cnt: 0 })),
     db.prepare(`SELECT COUNT(*) AS cnt FROM omega_protection_incidents WHERE created_at >= datetime('now', '-24 hours')`).first().catch(() => ({ cnt: 0 })),
-    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE action = 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK' AND created_at >= datetime('now', '-24 hours')`).first().catch(() => ({ cnt: 0 })),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE action = 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK' AND coalesce(json_extract(detail_json,'$.gemini_skipped_reason'),json_extract(detail_json,'$.gemini_error_code'),'') <> 'GEMINI_VISION_ONLY_TEXT_EXCLUDED' AND created_at >= datetime('now', '-24 hours')`).first().catch(() => ({ cnt: 0 })),
   ]);
 
   // Read-only Arena snapshot (zero mutation, zero holdout prompt exposure!)
@@ -379,10 +391,28 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
       arenaDb.prepare(`SELECT verdict, COUNT(*) AS cnt FROM omega_scientific_experiments GROUP BY verdict`).all().catch(() => ({ results: [] })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_synapse_transfers`).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_fractal_skill_nodes`).first().catch(() => ({ cnt: 0 })),
-      arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE correlation_id LIKE 'CONF-20261215-V4%' AND action LIKE 'ARENA_CONF_OBS_%'`).first().catch(() => ({ cnt: 0 })),
+      arenaDb.prepare(`SELECT COUNT(DISTINCT correlation_id||':'||json_extract(detail_json,'$.case_index')||':'||json_extract(detail_json,'$.arm')) AS cnt
+        FROM omega_audit_log WHERE correlation_id LIKE 'CONF-20261215-V4%' AND action LIKE 'ARENA_CONF_OBS_%'
+        AND channel_id='tamanina_space' AND actor='arena_runner' AND json_extract(detail_json,'$.ok')=1`).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT correlation_id, action, json_extract(detail_json, '$.status') AS st FROM omega_audit_log WHERE correlation_id LIKE 'CONF-20261215-V4%' AND (action LIKE 'ARENA_CONF_REPORT_%' OR action LIKE 'ARENA_CONF_PAUSED_%') ORDER BY created_at DESC LIMIT 8`).all().catch(() => ({ results: [] })),
       arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_resource_reservations WHERE day_key = date('now') AND call_category = ? AND status IN ('RESERVED','RECONCILED')`).bind(OMEGA_SHARED_SANDBASE_CATEGORY).first().catch(() => ({ cnt: 0 })),
-      arenaDb.prepare(`SELECT COUNT(*) AS cnt FROM omega_audit_log WHERE action = 'ARENA_UNATTENDED_RECOVERY_DISPATCH' AND outcome = 'DISPATCHED'`).first().catch(() => ({ cnt: 0 })),
+      arenaDb.prepare(`SELECT COUNT(*) AS cnt, sum(EXISTS(SELECT 1 FROM omega_audit_log r
+        WHERE r.actor='arena_runner' AND r.correlation_id=d.correlation_id AND r.channel_id=d.channel_id
+          AND r.action LIKE 'ARENA_CONF_REPORT_%' AND datetime(r.created_at)>datetime(d.created_at)
+          AND json_extract(r.detail_json,'$.status')='CONFIRMATORY_COMPLETED'
+          AND json_extract(r.detail_json,'$.confirmatory_sample_complete')=1
+          AND json_extract(r.detail_json,'$.completed_cells')=json_extract(r.detail_json,'$.expected_cells')
+          AND EXISTS(SELECT 1 FROM omega_audit_log obs JOIN omega_execution_traces t
+            ON t.execution_id=json_extract(obs.detail_json,'$.trace_id') AND t.channel_id=obs.channel_id
+            WHERE obs.correlation_id=d.correlation_id AND obs.channel_id=d.channel_id
+            AND obs.actor='arena_runner' AND obs.action LIKE 'ARENA_CONF_OBS_%'
+            AND datetime(obs.created_at)>datetime(d.created_at) AND datetime(obs.created_at)<=datetime(r.created_at)
+            AND json_extract(obs.detail_json,'$.ok')=1
+            AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=1
+            AND json_extract(t.resource_consumption_json,'$.cost_usd')=0
+            AND EXISTS(SELECT 1 FROM json_each(obs.detail_json,'$.receipts') x
+              WHERE x.value=json_extract(t.actual_model_and_provider_json,'$.response_id'))))) verified
+        FROM omega_audit_log d WHERE d.action='ARENA_UNATTENDED_RECOVERY_DISPATCH' AND d.outcome='DISPATCHED'`).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT COUNT(DISTINCT correlation_id || ':' || json_extract(detail_json,'$.case_index')
           || ':' || json_extract(detail_json,'$.arm')) AS observed, MAX(created_at) AS last_observation
         FROM omega_audit_log WHERE channel_id='tamanina_space' AND actor='arena_runner'
@@ -401,13 +431,17 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
       v4_obs: Number(aV4Obs?.cnt || 0),
       v4_suites: (aV4Rep?.results || []).map((r) => `${r.correlation_id}:${r.st || r.action}`),
       sb_arena_today: Number(aSb?.cnt || 0),
-      unattended_dispatches: Number(aRec?.cnt || 0),
+      unattended_dispatches: Number(aRec?.cnt || 0),verified_recoveries:Number(aRec?.verified||0),
     };
   }
 
   const gateSummary = getAuthoritative22GateSummary({
     unattendedRecoveryObserved: arenaSnap.unattended_dispatches > 0,
-    prodPromotedAndUsed: Number(prodProofRow?.cnt || 0) > 0,
+    v4Completed: arenaSnap.v4_obs===240,
+    // A validated experiment alone proves neither promotion nor causal use.
+    recoveryVerified:arenaSnap.verified_recoveries>0,
+    founderAuthorized:Number(prodProofRow?.cnt||0)>0,
+    prodPromotedAndUsed:Number(prodProofRow?.cnt||0)>0,
   });
 
   const epCounts = Object.fromEntries((epsSummaryRes?.results || []).map((r) => [r.publish_status, Number(r.cnt)]));
@@ -440,7 +474,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
     `14) المسارات الخمسة المنفصلة: Production Beta=${modeNow === 'LIVE_ADAPTIVE' ? 'ACTIVE_BETA' : 'SHADOW_AWAITING_SHA_BIND'} | المعرفي=INCONCLUSIVE | التشغيلي=${operational} | المالي=INTERNAL_AND_GRAPHQL_$0_VERIFIED (G21 بانتظار فاتورة الحساب) | تراجعات آخر 24س=${regAlertRow?.cnt || 0}`,
     `15) Arena V5=${v5 ? v5.observed + '/' + v5.expected + ' | آخر رصد=' + (v5.last_observation || 'لا يوجد') : 'غير متاح'} | Arena V4 المجمّدة=${arenaSnap.v4_obs}/240`,
     `16) الموارد والتكلفة (آخر 24س): مكالمات الإنتاج=${traceUsageRow?.calls || 0} (${traceUsageRow?.tokens || 0} توكن) | Workers AI=${cfBudget ? `${Number(cfBudget.used_neurons).toFixed(1)}/${cfBudget.safe_ceiling_90pct} نيورون (متبقي=${Number(cfBudget.remaining_neurons).toFixed(1)}، احتياطي الإنتاج=2500 محمي)` : 'غير متاح'} | SandBase اليوم (إنتاج=${sbProdRow?.cnt || 0}، Arena=${arenaSnap.sb_arena_today}/${String(env?.P2MEDIA_SANDBASE_ACCOUNT_TIER || '').toLowerCase() === 'bronze' ? 152 : 1960}) | التكلفة=$${Number(traceUsageRow?.cost_usd || 0).toFixed(2)}`,
-    `17) الأخطاء والاسترداد التلقائي: حوادث الحماية=${protIncRow?.cnt || 0} | تحويل تلقائي Gemini→DeepSeek=${failoverRow?.cnt || 0} | استرداد Cron غير مراقب=${arenaSnap.unattended_dispatches}`,
+    `17) الأخطاء والاسترداد التلقائي: حوادث الحماية=${protIncRow?.cnt || 0} | تحويل تلقائي Gemini→DeepSeek=${failoverRow?.cnt || 0} | طلبات استرداد Cron=${arenaSnap.unattended_dispatches}`,
     `18) قرارات تتطلب تفويض المؤسس: ${needsLiveAccept ? `تفعيل LIVE_ADAPTIVE للإصدار الحالي عبر إرسال: /omega_live_risk_accept ${fullSha} (أو /omega_live_risk_accept)` : 'LIVE_ADAPTIVE مفعّل للإصدار الحالي'} | ترقية معرفة Arena للإنتاج (G16) معطّلة حتى نجاح V4 وتفويضك | تأكيد فاتورة Cloudflare ($0) لبوابة G21.`,
   ];
 

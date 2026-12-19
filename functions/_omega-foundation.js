@@ -647,7 +647,13 @@ export async function transitionOmegaTask(db, { taskId, nextStatus, checkpoint =
     nextRetries += 1;
   }
   const now = cairoNow().iso;
-  const cpStr = checkpoint ? JSON.stringify(checkpoint) : row.checkpoint_json;
+  let cpStr = checkpoint ? JSON.stringify(checkpoint) : row.checkpoint_json;
+  if(['FAILED','OUTCOME_UNVERIFIED'].includes(nextStatus)){
+    const code=/^[A-Z0-9_]{1,96}$/.test(errorMsg||'')?errorMsg:'TASK_'+nextStatus;
+    errorMsg=code;
+    const cp=JSON.parse(cpStr||'{}');
+    cpStr=JSON.stringify({...cp,failure:{stage:'task',classification:code,error:code,http_status:null,trace_id:null}});
+  }
   const nextLease = leaseId !== undefined ? leaseId : row.lease_id;
   await db.prepare(
     'UPDATE omega_tasks SET status = ?, retry_count = ?, lease_id = ?, checkpoint_json = ?, error_msg = ?, updated_at = ? WHERE id = ?'

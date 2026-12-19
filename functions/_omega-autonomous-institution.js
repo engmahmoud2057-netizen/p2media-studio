@@ -488,7 +488,8 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}+02:00`);
     if (Number.isFinite(parsed) && (nowMs - parsed) > limitMs) {
       const upd = await db.prepare(
-        `UPDATE omega_tasks SET status = 'OUTCOME_UNVERIFIED', error_msg = 'DELEGATION_RUNNER_STALE_REAPED', updated_at = ?
+        `UPDATE omega_tasks SET status = 'OUTCOME_UNVERIFIED', error_msg = 'DELEGATION_RUNNER_STALE_REAPED', checkpoint_json=json_set(coalesce(checkpoint_json,'{}'),'$.failure',
+              json_object('stage','delegation','error','DELEGATION_RUNNER_STALE_REAPED','classification','DELEGATION_RUNNER_STALE_REAPED','http_status',NULL,'trace_id',NULL)), updated_at = ?
           WHERE id = ? AND status = 'IN_PROGRESS'`
       ).bind(nowIso, String(d.id)).run().catch(() => null);
       if (upd?.meta?.changes === 1) reapedDelegations += 1;
@@ -2966,10 +2967,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
 
     // Midnight rollover closure: if today's morning council hasn't convened yet and yesterday still has
     // an unfinished JOB_ASSIGNED workday with PENDING tasks, finish yesterday's workday cleanly without replaying completed work.
-    if (!todayMtg) {
+    if (!todayMtg && cairo.hhmm<'10:15') {
       const yWd = await db.prepare(
         `SELECT idempotency_key, status, correlation_id FROM omega_idempotency_keys
-          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('JOB_ASSIGNED','WORKER_FAILED','COMPLETED','PARTIAL') LIMIT 1`
+          WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key = ? AND status IN ('QUEUED','JOB_ASSIGNED','WORKER_FAILED','COMPLETED','PARTIAL') LIMIT 1`
       ).bind(channelId, `founder-live-workday:${channelId}:${yesterdayCairo}`).first().catch(() => null);
       const yHasPendingStudioRelease = Boolean(
         yWd && ['COMPLETED', 'PARTIAL'].includes(yWd.status) && (
@@ -2981,7 +2982,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           ).bind(`CMTG-PUB:${channelId}:${yesterdayCairo}`, channelId).first().catch(() => null))
         )
       );
-      const canRecoverYesterday = yWd?.status === 'JOB_ASSIGNED'
+      const canRecoverYesterday = ['JOB_ASSIGNED','QUEUED'].includes(yWd?.status)
         || yHasPendingStudioRelease
         || (yWd?.status === 'WORKER_FAILED' && Boolean(await db.prepare(
           `SELECT 1 FROM omega_tasks WHERE channel_id = ? AND correlation_id = ? AND status = 'FAILED' AND error_msg IN ('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED','PUBLIC_COUNCIL_CAIRO_DAY_CHANGED') LIMIT 1`
@@ -3029,7 +3030,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
       const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
       const retryAt = Date.parse(extractJsonSafe(wdRow?.response_json || '{}')?.resume_after);
       const retryDue = ['JOB_ASSIGNED','QUEUED'].includes(wdRow?.status) && retryAt<=Date.now();
-      const stalledLongEnough = retryDue || !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
+      const stalledLongEnough = retryAt>Date.now() ? false : retryDue || !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
       if (stalledLongEnough) {
         const activeMorning = await hasActiveMorningWorkflowRun(
           String(env?.GITHUB_DISPATCH_TOKEN || '').trim(),

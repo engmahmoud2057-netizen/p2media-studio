@@ -8,6 +8,15 @@ from studio import hydrogen_patient_client as client
 
 
 class CouncilRetrySafetyTest(unittest.TestCase):
+    def test_stale_release_yields_without_studio_release(self):
+        import tempfile
+        sha="a"*40
+        with tempfile.NamedTemporaryFile() as output, patch.dict(client.os.environ, {"GITHUB_SHA":sha,"GITHUB_OUTPUT":output.name}), patch.object(client.urllib.request,"build_opener") as opener:
+            opener.return_value.open.side_effect=client.urllib.error.HTTPError("https://example.invalid",409,"stale",{},io.BytesIO(b'{"status":"WORKDAY_EXACT_STAGE_RELEASE_REQUIRED"}'))
+            self.assertEqual(client._run_public_workday("https://p2media-studio.pages.dev","fixture","WD-aaaaaaaa-42",sha),0)
+            self.assertEqual(output.read(),b"deferred=true\n")
+            self.assertEqual(opener.return_value.open.call_count,1)
+
     def test_workday_uses_job_deadline_without_replaying_unconfirmed_stage_or_delivery(self):
         sha = "a" * 40
         run = "WD-aaaaaaaa-42"

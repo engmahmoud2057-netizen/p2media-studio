@@ -129,14 +129,19 @@ export async function onRequest({ request, env: rawEnv }) {
     const now=cairoNow();
     const row=await env.DB.prepare(`SELECT
       EXISTS(SELECT 1 FROM omega_idempotency_keys WHERE channel_id='tamanina_space'
-        AND scope='founder_live_workday' AND status IN ('QUEUED','COUNCIL_CLAIMED','JOB_ASSIGNED','WORKER_CLAIMED')
-        AND json_extract(response_json,'$.date')=?) OR
+        AND ((scope='founder_live_workday' AND status IN ('QUEUED','COUNCIL_CLAIMED','JOB_ASSIGNED','WORKER_CLAIMED','WAITING_RETRY')
+          AND (json_extract(response_json,'$.date')=? OR json_extract(response_json,'$.state')='WAITING_RETRY'))
+        OR (scope='public_youtube_council_decision' AND status='FAILED' AND json_extract(response_json,'$.state')='WAITING_RETRY'
+          AND idempotency_key='council-public:tamanina_space:'||?))) OR
+      EXISTS(SELECT 1 FROM omega_tasks WHERE status IN ('RUNNING','CLAIMED','QUEUED','WAITING_RETRY','IN_PROGRESS')
+        OR (status='PENDING' AND (json_extract(checkpoint_json,'$.deferred.state')='WAITING_RETRY'
+          OR datetime(updated_at)>=datetime('now','-24 hours')))) OR
       EXISTS(SELECT 1 FROM omega_provider_health WHERE provider IN ('sandbase','deepseek_free')
         AND julianday(cooldown_until)>julianday('now')) OR
       EXISTS(SELECT 1 FROM omega_execution_traces WHERE fallback_reason LIKE '%SANDBASE_HTTP_503%'
         AND datetime(created_at)>datetime('now','-5 minutes')) OR
       EXISTS(SELECT 1 FROM omega_resource_reservations WHERE status='RESERVED'
-        AND datetime(created_at)>datetime('now','-5 minutes')) AS busy`).bind(now.date).first();
+        AND datetime(created_at)>datetime('now','-5 minutes')) AS busy`).bind(now.date,now.date).first();
     const time=now.iso.slice(11,16);
     const window=[['10:10','10:45'],['15:55','16:30'],['18:55','19:30']].some(([a,b])=>time>=a&&time<b);
     return Response.json({yield_arena:window||row?.busy!==0},{headers:{'Cache-Control':'no-store'}});

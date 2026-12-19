@@ -517,7 +517,7 @@ def paired_contrast(
 def production_has_priority() -> bool:
     # Scheduling only. Never send cases, results or production data between environments.
     if os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("STUDIO_BRIDGE_KEY"):
-        return False
+        return True
     import urllib.request
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):

@@ -295,3 +295,18 @@ test('cross-employee SYNAPSE retrieval excludes self-authored experiences when r
   assert.deepEqual(cross.map((e) => e.id), ['EXP-PEER']);
   assert.deepEqual(cross.map((e) => e.source_agent_id), ['AGT-04']);
 });
+
+test('Runcrate production rejects HTTP 402, positive header or positive usage',async()=>{
+  for(const kind of ['402','header','usage']){
+    const {db,profile,capability}=fixture(),id=providers.runcrate.models[0];
+    const env={P2MEDIA_RUNTIME_ENV:'production',RUNCRATE_API_KEY:'fixture',
+      OMEGA_FREE_PROVIDER_PROFILES:JSON.stringify({runcrate:{...profile,gpu_disabled:true,balance_usd:0,
+        weekly_receipt:'w',session_receipt:'s',busy_paid_fallback_disabled:true,models:[{...profile.models[0],id}]}})};
+    const fetchImpl=async url=>url.endsWith('/models')?Response.json({data:[{id,pricing:{prompt:0,completion:0}}]}):
+      Response.json({id:'r1',model:id,choices:[{finish_reason:'stop',message:{content:'ok'}}],
+        usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2,cost:kind==='usage'?1:0}},
+        {status:kind==='402'?402:200,headers:{'X-LLM-Cost':kind==='header'?'1':'0'}});
+    await assert.rejects(freeProviderFallback(db,env,{production:true,capability,prompt:'test',maxTokens:20,
+      idempotencyKey:'test',fetchImpl},async()=> 'unexpected'),/FREE_COST_BLOCKED|RECEIPT_INVALID/);
+  }
+});
