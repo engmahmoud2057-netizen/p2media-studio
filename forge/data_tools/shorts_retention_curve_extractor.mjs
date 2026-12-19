@@ -39,7 +39,7 @@ export async function executeForgeCapability(input, env = {}, { killSwitchActive
     dimensions: columns[0], metrics: columns.slice(1).join(','), filters: 'video==' + video_id });
   try {
     const r = await fetch('https://youtubeanalytics.googleapis.com/v2/reports?' + query,
-      { redirect: 'error', headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(8000) });
+      { redirect: 'manual', headers: { Authorization: 'Bearer ' + accessToken }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) {
       if (r.status === 403) {
         const detail = await r.text();

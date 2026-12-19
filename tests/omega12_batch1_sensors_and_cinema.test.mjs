@@ -112,7 +112,7 @@ test('Batch 1 Section 01: collectOfficialShortsIntelligence recovers tamanina_sp
       return new Response('{}', { status: 404 });
     };
 
-    const res = await collectOfficialShortsIntelligence({
+    const sync = () => collectOfficialShortsIntelligence({
       DB,
       TAMANINA_YOUTUBE_CLIENT_ID: 'cid',
       TAMANINA_YOUTUBE_CLIENT_SECRET: 'csec',
@@ -122,6 +122,7 @@ test('Batch 1 Section 01: collectOfficialShortsIntelligence recovers tamanina_sp
       lookbackDays: 28,
     });
 
+    const res = await sync();
     assert.equal(res.ok, true);
     assert.equal(res.rows_persisted, 2);
     assert.equal(res.official_api_metric_availability.engagedViews, 'AVAILABLE_OFFICIAL_API');
@@ -142,6 +143,16 @@ test('Batch 1 Section 01: collectOfficialShortsIntelligence recovers tamanina_sp
     assert.equal(rows[0].source, OFFICIAL_SHORTS_WINDOW_SOURCE);
     assert.ok(String(rows[0].evaluated_at || '').length >= 10, 'Timestamp must be persisted');
     assert.equal(seenUrls.some((u) => u.includes('dimensions=video&')), true);
+    const workingFetch = globalThis.fetch;
+    globalThis.fetch = async url => {
+      if (String(url).includes('elapsedVideoTimeRatio')) throw new TypeError('transport unavailable');
+      return workingFetch(url);
+    };
+    const failed = await sync();
+    assert.equal(failed.ok,false);
+    assert.equal(failed.rows_persisted,0);
+    assert.equal(sql.prepare('SELECT retention_curve_json FROM yt_shorts_intelligence WHERE video_id=?')
+      .get(rows[0].video_id).retention_curve_json,rows[0].retention_curve_json);
   } finally {
     globalThis.fetch = prevFetch;
     sql.close();

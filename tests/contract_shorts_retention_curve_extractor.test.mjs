@@ -16,6 +16,7 @@ test('one channel, one video, all 100 points, rewatches and nulls', async t => {
     startDate:input.startDate,endDate:input.endDate, dimensions:'elapsedVideoTimeRatio',
     metrics:'audienceWatchRatio,relativeRetentionPerformance',filters:'video=='+input.video_id });
   assert.ok(options.signal);
+  assert.equal(options.redirect,'manual');
   for (const bad of [{...input,video_id:'invalid,ids'}, {...input,channel_id:'other'}])
     assert.equal((await run(bad,env)).ok,false);
   assert.equal((await run(input,env,{killSwitchActive:true})).ok,false);

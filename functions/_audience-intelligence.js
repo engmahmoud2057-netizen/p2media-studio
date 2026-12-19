@@ -907,7 +907,10 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     const commentsVal = parseNullableNumber(rec.comments);
     const subsVal = parseNullableNumber(rec.subscribersGained);
 
-    const saved = await db.prepare(
+    // Do not replace a dated measurement with a failed request or relabel old data as fresh.
+    const failedRead = !['MEASURED','NO_DATA','NOT_REQUESTED'].includes(retentionStatus)
+      || ['STUDIO_READ_FAILED','INVALID_STUDIO_RESULT'].includes(analysis.status);
+    const saved = failedRead ? null : await db.prepare(
       `INSERT INTO yt_shorts_intelligence (
         id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
         retention_curve_json, shares, comments, subscribers_gained, traffic_sources_json,
