@@ -25,3 +25,12 @@ test('only same-origin founder session may request Shorts review, candidate requ
   assert.equal(await dashboardAuthorized(make('https://example.org'),env),false);
   assert.equal((await onRequestPost({request:make(origin),env})).status,403);
 });
+test('reviewer receives the actual internal points, duplicate timestamps cannot pass by length and endpoints',async()=>{
+  const {shortsEvidence}=await import('../functions/api/forge-review.js');
+  const points=Array.from({length:100},(_,i)=>({elapsed_ratio:(i+1)/100,audience_watch_ratio:1.2-i/100,relative_retention:0.42}));
+  const read=()=>shortsEvidence([{video_id:'abcde_fghij',retention_curve_json:JSON.stringify(points),stayed_to_watch_pct:null}])[0];
+  assert.equal(read().full,true);
+  assert.deepEqual(read().rows,points.map(p=>[p.elapsed_ratio,p.audience_watch_ratio,p.relative_retention]));
+  points[48]=points[47];
+  assert.equal(read().full,false);
+});

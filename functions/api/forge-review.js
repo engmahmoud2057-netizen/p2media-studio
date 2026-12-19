@@ -46,7 +46,7 @@ async function evaluate(env, { channelId, lab, reviewer, tools, evidence, correl
   const result = parseReview(r.text, tools);
   if (live && result.reviews) {
     for (const row of result.reviews) {
-      if (row.verdict==='PASS' && !evidence.some(v => row.tool===liveTools[0] ? v.full : v.stayed!=null))
+      if (row.verdict==='PASS' && !evidence.some(v => row.tool===liveTools[0] ? evidence.every(item=>item.full) : v.stayed!=null))
         row.verdict='INSUFFICIENT';
     }
     result.ok = result.reviews.every(r=>r.verdict==='PASS');
@@ -55,6 +55,16 @@ async function evaluate(env, { channelId, lab, reviewer, tools, evidence, correl
   await writeOmegaAuditLog(env.DB,{actor:reviewer,channelId,correlationId:correlation,
     action:live?'FORGE_LIVE_OBSERVATION':'FORGE_CODE_REVIEW',outcome:result.ok?'PASS':'BLOCKED',detail});
   return detail;
+}
+
+export function shortsEvidence(rows) {
+  return rows.map(r=>{
+    const curve=JSON.parse(r.retention_curve_json);
+    return {video:r.video_id,points:curve.length,columns:['elapsedVideoTimeRatio','audienceWatchRatio','relativeRetentionPerformance'],
+      rows:curve.map(p=>[p.elapsed_ratio,p.audience_watch_ratio,p.relative_retention]),
+      full:curve.length===100 && curve.every((p,i)=>p.elapsed_ratio===(i+1)/100 && Number.isFinite(p.audience_watch_ratio)),
+      stayed:r.stayed_to_watch_pct};
+  });
 }
 
 export async function onRequestPost({request,env:raw}) {
@@ -80,12 +90,7 @@ export async function onRequestPost({request,env:raw}) {
     FROM yt_shorts_intelligence WHERE channel_id=? AND window_label='rolling_28d' AND evaluated_at=?
     ORDER BY views DESC LIMIT 5`).bind(channelId,body.synced_at||'').all()).results;
   if (!rows.length) return jsonResponse(409,blocked('NO_MATCHING_SNAPSHOT'));
-  const evidence=rows.map(r=>{
-    const curve=JSON.parse(r.retention_curve_json);
-    return {video:r.video_id,points:curve.length,first:curve[0],last:curve.at(-1),
-      full:curve.length===100 && curve.every((p,i)=>p.elapsed_ratio===(i+1)/100 && Number.isFinite(p.audience_watch_ratio)),
-      stayed:r.stayed_to_watch_pct};
-  });
+  const evidence=shortsEvidence(rows);
   const correlation=body.sha+':'+body.synced_at;
   const existing=await env.DB.prepare("SELECT detail_json FROM omega_audit_log WHERE correlation_id=? AND action='FORGE_LIVE_OBSERVATION' AND actor='AGT-14' ORDER BY created_at DESC LIMIT 1")
     .bind(correlation).first();
@@ -96,6 +101,7 @@ export async function onRequestPost({request,env:raw}) {
     const count=evidence.filter(v=>v.stayed!=null).length;
     const lines=['P2Media | طمأنينة | '+body.sha.slice(0,12), 'مزامنة القاهرة '+body.synced_at,
       'منحنى الاحتفاظ الكامل '+evidence.filter(v=>v.full).length+'/'+rows.length+' فيديوهات. عدد النقاط '+evidence.map(v=>v.points).join('، '),
+      'مصدر المنحنيات YouTube Analytics. المراجعة فحص للبيانات الحية وليست موافقة دمج.',
       'البقاء للمشاهدة من Studio متاح لـ '+count+' من '+rows.length+(count?'':'، مطلوب تصدير Studio.'),
       'مراجعة خالد AGT-14 '+(result.model||result.status),
       ...(result.reviews||[]).map(r=>(r.tool===liveTools[0]?'الاحتفاظ':'البقاء')+' '+r.verdict+' — '+r.evidence),
