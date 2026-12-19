@@ -910,7 +910,8 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     // Do not replace a dated measurement with a failed request or relabel old data as fresh.
     const failedRead = !['MEASURED','NO_DATA','NOT_REQUESTED'].includes(retentionStatus)
       || ['STUDIO_READ_FAILED','INVALID_STUDIO_RESULT'].includes(analysis.status);
-    const saved = failedRead ? null : await db.prepare(
+    // A first observation can still supply views. Only block updates to existing snapshots.
+    const saved = await db.prepare(
       `INSERT INTO yt_shorts_intelligence (
         id, channel_id, video_id, window_label, views, engaged_views, avg_view_duration_sec, avg_pct_viewed,
         retention_curve_json, shares, comments, subscribers_gained, traffic_sources_json,
@@ -923,11 +924,12 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
         shares = excluded.shares, comments = excluded.comments, subscribers_gained = excluded.subscribers_gained,
         traffic_sources_json = excluded.traffic_sources_json, thumbnail_impressions = excluded.thumbnail_impressions,
         impression_weighted_ctr = excluded.impression_weighted_ctr, stayed_to_watch_pct = excluded.stayed_to_watch_pct,
-        shown_in_feed = excluded.shown_in_feed, swiped_away_pct = excluded.swiped_away_pct, source = excluded.source, evaluated_at = excluded.evaluated_at`
+        shown_in_feed = excluded.shown_in_feed, swiped_away_pct = excluded.swiped_away_pct, source = excluded.source, evaluated_at = excluded.evaluated_at
+        WHERE ? = 0`
     ).bind(
       uid('SHI'), channelId, vid, windowLabel, viewsVal, engagedVal, avgDur, avgPct,
       JSON.stringify(retentionCurve), sharesVal, commentsVal, subsVal, JSON.stringify(perVideoTraffic),
-      impressions, weightedCtr, stayedToWatch, shownInFeed, swipedAway, OFFICIAL_SHORTS_WINDOW_SOURCE, now,
+      impressions, weightedCtr, stayedToWatch, shownInFeed, swipedAway, OFFICIAL_SHORTS_WINDOW_SOURCE, now, Number(failedRead),
     ).run().catch(() => null);
     if (saved?.success === true && Number(saved.meta?.changes) > 0) savedRows += 1;
 
@@ -937,6 +939,7 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
       engaged_views: engagedVal,
       avg_view_duration_sec: avgDur,
       avg_pct_viewed: avgPct,
+      partial_read: failedRead,
       retention_status: retentionStatus,
       stayed_status: analysis.status,
       stayed_change_percentage_points: analysis.change_percentage_points ?? null,
@@ -956,6 +959,7 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
 
   return {
     ok: savedRows === videoSummaries.length,
+    partial_reads: videoSummaries.filter(v => v.partial_read).length,
     status: videoSummaries.length === 0 ? 'NO_SHORTS_RETURNED'
       : savedRows === videoSummaries.length ? 'SHORTS_SNAPSHOT_PERSISTED' : 'SHORTS_SNAPSHOT_INCOMPLETE',
     rows_persisted: savedRows,

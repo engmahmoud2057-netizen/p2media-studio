@@ -385,6 +385,9 @@ test('syncAutonomousOperationalFreshness backfills yt_shorts_intelligence when f
     assert.equal(res.ok, true);
     assert.equal(shortsAnalyticsCalled, true);
     const cnt = db.raw.prepare("SELECT COUNT(*) AS c FROM yt_shorts_intelligence WHERE channel_id = 'tamanina_space'").get();
+    const sample = db.raw.prepare("SELECT views,retention_curve_json FROM yt_shorts_intelligence WHERE video_id='ZB1835Dyh_0'").get();
+    assert.equal(sample?.views,270);
+    assert.deepEqual(JSON.parse(sample.retention_curve_json),[]);
     assert.equal(cnt.c, 1);
   } finally {
     globalThis.fetch = origFetch;
