@@ -402,8 +402,7 @@ def _safe_slug(text: str) -> str:
 
 
 def _is_provider_quota_guard_spec(proposal: dict[str, Any], rel_path: str) -> bool:
-    blob = f"{rel_path} {proposal.get('target_tool_id', '')} {proposal.get('title_ar', '')}".lower()
-    return "provider_quota_guard" in blob or "stale-lock" in blob or "stale_lock" in blob
+    return rel_path == "forge/data_tools/provider_quota_guard.mjs"
 
 
 def _build_provider_quota_guard_mjs(proposal: dict[str, Any], rel_path: str) -> str:
@@ -611,147 +610,6 @@ test('FORGE ({pid}) — checkFluxBudget alerts at >=85% (99.7% incident) and rou
 """
 
 
-def _build_functional_generic_mjs(proposal: dict[str, Any], meta: dict[str, Any], rel_path: str) -> str:
-    pid = proposal["id"]
-    lab = proposal.get("lab", "intelligence")
-    title = str(proposal.get("title_ar", "")).replace("'", "")
-    pricing = str(meta.get("pricing_tier", "free"))
-    est_cost = float(meta.get("estimated_cost_usd_monthly", 0) or 0)
-    is_paid = pricing == "paid_requires_founder_budget" or est_cost > 0
-    env_key_name = f"FORGE_{_safe_slug(pid).upper()}_API_KEY"
-    secret_literal = json.dumps(env_key_name) if is_paid else "null"
-    return f"""/**
- * OMEGA 12 FORGE — Auto-Built Functional Module ({pid})
- * Lab: {lab} | Pricing Tier: {pricing} | Auto-Spend Lock: $0.00
- * Title: {title}
- */
-
-export const FORGE_AUTO_MODULE_META = Object.freeze({{
-  proposal_id: '{pid}',
-  lab: '{lab}',
-  module_path: '{rel_path}',
-  pricing_tier: '{pricing}',
-  estimated_cost_usd_monthly: {est_cost},
-  requires_founder_budget_activation: {'true' if is_paid else 'false'},
-  required_env_secret_name: {secret_literal},
-  auto_spend_allowed: false,
-  kill_switch_respected: true,
-}});
-
-export function validateCapabilityInput(payload = {{}}) {{
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {{
-    return {{ ok: false, code: 'INVALID_OBJECT_PAYLOAD' }};
-  }}
-  const channelId = String(payload.channel_id || 'tamanina_space').trim();
-  if (!/^[a-z0-9_-]{{2,64}}$/i.test(channelId)) {{
-    return {{ ok: false, code: 'INVALID_CHANNEL_ID' }};
-  }}
-  return {{ ok: true, channel_id: channelId, normalized: {{ ...payload, channel_id: channelId }} }};
-}}
-
-export function executeForgeCapability(payload = {{}}, env = {{}}, {{ killSwitchActive = false, founderBudgetApproved = false }} = {{}}) {{
-  if (killSwitchActive) {{
-    return {{ ok: false, status: 'BLOCKED_KILL_SWITCH', cost_usd: 0, meta: FORGE_AUTO_MODULE_META }};
-  }}
-  const check = validateCapabilityInput(payload);
-  if (!check.ok) return {{ ok: false, status: check.code, cost_usd: 0 }};
-  if (FORGE_AUTO_MODULE_META.requires_founder_budget_activation) {{
-    const keySet = Boolean(String(env?.[FORGE_AUTO_MODULE_META.required_env_secret_name] || '').trim());
-    if (!founderBudgetApproved || !keySet) {{
-      return {{
-        ok: true,
-        status: 'AWAITING_FOUNDER_KEY_AND_BUDGET',
-        ready_for_live_calls: false,
-        required_secret: FORGE_AUTO_MODULE_META.required_env_secret_name,
-        cost_usd: 0,
-      }};
-    }}
-  }}
-  return {{
-    ok: true,
-    status: 'EXECUTED_FUNCTIONAL_CAPABILITY',
-    channel_id: check.channel_id,
-    input_keys: Object.keys(check.normalized),
-    cost_usd: 0,
-    meta: FORGE_AUTO_MODULE_META,
-  }};
-}}
-"""
-
-
-def _build_functional_generic_test_mjs(proposal: dict[str, Any], rel_path: str) -> str:
-    pid = proposal["id"]
-    return f"""import assert from 'node:assert/strict';
-import test from 'node:test';
-import {{ FORGE_AUTO_MODULE_META, executeForgeCapability, validateCapabilityInput }} from '../{rel_path}';
-
-test('OMEGA 12 Functional Capability ({pid}) validates inputs, enforces kill-switch and $0.00 lock', () => {{
-  assert.equal(FORGE_AUTO_MODULE_META.proposal_id, '{pid}');
-  assert.equal(FORGE_AUTO_MODULE_META.auto_spend_allowed, false);
-  assert.equal(validateCapabilityInput(null).ok, false);
-  const blocked = executeForgeCapability({{ channel_id: 'tamanina_space' }}, {{}}, {{ killSwitchActive: true }});
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.status, 'BLOCKED_KILL_SWITCH');
-  const ran = executeForgeCapability({{ channel_id: 'tamanina_space', signal: 'test' }}, {{}}, {{ killSwitchActive: false }});
-  assert.equal(ran.ok, true);
-  assert.equal(ran.cost_usd, 0);
-}});
-"""
-
-
-def _build_functional_generic_py(proposal: dict[str, Any], rel_path: str) -> str:
-    pid = proposal["id"]
-    return f'''"""OMEGA 12 FORGE — Auto-Built Python Engine Module ({pid}) | $0.00 Auto-Spend Lock."""
-from __future__ import annotations
-from typing import Any
-
-MODULE_META = {{
-    "proposal_id": "{pid}",
-    "module_path": "{rel_path}",
-    "auto_spend_allowed": False,
-    "kill_switch_respected": True,
-}}
-
-
-def execute_engine_step(payload: dict[str, Any], *, kill_switch_active: bool = False) -> dict[str, Any]:
-    if kill_switch_active:
-        return {{"ok": False, "status": "BLOCKED_KILL_SWITCH", "cost_usd": 0.0}}
-    if not isinstance(payload, dict):
-        return {{"ok": False, "status": "INVALID_PAYLOAD", "cost_usd": 0.0}}
-    return {{
-        "ok": True,
-        "status": "EXECUTED_ENGINE_STEP",
-        "channel_id": str(payload.get("channel_id") or "tamanina_space"),
-        "processed_keys": sorted(payload.keys()),
-        "cost_usd": 0.0,
-        "meta": MODULE_META,
-    }}
-'''
-
-
-def _build_functional_generic_test_py(proposal: dict[str, Any], rel_path: str) -> str:
-    pid = proposal["id"]
-    mod_import = rel_path[:-3].replace("/", ".")
-    return f'''import unittest
-from {mod_import} import MODULE_META, execute_engine_step
-
-
-class TestForgeAutoEngine(unittest.TestCase):
-    def test_functional_step_and_kill_switch(self):
-        self.assertFalse(MODULE_META["auto_spend_allowed"])
-        blocked = execute_engine_step({{"channel_id": "tamanina_space"}}, kill_switch_active=True)
-        self.assertFalse(blocked["ok"])
-        self.assertEqual(blocked["status"], "BLOCKED_KILL_SWITCH")
-        ran = execute_engine_step({{"channel_id": "tamanina_space", "mode": "hybrid"}})
-        self.assertTrue(ran["ok"])
-        self.assertEqual(ran["cost_usd"], 0.0)
-
-
-if __name__ == "__main__":
-    unittest.main()
-'''
-
-
 def _attempt_llm_functional_authoring(
     proposal: dict[str, Any],
     milestone: dict[str, Any],
@@ -808,27 +666,32 @@ def _attempt_llm_functional_authoring(
 
 
 def _build_deterministic_milestone_files(proposal: dict[str, Any], meta: dict[str, Any], milestone: dict[str, Any]) -> dict[str, Any]:
-    files: list[dict[str, str]] = []
-    test_files: list[dict[str, str]] = []
-    for rel_path in milestone["scope_files"]:
-        if rel_path.endswith(".py"):
-            files.append({"path": rel_path, "content": _build_functional_generic_py(proposal, rel_path)})
-        elif _is_provider_quota_guard_spec(proposal, rel_path):
-            files.append({"path": rel_path, "content": _build_provider_quota_guard_mjs(proposal, rel_path)})
-        else:
-            files.append({"path": rel_path, "content": _build_functional_generic_mjs(proposal, meta, rel_path)})
+    paths, tests = milestone["scope_files"], milestone["test_files"]
+    if len(paths) != 1 or not _is_provider_quota_guard_spec(proposal, paths[0]) or len(tests) != 1:
+        raise ValueError("NO_VERIFIED_IMPLEMENTATION")
+    return {
+        "files": [{"path": paths[0], "content": _build_provider_quota_guard_mjs(proposal, paths[0])}],
+        "test_files": [{"path": tests[0], "content": _build_provider_quota_guard_test_mjs(proposal, paths[0])}],
+        "authored_by": "deterministic_functional_spec",
+    }
 
-    first_js = next((f["path"] for f in files if f["path"].endswith((".mjs", ".js"))), None)
-    first_py = next((f["path"] for f in files if f["path"].endswith(".py")), None)
-    for t_path in milestone["test_files"]:
-        if t_path.endswith(".py") and first_py:
-            test_files.append({"path": t_path, "content": _build_functional_generic_test_py(proposal, first_py)})
-        elif first_js:
-            if _is_provider_quota_guard_spec(proposal, first_js):
-                test_files.append({"path": t_path, "content": _build_provider_quota_guard_test_mjs(proposal, first_js)})
-            else:
-                test_files.append({"path": t_path, "content": _build_functional_generic_test_mjs(proposal, first_js)})
-    return {"files": files, "test_files": test_files, "authored_by": "deterministic_functional_spec"}
+
+def _matches_milestone(bundle, milestone, kernel):
+    for group, key in (("files", "scope_files"), ("test_files", "test_files")):
+        paths = [e["path"] for e in bundle[group]]
+        if not paths or len(set(paths)) != len(paths) or sorted(paths) != sorted(milestone[key]):
+            return False
+        for path in paths:
+            if not validate_forge_invention_path(path, kernel)[0] or (REPO_ROOT / path).resolve() != REPO_ROOT / path:
+                return False
+            if path in {"forge/directors/auto_builder_agent.py", "forge/directors/epic_decomposer.py", "forge/registry.json"}:
+                return False
+            if group == "test_files":
+                if not path.startswith(("tests/omega12_forge_", "tests/test_omega12_forge_")) or not path.endswith((".test.mjs", ".py")):
+                    return False
+            elif not path.startswith(("forge/", "studio/")) or not path.endswith((".mjs", ".js", ".py")):
+                return False
+    return True
 
 
 def _run_verification_suite(changed_files: list[str], test_paths: list[str]) -> tuple[bool, dict[str, Any], dict[str, Any], str]:
@@ -841,17 +704,21 @@ def _run_verification_suite(changed_files: list[str], test_paths: list[str]) -> 
     if kern_proc.returncode != 0:
         return False, kernel_check, {"passed": False, "summary": "IMMUTABLE_KERNEL_REJECTED"}, kern_proc.stdout + kern_proc.stderr
 
+    if not test_paths or any(not p.endswith((".test.mjs", ".py")) for p in test_paths):
+        return False, kernel_check, {"passed": False}, "MISSING_EXECUTABLE_TESTS"
+    # Do not pass bridge, model or GitHub tokens to candidate tests.
+    test_env = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"}
     # 2) Run real Node 24 & Python unit tests
     js_tests = [p for p in test_paths if p.endswith(".mjs")]
     py_tests = [p for p in test_paths if p.endswith(".py")]
     outputs: list[str] = []
     if js_tests:
-        p_js = subprocess.run(["node", "--test", *js_tests, "tests/omega12_forge_architecture.test.mjs"], cwd=REPO_ROOT, capture_output=True, text=True)
+        p_js = subprocess.run(["node", "--test", *js_tests, "tests/omega12_forge_architecture.test.mjs"], cwd=REPO_ROOT, capture_output=True, text=True, env=test_env, timeout=120)
         outputs.append(p_js.stdout + p_js.stderr)
         if p_js.returncode != 0:
             return False, kernel_check, {"passed": False, "summary": "NODE_TESTS_FAILED"}, "\n".join(outputs)
     if py_tests:
-        p_py = subprocess.run([sys.executable, "-m", "unittest", *py_tests], cwd=REPO_ROOT, capture_output=True, text=True)
+        p_py = subprocess.run([sys.executable, "-m", "unittest", *py_tests], cwd=REPO_ROOT, capture_output=True, text=True, env=test_env, timeout=120)
         outputs.append(p_py.stdout + p_py.stderr)
         if p_py.returncode != 0:
             return False, kernel_check, {"passed": False, "summary": "PYTHON_TESTS_FAILED"}, "\n".join(outputs)
@@ -883,9 +750,11 @@ def _run_settle_phase() -> int:
     repair_mode = str(os.environ.get("FORGE_REPAIR_MODE") or "false").strip().lower() in ("1", "true", "yes")
     ci_repair_attempt = int(os.environ.get("FORGE_CI_REPAIR_ATTEMPT") or "0")
     prior_diag = (os.environ.get("FORGE_PRIOR_DIAGNOSIS") or "").strip()
-    reviewer_agent_id = (os.environ.get("FORGE_REVIEWER_AGENT_ID") or "AGT-14").strip()
-    review_verdict = (os.environ.get("FORGE_REVIEW_VERDICT") or "PASS").strip()
+    reviewer_agent_id = (os.environ.get("FORGE_REVIEWER_AGENT_ID") or "").strip()
+    review_verdict = (os.environ.get("FORGE_REVIEW_VERDICT") or "").strip()
     test_proof_summary = (os.environ.get("FORGE_TEST_PROOF_SUMMARY") or "").strip()
+    if not reviewer_agent_id or review_verdict != "PASS" or not test_proof_summary.endswith("; independent_behavior=PASS; tested_sha=" + commit_sha):
+        raise RuntimeError("INDEPENDENT_BEHAVIOR_PROOF_REQUIRED")
     epic_milestone = json.loads(os.environ.get("FORGE_EPIC_JSON") or "{}")
     pr_body_b64 = (os.environ.get("FORGE_PR_BODY_B64") or "").strip()
     pr_body = base64.b64decode(pr_body_b64).decode("utf-8") if pr_body_b64 else ""
@@ -1003,6 +872,11 @@ def _run_merge_phase() -> int:
     }
     resp = _http_json(f"{base_url}/api/omega-control", {"action": "forge_get_proposal", "proposal_id": proposal_id}, bridge_headers)
     prop = resp.get("proposal") or {}
+    receipt = prop.get("metadata") or {}
+    if (receipt.get("review_verdict") != "PASS" or not receipt.get("reviewer_agent_id")
+            or receipt["reviewer_agent_id"] == prop.get("proposer_employee_id")
+            or not str(receipt.get("test_proof_summary")).endswith("; independent_behavior=PASS; tested_sha=" + expected_sha)):
+        raise RuntimeError("MERGE_BLOCKED_MISSING_BEHAVIOR_PROOF")
     if prop.get("stage") != "CANARY":
         raise RuntimeError(f"MERGE_BLOCKED_NOT_FOUNDER_APPROVED:stage={prop.get('stage')}")
     if int(prop.get("pr_number") or 0) != pr_number or str(prop.get("pr_commit_sha") or "").strip() != expected_sha:
@@ -1164,11 +1038,13 @@ def main() -> int:
     changed_files: list[str] = []
 
     for attempt in range(1, MAX_SELF_REPAIR_ATTEMPTS + 1):
-        # Attempt 1..2 can use qualified LLM authoring; final attempt uses verified deterministic functional spec
-        if attempt <= 2 and not _is_provider_quota_guard_spec(prop, milestone["scope_files"][0]):
-            bundle = _attempt_llm_functional_authoring(prop, milestone, kernel, prior_error=last_error)
-        if not bundle or attempt == MAX_SELF_REPAIR_ATTEMPTS:
+        if _is_provider_quota_guard_spec(prop, milestone["scope_files"][0]):
             bundle = _build_deterministic_milestone_files(prop, meta, milestone)
+        else:
+            bundle = _attempt_llm_functional_authoring(prop, milestone, kernel, prior_error=last_error)
+        if not bundle or not _matches_milestone(bundle, milestone, kernel):
+            last_error = "IMPLEMENTATION_MISSING_OR_OUT_OF_SCOPE: provide exact approved source and test files"
+            continue
 
         written_entries: list[dict[str, str]] = []
         test_paths: list[str] = []
@@ -1184,7 +1060,20 @@ def main() -> int:
             written_entries.append(entry)
             test_paths.append(entry["path"])
 
-        # Register tool in forge/registry.json on Milestone 1
+        # Review the same source bytes that the writer tests exercised.
+        changed_files = [e["path"] for e in written_entries] + ["forge/registry.json"]
+        passed, kernel_check, test_results, raw_out = _run_verification_suite(changed_files, test_paths)
+        if any((REPO_ROOT / e["path"]).read_text(encoding="utf-8") != e["content"] for e in written_entries):
+            raise RuntimeError("CANDIDATE_CHANGED_DURING_VERIFICATION")
+        review = run_independent_code_review(prop, written_entries, test_results, kernel_check)
+        if any(item.startswith("INDEPENDENT_CONTRACT_MISSING:") for item in review["findings"]):
+            raise RuntimeError("INDEPENDENT_CONTRACT_MISSING: " + str(review["findings"]))
+        if not passed or not review.get("ok"):
+            last_error = f"attempt={attempt} kernel={kernel_check} tests={test_results} review={review.get('findings')} out={raw_out[:400]}"
+            bundle = None
+            continue
+
+        # Register tool only after verification.
         reg_path = REPO_ROOT / "forge" / "registry.json"
         reg = json.loads(reg_path.read_text(encoding="utf-8"))
         tool_id = str(prop.get("target_tool_id") or f"forge.{prop.get('lab', 'intelligence')}.{slug}")
@@ -1205,13 +1094,7 @@ def main() -> int:
             })
             reg_path.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        changed_files = [e["path"] for e in written_entries] + ["forge/registry.json"]
-        passed, kernel_check, test_results, raw_out = _run_verification_suite(changed_files, test_paths)
-        review = run_independent_code_review(prop, written_entries, test_results, kernel_check)
-        if passed and review.get("ok"):
-            break
-        last_error = f"attempt={attempt} kernel={kernel_check} tests={test_results} review={review.get('findings')} out={raw_out[:400]}"
-        bundle = None
+        break
     else:
         raise RuntimeError(f"AUTO_BUILDER_ABORTED_MAX_REPAIRS:{last_error}")
 
@@ -1225,6 +1108,30 @@ def main() -> int:
     commit_subject = f"OMEGA 12 Auto-Build ({proposal_id}{milestone_tag}){repair_tag}: {str(prop.get('title_ar', ''))[:56]}"
     subprocess.run(["git", "commit", "-m", commit_subject], cwd=REPO_ROOT, check=True)
     commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+    for entry in written_entries:
+        committed = subprocess.check_output(["git", "show", commit_sha + ":" + entry["path"]], cwd=REPO_ROOT)
+        if committed != entry["content"].encode("utf-8"):
+            raise RuntimeError("COMMITTED_BYTES_NOT_REVIEWED")
+    # Separate inference after execution, bound to exactly the bytes checked above.
+    files = []
+    for entry in bundle["files"]:
+        path = entry["path"]
+        name = Path(path).stem
+        contract = ("test_contract_" + name + ".py" if path.endswith(".py")
+                    else "contract_" + name + ".test.mjs")
+        files.append({"path": path, "source": entry["content"],
+                      "contract": (REPO_ROOT / "tests" / contract).read_text(encoding="utf-8")})
+    decision = _http_json(base_url + "/api/forge-review", {
+        "action": "review_candidate", "proposal_id": proposal_id,
+        "sha": commit_sha, "files": files,
+    }, bridge_headers, timeout=240)
+    if (decision.get("ok") is not True or decision.get("status") != "REVIEWED"
+            or decision.get("reviewer") != review["reviewer_agent_id"] or not decision.get("trace")):
+        raise RuntimeError("MODEL_REVIEW_BLOCKED:" + str(decision.get("status")))
+    review["independent_reviewer_verified"] = True
+    test_results["summary"] = (test_results["summary"]
+                               + "; reviewer_trace=" + decision["trace"]
+                               + "; independent_behavior=PASS; tested_sha=" + commit_sha)
     subprocess.run(["git", "push", "-f", "origin", branch], cwd=REPO_ROOT, check=True)
 
     diag_line = f"- **CI Self-Repair ({ci_repair_attempt}/{MAX_PR_CI_REPAIR_ATTEMPTS})**: `{ci_diag['summary']}`\n" if (repair_mode and ci_diag) else ""
@@ -1232,7 +1139,7 @@ def main() -> int:
         f"## OMEGA 12 FORGE Functional Auto-Built Pull Request (`{proposal_id}`)\n\n"
         f"- **Lab**: `{prop.get('lab')}` | **Proposer**: `{prop.get('proposer_employee_id')}`\n"
         f"- **Multi-PR Epic**: `{epic_plan['epic_id']}` — Milestone `{milestone['milestone_index']}/{milestone['total_milestones']}` ({milestone['title']})\n"
-        f"- **Independent Reviewer**: `{review['reviewer_agent_id']}` (`verdict: {review['verdict']}`, `functional_exports: {review['functional_exports_count']}`)\n"
+        f"- **Independent model and behavioral review**: `{review['reviewer_agent_id']}` (`verdict: {review['verdict']}`, `functional_exports: {review['functional_exports_count']}`)\n"
         f"- **Real Test Proof**: `{test_results.get('summary')}`\n"
         f"- **IMMUTABLE_KERNEL Guard**: `{kernel_check.get('verdict')}`\n"
         f"{diag_line}"

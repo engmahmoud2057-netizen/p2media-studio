@@ -519,6 +519,17 @@ test('OMEGA 12 [TELEGRAM GATE CALLBACK UX & ROUND-TRIP]: answerCallbackQuery on 
     await advanceForgeProposalStage(db, p.proposal_id, 'EXPERIMENTATION');
     await advanceForgeProposalStage(db, p.proposal_id, 'VALIDATION');
     await advanceForgeProposalStage(db, p.proposal_id, 'GATE2_MERGE_PENDING', { pr_number: 12, pr_commit_sha: sha });
+    const missing = await processForgeTelegramGateAction(db, env, {
+      callbackData: 'forge:g2:approve:' + p.proposal_id + ':12:' + sha.slice(0, 12),
+      chatId: '555000111', callbackQueryId: 'without-contract', currentPrSha: sha, liveCiStatus: 'GREEN',
+    });
+    assert.equal(missing.code, 'INDEPENDENT_BEHAVIOR_PROOF_REQUIRED');
+    await db.prepare('UPDATE omega_forge_proposals SET metadata_json = ? WHERE id = ?')
+      .bind(JSON.stringify({ reviewer_agent_id: 'AGT-14', review_verdict: 'PASS',
+        test_proof_summary: 'unit; reviewer_trace=fixture-trace; independent_behavior=PASS; tested_sha=' + sha }), p.proposal_id).run();
+    const { writeOmegaAuditLog } = await import('../functions/_omega-foundation.js');
+    await writeOmegaAuditLog(db, {actor:'AGT-14',action:'FORGE_CODE_REVIEW',channelId:'tamanina_space',
+      correlationId:p.proposal_id+':'+sha,outcome:'PASS',detail:{ok:true,status:'REVIEWED',trace:'fixture-trace'}});
     const builtG2 = buildForgeGate2TelegramMessage({ id: p.proposal_id, title_ar: 'اختبار حي' }, { prNumber: 12, commitSha: sha, visionScore: null });
     const reqG2 = new Request('https://p2media-studio.pages.dev/api/telegram', {
       method: 'POST',

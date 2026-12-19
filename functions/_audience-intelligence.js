@@ -11,6 +11,8 @@
  *   4. Require minimum sample sizes before writing evidence-backed lessons into institutional memory.
  *   5. Explicitly distinguish observational correlation from proven causation.
  */
+import { executeForgeCapability as extractRetention } from '../forge/data_tools/shorts_retention_curve_extractor.mjs';
+import { executeForgeCapability as readStayed } from '../forge/data_tools/shorts_stayed_to_watch_analyzer.mjs';
 import { cairoNow, ensureCreatorTables, recordAgentMemory, resolveYouTubeOAuthCredentialsAsync, uid } from './_creator-core.js';
 
 export const REQUIRED_REPORT_TYPES = Object.freeze([
@@ -854,27 +856,16 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     const vid = String(rec.video || '');
     if (!vid) continue;
 
-    let retentionCurve = [];
+    const input = { channel_id: channelId, video_id: vid, startDate, endDate };
+    let retentionCurve = [], retentionStatus = 'NOT_REQUESTED';
     let perVideoTraffic = [];
     if (idx < 5) {
       await Promise.all([
-        (async () => {
-          try {
-            const rcUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=elapsedVideoTimeRatio&metrics=audienceWatchRatio,relativeRetentionPerformance&filters=${encodeURIComponent(`video==${vid}`)}`;
-            const rcr = await fetch(rcUrl, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(8000) });
-            if (rcr.ok) {
-              const rcj = await rcr.json();
-              // Sample 10 evenly spaced checkpoints (0.1..1.0) so D1 stays compact while preserving exact curve!
-              const allPts = (rcj?.rows || []).map((p) => ({
-                elapsed_ratio: Number(Number(p[0] || 0).toFixed(2)),
-                audience_watch_ratio: Number(Number(p[1] || 0).toFixed(3)),
-                relative_retention: p[2] !== undefined ? Number(Number(p[2]).toFixed(3)) : null,
-              }));
-              const step = Math.max(1, Math.floor(allPts.length / 10));
-              retentionCurve = allPts.filter((_, k) => k % step === 0 || k === allPts.length - 1).slice(0, 12);
-            }
-          } catch (_) {}
-        })(),
+        extractRetention(input, { channelId, youtubeChannelId: channel.youtube_channel_id, accessToken })
+          .then(result => {
+            retentionStatus = result.status;
+            if (result.ok) retentionCurve = result.curve;
+          }),
         (async () => {
           try {
             const vtUrl = `https://youtubeanalytics.googleapis.com/v2/reports?ids=${channelFilter}&startDate=${startDate}&endDate=${endDate}&dimensions=insightTrafficSourceType&metrics=views&filters=${encodeURIComponent(`video==${vid}`)}&sort=-views&maxResults=6`;
@@ -900,16 +891,13 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
     const ctrAgg = computeImpressionWeightedCtr(reachRows);
 
     // Join optional YouTube Studio CSV import (ONLY if user explicitly imported CSV — zero proxy metrics!)
-    const csvRow = await db.prepare(
-      `SELECT shown_in_feed, stayed_to_watch_pct, swiped_away_pct, impressions, ctr_pct
-       FROM yt_studio_csv_imports WHERE channel_id = ? AND video_id = ? ORDER BY report_date DESC LIMIT 1`
-    ).bind(channelId, vid).first().catch(() => null);
-
+    const analysis = await readStayed(input, { channelId, DB: db });
+    const csvRow = analysis.studio;
     const impressions = ctrAgg.total_impressions ?? (csvRow?.impressions ?? null);
     const weightedCtr = ctrAgg.impression_weighted_ctr_pct ?? (csvRow?.ctr_pct ?? null);
-    const stayedToWatch = csvRow?.stayed_to_watch_pct ?? null;
+    const stayedToWatch = analysis.stayed_to_watch_pct;
     const shownInFeed = csvRow?.shown_in_feed ?? null;
-    const swipedAway = csvRow?.swiped_away_pct ?? null;
+    const swipedAway = analysis.ok ? analysis.swiped_away_pct : null;
 
     const viewsVal = parseNullableNumber(rec.views);
     const engagedVal = engagedViewsSupported ? parseNullableNumber(rec.engagedViews) : null;
@@ -946,6 +934,9 @@ export async function collectOfficialShortsIntelligence(env, { channelId = 'zozo
       engaged_views: engagedVal,
       avg_view_duration_sec: avgDur,
       avg_pct_viewed: avgPct,
+      retention_status: retentionStatus,
+      stayed_status: analysis.status,
+      stayed_change_percentage_points: analysis.change_percentage_points ?? null,
       retention_curve_points: retentionCurve.length,
       retention_curve_preview: retentionCurve.slice(0, 4),
       shares: sharesVal,
@@ -1015,7 +1006,7 @@ export async function importYouTubeStudioCsv(db, { channelId = 'zozo_crew', csvT
     if (!vid || /^total$/i.test(vid)) continue;
     const shownInFeed = parseNullableNumber(findCol(r, [/shown\s*in\s*feed/]));
     const stayedPct = parseNullableNumber(findCol(r, [/stayed\s*to\s*watch/, /viewed\s*\(vs\.\s*swiped\s*away\)/]));
-    const swipedPct = parseNullableNumber(findCol(r, [/swiped\s*away(?!.*viewed)/]));
+    const swipedPct = parseNullableNumber(findCol(r, [/^swiped\s*away(?:\s*\(%\))?$/]));
     const impressions = parseNullableNumber(findCol(r, [/^impressions$/, /thumbnail\s*impressions/]));
     const ctrPct = parseNullableNumber(findCol(r, [/impressions\s*click-?through\s*rate/, /^ctr/]));
 

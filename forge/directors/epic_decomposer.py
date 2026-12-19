@@ -11,6 +11,10 @@ approving), IMMUTABLE_KERNEL enforcement, and SHA-bound Founder Gate 2 approval.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import re
 from pathlib import Path
 from typing import Any
@@ -233,6 +237,43 @@ def decompose_invention_into_milestones(
     }
 
 
+def _check_behavior(files):
+    """Run base-owned contracts against exact candidate bytes, never the proposed tests."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        (root / "tests").mkdir()
+        commands = []
+        for entry in files:
+            path = entry["path"]
+            if path.startswith("tests/") or path == "forge/registry.json":
+                continue
+            if path != normalize_repo_path(path) or not validate_forge_invention_path(path)[0] or ".." in Path(path).parts:
+                return "UNTRUSTED_PATH:" + path
+            source = root / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(entry["content"], encoding="utf-8")
+            name = Path(path).stem
+            python = path.endswith(".py")
+            test = "test_contract_" + name + ".py" if python else "contract_" + name + ".test.mjs"
+            contract = REPO_ROOT / "tests" / test
+            if not contract.is_file():
+                return "INDEPENDENT_CONTRACT_MISSING:" + path
+            local = root / "tests" / test
+            local.write_bytes(contract.read_bytes())
+            commands.append((path, [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", test]
+                             if python else ["node", "--permission", "--allow-fs-read=" + str(root), "--test-reporter=tap", str(local)]))
+        for path, cmd in commands:
+            try:
+                proc = subprocess.run(cmd, cwd=root, env={"PATH": os.environ["PATH"]},
+                                      timeout=30, capture_output=True, text=True)
+            except (OSError, subprocess.TimeoutExpired):
+                return "CONTRACT_EXECUTION_FAILED:" + path
+            output = proc.stdout + proc.stderr
+            if proc.returncode or not re.search(r"(?m)^(?:# pass [1-9]|Ran [1-9])", output):
+                return "BEHAVIOR_NOT_PROVEN:" + path
+    return None
+
+
 def run_independent_code_review(
     proposal: dict[str, Any],
     generated_files: list[dict[str, str]],
@@ -245,10 +286,12 @@ def run_independent_code_review(
       - Rejects kernel violations, secrets, paid-spend breaches, deprecated policies,
         failed tests, or empty stub-only scaffolds lacking real functional exports.
     """
-    proposer = str(proposal.get("proposer_employee_id") or "AGT-01").strip()
-    reviewer = "AGT-14" if proposer == "AGT-11" else "AGT-11"
+    proposer = str(proposal.get("proposer_employee_id") or "").strip()
+    reviewer = "AGT-11" if proposer == "AGT-14" else "AGT-14"
     findings: list[str] = []
 
+    if not proposer:
+        findings.append("MISSING_PROPOSER")
     if proposer == reviewer:
         findings.append("SELF_REVIEW_FORBIDDEN")
     if not kernel_check.get("ok"):
@@ -278,18 +321,25 @@ def run_independent_code_review(
     if functional_exports_found == 0:
         findings.append("SCAFFOLD_ONLY_NO_FUNCTIONAL_EXPORTS")
 
+    if not findings:
+        failure = _check_behavior(generated_files)
+        if failure:
+            findings.append(failure)
+
     verdict = "PASS" if len(findings) == 0 else "REJECTED"
     return {
         "ok": verdict == "PASS",
         "verdict": verdict,
         "proposer_agent_id": proposer,
         "reviewer_agent_id": reviewer,
-        "independent_reviewer_verified": reviewer != proposer,
+        "review_method": "AUTOMATED_BEHAVIOR_CONTRACT",
+        "independent_reviewer_verified": False,
+        "independent_contract_passed": verdict == "PASS",
         "functional_exports_count": functional_exports_found,
         "findings": findings,
         "summary_ar": (
-            f"مراجعة مستقلة ({reviewer} ≠ {proposer}): نجحت كل فحوص النواة والأسرار والاختبارات الفعلية ({functional_exports_found} دالة فعلية)."
+            f"نجح الفحص الآلي للكود واختبار السلوك المنفصل. دور المراجعة المعيّن {reviewer}."
             if verdict == "PASS"
-            else f"مراجعة مستقلة ({reviewer}) رفضت الكود للأسباب: {', '.join(findings[:4])}"
+            else f"رفض الفحص الآلي الكود للأسباب التالية {', '.join(findings[:4])}"
         ),
     }

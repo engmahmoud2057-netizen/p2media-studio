@@ -651,6 +651,34 @@
       "proposal_id": "FRG-PRP-1389DC13",
       "epic_id": "EPIC-FRG_PRP_1389DC13",
       "total_milestones": 1
+    },
+    {
+      "tool_id": "forge.intelligence.shorts_retention_curve_extractor",
+      "version": "1.0.1",
+      "lab": "intelligence",
+      "category": "auto_built_functional",
+      "entrypoint": "forge/data_tools/shorts_retention_curve_extractor.mjs",
+      "status": "CANDIDATE",
+      "pricing_tier": "free",
+      "estimated_cost_usd_monthly": 0.0,
+      "cost_usd_per_call": 0,
+      "proposal_id": "FRG-PRP-870E9A5F",
+      "epic_id": "EPIC-FRG_PRP_870E9A5F",
+      "total_milestones": 1
+    },
+    {
+      "tool_id": "forge.intelligence.shorts_stayed_to_watch_analyzer",
+      "version": "1.0.1",
+      "lab": "intelligence",
+      "category": "auto_built_functional",
+      "entrypoint": "forge/data_tools/shorts_stayed_to_watch_analyzer.mjs",
+      "status": "CANDIDATE",
+      "pricing_tier": "free",
+      "estimated_cost_usd_monthly": 0.0,
+      "cost_usd_per_call": 0,
+      "proposal_id": "FRG-PRP-8F796A3A",
+      "epic_id": "EPIC-FRG_PRP_8F796A3A",
+      "total_milestones": 1
     }
   ]
 }

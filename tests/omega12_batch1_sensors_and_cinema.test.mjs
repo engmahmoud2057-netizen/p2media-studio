@@ -107,7 +107,7 @@ test('Batch 1 Section 01: collectOfficialShortsIntelligence recovers tamanina_sp
         return new Response(JSON.stringify({ rows: [['SHORTS', 2100, 38]] }), { status: 200 });
       }
       if (u.includes('dimensions=elapsedVideoTimeRatio')) {
-        return new Response(JSON.stringify({ rows: [[0.1, 0.94], [0.5, 0.78], [0.9, 0.62]] }), { status: 200 });
+        return new Response(JSON.stringify({ rows: Array.from({length:100}, (_,i) => [(i+1)/100, 1.2-i/100, 0.52]) }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     };
@@ -127,12 +127,17 @@ test('Batch 1 Section 01: collectOfficialShortsIntelligence recovers tamanina_sp
     assert.equal(res.official_api_metric_availability.engagedViews, 'AVAILABLE_OFFICIAL_API');
 
     const rows = sql.prepare(
-      `SELECT channel_id, video_id, views, engaged_views, stayed_to_watch_pct, source, evaluated_at
+      `SELECT channel_id, video_id, views, engaged_views, stayed_to_watch_pct, retention_curve_json, source, evaluated_at
          FROM yt_shorts_intelligence WHERE channel_id = 'tamanina_space' ORDER BY views DESC`
     ).all();
     assert.equal(rows.length, 2);
     assert.equal(rows[0].video_id, 'ZB1835Dyh_0');
     assert.equal(rows[0].engaged_views, 980);
+    const curve = JSON.parse(rows[0].retention_curve_json);
+    assert.equal(curve.length, 100);
+    assert.equal(curve[0].elapsed_ratio, 0.01);
+    assert.equal(curve[99].elapsed_ratio, 1);
+    assert.equal(res.videos[0].stayed_status, 'STUDIO_EXPORT_REQUIRED');
     assert.equal(rows[0].stayed_to_watch_pct, null, 'UI-only stayed_to_watch_pct must remain strictly NULL (never fabricated)');
     assert.equal(rows[0].source, OFFICIAL_SHORTS_WINDOW_SOURCE);
     assert.ok(String(rows[0].evaluated_at || '').length >= 10, 'Timestamp must be persisted');

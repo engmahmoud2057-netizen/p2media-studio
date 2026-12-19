@@ -1021,6 +1021,23 @@ export async function processForgeTelegramGateAction(db, env, {
     };
   }
   if (action === 'approve') {
+    const proof = extractJsonSafe(prop.metadata_json || '{}') || {};
+    if (!proof.reviewer_agent_id || proof.reviewer_agent_id === prop.proposer_employee_id ||
+        proof.review_verdict !== 'PASS' || !String(proof.test_proof_summary || '').endsWith(
+          '; independent_behavior=PASS; tested_sha=' + effectiveSha)) {
+      await recordApproval('BLOCKED', 'INDEPENDENT_BEHAVIOR_PROOF_REQUIRED', effectiveSha, liveCiStatus);
+      return { ok: false, code: 'INDEPENDENT_BEHAVIOR_PROOF_REQUIRED', verdict: 'BLOCKED',
+        toast_ar: 'مطلوب اختبار وظيفي مستقل لنفس الإصدار. اختَر تعديل.' };
+    }
+    const receipt = await db.prepare(`SELECT detail_json FROM omega_audit_log WHERE actor=? AND action='FORGE_CODE_REVIEW'
+      AND correlation_id=? AND channel_id=? ORDER BY created_at DESC LIMIT 1`)
+      .bind(proof.reviewer_agent_id,proposalId+':'+effectiveSha,prop.channel_id).first().catch(()=>null);
+    const judgment=extractJsonSafe(receipt?.detail_json || '{}');
+    if (!judgment?.ok || !judgment.trace || judgment.status!=='REVIEWED' ||
+        !proof.test_proof_summary.includes('; reviewer_trace='+judgment.trace+';')) {
+      await recordApproval('BLOCKED','MODEL_REVIEW_REQUIRED',effectiveSha,liveCiStatus);
+      return {ok:false,code:'MODEL_REVIEW_REQUIRED',verdict:'BLOCKED',toast_ar:'لم تثبت المراجعة الذكية المستقلة لهذا الإصدار.'};
+    }
     let resolvedCi = liveCiStatus;
     if (!resolvedCi && allowLiveCiLookup) {
       resolvedCi = await resolveLiveCommitCiStatus(effectiveSha, env, fetchImpl || fetch);

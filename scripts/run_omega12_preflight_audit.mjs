@@ -367,6 +367,18 @@ await runCheck('PF-06', 'Telegram Gate 1/2 state machine (PENDING/RED/GREEN/STAL
     const stale = await processForgeTelegramGateAction(DB, env, { callbackData: 'forge:g2:approve:FRG-PRP-PREFLT1:99:deadbeef1234', chatId: '555000111', callbackQueryId: 'pf-cb-1', liveCiStatus: 'GREEN' });
     assert.equal(stale.code, 'STALE_COMMIT_SHA_APPROVAL_INVALIDATED');
 
+    const noProof = await processForgeTelegramGateAction(DB, env, {
+      callbackData: 'forge:g2:approve:FRG-PRP-PREFLT1:99:' + sha.slice(0,12),
+      chatId: '555000111', callbackQueryId: 'pf-missing-proof', liveCiStatus: 'GREEN',
+    });
+    assert.equal(noProof.code, 'INDEPENDENT_BEHAVIOR_PROOF_REQUIRED');
+    sql.prepare("UPDATE omega_forge_proposals SET metadata_json=? WHERE id='FRG-PRP-PREFLT1'")
+      .run(JSON.stringify({ reviewer_agent_id:'AGT-14', review_verdict:'PASS',
+        test_proof_summary:'fixture; reviewer_trace=fixture-trace; independent_behavior=PASS; tested_sha=' + sha }));
+
+    const { writeOmegaAuditLog } = await import('../functions/_omega-foundation.js');
+    await writeOmegaAuditLog(DB, {actor:'AGT-14',action:'FORGE_CODE_REVIEW',channelId:'tamanina_space',
+      correlationId:'FRG-PRP-PREFLT1:'+sha,outcome:'PASS',detail:{ok:true,status:'REVIEWED',trace:'fixture-trace'}});
     // CI=PENDING & CI=RED blocked
     const pend = await processForgeTelegramGateAction(DB, env, { callbackData: `forge:g2:approve:FRG-PRP-PREFLT1:99:${sha.slice(0, 12)}`, chatId: '555000111', callbackQueryId: 'pf-cb-2', liveCiStatus: 'PENDING' });
     assert.equal(pend.code, 'CI_NOT_GREEN_MERGE_BLOCKED');
