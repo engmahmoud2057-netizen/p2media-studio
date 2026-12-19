@@ -360,7 +360,7 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
     assert.equal(llmCalls, callsAfterFirst);
     assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM creator_episodes WHERE channel_id = 'tamanina_space'").get().n, 2);
 
-    await t.test('D1 rejected slot → full AGT-07 revision → pivot → approval or sealed third refusal', async () => {
+    await t.test('D1 rejected slot → full AGT-07 revision → free choice → approval or sealed third refusal', async () => {
       const {DEEPSEEK_SANDBASE_FREE_MODEL_ID:model,DEEPSEEK_SANDBASE_MODELS_URL:models,DEEPSEEK_SANDBASE_CHAT_URL:chat} =
         await import('../functions/_omega-dual-intelligence.js');
       const {writerContext,scriptReference} = await import('../functions/_studio-remediation.js');
@@ -402,7 +402,7 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
           prompts.push(prompt);
           draft.surah_ayah_ref='2:'+(100+prompts.length);
           draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
-          response={title_ar:'أثر الكلمة الطيبة في يومك '+prompts.length,hook_ar:'فكرت مرة في أثر كلمة طيبة؟',
+          response={topic_ar:reviews<2?'حسن الكلام':'العدل في الميزان',title_ar:(reviews<2?'أثر الكلمة الطيبة في يومك ':'إزاي ننصف غيرنا وقت الخلاف ')+prompts.length,hook_ar:'فكرت مرة في أثر كلمة طيبة؟',
             description_ar:'تأمل هادئ مع تلاوة خاشعة',sharia_review:{passed:true},script:draft,release_decision:'APPROVE'};
         }
         return Response.json({id:'sb-revision-'+calls,model,choices:[{message:{content:JSON.stringify(response)}}],usage:{prompt_tokens:55,completion_tokens:45,total_tokens:100}});
@@ -413,7 +413,12 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
       assert.equal(success.released[0].attempts,2);
       assert.ok(prompts[0].includes(notes));
       assert.match(prompts[0],/BANNED_VERSES_14D=.*65:3/);
-      assert.ok(prompts[1].includes(item) && prompts[1].includes('غيّر الزاوية'));
+      assert.ok(prompts[1].includes(item) && prompts[1].includes('REVISION_ATTEMPT=2'));
+      for (const prompt of prompts) {
+        assert.match(prompt,/الموضوع والزاوية والآية من اختياركم/);
+        assert.doesNotMatch(prompt,/غيّر الزاوية|الموضوع المعتمد من المجلس|صحح الرفض|تعتمد زاوية/);
+        assert.match(prompt,/"surah_ayah_ref": "surah:ayah"/);
+      }
       const stopped=await release('secondary');
       assert.equal(stopped.released[0].error.attempts,3);
       assert.equal(stopped.released[0].error.terminal,true);

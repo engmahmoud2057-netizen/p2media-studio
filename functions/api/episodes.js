@@ -878,10 +878,10 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
     if (latestMtgT?.decision_json) {
       try {
         const d = JSON.parse(latestMtgT.decision_json);
-        mtgSlot = slot === 'secondary' && d?.today_secondary_slot?.topic_ar ? d.today_secondary_slot : (d?.today_primary_slot || null);
+        mtgSlot = d?.['today_'+slot+'_slot'] || null;
       } catch (_) {}
     }
-    const effTopic = String(topic || mtgSlot?.topic_ar || 'التوكل على الله وطمأنينة القلب في مواجهة الخوف من الفقد').trim();
+    const effTopic = String(topic || mtgSlot?.topic_ar || '').trim();
     const { parseValidSurahAyahRef, loadRecent14DayTopicsAndVerses, detect14DayMeetingRepetition } = await import('./meeting.js');
     const parsedSlotAyah = parseValidSurahAyahRef(mtgSlot?.surah_ayah_ref || '');
     const effAyahRef = parsedSlotAyah ? parsedSlotAyah.ref : '';
@@ -941,7 +941,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       const tamPrompt = `${brief}
 أنت فريق الإبداع والنمو الفيروسي المستقل (نور الكاتبة AGT-04 + مروان خبير الفيرال AGT-02 + مالك المخرج الحر AGT-15 + يارا مديرة التصميم Modern Graphic AGT-05 + آدم CTR/SEO AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
-الموضوع المختار: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
+مقترح سابق غير ملزم: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
 مبدأ الحرية الكاملة بعقلية الانتشار الفيروسي وأعلى Modern Graphic Design:
 1) لكم **حرية إبداعية مطلقة 100%** بدون أي قوالب مكررة — وكل قرار تصميم وإخراج لازم يُختار بعقل **خبير انتشار فيروسي (Viral Growth Expert)** عشان يوقف الإبهام في 0.3 ثانية، يرفع الإكمال، ويشجع المشاركة والاشتراك:
    • عدد المشاهد: حر من **3 إلى 6 مشاهد** حسب إيقاع القصة والـ Retention Loop.
@@ -973,13 +973,13 @@ ${shariaRules}
     "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
     "directing_style_ar": "وصف حر وبشري لأسلوب الإخراج المبتكر لهذه الحلقة",
     "scene_theme": "اسم_إنجليزي_حر",
-    "surah_ayah_ref": "${isReligiousChannel ? effAyahRef : ''}",
+    "surah_ayah_ref": "${isReligiousChannel ? 'surah:ayah' : ''}",
     "reciter_edition": "${isReligiousChannel ? 'ar.alafasy | ar.husary | ar.minshawi' : ''}",
     "palette": {"bg": "#0B1020", "accent": "#E6C27A", "text": "#F8FAFC"},
     "stock_nature_query": "استعلام إنجليزي سينمائي حر يناسب جو الحلقة",
     "scenes": [
       {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | flux_ai_scenic | motion_board","stock_query_en":"...","flux_prompt_en":"...","graphic_style":"editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic","highlight_keywords_ar":["كلمة_بارزة"],"text_position":"bottom | center | top","text_align":"center | right","card_opacity":0.0,"show_ornament":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
-      {"scene_role":"${isReligiousChannel ? 'verified_quran_ayah' : 'core_story'}","character_id":"${isReligiousChannel ? 'quran_reciter' : 'tamanina_narrator'}","character":"${isReligiousChannel ? 'القارئ المعتمد' : 'الراوي الهادئ'}","locked_voice":"${isReligiousChannel ? 'VERIFIED_HUMAN_RECITER_ONLY' : 'Charon'}","is_quran_recitation":${isReligiousChannel ? 'true' : 'false'},"surah_ayah_ref":"${isReligiousChannel ? effAyahRef : ''}","reciter_edition":"${isReligiousChannel ? 'ar.alafasy' : ''}","visual_source":"motion_board | flux_ai_scenic | stock_footage","stock_query_en":"...","flux_prompt_en":"...","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"${isReligiousChannel ? '' : '...'}"},
+      {"scene_role":"${isReligiousChannel ? 'verified_quran_ayah' : 'core_story'}","character_id":"${isReligiousChannel ? 'quran_reciter' : 'tamanina_narrator'}","character":"${isReligiousChannel ? 'القارئ المعتمد' : 'الراوي الهادئ'}","locked_voice":"${isReligiousChannel ? 'VERIFIED_HUMAN_RECITER_ONLY' : 'Charon'}","is_quran_recitation":${isReligiousChannel ? 'true' : 'false'},"surah_ayah_ref":"${isReligiousChannel ? 'surah:ayah' : ''}","reciter_edition":"${isReligiousChannel ? 'ar.alafasy' : ''}","visual_source":"motion_board | flux_ai_scenic | stock_footage","stock_query_en":"...","flux_prompt_en":"...","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"${isReligiousChannel ? '' : '...'}"},
       {"scene_role":"closing_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage | flux_ai_scenic | motion_board","stock_query_en":"...","flux_prompt_en":"...","graphic_style":"editorial_luxury | modern_bento_glass | split_cinematic","highlight_keywords_ar":["كلمة_الختام"],"text_position":"bottom","card_opacity":0.35,"show_ornament":false,"motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
@@ -1004,7 +1004,7 @@ ${shariaRules}
       if (pTam?.title_ar && Array.isArray(pTam?.script?.scenes) && pTam.script.scenes.length >= 3) {
         const ref = scriptReference(pTam.script,parseValidSurahAyahRef);
         if (isReligiousChannel && !ref) return {ok:false,status:'MISSING_SURAH_AYAH_REF',episode:null};
-        const check = detect14DayMeetingRepetition({['today_'+slot+'_slot']:{surah_ayah_ref:ref,topic_ar:effTopic}},window);
+        const check = detect14DayMeetingRepetition({['today_'+slot+'_slot']:{surah_ayah_ref:ref,topic_ar:pTam.topic_ar || pTam.title_ar}},window);
         if (isReligiousChannel && check.repeated) return {ok:false,status:'ANTI_REPETITION_BLOCKED',reasons:check.reasons,episode:null};
         tamEp = {
           ...tamEp,
@@ -2870,14 +2870,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       if (retry) queue.push(slot);
       else released.push({ok:false,slot,rejected:true,...payload,error:result.error,attempts:state?.attempts || 0});
     };
-    const mtgSlot = slot === 'secondary' && mtgDec?.today_secondary_slot?.topic_ar
-      ? mtgDec.today_secondary_slot
-      : (mtgDec?.today_primary_slot || wdJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null);
-    const effTopic = String(
-      mtgSlot?.topic_ar
-      || completedTasks[0]?.data?.task_ar
-      || 'طمأنينة القلب وحسن التوكل على الله وقت الشدائد'
-    ).trim();
+    const mtgSlot = mtgDec?.['today_'+slot+'_slot'] || wdJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
+    const effTopic = String(mtgSlot?.topic_ar || '').trim();
 
     // Phase 3 Genuine Autonomous Release Adjudication (never hardcode approval=true, never bypass failed/unverified mandatory reviews!)
     const preGate = evaluateAutonomousWorkdayReleaseDecision({
@@ -2917,7 +2911,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       detectDominantTitleKeywordRepetition,
     } = await import('./meeting.js');
     const parsedMtgAyah = parseValidSurahAyahRef(mtgSlot?.surah_ayah_ref || '');
-    const effAyahRef = state ? 'رقم_السورة:رقم_الآية' : parsedMtgAyah?.ref || '';
+    const effAyahRef = parsedMtgAyah?.ref || '';
     const recentRepWindow = await loadRecent14DayTopicsAndVerses(db, channelId, wdDate, { excludeMeetingId:effectiveMeetingId, forEpisodeRelease:true });
     if (isReligiousChannel && !state) {
       if (!effAyahRef) {
@@ -2962,10 +2956,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
 ${brief}
-${state ? 'صحح الرفض '+prior.code+' واختر مرجعا جديدا بنفسك واملأ كل مراجع التلاوة. تجنب محاولاتك السابقة '+JSON.stringify(state.references) : ''}
+${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:prior.code,references:state.references}) : ''}
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
-الموضوع المعتمد من المجلس (${slot}): ${effTopic}
+مقترح المجلس غير الملزم (${slot}): ${effTopic}
 توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
@@ -2976,6 +2970,7 @@ ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?
 ${shariaRules}
 أرجع JSON صالح فقط:
 {
+  "topic_ar": "الموضوع الذي اخترتموه",
   "release_decision": "APPROVE | REJECT",
   "release_rejection_reason_ar": "",
   "title_ar": "عنوان مصري جذاب وصادق أقل من 65 حرف",
@@ -2995,14 +2990,14 @@ ${shariaRules}
     "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
     "directing_style_ar": "وصف أسلوب الإخراج",
     "scene_theme": "${effMode}",
-    "surah_ayah_ref": "${isReligiousChannel ? effAyahRef : ''}",
+    "surah_ayah_ref": "${isReligiousChannel ? 'surah:ayah' : ''}",
     "reciter_edition": "${isReligiousChannel ? effReciter : ''}",
     "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
-    "stock_nature_query": "calm sunrise over quiet sea golden light",
+    "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"calm night sky stars Mosque silhouette","graphic_style":"editorial_luxury","highlight_keywords_ar":["طمأنينة"],"text_position":"bottom","text_align":"center","card_opacity":0.25,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
-      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"${effAyahRef}","reciter_edition":"${effReciter}","visual_source":"motion_board","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
-      {"scene_role":"closing_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"golden sunrise calm ocean waves","graphic_style":"editorial_luxury","highlight_keywords_ar":["توكل"],"text_position":"bottom","card_opacity":0.35,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"...","graphic_style":"editorial_luxury","highlight_keywords_ar":["..."],"text_position":"bottom","text_align":"center","card_opacity":0.25,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."},
+      {"scene_role":"verified_quran_ayah","character_id":"quran_reciter","character":"القارئ المعتمد","locked_voice":"VERIFIED_HUMAN_RECITER_ONLY","is_quran_recitation":true,"surah_ayah_ref":"surah:ayah","reciter_edition":"${effReciter}","visual_source":"motion_board","text_position":"center","card_opacity":0.68,"show_ornament":true,"motion_mode":"islamic_geometric_patterns","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":""},
+      {"scene_role":"closing_reflection","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","is_quran_recitation":false,"visual_source":"stock_footage","stock_query_en":"...","graphic_style":"editorial_luxury","highlight_keywords_ar":["..."],"text_position":"bottom","card_opacity":0.35,"show_ornament":false,"motion_mode":"${effMode}","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -3106,7 +3101,7 @@ ${shariaRules}
     );
     const schedT = buildScheduledPublishAtIso(recHhmm, { baseDateCairo: wdDate, rollToNextDay: true });
     const seoT = {
-      youtube_tags: ['مساحة طمأنينة', 'خواطر إيمانية', 'القرآن الكريم', 'طمأنينة القلب', 'التوكل على الله', 'تلاوات هادئة'],
+      youtube_tags: ['مساحة طمأنينة', 'خواطر إيمانية', 'القرآن الكريم', 'تلاوات هادئة'],
       youtube_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة', '#shorts'],
       tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
     };
@@ -3126,8 +3121,9 @@ ${shariaRules}
       state.reference=finalAyahRef;
       state.references.push(finalAyahRef);
     }
+    const selectedTopic = String(pTam.topic_ar || pTam.title_ar).trim();
     const checkDraft = (title_ar,ref,window) => detect14DayMeetingRepetition({
-      ['today_'+slot+'_slot']:{surah_ayah_ref:ref,title_ar,topic_ar:effTopic},
+      ['today_'+slot+'_slot']:{surah_ayah_ref:ref,title_ar,topic_ar:selectedTopic},
     },window);
     const post = checkDraft(resolvedTitle.title_ar, finalAyahRef, recentRepWindow);
     if (post.repeated) {
@@ -3141,6 +3137,7 @@ ${shariaRules}
       pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍'),
       script: {
         ...pTam.script,
+        topic_ar: selectedTopic,
         title_locked_by_agt08: resolvedTitle.title_locked_by_agt08,
         seasonal_visual_mood_only: cairoSeasonT.season_ar,
         production_engine: pTam.script.production_engine || effEngine,
@@ -3328,7 +3325,7 @@ ${shariaRules}
       employeeId: 'AGT-04',
       decisionType: 'workday_episode_studio_release',
       decisionSummaryAr: `تحرير حلقة (${slot}) لطابور الاستوديو بعد اكتمال وردية الفريق: «${finalEpData.title_ar}» (${epIdT})`,
-      rationaleAr: String(finalEpData.script?.viral_rationale_ar || effTopic).slice(0, 260),
+      rationaleAr: String(finalEpData.script?.viral_rationale_ar || selectedTopic).slice(0, 260),
       evidenceCited: {
         workday_id: wdJson.workday_id || null,
         council_receipt: wdCouncilReceipt.response_id,

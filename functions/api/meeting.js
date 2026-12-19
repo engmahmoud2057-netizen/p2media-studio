@@ -882,8 +882,8 @@ ${agt16PsychPromptLine ? `${agt16PsychPromptLine}\n` : ''}- **الواقع ال�
 - **ترندات الشارع المصري الحية الآن للاستلهام الإنساني الهادئ إن ناسبت:** ${liveTrendsStr.slice(0, 260)} | ${liveYtTrendEgStr.slice(0, 260)}
 - **آخر العناوين والمواضيع في آخر 14 يوم (حظر صارم للتكرار):** ${recentTitles.slice(0, 520)}
 - **الآيات القرآنية المستخدمة في آخر 30 يوم (ممنوع تكرار أي رقم منها نهائياً):** ${bannedVerses14dStr}
-- **أرقام السور المستخدمة في آخر 14 يوم (ممنوع تكرار نفس السورة نهائياً):** ${bannedSurahs14dStr}
-- **الكلمات المهيمنة في آخر العناوين المنشورة (ممنوع تكرارها لتفادي الرفض وتنويع المحتوى):** ${dominantCooldownKeywordsStr}${omegaPromptBlock}
+- **أرقام السور المستخدمة في آخر 14 يوم (للسياق فقط، يجوز اختيار آية أخرى منها):** ${bannedSurahs14dStr}
+- **الكلمات المهيمنة في آخر العناوين المنشورة (للسياق فقط):** ${dominantCooldownKeywordsStr}${omegaPromptBlock}
 أرجع JSON صالح مختصر فقط:
 {
   "autonomy_mode": "FULL_EXECUTIVE_AUTONOMY",

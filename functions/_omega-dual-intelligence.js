@@ -1818,10 +1818,10 @@ async function executePublicNumericTask(db, env = {}, {
         lines.push(`Blocked surah:ayah refs (30d exact-verse policy — do NOT reuse these exact ayahs): ${safeVerses.join(', ')}`);
       }
       if (safeSurahs.length) {
-        lines.push(`Recent surah numbers (14d historical memory — prefer fresh surahs; different ayahs remain permitted if creatively justified): ${safeSurahs.join(', ')}`);
+        lines.push(`Recent surah numbers (14d historical memory — different ayahs remain permitted): ${safeSurahs.join(', ')}`);
       }
       if (safeKeywords.length) {
-        lines.push(`Recent dominant keywords (historical memory — prefer fresh phrasing unless genuinely needed): ${safeKeywords.join('، ')}`);
+        lines.push(`Recent dominant keywords (historical memory only): ${safeKeywords.join('، ')}`);
       }
       return lines;
     })()
@@ -1835,7 +1835,7 @@ async function executePublicNumericTask(db, env = {}, {
     editorialContext,
     `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
     ...councilAntiRepetitionLines,
-    'Pick two distinct, concrete ideas for values-focused educational Shorts, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
+    'Choose two distinct Shorts ideas independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations, verses or unverified facts. No queue, schedule, runtime commands, or publishing.',
