@@ -1,4 +1,4 @@
-import { revisionCode } from './_studio-remediation.js';
+import { eligibleStudioRevision } from './_studio-remediation.js';
 /**
  * P2Media OMEGA 11 — 30-Day Zero-Founder-Intervention Institutional Autonomy Engine ($0.00)
  * =========================================================================================
@@ -470,12 +470,12 @@ export async function reapStaleIdempotencyLocks(db, { thresholdMinutes = 25, now
     const parsed = Date.parse(rawTs.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(rawTs) ? rawTs : `${rawTs.replace(' ', 'T')}Z`);
     if (!Number.isFinite(parsed)) continue;
     if ((nowMs - parsed) > limitMs) {
-      await db.prepare(
+      const reaped = await db.prepare(
         `UPDATE omega_idempotency_keys
             SET status = 'ABANDONED_STALE_LOCK', updated_at = ?
-          WHERE idempotency_key = ? AND status = 'IN_PROGRESS'`
-      ).bind(nowIso, String(r.idempotency_key)).run().catch(() => {});
-      reapedKeys.push(String(r.idempotency_key));
+          WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND updated_at IS ?`
+      ).bind(nowIso, String(r.idempotency_key),r.updated_at ?? null).run().catch(() => null);
+      if (reaped?.meta?.changes===1) reapedKeys.push(String(r.idempotency_key));
     }
   }
   // Anti-stall guard: reap orphaned OMG-TSK-DEL-* delegations stuck IN_PROGRESS > 25m
@@ -3064,8 +3064,8 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         ).bind(canonicalMtgId, channelId).first().catch(() => null));
         const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
         const revisions = slots.filter(slot => claimed.results.some(r =>
-          r.idempotency_key.endsWith(':'+slot) && ['FAILED_RETRYABLE','COMPLETED_REJECTED'].includes(r.status)
-          && revisionCode(extractJsonSafe(r.response_json) || {})));
+          r.idempotency_key.endsWith(':'+slot)
+          && eligibleStudioRevision(r.status,extractJsonSafe(r.response_json) || {},slot)));
         slots = [...new Set([...revisions,...(stillInHold ? ['primary'] : []),...uncollected])];
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);

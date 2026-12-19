@@ -73,3 +73,21 @@ export function lessonStatement(db, key, channel, date, state, outcome) {
     SELECT ?,?,'AGT-04',?,?,?,0,? WHERE changes()=1`)
     .bind('lesson:'+key,channel,date,JSON.stringify(lesson),'studio-revision:'+key,new Date().toISOString());
 }
+
+// Interrupted attempts consume budget. Never reclaim a committed or ambiguous upload.
+export function eligibleStudioRevision(status, prior, slot) {
+  if (prior?.episode_id || prior?.error?.terminal) return false;
+  if (status==='ABANDONED_STALE_LOCK') {
+    return prior?.slot===slot && Number.isInteger(prior.attempts)
+      && prior.attempts>0 && prior.attempts<MAX_REVISIONS
+      && Boolean(revisionCode(prior.initial_rejection));
+  }
+  return ['COMPLETED_REJECTED','FAILED_RETRYABLE'].includes(status) && Boolean(revisionCode(prior));
+}
+
+export async function renewStudioLock(db,key,owner,now=Date.now()) {
+  const result=await db.prepare(`UPDATE omega_idempotency_keys SET updated_at=?
+    WHERE scope='studio_workday_release' AND idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
+    .bind(new Date(now).toISOString(),key,owner).run();
+  if (result?.meta?.changes!==1) throw new Error('REVISION_FENCE_LOST');
+}

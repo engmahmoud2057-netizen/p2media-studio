@@ -1,4 +1,4 @@
-import { revisionCode, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS } from '../_studio-remediation.js';
+import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS } from '../_studio-remediation.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
   CREATIVE_WRITER_MODELS,
@@ -2800,8 +2800,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     ).bind(releaseKey).first().catch(() => null);
 
     const prior = extractJsonSafe(existingClaim?.response_json) || {};
-    const revising = canRevise && ['COMPLETED_REJECTED','FAILED_RETRYABLE'].includes(existingClaim?.status)
-      && Boolean(revisionCode(prior));
+    const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot);
     if (existingClaim?.status === 'COMPLETED' || (!revising && existingClaim?.status === 'COMPLETED_REJECTED')) {
       const prev = extractJsonSafe(existingClaim.response_json) || {};
       if (existingClaim.status === 'COMPLETED_REJECTED') {
@@ -2837,6 +2836,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       initial_rejection:prior.initial_rejection || {code:prior.code,reasons:prior.reasons},
       notes:[...new Set([...reviews,...(prior.notes || [])])],
       references:prior.references || [],
+      code:prior.code || prior.initial_rejection?.code,
     } : null;
     const claimRes = revising ? await db.prepare(
       `UPDATE omega_idempotency_keys SET correlation_id=?, status='IN_PROGRESS',response_json=?,updated_at=?
@@ -2879,6 +2879,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       if (retry) queue.push(slot);
       else released.push({ok:false,slot,rejected:true,...payload,error:result.error,attempts:state?.attempts || 0});
     };
+    // Fence each costly handoff and keep the owner alive during long provider waits.
+    let pending=null, lost=false, step='prepare';
+    const heartbeat=async next=>{
+      step=next;
+      if (pending) await pending;
+      if (lost) throw new Error('REVISION_FENCE_LOST');
+      await renewStudioLock(db,releaseKey,corr);
+    };
+    const timer=setInterval(()=>{
+      if (!pending && !lost) pending=renewStudioLock(db,releaseKey,corr)
+        .catch(()=>{lost=true;}).finally(()=>{pending=null;});
+    }, 5*60*1000);
+    try {
     const mtgSlot = mtgDec?.['today_'+slot+'_slot'] || wdJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
     const effTopic = String(mtgSlot?.topic_ar || '').trim();
 
@@ -2961,7 +2974,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     const tamPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
 ${brief}
-${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:prior.code,references:state.references}) : ''}
+${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:state.code,references:state.references}) : ''}
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
 مقترح المجلس غير الملزم (${slot}): ${effTopic}
@@ -3010,6 +3023,7 @@ ${shariaRules}
       await reject({code:'WRITER_CONTEXT_LIMIT',status:'WRITER_CONTEXT_LIMIT'});
       continue;
     }
+    await heartbeat('writer');
     const gTam = await callGeminiCreator(env, tamPrompt, {
       db,
       channelId,
@@ -3190,6 +3204,7 @@ ${shariaRules}
       }
     }
 
+    await heartbeat('review');
     const review = await reviewStudioDraft(env,db,channelId,finalEpData,state?.notes || reviews);
     if (review.error || !yppT.can_auto_publish) {
       const code = review.error || 'AGT07_REVISION_REQUIRED';
@@ -3197,6 +3212,7 @@ ${shariaRules}
       continue;
     }
     finalEpData.script.workday_provenance.agt07_review = review.receipt;
+    await heartbeat('validate');
     // Re-read after healing and review so a changed scene or concurrent slot cannot escape the gate.
     const checked = verseChoice(channelId,finalEpData.script,parseValidSurahAyahRef);
     if (checked.error || checked.ref!==finalAyahRef || checked.mode!==mode) {
@@ -3283,6 +3299,7 @@ ${shariaRules}
     );
     const writes = [commitSlot,insertEpisode];
     if (state) writes.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'revised_reference_and_script_approved_by_AGT07'));
+    await heartbeat('commit');
     const saved = await db.batch(writes);
     if (!saved.every(r=>r.success === true && Number(r.meta?.changes)===1)) {
       released.push({slot,ok:false,status:'STUDIO_COMMIT_NOT_AUTHORIZED'});
@@ -3343,6 +3360,26 @@ ${shariaRules}
       ...(expAssignment?.assigned ? { experiment_assignment: { experiment_id: expAssignment.experiment_id, arm: expAssignment.arm, stage: expAssignment.stage } } : {}),
     });
     await syncMeetingReleasedState();
+    } catch (err) {
+      const code=err?.message==='REVISION_FENCE_LOST' ? 'REVISION_FENCE_LOST' : 'STUDIO_STEP_INTERRUPTED';
+      console.error('studio_workday_release',slot,corr,step,code,err?.name);
+      // Record pre-commit failures only while still owning the claim. Never
+      // overwrite a new owner, a settled episode or an uncertain commit.
+      if (state && !lost && step!=='commit' && code==='STUDIO_STEP_INTERRUPTED') {
+        if (state.attempts>=MAX_REVISIONS) {
+          await reject({status:code,code,step}).catch(()=>{});
+          continue;
+        }
+        await db.prepare(`UPDATE omega_idempotency_keys SET status='ABANDONED_STALE_LOCK',updated_at=?,
+          response_json=json_set(response_json,'$.interrupted_step',?)
+          WHERE scope='studio_workday_release' AND idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
+          .bind(new Date().toISOString(),step,releaseKey,corr).run().catch(()=>{});
+      }
+      released.push({slot,ok:false,status:code,step});
+    } finally {
+      clearInterval(timer);
+      if (pending) await pending;
+    }
   }
 
   const releasedIds = released.filter(r=>r.episode_id && readyStates.has(r.publish_status)).map(r=>r.episode_id);

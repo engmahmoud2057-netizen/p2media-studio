@@ -100,7 +100,7 @@ test('Frozen Arena V4 files, rubrics, and 4 suite manifests match frozen e816eb6
   assert.equal(parsed.MOTION_RUBRIC, '057dfdec7b84f1bbecca3ec27f62039038c24ee6b18b8acd631ea6c2c77b91d9');
 });
 
-test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zozo_crew, requires $0 receipts, and releases idempotently', async (t) => {
+for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal and abandoned scheduler recovery: ' : '')+'Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zozo_crew, requires $0 receipts, and releases idempotently', async (t) => {
   const { sql, DB } = makeSqliteD1();
   try {
     await ensureOmegaTables(DB);
@@ -434,10 +434,43 @@ test('Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zo
         assert.doesNotMatch(prompt,/غيّر الزاوية|الموضوع المعتمد من المجلس|صحح الرفض|تعتمد زاوية/);
         assert.match(prompt,/REFLECTION_ONLY.*AYAH_ANCHORED/);
       }
-      const stopped=await release('secondary');
-      assert.equal(stopped.released[0].error.attempts,3);
-      assert.equal(stopped.released[0].error.terminal,true);
-      assert.equal(reviews,5);
+      if (!recoverStale) {
+        const stopped=await release('secondary');
+        assert.equal(stopped.released[0].error.attempts,3);
+        assert.equal(stopped.released[0].error.terminal,true);
+        assert.equal(reviews,5);
+      } else {
+        const {reapStaleIdempotencyLocks,recoverAutonomousDailyProductionLifecycle} =
+          await import('../functions/_omega-autonomous-institution.js');
+        const {renewStudioLock,eligibleStudioRevision}=await import('../functions/_studio-remediation.js');
+        const key='studio-workday-release:tamanina_space:'+cairo.date+':secondary';
+        const stale={slot:'secondary',attempts:2,notes:['prior literal note'],references:['9:51'],
+          initial_rejection:{code:'ANTI_REPETITION_BLOCKED',reasons:['REPEATED_VERSE_14D:secondary:65:3']}};
+        const now=Date.now();
+        sql.prepare("UPDATE omega_idempotency_keys SET status='IN_PROGRESS',correlation_id='old',updated_at=?,response_json=? WHERE idempotency_key=?")
+          .run(new Date(now-30*60000).toISOString(),JSON.stringify(stale),key);
+        const read=()=>sql.prepare('SELECT status,response_json FROM omega_idempotency_keys WHERE idempotency_key=?').get(key);
+        await renewStudioLock(DB,key,'old',now);
+        await reapStaleIdempotencyLocks(DB,{nowMs:now+24*60000});
+        assert.equal(read().status,'IN_PROGRESS');
+        await reapStaleIdempotencyLocks(DB,{nowMs:now+26*60000});
+        assert.equal(read().status,'ABANDONED_STALE_LOCK');
+        assert.equal(eligibleStudioRevision(read().status,{...stale,attempts:3},'secondary'),false);
+        assert.equal(eligibleStudioRevision(read().status,{...stale,episode_id:'EP-1'},'secondary'),false);
+        let picked;
+        await recoverAutonomousDailyProductionLifecycle(opts,{channelId:'tamanina_space',triggerSlot:'cloudflare_heartbeat',
+          releaseWorkdayFn:async (env,args)=>{picked=args;return {ok:true};},fetchImpl:globalThis.fetch});
+        assert.ok(picked?.slots.includes('secondary'));
+        const stopped=await releaseEpisodesFromCompletedWorkday(opts,picked);
+        const terminal=stopped.released.find(r=>r.slot==='secondary');
+        assert.equal(terminal.error.attempts,3);
+        assert.equal(terminal.error.terminal,true);
+        assert.equal(reviews,3);
+        assert.match(prompts.at(-1),/prior literal note/);
+        assert.match(prompts.at(-1),/REVISION_ATTEMPT=3/);
+        await assert.rejects(renewStudioLock(DB,key,'old'),/REVISION_FENCE_LOST/);
+        assert.equal(read().status,'COMPLETED_REJECTED');
+      }
       const before=calls;
       await release('secondary');
       assert.equal(calls,before);
