@@ -1,3 +1,4 @@
+import {readFileSync as readIntegrity} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -103,6 +104,7 @@ test('Frozen Arena V4 files, rubrics, and 4 suite manifests match frozen e816eb6
 for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal and abandoned scheduler recovery: ' : '')+'Workday-to-Studio Production Beta bridge enforces LIVE_ADAPTIVE, blocks zozo_crew, requires $0 receipts, and releases idempotently', async (t) => {
   const { sql, DB } = makeSqliteD1();
   try {
+  sql.exec(readIntegrity('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
     await ensureOmegaTables(DB);
     await ensureLiveActivationTables(DB);
     const sha = 'a'.repeat(40);
@@ -406,8 +408,8 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
         } else {
           prompts.push(prompt);
           draft.surah_ayah_ref='2:'+(100+prompts.length);
-          if (!reviews) draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
-          if (reviews>=1) {
+          if (prompts.length===1) draft.scenes.find(s=>s.is_quran_recitation).surah_ayah_ref=draft.surah_ayah_ref;
+          if (prompts.length>1) {
             draft.verse_mode='REFLECTION_ONLY';
             draft.surah_ayah_ref=null;
             draft.reciter_edition=null;
@@ -421,14 +423,15 @@ for (const recoverStale of [false,true]) test((recoverStale ? 'Heartbeat renewal
       const release=slot=>releaseEpisodesFromCompletedWorkday(opts,{channelId:'tamanina_space',workdayId:wdId,slots:[slot],missingOnly:true});
       const success=await release('primary');
       assert.ok(success.released[0]?.episode_id,JSON.stringify(success.released));
-      assert.equal(success.released[0].attempts,2);
+      assert.equal(success.released[0].attempts,3);
       const saved=JSON.parse(sql.prepare('SELECT script_json FROM creator_episodes WHERE id=?').get(success.released[0].episode_id).script_json);
       assert.equal(saved.verse_mode,'REFLECTION_ONLY');
       assert.equal(saved.surah_ayah_ref,null);
       assert.equal(saved.workday_provenance.agt07_review.decision,'APPROVE');
       assert.ok(prompts[0].includes(notes));
       assert.match(prompts[0],/BANNED_VERSES_14D=.*65:3/);
-      assert.ok(prompts[1].includes(item) && prompts[1].includes('REVISION_ATTEMPT=2'));
+      assert.match(prompts[1],/COUNCIL_AYAH_LOCK/);
+      assert.ok(prompts[2].includes(item) && prompts[2].includes('REVISION_ATTEMPT=3'));
       for (const prompt of prompts) {
         assert.match(prompt,/الموضوع والزاوية والشكل من اختياركم/);
         assert.doesNotMatch(prompt,/غيّر الزاوية|الموضوع المعتمد من المجلس|صحح الرفض|تعتمد زاوية/);

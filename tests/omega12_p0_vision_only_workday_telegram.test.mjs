@@ -204,6 +204,8 @@ test('P0-1 GEMINI_VISION_ONLY: text-only requests make ZERO Gemini calls even du
     fetchImpl: mockFetch,
   });
   assert.equal(dualRes.ok, true);
+  assert.equal(dualRes.failover_triggered,false);
+  assert.equal(dualRes.failover_reason,null);
   assert.equal(dualRes.provider, 'sandbase_deepseek_free');
   assert.equal(calledUrls.some((u) => u.includes('generativelanguage.googleapis.com')), false, 'ZERO Gemini URLs may be called for text-only workday');
 

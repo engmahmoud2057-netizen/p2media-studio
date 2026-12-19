@@ -1,3 +1,4 @@
+import {outbound as fetch} from '../../../_studio-transport.js';
 import {
   cairoNow,
   recordAgentMemory,

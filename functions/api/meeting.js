@@ -271,13 +271,11 @@ export async function loadRecent14DayTopicsAndVerses(
     : '2000-01-01';
 
   const [mtgRows, epRows, pubRows] = await Promise.all([
-    forEpisodeRelease
-      ? Promise.resolve({ results: [] })
-      : db.prepare(
+    db.prepare(
           `SELECT id, decision_json, meeting_date, created_at FROM creator_meetings
            WHERE channel_id = ? AND (meeting_date >= ? OR created_at >= ?)
-           ORDER BY created_at DESC LIMIT 28`
-        ).bind(channelId, cutoff14d, cutoff14d).all().catch(() => ({ results: [] })),
+           ORDER BY created_at DESC`
+        ).bind(channelId, cutoff30d, cutoff30d).all(),
     db.prepare(
       `SELECT id,title_ar, script_json, publish_status, created_at FROM creator_episodes
        WHERE channel_id = ? AND created_at >= ?
@@ -299,16 +297,20 @@ export async function loadRecent14DayTopicsAndVerses(
 
   for (const m of (mtgRows?.results || [])) {
     if (excludeMeetingId && m.id === excludeMeetingId) continue;
+    const day=String(m.meeting_date||m.created_at||'').slice(0,10);
+    const recent=!day || day>=cutoff14d;
     const dec = (() => { try { return JSON.parse(m.decision_json || '{}'); } catch { return {}; } })();
     for (const slot of [dec.today_primary_slot, dec.today_secondary_slot]) {
       if (!slot || typeof slot !== 'object') continue;
       const v = enabled && slot.verse_mode!=='REFLECTION_ONLY' && normalizeVerseRef(slot.surah_ayah_ref || '');
       if (v) {
         verses30d.add(v);
+        if (!recent) continue;
         verses14d.add(v);
         const s = extractSurahNumber(v);
         if (s) surahs14d.add(s);
       }
+      if (!recent) continue;
       if (slot.topic_ar) topics.push(String(slot.topic_ar).trim());
       if (slot.hook_ar) topics.push(String(slot.hook_ar).trim());
     }
@@ -599,9 +601,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (!source.counts) return blocked('COUNCIL_PUBLIC_SOURCE_UNVERIFIED');
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
-    const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date).catch(() => ({
-      verses_30d: [], surahs_14d: [], topics: [], last_5_published_titles: [],
-    }));
+    const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date).catch(()=>null);
+    if (!recent14d) return blocked('REPETITION_WINDOW_UNVERIFIED');
     const scheduled = meetingSlot === '10:15_morning_briefing' && !recoveryReceiptId;
     const inputs = scheduled ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;

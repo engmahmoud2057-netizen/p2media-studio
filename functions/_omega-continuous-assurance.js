@@ -572,7 +572,7 @@ export async function checkMemoryReferences(db,channel,ids){
     if(/^psych:AGT-16:s[0-9]+:c[0-9]+$/.test(ref)){incomplete=true;continue;}
     const type=ref.split(':')[0];
     const scoped=ref.includes(':')&&(Object.hasOwn(sources,type)||type==='syn');
-    const kind=scoped?type:'raw';
+    const kind=scoped?type:ref.startsWith('EMEM-')?'mem':ref.startsWith('SYN-')?'syn':'raw';
     if(!groups.has(kind)) groups.set(kind,[]);
     groups.get(kind).push(scoped?ref.slice(type.length+1):ref);
   }

@@ -263,6 +263,16 @@ export async function reapStaleArenaJournalLocks(env, { fetchImpl = fetch, stale
   };
 }
 
+export async function dispatchReset(controller,env,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))) {
+  const midnight=Date.parse('2026-12-20T00:00:00Z');
+  if (controller.cron!==OMEGA_HEARTBEAT_CRON || Number(controller.scheduledTime)!==midnight) return;
+  // Awaited inside scheduled(), independently of the usual sweep, never waitUntil().
+  await sleep(Math.max(0,midnight+180000-now()));
+  if (now()>=midnight+300000) return;
+  const result=await dispatchJob(env,controller.cron,{type:'pages_api',path:'/api/omega-control?view=studio_integrity',body:{action:'reset-20261220'}});
+  console.log('[RESET-PROBE]',result.status);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -298,8 +308,9 @@ export default {
       return;
     }
     if (baseJob.body?.action === 'cloudflare_heartbeat_sweep') {
-      const [res, arenaReap] = await Promise.all([
+      const [res, ,arenaReap] = await Promise.all([
         dispatchJob(env, controller.cron, baseJob),
+        dispatchReset(controller,env).catch(()=>console.error("RESET_TRANSPORT_FAILED")),
         reapStaleArenaJournalLocks(env).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 120) })),
       ]);
       console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok} arena_reaped=${arenaReap?.reaped_locks || 0} arena_healed=${arenaReap?.healed_cooldowns || 0} arena_resumed=${Boolean(arenaReap?.resume_dispatched)}${res.error ? ` err=${res.error}` : ''}`);

@@ -6,7 +6,7 @@
 import { cairoNow, isAuthorizedRequest, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { createCorrelationId, getOmegaControlState, writeOmegaAuditLog } from '../_omega-foundation.js';
-import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
+import { guardedRecovery as maybeDispatchUnattendedArenaRecovery } from '../_studio-integrity.js';
 import { conveneChannelExecutiveMeeting } from './meeting.js';
 import { releaseEpisodesFromCompletedWorkday, remediateBlockedEpisodes } from './episodes.js';
 import { recoverAutonomousDailyProductionLifecycle } from '../_omega-autonomous-institution.js';

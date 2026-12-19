@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 // Only the slot lease owner can publish checkpoints, telemetry or a retry.
 export async function checkpoint(db,key,owner,data) {
   const saved=await db.prepare(`UPDATE omega_idempotency_keys SET response_json=?,updated_at=?
@@ -11,8 +12,9 @@ export function retryDelay(value,now=Date.now()) {
   return Math.min(86400000,Math.max(1000,delay||60000)+Math.floor(Math.random()*1000));
 }
 
-export async function studioCall({db,key,owner,channel,step,attempt,timeout=150000,interval=30000,valid=()=>true,blocked=new Set(),cooldowns=new Map()},invoke) {
+export async function studioCall({db,key,owner,channel,step,attempt,timeout=95000,interval=30000,valid=()=>true,blocked=new Set(),cooldowns=new Map()},invoke) {
   const start=Date.now(), controller=new AbortController();
+  timeout=Math.min(timeout,95000);
   let provider=null,model=null,status=null,delay=0,cost=null,active=true,beat,watch;
   let networkError;
   const event=async (action,code=null)=>{
@@ -21,7 +23,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=1500
       cost_usd:cost, cost_status:cost===null?'COST_UNREPORTED':'REPORTED'};
     const [saved]=await db.batch([
       db.prepare(`UPDATE omega_idempotency_keys SET updated_at=? WHERE idempotency_key=? AND correlation_id=?
-        AND scope='studio_workday_release' AND status='IN_PROGRESS'`).bind(now,key,owner),
+        AND scope IN ('studio_workday_release','studio_shadow') AND status='IN_PROGRESS'`).bind(now,key,owner),
       db.prepare(`INSERT INTO omega_audit_log(id,actor,action,channel_id,correlation_id,outcome,detail_json,created_at)
         SELECT ?,?,?,?,?,?,?,? WHERE changes()=1`).bind(crypto.randomUUID(),step==='writer'?'AGT-04':'AGT-07',action,channel,owner,code||action,JSON.stringify(info),now)
     ]);
@@ -88,6 +90,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=1500
     if (Number.isFinite(reported)) cost=reported;
     else if (reported!=null) throw Error('BILLING_BLOCKED');
     if (cost!==null && cost!==0) throw Error('BILLING_BLOCKED');
+    if (result?.provider==='cloudflare_workers_ai'&&result?.failover_triggered&&cost===0) status=null;
     if (status===402 || ((status===429 || status===503) && !result?.failover_triggered)) throw Error('PROVIDER_HTTP_'+status);
     if (!response || !valid(response) || /^(length|MAX_TOKENS|content_filter)$/i.test(result?.provider_response?.finish_reason) || response.error==='AGT07_REVIEW_UNVERIFIED')
       throw Error('INVALID_PROVIDER_PAYLOAD');

@@ -1790,7 +1790,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         .filter(Boolean);
       if (empProfile?.available && Array.isArray(empProfile.acquired_lessons)) {
         for (const l of empProfile.acquired_lessons.slice(0, 2)) {
-          if (l?.id && !retrievedMemoryIds.includes(l.id)) retrievedMemoryIds.push(l.id);
+          if (l?.id && !retrievedMemoryIds.includes('mem:'+l.id)) retrievedMemoryIds.push('mem:'+l.id);
         }
       }
       const archDigest = buildCompactArchitectureDigest(env);

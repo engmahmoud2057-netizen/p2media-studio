@@ -1,4 +1,6 @@
+import {outbound as fetch} from './_studio-transport.js';
 import { planVerdicts } from './_studio-remediation.js';
+import {countLessons,verifiedRefs} from './_studio-integrity.js';
 import { writerContext, literalReviews, verseChoice } from './_studio-remediation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe, uid } from './_creator-core.js';
@@ -745,7 +747,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       }
       if (result?.trace_id && councilRoleContext?.retrieved_knowledge_ids?.length) {
         await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
-          .bind(JSON.stringify(councilRoleContext.retrieved_knowledge_ids), result.trace_id).run().catch(() => {});
+          .bind(JSON.stringify(await verifiedRefs(db,channel,result.trace_id,councilRoleContext.retrieved_knowledge_ids)), result.trace_id).run().catch(() => {});
       }
       const receipt=proof(result,env);
       const assignment=extractJsonSafe(result?.text || '');
@@ -864,19 +866,27 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     }
     const writing = live && record.job.owner_role_id==='AGT-04' && !record.job.review;
     const drafting = writing && /سيناريو|سكري?بت|نص الحلقة|مسودة|صياغة|تعديل|مراجعة|تنقيح|إعادة كتابة|draft|script|revis/i.test(record.job.task_ar);
-    let writerBrief = '', writerWindow;
+    const lessonIds=[];
+    let writerBrief = '', writerWindow, allowedRefs=[];
     if (writing) {
       const {loadRecent14DayTopicsAndVerses} = await import('./api/meeting.js');
-      writerWindow = await loadRecent14DayTopicsAndVerses(db,channel,date,{forEpisodeRelease:true});
+      writerWindow = await loadRecent14DayTopicsAndVerses(db,channel,date,{excludeMeetingId:'CMTG-PUB:'+channel+':'+date});
+      if (drafting) {
+        const council=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND id=?').bind(channel,'CMTG-PUB:'+channel+':'+date).first();
+        const plan=JSON.parse(council?.decision_json||'{}');
+        allowedRefs=['primary','secondary'].filter(slot=>!record.job.slot||record.job.slot===slot)
+          .map(slot=>plan['today_'+slot+'_slot']).filter(item=>item?.verse_mode!=='REFLECTION_ONLY').map(item=>item?.surah_ayah_ref).filter(Boolean);
+      }
       const reviews = literalReviews((depCheck.hydratedHistory || record.history || [])
         .filter(e=>e.artifact?.receipt?.response_id && e.artifact.receipt.cost_usd===0)
         .map(e=>({...e.job,artifact:e.artifact})));
-      writerBrief = await writerContext(db,channel,date,writerWindow,reviews,Number(record.job.retry || 0));
+      writerBrief = await writerContext(db,channel,date,writerWindow,reviews,Number(record.job.retry || 0),lessonIds);
       if (record.job.retry) writerBrief += '\nأصلح المرجع والصيغة واتبع بنية المخرج المطلوبة بدقة.';
       // Already included literally in the writer brief. Avoid duplicating review text.
       for (const peer of peers) {
         if (peer.role==='AGT-07' && reviews.includes(peer.output)) peer.output='AGT-07: النص الكامل مرفق أعلاه';
       }
+      if (drafting && writerWindow.verse_policy==='OPTIONAL') writerBrief+='\nCouncil lock: REFLECTION_ONLY or authorized reference for the assigned slot only: '+JSON.stringify(allowedRefs);
       if (drafting) writerBrief += '\nReturn the final draft as JSON with verse_mode, any applicable reference, and text_ar (complete draft).';
     }
     const workerArgs={writerBrief,
@@ -884,9 +894,10 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     };
     const checkpoint=record.job.read_checkpoint;
     let result=checkpoint ? null : await executePublicWorkdayStage(db,env,workerArgs);
+    if (writing && result?.ok) await countLessons(db,channel,lessonIds,result.trace_id);
     if (result?.trace_id && workerRoleContext?.retrieved_knowledge_ids?.length) {
       await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
-        .bind(JSON.stringify(workerRoleContext.retrieved_knowledge_ids), result.trace_id).run().catch(() => {});
+        .bind(JSON.stringify(await verifiedRefs(db,channel,result.trace_id,workerRoleContext.retrieved_knowledge_ids)), result.trace_id).run().catch(() => {});
     }
     let [nextJob,...pending]=record.pending || [];
     const history=record.history || [];
@@ -953,6 +964,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       let draft;
       try { draft=JSON.parse(sanitizedText.text); } catch { /* reject malformed draft */ }
       const choice = verseChoice(channel,draft,parseValidSurahAyahRef);
+      if (choice.ref&&!allowedRefs.includes(choice.ref)) choice.error='COUNCIL_AYAH_LOCK';
       const repeated = choice.ref && writerWindow.verses_30d.includes(choice.ref);
       if (choice.error || repeated || !draft
           || typeof draft.text_ar!=='string' || !draft.text_ar.trim()) {

@@ -1599,6 +1599,10 @@ export async function recordIntelligenceExecutionTrace(db, {
 } = {}) {
   const execId = String(executionId || '').trim() || uid('OMG-TRC');
   const corr = correlationId || createCorrelationId('OMG-TRC');
+  if (retrievedKnowledgeIds?.length) {
+    const {verifiedRefs}=await import('./_studio-integrity.js');
+    retrievedKnowledgeIds=await verifiedRefs(db,channelId,execId,retrievedKnowledgeIds);
+  }
   const origStr = JSON.stringify(originalDecision || {});
   const finalStr = JSON.stringify(finalDecision || {});
   const changed = intelligenceChangedDecision !== null && intelligenceChangedDecision !== undefined

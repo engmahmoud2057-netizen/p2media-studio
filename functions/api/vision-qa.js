@@ -1,3 +1,4 @@
+import {outbound as fetch} from '../_studio-transport.js';
 import { APPROVED_GEMINI_CASCADE, isApprovedProductionCognitiveModel, isCognitivePolicyEnforced } from '../_omega-cognitive-policy.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
 import { clearProviderCooldown, getProviderHealth, markProviderCooldown } from '../_omega-dual-intelligence.js';

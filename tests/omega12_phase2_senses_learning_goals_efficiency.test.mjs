@@ -1,3 +1,4 @@
+import {readFileSync as readIntegrity} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -284,6 +285,7 @@ test('Phase2-Sec8: Telegram Fast-Path protects Production from routine status re
     JSON.stringify({ protocol: { release: v5Sha, suite: 'FRA16', model: 'deepseek/deepseek-v4.1-flash:free', provider: 'sandbase_deepseek_free', base_batch_id: 'CONF-20261215-V5-CONFIRMATORY' } }),
     nowIso,
   );
+  db.raw.exec(readIntegrity('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
   let arenaDispatched = false;
   const hb = await runCloudflareHeartbeatSweep(
     {

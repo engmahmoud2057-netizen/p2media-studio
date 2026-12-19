@@ -258,7 +258,8 @@ test('18 live counts include production, preserve old partials, Cairo slots and 
   assert.equal((await read()).counts_by_status.PENDING,0);
   sql.exec("INSERT INTO omega_tasks VALUES ('2','PENDING','{}','tamanina_space','C',NULL,NULL,NULL),('3','PENDING','{}','tamanina_space','C',NULL,NULL,NULL)");
   assert.equal((await read()).counts_by_status.PENDING,2);
-  assert.equal((await read()).unreconciled_partials.length,1);
+  assert.equal((await read()).unreconciled_partials.length,0);
+  assert.equal(sql.prepare("SELECT status FROM omega_idempotency_keys WHERE correlation_id='B'").get().status,'PARTIAL');
   for (const [utc,local] of [['08:15','10:15'],['14:15','16:15'],['17:15','19:15']]) {
     const ts=Date.parse(date+'T'+utc+':00Z');
     assert.equal(resolveCronJob(OMEGA_AUDIT_CRON,ts).cairo_slot,local);
@@ -268,4 +269,102 @@ test('18 live counts include production, preserve old partials, Cairo slots and 
   assert.equal(cairoNow(new Date(midnight)).hhmm,'02:00');
   assert.equal((await getDeepSeekDailyQuotaUsage(null,'sandbase',midnight-1)).usage_date_utc,'2026-12-19');
   assert.equal((await getDeepSeekDailyQuotaUsage(null,'sandbase',midnight)).usage_date_utc,date);
+});
+
+import {councilLock,claimRecovery,countLessons,rejectedDraft,verifiedRefs} from '../functions/_studio-integrity.js';
+import {backupTarget} from '../functions/_studio-backup.js';
+import {rehearseClaim} from '../functions/_studio-stock.js';
+import {measuredRequest,freeRoute,outbound} from '../functions/_studio-transport.js';
+import {dispatchReset,OMEGA_HEARTBEAT_CRON} from '../cron_dispatcher/src/index.js';
+
+function migrated() {
+  const f=fixture();
+  f.sql.exec(`ALTER TABLE creator_episodes ADD meeting_id;
+    ALTER TABLE omega_execution_traces ADD retrieved_knowledge_ids_json;
+    ALTER TABLE employee_individual_memory ADD last_applied_decision_id;
+    ALTER TABLE employee_individual_memory ADD last_applied_at;
+    CREATE TABLE omega_knowledge(id,channel_id,quarantined,source_deleted_at,expires_at);
+    CREATE TABLE creator_agent_memory(id,channel_id);
+    CREATE TABLE omega_synapse_playbooks(id,channel_id);
+    CREATE TABLE omega_synapse_experiences(id,channel_scope);
+    INSERT INTO omega_execution_traces VALUES('legacy','AGT-04','tamanina_space','{}','["EMEM-BC0317C4","EMEM-gone"]');
+    INSERT INTO employee_individual_memory VALUES('EMEM-BC0317C4','tamanina_space','AGT-04','2026-12-19','{"rejection_code":"X"}','studio-revision:k',0,'today',NULL,NULL);`);
+  for(const name of ['omega_curiosity_discoveries','salma_learning_findings','company_decision_ledger','omega_scientific_experiments','omega_collab_proposals','omega_forge_radar_signals'])
+    f.sql.exec('CREATE TABLE '+name+'(id,channel_id)');
+  f.sql.exec(readFileSync('migrations/0026_studio_integrity.sql','utf8'));
+  return f;
+}
+test('council, writer, reserve use identical 14/30 exclusions; D1 rejects drift and inconsistent scenes',async()=>{
+  const {sql,db}=migrated();
+  const meeting=(id,day,ref)=>sql.prepare("INSERT INTO creator_meetings VALUES (?,?,?,?,?)").run(id,channel,day,JSON.stringify({today_primary_slot:{surah_ayah_ref:ref}}),day);
+  meeting('A','2026-12-10','13:28');meeting('B','2026-11-29','2:3');meeting('M',date,'42:36');
+  const w=await loadRecent14DayTopicsAndVerses(db,channel,date,{forEpisodeRelease:true});
+  assert.deepEqual(w,await loadRecent14DayTopicsAndVerses(db,channel,date));
+  assert.ok(w.verses_14d.includes('13:28')&&!w.verses_14d.includes('2:3')&&w.verses_30d.includes('2:3'));
+  const script=anchored('65:3');script.workday_provenance={slot:'primary'};
+  const save=()=>sql.prepare("INSERT INTO creator_episodes(id,channel_id,meeting_id,script_json) VALUES ('new',?,'M',?)").run(channel,JSON.stringify(script));
+  assert.equal(councilLock({surah_ayah_ref:'42:36'},{ref:'65:3'}),'COUNCIL_AYAH_LOCK');
+  assert.throws(save,/COUNCIL_AYAH_LOCK/);
+  script.surah_ayah_ref='42:36';assert.throws(save,/COUNCIL_AYAH_LOCK/);
+  script.scenes=anchored('42:36').scenes;save();
+  assert.throws(()=>sql.exec("UPDATE creator_episodes SET script_json=json_set(script_json,'$.surah_ayah_ref','65:3')"),/COUNCIL_AYAH_LOCK/);
+  sql.exec("UPDATE creator_episodes SET script_json=json_object('verse_mode','REFLECTION_ONLY','workday_provenance',json_object('slot','primary'))");
+});
+test('recovery enforces elapsed backoff, per-slot cap and independent keys',async()=>{
+  const {db}=migrated();
+  for(const [now,ok] of [[0,true],[899999,false],[900000,true],[4499999,false],[4500000,true],[99999999,false]])
+    assert.equal(await claimRecovery(db,'slot',now),ok);
+  assert.equal(await claimRecovery(db,'other',1),true);
+});
+test('reference quarantine, successful injection count and rejected payload retain literal evidence',async()=>{
+  const {db,sql}=migrated();
+  assert.equal(sql.prepare('SELECT ref FROM omega_orphan_refs').get().ref,'EMEM-gone');
+  assert.deepEqual(await verifiedRefs(db,channel,'t',['EMEM-BC0317C4','EMEM-missing']),['EMEM-BC0317C4']);
+  assert.equal(sql.prepare("SELECT count(*) n FROM omega_orphan_refs WHERE status='ORPHAN_REF'").get().n,2);
+  const ids=[];assert.match(await writerContext(db,channel,date,{},[],1,ids),/X/);
+  await countLessons(db,channel,ids,'tr');await countLessons(db,channel,ids,'tr');
+  assert.equal(sql.prepare('SELECT times_applied FROM employee_individual_memory').get().times_applied,1);
+  const notes=['تفاصيل'.repeat(80)],draft={original:'full'};
+  sql.exec("UPDATE omega_idempotency_keys SET status='COMPLETED_REJECTED'");
+  await rejectedDraft(db,'k','old',channel,1,draft,'MISSING_SURAH_AYAH_REF',notes).run();
+  const log=sql.prepare('SELECT * FROM studio_rejected_drafts').get();
+  assert.equal(log.failing_field,'script.surah_ayah_ref');assert.deepEqual(JSON.parse(log.payload),draft);assert.deepEqual(JSON.parse(log.notes_json),notes);
+});
+test('billing circuit breaker, telemetry, 40-request ceiling and protected fallback',async t=>{
+  const {db,sql}=migrated();
+  const model='deepseek/deepseek-v4.1-flash:free',url='https://api.sandbase.ai/v1/chat/completions';
+  assert.ok(!freeRoute(url,'paid',{}));assert.ok(!freeRoute('https://unknown.com/chat/completions',model,{}));
+  const verified=[{model:'@cf/openai/gpt-oss-120b',qualified:true,cost_usd:0}];
+  for (const status of [429,503]) assert.equal(backupTarget(status,verified),verified[0].model);
+  assert.equal(backupTarget(402,verified),null);assert.equal(backupTarget(503,[]),null);
+  const mock=t.mock.method(globalThis,'fetch',async()=>new Response('',{status:402}));
+  const env={DB:db,P2MEDIA_RUNTIME_ENV:'production'};
+  await measuredRequest(env,async()=>{
+    const request=()=>outbound(url,{method:'POST',body:JSON.stringify({model})});
+    assert.equal((await request()).status,402);await assert.rejects(request,/BILLING_BLOCKED/);
+  });
+  assert.equal(mock.mock.callCount(),1);
+  assert.equal(sql.prepare('SELECT cost_status FROM studio_transport_receipts WHERE http_status=402').get().cost_status,'COST_UNREPORTED');
+  await measuredRequest(env,async()=>{
+    for(let i=0;i<40;i++) await outbound('https://example.com/');
+    await assert.rejects(outbound('https://example.com/'),/SUBREQUEST_BUDGET/);
+  });
+});
+test('single reset cron window and non-publishing atomic claim restore READY',async t=>{
+  const {db,sql}=fixture();stock(sql);
+  assert.equal(await rehearseClaim(db,channel,'E','shadow-1'),true);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM evergreen_reserve WHERE status='READY' AND consumed_key IS NULL").get().n,1);
+  const mock=t.mock.method(globalThis,'fetch',async()=>new Response('{}'));
+  const midnight=Date.parse('2026-12-20T00:00:00Z');
+  let now=midnight;
+  for(const ts of [midnight,midnight+900000,midnight+86400000]) await dispatchReset({cron:OMEGA_HEARTBEAT_CRON,scheduledTime:ts},{STUDIO_BRIDGE_KEY:'test'},()=>now,async ms=>{now+=ms;});
+  assert.equal(now,midnight+180000);assert.equal(mock.mock.callCount(),1);
+});
+
+test('third attempt can resume saved review once without replaying its writer',()=>{
+  const prior={slot,attempts:3,failure:'REVIEW_DEFERRED',checkpoint:{draft:{text:'draft'},episode:{},resumeCount:0}};
+  assert.ok(eligibleStudioRevision('RETRYABLE_ERROR',prior,slot));
+  assert.equal(resumeData(prior,slot,[]).attempts,3);
+  delete prior.checkpoint.draft;
+  assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',prior,slot),false);
 });

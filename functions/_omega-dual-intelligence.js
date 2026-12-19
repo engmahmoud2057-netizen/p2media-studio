@@ -1,3 +1,4 @@
+import {outbound as fetch,requestContext} from './_studio-transport.js';
 import { choicePrompt, versePolicy } from './_studio-remediation.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {
@@ -2761,6 +2762,7 @@ async function writeDualTrace(db, {
       model,
       response_id: responseId || null,
       provider_returned: Boolean(executed && responseId),
+      ...(requestContext()?.shadow ? {shadow_test:true,request_id:requestContext().id}:{}),
       ...(Number.isInteger(providerHttpStatus) ? { provider_http_status: providerHttpStatus } : {}),
       failover_triggered: Boolean(failoverTriggered),
       gemini_skipped_cooldown: Boolean(geminiSkippedCooldown),
@@ -2768,8 +2770,8 @@ async function writeDualTrace(db, {
       ...(routingTier ? { routing_tier: routingTier } : {}),
       ...(routingReason ? { routing_reason: routingReason } : {}),
       ...(escalatedFromDeepSeek ? { escalated_from_deepseek: true } : {}),
-      strict_two_model_chain: !['orcarouter','runcrate','zai'].includes(provider),
-      suppressed_fallbacks: [...DUAL_FORBIDDEN_FALLBACK_PROVIDERS],
+      strict_two_model_chain: provider!=='cloudflare_workers_ai' && !['orcarouter','runcrate','zai'].includes(provider),
+      suppressed_fallbacks: DUAL_FORBIDDEN_FALLBACK_PROVIDERS.filter(p=>provider!=='cloudflare_workers_ai'||p!=='workers_ai'),
     }),
     JSON.stringify({ capability, failover_triggered: Boolean(failoverTriggered) }),
     // The router has a provider receipt only. The business operation is downstream.
@@ -3001,6 +3003,28 @@ export async function executeDualReasoning(db, env = {}, {
   let rejectedPrimary = null;
   let deepseekEscalationReason = null;
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
+  async function studioFallback(dsResult) {
+    if (['production_workday_episode_release','production_workday_episode_review'].includes(capability)
+        && cleanChannel==='tamanina_space' && geminiVisionOnlyText && !dsResult.reconcile_before_retry
+        && dsResult.provider==='sandbase_deepseek_free' && [429,503].includes(dsResult.status)) {
+      const {protectedBackup}=await import('./_studio-backup.js');
+      const backup=await protectedBackup(env,dsResult.status,{
+        prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
+        employeeId:canonEmp.id,correlationId:corr,maxTokens:1024,jsonMode,
+      });
+      if (backup) {
+        const reason='SANDBASE_HTTP_'+dsResult.status;
+        const persisted=await writeDualTrace(db,{executionId:traceId,employeeId:canonEmp.id,channelId:cleanChannel,
+          capability,provider:backup.provider,model:backup.model,responseId:backup.provider_response.response_id,
+          latencyMs:backup.latency_ms,usage:backup.provider_response.usage,failoverTriggered:true,
+          provenanceClass:'PARTIAL_OMEGA',fallbackReason:reason,operatingMode:ctrl.operating_mode,
+          correlationId:corr,llmCalls:attempts()+1,executed:true});
+        if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED'};
+        return {...backup,failover_triggered:true,failover_reason:reason,trace_id:traceId,correlation_id:corr,llm_calls:attempts()+1};
+      }
+    }
+    return null;
+  }
   const hasDsKeyForFirst = Boolean(
     activeDsProviderForFirst === 'sandbase'
       ? String(env?.SANDBASE_API_KEY || '').trim()
@@ -3075,6 +3099,7 @@ export async function executeDualReasoning(db, env = {}, {
           text: dsFirst.text,
           provider_response: dsFirst.provider_response,
           failover_triggered: false,
+          failover_reason: null,
           gemini_skipped_cooldown: false,
           gemini_quota_saved: true,
           routing_tier: routingPlan.routing_tier,
@@ -3103,6 +3128,8 @@ export async function executeDualReasoning(db, env = {}, {
       }
       if (geminiVisionOnlyText) {
         if (!await settleReservation()) return settlementFailure();
+        const fallback=await studioFallback(dsFirst);
+        if(fallback) return fallback;
         return {
           ok: false,
           status: dsFirst?.error_code || 'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
@@ -3542,7 +3569,8 @@ export async function executeDualReasoning(db, env = {}, {
 
   if (dsResult.ok) {
     if (!await settleReservation()) return settlementFailure();
-    const failoverReason = geminiFailure?.error_code || 'GEMINI_UNAVAILABLE';
+    const direct=geminiAttempts===0 && geminiVisionOnlyText && geminiFailure?.error_code==='GEMINI_VISION_ONLY_TEXT_EXCLUDED';
+    const failoverReason = direct ? null : geminiFailure?.error_code || 'GEMINI_UNAVAILABLE';
     const savedTrace = await writeDualTrace(db, {
       executionId: traceId,
       employeeId: canonEmp.id,
@@ -3553,7 +3581,7 @@ export async function executeDualReasoning(db, env = {}, {
       responseId: dsResult.provider_response.response_id,
       latencyMs: dsResult.latency_ms,
       usage: dsResult.provider_response.usage,
-      failoverTriggered: true,
+      failoverTriggered: !direct,
       geminiSkippedCooldown,
       provenanceClass: 'PARTIAL_OMEGA',
       fallbackReason: failoverReason,
@@ -3573,7 +3601,7 @@ export async function executeDualReasoning(db, env = {}, {
     if (isDbAvailable(db)) {
       await writeOmegaAuditLog(db, {
         actor: canonEmp.id,
-        action: 'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
+        action: direct?'DUAL_DIRECT_DEEPSEEK_VISION_RESERVED':'DUAL_FAILOVER_GEMINI_TO_DEEPSEEK',
         channelId: cleanChannel,
         correlationId: corr,
         outcome: 'OK',
@@ -3594,7 +3622,7 @@ export async function executeDualReasoning(db, env = {}, {
       llm_calls: attempts(),
       text: dsResult.text,
       provider_response: dsResult.provider_response,
-      failover_triggered: true,
+      failover_triggered: !direct,
       failover_reason: failoverReason,
       routing_tier: routingPlan.routing_tier,
       routing_reason: routingPlan.routing_reason,
@@ -3614,6 +3642,8 @@ export async function executeDualReasoning(db, env = {}, {
 
   // 7) Account for any actual attempts before recording a checkpoint.
   if (!await settleReservation()) return settlementFailure();
+  const fallback=await studioFallback(dsResult);
+  if (fallback) return fallback;
   const combinedReason = `GEMINI:${geminiFailure?.error_code || 'FAILED'}|DEEPSEEK:${dsResult.diagnostic_code || dsResult.error_code || 'FAILED'}`;
   let chk = null;
   if (checkpointOnDualFailure && dsResult.reconcile_before_retry !== true) {

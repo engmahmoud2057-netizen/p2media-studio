@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 import { resolveYouTubeOAuthCredentialsAsync } from './_creator-core.js';
 import { sanitizeOutgoingExecutiveReply } from './_omega-telegram-executive.js';
 

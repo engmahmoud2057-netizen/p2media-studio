@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 import {
   DEEPSEEK_SANDBASE_FREE_MODEL_ID as MODEL,
   DEEPSEEK_SANDBASE_MODELS_URL as CATALOG,
@@ -53,7 +54,7 @@ function outcome(verdict, { receipt = null, cost = null, usage = null } = {}) {
   return { verdict, receipt, proved_cost_usd: cost, usage, scope: SCOPE };
 }
 
-export async function runSandbaseSyntheticProbe(db, env) {
+export async function runSandbaseSyntheticProbe(db, env, {productionSettings=false}={}) {
   const key = String(env?.SANDBASE_API_KEY || '').trim();
   if (env?.P2MEDIA_RUNTIME_ENV !== 'production' || !db || !key) return outcome('PROBE_NOT_CONFIGURED');
   const readKillSwitch = async () => {
@@ -120,10 +121,10 @@ export async function runSandbaseSyntheticProbe(db, env) {
     try {
       const response = await transport(INFERENCE, {
         method: 'POST',
-        timeout: 20000,
+        timeout: productionSettings?75000:20000,
         body: {
           model: MODEL, messages: [{ role: 'user', content: PUZZLE }],
-          max_tokens: 768, temperature: 0, stream: false,
+          max_tokens: 768, ...(productionSettings?{reasoning_effort:'high',response_format:{type:'json_object'}}:{temperature:0}), stream: false,
         },
       });
       if (!response.ok) return outcome(httpVerdict(response, 'INFERENCE_UNVERIFIED_NO_RETRY'));

@@ -65,7 +65,7 @@ import {
   resolveDualIntelligenceMode,
   resumeCheckpointedReasoningTasks,
 } from './_omega-dual-intelligence.js';
-import { maybeDispatchUnattendedArenaRecovery } from './_omega-arena-recovery.js';
+import { guardedRecovery as maybeDispatchUnattendedArenaRecovery, claimRecovery } from './_studio-integrity.js';
 import {
   collectOfficialShortsIntelligence,
   computeImpressionWeightedCtr,
@@ -3062,14 +3062,16 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           WHERE scope='studio_workday_release' AND channel_id=? AND idempotency_key LIKE ?
             AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
-        const stillInHold = Boolean(await db.prepare(
-          `SELECT 1 FROM creator_meetings WHERE id = ? AND channel_id = ? AND json_extract(decision_json,'$.studio_state') = 'HOLD_FOR_PRODUCTION_RELEASE' LIMIT 1`
-        ).bind(canonicalMtgId, channelId).first().catch(() => null));
         const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
         const revisions = slots.filter(slot => claimed.results.some(r =>
           r.idempotency_key.endsWith(':'+slot)
           && eligibleStudioRevision(r.status,extractJsonSafe(r.response_json) || {},slot)));
-        slots = [...new Set([...revisions,...(stillInHold ? ['primary'] : []),...uncollected])];
+        slots = [...new Set([...revisions,...uncollected])];
+        if (env.P2MEDIA_RUNTIME_ENV==='production') {
+          const allowed=[];
+          for (const slot of slots) if(await claimRecovery(db,[channelId,effectiveDate,slot].join(':')).catch(()=>false)) allowed.push(slot);
+          slots=allowed;
+        }
       }
       if (slots.length) studioRelease = await releaseWorkdayFn(env, { channelId, slots, missingOnly: recoveryOnly, workdayDate: effectiveDate }).catch(() => null);
     }

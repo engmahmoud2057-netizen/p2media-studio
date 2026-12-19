@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 import { dashboardAuthorized } from './_dashboard-session.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {

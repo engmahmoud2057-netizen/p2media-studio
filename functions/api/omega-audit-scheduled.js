@@ -3,7 +3,7 @@ import { retireExpiredPrivateReplies } from '../_omega-private-reply-lifecycle.j
 import { cairoNow, constantTimeEq, jsonResponse } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
 import { createCorrelationId, isOmegaFeatureEnabled } from '../_omega-foundation.js';
-import { maybeDispatchUnattendedArenaRecovery } from '../_omega-arena-recovery.js';
+import { guardedRecovery as maybeDispatchUnattendedArenaRecovery } from '../_studio-integrity.js';
 import { runDailyAutomatedAudit } from '../_omega-continuous-assurance.js';
 import { buildDailyFounderIntelligenceBriefAr, collectDeterministicOperationalChecks } from '../_omega-founder-daily-brief.js';
 import { syncAutonomousOperationalFreshness } from '../_omega-autonomous-institution.js';

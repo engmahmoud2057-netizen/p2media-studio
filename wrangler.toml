@@ -1,5 +1,6 @@
 name = "p2media-studio"
 compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_als"]
 pages_build_output_dir = "public"
 
 [[d1_databases]]

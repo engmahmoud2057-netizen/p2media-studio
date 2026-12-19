@@ -10,7 +10,7 @@ export async function readTelegramShift(env, channelId, day) {
   const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
   const queryShift = (targetDay) => db.prepare(`SELECT c.auto_pilot_enabled, o.kill_switch_active,
     a.auto_protection_active, a.operating_mode, (${liveGrantSql(env)}) AS grant_valid,
-    w.status, w.updated_at, json_extract(w.response_json,'$.workday_id') AS workday_id,
+    CASE WHEN w.status='PARTIAL' AND substr(w.idempotency_key,-10) IN ('2026-12-13','2026-12-18') THEN 'ARCHIVED_PARTIAL' ELSE w.status END AS status, w.updated_at, json_extract(w.response_json,'$.workday_id') AS workday_id,
     json_extract(w.response_json,'$.job.owner_role_id') AS assigned_employee,
     json_extract(w.response_json,'$.job.ordinal') AS assigned_ordinal,
     json_extract(w.response_json,'$.commit_sha') = ? AS same_release,
@@ -30,6 +30,7 @@ export async function readTelegramShift(env, channelId, day) {
     const fallbackWd = await db.prepare(`SELECT idempotency_key, json_extract(response_json,'$.date') AS wd_date
       FROM omega_idempotency_keys
       WHERE channel_id = ? AND scope = 'founder_live_workday'
+        AND NOT (status='PARTIAL' AND substr(idempotency_key,-10) IN ('2026-12-13','2026-12-18'))
         AND idempotency_key LIKE 'founder-live-workday:' || ? || ':____-__-__'
       ORDER BY idempotency_key DESC LIMIT 1`)
       .bind(channelId, channelId).first().catch(() => null);
@@ -77,7 +78,7 @@ export async function readTelegramShift(env, channelId, day) {
     standing_release_enabled: String(env.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH).trim().toLowerCase() === 'true',
     counts_by_status: tasks ? countsByStatus : null,
     live_counts_available:Boolean(tasks), historical:effectiveDay!==day,
-    unreconciled_partials:(await db.prepare("SELECT idempotency_key,updated_at FROM omega_idempotency_keys WHERE channel_id=? AND scope='founder_live_workday' AND status='PARTIAL' AND idempotency_key<? ORDER BY idempotency_key DESC LIMIT 10")
+    unreconciled_partials:(await db.prepare("SELECT idempotency_key,updated_at FROM omega_idempotency_keys WHERE channel_id=? AND scope='founder_live_workday' AND status='PARTIAL' AND substr(idempotency_key,-10) NOT IN ('2026-12-13','2026-12-18') AND idempotency_key<? ORDER BY idempotency_key DESC LIMIT 10")
       .bind(channelId,'founder-live-workday:'+channelId+':'+day).all().catch(()=>null))?.results??null,
     assignments: tasks ? taskList : null,
     meeting_state: mtgRow || null,

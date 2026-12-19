@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 import { createCorrelationId } from './_omega-foundation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 

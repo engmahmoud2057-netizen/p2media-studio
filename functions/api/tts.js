@@ -1,3 +1,4 @@
+import {outbound as fetch} from '../_studio-transport.js';
 /**
  * P2Media V5 — Canonical Gemini 3.8 Flash TTS Bridge (POST /api/tts)
  * Strictly locks all 4 @ZozoAndCrew character voices to gemini-3.8-flash-tts:

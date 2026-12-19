@@ -1,3 +1,4 @@
+import {measuredRequest} from './_studio-transport.js';
 import { hydrateEnvConfig } from './_omega-env-config.js';
 
 export async function onRequest(context) {
@@ -9,5 +10,5 @@ export async function onRequest(context) {
       // Host context.env is read-only; route handlers also call hydrateEnvConfig when needed.
     }
   }
-  return context.next();
+  return measuredRequest(hydrated,()=>context.next());
 }

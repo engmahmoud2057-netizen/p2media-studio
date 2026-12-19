@@ -2006,6 +2006,22 @@ def assert_youtube_upload_channel_match(
     return actual_yt_id
 
 
+def youtube_payload(episode, status_block):
+    seo = episode.get("seo") or {}
+    tags = [str(t)[:40] for t in (seo.get("youtube_tags") or [])[:15]]
+    return {
+        "snippet": {
+            "title": str(episode.get("title_ar") or "عائلة زوزو")[:98],
+            "description": str(episode.get("description_ar") or "")[:4900],
+            "tags": tags,
+            "categoryId": "23" if episode.get("channel_id") == "zozo_crew" else ("22" if episode.get("channel_id") == "tamanina_space" else "28"),  # 23=Comedy, 22=People & Blogs, 28=Science & Tech
+            "defaultLanguage": "ar",
+            "defaultAudioLanguage": "ar",
+        },
+        "status": status_block,
+    }
+
+
 def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[str, Any], *, studio_claim=None, qa_report=None) -> dict[str, Any]:
     """AGT-09 (جنى): 100% Automated YouTube Data API v3 Resumable Upload + Autonomous publishAt Scheduling + Live SEO Tags + Not-Made-For-Kids + First Comment!"""
     if studio_production_required(os.environ) and studio_claim is None:
@@ -2019,8 +2035,6 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
     verified_yt_channel_id = assert_youtube_upload_channel_match(token, episode)
     print(f"[YT CHANNEL LOCK] Verified upload target matches channel_id={episode.get('channel_id')} ({verified_yt_channel_id})")
 
-    seo = episode.get("seo") or {}
-    tags = [str(t)[:40] for t in (seo.get("youtube_tags") or [])[:15]]
     privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "public").strip().lower()
     if privacy not in ("public", "unlisted", "private"):
         privacy = "public"
@@ -2039,17 +2053,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         status_block["publishAt"] = sched["publish_at_utc"]
         print(f"[YT SCHEDULE] Autonomous publishAt enabled: {sched['publish_at_cairo']} ({sched['publish_at_utc']}) [privacyStatus=private -> auto-public]")
 
-    metadata = {
-        "snippet": {
-            "title": str(episode.get("title_ar") or "عائلة زوزو")[:98],
-            "description": str(episode.get("description_ar") or "")[:4900],
-            "tags": tags,
-            "categoryId": "23" if episode.get("channel_id") == "zozo_crew" else ("22" if episode.get("channel_id") == "tamanina_space" else "28"),  # 23=Comedy, 22=People & Blogs, 28=Science & Tech
-            "defaultLanguage": "ar",
-            "defaultAudioLanguage": "ar",
-        },
-        "status": status_block,
-    }
+    metadata = youtube_payload(episode, status_block)
 
     mp4_bytes = mp4_path.read_bytes()
     init_req = urllib.request.Request(
@@ -2170,7 +2174,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
         "publish_mode": sched["publish_mode"],
         "scheduled_publish_at_utc": actual_status.get("publishAt") if studio_claim is not None else sched["publish_at_utc"],
         "scheduled_publish_at_cairo": sched["publish_at_cairo"],
-        "tags_count": len(tags),
+        "tags_count": len(metadata["snippet"]["tags"]),
         "processing_status_before_thumb": proc_status,
         "publicly_verified": publicly_verified,
         "thumbnail_status": thumb_status,

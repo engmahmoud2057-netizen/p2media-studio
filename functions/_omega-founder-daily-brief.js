@@ -412,7 +412,7 @@ export async function buildDailyFounderIntelligenceBriefAr(env, { channelId = 't
             AND json_extract(t.resource_consumption_json,'$.cost_usd')=0
             AND EXISTS(SELECT 1 FROM json_each(obs.detail_json,'$.receipts') x
               WHERE x.value=json_extract(t.actual_model_and_provider_json,'$.response_id'))))) verified
-        FROM omega_audit_log d WHERE d.action='ARENA_UNATTENDED_RECOVERY_DISPATCH' AND d.outcome='DISPATCHED'`).first().catch(() => ({ cnt: 0 })),
+        FROM omega_audit_log d WHERE d.action='ARENA_UNATTENDED_RECOVERY_DISPATCH' AND d.outcome='DISPATCHED' AND datetime(d.created_at)>=datetime('now','-24 hours')`).first().catch(() => ({ cnt: 0 })),
       arenaDb.prepare(`SELECT COUNT(DISTINCT correlation_id || ':' || json_extract(detail_json,'$.case_index')
           || ':' || json_extract(detail_json,'$.arm')) AS observed, MAX(created_at) AS last_observation
         FROM omega_audit_log WHERE channel_id='tamanina_space' AND actor='arena_runner'

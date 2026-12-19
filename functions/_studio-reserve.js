@@ -36,7 +36,7 @@ export async function checkBeforeStudio(db,row,date=cairoNow().date) {
   const {parseValidSurahAyahRef,loadRecent14DayTopicsAndVerses,detect14DayMeetingRepetition}=await import('./api/meeting.js');
   const choice=await validateDraft(channel,{script,title_ar:row.title_ar,hook_ar:row.hook_ar,description_ar:row.description_ar},parseValidSurahAyahRef);
   if (choice.error) return choice.error;
-  const window=await loadRecent14DayTopicsAndVerses(db,channel,date,{forEpisodeRelease:true,excludeEpisodeId:row.id});
+  const window=await loadRecent14DayTopicsAndVerses(db,channel,date,{excludeMeetingId:proof?.slot && row.publish_status!=='evergreen_reserved'?row.meeting_id:null,excludeEpisodeId:row.id});
   for (const topic of [script.topic_ar,row.title_ar].filter(Boolean)) {
     const check=detect14DayMeetingRepetition({today_primary_slot:{topic_ar:topic,surah_ayah_ref:choice.ref}},window);
     if (check.repeated) return check.reasons[0];

@@ -1,3 +1,4 @@
+import {readFileSync as readIntegrity} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -69,6 +70,7 @@ test('Phase 7 — Offline 30-Day Zero-Founder-Intervention End-to-End Institutio
     for (const stmt of OMEGA_ADDITIVE_MIGRATION_STATEMENTS) {
       sql.exec(stmt.sql);
     }
+  sql.exec(readIntegrity('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
     await ensureOmegaTables(DB);
     await ensureLiveActivationTables(DB);
 

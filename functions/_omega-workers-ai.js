@@ -686,6 +686,7 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
   employeeId = 'AGT-10',
   correlationId = '',
   deadline = inferenceDeadline(),
+  protectedNeurons=0,
   preferredModels = ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'],
 } = {}) {
   if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
@@ -706,7 +707,7 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
       provider: 'cloudflare_workers_ai',
       model: modelId,
       estimatedNeurons: estNeurons,
-      protectedNeurons: 0, // Production interactive lane owns the 2,500-neuron Production Reserve
+      protectedNeurons,
       episodeId: `TG-INTERACTIVE:${String(correlationId || employeeId).slice(0, 36)}`,
     }).catch(() => ({ ok: false }));
     if (!reservation?.ok) continue;
@@ -737,15 +738,17 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
       ? (hasUsage ? calculateWorkersAiNeurons(modelId, inTok, outTok) : estNeurons)
       : (transportError ? estNeurons : 0);
 
-    await reconcileProviderBudget(db, {
+    const settlement=await reconcileProviderBudget(db, {
+      requireVerified: protectedNeurons>0,
       reservationId: reservation.reservation_id,
       actualNeurons,
-      succeeded: Boolean(raw),
+      succeeded: Boolean(raw || (protectedNeurons && transportError)),
       note: raw
         ? `tg_interactive:${employeeId}:${modelId}`
         : `tg_interactive_err:${modelId}:${errDetail}`.slice(0, 220),
     }).catch(() => null);
 
+    if(protectedNeurons && !settlement?.ok) return null;
     if (transportError && !/\b(429|503|4006)\b|free allocation|rate limit/i.test(errDetail)) {
       return { ok: false, reconcile_before_retry: true };
     }

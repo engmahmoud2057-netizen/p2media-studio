@@ -1,3 +1,4 @@
+import {outbound as fetch} from '../_studio-transport.js';
 import { checkpointArena, claimArenaHoldouts } from '../_omega-arena-journal.js';
 import { auditWorkersAiModels } from '../_omega-workers-ai.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
@@ -124,6 +125,11 @@ export async function onRequest({ request, env: rawEnv }) {
   }
   if (!env?.DB) {
     return jsonResponse(503, { ok: false, error: 'D1 database binding missing' });
+  }
+  if (request.method==='POST' && new URL(request.url).searchParams.get('view')==='studio_integrity') {
+    const {runIntegrity}=await import('../_studio-proof.js');
+    const body=await request.json().catch(()=>null);
+    return jsonResponse(200,await runIntegrity(env,body));
   }
   if (request.method==='GET' && new URL(request.url).searchParams.get('view')==='production_priority') {
     const now=cairoNow();

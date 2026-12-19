@@ -1,3 +1,4 @@
+import {outbound as fetch} from './_studio-transport.js';
 /**
  * P2Media Studio V5 — Audience Intelligence, Official YouTube Reporting API v1 CTR Integration,
  * Shorts Intelligence, Salma (AGT-03) 24h/72h/7d/30d Autonomous Learning Engine,
