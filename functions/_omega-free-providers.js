@@ -144,6 +144,10 @@ export async function freeProviderFallback(db, env, options, writeTrace) {
   if (kind==='matched') return null;
   const complex=kind==='complex';
   const routes=await qualifiedRoutes(env,capability,Date.now(),complex);
+  if (complex && options.afterDeepSeek) {
+    const preferred = r => r.provider === 'runcrate' && r.id === 'zai-org/GLM-5.3';
+    routes.sort((a,b) => Number(preferred(b)) - Number(preferred(a)));
+  }
   if (!routes.length) return null;
   const hold=new TextEncoder().encode(prompt).length+maxTokens+256;
   const fetchFn=fetchImpl||fetch, catalogs=new Map();
