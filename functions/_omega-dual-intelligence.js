@@ -475,25 +475,37 @@ export async function runPrivateTelegramGemini(env, prompt, {
   // Gemini 3.8 -> 3.7 -> 3.6 SECOND only on transient SandBase failure/cooldown/timeout,
   // strictly guarded by evaluateGeminiSoftReserve so Voice TTS & Vision QA always keep headroom!
   const deepseekFirst = isComplexityRouterEnabled(env) && canFallbackDeepSeek;
+  const workersAiEmergencyOn = String(env?.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
+    && Boolean(env?.AI && env?.ARENA_DB && env.ARENA_DB !== env.DB);
+  const emergencyPaidReady = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production'
+    && String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() !== 'true'
+    && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
+    && Boolean(String(env?.SANDBASE_API_KEY || '').trim())
+    && channelId === 'tamanina_space';
   let deepseekAttempted = false;
   let priorCallsFromDs = 0;
   let deepseekFirstReason = null;
   if (deepseekFirst) {
     deepseekAttempted = true;
-    const dsPrimary = await tryDeepSeekPrivateFallback(
-      'COMPLEXITY_ROUTER_DEEPSEEK_FIRST',
-      { attempted_provider: 'sandbase_deepseek_free', routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST },
-      0,
-      start,
-      { allowTimeoutFailover: true },
-    );
+    const liveCtxTop = requestContext();
+    const remTop = liveCtxTop ? (104000 - (Date.now() - liveCtxTop.start)) : null;
+    // Never let slow Tier-1 SandBase :free starve Tier-2 Workers AI or Tier-4 paid emergency on late multi-tool rounds!
+    const skipSlowTier1ForReserve = Boolean(liveCtxTop && remTop !== null && remTop < 42000 && (workersAiEmergencyOn || emergencyPaidReady));
+    const dsPrimary = skipSlowTier1ForReserve
+      ? { skipped_for_fallback: true, calls: 0, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET' }
+      : await tryDeepSeekPrivateFallback(
+          'COMPLEXITY_ROUTER_DEEPSEEK_FIRST',
+          { attempted_provider: 'sandbase_deepseek_free', routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST },
+          0,
+          start,
+          { allowTimeoutFailover: true },
+        );
     if (dsPrimary && !dsPrimary.skipped_for_fallback) return dsPrimary;
     priorCallsFromDs = Number(dsPrimary?.calls || 0);
     deepseekFirstReason = dsPrimary?.reason || 'DEEPSEEK_PRIMARY_UNAVAILABLE';
     // Tier 2 ($0.00, in-network ~14.5s, 80% success today): Cloudflare Workers AI gpt-oss-120b
     // ONLY when explicitly enabled in production runtime config (leaves legacy unit tests untouched!).
-    if (String(env?.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
-        && env?.AI && env?.ARENA_DB && env.ARENA_DB !== env.DB) {
+    if (workersAiEmergencyOn) {
       try {
         const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('./_omega-workers-ai.js');
         const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
@@ -501,7 +513,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
           .filter((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
         const liveCtxW = requestContext();
         const remW = liveCtxW ? (104000 - (Date.now() - liveCtxW.start)) : 35000;
-        if (wModels.length && remW > 12000) {
+        const tier4ReserveW = emergencyPaidReady ? 16000 : 8000;
+        if (wModels.length && remW > (tier4ReserveW + 8000)) {
           const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
             prompt: clean.text,
             channelId,
@@ -512,7 +525,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
             maxTokens: 2048,
             protectedNeurons: 500,
             allowWorkdayOutCap: true,
-            deadline: Date.now() + Math.min(28000, remW - 10000),
+            deadline: Date.now() + Math.min(20000, remW - tier4ReserveW),
           }).catch(() => null);
           priorCallsFromDs += 1;
           if (wRes?.ok && wRes.text && wRes.provider_response?.usage?.cost_usd === 0) {
@@ -664,14 +677,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const liveReqCtx = requestContext();
     const attemptThinking = (liveReqCtx && resolvedThinking === 'high') ? 'medium' : resolvedThinking;
     const remBudgetMs = liveReqCtx ? (104000 - (Date.now() - liveReqCtx.start)) : null;
-    if (liveReqCtx && remBudgetMs < 6000) {
-      lastReason = 'GEMINI_REQUEST_BUDGET_EXHAUSTED';
+    const paidReserveMs = (deepseekAttempted && emergencyPaidReady) ? 18000 : 6000;
+    if (liveReqCtx && remBudgetMs < paidReserveMs) {
+      lastReason = (deepseekAttempted && emergencyPaidReady) ? 'GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE' : 'GEMINI_REQUEST_BUDGET_EXHAUSTED';
       cascadeAttempts.push({ model: candModel, skipped: true, error_code: lastReason, remaining_ms: remBudgetMs });
       break;
     }
     const perAttemptCapMs = deepseekFirst ? 18000 : 28000;
-    const perAttemptLimitMs = (liveReqCtx && remBudgetMs > 6000)
-      ? Math.min(perAttemptCapMs, Math.max(8000, remBudgetMs - 6000))
+    const perAttemptLimitMs = (liveReqCtx && remBudgetMs > paidReserveMs)
+      ? Math.min(perAttemptCapMs, Math.max(8000, remBudgetMs - paidReserveMs))
       : null;
 
     let attemptCalls = 0, failure = null, answer = null, transportError = null, attemptTimedOut = false;
@@ -2737,7 +2751,7 @@ export async function callDeepSeekProvider(env, prompt, {
     const isStudioReleaseCap = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
     const hasWorkersAiBackup = Boolean(env.AI && env.ARENA_DB && env.ARENA_DB !== db);
     const reserveForStudioRelease = Boolean(ctx && hasWorkersAiBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 50000);
-    const reserveForPrivateTelegram = Boolean(ctx && capability === 'private_telegram_conversation' && !arena && Date.now() - ctx.start < 65000);
+    const reserveForPrivateTelegram = Boolean(ctx && capability === 'private_telegram_conversation' && !arena);
     const reserveForBackup=ctx && hasWorkersAiBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task'].includes(capability)
       && isHostedWorkday && !arena && env.P2MEDIA_GEMINI_VISION_ONLY==='true';
@@ -2746,7 +2760,7 @@ export async function callDeepSeekProvider(env, prompt, {
       headers,
       redirect: 'manual',
       ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(25000, Math.max(8000, ctx.start + 65000 - Date.now()))) }
-        : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(35000, Math.max(10000, ctx.start + 72000 - Date.now()))) }
+        : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now()))) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
