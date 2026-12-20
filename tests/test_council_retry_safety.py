@@ -127,6 +127,22 @@ class CouncilRetrySafetyTest(unittest.TestCase):
                 post.assert_called_once()
                 notify.assert_not_called()
 
+    def test_morning_failure_alert_is_private_sanitized_and_not_repeated_after_outbox(self):
+        env = {"CREATOR_OS_BASE_URL": "https://fixture.invalid", "STUDIO_BRIDGE_KEY": "offline",
+               "CHANNEL_ID": "tamanina_space", "COUNCIL_STRICT_HYDROGEN": "false", "SLOT": "10:15_morning_briefing"}
+        for status, body, sends in [(599, {"detail": "secret"}, 1),
+                                    (503, {"status": "SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED", "alert_status": "SENT"}, 0),
+                                    (503, {"status": "secret value"}, 1)]:
+            with patch.dict(client.os.environ, env, clear=True), \
+                    patch.object(client, "_post_json", return_value=(status, body)) as post, \
+                    patch.object(client, "_send_telegram", return_value=True) as notify:
+                self.assertEqual(client.main(), 1)
+                post.assert_called_once()
+                self.assertEqual(notify.call_count, sends)
+                if sends:
+                    self.assertTrue(notify.call_args.kwargs["verify_private"])
+                    self.assertNotIn("secret", notify.call_args.args[0])
+
     def test_missing_public_council_config_fails_without_any_send(self):
         for missing in ("CREATOR_OS_BASE_URL", "STUDIO_BRIDGE_KEY"):
             env = {"COUNCIL_STRICT_HYDROGEN": "false", "CREATOR_OS_BASE_URL": "https://fixture.invalid",

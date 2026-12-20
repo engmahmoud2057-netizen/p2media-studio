@@ -573,7 +573,16 @@ def main() -> int:
             print("[COUNCIL SAVED; PRIVATE TELEGRAM DELIVERY VERIFIED]")
         return 0
     if not strict_council:
-        print(f"[COUNCIL NOT CONFIRMED] HTTP {m_status}; no retry, fallback or episode requests sent.")
+        # Never expose the upstream body, secrets or prompts to logs or Telegram.
+        code = str(meeting.get("status") or "NO_CONFIRMED_RESPONSE")
+        code = code if re.fullmatch(r"[A-Z0-9_]{3,90}", code) else "UNVERIFIED"
+        alert = str(meeting.get("alert_status") or "")
+        if slot == "10:15_morning_briefing" and channel_id == "tamanina_space" and not recovery_receipt_id and not alert:
+            sent = _send_telegram(
+                f"⚠️ تعذر تأكيد مجلس طمأنينة 10:15. حالة الاتصال {m_status} • {code}. سيتم التحقق من السجل قبل الاستعادة.",
+                verify_private=True)
+            alert = "PRIVATE_DELIVERED" if sent else "UNCONFIRMED"
+        print(f"[COUNCIL NOT CONFIRMED] HTTP {m_status} code={code} alert={alert[:48] if re.fullmatch(r'[A-Z0-9_]*',alert) else 'UNKNOWN'}; no replay.")
         return 1
     if m_data.get("status") == "HYDROGEN_CONTINUE_NEXT_WINDOW":
         if cont_round < max_continuations:

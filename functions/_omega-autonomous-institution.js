@@ -2948,12 +2948,20 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
   const cairo = cairoNow();
   const recoveryOnly = triggerSlot === 'production_continuation' || triggerSlot === 'workday_graceful_continuation' || triggerSlot === 'cloudflare_heartbeat';
   const isGracefulContinuation = triggerSlot === 'workday_graceful_continuation';
+  const morningPreflight=triggerSlot==='morning_council_preflight';
   const freshness = recoveryOnly ? null : await syncAutonomousOperationalFreshness(env, {
     channelId,
     maxAgeMinutes: 180,
-    runCuriosityAndExperiments: true,
+    runCuriosityAndExperiments: !morningPreflight,
+    runCreativePipeline: !morningPreflight,
+    advanceExperiments: !morningPreflight,
+    runInstitutionalRadars: !morningPreflight,
   }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 120) }));
 
+  // The workflow owns its single council request. Never start a second one,
+  // a studio release or optional research inside its freshness preflight.
+  if(morningPreflight && !await db.prepare("SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=?")
+      .bind('founder-live-workday:'+channelId+':'+cairo.date).first()) return {ok:Boolean(freshness?.ok),freshness};
   let meetingRecovery = null;
   let workdayRecovery = null;
   let studioRelease = null;
@@ -3005,7 +3013,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
     }
 
     const cairoHour = Number(String(cairo.hhmm || '00:00').split(':')[0]);
-    if (!todayMtg && cairoHour >= 11 && typeof conveneMeetingFn === 'function') {
+    if (!todayMtg && !morningPreflight && cairoHour >= 11 && typeof conveneMeetingFn === 'function') {
       meetingRecovery = await conveneMeetingFn(env, {
         channelId,
         meetingSlot: '10:15_morning_briefing',
@@ -3629,6 +3637,9 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
       ORDER BY updated_at DESC LIMIT 1`
   ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+  const {watchCouncil}=await import('./_council-watch.js');
+  const morningWatch=!wdRow && channelId==='tamanina_space'
+    ? await watchCouncil(env,cairo,hasActiveMorningWorkflowRun,fetchImpl).catch(()=>'WATCH_UNVERIFIED') : null;
   const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
   // The date-scoped recovery above must not hide a pending pre-midnight job.
   const carry= !wdRow && cairo.hhmm<'10:15' && await db.prepare(
@@ -3771,6 +3782,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       deterministic_workday_recovery_dispatch: deterministicWorkdayRecovery?.status || deterministicWorkdayRecovery?.recovery?.dispatch_status || null,
       signals_detected: signals.length,
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
+      morning_watch:morningWatch,
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),

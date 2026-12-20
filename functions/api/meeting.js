@@ -630,7 +630,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && result.failover_triggered === false && result.llm_calls >= 1 && result.llm_calls <= allowedGeminiModels.length;
     const deepseekSecondary = receipt?.provider === 'sandbase_deepseek_free'
       && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(receipt.model) || receipt?.provider==='runcrate' && receipt.provider_returned===true;
-    if ((!geminiPrimary && !deepseekSecondary) || result.provider !== receipt.provider
+    const protectedCouncil=scheduled && result.scheduled_backup===true && result.failover_triggered===true
+      && receipt?.provider==='cloudflare_workers_ai' && receipt.model==='@cf/openai/gpt-oss-120b'
+      && receipt.provider_returned===true && receipt.usage?.cost_usd===0 && result.prior_trace_id;
+    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil) || result.provider !== receipt.provider
         || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
@@ -647,7 +650,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
         ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
-        routing: receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
+        ...(protectedCouncil?{prior_trace_id:result.prior_trace_id,failover_reason:result.failover_reason}:{}),
+        routing: protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
@@ -1304,6 +1308,16 @@ export async function onRequest({ request, env }) {
     }
     const replayOfMeetingId = body.replay_of_meeting_id ? String(body.replay_of_meeting_id).trim().slice(0, 64) : null;
     const res = await conveneChannelExecutiveMeeting(env, { channelId, meetingSlot: slot, notifyTelegram: notify, directiveAr, previousDayOutcomeAr, strictHydrogen, replayOfMeetingId, recoveryReceiptId });
+    if (env.P2MEDIA_RUNTIME_ENV==='production' && !strictHydrogen && !hasRecovery && !body.replay_of_meeting_id
+        && slot==='10:15_morning_briefing' && channelId===PUBLIC_COUNCIL_CHANNEL && res?.ok===false
+        && !res.skipped && res.status!=='COUNCIL_ALREADY_SAVED') {
+      const {alertCouncil}=await import('../_council-watch.js');
+      const day=cairoNow().date;
+      const claim=await env.DB.prepare("SELECT json_extract(response_json,'$.trace_id') trace FROM omega_idempotency_keys WHERE idempotency_key=?")
+        .bind('council-public:'+channelId+':'+day).first().catch(()=>null);
+      const alert=await alertCouncil(env,day,res.status,claim?.trace).catch(()=>null);
+      res.alert_status=alert?.status||'UNVERIFIED';
+    }
     if (
       res?.status === 'HYDROGEN_BUSY_RETRY' ||
       res?.status === 'AI_COUNCIL_UNAVAILABLE_NO_CURATED_REPEAT' ||

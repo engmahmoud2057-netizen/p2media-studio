@@ -1122,3 +1122,61 @@ test('scheduled prompt includes real sanitized signals and fifteen titles, keeps
   assert.equal(b.decision.council_context.memories.length,15);
   assert.doesNotMatch(b.council_report_ar,/ليه الموضوع ده مهم/);
 });
+
+test('scheduled timeout keeps the uncertain debit and admits exactly one protected independent proposal',async t=>{
+  const f=await fixture();
+  const {measuredRequest}=await import('../functions/_studio-transport.js');
+  const {providerInputs}=intercept(t,{timedOut:true});
+  const post=()=>f.post({meeting_slot:'10:15_morning_briefing'});
+  f.env.P2MEDIA_GEMINI_VISION_ONLY='true';
+  assert.equal((await post()).status,503);
+  const prior=f.sql.prepare("SELECT response_json FROM omega_idempotency_keys WHERE scope='public_youtube_council_decision'").get();
+  assert.equal(JSON.parse(prior.response_json).error.classification,'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED');
+  const candidate={qualified:true,model:'@cf/openai/gpt-oss-120b',cost_usd:0,ok:true,reasoning_passed:true,arabic_passed:true,tool_execution_passed:true,context_passed:true};
+  let calls=0;
+  f.env.ARENA_DB={prepare:()=>({first:async()=>({detail_json:JSON.stringify({results:[candidate]})})})};
+  f.env.AI={run:async (model,request)=>{
+    calls++;
+    assert.equal(model,candidate.model);
+    assert.doesNotMatch(request.messages[0].content,/NEVER_SEND_CHANNEL_MEMORIES/);
+    return {id:'qualified-rescue-1',response:JSON.stringify(draft),usage:{prompt_tokens:500,completion_tokens:600}};
+  }};
+  await (await import('../functions/_omega-live-orchestrator.js')).ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR REPLACE INTO omega_activation_state(id,operating_mode,auto_protection_active,updated_at) VALUES ('global','LIVE_ADAPTIVE',0,datetime('now'))");
+  f.sql.exec(readFileSync('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  await post();
+  assert.equal(calls,0);
+  f.sql.exec("UPDATE omega_execution_traces SET created_at=datetime('now','-5 minutes')");
+  const result=await measuredRequest(f.env,post);
+  const json=await result.json();
+  assert.equal(result.status,201,JSON.stringify({status:json.status,calls,telemetry:f.sql.prepare('select provider,error_code from studio_transport_receipts').all()}));
+  assert.equal(json.decision.provenance.routing,'PROTECTED_WORKERS_AI');
+  assert.equal(json.decision.provenance.prior_trace_id,JSON.parse(prior.response_json).trace_id);
+  await measuredRequest(f.env,post);
+  assert.equal(calls,1);
+  assert.equal(providerInputs.length,1);
+  assert.equal(f.sql.prepare('select count(*) n from creator_meetings').get().n,1);
+});
+
+test('missing morning watch dispatches a bounded recovery with no workday or duplicate active run',async ()=>{
+  const {watchCouncil,recoveryRoute}=await import('../functions/_council-watch.js');
+  const f=await fixture(),clock={date:cairoNow().date,hhmm:'10:30'};
+  await (await import('../functions/_omega-live-orchestrator.js')).ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR REPLACE INTO omega_activation_state(id,operating_mode,auto_protection_active,updated_at) VALUES ('global','LIVE_ADAPTIVE',0,datetime('now')); UPDATE omega_control_state SET omega_enabled=1");
+  f.sql.exec(readFileSync('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  f.env.GITHUB_DISPATCH_TOKEN='fixture';
+  let calls=0;
+  const poll=(busy)=>watchCouncil(f.env,clock,async()=>busy,async(url,init)=>{
+    calls++;
+    assert.deepEqual(JSON.parse(init.body).inputs,{channel_id:channel,slot:'10:15_morning_briefing'});
+    return {ok:true};
+  });
+  assert.equal(await poll(true),'RUNNING');
+  assert.equal(await poll(null),'GUARDED');
+  assert.equal(await poll(false),'DISPATCHED_MISSING');
+  assert.equal(await poll(false),'COOLDOWN_OR_CAP');
+  assert.equal(calls,1);
+  assert.equal(recoveryRoute({status:'IN_PROGRESS'}),null);
+  assert.equal(recoveryRoute({status:'FAILED',response_json:'{"state":"WAITING_RETRY","busy_round":3,"retry_after_ms":1}'}),null);
+  assert.equal(recoveryRoute({status:'FAILED',response_json:'{"state":"WAITING_RETRY","busy_round":1,"retry_after_ms":1}'}),'DEFERRED');
+});

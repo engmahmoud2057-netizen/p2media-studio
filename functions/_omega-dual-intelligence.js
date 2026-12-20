@@ -1598,10 +1598,23 @@ async function executePublicNumericTask(db, env = {}, {
   let resumedDualUnavailable = false;
   // Cron can reopen only a settled, explicitly deferred scheduled council.
   // Keep its daily claim and fence concurrent deliveries with a compare-and-set.
+  // Only the text proposal can be regenerated. Preserve the unknown outcome and
+  // its debited quota, never repeat the original provider request or a tool call.
+  let timeoutPrior=null;
+  if (isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate &&
+      env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true' &&
+      env.AI && env.ARENA_DB && env.ARENA_DB!==db &&
+      claim.response?.error?.classification==='SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED') {
+    const resumed=await claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim});
+    if (resumed) {
+      timeoutPrior=claim.response;
+      claim={claimed:true,correlation_id:resumed.correlation_id};
+    }
+  }
   let councilRound=0;
   if(isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate
       && env.P2MEDIA_RUNTIME_ENV==='production' && env.P2MEDIA_GEMINI_VISION_ONLY==='true'
-      && claim.response?.retry_after_ms<=Date.now() && Number.isSafeInteger(claim.response?.busy_round)) {
+      && claim.response?.busy_round>=0 && claim.response?.busy_round<3 && claim.response?.retry_after_ms<=Date.now() && Number.isSafeInteger(claim.response?.busy_round)) {
     const resumed=await db.prepare(`UPDATE omega_idempotency_keys SET status='IN_PROGRESS',updated_at=?
       WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
       AND json_extract(response_json,'$.busy_round')=? AND json_extract(response_json,'$.retry_after_ms')<=?
@@ -1843,7 +1856,7 @@ async function executePublicNumericTask(db, env = {}, {
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
-    'Use at most 12 words per text field; JSON must be complete and unwrapped.',
+    'Use 8 to 220 characters and at most 12 words per Arabic text field. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
     versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
     'Use decision APPROVE_SLOT or REJECT_IDEA per slot; for a strategic stop set day_decision HOLD_DAY.',
     'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
@@ -1867,6 +1880,8 @@ async function executePublicNumericTask(db, env = {}, {
     ? {...env,SANDBASE_API_KEY:spare} : env, {
     prompt, channelId, idempotencyKey: model ? roundKey+':alternative-'+attempt : backup ? roundKey+':backup' : attempt ? roundKey+':busy-'+attempt : roundKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
+    // A short structured public proposal shares a single proxied HTTP window.
+    ...(isCouncil && resumeScheduledCouncil && !arena ? {thinkingLevel:'low'} : {}),
     maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: qualifiedGeminiModels,
@@ -1878,7 +1893,37 @@ async function executePublicNumericTask(db, env = {}, {
     resolveDeepSeekProvider(env)==='sandbase';
   const backupHealth = single && distinct ? await getProviderHealth(db,'sandbase_backup').catch(()=>null) : null;
   const hasSpare = backupHealth?.cooldown_active===false;
-  let result = single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare) : await run(0);
+  const backupCouncil=async (reason,previousTrace)=>{
+    const {protectedBackup}=await import('./_studio-backup.js');
+    const sanitized=sanitizeScopedReasoningContext(prompt,{channelId});
+    if (!sanitized.text?.trim()) return null;
+    const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
+    if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
+    const other=await protectedBackup(env,reason,{
+      prompt:sanitized.text,channelId,employeeId:'AGT-01',correlationId:claim.correlation_id,
+      jsonMode:true,maxTokens:3072,
+    });
+    if (!other) return null;
+    const trace=uid('OMG-TRC');
+    const reasonCode=typeof reason==='number'?'SANDBASE_HTTP_'+reason:reason;
+    const saved=await writeDualTrace(db,{executionId:trace,employeeId:'AGT-01',channelId,capability,
+      provider:other.provider,model:other.model,responseId:other.provider_response.response_id,
+      latencyMs:other.latency_ms,usage:other.provider_response.usage,failoverTriggered:true,
+      provenanceClass:'PARTIAL_OMEGA',fallbackReason:reasonCode,operatingMode:active.operating_mode,
+      correlationId:claim.correlation_id,llmCalls:1,executed:true});
+    if(!saved) return null;
+    return {...other,trace_id:trace,prior_trace_id:previousTrace,failover_triggered:true,
+      failover_reason:reasonCode,llm_calls:1,scheduled_backup:true};
+  };
+  let result = timeoutPrior
+    ? await backupCouncil(timeoutPrior.error.classification,timeoutPrior.trace_id).catch(()=>null)
+        || {ok:false,status:'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',llm_calls:null}
+    : single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare) : await run(0);
+  if (single && isCouncil && resumeScheduledCouncil && result?.trace_id && isTransientText(result)
+      && [429,503].includes(result.deepseek_failure?.status) && !result.backup_rejection) {
+    const fallback=await backupCouncil(result.deepseek_failure.status,result.trace_id).catch(()=>null);
+    if(fallback) result={...fallback,llm_calls:result.llm_calls+1};
+  }
   if(result?.backup_rejection) {
     await markProviderCooldown(db,'sandbase_backup',{errorCode:result.backup_rejection,
       reason:'backup_credential_unavailable',cooldownSeconds:86400}).catch(()=>null);
@@ -1923,6 +1968,7 @@ async function executePublicNumericTask(db, env = {}, {
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
+      ...(timeoutPrior?{prior_timeout:timeoutPrior}:{}),
       ...(result.uncertain_prior_trace?{uncertain_prior_trace:result.uncertain_prior_trace}:{}),
       ...(result.backup_attempted ? {sandbase_backup_attempted:true, backup_verified:result.backup_verified??(result.ok===true),backup_rejection:result.backup_rejection||null} : {}),
       ...(!result.ok ? {error:{stage:capability,classification:/^[A-Z0-9_]{1,96}$/.test(result.deepseek_failure?.error_code||'')?result.deepseek_failure.error_code:'PROVIDER_UNVERIFIED',
@@ -2139,6 +2185,34 @@ export function isTransientText(result){
     && !f.rejected_provider_receipt && !f.reconcile_before_retry &&
     (/^SANDBASE_HTTP_(429|408|5\d\d)$/.test(f.error_code) || ['SANDBASE_OVERLOADED','SANDBASE_TIMEOUT'].includes(f.error_code));
 }
+export async function claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim}) {
+  if (channelId!=='tamanina_space'||councilDate!==cairoNow().date||claim.status!=='FAILED'
+      || !claim.response?.trace_id || claim.response.prior_timeout) return null;
+  const now=cairoNow();
+  return db.prepare(`UPDATE omega_idempotency_keys AS k SET status='IN_PROGRESS',
+    response_json=json_object('prior_timeout',json(response_json)),updated_at=?
+    WHERE idempotency_key=? AND channel_id=? AND correlation_id=? AND status='FAILED'
+    AND scope='public_youtube_council_decision'
+    AND json_extract(response_json,'$.error.classification')='SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED'
+    AND json_extract(response_json,'$.trace_id')=?
+    AND json_extract(response_json,'$.prior_timeout') IS NULL
+    AND EXISTS(SELECT 1 FROM omega_execution_traces t WHERE t.channel_id=k.channel_id AND t.correlation_id=k.correlation_id
+      AND t.execution_id=json_extract(k.response_json,'$.trace_id')
+      AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
+      AND datetime(t.created_at)<=datetime('now','-2 minutes'))
+    AND EXISTS(SELECT 1 FROM omega_resource_reservations r WHERE r.channel_id=k.channel_id AND r.correlation_id=k.correlation_id
+      AND r.idempotency_key LIKE ? AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0)
+    AND NOT EXISTS(SELECT 1 FROM creator_meetings WHERE id=?)
+    AND NOT EXISTS(SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=?)
+    AND NOT EXISTS(SELECT 1 FROM omega_tasks WHERE channel_id=k.channel_id AND correlation_id=k.correlation_id)
+    AND EXISTS(SELECT 1 FROM omega_activation_state a JOIN omega_control_state o ON o.id=a.id
+      JOIN creator_channels c ON c.id=k.channel_id WHERE a.id='global' AND a.operating_mode='LIVE_ADAPTIVE'
+      AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND c.auto_pilot_enabled=1)
+    RETURNING correlation_id`).bind(now.iso,auditKey,channelId,claim.correlation_id,claim.response.trace_id,
+      'shared-sandbase:council-public:'+councilDate+'%','CMTG-PUB:'+channelId+':'+councilDate,
+      'founder-live-workday:'+channelId+':'+councilDate).first();
+}
+
 export function retryCheckpoint(round,result){
   const delay=Math.min(3500000,120000*2**Math.min(round,5))+Math.floor(Math.random()*30000);
   const at=Date.now()+Math.max(delay,result?.deepseek_failure?.retry_after_ms||0);

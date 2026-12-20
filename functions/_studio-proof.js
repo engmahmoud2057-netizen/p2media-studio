@@ -9,7 +9,6 @@ import {runSandbaseSyntheticProbe} from './_omega-deepseek-synthetic-probe.js';
 import {getProviderHealth} from './_omega-dual-intelligence.js';
 import {backupTarget,protectedBackup} from './_studio-backup.js';
 import {getQualifiedWorkersAiModels} from './_omega-workers-ai.js';
-import {sendPrivateFounderAcceptanceReport} from './_omega-telegram-acceptance-report.js';
 
 const channel='tamanina_space',reset='reset-20261220',prefix='shadow-20261220:';
 const archive=['EP-E03F8FB0','EP-2001F978'];
@@ -140,8 +139,11 @@ async function enroll(db,stage,key) {
 export async function runIntegrity(env,body) {
   const action=body?.action,db=env.DB,ctx=requestContext(),scheduled=action===reset;
   const now=Date.now(),iso=new Date(now).toISOString();
+  // A late, explicitly requested measurement shares the same one-shot claim.
+  // Never label a missed window as an on-time observation.
+  const late=scheduled && body?.catch_up===true && iso.slice(0,10)==='2026-12-20' && now>=Date.parse('2026-12-20T00:05Z');
   if (!ctx || env.P2MEDIA_RUNTIME_ENV!=='production'||(scheduled?
-      now<Date.parse('2026-12-20T00:02Z')||now>=Date.parse('2026-12-20T00:05Z'):
+      !late && (now<Date.parse('2026-12-20T00:02Z')||now>=Date.parse('2026-12-20T00:05Z')):
       body?.shadow_test!==true||cairoNow().date!=='2026-12-20'||!['primary','backup','vision','writer','review',...archive,...[...archive,'review'].map(id=>'stock:'+id)].includes(action)))
     return {ok:false,error:'OUT_OF_SCOPE'};
   ctx.shadow=!scheduled;
@@ -168,7 +170,8 @@ export async function runIntegrity(env,body) {
     result={ok:false,error:/^[A-Z0-9_]{3,80}$/.test(e.message)?e.message:'UNVERIFIED_OPERATION'};
   }
   Object.assign(result,{shadow_test:!scheduled,request_id:ctx.id,fetch_count:ctx.count,elapsed_total:Date.now()-now});
-  const status=result.ok?'PASSED':'FAILED';
+  if(scheduled) Object.assign(result,{window:late?'MISSED':'ON_TIME',observed_at:iso});
+  const status=late?(result.ok?'LATE_PASSED':'LATE_FAILED'):result.ok?'PASSED':'FAILED';
   const batch=[db.prepare("UPDATE studio_ops SET status=?,result_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='RUNNING'")
     .bind(status,JSON.stringify(result),key)];
   if(flight) {
@@ -177,6 +180,13 @@ export async function runIntegrity(env,body) {
     if(!result.ok&&(result.ep||result.raw)) batch.push(rejectedDraft(db,key,ctx.id,channel,1,result.raw||result.ep,result.error,result.review||[],result.reasons));
   }
   await db.batch(batch);
-  if(scheduled&&!result.ok) await sendPrivateFounderAcceptanceReport(env,'تعذر فحص SandBase بعد التصفير. '+(result.verdict||result.error)+' '+(result.http_status||'')+' '+ctx.id);
+  if(scheduled&&(!result.ok||late)) {
+    const {deliverInstitutionalTelegramReport}=await import('./_omega-telegram-executive.js');
+    const alert=await deliverInstitutionalTelegramReport(db,env,{channelId:channel,category:'report_delivery_alert',
+      reportKey:'probe-failure:'+key,titleAr:late?'فاتت نافذة فحص SandBase الساعة 02:03':'تعذّر فحص SandBase بعد تجدد الحصة',
+      bodyAr:(late?'نتيجة القياس المتأخر فقط • ':'')+(result.verdict||result.error)+' '+(result.http_status||'')+' • '+ctx.id,
+      evidenceIds:[ctx.id]});
+    result.alert_status=alert?.status;
+  }
   return result;
 }
