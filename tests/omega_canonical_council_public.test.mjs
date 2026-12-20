@@ -72,7 +72,7 @@ async function fixture() {
   const post = (body, auth) => onRequest({ request: req('/api/meeting', body, auth), env });
   return { env, post, req, sql };
 }
-function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, multiple = false, multiReview = false, workerRead = false, analyzeRead = false, peerDependency = false } = {}) {
+function intercept(t, { response = draft, status = 'public', finishReason = 'stop', timedOut = false, recoveryHistory = null, geminiStatus = null, workerFailure = null, fileRequest = false, multiple = false, multiReview = false, workerRead = false, analyzeRead = false, peerDependency = false } = {}) {
   const providerInputs = [];
   const geminiInputs = [];
   const sourceCalls = [];
@@ -179,6 +179,9 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
           return Response.json({id:'peer-source',model,choices:[{message:{content:'اقتراح قابل للمراجعة. '.repeat(49)+'الخلاصة: افصلي أثر العنوان عن مصدر الزيارة.'}}],
             usage:{prompt_tokens:100,completion_tokens:210,total_tokens:310,cost:0}});
         }
+        if (fileRequest && council) return Response.json({id:'media-plan',model,choices:[{message:{content:JSON.stringify({
+          assignments:[{owner_role_id:'AGT-08',task_ar:'رفع الماستر الصوتي WAV/FLAC',reason_ar:'نحتاج الصوت',deliverable:'TEXT',slot:'primary'}]
+        })}}],usage:{prompt_tokens:20,completion_tokens:40,total_tokens:60,cost:0}});
         if (multiple && council) return Response.json({id:'live-council-01',model,
           choices:[{message:{content:JSON.stringify({assignments:[
             {owner_role_id:'AGT-13',task_ar:'اقترحي مقياسا.',reason_ar:'فهم الجمهور.'},
@@ -1296,4 +1299,44 @@ test('timeout backup selection never spends unverified quota or substitutes an i
   assert.equal(backupTarget(402,[gemma],true),null);
   assert.equal(backupTarget(timeout,[gemma],false),null);
   assert.equal(backupTarget(timeout,[gemma],true),gemma.model);
+});
+
+test('misassigned WAV is handed to the real studio without a text call and requires matching QA and slot',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  const {routeAssignment,validMediaReceipt,reconcileStudioAssignments}=await import('../functions/_workday-delivery.js');
+  const f=await fixture(), sha='e'.repeat(40);
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now')); UPDATE omega_control_state SET omega_enabled=1");
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+  const {providerInputs}=intercept(t,{fileRequest:true});
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+  const queued=await queueVerifiedFounderPublicWorkday(env,{updateId:213,commitSha:sha});
+  const hosted=stage=>executePublicWorkdayCloudStage(env,{workdayId:queued.workday_id,commitSha:sha,stage});
+  const plan=await hosted('council');
+  assert.equal(plan.job.owner_role_id,'AGT-06');
+  assert.equal(plan.job.requested_owner_role_id,'AGT-08');
+  const run=await hosted('worker');
+  assert.equal(run.status,'STUDIO_HANDOFF_RECORDED',JSON.stringify(run));
+  assert.equal(run.artifact,undefined);
+  assert.equal((await hosted('worker')).ok,false);
+  assert.equal(providerInputs.length,1);
+  const state=()=>f.sql.prepare('SELECT status FROM omega_tasks WHERE id=?').get(plan.job.task_id).status;
+  assert.equal(state(),'WAITING_FOR_STUDIO');
+  const media={video_sha256:'1'.repeat(64),audio_sha256:'2'.repeat(64),sample_rate:48000,video_bytes:1700000,audio_bytes:960044,audio_seconds:10,mean_db:-16};
+  assert.equal(validMediaReceipt({artifact_sha256:'3'.repeat(64),media_receipt:media}),false);
+  const qa={verdict:'PASS',response_id:'r',can_export_publish:true,evidence_scope:'FULL_AUDIOVISUAL_MODEL_REVIEW',media_receipt:media,artifact_sha256:media.video_sha256};
+  const save=async(slot,report)=>{
+    const doc={workday_provenance:{workday_id:queued.workday_id,slot,agt07_review:{decision:'APPROVE'}}};
+    f.sql.prepare("INSERT OR REPLACE INTO creator_episodes (id,channel_id,title_ar,hook_ar,description_ar,script_json,seo_json,ypp_report_json,qa_report_json,publish_status,created_at,updated_at) VALUES ('E',?,'t','h','d',?,'{}','{}',?,'rendered_artifact_ready',datetime('now'),datetime('now'))").run(channel,JSON.stringify(doc),JSON.stringify(report));
+    await reconcileStudioAssignments(env.DB,channel,'E');
+  };
+  await save('secondary',qa);
+  assert.equal(state(),'WAITING_FOR_STUDIO');
+  await save('primary',{...qa,verdict:'FAIL'});
+  assert.equal(state(),'WAITING_FOR_STUDIO');
+  await save('primary',qa);
+  assert.equal(state(),'COMPLETED');
+  for(const [task,kind] of [['تنفيذ فحص QA الكامل','AV_QA'],['رفع ملف المونتاج النهائي MP4','VIDEO_RENDER'],['تحضير حزمة النشر جاهزة للرفع','TEXT'],['بحث SEO واختيار وسوم','TEXT'],['نشر الفيديو على اليوتيوب','PUBLICATION']])
+    assert.equal(routeAssignment({task_ar:task,owner_role_id:'AGT-08'}).deliverable,kind);
 });

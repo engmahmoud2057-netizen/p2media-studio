@@ -129,6 +129,13 @@ test('Studio artifact receipt never claims publication or mutates another channe
   r=await f.request('', {...base,publish_status:'published_youtube_verified'});
   assert.equal((await r.json()).status,'STUDIO_EXTERNAL_OR_ARTIFACT_RECEIPT_REQUIRED');
   r=await f.request('', {...base,publish_status:'rendered_artifact_ready'});
+  assert.equal(r.status,409);
+  assert.equal((await r.json()).status,'STUDIO_MEDIA_PROOF_REQUIRED');
+  const qa={can_export_publish:true,verdict:'PASS',evidence_scope:'FULL_AUDIOVISUAL_MODEL_REVIEW',
+    model:'gemini-3.8-flash',response_id:'provider-fixture',artifact_sha256:'b'.repeat(64),
+    score:84,lip_sync_ok:true,pronunciation_ok:true,captions_ok:true,issues:[],
+    media_receipt:{video_sha256:'b'.repeat(64),audio_sha256:'a'.repeat(64),video_bytes:90000,audio_bytes:960044,audio_seconds:10,sample_rate:48000,mean_db:-19}};
+  r=await f.request('', {...base,publish_status:'rendered_artifact_ready',qa_report:qa});
   const result=await r.json();
   assert.equal(r.status,200,JSON.stringify(result));
   assert.equal(result.publish_verified,false);

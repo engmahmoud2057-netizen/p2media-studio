@@ -34,7 +34,10 @@ EP = {'id': 'EP-claimed', 'channel_id': 'tamanina_space', 'title_ar': 'عنوا�
       'script': {'scenes': []}, 'script_json': '{"scenes": []}'}
 PROOF = {'claim_id': 'claim-opaque-01', 'run_id': '71', 'run_attempt': 2, 'deployment_id': None,
          'deploy_sha': 'a' * 40, 'kill_epoch': 7, 'script_sha256': hashlib.sha256(EP['script_json'].encode()).hexdigest()}
-QA = {'can_export_publish': True, 'score': 99, 'verdict': 'APPROVED'}
+QA = {'can_export_publish': True, 'score': 99, 'verdict': 'PASS',
+      'artifact_sha256':hashlib.sha256(b'not a media file').hexdigest()}
+MEDIA = {'video_sha256':QA['artifact_sha256'], 'audio_sha256':'a'*64, 'sample_rate':48000,
+         'audio_seconds':1, 'audio_bytes':96044, 'mean_db':-18, 'video_bytes':16}
 
 class Response:
     status = 200
@@ -88,7 +91,8 @@ class StudioAtomicRuntime(unittest.TestCase):
         stack.enter_context(patch.object(renderer, 'assert_youtube_upload_channel_match', return_value='UC-demo'))
         media = dir / 'fixture.mp4'
         media.write_bytes(b'not a media file')
-        self.render.return_value = (media, dir / 'not-present.jpg', 1, [], {}, QA)
+        self.render.return_value = (media, dir / 'not-present.jpg', 1, [], {}, dict(QA))
+        self.capture = stack.enter_context(patch.object(renderer,'capture_media_receipt', return_value=MEDIA))
         self.requests = []
         self.log = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.opener = stack.enter_context(patch.object(renderer.urllib.request, 'build_opener')).return_value.open
@@ -102,7 +106,7 @@ class StudioAtomicRuntime(unittest.TestCase):
                 return Response({'ok': True, 'episode': EP, 'studio_claim': PROOF})
             for key in ('run_id', 'run_attempt', 'deploy_sha', 'claim_id'):
                 self.assertEqual(body[key], PROOF[key])
-            self.assertEqual(body['qa_report'], QA)
+            self.assertEqual(body['qa_report'], {**QA, 'media_receipt':MEDIA})
             if action == 'arm_studio_upload':
                 if arm_failure:
                     raise TimeoutError('uncertain arm')
@@ -140,6 +144,16 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.oauth.assert_not_called()
                 self.legacy_fetch.assert_not_called()
                 self.assertLessEqual(len(self.requests), 1)
+
+    def test_changed_media_after_review_stops_before_oauth_and_arm(self):
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+            self.setup_run(Path(root), stack)
+            self.capture.return_value = {**MEDIA, 'video_sha256':'c'*64}
+            self.opener.side_effect = self.responder
+            self.assertEqual(renderer.main(), 1)
+            self.assertEqual([x[2]['action'] for x in self.requests], ['claim_studio_episode'])
+            self.oauth.assert_not_called()
+            self.notify.assert_not_called()
 
     def test_render_only_claims_and_records_one_artifact_without_upload(self):
         with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:

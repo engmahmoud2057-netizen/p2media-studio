@@ -328,9 +328,15 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
         if remaining and status != "JOB_ASSIGNED":
             return 1
         missed = outcome.get("failed_task") or outcome.get("blocked_task") or outcome.get("failed_optional_task")
-        if not remaining and not (missed and status == "PARTIAL") and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:
+        handoff = outcome.get("studio_handoff")
+        if handoff is not None and (not isinstance(handoff, dict) or not handoff.get("task_id") or
+                                    handoff.get("state") not in {"WAITING_FOR_STUDIO", "HELD_BY_EXECUTIVE"}):
             return 1
-        if missed:
+        if not remaining and not (missed and status == "PARTIAL") and not (handoff and status == "STUDIO_HANDOFF_RECORDED") and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:
+            return 1
+        if handoff:
+            reports.append(f"• {handoff['task_id']} — {handoff['state']}")
+        elif missed:
             failed = True
             reports.append(f"تعذر تنفيذ {missed}")
         else:

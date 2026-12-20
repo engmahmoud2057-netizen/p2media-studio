@@ -385,3 +385,17 @@ test('D1 reads the full production decision prefix literally and honors a day ho
   await assert.rejects(()=>releasePolicy(db,channel,date),SyntaxError);
   assert.equal(sql.prepare('SELECT status FROM evergreen_reserve').get().status,'READY');
 });
+
+test('rehearsal does not accept a truncated, mismatched or contradictory AV verdict', async()=>{
+  const {rehearsalVerdict}=await import('../functions/_studio-proof.js');
+  const model='gemini-3.8-flash',sha='f'.repeat(64);
+  const verdict=(override={},meta={})=>rehearsalVerdict({modelVersion:model,responseId:'r',
+    candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({score:86,verdict:'PASS',
+      lip_sync_ok:true,pronunciation_ok:true,captions_ok:true,issues_ar:[],...override})}]}}],...meta},model,sha);
+  assert.equal(verdict({}, {modelVersion:'other'}),null);
+  assert.equal(verdict({}, {candidates:[{finishReason:'MAX_TOKENS'}]}),null);
+  assert.equal(verdict({score:null}),null);
+  assert.equal(verdict({issues_ar:['bad sync']}).can_export_publish,false);
+  assert.equal(verdict({pronunciation_ok:false}).can_export_publish,false);
+  assert.equal(verdict().can_export_publish,true);
+});

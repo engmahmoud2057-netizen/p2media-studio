@@ -3961,9 +3961,38 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     return out_mp4, thumb_jpg, total_dur, [], render_meta, qa_report
 
 
+def capture_media_receipt(mp4: Path, audio: Path) -> dict[str, Any]:
+    """Decode the final mix, retain a separate WAV and bind both files to QA."""
+    import wave
+    digest = hashlib.sha256()
+    with mp4.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            digest.update(chunk)
+    proc = subprocess.run(["ffmpeg", "-v", "info", "-xerror", "-y", "-i", str(mp4),
+                           "-map", "0:a:0", "-af", "volumedetect", "-ar", "48000",
+                           "-ac", "1", "-c:a", "pcm_s16le", str(audio),
+                           "-map", "0:v:0", "-f", "null", "-"],
+                          capture_output=True, text=True, timeout=240, check=True)
+    level = re.search(r"mean_volume: (-?[\d.]+) dB", proc.stderr)
+    with wave.open(str(audio), "rb") as source:
+        seconds = source.getnframes() / source.getframerate()
+        rate = source.getframerate()
+    if not level or float(level[1]) < -60 or seconds <= 0 or rate != 48000:
+        raise ValueError("UNVERIFIED_AUDIO_TRACK")
+    return dict(video_sha256=digest.hexdigest(), video_bytes=mp4.stat().st_size,
+                audio_sha256=hashlib.sha256(audio.read_bytes()).hexdigest(),
+                audio_bytes=audio.stat().st_size, audio_seconds=seconds, sample_rate=rate,
+                mean_db=float(level[1]))
+
+
 def settle_guarded_studio(claim, publish_youtube, qa_report, mp4, thumb, episode):
     """No public success notification until a terminal bridge receipt."""
     youtube = None
+    if qa_report.get("can_export_publish") is True:
+        media = capture_media_receipt(Path(mp4), Path(mp4).with_suffix(".wav"))
+        if media["video_sha256"] != qa_report.get("artifact_sha256"):
+            raise StudioClaimError("QA_ARTIFACT_MISMATCH")
+        qa_report["media_receipt"] = media
     if publish_youtube and qa_report.get("can_export_publish") is True:
         try:
             youtube = upload_to_youtube_resumable(mp4, thumb, episode, studio_claim=claim, qa_report=qa_report)

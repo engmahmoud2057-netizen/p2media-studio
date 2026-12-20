@@ -1,3 +1,4 @@
+import {routeAssignment,routeStudio} from './_workday-delivery.js';
 import {outbound as fetch} from './_studio-transport.js';
 import { planVerdicts } from './_studio-remediation.js';
 import {countLessons,verifiedRefs} from './_studio-integrity.js';
@@ -253,6 +254,10 @@ export function workdayPeerContext(history, job) {
   const results = new Map();
   let remaining = 28000;
   for (const entry of ranked) {
+    if (entry.studio_pending) {
+      results.set(entry.taskNumber,{status:entry.studio_pending,deliverable:entry.job.deliverable});
+      continue;
+    }
     const product = entry.artifact;
     const text = product?.text_ar;
     if (!product?.receipt?.response_id || !safeText(text,16384)) {
@@ -815,7 +820,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             };
             if (item.tool !== undefined && item.tool !== null && item.tool !== '') norm.tool = item.tool;
             if (item.depends_on !== undefined && item.depends_on !== null) norm.depends_on = item.depends_on;
-            return norm;
+            return routeAssignment({...norm,deliverable:item.deliverable,slot:item.slot});
           })
         : rawEntries;
       const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,260) && (live
@@ -857,7 +862,8 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ? record.job?.task_id!==`OMG-TSK-${record.origin_workday_id || workdayId}-${record.job?.owner_role_id}${record.job?.ordinal ? '-'+record.job.ordinal : ''}`
       : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(record.job?.kind))) return fail('WORKDAY_JOB_EVIDENCE_UNVERIFIED');
     // Validate & hydrate upstream dependency artifacts (existence + SHA-256 checksum) BEFORE claiming the task.
-    const depCheck = live
+    const handoff=live && routeStudio(record.job);
+    const depCheck = live && !handoff
       ? await validateWorkdayDependencyArtifacts(db, record.history || [], record.job, {
           correlationId: previous.correlation_id,
           channelId: channel,
@@ -903,6 +909,16 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const leaseStamp = await write(active, active, leasedJson, previous.response_json).run();
     if (!savedOnce(leaseStamp)) return fail('WORKDAY_LEASE_FENCE_LOST');
     const expectedActiveJson = leasedJson;
+    let [nextJob,...pending]=record.pending || [];
+    const history=record.history || [];
+    const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
+    let review,actions,artifact=null,studioState=null;
+    if(handoff) {
+      const decisions=planVerdicts({},history);
+      studioState=Object.values(decisions).includes('HOLD_DAY') || decisions[handoff.slot]==='HARD_HOLD'
+        ? 'HELD_BY_EXECUTIVE' : 'WAITING_FOR_STUDIO';
+      record.job=handoff;
+    } else {
     const readEvidence=tool=>readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChannelId:record.youtube_channel_id});
     const observation=live && !record.job.read_checkpoint && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
     const peers=live ? workdayPeerContext(depCheck.hydratedHistory || record.history || [],record.job) : [];
@@ -954,9 +970,6 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
         .bind(JSON.stringify(await verifiedRefs(db,channel,result.trace_id,workerRoleContext.retrieved_knowledge_ids)), result.trace_id).run().catch(() => {});
     }
-    let [nextJob,...pending]=record.pending || [];
-    const history=record.history || [];
-    const advance=entry=>({...record,job:nextJob,pending,history:[...history,{job:record.job,...entry}]});
     let receipt=checkpoint?.receipt || proof(result,env);
     let readRequest;
     const freshReceipt=receipt && receipt.response_id!==record.council.receipt.response_id
@@ -992,11 +1005,10 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       const saved=await db.batch([write(active,'JOB_ASSIGNED',payload,expectedActiveJson),task]);
       return saved.every(savedOnce)?deferred(workdayId):fail('WORKDAY_DEFERRAL_UNVERIFIED');
     }
-    let review;
     if (live && record.job.review) {
       review = extractJsonSafe(result?.text || '');
     }
-    const actions=Array.isArray(review?.follow_ups) ? review.follow_ups
+    actions=Array.isArray(review?.follow_ups) ? review.follow_ups
       : review?.follow_up===null ? [] : [review?.follow_up];
     const normalize=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ');
     const seen=new Set(history.map(e=>normalize(e.job.task_ar)));
@@ -1142,7 +1154,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ? 'قراءات مشاهدة عامة تراكمية: '+selectedEvidence.views.join('، ')+' · وقت القياس '+selectedEvidence.observed_at
       : sanitizedText.text;
     const artifactSha256 = await computeArtifactSha256Hex(artifactTextAr);
-    const artifact={
+    artifact={
       ...(peerReadback.length ? {peer_readback:peerReadback} : {}),
       ...(observation ? {observation} : {}),
       ...(Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) && !observation ? {requested_read_status:'UNAVAILABLE'} : {}),
@@ -1156,13 +1168,15 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       text_ar: artifactTextAr,
       receipt,
     };
+    }
     const corrections=[];
     const currentReviewRound = Number(record.review_round || 0);
     if (live && record.job.review && actions.length && currentReviewRound < 2) {
       const now=new Date().toISOString();
-      const jobs=actions.map((action,index)=>{
+      const jobs=actions.map((proposal,index)=>{
+        const action=routeAssignment(proposal);
         const ordinal=record.job.ordinal+index+1;
-        const job={ordinal,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',depends_on:action.depends_on,
+        const job={ordinal,deliverable:action.deliverable,slot:action.slot,requested_owner_role_id:action.requested_owner_role_id,owner_role_id:action.owner_role_id,task_ar:action.task_ar,reason_ar:action.reason_ar,tool:action.tool || 'none',depends_on:action.depends_on,
           task_id:`OMG-TSK-${record.origin_workday_id || workdayId}-${action.owner_role_id}-${ordinal}`};
         corrections.push(db.prepare(`INSERT INTO omega_tasks
           (id,channel_id,task_type,status,depth,retry_count,max_retries,correlation_id,checkpoint_json,error_msg,created_at,updated_at)
@@ -1173,18 +1187,19 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       [nextJob,...pending]=jobs;
     }
     const nextReviewRound = (live && record.job.review && actions.length) ? currentReviewRound + 1 : currentReviewRound;
+    const output=handoff?{studio_pending:studioState}:{artifact};
     const completionObj = nextJob
-      ? { ...advance({artifact}), active_lease_id: leaseId, lease_epoch: leaseEpoch, review_round: nextReviewRound }
-      : { ...leasedRecord, artifact, approved_for_release: false, review_round: nextReviewRound };
+      ? { ...advance(output), active_lease_id: leaseId, lease_epoch: leaseEpoch, review_round: nextReviewRound }
+      : { ...leasedRecord, job:record.job, ...output, approved_for_release: false, review_round: nextReviewRound };
     const completion=JSON.stringify(completionObj);
-    const hasMandatoryFailure = history.some((item) => item.worker_failure && item.worker_failure.optional_task !== true);
+    const hasMandatoryFailure = handoff || history.some(item => item.studio_pending || (item.worker_failure && item.worker_failure.optional_task !== true));
     const finalState=nextJob?'JOB_ASSIGNED':hasMandatoryFailure?'PARTIAL':'COMPLETED';
     const settle=write(active,finalState,completion,expectedActiveJson);
     if (live) {
-      const task=db.prepare(`UPDATE omega_tasks SET status='COMPLETED',lease_id=NULL,error_msg='',checkpoint_json=?,updated_at=?
+      const task=db.prepare(`UPDATE omega_tasks SET status=?,lease_id=NULL,error_msg=?,checkpoint_json=?,updated_at=?
         WHERE id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND changes()=1 AND EXISTS
           (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status=? AND response_json=?)`)
-        .bind(JSON.stringify({...record.job,artifact}),new Date().toISOString(),record.job.task_id,previous.correlation_id,leaseId,key,finalState,completion);
+        .bind(studioState||'COMPLETED',studioState||'',JSON.stringify({...record.job,...output}),new Date().toISOString(),record.job.task_id,previous.correlation_id,leaseId,key,finalState,completion);
       if (!(await db.batch([settle,task,...corrections])).every(savedOnce)) return fail('WORKDAY_ARTIFACT_PERSISTENCE_UNVERIFIED');
       let sovereignDecisionRes = null;
       let transparencyReportAr = null;
@@ -1209,18 +1224,24 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           publishWindowsCairo: Array.isArray(record?.publish_windows_cairo) ? record.publish_windows_cairo : [],
           initiatedByAgentId: 'AGT-01',
           participatingAgents: [...new Set(['AGT-01', ...(history || []).map((h) => h?.job?.owner_role_id).filter(Boolean)])],
-          rationaleAr: `قرار نشر سيادي تلقائي بعد اكتمال مهام وردية العمل (${workdayId}) بحالة ${finalState} دون حصص جامدة.`,
+          rationaleAr: `قرار المجلس بعد معالجة تكليفات الوردية (${workdayId}) بحالة ${finalState} دون حصص جامدة.`,
           triggerEvidenceIds: [workdayId, record.council?.receipt?.response_id, artifact?.receipt?.response_id].filter(Boolean),
           executionTraceId: artifact?.receipt?.trace_id || record.council?.receipt?.trace_id || null,
           correlationId: previous.correlation_id,
           createProductionTasks: true,
         }).catch(() => null);
+        if(sovereignDecisionRes?.publish_action==='HELD_BY_EXECUTIVE') {
+          await db.prepare(`UPDATE omega_tasks SET status='HELD_BY_EXECUTIVE',error_msg='HELD_BY_EXECUTIVE',
+              checkpoint_json=json_set(checkpoint_json,'$.studio_pending','HELD_BY_EXECUTIVE'),updated_at=?
+            WHERE channel_id=? AND correlation_id=? AND task_type='COUNCIL_ASSIGNMENT' AND status='WAITING_FOR_STUDIO'`)
+            .bind(new Date().toISOString(),channel,previous.correlation_id).run();
+        }
         transparencyReportAr = await buildStructuredCouncilTransparencyReportAr(db, env, {
           channelId: channel,
           workdayId,
           workdayDate: date,
           commitSha,
-          record,
+          record:completionObj,
           finalArtifact: artifact,
           sovereignDecision: sovereignDecisionRes,
         }).catch(() => null);
@@ -1242,9 +1263,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       }
       return {
         ok: true,
-        status: nextJob ? 'JOB_ASSIGNED' : 'LIVE_WORKDAY_TASK_COMPLETED',
+        status: nextJob ? 'JOB_ASSIGNED' : handoff?'STUDIO_HANDOFF_RECORDED':'LIVE_WORKDAY_TASK_COMPLETED',
         workday_id: workdayId,
-        artifact,
+        ...(handoff?{studio_handoff:{task_id:record.job.task_id,owner:record.job.owner_role_id,deliverable:record.job.deliverable,state:studioState}}:{artifact}),
         ...(corrections.length ? { additional_tasks: corrections.length } : {}),
         council: record.council,
         job: record.job,
@@ -1519,7 +1540,7 @@ export async function recordNaturalWorkdayPublishingDecision(db, env, {
 
   // Directly convert eligible sovereign decisions (episodeCount > 0) into executable production tasks without routine Founder approval
   const createdTasks = [];
-  if (createProductionTasks && parsedCount > 0 && standingAuth) {
+  if (createProductionTasks && !dayHold && parsedCount > 0 && standingAuth) {
     const slotNames = ['primary', 'secondary', 'tertiary', 'quaternary'];
     for (let i = 0; i < parsedCount; i += 1) {
       const slot = slotNames[i] || `slot_${i + 1}`;
@@ -1645,7 +1666,7 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
   const mtgDec = extractJsonSafe(meetingRow?.decision_json || '{}') || {};
   const entries = [
     ...(Array.isArray(record?.history) ? record.history : []),
-    ...(record?.job && finalArtifact ? [{ job: record.job, artifact: finalArtifact }] : []),
+    ...(record?.job && (finalArtifact || record.studio_pending) ? [{ job: record.job, artifact: finalArtifact, studio_pending:record.studio_pending }] : []),
   ];
 
   const participantLines = [];
@@ -1671,6 +1692,10 @@ export async function buildStructuredCouncilTransparencyReportAr(db, env, {
     const empId = String(art.employee_id || job.owner_role_id || '').trim();
     if (job.task_id) taskIds.push(`${job.task_id} (${empId || 'فريق'})`);
     const meta = CANONICAL_AGENT_BY_ID[empId] || { name_ar: empId, role_ar: 'متخصص' };
+    if (item?.studio_pending) {
+      failedOrUnverifiedLines.push(`• مهمة #${job.ordinal} — ${meta.name_ar} • ${job.deliverable} • ${sovereignDecision?.publish_action==='HELD_BY_EXECUTIVE'?'HELD_BY_EXECUTIVE':item.studio_pending}`);
+      continue;
+    }
     if (item?.worker_failure) {
       const wf = item.worker_failure;
       const failKind = wf.outcome_unverified ? 'غير مُتحقّق' : 'تعذّر اعتماده';

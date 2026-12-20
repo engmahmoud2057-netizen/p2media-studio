@@ -11,7 +11,7 @@ from pathlib import Path
 
 from engine_c_motion_board import render_motion_board_mp4, SUPPORTED_MOTION_MODES
 from religious_content_guard import fetch_verified_quran_verse, assert_quran_audio_policy, audit_religious_content
-from render_episode import youtube_payload
+from render_episode import youtube_payload, capture_media_receipt, check_short_duration_bounds
 
 
 def private_payload(ep):
@@ -90,6 +90,8 @@ def render(data, out):
                                    duration_sec=dur, headline_ar=scene.get("on_screen_title_ar"),
                                    body_ar=text if citation else scene.get("on_screen_subtitle_ar") or text,
                                    citation_ar=citation))
+        if check_short_duration_bounds(sum(b["duration_sec"] for b in boards), True):
+            raise ValueError("INVALID_SHORT_DURATION")
         path = out / "shadow.mp4"
         result = render_motion_board_mp4(dict(scenes=boards, title_ar=ep["title_ar"]), path, mix, out / "frames.png")
     verify = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
@@ -97,7 +99,8 @@ def render(data, out):
     volume = re.search(r"mean_volume: (-?[\d.]+) dB", verify.stderr)
     if not volume or float(volume[1]) < -60 or "Video: h264" not in verify.stderr or "Audio: aac" not in verify.stderr:
         raise ValueError("MEDIA_UNVERIFIED")
-    receipt = dict(shadow_test=True, trace=data["trace"], bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+    media = capture_media_receipt(path, out / "shadow.wav")
+    receipt = dict(shadow_test=True, trace=data["trace"], media_receipt=media, bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                    audio_db=float(volume[1]), duration=sum(b["duration_sec"] for b in boards), width=result["width"], height=result["height"],
                    metadata_valid=True, assets_complete=all(s.get("visual_source") == "motion_board" for s in scenes))
     (out / "payload.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2))

@@ -241,6 +241,7 @@ jobs:
           if-no-files-found: ignore
           path: |
             studio/out/*.mp4
+            studio/out/*.wav
             studio/out/*_viral_*.jpg
             studio/out/*_thumb*.jpg
             studio/out/*_thumb*.png

@@ -1,3 +1,4 @@
+import {validMediaReceipt,reconcileStudioAssignments} from '../_workday-delivery.js';
 import { auditStudio, checkBeforeStudio, pullReserve, releasePolicy } from '../_studio-reserve.js';
 import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
@@ -4073,6 +4074,9 @@ export async function onRequest({ request, env: rawEnv }) {
       if (!qaJson || qaJson.length > 50000) {
         return jsonResponse(409, { ok: false, status: 'STUDIO_QA_RECEIPT_REQUIRED' });
       }
+      if (rawStatus==='rendered_artifact_ready' && (!hasPassingStudioAvQa(qa) || !validMediaReceipt(qa))) {
+        return jsonResponse(409,{ok:false,status:'STUDIO_MEDIA_PROOF_REQUIRED'});
+      }
       if (ytId) {
         if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || !hasPassingStudioAvQa(qa)
             || !['public', 'private', 'unlisted', 'unknown'].includes(body.youtube_privacy_status)) {
@@ -4087,6 +4091,7 @@ export async function onRequest({ request, env: rawEnv }) {
           status, externalId: ytId, youtubeUrl: `https://youtube.com/shorts/${ytId}`, qaJson, verifiedPublic,
         });
         if (!result.ok) return jsonResponse(409, result);
+        await reconcileStudioAssignments(env.DB,epChannelId,epId,verifiedPublic).catch(()=>console.error('STUDIO_TASK_LINK_PENDING'));
         return jsonResponse(200, { ok: true, status: verifiedPublic ? 'episode_marked_published' : 'studio_youtube_upload_recorded',
           episode_id: epId, publish_verified: verifiedPublic });
       }
@@ -4119,6 +4124,9 @@ export async function onRequest({ request, env: rawEnv }) {
         : qaJson;
       const result = await completeStudioReceipt(env.DB, env, studioInput, { status: effectiveStatus, qaJson: enrichedQaJson });
       if (!result.ok) return jsonResponse(409, result);
+      if (effectiveStatus==='rendered_artifact_ready') {
+        await reconcileStudioAssignments(env.DB,epChannelId,epId).catch(()=>console.error('STUDIO_TASK_LINK_PENDING'));
+      }
       let autoRemediation = null;
       if (effectiveStatus === 'qa_blocked_needs_fix') {
         autoRemediation = await remediateBlockedEpisodes(env, {
