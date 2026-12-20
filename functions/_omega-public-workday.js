@@ -347,7 +347,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
   const job=record.job;
   const retryNum = Number(job?.retry || 0);
   if(!env.AI || !env.ARENA_DB || env.ARENA_DB===db || !job || job.text_continuation || job.read_checkpoint
-      || (job.tool && job.tool!=='none') || retryNum > 2 || failure?.stage!=='worker'
+      || (job.tool && job.tool!=='none') || retryNum > 4 || failure?.stage!=='worker'
       || failure.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.outcome_unverified!==true
       || failure.provider_code!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
       || failure.receipt_verified!==false || failure.tool_selection_receipt || !failure.trace_id) return null;
@@ -403,7 +403,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
         AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
         AND status='OUTCOME_UNVERIFIED' AND retry_count<? AND error_msg=?
         AND (?=1 OR json_extract(checkpoint_json,'$.failure.trace_id')=?) AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
-        .bind(entry.job.task_id,prior.correlation_id,retryBlockedBackup?4:3,failure.status,Number(retryBlockedBackup),failure.trace_id||'').first();
+        .bind(entry.job.task_id,prior.correlation_id,retryBlockedBackup?4:5,failure.status,Number(retryBlockedBackup),failure.trace_id||'').first();
       if(task) {
         const nextRetry = Number(task.retry_count || 0) + 1;
         restoredOrdinals.add(entry.job.ordinal);
@@ -446,9 +446,10 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
       .bind(entry.job.owner_role_id,failure.trace_id,entry.job.task_id,prior.correlation_id).first();
     if (!task) { history.push(entry); continue; }
     restoredOrdinals.add(entry.job.ordinal);
-    retry.push({...entry.job,retry:task.retry_count+1});
-    updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,max_retries=MAX(max_retries,retry_count+1),error_msg='',updated_at=?
-      WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(now,entry.job.task_id,task.retry_count));
+    const bumpRetry = blocked ? 0 : 1;
+    retry.push({...entry.job,retry:task.retry_count+bumpRetry});
+    updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+?,max_retries=MAX(max_retries,retry_count+?),error_msg='',updated_at=?
+      WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(bumpRetry,bumpRetry,now,entry.job.task_id,task.retry_count));
   }
   if (!retry.length) return;
   const restored={...record,history,job:retry[0],pending:[...retry.slice(1),...outstanding,...(record.pending || [])],
