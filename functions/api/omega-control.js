@@ -307,9 +307,16 @@ export async function onRequest({ request, env: rawEnv }) {
         const task=typeof missed==='string' && /^OMG-TSK-[A-Za-z0-9-]{1,100}$/.test(missed)?missed:null;
         const cause=task?(result.failure_subreason || (result.blocked_task?'BLOCKED_ON_UPSTREAM_DEPENDENCY':null)):record.reason;
         const reason=/^[A-Z0-9_]{2,96}$/.test(cause||'')?cause:record.status;
-        await deliverInstitutionalTelegramReport(env.DB,env,{channelId:'tamanina_space',category:'workday_report',
-          reportKey:task?'shift-task:'+task+':'+reason:'shift-error:'+body.workday_id+':'+record.status,titleAr:task?'⚠️ تعذر إتمام مهمة في وردية طمأنينة':'⚠️ توقف استكمال وردية طمأنينة',
-          bodyAr:task?task+' • '+reason:body.workday_id+' • '+reason+'\nسيتم التحقق من الحالة المحفوظة قبل الاستئناف.',evidenceIds:[body.workday_id]}).catch(()=>null);
+        // Avoid flooding the Telegram proactive outbox with cascading downstream dependency alerts
+        // or per-task duplicate CRITICAL notices that starve autonomous initiative notifications.
+        if (reason !== 'BLOCKED_ON_UPSTREAM_DEPENDENCY') {
+          const isTerminalHalt = !task && ['WORKER_OUTCOME_UNVERIFIED','COUNCIL_UNVERIFIED'].includes(record.status);
+          await deliverInstitutionalTelegramReport(env.DB,env,{channelId:'tamanina_space',category:'workday_report',
+            reportKey:task?'shift-task:'+body.workday_id+':'+reason:'shift-error:'+body.workday_id+':'+record.status,
+            priority:isTerminalHalt?'HIGH':'MEDIUM',
+            titleAr:task?'⚠️ تعذر إتمام مهمة في وردية طمأنينة':'⚠️ توقف استكمال وردية طمأنينة',
+            bodyAr:task?task+' • '+reason:body.workday_id+' • '+reason+'\nسيتم التحقق من الحالة المحفوظة قبل الاستئناف.',evidenceIds:[body.workday_id]}).catch(()=>null);
+        }
       }
     }
     return jsonResponse(result.ok?200:409,result);

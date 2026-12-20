@@ -3616,6 +3616,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   conveneMeetingFn = null,
   qaRemediationSweepFn = null,
   fetchImpl = fetch,
+  nowMs = Date.now(),
 } = {}) {
   const env = hydrateEnvConfig(rawEnv);
   const db = env?.DB;
@@ -3729,6 +3730,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       triggerSource: 'cloudflare_heartbeat',
       slot: 'heartbeat_background_arena',
       fetchImpl,
+      nowMs,
     }).catch(() => null);
   }
 

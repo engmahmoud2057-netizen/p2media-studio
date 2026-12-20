@@ -1403,3 +1403,72 @@ test('studio handoffs recognize Arabic finite verbs even when labelled text',asy
     ['يكتب نص الحلقة','TEXT']])
     assert.equal(routeAssignment({task_ar,deliverable:'TEXT'}).deliverable,type);
 });
+
+test('retry-1 debited timeout hands off to independent text continuation and unblocks follow-up sweep', async () => {
+  const { ensureLiveActivationTables } = await import('../functions/_omega-live-orchestrator.js');
+  const { getDailyBudgetSummary } = await import('../functions/_budget-controller.js');
+  const { workdayTextContinuation, runDeterministicWorkdayRecoverySweep } = await import('../functions/_omega-public-workday.js');
+  const f = await fixture();
+  await ensureLiveActivationTables(f.env.DB);
+  await getDailyBudgetSummary(f.env.DB);
+  f.sql.exec(`CREATE TABLE IF NOT EXISTS omega_execution_traces (
+    execution_id TEXT PRIMARY KEY, employee_id TEXT, intelligence_architecture_version TEXT,
+    activated_intelligence_modules_json TEXT, actual_model_and_provider_json TEXT,
+    retrieved_knowledge_ids_json TEXT, applied_skill_ids_json TEXT, evidence_references_json TEXT,
+    original_decision_json TEXT, final_decision_json TEXT, intelligence_changed_decision INTEGER,
+    decision_actually_executed INTEGER, resource_consumption_json TEXT, observed_outcome TEXT,
+    active_production_mode TEXT, fallback_reason TEXT, provenance_class TEXT, channel_id TEXT,
+    correlation_id TEXT, created_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS omega_external_reconciliation (id TEXT PRIMARY KEY, correlation_id TEXT);
+  CREATE TABLE IF NOT EXISTS omega_resource_reservations (
+    id TEXT PRIMARY KEY, idempotency_key TEXT, channel_id TEXT, correlation_id TEXT, day_key TEXT,
+    call_category TEXT, units_reserved INTEGER, units_actual INTEGER, estimated_cost_usd REAL,
+    status TEXT, created_at TEXT, updated_at TEXT
+  );`);
+  const env = { ...f.env, AI: { run: async () => ({}) }, ARENA_DB: {} };
+  const corr = 'OMG-WD-RETRY1';
+  const baseKey = 'public-workday:worker:WD-5bf16075-2026122002:AGT-04:2:retry-1';
+  f.sql.prepare(`INSERT INTO omega_idempotency_keys(idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES (?,'live_workday_task',?,?,'FAILED',?,datetime('now'),datetime('now'))`)
+    .run('public-audience:' + baseKey, channel, corr, JSON.stringify({
+      status: 'DUAL_PROVIDERS_UNAVAILABLE',
+      trace_id: 'OMG-TRC-RETRY1',
+      error: { stage: 'live_workday_task', classification: 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED' },
+    }));
+  f.sql.prepare(`INSERT INTO omega_resource_reservations(id,idempotency_key,channel_id,correlation_id,day_key,call_category,units_reserved,units_actual,estimated_cost_usd,status,created_at,updated_at)
+    VALUES ('RES-R1',?,?,?,date('now'),'operations:shared_sandbase',1,1,0,'RECONCILED',datetime('now'),datetime('now'))`)
+    .run('shared-sandbase:' + baseKey, channel, corr);
+  f.sql.prepare(`INSERT INTO omega_execution_traces(execution_id,employee_id,intelligence_architecture_version,activated_intelligence_modules_json,actual_model_and_provider_json,retrieved_knowledge_ids_json,applied_skill_ids_json,evidence_references_json,original_decision_json,final_decision_json,intelligence_changed_decision,decision_actually_executed,resource_consumption_json,observed_outcome,active_production_mode,fallback_reason,provenance_class,channel_id,correlation_id,created_at)
+    VALUES ('OMG-TRC-RETRY1','AGT-04','OMEGA12','[]','{"provider":"none","provider_returned":false,"capability":"live_workday_task"}','[]','[]','[]','{}','{}',0,0,'{"cost_usd":0}','NOT_EXECUTED','LIVE_ADAPTIVE','DEEPSEEK:SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED','PARTIAL_OMEGA',?,?,datetime('now'))`)
+    .run(channel, corr);
+  const record = { origin_workday_id: 'WD-5bf16075-2026122002', workday_id: 'WD-252996ee-2026122002', job: { owner_role_id: 'AGT-04', ordinal: 2, retry: 1 } };
+  const fail = { stage: 'worker', status: 'DUAL_PROVIDERS_UNAVAILABLE', outcome_unverified: true, provider_code: 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED', receipt_verified: false, trace_id: 'OMG-TRC-RETRY1' };
+  const cont = await workdayTextContinuation(env.DB, env, record, fail);
+  assert.deepEqual(cont, { trace_id: 'OMG-TRC-RETRY1', after_gpt: false });
+  assert.equal(await workdayTextContinuation(env.DB, env, { ...record, job: { ...record.job, retry: 2 } }, fail), null);
+
+  // Follow-up sweep must prefer stalled :followup over completed morning workday
+  const today = cairoNow().date;
+  f.sql.prepare(`INSERT INTO omega_idempotency_keys(idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES (?,'founder_live_workday',?,'CORR-AM','COMPLETED','{}',datetime('now'),datetime('now'))`)
+    .run(`founder-live-workday:${channel}:${today}`, channel);
+  f.sql.prepare(`INSERT INTO omega_idempotency_keys(idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
+    VALUES (?,'founder_live_workday',?,'CORR-FU','WORKER_FAILED','{}',datetime('now'),datetime('now'))`)
+    .run(`founder-live-workday:${channel}:${today}:followup`, channel);
+  const sweep = await runDeterministicWorkdayRecoverySweep(env, { channelId: channel, workdayDate: today });
+  assert.equal(sweep.workday_key, `founder-live-workday:${channel}:${today}:followup`);
+  assert.equal(sweep.workday_status, 'WORKER_FAILED');
+});
+
+test('review validator allows omitted follow_ups or empty follow_ups with null follow_up while blocking conflicts and bad followup verdicts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8');
+  assert.match(src, /conflictingFollowUpFields/);
+  assert.match(src, /followupSlotDecisionsValid/);
+  assert.match(src, /priorRetries < OMEGA_CONTRACT_POLICY\.max_task_retries/);
+  const diSrc = readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  assert.match(diSrc, /never issue HOLD_DAY or HARD_HOLD solely because media files are not rendered yet/);
+  const ctrlSrc = readFileSync(new URL('../functions/api/omega-control.js', import.meta.url), 'utf8');
+  assert.match(ctrlSrc, /reason !== 'BLOCKED_ON_UPSTREAM_DEPENDENCY'/);
+});

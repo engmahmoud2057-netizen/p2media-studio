@@ -345,12 +345,14 @@ export async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChan
 // Require the exact failed turn, its debited reservation and no tool or external work.
 export async function workdayTextContinuation(db,env,record,failure) {
   const job=record.job;
+  const retryNum = Number(job?.retry || 0);
   if(!env.AI || !env.ARENA_DB || env.ARENA_DB===db || !job || job.text_continuation || job.read_checkpoint
-      || (job.tool && job.tool!=='none') || job.retry || failure?.stage!=='worker'
+      || (job.tool && job.tool!=='none') || retryNum > 1 || failure?.stage!=='worker'
       || failure.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.outcome_unverified!==true
       || failure.provider_code!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
       || failure.receipt_verified!==false || failure.tool_selection_receipt || !failure.trace_id) return null;
   const key=['public-workday','worker',record.origin_workday_id||record.workday_id,job.owner_role_id,job.ordinal].join(':')
+    +(retryNum > 0 ? ':retry-' + retryNum : '')
     +(job.busy_round?':defer-'+job.busy_round:'');
   const verified=await db.prepare(`SELECT k.correlation_id,
       (SELECT count(*) FROM creator_budget_ledger WHERE episode_id='TG-INTERACTIVE:'||k.correlation_id) charges,
@@ -386,30 +388,33 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   const outstanding=prior.status==='JOB_ASSIGNED'?[record.job]:[];
   const entries=[...(record.history || [])];
   if(!outstanding.length) entries.push({job:record.job,artifact:record.artifact,worker_failure:record.worker_failure});
+  entries.sort((a,b)=>Number(a?.job?.ordinal||0)-Number(b?.job?.ordinal||0));
   const retry=[],history=[],updates=[];
   const restoredOrdinals = new Set();
   for (const entry of entries) {
     const failure=entry.worker_failure;
     if (failure?.outcome_unverified && !entry.artifact) {
       const continuation=await workdayTextContinuation(db,env,{...record,job:entry.job},failure);
-      const task=continuation && await db.prepare(`SELECT id FROM omega_tasks WHERE id=? AND correlation_id=?
+      const task=continuation && await db.prepare(`SELECT id, retry_count FROM omega_tasks WHERE id=? AND correlation_id=?
         AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
-        AND status='OUTCOME_UNVERIFIED' AND retry_count=0 AND max_retries>0 AND error_msg=?
+        AND status='OUTCOME_UNVERIFIED' AND retry_count<max_retries AND error_msg=?
         AND json_extract(checkpoint_json,'$.failure.trace_id')=? AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
         .bind(entry.job.task_id,prior.correlation_id,failure.status,failure.trace_id).first();
       if(task) {
+        const nextRetry = Number(task.retry_count || 0) + 1;
         restoredOrdinals.add(entry.job.ordinal);
-        retry.push({...entry.job,retry:1,text_continuation:continuation});
-        updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=1,error_msg='',updated_at=?
-          WHERE id=? AND status='OUTCOME_UNVERIFIED' AND lease_id IS NULL AND retry_count=0 AND changes()=1`).bind(now,task.id));
+        retry.push({...entry.job,retry:nextRetry,text_continuation:continuation});
+        updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg='',updated_at=?
+          WHERE id=? AND status='OUTCOME_UNVERIFIED' AND lease_id IS NULL AND retry_count=? AND changes()=1`).bind(now,task.id,task.retry_count));
         continue;
       }
     }
     const providerReject = failure?.status === 'DUAL_PROVIDERS_UNAVAILABLE'
       && failure.provider_code === 'SANDBASE_HTTP_400' && failure.receipt_verified === false;
+    const completedOrdinals = new Set(entries.filter((e) => e?.artifact?.receipt?.response_id && e?.job?.ordinal).map((e) => e.job.ordinal));
     const blocked = failure?.status === 'BLOCKED_ON_UPSTREAM_DEPENDENCY'
       && !failure.checksum_failures?.length && failure.missing_dependencies?.length > 0
-      && failure.missing_dependencies.every(dep => restoredOrdinals.has(dep.task));
+      && failure.missing_dependencies.every(dep => restoredOrdinals.has(dep.task) || completedOrdinals.has(dep.task));
     if (!failure || failure.outcome_unverified !== false || entry.artifact || failure.tool_selection_receipt
         || !(providerReject || blocked || failure.status === 'WORKDAY_ARTIFACT_UNVERIFIED')) {
       history.push(entry);
@@ -1042,12 +1047,20 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (live && record.job.review) {
       review = extractJsonSafe(result?.text || '');
     }
-    actions=Array.isArray(review?.follow_ups) ? review.follow_ups
-      : review?.follow_up===null ? [] : [review?.follow_up];
+    const hasFollowUpsArr = Array.isArray(review?.follow_ups);
+    const hasSingleFollowUp = Boolean(review?.follow_up && typeof review.follow_up === 'object');
+    const conflictingFollowUpFields = hasFollowUpsArr && review.follow_ups.length > 0 && hasSingleFollowUp;
+    const invalidFollowUpsType = Boolean(review && Object.hasOwn(review, 'follow_ups') && review.follow_ups !== null && review.follow_ups !== undefined && !hasFollowUpsArr);
+    const invalidFollowUpType = Boolean(review && Object.hasOwn(review, 'follow_up') && review.follow_up !== null && review.follow_up !== undefined && typeof review.follow_up !== 'object');
+    actions = hasFollowUpsArr ? review.follow_ups : (hasSingleFollowUp ? [review.follow_up] : []);
     const normalize=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ');
     const seen=new Set(history.map(e=>normalize(e.job.task_ar)));
-    const validReview=!record.job.review || (safeText(review?.decision_ar,2000) && !nextJob
-      && !(Object.hasOwn(review,'follow_ups') && Object.hasOwn(review,'follow_up'))
+    const followupSlotDecisionsValid = !record.founder_followup || (
+      ['primary','secondary'].every(k => ['APPROVE_SLOT','REJECT_IDEA','HOLD_DAY'].includes(review?.slot_decisions?.[k]))
+    );
+    const validReview=!record.job.review || (safeText(review?.decision_ar,2400) && !nextJob
+      && !conflictingFollowUpFields && !invalidFollowUpsType && !invalidFollowUpType
+      && followupSlotDecisionsValid
       && actions.every((action,index)=>{
         if (typeof action?.owner_role_id!=='string' || !Object.hasOwn(CANONICAL_AGENT_BY_ID,action.owner_role_id)
           || !safeText(action.task_ar,320) || !safeText(action.reason_ar,260)
@@ -1136,15 +1149,18 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         && state === 'WORKER_FAILED'
         && status === 'WORKDAY_ARTIFACT_UNVERIFIED'
         && failureSubreason !== 'CREDENTIAL_PATTERN_DETECTED'
-        && priorRetries < 1
+        && priorRetries < OMEGA_CONTRACT_POLICY.max_task_retries
       );
       if (canBoundedRetry && await db.prepare(`SELECT 1 FROM omega_tasks WHERE id=? AND status='RUNNING'
           AND lease_id=? AND retry_count=? AND retry_count<max_retries`).bind(record.job.task_id,leaseId,priorRetries).first()) {
         const nextRetry = priorRetries + 1;
+        const reviewHint = failureSubreason === 'INVALID_REVIEW_JSON'
+          ? ' أرجع كائن JSON خام فقط بدون أي نص خارجه أو علامات markdown: {"decision_ar":"...","follow_ups":[],"slot_decisions":{"primary":"APPROVE_SLOT","secondary":"APPROVE_SLOT"}}'
+          : '';
         const retriedJob = {
           ...record.job,
           retry: nextRetry,
-          ...(continuation?{text_continuation:continuation}:{retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/1) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.`}),
+          ...(continuation?{text_continuation:continuation}:{retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/${OMEGA_CONTRACT_POLICY.max_task_retries}) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.${reviewHint}`}),
         };
         const retryState = JSON.stringify({
           ...leasedRecord,
@@ -2240,13 +2256,26 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
   if (!db) return { ok: false, action: 'DB_UNAVAILABLE' };
 
   const wdKey = `founder-live-workday:${channelId}:${workdayDate}`;
-  const wdRow = await db.prepare(
-    `SELECT idempotency_key, status, correlation_id, response_json, updated_at
-       FROM omega_idempotency_keys
-      WHERE idempotency_key = ? AND scope = 'founder_live_workday' AND channel_id = ?
-      LIMIT 1`
-  ).bind(wdKey, channelId).first().catch(() => null);
+  const followupKey = `${wdKey}:followup`;
+  const [primaryWd, followupWd] = await Promise.all([
+    db.prepare(
+      `SELECT idempotency_key, status, correlation_id, response_json, updated_at
+         FROM omega_idempotency_keys
+        WHERE idempotency_key = ? AND scope = 'founder_live_workday' AND channel_id = ?
+        LIMIT 1`
+    ).bind(wdKey, channelId).first().catch(() => null),
+    db.prepare(
+      `SELECT idempotency_key, status, correlation_id, response_json, updated_at
+         FROM omega_idempotency_keys
+        WHERE idempotency_key = ? AND scope = 'founder_live_workday' AND channel_id = ?
+        LIMIT 1`
+    ).bind(followupKey, channelId).first().catch(() => null),
+  ]);
+  const wdRow = (followupWd && ['JOB_ASSIGNED','PARTIAL','WORKER_FAILED','WORKER_OUTCOME_UNVERIFIED'].includes(String(followupWd.status || '')))
+    ? followupWd
+    : (primaryWd || followupWd);
   if (!wdRow) return { ok: true, action: 'NO_WORKDAY_FOR_DATE', workday_key: wdKey };
+  const activeWdKey = wdRow.idempotency_key || wdKey;
 
   if (Date.parse(extractJsonSafe(wdRow.response_json||'{}')?.resume_after)>nowMs)
     return {ok:true,action:'PROVIDER_COOLDOWN'};
@@ -2268,7 +2297,7 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
          VALUES (?, 'deterministic_continuation_dispatch', ?, ?, 'IN_PROGRESS', NULL, ?, ?)`
       ).bind(dedupKey, channelId, wdRow.correlation_id, nowIso, nowIso).run().catch(() => null);
       if (claim?.success !== true || Number(claim?.meta?.changes || 0) !== 1) {
-        return { ok: true, action: 'CONTINUATION_DISPATCH_DEDUPLICATED', task_id: pendingTask.id, workday_key: wdKey };
+        return { ok: true, action: 'CONTINUATION_DISPATCH_DEDUPLICATED', task_id: pendingTask.id, workday_key: activeWdKey };
       }
       const disp = await dispatchProductionContinuationWorkflow(rawEnv, {
         workdayDate,
@@ -2284,11 +2313,11 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
         channelId,
         correlationId: wdRow.correlation_id,
         outcome: disp.dispatched ? 'OK' : 'ERROR',
-        detail: { task_id: pendingTask.id, workday_key: wdKey, ...disp },
+        detail: { task_id: pendingTask.id, workday_key: activeWdKey, ...disp },
       }).catch(() => {});
-      return { ok: true, action: 'PENDING_TASK_CONTINUATION_DISPATCHED', task_id: pendingTask.id, workday_key: wdKey, ...disp };
+      return { ok: true, action: 'PENDING_TASK_CONTINUATION_DISPATCHED', task_id: pendingTask.id, workday_key: activeWdKey, ...disp };
     }
-    return { ok: true, action: 'JOB_ASSIGNED_NO_PENDING_TASK', workday_key: wdKey };
+    return { ok: true, action: 'JOB_ASSIGNED_NO_PENDING_TASK', workday_key: activeWdKey };
   }
 
   // Case 2: Workday stalled on recoverable FAILED or verified-clean WORKER_RUNNER_LOST task
@@ -2311,9 +2340,9 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
         taskId: candidate.id,
         fetchImpl,
       });
-      return { ok: true, action: rec?.recovered ? 'DETERMINISTIC_TASK_RECOVERED' : 'DETERMINISTIC_TASK_RECOVERY_SKIPPED', task_id: candidate.id, workday_key: wdKey, recovery: rec };
+      return { ok: true, action: rec?.recovered ? 'DETERMINISTIC_TASK_RECOVERED' : 'DETERMINISTIC_TASK_RECOVERY_SKIPPED', task_id: candidate.id, workday_key: activeWdKey, recovery: rec };
     }
   }
 
-  return { ok: true, action: 'NO_DETERMINISTIC_RECOVERY_NEEDED', workday_key: wdKey, workday_status: wdRow.status };
+  return { ok: true, action: 'NO_DETERMINISTIC_RECOVERY_NEEDED', workday_key: activeWdKey, workday_status: wdRow.status };
 }

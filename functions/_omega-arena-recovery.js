@@ -133,11 +133,14 @@ const V4_RELEASE = 'c1eff095affbb18c48f8ceab9da94d5de7b10897';
 const V4_BATCH = 'CONF-20261215-V4';
 const V5_RELEASE = 'c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c';
 const V5_BATCH = 'CONF-20261215-V5-CONFIRMATORY';
+// Mirrors frozen `.github/workflows/omega11_reality.yml` V5_DEADLINE_UTC (read-only guard; never modifies V5 records/protocol).
+const V5_DEADLINE_UTC = '2026-12-18T00:00:00Z';
 
 export async function maybeDispatchUnattendedArenaRecovery(env, {
   triggerSource = 'cloudflare_cron',
   slot = 'unspecified',
   fetchImpl = fetch,
+  nowMs = Date.now(),
 } = {}) {
   const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
   const currentSha = String(env?.CF_PAGES_COMMIT_SHA || '').trim();
@@ -173,10 +176,12 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
         LIMIT 20`
     ).bind(...allowedReleases).all().catch(() => ({ results: [] }));
 
+    const v5Expired = Number.isFinite(Date.parse(V5_DEADLINE_UTC)) && nowMs >= Date.parse(V5_DEADLINE_UTC);
     const candidates = (rawCandidates || []).filter(c => {
       if (!c?.correlation_id || !c.suite_name) return false;
       const base = deriveBaseBatchId(c.correlation_id, c.base_batch_id);
       if (base === V5_BATCH || c.correlation_id.startsWith(V5_BATCH + '-')) {
+        if (v5Expired) return false;
         return c.cohort_release === V5_RELEASE && base === V5_BATCH
           && deriveBaseBatchId(c.correlation_id) === V5_BATCH;
       }

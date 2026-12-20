@@ -83,6 +83,7 @@ test('V5 Unattended Recovery: prioritizes active CONF-20261215-V5-CONFIRMATORY (
     {
       triggerSource: 'cloudflare_cron_relay',
       slot: 'v5_priority_test',
+      nowMs: Date.parse('2026-12-16T12:00:00Z'),
       fetchImpl: async (url, init) => {
         if (String(url).includes('/runs?')) return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
         dispatched.push(JSON.parse(init.body));
@@ -127,6 +128,7 @@ test('V5 Unattended Recovery: protects tamanina_space Gemini Vision QA reserve a
     {
       triggerSource: 'cloudflare_cron_relay',
       slot: 'v5_gemini_guard_test',
+      nowMs: Date.parse('2026-12-16T12:00:00Z'),
       fetchImpl: async (url, init) => {
         if (String(url).includes('/runs?')) return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
         dispatched.push(JSON.parse(init.body));
@@ -151,4 +153,26 @@ test('V5 Harness Crash Guard: studio/arena_v5_suite.py safely catches TRIAL_PAUS
   const wfSrc = fs.readFileSync(new URL('../.github/workflows/omega11_reality.yml', import.meta.url), 'utf8');
   assert.match(wfSrc, /ZERO_PROGRESS_GUARD/);
   assert.match(wfSrc, /PREV_COMPLETED_CELLS/);
+});
+
+test('V5 Unattended Recovery: skips V5 past frozen V5_DEADLINE_UTC (prevents 429 audit spam)', async () => {
+  const prodDb = makeDb();
+  const arenaDb = makeDb();
+  arenaDb.raw.prepare(`INSERT INTO arena_isolation (id, purpose) VALUES (1, 'p2media-public-arena')`).run();
+  const v5Sha = 'c9b9ce0a2cca9d8bf124c37cfb3186e008d5ab5c';
+  arenaDb.raw.prepare(
+    `INSERT INTO omega_audit_log VALUES ('AUD-V5-PORT','arena_runner','ARENA_CONF_PAUSED_PORTABILITY_META_N16','tamanina_space','CONF-20261215-V5-CONFIRMATORY-PORT16','RECORDED',?,'2026-12-16T02:00:00Z')`
+  ).run(JSON.stringify({ suite: 'portability_meta_n16', base_batch_id: 'CONF-20261215-V5-CONFIRMATORY', release: v5Sha, provider: 'google_gemini', model: 'gemini-3.6-flash' }));
+  let fetched = false;
+  const res = await maybeDispatchUnattendedArenaRecovery(
+    { DB: prodDb, ARENA_DB: arenaDb, GITHUB_DISPATCH_TOKEN: 'ghs_test', CF_PAGES_COMMIT_SHA: '252996ee890a4441dd198c88debd182fad935f56' },
+    {
+      triggerSource: 'cloudflare_heartbeat',
+      slot: 'v5_expired_guard_test',
+      nowMs: Date.parse('2026-12-20T12:00:00Z'),
+      fetchImpl: async () => { fetched = true; return new Response(null, { status: 204 }); },
+    },
+  );
+  assert.equal(res, null);
+  assert.equal(fetched, false);
 });

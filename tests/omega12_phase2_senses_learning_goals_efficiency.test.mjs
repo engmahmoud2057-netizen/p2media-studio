@@ -298,6 +298,7 @@ test('Phase2-Sec8: Telegram Fast-Path protects Production from routine status re
     },
     {
       channelId: 'tamanina_space',
+      nowMs: Date.parse('2026-12-16T12:00:00Z'),
       fetchImpl: async (url, opts) => {
         if (String(url).includes('/omega11_reality.yml/runs')) {
           return { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
