@@ -146,10 +146,14 @@ test('Telegram 4-tier ladder guarantees Tier-4 reserve headroom and never leaves
   // 1) Tier-1 SandBase :free MUST ALWAYS be bounded inside private_telegram_conversation (no Date.now()-ctx.start<65000 cliff)
   assert.match(dual, /const reserveForPrivateTelegram = Boolean\(ctx && capability === 'private_telegram_conversation' && !arena\);/);
   assert.match(dual, /Math\.min\(24000, Math\.max\(8000, ctx\.start \+ 66000 - Date\.now\(\)\)\)/);
-  // 2) Late multi-tool rounds skip slow Tier-1 and reserve >=16-18s for Tier-4 emergency paid SandBase
+  // 2) Late multi-tool rounds skip slow Tier-1, order is SandBase :free -> Gemini -> Workers AI -> Paid Emergency
   assert.match(dual, /SANDBASE_SKIPPED_RESERVE_BUDGET/);
   assert.match(dual, /GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE/);
   assert.match(dual, /const tier4ReserveW = emergencyPaidReady \? 16000 : 8000;/);
+  const idxSoft = dual.indexOf('const softReserve = await evaluateGeminiSoftReserve');
+  const idxTryW = dual.indexOf('const wBackupAfterGem = await tryWorkersAiPrivateBackup');
+  const idxSoftW = dual.indexOf('const wBackup = await tryWorkersAiPrivateBackup');
+  assert.ok(idxSoft > 0 && idxSoftW > idxSoft && idxTryW > idxSoftW, 'Workers AI must run ONLY after Gemini soft-reserve deny or Gemini cascade failure');
   // 3) Budget exhaustion codes stay retryable/deferrable so verified tool results are synthesized on GitHub Actions recovery if needed
   for (const code of ['GEMINI_REQUEST_BUDGET_EXHAUSTED', 'GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE', 'EMERGENCY_REQUEST_BUDGET_EXHAUSTED']) {
     assert.ok(tg.includes(`'${code}'`), `missing ${code} in PRIVATE_RETRYABLE_REJECTION`);

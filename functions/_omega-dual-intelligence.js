@@ -482,6 +482,58 @@ export async function runPrivateTelegramGemini(env, prompt, {
     && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
     && Boolean(String(env?.SANDBASE_API_KEY || '').trim())
     && channelId === 'tamanina_space';
+  // Founder-approved ladder (Production Telegram):
+  //   1. SandBase DeepSeek :free ($0.00, 2,000/day Silver)
+  //   2. Gemini 3.8 -> 3.7 -> 3.6 ($0.00, soft reserve protecting Voice TTS & Vision QA)
+  //   3. Cloudflare Workers AI gpt-oss-120b ($0.00, protectedNeurons=500)
+  //   4. SandBase Paid Emergency ($0.10/day hard D1 fuse) — ONLY if all 3 free tiers fail!
+  const tryWorkersAiPrivateBackup = async (reasonCode, priorCalls) => {
+    if (!workersAiEmergencyOn) return null;
+    try {
+      const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('./_omega-workers-ai.js');
+      const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
+      const wModels = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']
+        .filter((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
+      const liveCtxW = requestContext();
+      const remW = liveCtxW ? (104000 - (Date.now() - liveCtxW.start)) : 35000;
+      const tier4ReserveW = emergencyPaidReady ? 16000 : 8000;
+      if (wModels.length && remW > (tier4ReserveW + 8000)) {
+        const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
+          prompt: clean.text,
+          channelId,
+          employeeId: employeeId || 'AGT-10',
+          correlationId,
+          preferredModels: [wModels[0]],
+          jsonMode: true,
+          maxTokens: 2048,
+          protectedNeurons: 500,
+          allowWorkdayOutCap: true,
+          deadline: Date.now() + Math.min(20000, remW - tier4ReserveW),
+        }).catch(() => null);
+        if (wRes?.ok && wRes.text && wRes.provider_response?.usage?.cost_usd === 0) {
+          return {
+            calls: priorCalls + 1,
+            text: wRes.text,
+            executionKind: 'QUALIFIED_FALLBACK',
+            metadata: {
+              provider: wRes.provider || 'cloudflare_workers_ai',
+              model: wRes.model,
+              requested_model: wRes.model,
+              response_id: wRes.provider_response?.response_id || null,
+              provider_returned: true,
+              usage: wRes.provider_response?.usage || null,
+              failover_triggered: true,
+              failover_reason: reasonCode,
+              deepseek_primary_reason: deepseekFirstReason,
+              cost_usd: 0,
+              latency_ms: Date.now() - start,
+            },
+          };
+        }
+      }
+    } catch {}
+    return null;
+  };
   let deepseekAttempted = false;
   let priorCallsFromDs = 0;
   let deepseekFirstReason = null;
@@ -489,7 +541,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     deepseekAttempted = true;
     const liveCtxTop = requestContext();
     const remTop = liveCtxTop ? (104000 - (Date.now() - liveCtxTop.start)) : null;
-    // Never let slow Tier-1 SandBase :free starve Tier-2 Workers AI or Tier-4 paid emergency on late multi-tool rounds!
+    // Never let slow Tier-1 SandBase :free starve Gemini, Workers AI, or Tier-4 paid emergency on late multi-tool rounds!
     const skipSlowTier1ForReserve = Boolean(liveCtxTop && remTop !== null && remTop < 42000 && (workersAiEmergencyOn || emergencyPaidReady));
     const dsPrimary = skipSlowTier1ForReserve
       ? { skipped_for_fallback: true, calls: 0, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET' }
@@ -503,59 +555,15 @@ export async function runPrivateTelegramGemini(env, prompt, {
     if (dsPrimary && !dsPrimary.skipped_for_fallback) return dsPrimary;
     priorCallsFromDs = Number(dsPrimary?.calls || 0);
     deepseekFirstReason = dsPrimary?.reason || 'DEEPSEEK_PRIMARY_UNAVAILABLE';
-    // Tier 2 ($0.00, in-network ~14.5s, 80% success today): Cloudflare Workers AI gpt-oss-120b
-    // ONLY when explicitly enabled in production runtime config (leaves legacy unit tests untouched!).
-    if (workersAiEmergencyOn) {
-      try {
-        const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('./_omega-workers-ai.js');
-        const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
-        const wModels = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']
-          .filter((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
-        const liveCtxW = requestContext();
-        const remW = liveCtxW ? (104000 - (Date.now() - liveCtxW.start)) : 35000;
-        const tier4ReserveW = emergencyPaidReady ? 16000 : 8000;
-        if (wModels.length && remW > (tier4ReserveW + 8000)) {
-          const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
-            prompt: clean.text,
-            channelId,
-            employeeId: employeeId || 'AGT-10',
-            correlationId,
-            preferredModels: [wModels[0]],
-            jsonMode: true,
-            maxTokens: 2048,
-            protectedNeurons: 500,
-            allowWorkdayOutCap: true,
-            deadline: Date.now() + Math.min(20000, remW - tier4ReserveW),
-          }).catch(() => null);
-          priorCallsFromDs += 1;
-          if (wRes?.ok && wRes.text && wRes.provider_response?.usage?.cost_usd === 0) {
-            return {
-              calls: priorCallsFromDs,
-              text: wRes.text,
-              executionKind: 'QUALIFIED_FALLBACK',
-              metadata: {
-                provider: wRes.provider || 'cloudflare_workers_ai',
-                model: wRes.model,
-                requested_model: wRes.model,
-                response_id: wRes.provider_response?.response_id || null,
-                provider_returned: true,
-                usage: wRes.provider_response?.usage || null,
-                failover_triggered: true,
-                failover_reason: deepseekFirstReason,
-                cost_usd: 0,
-                latency_ms: Date.now() - start,
-              },
-            };
-          }
-        }
-      } catch {}
-    }
     const softReserve = await evaluateGeminiSoftReserve(env.DB, {
       routingTier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
       isVision: false,
     }).catch(() => ({ allowed: true }));
     if (!softReserve?.allowed) {
-      // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) when ALL 3 free tiers are unavailable!
+      // Tier 2 (Gemini) soft-reserved -> try Tier 3 (Workers AI $0.00) -> Tier 4 (SandBase Paid $0.10/day)!
+      const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
+      if (wBackup) return wBackup;
+      const callsAfterW = workersAiEmergencyOn ? priorCallsFromDs + 1 : priorCallsFromDs;
       try {
         const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
         if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
@@ -572,7 +580,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
           });
           if (paidRes?.ok && paidRes.text) {
             return {
-              calls: priorCallsFromDs + 1,
+              calls: callsAfterW + 1,
               text: paidRes.text,
               executionKind: 'QUALIFIED_FALLBACK',
               metadata: { ...paidRes.provider_response, failover_triggered: true, failover_reason: softReserve.reason, latency_ms: Date.now() - start },
@@ -581,7 +589,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         }
       } catch {}
       return {
-        calls: priorCallsFromDs,
+        calls: callsAfterW,
         reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
         metadata: {
           deepseek_primary_reason: deepseekFirstReason,
@@ -677,7 +685,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const liveReqCtx = requestContext();
     const attemptThinking = (liveReqCtx && resolvedThinking === 'high') ? 'medium' : resolvedThinking;
     const remBudgetMs = liveReqCtx ? (104000 - (Date.now() - liveReqCtx.start)) : null;
-    const paidReserveMs = (deepseekAttempted && emergencyPaidReady) ? 18000 : 6000;
+    const paidReserveMs = (deepseekAttempted && (workersAiEmergencyOn || emergencyPaidReady))
+      ? (workersAiEmergencyOn && emergencyPaidReady ? 22000 : 18000)
+      : 6000;
     if (liveReqCtx && remBudgetMs < paidReserveMs) {
       lastReason = (deepseekAttempted && emergencyPaidReady) ? 'GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE' : 'GEMINI_REQUEST_BUDGET_EXHAUSTED';
       cascadeAttempts.push({ model: candModel, skipped: true, error_code: lastReason, remaining_ms: remBudgetMs });
@@ -811,8 +821,11 @@ export async function runPrivateTelegramGemini(env, prompt, {
     primaryMeta, totalCalls, start
   );
   if (fb) return fb;
-  // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) after ALL 3 free tiers failed!
+  // Tier 3 ($0.00 Cloudflare Workers AI) -> Tier 4 (Emergency Paid SandBase $0.10/day) after SandBase :free + Gemini both failed!
   if (deepseekAttempted) {
+    const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, totalCalls);
+    if (wBackupAfterGem) return wBackupAfterGem;
+    const callsBeforePaid = workersAiEmergencyOn ? totalCalls + 1 : totalCalls;
     try {
       const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
       if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
@@ -829,7 +842,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         });
         if (paidRes?.ok && paidRes.text) {
           return {
-            calls: totalCalls + 1,
+            calls: callsBeforePaid + 1,
             text: paidRes.text,
             executionKind: 'QUALIFIED_FALLBACK',
             metadata: {
