@@ -462,7 +462,7 @@ test('live measuredRequest caps Telegram thinkingLevel high->medium and guards e
 
   const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
   assert.match(dualSrc, /const perAttemptCapMs = deepseekFirst \? 18000 : 28000;/);
-  assert.match(dualSrc, /Math\.min\(perAttemptCapMs, Math\.max\(8000, remBudgetMs - 6000\)\)/);
+  assert.match(dualSrc, /Math\.min\(perAttemptCapMs, Math\.max\(8000, remBudgetMs - paidReserveMs\)\)/);
   assert.match(dualSrc, /if \(!attemptTimedOut && \(transportError \|\| \(attemptCalls && !failure\?\.status && !answer\?\.text\)\)\)/);
 });
 
