@@ -3081,9 +3081,10 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
             AND NOT (status='IN_PROGRESS' AND response_json IS NULL AND datetime(updated_at)<=datetime('now','-4 minutes'))`)
           .bind(channelId, `studio-workday-release:${channelId}:${effectiveDate}:%`).all();
         const uncollected = slots.filter(slot => !claimed.results.some(r=>r.idempotency_key.endsWith(':'+slot))).slice(0, 1);
+        const persistentOpts = { allowPersistentTransient: env?.P2MEDIA_RUNTIME_ENV === 'production' && env?.P2MEDIA_PERSISTENT_TASK_RETRY !== 'false' };
         const revisions = slots.filter(slot => claimed.results.some(r =>
           r.idempotency_key.endsWith(':'+slot)
-          && eligibleStudioRevision(r.status,extractJsonSafe(r.response_json) || {},slot)));
+          && eligibleStudioRevision(r.status,extractJsonSafe(r.response_json) || {},slot,persistentOpts)));
         slots = [...new Set([...revisions,...uncollected])];
         if (env.P2MEDIA_RUNTIME_ENV==='production') {
           const allowed=[];
@@ -3091,7 +3092,7 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           const deployTag = String(env?.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
           for (const slot of slots) {
             const recoveryKey = [channelId, effectiveDate, slot, wdKind, deployTag].filter(Boolean).join(':');
-            if (await claimRecovery(db, recoveryKey).catch(() => false)) allowed.push(slot);
+            if (await claimRecovery(db, recoveryKey, Date.now(), { maxAttempts: 24, baseBackoffMs: 900000, maxBackoffMs: 3600000 }).catch(() => false)) allowed.push(slot);
           }
           slots=allowed;
         }

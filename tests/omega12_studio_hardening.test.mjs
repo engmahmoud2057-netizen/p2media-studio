@@ -514,3 +514,50 @@ test('recovery key isolation gives new deploy SHA a fresh bounded 3-attempt wind
   assert.equal(await claimRecovery(db,'tamanina_space:2026-12-20:primary:m:sha1111',20000000),false);
   assert.equal(await claimRecovery(db,'tamanina_space:2026-12-20:primary:fu:sha2222',20000000),true);
 });
+
+test('claimRecovery scales exponential backoff and allows persistent attempts up to cap',async()=>{
+  const {db,sql}=migrated();
+  const base=1700000000000;
+  let t=base;
+  for (let i=0;i<6;i++) {
+    assert.equal(await claimRecovery(db,'persistent-slot',t,{maxAttempts:6,baseBackoffMs:900000,maxBackoffMs:3600000}),true);
+    const row=sql.prepare("SELECT attempts,due_at FROM studio_ops WHERE id='recovery:persistent-slot'").get();
+    assert.equal(row.attempts,i+1);
+    if (i===0) assert.equal(Date.parse(row.due_at),t+900000);
+    if (i===1) assert.equal(Date.parse(row.due_at),t+1800000);
+    if (i===2) assert.equal(Date.parse(row.due_at),t+3600000);
+    if (i===5) assert.equal(row.due_at,null);
+    else assert.equal(await claimRecovery(db,'persistent-slot',t+60000,{maxAttempts:6,baseBackoffMs:900000,maxBackoffMs:3600000}),false);
+    t=row.due_at?Date.parse(row.due_at):t+4000000;
+  }
+  assert.equal(await claimRecovery(db,'persistent-slot',t+10000000,{maxAttempts:6,baseBackoffMs:900000,maxBackoffMs:3600000}),false);
+});
+
+test('eligibleStudioRevision retries transient provider errors past 3 in persistent mode while keeping hard blocks closed',async()=>{
+  const {eligibleStudioRevision,PERSISTENT_TRANSIENT_MAX_ATTEMPTS}=await import('../functions/_studio-remediation.js');
+  const past=Date.now()-1000;
+  const transientPrior={slot:'primary',attempts:4,failure:'PROVIDER_HTTP_503',retryAt:past,error:{terminal:true,code:'PROVIDER_HTTP_503'}};
+  // Default (non-persistent) mode keeps strict MAX_REVISIONS=3 and respects error.terminal
+  assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',transientPrior,'primary'),false);
+  // Persistent mode retries transient errors up to cap across RETRYABLE_*/FAILED_RETRYABLE/ABANDONED_STALE_LOCK
+  for (const code of ['PROVIDER_HTTP_503','LLM_CALL_TIMEOUT','LLM_CALL_FAILED','WORKDAY_EPISODE_GENERATION_UNVERIFIED']) {
+    const prior={slot:'primary',attempts:5,failure:code,code,retryAt:past};
+    assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',prior,'primary',{allowPersistentTransient:true}),true);
+    assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',prior,'primary',{allowPersistentTransient:true}),true);
+  }
+  // Future retryAt must wait
+  assert.equal(eligibleStudioRevision('RETRYABLE_TIMEOUT',{slot:'primary',attempts:4,failure:'LLM_CALL_TIMEOUT',retryAt:Date.now()+60000},'primary',{allowPersistentTransient:true}),false);
+  // Cap stops at PERSISTENT_TRANSIENT_MAX_ATTEMPTS
+  assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',{slot:'primary',attempts:PERSISTENT_TRANSIENT_MAX_ATTEMPTS,failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
+  // Already-settled COMPLETED_REJECTED is never reopened
+  assert.equal(eligibleStudioRevision('COMPLETED_REJECTED',{slot:'primary',attempts:3,failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
+  // Hard blocks & committed episodes remain strictly fail-closed even on attempt 1
+  for (const hard of ['PROVIDER_HTTP_402','BILLING_BLOCKED','DEEPSEEK_PAID_ROUTE_BLOCKED','HARD_HOLD','HOLD_DAY','POLICY_QURAN_TTS_FORBIDDEN','POLICY_RELIGIOUS_MODESTY_GUARD','CREATIVE_POD_REJECTED','INVALID_PROVIDER_PAYLOAD']) {
+    assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',{slot:'primary',attempts:1,code:hard,failure:hard,retryAt:past},'primary',{allowPersistentTransient:true}),false,hard);
+  }
+  // Policy/creative revision codes stay capped at MAX_REVISIONS=3 (never extended to 12 by persistent transient mode)
+  for (const rev of ['SHARIA_REVIEW_REJECTED','ANTI_REPETITION_BLOCKED','COUNCIL_AYAH_LOCK','REJECT_IDEA']) {
+    assert.equal(eligibleStudioRevision('FAILED_RETRYABLE',{slot:'primary',attempts:3,code:rev,failure:rev,retryAt:past},'primary',{allowPersistentTransient:true}),false,rev);
+  }
+  assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',{slot:'primary',attempts:1,episode_id:'EP-DONE',failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
+});

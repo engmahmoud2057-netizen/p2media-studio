@@ -81,9 +81,31 @@ export function lessonStatement(db, key, channel, date, state, outcome) {
 }
 
 // Interrupted attempts consume budget. Never reclaim a committed or ambiguous upload.
-export function eligibleStudioRevision(status, prior, slot) {
-  if (prior?.episode_id || prior?.error?.terminal) return false;
+export const TRANSIENT_PERSISTENT_CODES = new Set([
+  'STUDIO_STEP_INTERRUPTED', 'LLM_CALL_TIMEOUT', 'LLM_CALL_FAILED', 'TIMEOUT_OR_ABORT',
+  'PROVIDER_HTTP_503', 'PROVIDER_HTTP_504', 'PROVIDER_HTTP_429',
+  'REVIEW_DEFERRED', 'SANDBASE_HTTP_503', 'SANDBASE_HTTP_429',
+  'SANDBASE_REQUEST_ERROR', 'GEMINI_HTTP_503', 'GEMINI_HTTP_429',
+  'WORKDAY_EPISODE_GENERATION_UNVERIFIED',
+]);
+export const PERSISTENT_TRANSIENT_MAX_ATTEMPTS = 12;
+
+export function eligibleStudioRevision(status, prior, slot, { allowPersistentTransient = false, maxTransientAttempts = PERSISTENT_TRANSIENT_MAX_ATTEMPTS } = {}) {
+  if (prior?.episode_id) return false;
   if (prior?.retryAt>Date.now()) return false;
+  const errCode = String(prior?.error?.code || prior?.failure || prior?.code || '');
+  const isHardBlock = ['BILLING_BLOCKED','PROVIDER_HTTP_402','DEEPSEEK_PAID_ROUTE_BLOCKED',
+    'HARD_HOLD','HOLD_DAY','SHARIA_REVIEW_REJECTED','POLICY_QURAN_TTS_FORBIDDEN',
+    'POLICY_RELIGIOUS_MODESTY_GUARD','CREATIVE_POD_REJECTED','REJECT_IDEA',
+    'ANTI_REPETITION_BLOCKED','COUNCIL_AYAH_LOCK','INVALID_PROVIDER_PAYLOAD'].includes(errCode);
+  if (allowPersistentTransient && !isHardBlock
+      && ['RETRYABLE_TIMEOUT','RETRYABLE_ERROR','FAILED_RETRYABLE','ABANDONED_STALE_LOCK'].includes(status)
+      && prior?.slot===slot
+      && (TRANSIENT_PERSISTENT_CODES.has(errCode) || TRANSIENT_PERSISTENT_CODES.has(String(prior?.failure || '')))
+      && Number.isInteger(prior?.attempts) && prior.attempts>=0 && prior.attempts<maxTransientAttempts) {
+    return true;
+  }
+  if (prior?.error?.terminal) return false;
   // Resume the saved third draft for review only. Never grant a fourth writer call.
   if (Number(prior?.attempts)>=MAX_REVISIONS) return status==='RETRYABLE_ERROR' && prior.slot===slot
     && prior.attempts===MAX_REVISIONS && prior.failure==='REVIEW_DEFERRED' && prior.checkpoint?.resumeCount<2

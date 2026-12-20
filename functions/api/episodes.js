@@ -4,7 +4,7 @@ import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
 import { validateDraft, planVerdicts, resumeData } from '../_studio-remediation.js';
-import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS } from '../_studio-remediation.js';
+import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS, TRANSIENT_PERSISTENT_CODES, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from '../_studio-remediation.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
   CREATIVE_WRITER_MODELS,
@@ -2859,7 +2859,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const prior = extractJsonSafe(existingClaim?.response_json) || {};
     if (prior.code==='REJECT_IDEA'||prior.initial_rejection?.code==='REJECT_IDEA') replacement=true;
     if(extra && replacement) {released.push({slot,rejected:true,status:'REJECT_IDEA'});continue;}
-    const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot);
+    const persistentOpts = { allowPersistentTransient: env?.P2MEDIA_RUNTIME_ENV === 'production' && env?.P2MEDIA_PERSISTENT_TASK_RETRY !== 'false' };
+    const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot,persistentOpts);
     if (existingClaim?.status === 'COMPLETED' || (!revising && existingClaim?.status === 'COMPLETED_REJECTED')) {
       const prev = extractJsonSafe(existingClaim.response_json) || {};
       if (existingClaim.status === 'COMPLETED_REJECTED') {
@@ -2926,11 +2927,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     let rejectedPayload=savedStep.draft;
     const reject = async (payload, extraNotes=[], uncertain=false) => {
+      const transientCode = String(payload?.code || '');
+      const persistentDefer = !uncertain && canRevise && persistentOpts.allowPersistentTransient
+        && TRANSIENT_PERSISTENT_CODES.has(transientCode)
+        && (flight.attempt || 0) < PERSISTENT_TRANSIENT_MAX_ATTEMPTS;
       const retry = !uncertain && canRevise && Boolean(revisionCode(payload)) && (state?.attempts || 0)<MAX_REVISIONS;
       const result = {...state,...payload,slot,rejected:true,notes:[...new Set([...(state?.notes || reviews),...extraNotes])]};
+      if (persistentDefer) {
+        result.attempts = flight.attempt || 0;
+        result.retryAt = Date.now() + Math.min(3600000, 300000 * (2 ** Math.min(flight.attempt || 0, 4)));
+      }
       delete result.checkpoint;
-      if (!retry) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,reasons:payload.reasons || []};
-      const status = uncertain ? 'OUTCOME_UNVERIFIED' : retry ? 'FAILED_RETRYABLE' : 'COMPLETED_REJECTED';
+      if (!retry && !persistentDefer) result.error = {terminal:true,code:payload.code,attempts:state?.attempts || 0,reasons:payload.reasons || []};
+      const status = uncertain ? 'OUTCOME_UNVERIFIED' : (retry || persistentDefer) ? 'FAILED_RETRYABLE' : 'COMPLETED_REJECTED';
       const settle = db.prepare(`UPDATE omega_idempotency_keys SET status=?,response_json=?,updated_at=?
         WHERE idempotency_key=? AND correlation_id=? AND status='IN_PROGRESS'`)
         .bind(status,JSON.stringify(result),new Date().toISOString(),releaseKey,corr);
@@ -2940,12 +2949,12 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           new_value_json=json_set(new_value_json,'$.slot_decisions.'||?,?,'$.publish_action','HOLD_FOR_PRODUCTION_RELEASE')
           WHERE id=? AND changes()=1`).bind(slot,payload.code==='REJECT_IDEA'?'REJECT_IDEA':'HARD_HOLD',policy.id));
       }
-      if (state && !retry) batch.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'blocked:'+payload.code));
+      if (state && !retry && !persistentDefer) batch.push(lessonStatement(db,releaseKey,channelId,wdDate,state,'blocked:'+payload.code));
       if (rejectedPayload && env.P2MEDIA_RUNTIME_ENV==='production') batch.push(rejectedDraft(db,releaseKey,corr,channelId,flight.attempt,rejectedPayload,payload.code,result.notes,payload.reasons));
       const [saved] = await db.batch(batch);
       if (saved?.meta?.changes!==1) throw new Error('REVISION_FENCE_LOST');
-      if (retry) queue.push(slot);
-      else released.push({ok:false,slot,rejected:true,...payload,error:result.error,attempts:state?.attempts || 0});
+      if (retry && !persistentDefer) queue.push(slot);
+      else released.push({ok:false,slot,rejected:!persistentDefer,retryable:persistentDefer,...payload,...(!persistentDefer?{error:result.error}:{}),attempts:result.attempts ?? (state?.attempts || 0)});
     };
     // Fence each costly handoff and keep the owner alive during long provider waits.
     let pending=null, lost=false, step='prepare';
@@ -3516,13 +3525,18 @@ ${shariaRules}
       // Record pre-commit failures only while still owning the claim. Never
       // overwrite a new owner, a settled episode or an uncertain commit.
       if (!lost && step!=='commit' && code==='STUDIO_STEP_INTERRUPTED') {
-        const failure=/^(LLM_CALL_\w+|PROVIDER_HTTP_\d+|BILLING_BLOCKED|INVALID_PROVIDER_PAYLOAD)$/.test(err?.message)?err.message:code;
-        if (flight.attempt>=MAX_REVISIONS || ['BILLING_BLOCKED','PROVIDER_HTTP_402','INVALID_PROVIDER_PAYLOAD'].includes(failure)) {
+        const failure=/^(LLM_CALL_\w+|PROVIDER_HTTP_\d+|SANDBASE_HTTP_\d+|GEMINI_HTTP_\d+|SANDBASE_REQUEST_ERROR|TIMEOUT_OR_ABORT|BILLING_BLOCKED|INVALID_PROVIDER_PAYLOAD)$/.test(err?.message)?err.message:code;
+        const isTransient = persistentOpts.allowPersistentTransient && TRANSIENT_PERSISTENT_CODES.has(failure);
+        const maxAttemptCap = isTransient ? PERSISTENT_TRANSIENT_MAX_ATTEMPTS : MAX_REVISIONS;
+        if (flight.attempt>=maxAttemptCap || ['BILLING_BLOCKED','PROVIDER_HTTP_402','INVALID_PROVIDER_PAYLOAD'].includes(failure)) {
           await reject({status:failure,code:failure,step}).catch(()=>{});
           continue;
         }
-        const status=await deferStudioStep(flight,snapshot(),step,failure,err.retryAfter);
-        released.push({slot,ok:false,status,step});
+        const backoffMs = isTransient
+          ? Math.min(3600000, Math.max(Number(err.retryAfter) || 0, 300000 * (2 ** Math.min(flight.attempt, 4))))
+          : err.retryAfter;
+        const status=await deferStudioStep(flight,snapshot(),step,failure,backoffMs);
+        released.push({slot,ok:false,status,step,retryable:isTransient});
         continue;
       }
       released.push({slot,ok:false,status:code,step});

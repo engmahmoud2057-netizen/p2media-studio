@@ -403,7 +403,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
         AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
         AND status='OUTCOME_UNVERIFIED' AND retry_count<? AND error_msg=?
         AND (?=1 OR json_extract(checkpoint_json,'$.failure.trace_id')=?) AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
-        .bind(entry.job.task_id,prior.correlation_id,retryBlockedBackup?4:5,failure.status,Number(retryBlockedBackup),failure.trace_id||'').first();
+        .bind(entry.job.task_id,prior.correlation_id,8,failure.status,Number(retryBlockedBackup),failure.trace_id||'').first();
       if(task) {
         const nextRetry = Number(task.retry_count || 0) + 1;
         restoredOrdinals.add(entry.job.ordinal);
@@ -427,7 +427,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
     const task = blocked
       ? await db.prepare(`SELECT retry_count FROM omega_tasks
           WHERE id=? AND correlation_id=? AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT'
-            AND status='FAILED' AND lease_id IS NULL AND retry_count<4
+            AND status='FAILED' AND lease_id IS NULL AND retry_count<12
             AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'`)
           .bind(entry.job.task_id, prior.correlation_id).first()
       : providerReject
@@ -1163,7 +1163,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         && priorRetries < OMEGA_CONTRACT_POLICY.max_task_retries
       );
       if (canBoundedRetry && await db.prepare(`SELECT 1 FROM omega_tasks WHERE id=? AND status='RUNNING'
-          AND lease_id=? AND retry_count=? AND (?=1 OR retry_count<max_retries) AND retry_count<3`).bind(record.job.task_id,leaseId,priorRetries,Number(Boolean(continuation))).first()) {
+          AND lease_id=? AND retry_count=? AND (?=1 OR retry_count<max_retries) AND retry_count<8`).bind(record.job.task_id,leaseId,priorRetries,Number(Boolean(continuation))).first()) {
         const nextRetry = priorRetries + 1;
         const reviewHint = failureSubreason === 'INVALID_REVIEW_JSON'
           ? ' أرجع كائن JSON خام فقط بدون أي نص خارجه أو علامات markdown: {"decision_ar":"...","follow_ups":[],"slot_decisions":{"primary":"APPROVE_SLOT","secondary":"APPROVE_SLOT"}}'
@@ -1180,7 +1180,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         });
         const retryWrite = write(active, 'JOB_ASSIGNED', retryState, expectedActiveJson);
         const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',lease_id=NULL,retry_count=retry_count+1,max_retries=MAX(max_retries,retry_count+1),error_msg=?,updated_at=?
-          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND retry_count<3 AND changes()=1
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND retry_count<8 AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=?)`)
           .bind(`${status}:${failureSubreason}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id, leaseId, key, retryState);
         if ((await db.batch([retryWrite, retryTask])).every(savedOnce)) {

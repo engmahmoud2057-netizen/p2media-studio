@@ -20,12 +20,19 @@ export function rejectedDraft(db,key,owner,channel,attempt,draft,code,notes,reas
     .bind(crypto.randomUUID(),channel,key,attempt,JSON.stringify(draft),field,[code,...(reason||[])].join('|'),JSON.stringify(notes),key,owner);
 }
 
-export async function claimRecovery(db,key,now=Date.now()) {
+export async function claimRecovery(db,key,now=Date.now(),{maxAttempts=3,baseBackoffMs=900000,maxBackoffMs=3600000}={}) {
+  const cap = Math.max(1, Number(maxAttempts) || 3);
+  const existing = cap > 3
+    ? await db.prepare('SELECT attempts FROM studio_ops WHERE id=? LIMIT 1').bind('recovery:'+key).first().catch(() => null)
+    : null;
+  const curAttempts = Number(existing?.attempts || 0);
+  const scaledDelay = curAttempts <= 0 ? baseBackoffMs : Math.min(maxBackoffMs, baseBackoffMs * (2 ** Math.min(curAttempts, 4)));
+  const nextDueIso = new Date(now + scaledDelay).toISOString();
   const row=await db.prepare(`INSERT INTO studio_ops(id,status,attempts,due_at) VALUES (?,'RECOVERY',1,?)
     ON CONFLICT(id) DO UPDATE SET attempts=attempts+1,updated_at=CURRENT_TIMESTAMP,
-      due_at=CASE WHEN attempts=1 THEN ? ELSE NULL END
-    WHERE status='RECOVERY' AND attempts<3 AND due_at<=? RETURNING attempts`)
-    .bind('recovery:'+key,new Date(now+900000).toISOString(),new Date(now+3600000).toISOString(),new Date(now).toISOString()).first();
+      due_at=CASE WHEN attempts+1 < ? THEN ? ELSE NULL END
+    WHERE status='RECOVERY' AND attempts<? AND due_at<=? RETURNING attempts`)
+    .bind('recovery:'+key,new Date(now+baseBackoffMs).toISOString(),cap,cap>3?nextDueIso:new Date(now+3600000).toISOString(),cap,new Date(now).toISOString()).first();
   return Boolean(row?.attempts);
 }
 
