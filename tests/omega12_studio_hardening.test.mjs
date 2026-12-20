@@ -433,19 +433,29 @@ test('a fresh QA turn requires authenticated timeout evidence and refuses a prev
   }
 });
 
-test('studio release backup prefers Gemma 4 over GPT-OSS, covers timeouts/cooldowns, and blocks 402',async()=>{
+test('studio release backup picks GPT-OSS for heavy writer, Gemma 4 for light review, covers timeouts/soft-reserve, and blocks 402',async()=>{
   const {studioReleaseBackupTargets}=await import('../functions/_studio-backup.js');
+  const {selectComplexityRoutingTier}=await import('../functions/_omega-cognitive-policy.js');
   const qualified=[
     {model:'@cf/openai/gpt-oss-120b',qualified:true,cost_usd:0},
     {model:'@cf/google/gemma-4-26b-a4b-it',qualified:true,cost_usd:0},
     {model:'@cf/zai-org/glm-4.7-flash',qualified:false,cost_usd:0},
   ];
-  for (const s of [429,503,504,'LLM_CALL_TIMEOUT','TIMEOUT_OR_ABORT','SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED','SANDBASE_COOLDOWN_FAST_FAILOVER']) {
-    assert.deepEqual(studioReleaseBackupTargets(s,qualified),['@cf/google/gemma-4-26b-a4b-it','@cf/openai/gpt-oss-120b']);
+  for (const s of [429,503,504,'LLM_CALL_TIMEOUT','TIMEOUT_OR_ABORT','SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED','SANDBASE_COOLDOWN_FAST_FAILOVER','GEMINI_VISION_SOFT_RESERVE_PROTECTED']) {
+    assert.deepEqual(studioReleaseBackupTargets(s,qualified,{maxTokens:1024}),['@cf/google/gemma-4-26b-a4b-it','@cf/openai/gpt-oss-120b']);
+    assert.deepEqual(studioReleaseBackupTargets(s,qualified,{maxTokens:3072}),['@cf/openai/gpt-oss-120b','@cf/google/gemma-4-26b-a4b-it']);
   }
-  assert.deepEqual(studioReleaseBackupTargets(402,qualified),[]);
-  assert.deepEqual(studioReleaseBackupTargets('DEEPSEEK_PAID_ROUTE_BLOCKED',qualified),[]);
+  assert.deepEqual(studioReleaseBackupTargets(402,qualified,{maxTokens:3072}),[]);
+  assert.deepEqual(studioReleaseBackupTargets('DEEPSEEK_PAID_ROUTE_BLOCKED',qualified,{maxTokens:1024}),[]);
   assert.deepEqual(studioReleaseBackupTargets(503,[{model:'@cf/google/gemma-4-26b-a4b-it',qualified:true,cost_usd:0.01}]),[]);
+  // With geminiVisionOnly=false: DeepSeek stays primary and Gemini 3.8->3.7->3.6 acts as 2nd fallback!
+  for (const cap of ['production_workday_episode_release','production_workday_episode_review']) {
+    const plan=selectComplexityRoutingTier({capability:cap,geminiVisionOnly:false});
+    assert.equal(plan.routing_tier,'deepseek_first');
+    assert.equal(plan.preferred_order[0],'deepseek/deepseek-v4.1-flash:free');
+    assert.deepEqual(plan.preferred_order.slice(1),['gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash']);
+    assert.notEqual(plan.allow_gemini_escalation,false);
+  }
 });
 
 test('SandBase transient circuit breaker trips on 2 failures and mirrors cooldown onto deepseek_free',async()=>{

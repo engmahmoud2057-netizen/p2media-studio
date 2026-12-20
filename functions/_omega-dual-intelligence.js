@@ -2539,7 +2539,7 @@ export async function callDeepSeekProvider(env, prompt, {
     const ctx=requestContext();
     const isStudioReleaseCap = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
     const hasWorkersAiBackup = Boolean(env.AI && env.ARENA_DB && env.ARENA_DB !== db);
-    const reserveForStudioRelease = Boolean(ctx && hasWorkersAiBackup && isStudioReleaseCap && !arena && env.P2MEDIA_GEMINI_VISION_ONLY === 'true' && Date.now() - ctx.start < 72000);
+    const reserveForStudioRelease = Boolean(ctx && hasWorkersAiBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 50000);
     const reserveForBackup=ctx && hasWorkersAiBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task'].includes(capability)
       && isHostedWorkday && !arena && env.P2MEDIA_GEMINI_VISION_ONLY==='true';
@@ -2547,7 +2547,7 @@ export async function callDeepSeekProvider(env, prompt, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(30000, Math.max(1000, ctx.start + 65000 - Date.now()))) }
+      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(25000, Math.max(8000, ctx.start + 65000 - Date.now()))) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
@@ -3185,7 +3185,7 @@ export async function executeDualReasoning(db, env = {}, {
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
   async function studioFallback(dsResult) {
     if (['production_workday_episode_release','production_workday_episode_review'].includes(capability)
-        && cleanChannel==='tamanina_space' && geminiVisionOnlyText
+        && cleanChannel==='tamanina_space'
         && dsResult?.provider==='sandbase_deepseek_free'
         && dsResult?.status !== 402 && dsResult?.error_code !== 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
       const code = String(dsResult?.error_code || '');
@@ -3193,9 +3193,11 @@ export async function executeDualReasoning(db, env = {}, {
         ? dsResult.status
         : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
           ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
-          : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
-            ? code
-            : null;
+          : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED')
+            ? 'GEMINI_VISION_SOFT_RESERVE_PROTECTED'
+            : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
+              ? code
+              : null;
       if (!statusOrReason) return null;
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
@@ -3340,6 +3342,8 @@ export async function executeDualReasoning(db, env = {}, {
       });
       if (!softReserve.allowed) {
         if (!await settleReservation()) return settlementFailure();
+        const fallback = await studioFallback({ provider: 'sandbase_deepseek_free', status: 503, error_code: 'GEMINI_VISION_SOFT_RESERVE_PROTECTED' });
+        if (fallback) return fallback;
         return {
           ok: false,
           status: 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
