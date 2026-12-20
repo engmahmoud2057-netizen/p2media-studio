@@ -687,12 +687,13 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
   correlationId = '',
   deadline = inferenceDeadline(),
   protectedNeurons=0,
+  allowWorkdayOutCap=false,
   preferredModels = ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'],
 } = {}) {
   if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
   if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
 
-  const outCap = Math.min(protectedNeurons >= WORKERS_AI_PRODUCTION_RESERVE_NEURONS ? 3072 : 1024, Math.max(384, Number(maxTokens) || 900));
+  const outCap = Math.min((allowWorkdayOutCap || protectedNeurons >= WORKERS_AI_PRODUCTION_RESERVE_NEURONS) ? 3072 : 1024, Math.max(384, Number(maxTokens) || 900));
   const summary = await getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => ({ db_unavailable: true }));
   if (summary.db_unavailable) return null;
 

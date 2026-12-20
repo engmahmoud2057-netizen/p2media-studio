@@ -394,12 +394,16 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   for (const entry of entries) {
     const failure=entry.worker_failure;
     if (failure?.outcome_unverified && !entry.artifact) {
-      const continuation=await workdayTextContinuation(db,env,{...record,job:entry.job},failure);
+      const retryBlockedBackup = failure.status === 'WORKDAY_PROTECTED_BACKUP_UNVERIFIED'
+        && Boolean(entry.job?.text_continuation?.trace_id);
+      const continuation = retryBlockedBackup
+        ? entry.job.text_continuation
+        : await workdayTextContinuation(db,env,{...record,job:entry.job},failure);
       const task=continuation && await db.prepare(`SELECT id, retry_count FROM omega_tasks WHERE id=? AND correlation_id=?
         AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
-        AND status='OUTCOME_UNVERIFIED' AND retry_count<3 AND error_msg=?
-        AND json_extract(checkpoint_json,'$.failure.trace_id')=? AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
-        .bind(entry.job.task_id,prior.correlation_id,failure.status,failure.trace_id).first();
+        AND status='OUTCOME_UNVERIFIED' AND retry_count<? AND error_msg=?
+        AND (?=1 OR json_extract(checkpoint_json,'$.failure.trace_id')=?) AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
+        .bind(entry.job.task_id,prior.correlation_id,retryBlockedBackup?4:3,failure.status,Number(retryBlockedBackup),failure.trace_id||'').first();
       if(task) {
         const nextRetry = Number(task.retry_count || 0) + 1;
         restoredOrdinals.add(entry.job.ordinal);
@@ -423,7 +427,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
     const task = blocked
       ? await db.prepare(`SELECT retry_count FROM omega_tasks
           WHERE id=? AND correlation_id=? AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT'
-            AND status='FAILED' AND lease_id IS NULL AND retry_count<3
+            AND status='FAILED' AND lease_id IS NULL AND retry_count<4
             AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'`)
           .bind(entry.job.task_id, prior.correlation_id).first()
       : providerReject

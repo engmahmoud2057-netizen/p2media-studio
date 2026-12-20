@@ -20,7 +20,7 @@ export async function protectedBackup(env,status,options) {
   try {
     result=await executeProductionInteractiveWorkersAi(env.DB,env,{...options,
       deadline:Math.min(ctx.start+93000,Date.now()+(independent?70000:30000)),
-      preferredModels:[model],protectedNeurons:WORKERS_AI_PRODUCTION_RESERVE_NEURONS+1900});
+      preferredModels:[model],protectedNeurons:500,allowWorkdayOutCap:true});
     return result?.ok && result.model===model && result.provider_response.usage.cost_usd===0 ? result : null;
   } finally {
     await receipt(ctx,pos,'cloudflare_workers_ai',model,null,Date.now()-start,

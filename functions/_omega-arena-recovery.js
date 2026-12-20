@@ -150,6 +150,29 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     const marker = await env.ARENA_DB.prepare('SELECT purpose FROM arena_isolation WHERE id = 1').first().catch(() => null);
     if (marker?.purpose !== 'p2media-public-arena') return null;
 
+    // Never let background Arena batches consume the shared free Workers AI pool while
+    // Production has an active or incomplete workday waiting to finish or release.
+    if (env?.DB) {
+      const todayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(nowMs));
+      const prodBusy = await env.DB.prepare(
+        `SELECT idempotency_key, status FROM omega_idempotency_keys
+          WHERE scope = 'founder_live_workday' AND channel_id = 'tamanina_space'
+            AND instr(idempotency_key, ?) = 1
+            AND status IN ('QUEUED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'WORKER_CLAIMED', 'WORKER_FAILED', 'WORKER_OUTCOME_UNVERIFIED')
+          LIMIT 1`
+      ).bind(`founder-live-workday:tamanina_space:${todayCairo}`).first().catch(() => null);
+      if (prodBusy?.idempotency_key) {
+        return {
+          dispatched: false,
+          reason: 'PRODUCTION_WORKDAY_PRIORITY',
+          prod_workday_key: prodBusy.idempotency_key,
+          prod_workday_status: prodBusy.status,
+          trigger_source: triggerSource,
+          slot,
+        };
+      }
+    }
+
     // Fetch all incomplete paused/preregistered confirmatory batches for current SHA or registered frozen V5/V4 refs (non-starving)
     const allowedReleases = [...new Set([currentSha, V5_RELEASE, V4_RELEASE])];
     const placeholders = allowedReleases.map(() => '?').join(', ');
