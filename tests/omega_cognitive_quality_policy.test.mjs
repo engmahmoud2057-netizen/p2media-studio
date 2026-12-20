@@ -461,6 +461,96 @@ test('live measuredRequest caps Telegram thinkingLevel high->medium and guards e
   assert.deepEqual(capturedThinking, ['medium', 'medium']);
 
   const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
-  assert.match(dualSrc, /Math\.min\(28000, Math\.max\(8000, remBudgetMs - 8000\)\)/);
+  assert.match(dualSrc, /const perAttemptCapMs = deepseekFirst \? 18000 : 28000;/);
+  assert.match(dualSrc, /Math\.min\(perAttemptCapMs, Math\.max\(8000, remBudgetMs - 6000\)\)/);
   assert.match(dualSrc, /if \(!attemptTimedOut && \(transportError \|\| \(attemptCalls && !failure\?\.status && !answer\?\.text\)\)\)/);
+});
+
+test('Complexity Router Telegram policy calls SandBase DeepSeek FIRST, falls back to Gemini on 503 without repeating SandBase, and enforces soft reserve', async () => {
+  const { readPrivateTelegramProviderCooldown } = await import('../functions/_omega-dual-intelligence.js');
+  const db = await createSqliteD1();
+  const baseEnv = {
+    ...makeProductionPolicyEnv(db),
+    P2MEDIA_COMPLEXITY_ROUTER_ENABLED: 'true',
+    P2MEDIA_GEMINI_VISION_ONLY: 'false',
+    P2MEDIA_SANDBASE_ACCOUNT_TIER: 'silver',
+  };
+  const cd = await readPrivateTelegramProviderCooldown(db, baseEnv);
+  assert.equal(cd.provider, 'deepseek_free');
+
+  // 1) SandBase healthy -> ZERO Gemini calls
+  const hit1 = [];
+  const r1 = await runTelegramReasoning(baseEnv, 'تحليل بسيط لحالة القناة', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-DS-FIRST-1',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      hit1.push(u);
+      if (u.includes('api.sandbase.ai/v1/models/')) return Response.json({ id: APPROVED_DEEPSEEK_FLOOR_MODEL, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+      if (u.includes('api.sandbase.ai/v1/models')) return Response.json({ data: [{ id: APPROVED_DEEPSEEK_FLOOR_MODEL, context_length: 1048576 }] });
+      if (u.includes('/v1/chat/completions')) return Response.json({ id: 'sb-first-1', model: APPROVED_DEEPSEEK_FLOOR_MODEL, choices: [{ message: { content: '{"intent":"DIRECT_ANSWER","answer":"تمام من SandBase"}' } }], usage: { prompt_tokens: 40, completion_tokens: 20, total_tokens: 60, cost_usd: 0 } });
+      if (u.includes('/v1/account/history')) return Response.json({ items: [{ id: 'sb-first-1', model: APPROVED_DEEPSEEK_FLOOR_MODEL, status: 'completed', user_cost: 0 }] });
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+  assert.equal(r1.executionKind, 'QUALIFIED_FALLBACK');
+  assert.equal(r1.metadata.provider, 'sandbase_deepseek_free');
+  assert.ok(hit1.every((u) => !u.includes('generativelanguage.googleapis.com')), 'Must NOT hit Gemini when SandBase succeeds');
+
+  // 2) SandBase HTTP 503 -> falls back to Gemini 3.8 ONCE (no double SandBase hit!)
+  let sbChatHits = 0;
+  let gemHits = 0;
+  const r2 = await runTelegramReasoning(baseEnv, 'تحليل احتياطي لحالة القناة', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-DS-FIRST-2',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('api.sandbase.ai/v1/models/')) return Response.json({ id: APPROVED_DEEPSEEK_FLOOR_MODEL, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+      if (u.includes('api.sandbase.ai/v1/models')) return Response.json({ data: [{ id: APPROVED_DEEPSEEK_FLOOR_MODEL, context_length: 1048576 }] });
+      if (u.includes('/v1/chat/completions')) { sbChatHits += 1; return new Response('{"error":"overload"}', { status: 503 }); }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        gemHits += 1;
+        return Response.json({
+          modelVersion: 'gemini-3.8-flash',
+          responseId: 'gem-fb-2',
+          candidates: [{ content: { parts: [{ text: '{"intent":"DIRECT_ANSWER","answer":"بديل Gemini جاهز"}' }] } }],
+          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 20, totalTokenCount: 70 },
+        });
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+  assert.equal(sbChatHits, 1, 'SandBase must NOT be retried a second time after Gemini escalation');
+  assert.equal(gemHits, 1);
+  assert.equal(r2.executionKind, 'LLM_EXECUTION');
+  assert.equal(r2.metadata.provider, 'google_gemini');
+  assert.equal(r2.metadata.model, 'gemini-3.8-flash');
+
+  // 3) Soft reserve exhausted (12 non-Vision Gemini traces today) + SandBase 503 -> blocks Gemini to protect TTS/Vision QA!
+  const todayIso = new Date().toISOString().slice(0, 10) + 'T05:00:00Z';
+  for (let i = 0; i < 12; i++) {
+    await db.prepare(
+      `INSERT INTO omega_execution_traces (execution_id, intelligence_architecture_version, channel_id, employee_id, correlation_id, actual_model_and_provider_json, created_at)
+       VALUES (?, 'OMEGA-12', 'tamanina_space', 'AGT-10', ?, '{"provider":"google_gemini"}', ?)`
+    ).bind(`OMG-TRC-SR-${i}`, `CORR-SR-${i}`, todayIso).run();
+  }
+  let gemBlockedHits = 0;
+  const r3 = await runTelegramReasoning(baseEnv, 'تحليل محجوب بحارس الاحتياطي', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    correlationId: 'CORR-DS-FIRST-3',
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('api.sandbase.ai/v1/models/')) return Response.json({ id: APPROVED_DEEPSEEK_FLOOR_MODEL, enabled: true, model_card: { prompt_token_price: 0, completion_token_price: 0 } });
+      if (u.includes('api.sandbase.ai/v1/models')) return Response.json({ data: [{ id: APPROVED_DEEPSEEK_FLOOR_MODEL, context_length: 1048576 }] });
+      if (u.includes('/v1/chat/completions')) return new Response('{"error":"overload"}', { status: 503 });
+      if (u.includes('generativelanguage.googleapis.com')) { gemBlockedHits += 1; throw new Error('must not call Gemini'); }
+      throw new Error(`Unexpected URL: ${u}`);
+    },
+  });
+  assert.equal(gemBlockedHits, 0);
+  assert.equal(r3.executionKind, 'BLOCKED');
+  assert.equal(r3.reason, 'GEMINI_VISION_SOFT_RESERVE_PROTECTED');
 });

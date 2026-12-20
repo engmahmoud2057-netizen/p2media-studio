@@ -1696,13 +1696,17 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
   let retrievedMemoryIds = [];
   let retrievedSkillIds = [];
   let activeMods = [];
-  if (hasScopedLiveContext && db && !actionSummary && freshInput) {
-    const [knowledge, synapse, skills] = await Promise.all([
-      retrieveInstitutionalKnowledge(db, { channelId, employeeId: specialist.id, queryAr: userText, topK: 2, includeCompanyWide: false }).catch(() => []),
-      readTrustedSynapseScope(db, { env, channelId, employeeId: specialist.id }),
-      listVerifiedFractalSkills(db, { env, channelId, limit: 3 }),
-    ]);
-    const relevant = (rows, format) => rows.filter(row => {
+  const capRead = (promise, ms = 6000) => Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+  const prefetchOmegaPromise = (hasScopedLiveContext && db && !actionSummary && freshInput)
+    ? Promise.all([
+        capRead(retrieveInstitutionalKnowledge(db, { channelId, employeeId: specialist.id, queryAr: userText, topK: 2, includeCompanyWide: false }).catch(() => []), 5000),
+        capRead(readTrustedSynapseScope(db, { env, channelId, employeeId: specialist.id }), 5000),
+        capRead(listVerifiedFractalSkills(db, { env, channelId, limit: 3 }), 5000),
+      ])
+    : null;
+  if (prefetchOmegaPromise && !privateRead) {
+    const [knowledge, synapse, skills] = await prefetchOmegaPromise;
+    const relevant = (rows, format) => (rows || []).filter(row => {
       const text = format(row);
       return !detectCrossChannelContamination(channelId, text).contaminated
         && rankTelegramContext(userText, [text], 1, 280).length > 0;
@@ -1743,7 +1747,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     let prompt = resume?.prompt;
     if (privateRead && freshInput) {
       const { production: asksEpisodes, council: asksCouncil } = classifyOperationalContext(userText);
-      const [memory, turns, work, episode, council, councilRun, empProfile, liveShift] = await Promise.all([
+      const [omegaTriplet, memory, turns, work, episode, council, councilRun, empProfile, liveShift] = await Promise.all([
+        prefetchOmegaPromise || Promise.resolve([[], null, []]),
         db.prepare(`SELECT id, title_ar || ' ' || lesson_ar text FROM creator_agent_memory
           WHERE channel_id=? AND agent_id IN (?, 'ALL', 'FOUNDER') AND importance>0
           AND COALESCE(memory_type,'') NOT LIKE 'quarantined%'
@@ -1773,10 +1778,38 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         asksCouncil ? db.prepare(`SELECT status, updated_at, json_extract(response_json,'$.status') result_code
           FROM omega_idempotency_keys WHERE channel_id=? AND idempotency_key=?`)
           .bind(channelId, 'council-public:' + channelId + ':' + cairo.date).first().catch(() => null) : null,
-        loadEmployeeKnowledgeProfile(db, { channelId, employeeId: specialist.id }).catch(() => null),
+        capRead(loadEmployeeKnowledgeProfile(db, { channelId, employeeId: specialist.id }).catch(() => null), 6000),
         (specialist.id === 'AGT-10' || ((execAuthorized || resume?.noticeTrace) && /(?:ورد[يى]|مهام|مهم[هة]|تعطيل|مؤسس|إنتاج|انتاج|تفويض|قرار|عمل|[شس]غل|حالة|حال[ةه]|مجلس|فيديو|حلق|نشر|مشكله|مشكلة|اخبار|أخبار|وضع|حصة|حصه|كوتا|ميزاني|جيت|github|workday|shift|production|hold|audit)/iu.test(userText)))
-          ? readTelegramShift(env, channelId, cairo.date).catch(() => null) : null,
+          ? capRead(readTelegramShift(env, channelId, cairo.date).catch(() => null), 6000) : null,
       ]);
+      if (prefetchOmegaPromise) {
+        const [knowledge, synapse, skills] = omegaTriplet || [[], null, []];
+        const relevantMeta = (rows, format) => (rows || []).filter(row => {
+          const text = format(row);
+          return !detectCrossChannelContamination(channelId, text).contaminated
+            && rankTelegramContext(userText, [text], 1, 280).length > 0;
+        }).slice(0, 2);
+        const kList = (knowledge || []).filter(k => !detectCrossChannelContamination(channelId, k.title_ar + ' ' + k.content_ar).contaminated);
+        const sList = relevantMeta(synapse?.experiences || [], row => row.compressed_summary_ar);
+        const fList = relevantMeta(skills || [], row => row.title_ar);
+        retrievedKnwIds = [...kList.map((k) => k.id), ...sList.map((s) => s.id)];
+        retrievedSkillIds = fList.map((f) => f.id);
+        activeMods = [
+          'omega_foundation',
+          ...(execAuthorized ? ['executive_tools'] : []),
+          ...(kList.length ? ['collective_brain'] : []),
+          ...(sList.length ? ['synapse'] : []),
+          ...(fList.length ? ['fractal'] : []),
+        ];
+        if (kList.length || sList.length || fList.length) {
+          omegaLiveContextAr = [
+            `\n=== سياق OMEGA + SYNAPSE + FRACTAL الحقيقي المعزول لهذه القناة فقط ===`,
+            kList.length ? `• معارف مؤسسية: ${kList.map((k) => `${k.title_ar}: ${String(k.content_ar || '').slice(0, 160)}`).join(' | ')}` : '',
+            sList.length ? `• خبرات SYNAPSE: ${sList.map((s) => s.compressed_summary_ar).join(' | ')}` : '',
+            fList.length ? `• مهارات FRACTAL: ${fList.map((f) => f.title_ar).join(' | ')}` : '',
+          ].filter(Boolean).join('\n');
+        }
+      }
       const relevant = (rows, limit, cap, recent) => rankTelegramContext(userText,
         rows.filter(text => text && !detectCrossChannelContamination(channelId, text).contaminated), limit, cap, recent);
       const workRows = (work?.results || []).map(({task, output}) => [task, output].filter(Boolean).join(' '));

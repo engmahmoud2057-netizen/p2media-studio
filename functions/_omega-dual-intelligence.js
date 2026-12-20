@@ -308,7 +308,7 @@ const privateTelegramHealthKey = env => (env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KE
   ? 'gemini_private_telegram' : 'gemini_public_audience';
 
 export async function readPrivateTelegramProviderCooldown(db, env) {
-  if (isGeminiVisionOnlyPolicy(env)) {
+  if (isGeminiVisionOnlyPolicy(env) || isComplexityRouterEnabled(env)) {
     return getProviderHealth(db, 'deepseek_free');
   }
   return getProviderHealth(db, privateTelegramHealthKey(env));
@@ -348,11 +348,12 @@ export async function runPrivateTelegramGemini(env, prompt, {
   // Gemini cascade (3.8 -> 3.7 -> 3.6) -> SandBase DeepSeek (`deepseek/deepseek-v4.1-flash:free`) ONLY.
   // NEVER downgrade below DeepSeek to GPT-OSS or weaker Workers AI models; wait patiently
   // within the 20-minute cloud safety window instead.
-  const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs) => {
+  const tryDeepSeekPrivateFallback = async (primaryReason, primaryMeta, priorCalls, startedMs, { allowTimeoutFailover = false } = {}) => {
     if (canFallbackDeepSeek) {
       const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: true }));
       if (!dsHealth.cooldown_active) {
-        const dsEffort = resolvedThinking || 'medium';
+        const liveCtx = requestContext();
+        const dsEffort = (liveCtx && resolvedThinking === 'high') ? 'medium' : (resolvedThinking || 'medium');
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
           maxTokens: null,
@@ -367,6 +368,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
           deadline,
           db: env.DB,
         }).catch(() => null);
+        if (allowTimeoutFailover && dsRes?.timed_out && liveCtx) {
+          return { skipped_for_fallback: true, calls: priorCalls + 1, reason: dsRes.error_code || 'SANDBASE_TIMEOUT' };
+        }
         if (!dsRes || dsRes.reconcile_before_retry) {
           return { calls: priorCalls + 1, reason: 'SANDBASE_OUTCOME_UNKNOWN', executionKind: 'BLOCKED' };
         }
@@ -431,6 +435,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
         // Surface actual SandBase chat-inference failures (e.g., SANDBASE_EMPTY_RESPONSE, SANDBASE_HTTP_502)
         // instead of silently returning null and masking them as GEMINI_HTTP_429_PRIVATE_FALLBACK_NOT_QUALIFIED.
         if (dsRes && !dsRes.ok && !dsRes.availability && dsRes.error_code) {
+          if (allowTimeoutFailover && /^(?:SANDBASE_HTTP_(?:429|502|503|504)|SANDBASE_EMPTY_RESPONSE)$/.test(dsRes.error_code)) {
+            return { skipped_for_fallback: true, calls: priorCalls + 1, reason: dsRes.diagnostic_code || dsRes.error_code };
+          }
           return {
             calls: priorCalls + 1,
             reason: dsRes.diagnostic_code || dsRes.error_code,
@@ -444,6 +451,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
             },
           };
         }
+      } else if (allowTimeoutFailover) {
+        return { skipped_for_fallback: true, calls: priorCalls, reason: dsHealth.last_error_code || 'DEEPSEEK_COOLDOWN_ACTIVE' };
       }
     }
     return null;
@@ -460,6 +469,42 @@ export async function runPrivateTelegramGemini(env, prompt, {
     );
     if (fb) return fb;
     return deny('DEEPSEEK_TEXT_POOL_UNAVAILABLE');
+  }
+
+  // Complexity Router (Production policy): SandBase DeepSeek FIRST ($0.00, 2,000/day Silver) ->
+  // Gemini 3.8 -> 3.7 -> 3.6 SECOND only on transient SandBase failure/cooldown/timeout,
+  // strictly guarded by evaluateGeminiSoftReserve so Voice TTS & Vision QA always keep headroom!
+  const deepseekFirst = isComplexityRouterEnabled(env) && canFallbackDeepSeek;
+  let deepseekAttempted = false;
+  let priorCallsFromDs = 0;
+  let deepseekFirstReason = null;
+  if (deepseekFirst) {
+    deepseekAttempted = true;
+    const dsPrimary = await tryDeepSeekPrivateFallback(
+      'COMPLEXITY_ROUTER_DEEPSEEK_FIRST',
+      { attempted_provider: 'sandbase_deepseek_free', routing_tier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST },
+      0,
+      start,
+      { allowTimeoutFailover: true },
+    );
+    if (dsPrimary && !dsPrimary.skipped_for_fallback) return dsPrimary;
+    priorCallsFromDs = Number(dsPrimary?.calls || 0);
+    deepseekFirstReason = dsPrimary?.reason || 'DEEPSEEK_PRIMARY_UNAVAILABLE';
+    const softReserve = await evaluateGeminiSoftReserve(env.DB, {
+      routingTier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
+      isVision: false,
+    }).catch(() => ({ allowed: true }));
+    if (!softReserve?.allowed) {
+      return {
+        calls: priorCallsFromDs,
+        reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
+        metadata: {
+          deepseek_primary_reason: deepseekFirstReason,
+          gemini_soft_reserve: softReserve,
+        },
+        executionKind: 'BLOCKED',
+      };
+    }
   }
   const allowedStudioModels = parseQualifiedGeminiModels(env, model || env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL);
   const rawCascade = Array.isArray(models) && models.length ? models : (model ? [model] : []);
@@ -508,7 +553,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
     return fb || deny(reason);
   }
 
-  let totalCalls = 0;
+  let totalCalls = priorCallsFromDs;
   let lastFailure = null;
   let lastReason = null;
   for (let mIdx = 0; mIdx < eligibleCascade.length; mIdx += 1) {
@@ -552,8 +597,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
       cascadeAttempts.push({ model: candModel, skipped: true, error_code: lastReason, remaining_ms: remBudgetMs });
       break;
     }
+    const perAttemptCapMs = deepseekFirst ? 18000 : 28000;
     const perAttemptLimitMs = (liveReqCtx && remBudgetMs > 6000)
-      ? Math.min(28000, Math.max(8000, remBudgetMs - 8000))
+      ? Math.min(perAttemptCapMs, Math.max(8000, remBudgetMs - 6000))
       : null;
 
     let attemptCalls = 0, failure = null, answer = null, transportError = null, attemptTimedOut = false;
@@ -674,12 +720,12 @@ export async function runPrivateTelegramGemini(env, prompt, {
     latency_ms: Date.now() - start,
     http_status: lastFailure?.status ?? null,
   };
-  const fb = await tryDeepSeekPrivateFallback(
+  const fb = deepseekAttempted ? null : await tryDeepSeekPrivateFallback(
     lastReason || (lastFailure?.status ? `GEMINI_HTTP_${lastFailure.status}` : primaryReason),
     primaryMeta, totalCalls, start
   );
   if (fb) return fb;
-  return { calls: totalCalls, reason: primaryReason, metadata: primaryMeta, executionKind: 'BLOCKED' };
+  return { calls: totalCalls, reason: primaryReason, metadata: { ...primaryMeta, ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}) }, executionKind: 'BLOCKED' };
 }
 
 export function resolveDualIntelligenceMode(env = {}) {
@@ -2566,6 +2612,7 @@ export async function callDeepSeekProvider(env, prompt, {
     const isStudioReleaseCap = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
     const hasWorkersAiBackup = Boolean(env.AI && env.ARENA_DB && env.ARENA_DB !== db);
     const reserveForStudioRelease = Boolean(ctx && hasWorkersAiBackup && isStudioReleaseCap && !arena && Date.now() - ctx.start < 50000);
+    const reserveForPrivateTelegram = Boolean(ctx && capability === 'private_telegram_conversation' && !arena && Date.now() - ctx.start < 65000);
     const reserveForBackup=ctx && hasWorkersAiBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task'].includes(capability)
       && isHostedWorkday && !arena && env.P2MEDIA_GEMINI_VISION_ONLY==='true';
@@ -2574,6 +2621,7 @@ export async function callDeepSeekProvider(env, prompt, {
       headers,
       redirect: 'manual',
       ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(25000, Math.max(8000, ctx.start + 65000 - Date.now()))) }
+        : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(35000, Math.max(10000, ctx.start + 72000 - Date.now()))) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
@@ -2815,6 +2863,7 @@ export async function callDeepSeekProvider(env, prompt, {
       provider: providerLabel,
       model: modelId,
       error_code: errCode,
+      timed_out: timeout,
       error_detail: hostedInference ? undefined : msg.slice(0, 300),
       ...(!paidRoute ? { reconcile_before_retry: true } : {}),
       latency_ms: Date.now() - t0,
