@@ -1395,3 +1395,11 @@ test('only a held morning with founder-approved followup gets one independent wo
   const out=await executePublicWorkdayCloudStage(env,{workdayId:run.workday_id,commitSha:sha,stage:'council'});
   assert.equal(out.status,'JOB_ASSIGNED',JSON.stringify(out));
 });
+
+test('studio handoffs recognize Arabic finite verbs even when labelled text',async()=>{
+  const {routeAssignment}=await import('../functions/_workday-delivery.js');
+  for(const [task_ar,type] of [['ينتج ملف الدوبلاج الصوتي','AUDIO_MASTER'],['يعمل QA على المزامنة','AV_QA'],
+    ['المراجعة التنفيذية للمنتج النهائي','FINAL_REVIEW'],['ينشر الفيديو على المنصات المتعددة','PUBLICATION'],
+    ['يكتب نص الحلقة','TEXT']])
+    assert.equal(routeAssignment({task_ar,deliverable:'TEXT'}).deliverable,type);
+});

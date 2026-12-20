@@ -283,7 +283,9 @@ export async function onRequest({ request, env: rawEnv }) {
     const date=cairoNow().date;
     if(!await dashboardAuthorized(request,env)||body.meeting_id!=='CMTG-TG:tamanina_space:'+date||body.commit_sha!==env.CF_PAGES_COMMIT_SHA)
       return jsonResponse(403,{ok:false,status:'FOUNDER_FOLLOWUP_REQUIRED'});
-    const result=await queueVerifiedFounderPublicWorkday(env,{scheduledMeeting:body.meeting_id,
+    const existing=await env.DB.prepare("SELECT status,json_extract(response_json,'$.commit_sha') sha FROM omega_idempotency_keys WHERE idempotency_key=? AND scope='founder_live_workday'").bind('founder-live-workday:tamanina_space:'+date+':followup').first();
+    const recoverStalled=existing?.status==='JOB_ASSIGNED' && existing.sha!==body.commit_sha && body.resume_sha===existing.sha;
+    const result=await queueVerifiedFounderPublicWorkday(env,{scheduledMeeting:body.meeting_id,recoverStalled,
       updateId:Number(date.replaceAll('-','')+'02'),commitSha:body.commit_sha});
     return jsonResponse(result.ok?202:409,{ok:result.ok,status:result.status,workday_id:result.workday_id});
   }

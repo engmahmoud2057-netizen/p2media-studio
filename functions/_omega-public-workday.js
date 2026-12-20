@@ -365,7 +365,11 @@ export async function workdayTextContinuation(db,env,record,failure) {
       AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
       AND json_extract(t.actual_model_and_provider_json,'$.capability')='live_workday_task'
       AND r.idempotency_key=? AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
-      AND NOT EXISTS(SELECT 1 FROM omega_execution_traces x WHERE x.correlation_id=k.correlation_id AND x.execution_id<>t.execution_id)
+      AND NOT EXISTS(SELECT 1 FROM omega_execution_traces x WHERE x.correlation_id=k.correlation_id AND x.execution_id<>t.execution_id
+        AND NOT (coalesce(x.fallback_reason,'') LIKE '%DEEPSEEK:SANDBASE_HTTP_503'
+          AND coalesce(json_extract(x.actual_model_and_provider_json,'$.provider_returned'),1)=0
+          AND x.employee_id=t.employee_id AND x.channel_id=t.channel_id
+          AND json_extract(x.actual_model_and_provider_json,'$.capability')='live_workday_task'))
       AND NOT EXISTS(SELECT 1 FROM omega_resource_reservations x WHERE x.correlation_id=k.correlation_id AND x.status<>'RECONCILED')
       AND NOT EXISTS(SELECT 1 FROM omega_external_reconciliation x WHERE x.correlation_id=k.correlation_id)`)
     .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key).first().catch(()=>null);
@@ -440,11 +444,11 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   const first=db.prepare(`UPDATE omega_idempotency_keys SET status='JOB_ASSIGNED',response_json=?,updated_at=?
     WHERE idempotency_key=? AND status=? AND response_json=?
     AND NOT EXISTS(SELECT 1 FROM omega_idempotency_keys s WHERE s.scope='studio_workday_release'
-      AND s.idempotency_key LIKE 'studio-workday-release:tamanina_space:'||substr(?, -10)||':%')
+      AND instr(s.idempotency_key,'studio-workday-release:tamanina_space:'||?||':')=1)
     AND EXISTS (SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
       JOIN creator_channels c ON c.id='tamanina_space' WHERE o.id='global' AND o.kill_switch_active=0
       AND o.kill_epoch=? AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1 AND ${liveGrantSql(env)})`)
-    .bind(JSON.stringify(restored),now,key,prior.status,prior.response_json,key,record.kill_epoch,commitSha,commitSha);
+    .bind(JSON.stringify(restored),now,key,prior.status,prior.response_json,record.date,record.kill_epoch,commitSha,commitSha);
   await db.batch([first,...updates]);
 }
 
@@ -801,7 +805,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         const decision=JSON.parse(meeting?.decision_json || '{}');
         if (decision.model_generated && decision.scope==='PUBLIC_YOUTUBE_AGGREGATES_ONLY' && decision.provenance?.response_id) {
           agenda=[decision.today_primary_slot,decision.today_secondary_slot].filter(Boolean).map(
-            ({topic_ar,owner_role_id,next_action_ar})=>({topic_ar,owner_role_id,next_action_ar}));
+            ({topic_ar,owner_role_id,next_action_ar})=>({topic_ar,owner_role_id,next_action_ar,...(record.founder_followup?{agenda_only:true}:{})}));
         }
         if (record.scheduledMeeting && !agenda?.length) return fail('SCHEDULED_AGENDA_UNVERIFIED');
       }
@@ -991,7 +995,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           'No reference was authorized by the council. Use verse_mode REFLECTION_ONLY, without quotation, recitation or reference.');
     }
     const workerArgs={writerBrief,
-      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?{...record.job,draft_json:drafting}:null,roleContext:workerRoleContext,
+      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?{...record.job,agenda_only:record.founder_followup===true,draft_json:drafting}:null,roleContext:workerRoleContext,
     };
     const checkpoint=record.job.read_checkpoint;
     let result=checkpoint ? null : await executePublicWorkdayStage(db,env,workerArgs);

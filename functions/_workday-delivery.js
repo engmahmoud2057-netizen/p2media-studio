@@ -4,16 +4,16 @@ export const deliveryInstructions='Classify every assignment and follow-up with 
 
 export function routeAssignment(item) {
   const task=String(item.task_ar||'').normalize('NFKC').replace(/[\u064b-\u065f\u0640]/g,'').replace(/\s+/g,' ').trim();
-  const file=/(?:تسجيل|تسليم|انتاج|إنتاج|تنفيذ|رفع|تصدير|إنشاء|انشاء|تحضير|إخراج|اعمل|أنشئ|جهز|سجل|ارفع|render|upload|deliver|record|produce|export|generate)/i;
-  const audio=/تسجيل الدبلجة|الماستر الصوتي|ملف (?:ال)?صوت|ملف (?:ال)?دبلجة|التعليق الصوتي|المسار الصوتي|الدوبلاج|audio (?:file|master|track)|voice.?over|\b(?:wav|flac|mp3)\b/i;
+  const file=/(?:ينتج|تنتج|يسجل|تسجل|يرفع|ترفع|تسجيل|تسليم|انتاج|إنتاج|تنفيذ|رفع|تصدير|إنشاء|انشاء|تحضير|إخراج|اعمل|أنشئ|جهز|سجل|ارفع|render|upload|deliver|record|produce|export|generate)/i;
+  const audio=/تسجيل الدبلجة|الماستر الصوتي|ملف (?:ال)?صوت|ملف (?:ال)?(?:دبلجة|دوبلاج)|التعليق الصوتي|المسار الصوتي|الدوبلاج|audio (?:file|master|track)|voice.?over|\b(?:wav|flac|mp3)\b/i;
   const video=/ملف (?:ال)?مونتاج|(?:الفيديو|فيديو|المونتاج) النهائي|(?:إنتاج|تصدير|تسليم|رفع) (?:ال)?فيديو|رندر|تصيير|ملف (?:ال)?فيديو|video (?:file|render)|\b(?:mp4|mov)\b/i;
   let kind=Object.hasOwn(owners,item.deliverable)?item.deliverable:'TEXT';
   // Compatibility with old assignments and mislabeled TEXT. Never infer that
   // a brief, upload package or metadata request is itself a publication.
   if (!item.review && !/^(?:كتابة|اقتراح|خطة|صياغة|تصور|إعداد خطة|تحضير حزمة النشر|draft |plan )/i.test(task)) {
-    if (/مراجعة تنفيذية.*(?:فيديو|QA)|إقرار النشر بعد/i.test(task)) kind='FINAL_REVIEW';
-    else if (/فحص (?:ال)?(?:جودة|صوت|فيديو|QA)|مراجعة جودة (?:الصوت|الفيديو)|(?:run|perform) .{0,15}(?:qa|quality check)|lip.sync.*pass/i.test(task)) kind='AV_QA';
-    else if (/(?:نشر|رفع) (?:ال)?(?:فيديو|حلقة).{0,25}(?:يوتيوب|youtube)|(?:publish|upload).{0,28}youtube/i.test(task)) kind='PUBLICATION';
+    if (/مراجعة (?:ال)?تنفيذية.*(?:فيديو|منتج النهائي|QA)|إقرار النشر بعد/i.test(task)) kind='FINAL_REVIEW';
+    else if (/(?:يعمل|ينفذ|تعمل|تنفذ) (?:ال)?QA|فحص (?:ال)?(?:جودة|صوت|فيديو|QA)|مراجعة جودة (?:الصوت|الفيديو)|(?:run|perform) .{0,15}(?:qa|quality check)|lip.sync.*pass/i.test(task)) kind='AV_QA';
+    else if (/(?:ينشر|تنشر|نشر) (?:ال)?فيديو على (?:ال)?منصات|(?:نشر|رفع) (?:ال)?(?:فيديو|حلقة).{0,25}(?:يوتيوب|youtube)|(?:publish|upload).{0,28}youtube/i.test(task)) kind='PUBLICATION';
     else if(file.test(task) && audio.test(task)) kind='AUDIO_MASTER';
     else if(file.test(task) && video.test(task)) kind='VIDEO_RENDER';
   }
