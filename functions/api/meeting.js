@@ -604,6 +604,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const recent14d = await loadRecent14DayTopicsAndVerses(db, channelId, cairo.date).catch(()=>null);
     if (!recent14d) return blocked('REPETITION_WINDOW_UNVERIFIED');
     const scheduled = meetingSlot === '10:15_morning_briefing' && !recoveryReceiptId;
+    const founderFollowup=isTelegramAdhocSlot && !recoveryReceiptId && env.P2MEDIA_RUNTIME_ENV==='production';
     const inputs = scheduled ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;
     const antiRepetitionContext = {
@@ -615,7 +616,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
     };
     const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
-      resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing', antiRepetitionContext });
+      founderFollowup, resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing', antiRepetitionContext });
     if (!result?.ok) {
       const providerReason = result?.deepseek_failure?.error_code;
       if (['SANDBASE_COUNCIL_OUTPUT_TRUNCATED', 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
@@ -630,7 +631,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && result.failover_triggered === false && result.llm_calls >= 1 && result.llm_calls <= allowedGeminiModels.length;
     const deepseekSecondary = receipt?.provider === 'sandbase_deepseek_free'
       && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(receipt.model) || receipt?.provider==='runcrate' && receipt.provider_returned===true;
-    const protectedCouncil=scheduled && result.scheduled_backup===true && result.failover_triggered===true
+    const protectedCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
       && receipt?.provider==='cloudflare_workers_ai' && receipt.model==='@cf/openai/gpt-oss-120b'
       && receipt.provider_returned===true && receipt.usage?.cost_usd===0 && result.prior_trace_id;
     if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil) || result.provider !== receipt.provider
@@ -677,7 +678,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         result.model, cairoNow().iso, channelId, control.kill_epoch, id, channelId, cairo.offset, cairo.date).run();
     if (saved?.success !== true || saved?.meta?.changes !== 1) return blocked('RECONCILIATION_REQUIRED');
     // Only a newly persisted scheduled Council may hand off public work.
-    // The daily claim is shared with Telegram. No production release is implied.
+    // A founder follow-up never restarts a workday or grants a release.
     const handoff = MORNING_COUNCIL_SLOTS.includes(meetingSlot) && !recoveryReceiptId
       ? await queueVerifiedFounderPublicWorkday(env,{updateId:Number(cairo.date.replaceAll('-','')),commitSha:env.CF_PAGES_COMMIT_SHA,scheduledMeeting:id})
       : null;

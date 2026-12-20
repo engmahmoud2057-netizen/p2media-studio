@@ -1552,7 +1552,7 @@ export const PUBLIC_WORKDAY_READ_TOOLS = Object.freeze({
 });
 
 async function executePublicNumericTask(db, env = {}, {
-  task, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, antiRepetitionContext = null,
+  task, founderFollowup = false, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, antiRepetitionContext = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -1592,7 +1592,16 @@ async function executePublicNumericTask(db, env = {}, {
     && env.P2MEDIA_PREVIEW_ISOLATED === 'true' && env.DB === db
     && (await db.prepare('SELECT purpose FROM arena_isolation WHERE id=1').first().catch(() => null))?.purpose === 'p2media-public-arena';
   if (arena) idempotencyKey = 'arena-settled:' + idempotencyKey;
-  const auditKey = arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
+  const followup = isCouncil && founderFollowup === true && !recovery && !arena && !resumeScheduledCouncil
+    && env.P2MEDIA_RUNTIME_ENV==='production' && await db.prepare(`SELECT 1 FROM creator_meetings m
+      JOIN omega_idempotency_keys k ON k.channel_id=m.channel_id AND k.idempotency_key=?
+      WHERE m.id=? AND m.channel_id=? AND m.meeting_date=? AND m.meeting_slot IN ('10:15_morning_briefing','09:00_morning_briefing')
+      AND k.status='COMPLETED' AND k.scope='public_youtube_council_decision'
+      AND json_extract(m.decision_json,'$.provenance.trace_id')=json_extract(k.response_json,'$.trace_id')
+      AND json_extract(m.decision_json,'$.provenance.cost_usd')=0`)
+      .bind('council-public:'+channelId+':'+councilDate,'CMTG-PUB:'+channelId+':'+councilDate,channelId,councilDate).first();
+  if (followup) idempotencyKey+=':founder-followup';
+  const auditKey = followup ? 'council-followup:'+channelId+':'+councilDate : arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
   let claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
@@ -1827,6 +1836,7 @@ async function executePublicNumericTask(db, env = {}, {
         .filter((k) => k && !containsCredentialPattern(k))
         .slice(0, 16);
       const lines = [];
+      if(followup) lines.push('Founder-requested follow-up after the morning meeting. Reconsider the editorial plan independently. Do not reuse recent topics, even paraphrased. This meeting cannot override an executive hold, grant publication or attest delivery. Include an explicit decision per slot.');
       Object.assign(councilSignals,{titles:safeTitles,verses:safeVerses,surahs:safeSurahs,keywords:safeKeywords});
       const { google, youtube, audience,metrics,channelFallback } = antiRepetitionContext;
       if(audience && metrics){
@@ -1888,7 +1898,7 @@ async function executePublicNumericTask(db, env = {}, {
     prompt, channelId, idempotencyKey: model ? roundKey+':alternative-'+attempt : backup ? roundKey+':backup' : attempt ? roundKey+':busy-'+attempt : roundKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
     // Bound public work to the proxied request, including D1 checks and handoff.
-    ...(!arena && ((isCouncil && resumeScheduledCouncil) || liveWorkday) ? {thinkingLevel:'low'} : {}),
+    ...(!arena && ((isCouncil && (resumeScheduledCouncil || followup)) || liveWorkday) ? {thinkingLevel:'low'} : {}),
     maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || draftJson || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: qualifiedGeminiModels,
@@ -1941,7 +1951,7 @@ async function executePublicNumericTask(db, env = {}, {
   const splitTurn=single && workdayTimeout && isWorkdayWorker && !afterPublicRead
     && (!assignment.tool || assignment.tool==='none') && env.AI && env.ARENA_DB && env.ARENA_DB!==db
     && requestContext() && Date.now()-requestContext().start>48000;
-  if (!splitTurn && single && (liveWorkday || isCouncil && resumeScheduledCouncil) && result?.trace_id && !result.backup_rejection
+  if (!splitTurn && single && (liveWorkday || isCouncil && (resumeScheduledCouncil || followup)) && result?.trace_id && !result.backup_rejection
       && (workdayTimeout || isTransientText(result) && [429,503].includes(result.deepseek_failure?.status))) {
     const reason=workdayTimeout?result.deepseek_failure.error_code:result.deepseek_failure.status;
     const fallback=await backupProposal(reason,result.trace_id).catch(()=>null);
@@ -2021,9 +2031,9 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil = false, antiRepetitionContext = null } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null } = {}) {
   return executePublicNumericTask(db, env, {
-    task: 'council', councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
+    task: 'council', founderFollowup, councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
     publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext,
   });
 }

@@ -7,7 +7,7 @@ export async function auditStudio(db,channel,action,outcome,correlation,detail={
 }
 
 export async function releasePolicy(db,channel,date) {
-  const m=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND meeting_date=? ORDER BY created_at DESC LIMIT 1').bind(channel,date).first();
+  const m=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND meeting_date=? AND id NOT LIKE \'CMTG-TG:%\' ORDER BY created_at DESC LIMIT 1').bind(channel,date).first();
   const plan=JSON.parse(m?.decision_json || '{}');
   const table=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='omega_dynamic_publish_decisions'").first();
   // The full production prefix exceeds D1's pattern limit. Match it literally,

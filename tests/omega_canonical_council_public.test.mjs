@@ -1340,3 +1340,22 @@ test('misassigned WAV is handed to the real studio without a text call and requi
   for(const [task,kind] of [['تنفيذ فحص QA الكامل','AV_QA'],['رفع ملف المونتاج النهائي MP4','VIDEO_RENDER'],['تحضير حزمة النشر جاهزة للرفع','TEXT'],['بحث SEO واختيار وسوم','TEXT'],['نشر الفيديو على اليوتيوب','PUBLICATION']])
     assert.equal(routeAssignment({task_ar:task,owner_role_id:'AGT-08'}).deliverable,kind);
 });
+
+test('one founder follow-up after settled morning cannot restart the workday or publish',async t=>{
+  const f=await fixture();
+  const calls=intercept(t);
+  const morning=await (await f.post({meeting_slot:'10:15_morning_briefing'})).json();
+  assert.ok(morning.ok);
+  const count=()=>f.sql.prepare("SELECT count(*) n FROM omega_idempotency_keys WHERE scope='founder_live_workday'").get().n;
+  const before=count();
+  const again=await (await f.post({meeting_slot:'telegram_founder_request'})).json();
+  assert.ok(again.ok,JSON.stringify(again));
+  assert.notEqual(again.id,morning.id);
+  assert.equal(again.published,false);
+  assert.equal(again.queued,false);
+  await f.post({meeting_slot:'telegram_founder_request'});
+  assert.equal(count(),before);
+  assert.equal(calls.providerInputs.length,2);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_meetings').get().n,2);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_episodes').get().n,0);
+});
