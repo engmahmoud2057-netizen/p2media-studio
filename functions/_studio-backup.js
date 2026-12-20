@@ -7,23 +7,47 @@ export function backupTarget(status,qualified,afterGptTimeout=false) {
   const target=afterGptTimeout?'@cf/google/gemma-4-26b-a4b-it':'@cf/openai/gpt-oss-120b';
   return qualified.find(x=>x.model===target && x.cost_usd===0 && x.qualified)?.model||null;
 }
+const STUDIO_RELEASE_BACKUP_STATUSES = new Set([
+  429, 503, 504,
+  'SANDBASE_HTTP_429', 'SANDBASE_HTTP_503', 'SANDBASE_HTTP_504',
+  'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED',
+  'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
+  'SANDBASE_REQUEST_ERROR', 'DEEPSEEK_NETWORK_OR_TIMEOUT',
+  'LLM_CALL_TIMEOUT', 'TIMEOUT_OR_ABORT', 'SANDBASE_COOLDOWN_FAST_FAILOVER',
+]);
+export function studioReleaseBackupTargets(status, qualified) {
+  if (!STUDIO_RELEASE_BACKUP_STATUSES.has(status) || !Array.isArray(qualified)) return [];
+  const order = ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'];
+  return order.filter((m) => qualified.some((x) => x?.model === m && x.cost_usd === 0 && x.qualified));
+}
 export async function protectedBackup(env,status,options) {
   const ctx=requestContext();
   if (!ctx || ctx.blocked.size || ctx.count>=40 || !env.AI || !env.ARENA_DB || env.ARENA_DB===env.DB) return null;
-  const model=backupTarget(status,await getQualifiedWorkersAiModels(env.ARENA_DB),options.afterGptTimeout);
+  const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB);
+  const studioCascade = options.useStudioReleaseCascade === true;
+  const models = studioCascade
+    ? studioReleaseBackupTargets(status, qualified)
+    : [backupTarget(status, qualified, options.afterGptTimeout)].filter(Boolean);
   const independent=options.independentText===true && status==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
-  if(!model || Date.now()-ctx.start>(independent?40000:72000)) return null;
+  const maxElapsed = independent ? 40000 : (studioCascade ? 88000 : 72000);
+  if(!models.length || Date.now()-ctx.start>maxElapsed) return null;
   const control=await env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first();
   if(control?.kill_switch_active!==0) return null;
-  const start=Date.now(),pos=++ctx.count;
-  let result;
-  try {
-    result=await executeProductionInteractiveWorkersAi(env.DB,env,{...options,
-      deadline:Math.min(ctx.start+93000,Date.now()+(independent?70000:30000)),
-      preferredModels:[model],protectedNeurons:500,allowWorkdayOutCap:true});
-    return result?.ok && result.model===model && result.provider_response.usage.cost_usd===0 ? result : null;
-  } finally {
-    await receipt(ctx,pos,'cloudflare_workers_ai',model,null,Date.now()-start,
-      result?.ok?null:'BACKUP_UNAVAILABLE',result?.ok?'FREE_LEDGER':'COST_UNREPORTED',result?.ok?'RESERVED_AND_RECONCILED':'UNVERIFIED');
+  for (const model of models) {
+    const remaining = ctx.start + 100000 - Date.now();
+    if (remaining < 8000) break;
+    const start=Date.now(),pos=++ctx.count;
+    let result;
+    try {
+      result=await executeProductionInteractiveWorkersAi(env.DB,env,{...options,
+        deadline:Math.min(ctx.start+100000,Date.now()+(independent?70000:studioCascade?Math.min(45000,remaining):30000)),
+        preferredModels:[model],protectedNeurons:500,allowWorkdayOutCap:true});
+      if (result?.ok && result.model===model && result.provider_response.usage.cost_usd===0) return result;
+      if (result?.reconcile_before_retry && !studioCascade) return null;
+    } finally {
+      await receipt(ctx,pos,'cloudflare_workers_ai',model,null,Date.now()-start,
+        result?.ok?null:'BACKUP_UNAVAILABLE',result?.ok?'FREE_LEDGER':'COST_UNREPORTED',result?.ok?'RESERVED_AND_RECONCILED':'UNVERIFIED');
+    }
   }
+  return null;
 }

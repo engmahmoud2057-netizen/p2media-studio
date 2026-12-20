@@ -688,7 +688,7 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
   deadline = inferenceDeadline(),
   protectedNeurons=0,
   allowWorkdayOutCap=false,
-  preferredModels = ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'],
+  preferredModels = ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'],
 } = {}) {
   if (!env?.AI || typeof env.AI.run !== 'function' || !db) return null;
   if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return null;
@@ -697,7 +697,7 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
   const summary = await getDailyBudgetSummary(db, { provider: 'cloudflare_workers_ai' }).catch(() => ({ db_unavailable: true }));
   if (summary.db_unavailable) return null;
 
-  const models = (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : ['@cf/openai/gpt-oss-120b', '@cf/zai-org/glm-4.7-flash'])
+  const models = (Array.isArray(preferredModels) && preferredModels.length ? preferredModels : ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'])
     .filter((m) => isWorkersAiCandidate(m));
 
   for (const modelId of models) {

@@ -17,7 +17,7 @@ import { getDailyBudgetSummary } from './_budget-controller.js';
 import { OMEGA_SHARED_SANDBASE_CATEGORY, writeOmegaAuditLog } from './_omega-foundation.js';
 import { isSandBaseSilverTier } from './_omega-dual-intelligence.js';
 
-const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 3200; // 2,500 Prod reserve + >=700 Arena headroom (covers 4096-token GPT-OSS)
+const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 4500; // >=4,500 neurons strictly reserved for Production (Gemma 4 + GPT-OSS headroom)
 const SANDBASE_MAX_ARENA_USED_BRONZE = 135;            // Legacy Bronze ceiling headroom below 152 cap
 const SANDBASE_MAX_ARENA_USED_SILVER = 1920;           // Silver (2,000/day): leaves >=80 headroom (40 emergency Prod + batch margin)
 const GEMINI_MAX_ARENA_USED_PER_DAY = 120;             // Leaves generous Production Gemini Vision QA reserve untouched

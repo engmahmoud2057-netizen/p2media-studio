@@ -3087,7 +3087,12 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         slots = [...new Set([...revisions,...uncollected])];
         if (env.P2MEDIA_RUNTIME_ENV==='production') {
           const allowed=[];
-          for (const slot of slots) if(await claimRecovery(db,[channelId,effectiveDate,slot].join(':')).catch(()=>false)) allowed.push(slot);
+          const wdKind = wdRow?.idempotency_key?.endsWith(':followup') ? 'fu' : 'm';
+          const deployTag = String(env?.CF_PAGES_COMMIT_SHA || '').slice(0, 7);
+          for (const slot of slots) {
+            const recoveryKey = [channelId, effectiveDate, slot, wdKind, deployTag].filter(Boolean).join(':');
+            if (await claimRecovery(db, recoveryKey).catch(() => false)) allowed.push(slot);
+          }
           slots=allowed;
         }
       }

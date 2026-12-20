@@ -1282,6 +1282,50 @@ export async function markProviderCooldown(db, provider, {
   return { provider, status: 'COOLDOWN', cooldown_until: untilIso, last_error_code: errorCode };
 }
 
+export async function recordSandBaseTransientFailure(db, {
+  errorCode = 'SANDBASE_HTTP_503',
+  reason = 'sandbase_transient_failure',
+  threshold = 4,
+  windowSeconds = 900,
+  cooldownSeconds = 900,
+} = {}) {
+  if (!isDbAvailable(db)) return { provider: 'sandbase', status: 'HEALTHY', cooldown_active: false };
+  await ensureDualIntelligenceTables(db);
+  const nowMs = Date.now();
+  const nowIso = cairoNow().iso;
+  const untilIso = new Date(nowMs + Math.max(60, Number(cooldownSeconds || 900)) * 1000).toISOString();
+  const row = await db.prepare('SELECT status, consecutive_failures, cooldown_until, updated_at FROM omega_provider_health WHERE provider = ?')
+    .bind('sandbase').first().catch(() => null);
+  const prevMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
+  const withinWindow = Number.isFinite(prevMs) && (nowMs - prevMs) <= Math.max(60, Number(windowSeconds || 900)) * 1000;
+  const existingCdMs = row?.cooldown_until ? Date.parse(String(row.cooldown_until)) : NaN;
+  const existingCdActive = row?.status === 'COOLDOWN' && Number.isFinite(existingCdMs) && existingCdMs > nowMs;
+  const nextFailures = withinWindow ? (Number(row?.consecutive_failures || 0) + 1) : 1;
+  const tripCooldown = existingCdActive || nextFailures >= threshold;
+  const nextStatus = tripCooldown ? 'COOLDOWN' : 'DEGRADED';
+  const nextCooldown = existingCdActive
+    ? (existingCdMs > Date.parse(untilIso) ? row.cooldown_until : untilIso)
+    : (tripCooldown ? untilIso : null);
+  const cleanReason = String(reason || '').slice(0, 400);
+  for (const prov of ['sandbase', 'deepseek_free']) {
+    await db.prepare(
+      `INSERT INTO omega_provider_health (provider, status, cooldown_until, consecutive_failures, last_error_code, last_error, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(provider) DO UPDATE SET
+         status = CASE WHEN omega_provider_health.status = 'COOLDOWN' AND julianday(omega_provider_health.cooldown_until) > julianday('now')
+           THEN 'COOLDOWN' ELSE excluded.status END,
+         cooldown_until = CASE WHEN omega_provider_health.status = 'COOLDOWN' AND julianday(omega_provider_health.cooldown_until) > julianday('now')
+           AND (excluded.cooldown_until IS NULL OR julianday(omega_provider_health.cooldown_until) > julianday(excluded.cooldown_until))
+           THEN omega_provider_health.cooldown_until ELSE excluded.cooldown_until END,
+         consecutive_failures = excluded.consecutive_failures,
+         last_error_code = excluded.last_error_code,
+         last_error = excluded.last_error,
+         updated_at = excluded.updated_at`
+    ).bind(prov, nextStatus, nextCooldown, nextFailures, String(errorCode), cleanReason, nowIso).run().catch(() => {});
+  }
+  return { provider: 'sandbase', status: nextStatus, cooldown_active: tripCooldown, cooldown_until: nextCooldown, consecutive_failures: nextFailures };
+}
+
 export async function clearProviderCooldown(db, provider, { preserveActive = false } = {}) {
   const nowIso = cairoNow().iso;
   if (!isDbAvailable(db)) return { provider, status: 'HEALTHY', cooldown_active: false };
@@ -2493,14 +2537,18 @@ export async function callDeepSeekProvider(env, prompt, {
     // Leave room for a separate, budgeted text-only inference and D1 settlement.
     // Neither the Studio timeout nor the isolated Arena protocol changes.
     const ctx=requestContext();
-    const reserveForBackup=ctx && env.AI && env.ARENA_DB && env.ARENA_DB!==db && Date.now()-ctx.start<60000
+    const isStudioReleaseCap = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
+    const hasWorkersAiBackup = Boolean(env.AI && env.ARENA_DB && env.ARENA_DB !== db);
+    const reserveForStudioRelease = Boolean(ctx && hasWorkersAiBackup && isStudioReleaseCap && !arena && env.P2MEDIA_GEMINI_VISION_ONLY === 'true' && Date.now() - ctx.start < 72000);
+    const reserveForBackup=ctx && hasWorkersAiBackup && Date.now()-ctx.start<60000
       && ['live_workday_council','live_workday_task'].includes(capability)
       && isHostedWorkday && !arena && env.P2MEDIA_GEMINI_VISION_ONLY==='true';
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
+      ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(30000, Math.max(1000, ctx.start + 65000 - Date.now()))) }
+        : reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
     });
@@ -2542,6 +2590,13 @@ export async function callDeepSeekProvider(env, prompt, {
             daily_quota_exhausted: dailyExhaustion, rate_limited: !dailyExhaustion,
             error_code: 'SANDBASE_SHARED_FREE_POOL_COOLDOWN_UNVERIFIED' };
         }
+      } else if (activeProviderKey === 'sandbase' && [503, 504].includes(resp.status)) {
+        const isStudioReleaseFail = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
+        await recordSandBaseTransientFailure(db, {
+          errorCode: errCode,
+          reason: `sandbase_http_${resp.status}`,
+          threshold: isStudioReleaseFail ? 2 : 4,
+        }).catch(() => null);
       }
       if (!skipUsageLedger) {
         await recordDeepSeekQuotaTelemetry(db, {
@@ -2711,7 +2766,7 @@ export async function callDeepSeekProvider(env, prompt, {
     };
   } catch (err) {
     const msg = String(err?.message || err);
-    const timeout = ['TimeoutError', 'AbortError'].includes(err?.name);
+    const timeout = ['TimeoutError', 'AbortError'].includes(err?.name) || ['LLM_CALL_TIMEOUT', 'TIMEOUT_OR_ABORT'].includes(msg);
     const councilTimedOut = isPublicCouncil && timeout;
     const paidRoute = msg.includes('DEEPSEEK_PAID');
     const hostedUnknown = isHostedWorkday && !paidRoute;
@@ -2721,6 +2776,14 @@ export async function callDeepSeekProvider(env, prompt, {
         : err?.name === 'SyntaxError' ? 'SANDBASE_WORKDAY_RESPONSE_UNPARSEABLE'
         : 'SANDBASE_WORKDAY_TRANSPORT_OUTCOME_UNVERIFIED')
       : activeProviderKey === 'sandbase' ? 'SANDBASE_REQUEST_ERROR' : 'OPENROUTER_REQUEST_ERROR';
+    if (activeProviderKey === 'sandbase' && !paidRoute && (timeout || errCode === 'SANDBASE_REQUEST_ERROR')) {
+      const isStudioReleaseFail = ['production_workday_episode_release', 'production_workday_episode_review'].includes(capability);
+      await recordSandBaseTransientFailure(db, {
+        errorCode: errCode,
+        reason: timeout ? 'sandbase_timeout_or_abort' : 'sandbase_request_error',
+        threshold: isStudioReleaseFail ? 2 : 4,
+      }).catch(() => null);
+    }
     return {
       ok: false,
       provider: providerLabel,
@@ -3122,15 +3185,26 @@ export async function executeDualReasoning(db, env = {}, {
   const activeDsProviderForFirst = resolveDeepSeekProvider(env);
   async function studioFallback(dsResult) {
     if (['production_workday_episode_release','production_workday_episode_review'].includes(capability)
-        && cleanChannel==='tamanina_space' && geminiVisionOnlyText && !dsResult.reconcile_before_retry
-        && dsResult.provider==='sandbase_deepseek_free' && [429,503].includes(dsResult.status)) {
+        && cleanChannel==='tamanina_space' && geminiVisionOnlyText
+        && dsResult?.provider==='sandbase_deepseek_free'
+        && dsResult?.status !== 402 && dsResult?.error_code !== 'DEEPSEEK_PAID_ROUTE_BLOCKED') {
+      const code = String(dsResult?.error_code || '');
+      const statusOrReason = [429, 503, 504].includes(dsResult.status)
+        ? dsResult.status
+        : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
+          ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
+          : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
+            ? code
+            : null;
+      if (!statusOrReason) return null;
       const {protectedBackup}=await import('./_studio-backup.js');
-      const backup=await protectedBackup(env,dsResult.status,{
+      const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
         employeeId:canonEmp.id,correlationId:corr,maxTokens:capability==='production_workday_episode_release'?3072:1024,jsonMode,
+        useStudioReleaseCascade:true,
       });
       if (backup) {
-        const reason='SANDBASE_HTTP_'+dsResult.status;
+        const reason=typeof statusOrReason==='number'?'SANDBASE_HTTP_'+statusOrReason:statusOrReason;
         const persisted=await writeDualTrace(db,{executionId:traceId,employeeId:canonEmp.id,channelId:cleanChannel,
           capability,provider:backup.provider,model:backup.model,responseId:backup.provider_response.response_id,
           latencyMs:backup.latency_ms,usage:backup.provider_response.usage,failoverTriggered:true,

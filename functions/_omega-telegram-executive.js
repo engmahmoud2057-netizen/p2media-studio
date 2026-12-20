@@ -755,16 +755,50 @@ export async function retryFailedProactiveOutbox(db, env, {
   if (!gate.enabled || typeof sendFn !== 'function') {
     return { ok: false, skipped: true, reason: !gate.enabled ? gate.reason : 'SEND_FN_REQUIRED', recovered: [] };
   }
-  const rows = await db.prepare(
-    `SELECT id, category, priority, title_ar, body_ar, evidence_ids_json, retry_count, correlation_id
-       FROM omega_telegram_proactive_outbox
-      WHERE channel_id = ? AND status = 'FAILED_RETRYABLE' AND retry_count < ?
-      ORDER BY created_at ASC LIMIT ?`
-  ).bind(channelId, maxRetryCount, Math.max(1, Math.min(5, Number(maxItems || 2)))).all().catch(() => ({ results: [] }));
+  const limit = Math.max(1, Math.min(5, Number(maxItems || 2)));
+  const [sentHourRow, sentDayRow, retryRowsRes] = await Promise.all([
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'SENT' AND datetime(sent_at) >= datetime('now', '-1 hour')`
+    ).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'SENT' AND datetime(sent_at) >= datetime('now', '-24 hours')`
+    ).bind(channelId).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT id, category, priority, status, title_ar, body_ar, evidence_ids_json, retry_count, correlation_id
+         FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'FAILED_RETRYABLE' AND retry_count < ?
+        ORDER BY created_at ASC LIMIT ?`
+    ).bind(channelId, maxRetryCount, limit).all().catch(() => ({ results: [] })),
+  ]);
+  let sentHourCount = Number(sentHourRow?.cnt || 0);
+  let sentDayCount = Number(sentDayRow?.cnt || 0);
+  const queue = [...(retryRowsRes?.results || [])];
+  if (queue.length < limit && sentHourCount < OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR && sentDayCount < OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_DAY) {
+    const capRoom = Math.min(
+      limit - queue.length,
+      OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR - sentHourCount,
+      OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_DAY - sentDayCount,
+    );
+    const rateRowsRes = await db.prepare(
+      `SELECT id, category, priority, status, title_ar, body_ar, evidence_ids_json, retry_count, correlation_id
+         FROM omega_telegram_proactive_outbox
+        WHERE channel_id = ? AND status = 'RATE_LIMITED' AND retry_count < ?
+          AND datetime(created_at) >= datetime('now', '-72 hours')
+        ORDER BY CASE priority WHEN 'CRITICAL' THEN 4 WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 ELSE 1 END DESC, created_at ASC
+        LIMIT ?`
+    ).bind(channelId, maxRetryCount, Math.max(1, capRoom)).all().catch(() => ({ results: [] }));
+    queue.push(...(rateRowsRes?.results || []));
+  }
 
   const recovered = [];
   const stillFailed = [];
-  for (const row of (rows?.results || [])) {
+  for (const row of queue) {
+    if (row.status === 'RATE_LIMITED' && row.priority !== 'CRITICAL'
+        && (sentHourCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_HOUR || sentDayCount >= OMEGA_PHASE6_CONSTANTS.MAX_PROACTIVE_PER_DAY)) {
+      continue;
+    }
     const cleanText = String(row.body_ar || `${row.title_ar || ''}`)
       .replace(/[*`]+/g, '')
       .replace(/\b(?:Commit\s+SHA|js_tests\s*=\s*\S+|py_tests\s*=\s*\S+|env_budget|response_id|CANARY|ISOLATED_DEV|PENDING_INDEPENDENT_EVAL|HTTP\s*204)\b/gi, '')
@@ -802,7 +836,9 @@ export async function retryFailedProactiveOutbox(db, env, {
         outcome: 'OK',
         detail: { notification_id: row.id, category: row.category, telegram_message_id: telegramMessageId },
       }).catch(() => {});
-      recovered.push({ id: row.id, category: row.category, telegram_message_id: telegramMessageId });
+      recovered.push({ id: row.id, category: row.category, telegram_message_id: telegramMessageId, from_status: row.status });
+      sentHourCount += 1;
+      sentDayCount += 1;
     } else if (isAmbiguousTransport) {
       await db.prepare(
         `UPDATE omega_telegram_proactive_outbox SET status = 'DELIVERY_UNCONFIRMED', retry_count = retry_count + 1, last_error = ? WHERE id = ?`
@@ -971,7 +1007,9 @@ export async function deliverInstitutionalTelegramReport(db, env, {
       outboxId,
       channelId,
       category,
-      MANDATORY_INSTITUTIONAL_REPORT_CATEGORIES.has(category) ? 'CRITICAL' : (priority || 'HIGH'),
+      (MANDATORY_INSTITUTIONAL_REPORT_CATEGORIES.has(category) && !['MEDIUM', 'LOW'].includes(String(priority || '').toUpperCase()))
+        ? 'CRITICAL'
+        : (priority || 'HIGH'),
       dedupeHash,
       cleanTitle,
       fullText,

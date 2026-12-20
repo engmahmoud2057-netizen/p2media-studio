@@ -432,3 +432,75 @@ test('a fresh QA turn requires authenticated timeout evidence and refuses a prev
     assert.equal(result.error,'NO_VERIFIED_AV_TIMEOUT');
   }
 });
+
+test('studio release backup prefers Gemma 4 over GPT-OSS, covers timeouts/cooldowns, and blocks 402',async()=>{
+  const {studioReleaseBackupTargets}=await import('../functions/_studio-backup.js');
+  const qualified=[
+    {model:'@cf/openai/gpt-oss-120b',qualified:true,cost_usd:0},
+    {model:'@cf/google/gemma-4-26b-a4b-it',qualified:true,cost_usd:0},
+    {model:'@cf/zai-org/glm-4.7-flash',qualified:false,cost_usd:0},
+  ];
+  for (const s of [429,503,504,'LLM_CALL_TIMEOUT','TIMEOUT_OR_ABORT','SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED','SANDBASE_COOLDOWN_FAST_FAILOVER']) {
+    assert.deepEqual(studioReleaseBackupTargets(s,qualified),['@cf/google/gemma-4-26b-a4b-it','@cf/openai/gpt-oss-120b']);
+  }
+  assert.deepEqual(studioReleaseBackupTargets(402,qualified),[]);
+  assert.deepEqual(studioReleaseBackupTargets('DEEPSEEK_PAID_ROUTE_BLOCKED',qualified),[]);
+  assert.deepEqual(studioReleaseBackupTargets(503,[{model:'@cf/google/gemma-4-26b-a4b-it',qualified:true,cost_usd:0.01}]),[]);
+});
+
+test('SandBase transient circuit breaker trips on 2 failures and mirrors cooldown onto deepseek_free',async()=>{
+  const {recordSandBaseTransientFailure,getProviderHealth}=await import('../functions/_omega-dual-intelligence.js');
+  const {db,sql}=migrated();
+  sql.exec(`DROP TABLE IF EXISTS omega_control_state;
+    CREATE TABLE omega_control_state(id TEXT PRIMARY KEY,omega_enabled INT DEFAULT 1,kill_switch_active INT DEFAULT 0,kill_epoch INT DEFAULT 0,kill_reason TEXT DEFAULT '',killed_by TEXT DEFAULT '',killed_at TEXT,global_llm_daily_cap INT DEFAULT 0,per_channel_llm_daily_cap INT DEFAULT 0,updated_at TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS omega_provider_health (
+    provider TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'HEALTHY', cooldown_until TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT, last_error TEXT,
+    last_success_at TEXT, updated_at TEXT NOT NULL)`);
+  const first=await recordSandBaseTransientFailure(db,{errorCode:'SANDBASE_HTTP_503',reason:'http_503',threshold:2});
+  assert.equal(first.status,'DEGRADED');
+  assert.equal(first.cooldown_active,false);
+  const second=await recordSandBaseTransientFailure(db,{errorCode:'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED',reason:'timeout',threshold:2});
+  assert.equal(second.status,'COOLDOWN');
+  assert.equal(second.cooldown_active,true);
+  const sb=await getProviderHealth(db,'sandbase');
+  const ds=await getProviderHealth(db,'deepseek_free');
+  assert.equal(sb.cooldown_active,true);
+  assert.equal(ds.cooldown_active,true);
+});
+
+test('proactive outbox drains RATE_LIMITED rows FIFO within cap and honors explicit MEDIUM priority on workday_report',async()=>{
+  const {retryFailedProactiveOutbox,deliverInstitutionalTelegramReport}=await import('../functions/_omega-telegram-executive.js');
+  const {db,sql}=migrated();
+  sql.exec(`CREATE TABLE IF NOT EXISTS omega_control_state(id TEXT PRIMARY KEY,omega_enabled INT DEFAULT 1,kill_switch_active INT DEFAULT 0,kill_epoch INT DEFAULT 0,shadow_mode INT DEFAULT 0,updated_at TEXT);
+    INSERT OR IGNORE INTO omega_control_state(id,omega_enabled,kill_switch_active) VALUES ('global',1,0);
+    CREATE TABLE IF NOT EXISTS omega_feature_flags(flag_key TEXT PRIMARY KEY,enabled INT DEFAULT 1,updated_at TEXT);
+    CREATE TABLE IF NOT EXISTS omega_telegram_proactive_outbox(id TEXT PRIMARY KEY,channel_id TEXT,category TEXT,priority TEXT,dedupe_hash TEXT UNIQUE,title_ar TEXT,body_ar TEXT,evidence_ids_json TEXT,status TEXT,retry_count INT DEFAULT 0,last_error TEXT DEFAULT '',sent_at TEXT,correlation_id TEXT,created_at TEXT);`);
+  const env={DB:db,P2MEDIA_FF_OMEGA_ENABLED:'true',P2MEDIA_FF_OMEGA_TELEGRAM_EXECUTIVE:'true'};
+  // Explicit MEDIUM priority on transient workday_report retry notice must NOT escalate to CRITICAL
+  const r=await deliverInstitutionalTelegramReport(db,env,{
+    channelId:'tamanina_space',category:'workday_report',reportKey:'rk-med',priority:'MEDIUM',
+    titleAr:'تنبيه مؤقت',bodyAr:'جاري إعادة المحاولة',evidenceIds:['WD-1'],
+    sendFn:async()=>({ok:true,message_id:701}),
+  });
+  assert.equal(r.ok,true);
+  assert.equal(sql.prepare("SELECT priority FROM omega_telegram_proactive_outbox WHERE id=?").get(r.outbox_id).priority,'MEDIUM');
+  // Insert 3 RATE_LIMITED rows; 1 SENT already used this hour -> cap room = 2
+  const recent=new Date().toISOString().replace('T',' ').slice(0,19);
+  for (const [id,prio] of [['RL-1','MEDIUM'],['RL-2','HIGH'],['RL-3','LOW']]) {
+    sql.prepare(`INSERT INTO omega_telegram_proactive_outbox(id,channel_id,category,priority,dedupe_hash,title_ar,body_ar,evidence_ids_json,status,retry_count,correlation_id,created_at)
+      VALUES (?,'tamanina_space','production_incident',?,?,?,?,'[]','RATE_LIMITED',0,'c',?)`).run(id,prio,'dh-'+id,'t-'+id,'body-'+id,recent);
+  }
+  const sentIds=[];
+  const drained=await retryFailedProactiveOutbox(db,env,{channelId:'tamanina_space',maxItems:5,sendFn:async(_,row)=>{sentIds.push(row.id);return {ok:true,message_id:800+sentIds.length};}});
+  assert.equal(drained.recovered_count,2);
+  assert.deepEqual(sentIds,['RL-2','RL-1']);
+  assert.equal(sql.prepare("SELECT status FROM omega_telegram_proactive_outbox WHERE id='RL-3'").get().status,'RATE_LIMITED');
+});
+
+test('recovery key isolation gives new deploy SHA a fresh bounded 3-attempt window',async()=>{
+  const {db}=migrated();
+  for (let i=0;i<3;i++) assert.equal(await claimRecovery(db,'tamanina_space:2026-12-20:primary:m:sha1111',i*4000000),true);
+  assert.equal(await claimRecovery(db,'tamanina_space:2026-12-20:primary:m:sha1111',20000000),false);
+  assert.equal(await claimRecovery(db,'tamanina_space:2026-12-20:primary:fu:sha2222',20000000),true);
+});

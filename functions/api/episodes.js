@@ -2,6 +2,7 @@ import {validMediaReceipt,reconcileStudioAssignments} from '../_workday-delivery
 import { auditStudio, checkBeforeStudio, pullReserve, releasePolicy } from '../_studio-reserve.js';
 import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
+import { requestContext } from '../_studio-transport.js';
 import { validateDraft, planVerdicts, resumeData } from '../_studio-remediation.js';
 import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS } from '../_studio-remediation.js';
 import {
@@ -2775,11 +2776,17 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   const bible = extractJsonSafe(chRow.character_bible_json) || {};
   const isReligiousChannel = versePolicy(channelId)==='OPTIONAL';
   const cairoSeasonT = getCairoSeasonContext(wdDate);
-  await syncAutonomousOperationalFreshness(env, {
-    channelId,
-    maxAgeMinutes: 180,
-    runCuriosityAndExperiments: false,
-  }).catch(() => null);
+  if (!missingOnly) {
+    // Bound freshness sync tightly so it never starves the 104s LLM release window.
+    await Promise.race([
+      syncAutonomousOperationalFreshness(env, {
+        channelId,
+        maxAgeMinutes: 180,
+        runCuriosityAndExperiments: false,
+      }).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 8000)),
+    ]);
+  }
   const [salmaFb, indivMems, recentRowsRes, freshOpCtx] = await Promise.all([
     loadLatestSalmaFeedbackForAgents(db, { channelId, agentIds: ['AGT-04', 'AGT-05', 'AGT-08', 'AGT-15'] }).catch(() => []),
     loadIndividualEmployeeMemories(db, { channelId, limit: 6 }).catch(() => []),
@@ -2835,7 +2842,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   ).map(e=>({...e.job,artifact:e.artifact}))]);
   const canRevise = env.P2MEDIA_DUAL_INTELLIGENCE_MODE === 'active';
   const queue = [...new Set(activeSlots)];
-  const deadline=Date.now()+103000;
+  const reqCtx = requestContext();
+  const deadline = Math.min(Date.now() + 103000, reqCtx ? reqCtx.start + 102000 : Infinity);
   const blocked=new Set(),cooldowns=new Map();
   for (const slot of queue) {
     if (Date.now()>=deadline-10000) break;
@@ -3237,8 +3245,14 @@ ${shariaRules}
       await reject({status:'ANTI_REPETITION_BLOCKED',code:'ANTI_REPETITION_BLOCKED',reasons:post.reasons});
       continue;
     }
+    const spokenWords = (Array.isArray(pTam.script?.scenes) ? pTam.script.scenes : [])
+      .map((s) => String(s?.voiceover || '').trim())
+      .join(' ')
+      .split(/\s+/)
+      .filter(Boolean).length;
+    const normalizedFormat = (pTam.format === 'long' && spokenWords < 85) ? 'short' : pTam.format;
     let finalEpData = {
-      format:pTam.format,
+      format: normalizedFormat,
       title_ar: resolvedTitle.title_ar,
       hook_ar: String(pTam.hook_ar || resolvedTitle.title_ar),
       description_ar: String(pTam.description_ar || resolvedTitle.title_ar),
@@ -3276,6 +3290,14 @@ ${shariaRules}
     });
     if (savedStep.episode) {
       finalEpData=savedStep.episode;
+      const savedWords = (Array.isArray(finalEpData.script?.scenes) ? finalEpData.script.scenes : [])
+        .map((s) => String(s?.voiceover || '').trim())
+        .join(' ')
+        .split(/\s+/)
+        .filter(Boolean).length;
+      if (finalEpData.format === 'long' && savedWords < 85) {
+        finalEpData = { ...finalEpData, format: 'short' };
+      }
       yppT=runYppMonetizationAudit({channel:chRow,episode:{...finalEpData,seo:seoT},recentTitles});
     } else if (!state && !yppT.can_auto_publish) {
       let healedRes;
