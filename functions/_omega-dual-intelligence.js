@@ -1636,6 +1636,19 @@ async function executePublicNumericTask(db, env = {}, {
       && env.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER === 'true') {
     if (resumablePlanningFailures.includes(claim.response?.status) && resumeWorkdayPlanning && isWorkdayCouncil && liveWorkday) {
       const previous = claim.response;
+      const interrupted=previous?.error?.classification==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
+      if (interrupted) {
+        // A second planner can only propose text. Its input is the same public
+        // agenda, without a private role brief or any tools.
+        const settled=await db.prepare(`SELECT 1 verified FROM omega_resource_reservations r
+          JOIN omega_execution_traces t ON t.correlation_id=r.correlation_id AND t.channel_id=r.channel_id
+          WHERE r.idempotency_key=? AND r.channel_id=? AND r.correlation_id=?
+          AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
+          AND t.execution_id=? AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0`)
+          .bind('shared-sandbase:'+idempotencyKey,channelId,claim.correlation_id,previous.trace_id||'').first();
+        if(!settled?.verified || !env.AI || !env.ARENA_DB || env.ARENA_DB===db)
+          return {ok:false,status:'WORKDAY_DEBIT_OR_BACKUP_UNVERIFIED',llm_calls:0};
+      }
       const resumed = await db.prepare(`UPDATE omega_idempotency_keys
         SET status='IN_PROGRESS', response_json=json_object('prior_dual_unavailable',json(response_json)), updated_at=?
         WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
@@ -1646,6 +1659,7 @@ async function executePublicNumericTask(db, env = {}, {
         RETURNING correlation_id`)
         .bind(cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, channelId, claim.correlation_id, channelId).first();
       if (resumed?.correlation_id) {
+        if(interrupted) timeoutPrior=previous;
         resumedDualUnavailable = true;
         resumedPrimary = { correlationId: resumed.correlation_id, previous };
         claim = { claimed: true, correlation_id: resumed.correlation_id };
@@ -1880,8 +1894,8 @@ async function executePublicNumericTask(db, env = {}, {
     ? {...env,SANDBASE_API_KEY:spare} : env, {
     prompt, channelId, idempotencyKey: model ? roundKey+':alternative-'+attempt : backup ? roundKey+':backup' : attempt ? roundKey+':busy-'+attempt : roundKey,
     correlationId: resumedPrimary?.correlationId || recovery?.correlationId || claim.correlation_id, employeeId: isWorkdayCouncil ? 'AGT-01' : isWorkdayWorker ? (liveWorkday ? assignment.owner_role_id : 'AGT-04') : isCouncil ? 'AGT-01' : isTrends ? 'AGT-02' : isChallenge ? 'AGT-11' : 'AGT-03', capability,
-    // A short structured public proposal shares a single proxied HTTP window.
-    ...(isCouncil && resumeScheduledCouncil && !arena ? {thinkingLevel:'low'} : {}),
+    // Bound public work to the proxied request, including D1 checks and handoff.
+    ...(!arena && ((isCouncil && resumeScheduledCouncil) || liveWorkday) ? {thinkingLevel:'low'} : {}),
     maxTokens: null, jsonMode: isCouncil || isTrends || isWorkdayCouncil || assignment?.review===true, publicCairoDate: councilDate, reserveBudget: isCouncil && recovery ? null : productionGeminiBudget || (isCouncil ? null : fixtureBudget),
     fetchImpl, endpointsFixture, checkpointOnDualFailure: false,
     preferredGeminiModels: qualifiedGeminiModels,
@@ -1893,35 +1907,41 @@ async function executePublicNumericTask(db, env = {}, {
     resolveDeepSeekProvider(env)==='sandbase';
   const backupHealth = single && distinct ? await getProviderHealth(db,'sandbase_backup').catch(()=>null) : null;
   const hasSpare = backupHealth?.cooldown_active===false;
-  const backupCouncil=async (reason,previousTrace)=>{
+  const backupProposal=async (reason,previousTrace)=>{
     const {protectedBackup}=await import('./_studio-backup.js');
-    const sanitized=sanitizeScopedReasoningContext(prompt,{channelId});
+    const publicOnly=liveWorkday?[publicSnapshot,editorialContext,liveInstruction].filter(Boolean).join('\n'):prompt;
+    const sanitized=sanitizeScopedReasoningContext(publicOnly,{channelId});
+    const employeeId=isWorkdayWorker?assignment.owner_role_id:'AGT-01';
     if (!sanitized.text?.trim()) return null;
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
     const other=await protectedBackup(env,reason,{
-      prompt:sanitized.text,channelId,employeeId:'AGT-01',correlationId:claim.correlation_id,
-      jsonMode:true,maxTokens:3072,
+      prompt:sanitized.text,channelId,employeeId,correlationId:claim.correlation_id,
+      jsonMode:!isWorkdayWorker||assignment.review===true,maxTokens:3072,
     });
     if (!other) return null;
     const trace=uid('OMG-TRC');
     const reasonCode=typeof reason==='number'?'SANDBASE_HTTP_'+reason:reason;
-    const saved=await writeDualTrace(db,{executionId:trace,employeeId:'AGT-01',channelId,capability,
+    const saved=await writeDualTrace(db,{executionId:trace,employeeId,channelId,capability,
       provider:other.provider,model:other.model,responseId:other.provider_response.response_id,
       latencyMs:other.latency_ms,usage:other.provider_response.usage,failoverTriggered:true,
       provenanceClass:'PARTIAL_OMEGA',fallbackReason:reasonCode,operatingMode:active.operating_mode,
       correlationId:claim.correlation_id,llmCalls:1,executed:true});
     if(!saved) return null;
     return {...other,trace_id:trace,prior_trace_id:previousTrace,failover_triggered:true,
-      failover_reason:reasonCode,llm_calls:1,scheduled_backup:true};
+      failover_reason:reasonCode,llm_calls:1,scheduled_backup:isCouncil,workday_backup:liveWorkday};
   };
   let result = timeoutPrior
-    ? await backupCouncil(timeoutPrior.error.classification,timeoutPrior.trace_id).catch(()=>null)
+    ? await backupProposal(timeoutPrior.error.classification,timeoutPrior.trace_id).catch(()=>null)
         || {ok:false,status:'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',llm_calls:null}
     : single ? await withSandBaseBackoff(run, async ()=>{}, undefined, hasSpare) : await run(0);
-  if (single && isCouncil && resumeScheduledCouncil && result?.trace_id && isTransientText(result)
-      && [429,503].includes(result.deepseek_failure?.status) && !result.backup_rejection) {
-    const fallback=await backupCouncil(result.deepseek_failure.status,result.trace_id).catch(()=>null);
+  const workdayTimeout=liveWorkday && result?.deepseek_failure?.reconcile_before_retry
+    && result.deepseek_failure.error_code==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
+    && result.status==='DUAL_PROVIDERS_UNAVAILABLE';
+  if (single && (liveWorkday || isCouncil && resumeScheduledCouncil) && result?.trace_id && !result.backup_rejection
+      && (workdayTimeout || isTransientText(result) && [429,503].includes(result.deepseek_failure?.status))) {
+    const reason=workdayTimeout?result.deepseek_failure.error_code:result.deepseek_failure.status;
+    const fallback=await backupProposal(reason,result.trace_id).catch(()=>null);
     if(fallback) result={...fallback,llm_calls:result.llm_calls+1};
   }
   if(result?.backup_rejection) {
@@ -1969,6 +1989,7 @@ async function executePublicNumericTask(db, env = {}, {
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
       ...(timeoutPrior?{prior_timeout:timeoutPrior}:{}),
+      ...(result.workday_backup?{prior_trace_id:result.prior_trace_id}:{}),
       ...(result.uncertain_prior_trace?{uncertain_prior_trace:result.uncertain_prior_trace}:{}),
       ...(result.backup_attempted ? {sandbase_backup_attempted:true, backup_verified:result.backup_verified??(result.ok===true),backup_rejection:result.backup_rejection||null} : {}),
       ...(!result.ok ? {error:{stage:capability,classification:/^[A-Z0-9_]{1,96}$/.test(result.deepseek_failure?.error_code||'')?result.deepseek_failure.error_code:'PROVIDER_UNVERIFIED',
@@ -2454,11 +2475,18 @@ export async function callDeepSeekProvider(env, prompt, {
     const arena = capability.startsWith('arena_') && env.P2MEDIA_PREVIEW_ISOLATED === 'true';
     const legacyHosted = hostedInference && typeof fetchImpl !== 'function'
       && String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').trim().toLowerCase() === 'true';
+    // Leave room for a separate, budgeted text-only inference and D1 settlement.
+    // Neither the Studio timeout nor the isolated Arena protocol changes.
+    const ctx=requestContext();
+    const reserveForBackup=ctx && env.AI && env.ARENA_DB && env.ARENA_DB!==db && Date.now()-ctx.start<60000
+      && ['live_workday_council','live_workday_task'].includes(capability)
+      && isHostedWorkday && !arena && env.P2MEDIA_GEMINI_VISION_ONLY==='true';
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
-      ...(hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
+      ...(reserveForBackup ? {signal:AbortSignal.timeout(Math.max(1,ctx.start+65000-Date.now()))}
+        : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),
     });
 

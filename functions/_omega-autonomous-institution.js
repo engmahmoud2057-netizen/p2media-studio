@@ -3633,7 +3633,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
 
   // (a) Workday continuation / release check if workday is stalled >25m or completed awaiting release
   const wdRow = await db.prepare(
-    `SELECT idempotency_key, status, updated_at FROM omega_idempotency_keys
+    `SELECT idempotency_key, status, updated_at, json_extract(response_json,'$.commit_sha') workday_sha FROM omega_idempotency_keys
       WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
       ORDER BY updated_at DESC LIMIT 1`
   ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
@@ -3651,7 +3651,9 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
          AND coalesce(datetime(json_extract(w.response_json,'$.resume_after')),datetime('now'))<=datetime('now') LIMIT 1`
   ).bind(channelId,cairo.date).first().catch(()=>null);
   const needsWorkdayLifecycle = Boolean(
-    carry?.pending===1 || (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
+    carry?.pending===1 || (wdRow?.status==='COUNCIL_UNVERIFIED' && wdRow.workday_sha && env.CF_PAGES_COMMIT_SHA
+      && wdRow.workday_sha!==env.CF_PAGES_COMMIT_SHA)
+    || (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
     || (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status))
   );
   let lifecycle = null;

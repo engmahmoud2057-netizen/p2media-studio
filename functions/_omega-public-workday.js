@@ -36,9 +36,13 @@ function proof(result, env) {
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
+        || (p.provider==='cloudflare_workers_ai' && result.workday_backup===true && result.failover_triggered===true
+          && result.prior_trace_id && p.model==='@cf/openai/gpt-oss-120b'
+          && p.usage.cost_evidence_source==='CLOUDFLARE_WORKERS_AI_PRODUCTION_RESERVE_FREE')
         || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,cost_usd:0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
+    ...(result.workday_backup?{prior_trace_id:result.prior_trace_id,failover_reason:result.failover_reason}:{}),
     failover_triggered: result.failover_triggered === true,
     gemini_skip_reason: result.gemini_skipped_reason || null,
   };

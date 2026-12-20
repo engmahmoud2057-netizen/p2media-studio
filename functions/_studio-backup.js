@@ -2,7 +2,7 @@ import {executeProductionInteractiveWorkersAi,getQualifiedWorkersAiModels,WORKER
 import {requestContext,receipt} from './_studio-transport.js';
 
 export function backupTarget(status,qualified) {
-  if (![429,503,"SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED"].includes(status)) return null;
+  if (![429,503,"SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED","SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED"].includes(status)) return null;
   return qualified.find(x=>x.model==='@cf/openai/gpt-oss-120b' && x.cost_usd===0 && x.qualified)?.model||null;
 }
 export async function protectedBackup(env,status,options) {

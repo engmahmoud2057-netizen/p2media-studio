@@ -142,6 +142,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       if (/Open a new work cycle|Assignment from your CEO/.test(joined)) {
         providerInputs.push(payload.messages);
         const council=joined.includes('Open a new work cycle');
+        if (workerFailure==='workday-timeout') throw new DOMException('upstream timed out','TimeoutError');
         assert.equal(Object.hasOwn(init,'signal'),false);
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
         if (!council && analyzeRead && joined.includes('A public read has already completed')) {
@@ -1179,4 +1180,42 @@ test('missing morning watch dispatches a bounded recovery with no workday or dup
   assert.equal(recoveryRoute({status:'IN_PROGRESS'}),null);
   assert.equal(recoveryRoute({status:'FAILED',response_json:'{"state":"WAITING_RETRY","busy_round":3,"retry_after_ms":1}'}),null);
   assert.equal(recoveryRoute({status:'FAILED',response_json:'{"state":"WAITING_RETRY","busy_round":1,"retry_after_ms":1}'}),'DEFERRED');
+});
+
+test('workday planner after a debited timeout uses protected public-only text without replaying or duplicating the agenda', async t=>{
+  const f=await fixture();
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {executePublicWorkdayStage}=await import('../functions/_omega-dual-intelligence.js');
+  const {measuredRequest}=await import('../functions/_studio-transport.js');
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now')); UPDATE omega_control_state SET omega_enabled=1");
+  f.sql.exec(readFileSync('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  const env={...f.env,CF_PAGES_COMMIT_SHA:'e'.repeat(40),P2MEDIA_GEMINI_VISION_ONLY:'true',P2MEDIA_GEMINI_CONFIRMED_FREE_TIER:'true'};
+  assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:env.CF_PAGES_COMMIT_SHA})).ok,true);
+  f.sql.exec("UPDATE omega_activation_state SET operating_mode='LIVE_ADAPTIVE' WHERE id='global'");
+  const {providerInputs}=intercept(t,{workerFailure:'workday-timeout'});
+  const options={workdayId:'WD-eeeeeeee-123',liveWorkday:true,stage:'council',date:cairoNow().date,publicSubscribers:123,publicVideoCount:20};
+  const run=overrides=>measuredRequest(env,()=>executePublicWorkdayStage(env.DB,env,{...options,...overrides}));
+  const first=await run({});
+  assert.equal(first.deepseek_failure.error_code,'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED');
+  const candidate={qualified:true,model:'@cf/openai/gpt-oss-120b',cost_usd:0,ok:true,reasoning_passed:true,arabic_passed:true,tool_execution_passed:true,context_passed:true};
+  env.ARENA_DB={prepare:()=>({first:async()=>({detail_json:JSON.stringify({results:[candidate]})})})};
+  let calls=0;
+  env.AI={run:async (model,request)=>{
+    assert.doesNotMatch(request.messages[0].content,/NEVER_SEND_CHANNEL_MEMORIES/);
+    calls++;
+    return {id:'independent-plan-'+calls,response:JSON.stringify({assignments:[idea]}),usage:{prompt_tokens:100,completion_tokens:150}};
+  }};
+  const next={workdayId:'WD-aaaaaaaa-123',planningResumeId:options.workdayId};
+  const result=await run(next);
+  assert.equal(result.workday_backup,true,JSON.stringify({status:result.status,calls,state:f.sql.prepare('SELECT operating_mode FROM omega_activation_state').get(),telemetry:f.sql.prepare('SELECT provider,error_code FROM studio_transport_receipts').all()}));
+  assert.equal(result.prior_trace_id,first.trace_id);
+  assert.equal(result.provider_response.usage.cost_usd,0);
+  assert.equal((await run(next)).ok,false);
+  assert.equal(providerInputs.length,1);
+  assert.equal(calls,1);
+  const worker=await run({stage:'worker',assignment:{owner_role_id:'AGT-04',ordinal:1,task_ar:'راجع بيانات الجمهور',reason_ar:'استخدم اللقطة الحالية.'}});
+  assert.equal(worker.workday_backup,true,JSON.stringify({status:worker.status,calls}));
+  assert.equal(calls,2);
+  assert.equal(providerInputs.length,2);
 });
