@@ -93,7 +93,21 @@ def render(data, out):
         if check_short_duration_bounds(sum(b["duration_sec"] for b in boards), True):
             raise ValueError("INVALID_SHORT_DURATION")
         path = out / "shadow.mp4"
-        result = render_motion_board_mp4(dict(scenes=boards, title_ar=ep["title_ar"]), path, mix, out / "frames.png")
+        # Master from the uncompressed scene mix, never an AAC transcode.
+        master = out / "master.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(mix), "-af",
+                        "loudnorm=I=-16:TP=-1.7:LRA=11", "-ar", "48000", "-c:a", "pcm_s24le",
+                        str(master)], check=True, timeout=120)
+        result = render_motion_board_mp4(dict(scenes=boards, fps=30, title_ar=ep["title_ar"]), path, master, out / "frames.png")
+        frame, cues = 0, []
+        for index, board in enumerate(boards):
+            end = frame + max(6, round(board["duration_sec"] * result["fps"]))
+            cues.append(dict(scene=index + 1, start_frame=frame, end_frame_exclusive=end,
+                             title_ar=board["headline_ar"], fps=result["fps"]))
+            frame = end
+        if frame != result["frames_rendered"]:
+            raise ValueError("CUE_SHEET_MISMATCH")
+        (out / "cues.json").write_text(json.dumps(cues, ensure_ascii=False, indent=2))
     verify = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0",
                              "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True, check=True)
     volume = re.search(r"mean_volume: (-?[\d.]+) dB", verify.stderr)

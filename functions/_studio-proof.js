@@ -144,7 +144,7 @@ export async function runIntegrity(env,body) {
   const now=Date.now(),iso=new Date(now).toISOString();
   // A late, explicitly requested measurement shares the same one-shot claim.
   // Never label a missed window as an on-time observation.
-  const rehearsal=['council','fallback','writer','review','qa','report'].find(stage=>action==='rehearsal_'+stage);
+  const rehearsal=['council','fallback','repair','writer','review','qa','report'].find(stage=>action==='rehearsal_'+stage);
   const day=cairoNow().date;
   const group='rehearsal:'+channel+':'+day+':';
   const late=scheduled && body?.catch_up===true && iso.slice(0,10)==='2026-12-20' && now>=Date.parse('2026-12-20T00:05Z');
@@ -157,7 +157,11 @@ export async function runIntegrity(env,body) {
   const key=scheduled?reset:rehearsal?group+rehearsal:prefix+action;
   const read=async stage=>JSON.parse((await db.prepare('SELECT result_json FROM studio_ops WHERE id=?').bind(group+stage).first())?.result_json||'null');
   const initial=rehearsal && await read('council');
-  const meeting=rehearsal && (initial?.ok?initial:await read('fallback')||initial);
+  const fallback=rehearsal && !initial?.ok && await read('fallback');
+  const meeting=rehearsal && (initial?.ok?initial:await read('repair')||fallback||initial);
+  if(rehearsal==='repair' && (!fallback?.shadow_test || fallback.ok || fallback.error!=='COUNCIL_PUBLIC_DECISION_INCOMPLETE'
+       || !fallback.response_id || fallback.model_used!=='@cf/openai/gpt-oss-120b' || initial?.ok || !initial?.shadow_test))
+    return {ok:false,error:'NO_INCOMPLETE_PROPOSAL'};
   if(rehearsal==='fallback' && (!initial?.shadow_test || initial.status!=='DUAL_PROVIDERS_UNAVAILABLE' || initial.ok))
     return {ok:false,error:'NO_FAILED_REHEARSAL'};
   if (rehearsal && ['writer','review'].includes(rehearsal) && (!meeting?.ok || meeting.meeting_date!==day ||
@@ -178,7 +182,7 @@ export async function runIntegrity(env,body) {
       result=await runIsolatedPublicCouncil(env);
       if(result.ok && (!result.decision?.provenance?.trace_id || result.meeting_slot!=='arena_public_council'))
         result={ok:false,error:'NO_NEW_ISOLATED_MEETING'};
-    } else if(rehearsal==='fallback') {
+    } else if(rehearsal==='fallback'||rehearsal==='repair') {
       result=await shadowCouncilRecovery(env,day,ctx);
     } else if(rehearsal==='qa') {
       const candidate=body.source==='reserve'
@@ -332,12 +336,21 @@ async function shadowCouncilRecovery(env,day,ctx) {
   if(!result?.ok || !receipt?.response_id || receipt.usage?.cost_usd!==0 || cairoNow().date!==day)
     throw Error('COUNCIL_PROTECTED_BACKUP_UNVERIFIED');
   const proposal=parsePublicCouncilDecision(result,channel);
-  if(!proposal || !proposal.today_primary_slot.decision || !proposal.today_secondary_slot.decision)
-    return {ok:false,error:'COUNCIL_PUBLIC_DECISION_INCOMPLETE',model_used:result.model,response_id:receipt.response_id};
+  if(!proposal || (!proposal.day_decision && (!proposal.today_primary_slot.decision || !proposal.today_secondary_slot.decision)))
+    return {ok:false,error:'COUNCIL_PUBLIC_DECISION_INCOMPLETE',model_used:result.model,response_id:receipt.response_id,structure:proposalShape(result.text)};
   const repetition=detect14DayMeetingRepetition(proposal,recent);
   const decision={...proposal,production_plan_approved:false,independent_employee_deliberation_verified:false,
     source:counts,provenance:{provider:receipt.provider,model:result.model,response_id:receipt.response_id,
       trace_id:ctx.id,prior_trace_id:prior.trace_id,failover_reason:prior.error.classification,cost_usd:receipt.usage.cost_usd}};
   return {ok:!repetition.repeated,meeting_date:day,meeting_slot:'shadow_public_council',model_used:result.model,decision,
     ...(repetition.repeated?{error:'ANTI_REPETITION_BLOCKED',reasons:repetition.reasons}:{})};
+}
+
+function proposalShape(text) {
+  let obj;
+  try {obj=JSON.parse(text);} catch {return 'INVALID_JSON';}
+  const shape=(v,depth=0)=>v && typeof v==='object' && depth<2
+    ? Object.fromEntries(Object.entries(v).filter(([k])=>/^[a-z_]{1,40}$/.test(k)).slice(0,18).map(([k,x])=>[k,shape(x,depth+1)]))
+    :typeof v==='string'?[v.length,v.trim().split(/\s+/u).length]:typeof v;
+  return shape(obj);
 }

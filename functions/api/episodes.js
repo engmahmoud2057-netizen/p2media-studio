@@ -3588,7 +3588,7 @@ export async function onRequest({ request, env: rawEnv }) {
     return jsonResponse(result.ok ? 200 : 409, result);
   }
   if (wantsStudioUpload) {
-    if (!hasPassingStudioAvQa(body.qa_report)) {
+    if (!hasPassingStudioAvQa(body.qa_report) || !validMediaReceipt(body.qa_report)) {
       return jsonResponse(409, { ok: false, status: 'STUDIO_QA_NOT_APPROVED' });
     }
     const current=await env.DB.prepare('SELECT * FROM creator_episodes WHERE id=? AND channel_id=?').bind(studioInput.episodeId,studioInput.channelId).first();
@@ -4078,7 +4078,7 @@ export async function onRequest({ request, env: rawEnv }) {
         return jsonResponse(409,{ok:false,status:'STUDIO_MEDIA_PROOF_REQUIRED'});
       }
       if (ytId) {
-        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || !hasPassingStudioAvQa(qa)
+        if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || !hasPassingStudioAvQa(qa) || !validMediaReceipt(qa)
             || !['public', 'private', 'unlisted', 'unknown'].includes(body.youtube_privacy_status)) {
           return jsonResponse(409, { ok: false, status: 'STUDIO_EXTERNAL_RECEIPT_UNVERIFIED' });
         }

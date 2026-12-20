@@ -161,6 +161,9 @@ test('arm requires QA and timeout or replay cannot issue a second upload admissi
     score:84, lip_sync_ok:true, pronunciation_ok:true, captions_ok:true, issues:[]}};
   assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,response_id:null}})).json()).status,'STUDIO_QA_NOT_APPROVED');
   assert.equal((await (await f.request('',{...approved,qa_report:{...approved.qa_report,evidence_scope:'CONTACT_SHEET_ONLY'}})).json()).status,'STUDIO_QA_NOT_APPROVED');
+  assert.equal((await (await f.request('',approved)).json()).status,'STUDIO_QA_NOT_APPROVED');
+  approved.qa_report.media_receipt={video_sha256:'b'.repeat(64),audio_sha256:'a'.repeat(64),
+    video_bytes:90000,audio_bytes:960044,audio_seconds:10,sample_rate:48000,mean_db:-19};
   const both=await Promise.all([f.request('',approved),f.request('',approved)]);
   assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
   for (const code of ['YT_AUTH_ERROR','YT_QUOTA_EXCEEDED','YT_PUBLISH_BLOCKED']) {

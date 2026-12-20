@@ -3115,7 +3115,7 @@ export async function executeDualReasoning(db, env = {}, {
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,dsResult.status,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
-        employeeId:canonEmp.id,correlationId:corr,maxTokens:1024,jsonMode,
+        employeeId:canonEmp.id,correlationId:corr,maxTokens:capability==='production_workday_episode_release'?3072:1024,jsonMode,
       });
       if (backup) {
         const reason='SANDBASE_HTTP_'+dsResult.status;
@@ -5532,10 +5532,10 @@ export function publicCouncilPrompt(channelId,publicSubscribers,publicVideoCount
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
     'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
-    'Use 8 to 220 characters and at most 12 words per Arabic text field. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
+    'Write EVERY Arabic text value, including topics, metrics and limitations, as 4 to 10 words, 12 to 180 characters. No line breaks inside values. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
     versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
-    'Use decision APPROVE_SLOT or REJECT_IDEA per slot; for a strategic stop set day_decision HOLD_DAY.',
+    'Put decision inside EACH slot, replacing the options with ONE of APPROVE_SLOT or REJECT_IDEA. For a strategic stop add day_decision HOLD_DAY at root. Use only the shown keys and specified optional fields.',
     'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
-    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
+    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"decision":"APPROVE_SLOT|REJECT_IDEA","topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
   ].join('\n');
 }

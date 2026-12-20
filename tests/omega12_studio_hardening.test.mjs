@@ -411,3 +411,12 @@ test('shadow council fallback requires a settled same-trace public 429 or 503',a
   }
   assert.equal(settledShadowFailure(null),null);
 });
+
+test('public approval schema always asks both owners for explicit slot decisions',async()=>{
+  const {publicCouncilPrompt}=await import('../functions/_omega-dual-intelligence.js');
+  const prompt=publicCouncilPrompt('tamanina_space',123,23);
+  const schema=JSON.parse(prompt.split('Return JSON ONLY: ').at(-1));
+  for(const key of ['today_primary_slot','today_secondary_slot']) {
+    assert.equal(schema[key].decision,'APPROVE_SLOT|REJECT_IDEA');
+  }
+});
