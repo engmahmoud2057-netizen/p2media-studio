@@ -142,7 +142,7 @@ function intercept(t, { response = draft, status = 'public', finishReason = 'sto
       if (/Open a new work cycle|Assignment from your CEO/.test(joined)) {
         providerInputs.push(payload.messages);
         const council=joined.includes('Open a new work cycle');
-        if (workerFailure==='workday-timeout') throw new DOMException('upstream timed out','TimeoutError');
+        if (workerFailure==='workday-timeout' || (!council && workerFailure==='task-timeout')) throw new DOMException('upstream timed out','TimeoutError');
         assert.equal(Object.hasOwn(init,'signal'),false);
         assert.equal(Object.hasOwn(payload,'max_tokens'),false);
         if (!council && analyzeRead && joined.includes('A public read has already completed')) {
@@ -1218,4 +1218,82 @@ test('workday planner after a debited timeout uses protected public-only text wi
   assert.equal(worker.workday_backup,true,JSON.stringify({status:worker.status,calls}));
   assert.equal(calls,2);
   assert.equal(providerInputs.length,2);
+});
+
+test('production worker hands off once on a fresh turn, including pre-fix dual timeouts, and never repeats the primary or tools',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage,workdayTextContinuation}=await import('../functions/_omega-public-workday.js');
+  const {measuredRequest,requestContext}=await import('../functions/_studio-transport.js');
+  for(const legacy of [false,true]) await t.test(legacy?'older release and debited GPT':'late primary', async sub=>{
+    const f=await fixture(), sha='e'.repeat(40);
+    await ensureLiveActivationTables(f.env.DB);
+    f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now')); UPDATE omega_control_state SET omega_enabled=1");
+    f.sql.exec(readFileSync('migrations/0026_studio_integrity.sql','utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+    const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha,P2MEDIA_GEMINI_VISION_ONLY:'true',P2MEDIA_GEMINI_CONFIRMED_FREE_TIER:'true'};
+    await (await import('../functions/_budget-controller.js')).getDailyBudgetSummary(env.DB);
+    const {providerInputs}=intercept(sub,{workerFailure:'task-timeout'});
+    assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok,true);
+    f.sql.exec("UPDATE omega_activation_state SET operating_mode='LIVE_ADAPTIVE' WHERE id='global'");
+    let queued=await queueVerifiedFounderPublicWorkday(env,{updateId:1913,commitSha:sha});
+    const hosted=stage=>executePublicWorkdayCloudStage(env,{stage,workdayId:queued.workday_id,commitSha:env.CF_PAGES_COMMIT_SHA});
+    const plan=await hosted('council');
+    assert.equal(plan.status,'JOB_ASSIGNED');
+    const gpt='@cf/openai/gpt-oss-120b',gemma='@cf/google/gemma-4-26b-a4b-it';
+    const results=[gpt,gemma].map(model=>({qualified:true,model,cost_usd:0,ok:true,reasoning_passed:true,arabic_passed:true,tool_execution_passed:true,context_passed:true}));
+    const calls=[];
+    const enable=()=>{
+      env.ARENA_DB={prepare:()=>({first:async()=>({detail_json:JSON.stringify({results})})})};
+      env.AI={run:async (model,request)=>{
+        calls.push(model);
+        assert.doesNotMatch(request.messages[0].content,/NEVER_SEND_CHANNEL_MEMORIES|To use a public read/);
+        return {response:'تحليل مستقل بالاستناد إلى البيانات المتاحة.',usage:{prompt_tokens:100,completion_tokens:150}};
+      }};
+    };
+    if(!legacy) enable();
+    const first=await measuredRequest(env,()=>{requestContext().start-=51000;return hosted('worker');});
+    const state=()=>JSON.parse(f.sql.prepare("SELECT response_json FROM omega_idempotency_keys WHERE scope='founder_live_workday'").get().response_json);
+    if(legacy) {
+      assert.equal(first.status,'WORKER_OUTCOME_UNVERIFIED',JSON.stringify(first));
+      enable();
+      const day=state(),fail=day.worker_failure;
+      const verify=overrides=>workdayTextContinuation(env.DB,env,day,{...fail,...overrides});
+      assert.equal((await verify({}))?.after_gpt,false,JSON.stringify(fail));
+      assert.equal(await verify({trace_id:'wrong'}),null);
+      assert.equal(await verify({tool_selection_receipt:{}}),null);
+      assert.equal(await verify({stage:'after_public_read'}),null);
+      f.sql.exec(`INSERT INTO creator_budget_ledger(reservation_id,day_utc,provider,model,episode_id,estimated_neurons,actual_neurons,status,note,created_at,updated_at)
+        SELECT 'prior',date('now'),'cloudflare_workers_ai','@cf/openai/gpt-oss-120b','TG-INTERACTIVE:'||correlation_id,120,120,'RESERVED',
+        'tg_interactive_err:@cf/openai/gpt-oss-120b:Inference outcome unknown:lost',datetime('now'),datetime('now')
+        FROM omega_idempotency_keys WHERE scope='live_workday_task'`);
+      assert.equal(await verify({}),null);
+      f.sql.exec("UPDATE creator_budget_ledger SET status='RECONCILED' WHERE reservation_id='prior'");
+      assert.equal((await verify({})).after_gpt,true);
+      const commitSha='f'.repeat(40);
+      env.CF_PAGES_COMMIT_SHA=commitSha;
+      assert.equal((await applyFounderLiveRiskDecision(env.DB,env,{commitSha})).ok,true);
+      queued=await queueVerifiedFounderPublicWorkday(env,{updateId:1914,commitSha});
+      assert.equal(queued.ok,true,JSON.stringify(queued));
+      assert.equal((await hosted('council')).resumed,true);
+    } else assert.equal(first.retried_task,plan.job.task_id,JSON.stringify({first,failure:state().worker_failure}));
+    assert.equal(calls.length,0);
+    const [one,two]=await Promise.all([1,2].map(()=>measuredRequest(env,()=>hosted('worker'))));
+    assert.equal(Number(one.ok)+Number(two.ok),1,JSON.stringify({one,two}));
+    assert.deepEqual(calls,[legacy?gemma:gpt]);
+    assert.equal(providerInputs.length,2);
+    assert.equal(state().artifact.receipt.prior_trace_id,state().prior_failures[0].worker_failure.trace_id);
+    assert.match(state().artifact.receipt.response_id,/^ledger:/);
+    assert.equal(state().artifact.external_mutation_executed,false);
+    assert.equal(f.sql.prepare("SELECT count(*) n FROM omega_tasks WHERE status='COMPLETED' AND retry_count=1").get().n,1);
+  });
+});
+
+test('timeout backup selection never spends unverified quota or substitutes an ineligible model',async()=>{
+  const {backupTarget}=await import('../functions/_studio-backup.js');
+  const timeout='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
+  const gemma={model:'@cf/google/gemma-4-26b-a4b-it',qualified:true,cost_usd:0};
+  for(const rejected of [{...gemma,qualified:false},{...gemma,cost_usd:0.01},{...gemma,cost_usd:null}])
+    assert.equal(backupTarget(timeout,[rejected],true),null);
+  assert.equal(backupTarget(402,[gemma],true),null);
+  assert.equal(backupTarget(timeout,[gemma],false),null);
+  assert.equal(backupTarget(timeout,[gemma],true),gemma.model);
 });

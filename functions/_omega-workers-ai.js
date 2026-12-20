@@ -763,7 +763,8 @@ export async function executeProductionInteractiveWorkersAi(db, env, {
       }
     }
 
-    const responseId = String(raw?.id || `cf-tg-${crypto.randomUUID().slice(0, 12)}`);
+    if (protectedNeurons && (finishReason==='length' || raw?.status==='incomplete')) continue;
+    const responseId = String(raw?.id || (protectedNeurons ? 'ledger:'+reservation.reservation_id : `cf-tg-${crypto.randomUUID().slice(0, 12)}`));
     const usageRecord = {
       input_tokens: hasUsage ? inTok : Math.ceil(prompt.length / 4),
       output_tokens: hasUsage ? outTok : Math.ceil(text.length / 4),

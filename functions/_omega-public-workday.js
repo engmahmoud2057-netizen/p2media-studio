@@ -37,7 +37,8 @@ function proof(result, env) {
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
         || (p.provider==='cloudflare_workers_ai' && result.workday_backup===true && result.failover_triggered===true
-          && result.prior_trace_id && p.model==='@cf/openai/gpt-oss-120b'
+          && result.prior_trace_id && (p.model==='@cf/openai/gpt-oss-120b' ||
+            (p.model==='@cf/google/gemma-4-26b-a4b-it' && result.failover_reason==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'))
           && p.usage.cost_evidence_source==='CLOUDFLARE_WORKERS_AI_PRODUCTION_RESERVE_FREE')
         || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,cost_usd:0,
@@ -210,7 +211,7 @@ export async function validateWorkdayDependencyArtifacts(db, history = [], job =
     const art = entry?.artifact;
     const isDirect = direct.has(ord);
     const depRole = entry?.job?.owner_role_id || '';
-    const depIsMandatory = !entry?.job || !isOptionalWorkdayTask(entry.job, prior.map((p) => p.job));
+    const depIsMandatory = !entry?.job || !isOptionalWorkdayTask(entry.job, [...prior.map((p) => p.job),job]);
     if (!art?.receipt?.response_id || typeof art?.text_ar !== 'string' || !art.text_ar.trim()) {
       if (isDirect && depIsMandatory) {
         missingMandatoryDeps.push({ task: ord, role: depRole || 'UNKNOWN', reason: entry?.worker_failure?.status || 'ARTIFACT_MISSING' });
@@ -335,20 +336,66 @@ export async function readWorkdayPublicEvidence(db,env,{tool,channel,youtubeChan
   } catch { return null; }
 }
 
-// A failed content check after a settled inference may be retried on a
-// corrected release. Unknown provider outcomes remain fenced.
+// This is a new proposal, never an assertion that a timed-out generation failed.
+// Require the exact failed turn, its debited reservation and no tool or external work.
+export async function workdayTextContinuation(db,env,record,failure) {
+  const job=record.job;
+  if(!env.AI || !env.ARENA_DB || env.ARENA_DB===db || !job || job.text_continuation || job.read_checkpoint
+      || (job.tool && job.tool!=='none') || job.retry || failure?.stage!=='worker'
+      || failure.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.outcome_unverified!==true
+      || failure.provider_code!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
+      || failure.receipt_verified!==false || failure.tool_selection_receipt || !failure.trace_id) return null;
+  const key=['public-workday','worker',record.origin_workday_id||record.workday_id,job.owner_role_id,job.ordinal].join(':')
+    +(job.busy_round?':defer-'+job.busy_round:'');
+  const verified=await db.prepare(`SELECT k.correlation_id,
+      (SELECT count(*) FROM creator_budget_ledger WHERE episode_id='TG-INTERACTIVE:'||k.correlation_id) charges,
+      (SELECT count(*) FROM creator_budget_ledger WHERE episode_id='TG-INTERACTIVE:'||k.correlation_id
+        AND status='RECONCILED' AND model='@cf/openai/gpt-oss-120b' AND actual_neurons>0
+        AND instr(note,'tg_interactive_err:@cf/openai/gpt-oss-120b:Inference outcome unknown')=1) gpt
+    FROM omega_idempotency_keys k JOIN omega_resource_reservations r ON k.correlation_id=r.correlation_id AND k.channel_id=r.channel_id
+    JOIN omega_execution_traces t ON t.correlation_id=k.correlation_id AND t.channel_id=k.channel_id
+    WHERE k.idempotency_key=? AND k.status='FAILED' AND k.scope='live_workday_task' AND k.channel_id='tamanina_space'
+      AND json_extract(k.response_json,'$.trace_id')=t.execution_id AND t.execution_id=? AND t.employee_id=?
+      AND json_extract(k.response_json,'$.error.classification')=?
+      AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
+      AND json_extract(t.actual_model_and_provider_json,'$.capability')='live_workday_task'
+      AND r.idempotency_key=? AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
+      AND NOT EXISTS(SELECT 1 FROM omega_execution_traces x WHERE x.correlation_id=k.correlation_id AND x.execution_id<>t.execution_id)
+      AND NOT EXISTS(SELECT 1 FROM omega_resource_reservations x WHERE x.correlation_id=k.correlation_id AND x.status<>'RECONCILED')
+      AND NOT EXISTS(SELECT 1 FROM omega_external_reconciliation x WHERE x.correlation_id=k.correlation_id)`)
+    .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key).first().catch(()=>null);
+  if(!verified || verified.charges!==verified.gpt || verified.gpt>1) return null;
+  return {trace_id:failure.trace_id,after_gpt:verified.gpt===1};
+}
+
 async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
-  const prior=await db.prepare(`SELECT response_json,correlation_id FROM omega_idempotency_keys
-    WHERE idempotency_key=? AND scope='founder_live_workday' AND status IN ('PARTIAL','WORKER_FAILED')
+  const prior=await db.prepare(`SELECT status,response_json,correlation_id FROM omega_idempotency_keys
+    WHERE idempotency_key=? AND scope='founder_live_workday' AND status IN ('PARTIAL','WORKER_FAILED','WORKER_OUTCOME_UNVERIFIED','JOB_ASSIGNED')
     AND json_extract(response_json,'$.commit_sha')<>?`).bind(key,commitSha).first();
   if (!prior) return;
   const record=JSON.parse(prior.response_json);
-  const entries=[...(record.history || []),{job:record.job,artifact:record.artifact,worker_failure:record.worker_failure}];
+  const outstanding=prior.status==='JOB_ASSIGNED'?[record.job]:[];
+  const entries=[...(record.history || [])];
+  if(!outstanding.length) entries.push({job:record.job,artifact:record.artifact,worker_failure:record.worker_failure});
   const retry=[],history=[],updates=[];
   const restoredOrdinals = new Set();
   for (const entry of entries) {
     const failure=entry.worker_failure;
-    // Only a settled rejection after a release change can use a new bounded task idempotency key.
+    if (failure?.outcome_unverified && !entry.artifact) {
+      const continuation=await workdayTextContinuation(db,env,{...record,job:entry.job},failure);
+      const task=continuation && await db.prepare(`SELECT id FROM omega_tasks WHERE id=? AND correlation_id=?
+        AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
+        AND status='OUTCOME_UNVERIFIED' AND retry_count=0 AND max_retries>0 AND error_msg=?
+        AND json_extract(checkpoint_json,'$.failure.trace_id')=? AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
+        .bind(entry.job.task_id,prior.correlation_id,failure.status,failure.trace_id).first();
+      if(task) {
+        restoredOrdinals.add(entry.job.ordinal);
+        retry.push({...entry.job,retry:1,text_continuation:continuation});
+        updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=1,error_msg='',updated_at=?
+          WHERE id=? AND status='OUTCOME_UNVERIFIED' AND lease_id IS NULL AND retry_count=0 AND changes()=1`).bind(now,task.id));
+        continue;
+      }
+    }
     const providerReject = failure?.status === 'DUAL_PROVIDERS_UNAVAILABLE'
       && failure.provider_code === 'SANDBASE_HTTP_400' && failure.receipt_verified === false;
     const blocked = failure?.status === 'BLOCKED_ON_UPSTREAM_DEPENDENCY'
@@ -380,17 +427,19 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
       WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(now,entry.job.task_id,task.retry_count));
   }
   if (!retry.length) return;
-  const restored={...record,history,job:retry[0],pending:[...retry.slice(1),...(record.pending || [])],
+  const restored={...record,history,job:retry[0],pending:[...retry.slice(1),...outstanding,...(record.pending || [])],
     prior_failures:[...(record.prior_failures||[]),...entries.filter(e=>!history.includes(e))]};
   delete restored.active_lease_id;
   delete restored.artifact;
   delete restored.worker_failure;
   const first=db.prepare(`UPDATE omega_idempotency_keys SET status='JOB_ASSIGNED',response_json=?,updated_at=?
-    WHERE idempotency_key=? AND status IN ('PARTIAL','WORKER_FAILED') AND response_json=?
+    WHERE idempotency_key=? AND status=? AND response_json=?
+    AND NOT EXISTS(SELECT 1 FROM omega_idempotency_keys s WHERE s.scope='studio_workday_release'
+      AND s.idempotency_key LIKE 'studio-workday-release:tamanina_space:'||substr(?, -10)||':%')
     AND EXISTS (SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
       JOIN creator_channels c ON c.id='tamanina_space' WHERE o.id='global' AND o.kill_switch_active=0
       AND o.kill_epoch=? AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1 AND ${liveGrantSql(env)})`)
-    .bind(JSON.stringify(restored),now,key,prior.response_json,record.kill_epoch,commitSha,commitSha);
+    .bind(JSON.stringify(restored),now,key,prior.status,prior.response_json,key,record.kill_epoch,commitSha,commitSha);
   await db.batch([first,...updates]);
 }
 
@@ -744,12 +793,12 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         if (councilRoleContext?._shared_raw) record.shared_operational_brief = councilRoleContext._shared_raw;
       }
       const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id,roleContext:councilRoleContext});
-      if(live && transient(result)) {
+      if(live && transient(result) && (stageArgs.busyRound||0)<5) {
         const payload={...record,plan_round:(record.plan_round||0)+1,...retryCheckpoint(record.plan_round||0,result),last_error:workdayError(result,stage)};
         const saved=await write(active,'QUEUED',JSON.stringify(payload),previous.response_json).run();
         return savedOnce(saved)?deferred(workdayId):fail('WORKDAY_DEFERRAL_UNVERIFIED');
       }
-      if (result?.trace_id && councilRoleContext?.retrieved_knowledge_ids?.length) {
+      if (!result?.workday_backup && result?.trace_id && councilRoleContext?.retrieved_knowledge_ids?.length) {
         await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
           .bind(JSON.stringify(await verifiedRefs(db,channel,result.trace_id,councilRoleContext.retrieved_knowledge_ids)), result.trace_id).run().catch(() => {});
       }
@@ -858,7 +907,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const observation=live && !record.job.read_checkpoint && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,record.job.tool) ? await readEvidence(record.job.tool) : null;
     const peers=live ? workdayPeerContext(depCheck.hydratedHistory || record.history || [],record.job) : [];
     const peerReadback=peers.map(({task,role,status})=>({task,role,status}));
-    const workerRoleContext = live ? await import('./_omega-autonomous-institution.js')
+    const workerRoleContext = live && !record.job.text_continuation ? await import('./_omega-autonomous-institution.js')
       .then((m) => m.buildRoleSpecificEmployeeContext(db, env, {
         channelId: channel,
         employeeId: record.job.owner_role_id,
@@ -891,15 +940,17 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         if (peer.role==='AGT-07' && reviews.includes(peer.output)) peer.output='AGT-07: النص الكامل مرفق أعلاه';
       }
       if (drafting && writerWindow.verse_policy==='OPTIONAL') writerBrief+='\nCouncil lock: REFLECTION_ONLY or authorized reference for the assigned slot only: '+JSON.stringify(allowedRefs);
-      if (drafting) writerBrief += '\nReturn the final draft as JSON with verse_mode, any applicable reference, and text_ar (complete draft).';
+      if (drafting) writerBrief += '\nReturn exactly one JSON object, no markdown. text_ar must be a non-empty string containing the complete Arabic draft. '
+        +(allowedRefs.length?'Choose verse_mode independently. For AYAH_ANCHORED include the authorized surah_ayah_ref.':
+          'No reference was authorized by the council. Use verse_mode REFLECTION_ONLY, without quotation, recitation or reference.');
     }
     const workerArgs={writerBrief,
-      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?record.job:null,roleContext:workerRoleContext,
+      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?{...record.job,draft_json:drafting}:null,roleContext:workerRoleContext,
     };
     const checkpoint=record.job.read_checkpoint;
     let result=checkpoint ? null : await executePublicWorkdayStage(db,env,workerArgs);
     if (writing && result?.ok) await countLessons(db,channel,lessonIds,result.trace_id);
-    if (result?.trace_id && workerRoleContext?.retrieved_knowledge_ids?.length) {
+    if (!result?.workday_backup && result?.trace_id && workerRoleContext?.retrieved_knowledge_ids?.length) {
       await db.prepare('UPDATE omega_execution_traces SET retrieved_knowledge_ids_json=? WHERE execution_id=?')
         .bind(JSON.stringify(await verifiedRefs(db,channel,result.trace_id,workerRoleContext.retrieved_knowledge_ids)), result.trace_id).run().catch(() => {});
     }
@@ -910,13 +961,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     let readRequest;
     const freshReceipt=receipt && receipt.response_id!==record.council.receipt.response_id
       && !history.some(entry=>entry.artifact?.receipt.response_id===receipt.response_id);
-    if (live && !record.job.review && freshReceipt && result.text?.trim().startsWith('{')) {
+    if (live && !record.job.review && freshReceipt && result?.text?.trim().startsWith('{')) {
       try {
         const response=JSON.parse(result.text);
         if (response && Object.hasOwn(response,'tool_request')) readRequest=response;
       } catch { /* Normal work products may contain raw text. */ }
     }
-    const selectedTool=typeof readRequest?.tool_request==='string'
+    const selectedTool=!record.job.text_continuation && typeof readRequest?.tool_request==='string'
       && Object.keys(readRequest).every(key=>key==='tool_request' || key==='continue')
       && (readRequest.continue===undefined || readRequest.continue===true)
       && Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS,readRequest.tool_request) ? readRequest.tool_request : null;
@@ -928,7 +979,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       result=await executePublicWorkdayStage(db,env,{...workerArgs,observation:selectedEvidence,afterPublicRead:true});
       receipt=proof(result,env);
     }
-    if(live && transient(result)) {
+    if(live && transient(result) && (stageArgs.busyRound||0)<5) {
       const error=workdayError(result,analyzeRead?'after_public_read':stage);
       const job={...record.job,busy_round:(record.job.busy_round||0)+1,
         ...(analyzeRead?{read_checkpoint:{receipt:toolSelectionReceipt,evidence:selectedEvidence}}:{})};
@@ -966,14 +1017,27 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     if (drafting && sanitizedText.safe && (!selectedEvidence || analyzeRead)) {
       const {parseValidSurahAyahRef} = await import('./api/meeting.js');
       let draft;
-      try { draft=JSON.parse(sanitizedText.text); } catch { /* reject malformed draft */ }
+      try {
+        const block=/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(sanitizedText.text.trim());
+        draft=JSON.parse(block?block[1]:sanitizedText.text);
+        if(block) sanitizedText.text=JSON.stringify(draft);
+      } catch { /* reject malformed draft */ }
       const choice = verseChoice(channel,draft,parseValidSurahAyahRef);
       if (choice.ref&&!allowedRefs.includes(choice.ref)) choice.error='COUNCIL_AYAH_LOCK';
       const repeated = choice.ref && writerWindow.verses_30d.includes(choice.ref);
       if (choice.error || repeated || !draft
-          || typeof draft.text_ar!=='string' || !draft.text_ar.trim()) {
+          || typeof draft.text_ar!=='string' || !draft.text_ar.trim() || containsCredentialPattern(draft.text_ar)) {
         sanitizedText.safe=false;
         sanitizedText.reason=choice.error || (repeated ? 'ANTI_REPETITION_BLOCKED' : 'INVALID_DRAFT');
+        if (freshReceipt && !containsCredentialPattern(String(draft?.text_ar || ''))) {
+          const field=!draft?'json':(choice.error || repeated)?'verse_mode':'text_ar';
+          await db.prepare(`INSERT OR IGNORE INTO studio_rejected_drafts
+            (id,channel_id,slot_key,attempt,payload,failing_field,reason,notes_json)
+            SELECT ?,?,?,?,?,?,?,? FROM omega_tasks WHERE id=? AND status='RUNNING' AND lease_id=?`)
+            .bind('worker:'+receipt.trace_id,channel,record.job.task_id,1+Number(record.job.retry||0),
+              JSON.stringify({draft:sanitizedText.text}),field,sanitizedText.reason,JSON.stringify({trace_id:receipt.trace_id}),
+              record.job.task_id,leaseId).run().catch(()=>null);
+        }
       }
     }
     const dupHistoryReceipt = Boolean(receipt?.response_id && history.some(item=>item.artifact?.receipt.response_id===receipt.response_id));
@@ -1018,7 +1082,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       // replaying uncertain/timeout provider calls, while preserving terminal single-task WORKER_FAILED
       // settlement (history.length === 0 && !nextJob) for restoreRejectedDeliverables on corrected releases.
       const priorRetries = Number(record.job.retry || 0);
-      const canBoundedRetry = Boolean(
+      const continuation=live && !analyzeRead && !record.artifact
+        ? await workdayTextContinuation(db,env,record,worker_failure) : null;
+      const canBoundedRetry = continuation || (
         live
         && Boolean(nextJob || (Array.isArray(history) && history.length > 0))
         && state === 'WORKER_FAILED'
@@ -1026,12 +1092,13 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         && failureSubreason !== 'CREDENTIAL_PATTERN_DETECTED'
         && priorRetries < 1
       );
-      if (canBoundedRetry) {
+      if (canBoundedRetry && await db.prepare(`SELECT 1 FROM omega_tasks WHERE id=? AND status='RUNNING'
+          AND lease_id=? AND retry_count=? AND retry_count<max_retries`).bind(record.job.task_id,leaseId,priorRetries).first()) {
         const nextRetry = priorRetries + 1;
         const retriedJob = {
           ...record.job,
           retry: nextRetry,
-          retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/1) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.`,
+          ...(continuation?{text_continuation:continuation}:{retry_guidance_ar: `إعادة محاولة تصحيحية (${nextRetry}/1) بعد رفض المخرج السابق (${failureSubreason}): التزم بالمطلوب بدقة، بدون روابط أو صيغ غير صالحة.`}),
         };
         const retryState = JSON.stringify({
           ...leasedRecord,
@@ -1050,9 +1117,10 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             workday_id: workdayId,
             retried_task: record.job.task_id,
             retry_attempt: nextRetry,
-            failure_subreason: failureSubreason,
+            failure_subreason: continuation?'INDEPENDENT_TEXT_HANDOFF':failureSubreason,
           };
         }
+        return fail('WORKDAY_RETRY_SETTLEMENT_UNVERIFIED');
       }
       const outcome=JSON.stringify(nextJob ? { ...advance({worker_failure}), active_lease_id: leaseId, lease_epoch: leaseEpoch } : { ...leasedRecord, worker_failure });
       const nextState=nextJob ? 'JOB_ASSIGNED' : (optionalTask ? 'PARTIAL' : state);
@@ -1066,7 +1134,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             record.job.task_id,channel,previous.correlation_id,leaseId,key,nextState,outcome);
         if (!(await db.batch([terminal,task])).every(savedOnce)) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
       } else if (!savedOnce(await terminal.run())) return fail('WORKDAY_FAILURE_SETTLEMENT_UNVERIFIED');
-      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id,optional_task:optionalTask,failure_subreason:failureSubreason};
+      if (nextJob) return {ok:true,status:'JOB_ASSIGNED',workday_id:workdayId,failed_task:record.job.task_id,optional_task:optionalTask,failure_subreason:worker_failure.provider_code||failureSubreason};
       if (optionalTask) return {ok:true,status:'PARTIAL',workday_id:workdayId,failed_optional_task:record.job.task_id,failure_subreason:failureSubreason};
       return fail(state === 'WORKER_OUTCOME_UNVERIFIED' ? state : status);
     }
@@ -1082,7 +1150,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       ...(sanitizedText.urls_redacted > 0 ? { urls_redacted: sanitizedText.urls_redacted } : {}),
       type:selectedEvidence && !analyzeRead?'PUBLIC_SOURCE_READ':live?'SPECIALIST_WORK_PRODUCT':'EDITORIAL_DRAFT',
       employee_id:record.job.owner_role_id,
-      ...(workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),
+      ...(!result?.workday_backup && workerRoleContext?.retrieved_knowledge_ids?.length ? { retrieved_knowledge_ids: workerRoleContext.retrieved_knowledge_ids } : {}),
       external_mutation_executed:false,
       sha256: artifactSha256,
       text_ar: artifactTextAr,

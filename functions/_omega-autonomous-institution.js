@@ -3035,11 +3035,18 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
         ORDER BY updated_at DESC LIMIT 1`
     ).bind(channelId, `founder-live-workday:${channelId}:${effectiveDate}%`).first().catch(() => null);
 
-    if (todayMtg?.id === canonicalMtgId && (!wdRow || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED', 'WORKER_FAILED'].includes(wdRow.status))) {
+    // Offer an interrupted assignment to the text-only repair path before
+    // claiming any studio slot. Existing releases and accepted artifacts stay closed.
+    const interrupted=wdRow && ['PARTIAL','WORKER_OUTCOME_UNVERIFIED'].includes(wdRow.status)
+      && wdRow.response_json?.includes('SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED')
+      && extractJsonSafe(wdRow.response_json)?.commit_sha!==env?.CF_PAGES_COMMIT_SHA
+      && !await db.prepare(`SELECT 1 FROM omega_idempotency_keys WHERE scope='studio_workday_release'
+        AND channel_id=? AND idempotency_key LIKE ? LIMIT 1`).bind(channelId,`studio-workday-release:${channelId}:${effectiveDate}:%`).first();
+    if (todayMtg?.id === canonicalMtgId && (!wdRow || interrupted || ['COUNCIL_UNVERIFIED', 'COUNCIL_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_CLAIMED', 'WORKER_FAILED'].includes(wdRow.status))) {
       // Only recover if no competing morning workflow is running (fail-closed!) and stalled >= 10 min (COUNCIL_UNVERIFIED/COUNCIL_CLAIMED) or 25 min (JOB_ASSIGNED) or a newer release SHA is deployed
       const minStallMs = (wdRow?.status === 'COUNCIL_UNVERIFIED' ? 10 : 25) * 60 * 1000;
       const wdPrevSha = (() => { try { return JSON.parse(wdRow?.response_json || '{}')?.commit_sha || ''; } catch { return ''; } })();
-      const isNewReleaseSha = Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
+      const isNewReleaseSha = interrupted || Boolean(['COUNCIL_UNVERIFIED', 'JOB_ASSIGNED', 'QUEUED', 'WORKER_FAILED'].includes(wdRow?.status) && wdPrevSha && env?.CF_PAGES_COMMIT_SHA && wdPrevSha !== env.CF_PAGES_COMMIT_SHA);
       const retryAt = Date.parse(extractJsonSafe(wdRow?.response_json || '{}')?.resume_after);
       const retryDue = ['JOB_ASSIGNED','QUEUED'].includes(wdRow?.status) && retryAt<=Date.now();
       const stalledLongEnough = retryAt>Date.now() ? false : retryDue || !wdRow || isNewReleaseSha || (isGracefulContinuation && wdRow?.status === 'JOB_ASSIGNED') || (Date.now() - Date.parse(wdRow.updated_at || '') > minStallMs);
@@ -3062,7 +3069,9 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           workdayRecovery = { skipped: true, reason: activeMorning === true ? 'ACTIVE_MORNING_RUN_PRESENT' : 'GITHUB_CHECK_OR_SHA_UNAVAILABLE' };
         }
       }
-    } else if (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status) && typeof releaseWorkdayFn === 'function') {
+    }
+    if ((!interrupted || workdayRecovery?.status==='WORKDAY_CLAIM_NOT_ACQUIRED')
+        && wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status) && typeof releaseWorkdayFn === 'function') {
       // Recover missing slots and narrowly eligible revisions. Never reopen an episode.
       let slots = ['primary','secondary'];
       if (recoveryOnly) {
@@ -3638,7 +3647,12 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       ORDER BY updated_at DESC LIMIT 1`
   ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
   const {watchCouncil}=await import('./_council-watch.js');
-  const morningWatch=!wdRow && channelId==='tamanina_space'
+  // The morning runner may disappear after saving the meeting but before
+  // dispatching its workday. Resume that meeting, never convene a replacement.
+  const orphanMeeting=!wdRow && channelId==='tamanina_space' && cairo.hhmm>='10:30' && cairo.hhmm<'16:15'
+    && await db.prepare('SELECT 1 present FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
+      .bind('CMTG-PUB:'+channelId+':'+cairo.date,channelId,cairo.date).first().catch(()=>null);
+  const morningWatch=!orphanMeeting && !wdRow && channelId==='tamanina_space'
     ? await watchCouncil(env,cairo,hasActiveMorningWorkflowRun,fetchImpl).catch(()=>'WATCH_UNVERIFIED') : null;
   const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
   // The date-scoped recovery above must not hide a pending pre-midnight job.
@@ -3651,7 +3665,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
          AND coalesce(datetime(json_extract(w.response_json,'$.resume_after')),datetime('now'))<=datetime('now') LIMIT 1`
   ).bind(channelId,cairo.date).first().catch(()=>null);
   const needsWorkdayLifecycle = Boolean(
-    carry?.pending===1 || (wdRow?.status==='COUNCIL_UNVERIFIED' && wdRow.workday_sha && env.CF_PAGES_COMMIT_SHA
+    orphanMeeting?.present===1 || carry?.pending===1 || (['JOB_ASSIGNED','QUEUED','COUNCIL_UNVERIFIED','WORKER_OUTCOME_UNVERIFIED'].includes(wdRow?.status) && wdRow.workday_sha && env.CF_PAGES_COMMIT_SHA
       && wdRow.workday_sha!==env.CF_PAGES_COMMIT_SHA)
     || (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
     || (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status))

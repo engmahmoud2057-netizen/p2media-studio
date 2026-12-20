@@ -327,11 +327,12 @@ def _run_public_workday(base: str, bridge: str, workday_id: str, sha: str) -> in
             remaining += outcome["additional_tasks"]
         if remaining and status != "JOB_ASSIGNED":
             return 1
-        if not remaining and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:
+        missed = outcome.get("failed_task") or outcome.get("blocked_task") or outcome.get("failed_optional_task")
+        if not remaining and not (missed and status == "PARTIAL") and status not in {"PUBLIC_TEXT_WORKDAY_ARTIFACT_SAVED", "LIVE_WORKDAY_TASK_COMPLETED"}:
             return 1
-        if outcome.get("failed_task"):
+        if missed:
             failed = True
-            reports.append(f"تعذر تنفيذ {outcome['failed_task']}")
+            reports.append(f"تعذر تنفيذ {missed}")
         else:
             artifact = outcome.get("artifact") or {}
             receipt = artifact.get("receipt") or {}

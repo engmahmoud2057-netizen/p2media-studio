@@ -282,18 +282,21 @@ export async function onRequest({ request, env: rawEnv }) {
       return jsonResponse(403,{ok:false,status:'WORKDAY_EXACT_WORKFLOW_BRIDGE_REQUIRED'});
     }
     const result=await executePublicWorkdayCloudStage(env,{workdayId:body.workday_id,commitSha:body.commit_sha,stage:body.stage});
-    if (!result.ok && !['WORKDAY_EXACT_STAGE_RELEASE_REQUIRED','WORKDAY_STAGE_NOT_ELIGIBLE','WORKDAY_STAGE_NOT_ACQUIRED'].includes(result.status)
+    const missed=result.failed_task||result.failed_optional_task||result.blocked_task;
+    if ((missed || !result.ok) && !['WORKDAY_EXACT_STAGE_RELEASE_REQUIRED','WORKDAY_STAGE_NOT_ELIGIBLE','WORKDAY_STAGE_NOT_ACQUIRED'].includes(result.status)
         && env.P2MEDIA_RUNTIME_ENV==='production' && body.commit_sha===env.CF_PAGES_COMMIT_SHA) {
-      const record=await env.DB.prepare(`SELECT status, json_extract(response_json,'$.last_error.provider_code') reason
+      const record=await env.DB.prepare(`SELECT status, coalesce(json_extract(response_json,'$.worker_failure.provider_code'),json_extract(response_json,'$.worker_failure.failure_subreason'),json_extract(response_json,'$.last_error.provider_code')) reason
         FROM omega_idempotency_keys WHERE scope='founder_live_workday' AND channel_id='tamanina_space'
         AND json_extract(response_json,'$.workday_id')=? AND json_extract(response_json,'$.commit_sha')=?`)
         .bind(body.workday_id,body.commit_sha).first().catch(()=>null);
       if(record && /^[A-Z0-9_]+$/.test(record.status)) {
         const {deliverInstitutionalTelegramReport}=await import('../_omega-telegram-executive.js');
-        const reason=/^[A-Z0-9_]{2,96}$/.test(record.reason||'')?record.reason:record.status;
+        const task=typeof missed==='string' && /^OMG-TSK-[A-Za-z0-9-]{1,100}$/.test(missed)?missed:null;
+        const cause=task?(result.failure_subreason || (result.blocked_task?'BLOCKED_ON_UPSTREAM_DEPENDENCY':null)):record.reason;
+        const reason=/^[A-Z0-9_]{2,96}$/.test(cause||'')?cause:record.status;
         await deliverInstitutionalTelegramReport(env.DB,env,{channelId:'tamanina_space',category:'workday_report',
-          reportKey:'shift-error:'+body.workday_id+':'+record.status,titleAr:'⚠️ توقف استكمال وردية طمأنينة',
-          bodyAr:body.workday_id+' • '+reason+'\nسيتم التحقق من الحالة المحفوظة قبل الاستئناف.',evidenceIds:[body.workday_id]}).catch(()=>null);
+          reportKey:task?'shift-task:'+task+':'+reason:'shift-error:'+body.workday_id+':'+record.status,titleAr:task?'⚠️ تعذر إتمام مهمة في وردية طمأنينة':'⚠️ توقف استكمال وردية طمأنينة',
+          bodyAr:task?task+' • '+reason:body.workday_id+' • '+reason+'\nسيتم التحقق من الحالة المحفوظة قبل الاستئناف.',evidenceIds:[body.workday_id]}).catch(()=>null);
       }
     }
     return jsonResponse(result.ok?200:409,result);
