@@ -2672,7 +2672,11 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     };
   }
 
-  const canonicalMtgId = `CMTG-PUB:${channelId}:${wdDate}`;
+  const extra=wdJson.founder_followup===true;
+  const canonicalMtgId=(extra?'CMTG-TG:':'CMTG-PUB:')+channelId+':'+wdDate;
+  if(extra && (wdJson.scheduledMeeting!==canonicalMtgId || wdDate!==cairo.date ||
+      wdRow.idempotency_key!=='founder-live-workday:'+channelId+':'+wdDate+':followup'))
+    return {ok:false,status:'FOLLOWUP_SCOPE_UNVERIFIED',released:[]};
   const mtgRow = await db.prepare(
     'SELECT id, decision_json, model_used FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1'
   ).bind(canonicalMtgId, channelId).first().catch(() => null);
@@ -2695,6 +2699,14 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     rawActiveSlots.filter(slot=>['primary','secondary'].indexOf(slot)<effectiveSovereignCount);
 
   const decisions=planVerdicts(mtgDec,[...(wdJson.history||[]),...completedTasks]);
+  if(extra) {
+    const {followupVerdicts}=await import('../_omega-public-workday.js');
+    if(!hasVerifiedCanonicalMtg || !['primary','secondary'].every((k,i)=>wdJson.agenda?.[i]?.topic_ar===mtgDec['today_'+k+'_slot']?.topic_ar))
+      return {ok:false,status:'FOLLOWUP_AGENDA_MISMATCH',released:[]};
+    const direct=followupVerdicts(mtgDec,[...(wdJson.history||[]),{job:wdJson.job,artifact:wdJson.artifact}]);
+    for(const k of ['primary','secondary']) if(direct[k]!=='APPROVE_SLOT'||decisions[k]!=='APPROVE_SLOT')
+      decisions[k]=direct[k]==='HOLD_DAY'?'HOLD_DAY':'HARD_HOLD';
+  }
   const sovereignTopics = [
     mtgDec?.today_primary_slot?.topic_ar,
     mtgDec?.today_secondary_slot?.topic_ar,
@@ -2742,6 +2754,8 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const saved=policy.slots[slot];
     if (saved==='HARD_HOLD'||(saved==='REJECT_IDEA' && decisions[slot]!=='HARD_HOLD')) decisions[slot]=saved;
   }
+  if ((extra || policy.followup) && (policy.followup!==wdJson.workday_id || !extra))
+    return {ok:true,status:'HELD_BY_EXECUTIVE',released:[]};
   if (decisions.primary==='HOLD_DAY' || (policy.held && effectiveSovereignCount>0)) return {ok:true,status:'HELD_BY_EXECUTIVE',released:[]};
   if (effectiveSovereignCount === 0) {
     return {
@@ -2836,6 +2850,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
     const prior = extractJsonSafe(existingClaim?.response_json) || {};
     if (prior.code==='REJECT_IDEA'||prior.initial_rejection?.code==='REJECT_IDEA') replacement=true;
+    if(extra && replacement) {released.push({slot,rejected:true,status:'REJECT_IDEA'});continue;}
     const revising = canRevise && eligibleStudioRevision(existingClaim?.status,prior,slot);
     if (existingClaim?.status === 'COMPLETED' || (!revising && existingClaim?.status === 'COMPLETED_REJECTED')) {
       const prev = extractJsonSafe(existingClaim.response_json) || {};
@@ -3026,7 +3041,7 @@ ${brief}
 ${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:state.code,reasons:state.reasons,references:state.references}) : ''}
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
-${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':('مقترح المجلس غير الملزم '+slot+': '+effTopic)}
+${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
 توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
@@ -3396,7 +3411,7 @@ ${shariaRules}
       createdIso,
     );
     const refreshed=await releasePolicy(db,channelId,wdDate);
-    if (refreshed.held || refreshed.slots[slot]==='HARD_HOLD' || (!replacement && refreshed.slots[slot]==='REJECT_IDEA')) {
+    if ((extra && refreshed.followup!==wdJson.workday_id) || refreshed.held || refreshed.slots[slot]==='HARD_HOLD' || (!replacement && refreshed.slots[slot]==='REJECT_IDEA')) {
       await reject({code:'HARD_HOLD',status:'HOLD_FOR_PRODUCTION_RELEASE'});continue;
     }
     const writes = [commitSlot,insertEpisode];

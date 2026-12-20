@@ -448,6 +448,24 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
   await db.batch([first,...updates]);
 }
 
+
+// A follow-up has its own grant and cannot inherit an approval from the agenda.
+export function followupVerdicts(plan,entries) {
+  const stop={primary:'HOLD_DAY',secondary:'HOLD_DAY'};
+  const entry=entries.find(t=>t.job?.review===true && t.job.owner_role_id==='AGT-01');
+  const receipt=entry?.artifact?.receipt;
+  if(!receipt?.response_id || receipt.cost_usd!==0 || entry.artifact.employee_id!=='AGT-01') return stop;
+  const reviewed=extractJsonSafe(entry.artifact.text_ar);
+  if(!['primary','secondary'].every(k=>['APPROVE_SLOT','REJECT_IDEA','HOLD_DAY'].includes(reviewed?.slot_decisions?.[k]))) return stop;
+  if(entries.some(e=>e.worker_failure && !e.worker_failure.optional_task)) return stop;
+  const result=planVerdicts(plan,entries);
+  for(const k of ['primary','secondary']) {
+    if(result[k]!=='APPROVE_SLOT'||reviewed.slot_decisions[k]!=='APPROVE_SLOT')
+      result[k]=result[k]==='HOLD_DAY'?'HOLD_DAY':'HARD_HOLD';
+  }
+  return result;
+}
+
 export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,scheduledMeeting=null,recoverStalled=false,gracefulContinue=false,workdayDate=null}) {
   const db=env.DB, todayCairo=cairoNow().date, token=String(env.GITHUB_DISPATCH_TOKEN || '').trim();
   const yesterdayCairo = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() - 86400000));
@@ -463,11 +481,21 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
   try {
     const live = Boolean(await db.prepare(`SELECT 1 FROM omega_control_state o JOIN omega_activation_state a ON a.id='global'
       WHERE o.id='global' AND ${grantSql}`).bind(commitSha,commitSha).first());
-    if (scheduledMeeting && (!live || scheduledMeeting!=='CMTG-PUB:tamanina_space:'+date)) return fail('SCHEDULED_LIVE_GRANT_REQUIRED');
+    const followup=scheduledMeeting==='CMTG-TG:tamanina_space:'+date;
+    if(followup) {
+      if(!live || date!==todayCairo || updateId!==Number(date.replaceAll('-','')+'02')) return fail('FOLLOWUP_GRANT_REQUIRED');
+      const meeting=await db.prepare("SELECT decision_json FROM creator_meetings WHERE id=? AND channel_id='tamanina_space' AND meeting_date=? AND meeting_slot='telegram_founder_request'").bind(scheduledMeeting,date).first();
+      const plan=JSON.parse(meeting?.decision_json||'null');
+      const held=await db.prepare("SELECT 1 FROM omega_dynamic_publish_decisions WHERE channel_id='tamanina_space' AND verdict='HELD_BY_EXECUTIVE' AND json_extract(new_value_json,'$.meeting_id')=?").bind('CMTG-PUB:tamanina_space:'+date).first();
+      if(!held || !plan?.model_generated || !plan.provenance?.response_id || plan.provenance.cost_usd!==0 ||
+          !['primary','secondary'].every(k=>plan['today_'+k+'_slot']?.decision==='APPROVE_SLOT' && planVerdicts(plan)[k]==='APPROVE_SLOT'))
+        return fail('FOLLOWUP_SCOPE_UNVERIFIED');
+    }
+    if (!followup && scheduledMeeting && (!live || scheduledMeeting!=='CMTG-PUB:tamanina_space:'+date)) return fail('SCHEDULED_LIVE_GRANT_REQUIRED');
     const scope=live?'founder_live_workday':'founder_public_workday';
     // A completed pre-review workday can be submitted for arbitration once.
     // Leave its receipts and task states intact. Never repeat its planning step.
-    const prior=live ? await db.prepare(`SELECT response_json FROM omega_idempotency_keys
+    const prior=live && !followup ? await db.prepare(`SELECT response_json FROM omega_idempotency_keys
       WHERE idempotency_key=? AND scope='founder_live_workday' AND status='COMPLETED'
         AND json_extract(response_json,'$.kill_epoch')=(SELECT kill_epoch FROM omega_control_state WHERE id='global')
         AND json_extract(response_json,'$.commit_sha')<>?
@@ -496,18 +524,18 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
         }
       }
     }
-    const claimKey=stageKey(date,live)+(reconcile?':review:reconcile':reviewOf?':review':'');
+    const claimKey=stageKey(date,live)+(followup?':followup':reconcile?':review:reconcile':reviewOf?':review':'');
     const row=await db.prepare(`INSERT OR IGNORE INTO omega_idempotency_keys
       (idempotency_key,scope,channel_id,correlation_id,status,response_json,created_at,updated_at)
       SELECT ?,?,c.id,?,'QUEUED',json_set(?, '$.kill_epoch',o.kill_epoch,'$.youtube_channel_id',c.youtube_channel_id),?,?
       FROM creator_channels c JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
       WHERE c.id='tamanina_space' AND c.auto_pilot_enabled=1 AND o.kill_switch_active=0 AND a.auto_protection_active=0
         AND (?=0 OR ${grantSql})`)
-      .bind(claimKey,scope,corr,JSON.stringify({workday_id:id,reviewOf,reconcile,date,commit_sha:commitSha,founder:scheduledMeeting?null:'direct_private_founder',scheduledMeeting,
+      .bind(claimKey,scope,corr,JSON.stringify({workday_id:id,reviewOf,reconcile,date,...(followup?{founder_followup:true}:{}),commit_sha:commitSha,founder:scheduledMeeting?null:'direct_private_founder',scheduledMeeting,
         scope:live?'LIVE_ADAPTIVE':'PUBLIC_TEXT_WORKDAY_ONLY',production_plan_approved:false}),now,now,Number(live),commitSha,commitSha).run();
     let resumed=false;
     if (!savedOnce(row)) {
-      if (!live) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
+      if (!live || (followup && !recoverStalled)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
       await restoreRejectedDeliverables(db,env,claimKey,commitSha,now);
       // A queued dispatch can be lost without the Council ever being claimed.
       // Reuse the atomic stage claim. Never reopen an in-flight provider call.
@@ -658,7 +686,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
             AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
             AND a.auto_protection_active=0 AND ${grantSql})`)
-          .bind(id,commitSha,now,claimKey,commitSha,'CMTG-PUB:tamanina_space:'+date,
+          .bind(id,commitSha,now,claimKey,commitSha,scheduledMeeting||'CMTG-PUB:tamanina_space:'+date,
             'operations:primary_llm:provider:studio-free:'+env.P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL,commitSha,commitSha).run();
         if (!savedOnce(planning) && standingEnabled) {
           // On a new release SHA after a council format rejection or orphaned HTTP 524 COUNCIL_CLAIMED (0 tasks persisted),
@@ -682,7 +710,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
               AND c.youtube_channel_id=json_extract(w.response_json,'$.youtube_channel_id') AND c.auto_pilot_enabled=1
               AND o.kill_switch_active=0 AND o.kill_epoch=json_extract(w.response_json,'$.kill_epoch')
               AND a.auto_protection_active=0 AND ${grantSql})`)
-            .bind(id,commitSha,now,claimKey,commitSha,commitSha,'CMTG-PUB:tamanina_space:'+date,commitSha,commitSha).run();
+            .bind(id,commitSha,now,claimKey,commitSha,commitSha,scheduledMeeting||'CMTG-PUB:tamanina_space:'+date,commitSha,commitSha).run();
         }
         if (!savedOnce(planning)) return fail('WORKDAY_CLAIM_NOT_ACQUIRED');
       }
@@ -735,9 +763,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
   const from=stage==='council'?'QUEUED':'JOB_ASSIGNED', active=stage==='council'?'COUNCIL_CLAIMED':'WORKER_CLAIMED';
   try {
     const previous=await db.prepare(`SELECT idempotency_key,scope,response_json,correlation_id
-      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?,?,?,?) AND status=?
+      FROM omega_idempotency_keys WHERE idempotency_key IN (?,?,?,?,?,?,?) AND status=?
       AND json_extract(response_json,'$.workday_id')=?`)
-      .bind(stageKey(todayCairo,true),stageKey(todayCairo),stageKey(todayCairo,true)+':review',stageKey(todayCairo,true)+':review:reconcile',stageKey(yesterdayCairo,true),stageKey(yesterdayCairo),from,workdayId).first();
+      .bind(stageKey(todayCairo,true),stageKey(todayCairo),stageKey(todayCairo,true)+':review',stageKey(todayCairo,true)+':review:reconcile',stageKey(yesterdayCairo,true),stageKey(yesterdayCairo),stageKey(todayCairo,true)+':followup',from,workdayId).first();
     const key=previous?.idempotency_key;
     const live=previous?.scope==='founder_live_workday';
     const record=JSON.parse(previous?.response_json || 'null');
@@ -769,7 +797,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       let agenda;
       if (live) {
         const meeting=await db.prepare('SELECT decision_json FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
-          .bind('CMTG-PUB:'+channel+':'+date,channel,date).first();
+          .bind(record.scheduledMeeting||'CMTG-PUB:'+channel+':'+date,channel,date).first();
         const decision=JSON.parse(meeting?.decision_json || '{}');
         if (decision.model_generated && decision.scope==='PUBLIC_YOUTUBE_AGGREGATES_ONLY' && decision.provenance?.response_id) {
           agenda=[decision.today_primary_slot,decision.today_secondary_slot].filter(Boolean).map(
@@ -839,7 +867,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
       if (live && (record.reviewOf || record.scheduledMeeting)) {
         const ordinal=jobs.length+1;
         jobs.push({owner_role_id:'AGT-01',ordinal,review:true,task_id:`OMG-TSK-${workdayId}-AGT-01-${ordinal}`,
-          task_ar:record.reconcile
+          task_ar:record.founder_followup
+            ? 'الوردية السابقة متوقفة. قرر مستقلاً لكل فكرة جديدة في slot_decisions.primary وsecondary قبول الانتقال لإنتاج مشروط بمراجعة هاجر وليلى أو الرفض. لا تفترض استلام ملفات قبل الإنتاج، ولا تدّع نشرًا.'
+            :record.reconcile
             ? 'قارن قرار المراجعة السابق بمخرجات التصحيح المستلمة. كلف فقط بما بقي دون تنفيذ من قرارك. لا تكرر أي عمل مكتمل. إن لم يتبق عمل فاشرح ذلك.'
             :'راجع نتائج الفريق واعتراضاته واحسم التعارضات وقرر ما يستدعي إعادة التكليف.',
           reason_ar:'مسؤولية رئيس المجلس عن مراجعة القرار قبل التنفيذ.'});
@@ -939,9 +969,9 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     let writerBrief = '', writerWindow, allowedRefs=[];
     if (writing) {
       const {loadRecent14DayTopicsAndVerses} = await import('./api/meeting.js');
-      writerWindow = await loadRecent14DayTopicsAndVerses(db,channel,date,{excludeMeetingId:'CMTG-PUB:'+channel+':'+date});
+      writerWindow = await loadRecent14DayTopicsAndVerses(db,channel,date,{excludeMeetingId:record.scheduledMeeting||'CMTG-PUB:'+channel+':'+date});
       if (drafting) {
-        const council=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND id=?').bind(channel,'CMTG-PUB:'+channel+':'+date).first();
+        const council=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND id=?').bind(channel,record.scheduledMeeting||'CMTG-PUB:'+channel+':'+date).first();
         const plan=JSON.parse(council?.decision_json||'{}');
         allowedRefs=['primary','secondary'].filter(slot=>!record.job.slot||record.job.slot===slot)
           .map(slot=>plan['today_'+slot+'_slot']).filter(item=>item?.verse_mode!=='REFLECTION_ONLY').map(item=>item?.surah_ayah_ref).filter(Boolean);
@@ -1217,7 +1247,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           workdayDate: date,
           meetingId: record.scheduledMeeting || `CMTG-PUB:${channel}:${date}`,
           episodeCount: declaredCount,
-          slotDecisions:planVerdicts(extractJsonSafe(plan?.decision_json)||record.council||{},[...history,{job:record.job,artifact}]),
+          slotDecisions:(record.founder_followup?followupVerdicts:planVerdicts)(extractJsonSafe(plan?.decision_json)||record.council||{},[...history,{job:record.job,artifact}]),
           topics: agendaList.map((a) => String(a?.topic_ar || a?.title_ar || a || '').trim()).filter(Boolean),
           creativeDirectionAr: String(artifact?.text_ar || record.council?.summary_ar || 'توجيه إبداعي مستقل مبني على مخرجات الوردية').slice(0, 280),
           targetDurationSec: Number.isFinite(Number(record?.target_duration_sec)) ? Number(record.target_duration_sec) : null,

@@ -16,14 +16,15 @@ export async function releasePolicy(db,channel,date) {
   const row=table && await db.prepare(`SELECT id,new_value_json FROM omega_dynamic_publish_decisions
     WHERE channel_id=? AND instr(idempotency_key,?)=1 ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(channel,prefix).first();
   const saved=JSON.parse(row?.new_value_json || '{}');
-  const decisions=planVerdicts(plan);
+  const followup=saved.meeting_id==='CMTG-TG:'+channel+':'+date;
+  const decisions=followup?saved.slot_decisions||{}:planVerdicts(plan);
   const held=decisions.primary==='HOLD_DAY' || saved.episode_count===0 || saved.publish_action==='HELD_BY_EXECUTIVE'
     || Object.values(saved.slot_decisions||{}).includes('HOLD_DAY');
   const slots={...decisions,...saved.slot_decisions};
   for (const slot of Object.keys(decisions)) {
     if (decisions[slot]==='HARD_HOLD' || (decisions[slot]==='REJECT_IDEA' && !saved.released?.[slot] && slots[slot]!=='HARD_HOLD')) slots[slot]=decisions[slot];
   }
-  return {id:row?.id,held,planned:saved.episode_count,slots,released:saved.released||{}};
+  return {id:row?.id,held,...(followup?{followup:saved.workday_id}:{}),planned:saved.episode_count,slots,released:saved.released||{}};
 }
 
 export async function checkBeforeStudio(db,row,date=cairoNow().date) {
@@ -33,6 +34,9 @@ export async function checkBeforeStudio(db,row,date=cairoNow().date) {
   const script=JSON.parse(row.script_json);
   const proof=script.workday_provenance;
   const assigned=Object.keys(policy.released).find(s=>policy.released[s]===row.id) || proof?.slot;
+  if (policy.followup && (policy.followup!==proof?.workday_id || !assigned ||
+      policy.slots[assigned]!=='APPROVE_SLOT' || policy.released[assigned]!==row.id ||
+      row.meeting_id!=='CMTG-TG:'+channel+':'+date)) return 'HELD_BY_EXECUTIVE';
   if (row.publish_status!=='evergreen_reserved' && policy.slots[assigned]==='REJECT_IDEA' && policy.released[assigned]!==row.id) return 'REJECT_IDEA';
   if (proof?.agt07_review?.decision!=='APPROVE'||policy.slots[assigned]==='HARD_HOLD') return 'AGT07_HOLD';
   if (!Array.isArray(script.scenes)||script.scenes.length<3) return 'INVALID_SCRIPT';
@@ -50,7 +54,7 @@ export async function checkBeforeStudio(db,row,date=cairoNow().date) {
 export async function pullReserve(db,channel,clock=cairoNow(),authorize=async()=>false) {
   const {date,hhmm}=clock;
   const policy=await releasePolicy(db,channel,date);
-  if (policy.held) return {reason:'HELD_BY_EXECUTIVE'};
+  if (policy.held || policy.followup) return {reason:'HELD_BY_EXECUTIVE'};
   const slot=hhmm>='19:15' && policy.planned>1?'secondary':'primary';
   const key='studio-workday-release:'+channel+':'+date+':'+slot;
   const claim=await db.prepare('SELECT status,response_json FROM omega_idempotency_keys WHERE idempotency_key=?').bind(key).first();

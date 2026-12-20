@@ -277,6 +277,17 @@ export async function onRequest({ request, env: rawEnv }) {
     return jsonResponse(result.ok?200:409,result);
   }
 
+  if(action==='start_founder_followup') {
+    const {dashboardAuthorized}=await import('../_dashboard-session.js');
+    const {queueVerifiedFounderPublicWorkday}=await import('../_omega-public-workday.js');
+    const date=cairoNow().date;
+    if(!await dashboardAuthorized(request,env)||body.meeting_id!=='CMTG-TG:tamanina_space:'+date||body.commit_sha!==env.CF_PAGES_COMMIT_SHA)
+      return jsonResponse(403,{ok:false,status:'FOUNDER_FOLLOWUP_REQUIRED'});
+    const result=await queueVerifiedFounderPublicWorkday(env,{scheduledMeeting:body.meeting_id,
+      updateId:Number(date.replaceAll('-','')+'02'),commitSha:body.commit_sha});
+    return jsonResponse(result.ok?202:409,{ok:result.ok,status:result.status,workday_id:result.workday_id});
+  }
+
   if (action === 'run_public_workday_cloud_stage') {
     if (!env.STUDIO_BRIDGE_KEY || !await constantTimeEq(request.headers.get('authorization'), `Bearer ${env.STUDIO_BRIDGE_KEY}`)) {
       return jsonResponse(403,{ok:false,status:'WORKDAY_EXACT_WORKFLOW_BRIDGE_REQUIRED'});

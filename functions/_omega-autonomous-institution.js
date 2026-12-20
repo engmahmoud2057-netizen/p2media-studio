@@ -3057,10 +3057,11 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
           { excludeSelf: triggerSlot === 'morning_council_preflight' || isGracefulContinuation },
         );
         if (activeMorning === false && /^[a-f0-9]{40}$/.test(String(env?.CF_PAGES_COMMIT_SHA || ''))) {
+          const extra=wdRow?.idempotency_key==='founder-live-workday:'+channelId+':'+effectiveDate+':followup';
           workdayRecovery = await queueVerifiedFounderPublicWorkday(env, {
-            updateId: Number(effectiveDate.replaceAll('-', '')),
+            updateId: Number(effectiveDate.replaceAll('-', '')+(extra?'02':'')),
             commitSha: env.CF_PAGES_COMMIT_SHA,
-            scheduledMeeting: canonicalMtgId,
+            scheduledMeeting: extra?'CMTG-TG:'+channelId+':'+effectiveDate:canonicalMtgId,
             recoverStalled: true,
             gracefulContinue: isGracefulContinuation || retryDue,
             workdayDate: effectiveDate,

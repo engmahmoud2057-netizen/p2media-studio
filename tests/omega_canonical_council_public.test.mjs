@@ -1359,3 +1359,39 @@ test('one founder follow-up after settled morning cannot restart the workday or 
   assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_meetings').get().n,2);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM creator_episodes').get().n,0);
 });
+
+test('follow-up requires fresh explicit Karim verdicts, not just editorial approval',async()=>{
+  const {followupVerdicts}=await import('../functions/_omega-public-workday.js');
+  const plan={today_primary_slot:{decision:'APPROVE_SLOT'},today_secondary_slot:{decision:'APPROVE_SLOT'}};
+  const entry={job:{review:true,owner_role_id:'AGT-01'},artifact:{employee_id:'AGT-01',receipt:{cost_usd:0,response_id:'proof'},text_ar:'{}'}};
+  assert.equal(followupVerdicts(plan,[]).primary,'HOLD_DAY');
+  assert.equal(followupVerdicts(plan,[entry]).primary,'HOLD_DAY');
+  entry.artifact.text_ar=JSON.stringify({slot_decisions:{primary:'APPROVE_SLOT',secondary:'REJECT_IDEA'}});
+  assert.deepEqual(followupVerdicts(plan,[entry]),{primary:'APPROVE_SLOT',secondary:'HARD_HOLD'});
+  assert.equal(followupVerdicts(plan,[entry,{worker_failure:{}}]).primary,'HOLD_DAY');
+  entry.artifact.receipt=null;
+  assert.equal(followupVerdicts(plan,[entry]).primary,'HOLD_DAY');
+});
+
+test('only a held morning with founder-approved followup gets one independent workday',async t=>{
+  const {ensureLiveActivationTables,applyFounderLiveRiskDecision}=await import('../functions/_omega-live-orchestrator.js');
+  const {queueVerifiedFounderPublicWorkday,executePublicWorkdayCloudStage}=await import('../functions/_omega-public-workday.js');
+  const f=await fixture(),sha='a'.repeat(40),day=cairoNow().date;
+  await ensureLiveActivationTables(f.env.DB);
+  f.sql.exec("INSERT OR IGNORE INTO omega_activation_state(id,operating_mode,p0_blockers_cleared,updated_at) VALUES ('global','SHADOW',1,datetime('now')); UPDATE omega_control_state SET omega_enabled=1");
+  const env={...f.env,GITHUB_DISPATCH_TOKEN:'fixture-dispatch',CF_PAGES_COMMIT_SHA:sha};
+  intercept(t,{response:{...draft,today_primary_slot:{...idea,decision:'APPROVE_SLOT'},today_secondary_slot:{...draft.today_secondary_slot,decision:'APPROVE_SLOT'}}});
+  assert.ok((await applyFounderLiveRiskDecision(env.DB,env,{commitSha:sha})).ok);
+  const morning=await (await f.post({meeting_slot:'10:15_morning_briefing'})).json();
+  const follow=await (await f.post({meeting_slot:'telegram_founder_request'})).json();
+  assert.ok(follow.ok);
+  const args={updateId:Number(day.replaceAll('-','')+'02'),scheduledMeeting:follow.id,commitSha:sha};
+  f.sql.exec('CREATE TABLE IF NOT EXISTS omega_dynamic_publish_decisions(channel_id TEXT,verdict TEXT,new_value_json TEXT)');
+  assert.equal((await queueVerifiedFounderPublicWorkday(env,args)).ok,false);
+  f.sql.prepare("INSERT INTO omega_dynamic_publish_decisions(channel_id,verdict,new_value_json) VALUES(?,'HELD_BY_EXECUTIVE',?)").run(channel,JSON.stringify({meeting_id:morning.id}));
+  const run=await queueVerifiedFounderPublicWorkday(env,args);
+  assert.ok(run.ok,JSON.stringify(run));
+  assert.equal((await queueVerifiedFounderPublicWorkday(env,args)).ok,false);
+  const out=await executePublicWorkdayCloudStage(env,{workdayId:run.workday_id,commitSha:sha,stage:'council'});
+  assert.equal(out.status,'JOB_ASSIGNED',JSON.stringify(out));
+});
