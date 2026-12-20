@@ -347,7 +347,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
   const job=record.job;
   const retryNum = Number(job?.retry || 0);
   if(!env.AI || !env.ARENA_DB || env.ARENA_DB===db || !job || job.text_continuation || job.read_checkpoint
-      || (job.tool && job.tool!=='none') || retryNum > 1 || failure?.stage!=='worker'
+      || (job.tool && job.tool!=='none') || retryNum > 2 || failure?.stage!=='worker'
       || failure.status!=='DUAL_PROVIDERS_UNAVAILABLE' || failure.outcome_unverified!==true
       || failure.provider_code!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'
       || failure.receipt_verified!==false || failure.tool_selection_receipt || !failure.trace_id) return null;
@@ -366,7 +366,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
       AND json_extract(k.response_json,'$.error.classification')=?
       AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
       AND json_extract(t.actual_model_and_provider_json,'$.capability')='live_workday_task'
-      AND r.idempotency_key=? AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
+      AND (r.idempotency_key=? OR r.idempotency_key LIKE ?) AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
       AND NOT EXISTS(SELECT 1 FROM omega_execution_traces x WHERE x.correlation_id=k.correlation_id AND x.execution_id<>t.execution_id
         AND NOT (coalesce(x.fallback_reason,'') LIKE '%DEEPSEEK:SANDBASE_HTTP_503'
           AND coalesce(json_extract(x.actual_model_and_provider_json,'$.provider_returned'),1)=0
@@ -374,7 +374,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
           AND json_extract(x.actual_model_and_provider_json,'$.capability')='live_workday_task'))
       AND NOT EXISTS(SELECT 1 FROM omega_resource_reservations x WHERE x.correlation_id=k.correlation_id AND x.status<>'RECONCILED')
       AND NOT EXISTS(SELECT 1 FROM omega_external_reconciliation x WHERE x.correlation_id=k.correlation_id)`)
-    .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key).first().catch(()=>null);
+    .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key,'shared-sandbase:'+key+':busy-%').first().catch(()=>null);
   if(!verified || verified.charges!==verified.gpt || verified.gpt>1) return null;
   return {trace_id:failure.trace_id,after_gpt:verified.gpt===1};
 }
@@ -397,14 +397,14 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
       const continuation=await workdayTextContinuation(db,env,{...record,job:entry.job},failure);
       const task=continuation && await db.prepare(`SELECT id, retry_count FROM omega_tasks WHERE id=? AND correlation_id=?
         AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT' AND lease_id IS NULL
-        AND status='OUTCOME_UNVERIFIED' AND retry_count<max_retries AND error_msg=?
+        AND status='OUTCOME_UNVERIFIED' AND retry_count<3 AND error_msg=?
         AND json_extract(checkpoint_json,'$.failure.trace_id')=? AND json_extract(checkpoint_json,'$.artifact') IS NULL`)
         .bind(entry.job.task_id,prior.correlation_id,failure.status,failure.trace_id).first();
       if(task) {
         const nextRetry = Number(task.retry_count || 0) + 1;
         restoredOrdinals.add(entry.job.ordinal);
         retry.push({...entry.job,retry:nextRetry,text_continuation:continuation});
-        updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg='',updated_at=?
+        updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,max_retries=MAX(max_retries,retry_count+1),error_msg='',updated_at=?
           WHERE id=? AND status='OUTCOME_UNVERIFIED' AND lease_id IS NULL AND retry_count=? AND changes()=1`).bind(now,task.id,task.retry_count));
         continue;
       }
@@ -420,12 +420,18 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
       history.push(entry);
       continue;
     }
-    const task = providerReject || blocked
+    const task = blocked
+      ? await db.prepare(`SELECT retry_count FROM omega_tasks
+          WHERE id=? AND correlation_id=? AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT'
+            AND status='FAILED' AND lease_id IS NULL AND retry_count<3
+            AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'`)
+          .bind(entry.job.task_id, prior.correlation_id).first()
+      : providerReject
       ? await db.prepare(`SELECT retry_count FROM omega_tasks
           WHERE id=? AND correlation_id=? AND channel_id='tamanina_space' AND task_type='COUNCIL_ASSIGNMENT'
             AND status='FAILED' AND lease_id IS NULL AND retry_count<max_retries
-            AND (error_msg=? OR (?=1 AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'))`)
-          .bind(entry.job.task_id, prior.correlation_id, failure.status, Number(blocked)).first()
+            AND error_msg=?`)
+          .bind(entry.job.task_id, prior.correlation_id, failure.status).first()
       : await db.prepare(`SELECT t.retry_count FROM omega_tasks t JOIN omega_execution_traces e
       ON e.channel_id=t.channel_id AND e.employee_id=? AND e.execution_id=?
       WHERE t.id=? AND t.correlation_id=? AND t.status='FAILED'
@@ -437,7 +443,7 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
     if (!task) { history.push(entry); continue; }
     restoredOrdinals.add(entry.job.ordinal);
     retry.push({...entry.job,retry:task.retry_count+1});
-    updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,error_msg='',updated_at=?
+    updates.push(db.prepare(`UPDATE omega_tasks SET status='PENDING',retry_count=retry_count+1,max_retries=MAX(max_retries,retry_count+1),error_msg='',updated_at=?
       WHERE id=? AND status='FAILED' AND retry_count=? AND changes()=1`).bind(now,entry.job.task_id,task.retry_count));
   }
   if (!retry.length) return;
@@ -1152,7 +1158,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         && priorRetries < OMEGA_CONTRACT_POLICY.max_task_retries
       );
       if (canBoundedRetry && await db.prepare(`SELECT 1 FROM omega_tasks WHERE id=? AND status='RUNNING'
-          AND lease_id=? AND retry_count=? AND retry_count<max_retries`).bind(record.job.task_id,leaseId,priorRetries).first()) {
+          AND lease_id=? AND retry_count=? AND (?=1 OR retry_count<max_retries) AND retry_count<3`).bind(record.job.task_id,leaseId,priorRetries,Number(Boolean(continuation))).first()) {
         const nextRetry = priorRetries + 1;
         const reviewHint = failureSubreason === 'INVALID_REVIEW_JSON'
           ? ' أرجع كائن JSON خام فقط بدون أي نص خارجه أو علامات markdown: {"decision_ar":"...","follow_ups":[],"slot_decisions":{"primary":"APPROVE_SLOT","secondary":"APPROVE_SLOT"}}'
@@ -1168,8 +1174,8 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           prior_failures: [...(record.prior_failures || []), { job: record.job, worker_failure }],
         });
         const retryWrite = write(active, 'JOB_ASSIGNED', retryState, expectedActiveJson);
-        const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',lease_id=NULL,retry_count=retry_count+1,error_msg=?,updated_at=?
-          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND retry_count<max_retries AND changes()=1
+        const retryTask = db.prepare(`UPDATE omega_tasks SET status='PENDING',lease_id=NULL,retry_count=retry_count+1,max_retries=MAX(max_retries,retry_count+1),error_msg=?,updated_at=?
+          WHERE id=? AND channel_id=? AND correlation_id=? AND status='RUNNING' AND lease_id=? AND retry_count<3 AND changes()=1
           AND EXISTS (SELECT 1 FROM omega_idempotency_keys WHERE idempotency_key=? AND status='JOB_ASSIGNED' AND response_json=?)`)
           .bind(`${status}:${failureSubreason}`, new Date().toISOString(), record.job.task_id, channel, previous.correlation_id, leaseId, key, retryState);
         if ((await db.batch([retryWrite, retryTask])).every(savedOnce)) {

@@ -1446,7 +1446,7 @@ test('retry-1 debited timeout hands off to independent text continuation and unb
   const fail = { stage: 'worker', status: 'DUAL_PROVIDERS_UNAVAILABLE', outcome_unverified: true, provider_code: 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED', receipt_verified: false, trace_id: 'OMG-TRC-RETRY1' };
   const cont = await workdayTextContinuation(env.DB, env, record, fail);
   assert.deepEqual(cont, { trace_id: 'OMG-TRC-RETRY1', after_gpt: false });
-  assert.equal(await workdayTextContinuation(env.DB, env, { ...record, job: { ...record.job, retry: 2 } }, fail), null);
+  assert.equal(await workdayTextContinuation(env.DB, env, { ...record, job: { ...record.job, retry: 3 } }, fail), null);
 
   // Follow-up sweep must prefer stalled :followup over completed morning workday
   const today = cairoNow().date;
