@@ -30,3 +30,19 @@ test('direct Egyptian Arabic address switches employee and bare name does not in
   assert.equal(ambiguous.ambiguous, true);
   assert.equal(ambiguous.ambiguity_type, 'EMPLOYEE');
 });
+
+test('multi-employee consultation phrases route directly to AGT-10 orchestrator without hanging on disambiguation', () => {
+  for (const text of [
+    'إيه أكبر 3 أسباب إن الحلقات موصلتش للنشر، شاور آدم وسلمى وهاجر قبل ما ترد.',
+    'استشير نور وهاجر وقولي الخلاصة',
+    'يا طارق اسأل مالك ويارا في تحسين الغلاف',
+  ]) {
+    const res = resolveEmployeeAndChannelFromEgyptianText(text);
+    assert.equal(res.ambiguous, false, text);
+    assert.equal(res.employee.id, 'AGT-10', text);
+  }
+  // Single named collective keeps the addressed employee (no regression)
+  const singleCollective = resolveEmployeeAndChannelFromEgyptianText('يا كريم، جمع الموظفين المناسبين وفكروا في فرصة محدش شايفها.');
+  assert.equal(singleCollective.ambiguous, false);
+  assert.equal(singleCollective.employee.id, 'AGT-01');
+});

@@ -2348,18 +2348,32 @@ function compactToolResultForSynthesis(toolRes = {}) {
   };
   if (toolRes.data !== undefined && toolRes.data !== null) {
     const raw = JSON.stringify(toolRes.data);
-    if (raw.length <= 4500) {
+    const TOTAL_CAP = 3200;
+    const KEY_CAP = 800;
+    if (raw.length <= TOTAL_CAP) {
       base.data = toolRes.data;
     } else if (typeof toolRes.data === 'object' && !Array.isArray(toolRes.data)) {
       const compactObj = {};
+      let usedChars = 2;
       for (const [k, v] of Object.entries(toolRes.data)) {
-        if (k === 'character_bible' || k === 'character_bible_json' || k === 'raw_payload') continue;
+        if (k === 'character_bible' || k === 'character_bible_json' || k === 'raw_payload' || k === 'workflow_runs_full') continue;
+        if (usedChars >= TOTAL_CAP) {
+          compactObj._trimmed = true;
+          break;
+        }
         const s = JSON.stringify(v);
-        compactObj[k] = s && s.length > 1400 ? `${s.slice(0, 1400)}...(trimmed)` : v;
+        const entry = s && s.length > KEY_CAP ? `${s.slice(0, KEY_CAP)}...(trimmed)` : v;
+        const entryLen = k.length + (typeof entry === 'string' ? entry.length : (s?.length || 0)) + 6;
+        if (usedChars + entryLen > TOTAL_CAP && Object.keys(compactObj).length > 0) {
+          compactObj._trimmed = true;
+          break;
+        }
+        compactObj[k] = entry;
+        usedChars += entryLen;
       }
       base.data = compactObj;
     } else {
-      base.data = `${raw.slice(0, 4200)}...(trimmed)`;
+      base.data = `${raw.slice(0, TOTAL_CAP)}...(trimmed)`;
     }
   }
   return base;

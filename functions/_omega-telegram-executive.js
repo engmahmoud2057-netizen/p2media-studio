@@ -280,7 +280,7 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
     };
   }
 
-  const isCollective = /جمع\s*الموظفين|اجتمع|مع\s*الفريق|فكروا\s*سوا|فكروا\s*في\s*فرصة|اكتشفتوها/i.test(raw);
+  const isCollective = /جمع\s*الموظفين|اجمعهم|اجتمع|مع\s*الفريق|فكروا\s*سوا|فكروا\s*في\s*فرصة|اكتشفتوها|شاور|استشير|اس[أا]ل|قبل\s*ما\s*ترد|اتشاوروا|راجعوا\s*سوا|ناقشوا\s*سوا|فكروا\s*مع\s*بعض/i.test(raw);
   if (matchedAgents.length > 1 && !isCollective) {
     return {
       ambiguous: true,
@@ -291,7 +291,9 @@ export function resolveEmployeeAndChannelFromEgyptianText(text = '', { recentTur
   }
 
   // Follow-up detection ("كمّل", "ليه؟", "طب وإيه تاني", "اشرح أكتر") inherits prior employee + channel
-  let targetAgent = matchedAgents[0] || null;
+  let targetAgent = (matchedAgents.length > 1 && isCollective)
+    ? AGENT_BY_ID.get('AGT-10')
+    : (matchedAgents[0] || null);
   if (!targetAgent && isFollowUp && recentTurn?.employee_id && AGENT_BY_ID.has(recentTurn.employee_id)) {
     targetAgent = AGENT_BY_ID.get(recentTurn.employee_id);
   }

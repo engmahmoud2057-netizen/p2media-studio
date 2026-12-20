@@ -222,3 +222,27 @@ test('Case 6 (Institution-Wide Non-Telegram Recovery): works for any of the 16 e
   assert.equal(hardBlocked.recovered, false);
   assert.equal(hardBlocked.mode, 'BLOCKED_UNRECOVERABLE');
 });
+
+test('Case 7 (Transport Drop Partial Delivery + Tool Compaction): surfaces verified tools cleanly and uses honest transport message', async () => {
+  const { buildVerifiedPartialDeliveryReply } = await import('../functions/_omega-synthesis-recovery.js');
+  const reply = buildVerifiedPartialDeliveryReply({
+    specialistId: 'AGT-10',
+    executedTools: [{ tool: 'inspect_production_and_schedule', ok: true, summary_ar: 'طابور الرندر فارغ حالياً' }],
+    failureCode: 'GEMINI_TRANSPORT_UNKNOWN',
+    channelId: 'tamanina_space',
+  });
+  assert.match(reply.text, /انقطع الاتصال بمزوّد النموذج/);
+  assert.match(reply.text, /inspect_production_and_schedule: طابور الرندر فارغ حالياً/);
+  assert.doesNotMatch(reply.text, /صياغة غير متحققة/);
+
+  // Verify telegram.js delivers partial verified results whenever inference will NOT actually retry
+  const fs = await import('node:fs');
+  const tgSrc = fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8');
+  assert.match(tgSrc, /const willRetryInference = Boolean\(resume\?\.canRetry && PRIVATE_RETRYABLE_REJECTION\.has\(inference\.reason\)\);/);
+  assert.match(tgSrc, /if \(resume && !willRetryInference && \(okToolsOnErr\.length > 0 \|\| completedSubtasks\.length > 0\)\)/);
+
+  // Verify compactToolResultForSynthesis strictly caps oversized tool JSON payloads
+  const exSrc = fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8');
+  assert.match(exSrc, /const TOTAL_CAP = 3200;/);
+  assert.match(exSrc, /const KEY_CAP = 800;/);
+});

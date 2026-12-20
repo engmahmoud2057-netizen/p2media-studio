@@ -2056,7 +2056,8 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
     const allowedIntents = execAuthorized ? EXECUTIVE_INTENTS : READ_ONLY_INTENTS;
     if (inference.reason) {
       const okToolsOnErr = executedTools.filter((t) => t?.ok);
-      if (resume && !resume.canRetry && (okToolsOnErr.length > 0 || completedSubtasks.length > 0)) {
+      const willRetryInference = Boolean(resume?.canRetry && PRIVATE_RETRYABLE_REJECTION.has(inference.reason));
+      if (resume && !willRetryInference && (okToolsOnErr.length > 0 || completedSubtasks.length > 0)) {
         const partialErr = buildVerifiedPartialDeliveryReply({
           specialistId: specialist.id,
           executedTools,
