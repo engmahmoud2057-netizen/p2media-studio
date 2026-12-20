@@ -54,8 +54,10 @@ class Omega12EdgeCases(unittest.TestCase):
 
         src = (ROOT / "studio" / "render_episode.py").read_text(encoding="utf-8")
         self.assertIn("POLICY_QURAN_TTS_FORBIDDEN: verified human reciter audio missing or empty", src)
-        self.assertIn('"-an", "-stream_loop", "-1", "-i", str(dl_path)', src)
-        self.assertIn('"-an", "-stream_loop", "-1", "-i", str(cinema_raw)', src)
+        helper_body = src.split("def _composite_stock_with_timed_captions(", 1)[1].split("\ndef ", 1)[0]
+        self.assertEqual(helper_body.count('"-an", "-stream_loop", "-1", "-i", str(stock_path)'), 2)
+        self.assertIn("_composite_stock_with_timed_captions(\n                            dl_path,", src)
+        self.assertIn("_composite_stock_with_timed_captions(\n                            cinema_raw,", src)
 
     def test_ec02_stock_media_corrupt_and_off_topic_rejection(self):
         with tempfile.TemporaryDirectory() as d:

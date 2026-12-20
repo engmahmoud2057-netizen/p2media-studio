@@ -561,3 +561,10 @@ test('eligibleStudioRevision retries transient provider errors past 3 in persist
   }
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',{slot:'primary',attempts:1,episode_id:'EP-DONE',failure:'PROVIDER_HTTP_503',retryAt:past},'primary',{allowPersistentTransient:true}),false);
 });
+
+test('recoveryOnly slot isolation claims at most 1 slot per heartbeat and falls through to secondary if primary is cooling down',()=>{
+  const src=readFileSync(new URL('../functions/_omega-autonomous-institution.js',import.meta.url),'utf8');
+  const block=src.slice(src.indexOf('const recoveryKey = [channelId, effectiveDate, slot'),src.indexOf('if (slots.length) studioRelease ='));
+  assert.match(block,/allowed\.push\(slot\);/);
+  assert.match(block,/if \(recoveryOnly\) break;/);
+});

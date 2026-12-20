@@ -117,6 +117,17 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "headline_ar": str(sc.get("headline_ar") or "").strip()[:260],
             "body_ar": str(sc.get("body_ar") or "").strip()[:360],
             "spoken_caption_ar": str(sc.get("spoken_caption_ar") or "").strip()[:600],
+            "caption_phrases": [
+                {
+                    "text": str(ph.get("text") or "").strip()[:220],
+                    "start": round(max(0.0, float(ph.get("start") or 0.0)), 3),
+                    "end": round(max(0.05, min(dur, float(ph.get("end") or dur))), 3),
+                    "index": int(ph.get("index", pi)),
+                    "total": int(ph.get("total", len(sc["caption_phrases"]))),
+                }
+                for pi, ph in enumerate(sc.get("caption_phrases") or [])
+                if isinstance(ph, dict) and str(ph.get("text") or "").strip()
+            ][:24] if (not bool(sc.get("is_quran_recitation")) and isinstance(sc.get("caption_phrases"), list)) else [],
             "citation_ar": str(sc.get("citation_ar") or "").strip()[:140],
             "cta_ar": str(sc.get("cta_ar") or "").strip()[:120],
             "is_quran_recitation": bool(sc.get("is_quran_recitation")),
@@ -200,9 +211,16 @@ def _svg_whiteboard_sketch(accent: str, progress: float, t_sec: float | None = N
     </svg>"""
 
 
-def split_arabic_caption_phrases(text: str, duration_sec: float, max_words: int = 6) -> list[dict[str, Any]]:
-    """Splits spoken Arabic narration deterministically into short timed phrase chunks (4-6 words)
-    weighted by character length across [0.0, duration_sec] with zero gaps/overlaps ($0.00)."""
+def split_arabic_caption_phrases(
+    text: str,
+    duration_sec: float,
+    max_words: int = 6,
+    *,
+    word_spans: list[tuple[float, float]] | None = None,
+    speech_span: tuple[float, float] | None = None,
+) -> list[dict[str, Any]]:
+    """Splits spoken Arabic narration deterministically into short timed phrase chunks (4-6 words).
+    Prefers real faster-whisper word_spans -> WAV speech_span -> char-weighted [0, duration_sec] fallback ($0.00)."""
     clean = re.sub(r"\s+", " ", str(text or "")).strip()
     dur = max(1.0, float(duration_sec or 1.0))
     if not clean:
@@ -228,14 +246,47 @@ def split_arabic_caption_phrases(text: str, duration_sec: float, max_words: int 
             chunks.append(ch)
     if not chunks:
         return []
+    total_chunk_words = sum(len(c.split()) for c in chunks)
+    if word_spans and len(word_spans) == total_chunk_words:
+        raw_bounds: list[tuple[float, float]] = []
+        wc = 0
+        for c in chunks:
+            nw = len(c.split())
+            s0 = max(0.0, min(dur, float(word_spans[wc][0])))
+            e0 = max(s0 + 0.05, min(dur, float(word_spans[wc + nw - 1][1])))
+            raw_bounds.append((s0, e0))
+            wc += nw
+        out_w: list[dict[str, Any]] = []
+        prev_end = 0.0
+        for idx, (chunk, (_, cur_end)) in enumerate(zip(chunks, raw_bounds)):
+            st = 0.0 if idx == 0 else prev_end
+            if idx == len(chunks) - 1:
+                en = dur
+            else:
+                next_start = raw_bounds[idx + 1][0]
+                mid = (cur_end + next_start) * 0.5
+                en = max(st + 0.15, min(dur - 0.15 * (len(chunks) - 1 - idx), mid))
+            out_w.append({"text": chunk, "start": round(st, 3), "end": round(en, 3), "index": idx, "total": len(chunks)})
+            prev_end = en
+        return out_w
+
+    span_start = 0.0
+    span_end = dur
+    if speech_span and len(speech_span) == 2:
+        ts, te = float(speech_span[0]), float(speech_span[1])
+        if te > ts + 0.35:
+            span_start = max(0.0, min(dur - 0.35, ts))
+            span_end = max(span_start + 0.35, min(dur, te))
+    span_dur = max(0.35, span_end - span_start)
     weights = [max(4, len(re.sub(r"[\s،.,؟!…]", "", c))) for c in chunks]
     total_w = float(sum(weights))
     out: list[dict[str, Any]] = []
-    cursor = 0.0
+    cursor = span_start
     for idx, (chunk, w) in enumerate(zip(chunks, weights)):
-        end = dur if idx == len(chunks) - 1 else round(cursor + dur * (w / total_w), 3)
-        out.append({"text": chunk, "start": round(cursor, 3), "end": round(max(cursor + 0.15, end), 3), "index": idx, "total": len(chunks)})
-        cursor = end
+        st = 0.0 if idx == 0 else cursor
+        end = dur if idx == len(chunks) - 1 else round(cursor + span_dur * (w / total_w), 3)
+        out.append({"text": chunk, "start": round(st, 3), "end": round(max(st + 0.15, min(dur, end)), 3), "index": idx, "total": len(chunks)})
+        cursor = max(st + 0.15, min(dur, end))
     if out:
         out[-1]["end"] = round(dur, 3)
     return out
@@ -261,7 +312,8 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     headline = html.escape(scene["headline_ar"])
     is_quran = bool(scene.get("is_quran_recitation"))
     raw_body_src = str(scene.get("spoken_caption_ar") or scene["body_ar"] or "")
-    caption_phrases = [] if is_quran else split_arabic_caption_phrases(raw_body_src, dur_s, max_words=6)
+    pre_phrases = scene.get("caption_phrases") if isinstance(scene.get("caption_phrases"), list) else []
+    caption_phrases = [] if is_quran else (pre_phrases or split_arabic_caption_phrases(raw_body_src, dur_s, max_words=6))
     active_ph = _active_caption_at(caption_phrases, t) if len(caption_phrases) > 1 else None
     body = html.escape(active_ph["text"] if active_ph else scene["body_ar"])
     ph_badge = (

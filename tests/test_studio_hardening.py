@@ -71,3 +71,49 @@ class TamaninaTtsAndCaptionSyncTests(unittest.TestCase):
         q_scene = {**scene, 'headline_ar': quran_verse, 'body_ar': '', 'spoken_caption_ar': '', 'is_quran_recitation': True}
         q_html = _render_scene_html(q_scene, 720, 1280, 0.5, t_sec=6.0)
         self.assertIn(quran_verse, q_html)
+
+    def test_whisper_word_spans_and_speech_span_align_caption_phrases(self):
+        from studio.engine_c_motion_board import split_arabic_caption_phrases
+        text = 'أول جملة هادئة الآن، وتاني جملة بعد سكتة قصيرة.'
+        words = text.split()
+        # Simulate 0.6s leading silence + 2.0s mid pause between chunk 1 (4 words) and chunk 2 (5 words)
+        spans = [(0.6 + i * 0.4, 0.95 + i * 0.4) for i in range(4)] + [(4.2 + i * 0.4, 4.55 + i * 0.4) for i in range(5)]
+        phrases = split_arabic_caption_phrases(text, 8.0, max_words=6, word_spans=spans)
+        self.assertEqual(len(phrases), 2)
+        self.assertEqual(phrases[0]['start'], 0.0)
+        self.assertAlmostEqual(phrases[0]['end'], (2.15 + 4.2) * 0.5, places=2)
+        self.assertAlmostEqual(phrases[1]['start'], phrases[0]['end'], places=3)
+        self.assertEqual(phrases[1]['end'], 8.0)
+
+        sp = split_arabic_caption_phrases(text, 8.0, max_words=6, speech_span=(1.2, 6.8))
+        self.assertEqual(sp[0]['start'], 0.0)
+        self.assertEqual(sp[-1]['end'], 8.0)
+        self.assertAlmostEqual(sp[0]['end'], sp[1]['start'], places=3)
+
+    def test_validate_motion_board_spec_preserves_precomputed_caption_phrases_except_quran(self):
+        from studio.engine_c_motion_board import validate_motion_board_spec, _render_scene_html
+        pre = [
+            {'text': 'أول عبارة', 'start': 0.0, 'end': 4.8, 'index': 0, 'total': 2},
+            {'text': 'تاني عبارة', 'start': 4.8, 'end': 10.0, 'index': 1, 'total': 2},
+        ]
+        spec = validate_motion_board_spec({
+            'title_ar': 'اختبار',
+            'scenes': [
+                {'mode': 'islamic_geometric_patterns', 'duration_sec': 10.0, 'headline_ar': 'عنوان', 'body_ar': 'أول عبارة تاني عبارة', 'caption_phrases': pre, 'is_quran_recitation': False},
+                {'mode': 'islamic_geometric_patterns', 'duration_sec': 10.0, 'headline_ar': 'آية كريمة', 'body_ar': '', 'caption_phrases': pre, 'is_quran_recitation': True},
+            ],
+        })
+        self.assertEqual(spec['scenes'][0]['caption_phrases'], pre)
+        self.assertEqual(spec['scenes'][1]['caption_phrases'], [])
+        self.assertIn('تاني عبارة', _render_scene_html(spec['scenes'][0], 720, 1280, 0.5, t_sec=5.0))
+        self.assertNotIn('تاني عبارة', _render_scene_html(spec['scenes'][1], 720, 1280, 0.5, t_sec=5.0))
+
+    def test_all_stock_compositing_paths_use_timed_caption_helper_and_strip_audio(self):
+        from pathlib import Path
+        src = Path('studio/render_episode.py').read_text(encoding='utf-8')
+        # Definition + 4 call sites (Engine B Stock, Cinema Lab Stock, Yara Upgrade, Cinema Repair)
+        self.assertEqual(src.count('_composite_stock_with_timed_captions('), 5)
+        helper_body = src.split('def _composite_stock_with_timed_captions(', 1)[1].split('\ndef ', 1)[0]
+        self.assertGreaterEqual(helper_body.count('"-an"'), 2)
+        self.assertNotIn('overlay_upgraded.png', src)
+        self.assertNotIn('_repair_{iter_num}_ov.png', src)

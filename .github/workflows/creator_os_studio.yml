@@ -66,6 +66,16 @@ jobs:
             ~/.cache/p2media_onnx
           key: voicetut-gguf-q8-onnx-petid-v4-v1
 
+      - name: Restore Gemini TTS Audio & faster-whisper Tiny Weights (0 Duplicate TTS RPD on Retries)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            studio/out/tts_cache
+            ~/.cache/huggingface/hub
+          key: p2media-tts-whisper-${{ github.event.inputs.channel_id || 'tamanina_space' }}-${{ github.run_id }}
+          restore-keys: |
+            p2media-tts-whisper-${{ github.event.inputs.channel_id || 'tamanina_space' }}-
+
       - name: Install FFmpeg, Rhubarb Lip-Sync (Phonetic), VoiceTut-TTS-GGUF (audio.cpp) & Arabic Fonts
         env:
           TARGET_CHANNEL_ID: ${{ github.event.inputs.channel_id || 'tamanina_space' }}
@@ -232,6 +242,15 @@ jobs:
             fi
           fi
           PYTHONPATH=. python studio/render_episode.py
+
+      - name: Save Gemini TTS Audio & faster-whisper Tiny Weights (Even After QA Failure)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            studio/out/tts_cache
+            ~/.cache/huggingface/hub
+          key: p2media-tts-whisper-${{ github.event.inputs.channel_id || 'tamanina_space' }}-${{ github.run_id }}
 
       - name: Upload Rendered MP4, Viral Thumbnails & Manifest Artifact
         if: always()
