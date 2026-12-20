@@ -211,10 +211,24 @@ def sanitize_arabic_dialogue(text: str, character_ar: str = "") -> str:
 
 
 def prepare_egyptian_tts_text(clean_text: str, character_ar: str) -> str:
-    """AGT-06 (فارس): Adds light, accurate Egyptian Arabic diacritics (تشكيل مصري خفيف) ONLY for TTS pronunciation!
-    Prevents TTS engines from misreading Egyptian slang as broken Fusha (e.g. بقي -> بُقّي, متختخ -> مِتَختَخ, ناي -> نَيّ)."""
+    """AGT-06 (فارس): Light Egyptian Arabic TTS normalization.
+    For calm tamanina_space narration (`الراوي الهادئ`), Gemini 3.8 Flash TTS pronounces native
+    Cairo Egyptian Arabic cleanly WITHOUT LLM-added Fusha tanween (which caused `38/100` AV QA
+    pronunciation failures and burned 5-10 extra Gemini calls/day)."""
+    if not clean_text:
+        return clean_text
+    if (
+        character_ar == "الراوي الهادئ"
+        or os.environ.get("SKIP_LLM_TTS_DIACRITICS", "").strip() == "1"
+        or os.environ.get("CREATOR_CHANNEL_ID", "").strip() == "tamanina_space"
+    ):
+        # Deterministic cleanup ONLY: remove stray tatweel/double spaces/unwanted Fusha tanween.
+        cleaned = re.sub(r"ـ+", "", clean_text)
+        cleaned = re.sub(r"[\u064B\u064C\u064D]", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        return cleaned
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not (api_key and clean_text):
+    if not api_key:
         return clean_text
     prompt = (
         "أنت فارس (AGT-06 مخرج نطق مصري خبير في TTS). اضبط التشكيل المصري الخفيف والواضح على الكلمات الملتبسة فقط "
@@ -316,7 +330,9 @@ def build_acting_performance(tts_text: str, clean_text: str, character_ar: str, 
         tagged = re.sub(r"\s+", " ", tagged).strip()
         calm_style = (
             "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
-            "gentle measured pacing, peaceful reassuring tone, intimate human warmth, zero comedy, zero shouting"
+            "speak natural everyday Egyptian Arabic without Classical Arabic tanween or formal case endings; "
+            "crisp clear articulation, gentle measured pacing, natural breath pauses at commas, "
+            "intimate human warmth, zero monotone, zero comedy, zero shouting"
         )
         return tagged, calm_style
 
@@ -3259,6 +3275,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 ),
                 "headline_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_title_ar") or line[:56]), fallback=line[:56]),
                 "body_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_subtitle_ar") or line), fallback=line),
+                "spoken_caption_ar": line,
                 "citation_ar": str(s.get("citation_ar") or ""),
                 "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else ""),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
@@ -3396,23 +3413,52 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         "topic_relevance_verified": True,
                     }
                     if best_clip.media_type == "video" and is_valid_video_file(dl_path, min_bytes=20_000):
-                        overlay_png = work / f"seg_{idx:02d}_overlay.png"
-                        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
-                        run_cmd([
-                            "ffmpeg", "-y",
-                            "-an", "-stream_loop", "-1", "-i", str(dl_path),
-                            "-i", str(overlay_png),
-                            "-i", str(wav_p),
-                            "-filter_complex",
-                            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
-                            "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
-                            "-map", "[v]", "-map", "2:a",
-                            "-t", f"{dur_s:.2f}",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-                            "-movflags", "+faststart",
-                            str(seg_mp4),
-                        ])
+                        try:
+                            from studio.engine_c_motion_board import render_timed_caption_overlays_batch, split_arabic_caption_phrases
+                        except ImportError:
+                            from engine_c_motion_board import render_timed_caption_overlays_batch, split_arabic_caption_phrases
+                        cap_phrases = [] if is_quran else split_arabic_caption_phrases(str(scene_spec.get("spoken_caption_ar") or scene_spec.get("body_ar") or ""), dur_s, max_words=6)
+                        if len(cap_phrases) > 1:
+                            ov_items = render_timed_caption_overlays_batch(scene_spec, cap_phrases, work / f"seg_{idx:02d}_caps", width=1080, height=1920, rtl=True)
+                            ff_cmd = ["ffmpeg", "-y", "-an", "-stream_loop", "-1", "-i", str(dl_path)]
+                            for ov_p, _, _ in ov_items:
+                                ff_cmd += ["-i", str(ov_p)]
+                            ff_cmd += ["-i", str(wav_p)]
+                            fc_parts = [f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg0]"]
+                            prev_lbl = "bg0"
+                            for oi, (_, st_t, en_t) in enumerate(ov_items):
+                                nxt_lbl = f"ov{oi+1}"
+                                fc_parts.append(f"[{prev_lbl}][{oi+1}:v]overlay=0:0:format=auto:enable='between(t,{st_t:.3f},{en_t:.3f})'[{nxt_lbl}]")
+                                prev_lbl = nxt_lbl
+                            fc_parts.append(f"[{prev_lbl}]format=yuv420p[v]")
+                            ff_cmd += [
+                                "-filter_complex", ";".join(fc_parts),
+                                "-map", "[v]", "-map", f"{len(ov_items)+1}:a",
+                                "-t", f"{dur_s:.2f}",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                                "-movflags", "+faststart",
+                                str(seg_mp4),
+                            ]
+                            run_cmd(ff_cmd)
+                        else:
+                            overlay_png = work / f"seg_{idx:02d}_overlay.png"
+                            render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
+                            run_cmd([
+                                "ffmpeg", "-y",
+                                "-an", "-stream_loop", "-1", "-i", str(dl_path),
+                                "-i", str(overlay_png),
+                                "-i", str(wav_p),
+                                "-filter_complex",
+                                f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
+                                "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                                "-map", "[v]", "-map", "2:a",
+                                "-t", f"{dur_s:.2f}",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                                "-movflags", "+faststart",
+                                str(seg_mp4),
+                            ])
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
                             used_stock_video_path = dl_path
@@ -3454,23 +3500,52 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     if c_stock.get("ok") and is_valid_video_file(cinema_raw, min_bytes=20_000):
                         if c_stock.get("url"):
                             used_stock_urls.add(str(c_stock["url"]))
-                        overlay_png = work / f"seg_{idx:02d}_overlay.png"
-                        render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
-                        run_cmd([
-                            "ffmpeg", "-y",
-                            "-an", "-stream_loop", "-1", "-i", str(cinema_raw),
-                            "-i", str(overlay_png),
-                            "-i", str(wav_p),
-                            "-filter_complex",
-                            f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
-                            "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
-                            "-map", "[v]", "-map", "2:a",
-                            "-t", f"{dur_s:.2f}",
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-                            "-movflags", "+faststart",
-                            str(seg_mp4),
-                        ])
+                        try:
+                            from studio.engine_c_motion_board import render_timed_caption_overlays_batch, split_arabic_caption_phrases
+                        except ImportError:
+                            from engine_c_motion_board import render_timed_caption_overlays_batch, split_arabic_caption_phrases
+                        cap_phrases = [] if is_quran else split_arabic_caption_phrases(str(scene_spec.get("spoken_caption_ar") or scene_spec.get("body_ar") or ""), dur_s, max_words=6)
+                        if len(cap_phrases) > 1:
+                            ov_items = render_timed_caption_overlays_batch(scene_spec, cap_phrases, work / f"seg_{idx:02d}_cin_caps", width=1080, height=1920, rtl=True)
+                            ff_cmd = ["ffmpeg", "-y", "-an", "-stream_loop", "-1", "-i", str(cinema_raw)]
+                            for ov_p, _, _ in ov_items:
+                                ff_cmd += ["-i", str(ov_p)]
+                            ff_cmd += ["-i", str(wav_p)]
+                            fc_parts = [f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg0]"]
+                            prev_lbl = "bg0"
+                            for oi, (_, st_t, en_t) in enumerate(ov_items):
+                                nxt_lbl = f"ov{oi+1}"
+                                fc_parts.append(f"[{prev_lbl}][{oi+1}:v]overlay=0:0:format=auto:enable='between(t,{st_t:.3f},{en_t:.3f})'[{nxt_lbl}]")
+                                prev_lbl = nxt_lbl
+                            fc_parts.append(f"[{prev_lbl}]format=yuv420p[v]")
+                            ff_cmd += [
+                                "-filter_complex", ";".join(fc_parts),
+                                "-map", "[v]", "-map", f"{len(ov_items)+1}:a",
+                                "-t", f"{dur_s:.2f}",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                                "-movflags", "+faststart",
+                                str(seg_mp4),
+                            ]
+                            run_cmd(ff_cmd)
+                        else:
+                            overlay_png = work / f"seg_{idx:02d}_overlay.png"
+                            render_transparent_arabic_overlay_png(scene_spec, overlay_png, width=1080, height=1920, rtl=True)
+                            run_cmd([
+                                "ffmpeg", "-y",
+                                "-an", "-stream_loop", "-1", "-i", str(cinema_raw),
+                                "-i", str(overlay_png),
+                                "-i", str(wav_p),
+                                "-filter_complex",
+                                f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=24,eq={warm_lut_eq}[bg];"
+                                "[bg][1:v]overlay=0:0:format=auto,format=yuv420p[v]",
+                                "-map", "[v]", "-map", "2:a",
+                                "-t", f"{dur_s:.2f}",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                                "-movflags", "+faststart",
+                                str(seg_mp4),
+                            ])
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
                             used_stock_video_path = cinema_raw
@@ -3663,7 +3738,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             render_transparent_arabic_overlay_png(spec, ov_png, width=1080, height=1920, rtl=True)
                             run_cmd([
                                 "ffmpeg", "-y",
-                                "-stream_loop", "-1", "-i", str(rec["stock_video_path"]),
+                                "-an", "-stream_loop", "-1", "-i", str(rec["stock_video_path"]),
                                 "-i", str(ov_png),
                                 "-i", str(rec["wav_p"]),
                                 "-filter_complex",
@@ -3811,7 +3886,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     lut_filter = warm_lut_eq if strategy == "effect_genome_typography_refinement" else "contrast=1.08:brightness=-0.02:saturation=1.08"
                     run_cmd([
                         "ffmpeg", "-y",
-                        "-stream_loop", "-1", "-i", str(stock_path),
+                        "-an", "-stream_loop", "-1", "-i", str(stock_path),
                         "-i", str(ov_png),
                         "-i", str(rec["wav_p"]),
                         "-filter_complex",

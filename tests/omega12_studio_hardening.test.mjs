@@ -442,7 +442,7 @@ test('studio release backup picks GPT-OSS for heavy writer, Gemma 4 for light re
     {model:'@cf/zai-org/glm-4.7-flash',qualified:false,cost_usd:0},
   ];
   for (const s of [429,503,504,'LLM_CALL_TIMEOUT','TIMEOUT_OR_ABORT','SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED','SANDBASE_COOLDOWN_FAST_FAILOVER','GEMINI_VISION_SOFT_RESERVE_PROTECTED']) {
-    assert.deepEqual(studioReleaseBackupTargets(s,qualified,{maxTokens:1024}),['@cf/google/gemma-4-26b-a4b-it','@cf/openai/gpt-oss-120b']);
+    assert.deepEqual(studioReleaseBackupTargets(s,qualified,{maxTokens:2048}),['@cf/google/gemma-4-26b-a4b-it','@cf/openai/gpt-oss-120b']);
     assert.deepEqual(studioReleaseBackupTargets(s,qualified,{maxTokens:3072}),['@cf/openai/gpt-oss-120b','@cf/google/gemma-4-26b-a4b-it']);
   }
   assert.deepEqual(studioReleaseBackupTargets(402,qualified,{maxTokens:3072}),[]);

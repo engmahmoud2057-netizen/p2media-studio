@@ -3202,7 +3202,7 @@ export async function executeDualReasoning(db, env = {}, {
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
-        employeeId:canonEmp.id,correlationId:corr,maxTokens:capability==='production_workday_episode_release'?3072:1024,jsonMode,
+        employeeId:canonEmp.id,correlationId:corr,maxTokens:capability==='production_workday_episode_release'?3072:2048,jsonMode,
         useStudioReleaseCascade:true,
       });
       if (backup) {

@@ -116,6 +116,7 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
             "eyebrow_ar": str(sc.get("eyebrow_ar") or "").strip()[:90],
             "headline_ar": str(sc.get("headline_ar") or "").strip()[:260],
             "body_ar": str(sc.get("body_ar") or "").strip()[:360],
+            "spoken_caption_ar": str(sc.get("spoken_caption_ar") or "").strip()[:600],
             "citation_ar": str(sc.get("citation_ar") or "").strip()[:140],
             "cta_ar": str(sc.get("cta_ar") or "").strip()[:120],
             "is_quran_recitation": bool(sc.get("is_quran_recitation")),
@@ -199,20 +200,83 @@ def _svg_whiteboard_sketch(accent: str, progress: float, t_sec: float | None = N
     </svg>"""
 
 
+def split_arabic_caption_phrases(text: str, duration_sec: float, max_words: int = 6) -> list[dict[str, Any]]:
+    """Splits spoken Arabic narration deterministically into short timed phrase chunks (4-6 words)
+    weighted by character length across [0.0, duration_sec] with zero gaps/overlaps ($0.00)."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    dur = max(1.0, float(duration_sec or 1.0))
+    if not clean:
+        return []
+    # Respect natural Arabic punctuation pauses before word-count chunking
+    segments = [s.strip() for s in re.split(r"(?<=[،.,؟!…])\s+", clean) if s.strip()]
+    raw_chunks: list[str] = []
+    for seg in segments:
+        words = seg.split()
+        if len(words) <= max_words:
+            raw_chunks.append(seg)
+        else:
+            for i in range(0, len(words), max_words):
+                part = " ".join(words[i:i + max_words]).strip()
+                if part:
+                    raw_chunks.append(part)
+    # Merge tiny trailing 1-word orphans into the previous chunk when safe
+    chunks: list[str] = []
+    for ch in raw_chunks:
+        if chunks and len(ch.split()) == 1 and len(chunks[-1].split()) < max_words + 1:
+            chunks[-1] = f"{chunks[-1]} {ch}".strip()
+        else:
+            chunks.append(ch)
+    if not chunks:
+        return []
+    weights = [max(4, len(re.sub(r"[\s،.,؟!…]", "", c))) for c in chunks]
+    total_w = float(sum(weights))
+    out: list[dict[str, Any]] = []
+    cursor = 0.0
+    for idx, (chunk, w) in enumerate(zip(chunks, weights)):
+        end = dur if idx == len(chunks) - 1 else round(cursor + dur * (w / total_w), 3)
+        out.append({"text": chunk, "start": round(cursor, 3), "end": round(max(cursor + 0.15, end), 3), "index": idx, "total": len(chunks)})
+        cursor = end
+    if out:
+        out[-1]["end"] = round(dur, 3)
+    return out
+
+
+def _active_caption_at(phrases: list[dict[str, Any]], t_sec: float) -> dict[str, Any] | None:
+    if not phrases:
+        return None
+    for ph in phrases:
+        if ph["start"] <= t_sec <= ph["end"]:
+            return ph
+    return phrases[-1]
+
+
 def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress: float, rtl: bool = True, t_sec: float | None = None) -> str:
     """Generates trusted, static-template HTML/SVG frame for exact timestamp progress ∈ [0, 1]."""
     mode = scene["mode"]
     accent = scene["accent_hex"]
     bg = scene["bg_hex"]
-    t = float(t_sec) if t_sec is not None else (progress * float(scene.get("duration_sec") or 3.5))
+    dur_s = float(scene.get("duration_sec") or 3.5)
+    t = float(t_sec) if t_sec is not None else (progress * dur_s)
     eyebrow = html.escape(scene["eyebrow_ar"])
     headline = html.escape(scene["headline_ar"])
-    body = html.escape(scene["body_ar"])
+    is_quran = bool(scene.get("is_quran_recitation"))
+    raw_body_src = str(scene.get("spoken_caption_ar") or scene["body_ar"] or "")
+    caption_phrases = [] if is_quran else split_arabic_caption_phrases(raw_body_src, dur_s, max_words=6)
+    active_ph = _active_caption_at(caption_phrases, t) if len(caption_phrases) > 1 else None
+    body = html.escape(active_ph["text"] if active_ph else scene["body_ar"])
+    ph_badge = (
+        f'<div style="margin-top:12px;display:inline-flex;gap:8px;align-items:center;">'
+        + "".join(
+            f'<span style="width:{22 if i == active_ph["index"] else 8}px;height:6px;border-radius:99px;'
+            f'background:{accent if i == active_ph["index"] else "rgba(255,255,255,0.22)"};display:inline-block;"></span>'
+            for i in range(min(8, active_ph["total"]))
+        )
+        + "</div>"
+    ) if active_ph else ""
     # Clean Uthmani small high sukun/marks ONLY in non-Quran citation badge so Surah names like "سورة الرعد" join cleanly on all Linux fonts!
     raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(scene["citation_ar"] or "")).strip()
     citation = html.escape(raw_cit)
     cta = html.escape(str(scene.get("cta_ar") or ""))
-    is_quran = bool(scene.get("is_quran_recitation"))
     dir_attr = "rtl" if rtl else "ltr"
 
     # Smooth audio-synchronized fade-in / fade-out envelope
@@ -322,7 +386,7 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     <div style="width:100%;padding:{'22px 16px' if card_op <= 0.04 else '44px 40px'};border-radius:32px;background:{card_bg};border:{card_border};box-shadow:{card_shadow};text-align:{align_css};">
       <div style="font-size:{h_size}px;font-weight:700;line-height:1.62;margin-bottom:{18 if body else 6}px;text-shadow:0 6px 26px rgba(0,0,0,0.85);">{kinetic_headline}</div>
       {f'<div style="width:96px;height:3px;border-radius:99px;background:{accent};margin:{"14px 0 18px auto" if align_css == "right" else "14px auto 18px"};opacity:0.85;"></div>' if body else ''}
-      {f'<div style="font-size:31px;line-height:1.7;color:{"#334155" if mode == "whiteboard_animation" else "#e2e8f0"};font-weight:500;text-shadow:0 3px 14px rgba(0,0,0,0.75);">{body}</div>' if body else ''}
+      {f'<div style="font-size:{36 if active_ph else 31}px;line-height:1.68;color:{"#0f172a" if mode == "whiteboard_animation" else "#ffffff" if active_ph else "#e2e8f0"};font-weight:{700 if active_ph else 500};text-shadow:0 3px 16px rgba(0,0,0,0.82);">{body}</div>{ph_badge}' if body else ''}
       {extra_block if mode != "islamic_geometric_patterns" else ""}
     </div>
     {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid rgba(230,194,122,0.45);">{citation}</div>' if citation else ''}
@@ -683,6 +747,96 @@ def render_transparent_arabic_overlay_png(
         page.screenshot(path=str(output_png), type="png", omit_background=True)
         browser.close()
     return output_png
+
+
+def _build_overlay_html_for_scene(scene: dict[str, Any], *, width: int = 1080, height: int = 1920, rtl: bool = True) -> str:
+    accent = str(scene.get("accent_hex") or "#E6C27A")
+    if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
+        accent = "#E6C27A"
+    layout_style = str(scene.get("graphic_style") or scene.get("layout_style") or "editorial_luxury").strip().lower()
+    eyebrow = html.escape(str(scene.get("eyebrow_ar") or "").strip()[:90])
+    raw_headline = str(scene.get("headline_ar") or "").strip()[:260]
+    body = html.escape(str(scene.get("body_ar") or "").strip()[:360])
+    raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(scene.get("citation_ar") or "")).strip()[:140]
+    citation = html.escape(raw_cit)
+    cta = html.escape(str(scene.get("cta_ar") or "").strip()[:120])
+    dir_attr = "rtl" if rtl else "ltr"
+    is_quran = bool(scene.get("is_quran_recitation"))
+    is_opening_hook = bool(scene.get("is_opening_hook")) or int(scene.get("scene_index") or 0) == 0
+    keywords = scene.get("highlight_keywords_ar")
+    custom_size = scene.get("headline_size_px")
+    scene_index = int(scene.get("scene_index") or 0)
+    scenes_total = int(scene.get("scenes_total") or 3)
+    pop_mode = "pill" if layout_style == "kinetic_spotlight" else ("underline" if layout_style == "split_cinematic" else "glow")
+    headline_html = html.escape(raw_headline) if is_quran else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
+    progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if scenes_total >= 2 else ""
+    phrase_pill = str(scene.get("_phrase_pill_html") or "")
+    return f"""<!doctype html>
+<html lang="ar" dir="{dir_attr}">
+<head><meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
+  html, body {{ width: {width}px; height: {height}px; overflow: hidden; background: transparent !important;
+    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-feature-settings: "liga" 1, "calt" 1; color: #F8FAFC; }}
+</style></head>
+<body>
+  <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,15,0.52) 0%,rgba(4,9,15,0.08) 32%,rgba(4,9,15,0.28) 58%,rgba(4,9,15,0.90) 100%);"></div>
+  {progress_html}
+  <div style="position:relative;z-index:3;width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:150px 112px 320px 84px;text-align:center;">
+    {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.56);border:1.5px solid {accent}88;font-size:30px;font-weight:700;color:{accent};">{eyebrow}</div>' if eyebrow else '<div></div>'}
+    <div style="width:100%;display:flex;flex-direction:column;align-items:center;gap:22px;">
+      <div style="font-size:{int(custom_size) if isinstance(custom_size,(int,float)) and 42<=custom_size<=96 else (68 if is_opening_hook and not is_quran else 58)}px;font-weight:700;line-height:1.45;color:#FFFFFF;text-shadow:0 8px 34px rgba(0,0,0,0.94);">{headline_html}</div>
+      <div style="width:120px;height:4px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);"></div>
+      {f'<div style="max-width:94%;padding:20px 30px;border-radius:26px;background:rgba(6,14,22,0.72);border:1.5px solid {accent}66;font-size:40px;font-weight:700;line-height:1.58;color:#FFFFFF;text-shadow:0 4px 20px rgba(0,0,0,0.95);">{body}</div>{phrase_pill}' if body else ''}
+      {f'<div style="padding:8px 26px;border-radius:999px;background:rgba(6,14,22,0.68);border:1px solid {accent}66;font-size:30px;font-weight:700;color:{accent};">{citation}</div>' if citation else ''}
+      {f'<div style="margin-top:6px;font-size:30px;font-weight:700;color:#FFFFFF;background:rgba(6,14,22,0.76);border:2px solid {accent};border-radius:999px;padding:13px 32px;">{cta}</div>' if cta else ''}
+    </div>
+  </div>
+</body></html>"""
+
+
+def render_timed_caption_overlays_batch(
+    scene: dict[str, Any],
+    phrases: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    rtl: bool = True,
+) -> list[tuple[Path, float, float]]:
+    """Renders 1 transparent RTL PNG per timed caption phrase inside a single Chromium session."""
+    from playwright.sync_api import sync_playwright
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    accent = str(scene.get("accent_hex") or "#E6C27A")
+    if not re.match(r"^#[0-9a-fA-F]{6}$", accent):
+        accent = "#E6C27A"
+    results: list[tuple[Path, float, float]] = []
+    with sync_playwright() as p:
+        exe = resolve_chromium_executable()
+        launch_kwargs = {"headless": True, **({"executable_path": exe} if exe else {})}
+        browser = p.chromium.launch(**launch_kwargs)
+        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
+        for ph in phrases:
+            dots = (
+                '<div style="display:inline-flex;gap:8px;align-items:center;margin-top:4px;">'
+                + "".join(
+                    f'<span style="width:{24 if i == ph["index"] else 9}px;height:6px;border-radius:99px;'
+                    f'background:{accent if i == ph["index"] else "rgba(255,255,255,0.28)"};display:inline-block;"></span>'
+                    for i in range(min(8, ph["total"]))
+                )
+                + "</div>"
+            )
+            ph_scene = {**scene, "body_ar": ph["text"], "_phrase_pill_html": dots}
+            html_doc = _build_overlay_html_for_scene(ph_scene, width=width, height=height, rtl=rtl)
+            out_png = out_dir / f"cap_{ph['index']:02d}.png"
+            page.set_content(html_doc, wait_until="load")
+            page.screenshot(path=str(out_png), type="png", omit_background=True)
+            results.append((out_png, float(ph["start"]), float(ph["end"])))
+        browser.close()
+    return results
 
 
 def render_tamanina_viral_thumbnail_jpg(

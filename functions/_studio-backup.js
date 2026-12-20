@@ -20,8 +20,8 @@ const STUDIO_RELEASE_BACKUP_STATUSES = new Set([
 export function studioReleaseBackupTargets(status, qualified, options = {}) {
   if (!STUDIO_RELEASE_BACKUP_STATUSES.has(status) || !Array.isArray(qualified)) return [];
   // Heavy writer (3072 tok): GPT-OSS 120B first (completed in 26.8s vs Gemma 4 >31s timeout live).
-  // Light review (1024 tok): Gemma 4 26B first (~3.2x fewer free neurons).
-  const heavyWriter = Number(options?.maxTokens || 0) >= 2048;
+  // Light review (<=2048 tok): Gemma 4 26B first (~4x fewer free neurons: 48.92 vs ~195).
+  const heavyWriter = Number(options?.maxTokens || 0) >= 3072;
   const order = heavyWriter
     ? ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']
     : ['@cf/google/gemma-4-26b-a4b-it', '@cf/openai/gpt-oss-120b'];
