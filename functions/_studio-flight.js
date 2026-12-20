@@ -89,8 +89,11 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     if (networkError && !response) throw networkError;
     if (Number.isFinite(reported)) cost=reported;
     else if (reported!=null) throw Error('BILLING_BLOCKED');
-    if (cost!==null && cost!==0) throw Error('BILLING_BLOCKED');
-    if (result?.provider==='cloudflare_workers_ai'&&result?.failover_triggered&&cost===0) status=null;
+    const approvedEmergencyPaid = result?.provider==='sandbase_deepseek_paid_emergency'
+      && ['PROVIDER_REPORTED','TOKEN_ESTIMATED'].includes(usage?.cost_evidence_source)
+      && cost!==null && cost>=0 && cost<=0.05;
+    if (cost!==null && cost!==0 && !approvedEmergencyPaid) throw Error('BILLING_BLOCKED');
+    if ((result?.provider==='cloudflare_workers_ai' || approvedEmergencyPaid) && result?.failover_triggered && (cost===0 || approvedEmergencyPaid)) status=null;
     if (status===402 || ((status===429 || status===503) && !result?.failover_triggered)) throw Error('PROVIDER_HTTP_'+status);
     if (!response || !valid(response) || /^(length|MAX_TOKENS|content_filter)$/i.test(result?.provider_response?.finish_reason) || response.error==='AGT07_REVIEW_UNVERIFIED')
       throw Error('INVALID_PROVIDER_PAYLOAD');

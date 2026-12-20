@@ -229,7 +229,7 @@ export function buildVerifiedPartialDeliveryReply({
   const failedTools = (Array.isArray(executedTools) ? executedTools : []).filter((t) => t && t.ok === false);
   const subtasks = (Array.isArray(completedSubtasks) ? completedSubtasks : []).filter((s) => s && s.answer_ar);
 
-  const isTransportErr = /(?:TRANSPORT_UNKNOWN|TIMEOUT_UNKNOWN|OUTCOME_UNKNOWN|HTTP_50[234]|HTTP_429)/i.test(String(failureCode || ''));
+  const isTransportErr = /(?:TRANSPORT_UNKNOWN|TIMEOUT_UNKNOWN|OUTCOME_UNKNOWN|REQUEST_BUDGET_EXHAUSTED|HTTP_50[234]|HTTP_429)/i.test(String(failureCode || ''));
   const lines = [
     isTransportErr
       ? 'انقطع الاتصال بمزوّد النموذج أثناء صياغة الرد النهائي، فسلّمتلك النتائج الفعلية الموثّقة اللي خلصت بالفعل بدون أي اختلاق:'

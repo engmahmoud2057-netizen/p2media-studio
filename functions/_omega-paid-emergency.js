@@ -1,0 +1,284 @@
+/**
+ * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($0.10/day Hard D1 Fuse)
+ * ===================================================================================
+ * Founder-authorized Tier-4 last-resort route ONLY when ALL 3 free tiers
+ * (SandBase :free -> Workers AI gpt-oss-120b -> Gemini 3.8/3.7/3.6) fail simultaneously.
+ *
+ * Hard Guarantees:
+ *   1. Strictly opt-in (`P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED === 'true'` + `production` + `!preview`).
+ *   2. Allowed ONLY on `tamanina_space` and ONLY on the 3 critical business paths:
+ *      - Morning Council (`live_workday_council`)
+ *      - Studio Episode Release & Review (`production_workday_episode_release`, `production_workday_episode_review`)
+ *      - Direct Founder Telegram (`private_telegram_conversation`, `telegram_executive_reasoning`)
+ *      Strictly FORBIDDEN on Arena V4/V5, Auto-Discovery, and background retry loops.
+ *   3. Atomic D1 daily cap (`omega_emergency_spend_ledger`, default `$0.10/day`, hard max `$0.25/day`).
+ *   4. Unique `idempotency_key` fence prevents duplicate spend on retries.
+ *   5. Never touches `_studio-transport.js` `freeRoute()` — free paths stay 100% locked to `$0.00`.
+ */
+
+import { requestContext } from './_studio-transport.js';
+
+export const EMERGENCY_PAID_SANDBASE_MODEL = 'deepseek/deepseek-v4.1-flash';
+export const EMERGENCY_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
+export const DEFAULT_EMERGENCY_DAILY_CAP_USD = 0.10;
+export const HARD_MAX_EMERGENCY_DAILY_CAP_USD = 0.25;
+export const EMERGENCY_INPUT_USD_PER_M = 0.30;
+export const EMERGENCY_OUTPUT_USD_PER_M = 1.20;
+
+export const EMERGENCY_ALLOWED_CAPABILITIES = new Set([
+  'private_telegram_conversation',
+  'telegram_executive_reasoning',
+  'live_workday_council',
+  'production_workday_episode_release',
+  'production_workday_episode_review',
+]);
+
+export function resolveEmergencyDailyCapUsd(env = {}) {
+  const raw = Number(env?.P2MEDIA_EMERGENCY_DAILY_CAP_USD);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_EMERGENCY_DAILY_CAP_USD;
+  return Math.min(HARD_MAX_EMERGENCY_DAILY_CAP_USD, Math.max(0.01, Number(raw.toFixed(4))));
+}
+
+export function isEmergencyPaidEnabled(env = {}, { capability = '', channelId = '' } = {}) {
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() !== 'production') return false;
+  if (String(env?.P2MEDIA_PREVIEW_ISOLATED || '').trim().toLowerCase() === 'true') return false;
+  if (String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() !== 'true') return false;
+  if (!String(env?.SANDBASE_API_KEY || '').trim()) return false;
+  if (channelId && channelId !== 'tamanina_space') return false;
+  if (capability && !EMERGENCY_ALLOWED_CAPABILITIES.has(capability)) return false;
+  return true;
+}
+
+export function estimateWorstCaseEmergencyUsd(promptText = '', maxOutputTokens = 3072) {
+  const chars = String(promptText || '').length;
+  const estInTokens = Math.max(256, Math.ceil(chars / 3.0));
+  const estOutTokens = Math.max(512, Math.min(6000, Number(maxOutputTokens) || 3072));
+  const raw = (estInTokens * EMERGENCY_INPUT_USD_PER_M + estOutTokens * EMERGENCY_OUTPUT_USD_PER_M) / 1_000_000;
+  return Number(Math.max(0.002, raw * 1.2).toFixed(6));
+}
+
+export async function ensureEmergencySpendTable(db) {
+  if (!db || typeof db.prepare !== 'function') return false;
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS omega_emergency_spend_ledger (
+      id TEXT PRIMARY KEY,
+      day_utc TEXT NOT NULL,
+      capability TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      correlation_id TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE NOT NULL,
+      model TEXT NOT NULL,
+      estimated_usd REAL NOT NULL,
+      actual_usd REAL,
+      cost_source TEXT,
+      status TEXT NOT NULL,
+      response_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `).run().catch(() => null);
+  return true;
+}
+
+export async function getEmergencyPaidDailyStatus(db, env = {}, { dayUtc = new Date().toISOString().slice(0, 10) } = {}) {
+  const cap = resolveEmergencyDailyCapUsd(env);
+  if (!db || typeof db.prepare !== 'function') {
+    return { day_utc: dayUtc, cap_usd: cap, spent_usd: 0, remaining_usd: cap, calls: 0 };
+  }
+  await ensureEmergencySpendTable(db);
+  const row = await db.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN status IN ('RESERVED','SETTLED') THEN COALESCE(actual_usd, estimated_usd) ELSE 0 END), 0) AS used_usd,
+      COUNT(CASE WHEN status IN ('RESERVED','SETTLED') THEN 1 END) AS calls
+    FROM omega_emergency_spend_ledger
+    WHERE day_utc = ?
+  `).bind(dayUtc).first().catch(() => ({ used_usd: 0, calls: 0 }));
+  const spent = Number(Number(row?.used_usd || 0).toFixed(6));
+  return {
+    day_utc: dayUtc,
+    cap_usd: cap,
+    spent_usd: spent,
+    remaining_usd: Number(Math.max(0, cap - spent).toFixed(6)),
+    calls: Number(row?.calls || 0),
+  };
+}
+
+function parseCostUsd(val) {
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) return val;
+  if (typeof val === 'string' && /^\d{1,8}(?:\.\d{1,12})?$/.test(val.trim())) return Number(val.trim());
+  return null;
+}
+
+export async function callEmergencyPaidSandBase(db, env, {
+  prompt,
+  systemPrompt = '',
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-10',
+  capability = '',
+  correlationId = '',
+  idempotencyKey = '',
+  maxTokens = 3072,
+  temperature = 0.35,
+  jsonMode = true,
+  thinkingLevel = 'medium',
+  fetchImpl = null,
+} = {}) {
+  const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
+  if (!isEmergencyPaidEnabled(env, { capability, channelId })) {
+    return deny('EMERGENCY_PAID_DISABLED_OR_DISALLOWED');
+  }
+  if (!db || typeof db.prepare !== 'function') {
+    return deny('EMERGENCY_LEDGER_UNAVAILABLE');
+  }
+  if (!String(prompt || '').trim()) {
+    return deny('EMERGENCY_EMPTY_PROMPT');
+  }
+  // Enforce kill switch before spending even a fraction of a cent.
+  const ctrl = await db.prepare("SELECT kill_switch_active, omega_enabled FROM omega_control_state WHERE id='global'").first().catch(() => null);
+  if (ctrl && (Number(ctrl.kill_switch_active) !== 0 || Number(ctrl.omega_enabled) !== 1)) {
+    return deny('OMEGA_KILL_SWITCH_OR_DISABLED');
+  }
+
+  await ensureEmergencySpendTable(db);
+  const dayUtc = new Date().toISOString().slice(0, 10);
+  const capUsd = resolveEmergencyDailyCapUsd(env);
+  const estUsd = estimateWorstCaseEmergencyUsd(prompt, maxTokens);
+  const idemKey = String(idempotencyKey || `emg-paid:${dayUtc}:${capability}:${correlationId || crypto.randomUUID()}`).slice(0, 200);
+  const resId = `OMG-EMG-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
+  const nowIso = new Date().toISOString();
+
+  // Atomic conditional insert: succeeds ONLY if key is fresh AND day total + estUsd <= daily cap.
+  const reserve = await db.prepare(`
+    INSERT INTO omega_emergency_spend_ledger
+      (id, day_utc, capability, channel_id, correlation_id, idempotency_key, model, estimated_usd, actual_usd, cost_source, status, created_at, updated_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'RESERVED_ESTIMATE', 'RESERVED', ?, ?
+    WHERE (
+      SELECT COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0)
+      FROM omega_emergency_spend_ledger
+      WHERE day_utc = ? AND status IN ('RESERVED','SETTLED')
+    ) + ? <= ?
+    ON CONFLICT(idempotency_key) DO NOTHING
+  `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, EMERGENCY_PAID_SANDBASE_MODEL, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd).run().catch(() => null);
+
+  if (!reserve?.success || Number(reserve?.meta?.changes || 0) !== 1) {
+    const existing = await db.prepare('SELECT id, status FROM omega_emergency_spend_ledger WHERE idempotency_key = ?').bind(idemKey).first().catch(() => null);
+    if (existing?.id) return deny('EMERGENCY_DUPLICATE_IDEMPOTENCY_BLOCKED', { existing_id: existing.id });
+    const statusNow = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
+    return deny('EMERGENCY_DAILY_CAP_REACHED', statusNow);
+  }
+
+  const liveCtx = requestContext();
+  const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : null;
+  if (liveCtx && remMs < 6000) {
+    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source='ABORTED_PRE_FETCH', updated_at=? WHERE id=?")
+      .bind(new Date().toISOString(), resId).run().catch(() => {});
+    return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
+  }
+  const timeoutMs = liveCtx ? Math.min(28000, Math.max(8000, remMs - 4000)) : 45000;
+  const effThinking = liveCtx && thinkingLevel === 'high' ? 'medium' : (thinkingLevel || 'medium');
+
+  const messages = [];
+  if (String(systemPrompt || '').trim()) messages.push({ role: 'system', content: String(systemPrompt) });
+  messages.push({ role: 'user', content: String(prompt) });
+
+  const body = {
+    model: EMERGENCY_PAID_SANDBASE_MODEL,
+    messages,
+    temperature,
+    reasoning_effort: ['low', 'medium', 'high'].includes(effThinking) ? effThinking : 'medium',
+    ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
+  };
+
+  const t0 = Date.now();
+  const fetchFn = fetchImpl || globalThis.fetch;
+  try {
+    const resp = await fetchFn(EMERGENCY_SANDBASE_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${String(env.SANDBASE_API_KEY).trim()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
+        .bind(`HTTP_${resp.status}`, new Date().toISOString(), resId).run().catch(() => {});
+      return deny(`EMERGENCY_PAID_HTTP_${resp.status}`, { status: resp.status, latency_ms: Date.now() - t0 });
+    }
+    const data = await resp.json().catch(() => null);
+    const rawMsg = data?.choices?.[0]?.message || {};
+    const text = String(rawMsg?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    const usage = data?.usage || {};
+    const inTok = Number(usage.prompt_tokens || 0);
+    const outTok = Number(usage.completion_tokens || 0);
+    const reported = parseCostUsd(usage.cost_usd) ?? parseCostUsd(usage.cost) ?? parseCostUsd(resp.headers?.get?.('X-LLM-Cost'));
+    const computedEst = (inTok || outTok)
+      ? Number(((inTok * EMERGENCY_INPUT_USD_PER_M + outTok * EMERGENCY_OUTPUT_USD_PER_M) / 1_000_000).toFixed(6))
+      : estUsd;
+    const actualUsd = reported !== null ? reported : computedEst;
+    const costSource = reported !== null ? 'PROVIDER_REPORTED' : 'TOKEN_ESTIMATED';
+    const responseId = String(data?.id || resp.headers?.get?.('x-request-id') || resId).slice(0, 128);
+
+    if (!text) {
+      await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
+        .bind(actualUsd, `${costSource}_EMPTY`, responseId, new Date().toISOString(), resId).run().catch(() => {});
+      return deny('EMERGENCY_PAID_EMPTY_RESPONSE', { cost_usd: actualUsd, response_id: responseId });
+    }
+
+    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
+      .bind(actualUsd, costSource, responseId, new Date().toISOString(), resId).run().catch(() => {});
+
+    const dailyAfter = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
+    await db.prepare(`INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+      VALUES (?, ?, 'EMERGENCY_PAID_SANDBASE_USED', ?, ?, 'OK', ?, ?)`)
+      .bind(
+        `OMG-AUD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+        employeeId || 'AGT-10',
+        channelId,
+        correlationId || resId,
+        JSON.stringify({
+          capability,
+          model: EMERGENCY_PAID_SANDBASE_MODEL,
+          response_id: responseId,
+          cost_usd: actualUsd,
+          cost_source: costSource,
+          daily_spent_usd: dailyAfter.spent_usd,
+          daily_cap_usd: dailyAfter.cap_usd,
+          latency_ms: Date.now() - t0,
+        }),
+        new Date().toISOString(),
+      ).run().catch(() => {});
+
+    return {
+      ok: true,
+      provider: 'sandbase_deepseek_paid_emergency',
+      model: EMERGENCY_PAID_SANDBASE_MODEL,
+      text,
+      latency_ms: Date.now() - t0,
+      cost_usd: actualUsd,
+      daily_spent_usd: dailyAfter.spent_usd,
+      daily_cap_usd: dailyAfter.cap_usd,
+      provider_response: {
+        provider: 'sandbase_deepseek_paid_emergency',
+        model: data?.model || EMERGENCY_PAID_SANDBASE_MODEL,
+        response_id: responseId,
+        provider_returned: true,
+        usage: {
+          input_tokens: inTok,
+          output_tokens: outTok,
+          total_tokens: Number(usage.total_tokens || inTok + outTok),
+          cost_usd: actualUsd,
+          cost_evidence_source: costSource,
+        },
+      },
+    };
+  } catch (err) {
+    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', cost_source=?, updated_at=? WHERE id=?")
+      .bind(String(err?.name || 'NETWORK_ERROR').slice(0, 40), new Date().toISOString(), resId).run().catch(() => {});
+    return deny('EMERGENCY_PAID_TRANSPORT_ERROR', { detail: String(err?.message || err).slice(0, 140), latency_ms: Date.now() - t0 });
+  }
+}

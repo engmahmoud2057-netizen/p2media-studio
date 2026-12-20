@@ -1833,10 +1833,10 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       prompt = buildPrivateTelegramPrompt({ channel: ch, channelId, specialist, userText, founderExecutiveAuthorized: execAuthorized, cairo, context: {
         architecture_knowledge: archDigest,
         live_shift: liveShift || undefined,
-        recent: relevant(turnRows, 4, 320, 2),
+        recent: relevant(turnRows, 3, 200, 2),
         memory: selectedMemTexts,
-        work: relevant(workRows, 2, 420, asksPriorWork ? 1 : 0),
-        knowledge: omegaLiveContextAr.slice(0, 650),
+        work: relevant(workRows, 2, 260, asksPriorWork ? 1 : 0),
+        knowledge: omegaLiveContextAr.slice(0, 420),
         employee_knowledge_profile: empProfile?.available ? {
           has_new_discoveries: empProfile.has_new_discoveries,
           no_discovery_truth_ar: empProfile.no_discovery_truth_ar,

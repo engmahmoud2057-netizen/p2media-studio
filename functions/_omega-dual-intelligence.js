@@ -490,11 +490,83 @@ export async function runPrivateTelegramGemini(env, prompt, {
     if (dsPrimary && !dsPrimary.skipped_for_fallback) return dsPrimary;
     priorCallsFromDs = Number(dsPrimary?.calls || 0);
     deepseekFirstReason = dsPrimary?.reason || 'DEEPSEEK_PRIMARY_UNAVAILABLE';
+    // Tier 2 ($0.00, in-network ~14.5s, 80% success today): Cloudflare Workers AI gpt-oss-120b
+    // ONLY when explicitly enabled in production runtime config (leaves legacy unit tests untouched!).
+    if (String(env?.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
+        && env?.AI && env?.ARENA_DB && env.ARENA_DB !== env.DB) {
+      try {
+        const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('./_omega-workers-ai.js');
+        const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
+        const wModels = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']
+          .filter((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
+        const liveCtxW = requestContext();
+        const remW = liveCtxW ? (104000 - (Date.now() - liveCtxW.start)) : 35000;
+        if (wModels.length && remW > 12000) {
+          const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
+            prompt: clean.text,
+            channelId,
+            employeeId: employeeId || 'AGT-10',
+            correlationId,
+            preferredModels: [wModels[0]],
+            jsonMode: true,
+            maxTokens: 2048,
+            protectedNeurons: 500,
+            allowWorkdayOutCap: true,
+            deadline: Date.now() + Math.min(28000, remW - 10000),
+          }).catch(() => null);
+          priorCallsFromDs += 1;
+          if (wRes?.ok && wRes.text && wRes.provider_response?.usage?.cost_usd === 0) {
+            return {
+              calls: priorCallsFromDs,
+              text: wRes.text,
+              executionKind: 'QUALIFIED_FALLBACK',
+              metadata: {
+                provider: wRes.provider || 'cloudflare_workers_ai',
+                model: wRes.model,
+                requested_model: wRes.model,
+                response_id: wRes.provider_response?.response_id || null,
+                provider_returned: true,
+                usage: wRes.provider_response?.usage || null,
+                failover_triggered: true,
+                failover_reason: deepseekFirstReason,
+                cost_usd: 0,
+                latency_ms: Date.now() - start,
+              },
+            };
+          }
+        }
+      } catch {}
+    }
     const softReserve = await evaluateGeminiSoftReserve(env.DB, {
       routingTier: COMPLEXITY_ROUTING_TIERS.DEEPSEEK_FIRST,
       isVision: false,
     }).catch(() => ({ allowed: true }));
     if (!softReserve?.allowed) {
+      // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) when ALL 3 free tiers are unavailable!
+      try {
+        const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+        if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
+          const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
+            prompt: clean.text,
+            channelId,
+            employeeId: employeeId || 'AGT-10',
+            capability: 'private_telegram_conversation',
+            correlationId,
+            maxTokens: 2048,
+            jsonMode: true,
+            thinkingLevel: resolvedThinking || 'medium',
+            fetchImpl,
+          });
+          if (paidRes?.ok && paidRes.text) {
+            return {
+              calls: priorCallsFromDs + 1,
+              text: paidRes.text,
+              executionKind: 'QUALIFIED_FALLBACK',
+              metadata: { ...paidRes.provider_response, failover_triggered: true, failover_reason: softReserve.reason, latency_ms: Date.now() - start },
+            };
+          }
+        }
+      } catch {}
       return {
         calls: priorCallsFromDs,
         reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
@@ -725,6 +797,39 @@ export async function runPrivateTelegramGemini(env, prompt, {
     primaryMeta, totalCalls, start
   );
   if (fb) return fb;
+  // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) after ALL 3 free tiers failed!
+  if (deepseekAttempted) {
+    try {
+      const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+      if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
+        const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
+          prompt: clean.text,
+          channelId,
+          employeeId: employeeId || 'AGT-10',
+          capability: 'private_telegram_conversation',
+          correlationId,
+          maxTokens: 2048,
+          jsonMode: true,
+          thinkingLevel: resolvedThinking || 'medium',
+          fetchImpl,
+        });
+        if (paidRes?.ok && paidRes.text) {
+          return {
+            calls: totalCalls + 1,
+            text: paidRes.text,
+            executionKind: 'QUALIFIED_FALLBACK',
+            metadata: {
+              ...paidRes.provider_response,
+              failover_triggered: true,
+              failover_reason: primaryReason,
+              deepseek_primary_reason: deepseekFirstReason,
+              latency_ms: Date.now() - start,
+            },
+          };
+        }
+      }
+    } catch {}
+  }
   return { calls: totalCalls, reason: primaryReason, metadata: { ...primaryMeta, ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}) }, executionKind: 'BLOCKED' };
 }
 
@@ -2036,11 +2141,31 @@ async function executePublicNumericTask(db, env = {}, {
     if (!sanitized.text?.trim()) return null;
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
-    const other=await protectedBackup(env,reason,{
+    let other=await protectedBackup(env,reason,{
       prompt:sanitized.text,channelId,employeeId,correlationId:claim.correlation_id,
       independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
       jsonMode:!isWorkdayWorker||draftJson||assignment.review===true,maxTokens:3072,
     });
+    if (!other && isCouncil) {
+      try {
+        const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+        if (isEmergencyPaidEnabled(env, { capability: 'live_workday_council', channelId })) {
+          other = await callEmergencyPaidSandBase(db, env, {
+            prompt: sanitized.text,
+            channelId,
+            employeeId,
+            capability: 'live_workday_council',
+            correlationId: claim.correlation_id,
+            idempotencyKey: `emg:council:${claim.correlation_id}`,
+            maxTokens: 3072,
+            jsonMode: true,
+            thinkingLevel: 'medium',
+            fetchImpl,
+          });
+          if (!other?.ok) other = null;
+        }
+      } catch {}
+    }
     if (!other) return null;
     const trace=uid('OMG-TRC');
     const reasonCode=typeof reason==='number'?'SANDBASE_HTTP_'+reason:reason;
@@ -3290,6 +3415,37 @@ export async function executeDualReasoning(db, env = {}, {
         if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED'};
         return {...backup,failover_triggered:true,failover_reason:reason,trace_id:traceId,correlation_id:corr,llm_calls:attempts()+1};
       }
+      // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) for Council & Studio Release/Review ONLY.
+      try {
+        const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+        if (isEmergencyPaidEnabled(env, { capability, channelId: cleanChannel })) {
+          const paid = await callEmergencyPaidSandBase(db, env, {
+            prompt: cleanPrompt.text,
+            systemPrompt: cleanSystem?.text || '',
+            channelId: cleanChannel,
+            employeeId: canonEmp.id,
+            capability,
+            correlationId: corr,
+            idempotencyKey: `emg:${capability}:${corr}`,
+            maxTokens: capability === 'production_workday_episode_release' ? 3072 : 2048,
+            jsonMode,
+            thinkingLevel: effectiveThinking || 'medium',
+            fetchImpl,
+          });
+          if (paid?.ok && paid.text) {
+            const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
+            const persisted = await writeDualTrace(db, {
+              executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel,
+              capability, provider: paid.provider, model: paid.model, responseId: paid.provider_response.response_id,
+              latencyMs: paid.latency_ms, usage: paid.provider_response.usage, failoverTriggered: true,
+              provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_PAID_AFTER:${reason}`,
+              operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+            });
+            if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
+            return { ...paid, failover_triggered: true, failover_reason: `EMERGENCY_PAID_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
+          }
+        }
+      } catch {}
     }
     return null;
   }

@@ -3555,6 +3555,36 @@ async function arenaAction(action,env,body) {
         usage = gem?.provider_response?.usage || null;
       }
     }
+    if (!text && String(env?.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
+        && env?.AI && env?.ARENA_DB && env.ARENA_DB !== env.DB) {
+      try {
+        const { executeProductionInteractiveWorkersAi, getQualifiedWorkersAiModels } = await import('../_omega-workers-ai.js');
+        const qualified = await getQualifiedWorkersAiModels(env.ARENA_DB).catch(() => []);
+        const targetModel = ['@cf/openai/gpt-oss-120b', '@cf/google/gemma-4-26b-a4b-it']
+          .find((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
+        if (targetModel) {
+          const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
+            prompt,
+            channelId,
+            employeeId: 'AGT-11',
+            correlationId: traceId,
+            preferredModels: [targetModel],
+            jsonMode: true,
+            maxTokens: 1536,
+            protectedNeurons: 500,
+            allowWorkdayOutCap: true,
+            deadline: Date.now() + 30000,
+          }).catch(() => null);
+          if (wRes?.ok && wRes.text && extractJsonSafe(wRes.text) && wRes.provider_response?.usage?.cost_usd === 0) {
+            text = wRes.text;
+            provider = wRes.provider || 'cloudflare_workers_ai';
+            model = wRes.model || targetModel;
+            responseId = wRes.provider_response?.response_id || null;
+            usage = wRes.provider_response?.usage || null;
+          }
+        }
+      } catch {}
+    }
     if (!text) {
       return jsonResponse(503, { ok: false, code: 'FORGE_DISCOVERY_MODEL_UNAVAILABLE', trace_id: traceId });
     }
