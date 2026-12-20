@@ -516,6 +516,10 @@ test('Phase 7 — Offline 30-Day Zero-Founder-Intervention End-to-End Institutio
       model: 'gemini-3.8-flash',
       response_id: 'gem-avqa-7002',
       artifact_sha256: 'e'.repeat(64),
+      media_receipt: {
+        video_sha256: 'e'.repeat(64), audio_sha256: 'd'.repeat(64),
+        video_bytes: 8000000, audio_bytes: 5760044, audio_seconds: 60, sample_rate: 48000, mean_db: -17,
+      },
       score: 94,
       lip_sync_ok: true,
       pronunciation_ok: true,

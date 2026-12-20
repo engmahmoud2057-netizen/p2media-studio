@@ -420,3 +420,15 @@ test('public approval schema always asks both owners for explicit slot decisions
     assert.equal(schema[key].decision,'APPROVE_SLOT|REJECT_IDEA');
   }
 });
+
+test('a fresh QA turn requires authenticated timeout evidence and refuses a previous verdict',async()=>{
+  const {runIntegrity}=await import('../functions/_studio-proof.js');
+  const {measuredRequest}=await import('../functions/_studio-transport.js');
+  for (const prior of [null,{ok:false,shadow_test:true,request_id:'a'},{ok:true,shadow_test:true,request_id:'b',review:{verdict:'FAIL'}}]) {
+    const env={P2MEDIA_RUNTIME_ENV:'production',DB:{prepare(sql){return {
+      bind(){return this;},async first(){return sql.includes('studio_ops')?{result_json:JSON.stringify(prior)}:null;}
+    };}}};
+    const result=await measuredRequest(env,()=>runIntegrity(env,{shadow_test:true,action:'rehearsal_qa_retry'}));
+    assert.equal(result.error,'NO_VERIFIED_AV_TIMEOUT');
+  }
+});
