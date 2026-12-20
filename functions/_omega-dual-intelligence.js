@@ -544,18 +544,44 @@ export async function runPrivateTelegramGemini(env, prompt, {
       break;
     }
 
-    let attemptCalls = 0, failure = null, answer = null, transportError = null;
+    const liveReqCtx = requestContext();
+    const attemptThinking = (liveReqCtx && resolvedThinking === 'high') ? 'medium' : resolvedThinking;
+    const remBudgetMs = liveReqCtx ? (104000 - (Date.now() - liveReqCtx.start)) : null;
+    if (liveReqCtx && remBudgetMs < 6000) {
+      lastReason = 'GEMINI_REQUEST_BUDGET_EXHAUSTED';
+      cascadeAttempts.push({ model: candModel, skipped: true, error_code: lastReason, remaining_ms: remBudgetMs });
+      break;
+    }
+    const perAttemptLimitMs = (liveReqCtx && remBudgetMs > 6000)
+      ? Math.min(28000, Math.max(8000, remBudgetMs - 8000))
+      : null;
+
+    let attemptCalls = 0, failure = null, answer = null, transportError = null, attemptTimedOut = false;
     const interactiveFetch = async (url, opts) => {
       const body = JSON.parse(opts.body);
       // Never impose artificial output token limits on Gemini interactive reasoning — omit so provider natural ceiling applies.
       if (body.generationConfig) delete body.generationConfig.maxOutputTokens;
       if (body.generation_config) delete body.generation_config.max_output_tokens;
-      const signal = inferenceSignal(deadline);
+      const baseSignal = inferenceSignal(deadline);
+      const ctrl = perAttemptLimitMs ? new AbortController() : null;
+      let timer = null;
+      if (ctrl) {
+        if (baseSignal.aborted) ctrl.abort(baseSignal.reason);
+        else baseSignal.addEventListener('abort', () => ctrl.abort(baseSignal.reason), { once: true });
+        timer = setTimeout(() => { attemptTimedOut = true; ctrl.abort(new DOMException('Per-attempt timeout', 'TimeoutError')); }, perAttemptLimitMs);
+      }
+      const signal = ctrl ? ctrl.signal : baseSignal;
       try {
         return await (fetchImpl || fetch)(url, { ...opts, signal, body: JSON.stringify(body), redirect: 'manual' });
       } catch (err) {
-        transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
+        if (attemptTimedOut) {
+          failure = { status: 504, error_code: 'GEMINI_HTTP_504', detail: `Per-attempt timeout after ${perAttemptLimitMs}ms on ${candModel}` };
+        } else {
+          transportError = signal.aborted || err?.name === 'TimeoutError' ? 'GEMINI_TIMEOUT_UNKNOWN' : 'GEMINI_TRANSPORT_UNKNOWN';
+        }
         throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
     const attemptStart = Date.now();
@@ -563,16 +589,16 @@ export async function runPrivateTelegramGemini(env, prompt, {
       answer = await callGeminiCreator({ GEMINI_API_KEY: key }, clean.text, {
         maxTokens: null,
         jsonMode: true, geminiOnly: true,
-        preferredModels: [candModel], thinkingLevel: resolvedThinking, channelId, employeeId, capability,
+        preferredModels: [candModel], thinkingLevel: attemptThinking, channelId, employeeId, capability,
         fetchImpl: interactiveFetch,
-        onAttempt: () => { attemptCalls++; totalCalls++; }, onFailure: v => { failure = v; },
+        onAttempt: () => { attemptCalls++; totalCalls++; }, onFailure: v => { if (!attemptTimedOut) failure = v; },
       });
     } catch {}
     const settled = await reconcileOmegaBudget(env.DB, { reservationId: reserved.reservation_id, actualUnits: attemptCalls }).catch(() => null);
     const readback = settled?.ok && await env.DB.prepare(
       "SELECT id FROM omega_resource_reservations WHERE id = ? AND status = 'RECONCILED' AND units_actual = ?"
     ).bind(reserved.reservation_id, attemptCalls).first().catch(() => null);
-    if (transportError || (attemptCalls && !failure?.status && !answer?.text)) {
+    if (!attemptTimedOut && (transportError || (attemptCalls && !failure?.status && !answer?.text))) {
       return { calls: totalCalls, reason: transportError || 'GEMINI_TRANSPORT_UNKNOWN', executionKind: 'BLOCKED' };
     }
     if (!readback?.id) return { calls: totalCalls, reason: 'GEMINI_QUOTA_CHECKPOINT_UNVERIFIED', executionKind: 'BLOCKED' };
@@ -596,7 +622,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
           response_id: receipt.response_id,
           provider_returned: true,
           usage: receipt.usage || null,
-          reasoning_config: resolvedThinking,
+          reasoning_config: attemptThinking,
           cognitive_policy_id: COGNITIVE_POLICY_ID,
           cascade_attempts: cascadeAttempts,
           qualification_ref: studio ? 'studio_atomic_claim' : qualification,

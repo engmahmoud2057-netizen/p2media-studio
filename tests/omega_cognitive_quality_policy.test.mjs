@@ -423,3 +423,44 @@ test('all 15 canonical employees and all 11 intelligence layers are covered by A
   assert.equal(classifyGeminiRestriction({ httpStatus: 429, detail: 'GenerateRequestsPerMinutePerProjectPerModel' }).scope, 'model');
   assert.equal(classifyGeminiRestriction({ httpStatus: 429, detail: 'Free_tier_input_token_count per_project_per_day exceeded' }).scope, 'shared_provider');
 });
+
+test('live measuredRequest caps Telegram thinkingLevel high->medium and guards each Gemini attempt with 28s timeout cascade', async () => {
+  const { measuredRequest } = await import('../functions/_studio-transport.js');
+  const fs = await import('node:fs');
+  const db = await createSqliteD1();
+  const env = makeProductionPolicyEnv(db);
+  const capturedThinking = [];
+  const hitModels = [];
+
+  const r = await measuredRequest(env, () => runTelegramReasoning(env, 'تحليل استراتيجي معقد: قارن آخر 10 أيام واقترح خطة شاملة', {
+    channelId: 'tamanina_space',
+    employeeId: 'AGT-10',
+    capability: 'executive_strategic_reasoning',
+    userText: 'تحليل استراتيجي معقد: إيه أكبر 3 أسباب إن الحلقات موصلتش للنشر آخر 10 أيام، وإيه خطتك لبكره؟',
+    correlationId: 'CORR-LIVE-CAP-1',
+    fetchImpl: async (url, init) => {
+      const m = String(url).match(/models\/([^:]+):/)?.[1];
+      hitModels.push(m);
+      const body = JSON.parse(init.body);
+      capturedThinking.push(body?.generationConfig?.thinkingConfig?.thinkingLevel);
+      if (m === 'gemini-3.8-flash') {
+        return new Response('{"error":{"code":504,"message":"Deadline exceeded"}}', { status: 504 });
+      }
+      return Response.json({
+        modelVersion: m,
+        responseId: 'resp-37-fast',
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: 'تمام يا محمود، التحليل جاهز.' }) }] } }],
+        usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 30, totalTokenCount: 150 },
+      });
+    },
+  }));
+  assert.equal(r.executionKind, 'LLM_EXECUTION');
+  assert.equal(r.metadata.model, 'gemini-3.7-flash');
+  assert.equal(r.metadata.reasoning_config, 'medium');
+  assert.deepEqual(hitModels, ['gemini-3.8-flash', 'gemini-3.7-flash']);
+  assert.deepEqual(capturedThinking, ['medium', 'medium']);
+
+  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  assert.match(dualSrc, /Math\.min\(28000, Math\.max\(8000, remBudgetMs - 8000\)\)/);
+  assert.match(dualSrc, /if \(!attemptTimedOut && \(transportError \|\| \(attemptCalls && !failure\?\.status && !answer\?\.text\)\)\)/);
+});
