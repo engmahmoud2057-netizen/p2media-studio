@@ -2139,7 +2139,7 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
       }
     } else {
       const body = sanitizeOutgoingExecutiveReply(stripSig(answer.answer));
-      const initialValidation = validateGroundedExecutiveReply({
+      let initialValidation = validateGroundedExecutiveReply({
         body,
         channelId,
         isChannelPaused,
@@ -2150,6 +2150,37 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         createdTaskIds,
         userText,
       });
+      // Real OMG-TSK-* IDs injected via live_shift/history or nested tool payloads must NOT trigger false hallucinations;
+      // verify ONLY exact IDs present in omega_tasks for THIS channelId (cross-channel or fabricated IDs remain blocked!).
+      if (!initialValidation.ok && db && initialValidation.unsupported_claims?.some((c) => c?.code === 'UNVERIFIED_TASK_ID_MENTION')) {
+        const suspectIds = [...new Set(
+          initialValidation.unsupported_claims
+            .filter((c) => c?.code === 'UNVERIFIED_TASK_ID_MENTION')
+            .flatMap((c) => (Array.isArray(c.offending_tokens) ? c.offending_tokens : []))
+            .filter((id) => /^OMG-TSK-[A-Z0-9][A-Z0-9_-]{1,80}$/.test(String(id || '')))
+        )].slice(0, 20);
+        if (suspectIds.length > 0) {
+          const placeholders = suspectIds.map(() => '?').join(',');
+          const rows = await db.prepare(
+            `SELECT id FROM omega_tasks WHERE channel_id = ? AND id IN (${placeholders})`
+          ).bind(channelId, ...suspectIds).all().catch(() => null);
+          const verifiedExistingTaskIds = (rows?.results || []).map((r) => r?.id).filter(Boolean);
+          if (verifiedExistingTaskIds.length > 0) {
+            initialValidation = validateGroundedExecutiveReply({
+              body,
+              channelId,
+              isChannelPaused,
+              specialistId: specialist.id,
+              allEmployeeIds: CREATOR_EMPLOYEE_IDS,
+              executedTools,
+              completedSubtasks,
+              createdTaskIds,
+              verifiedExistingTaskIds,
+              userText,
+            });
+          }
+        }
+      }
       if (!initialValidation.ok) {
         const readOnlyToolSet = new Set(
           Object.entries(EXECUTIVE_TOOL_REGISTRY)

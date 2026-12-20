@@ -2350,6 +2350,7 @@ function compactToolResultForSynthesis(toolRes = {}) {
     const raw = JSON.stringify(toolRes.data);
     const TOTAL_CAP = 3200;
     const KEY_CAP = 800;
+    const ARRAY_KEY_CAP = 1400;
     if (raw.length <= TOTAL_CAP) {
       base.data = toolRes.data;
     } else if (typeof toolRes.data === 'object' && !Array.isArray(toolRes.data)) {
@@ -2362,8 +2363,26 @@ function compactToolResultForSynthesis(toolRes = {}) {
           break;
         }
         const s = JSON.stringify(v);
-        const entry = s && s.length > KEY_CAP ? `${s.slice(0, KEY_CAP)}...(trimmed)` : v;
-        const entryLen = k.length + (typeof entry === 'string' ? entry.length : (s?.length || 0)) + 6;
+        let entry = v;
+        if (Array.isArray(v) && s && s.length > ARRAY_KEY_CAP) {
+          // Drop whole trailing elements instead of slicing mid-JSON (prevents truncated OMG-TSK-* IDs!).
+          const kept = [];
+          let len = 2;
+          for (const item of v) {
+            const is = JSON.stringify(item);
+            if (!is) continue;
+            if (len + is.length + 1 > ARRAY_KEY_CAP && kept.length > 0) break;
+            if (is.length > ARRAY_KEY_CAP && kept.length === 0) break;
+            kept.push(item);
+            len += is.length + 1;
+          }
+          entry = kept;
+          if (kept.length < v.length) compactObj[`${k}_trimmed_from`] = v.length;
+        } else if (s && s.length > KEY_CAP) {
+          entry = `${s.slice(0, KEY_CAP)}...(trimmed)`;
+        }
+        const entryStr = JSON.stringify(entry);
+        const entryLen = k.length + (entryStr?.length || 0) + 6;
         if (usedChars + entryLen > TOTAL_CAP && Object.keys(compactObj).length > 0) {
           compactObj._trimmed = true;
           break;

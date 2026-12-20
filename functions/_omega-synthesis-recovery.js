@@ -27,6 +27,7 @@ export function collectVerifiedTaskIdSet({
   createdTaskIds = [],
   executedTools = [],
   completedSubtasks = [],
+  verifiedExistingTaskIds = [],
   userText = '',
 } = {}) {
   const verified = new Set();
@@ -36,6 +37,7 @@ export function collectVerifiedTaskIdSet({
   };
 
   for (const id of (Array.isArray(createdTaskIds) ? createdTaskIds : [])) addId(id);
+  for (const id of (Array.isArray(verifiedExistingTaskIds) ? verifiedExistingTaskIds : [])) addId(id);
 
   for (const t of (Array.isArray(executedTools) ? executedTools : [])) {
     if (!t || typeof t !== 'object') continue;
@@ -54,7 +56,12 @@ export function collectVerifiedTaskIdSet({
         }
       }
     }
-    // Also extract any full OMG-TSK-* IDs present in verified tool output summaries
+    // Also extract any full OMG-TSK-* IDs present in verified tool output data or summaries
+    if (t.ok === true && t.data && typeof t.data === 'object') {
+      try {
+        for (const found of extractTaskIdsFromText(JSON.stringify(t.data))) addId(found);
+      } catch {}
+    }
     if (t.ok === true && typeof t.summary_ar === 'string') {
       for (const found of extractTaskIdsFromText(t.summary_ar)) addId(found);
     }
@@ -85,6 +92,7 @@ export function validateGroundedExecutiveReply({
   executedTools = [],
   completedSubtasks = [],
   createdTaskIds = [],
+  verifiedExistingTaskIds = [],
   userText = '',
 } = {}) {
   const cleanBody = String(body || '').trim();
@@ -130,6 +138,7 @@ export function validateGroundedExecutiveReply({
     createdTaskIds,
     executedTools,
     completedSubtasks,
+    verifiedExistingTaskIds,
     userText,
   });
   const unverifiedTaskIds = mentionedTaskIds.filter((id) => !verifiedTaskIdSet.has(id));

@@ -246,3 +246,41 @@ test('Case 7 (Transport Drop Partial Delivery + Tool Compaction): surfaces verif
   assert.match(exSrc, /const TOTAL_CAP = 3200;/);
   assert.match(exSrc, /const KEY_CAP = 800;/);
 });
+
+test('Case 8 (OMG-TRC-76922A20 regression): never slices OMG-TSK-* arrays mid-JSON and accepts verified existing/nested task IDs while still blocking fabricated IDs', async () => {
+  const { validateGroundedExecutiveReply } = await import('../functions/_omega-synthesis-recovery.js');
+  const fs = await import('node:fs');
+  const exSrc = fs.readFileSync(new URL('../functions/_omega-executive-tools.js', import.meta.url), 'utf8');
+  assert.match(exSrc, /Array\.isArray\(v\) && s && s\.length > ARRAY_KEY_CAP/);
+  assert.match(exSrc, /_trimmed_from/);
+
+  // Nested task ID inside verified tool output passes
+  const nestedOk = validateGroundedExecutiveReply({
+    body: 'المهمة OMG-TSK-NESTED-99 لسه معلّقة.',
+    channelId: 'tamanina_space',
+    specialistId: 'AGT-10',
+    executedTools: [{ tool: 'inspect_production_and_schedule', ok: true, data: { summary: { pending_map: { first: 'OMG-TSK-NESTED-99' } } } }],
+  });
+  assert.equal(nestedOk.ok, true);
+
+  // D1-verified existing task ID for THIS channel passes
+  const existingOk = validateGroundedExecutiveReply({
+    body: 'متابعة المهمة OMG-TSK-REAL-42.',
+    channelId: 'tamanina_space',
+    specialistId: 'AGT-10',
+    executedTools: [{ tool: 'list_executive_tasks', ok: true, data: { count: 1 } }],
+    verifiedExistingTaskIds: ['OMG-TSK-REAL-42'],
+  });
+  assert.equal(existingOk.ok, true);
+
+  // Fabricated task ID STILL fails closed
+  const fakeBlocked = validateGroundedExecutiveReply({
+    body: 'متابعة المهمة OMG-TSK-FAKE9999.',
+    channelId: 'tamanina_space',
+    specialistId: 'AGT-10',
+    executedTools: [{ tool: 'list_executive_tasks', ok: true, data: { count: 1 } }],
+    verifiedExistingTaskIds: ['OMG-TSK-REAL-42'],
+  });
+  assert.equal(fakeBlocked.ok, false);
+  assert.equal(fakeBlocked.failure_code, 'UNVERIFIED_TASK_ID_MENTION');
+});
