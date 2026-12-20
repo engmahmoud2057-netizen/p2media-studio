@@ -399,3 +399,15 @@ test('rehearsal does not accept a truncated, mismatched or contradictory AV verd
   assert.equal(verdict({pronunciation_ok:false}).can_export_publish,false);
   assert.equal(verdict().can_export_publish,true);
 });
+
+test('shadow council fallback requires a settled same-trace public 429 or 503',async()=>{
+  const {settledShadowFailure}=await import('../functions/_studio-proof.js');
+  for (const code of [429,503,402,500,408]) {
+    const prior={status:'DUAL_PROVIDERS_UNAVAILABLE',trace_id:'abc',error:{trace_id:'abc',
+      stage:'public_youtube_council_decision',http_status:code,classification:'SANDBASE_HTTP_'+code}};
+    assert.equal(settledShadowFailure(prior),[429,503].includes(code)?code:null);
+    prior.error.trace_id='wrong';
+    assert.equal(settledShadowFailure(prior),null);
+  }
+  assert.equal(settledShadowFailure(null),null);
+});

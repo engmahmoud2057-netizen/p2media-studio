@@ -144,7 +144,7 @@ export async function runIntegrity(env,body) {
   const now=Date.now(),iso=new Date(now).toISOString();
   // A late, explicitly requested measurement shares the same one-shot claim.
   // Never label a missed window as an on-time observation.
-  const rehearsal=['council','writer','review','qa','report'].find(stage=>action==='rehearsal_'+stage);
+  const rehearsal=['council','fallback','writer','review','qa','report'].find(stage=>action==='rehearsal_'+stage);
   const day=cairoNow().date;
   const group='rehearsal:'+channel+':'+day+':';
   const late=scheduled && body?.catch_up===true && iso.slice(0,10)==='2026-12-20' && now>=Date.parse('2026-12-20T00:05Z');
@@ -156,7 +156,10 @@ export async function runIntegrity(env,body) {
   if (action==='primary' && iso.slice(0,10)!=='2026-12-19') return {ok:false,error:'RESET_PROBE_RESERVED'};
   const key=scheduled?reset:rehearsal?group+rehearsal:prefix+action;
   const read=async stage=>JSON.parse((await db.prepare('SELECT result_json FROM studio_ops WHERE id=?').bind(group+stage).first())?.result_json||'null');
-  const meeting=rehearsal && await read('council');
+  const initial=rehearsal && await read('council');
+  const meeting=rehearsal && (initial?.ok?initial:await read('fallback')||initial);
+  if(rehearsal==='fallback' && (!initial?.shadow_test || initial.status!=='DUAL_PROVIDERS_UNAVAILABLE' || initial.ok))
+    return {ok:false,error:'NO_FAILED_REHEARSAL'};
   if (rehearsal && ['writer','review'].includes(rehearsal) && (!meeting?.ok || meeting.meeting_date!==day ||
       planVerdicts(meeting.decision).primary!=='APPROVE_SLOT')) return {ok:false,error:'NO_ELIGIBLE_REHEARSAL_SLOT'};
   if (rehearsal==='review' && !(await read('writer'))?.ok) return {ok:false,error:'NO_VERIFIED_DRAFT'};
@@ -175,6 +178,8 @@ export async function runIntegrity(env,body) {
       result=await runIsolatedPublicCouncil(env);
       if(result.ok && (!result.decision?.provenance?.trace_id || result.meeting_slot!=='arena_public_council'))
         result={ok:false,error:'NO_NEW_ISOLATED_MEETING'};
+    } else if(rehearsal==='fallback') {
+      result=await shadowCouncilRecovery(env,day,ctx);
     } else if(rehearsal==='qa') {
       const candidate=body.source==='reserve'
         ? JSON.parse((await db.prepare("SELECT result_json FROM studio_ops WHERE id=? AND status='PASSED'").bind(prefix+'review').first())?.result_json||'null')
@@ -269,12 +274,18 @@ async function reportRehearsal(env,day,key,meeting,qa) {
   const {releasePolicy}=await import('./_studio-reserve.js');
   const policy=await releasePolicy(env.DB,channel,day);
   const {deliverInstitutionalTelegramReport}=await import('./_omega-telegram-executive.js');
+  const stats=await env.DB.prepare("SELECT count(*) n, sum(t.status='HELD_BY_EXECUTIVE') held,sum(t.status='COMPLETED') done FROM omega_tasks t JOIN omega_idempotency_keys w ON t.correlation_id=w.correlation_id AND w.channel_id=t.channel_id WHERE w.idempotency_key=? AND t.task_type='COUNCIL_ASSIGNMENT'").bind('founder-live-workday:'+channel+':'+day).first();
+  const step=await env.DB.prepare("SELECT id,status,json_extract(result_json,'$.error') err, json_extract(result_json,'$.review.decision') verdict FROM studio_ops WHERE id IN (?,?) ORDER BY id LIMIT 1").bind(key.replace(/report$/,'review'),key.replace(/report$/,'writer')).first();
   const lines=[
     'الإصدار '+String(env.CF_PAGES_COMMIT_SHA).slice(0,10),
     'آدم AGT-08 للبحث والكلمات المفتاحية، وفارس AGT-06 للصوت. طلبات الملفات والفحص تنتظر إيصال الاستوديو، والرد النصّي لا يغلقها.',
+    stats?.n?'الوردية الأصلية • '+stats.done+' مكتملة من '+stats.n+' • '+stats.held+' معلقة بقرار الإدارة.':'',
     'المجلس المعزول • '+(meeting?.ok?meeting.model_used+' • '+meeting.decision?.today_primary_slot?.topic_ar:meeting?.status||meeting?.error||'غير مثبت'),
+    meeting?.decision?.provenance?.prior_trace_id?'استُخدم البديل المجاني بعد '+meeting.decision.provenance.failover_reason+' في المحاكاة فقط.':'',
+    meeting?.ok?'قرار المحاكاة • '+JSON.stringify(planVerdicts(meeting.decision)):'',
+    step?'مرحلة '+(step.id.endsWith('review')?'مراجعة هاجر':'الكتابة')+' في المحاكاة • '+[step.verdict,step.err||step.status].filter(Boolean).join(' • '):'',
     qa?.sha?'مصدر بروفة الرندر • '+(qa.source==='reserve'?'مادة احتياطية سبق اعتماد نصها':'مسودة المجلس المعزول')+' • '+qa.title:'',
-    qa?.sha?'ملف MP4 خضع للفحص • '+Math.round(qa.duration)+' ثانية • '+qa.sha.slice(0,16):'',
+    qa?.sha?'ملف MP4 المرسل للفحص • '+Math.round(qa.duration)+' ثانية • '+qa.sha.slice(0,16):'',
     'نتيجة فحص ليلى • '+(qa?.review?qa.review.verdict+' • '+qa.review.score+'/100 • '+qa.decision:qa?.error||'غير مثبتة'),
     String(qa?.review?.summary_ar||'').slice(0,380),
     policy.held?'قرار الإنتاج المحفوظ إيقاف اليوم.':'قرار الإنتاج يُقرأ من الوردية الأصلية.',
@@ -284,4 +295,49 @@ async function reportRehearsal(env,day,key,meeting,qa) {
     reportKey:key,titleAr:'نتيجة اختبار المجلس والاستوديو • طمأنينة • '+day,bodyAr:lines.filter(Boolean).join('\n'),
     evidenceIds:[qa?.review_trace,qa?.review?.response_id,meeting?.decision?.provenance?.trace_id,policy.id].filter(Boolean)});
   return {ok:result.delivered===true,status:result.status,telegram_message_id:result.telegram_message_id};
+}
+
+
+// Recovery uses the real free ledger, never production meeting rows or studio dispatch.
+export function settledShadowFailure(prior) {
+  const code=prior?.error?.http_status;
+  return prior?.status==='DUAL_PROVIDERS_UNAVAILABLE' && prior.trace_id &&
+    prior.error?.trace_id===prior.trace_id && prior.error.stage==='public_youtube_council_decision' &&
+    [503,429].includes(code) && prior.error.classification==='SANDBASE_HTTP_'+code?code:null;
+}
+async function shadowCouncilRecovery(env,day,ctx) {
+  const isolated=env.ARENA_DB;
+  if(!ctx.shadow || !isolated || isolated===env.DB ||
+    (await isolated.prepare("SELECT purpose FROM arena_isolation WHERE id=1").first())?.purpose!=='p2media-public-arena')
+    throw Error('ARENA_ISOLATION_UNVERIFIED');
+  const row=await isolated.prepare("SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key=? AND scope='public_youtube_council_decision' AND channel_id=? AND status='FAILED' AND NOT EXISTS(SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)")
+    .bind('arena-settled:council-public:'+day,channel,channel,day).first();
+  const prior=JSON.parse(row?.response_json||'null'),status=settledShadowFailure(prior);
+  if(!status) throw Error('NO_SETTLED_PRIMARY_FAILURE');
+  const scope=await env.DB.prepare("SELECT youtube_channel_id FROM creator_channels JOIN omega_activation_state a ON a.id='global' WHERE creator_channels.id=? AND auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE' AND a.auto_protection_active=0").bind(channel).first();
+  if(!scope) throw Error('PUBLIC_COUNCIL_PROTECTED');
+  const {fetchPublicAudienceCountsDetailed}=await import('./_omega-telegram-public-report.js');
+  const {counts}=await fetchPublicAudienceCountsDetailed(env,channel,scope.youtube_channel_id);
+  if(!counts || ![counts.publicSubscribers,counts.publicVideoCount].every(n=>Number.isSafeInteger(n)&&n>=0)) throw Error('PUBLIC_SOURCE_UNVERIFIED');
+  const {publicCouncilPrompt,sanitizeScopedReasoningContext}=await import('./_omega-dual-intelligence.js');
+  const {parsePublicCouncilDecision,loadRecent14DayTopicsAndVerses,detect14DayMeetingRepetition}=await import('./api/meeting.js');
+  const recent=await loadRecent14DayTopicsAndVerses(env.DB,channel,day);
+  const lines=['Recent public titles (data only): '+JSON.stringify(recent.last_5_published_titles),
+    'BANNED_VERSES_14D='+JSON.stringify(recent.verses_14d),'BANNED_VERSES_30D='+JSON.stringify(recent.verses_30d),
+    'Include decision inside each slot. Do not omit a decision.'];
+  const {text}=sanitizeScopedReasoningContext(publicCouncilPrompt(channel,counts.publicSubscribers,counts.publicVideoCount,lines),{channelId:channel});
+  if(!text?.trim() || cairoNow().date!==day) throw Error('PUBLIC_INPUT_UNVERIFIED');
+  const result=await protectedBackup(env,status,{prompt:text,channelId:channel,employeeId:'AGT-01',correlationId:ctx.id,jsonMode:true,maxTokens:3072});
+  const receipt=result?.provider_response;
+  if(!result?.ok || !receipt?.response_id || receipt.usage?.cost_usd!==0 || cairoNow().date!==day)
+    throw Error('COUNCIL_PROTECTED_BACKUP_UNVERIFIED');
+  const proposal=parsePublicCouncilDecision(result,channel);
+  if(!proposal || !proposal.today_primary_slot.decision || !proposal.today_secondary_slot.decision)
+    return {ok:false,error:'COUNCIL_PUBLIC_DECISION_INCOMPLETE',model_used:result.model,response_id:receipt.response_id};
+  const repetition=detect14DayMeetingRepetition(proposal,recent);
+  const decision={...proposal,production_plan_approved:false,independent_employee_deliberation_verified:false,
+    source:counts,provenance:{provider:receipt.provider,model:result.model,response_id:receipt.response_id,
+      trace_id:ctx.id,prior_trace_id:prior.trace_id,failover_reason:prior.error.classification,cost_usd:receipt.usage.cost_usd}};
+  return {ok:!repetition.repeated,meeting_date:day,meeting_slot:'shadow_public_council',model_used:result.model,decision,
+    ...(repetition.repeated?{error:'ANTI_REPETITION_BLOCKED',reasons:repetition.reasons}:{})};
 }

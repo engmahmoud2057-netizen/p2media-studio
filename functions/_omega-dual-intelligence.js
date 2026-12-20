@@ -1868,21 +1868,7 @@ async function executePublicNumericTask(db, env = {}, {
     ? `${publicSnapshot} Choose one useful editorial task for AGT-04: DRAFT_HOOK or DRAFT_OUTLINE. Choose the more useful deliverable for short, broadly educational content; the writer will invent the topic. Return JSON only with exactly keys job and reason_ar, reason at most 18 words in Egyptian Arabic. Do not infer an audience preference or claim actions from this snapshot.`
     : isWorkdayWorker
       ? `${publicSnapshot} ${workerInstruction} Write an actual usable draft in Egyptian Arabic, at most 85 words. Plain text only, no private data, quotes, verses, instructions to publish, URLs, or invented claims.`
-      : isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? [
-    'You are convening an editorial Council. Write in natural Egyptian Arabic.',
-    editorialContext,
-    `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
-    ...councilAntiRepetitionLines,
-    'Choose two distinct ideas and their formats independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
-    'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
-    'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
-    'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
-    'Use 8 to 220 characters and at most 12 words per Arabic text field. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
-    versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
-    'Use decision APPROVE_SLOT or REJECT_IDEA per slot; for a strategic stop set day_decision HOLD_DAY.',
-    'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
-    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
-  ].join('\n') : isTrends ? [
+      : isChallenge ? `Act as independent editorial QA for a public educational Shorts Council. Public snapshot: ${publicSubscribers} subscribers, ${publicVideoCount} public videos. In Egyptian Arabic give one concrete challenge, one claim this snapshot cannot support, and one measurable pre-publication test. You have not seen any Council draft. No claims of action, private sources or links. Keep to 70 words.` : isCouncil ? publicCouncilPrompt(channelId,publicSubscribers,publicVideoCount,councilAntiRepetitionLines,editorialContext) : isTrends ? [
     'You are the Egyptian public trend analyst. Give actionable editorial analysis from this one public observation, no actions or claims of execution.',
     `Verified data ONLY: ${publicGoogleResultCount} Google Trends Egypt items; sampled YouTube Egypt entries with cumulative public views:`,
     ...publicYouTubeViews.map((n, i) => `Entry ${i + 1}: ${n} views.`),
@@ -5529,4 +5515,27 @@ export async function runDurableEmployeeReasoning(db, env, {
     final_output: finalOutput,
     spend_usd: 0,
   };
+}
+
+
+export function publicCouncilPrompt(channelId,publicSubscribers,publicVideoCount,councilAntiRepetitionLines=[],editorialContext) {
+  if (editorialContext===undefined) {
+    const brief=DEFAULT_CHANNELS.find(ch=>ch.id===channelId)?.niche_ar?.split(' (')[0];
+    editorialContext=brief?'Editorial remit: '+brief+'. Staff specialties describe skills, not the channel genre. Flag conflicts with this remit.':'';
+  }
+  return [
+    'You are convening an editorial Council. Write in natural Egyptian Arabic.',
+    editorialContext,
+    `Only verified public context: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`,
+    ...councilAntiRepetitionLines,
+    'Choose two distinct ideas and their formats independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
+    'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
+    'These figures are a single public snapshot; do not infer performance, trending topics, audience preference or novelty against our catalogue. Say what cannot be known and what must be checked before production release.',
+    'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
+    'Use 8 to 220 characters and at most 12 words per Arabic text field. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
+    versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',
+    'Use decision APPROVE_SLOT or REJECT_IDEA per slot; for a strategic stop set day_decision HOLD_DAY.',
+    'Optional root dissent_notes_ar string and rejected_candidates list of up to four {topic_ar,reason_ar} if actually considered. Never invent dissent.',
+    'Return JSON ONLY: {"meeting_summary_ar":"","limitation_ar":"","pre_release_check_ar":"","today_primary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""},"today_secondary_slot":{"topic_ar":"","hook_ar":"","why_chosen_ar":"","owner_role_id":"","next_action_ar":"","acceptance_metric_ar":""}}',
+  ].join('\n');
 }
