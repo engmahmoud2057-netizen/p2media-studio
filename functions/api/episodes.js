@@ -2723,7 +2723,20 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     createProductionTasks: false,
   }).catch(() => null);
 
-  const policy=await releasePolicy(db,channelId,wdDate);
+  let policy;
+  try {
+    policy=await releasePolicy(db,channelId,wdDate);
+  } catch {
+    // Never infer authorization from missing or unreadable decision data.
+    const code='STUDIO_DECISION_READ_FAILED';
+    await deliverInstitutionalTelegramReport(db,env,{
+      channelId,category:'studio_release_report',reportKey:code+':'+channelId+':'+wdDate,
+      titleAr:'⚠️ تعذّر قراءة قرار تسليم الوردية للاستوديو',
+      bodyAr:wdDate+' • '+code+'\nتوقفت عملية التسليم قبل حجز أي خانة.',
+      evidenceIds:[wdRow.idempotency_key],
+    }).catch(()=>null);
+    return {ok:false,status:code,retryable:true,released:[]};
+  }
   for (const slot of ['primary','secondary']) {
     const saved=policy.slots[slot];
     if (saved==='HARD_HOLD'||(saved==='REJECT_IDEA' && decisions[slot]!=='HARD_HOLD')) decisions[slot]=saved;

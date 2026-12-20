@@ -368,3 +368,20 @@ test('third attempt can resume saved review once without replaying its writer',(
   delete prior.checkpoint.draft;
   assert.equal(eligibleStudioRevision('RETRYABLE_ERROR',prior,slot),false);
 });
+
+test('D1 reads the full production decision prefix literally and honors a day hold across both slots',async()=>{
+  const {db,sql}=fixture();stock(sql);
+  await decide(db,{},[{owner_role_id:'AGT-01',artifact:{text_ar:JSON.stringify({
+    slot_decisions:{primary:'APPROVE_SLOT',secondary:'HOLD_DAY'}
+  })}}]);
+  const prefix='natural-workday-sovereign:'+channel+':'+date+':';
+  assert.ok(prefix.length>50);
+  sql.function('glob',()=>{throw Error('LIKE or GLOB pattern too complex');});
+  sql.function('like',()=>{throw Error('LIKE or GLOB pattern too complex');});
+  assert.equal((await releasePolicy(db,channel,date)).held,true);
+  assert.equal((await releasePolicy(db,channel,'2026-12-21')).held,false);
+  assert.equal((await releasePolicy(db,'tamaninaXspace',date)).held,false);
+  sql.prepare('UPDATE omega_dynamic_publish_decisions SET new_value_json=?').run('{');
+  await assert.rejects(()=>releasePolicy(db,channel,date),SyntaxError);
+  assert.equal(sql.prepare('SELECT status FROM evergreen_reserve').get().status,'READY');
+});

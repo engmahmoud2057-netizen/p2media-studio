@@ -10,8 +10,11 @@ export async function releasePolicy(db,channel,date) {
   const m=await db.prepare('SELECT decision_json FROM creator_meetings WHERE channel_id=? AND meeting_date=? ORDER BY created_at DESC LIMIT 1').bind(channel,date).first();
   const plan=JSON.parse(m?.decision_json || '{}');
   const table=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='omega_dynamic_publish_decisions'").first();
+  // The full production prefix exceeds D1's pattern limit. Match it literally,
+  // including the date separator, without interpreting wildcard characters.
+  const prefix='natural-workday-sovereign:'+channel+':'+date+':';
   const row=table && await db.prepare(`SELECT id,new_value_json FROM omega_dynamic_publish_decisions
-    WHERE channel_id=? AND idempotency_key GLOB ? ORDER BY created_at DESC LIMIT 1`).bind(channel,'natural-workday-sovereign:'+channel+':'+date+':*').first();
+    WHERE channel_id=? AND instr(idempotency_key,?)=1 ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(channel,prefix).first();
   const saved=JSON.parse(row?.new_value_json || '{}');
   const decisions=planVerdicts(plan);
   const held=decisions.primary==='HOLD_DAY' || saved.episode_count===0 || saved.publish_action==='HELD_BY_EXECUTIVE'
