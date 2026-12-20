@@ -366,7 +366,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
       AND json_extract(k.response_json,'$.error.classification')=?
       AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
       AND json_extract(t.actual_model_and_provider_json,'$.capability')='live_workday_task'
-      AND (r.idempotency_key=? OR r.idempotency_key LIKE ?) AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
+      AND (r.idempotency_key=? OR instr(r.idempotency_key, ?)=1) AND r.status='RECONCILED' AND r.units_actual=1 AND r.estimated_cost_usd=0
       AND NOT EXISTS(SELECT 1 FROM omega_execution_traces x WHERE x.correlation_id=k.correlation_id AND x.execution_id<>t.execution_id
         AND NOT (coalesce(x.fallback_reason,'') LIKE '%DEEPSEEK:SANDBASE_HTTP_503'
           AND coalesce(json_extract(x.actual_model_and_provider_json,'$.provider_returned'),1)=0
@@ -374,7 +374,7 @@ export async function workdayTextContinuation(db,env,record,failure) {
           AND json_extract(x.actual_model_and_provider_json,'$.capability')='live_workday_task'))
       AND NOT EXISTS(SELECT 1 FROM omega_resource_reservations x WHERE x.correlation_id=k.correlation_id AND x.status<>'RECONCILED')
       AND NOT EXISTS(SELECT 1 FROM omega_external_reconciliation x WHERE x.correlation_id=k.correlation_id)`)
-    .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key,'shared-sandbase:'+key+':busy-%').first().catch(()=>null);
+    .bind('public-audience:'+key,failure.trace_id,job.owner_role_id,failure.provider_code,'shared-sandbase:'+key,'shared-sandbase:'+key+':busy-').first().catch(()=>null);
   if(!verified || verified.charges!==verified.gpt || verified.gpt>1) return null;
   return {trace_id:failure.trace_id,after_gpt:verified.gpt===1};
 }
