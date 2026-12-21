@@ -2173,20 +2173,23 @@ async function executePublicNumericTask(db, env = {}, {
       independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
       jsonMode:!isWorkdayWorker||draftJson||assignment.review===true,maxTokens:3072,
     });
-    if (!other && isCouncil) {
+    if (!other && (isCouncil || liveWorkday)) {
       try {
         const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
-        if (isEmergencyPaidEnabled(env, { capability: 'live_workday_council', channelId })) {
+        const emergencyCap = isCouncil ? 'live_workday_council' : 'live_workday_task';
+        const emergencyJsonMode = !isWorkdayWorker || draftJson || assignment?.review === true;
+        const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || 0)}${continuation ? ':cont' : ''}`;
+        if (isEmergencyPaidEnabled(env, { capability: emergencyCap, channelId })) {
           other = await callEmergencyPaidSandBase(db, env, {
             prompt: sanitized.text,
             channelId,
             employeeId,
-            capability: 'live_workday_council',
+            capability: emergencyCap,
             correlationId: claim.correlation_id,
-            idempotencyKey: `emg:council:${claim.correlation_id}`,
-            maxTokens: 3072,
-            jsonMode: true,
-            thinkingLevel: 'medium',
+            idempotencyKey: `emg:${isCouncil ? 'council' : 'workday'}:${claim.correlation_id}:${retryTag}`,
+            maxTokens: isCouncil ? 3072 : 2048,
+            jsonMode: emergencyJsonMode,
+            thinkingLevel: isCouncil ? 'medium' : 'low',
             fetchImpl,
           });
           if (!other?.ok) other = null;
@@ -2221,11 +2224,17 @@ async function executePublicNumericTask(db, env = {}, {
   const splitTurn=single && workdayTimeout && isWorkdayWorker && !afterPublicRead
     && (!assignment.tool || assignment.tool==='none') && env.AI && env.ARENA_DB && env.ARENA_DB!==db
     && requestContext() && Date.now()-requestContext().start>48000;
+  const geminiTransportUncertain = result?.status === 'GEMINI_OUTCOME_UNCERTAIN'
+    && ['GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_RECEIPT_UNVERIFIED', 'GEMINI_ALL_MODELS_FAILED'].includes(result?.gemini_failure?.error_code);
   if (!splitTurn && single && (liveWorkday || isCouncil && (resumeScheduledCouncil || followup)) && result?.trace_id && !result.backup_rejection
-      && (workdayTimeout || isTransientText(result) && [429,503].includes(result.deepseek_failure?.status))) {
-    const reason=workdayTimeout?result.deepseek_failure.error_code:result.deepseek_failure.status;
+      && (workdayTimeout || geminiTransportUncertain || (isTransientText(result) && [429,503].includes(result.deepseek_failure?.status)))) {
+    const reason = workdayTimeout
+      ? result.deepseek_failure.error_code
+      : geminiTransportUncertain
+        ? (result.gemini_failure?.error_code || 'GEMINI_OUTCOME_UNCERTAIN')
+        : result.deepseek_failure.status;
     const fallback=await backupProposal(reason,result.trace_id).catch(()=>null);
-    if(fallback) result={...fallback,llm_calls:result.llm_calls+1};
+    if(fallback) result={...fallback,llm_calls:(Number(result.llm_calls)||0)+1};
   }
   if(result?.backup_rejection) {
     await markProviderCooldown(db,'sandbase_backup',{errorCode:result.backup_rejection,

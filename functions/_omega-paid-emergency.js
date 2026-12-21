@@ -29,6 +29,8 @@ export const EMERGENCY_ALLOWED_CAPABILITIES = new Set([
   'private_telegram_conversation',
   'telegram_executive_reasoning',
   'live_workday_council',
+  'public_youtube_council_decision',
+  'live_workday_task',
   'production_workday_episode_release',
   'production_workday_episode_review',
 ]);

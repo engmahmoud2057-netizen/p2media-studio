@@ -32,19 +32,26 @@ export function liveGrantSql(env) {
 function proof(result, env) {
   const p = result?.provider_response;
   const qualifiedGeminiModels = parseQualifiedGeminiModels(env);
-  if (!result?.ok || p?.usage?.cost_usd !== 0 || p.provider_returned !== true
+  const approvedEmergencyPaid = p?.provider === 'sandbase_deepseek_paid_emergency'
+    && result?.failover_triggered === true
+    && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
+    && ['PROVIDER_REPORTED', 'TOKEN_ESTIMATED'].includes(p?.usage?.cost_evidence_source)
+    && typeof p?.usage?.cost_usd === 'number' && p.usage.cost_usd >= 0 && p.usage.cost_usd <= 0.05;
+  if (!result?.ok || (!approvedEmergencyPaid && p?.usage?.cost_usd !== 0) || p.provider_returned !== true
       || p.model !== result.model || p.provider !== result.provider
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
+        || approvedEmergencyPaid
         || (p.provider==='cloudflare_workers_ai' && result.workday_backup===true && result.failover_triggered===true
           && result.prior_trace_id && (p.model==='@cf/openai/gpt-oss-120b' ||
             (p.model==='@cf/google/gemma-4-26b-a4b-it' && result.failover_reason==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'))
           && p.usage.cost_evidence_source==='CLOUDFLARE_WORKERS_AI_PRODUCTION_RESERVE_FREE')
         || (p.provider === 'google_gemini' && matchesQualifiedGeminiModel(p.model, qualifiedGeminiModels)))) return null;
-  return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,cost_usd:0,
+  return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,
+    cost_usd: approvedEmergencyPaid ? p.usage.cost_usd : 0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
-    ...(result.workday_backup?{prior_trace_id:result.prior_trace_id,failover_reason:result.failover_reason}:{}),
+    ...(result.workday_backup || approvedEmergencyPaid ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
     failover_triggered: result.failover_triggered === true,
     gemini_skip_reason: result.gemini_skipped_reason || null,
   };
@@ -1993,11 +2000,20 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     && (errMsg === 'WORKDAY_ARTIFACT_UNVERIFIED' || errMsg.startsWith('WORKDAY_ARTIFACT_UNVERIFIED:'))
     && !errMsg.includes('CREDENTIAL_PATTERN_DETECTED');
   const isRunnerLost = taskRow.status === 'OUTCOME_UNVERIFIED' && errMsg === 'WORKER_RUNNER_LOST';
-  if (!isArtifactUnverified && !isRunnerLost) {
+  const isBackupUnverified = taskRow.status === 'OUTCOME_UNVERIFIED'
+    && errMsg === 'WORKDAY_PROTECTED_BACKUP_UNVERIFIED'
+    && String(taskRow.task_type || '').toUpperCase() === 'COUNCIL_ASSIGNMENT';
+  const isGeminiUncertain = taskRow.status === 'OUTCOME_UNVERIFIED'
+    && errMsg === 'GEMINI_OUTCOME_UNCERTAIN'
+    && String(taskRow.task_type || '').toUpperCase() === 'COUNCIL_ASSIGNMENT';
+  if (!isArtifactUnverified && !isRunnerLost && !isBackupUnverified && !isGeminiUncertain) {
     return { ok: false, recovered: false, code: 'TASK_NOT_ELIGIBLE_FOR_AUTONOMOUS_RECOVERY', status: taskRow.status, error_msg: errMsg };
   }
 
   const cp = extractJsonSafe(taskRow.checkpoint_json || '{}') || {};
+  if ((isBackupUnverified || isGeminiUncertain) && cp.artifact) {
+    return { ok: false, recovered: false, code: 'TASK_ALREADY_HAS_ARTIFACT_DO_NOT_REPLAY', task_id: taskRow.id };
+  }
   const ownerRoleId = String(cp.owner_role_id || '').trim();
   const wdRow = await db.prepare(
     `SELECT idempotency_key, status, correlation_id, response_json
@@ -2083,6 +2099,37 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
       };
     }
     reconciliationMode = 'ZERO_PROVIDER_TRACE_RECONCILED_RETRY';
+  } else if (isBackupUnverified || isGeminiUncertain) {
+    // Strictly verify the task is a pure-text COUNCIL_ASSIGNMENT with zero completed artifact and
+    // zero executed external writes. For GEMINI_OUTCOME_UNCERTAIN require the recorded trace to be
+    // explicitly NOT_EXECUTED with a transient/transport failure reason.
+    const failureTraceId = String(cp?.failure?.trace_id || '').trim();
+    if (isGeminiUncertain) {
+      if (!failureTraceId) {
+        return { ok: false, recovered: false, code: 'GEMINI_UNCERTAIN_MISSING_TRACE_ID' };
+      }
+      const tr = await db.prepare(
+        `SELECT execution_id, provenance_class, observed_outcome, fallback_reason
+           FROM omega_execution_traces
+          WHERE execution_id = ? AND channel_id = ? LIMIT 1`
+      ).bind(failureTraceId, channelId).first().catch(() => null);
+      const safeReasons = new Set([
+        'GEMINI_NETWORK_OR_TIMEOUT', 'GEMINI_OUTCOME_UNCERTAIN',
+        'GEMINI_HTTP_503', 'GEMINI_HTTP_504', 'GEMINI_ALL_MODELS_FAILED', 'GEMINI_RECEIPT_UNVERIFIED',
+      ]);
+      if (!tr || tr.provenance_class !== 'NOT_EXECUTED' || tr.observed_outcome !== 'NOT_EXECUTED'
+          || !safeReasons.has(String(tr.fallback_reason || ''))) {
+        return { ok: false, recovered: false, code: 'GEMINI_UNCERTAIN_TRACE_NOT_RECOVERABLE', trace_id: failureTraceId };
+      }
+    }
+    const existingExt = await db.prepare(
+      `SELECT id FROM omega_external_reconciliation
+        WHERE channel_id = ? AND (id LIKE ? OR COALESCE(reconciliation_note, '') LIKE ?) LIMIT 1`
+    ).bind(channelId, `%${taskRow.id}%`, `%${taskRow.id}%`).first().catch(() => null);
+    if (existingExt?.id) {
+      return { ok: false, recovered: false, code: 'PROVIDER_RETRY_EXTERNAL_RECORD_EXISTS_DO_NOT_REPLAY', existing_reconciliation_id: existingExt.id };
+    }
+    reconciliationMode = isBackupUnverified ? 'BACKUP_UNVERIFIED_TRANSIENT_RETRY' : 'GEMINI_NOT_EXECUTED_TRANSIENT_RETRY';
   }
 
   const record = extractJsonSafe(wdRow.response_json) || {};
@@ -2096,7 +2143,47 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     return { ok: false, recovered: false, code: 'ARTIFACT_OUTCOME_AMBIGUOUS_DO_NOT_REPLAY' };
   }
 
-  const remainingHistory = allEntries.filter((e) => e?.job?.task_id !== taskRow.id);
+  // Never keep downstream cascade-blocked tasks (`BLOCKED_ON_UPSTREAM_DEPENDENCY`) permanently dead
+  // when their root upstream task is recovered! Transitively unblock ONLY tasks whose missing
+  // dependencies are fully covered by completed artifacts or restored ordinals.
+  const completedOrdinals = new Set(
+    allEntries
+      .filter((e) => e?.artifact?.receipt?.response_id && Number.isFinite(Number(e?.job?.ordinal)))
+      .map((e) => Number(e.job.ordinal))
+  );
+  const restoredOrdinals = new Set();
+  const rootOrdinal = Number(jobSpec?.ordinal);
+  if (Number.isFinite(rootOrdinal)) restoredOrdinals.add(rootOrdinal);
+  const unblockedEntries = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const e of allEntries) {
+      if (!e?.job?.task_id || e.job.task_id === taskRow.id) continue;
+      const ord = Number(e.job.ordinal);
+      if (Number.isFinite(ord) && restoredOrdinals.has(ord)) continue;
+      const wf = e.worker_failure;
+      if (e.artifact || !wf || wf.status !== 'BLOCKED_ON_UPSTREAM_DEPENDENCY') continue;
+      if (Array.isArray(wf.checksum_failures) && wf.checksum_failures.length > 0) continue;
+      const missingDeps = Array.isArray(wf.missing_dependencies) ? wf.missing_dependencies : [];
+      if (!missingDeps.length) continue;
+      const allCleared = missingDeps.every((dep) => {
+        const depOrd = Number(dep?.task);
+        return Number.isFinite(depOrd) && (completedOrdinals.has(depOrd) || restoredOrdinals.has(depOrd));
+      });
+      if (allCleared) {
+        if (Number.isFinite(ord)) restoredOrdinals.add(ord);
+        unblockedEntries.push(e);
+        added = true;
+      }
+    }
+  }
+  const unblockedTaskIds = new Set(unblockedEntries.map((e) => e.job.task_id));
+  unblockedEntries.sort((a, b) => Number(a?.job?.ordinal || 0) - Number(b?.job?.ordinal || 0));
+
+  const remainingHistory = allEntries.filter(
+    (e) => e?.job?.task_id !== taskRow.id && !unblockedTaskIds.has(e?.job?.task_id)
+  );
   const nextRetry = retries + 1;
   const recoveredJob = {
     ...jobSpec,
@@ -2105,22 +2192,30 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     recovery_mode: reconciliationMode,
     retry_guidance_ar: isRunnerLost
       ? `استرداد ذاتي آمن (${nextRetry}/${maxRetries}) بعد فقدان العامل (WORKER_RUNNER_LOST) والتأكد من عدم وجود أي أثر مزوّد سابق (0 traces). أنجز المطلوب بدقة.`
-      : `إعادة محاولة تصحيحية ذاتية (${nextRetry}/${maxRetries}) بعد رفض المخرج السابق (${errMsg}): قدّم مخرجاً نصياً موافقاً للدور بدون روابط أو صيغ غير صالحة.`,
+      : (isBackupUnverified || isGeminiUncertain)
+        ? `استرداد ذاتي آمن (${nextRetry}/${maxRetries}) بعد تعذّر مؤقت في المزوّد (${errMsg}). أنجز المطلوب بدقة وفق الدور.`
+        : `إعادة محاولة تصحيحية ذاتية (${nextRetry}/${maxRetries}) بعد رفض المخرج السابق (${errMsg}): قدّم مخرجاً نصياً موافقاً للدور بدون روابط أو صيغ غير صالحة.`,
   };
 
   const nowIso = new Date().toISOString();
+  const existingPending = Array.isArray(record.pending)
+    ? record.pending.filter((p) => p?.task_id !== taskRow.id && !unblockedTaskIds.has(p?.task_id))
+    : [];
+  const mergedPending = [...unblockedEntries.map((e) => ({ ...e.job })), ...existingPending]
+    .sort((a, b) => Number(a?.ordinal || 0) - Number(b?.ordinal || 0));
   const nextRecord = {
     ...record,
     history: remainingHistory,
     job: recoveredJob,
-    pending: Array.isArray(record.pending) ? record.pending.filter((p) => p?.task_id !== taskRow.id) : [],
+    pending: mergedPending,
     prior_failures: [
       ...(Array.isArray(record.prior_failures) ? record.prior_failures : []),
-      ...(matched ? [matched] : [{ job: jobSpec, worker_failure: { status: errMsg, outcome_unverified: isRunnerLost } }]),
+      ...(matched ? [matched] : [{ job: jobSpec, worker_failure: { status: errMsg, outcome_unverified: isRunnerLost || isBackupUnverified || isGeminiUncertain } }]),
     ],
   };
   delete nextRecord.artifact;
   delete nextRecord.worker_failure;
+  delete nextRecord.resume_after;
 
   const updWd = db.prepare(
     `UPDATE omega_idempotency_keys
@@ -2134,8 +2229,17 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
       WHERE id = ? AND status = ? AND retry_count = ? AND changes() = 1`
   ).bind(nowIso, taskRow.id, taskRow.status, retries);
 
-  const settled = await db.batch([updWd, updTask]).catch(() => null);
-  if (!settled || !settled.every(savedOnce)) {
+  const unblockUpdates = unblockedEntries.map((e) =>
+    db.prepare(
+      `UPDATE omega_tasks
+          SET status = 'PENDING', lease_id = NULL, error_msg = '', updated_at = ?
+        WHERE id = ? AND channel_id = ? AND correlation_id = ? AND status = 'FAILED'
+          AND error_msg LIKE 'BLOCKED_ON_UPSTREAM_DEPENDENCY:%'`
+    ).bind(nowIso, e.job.task_id, channelId, taskRow.correlation_id)
+  );
+
+  const settled = await db.batch([updWd, updTask, ...unblockUpdates]).catch(() => null);
+  if (!settled || !settled.slice(0, 2).every(savedOnce)) {
     return { ok: false, recovered: false, code: 'RECOVERY_SETTLEMENT_CONFLICT' };
   }
 
@@ -2183,6 +2287,7 @@ export async function dispatchBoundedWorkdayTaskRecovery(rawEnv, {
     task_id: taskRow.id,
     workday_key: wdRow.idempotency_key,
     retry_attempt: nextRetry,
+    unblocked_dependents: [...unblockedTaskIds],
     reconciliation_mode: reconciliationMode,
     reconciliation_checks: isRunnerLost
       ? {
@@ -2331,20 +2436,26 @@ export async function runDeterministicWorkdayRecoverySweep(rawEnv, {
     return { ok: true, action: 'JOB_ASSIGNED_NO_PENDING_TASK', workday_key: activeWdKey };
   }
 
-  // Case 2: Workday stalled on recoverable FAILED or verified-clean WORKER_RUNNER_LOST task
+  // Case 2: Workday stalled on recoverable FAILED or verified-clean transient OUTCOME_UNVERIFIED task
   if (['PARTIAL', 'WORKER_FAILED', 'WORKER_OUTCOME_UNVERIFIED'].includes(String(wdRow.status || ''))) {
+    const cooldownCutoffIso = new Date(nowMs - 10 * 60 * 1000).toISOString();
     const candidate = await db.prepare(
       `SELECT id, status, error_msg, retry_count, max_retries
          FROM omega_tasks
         WHERE channel_id = ? AND correlation_id = ? AND task_type = 'COUNCIL_ASSIGNMENT'
           AND retry_count < COALESCE(max_retries, 2)
+          AND json_extract(checkpoint_json, '$.artifact') IS NULL
           AND (
             (status = 'FAILED' AND error_msg LIKE 'WORKDAY_ARTIFACT_UNVERIFIED%' AND error_msg NOT LIKE '%CREDENTIAL_PATTERN_DETECTED%')
             OR (status = 'OUTCOME_UNVERIFIED' AND error_msg = 'WORKER_RUNNER_LOST')
+            OR (status = 'OUTCOME_UNVERIFIED' AND error_msg IN ('WORKDAY_PROTECTED_BACKUP_UNVERIFIED','GEMINI_OUTCOME_UNCERTAIN') AND datetime(updated_at) <= datetime(?))
           )
-        ORDER BY CASE WHEN status = 'FAILED' THEN 0 ELSE 1 END, updated_at ASC
+        ORDER BY
+          CASE WHEN status = 'FAILED' THEN 0 WHEN error_msg = 'WORKER_RUNNER_LOST' THEN 1 ELSE 2 END,
+          COALESCE(CAST(json_extract(checkpoint_json, '$.ordinal') AS INTEGER), 999) ASC,
+          updated_at ASC
         LIMIT 1`
-    ).bind(channelId, wdRow.correlation_id).first().catch(() => null);
+    ).bind(channelId, wdRow.correlation_id, cooldownCutoffIso).first().catch(() => null);
     if (candidate?.id) {
       const rec = await dispatchBoundedWorkdayTaskRecovery(rawEnv, {
         channelId,

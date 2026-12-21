@@ -634,8 +634,15 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const protectedCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
       && receipt?.provider==='cloudflare_workers_ai' && receipt.model==='@cf/openai/gpt-oss-120b'
       && receipt.provider_returned===true && receipt.usage?.cost_usd===0 && result.prior_trace_id;
-    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil) || result.provider !== receipt.provider
-        || result.model !== receipt.model || receipt.usage?.cost_usd !== 0 || !result.trace_id
+    const emergencyPaidCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
+      && receipt?.provider==='sandbase_deepseek_paid_emergency'
+      && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
+      && receipt.provider_returned===true
+      && ['PROVIDER_REPORTED','TOKEN_ESTIMATED'].includes(receipt.usage?.cost_evidence_source)
+      && typeof receipt.usage?.cost_usd==='number' && receipt.usage.cost_usd>=0 && receipt.usage.cost_usd<=0.05
+      && result.prior_trace_id;
+    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil) || result.provider !== receipt.provider
+        || result.model !== receipt.model || (!emergencyPaidCouncil && receipt.usage?.cost_usd !== 0) || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
         || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
@@ -649,10 +656,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       independent_private_analysis_verified: false,
       source: { platform: 'youtube', fetched_on_cairo_date: cairo.date, ...source.counts },
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
-        trace_id: result.trace_id, cost_usd: 0, llm_calls: result.llm_calls,
+        trace_id: result.trace_id, cost_usd: emergencyPaidCouncil ? receipt.usage.cost_usd : 0, llm_calls: result.llm_calls,
         ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
-        ...(protectedCouncil?{prior_trace_id:result.prior_trace_id,failover_reason:result.failover_reason}:{}),
-        routing: protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
+        ...(protectedCouncil || emergencyPaidCouncil ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
+        routing: emergencyPaidCouncil ? 'EMERGENCY_PAID_SANDBASE' : protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),

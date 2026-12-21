@@ -17,7 +17,9 @@ import { getDailyBudgetSummary } from './_budget-controller.js';
 import { OMEGA_SHARED_SANDBASE_CATEGORY, writeOmegaAuditLog } from './_omega-foundation.js';
 import { isSandBaseSilverTier } from './_omega-dual-intelligence.js';
 
-const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 4500; // >=4,500 neurons strictly reserved for Production (Gemma 4 + GPT-OSS headroom)
+const WORKERS_AI_MIN_RECOVERY_HEADROOM_NEURONS = 5500; // >=5,500 neurons strictly reserved for Production (prevents V4 starving 16:15/19:15)
+const PRODUCTION_DAYTIME_BLACKOUT_START_CAIRO = 8;
+const PRODUCTION_DAYTIME_BLACKOUT_END_CAIRO = 22;
 const SANDBASE_MAX_ARENA_USED_BRONZE = 135;            // Legacy Bronze ceiling headroom below 152 cap
 const SANDBASE_MAX_ARENA_USED_SILVER = 1920;           // Silver (2,000/day): leaves >=80 headroom (40 emergency Prod + batch margin)
 const GEMINI_MAX_ARENA_USED_PER_DAY = 120;             // Leaves generous Production Gemini Vision QA reserve untouched
@@ -28,9 +30,23 @@ function deriveBaseBatchId(correlationId, explicitBase = '') {
   return String(correlationId || '').replace(/-(SYN16|PORT16|FRA16|RPORT16|MOT16|SYN|PORT|FRA|RPORT|MOT)$/, '');
 }
 
-async function checkProviderRecoveryQuota(env, providerId) {
+async function checkProviderRecoveryQuota(env, providerId, nowMs = Date.now()) {
   if (providerId === 'cloudflare_workers_ai') {
     if (!env?.DB) return { eligible: false, reason: 'WORKERS_AI_BUDGET_DB_UNAVAILABLE', telemetry: {} };
+    // Never let Arena V4/V5 consume the shared free Workers AI pool during Cairo daytime production hours
+    // (08:00-22:00 Cairo), even if today's 10:15 Council has not finished creating the workday row yet.
+    if (String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production') {
+      const cairoHour = Number(new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Africa/Cairo', hour: '2-digit', hour12: false,
+      }).format(new Date(nowMs)));
+      if (Number.isFinite(cairoHour) && cairoHour >= PRODUCTION_DAYTIME_BLACKOUT_START_CAIRO && cairoHour < PRODUCTION_DAYTIME_BLACKOUT_END_CAIRO) {
+        return {
+          eligible: false,
+          reason: `PRODUCTION_DAYTIME_WINDOW_RESERVED:${cairoHour}`,
+          telemetry: { cairo_hour: cairoHour, blackout_window: '08:00-22:00' },
+        };
+      }
+    }
     const cfBudget = await getDailyBudgetSummary(env.DB, { provider: 'cloudflare_workers_ai' }).catch(() => null);
     const dailyRefused = await env.DB.prepare(
       `SELECT 1 AS hit FROM creator_budget_ledger
@@ -230,7 +246,7 @@ export async function maybeDispatchUnattendedArenaRecovery(env, {
     let chosen = null;
     let chosenQuota = null;
     for (const cand of candidates) {
-      const q = await checkProviderRecoveryQuota(env, cand.provider_id);
+      const q = await checkProviderRecoveryQuota(env, cand.provider_id, nowMs);
       if (q.eligible) {
         chosen = cand;
         chosenQuota = q;

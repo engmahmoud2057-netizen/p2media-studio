@@ -2,7 +2,7 @@ import {executeProductionInteractiveWorkersAi,getQualifiedWorkersAiModels,WORKER
 import {requestContext,receipt} from './_studio-transport.js';
 
 export function backupTarget(status,qualified,afterGptTimeout=false) {
-  if (![429,503,"SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED","SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED"].includes(status)) return null;
+  if (![429,503,"SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED","SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED","GEMINI_NETWORK_OR_TIMEOUT","GEMINI_OUTCOME_UNCERTAIN"].includes(status)) return null;
   if(afterGptTimeout && status!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED') return null;
   const target=afterGptTimeout?'@cf/google/gemma-4-26b-a4b-it':'@cf/openai/gpt-oss-120b';
   return qualified.find(x=>x.model===target && x.cost_usd===0 && x.qualified)?.model||null;
