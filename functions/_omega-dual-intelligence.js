@@ -485,8 +485,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
   // Founder-approved ladder (Production Telegram):
   //   1. SandBase DeepSeek :free ($0.00, 2,000/day Silver)
   //   2. Gemini 3.8 -> 3.7 -> 3.6 ($0.00, soft reserve protecting Voice TTS & Vision QA)
-  //   3. Cloudflare Workers AI gpt-oss-120b ($0.00, protectedNeurons=500)
-  //   4. SandBase Paid Emergency ($0.10/day hard D1 fuse) — ONLY if all 3 free tiers fail!
+  //   3. SandBase Paid Emergency ($0.10/day hard D1 fuse) — BEFORE Workers AI!
+  //   4. Cloudflare Workers AI gpt-oss-120b ($0.00, protectedNeurons=500) — STRICTLY LAST RESORT!
   const tryWorkersAiPrivateBackup = async (reasonCode, priorCalls) => {
     if (!workersAiEmergencyOn) return null;
     try {
@@ -496,8 +496,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
         .filter((m) => qualified.some((q) => q?.model === m && q.cost_usd === 0 && q.qualified));
       const liveCtxW = requestContext();
       const remW = liveCtxW ? (104000 - (Date.now() - liveCtxW.start)) : 35000;
-      const tier4ReserveW = emergencyPaidReady ? 16000 : 8000;
-      if (wModels.length && remW > (tier4ReserveW + 8000)) {
+      const lastResortReserveW = 6000;
+      if (wModels.length && remW > (lastResortReserveW + 8000)) {
         const wRes = await executeProductionInteractiveWorkersAi(env.DB, env, {
           prompt: clean.text,
           channelId,
@@ -508,7 +508,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
           maxTokens: 2048,
           protectedNeurons: 500,
           allowWorkdayOutCap: true,
-          deadline: Date.now() + Math.min(20000, remW - tier4ReserveW),
+          deadline: Date.now() + Math.min(20000, remW - lastResortReserveW),
         }).catch(() => null);
         if (wRes?.ok && wRes.text && wRes.provider_response?.usage?.cost_usd === 0) {
           return {
@@ -545,9 +545,9 @@ export async function runPrivateTelegramGemini(env, prompt, {
           capability: 'private_telegram_conversation',
           correlationId,
           idempotencyKey: `emg-tg:${correlationId || 'tg'}:${crypto.randomUUID().slice(0, 8)}`,
-          maxTokens: 2048,
+          maxTokens: 3072,
           jsonMode: true,
-          thinkingLevel: resolvedThinking || 'medium',
+          thinkingLevel: 'low',
           fetchImpl,
         });
         if (paidRes?.ok && paidRes.text) {
@@ -594,12 +594,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
       isVision: false,
     }).catch(() => ({ allowed: true }));
     if (!softReserve?.allowed) {
-      // Tier 2 (Gemini) soft-reserved -> try Tier 3 (Workers AI $0.00) -> Tier 4 (SandBase Paid $0.10/day)!
-      const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
-      if (wBackup) return wBackup;
-      const callsAfterW = workersAiEmergencyOn ? priorCallsFromDs + 1 : priorCallsFromDs;
-      const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterW);
+      // Tier 2 (Gemini) soft-reserved -> Tier 3 (SandBase Paid $0.10/day) -> Tier 4 (Workers AI $0.00 LAST RESORT)!
+      const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
       if (paidSoft) return paidSoft;
+      const callsAfterPaidSoft = emergencyPaidReady ? priorCallsFromDs + 1 : priorCallsFromDs;
+      const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterPaidSoft);
+      if (wBackup) return wBackup;
+      const callsAfterW = workersAiEmergencyOn ? callsAfterPaidSoft + 1 : callsAfterPaidSoft;
       return {
         calls: callsAfterW,
         reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
@@ -655,12 +656,12 @@ export async function runPrivateTelegramGemini(env, prompt, {
       cooldown_until: health.cooldown_until,
     }, priorCallsFromDs, start);
     if (fb) return fb;
-    // Both Tier 1 (SandBase :free) and Tier 2 (Gemini cooldown) unavailable -> escalate to Tier 3 (Workers AI $0.00) -> Tier 4 (SandBase Paid $0.10/day)!
-    const wCooldown = await tryWorkersAiPrivateBackup(reason, priorCallsFromDs);
-    if (wCooldown) return wCooldown;
-    const callsAfterCooldownW = workersAiEmergencyOn ? priorCallsFromDs + 1 : priorCallsFromDs;
-    const paidCooldown = await tryEmergencyPaidPrivateBackup(reason, callsAfterCooldownW);
+    // Both Tier 1 (SandBase :free) and Tier 2 (Gemini cooldown) unavailable -> Tier 3 (SandBase Paid $0.10/day) -> Tier 4 (Workers AI $0.00 LAST RESORT)!
+    const paidCooldown = await tryEmergencyPaidPrivateBackup(reason, priorCallsFromDs);
     if (paidCooldown) return paidCooldown;
+    const callsAfterCooldownPaid = emergencyPaidReady ? priorCallsFromDs + 1 : priorCallsFromDs;
+    const wCooldown = await tryWorkersAiPrivateBackup(reason, callsAfterCooldownPaid);
+    if (wCooldown) return wCooldown;
     // Do not re-enter Studio admission and retry the same failed fallback.
     return deny(reason);
   }
@@ -840,13 +841,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
     primaryMeta, totalCalls, start
   );
   if (fb) return fb;
-  // Tier 3 ($0.00 Cloudflare Workers AI) -> Tier 4 (Emergency Paid SandBase $0.10/day) after SandBase :free + Gemini both failed!
+  // Tier 3 (Emergency Paid SandBase $0.10/day) -> Tier 4 ($0.00 Cloudflare Workers AI LAST RESORT) after SandBase :free + Gemini both failed!
   if (deepseekAttempted) {
-    const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, totalCalls);
-    if (wBackupAfterGem) return wBackupAfterGem;
-    const callsBeforePaid = workersAiEmergencyOn ? totalCalls + 1 : totalCalls;
-    const paidAfterGem = await tryEmergencyPaidPrivateBackup(primaryReason, callsBeforePaid);
+    const paidAfterGem = await tryEmergencyPaidPrivateBackup(primaryReason, totalCalls);
     if (paidAfterGem) return paidAfterGem;
+    const callsBeforeW = emergencyPaidReady ? totalCalls + 1 : totalCalls;
+    const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, callsBeforeW);
+    if (wBackupAfterGem) return wBackupAfterGem;
   }
   return { calls: totalCalls, reason: primaryReason, metadata: { ...primaryMeta, ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}) }, executionKind: 'BLOCKED' };
 }
@@ -2223,8 +2224,9 @@ async function executePublicNumericTask(db, env = {}, {
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
     let other = null;
-    // For high-creativity Morning Council decisions, prefer SandBase DeepSeek V4.1 emergency paid (~$0.003, hard $0.10/day cap)
-    // BEFORE dropping to Workers AI gpt-oss-120b when SandBase :free is unavailable, preserving authentic Egyptian Arabic quality.
+    // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.10/day cap)
+    // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b) on BOTH Morning Council & Live Workday
+    // when SandBase :free + Gemini fail. Workers AI stays strictly LAST resort.
     const tryPaidCouncilOrWorkday = async () => {
       if (!(isCouncil || liveWorkday)) return null;
       try {
@@ -2240,9 +2242,9 @@ async function executePublicNumericTask(db, env = {}, {
             capability: emergencyCap,
             correlationId: claim.correlation_id,
             idempotencyKey: `emg:${isCouncil ? 'council' : 'workday'}:${claim.correlation_id}:${retryTag}`,
-            maxTokens: isCouncil ? 3072 : 2048,
+            maxTokens: isCouncil ? 4096 : 3072,
             jsonMode: emergencyJsonMode,
-            thinkingLevel: isCouncil ? 'medium' : 'low',
+            thinkingLevel: 'low',
             fetchImpl,
           });
           if (paid?.ok && paid.text) return paid;
@@ -2250,7 +2252,7 @@ async function executePublicNumericTask(db, env = {}, {
       } catch {}
       return null;
     };
-    if (isCouncil) {
+    if (!other && (isCouncil || liveWorkday)) {
       other = await tryPaidCouncilOrWorkday();
     }
     if (!other) {
@@ -2259,9 +2261,6 @@ async function executePublicNumericTask(db, env = {}, {
         independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
         jsonMode:!isWorkdayWorker||draftJson||assignment?.review===true,maxTokens:3072,
       });
-    }
-    if (!other && (isCouncil || liveWorkday)) {
-      other = await tryPaidCouncilOrWorkday();
     }
     if (!other) return null;
     const trace=uid('OMG-TRC');
@@ -3520,8 +3519,9 @@ export async function executeDualReasoning(db, env = {}, {
                   ? code
                   : null;
       if (!statusOrReason) return null;
-      // For creative script writing (`production_workday_episode_release`), prefer DeepSeek V4.1 emergency paid (~$0.003,
-      // hard $0.10/day D1 cap) BEFORE Workers AI gpt-oss-120b when free SandBase/Gemini are down so scripts stay authentic Egyptian Arabic.
+      // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.10/day D1 cap)
+      // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b / gemma-4-26b) on BOTH episode release
+      // and episode review when free SandBase/Gemini are down. Workers AI is strictly LAST resort.
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
@@ -3534,9 +3534,9 @@ export async function executeDualReasoning(db, env = {}, {
               capability,
               correlationId: corr,
               idempotencyKey: `emg:${capability}:${corr}`,
-              maxTokens: capability === 'production_workday_episode_release' ? 3072 : 2048,
+              maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
               jsonMode,
-              thinkingLevel: effectiveThinking || 'medium',
+              thinkingLevel: 'low',
               fetchImpl,
             });
             if (paid?.ok && paid.text) {
@@ -3555,10 +3555,8 @@ export async function executeDualReasoning(db, env = {}, {
         } catch {}
         return null;
       };
-      if (capability === 'production_workday_episode_release') {
-        const paidFirst = await tryPaidStudio();
-        if (paidFirst) return paidFirst;
-      }
+      const paidFirst = await tryPaidStudio();
+      if (paidFirst) return paidFirst;
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
@@ -3574,10 +3572,6 @@ export async function executeDualReasoning(db, env = {}, {
           correlationId:corr,llmCalls:attempts()+1,executed:true});
         if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED'};
         return {...backup,failover_triggered:true,failover_reason:reason,trace_id:traceId,correlation_id:corr,llm_calls:attempts()+1};
-      }
-      if (capability !== 'production_workday_episode_release') {
-        const paidSecond = await tryPaidStudio();
-        if (paidSecond) return paidSecond;
       }
     }
     return null;

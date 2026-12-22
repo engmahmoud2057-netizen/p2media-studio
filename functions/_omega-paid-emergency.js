@@ -1,8 +1,9 @@
 /**
  * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($0.10/day Hard D1 Fuse)
  * ===================================================================================
- * Founder-authorized Tier-4 last-resort route ONLY when ALL 3 free tiers
- * (SandBase :free -> Workers AI gpt-oss-120b -> Gemini 3.8/3.7/3.6) fail simultaneously.
+ * Founder-authorized Paid Emergency route (`$0.10/day` hard D1 fuse) used AFTER
+ * free SandBase `:free` and free Gemini fail, and BEFORE Cloudflare Workers AI
+ * (`gpt-oss-120b` / `gemma-4-26b`, which stays strictly LAST resort).
  *
  * Hard Guarantees:
  *   1. Strictly opt-in (`P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED === 'true'` + `production` + `!preview`).
@@ -189,24 +190,33 @@ export async function callEmergencyPaidSandBase(db, env, {
     return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
   }
   const timeoutMs = liveCtx ? Math.min(28000, Math.max(8000, remMs - 4000)) : 45000;
-  const effThinking = liveCtx && thinkingLevel === 'high' ? 'medium' : (thinkingLevel || 'medium');
+  const isDeepSeekPaid = targetModel === EMERGENCY_PAID_SANDBASE_MODEL && !hasMultimodal;
+  const rawThinking = String(thinkingLevel || 'low').trim().toLowerCase();
+  // DeepSeek V4.1 counts reasoning_content against max_tokens: 'medium'/'high' with 2048-3072 tokens
+  // truncated reasoning before emitting content (TOKEN_ESTIMATED_EMPTY). Cap to 'low' (or explicit 'none')
+  // and raise wire max_tokens >= 8192, plus 1 inline rescue retry with reasoning_effort='none' if empty.
+  const effThinking = isDeepSeekPaid
+    ? (rawThinking === 'none' ? 'none' : 'low')
+    : (liveCtx && rawThinking === 'high' ? 'medium' : (['none', 'low', 'medium', 'high'].includes(rawThinking) ? rawThinking : 'medium'));
+  const requestMaxTokens = isDeepSeekPaid
+    ? Math.max(8192, Number(maxTokens) || 4096)
+    : (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null);
 
   const messages = [];
   if (String(systemPrompt || '').trim()) messages.push({ role: 'system', content: String(systemPrompt) });
   messages.push({ role: 'user', content: hasMultimodal ? multimodalContent : String(prompt) });
 
-  const body = {
-    model: targetModel,
-    messages,
-    temperature,
-    ...(!hasMultimodal ? { reasoning_effort: ['low', 'medium', 'high'].includes(effThinking) ? effThinking : 'medium' } : {}),
-    ...(jsonMode && !hasMultimodal ? { response_format: { type: 'json_object' } } : {}),
-    ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
-  };
-
   const t0 = Date.now();
   const fetchFn = fetchImpl || globalThis.fetch;
-  try {
+  const runPaidAttempt = async (effort, reqTimeoutMs) => {
+    const body = {
+      model: targetModel,
+      messages,
+      temperature,
+      ...(!hasMultimodal ? { reasoning_effort: ['none', 'low', 'medium', 'high'].includes(effort) ? effort : 'low' } : {}),
+      ...(jsonMode && !hasMultimodal ? { response_format: { type: 'json_object' } } : {}),
+      ...(requestMaxTokens ? { max_tokens: requestMaxTokens } : {}),
+    };
     const resp = await fetchFn(EMERGENCY_SANDBASE_CHAT_URL, {
       method: 'POST',
       headers: {
@@ -215,13 +225,11 @@ export async function callEmergencyPaidSandBase(db, env, {
         Accept: 'application/json',
       },
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(reqTimeoutMs),
       body: JSON.stringify(body),
     });
     if (!resp.ok) {
-      await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
-        .bind(`HTTP_${resp.status}`, new Date().toISOString(), resId).run().catch(() => {});
-      return deny(`EMERGENCY_PAID_HTTP_${resp.status}`, { status: resp.status, latency_ms: Date.now() - t0 });
+      return { ok: false, status: resp.status };
     }
     const data = await resp.json().catch(() => null);
     const rawMsg = data?.choices?.[0]?.message || {};
@@ -234,13 +242,51 @@ export async function callEmergencyPaidSandBase(db, env, {
       ? Number(((inTok * EMERGENCY_INPUT_USD_PER_M + outTok * EMERGENCY_OUTPUT_USD_PER_M) / 1_000_000).toFixed(6))
       : estUsd;
     const actualUsd = reported !== null ? reported : computedEst;
-    const costSource = reported !== null ? 'PROVIDER_REPORTED' : 'TOKEN_ESTIMATED';
     const responseId = String(data?.id || resp.headers?.get?.('x-request-id') || resId).slice(0, 128);
+    return { ok: true, data, text, inTok, outTok, reported, actualUsd, responseId };
+  };
+
+  try {
+    let attempt = await runPaidAttempt(effThinking, timeoutMs);
+    if (!attempt.ok) {
+      await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
+        .bind(`HTTP_${attempt.status}`, new Date().toISOString(), resId).run().catch(() => {});
+      return deny(`EMERGENCY_PAID_HTTP_${attempt.status}`, { status: attempt.status, latency_ms: Date.now() - t0 });
+    }
+    let totalInTok = attempt.inTok;
+    let totalOutTok = attempt.outTok;
+    let totalActualUsd = attempt.actualUsd;
+    let allReported = attempt.reported !== null;
+    let retriedWithoutReasoning = false;
+
+    if (!attempt.text && isDeepSeekPaid && effThinking !== 'none') {
+      const remAfter1 = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
+      if (remAfter1 >= 9000) {
+        const retryTimeoutMs = liveCtx ? Math.min(20000, Math.max(7000, remAfter1 - 3000)) : 30000;
+        try {
+          const retryAttempt = await runPaidAttempt('none', retryTimeoutMs);
+          if (retryAttempt.ok) {
+            retriedWithoutReasoning = true;
+            totalInTok += retryAttempt.inTok;
+            totalOutTok += retryAttempt.outTok;
+            totalActualUsd = Number((totalActualUsd + retryAttempt.actualUsd).toFixed(6));
+            allReported = allReported && retryAttempt.reported !== null;
+            attempt = retryAttempt;
+          }
+        } catch {}
+      }
+    }
+
+    const { data, text, responseId } = attempt;
+    const inTok = totalInTok;
+    const outTok = totalOutTok;
+    const actualUsd = totalActualUsd;
+    const costSource = allReported ? 'PROVIDER_REPORTED' : 'TOKEN_ESTIMATED';
 
     if (!text) {
       await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
         .bind(actualUsd, `${costSource}_EMPTY`, responseId, new Date().toISOString(), resId).run().catch(() => {});
-      return deny('EMERGENCY_PAID_EMPTY_RESPONSE', { cost_usd: actualUsd, response_id: responseId });
+      return deny('EMERGENCY_PAID_EMPTY_RESPONSE', { cost_usd: actualUsd, response_id: responseId, retried_without_reasoning: retriedWithoutReasoning });
     }
 
     await db.prepare("UPDATE omega_emergency_spend_ledger SET status='SETTLED', actual_usd=?, cost_source=?, response_id=?, updated_at=? WHERE id=?")
@@ -260,6 +306,7 @@ export async function callEmergencyPaidSandBase(db, env, {
           response_id: responseId,
           cost_usd: actualUsd,
           cost_source: costSource,
+          retried_without_reasoning: retriedWithoutReasoning,
           daily_spent_usd: dailyAfter.spent_usd,
           daily_cap_usd: dailyAfter.cap_usd,
           latency_ms: Date.now() - t0,
@@ -284,7 +331,7 @@ export async function callEmergencyPaidSandBase(db, env, {
         usage: {
           input_tokens: inTok,
           output_tokens: outTok,
-          total_tokens: Number(usage.total_tokens || inTok + outTok),
+          total_tokens: Number(inTok + outTok),
           cost_usd: actualUsd,
           cost_evidence_source: costSource,
         },

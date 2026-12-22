@@ -116,6 +116,58 @@ test('emergency paid call enforces model without :free, logs audit receipt, prev
   assert.equal(st.calls, 1);
 });
 
+test('emergency paid DeepSeek raises wire max_tokens>=8192 with low reasoning and auto-retries with reasoning_effort=none on empty reasoning-truncated output (TOKEN_ESTIMATED_EMPTY regression)', async () => {
+  const db = makeD1();
+  const env = makeProdEnv({ P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.10' });
+  const calls = [];
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ model: body.model, max_tokens: body.max_tokens, reasoning_effort: body.reasoning_effort });
+    if (calls.length === 1) {
+      // Simulate live OMG-EMG-4E9027AA-31B / OMG-EMG-2E6D49EB-BED failure: reasoning exhausted content
+      return Response.json({
+        id: 'sb-empty-1',
+        model: body.model,
+        choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'long arabic thinking...' } }],
+        usage: { prompt_tokens: 1800, completion_tokens: 2048, total_tokens: 3848 },
+      });
+    }
+    return Response.json({
+      id: 'sb-rescued-2',
+      model: body.model,
+      choices: [{ finish_reason: 'stop', message: { content: '{"meeting_summary_ar":"قرار مجلس حقيقي بدون تكرار"}' } }],
+      usage: { prompt_tokens: 1800, completion_tokens: 420, total_tokens: 2220 },
+    });
+  };
+
+  const res = await callEmergencyPaidSandBase(db, env, {
+    prompt: 'قرار مجلس صباحي لقناة طمأنينة',
+    capability: 'public_youtube_council_decision',
+    correlationId: 'CORR-EMPTY-FIX',
+    idempotencyKey: 'emg-empty-fix-1',
+    maxTokens: 2048,
+    thinkingLevel: 'medium',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 2, 'must retry once with reasoning_effort=none after empty output');
+  assert.equal(calls[0].reasoning_effort, 'low');
+  assert.ok(calls[0].max_tokens >= 8192, 'wire max_tokens must be >= 8192 for DeepSeek V4.1 reasoning headroom');
+  assert.equal(calls[1].reasoning_effort, 'none');
+  assert.ok(calls[1].max_tokens >= 8192);
+  assert.match(res.text, /قرار مجلس حقيقي/);
+  assert.equal(res.provider_response.response_id, 'sb-rescued-2');
+  assert.equal(res.provider_response.usage.cost_evidence_source, 'TOKEN_ESTIMATED');
+  assert.equal(res.provider_response.usage.input_tokens, 3600);
+  assert.equal(res.provider_response.usage.output_tokens, 2468);
+  const ledgerRows = db.sql.prepare('SELECT status, cost_source, actual_usd FROM omega_emergency_spend_ledger').all();
+  assert.equal(ledgerRows.length, 1, 'inline retry must reuse single idempotent ledger row');
+  assert.equal(ledgerRows[0].status, 'SETTLED');
+  assert.equal(ledgerRows[0].cost_source, 'TOKEN_ESTIMATED');
+  assert.ok(ledgerRows[0].actual_usd > 0.003 && ledgerRows[0].actual_usd < 0.006);
+});
+
 test('emergency paid refuses spend immediately when kill switch is active', async () => {
   const db = makeD1();
   db.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'");
@@ -146,14 +198,27 @@ test('Telegram 4-tier ladder guarantees Tier-4 reserve headroom and never leaves
   // 1) Tier-1 SandBase :free MUST ALWAYS be bounded inside private_telegram_conversation (no Date.now()-ctx.start<65000 cliff)
   assert.match(dual, /const reserveForPrivateTelegram = Boolean\(ctx && capability === 'private_telegram_conversation' && !arena\);/);
   assert.match(dual, /Math\.min\(24000, Math\.max\(8000, ctx\.start \+ 66000 - Date\.now\(\)\)\)/);
-  // 2) Late multi-tool rounds skip slow Tier-1, order is SandBase :free -> Gemini -> Workers AI -> Paid Emergency
+  // 2) Late multi-tool rounds skip slow Tier-1, order is SandBase :free -> Gemini -> Paid SandBase -> Workers AI (LAST RESORT)
   assert.match(dual, /SANDBASE_SKIPPED_RESERVE_BUDGET/);
   assert.match(dual, /GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE/);
-  assert.match(dual, /const tier4ReserveW = emergencyPaidReady \? 16000 : 8000;/);
+  assert.match(dual, /const lastResortReserveW = 6000;/);
   const idxSoft = dual.indexOf('const softReserve = await evaluateGeminiSoftReserve');
-  const idxTryW = dual.indexOf('const wBackupAfterGem = await tryWorkersAiPrivateBackup');
+  const idxPaidSoft = dual.indexOf('const paidSoft = await tryEmergencyPaidPrivateBackup');
   const idxSoftW = dual.indexOf('const wBackup = await tryWorkersAiPrivateBackup');
-  assert.ok(idxSoft > 0 && idxSoftW > idxSoft && idxTryW > idxSoftW, 'Workers AI must run ONLY after Gemini soft-reserve deny or Gemini cascade failure');
+  const idxPaidCool = dual.indexOf('const paidCooldown = await tryEmergencyPaidPrivateBackup');
+  const idxCoolW = dual.indexOf('const wCooldown = await tryWorkersAiPrivateBackup');
+  const idxPaidGem = dual.indexOf('const paidAfterGem = await tryEmergencyPaidPrivateBackup');
+  const idxTryW = dual.indexOf('const wBackupAfterGem = await tryWorkersAiPrivateBackup');
+  assert.ok(idxSoft > 0 && idxPaidSoft > idxSoft && idxSoftW > idxPaidSoft, 'Paid SandBase must run BEFORE Workers AI on soft-reserve deny');
+  assert.ok(idxPaidCool > idxSoftW && idxCoolW > idxPaidCool, 'Paid SandBase must run BEFORE Workers AI on Gemini cooldown');
+  assert.ok(idxPaidGem > idxCoolW && idxTryW > idxPaidGem, 'Paid SandBase must run BEFORE Workers AI after Gemini cascade failure');
+  // Council/Workday and Studio release/review MUST ALSO run Paid SandBase BEFORE Workers AI (Workers AI strictly LAST resort)
+  const idxCouncilPaid = dual.indexOf('other = await tryPaidCouncilOrWorkday();');
+  const idxCouncilW = dual.indexOf('other = await protectedBackup(env,reason,');
+  assert.ok(idxCouncilPaid > 0 && idxCouncilW > idxCouncilPaid, 'backupProposal must run Paid SandBase BEFORE Workers AI for Council & Workday');
+  const idxStudioPaid = dual.indexOf('const paidFirst = await tryPaidStudio();');
+  const idxStudioW = dual.indexOf('const backup=await protectedBackup(env,statusOrReason,');
+  assert.ok(idxStudioPaid > 0 && idxStudioW > idxStudioPaid, 'studioFallback must run Paid SandBase BEFORE Workers AI for release & review');
   // 3) Budget exhaustion codes stay retryable/deferrable so verified tool results are synthesized on GitHub Actions recovery if needed
   for (const code of ['GEMINI_REQUEST_BUDGET_EXHAUSTED', 'GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE', 'EMERGENCY_REQUEST_BUDGET_EXHAUSTED']) {
     assert.ok(tg.includes(`'${code}'`), `missing ${code} in PRIVATE_RETRYABLE_REJECTION`);
