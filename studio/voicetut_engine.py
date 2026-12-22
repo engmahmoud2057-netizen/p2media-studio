@@ -106,8 +106,9 @@ def is_voicetut_ready() -> bool:
 
 
 def _ensure_reference_wav(character_ar: str, models_dir: Path) -> tuple[Path, str]:
-    """Ensure the canonical Egyptian studio reference WAV for this cat exists locally."""
-    cast = ZOZO_VOICETUT_CAST.get(character_ar) or ZOZO_VOICETUT_CAST["زوزو"]
+    """Ensure the canonical Egyptian studio reference WAV for this character exists locally."""
+    is_narrator = character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث") or "راوي" in str(character_ar or "")
+    cast = ZOZO_VOICETUT_CAST.get(character_ar) or (ZOZO_VOICETUT_CAST["الراوي الهادئ"] if is_narrator else ZOZO_VOICETUT_CAST["زوزو"])
     ref_dir = models_dir / "reference_speakers"
     ref_dir.mkdir(parents=True, exist_ok=True)
     wav_name = Path(str(cast["wav_rel"])).name

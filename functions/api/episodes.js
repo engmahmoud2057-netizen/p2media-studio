@@ -999,7 +999,7 @@ ${shariaRules}
     "palette": {"bg": "#0B1020", "accent": "#E6C27A", "text": "#F8FAFC"},
     "stock_nature_query": "استعلام إنجليزي سينمائي حر يناسب جو الحلقة",
     "scenes": [
-      {"scene_role":"...","character_id":"...","character":"...","locked_voice":"...","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -3118,8 +3118,8 @@ ${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مس�
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
 ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
 
-1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة للاشتراك${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
-2) اختاروا بحرية لكل مشهد \`visual_source\` (\`stock_footage | flux_ai_scenic | motion_board | archive_clip\`) مع \`graphic_style\` و\`thumbnail_style\` و\`thumbnail_hook_ar\` (3-6 كلمات).
+1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
+2) اختاروا بحرية لكل مشهد \`visual_source\` (\`stock_footage | flux_ai_scenic | motion_board | archive_clip\`) مع \`graphic_style\` و\`thumbnail_style\` و\`thumbnail_hook_ar\` (3-6 كلمات). ولكم حرية كاملة في اختيار صوت الراوي الأنسب لمزاج الحلقة في مشاهد السرد غير القرآنية من أصوات Gemini الرسمية المعتمدة فقط (\`Charon\` عميق وهادئ، \`Orus\` رزين ودافئ، \`Enceladus\` ناعم وتأملي، \`Umbriel\` هادئ وقريب من القلب، \`Alnilam\` واثق ومتزن، \`Fenrir\` مؤثر وقوي، \`Achird\` ودود وطبيعي، \`Puck\` شاب وحيوي، \`Aoede\`، \`Kore\`، \`Leda\`، \`Zephyr\`) — واكتبوا اسمه بالضبط في \`locked_voice\` (ممنوع تأليف أسماء وهمية مثل \`verified_human\` أو \`human_calm\`).
 ${shariaRules}
 اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
 {
@@ -3148,7 +3148,7 @@ ${shariaRules}
     "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"...","character":"...","locked_voice":"...","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;

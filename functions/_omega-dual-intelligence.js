@@ -2222,19 +2222,18 @@ async function executePublicNumericTask(db, env = {}, {
     if (!sanitized.text?.trim()) return null;
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
-    let other=await protectedBackup(env,reason,{
-      prompt:sanitized.text,channelId,employeeId,correlationId:claim.correlation_id,
-      independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
-      jsonMode:!isWorkdayWorker||draftJson||assignment?.review===true,maxTokens:3072,
-    });
-    if (!other && (isCouncil || liveWorkday)) {
+    let other = null;
+    // For high-creativity Morning Council decisions, prefer SandBase DeepSeek V4.1 emergency paid (~$0.003, hard $0.10/day cap)
+    // BEFORE dropping to Workers AI gpt-oss-120b when SandBase :free is unavailable, preserving authentic Egyptian Arabic quality.
+    const tryPaidCouncilOrWorkday = async () => {
+      if (!(isCouncil || liveWorkday)) return null;
       try {
         const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
         const emergencyCap = isCouncil ? 'public_youtube_council_decision' : (isWorkdayCouncil ? 'live_workday_council' : 'live_workday_task');
         const emergencyJsonMode = !isWorkdayWorker || draftJson || assignment?.review === true;
         const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || councilRetryCount || 0)}${continuation ? ':cont' : ''}`;
         if (isEmergencyPaidEnabled(env, { capability: emergencyCap, channelId })) {
-          other = await callEmergencyPaidSandBase(db, env, {
+          const paid = await callEmergencyPaidSandBase(db, env, {
             prompt: sanitized.text,
             channelId,
             employeeId,
@@ -2246,9 +2245,23 @@ async function executePublicNumericTask(db, env = {}, {
             thinkingLevel: isCouncil ? 'medium' : 'low',
             fetchImpl,
           });
-          if (!other?.ok) other = null;
+          if (paid?.ok && paid.text) return paid;
         }
       } catch {}
+      return null;
+    };
+    if (isCouncil) {
+      other = await tryPaidCouncilOrWorkday();
+    }
+    if (!other) {
+      other = await protectedBackup(env,reason,{
+        prompt:sanitized.text,channelId,employeeId,correlationId:claim.correlation_id,
+        independentText:Boolean(continuation),afterGptTimeout:continuation?.after_gpt===true,
+        jsonMode:!isWorkdayWorker||draftJson||assignment?.review===true,maxTokens:3072,
+      });
+    }
+    if (!other && (isCouncil || liveWorkday)) {
+      other = await tryPaidCouncilOrWorkday();
     }
     if (!other) return null;
     const trace=uid('OMG-TRC');
@@ -3507,6 +3520,45 @@ export async function executeDualReasoning(db, env = {}, {
                   ? code
                   : null;
       if (!statusOrReason) return null;
+      // For creative script writing (`production_workday_episode_release`), prefer DeepSeek V4.1 emergency paid (~$0.003,
+      // hard $0.10/day D1 cap) BEFORE Workers AI gpt-oss-120b when free SandBase/Gemini are down so scripts stay authentic Egyptian Arabic.
+      const tryPaidStudio = async () => {
+        try {
+          const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+          if (isEmergencyPaidEnabled(env, { capability, channelId: cleanChannel })) {
+            const paid = await callEmergencyPaidSandBase(db, env, {
+              prompt: cleanPrompt.text,
+              systemPrompt: cleanSystem?.text || '',
+              channelId: cleanChannel,
+              employeeId: canonEmp.id,
+              capability,
+              correlationId: corr,
+              idempotencyKey: `emg:${capability}:${corr}`,
+              maxTokens: capability === 'production_workday_episode_release' ? 3072 : 2048,
+              jsonMode,
+              thinkingLevel: effectiveThinking || 'medium',
+              fetchImpl,
+            });
+            if (paid?.ok && paid.text) {
+              const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
+              const persisted = await writeDualTrace(db, {
+                executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel,
+                capability, provider: paid.provider, model: paid.model, responseId: paid.provider_response.response_id,
+                latencyMs: paid.latency_ms, usage: paid.provider_response.usage, failoverTriggered: true,
+                provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_PAID_AFTER:${reason}`,
+                operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+              });
+              if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
+              return { ...paid, failover_triggered: true, failover_reason: `EMERGENCY_PAID_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
+            }
+          }
+        } catch {}
+        return null;
+      };
+      if (capability === 'production_workday_episode_release') {
+        const paidFirst = await tryPaidStudio();
+        if (paidFirst) return paidFirst;
+      }
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,
@@ -3523,37 +3575,10 @@ export async function executeDualReasoning(db, env = {}, {
         if (!persisted) return {ok:false,status:'DUAL_TRACE_PERSISTENCE_REQUIRED'};
         return {...backup,failover_triggered:true,failover_reason:reason,trace_id:traceId,correlation_id:corr,llm_calls:attempts()+1};
       }
-      // Tier 4 Emergency Paid SandBase ($0.10/day hard D1 fuse) for Council & Studio Release/Review ONLY.
-      try {
-        const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
-        if (isEmergencyPaidEnabled(env, { capability, channelId: cleanChannel })) {
-          const paid = await callEmergencyPaidSandBase(db, env, {
-            prompt: cleanPrompt.text,
-            systemPrompt: cleanSystem?.text || '',
-            channelId: cleanChannel,
-            employeeId: canonEmp.id,
-            capability,
-            correlationId: corr,
-            idempotencyKey: `emg:${capability}:${corr}`,
-            maxTokens: capability === 'production_workday_episode_release' ? 3072 : 2048,
-            jsonMode,
-            thinkingLevel: effectiveThinking || 'medium',
-            fetchImpl,
-          });
-          if (paid?.ok && paid.text) {
-            const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
-            const persisted = await writeDualTrace(db, {
-              executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel,
-              capability, provider: paid.provider, model: paid.model, responseId: paid.provider_response.response_id,
-              latencyMs: paid.latency_ms, usage: paid.provider_response.usage, failoverTriggered: true,
-              provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_PAID_AFTER:${reason}`,
-              operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
-            });
-            if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
-            return { ...paid, failover_triggered: true, failover_reason: `EMERGENCY_PAID_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
-          }
-        }
-      } catch {}
+      if (capability !== 'production_workday_episode_release') {
+        const paidSecond = await tryPaidStudio();
+        if (paidSecond) return paidSecond;
+      }
     }
     return null;
   }

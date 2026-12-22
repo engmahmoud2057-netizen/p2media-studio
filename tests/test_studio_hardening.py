@@ -27,6 +27,13 @@ class StudioUploadFailureTests(unittest.TestCase):
 class TamaninaTtsAndCaptionSyncTests(unittest.TestCase):
     def test_calm_narrator_skips_llm_diacritizer_and_strips_tanween(self):
         from studio import render_episode
+        self.assertEqual(render_episode.resolve_valid_gemini_voice("verified_human", channel_id="tamanina_space"), "Charon")
+        self.assertEqual(render_episode.resolve_valid_gemini_voice("human_calm", channel_id="tamanina_space"), "Charon")
+        self.assertEqual(render_episode.resolve_valid_gemini_voice("charon", channel_id="tamanina_space"), "Charon")
+        self.assertEqual(render_episode.resolve_valid_gemini_voice("Orus", channel_id="tamanina_space"), "Orus")
+        _, style_narr = render_episode.build_acting_performance("مرحباً", "مرحباً", "الراوي")
+        self.assertNotIn("sitcom", style_narr.lower())
+        self.assertIn("calm", style_narr.lower())
         with patch.object(render_episode.urllib.request, 'urlopen', side_effect=AssertionError('must not call Gemini')):
             out = render_episode.prepare_egyptian_tts_text('مساحةٍ صغيرةٍ  بينك وبين  قلبك', 'الراوي الهادئ')
         self.assertEqual(out, 'مساحة صغيرة بينك وبين قلبك')

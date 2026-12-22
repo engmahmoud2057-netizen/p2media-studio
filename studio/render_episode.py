@@ -300,7 +300,29 @@ CANONICAL_GEMINI_38_VOICES: dict[str, str] = {
     "سمبو": "Puck",
     "بندق": "Charon",
     "توتة": "Leda",
+    "الراوي الهادئ": "Charon",
 }
+VALID_GEMINI_PREBUILT_VOICES: set[str] = {
+    "Aoede", "Puck", "Charon", "Leda", "Kore", "Fenrir", "Orus", "Zephyr",
+    "Achernar", "Achird", "Algenib", "Algieba", "Alnilam", "Autonoe",
+    "Callirrhoe", "Despina", "Enceladus", "Erinome", "Gacrux", "Iapetus",
+    "Laomedeia", "Pulcherrima", "Rasalgethi", "Sadachbia", "Sadaltager",
+    "Schedar", "Sulafat", "Umbriel", "Vindemiatrix", "Zubenelgenubi",
+}
+VALID_GEMINI_VOICES_LOWER: dict[str, str] = {v.lower(): v for v in VALID_GEMINI_PREBUILT_VOICES}
+
+
+def resolve_valid_gemini_voice(raw_voice: str, *, channel_id: str = "", default_voice: str = "Charon") -> str:
+    """Guarantee only official Gemini TTS prebuilt voice names are sent to Google TTS
+    (prevents LLM labels like 'verified_human' or 'human_calm' from causing HTTP 400 -> VoiceTut fallback)."""
+    cand = str(raw_voice or "").strip()
+    if cand in VALID_GEMINI_PREBUILT_VOICES:
+        return cand
+    if cand.lower() in VALID_GEMINI_VOICES_LOWER:
+        return VALID_GEMINI_VOICES_LOWER[cand.lower()]
+    if channel_id == "tamanina_space":
+        return "Charon"
+    return default_voice if default_voice in VALID_GEMINI_PREBUILT_VOICES else "Charon"
 GEMINI_TTS_MODELS: list[str] = [
     "gemini-3.8-flash-tts",
     "gemini-3.8-flash-lite-tts",
@@ -320,7 +342,7 @@ def build_acting_performance(tts_text: str, clean_text: str, character_ar: str, 
                 tagged = tagged.replace("..", " <short pause> ", 1)
         tagged = re.sub(r"\s+", " ", tagged).strip()
         return tagged, acting_style_override.strip()[:260]
-    if character_ar == "الراوي الهادئ":
+    if character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث") or "راوي" in character_ar:
         tagged = tts_text
         if "<short pause>" not in tagged:
             if "…" in tagged:
@@ -3436,17 +3458,35 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             if not line:
                 continue
             raw_wav = work / f"seg_{idx}_raw.wav"
-            scene_voice = str(s.get("locked_voice") or "Charon").strip() or "Charon"
-            scene_char = str(s.get("character") or ("الراوي الهادئ" if is_religious_channel else "الراوي التمثيلي")).strip()
+            raw_voice_in = str(s.get("locked_voice") or "").strip()
+            scene_voice = resolve_valid_gemini_voice(raw_voice_in, channel_id=ch_id, default_voice="Charon")
+            if raw_voice_in and raw_voice_in != scene_voice:
+                print(f"[VOICE SANITIZER] Replaced non-Gemini voice label {raw_voice_in!r} -> {scene_voice!r} (channel={ch_id})")
+            raw_char_in = str(s.get("character") or "").strip()
+            if ch_id == "tamanina_space" or is_religious_channel:
+                scene_char = "الراوي الهادئ"
+            else:
+                scene_char = raw_char_in or "الراوي التمثيلي"
             scene_acting = str(s.get("voice_acting_style_en") or sc.get("voice_acting_style_en") or "").strip()
-            if not scene_acting and not is_religious_channel:
+            if ch_id == "tamanina_space" or is_religious_channel:
+                # Preserve warm, serene Egyptian spiritual narration — never let generic sitcom style leak in
+                if not scene_acting or "sitcom" in scene_acting.lower() or "comedy" in scene_acting.lower():
+                    scene_acting = (
+                        "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
+                        "speak natural everyday Egyptian Arabic without Classical Arabic tanween; "
+                        "gentle measured pacing, intimate human warmth, zero monotone, zero shouting"
+                    )
+            elif not scene_acting:
                 scene_acting = (
                     "expressive theatrical Cairo Egyptian documentary and storytelling voice acting; "
                     "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
                 )
+            # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
+            # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
             prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
             try:
-                os.environ["ALLOW_VOICE_FALLBACK"] = "1"
+                if ch_id != "tamanina_space":
+                    os.environ["ALLOW_VOICE_FALLBACK"] = "1"
                 _, eng = synthesize_character_voice(line, scene_voice, scene_char, "egyptian", raw_wav, acting_style_override=scene_acting)
             finally:
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
