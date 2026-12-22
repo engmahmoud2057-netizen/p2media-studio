@@ -772,11 +772,16 @@ test('Stage II score assertions are rejected at the normal authenticated operato
   }
 });
 
-test('tamanina_space editorial remit defines open Egyptian faith/life identity without hardcoding narrow topics', async () => {
+test('tamanina_space editorial remit defines open Egyptian faith/life identity and encourages out-of-the-box ideas without narrow topic cages', async () => {
   const { DEFAULT_CHANNELS, TAMANINA_CHANNEL_BIBLE } = await import('../functions/_creator-core.js');
+  const { publicCouncilPrompt } = await import('../functions/_omega-dual-intelligence.js');
   const tamanina = DEFAULT_CHANNELS.find((ch) => ch.id === 'tamanina_space');
   assert.ok(tamanina, 'tamanina_space must exist in DEFAULT_CHANNELS');
-  assert.match(tamanina.niche_ar, /خواطر إيمانية.*القرآن/);
+  assert.match(tamanina.niche_ar, /خواطر.*إيمانية.*القرآن/);
+  assert.match(tamanina.niche_ar, /خارج الصندوق/);
   assert.doesNotMatch(tamanina.niche_ar, /التعلّق الزائد|الخوف من الفقد/, 'niche_ar must define open identity without forcing narrow recurring topics');
   assert.doesNotMatch(TAMANINA_CHANNEL_BIBLE.world_premise_ar, /التعلّق الزائد|الخوف من الفقد/, 'world_premise_ar must leave topic selection creatively autonomous');
+  const councilPrompt = publicCouncilPrompt('tamanina_space', 50, 28, []);
+  assert.match(councilPrompt, /NOT a topic cage/i);
+  assert.match(councilPrompt, /out-of-the-box/i);
 });

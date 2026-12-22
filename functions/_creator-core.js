@@ -357,7 +357,7 @@ export const P2TECH_YT_CHARACTER_BIBLE = {
 
 export const TAMANINA_CHANNEL_BIBLE = {
   channel_slug: 'tamanina_space',
-  world_premise_ar: 'مساحة طمأنينة: خواطر إيمانية وإنسانية هادئة بالعامية المصرية الدافئة عن هموم الحياة اليومية وسكينة النفس والقلب في ضوء القرآن — الفريق يختار بحرية كاملة أي موضوع إنساني أو إيماني يلمس الناس في واقعهم اليومي ويقف مع معناه بصدق وهدوء.',
+  world_premise_ar: 'مساحة طمأنينة: قناة إيمانية وإنسانية بالعامية المصرية الدافئة في ضوء القرآن والقيم الراقية — الهوية بوصلة للوقار والصدق وليست قفصاً؛ للفريق حرية كاملة في التفكير خارج الصندوق وابتكار أفكار وزوايا وقصص غير تقليدية (نفسية، حياتية، تاريخية، علمية، مفارقات وتجارب واقعية) ما دامت محترمة وهادفة وملتزمة بالضوابط الشرعية.',
   visual_dna: '100% creative freedom for AGT-15 & AGT-05 across Open Multi-Mode Cinema Lab (4K Stock, FLUX AI scenes, Kinetic Arabic Typography/Canvas, or Hybrid). Enforce POLICY_RELIGIOUS_MODESTY_GUARD (normal respectful scenes including men, silhouettes, birds, animals, and nature allowed; block ONLY immodest imagery or uncovered women/hair), zero music, zero TTS for Quran, zero GPU required.',
   religious_policy: {
     verified_quran_api_only: true,
@@ -416,7 +416,7 @@ export const DEFAULT_CHANNELS = [
     handle: '@mahram69',
     youtube_channel_id: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
     tiktok_handle: '',
-    niche_ar: 'خواطر إيمانية وإنسانية هادئة بالمصري عن هموم الحياة اليومية وسكينة النفس والقلب في ضوء القرآن (إبداع بصري حر بدون GPU)',
+    niche_ar: 'خواطر إيمانية وأفكار إنسانية مبتكرة خارج الصندوق بالمصري في ضوء القرآن والقيم والحياة الواقعية (إبداع بصري وحرية فكرية كاملة بدون GPU)',
     default_dialect: 'egyptian',
     audience_mode: 'NOT_MADE_FOR_KIDS',
     country_code: 'EG',

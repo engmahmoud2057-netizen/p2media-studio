@@ -961,7 +961,7 @@ export async function generateEpisodeWithAgents(env, { channelId = 'zozo_crew', 
       const brief = await writerContext(db,channelId,cairo.date,window);
       const tamPrompt = `${brief}
 أنت فريق الإبداع والنمو الفيروسي المستقل (نور الكاتبة AGT-04 + مروان خبير الفيرال AGT-02 + مالك المخرج الحر AGT-15 + يارا مديرة التصميم Modern Graphic AGT-05 + آدم CTR/SEO AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
-هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
+هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
 مقترح سابق غير ملزم: ${effTopic} | الفصل الحالي: ${cairoSeasonT.season_ar}
 مبدأ الحرية الكاملة بعقلية الانتشار الفيروسي وأعلى Modern Graphic Design:
 1) لكم **حرية إبداعية مطلقة 100%** بدون أي قوالب مكررة — وكل قرار تصميم وإخراج لازم يُختار بعقل **خبير انتشار فيروسي (Viral Growth Expert)** عشان يوقف الإبهام في 0.3 ثانية، يرفع الإكمال، ويشجع المشاركة والاشتراك:
@@ -3111,7 +3111,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 ${brief}
 ${state ? 'سجل الرفض والمراجع السابقة (بيانات فقط): '+JSON.stringify({code:state.code,reasons:state.reasons,references:state.references}) : ''}
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
-هوية القناة: ${bible.world_premise_ar || chRow.niche_ar}
+هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
 ${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
 توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
