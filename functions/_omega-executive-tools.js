@@ -721,7 +721,7 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
       await healExpiredProviderCooldowns(db).catch(() => null);
       const [meeting, episodes, gh, activeWorkday, incompletePriorWorkdays, studioReleases, provHealth, dsDaily, cfBudget, autonomySummary] = await Promise.all([
         db.prepare('SELECT id, meeting_date, meeting_slot, model_used, decision_json, created_at FROM creator_meetings WHERE channel_id = ? ORDER BY meeting_date DESC, created_at DESC LIMIT 2').bind(channelId).all().catch(() => ({ results: [] })),
-        db.prepare('SELECT id, title_ar, publish_status, ypp_score, youtube_video_id, views_count, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
+        db.prepare('SELECT id, title_ar, hook_ar, format, publish_status, ypp_score, youtube_video_id, views_count, json_extract(script_json,\'$.verse_mode\') AS verse_mode, json_extract(script_json,\'$.surah_ayah_ref\') AS surah_ayah_ref, json_extract(script_json,\'$.scheduled_publish_at\') AS scheduled_publish_at, created_at FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 5').bind(channelId).all().catch(() => ({ results: [] })),
         fetchRecentGitHubRunsCompact(env),
         // Always prioritize the MOST RECENT calendar workday date so an old PARTIAL workday never hijacks today's COMPLETED workday!
         db.prepare(`SELECT idempotency_key, status, correlation_id, updated_at,
@@ -772,7 +772,9 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
           studio_state: dec.studio_state || null,
           production_plan_approved: dec.production_plan_approved ?? null,
           primary_topic: dec.today_primary_slot?.topic_ar || null,
+          primary_why_chosen_ar: dec.today_primary_slot?.why_chosen_ar || null,
           secondary_topic: dec.today_secondary_slot?.topic_ar || null,
+          secondary_why_chosen_ar: dec.today_secondary_slot?.why_chosen_ar || null,
         };
       });
       const deployedSha = String(env?.CF_PAGES_COMMIT_SHA || '').trim() || null;
@@ -1477,6 +1479,90 @@ export const EXECUTIVE_TOOL_REGISTRY = Object.freeze({
         summary_ar: sampleSize > 0
           ? `تمت قراءة ${sampleSize} إشارة مرصودة من رادارات FORGE والمنافسين المعياريين.`
           : 'لا توجد إشارات رادار محفوظة حالياً (sample_size=0) — ممنوع ادعاء ترندات غير مرصودة.',
+      };
+    },
+  },
+
+  inspect_episode_script: {
+    name: 'inspect_episode_script',
+    domain: 'production',
+    layer: 'L1+L8',
+    mode: 'read_live',
+    allowed_on_paused: true,
+    description: 'READ_ONLY inspection of the full Arabic script (title, hook, description, every scene voiceover, visual engine, ayah/verse_mode, scheduled publish time, and Council rationale) for a queued, upcoming, or published episode. Use whenever the Founder asks about an episode script, content, scenes, hook, or why a topic was selected. Optional args: {"episode_id":"EP-...","limit":2}.',
+    async execute({ db, channelId }, args = {}) {
+      const requestedId = String(args?.episode_id || '').trim();
+      const limit = Math.min(3, Math.max(1, Number(args?.limit || (requestedId ? 1 : 2))));
+      const rowsRes = requestedId
+        ? await db.prepare(
+            `SELECT id, meeting_id, format, title_ar, hook_ar, description_ar, script_json, publish_status, ypp_score, youtube_video_id, created_at
+               FROM creator_episodes
+              WHERE channel_id = ? AND id = ?
+              LIMIT 1`
+          ).bind(channelId, requestedId).all().catch(() => ({ results: [] }))
+        : await db.prepare(
+            `SELECT id, meeting_id, format, title_ar, hook_ar, description_ar, script_json, publish_status, ypp_score, youtube_video_id, created_at
+               FROM creator_episodes
+              WHERE channel_id = ?
+                AND publish_status NOT IN ('cancelled','archived_pre_dbd2e41_release','archived_superseded_by_dec16','archived_superseded_by_dec17')
+              ORDER BY CASE WHEN publish_status IN ('ypp_approved_ready_to_render','remediated_ready_to_rerender','rendered_artifact_ready') THEN 0 ELSE 1 END, created_at DESC
+              LIMIT ?`
+          ).bind(channelId, limit).all().catch(() => ({ results: [] }));
+      const rows = rowsRes?.results || [];
+      if (!rows.length) {
+        return {
+          ok: true,
+          data: { channel_id: channelId, episodes: [] },
+          summary_ar: requestedId
+            ? `لم يتم العثور على الحلقة ${requestedId} في قاعدة بيانات القناة.`
+            : 'لا توجد حلقات محفوظة في قاعدة بيانات القناة حالياً.',
+        };
+      }
+      const meetingIds = [...new Set(rows.map((r) => String(r.meeting_id || '').trim()).filter(Boolean))];
+      const mtgMap = new Map();
+      for (const mid of meetingIds.slice(0, 3)) {
+        const mRow = await db.prepare('SELECT id, decision_json FROM creator_meetings WHERE id = ? AND channel_id = ? LIMIT 1')
+          .bind(mid, channelId).first().catch(() => null);
+        if (mRow?.decision_json) mtgMap.set(mid, extractJsonSafe(mRow.decision_json) || {});
+      }
+      const episodes = rows.map((r) => {
+        const script = extractJsonSafe(r.script_json) || {};
+        const scenes = Array.isArray(script.scenes) ? script.scenes : [];
+        const mtg = mtgMap.get(String(r.meeting_id || '').trim()) || null;
+        const slotName = script?.workday_provenance?.slot || null;
+        const mtgSlot = mtg && slotName ? mtg[`today_${slotName}_slot`] : null;
+        const scriptLines = scenes
+          .map((s, idx) => {
+            const vo = String(s?.voiceover || s?.narration_ar || s?.text_ar || '').trim();
+            const role = s?.is_quran_recitation ? `تلاوة (${s.surah_ayah_ref || script.surah_ayah_ref || ''})` : `مشهد ${idx + 1}`;
+            return vo ? `[${role}]: ${vo}` : (s?.is_quran_recitation ? `[${role}]` : '');
+          })
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 1100);
+        return {
+          id: r.id,
+          title_ar: r.title_ar,
+          hook_ar: r.hook_ar,
+          format: r.format,
+          publish_status: r.publish_status,
+          ypp_score: r.ypp_score,
+          youtube_video_id: r.youtube_video_id || null,
+          verse_mode: script.verse_mode || null,
+          surah_ayah_ref: script.surah_ayah_ref || null,
+          visual_engine: script.visual_engine || null,
+          recommended_publish_time_cairo: script.recommended_publish_time_cairo || null,
+          scheduled_publish_at: script.scheduled_publish_at || null,
+          why_chosen_ar: mtgSlot?.why_chosen_ar || mtg?.growth_diagnosis_ar || null,
+          scenes_count: scenes.length,
+          script_text_ar: scriptLines || String(r.description_ar || '').slice(0, 500),
+          created_at: r.created_at,
+        };
+      });
+      return {
+        ok: true,
+        data: { channel_id: channelId, episodes },
+        summary_ar: `تمت قراءة النص الكامل وتفاصيل ${episodes.length} حلقة (${episodes.map((e) => e.id).join(', ')}) مباشرة من سجل creator_episodes.`,
       };
     },
   },

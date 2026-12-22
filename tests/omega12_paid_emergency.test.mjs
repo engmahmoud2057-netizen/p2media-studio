@@ -786,3 +786,40 @@ test('Dec 22 Telegram regression: GEMINI_COOLDOWN_ACTIVE with SandBase :free in 
   assert.equal(r2.executionKind, 'QUALIFIED_FALLBACK', JSON.stringify(r2));
   assert.equal(paidHits, 2);
 });
+
+test('Dec 22 Telegram script inspection: inspect_episode_script returns verbatim Arabic scene voiceover, hook, schedule, and Council rationale for ready episodes', async () => {
+  const { EXECUTIVE_TOOL_REGISTRY } = await import('../functions/_omega-executive-tools.js');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE creator_episodes (id TEXT PRIMARY KEY, channel_id TEXT, meeting_id TEXT, format TEXT, title_ar TEXT, hook_ar TEXT, description_ar TEXT, script_json TEXT, publish_status TEXT, ypp_score INT, youtube_video_id TEXT, created_at TEXT);
+    CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, decision_json TEXT);
+  `);
+  sql.prepare(`INSERT INTO creator_meetings VALUES ('CMTG-PUB:tamanina_space:2026-12-22','tamanina_space',?)`).run(JSON.stringify({
+    today_primary_slot: { topic_ar: 'توكل عملي', why_chosen_ar: 'تلبية احتياج الجمهور للطمأنينة اليومية العملية' },
+  }));
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-TEST-1','tamanina_space','CMTG-PUB:tamanina_space:2026-12-22','short','عنوان تجريبي','هوك قوي','وصف',?,'ypp_approved_ready_to_render',100,'','2026-12-22T12:00:00')`).run(JSON.stringify({
+    verse_mode: 'REFLECTION_ONLY',
+    visual_engine: 'engine_b_stock_footage',
+    recommended_publish_time_cairo: '18:30',
+    scheduled_publish_at: '2026-12-22T16:30:00Z',
+    workday_provenance: { slot: 'primary' },
+    scenes: [
+      { voiceover: 'مشهد البداية: لما تحس بضغط، ابدأ بخطوة صغيرة وتوكل على الله.' },
+      { voiceover: 'مشهد الختام: الطمأنينة بتيجي لما تعمل اللي عليك وتسيب الباقي على ربنا.' },
+    ],
+  }));
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+  });
+  const db = { prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }) };
+
+  const res = await EXECUTIVE_TOOL_REGISTRY.inspect_episode_script.execute({ db, channelId: 'tamanina_space' }, {});
+  assert.equal(res.ok, true);
+  assert.equal(res.data.episodes.length, 1);
+  assert.equal(res.data.episodes[0].id, 'EP-TEST-1');
+  assert.match(res.data.episodes[0].script_text_ar, /مشهد البداية/);
+  assert.match(res.data.episodes[0].script_text_ar, /مشهد الختام/);
+  assert.match(res.data.episodes[0].why_chosen_ar, /احتياج الجمهور/);
+  assert.ok(JSON.stringify(res.data).length < 3200, 'script payload must stay cleanly below synthesis TOTAL_CAP=3200');
+});
