@@ -357,7 +357,7 @@ export const P2TECH_YT_CHARACTER_BIBLE = {
 
 export const TAMANINA_CHANNEL_BIBLE = {
   channel_slug: 'tamanina_space',
-  world_premise_ar: 'مساحة طمأنينة: خواطر إيمانية هادئة بالعامية المصرية الدافئة عن التعلّق الزائد، الخوف من الفقد، التوكّل على الله، وطمأنينة القلب — كل فيديو قصير يبدأ بسؤال إنساني من حياتنا اليومية، ويقف مع معناه في ضوء آية قرآنية موثّقة.',
+  world_premise_ar: 'مساحة طمأنينة: خواطر إيمانية وإنسانية هادئة بالعامية المصرية الدافئة عن هموم الحياة اليومية وسكينة النفس والقلب في ضوء القرآن — الفريق يختار بحرية كاملة أي موضوع إنساني أو إيماني يلمس الناس في واقعهم اليومي ويقف مع معناه بصدق وهدوء.',
   visual_dna: '100% creative freedom for AGT-15 & AGT-05 across Open Multi-Mode Cinema Lab (4K Stock, FLUX AI scenes, Kinetic Arabic Typography/Canvas, or Hybrid). Enforce POLICY_RELIGIOUS_MODESTY_GUARD (normal respectful scenes including men, silhouettes, birds, animals, and nature allowed; block ONLY immodest imagery or uncovered women/hair), zero music, zero TTS for Quran, zero GPU required.',
   religious_policy: {
     verified_quran_api_only: true,
@@ -416,7 +416,7 @@ export const DEFAULT_CHANNELS = [
     handle: '@mahram69',
     youtube_channel_id: 'UCoB5AoiEPpWCSI0IWZ9b3IA',
     tiktok_handle: '',
-    niche_ar: 'خواطر إيمانية بالمصري عن التعلّق الزائد، الخوف من الفقد، التوكّل على الله، وطمأنينة القلب في ضوء القرآن (موشن جرافيك وإنفوجرافيك إبداعي حر بدون GPU)',
+    niche_ar: 'خواطر إيمانية وإنسانية هادئة بالمصري عن هموم الحياة اليومية وسكينة النفس والقلب في ضوء القرآن (إبداع بصري حر بدون GPU)',
     default_dialect: 'egyptian',
     audience_mode: 'NOT_MADE_FOR_KIDS',
     country_code: 'EG',

@@ -771,3 +771,12 @@ test('Stage II score assertions are rejected at the normal authenticated operato
     assert.equal((await response.json()).code, code);
   }
 });
+
+test('tamanina_space editorial remit defines open Egyptian faith/life identity without hardcoding narrow topics', async () => {
+  const { DEFAULT_CHANNELS, TAMANINA_CHANNEL_BIBLE } = await import('../functions/_creator-core.js');
+  const tamanina = DEFAULT_CHANNELS.find((ch) => ch.id === 'tamanina_space');
+  assert.ok(tamanina, 'tamanina_space must exist in DEFAULT_CHANNELS');
+  assert.match(tamanina.niche_ar, /خواطر إيمانية.*القرآن/);
+  assert.doesNotMatch(tamanina.niche_ar, /التعلّق الزائد|الخوف من الفقد/, 'niche_ar must define open identity without forcing narrow recurring topics');
+  assert.doesNotMatch(TAMANINA_CHANNEL_BIBLE.world_premise_ar, /التعلّق الزائد|الخوف من الفقد/, 'world_premise_ar must leave topic selection creatively autonomous');
+});
