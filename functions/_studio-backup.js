@@ -1,8 +1,26 @@
 import {executeProductionInteractiveWorkersAi,getQualifiedWorkersAiModels,WORKERS_AI_PRODUCTION_RESERVE_NEURONS} from './_omega-workers-ai.js';
 import {requestContext,receipt} from './_studio-transport.js';
 
+const BACKUP_ELIGIBLE_STATUSES = new Set([
+  429, 503, 504,
+  'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
+  'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED',
+  'GEMINI_NETWORK_OR_TIMEOUT',
+  'GEMINI_OUTCOME_UNCERTAIN',
+  'GEMINI_RECEIPT_UNVERIFIED',
+  'GEMINI_ALL_MODELS_FAILED',
+  'GEMINI_HTTP_429', 'GEMINI_HTTP_503', 'GEMINI_HTTP_504',
+  'GEMINI_COOLDOWN_ACTIVE',
+  'DUAL_PROVIDERS_UNAVAILABLE',
+  'SANDBASE_SHARED_FREE_POOL_COOLDOWN',
+  'DEEPSEEK_TEXT_POOL_UNAVAILABLE',
+  'SANDBASE_HTTP_429', 'SANDBASE_HTTP_503', 'SANDBASE_HTTP_504',
+  'SANDBASE_REQUEST_ERROR', 'DEEPSEEK_NETWORK_OR_TIMEOUT',
+  'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED',
+]);
+
 export function backupTarget(status,qualified,afterGptTimeout=false) {
-  if (![429,503,"SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED","SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED","GEMINI_NETWORK_OR_TIMEOUT","GEMINI_OUTCOME_UNCERTAIN"].includes(status)) return null;
+  if (!BACKUP_ELIGIBLE_STATUSES.has(status)) return null;
   if(afterGptTimeout && status!=='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED') return null;
   const target=afterGptTimeout?'@cf/google/gemma-4-26b-a4b-it':'@cf/openai/gpt-oss-120b';
   return qualified.find(x=>x.model===target && x.cost_usd===0 && x.qualified)?.model||null;

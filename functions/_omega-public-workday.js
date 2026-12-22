@@ -476,12 +476,21 @@ async function restoreRejectedDeliverables(db,env,key,commitSha,now) {
 }
 
 
+function isApprovedProductionReceiptCost(receipt) {
+  if (!receipt) return false;
+  if (receipt.cost_usd === 0) return true;
+  return receipt.provider === 'sandbase_deepseek_paid_emergency'
+    && typeof receipt.cost_usd === 'number'
+    && receipt.cost_usd >= 0
+    && receipt.cost_usd <= 0.05;
+}
+
 // A follow-up has its own grant and cannot inherit an approval from the agenda.
 export function followupVerdicts(plan,entries) {
   const stop={primary:'HOLD_DAY',secondary:'HOLD_DAY'};
   const entry=entries.find(t=>t.job?.review===true && t.job.owner_role_id==='AGT-01');
   const receipt=entry?.artifact?.receipt;
-  if(!receipt?.response_id || receipt.cost_usd!==0 || entry.artifact.employee_id!=='AGT-01') return stop;
+  if(!receipt?.response_id || !isApprovedProductionReceiptCost(receipt) || entry.artifact.employee_id!=='AGT-01') return stop;
   const reviewed=extractJsonSafe(entry.artifact.text_ar);
   if(!['primary','secondary'].every(k=>['APPROVE_SLOT','REJECT_IDEA','HOLD_DAY'].includes(reviewed?.slot_decisions?.[k]))) return stop;
   if(entries.some(e=>e.worker_failure && !e.worker_failure.optional_task)) return stop;
@@ -514,7 +523,7 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
       const meeting=await db.prepare("SELECT decision_json FROM creator_meetings WHERE id=? AND channel_id='tamanina_space' AND meeting_date=? AND meeting_slot='telegram_founder_request'").bind(scheduledMeeting,date).first();
       const plan=JSON.parse(meeting?.decision_json||'null');
       const held=await db.prepare("SELECT 1 FROM omega_dynamic_publish_decisions WHERE channel_id='tamanina_space' AND verdict='HELD_BY_EXECUTIVE' AND json_extract(new_value_json,'$.meeting_id')=?").bind('CMTG-PUB:tamanina_space:'+date).first();
-      if(!held || !plan?.model_generated || !plan.provenance?.response_id || plan.provenance.cost_usd!==0 ||
+      if(!held || !plan?.model_generated || !plan.provenance?.response_id || !isApprovedProductionReceiptCost(plan.provenance) ||
           !['primary','secondary'].every(k=>plan['today_'+k+'_slot']?.decision==='APPROVE_SLOT' && planVerdicts(plan)[k]==='APPROVE_SLOT'))
         return fail('FOLLOWUP_SCOPE_UNVERIFIED');
     }
@@ -647,7 +656,10 @@ export async function queueVerifiedFounderPublicWorkday(env,{updateId,commitSha,
             AND datetime(updated_at)<=datetime('now','-25 minutes')
             AND json_extract(response_json,'$.job.task_id') IS NOT NULL))
         AND length(json_extract(response_json,'$.council.receipt.response_id'))>0
-        AND json_extract(response_json,'$.council.receipt.cost_usd')=0
+        AND (json_extract(response_json,'$.council.receipt.cost_usd')=0
+          OR (json_extract(response_json,'$.council.receipt.provider')='sandbase_deepseek_paid_emergency'
+              AND json_extract(response_json,'$.council.receipt.cost_usd')>=0
+              AND json_extract(response_json,'$.council.receipt.cost_usd')<=0.05))
         AND EXISTS (SELECT 1 FROM omega_tasks t JOIN creator_channels c ON c.id=t.channel_id
           JOIN omega_control_state o ON o.id='global' JOIN omega_activation_state a ON a.id='global'
           WHERE t.id=json_extract(w.response_json,'$.job.task_id') AND t.status='PENDING'
@@ -1004,7 +1016,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
           .map(slot=>plan['today_'+slot+'_slot']).filter(item=>item?.verse_mode!=='REFLECTION_ONLY').map(item=>item?.surah_ayah_ref).filter(Boolean);
       }
       const reviews = literalReviews((depCheck.hydratedHistory || record.history || [])
-        .filter(e=>e.artifact?.receipt?.response_id && e.artifact.receipt.cost_usd===0)
+        .filter(e=>e.artifact?.receipt?.response_id && isApprovedProductionReceiptCost(e.artifact.receipt))
         .map(e=>({...e.job,artifact:e.artifact})));
       writerBrief = await writerContext(db,channel,date,writerWindow,reviews,Number(record.job.retry || 0),lessonIds);
       if (record.job.retry) writerBrief += '\nأصلح المرجع والصيغة واتبع بنية المخرج المطلوبة بدقة.';
@@ -1383,7 +1395,7 @@ export async function reconcileOutcomeUnverifiedTasks(db, {
     const artReceipt = cp?.artifact?.receipt;
     const hasPersistedArtifact = Boolean(
       artReceipt?.response_id
-      && Number(artReceipt?.cost_usd ?? -1) === 0
+      && isApprovedProductionReceiptCost(artReceipt)
       && typeof cp?.artifact?.text_ar === 'string'
       && cp.artifact.text_ar.trim().length > 0
     );

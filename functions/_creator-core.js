@@ -986,8 +986,10 @@ export function detectReligiousModestyViolation(payload = {}, { channelId = '' }
   return { blocked: false, code: null, matched_terms: [] };
 }
 
-export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true } = {}) {
-  const deadline = inferenceDeadline();
+export async function callGeminiCreator(env, prompt, { maxTokens = null, temperature = 0.45, jsonMode = false, thinkingLevel = 'adaptive', preferredModels = null, strictHydrogen = false, strictNeon = false, fastInteractive = false, forbidGroq = false, channelId = '', geminiOnly = false, onAttempt = null, fetchImpl = null, onFailure = null, employeeId = 'AGT-01', capability = 'creator_core_reasoning', db = null, checkpointOnDualFailure = true, deadline: explicitDeadline = null } = {}) {
+  const deadline = Number.isSafeInteger(explicitDeadline) && explicitDeadline > Date.now()
+    ? explicitDeadline
+    : inferenceDeadline();
   const policyEnforced = isCognitivePolicyEnforced(env);
   const isProduction = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
   const resolvedThinking = (thinkingLevel && thinkingLevel !== 'adaptive')

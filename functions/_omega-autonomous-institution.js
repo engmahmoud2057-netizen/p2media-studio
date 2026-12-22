@@ -3613,6 +3613,114 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
 }
 
 /**
+ * Bounded Studio Catch-Up Dispatch (`maybeDispatchLateStudioRender`, $0.00, 0 LLM calls):
+ * When today's Council convened later in the day and episodes reached `ypp_approved_ready_to_render`
+ * after the fixed 16:15 or 19:15 crons already passed, dispatches `creator_os_studio.yml` safely
+ * (strictly respecting the 2 Shorts/day cap, active studio locks, active GitHub runs, and 45m cooldown).
+ */
+export async function maybeDispatchLateStudioRender(env, {
+  channelId = 'tamanina_space',
+  cairo = cairoNow(),
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  const db = env?.DB;
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+  if (!db || String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production' || channelId !== 'tamanina_space' || !ghToken) {
+    return { dispatched: false, reason: 'NOT_APPLICABLE' };
+  }
+  const hhmm = String(cairo?.hhmm || '');
+  const inSlot1Catchup = hhmm >= '16:35' && hhmm < '18:55';
+  const inSlot2Catchup = hhmm >= '19:30' && hhmm < '23:30';
+  if (!inSlot1Catchup && !inSlot2Catchup) {
+    return { dispatched: false, reason: 'OUTSIDE_CATCHUP_WINDOW' };
+  }
+  const allowed = await db.prepare(`SELECT 1 live FROM creator_channels c
+    JOIN omega_activation_state a ON a.id='global'
+    JOIN omega_control_state o ON o.id='global'
+    WHERE c.id=? AND c.auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE'
+      AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`).bind(channelId).first().catch(() => null);
+  if (!allowed?.live) return { dispatched: false, reason: 'NOT_LIVE_OR_PROTECTED' };
+
+  const [readyEp, activeLock, todayDoneRow] = await Promise.all([
+    db.prepare(`SELECT id, publish_status FROM creator_episodes
+      WHERE channel_id = ?
+        AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender')
+        AND COALESCE(TRIM(youtube_video_id), '') = ''
+      ORDER BY created_at ASC LIMIT 1`).bind(channelId).first().catch(() => null),
+    db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
+      WHERE idempotency_key LIKE ? AND status = 'IN_PROGRESS' LIMIT 1`)
+      .bind(`studio-active:${channelId}:%`).first().catch(() => null),
+    db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
+      WHERE channel_id = ?
+        AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+        AND date(updated_at, ?) = ?`).bind(channelId, cairo.offset || '+2 hours', cairo.date).first().catch(() => ({ cnt: 0 })),
+  ]);
+  if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
+  if (activeLock?.idempotency_key) return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
+  const dailyTarget = inSlot1Catchup ? 1 : 2;
+  const doneToday = Number(todayDoneRow?.cnt || 0);
+  if (doneToday >= dailyTarget) return { dispatched: false, reason: 'WINDOW_DAILY_TARGET_MET', done_today: doneToday, target: dailyTarget };
+
+  // Fail-closed active GitHub run check on creator_os_studio.yml
+  try {
+    const runsResp = await fetchImpl(
+      'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/runs?per_page=5',
+      {
+        headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Studio-Catchup/1.0' },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!runsResp?.ok) return { dispatched: false, reason: `GITHUB_CHECK_HTTP_${runsResp?.status || 0}` };
+    const runsData = await runsResp.json().catch(() => null);
+    const activeRun = (runsData?.workflow_runs || []).find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
+    if (activeRun) return { dispatched: false, reason: 'STUDIO_ALREADY_RUNNING', run_id: activeRun.id };
+  } catch {
+    return { dispatched: false, reason: 'GITHUB_CHECK_UNAVAILABLE' };
+  }
+
+  const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}`, nowMs, {
+    maxAttempts: 4,
+    baseBackoffMs: 2700000,
+    maxBackoffMs: 3600000,
+  }).catch(() => false);
+  if (!claimed) return { dispatched: false, reason: 'COOLDOWN_OR_CAP' };
+
+  const disp = await fetchImpl(
+    'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ghToken}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'P2Media-Studio-Catchup/1.0',
+      },
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({
+        ref: String(env?.GITHUB_WORKFLOW_REF || 'main').trim() || 'main',
+        inputs: {
+          channel_id: channelId,
+          format: 'short',
+          dialect: 'egyptian',
+          tts_engine: 'gemini',
+          publish_youtube: 'true',
+        },
+      }),
+    },
+  ).catch(() => null);
+  const ok = Boolean(disp?.ok || disp?.status === 204);
+  return {
+    dispatched: ok,
+    reason: ok ? 'DISPATCHED_LATE_STUDIO_CATCHUP' : `DISPATCH_HTTP_${disp?.status || 0}`,
+    episode_id: readyEp.id,
+    http_status: disp?.status || 0,
+    done_today: doneToday,
+    target: dailyTarget,
+  };
+}
+
+/**
  * Independent 15-Minute Cloudflare Heartbeat (`runCloudflareHeartbeatSweep`, $0.00, 0 LLM calls):
  * Eliminates reliance on unreliable GitHub Actions `on: schedule:` by reliably checking every 15 minutes:
  *   (a) Reaps stale >25m IN_PROGRESS locks, orphaned OMG-TSK-DEL-* delegations, & stale RESERVED SandBase rows,
@@ -3659,15 +3767,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       ORDER BY updated_at DESC LIMIT 1`
   ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
   const {watchCouncil}=await import('./_council-watch.js');
-  // The morning runner may disappear after saving the meeting but before
-  // dispatching its workday. Resume that meeting, never convene a replacement.
-  const orphanMeeting=!wdRow && channelId==='tamanina_space' && cairo.hhmm>='10:30' && cairo.hhmm<'16:15'
-    && await db.prepare('SELECT 1 present FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
-      .bind('CMTG-PUB:'+channelId+':'+cairo.date,channelId,cairo.date).first().catch(()=>null);
-  const morningWatch=!orphanMeeting && !wdRow && channelId==='tamanina_space'
-    ? await watchCouncil(env,cairo,hasActiveMorningWorkflowRun,fetchImpl).catch(()=>'WATCH_UNVERIFIED') : null;
-  const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
-  // The date-scoped recovery above must not hide a pending pre-midnight job.
+  // The date-scoped recovery below must not hide a pending pre-midnight job.
   const carry= !wdRow && cairo.hhmm<'10:15' && await db.prepare(
     `SELECT 1 pending FROM omega_idempotency_keys w JOIN omega_tasks t
        ON t.id=json_extract(w.response_json,'$.job.task_id') AND t.correlation_id=w.correlation_id AND t.channel_id=w.channel_id
@@ -3676,6 +3776,14 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
          AND t.status='PENDING' AND datetime(w.updated_at)<=datetime('now','-25 minutes')
          AND coalesce(datetime(json_extract(w.response_json,'$.resume_after')),datetime('now'))<=datetime('now') LIMIT 1`
   ).bind(channelId,cairo.date).first().catch(()=>null);
+  // The runner may disappear after saving today's meeting before dispatching its workday.
+  // Resume that meeting anytime during the day (00:05–23:45), never convene a replacement.
+  const orphanMeeting=!wdRow && !carry?.pending && channelId==='tamanina_space' && cairo.hhmm>='00:05' && cairo.hhmm<'23:45'
+    && await db.prepare('SELECT 1 present FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
+      .bind('CMTG-PUB:'+channelId+':'+cairo.date,channelId,cairo.date).first().catch(()=>null);
+  const morningWatch=!orphanMeeting && !wdRow && !carry?.pending && channelId==='tamanina_space'
+    ? await watchCouncil(env,cairo,hasActiveMorningWorkflowRun,fetchImpl,nowMs).catch(()=>'WATCH_UNVERIFIED') : null;
+  const wdAgeMs = wdRow?.updated_at ? (Date.now() - Date.parse(wdRow.updated_at)) : Infinity;
   const needsWorkdayLifecycle = Boolean(
     orphanMeeting?.present===1 || carry?.pending===1 || (['JOB_ASSIGNED','QUEUED','COUNCIL_UNVERIFIED','WORKER_OUTCOME_UNVERIFIED'].includes(wdRow?.status) && wdRow.workday_sha && env.CF_PAGES_COMMIT_SHA
       && wdRow.workday_sha!==env.CF_PAGES_COMMIT_SHA)
@@ -3720,6 +3828,14 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       maxSubstantive: 2,
     }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
   }
+
+  // (b.55) Bounded Studio Catch-Up Dispatch when episodes finish after 16:15/19:15 windows
+  const studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
+    channelId,
+    cairo,
+    fetchImpl,
+    nowMs,
+  }).catch((err) => ({ dispatched: false, reason: 'CATCHUP_ERROR', error: String(err?.message || err).slice(0, 120) }));
 
   // (b.6) Immediate durable delivery & retry sweep for all pending/interrupted FORGE invention proposals (zero daily cap!)
   let forgeProposalDelivery = null;
@@ -3812,6 +3928,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       signals_detected: signals.length,
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
       morning_watch:morningWatch,
+      studio_catchup_dispatch: studioCatchupDispatch?.reason || null,
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
@@ -3841,6 +3958,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     outbox_retry: outboxRetry,
     missing_workday_report_recovery: missingWorkdayReportRecovery,
     qa_auto_remediation: qaAutoRemediation,
+    studio_catchup_dispatch: studioCatchupDispatch,
     forge_proposal_delivery: forgeProposalDelivery,
     arena_background_recovery: arenaBackgroundRecovery,
     telegram_recovery: telegramRecoveryDispatch,

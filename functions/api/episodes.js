@@ -2623,10 +2623,17 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     };
   }
 
+  const isApprovedReleaseCost = (receipt) => (
+    receipt?.cost_usd === 0
+    || (receipt?.provider === 'sandbase_deepseek_paid_emergency'
+        && typeof receipt?.cost_usd === 'number'
+        && receipt.cost_usd >= 0
+        && receipt.cost_usd <= 0.05)
+  );
   const wdJson = extractJsonSafe(wdRow.response_json) || {};
   const wdDate = String(wdJson.date || cairo.date);
   const wdCouncilReceipt = wdJson?.council?.receipt;
-  if (!wdCouncilReceipt?.response_id || wdCouncilReceipt.cost_usd !== 0) {
+  if (!wdCouncilReceipt?.response_id || !isApprovedReleaseCost(wdCouncilReceipt)) {
     return {
       ok: false,
       status: 'WORKDAY_COUNCIL_RECEIPT_UNVERIFIED',
@@ -2642,7 +2649,10 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
           AND correlation_id = ?
           AND json_valid(checkpoint_json)
           AND json_extract(checkpoint_json, '$.artifact.receipt.response_id') IS NOT NULL
-          AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
+          AND (json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') = 0
+            OR (json_extract(checkpoint_json, '$.artifact.receipt.provider') = 'sandbase_deepseek_paid_emergency'
+                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') >= 0
+                AND json_extract(checkpoint_json, '$.artifact.receipt.cost_usd') <= 0.05))
         ORDER BY updated_at ASC LIMIT 24`
     ).bind(channelId, wdRow.correlation_id).all().catch(() => ({ results: [] })),
     db.prepare(
@@ -2683,7 +2693,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
   ).bind(canonicalMtgId, channelId).first().catch(() => null);
   const mtgDec = extractJsonSafe(mtgRow?.decision_json) || {};
   const hasVerifiedCanonicalMtg = Boolean(
-    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && mtgDec?.provenance?.cost_usd === 0
+    mtgRow?.id && mtgDec?.model_generated && mtgDec?.provenance?.response_id && isApprovedReleaseCost(mtgDec?.provenance)
   );
   const effectiveMeetingId = hasVerifiedCanonicalMtg ? mtgRow.id : `WD-COUNCIL:${wdJson.workday_id || wdDate}`;
 
@@ -2838,7 +2848,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
 
   const released = [];
   const reviews = literalReviews([...completedTasks,...(wdJson.history || []).filter(e =>
-    e.artifact?.receipt?.response_id && e.artifact.receipt.cost_usd===0
+    e.artifact?.receipt?.response_id && isApprovedReleaseCost(e.artifact.receipt)
   ).map(e=>({...e.job,artifact:e.artifact}))]);
   const canRevise = env.P2MEDIA_DUAL_INTELLIGENCE_MODE === 'active';
   const queue = [...new Set(activeSlots)];

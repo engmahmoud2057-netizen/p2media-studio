@@ -323,3 +323,282 @@ test('Dec 21 P0 regression: Arena V4 Workers AI recovery is blocked during Cairo
   const nightRes = await maybeDispatchUnattendedArenaRecovery(env, { nowMs: Date.parse('2026-12-21T21:30:00Z'), fetchImpl: mockFetch });
   assert.equal(nightRes.dispatched, true);
 });
+
+test('Dec 22 P0 regression: persistent anytime watchCouncil runs 00:05-23:45 Cairo, recovers OMG-TRC-102EDD18 GEMINI_OUTCOME_UNCERTAIN, caps at 12 retries, and stops once meeting exists', async () => {
+  const fs = await import('node:fs');
+  const { watchCouncil, recoveryRoute } = await import('../functions/_council-watch.js');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INT DEFAULT 1);
+    INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+    CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, auto_protection_active INT DEFAULT 0);
+    INSERT INTO omega_activation_state VALUES ('global', 'LIVE_ADAPTIVE', 0);
+    CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, omega_enabled INT DEFAULT 1, kill_switch_active INT DEFAULT 0);
+    INSERT INTO omega_control_state VALUES ('global', 1, 0);
+    CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT);
+    CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT, status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE omega_telegram_outbox (id TEXT PRIMARY KEY, channel_id TEXT, category TEXT, report_key TEXT, title_ar TEXT, body_ar TEXT, evidence_ids_json TEXT, status TEXT, created_at TEXT, updated_at TEXT);
+  `);
+  sql.exec(fs.readFileSync(new URL('../migrations/0026_studio_integrity.sql', import.meta.url), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = { prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }) };
+  const env = { DB: db, P2MEDIA_RUNTIME_ENV: 'production', GITHUB_DISPATCH_TOKEN: 'gh_test_tok' };
+  const date = '2026-12-22';
+
+  // 1) recoveryRoute handles exact OMG-TRC-102EDD18 failure shape + transient failures + caps at 12 + blocks HTTP 400
+  const dec22Row = {
+    status: 'FAILED',
+    response_json: JSON.stringify({
+      status: 'GEMINI_OUTCOME_UNCERTAIN',
+      trace_id: 'OMG-TRC-102EDD18',
+      error: { stage: 'public_youtube_council_decision', classification: 'PROVIDER_UNVERIFIED', http_status: null, trace_id: 'OMG-TRC-102EDD18' },
+    }),
+  };
+  assert.equal(recoveryRoute(dec22Row), 'TRANSIENT_RETRY');
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'DUAL_PROVIDERS_UNAVAILABLE', council_retry_count: 11 }) }), 'TRANSIENT_RETRY');
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'DUAL_PROVIDERS_UNAVAILABLE', council_retry_count: 12 }) }), null);
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'DUAL_PROVIDERS_UNAVAILABLE', error: { http_status: 400 } }) }), null);
+  assert.equal(recoveryRoute({ status: 'IN_PROGRESS', response_json: '{}' }), null);
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: '{"state":"WAITING_RETRY","busy_round":3,"retry_after_ms":1}' }), null);
+
+  // 2) watchCouncil works outside 10:30-16:15 (e.g. 01:15 & 18:45 & 22:30), blocked only during midnight rollover (<00:05 / >=23:45)
+  let dispatched = 0;
+  const transport = async () => { dispatched += 1; return { ok: true, status: 204 }; };
+  assert.equal(await watchCouncil(env, { date, hhmm: '00:02' }, async () => false, transport, 1000), null);
+  assert.equal(await watchCouncil(env, { date, hhmm: '23:50' }, async () => false, transport, 1000), null);
+
+  // Insert the exact live Dec 22 FAILED row and verify 18:45 Cairo dispatches TRANSIENT_RETRY!
+  sql.prepare(`INSERT INTO omega_idempotency_keys VALUES (?,?,?,?,?,?,?,?)`).run(
+    `council-public:tamanina_space:${date}`, 'public_youtube_council_decision', 'tamanina_space', 'OMG-CNL-DEC22', 'FAILED', dec22Row.response_json, '2026-12-22T08:19:15Z', '2026-12-22T08:19:15Z',
+  );
+  const t0 = Date.parse('2026-12-22T16:45:00Z');
+  assert.equal(await watchCouncil(env, { date, hhmm: '18:45' }, async () => false, transport, t0), 'DISPATCHED_TRANSIENT_RETRY');
+  assert.equal(await watchCouncil(env, { date, hhmm: '18:50' }, async () => false, transport, t0 + 300_000), 'COOLDOWN_OR_CAP');
+  // After 20m backoff (at 22:30 Cairo) -> retries again past old 3-attempt cap!
+  assert.equal(await watchCouncil(env, { date, hhmm: '22:30' }, async () => false, transport, t0 + 3_600_000), 'DISPATCHED_TRANSIENT_RETRY');
+  assert.equal(dispatched, 2);
+
+  // 3) Once CMTG-PUB:tamanina_space:<date> is saved -> watchCouncil returns null forever
+  sql.prepare(`INSERT INTO creator_meetings VALUES (?,?,?)`).run(`CMTG-PUB:tamanina_space:${date}`, 'tamanina_space', date);
+  assert.equal(await watchCouncil(env, { date, hhmm: '23:00' }, async () => false, transport, t0 + 7_200_000), null);
+  assert.equal(dispatched, 2);
+});
+
+test('Dec 22 P0 regression: Production Council with GEMINI_VISION_ONLY=false fails over on GEMINI_NETWORK_OR_TIMEOUT to Tier-4 Paid Emergency AND reopens prior FAILED row with fresh :cr1 key', async () => {
+  const { executePublicCouncilDecision } = await import('../functions/_omega-dual-intelligence.js');
+  const { measuredRequest } = await import('../functions/_studio-transport.js');
+  const { cairoNow } = await import('../functions/_creator-core.js');
+  const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+  const { ensureLiveActivationTables } = await import('../functions/_omega-live-orchestrator.js');
+
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INT DEFAULT 1, youtube_channel_id TEXT DEFAULT 'UC_TEST');
+    INSERT INTO creator_channels VALUES ('tamanina_space', 1, 'UC_TEST');
+    CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT, meeting_slot TEXT, decision_json TEXT);
+    CREATE TABLE creator_budget_daily (day_utc TEXT, provider TEXT, ceiling_neurons REAL, used_neurons REAL, reserved_neurons REAL, requests_count INT, retries_count INT, updated_at TEXT, PRIMARY KEY (day_utc, provider));
+    CREATE TABLE creator_budget_ledger (reservation_id TEXT PRIMARY KEY, day_utc TEXT, provider TEXT, model TEXT, episode_id TEXT, scene_index INT, estimated_neurons REAL, actual_neurons REAL, status TEXT, note TEXT, created_at TEXT, updated_at TEXT);
+  `);
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = {
+    prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }),
+    async batch(stmts) { const out = []; for (const s of stmts) out.push(await s.run()); return out; },
+    async exec(s) { sql.exec(s); },
+  };
+  await ensureOmegaTables(db);
+  await ensureLiveActivationTables(db);
+  sql.exec("INSERT OR REPLACE INTO omega_activation_state(id,operating_mode,auto_protection_active,updated_at) VALUES ('global','LIVE_ADAPTIVE',0,datetime('now'))");
+  sql.exec("UPDATE omega_control_state SET omega_enabled=1, kill_switch_active=0 WHERE id='global'");
+  sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES ('studio-qual-proof','studio_atomic_claim','tamanina_space','OMG-QUAL','COMPLETED',?,datetime('now','-1 day'),datetime('now','-1 day'))`)
+    .run(JSON.stringify({ final_qa_model: 'gemini-3.8-flash' }));
+
+  const today = cairoNow().date;
+  const auditKey = `council-public:tamanina_space:${today}`;
+  // Pre-seed an ALREADY-FAILED row with BOTH primary reservations already used (so legacy single-resume cannot match, proving multi-attempt :cr1 reopen!)
+  sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+    VALUES (?, 'public_youtube_council_decision', 'tamanina_space', 'OMG-PRIOR-CORR', 'FAILED', ?, datetime('now','-20 minutes'), datetime('now','-20 minutes'))`)
+    .run(auditKey, JSON.stringify({
+      status: 'GEMINI_OUTCOME_UNCERTAIN',
+      trace_id: 'OMG-TRC-102EDD18',
+      error: { stage: 'public_youtube_council_decision', classification: 'PROVIDER_UNVERIFIED', http_status: null, trace_id: 'OMG-TRC-102EDD18' },
+    }));
+  sql.prepare(`INSERT INTO omega_resource_reservations (id, channel_id, correlation_id, idempotency_key, day_key, call_category, units_reserved, units_actual, estimated_cost_usd, status, created_at, updated_at)
+    VALUES ('RES-G1','tamanina_space','OMG-PRIOR-CORR',?,?,'operations:primary_llm:provider:studio-free:gemini-3.8-flash',1,1,0,'RECONCILED',datetime('now','-20 minutes'),datetime('now','-20 minutes'))`)
+    .run(`public-gemini:council-public:${today}`, today);
+  sql.prepare(`INSERT INTO omega_resource_reservations (id, channel_id, correlation_id, idempotency_key, day_key, call_category, units_reserved, units_actual, estimated_cost_usd, status, created_at, updated_at)
+    VALUES ('RES-S1','tamanina_space','OMG-PRIOR-CORR',?,?,'operations:primary_llm:provider:sandbase-shared-free',1,1,0,'RECONCILED',datetime('now','-20 minutes'),datetime('now','-20 minutes'))`)
+    .run(`shared-sandbase:council-public:${today}`, today);
+
+  const env = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_GEMINI_VISION_ONLY: 'false',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3.8-flash',
+    P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'test-gem-key',
+    SANDBASE_API_KEY: 'test-sb-key',
+    P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED: 'true',
+    P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+    P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.10',
+  };
+
+  let gemCalls = 0;
+  let paidCalls = 0;
+  const mockFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('generativelanguage.googleapis.com')) {
+      gemCalls += 1;
+      throw new DOMException('Simulated Gemini timeout', 'TimeoutError');
+    }
+    if (u.includes('api.sandbase.ai/v1/chat/completions')) {
+      const body = JSON.parse(init.body);
+      if (body.model === EMERGENCY_PAID_SANDBASE_MODEL) {
+        paidCalls += 1;
+        return Response.json({
+          id: 'sb-council-rescue-1',
+          model: EMERGENCY_PAID_SANDBASE_MODEL,
+          choices: [{ message: { content: JSON.stringify({ growth_diagnosis_ar: 'تشخيص موثق', today_primary_slot: { topic_ar: 'فكرة جديدة', hook_ar: 'خطاف', decision: 'APPROVE_SLOT' } }) } }],
+          usage: { prompt_tokens: 900, completion_tokens: 400, total_tokens: 1300, cost_usd: 0.0028 },
+        });
+      }
+      return new Response('busy', { status: 503 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // Run with fetchImpl injected directly via executePublicCouncilDecision -> must reopen FAILED row with :cr1,
+  // hit Gemini timeout, and IMMEDIATELY fail over to Tier-4 Paid Emergency (even with GEMINI_VISION_ONLY='false'!)
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = mockFetch;
+  let res;
+  try {
+    res = await measuredRequest(env, () => executePublicCouncilDecision(db, env, {
+      councilDate: today,
+      publicSubscribers: 45,
+      publicVideoCount: 12,
+      resumeScheduledCouncil: true,
+    }));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.provider, 'sandbase_deepseek_paid_emergency');
+  assert.equal(res.scheduled_backup, true);
+  assert.equal(res.failover_triggered, true);
+  assert.ok(res.prior_trace_id, 'must preserve prior_trace_id for meeting.js verification');
+  assert.equal(gemCalls, 1, 'reopened :cr1 attempt must get a fresh Gemini reservation without GEMINI_ALREADY_CLAIMED');
+  assert.equal(paidCalls, 1, 'must fail over cleanly to capped SandBase Paid Emergency');
+  const settled = sql.prepare('SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key=?').get(auditKey);
+  assert.equal(settled.status, 'COMPLETED');
+  assert.equal(JSON.parse(settled.response_json).council_retry_count, 1);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM omega_emergency_spend_ledger WHERE status='SETTLED'").get().n, 1);
+});
+
+test('Dec 22 P0 regression: maybeDispatchLateStudioRender catches up ready episodes outside 16:15/19:15 while respecting 2/day cap, active locks, active GitHub runs, and cooldown', async () => {
+  const fs = await import('node:fs');
+  const { maybeDispatchLateStudioRender } = await import('../functions/_omega-autonomous-institution.js');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INT DEFAULT 1);
+    INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+    CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, auto_protection_active INT DEFAULT 0);
+    INSERT INTO omega_activation_state VALUES ('global', 'LIVE_ADAPTIVE', 0);
+    CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, omega_enabled INT DEFAULT 1, kill_switch_active INT DEFAULT 0);
+    INSERT INTO omega_control_state VALUES ('global', 1, 0);
+    CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, status TEXT);
+    CREATE TABLE creator_episodes (id TEXT PRIMARY KEY, channel_id TEXT, publish_status TEXT, youtube_video_id TEXT, created_at TEXT, updated_at TEXT);
+  `);
+  sql.exec(fs.readFileSync(new URL('../migrations/0026_studio_integrity.sql', import.meta.url), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = { prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }) };
+  const env = { DB: db, P2MEDIA_RUNTIME_ENV: 'production', GITHUB_DISPATCH_TOKEN: 'gh_tok' };
+  const date = '2026-12-22';
+
+  let dispatches = 0;
+  let activeRuns = [];
+  const mockFetch = async (url, init) => {
+    if (String(url).includes('/runs?')) return Response.json({ workflow_runs: activeRuns });
+    if (String(url).includes('/dispatches')) {
+      dispatches += 1;
+      const body = JSON.parse(init.body);
+      assert.equal(body.inputs.channel_id, 'tamanina_space');
+      assert.equal(body.inputs.publish_youtube, 'true');
+      return new Response(null, { status: 204 });
+    }
+    return new Response('err', { status: 500 });
+  };
+
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-LATE-1','tamanina_space','ypp_approved_ready_to_render','','2026-12-22T15:00:00Z','2026-12-22T15:00:00Z')`).run();
+
+  // 1) Outside catch-up window -> never races 16:15 or 19:15 crons
+  const early = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '16:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(early.reason, 'OUTSIDE_CATCHUP_WINDOW');
+
+  // 2) Active GitHub run -> fail-closed
+  activeRuns = [{ id: 99, status: 'in_progress' }];
+  const busy = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(busy.reason, 'STUDIO_ALREADY_RUNNING');
+  activeRuns = [];
+
+  // 3) Active studio lock -> blocked
+  sql.prepare(`INSERT INTO omega_idempotency_keys VALUES ('studio-active:tamanina_space:EP-X','studio_active','tamanina_space','IN_PROGRESS')`).run();
+  const locked = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(locked.reason, 'ACTIVE_STUDIO_LOCK');
+  sql.exec('DELETE FROM omega_idempotency_keys');
+
+  // 4) Clean slot-1 catch-up at 17:15 -> dispatches once, then enforces 45m cooldown
+  const ok1 = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(ok1.dispatched, true);
+  assert.equal(ok1.reason, 'DISPATCHED_LATE_STUDIO_CATCHUP');
+  const cd = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:30', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_900_000 });
+  assert.equal(cd.reason, 'COOLDOWN_OR_CAP');
+  assert.equal(dispatches, 1);
+
+  // 5) Once 2 episodes published today -> WINDOW_DAILY_TARGET_MET (never exceeds 2 Shorts/day!)
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-1','tamanina_space','published_youtube_verified','vid1','2026-12-22T15:00:00Z','2026-12-22T15:30:00Z')`).run();
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-2','tamanina_space','youtube_upload_scheduled','vid2','2026-12-22T17:00:00Z','2026-12-22T17:30:00Z')`).run();
+  const full = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '20:30', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 9_000_000 });
+  assert.equal(full.dispatched, false);
+  assert.equal(full.reason, 'WINDOW_DAILY_TARGET_MET');
+  assert.equal(dispatches, 1);
+});
+
+test('Dec 22 P0 regression: followupVerdicts & release receipt gates accept capped sandbase_deepseek_paid_emergency (<= $0.05) and reject unapproved paid costs', async () => {
+  const { followupVerdicts } = await import('../functions/_omega-public-workday.js');
+  const plan = {
+    today_primary_slot: { decision: 'APPROVE_SLOT' },
+    today_secondary_slot: { decision: 'APPROVE_SLOT' },
+  };
+  const makeReview = (receipt) => [{
+    job: { review: true, owner_role_id: 'AGT-01' },
+    artifact: {
+      employee_id: 'AGT-01',
+      receipt,
+      text_ar: JSON.stringify({ slot_decisions: { primary: 'APPROVE_SLOT', secondary: 'APPROVE_SLOT' } }),
+    },
+  }];
+  assert.deepEqual(followupVerdicts(plan, makeReview({ response_id: 'r1', provider: 'sandbase_deepseek_paid_emergency', cost_usd: 0.004 })), { primary: 'APPROVE_SLOT', secondary: 'APPROVE_SLOT' });
+  assert.deepEqual(followupVerdicts(plan, makeReview({ response_id: 'r2', provider: 'sandbase_deepseek_paid_emergency', cost_usd: 0.09 })), { primary: 'HOLD_DAY', secondary: 'HOLD_DAY' });
+  assert.deepEqual(followupVerdicts(plan, makeReview({ response_id: 'r3', provider: 'unknown_paid', cost_usd: 0.004 })), { primary: 'HOLD_DAY', secondary: 'HOLD_DAY' });
+});
