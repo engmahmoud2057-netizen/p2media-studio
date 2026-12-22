@@ -227,9 +227,12 @@ test('emergency paid refuses spend immediately when kill switch is active', asyn
 test('studio-flight allows only capped sandbase_deepseek_paid_emergency while keeping all other non-zero costs BILLING_BLOCKED', async () => {
   const fs = await import('node:fs');
   const src = fs.readFileSync(new URL('../functions/_studio-flight.js', import.meta.url), 'utf8');
+  const dual = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
   assert.match(src, /const approvedEmergencyPaid = result\?\.provider==='sandbase_deepseek_paid_emergency'/);
   assert.match(src, /cost<=0\.05/);
   assert.match(src, /if \(cost!==null && cost!==0 && !approvedEmergencyPaid\) throw Error\('BILLING_BLOCKED'\);/);
+  assert.match(src, /fetchImpl\.__isStudioFreeTransport = true;/, 'studioCall must mark its free-only outbound transport wrapper');
+  assert.match(dual, /fetchImpl: fetchImpl\?\.__isStudioFreeTransport \? null : fetchImpl/, 'tryPaidStudio must not route capped paid SandBase through freeRoute() outbound wrapper (OMG-EMG-EA61DBB5-646 regression)');
 });
 
 test('Telegram 4-tier ladder guarantees Tier-4 reserve headroom and never leaves Tier-1 unbounded past 65s (OMG-TRC-26223A23 regression)', async () => {

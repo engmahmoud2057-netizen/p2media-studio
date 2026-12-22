@@ -3537,7 +3537,9 @@ export async function executeDualReasoning(db, env = {}, {
               maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
               jsonMode,
               thinkingLevel: 'low',
-              fetchImpl,
+              // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
+              // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
+              fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
             });
             if (paid?.ok && paid.text) {
               const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;

@@ -70,6 +70,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     }
     return response;
   };
+  fetchImpl.__isStudioFreeTransport = true;
   await event('LLM_CALL_STARTED');
   let busy=false;
   try {
