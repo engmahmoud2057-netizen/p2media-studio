@@ -324,7 +324,7 @@ test('Dec 21 P0 regression: Arena V4 Workers AI recovery is blocked during Cairo
   assert.equal(nightRes.dispatched, true);
 });
 
-test('Dec 22 P0 regression: persistent anytime watchCouncil runs 00:05-23:45 Cairo, recovers OMG-TRC-102EDD18 GEMINI_OUTCOME_UNCERTAIN, caps at 12 retries, and stops once meeting exists', async () => {
+test('Dec 22 P0 regression: persistent anytime watchCouncil runs 02:05-23:45 Cairo (post-00:00 UTC DeepSeek reset), recovers OMG-TRC-102EDD18 GEMINI_OUTCOME_UNCERTAIN, caps at 12 retries, and stops once meeting exists', async () => {
   const fs = await import('node:fs');
   const { watchCouncil, recoveryRoute } = await import('../functions/_council-watch.js');
   const sql = new DatabaseSync(':memory:');
@@ -365,10 +365,11 @@ test('Dec 22 P0 regression: persistent anytime watchCouncil runs 00:05-23:45 Cai
   assert.equal(recoveryRoute({ status: 'IN_PROGRESS', response_json: '{}' }), null);
   assert.equal(recoveryRoute({ status: 'FAILED', response_json: '{"state":"WAITING_RETRY","busy_round":3,"retry_after_ms":1}' }), null);
 
-  // 2) watchCouncil works outside 10:30-16:15 (e.g. 01:15 & 18:45 & 22:30), blocked only during midnight rollover (<00:05 / >=23:45)
+  // 2) watchCouncil starts at 02:05 Cairo (right after 00:00 UTC DeepSeek & Workers AI reset) through 23:45, blocked before 02:05 and >= 23:45
   let dispatched = 0;
   const transport = async () => { dispatched += 1; return { ok: true, status: 204 }; };
-  assert.equal(await watchCouncil(env, { date, hhmm: '00:02' }, async () => false, transport, 1000), null);
+  assert.equal(await watchCouncil(env, { date, hhmm: '00:30' }, async () => false, transport, 1000), null);
+  assert.equal(await watchCouncil(env, { date, hhmm: '01:55' }, async () => false, transport, 1000), null);
   assert.equal(await watchCouncil(env, { date, hhmm: '23:50' }, async () => false, transport, 1000), null);
 
   // Insert the exact live Dec 22 FAILED row and verify 18:45 Cairo dispatches TRANSIENT_RETRY!

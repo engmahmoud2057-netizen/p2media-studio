@@ -47,11 +47,12 @@ export async function alertCouncil(env,date,status,trace) {
 
 // Dispatch a separate, ordinary workflow. The heartbeat never runs inference,
 // and doesn't require a workday (the council creates that row).
-// Persistent anytime policy: not tied to 10:15 only — keeps retrying throughout
-// the Cairo day (00:05–23:45) with safe cooldown/dedup until today's Council convenes.
+// Persistent anytime policy: not tied to 10:15 only — starts right after the
+// 00:00 UTC (02:00 Cairo) DeepSeek + Workers AI daily free-quota reset and keeps
+// retrying throughout the Cairo day (02:05–23:45) with safe cooldown/dedup until today's Council convenes.
 export async function watchCouncil(env,clock,active,transport,now=Date.now()) {
   const {date,hhmm}=clock,db=env.DB;
-  if(env.P2MEDIA_RUNTIME_ENV!=='production'||hhmm<'00:05'||hhmm>='23:45') return null;
+  if(env.P2MEDIA_RUNTIME_ENV!=='production'||hhmm<'02:05'||hhmm>='23:45') return null;
   const allowed=await db.prepare(`SELECT 1 live FROM creator_channels c JOIN omega_activation_state a ON a.id='global'
     JOIN omega_control_state o ON o.id=a.id WHERE c.id=? AND c.auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE'
     AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1
