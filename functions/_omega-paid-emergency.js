@@ -189,15 +189,18 @@ export async function callEmergencyPaidSandBase(db, env, {
       .bind(new Date().toISOString(), resId).run().catch(() => {});
     return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
   }
-  const timeoutMs = liveCtx ? Math.min(28000, Math.max(8000, remMs - 4000)) : 45000;
   const isDeepSeekPaid = targetModel === EMERGENCY_PAID_SANDBASE_MODEL && !hasMultimodal;
   const rawThinking = String(thinkingLevel || 'low').trim().toLowerCase();
-  // DeepSeek V4.1 counts reasoning_content against max_tokens: 'medium'/'high' with 2048-3072 tokens
-  // truncated reasoning before emitting content (TOKEN_ESTIMATED_EMPTY). Cap to 'low' (or explicit 'none')
-  // and raise wire max_tokens >= 8192, plus 1 inline rescue retry with reasoning_effort='none' if empty.
+  // DeepSeek V4.1 counts reasoning_content against max_tokens AND can stall >28s in 'low'/'medium' reasoning
+  // on large Arabic workday prompts (OMG-EMG-D69B3590-D0F / OMG-EMG-F9A2AA19-6AE).
+  // Use 'none' directly when request headroom is tight (<26s), otherwise cap Attempt 1 ('low') to 18s
+  // and auto-rescue with 1 inline 'none' retry (~4s) on BOTH empty content AND TimeoutError.
   const effThinking = isDeepSeekPaid
-    ? (rawThinking === 'none' ? 'none' : 'low')
+    ? ((rawThinking === 'none' || (liveCtx && remMs < 26000)) ? 'none' : 'low')
     : (liveCtx && rawThinking === 'high' ? 'medium' : (['none', 'low', 'medium', 'high'].includes(rawThinking) ? rawThinking : 'medium'));
+  const timeoutMs = (isDeepSeekPaid && effThinking !== 'none')
+    ? (liveCtx ? Math.min(18000, Math.max(8000, remMs - 14000)) : 30000)
+    : (liveCtx ? Math.min(24000, Math.max(8000, remMs - 4000)) : 45000);
   const requestMaxTokens = isDeepSeekPaid
     ? Math.max(8192, Number(maxTokens) || 4096)
     : (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null);
@@ -247,7 +250,25 @@ export async function callEmergencyPaidSandBase(db, env, {
   };
 
   try {
-    let attempt = await runPaidAttempt(effThinking, timeoutMs);
+    let attempt = null;
+    let retriedWithoutReasoning = false;
+    let retriedAfterTimeout = false;
+    try {
+      attempt = await runPaidAttempt(effThinking, timeoutMs);
+    } catch (firstErr) {
+      const isTimeoutLike = firstErr?.name === 'TimeoutError'
+        || firstErr?.name === 'AbortError'
+        || /timeout|abort/i.test(String(firstErr?.message || ''));
+      const remAfterTimeout = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
+      if (isTimeoutLike && isDeepSeekPaid && effThinking !== 'none' && remAfterTimeout >= 9000) {
+        const rescueTimeoutMs = liveCtx ? Math.min(20000, Math.max(7000, remAfterTimeout - 3000)) : 30000;
+        attempt = await runPaidAttempt('none', rescueTimeoutMs);
+        retriedWithoutReasoning = true;
+        retriedAfterTimeout = true;
+      } else {
+        throw firstErr;
+      }
+    }
     if (!attempt.ok) {
       await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
         .bind(`HTTP_${attempt.status}`, new Date().toISOString(), resId).run().catch(() => {});
@@ -257,9 +278,8 @@ export async function callEmergencyPaidSandBase(db, env, {
     let totalOutTok = attempt.outTok;
     let totalActualUsd = attempt.actualUsd;
     let allReported = attempt.reported !== null;
-    let retriedWithoutReasoning = false;
 
-    if (!attempt.text && isDeepSeekPaid && effThinking !== 'none') {
+    if (!attempt.text && isDeepSeekPaid && effThinking !== 'none' && !retriedWithoutReasoning) {
       const remAfter1 = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
       if (remAfter1 >= 9000) {
         const retryTimeoutMs = liveCtx ? Math.min(20000, Math.max(7000, remAfter1 - 3000)) : 30000;
@@ -307,6 +327,7 @@ export async function callEmergencyPaidSandBase(db, env, {
           cost_usd: actualUsd,
           cost_source: costSource,
           retried_without_reasoning: retriedWithoutReasoning,
+          retried_after_timeout: retriedAfterTimeout,
           daily_spent_usd: dailyAfter.spent_usd,
           daily_cap_usd: dailyAfter.cap_usd,
           latency_ms: Date.now() - t0,
@@ -338,7 +359,7 @@ export async function callEmergencyPaidSandBase(db, env, {
       },
     };
   } catch (err) {
-    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', cost_source=?, updated_at=? WHERE id=?")
+    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source=?, updated_at=? WHERE id=?")
       .bind(String(err?.name || 'NETWORK_ERROR').slice(0, 40), new Date().toISOString(), resId).run().catch(() => {});
     return deny('EMERGENCY_PAID_TRANSPORT_ERROR', { detail: String(err?.message || err).slice(0, 140), latency_ms: Date.now() - t0 });
   }

@@ -168,6 +168,45 @@ test('emergency paid DeepSeek raises wire max_tokens>=8192 with low reasoning an
   assert.ok(ledgerRows[0].actual_usd > 0.003 && ledgerRows[0].actual_usd < 0.006);
 });
 
+test('emergency paid DeepSeek rescues TimeoutError on large workday council prompts with inline reasoning_effort=none retry (OMG-EMG-F9A2AA19-6AE regression)', async () => {
+  const db = makeD1();
+  const env = makeProdEnv({ P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.10' });
+  const efforts = [];
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    efforts.push(body.reasoning_effort);
+    if (efforts.length === 1) {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    return Response.json({
+      id: 'sb-timeout-rescued-2',
+      model: body.model,
+      choices: [{ finish_reason: 'stop', message: { content: '{"assignments":[{"owner_role_id":"AGT-16","task_ar":"تحليل","reason_ar":"سبب","depends_on":[]}]}' } }],
+      usage: { prompt_tokens: 2400, completion_tokens: 350, total_tokens: 2750 },
+    });
+  };
+
+  const res = await callEmergencyPaidSandBase(db, env, {
+    prompt: 'خطة وردية كاملة لقناة طمأنينة',
+    capability: 'live_workday_council',
+    correlationId: 'CORR-TIMEOUT-RESCUE',
+    idempotencyKey: 'emg-timeout-rescue-1',
+    maxTokens: 3072,
+    thinkingLevel: 'low',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(res.ok, true);
+  assert.deepEqual(efforts, ['low', 'none']);
+  assert.equal(res.provider_response.response_id, 'sb-timeout-rescued-2');
+  assert.equal(res.provider_response.usage.cost_evidence_source, 'TOKEN_ESTIMATED');
+  const rows = db.sql.prepare('SELECT status, cost_source, actual_usd FROM omega_emergency_spend_ledger').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'SETTLED');
+  assert.equal(rows[0].cost_source, 'TOKEN_ESTIMATED');
+  assert.ok(rows[0].actual_usd > 0 && rows[0].actual_usd < 0.005);
+});
+
 test('emergency paid refuses spend immediately when kill switch is active', async () => {
   const db = makeD1();
   db.sql.exec("UPDATE omega_control_state SET kill_switch_active = 1 WHERE id = 'global'");

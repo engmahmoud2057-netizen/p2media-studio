@@ -54,7 +54,7 @@ export async function protectedBackup(env,status,options) {
     ? studioReleaseBackupTargets(status, qualified, options)
     : [backupTarget(status, qualified, options.afterGptTimeout)].filter(Boolean);
   const independent=options.independentText===true && status==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED';
-  const maxElapsed = independent ? 40000 : (studioCascade ? 88000 : 72000);
+  const maxElapsed = independent ? 40000 : (studioCascade ? 88000 : 84000);
   if(!models.length || Date.now()-ctx.start>maxElapsed) return null;
   const control=await env.DB.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first();
   if(control?.kill_switch_active!==0) return null;
