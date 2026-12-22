@@ -1730,13 +1730,15 @@ export async function discoverLiveInstitutionalSignals(db, channelId, { nowMs = 
   }
 
   // 3) Unresolved failed / unverified / stale running tasks (> 25m) & orphaned delegations
+  // Note: settled FAILED one-off Telegram chat delegations (`executive_specialist_delegation`) are
+  // NOT active production blockers and must not spam Founder escalations; actively stuck RUNNING ones still alert.
   const stuckTasks = await db.prepare(
     `SELECT id, task_type, status, retry_count, max_retries, error_msg, checkpoint_json, correlation_id, created_at, updated_at
        FROM omega_tasks
       WHERE channel_id = ?
         AND (
           (status IN ('RUNNING', 'IN_PROGRESS') AND updated_at < ?)
-          OR (status IN ('FAILED', 'OUTCOME_UNVERIFIED') AND updated_at >= ?)
+          OR (status IN ('FAILED', 'OUTCOME_UNVERIFIED') AND updated_at >= ? AND task_type != 'executive_specialist_delegation')
         )
         AND task_type != 'autonomous_problem_ownership'
       ORDER BY updated_at DESC LIMIT 6`
@@ -3613,10 +3615,12 @@ export async function recoverAutonomousDailyProductionLifecycle(rawEnv, {
 }
 
 /**
- * Bounded Studio Catch-Up Dispatch (`maybeDispatchLateStudioRender`, $0.00, 0 LLM calls):
- * When today's Council convened later in the day and episodes reached `ypp_approved_ready_to_render`
- * after the fixed 16:15 or 19:15 crons already passed, dispatches `creator_os_studio.yml` safely
- * (strictly respecting the 2 Shorts/day cap, active studio locks, active GitHub runs, and 45m cooldown).
+ * Early & Catch-Up Studio Render Dispatch (`maybeDispatchLateStudioRender`, $0.00, 0 LLM calls):
+ * Renders ready episodes as soon as they reach `ypp_approved_ready_to_render` after the 10:00 Cairo
+ * Gemini quota reset (`10:30–23:30` Cairo, skipping only the exact 16:12–16:20 & 19:12–19:20 cron windows
+ * so it never races the fixed crons). YouTube Data API v3 uploads them as `private` scheduled for
+ * prime-time `publishAt` (`18:30` / `21:30` Cairo), giving 6–9 hours of buffer for QA/TTS retries.
+ * Strictly enforces: 2/day cap, active studio locks, active GitHub runs, and 40m cooldown.
  */
 export async function maybeDispatchLateStudioRender(env, {
   channelId = 'tamanina_space',
@@ -3630,9 +3634,9 @@ export async function maybeDispatchLateStudioRender(env, {
     return { dispatched: false, reason: 'NOT_APPLICABLE' };
   }
   const hhmm = String(cairo?.hhmm || '');
-  const inSlot1Catchup = hhmm >= '16:35' && hhmm < '18:55';
-  const inSlot2Catchup = hhmm >= '19:30' && hhmm < '23:30';
-  if (!inSlot1Catchup && !inSlot2Catchup) {
+  const inRenderWindow = hhmm >= '10:30' && hhmm < '23:30';
+  const racingFixedCron = (hhmm >= '16:12' && hhmm <= '16:20') || (hhmm >= '19:12' && hhmm <= '19:20');
+  if (!inRenderWindow || racingFixedCron) {
     return { dispatched: false, reason: 'OUTSIDE_CATCHUP_WINDOW' };
   }
   const allowed = await db.prepare(`SELECT 1 live FROM creator_channels c
@@ -3658,7 +3662,7 @@ export async function maybeDispatchLateStudioRender(env, {
   ]);
   if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
   if (activeLock?.idempotency_key) return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
-  const dailyTarget = inSlot1Catchup ? 1 : 2;
+  const dailyTarget = 2;
   const doneToday = Number(todayDoneRow?.cnt || 0);
   if (doneToday >= dailyTarget) return { dispatched: false, reason: 'WINDOW_DAILY_TARGET_MET', done_today: doneToday, target: dailyTarget };
 
@@ -3680,8 +3684,8 @@ export async function maybeDispatchLateStudioRender(env, {
   }
 
   const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}`, nowMs, {
-    maxAttempts: 4,
-    baseBackoffMs: 2700000,
+    maxAttempts: 6,
+    baseBackoffMs: 2400000,
     maxBackoffMs: 3600000,
   }).catch(() => false);
   if (!claimed) return { dispatched: false, reason: 'COOLDOWN_OR_CAP' };
@@ -3712,7 +3716,7 @@ export async function maybeDispatchLateStudioRender(env, {
   const ok = Boolean(disp?.ok || disp?.status === 204);
   return {
     dispatched: ok,
-    reason: ok ? 'DISPATCHED_LATE_STUDIO_CATCHUP' : `DISPATCH_HTTP_${disp?.status || 0}`,
+    reason: ok ? 'DISPATCHED_EARLY_STUDIO_RENDER' : `DISPATCH_HTTP_${disp?.status || 0}`,
     episode_id: readyEp.id,
     http_status: disp?.status || 0,
     done_today: doneToday,

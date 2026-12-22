@@ -551,37 +551,78 @@ test('Dec 22 P0 regression: maybeDispatchLateStudioRender catches up ready episo
 
   sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-LATE-1','tamanina_space','ypp_approved_ready_to_render','','2026-12-22T15:00:00Z','2026-12-22T15:00:00Z')`).run();
 
-  // 1) Outside catch-up window -> never races 16:15 or 19:15 crons
-  const early = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '16:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
-  assert.equal(early.reason, 'OUTSIDE_CATCHUP_WINDOW');
+  // 1) Before 10:30 quota reset OR right on 16:15/19:15 fixed cron -> OUTSIDE_CATCHUP_WINDOW
+  const beforeReset = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '10:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(beforeReset.reason, 'OUTSIDE_CATCHUP_WINDOW');
+  const onCron = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '16:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(onCron.reason, 'OUTSIDE_CATCHUP_WINDOW');
+  const onCron2 = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '19:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  assert.equal(onCron2.reason, 'OUTSIDE_CATCHUP_WINDOW');
 
   // 2) Active GitHub run -> fail-closed
   activeRuns = [{ id: 99, status: 'in_progress' }];
-  const busy = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  const busy = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '11:45', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
   assert.equal(busy.reason, 'STUDIO_ALREADY_RUNNING');
   activeRuns = [];
 
   // 3) Active studio lock -> blocked
   sql.prepare(`INSERT INTO omega_idempotency_keys VALUES ('studio-active:tamanina_space:EP-X','studio_active','tamanina_space','IN_PROGRESS')`).run();
-  const locked = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  const locked = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '11:45', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
   assert.equal(locked.reason, 'ACTIVE_STUDIO_LOCK');
   sql.exec('DELETE FROM omega_idempotency_keys');
 
-  // 4) Clean slot-1 catch-up at 17:15 -> dispatches once, then enforces 45m cooldown
-  const ok1 = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:15', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
+  // 4) Early morning render at 11:45 (right after episode ready, 6+ hours before 18:30 publishAt!) -> dispatches once, then enforces 40m cooldown
+  const ok1 = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '11:45', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
   assert.equal(ok1.dispatched, true);
-  assert.equal(ok1.reason, 'DISPATCHED_LATE_STUDIO_CATCHUP');
-  const cd = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '17:30', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_900_000 });
+  assert.equal(ok1.reason, 'DISPATCHED_EARLY_STUDIO_RENDER');
+  const cd = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '12:00', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_900_000 });
   assert.equal(cd.reason, 'COOLDOWN_OR_CAP');
   assert.equal(dispatches, 1);
 
-  // 5) Once 2 episodes published today -> WINDOW_DAILY_TARGET_MET (never exceeds 2 Shorts/day!)
-  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-1','tamanina_space','published_youtube_verified','vid1','2026-12-22T15:00:00Z','2026-12-22T15:30:00Z')`).run();
-  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-2','tamanina_space','youtube_upload_scheduled','vid2','2026-12-22T17:00:00Z','2026-12-22T17:30:00Z')`).run();
-  const full = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '20:30', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 9_000_000 });
+  // 5) Once 2 episodes published/scheduled today -> WINDOW_DAILY_TARGET_MET (never exceeds 2 Shorts/day!)
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-1','tamanina_space','published_youtube_verified','vid1','2026-12-22T10:00:00Z','2026-12-22T10:30:00Z')`).run();
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-2','tamanina_space','youtube_upload_scheduled','vid2','2026-12-22T11:00:00Z','2026-12-22T11:30:00Z')`).run();
+  const full = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '13:30', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 9_000_000 });
   assert.equal(full.dispatched, false);
   assert.equal(full.reason, 'WINDOW_DAILY_TARGET_MET');
   assert.equal(dispatches, 1);
+});
+
+test('Dec 22 noise regression: discoverLiveInstitutionalSignals ignores settled FAILED executive_specialist_delegation chat tasks while preserving active RUNNING delegations & real COUNCIL_ASSIGNMENT failures', async () => {
+  const { discoverLiveInstitutionalSignals } = await import('../functions/_omega-autonomous-institution.js');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE omega_external_reconciliation (id TEXT PRIMARY KEY, channel_id TEXT, status TEXT, external_ref_id TEXT, updated_at TEXT);
+    CREATE TABLE omega_provider_health (provider TEXT PRIMARY KEY, status TEXT, consecutive_failures INT, cooldown_until TEXT, last_error_code TEXT, updated_at TEXT);
+    CREATE TABLE omega_tasks (id TEXT PRIMARY KEY, channel_id TEXT, task_type TEXT, status TEXT, retry_count INT, max_retries INT, error_msg TEXT, checkpoint_json TEXT, correlation_id TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE omega_reasoning_checkpoints (id TEXT PRIMARY KEY, channel_id TEXT, capability TEXT, employee_id TEXT, status TEXT, last_error TEXT, correlation_id TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE creator_episodes (id TEXT PRIMARY KEY, channel_id TEXT, title_ar TEXT, publish_status TEXT, youtube_video_id TEXT, qa_report_json TEXT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT);
+    CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, status TEXT, response_json TEXT, updated_at TEXT);
+    CREATE TABLE omega_telegram_outbox (id TEXT PRIMARY KEY, channel_id TEXT, category TEXT, status TEXT, retry_safe INT, created_at TEXT, updated_at TEXT);
+    CREATE TABLE creator_budget_daily (day_utc TEXT, provider TEXT, used_neurons REAL, ceiling_neurons REAL, updated_at TEXT);
+    CREATE TABLE omega_execution_traces (execution_id TEXT PRIMARY KEY, channel_id TEXT, capability TEXT, latency_ms INT, observed_outcome TEXT, created_at TEXT);
+  `);
+  const recent = new Date().toISOString();
+  const stale = new Date(Date.now() - 45 * 60 * 1000).toISOString();
+  // Settled FAILED Telegram chat delegation -> MUST NOT trigger escalation noise
+  sql.prepare(`INSERT INTO omega_tasks VALUES ('OMG-TSK-DEL-OLD','tamanina_space','executive_specialist_delegation','FAILED',0,1,'GEMINI_SKIPPED_FOR_EMERGENCY_PAID_RESERVE','{}','C1',?,?)`).run(recent, recent);
+  // Actively stuck RUNNING delegation > 25m -> MUST still trigger
+  sql.prepare(`INSERT INTO omega_tasks VALUES ('OMG-TSK-DEL-STUCK','tamanina_space','executive_specialist_delegation','RUNNING',0,1,'','{}','C2',?,?)`).run(stale, stale);
+  // Real FAILED workday COUNCIL_ASSIGNMENT -> MUST still trigger
+  sql.prepare(`INSERT INTO omega_tasks VALUES ('OMG-TSK-WD-REAL','tamanina_space','COUNCIL_ASSIGNMENT','FAILED',0,2,'WORKDAY_ARTIFACT_UNVERIFIED','{}','C3',?,?)`).run(recent, recent);
+
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = { prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }) };
+  const sigs = await discoverLiveInstitutionalSignals(db, 'tamanina_space');
+  const taskIds = sigs.filter((s) => s.signal_type === 'failed_or_unverified_task').map((s) => s.evidence_id);
+  assert.ok(!taskIds.includes('OMG-TSK-DEL-OLD'), 'settled FAILED Telegram delegation must not spam escalations');
+  assert.ok(taskIds.includes('OMG-TSK-DEL-STUCK'), 'actively stuck RUNNING delegation must still alert');
+  assert.ok(taskIds.includes('OMG-TSK-WD-REAL'), 'real COUNCIL_ASSIGNMENT failure must still alert');
 });
 
 test('Dec 22 P0 regression: followupVerdicts & release receipt gates accept capped sandbase_deepseek_paid_emergency (<= $0.05) and reject unapproved paid costs', async () => {
