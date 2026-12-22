@@ -3794,6 +3794,65 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     || (wdRow && ['WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED', 'COUNCIL_UNVERIFIED', 'WORKER_FAILED'].includes(wdRow.status) && wdAgeMs > 25 * 60 * 1000)
     || (wdRow && ['COMPLETED', 'PARTIAL'].includes(wdRow.status))
   );
+  // (a.1) FAST zero-LLM critical dispatches (< 2s total) MUST run BEFORE slow LLM-bound `recoverAutonomousDailyProductionLifecycle`
+  // so a 90s episode-release step can NEVER starve Telegram recovery or Early Studio Render dispatch!
+  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
+  const openTgRow = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints
+      WHERE channel_id = ? AND capability = 'private_telegram'
+        AND (status = 'TG_WAITING'
+             OR (status IN ('TG_RUNNING', 'TG_INLINE_RUNNING') AND datetime(updated_at) <= datetime('now', '-5 minutes')))`
+  ).bind(channelId).first().catch(() => ({ cnt: 0 }));
+  const openTgCount = Number(openTgRow?.cnt || 0);
+  let telegramRecoveryDispatch = { needed: openTgCount > 0, dispatched: false, open_checkpoints: openTgCount };
+  if (openTgCount > 0 && ghToken) {
+    try {
+      const activeResp = await fetchImpl(
+        'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/runs?per_page=5',
+        {
+          headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0' },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      const activeData = activeResp?.ok ? await activeResp.json().catch(() => null) : null;
+      const alreadyRunning = Boolean((activeData?.workflow_runs || []).some((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)));
+      if (!alreadyRunning) {
+        const disp = await fetchImpl(
+          'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/dispatches',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0',
+            },
+            signal: AbortSignal.timeout(8000),
+            body: JSON.stringify({ ref: 'main', inputs: { mode: 'general_sweep' } }),
+          },
+        );
+        telegramRecoveryDispatch = {
+          needed: true,
+          dispatched: disp?.status === 204 || disp?.ok === true,
+          http_status: disp?.status || 0,
+          open_checkpoints: openTgCount,
+        };
+      } else {
+        telegramRecoveryDispatch = { needed: true, dispatched: false, reason: 'ALREADY_RUNNING', open_checkpoints: openTgCount };
+      }
+    } catch (err) {
+      telegramRecoveryDispatch = { needed: true, dispatched: false, error: String(err?.message || err).slice(0, 120), open_checkpoints: openTgCount };
+    }
+  }
+
+  const studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
+    channelId,
+    cairo,
+    fetchImpl,
+    nowMs,
+  }).catch((err) => ({ dispatched: false, reason: 'CATCHUP_ERROR', error: String(err?.message || err).slice(0, 120) }));
+
+  // (a.2) Workday continuation / release check if workday is stalled >25m or completed awaiting release
   let lifecycle = null;
   if (needsWorkdayLifecycle && String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
     lifecycle = await recoverAutonomousDailyProductionLifecycle(env, {
@@ -3833,14 +3892,6 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }).catch((err) => ({ ok: false, error: String(err?.message || err).slice(0, 140) }));
   }
 
-  // (b.55) Bounded Studio Catch-Up Dispatch when episodes finish after 16:15/19:15 windows
-  const studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
-    channelId,
-    cairo,
-    fetchImpl,
-    nowMs,
-  }).catch((err) => ({ dispatched: false, reason: 'CATCHUP_ERROR', error: String(err?.message || err).slice(0, 120) }));
-
   // (b.6) Immediate durable delivery & retry sweep for all pending/interrupted FORGE invention proposals (zero daily cap!)
   let forgeProposalDelivery = null;
   if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
@@ -3862,56 +3913,6 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       fetchImpl,
       nowMs,
     }).catch(() => null);
-  }
-
-  // (c) Check open Telegram checkpoints (TG_RUNNING > 5m or TG_WAITING) -> dispatch private_telegram_recovery.yml
-  const openTgRow = await db.prepare(
-    `SELECT COUNT(*) AS cnt FROM omega_reasoning_checkpoints
-      WHERE channel_id = ? AND capability = 'private_telegram'
-        AND (status = 'TG_WAITING'
-             OR (status IN ('TG_RUNNING', 'TG_INLINE_RUNNING') AND datetime(updated_at) <= datetime('now', '-5 minutes')))`
-  ).bind(channelId).first().catch(() => ({ cnt: 0 }));
-  const openTgCount = Number(openTgRow?.cnt || 0);
-  let telegramRecoveryDispatch = { needed: openTgCount > 0, dispatched: false, open_checkpoints: openTgCount };
-  const ghToken = String(env?.GITHUB_DISPATCH_TOKEN || '').trim();
-  if (openTgCount > 0 && ghToken) {
-    try {
-      const activeResp = await fetchImpl(
-        'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/runs?per_page=5',
-        {
-          headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0' },
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      const activeData = activeResp?.ok ? await activeResp.json().catch(() => null) : null;
-      const alreadyRunning = Boolean((activeData?.workflow_runs || []).some((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r.status)));
-      if (!alreadyRunning) {
-        const disp = await fetchImpl(
-          'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/private_telegram_recovery.yml/dispatches',
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${ghToken}`,
-              Accept: 'application/vnd.github+json',
-              'Content-Type': 'application/json',
-              'User-Agent': 'P2Media-Cloudflare-Heartbeat/1.0',
-            },
-            signal: AbortSignal.timeout(8000),
-            body: JSON.stringify({ ref: 'main', inputs: { mode: 'general_sweep' } }),
-          },
-        );
-        telegramRecoveryDispatch = {
-          needed: true,
-          dispatched: disp?.status === 204 || disp?.ok === true,
-          http_status: disp?.status || 0,
-          open_checkpoints: openTgCount,
-        };
-      } else {
-        telegramRecoveryDispatch = { needed: true, dispatched: false, reason: 'ALREADY_RUNNING', open_checkpoints: openTgCount };
-      }
-    } catch (err) {
-      telegramRecoveryDispatch = { needed: true, dispatched: false, error: String(err?.message || err).slice(0, 120), open_checkpoints: openTgCount };
-    }
   }
 
   await writeOmegaAuditLog(db, {

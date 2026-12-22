@@ -534,6 +534,40 @@ export async function runPrivateTelegramGemini(env, prompt, {
     } catch {}
     return null;
   };
+  const tryEmergencyPaidPrivateBackup = async (reasonCode, priorCalls) => {
+    try {
+      const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
+      if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
+        const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
+          prompt: clean.text,
+          channelId,
+          employeeId: employeeId || 'AGT-10',
+          capability: 'private_telegram_conversation',
+          correlationId,
+          idempotencyKey: `emg-tg:${correlationId || 'tg'}:${crypto.randomUUID().slice(0, 8)}`,
+          maxTokens: 2048,
+          jsonMode: true,
+          thinkingLevel: resolvedThinking || 'medium',
+          fetchImpl,
+        });
+        if (paidRes?.ok && paidRes.text) {
+          return {
+            calls: priorCalls + 1,
+            text: paidRes.text,
+            executionKind: 'QUALIFIED_FALLBACK',
+            metadata: {
+              ...paidRes.provider_response,
+              failover_triggered: true,
+              failover_reason: reasonCode,
+              ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}),
+              latency_ms: Date.now() - start,
+            },
+          };
+        }
+      }
+    } catch {}
+    return null;
+  };
   let deepseekAttempted = false;
   let priorCallsFromDs = 0;
   let deepseekFirstReason = null;
@@ -564,30 +598,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
       const wBackup = await tryWorkersAiPrivateBackup(softReserve.reason || deepseekFirstReason, priorCallsFromDs);
       if (wBackup) return wBackup;
       const callsAfterW = workersAiEmergencyOn ? priorCallsFromDs + 1 : priorCallsFromDs;
-      try {
-        const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
-        if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
-          const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
-            prompt: clean.text,
-            channelId,
-            employeeId: employeeId || 'AGT-10',
-            capability: 'private_telegram_conversation',
-            correlationId,
-            maxTokens: 2048,
-            jsonMode: true,
-            thinkingLevel: resolvedThinking || 'medium',
-            fetchImpl,
-          });
-          if (paidRes?.ok && paidRes.text) {
-            return {
-              calls: callsAfterW + 1,
-              text: paidRes.text,
-              executionKind: 'QUALIFIED_FALLBACK',
-              metadata: { ...paidRes.provider_response, failover_triggered: true, failover_reason: softReserve.reason, latency_ms: Date.now() - start },
-            };
-          }
-        }
-      } catch {}
+      const paidSoft = await tryEmergencyPaidPrivateBackup(softReserve.reason || deepseekFirstReason, callsAfterW);
+      if (paidSoft) return paidSoft;
       return {
         calls: callsAfterW,
         reason: softReserve.reason || 'GEMINI_VISION_SOFT_RESERVE_PROTECTED',
@@ -637,13 +649,20 @@ export async function runPrivateTelegramGemini(env, prompt, {
   if (health.cooldown_active) {
     const service = ['GEMINI_HTTP_503', 'GEMINI_HTTP_504'].includes(health.last_error_code);
     const reason = service ? 'GEMINI_SERVICE_COOLDOWN_ACTIVE' : 'GEMINI_COOLDOWN_ACTIVE';
-    const fb = await tryDeepSeekPrivateFallback(reason, {
+    const fb = deepseekAttempted ? null : await tryDeepSeekPrivateFallback(reason, {
       requested_model: primaryModel, attempted_provider: 'google_gemini', skipped_cooldown: true,
       cooldown_error: service || health.last_error_code === 'GEMINI_HTTP_429' ? health.last_error_code : null,
       cooldown_until: health.cooldown_until,
-    }, 0, start);
+    }, priorCallsFromDs, start);
+    if (fb) return fb;
+    // Both Tier 1 (SandBase :free) and Tier 2 (Gemini cooldown) unavailable -> escalate to Tier 3 (Workers AI $0.00) -> Tier 4 (SandBase Paid $0.10/day)!
+    const wCooldown = await tryWorkersAiPrivateBackup(reason, priorCallsFromDs);
+    if (wCooldown) return wCooldown;
+    const callsAfterCooldownW = workersAiEmergencyOn ? priorCallsFromDs + 1 : priorCallsFromDs;
+    const paidCooldown = await tryEmergencyPaidPrivateBackup(reason, callsAfterCooldownW);
+    if (paidCooldown) return paidCooldown;
     // Do not re-enter Studio admission and retry the same failed fallback.
-    return fb || deny(reason);
+    return deny(reason);
   }
 
   let totalCalls = priorCallsFromDs;
@@ -826,36 +845,8 @@ export async function runPrivateTelegramGemini(env, prompt, {
     const wBackupAfterGem = await tryWorkersAiPrivateBackup(primaryReason, totalCalls);
     if (wBackupAfterGem) return wBackupAfterGem;
     const callsBeforePaid = workersAiEmergencyOn ? totalCalls + 1 : totalCalls;
-    try {
-      const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
-      if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
-        const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
-          prompt: clean.text,
-          channelId,
-          employeeId: employeeId || 'AGT-10',
-          capability: 'private_telegram_conversation',
-          correlationId,
-          maxTokens: 2048,
-          jsonMode: true,
-          thinkingLevel: resolvedThinking || 'medium',
-          fetchImpl,
-        });
-        if (paidRes?.ok && paidRes.text) {
-          return {
-            calls: callsBeforePaid + 1,
-            text: paidRes.text,
-            executionKind: 'QUALIFIED_FALLBACK',
-            metadata: {
-              ...paidRes.provider_response,
-              failover_triggered: true,
-              failover_reason: primaryReason,
-              deepseek_primary_reason: deepseekFirstReason,
-              latency_ms: Date.now() - start,
-            },
-          };
-        }
-      }
-    } catch {}
+    const paidAfterGem = await tryEmergencyPaidPrivateBackup(primaryReason, callsBeforePaid);
+    if (paidAfterGem) return paidAfterGem;
   }
   return { calls: totalCalls, reason: primaryReason, metadata: { ...primaryMeta, ...(deepseekFirstReason ? { deepseek_primary_reason: deepseekFirstReason } : {}) }, executionKind: 'BLOCKED' };
 }

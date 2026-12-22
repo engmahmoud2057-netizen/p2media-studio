@@ -700,3 +700,84 @@ test('Dec 22 studio-release regression: cooldown SANDBASE_HTTP_503 triggers stud
     globalThis.fetch = origFetch;
   }
 });
+
+test('Dec 22 Telegram regression: GEMINI_COOLDOWN_ACTIVE with SandBase :free in cooldown escalates to Tier-3 Workers AI / Tier-4 Paid Emergency instead of leaving messages TG_WAITING forever, and multi-round paid calls use unique keys', async () => {
+  const { runPrivateTelegramGemini } = await import('../functions/_omega-dual-intelligence.js');
+  const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INT DEFAULT 1);
+    INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+    CREATE TABLE omega_provider_health (provider TEXT PRIMARY KEY, status TEXT, consecutive_failures INT, cooldown_until TEXT, last_error_code TEXT, last_error TEXT, updated_at TEXT);
+  `);
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async all() { return { results: sql.prepare(q).all(...args) }; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = {
+    prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }),
+    async batch(stmts) { const out = []; for (const s of stmts) out.push(await s.run()); return out; },
+    async exec(s) { sql.exec(s); },
+  };
+  await ensureOmegaTables(db);
+  sql.exec("UPDATE omega_control_state SET omega_enabled=1, kill_switch_active=0 WHERE id='global'");
+  const futureIso = new Date(Date.now() + 600_000).toISOString();
+  sql.prepare(`INSERT OR REPLACE INTO omega_provider_health (provider, status, consecutive_failures, cooldown_until, last_error_code, last_error, updated_at) VALUES (?,?,?,?,?,?,datetime('now'))`).run('deepseek_free', 'COOLDOWN', 4, futureIso, 'SANDBASE_HTTP_503', 'sandbase_http_503');
+  sql.prepare(`INSERT OR REPLACE INTO omega_provider_health (provider, status, consecutive_failures, cooldown_until, last_error_code, last_error, updated_at) VALUES (?,?,?,?,?,?,datetime('now'))`).run('gemini', 'COOLDOWN', 1, futureIso, 'GEMINI_HTTP_429', 'quota');
+  sql.prepare(`INSERT OR REPLACE INTO omega_provider_health (provider, status, consecutive_failures, cooldown_until, last_error_code, last_error, updated_at) VALUES (?,?,?,?,?,?,datetime('now'))`).run('gemini_public_audience', 'COOLDOWN', 1, futureIso, 'GEMINI_HTTP_429', 'quota');
+
+  const env = {
+    DB: db,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_PREVIEW_ISOLATED: 'false',
+    P2MEDIA_DUAL_INTELLIGENCE_MODE: 'active',
+    P2MEDIA_COMPLEXITY_ROUTER_ENABLED: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED: 'true',
+    P2MEDIA_SANDBASE_PRIVACY_VERIFIED: 'true',
+    P2MEDIA_GEMINI_VISION_ONLY: 'false',
+    P2MEDIA_GEMINI_CONFIRMED_FREE_TIER: 'true',
+    P2MEDIA_GEMINI_PROVIDER_METERED: 'free-studio-only',
+    P2MEDIA_PUBLIC_GEMINI_QUALIFIED_MODEL: 'gemini-3.8-flash',
+    P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY: 'test-gem-key',
+    SANDBASE_API_KEY: 'test-sb-key',
+    P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+    P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.10',
+  };
+
+  let paidHits = 0;
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body || '{}');
+    assert.equal(body.model, EMERGENCY_PAID_SANDBASE_MODEL);
+    paidHits += 1;
+    return Response.json({
+      id: `tg-paid-${paidHits}`,
+      model: EMERGENCY_PAID_SANDBASE_MODEL,
+      choices: [{ message: { content: JSON.stringify({ intent: 'DIRECT_ANSWER', answer: `رد فوري ${paidHits}` }) } }],
+      usage: { prompt_tokens: 400, completion_tokens: 100, total_tokens: 500, cost_usd: 0.002 },
+    });
+  };
+
+  // Two consecutive rounds sharing the exact same correlationId must BOTH succeed (no GEMINI_COOLDOWN_ACTIVE drop & no duplicate key block!)
+  const r1 = await runPrivateTelegramGemini(env, 'ايه الاخبار المجلس وحلقات', {
+    channelId: 'tamanina_space',
+    correlationId: 'OMG-TG-EX-SAME',
+    employeeId: 'AGT-10',
+    model: 'gemini-3.8-flash',
+    thinking: 'medium',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(r1.executionKind, 'QUALIFIED_FALLBACK', JSON.stringify(r1));
+  const r2 = await runPrivateTelegramGemini(env, 'صياغة الرد النهائي', {
+    channelId: 'tamanina_space',
+    correlationId: 'OMG-TG-EX-SAME',
+    employeeId: 'AGT-10',
+    model: 'gemini-3.8-flash',
+    thinking: 'medium',
+    fetchImpl: mockFetch,
+  });
+  assert.equal(r2.executionKind, 'QUALIFIED_FALLBACK', JSON.stringify(r2));
+  assert.equal(paidHits, 2);
+});
