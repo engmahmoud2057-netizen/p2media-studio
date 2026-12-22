@@ -571,6 +571,10 @@ test('Dec 22 P0 regression: maybeDispatchLateStudioRender catches up ready episo
   assert.equal(locked.reason, 'ACTIVE_STUDIO_LOCK');
   sql.exec('DELETE FROM omega_idempotency_keys');
 
+  // 3b) Old published videos whose updated_at was touched today by YouTube stats sync MUST NOT block today's early render!
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-OLD-1','tamanina_space','published_youtube_verified','old1','2026-12-10T10:00:00','2026-12-22T10:16:22')`).run();
+  sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-OLD-2','tamanina_space','published_youtube_verified','old2','2026-12-10T16:00:00','2026-12-22T10:16:22')`).run();
+
   // 4) Early morning render at 11:45 (right after episode ready, 6+ hours before 18:30 publishAt!) -> dispatches once, then enforces 40m cooldown
   const ok1 = await maybeDispatchLateStudioRender(env, { cairo: { date, hhmm: '11:45', offset: '+2 hours' }, fetchImpl: mockFetch, nowMs: 1_000_000 });
   assert.equal(ok1.dispatched, true);

@@ -3658,7 +3658,8 @@ export async function maybeDispatchLateStudioRender(env, {
     db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
       WHERE channel_id = ?
         AND publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
-        AND date(updated_at, ?) = ?`).bind(channelId, cairo.offset || '+2 hours', cairo.date).first().catch(() => ({ cnt: 0 })),
+        AND COALESCE(TRIM(youtube_video_id), '') <> ''
+        AND substr(created_at, 1, 10) = ?`).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 })),
   ]);
   if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
   if (activeLock?.idempotency_key) return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
