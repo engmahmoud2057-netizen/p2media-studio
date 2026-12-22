@@ -1,7 +1,7 @@
 /**
- * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($0.10/day Hard D1 Fuse)
+ * P2Media OMEGA 12 — Emergency Paid SandBase Circuit Breaker ($0.20/day Hard D1 Fuse)
  * ===================================================================================
- * Founder-authorized Paid Emergency route (`$0.10/day` hard D1 fuse) used AFTER
+ * Founder-authorized Paid Emergency route (`$0.20/day` hard D1 fuse) used AFTER
  * free SandBase `:free` and free Gemini fail, and BEFORE Cloudflare Workers AI
  * (`gpt-oss-120b` / `gemma-4-26b`, which stays strictly LAST resort).
  *
@@ -21,7 +21,7 @@ import { requestContext } from './_studio-transport.js';
 
 export const EMERGENCY_PAID_SANDBASE_MODEL = 'deepseek/deepseek-v4.1-flash';
 export const EMERGENCY_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
-export const DEFAULT_EMERGENCY_DAILY_CAP_USD = 0.10;
+export const DEFAULT_EMERGENCY_DAILY_CAP_USD = 0.20;
 export const HARD_MAX_EMERGENCY_DAILY_CAP_USD = 0.25;
 export const EMERGENCY_INPUT_USD_PER_M = 0.30;
 export const EMERGENCY_OUTPUT_USD_PER_M = 1.20;
