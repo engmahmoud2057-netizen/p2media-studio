@@ -3504,13 +3504,17 @@ export async function executeDualReasoning(db, env = {}, {
       const code = String(dsResult?.error_code || '');
       const statusOrReason = [429, 503, 504].includes(dsResult.status)
         ? dsResult.status
-        : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
-          ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
-          : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED')
-            ? 'GEMINI_VISION_SOFT_RESERVE_PROTECTED'
-            : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
-              ? code
-              : null;
+        : /^(?:SANDBASE|GEMINI)_HTTP_(?:429|503|504)$/.test(code)
+          ? code
+          : (code === 'DEEPSEEK_COOLDOWN_ACTIVE' || /COOLDOWN/i.test(code))
+            ? 'SANDBASE_COOLDOWN_FAST_FAILOVER'
+            : (code === 'GEMINI_VISION_SOFT_RESERVE_PROTECTED')
+              ? 'GEMINI_VISION_SOFT_RESERVE_PROTECTED'
+              : (code === 'DUAL_PROVIDERS_UNAVAILABLE')
+                ? 'SANDBASE_HTTP_503'
+                : (/TIMEOUT|ABORT/i.test(code) || code === 'SANDBASE_REQUEST_ERROR')
+                  ? code
+                  : null;
       if (!statusOrReason) return null;
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{

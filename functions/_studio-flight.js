@@ -33,7 +33,10 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     if (!active || controller.signal.aborted) throw Error('LLM_CALL_ABORTED');
     const host=new URL(url).hostname;
     const inference=!/\/v1\/(account|models)(\/|$)/.test(new URL(url).pathname);
-    const target=host.endsWith('googleapis.com')?'gemini':host==='api.sandbase.ai'?'sandbase':host;
+    let reqModel = null;
+    try { reqModel = JSON.parse(init.body)?.model || null; } catch {}
+    const isSandBasePaid = host === 'api.sandbase.ai' && typeof reqModel === 'string' && reqModel.length > 0 && !reqModel.endsWith(':free');
+    const target=host.endsWith('googleapis.com')?'gemini':host==='api.sandbase.ai'?(isSandBasePaid?'sandbase_paid':'sandbase'):host;
     provider=target;
     if (blocked.has(target)) {status=402;throw Error('BILLING_BLOCKED');}
     const until=cooldowns.get(target);
@@ -42,7 +45,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
       status=429;
       throw Error('PROVIDER_HTTP_429');
     }
-    try { model=JSON.parse(init.body).model || model; } catch {}
+    if (reqModel) model = reqModel;
     const child=new AbortController();
     const cancel=()=>child.abort();
     for (const signal of [init.signal,controller.signal].filter(Boolean)) {
@@ -95,6 +98,7 @@ export async function studioCall({db,key,owner,channel,step,attempt,timeout=9500
     if (cost!==null && cost!==0 && !approvedEmergencyPaid) throw Error('BILLING_BLOCKED');
     if ((result?.provider==='cloudflare_workers_ai' || approvedEmergencyPaid) && result?.failover_triggered && (cost===0 || approvedEmergencyPaid)) status=null;
     if (status===402 || ((status===429 || status===503) && !result?.failover_triggered)) throw Error('PROVIDER_HTTP_'+status);
+    if (!response && provider === null && status === null && !networkError) throw Error('PROVIDER_HTTP_503');
     if (!response || !valid(response) || /^(length|MAX_TOKENS|content_filter)$/i.test(result?.provider_response?.finish_reason) || response.error==='AGT07_REVIEW_UNVERIFIED')
       throw Error('INVALID_PROVIDER_PAYLOAD');
     await event('LLM_CALL_COMPLETED');

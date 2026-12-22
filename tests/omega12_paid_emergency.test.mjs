@@ -602,3 +602,60 @@ test('Dec 22 P0 regression: followupVerdicts & release receipt gates accept capp
   assert.deepEqual(followupVerdicts(plan, makeReview({ response_id: 'r2', provider: 'sandbase_deepseek_paid_emergency', cost_usd: 0.09 })), { primary: 'HOLD_DAY', secondary: 'HOLD_DAY' });
   assert.deepEqual(followupVerdicts(plan, makeReview({ response_id: 'r3', provider: 'unknown_paid', cost_usd: 0.004 })), { primary: 'HOLD_DAY', secondary: 'HOLD_DAY' });
 });
+
+test('Dec 22 studio-release regression: cooldown SANDBASE_HTTP_503 triggers studioFallback, dual-cooldown null response throws retryable PROVIDER_HTTP_503 (not terminal INVALID_PROVIDER_PAYLOAD), and sandbase :free 429 never blocks paid model', async () => {
+  const fs = await import('node:fs');
+  const { studioCall } = await import('../functions/_studio-flight.js');
+
+  // 1) studioFallback recognizes string SANDBASE_HTTP_503/429/504 when dsHealth.cooldown_active leaves dsResult.status undefined
+  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  assert.match(dualSrc, /\^?\(\?:SANDBASE\|GEMINI\)_HTTP_\(\?:429\|503\|504\)/);
+
+  // 2) studioCall classifies dual-cooldown null response (0 HTTP calls) as retryable PROVIDER_HTTP_503, while real empty payload stays INVALID_PROVIDER_PAYLOAD
+  const sql = new DatabaseSync(':memory:');
+  sql.exec(`
+    CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT, status TEXT, updated_at TEXT);
+    CREATE TABLE omega_audit_log (id TEXT PRIMARY KEY, actor TEXT, action TEXT, channel_id TEXT, correlation_id TEXT, outcome TEXT, detail_json TEXT, created_at TEXT);
+    INSERT INTO omega_idempotency_keys VALUES ('k1','studio_workday_release','tamanina_space','own1','IN_PROGRESS',datetime('now'));
+  `);
+  const wrap = (q, args = []) => ({
+    async first() { return sql.prepare(q).get(...args) || null; },
+    async run() { const info = sql.prepare(q).run(...args); return { success: true, meta: { changes: Number(info.changes || 0) } }; },
+  });
+  const db = {
+    prepare: (q) => ({ ...wrap(q), bind: (...a) => wrap(q, a) }),
+    async batch(stmts) { const out = []; for (const s of stmts) out.push(await s.run()); return out; },
+  };
+  const baseFlight = { db, key: 'k1', owner: 'own1', channel: 'tamanina_space', step: 'writer', attempt: 0, cooldowns: new Map(), blocked: new Set() };
+
+  // Dual-cooldown skip -> invoke returns null without calling fetchImpl -> retryable PROVIDER_HTTP_503!
+  await assert.rejects(studioCall(baseFlight, async () => null), /PROVIDER_HTTP_503/);
+  // Real malformed payload returned -> still INVALID_PROVIDER_PAYLOAD!
+  await assert.rejects(studioCall({ ...baseFlight, valid: () => false }, async () => ({ text: 'bad' })), /INVALID_PROVIDER_PAYLOAD/);
+
+  // 3) Free sandbase 429 cooldown does NOT block paid sandbase model inside studioCall
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body || '{}');
+    if (String(body.model || '').endsWith(':free')) return new Response('busy', { status: 429, headers: { 'retry-after': '120' } });
+    return Response.json({ id: 'paid-ok', choices: [{ message: { content: '{"ok":true}' } }] });
+  };
+  try {
+    const out = await studioCall({ ...baseFlight, valid: () => true }, async (f) => {
+      const r1 = await f('https://api.sandbase.ai/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash:free' }) });
+      assert.equal(r1.status, 429);
+      const r2 = await f('https://api.sandbase.ai/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash' }) });
+      assert.equal(r2.status, 200);
+      return {
+        text: '{"ok":true}',
+        provider: 'sandbase_deepseek_paid_emergency',
+        model: 'deepseek/deepseek-v4.1-flash',
+        failover_triggered: true,
+        provider_response: { usage: { cost_usd: 0.003, cost_evidence_source: 'TOKEN_ESTIMATED' } },
+      };
+    });
+    assert.equal(out.provider, 'sandbase_deepseek_paid_emergency');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
