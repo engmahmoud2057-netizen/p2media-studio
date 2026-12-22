@@ -190,32 +190,32 @@ class StudioAtomicRuntime(unittest.TestCase):
                               self.log.getvalue())
 
     def test_qa_chain_steps_down_on_503_with_retry_and_fail_closed(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0'}):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'GEMINI_API_KEY': 'offline-key', 'STUDIO_QA_RETRY_DELAY_SEC': '0', 'SANDBASE_API_KEY': '', 'STUDIO_BRIDGE_KEY': '', 'CREATOR_OS_BASE_URL': ''}):
             folder = Path(root)
             video = folder / 'output.mp4'
             video.write_bytes(b'fixture-video-qa')
             verdict = {'score': 92, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
-                       'captions_ok': True, 'issues_ar': [], 'summary_ar': 'passed on 3.7'}
-            ok_37 = {'modelVersion': 'gemini-3.7-flash', 'responseId': 'resp-37-ok',
+                       'captions_ok': True, 'issues_ar': [], 'summary_ar': 'passed on 4-hydrogen'}
+            ok_h4 = {'modelVersion': 'gemini-4-hydrogen', 'responseId': 'resp-h4-ok',
                      'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(verdict)}]}}]}
             calls = []
             def fake_open(req, timeout=85):
                 calls.append(req.full_url)
                 if 'gemini-3.8-flash' in req.full_url:
                     raise renderer.urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, None)
-                return Response(ok_37)
+                return Response(ok_h4)
             with patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
                     patch.object(renderer.urllib.request, 'build_opener') as opener:
                 opener.return_value.open.side_effect = fake_open
                 res = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
                 self.assertTrue(res['can_export_publish'])
-                self.assertEqual(res['model'], 'gemini-3.7-flash')
-                self.assertEqual(res['verifying_model'], 'gemini-3.7-flash')
-                # 2 attempts on 3.8 (initial + 1 retry) then 1 success on 3.7
+                self.assertEqual(res['model'], 'gemini-4-hydrogen')
+                self.assertEqual(res['verifying_model'], 'gemini-4-hydrogen')
+                # 2 attempts on 3.8 (initial + 1 retry) then 1 success on 4-hydrogen via :generateContent
                 self.assertEqual(len([u for u in calls if 'gemini-3.8-flash' in u]), 2)
-                self.assertEqual(len([u for u in calls if 'gemini-3.7-flash' in u]), 1)
+                self.assertEqual(len([u for u in calls if 'gemini-4-hydrogen:generateContent' in u]), 1)
 
-            # All 3 models 503 -> strict Fail-Closed QA_UNVERIFIED + technical_provider_unavailable
+            # All 4 Google AI Studio models 503 (with no SandBase/Bridge configured) -> strict Fail-Closed QA_UNVERIFIED
             all_calls = []
             def all_503(req, timeout=85):
                 all_calls.append(req.full_url)
@@ -227,8 +227,34 @@ class StudioAtomicRuntime(unittest.TestCase):
                 self.assertFalse(res_fail['can_export_publish'])
                 self.assertEqual(res_fail['verdict'], 'QA_UNVERIFIED')
                 self.assertEqual(res_fail['qa_failure_kind'], 'technical_provider_unavailable')
-                self.assertEqual(res_fail['models_attempted'], ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'])
-                self.assertEqual(len(all_calls), 6)
+                self.assertEqual(res_fail['models_attempted'], ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-3.6-flash'])
+                self.assertEqual(len(all_calls), 8)
+
+            # All 4 Google AI Studio models 503 -> Cloudflare /api/vision-qa bridge succeeds with verified DeepSeek receipt
+            sheet = folder / 'qa_contact_sheet.jpg'
+            sheet.write_bytes(b'\xff\xd8\xff\xe0' + (b'\x00' * 1200))
+            bridge_resp = {
+                'status': 'SUCCESS',
+                'mode': 'final_av_qa_fallback',
+                'provider': 'sandbase_deepseek_free_bridge',
+                'model': 'deepseek/deepseek-v4.1-flash:free',
+                'response_id': 'sb-resp-ds-01',
+                'verdict': {'score': 89, 'verdict': 'PASS', 'lip_sync_ok': True, 'pronunciation_ok': True,
+                            'captions_ok': True, 'issues_ar': [], 'summary_ar': 'bridge ok'},
+            }
+            def bridge_open(req, timeout=85):
+                if '/api/vision-qa' in req.full_url:
+                    return Response(bridge_resp)
+                raise renderer.urllib.error.HTTPError(req.full_url, 503, 'Service Unavailable', {}, None)
+            with patch.dict(os.environ, {'CREATOR_OS_BASE_URL': 'https://p2media-studio.pages.dev', 'STUDIO_BRIDGE_KEY': 'bridge-secret'}), \
+                    patch.object(renderer.subprocess, 'check_output', return_value='aac\n'), \
+                    patch.object(renderer.subprocess, 'run'), \
+                    patch.object(renderer.urllib.request, 'build_opener') as opener:
+                opener.return_value.open.side_effect = bridge_open
+                res_br = renderer.audit_rendered_video_qa(video, EP, 40, folder, qualified_model='gemini-3.8-flash')
+                self.assertTrue(res_br['can_export_publish'])
+                self.assertEqual(res_br['model'], 'deepseek/deepseek-v4.1-flash:free')
+                self.assertEqual(res_br['response_id'], 'sb-resp-ds-01')
 
     def test_pre_upload_settlement_failure_sets_upload_not_started(self):
         with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:

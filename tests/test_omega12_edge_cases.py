@@ -158,8 +158,7 @@ class Omega12EdgeCases(unittest.TestCase):
         self.assertFalse(res_low["passed"])
 
         src = (ROOT / "studio" / "render_episode.py").read_text(encoding="utf-8")
-        self.assertIn('["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]', src)
-        self.assertNotIn('"gemini-4-hydrogen"', src)
+        self.assertIn('["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.6-flash"]', src)
 
     def test_ec06_religious_modesty_guard(self):
         for allowed in (

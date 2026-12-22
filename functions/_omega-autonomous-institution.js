@@ -3649,9 +3649,13 @@ export async function maybeDispatchLateStudioRender(env, {
   const [readyEp, activeLock, todayDoneRow] = await Promise.all([
     db.prepare(`SELECT id, publish_status FROM creator_episodes
       WHERE channel_id = ?
-        AND publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender')
+        AND publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
         AND COALESCE(TRIM(youtube_video_id), '') = ''
-      ORDER BY created_at ASC LIMIT 1`).bind(channelId).first().catch(() => null),
+      ORDER BY CASE publish_status
+        WHEN 'rendered_artifact_ready' THEN 0
+        WHEN 'remediated_ready_to_rerender' THEN 1
+        ELSE 2
+      END ASC, created_at ASC LIMIT 1`).bind(channelId).first().catch(() => null),
     db.prepare(`SELECT idempotency_key FROM omega_idempotency_keys
       WHERE idempotency_key LIKE ? AND status = 'IN_PROGRESS' LIMIT 1`)
       .bind(`studio-active:${channelId}:%`).first().catch(() => null),

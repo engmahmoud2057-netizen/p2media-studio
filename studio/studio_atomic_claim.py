@@ -24,7 +24,15 @@ def studio_production_required(env, publish_youtube=False):
     )) or env.get('P2MEDIA_STUDIO_RUNTIME') == 'production'
 
 
-APPROVED_FINAL_QA_MODELS = ('gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash')
+APPROVED_FINAL_QA_MODELS = (
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'google/gemini-3.8-flash',
+    'deepseek/deepseek-v4.1-flash:free',
+    'deepseek/deepseek-v4.1-flash',
+)
 
 
 class StudioClaim:

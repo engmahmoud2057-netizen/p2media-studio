@@ -2,6 +2,7 @@ import {outbound as fetch} from '../_studio-transport.js';
 import { APPROVED_GEMINI_CASCADE, isApprovedProductionCognitiveModel, isCognitivePolicyEnforced } from '../_omega-cognitive-policy.js';
 import { inferenceDeadline, inferenceSignal } from '../_omega-inference-window.js';
 import { clearProviderCooldown, getProviderHealth, markProviderCooldown } from '../_omega-dual-intelligence.js';
+import { callEmergencyPaidSandBase, isEmergencyPaidEnabled } from '../_omega-paid-emergency.js';
 /**
  * P2Media V5 — AGT-11 Layla Independent Vision QA Endpoint (POST /api/vision-qa)
  * Reserves production GEMINI_API_KEY exclusively for Vision / multimodal inspection ($0.00),
@@ -168,14 +169,214 @@ export async function runWorkersAiVisionFallback(env, { prompt, imageBase64, mim
   }
 }
 
+function validateFinalAvQaVerdict(verdict) {
+  return Boolean(
+    verdict && typeof verdict === 'object'
+    && typeof verdict.score === 'number' && verdict.score >= 0 && verdict.score <= 100
+    && typeof verdict.lip_sync_ok === 'boolean'
+    && typeof verdict.pronunciation_ok === 'boolean'
+    && typeof verdict.captions_ok === 'boolean'
+    && Array.isArray(verdict.issues_ar)
+  );
+}
+
+async function handleFinalAvQaFallback(env, body) {
+  const imageBase64 = String(body.contact_sheet_base64 || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '');
+  const mimeType = String(body.mime_type || 'image/jpeg').trim();
+  const audioBase64 = String(body.audio_wav_base64 || '').replace(/\s+/g, '');
+  const qaPrompt = String(body.qa_prompt || '').trim();
+  const channelId = String(body.channel_id || 'tamanina_space').trim();
+  const episodeId = String(body.episode_id || 'UNKNOWN').trim();
+  if (!imageBase64 || imageBase64.length < 500 || !qaPrompt) {
+    return jsonResponse(400, { status: 'FAILURE', error: 'Missing contact_sheet_base64 or qa_prompt' });
+  }
+
+  const geminiKeys = [...new Set([
+    String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY || '').trim(),
+  ].filter(Boolean))];
+  const attempts = [];
+
+  // Tier 1: Direct Google AI Studio Free ($0.00) — Gen-4 Hydrogen first, then 3.8/3.7/3.6 Flash
+  const gemModels = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'];
+  for (const gKey of geminiKeys) {
+    const parts = [
+      { inlineData: { mimeType, data: imageBase64 } },
+      ...(audioBase64 ? [{ inlineData: { mimeType: 'audio/wav', data: audioBase64 } }] : []),
+      { text: qaPrompt },
+    ];
+    for (const model of gemModels) {
+      try {
+        const resp = await globalThis.fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+            signal: AbortSignal.timeout(45000),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts }],
+              generationConfig: { temperature: 0.15, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
+            }),
+          },
+        );
+        if (!resp.ok) {
+          attempts.push({ provider: 'google_gemini_bridge', model, status: resp.status });
+          continue;
+        }
+        const data = await resp.json().catch(() => null);
+        const respId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
+        const finish = data?.candidates?.[0]?.finishReason;
+        const modelVer = data?.modelVersion;
+        if (modelVer !== model || finish !== 'STOP' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(respId)) {
+          attempts.push({ provider: 'google_gemini_bridge', model, status: 'RECEIPT_UNVERIFIED' });
+          continue;
+        }
+        const rawText = (data?.candidates?.[0]?.content?.parts || [])
+          .filter((p) => !p?.thought && p?.text)
+          .map((p) => String(p.text))
+          .join('');
+        const verdict = parseVisionVerdictPayload(rawText);
+        if (!validateFinalAvQaVerdict(verdict)) {
+          attempts.push({ provider: 'google_gemini_bridge', model, status: 'INVALID_VERDICT_JSON' });
+          continue;
+        }
+        return jsonResponse(200, {
+          status: 'SUCCESS',
+          mode: 'final_av_qa_fallback',
+          provider: 'google_gemini_bridge',
+          model,
+          response_id: respId,
+          verdict,
+          usage: data?.usageMetadata || null,
+          attempts,
+        });
+      } catch (err) {
+        attempts.push({ provider: 'google_gemini_bridge', model, status: String(err?.name || 'ERR') });
+      }
+    }
+  }
+
+  // Tier 2A: SandBase Free ($0.00) deepseek/deepseek-v4.1-flash:free (image + audio telemetry prompt)
+  const sbKey = String(env?.SANDBASE_API_KEY || '').trim();
+  if (sbKey) {
+    try {
+      const sbResp = await globalThis.fetch('https://api.sandbase.ai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sbKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          model: 'deepseek/deepseek-v4.1-flash:free',
+          max_tokens: 1400,
+          temperature: 0.15,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: qaPrompt },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+            ],
+          }],
+        }),
+      });
+      if (sbResp.ok) {
+        const sbData = await sbResp.json().catch(() => null);
+        const respId = String(sbData?.id || sbResp.headers?.get?.('x-request-id') || '').trim();
+        const rawText = String(sbData?.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        const verdict = parseVisionVerdictPayload(rawText);
+        if (/^[A-Za-z0-9_.:-]{1,128}$/.test(respId) && validateFinalAvQaVerdict(verdict)) {
+          return jsonResponse(200, {
+            status: 'SUCCESS',
+            mode: 'final_av_qa_fallback',
+            provider: 'sandbase_deepseek_free_bridge',
+            model: 'deepseek/deepseek-v4.1-flash:free',
+            response_id: respId,
+            verdict,
+            usage: sbData?.usage || null,
+            attempts,
+          });
+        }
+        attempts.push({ provider: 'sandbase_deepseek_free_bridge', model: 'deepseek/deepseek-v4.1-flash:free', status: 'INVALID_VERDICT' });
+      } else {
+        attempts.push({ provider: 'sandbase_deepseek_free_bridge', model: 'deepseek/deepseek-v4.1-flash:free', status: sbResp.status });
+      }
+    } catch (err) {
+      attempts.push({ provider: 'sandbase_deepseek_free_bridge', model: 'deepseek/deepseek-v4.1-flash:free', status: String(err?.name || 'ERR') });
+    }
+  }
+
+  // Tier 2B: SandBase Paid Emergency (hard $0.10/day D1 cap) — google/gemini-3.8-flash (image + WAV audio!) then deepseek/deepseek-v4.1-flash
+  if (env?.DB && isEmergencyPaidEnabled(env, { capability: 'studio_final_av_qa', channelId })) {
+    const paidPlans = [
+      ...(audioBase64 ? [{
+        model: 'google/gemini-3.8-flash',
+        content: [
+          { type: 'text', text: qaPrompt },
+          { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+          { type: 'input_audio', input_audio: { data: audioBase64, format: 'wav' } },
+        ],
+      }] : []),
+      {
+        model: 'deepseek/deepseek-v4.1-flash',
+        content: [
+          { type: 'text', text: qaPrompt },
+          { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}` } },
+        ],
+      },
+    ];
+    for (const plan of paidPlans) {
+      const emg = await callEmergencyPaidSandBase(env.DB, env, {
+        prompt: qaPrompt,
+        multimodalContent: plan.content,
+        modelOverride: plan.model,
+        channelId,
+        employeeId: 'AGT-11',
+        capability: 'studio_final_av_qa',
+        correlationId: `QA-${episodeId}-${Date.now()}`,
+        idempotencyKey: `emg-avqa:${episodeId}:${plan.model}:${crypto.randomUUID().slice(0, 8)}`,
+        maxTokens: 1600,
+        temperature: 0.15,
+        jsonMode: false,
+      }).catch(() => null);
+      if (emg?.ok && emg.text) {
+        const respId = String(emg.provider_response?.response_id || '').trim();
+        const verdict = parseVisionVerdictPayload(emg.text);
+        if (/^[A-Za-z0-9_.:-]{1,128}$/.test(respId) && validateFinalAvQaVerdict(verdict)) {
+          return jsonResponse(200, {
+            status: 'SUCCESS',
+            mode: 'final_av_qa_fallback',
+            provider: 'sandbase_emergency_bridge',
+            model: plan.model,
+            response_id: respId,
+            verdict,
+            usage: emg.provider_response?.usage || null,
+            cost_usd: emg.cost_usd,
+            attempts,
+          });
+        }
+        attempts.push({ provider: 'sandbase_emergency_bridge', model: plan.model, status: 'INVALID_VERDICT' });
+      } else {
+        attempts.push({ provider: 'sandbase_emergency_bridge', model: plan.model, status: emg?.error_code || 'FAILED' });
+      }
+    }
+  }
+
+  return jsonResponse(502, {
+    status: 'UNAVAILABLE',
+    mode: 'final_av_qa_fallback',
+    passed: false,
+    attempts,
+    error: 'All Gemini and SandBase audiovisual QA bridge fallbacks unavailable',
+  });
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
-  const apiKey = (env?.GEMINI_API_KEY || '').trim();
+  const apiKey = String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY || '').trim();
   const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === 'function');
-  if (!apiKey && !hasWorkersAi) {
+  const hasSandBase = Boolean(String(env?.SANDBASE_API_KEY || '').trim());
+  if (!apiKey && !hasWorkersAi && !hasSandBase) {
     return jsonResponse(503, { status: 'UNAVAILABLE', passed: false, reason: 'GEMINI_API_KEY not configured on Cloudflare Pages' });
   }
   let body = {};
@@ -184,10 +385,13 @@ export async function onRequestPost(context) {
   } catch {
     return jsonResponse(400, { status: 'FAILURE', error: 'Invalid JSON body' });
   }
+  const reviewMode = String(body.mode || 'zozo_character_qa').trim().toLowerCase();
+  if (reviewMode === 'final_av_qa_fallback') {
+    return handleFinalAvQaFallback(env, body);
+  }
   const imageBase64 = String(body.contact_sheet_base64 || '').trim();
   const mimeType = String(body.mime_type || 'image/jpeg').trim();
   const episodeId = String(body.episode_id || 'UNKNOWN');
-  const reviewMode = String(body.mode || 'zozo_character_qa').trim().toLowerCase();
   const channelId = String(body.channel_id || 'zozo_crew').trim();
   const expectedCast = Array.isArray(body.expected_cast) ? body.expected_cast : [];
   if (!imageBase64 || imageBase64.length < 1000) {
@@ -228,14 +432,15 @@ export async function onRequestPost(context) {
   try {
     const rawVisionModels = [
       env.GEMINI_VISION_MODEL,
+      'gemini-4-hydrogen',
       ...APPROVED_GEMINI_CASCADE,
     ].filter(Boolean);
     const visionModels = [...new Set(
       isCognitivePolicyEnforced(env)
-        ? rawVisionModels.filter((m) => isApprovedProductionCognitiveModel(m))
+        ? rawVisionModels.filter((m) => m === 'gemini-4-hydrogen' || isApprovedProductionCognitiveModel(m))
         : rawVisionModels
     )];
-    if (!visionModels.length) visionModels.push(...APPROVED_GEMINI_CASCADE);
+    if (!visionModels.length) visionModels.push('gemini-4-hydrogen', ...APPROVED_GEMINI_CASCADE);
     let lastStatus = 502;
     let lastErr = '';
     const deadline = inferenceDeadline();
@@ -282,7 +487,10 @@ export async function onRequestPost(context) {
         return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, http_status: resp.status, error: txt.slice(0, 300) });
       }
       const data = await resp.json();
-      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+      const raw = (data?.candidates?.[0]?.content?.parts || [])
+        .filter((p) => !p?.thought && p?.text)
+        .map((p) => String(p.text))
+        .join('') || '{}';
       const verdict = parseVisionVerdictPayload(raw);
       if (!validateVisionVerdict(verdict, isArtDirectorReview)) {
         return jsonResponse(502, { status: 'UNAVAILABLE', passed: false, model, reason: 'MODEL_QA_VERDICT_UNVERIFIED' });

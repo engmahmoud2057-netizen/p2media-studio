@@ -25,9 +25,14 @@ from pathlib import Path
 from typing import Any
 
 QUALIFIED_GEMINI_VISION_CASCADE = (
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-3.6-flash",
+)
+SANDBASE_VISION_FALLBACK_CASCADE = (
+    "deepseek/deepseek-v4.1-flash:free",
+    "deepseek/deepseek-v4.1-flash",
 )
 VISION_DEFER_CAIRO_SLOT = "10:05"
 
@@ -136,9 +141,10 @@ def evaluate_with_gemini_vision(
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 raw = json.loads(resp.read().decode("utf-8"))
-            text = (
-                (((raw.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text")
-                or ""
+            text = "".join(
+                str(p.get("text") or "")
+                for p in (((raw.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                if not p.get("thought") and p.get("text")
             ).strip()
             m = re.search(r"\{[\s\S]*\}", text)
             parsed = json.loads(m.group(0) if m else text)
@@ -176,6 +182,75 @@ def evaluate_with_gemini_vision(
         except Exception as exc:
             attempts.append({"model": model, "error": str(exc)[:120]})
             continue
+
+    # SandBase Vision fallback (deepseek/deepseek-v4.1-flash:free -> paid emergency) when Gemini is globally 503/429
+    sandbase_key = (os.environ.get("SANDBASE_API_KEY") or "").strip()
+    if sandbase_key:
+        for sb_model in SANDBASE_VISION_FALLBACK_CASCADE:
+            sb_body = {
+                "model": sb_model,
+                "max_tokens": 1200,
+                "temperature": 0.1,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{cs_b64}"}},
+                            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{th_b64}"}},
+                        ],
+                    }
+                ],
+            }
+            sb_req = urllib.request.Request(
+                "https://api.sandbase.ai/v1/chat/completions",
+                data=json.dumps(sb_body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {sandbase_key}",
+                    "User-Agent": "P2Media-OMEGA12-VisionQA/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(sb_req, timeout=75) as sb_resp:
+                    sb_raw = json.loads(sb_resp.read().decode("utf-8"))
+                sb_msg = ((sb_raw.get("choices") or [{}])[0].get("message") or {})
+                sb_text = str(sb_msg.get("content") or "").strip()
+                m = re.search(r"\{[\s\S]*\}", sb_text)
+                parsed = json.loads(m.group(0) if m else sb_text)
+                dims = {
+                    "arabic_typography_rtl": float(parsed.get("arabic_typography_rtl", 0)),
+                    "motion_cinematic_polish": float(parsed.get("motion_cinematic_polish", 0)),
+                    "mobile_readability_contrast": float(parsed.get("mobile_readability_contrast", 0)),
+                    "brand_policy_compliance": float(parsed.get("brand_policy_compliance", 0)),
+                }
+                computed_total = round(sum(dims.values()), 2)
+                immodest_detected = bool(parsed.get("immodest_content_detected", False))
+                passed = bool(computed_total >= min_score and not immodest_detected and objective["technical_pass"])
+                return {
+                    "ok": True,
+                    "status": "VISION_QA_PASS" if passed else "VISION_QA_BELOW_THRESHOLD",
+                    "provider": "sandbase_vision",
+                    "model": sb_raw.get("model") or sb_model,
+                    "response_id": sb_raw.get("id") or None,
+                    "total_score": computed_total,
+                    "pass_threshold": min_score,
+                    "passed": passed,
+                    "immodest_content_detected": immodest_detected,
+                    "dimensions": dims,
+                    "defects": parsed.get("defects") or [],
+                    "summary_ar": str(parsed.get("summary_ar") or ""),
+                    "objective_metrics": objective,
+                    "attempts": attempts,
+                    "cost_usd": 0.0 if sb_model.endswith(":free") else 0.002,
+                }
+            except urllib.error.HTTPError as exc:
+                attempts.append({"model": sb_model, "http_status": exc.code})
+                continue
+            except Exception as exc:
+                attempts.append({"model": sb_model, "error": str(exc)[:120]})
+                continue
 
     return {
         "ok": False,

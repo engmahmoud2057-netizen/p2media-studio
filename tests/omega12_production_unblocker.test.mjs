@@ -187,9 +187,14 @@ test('Area 1B: Vision QA Workers AI strips markdown JSON fences, logs errors, va
     issues: [],
   };
   assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-3.8-flash' }), true);
+  assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-4-hydrogen' }), true);
   assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-3.7-flash' }), true);
   assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-3.6-flash' }), true);
+  assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'google/gemini-3.8-flash' }), true);
+  assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'deepseek/deepseek-v4.1-flash:free' }), true);
+  assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'deepseek/deepseek-v4.1-flash' }), true);
   assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-2.0-flash' }), false);
+  assert.equal(hasPassingStudioAvQa({ ...baseQa, model: 'gemini-3.5-flash-lite' }), false);
 
   // 5) AGT-08 approved title cannot be overwritten by AGT-04 seasonal title
   const agt08Title = extractApprovedAgt08Title([

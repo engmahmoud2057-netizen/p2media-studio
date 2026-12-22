@@ -712,7 +712,15 @@ const councilReleaseBlocked = () => ({
   ok: false, status: 'COUNCIL_STUDIO_RELEASE_UNVERIFIED', retryable: false, episode: null,
 });
 
-const APPROVED_STUDIO_QA_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash']);
+const APPROVED_STUDIO_QA_MODELS = new Set([
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'google/gemini-3.8-flash',
+  'deepseek/deepseek-v4.1-flash:free',
+  'deepseek/deepseek-v4.1-flash',
+]);
 
 export function hasPassingStudioAvQa(qa) {
   return qa?.can_export_publish === true && qa.verdict === 'PASS'
@@ -2297,7 +2305,43 @@ export async function runQaAutoRemediationSweep(env, {
       },
     };
     let dispatched = false;
-    if (ghToken) {
+    let skipActiveRun = false;
+    const isProdEnv = String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production';
+    if (ghToken && isProdEnv) {
+      // Fail-closed active GitHub run check so heartbeats never stack overlapping QA_RECHECK_ONLY runs.
+      try {
+        const runsResp = await fetchImpl(
+          'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/runs?per_page=5',
+          {
+            headers: {
+              Authorization: `Bearer ${ghToken}`,
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'P2Media-QA-Recheck-Heartbeat/1.0',
+            },
+            signal: AbortSignal.timeout(8000),
+          },
+        );
+        if (runsResp?.ok) {
+          const runsData = await runsResp.json().catch(() => null);
+          const activeRun = (runsData?.workflow_runs || []).find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
+          if (activeRun) skipActiveRun = true;
+        }
+      } catch {
+        skipActiveRun = false;
+      }
+    }
+    if (ghToken && !skipActiveRun) {
+      let publishOnRecheck = 'false';
+      if (isProdEnv) {
+        const liveRow = await db.prepare(
+          `SELECT 1 AS live FROM creator_channels c
+             JOIN omega_activation_state a ON a.id='global'
+             JOIN omega_control_state o ON o.id='global'
+            WHERE c.id=? AND c.auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE'
+              AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`
+        ).bind(channelId).first().catch(() => null);
+        if (liveRow?.live) publishOnRecheck = 'true';
+      }
       try {
         const resp = await fetchImpl(
           'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/dispatches',
@@ -2315,7 +2359,7 @@ export async function runQaAutoRemediationSweep(env, {
               inputs: {
                 channel_id: channelId,
                 episode_id: row.id,
-                publish_youtube: 'false',
+                publish_youtube: publishOnRecheck,
                 qa_recheck_only: 'true',
               },
             }),

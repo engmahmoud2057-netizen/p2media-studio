@@ -2,7 +2,15 @@ import {outbound as fetch} from './_studio-transport.js';
 import { createCorrelationId } from './_omega-foundation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
 
-const APPROVED_FINAL_QA_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash'];
+const APPROVED_FINAL_QA_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'google/gemini-3.8-flash',
+  'deepseek/deepseek-v4.1-flash:free',
+  'deepseek/deepseek-v4.1-flash',
+];
 const FINAL_QA_MODEL = APPROVED_FINAL_QA_MODELS[0];
 const NON_PUBLISHING_SETTLE_STATUSES = [
   'rendered_artifact_ready',
@@ -131,7 +139,9 @@ export async function claimStudioEpisode(db, env, {
           return denied('STUDIO_REMEDIATED_CLAIM_NOT_ELIGIBLE');
         }
       } else {
-        if (existing.status !== 'IN_PROGRESS' || !old || old.deploy_sha !== deploySha || old.deployment_id !== deployment
+        // Allow reconciling a verified pre-upload failed/cancelled IN_PROGRESS attempt across a deploy SHA advance
+        // (never UPLOAD_ARMED, never active runs; verifyFailedStudioAttemptBeforeUpload validates the predecessor's own head_sha).
+        if (existing.status !== 'IN_PROGRESS' || !old
             || old.script_sha256 !== scriptHash || (old.run_id === String(runId) && old.run_attempt === runAttempt)) {
           return denied('STUDIO_EPISODE_ALREADY_CLAIMED');
         }

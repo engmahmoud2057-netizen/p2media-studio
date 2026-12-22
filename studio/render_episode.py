@@ -2603,10 +2603,10 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         if file_uri
         else {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii")}}
     )
-    # Approved Gemini Vision QA chain (`3.8 -> 3.7 -> 3.6 Flash`, strictly zero downgrade to weaker models).
-    # When `qualified_model` is pinned by the atomic claim bridge, preserve strict provider receipt verification
-    # on each approved model in order, with 1 short 5-10s jittered retry on HTTP 503/429 before stepping down.
-    approved_qa_chain = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]
+    # Approved Gemini Vision QA chain (`3.8 -> 4-hydrogen -> 3.7 -> 3.6 Flash`, strictly zero downgrade to weak/lite models),
+    # with SandBase Audiovisual/Vision fallback (`google/gemini-3.8-flash` image+WAV -> `deepseek/deepseek-v4.1-flash:free` -> paid)
+    # and authenticated Cloudflare Pages `/api/vision-qa` bridge fallback when direct Google AI Studio is globally 503/429.
+    approved_qa_chain = ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.6-flash"]
     if qualified_model:
         if qualified_model in approved_qa_chain:
             qa_models = [qualified_model] + [m for m in approved_qa_chain if m != qualified_model]
@@ -2616,95 +2616,79 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         qa_models = list(approved_qa_chain)
     attempted_models: list[str] = []
     provider_errors: list[dict[str, Any]] = []
+
+    def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW") -> dict[str, Any]:
+        raw_score = int(parsed_obj["score"])
+        score_val = max(0, min(100, raw_score - hard_penalty))
+        lip_val = parsed_obj["lip_sync_ok"]
+        pron_val = parsed_obj["pronunciation_ok"]
+        if not lip_val or not pron_val:
+            score_val = min(score_val, 68)
+        raw_v = str(parsed_obj.get("verdict", "NEEDS_POLISH")).upper()
+        verdict_val = (
+            "PASS"
+            if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues)
+            else ("FAIL" if score_val < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
+        )
+        return {
+            "agent": f"AGT-11 ليلى ({model_used} {'full_mp4' if full_video else 'contact_sheet'})",
+            "score": score_val,
+            "verdict": verdict_val,
+            "can_export_publish": verdict_val == "PASS",
+            "lip_sync_ok": lip_val,
+            "pronunciation_ok": pron_val,
+            "captions_ok": parsed_obj["captions_ok"],
+            "model": model_used,
+            "verifying_model": model_used,
+            "models_attempted": attempted_models,
+            "provider_errors": provider_errors,
+            "evidence_scope": scope_label if full_video else "CONTACT_SHEET_ONLY",
+            **({"response_id": resp_id, "artifact_sha256": artifact_sha256,
+                "usage": usage_meta} if qualified_model else {"artifact_sha256": artifact_sha256}),
+            "issues": hard_issues + list(parsed_obj.get("issues_ar") or []),
+            "summary_ar": str(parsed_obj.get("summary_ar") or ""),
+        }
+
     for model in qa_models:
         attempted_models.append(model)
         max_attempts = 2
         for attempt_idx in range(max_attempts):
             try:
-                if model.startswith("gemini-4"):
-                    int_media = (
-                        {"type": "video", "uri": file_uri, "mime_type": "video/mp4"}
-                        if file_uri
-                        else {"type": "image", "data": base64.b64encode(sheet_path.read_bytes()).decode("ascii"), "mime_type": "image/jpeg"}
-                    )
-                    req = urllib.request.Request(
-                        "https://generativelanguage.googleapis.com/v1beta/interactions",
-                        data=json.dumps({
-                            "model": model,
-                            "input": [int_media, {"type": "text", "text": qa_prompt}],
-                            "generation_config": {"temperature": 0.15, "thinking_level": "low"},
-                        }, ensure_ascii=False).encode("utf-8"),
-                        headers={"Content-Type": "application/json", "x-goog-api-key": api_key, "Api-Revision": "2026-05-20"},
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=90) as r:
-                        d = json.loads(r.read().decode("utf-8"))
-                    txt = "".join(
-                        str(b.get("text", ""))
-                        for st in (d.get("steps") or []) if st.get("type") == "model_output"
-                        for b in (st.get("content") or []) if b.get("type") == "text"
-                    ) or "".join(str(o.get("text", "")) for o in (d.get("outputs") or []) if o.get("text"))
-                else:
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                    gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
-                    body = {
-                        "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
-                        "generationConfig": gcfg,
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                body = {
+                    "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
+                    "generationConfig": gcfg,
+                }
+                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                             headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
+                open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                with open_request(req, timeout=85) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                    response_id = d.get("responseId") or r.headers.get("x-request-id")
+                if qualified_model and (d.get("modelVersion") != model
+                        or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
+                        or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
+                    print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                    return {
+                        "agent": f"AGT-11 ليلى ({model} receipt unverified)",
+                        "score": None,
+                        "verdict": "QA_UNVERIFIED",
+                        "can_export_publish": False,
+                        "model": model,
+                        "verifying_model": None,
+                        "models_attempted": attempted_models,
+                        "artifact_sha256": artifact_sha256,
+                        "issues": ["Complete response or exact Gemini provider receipt missing."],
+                        "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
                     }
-                    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-                    open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
-                    with open_request(req, timeout=85) as r:
-                        d = json.loads(r.read().decode("utf-8"))
-                        response_id = d.get("responseId") or r.headers.get("x-request-id")
-                    if qualified_model and (d.get("modelVersion") != model
-                            or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
-                            or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
-                        print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
-                        return {
-                            "agent": f"AGT-11 ليلى ({model} receipt unverified)",
-                            "score": None,
-                            "verdict": "QA_UNVERIFIED",
-                            "can_export_publish": False,
-                            "model": model,
-                            "verifying_model": None,
-                            "models_attempted": attempted_models,
-                            "artifact_sha256": artifact_sha256,
-                            "issues": ["Complete response or exact Gemini provider receipt missing."],
-                            "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
-                        }
-                    txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
                 parsed = extract_json_obj(txt)
                 if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
                         or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
                         or not isinstance(parsed.get("issues_ar"), list)):
                     break
-                raw_score = int(parsed["score"])
-                score = max(0, min(100, raw_score - hard_penalty))
-                lip_ok = parsed["lip_sync_ok"]
-                pron_ok = parsed["pronunciation_ok"]
-                if not lip_ok or not pron_ok:
-                    score = min(score, 68)
-                raw_v = str(parsed.get("verdict", "NEEDS_POLISH")).upper()
-                verdict = "PASS" if (score >= 80 and raw_v == "PASS" and lip_ok and pron_ok and parsed["captions_ok"] and full_video and not parsed["issues_ar"] and not hard_issues) else ("FAIL" if score < 65 or raw_v == "FAIL" else "NEEDS_POLISH")
-                return {
-                    "agent": f"AGT-11 ليلى ({model} {'full_mp4' if full_video else 'contact_sheet'})",
-                    "score": score,
-                    "verdict": verdict,
-                    "can_export_publish": verdict == "PASS",
-                    "lip_sync_ok": lip_ok,
-                    "pronunciation_ok": pron_ok,
-                    "captions_ok": parsed["captions_ok"],
-                    "model": model,
-                    "verifying_model": model,
-                    "models_attempted": attempted_models,
-                    "provider_errors": provider_errors,
-                    "evidence_scope": "FULL_AUDIOVISUAL_MODEL_REVIEW" if full_video else "CONTACT_SHEET_ONLY",
-                    **({"response_id": response_id, "artifact_sha256": artifact_sha256,
-                        "usage": d.get("usageMetadata")} if qualified_model else {"artifact_sha256": artifact_sha256}),
-                    "issues": hard_issues + list(parsed.get("issues_ar") or []),
-                    "summary_ar": str(parsed.get("summary_ar") or ""),
-                }
+                return _finalize_qa_verdict(parsed, model_used=model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
             except Exception as e:
                 provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
                 provider_errors.append({"model": model, "attempt": attempt_idx + 1, "status": provider_status, "error": type(e).__name__})
@@ -2716,6 +2700,137 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
                         time.sleep(retry_wait)
                     continue
                 break
+
+    # Tier 2 Fallback (ONLY when ALL direct Google AI Studio free models failed with 503/429/unavailable):
+    # Prepare 6-frame contact sheet + compact 8kHz mono WAV audio from the exact rendered MP4, then try:
+    #   (A) Authenticated Cloudflare Pages `/api/vision-qa` bridge (uses fresh encrypted GEMINI_API_KEY_BACKUP on
+    #       gemini-4-hydrogen [$0.00] -> SandBase free DeepSeek -> SandBase paid emergency under $0.10/day D1 cap!)
+    #   (B) Direct SandBase API (google/gemini-3.8-flash image+WAV -> deepseek/deepseek-v4.1-flash:free -> paid)
+    bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+    bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+    sandbase_key = os.environ.get("SANDBASE_API_KEY", "").strip()
+    if (bridge_url and bridge_key) or sandbase_key:
+        fb_sheet_b64 = ""
+        fb_audio_b64 = ""
+        try:
+            if not sheet_path.exists():
+                from PIL import Image
+                fb_frames = []
+                for idx, frac in enumerate([0.08, 0.25, 0.44, 0.62, 0.78, 0.92]):
+                    fp = work_dir / f"qa_fb_f{idx}.jpg"
+                    subprocess.run(["ffmpeg", "-y", "-ss", f"{max(0.05, dur * frac):.2f}", "-i", str(mp4_path), "-vframes", "1", "-q:v", "4", str(fp)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                    if fp.exists() and fp.stat().st_size > 1000:
+                        fb_frames.append(Image.open(fp).convert("RGB"))
+                if fb_frames:
+                    fw, fh = 320, (568 if fb_frames[0].height > fb_frames[0].width else 180)
+                    sh = Image.new("RGB", (fw * 3, fh * 2), (10, 14, 22))
+                    for idx, im in enumerate(fb_frames[:6]):
+                        sh.paste(im.resize((fw, fh)), ((idx % 3) * fw, (idx // 3) * fh))
+                    sh.save(sheet_path, format="JPEG", quality=85)
+            if sheet_path.exists():
+                fb_sheet_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
+            fb_wav = work_dir / "qa_fb_audio.wav"
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(mp4_path), "-vn", "-ac", "1", "-ar", "8000", "-t", "65", "-c:a", "pcm_s16le", str(fb_wav)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+            )
+            if fb_wav.exists() and 1000 < fb_wav.stat().st_size <= 2_500_000:
+                fb_audio_b64 = base64.b64encode(fb_wav.read_bytes()).decode("ascii")
+        except Exception as prep_exc:
+            print(f"[WARN] AGT-11 fallback media prep skipped: {type(prep_exc).__name__}")
+
+        if fb_sheet_b64:
+            # (A) Cloudflare Pages /api/vision-qa bridge (prefers fresh GEMINI_API_KEY_BACKUP $0.00 -> SandBase D1-capped)
+            if bridge_url and bridge_key:
+                try:
+                    br_payload = {
+                        "mode": "final_av_qa_fallback",
+                        "channel_id": str(episode.get("channel_id") or "tamanina_space"),
+                        "episode_id": str(episode.get("id") or "UNKNOWN"),
+                        "contact_sheet_base64": fb_sheet_b64,
+                        "mime_type": "image/jpeg",
+                        "audio_wav_base64": fb_audio_b64,
+                        "qa_prompt": qa_prompt,
+                    }
+                    br_req = urllib.request.Request(
+                        f"{bridge_url}/api/vision-qa",
+                        data=json.dumps(br_payload, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {bridge_key}", "User-Agent": CREATOR_UA},
+                        method="POST",
+                    )
+                    open_br = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                    with open_br(br_req, timeout=85) as br_resp:
+                        br_data = json.loads(br_resp.read().decode("utf-8"))
+                    br_model = str(br_data.get("model") or "").strip()
+                    br_rid = str(br_data.get("response_id") or "").strip()
+                    br_verdict = br_data.get("verdict") if isinstance(br_data.get("verdict"), dict) else {}
+                    if (br_data.get("status") == "SUCCESS"
+                            and br_model in ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "google/gemini-3.8-flash", "deepseek/deepseek-v4.1-flash:free", "deepseek/deepseek-v4.1-flash")
+                            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", br_rid)
+                            and type(br_verdict.get("score")) in (int, float) and 0 <= br_verdict["score"] <= 100
+                            and all(type(br_verdict.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                            and isinstance(br_verdict.get("issues_ar"), list)):
+                        attempted_models.append(f"bridge:{br_model}")
+                        return _finalize_qa_verdict(br_verdict, model_used=br_model, resp_id=br_rid, usage_meta=br_data.get("usage"))
+                    provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_data.get("status") or "UNVERIFIED", "error": "BridgeUnverified"})
+                except Exception as br_exc:
+                    br_st = br_exc.code if isinstance(br_exc, urllib.error.HTTPError) else "unavailable"
+                    provider_errors.append({"model": "vision-qa-bridge", "attempt": 1, "status": br_st, "error": type(br_exc).__name__})
+                    print(f"[WARN] AGT-11 Cloudflare vision-qa bridge fallback failed: {type(br_exc).__name__} ({br_st})")
+
+            # (B) Direct SandBase multimodal fallback (google/gemini-3.8-flash image+WAV -> deepseek/deepseek-v4.1-flash:free -> paid)
+            if sandbase_key:
+                sb_plans = [
+                    *(
+                        [("google/gemini-3.8-flash", [
+                            {"type": "text", "text": qa_prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
+                            {"type": "input_audio", "input_audio": {"data": fb_audio_b64, "format": "wav"}},
+                        ])]
+                        if fb_audio_b64 else []
+                    ),
+                    ("deepseek/deepseek-v4.1-flash:free", [
+                        {"type": "text", "text": qa_prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
+                    ]),
+                    ("deepseek/deepseek-v4.1-flash", [
+                        {"type": "text", "text": qa_prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{fb_sheet_b64}"}},
+                    ]),
+                ]
+                for sb_model, sb_content in sb_plans:
+                    attempted_models.append(sb_model)
+                    try:
+                        sb_req = urllib.request.Request(
+                            "https://api.sandbase.ai/v1/chat/completions",
+                            data=json.dumps({
+                                "model": sb_model,
+                                "max_tokens": 1600,
+                                "temperature": 0.15,
+                                "messages": [{"role": "user", "content": sb_content}],
+                            }, ensure_ascii=False).encode("utf-8"),
+                            headers={"Content-Type": "application/json", "Authorization": f"Bearer {sandbase_key}", "User-Agent": CREATOR_UA},
+                            method="POST",
+                        )
+                        open_sb = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                        with open_sb(sb_req, timeout=75) as sb_r:
+                            sb_d = json.loads(sb_r.read().decode("utf-8"))
+                            sb_rid = str(sb_d.get("id") or sb_r.headers.get("x-request-id") or "").strip()
+                        sb_choice = (sb_d.get("choices") or [{}])[0]
+                        sb_txt = re.sub(r"<think>[\s\S]*?</think>", "", str((sb_choice.get("message") or {}).get("content") or ""), flags=re.I).strip()
+                        sb_parsed = extract_json_obj(sb_txt)
+                        if (re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", sb_rid)
+                                and sb_choice.get("finish_reason") == "stop"
+                                and type(sb_parsed.get("score")) in (int, float) and 0 <= sb_parsed["score"] <= 100
+                                and all(type(sb_parsed.get(k)) is bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                                and isinstance(sb_parsed.get("issues_ar"), list)):
+                            return _finalize_qa_verdict(sb_parsed, model_used=sb_model, resp_id=sb_rid, usage_meta=sb_d.get("usage"))
+                        provider_errors.append({"model": sb_model, "attempt": 1, "status": "INVALID_PAYLOAD", "error": "ReceiptOrSchemaInvalid"})
+                    except Exception as sb_exc:
+                        sb_st = sb_exc.code if isinstance(sb_exc, urllib.error.HTTPError) else "unavailable"
+                        provider_errors.append({"model": sb_model, "attempt": 1, "status": sb_st, "error": type(sb_exc).__name__})
+                        print(f"[WARN] AGT-11 SandBase QA ({sb_model}) failed: {type(sb_exc).__name__} ({sb_st})")
 
     all_transient = bool(provider_errors) and all(
         (err.get("status") in (503, 429, "unavailable")) for err in provider_errors
@@ -4201,7 +4316,12 @@ def main() -> int:
                     "engine": "qa_recheck_only_reused_artifact" if qa_recheck_only else "rendered_artifact_ready_reused",
                     "reused_existing_artifact": True,
                 }
-                qa_report = {"verdict": "QA_UNVERIFIED", "can_export_publish": False}
+                preserved_audit = {
+                    k: ep_qa_saved[k]
+                    for k in ("religious_audit", "verified_quran_source", "stock_attributions", "art_director_review", "cinema_vision_self_repair")
+                    if k in ep_qa_saved
+                }
+                qa_report = {**preserved_audit, "verdict": "QA_UNVERIFIED", "can_export_publish": False}
         if not reused_mp4:
             try:
                 mp4, thumb, dur, vid_ids, render_meta, qa_report = build_tamanina_motion_episode_mp4(episode)

@@ -33,6 +33,12 @@ export const EMERGENCY_ALLOWED_CAPABILITIES = new Set([
   'live_workday_task',
   'production_workday_episode_release',
   'production_workday_episode_review',
+  'studio_final_av_qa',
+]);
+
+export const EMERGENCY_ALLOWED_MODELS = new Set([
+  'deepseek/deepseek-v4.1-flash',
+  'google/gemini-3.8-flash',
 ]);
 
 export function resolveEmergencyDailyCapUsd(env = {}) {
@@ -114,6 +120,8 @@ function parseCostUsd(val) {
 export async function callEmergencyPaidSandBase(db, env, {
   prompt,
   systemPrompt = '',
+  multimodalContent = null,
+  modelOverride = '',
   channelId = 'tamanina_space',
   employeeId = 'AGT-10',
   capability = '',
@@ -126,13 +134,17 @@ export async function callEmergencyPaidSandBase(db, env, {
   fetchImpl = null,
 } = {}) {
   const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
+  const targetModel = EMERGENCY_ALLOWED_MODELS.has(String(modelOverride || '').trim())
+    ? String(modelOverride).trim()
+    : EMERGENCY_PAID_SANDBASE_MODEL;
   if (!isEmergencyPaidEnabled(env, { capability, channelId })) {
     return deny('EMERGENCY_PAID_DISABLED_OR_DISALLOWED');
   }
   if (!db || typeof db.prepare !== 'function') {
     return deny('EMERGENCY_LEDGER_UNAVAILABLE');
   }
-  if (!String(prompt || '').trim()) {
+  const hasMultimodal = Array.isArray(multimodalContent) && multimodalContent.length > 0;
+  if (!hasMultimodal && !String(prompt || '').trim()) {
     return deny('EMERGENCY_EMPTY_PROMPT');
   }
   // Enforce kill switch before spending even a fraction of a cent.
@@ -144,7 +156,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   await ensureEmergencySpendTable(db);
   const dayUtc = new Date().toISOString().slice(0, 10);
   const capUsd = resolveEmergencyDailyCapUsd(env);
-  const estUsd = estimateWorstCaseEmergencyUsd(prompt, maxTokens);
+  const estUsd = hasMultimodal ? Number(Math.max(0.008, estimateWorstCaseEmergencyUsd(prompt || 'av_qa', maxTokens)).toFixed(6)) : estimateWorstCaseEmergencyUsd(prompt, maxTokens);
   const idemKey = String(idempotencyKey || `emg-paid:${dayUtc}:${capability}:${correlationId || crypto.randomUUID()}`).slice(0, 200);
   const resId = `OMG-EMG-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
   const nowIso = new Date().toISOString();
@@ -160,7 +172,7 @@ export async function callEmergencyPaidSandBase(db, env, {
       WHERE day_utc = ? AND status IN ('RESERVED','SETTLED')
     ) + ? <= ?
     ON CONFLICT(idempotency_key) DO NOTHING
-  `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, EMERGENCY_PAID_SANDBASE_MODEL, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd).run().catch(() => null);
+  `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, targetModel, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd).run().catch(() => null);
 
   if (!reserve?.success || Number(reserve?.meta?.changes || 0) !== 1) {
     const existing = await db.prepare('SELECT id, status FROM omega_emergency_spend_ledger WHERE idempotency_key = ?').bind(idemKey).first().catch(() => null);
@@ -181,14 +193,14 @@ export async function callEmergencyPaidSandBase(db, env, {
 
   const messages = [];
   if (String(systemPrompt || '').trim()) messages.push({ role: 'system', content: String(systemPrompt) });
-  messages.push({ role: 'user', content: String(prompt) });
+  messages.push({ role: 'user', content: hasMultimodal ? multimodalContent : String(prompt) });
 
   const body = {
-    model: EMERGENCY_PAID_SANDBASE_MODEL,
+    model: targetModel,
     messages,
     temperature,
-    reasoning_effort: ['low', 'medium', 'high'].includes(effThinking) ? effThinking : 'medium',
-    ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    ...(!hasMultimodal ? { reasoning_effort: ['low', 'medium', 'high'].includes(effThinking) ? effThinking : 'medium' } : {}),
+    ...(jsonMode && !hasMultimodal ? { response_format: { type: 'json_object' } } : {}),
     ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { max_tokens: maxTokens } : {}),
   };
 
@@ -244,7 +256,7 @@ export async function callEmergencyPaidSandBase(db, env, {
         correlationId || resId,
         JSON.stringify({
           capability,
-          model: EMERGENCY_PAID_SANDBASE_MODEL,
+          model: targetModel,
           response_id: responseId,
           cost_usd: actualUsd,
           cost_source: costSource,
@@ -258,7 +270,7 @@ export async function callEmergencyPaidSandBase(db, env, {
     return {
       ok: true,
       provider: 'sandbase_deepseek_paid_emergency',
-      model: EMERGENCY_PAID_SANDBASE_MODEL,
+      model: targetModel,
       text,
       latency_ms: Date.now() - t0,
       cost_usd: actualUsd,
@@ -266,7 +278,7 @@ export async function callEmergencyPaidSandBase(db, env, {
       daily_cap_usd: dailyAfter.cap_usd,
       provider_response: {
         provider: 'sandbase_deepseek_paid_emergency',
-        model: data?.model || EMERGENCY_PAID_SANDBASE_MODEL,
+        model: data?.model || targetModel,
         response_id: responseId,
         provider_returned: true,
         usage: {

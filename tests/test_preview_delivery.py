@@ -298,6 +298,31 @@ class Step3PreviewReliabilityTests(unittest.TestCase):
             self.assertIsNone(mp4_miss)
             self.assertFalse(meta_miss["ok"])
 
+    def test_cross_host_artifact_redirect_strips_authorization_header(self):
+        import urllib.request
+        from studio.preview_delivery import _StripAuthOnCrossHostRedirect
+
+        handler = _StripAuthOnCrossHostRedirect()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/o/r/actions/artifacts/1/zip",
+            headers={"Authorization": "Bearer secret-gh-tok", "User-Agent": "P2Media-Test"},
+        )
+        # Cross-host HTTPS redirect (GitHub -> Azure Blob Storage SAS) MUST strip Authorization
+        red_cross = handler.redirect_request(
+            req, None, 302, "Found", {},
+            "https://pipelinesghubeus12.actions.githubusercontent.com/blob?sig=sas123",
+        )
+        self.assertIsNotNone(red_cross)
+        all_hdrs = {k.lower() for k in list(red_cross.headers.keys()) + list(red_cross.unredirected_hdrs.keys())}
+        self.assertNotIn("authorization", all_hdrs)
+
+        # HTTP downgrade redirect MUST be blocked (returns None)
+        red_http = handler.redirect_request(
+            req, None, 302, "Found", {},
+            "http://evil.example.com/blob",
+        )
+        self.assertIsNone(red_http)
+
 
 if __name__ == "__main__":
     unittest.main()

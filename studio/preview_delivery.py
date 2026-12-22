@@ -121,6 +121,29 @@ def find_reusable_rendered_artifact(
     return best_mp4, best_thumb
 
 
+class _StripAuthOnCrossHostRedirect(urllib.request.HTTPRedirectHandler):
+    """GitHub Actions artifact downloads HTTP-302 redirect to Azure Blob Storage SAS URLs.
+    Default urllib forwards the GitHub `Authorization: Bearer` header across hosts, which
+    Azure Blob Storage rejects with HTTP 400/403. Strip Authorization when crossing hosts
+    and strictly refuse non-HTTPS redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        import urllib.parse as _up
+        old_u = _up.urlsplit(req.full_url)
+        new_u = _up.urlsplit(newurl)
+        if new_u.scheme != "https":
+            return None
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and (old_u.netloc or "").lower() != (new_u.netloc or "").lower():
+            for h_key in list(new_req.headers.keys()):
+                if h_key.lower() == "authorization":
+                    new_req.headers.pop(h_key, None)
+            for h_key in list(new_req.unredirected_hdrs.keys()):
+                if h_key.lower() == "authorization":
+                    new_req.unredirected_hdrs.pop(h_key, None)
+        return new_req
+
+
 def download_github_actions_episode_artifact(
     episode_id: str,
     dest_dir: Path,
@@ -148,7 +171,7 @@ def download_github_actions_episode_artifact(
     if not ep or not token or not repo or "/" not in repo:
         return None, None, {"ok": False, "reason": "MISSING_GITHUB_ARTIFACT_CONTEXT"}
 
-    opener = urlopen_fn or urllib.request.urlopen
+    opener = urlopen_fn or urllib.request.build_opener(_StripAuthOnCrossHostRedirect()).open
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -188,15 +211,17 @@ def download_github_actions_episode_artifact(
         return None, None, {"ok": False, "reason": "NO_MATCHING_GITHUB_ARTIFACTS"}
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    last_dl_err = ""
     for art in artifacts[:8]:
         dl_url = str(art.get("archive_download_url") or "").strip()
         if not dl_url:
             continue
         try:
             req = urllib.request.Request(dl_url, headers=headers, method="GET")
-            with opener(req, timeout=60) as resp:
+            with opener(req, timeout=90) as resp:
                 raw_zip = resp.read()
-        except Exception:
+        except Exception as dl_exc:
+            last_dl_err = f"{type(dl_exc).__name__}:{getattr(dl_exc, 'code', '')}"
             continue
         try:
             with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
@@ -242,7 +267,11 @@ def download_github_actions_episode_artifact(
         except Exception:
             continue
 
-    return None, None, {"ok": False, "reason": "EPISODE_MP4_NOT_FOUND_OR_SHA_MISMATCH_IN_ARTIFACTS"}
+    return None, None, {
+        "ok": False,
+        "reason": "EPISODE_MP4_NOT_FOUND_OR_SHA_MISMATCH_IN_ARTIFACTS",
+        **({"last_download_error": last_dl_err} if last_dl_err else {}),
+    }
 
 
 def classify_rejection_reason(
