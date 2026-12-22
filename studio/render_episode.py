@@ -2482,6 +2482,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
         }
 
     # 2. Extract 6-frame visual QA contact sheet across all scenes (capturing peak talking moments)
+    work_dir.mkdir(parents=True, exist_ok=True)
     qa_frames: list[Path] = []
     for i in range(0 if qualified_model else 6):
         ts = round(max(0.4, min(dur - 0.4, (i + 0.5) * (dur / 6.0))), 2)
