@@ -33,12 +33,15 @@ export async function checkBeforeStudio(db,row,date=cairoNow().date) {
   if (policy.held) return 'HELD_BY_EXECUTIVE';
   const script=JSON.parse(row.script_json);
   const proof=script.workday_provenance;
-  const assigned=Object.keys(policy.released).find(s=>policy.released[s]===row.id) || proof?.slot;
-  if (policy.followup && (policy.followup!==proof?.workday_id || !assigned ||
-      policy.slots[assigned]!=='APPROVE_SLOT' || policy.released[assigned]!==row.id ||
-      row.meeting_id!=='CMTG-TG:'+channel+':'+date)) return 'HELD_BY_EXECUTIVE';
-  if (row.publish_status!=='evergreen_reserved' && policy.slots[assigned]==='REJECT_IDEA' && policy.released[assigned]!==row.id) return 'REJECT_IDEA';
-  if (proof?.agt07_review?.decision!=='APPROVE'||policy.slots[assigned]==='HARD_HOLD') return 'AGT07_HOLD';
+  const mtgDateMatch=/^CMTG-(?:PUB|TG):[^:]+:(\d{4}-\d{2}-\d{2})$/.exec(String(row.meeting_id||''));
+  const isPriorDayApprovedEpisode=Boolean(mtgDateMatch && mtgDateMatch[1]!==date && row.publish_status!=='evergreen_reserved' && proof?.agt07_review?.decision==='APPROVE');
+  const slotPolicy=isPriorDayApprovedEpisode ? await releasePolicy(db,channel,mtgDateMatch[1]) : policy;
+  const assigned=Object.keys(slotPolicy.released).find(s=>slotPolicy.released[s]===row.id) || proof?.slot;
+  if (slotPolicy.followup && (slotPolicy.followup!==proof?.workday_id || !assigned ||
+      slotPolicy.slots[assigned]!=='APPROVE_SLOT' || slotPolicy.released[assigned]!==row.id ||
+      row.meeting_id!=='CMTG-TG:'+channel+':'+(isPriorDayApprovedEpisode?mtgDateMatch[1]:date))) return 'HELD_BY_EXECUTIVE';
+  if (row.publish_status!=='evergreen_reserved' && slotPolicy.slots[assigned]==='REJECT_IDEA' && slotPolicy.released[assigned]!==row.id) return 'REJECT_IDEA';
+  if (proof?.agt07_review?.decision!=='APPROVE'||slotPolicy.slots[assigned]==='HARD_HOLD') return 'AGT07_HOLD';
   if (!Array.isArray(script.scenes)||script.scenes.length<3) return 'INVALID_SCRIPT';
   const {parseValidSurahAyahRef,loadRecent14DayTopicsAndVerses,detect14DayMeetingRepetition}=await import('./api/meeting.js');
   const choice=await validateDraft(channel,{script,title_ar:row.title_ar,hook_ar:row.hook_ar,description_ar:row.description_ar},parseValidSurahAyahRef);
