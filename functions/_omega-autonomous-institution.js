@@ -3717,8 +3717,11 @@ export async function maybeDispatchLateStudioRender(env, {
     return { dispatched: false, reason: 'NOT_APPLICABLE' };
   }
   const hhmm = String(cairo?.hhmm || '');
-  const inRenderWindow = hhmm >= '10:30' && hhmm < '23:30';
-  const racingFixedCron = (hhmm >= '16:12' && hhmm <= '16:20') || (hhmm >= '19:12' && hhmm <= '19:20');
+  // With a 2nd independent Gemini project key (`GEMINI_API_KEY_BACKUP`), keep retrying ready episodes 24/7
+  // (skipping only fixed-cron race windows) so an approved episode never waits overnight to publish.
+  const hasBackupGeminiKey = Boolean(String(env?.GEMINI_API_KEY_BACKUP || '').trim());
+  const inRenderWindow = hasBackupGeminiKey ? true : (hhmm >= '10:30' && hhmm < '23:30');
+  const racingFixedCron = (hhmm >= '10:12' && hhmm <= '10:20') || (hhmm >= '16:12' && hhmm <= '16:20') || (hhmm >= '19:12' && hhmm <= '19:20');
   if (!inRenderWindow || racingFixedCron) {
     return { dispatched: false, reason: 'OUTSIDE_CATCHUP_WINDOW' };
   }
@@ -3821,7 +3824,7 @@ export async function maybeDispatchLateStudioRender(env, {
   }
 
   const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}`, nowMs, {
-    maxAttempts: allowRollingTPlusOneBuffer ? 8 : 6,
+    maxAttempts: allowRollingTPlusOneBuffer ? (hasBackupGeminiKey ? 10 : 8) : (hasBackupGeminiKey ? 8 : 6),
     baseBackoffMs: 2400000,
     maxBackoffMs: 3600000,
   }).catch(() => false);

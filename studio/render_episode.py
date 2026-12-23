@@ -666,7 +666,8 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                         print(f"[WARN] {tts_model} interactions (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {e}")
 
                 # 2) Classic :generateContent transport (used directly for gemini-3.1-flash-tts-preview, or transport fallback on 3.8)
-                gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={active_api_key}"
+                # Use x-goog-api-key header (works for both AIza* and AQ.* Vertex/AI Studio keys and never puts keys in URLs).
+                gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent"
                 gc_text = plain_tts_text if is_38_model else f"Say with {style_desc}:\n{plain_tts_text}"
                 gc_body = {
                     "contents": [{"role": "user", "parts": [{"text": gc_text}]}],
@@ -679,7 +680,7 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                     req2 = urllib.request.Request(
                         gc_url,
                         data=json.dumps(gc_body, ensure_ascii=False).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", "x-goog-api-key": active_api_key},
                         method="POST",
                     )
                     with urllib.request.urlopen(req2, timeout=55) as r2:
@@ -2630,7 +2631,11 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             sheet.paste(im.resize((fw, fh)), ((idx % 3) * fw, (idx // 3) * fh))
         sheet.save(sheet_path, format="JPEG", quality=88)
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    qa_api_keys = [k for k in dict.fromkeys([
+        os.environ.get("GEMINI_API_KEY", "").strip(),
+        os.environ.get("GEMINI_API_KEY_BACKUP", "").strip(),
+    ]) if k]
+    api_key = qa_api_keys[0] if qa_api_keys else ""
     if not api_key or (not qualified_model and not sheet_path.exists()):
         # Audit #14: NEVER rubber-stamp 88/100 PASS when Vision QA cannot run!
         return {
@@ -2777,56 +2782,66 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "summary_ar": str(parsed_obj.get("summary_ar") or ""),
         }
 
+    # Files API URIs are scoped to the uploading Google project; inlineData can rotate across all configured project keys.
+    active_qa_keys = [api_key] if (file_uri and not inline_video) else qa_api_keys
     for model in qa_models:
         attempted_models.append(model)
-        max_attempts = 2
-        for attempt_idx in range(max_attempts):
-            try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
-                body = {
-                    "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
-                    "generationConfig": gcfg,
-                }
-                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
-                                             headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-                open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
-                with open_request(req, timeout=85) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-                    response_id = d.get("responseId") or r.headers.get("x-request-id")
-                if qualified_model and (d.get("modelVersion") != model
-                        or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
-                        or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
-                    print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
-                    return {
-                        "agent": f"AGT-11 ليلى ({model} receipt unverified)",
-                        "score": None,
-                        "verdict": "QA_UNVERIFIED",
-                        "can_export_publish": False,
-                        "model": model,
-                        "verifying_model": None,
-                        "models_attempted": attempted_models,
-                        "artifact_sha256": artifact_sha256,
-                        "issues": ["Complete response or exact Gemini provider receipt missing."],
-                        "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
+        for key_idx, qa_key in enumerate(active_qa_keys):
+            max_attempts = 2 if len(active_qa_keys) == 1 else 1
+            rotated_next_key = False
+            for attempt_idx in range(max_attempts):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    gcfg: dict[str, Any] = {"temperature": 0.15, "responseMimeType": "application/json", "thinkingConfig": {"thinkingLevel": "low"}}
+                    body = {
+                        "contents": [{"role": "user", "parts": [media_part, {"text": qa_prompt}]}],
+                        "generationConfig": gcfg,
                     }
-                txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
-                parsed = extract_json_obj(txt)
-                if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
-                        or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
-                        or not isinstance(parsed.get("issues_ar"), list)):
+                    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                                 headers={"Content-Type": "application/json", "x-goog-api-key": qa_key}, method="POST")
+                    open_request = urllib.request.build_opener(_NoRedirects).open if qualified_model else urllib.request.urlopen
+                    with open_request(req, timeout=85) as r:
+                        d = json.loads(r.read().decode("utf-8"))
+                        response_id = d.get("responseId") or r.headers.get("x-request-id")
+                    if qualified_model and (d.get("modelVersion") != model
+                            or not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", response_id)
+                            or (d.get("candidates") or [{}])[0].get("finishReason") != "STOP"):
+                        print("[AGT-11] Complete response or exact Gemini provider receipt missing.")
+                        return {
+                            "agent": f"AGT-11 ليلى ({model} receipt unverified)",
+                            "score": None,
+                            "verdict": "QA_UNVERIFIED",
+                            "can_export_publish": False,
+                            "model": model,
+                            "verifying_model": None,
+                            "models_attempted": attempted_models,
+                            "artifact_sha256": artifact_sha256,
+                            "issues": ["Complete response or exact Gemini provider receipt missing."],
+                            "summary_ar": "تعذر التحقق من إيصال مزود Gemini للجودة النهائية.",
+                        }
+                    txt = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"] if not p.get("thought") and p.get("text"))
+                    parsed = extract_json_obj(txt)
+                    if (type(parsed.get("score")) not in (int, float) or not 0 <= parsed["score"] <= 100
+                            or any(type(parsed.get(k)) is not bool for k in ("lip_sync_ok", "pronunciation_ok", "captions_ok"))
+                            or not isinstance(parsed.get("issues_ar"), list)):
+                        break
+                    return _finalize_qa_verdict(parsed, model_used=model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
+                except Exception as e:
+                    provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
+                    provider_errors.append({"model": model, "key_idx": key_idx + 1, "attempt": attempt_idx + 1, "status": provider_status, "error": type(e).__name__})
+                    print(f"[WARN] AGT-11 QA ({model}, key#{key_idx + 1}, attempt {attempt_idx + 1}/{max_attempts}) failed: {type(e).__name__} ({provider_status})")
+                    if isinstance(e, urllib.error.HTTPError) and e.code in (503, 429):
+                        if attempt_idx + 1 < max_attempts:
+                            delay_override = os.environ.get("STUDIO_QA_RETRY_DELAY_SEC", "").strip()
+                            retry_wait = float(delay_override) if delay_override else random.uniform(5.0, 10.0)
+                            if retry_wait > 0:
+                                time.sleep(retry_wait)
+                            continue
+                        if key_idx + 1 < len(active_qa_keys):
+                            rotated_next_key = True
+                            break
                     break
-                return _finalize_qa_verdict(parsed, model_used=model, resp_id=response_id, usage_meta=d.get("usageMetadata"))
-            except Exception as e:
-                provider_status = e.code if isinstance(e, urllib.error.HTTPError) else "unavailable"
-                provider_errors.append({"model": model, "attempt": attempt_idx + 1, "status": provider_status, "error": type(e).__name__})
-                print(f"[WARN] AGT-11 QA ({model}, attempt {attempt_idx + 1}/{max_attempts}) failed: {type(e).__name__} ({provider_status})")
-                if isinstance(e, urllib.error.HTTPError) and e.code in (503, 429) and attempt_idx == 0:
-                    delay_override = os.environ.get("STUDIO_QA_RETRY_DELAY_SEC", "").strip()
-                    retry_wait = float(delay_override) if delay_override else random.uniform(5.0, 10.0)
-                    if retry_wait > 0:
-                        time.sleep(retry_wait)
-                    continue
+            if not rotated_next_key:
                 break
 
     # Tier 2 Fallback (ONLY when ALL direct Google AI Studio free models failed with 503/429/unavailable):

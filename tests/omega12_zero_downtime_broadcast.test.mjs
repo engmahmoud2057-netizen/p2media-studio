@@ -476,3 +476,64 @@ test('Studio Queue Permanent Anti-Deadlock: ABANDONED_STALE_LOCK reconciles afte
     sql.close();
   }
 });
+
+test('Backup Gemini project key enables 24/7 continuous ready-episode retry while still avoiding fixed cron races and rotating Vision QA + TTS keys', async () => {
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+      CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, auto_protection_active INTEGER);
+      INSERT INTO omega_activation_state VALUES ('global', 'LIVE_ADAPTIVE', 0);
+      CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INTEGER, omega_enabled INTEGER);
+      INSERT INTO omega_control_state VALUES ('global', 0, 1);
+      CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, status TEXT, response_json TEXT);
+      CREATE TABLE studio_ops (id TEXT PRIMARY KEY, status TEXT, due_at TEXT, attempts INTEGER DEFAULT 0, result_json TEXT, updated_at TEXT);
+      CREATE TABLE creator_episodes (
+        id TEXT PRIMARY KEY, channel_id TEXT, publish_status TEXT, youtube_video_id TEXT,
+        script_json TEXT, created_at TEXT
+      );
+      INSERT INTO creator_episodes VALUES ('EP-OVERNIGHT-1', 'tamanina_space', 'ypp_approved_ready_to_render', '', '{"scheduled_publish_at":"2026-12-24T16:30:00Z"}', '2026-12-23T23:16:17Z');
+    `);
+    const mockFetch = async (url) => {
+      if (String(url).includes('/runs')) return Response.json({ workflow_runs: [] });
+      return new Response(null, { status: 204 });
+    };
+    const baseEnv = { DB, P2MEDIA_RUNTIME_ENV: 'production', GITHUB_DISPATCH_TOKEN: 'gh_tok' };
+    // Without backup key: overnight 00:30 Cairo stays outside single-key window
+    const singleKeyNight = await maybeDispatchLateStudioRender(baseEnv, {
+      cairo: { date: '2026-12-24', hhmm: '00:30' },
+      fetchImpl: mockFetch,
+      nowMs: Date.parse('2026-12-23T22:30:00Z'),
+    });
+    assert.equal(singleKeyNight.dispatched, false);
+    assert.equal(singleKeyNight.reason, 'OUTSIDE_CATCHUP_WINDOW');
+
+    // With GEMINI_API_KEY_BACKUP: fixed cron windows still skipped, overnight 00:30 dispatches immediately!
+    const dualKeyEnv = { ...baseEnv, GEMINI_API_KEY_BACKUP: 'AQ.test_project2_key' };
+    for (const fixedHhmm of ['10:15', '16:15', '19:15']) {
+      const cronSkip = await maybeDispatchLateStudioRender(dualKeyEnv, {
+        cairo: { date: '2026-12-24', hhmm: fixedHhmm },
+        fetchImpl: mockFetch,
+        nowMs: Date.parse('2026-12-24T08:15:00Z'),
+      });
+      assert.equal(cronSkip.reason, 'OUTSIDE_CATCHUP_WINDOW', `Must still avoid racing fixed cron ${fixedHhmm}`);
+    }
+    const overnightDisp = await maybeDispatchLateStudioRender(dualKeyEnv, {
+      cairo: { date: '2026-12-24', hhmm: '00:30' },
+      fetchImpl: mockFetch,
+      nowMs: Date.parse('2026-12-23T22:30:00Z'),
+    });
+    assert.equal(overnightDisp.dispatched, true);
+    assert.equal(overnightDisp.episode_id, 'EP-OVERNIGHT-1');
+
+    // Static guard: Studio workflow forwards GEMINI_API_KEY_BACKUP and render_episode.py rotates keys on Vision QA + header-based TTS
+    const wfSrc = fs.readFileSync(path.resolve('.github/workflows/creator_os_studio.yml'), 'utf8');
+    assert.match(wfSrc, /GEMINI_API_KEY_BACKUP:\s*\$\{\{\s*secrets\.GEMINI_API_KEY_BACKUP\s*\}\}/);
+    const pySrc = fs.readFileSync(path.resolve('studio/render_episode.py'), 'utf8');
+    assert.match(pySrc, /qa_api_keys\s*=/);
+    assert.match(pySrc, /"x-goog-api-key":\s*active_api_key/);
+  } finally {
+    sql.close();
+  }
+});

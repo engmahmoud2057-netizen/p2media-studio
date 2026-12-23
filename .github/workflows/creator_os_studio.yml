@@ -189,6 +189,7 @@ jobs:
           P2MEDIA_STUDIO_RUNTIME: production
           CINEMA_LAB_PRODUCTION_ENABLED: '1'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_BACKUP: ${{ secrets.GEMINI_API_KEY_BACKUP }}
           SANDBASE_API_KEY: ${{ secrets.SANDBASE_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
