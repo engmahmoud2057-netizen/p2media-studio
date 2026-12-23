@@ -102,6 +102,40 @@ export async function onRequest({ request, env: rawEnv }) {
       remediateBlockedFn: remediateBlockedEpisodes,
       conveneMeetingFn: conveneChannelExecutiveMeeting,
     }).catch(() => null);
+
+    // Prevent fixed 16:15/19:15 crons from launching a colliding second Studio workflow when an earlier
+    // heartbeat/cron Studio run is already queued or running (eliminates false EC-10 lock-collision alerts!).
+    try {
+      const runsCheck = await fetch(
+        'https://api.github.com/repos/engmahmoud2057-netizen/p2media-studio/actions/workflows/creator_os_studio.yml/runs?per_page=5',
+        {
+          headers: {
+            Authorization: `Bearer ${ghToken}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'P2Media-Cloudflare-Pages-Dispatcher/1.0',
+          },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (runsCheck?.ok) {
+        const runsJson = await runsCheck.json().catch(() => null);
+        const activeStudioRun = (runsJson?.workflow_runs || []).find((r) =>
+          ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status),
+        );
+        if (activeStudioRun) {
+          return jsonResponse(200, {
+            ok: true,
+            skipped: true,
+            reason: 'STUDIO_ALREADY_RUNNING',
+            active_run_id: activeStudioRun.id,
+            label,
+            workflow,
+            inputs,
+            ...(preStudioRelease ? { workday_studio_release: preStudioRelease } : {}),
+          });
+        }
+      }
+    } catch { /* proceed safely; workflow concurrency group serializes on GitHub side */ }
   }
 
   // P0-2: Duplicate prevention, $0.00 resource admission & D1 receipt for daily omega12_auto_discovery.yml

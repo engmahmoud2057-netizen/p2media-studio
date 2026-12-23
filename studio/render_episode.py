@@ -4316,6 +4316,21 @@ def settle_guarded_studio(claim, publish_youtube, qa_report, mp4, thumb, episode
             youtube = upload_to_youtube_resumable(mp4, thumb, episode, studio_claim=claim, qa_report=qa_report)
             if str(youtube.get('status', '')).startswith(('skipped_missing_youtube_oauth','youtube_init_missing')):
                 raise StudioClaimError(youtube['status'])
+        except StudioClaimError as arm_exc:
+            if str(arm_exc) == "STUDIO_ARM_DEPLOY_DRIFT_REJECTED" and not getattr(claim, "external_upload_started", False):
+                print("[STUDIO DEPLOY DRIFT] CF_PAGES_COMMIT_SHA advanced mid-render before upload arm; saving verified MP4 as rendered_artifact_ready for 0-rerender upload on next run!")
+                claim._arm_attempted = False
+                youtube = None
+            else:
+                code = youtube_failure_code(arm_exc)
+                print(f"::error::{code}")
+                if code == 'YT_PUBLISH_BLOCKED' and not (getattr(arm_exc, 'code', None) or str(arm_exc).startswith('youtube_init_missing')):
+                    raise
+                try:
+                    claim.report_youtube_error(code)
+                except Exception:
+                    print("::warning::YT_FAILURE_RECEIPT_UNCONFIRMED")
+                raise
         except Exception as exc:
             code = youtube_failure_code(exc)
             print(f"::error::{code}")

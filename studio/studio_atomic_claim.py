@@ -83,6 +83,15 @@ class StudioClaim:
             if not isinstance(body, dict) or body.get('ok') is not True:
                 raise ValueError('unverified acknowledgement')
             return body
+        except urllib.error.HTTPError as he:
+            if action == 'arm_studio_upload' and he.code == 409:
+                try:
+                    err_payload = json.loads(he.read(65536).decode('utf-8', errors='ignore'))
+                except Exception:
+                    err_payload = {}
+                if isinstance(err_payload, dict) and err_payload.get('ok') is False and err_payload.get('status') == 'STUDIO_CLAIM_CONTEXT_UNVERIFIED':
+                    raise StudioClaimError('STUDIO_ARM_DEPLOY_DRIFT_REJECTED') from None
+            raise StudioClaimError('STUDIO_' + action.upper() + '_ACK_UNVERIFIED') from None
         except Exception:
             # Do not log body, URL, credentials, or retry an operation that may
             # already be committed. A durable claim/arm is resolved server-side.

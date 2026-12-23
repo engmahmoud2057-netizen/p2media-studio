@@ -3763,11 +3763,17 @@ export async function onRequest({ request, env: rawEnv }) {
                 ? `SELECT e.* FROM creator_episodes e
                    WHERE e.channel_id = ? AND e.publish_status IN ('paused_quota_resume_pending', 'rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
-                   ORDER BY CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'rendered_artifact_ready' THEN 1 WHEN 'remediated_ready_to_rerender' THEN 2 ELSE 3 END, e.created_at ASC LIMIT 1`
+                     AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'UPLOAD_ARMED')
+                   ORDER BY
+                     EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'IN_PROGRESS') ASC,
+                     CASE e.publish_status WHEN 'paused_quota_resume_pending' THEN 0 WHEN 'rendered_artifact_ready' THEN 1 WHEN 'remediated_ready_to_rerender' THEN 2 ELSE 3 END, e.created_at ASC LIMIT 1`
                 : `SELECT e.* FROM creator_episodes e
                    WHERE e.channel_id = ? AND e.publish_status IN ('rendered_artifact_ready', 'remediated_ready_to_rerender', 'ypp_approved_ready_to_render')
                      AND ${eligibleState}
-                   ORDER BY CASE e.publish_status WHEN 'rendered_artifact_ready' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
+                     AND NOT EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'UPLOAD_ARMED')
+                   ORDER BY
+                     EXISTS (SELECT 1 FROM omega_idempotency_keys k WHERE k.idempotency_key = 'studio-active:' || e.channel_id || ':' || e.id AND k.scope = 'studio_atomic_claim' AND k.status = 'IN_PROGRESS') ASC,
+                     CASE e.publish_status WHEN 'rendered_artifact_ready' THEN 0 WHEN 'remediated_ready_to_rerender' THEN 1 ELSE 2 END, e.created_at ASC LIMIT 1`
             ).bind(channelId).first();
       } catch {
         return jsonResponse(503, { ok: false, status: 'STUDIO_QUEUE_READ_UNVERIFIED', retryable: false, episode: null });

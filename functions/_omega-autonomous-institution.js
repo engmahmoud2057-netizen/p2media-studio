@@ -3751,7 +3751,15 @@ export async function maybeDispatchLateStudioRender(env, {
         AND substr(created_at, 1, 10) = ?`).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 })),
   ]);
   if (!readyEp?.id) return { dispatched: false, reason: 'NO_READY_EPISODE' };
-  if (activeLock?.idempotency_key) return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
+  let lockRunId = '';
+  if (activeLock?.idempotency_key) {
+    const lockMetaRow = await db.prepare(`SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`)
+      .bind(activeLock.idempotency_key).first().catch(() => null);
+    lockRunId = lockMetaRow?.response_json ? String(extractJsonSafe(lockMetaRow.response_json)?.run_id || '').trim() : '';
+    if (!lockRunId) {
+      return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
+    }
+  }
   const dailyTarget = 2;
   const doneToday = Number(todayDoneRow?.cnt || 0);
   // Pillar 4 — Rolling T+1 Buffer: once today's 2 episodes are done and it is >= 13:00 Cairo,
@@ -3797,8 +3805,17 @@ export async function maybeDispatchLateStudioRender(env, {
     );
     if (!runsResp?.ok) return { dispatched: false, reason: `GITHUB_CHECK_HTTP_${runsResp?.status || 0}` };
     const runsData = await runsResp.json().catch(() => null);
-    const activeRun = (runsData?.workflow_runs || []).find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
+    const workflowRuns = Array.isArray(runsData?.workflow_runs) ? runsData.workflow_runs : [];
+    const activeRun = workflowRuns.find((r) => ['queued', 'in_progress', 'waiting', 'pending'].includes(r?.status));
     if (activeRun) return { dispatched: false, reason: 'STUDIO_ALREADY_RUNNING', run_id: activeRun.id };
+    if (activeLock?.idempotency_key) {
+      // Only bypass a pre-upload IN_PROGRESS lock early when GitHub explicitly confirms its run finished as failure/cancelled!
+      const lockRun = workflowRuns.find((r) => String(r?.id || '') === lockRunId);
+      const provenDeadPreUpload = Boolean(lockRun && lockRun.status === 'completed' && ['failure', 'cancelled'].includes(lockRun.conclusion));
+      if (!provenDeadPreUpload) {
+        return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
+      }
+    }
   } catch {
     return { dispatched: false, reason: 'GITHUB_CHECK_UNAVAILABLE' };
   }

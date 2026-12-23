@@ -139,9 +139,9 @@ export async function claimStudioEpisode(db, env, {
           return denied('STUDIO_REMEDIATED_CLAIM_NOT_ELIGIBLE');
         }
       } else {
-        // Allow reconciling a verified pre-upload failed/cancelled IN_PROGRESS attempt across a deploy SHA advance
-        // (never UPLOAD_ARMED, never active runs; verifyFailedStudioAttemptBeforeUpload validates the predecessor's own head_sha).
-        if (existing.status !== 'IN_PROGRESS' || !old
+        // Allow reconciling a verified pre-upload failed/cancelled IN_PROGRESS (or >45m reaped ABANDONED_STALE_LOCK)
+        // attempt across a deploy SHA advance (never UPLOAD_ARMED, never active runs; verifyFailedStudioAttemptBeforeUpload validates the predecessor's own head_sha).
+        if (!['IN_PROGRESS', 'ABANDONED_STALE_LOCK'].includes(existing.status) || !old
             || old.script_sha256 !== scriptHash || (old.run_id === String(runId) && old.run_attempt === runAttempt)) {
           return denied('STUDIO_EPISODE_ALREADY_CLAIMED');
         }
@@ -150,8 +150,8 @@ export async function claimStudioEpisode(db, env, {
         const previous = [...(Array.isArray(old.reconciled_predecessors) ? old.reconciled_predecessors : []),
           { run_id: old.run_id, run_attempt: old.run_attempt, conclusion: verified, correlation_id: existing.correlation_id }];
         const replacement = JSON.stringify({ ...JSON.parse(base), reconciled_predecessors: previous, kill_epoch: old.kill_epoch });
-        const moved = await db.prepare(`UPDATE omega_idempotency_keys SET response_json=?, correlation_id=?, updated_at=?
-          WHERE idempotency_key=? AND status='IN_PROGRESS' AND response_json=? AND correlation_id=?
+        const moved = await db.prepare(`UPDATE omega_idempotency_keys SET status='IN_PROGRESS', response_json=?, correlation_id=?, updated_at=?
+          WHERE idempotency_key=? AND status=? AND response_json=? AND correlation_id=?
           AND EXISTS (SELECT 1 FROM creator_episodes e JOIN creator_channels c ON c.id=e.channel_id
             JOIN omega_control_state o ON o.id='global'
             WHERE e.id=? AND e.channel_id=? AND e.script_json=? AND c.auto_pilot_enabled=1
@@ -160,7 +160,7 @@ export async function claimStudioEpisode(db, env, {
             AND NULLIF(TRIM(e.youtube_video_id),'') IS NULL AND NULLIF(TRIM(e.tiktok_publish_id),'') IS NULL
             AND NOT EXISTS (SELECT 1 FROM creator_production_state p WHERE p.episode_id=e.id AND p.channel_id=e.channel_id
               AND (p.state='CANCELLED' OR NULLIF(TRIM(p.published_external_id),'') IS NOT NULL)))`)
-          .bind(replacement,correlation,now,claimId,existing.response_json,existing.correlation_id,
+          .bind(replacement,correlation,now,claimId,existing.status,existing.response_json,existing.correlation_id,
             episodeId,channelId,expectedScriptJson,old.kill_epoch).run();
         if (moved?.success !== true || moved?.meta?.changes !== 1) return denied('STUDIO_CLAIM_OUTCOME_UNVERIFIED');
       }
@@ -277,7 +277,7 @@ export async function completeStudioReceipt(db, env, options, {
   if (external && youtubeUrl !== 'https://www.youtube.com/watch?v=' + externalId
       && youtubeUrl !== 'https://youtu.be/' + externalId && youtubeUrl !== 'https://youtube.com/shorts/' + externalId) return failed();
   try {
-    const allowDeployShaDrift = !external && ['qa_blocked_needs_fix', 'qa_recheck_pending', 'failed'].includes(status);
+    const allowDeployShaDrift = !external && ['qa_blocked_needs_fix', 'qa_recheck_pending', 'rendered_artifact_ready', 'failed'].includes(status);
     const loaded = await loadActiveClaim(db, env, options, external, { allowDeployShaDrift });
     if (!loaded || loaded.row.status !== (external ? 'UPLOAD_ARMED' : 'IN_PROGRESS')) return failed();
     const { evidence, row } = loaded;

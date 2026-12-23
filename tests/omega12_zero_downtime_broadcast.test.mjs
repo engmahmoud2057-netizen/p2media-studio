@@ -385,3 +385,94 @@ print(json.dumps({"ok": True, "fixed1": fixed1, "publish_at_utc": sched["publish
   const parsed = JSON.parse(raw.trim().split('\n').pop());
   assert.equal(parsed.ok, true);
 });
+
+test('Studio Queue Permanent Anti-Deadlock: ABANDONED_STALE_LOCK reconciles after failed run, rendered_artifact_ready survives deploy drift, and catchup fast-heals dead pre-upload locks', async (t) => {
+  const { claimStudioEpisode, completeStudioReceipt } = await import('../functions/_studio-atomic-claim.js');
+  const { reapStaleIdempotencyLocks } = await import('../functions/_omega-autonomous-institution.js');
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+      CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, auto_protection_active INTEGER);
+      INSERT INTO omega_activation_state VALUES ('global', 'LIVE_ADAPTIVE', 0);
+      CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INTEGER, omega_enabled INTEGER, kill_epoch INTEGER);
+      INSERT INTO omega_control_state VALUES ('global', 0, 1, 0);
+      CREATE TABLE creator_production_state (episode_id TEXT PRIMARY KEY, channel_id TEXT, state TEXT, published_external_id TEXT);
+      CREATE TABLE omega_idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT,
+        status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE creator_episodes (
+        id TEXT PRIMARY KEY, channel_id TEXT, script_json TEXT, publish_status TEXT,
+        youtube_video_id TEXT, tiktok_publish_id TEXT, youtube_url TEXT, qa_report_json TEXT,
+        created_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE studio_ops (id TEXT PRIMARY KEY, status TEXT, due_at TEXT, attempts INTEGER DEFAULT 0, result_json TEXT, updated_at TEXT);
+      INSERT INTO creator_episodes VALUES ('EP-DEADLOCK-1', 'tamanina_space', '{"scenes":[{},{},{}]}', 'ypp_approved_ready_to_render', NULL, NULL, NULL, NULL, '2026-12-23T10:00:00Z', '2026-12-23T10:00:00Z');
+      INSERT INTO creator_episodes VALUES ('EP-DRIFT-SAVE', 'tamanina_space', '{"scenes":[{},{},{}]}', 'ypp_approved_ready_to_render', NULL, NULL, NULL, NULL, '2026-12-23T11:00:00Z', '2026-12-23T11:00:00Z');
+    `);
+
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const envA = { DB, P2MEDIA_RUNTIME_ENV: 'production', CF_PAGES_COMMIT_SHA: shaA, GITHUB_DISPATCH_TOKEN: 'gh_tok' };
+    const envB = { DB, P2MEDIA_RUNTIME_ENV: 'production', CF_PAGES_COMMIT_SHA: shaB, GITHUB_DISPATCH_TOKEN: 'gh_tok' };
+
+    // 1) Claim EP-DEADLOCK-1 on shaA (run 92), let reaper mark it ABANDONED_STALE_LOCK (>45m), then reclaim on shaB (run 94)!
+    const c1 = await claimStudioEpisode(DB, envA, {
+      channelId: 'tamanina_space', episodeId: 'EP-DEADLOCK-1', runId: '51388761523', runAttempt: 1,
+      deploySha: shaA, expectedScriptJson: '{"scenes":[{},{},{}]}',
+    });
+    assert.equal(c1.ok, true);
+
+    // Fast-heal dispatch check while still IN_PROGRESS when GitHub reports run 51388761523 completed/failure
+    const fastHealDisp = await maybeDispatchLateStudioRender(envB, {
+      cairo: { date: '2026-12-23', hhmm: '19:30' },
+      nowMs: Date.parse('2026-12-23T17:30:00Z'),
+      fetchImpl: async (url) => {
+        if (String(url).includes('/runs')) {
+          return Response.json({ workflow_runs: [{ id: 51388761523, status: 'completed', conclusion: 'failure' }] });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    assert.equal(fastHealDisp.dispatched, true, 'Must fast-heal dead pre-upload IN_PROGRESS lock immediately when GitHub confirms failure');
+
+    // Now simulate >45m reaper flipping IN_PROGRESS -> ABANDONED_STALE_LOCK
+    sql.exec(`UPDATE omega_idempotency_keys SET updated_at = '2026-12-23T10:00:00Z' WHERE idempotency_key = 'studio-active:tamanina_space:EP-DEADLOCK-1'`);
+    const reaped = await reapStaleIdempotencyLocks(DB, { thresholdMinutes: 25, nowMs: Date.parse('2026-12-23T12:00:00Z') });
+    assert.equal(reaped.reaped_count, 1);
+    assert.equal(sql.prepare(`SELECT status FROM omega_idempotency_keys WHERE idempotency_key = 'studio-active:tamanina_space:EP-DEADLOCK-1'`).get().status, 'ABANDONED_STALE_LOCK');
+
+    const mockGh = t.mock.method(globalThis, 'fetch', async () => Response.json({
+      id: 51388761523, run_attempt: 1, workflow_id: 441625852,
+      repository: { full_name: 'engmahmoud2057-netizen/p2media-studio' },
+      head_sha: shaA, status: 'completed', conclusion: 'failure',
+    }));
+    const c2 = await claimStudioEpisode(DB, envB, {
+      channelId: 'tamanina_space', episodeId: 'EP-DEADLOCK-1', runId: '51399999999', runAttempt: 1,
+      deploySha: shaB, expectedScriptJson: '{"scenes":[{},{},{}]}',
+    });
+    mockGh.mock.restore();
+    assert.equal(c2.ok, true, `ABANDONED_STALE_LOCK must reconcile cleanly instead of poisoning queue: ${JSON.stringify(c2)}`);
+
+    // 2) rendered_artifact_ready settlement succeeds across mid-render deploy_sha drift
+    const cDrift = await claimStudioEpisode(DB, envA, {
+      channelId: 'tamanina_space', episodeId: 'EP-DRIFT-SAVE', runId: '51400000001', runAttempt: 1,
+      deploySha: shaA, expectedScriptJson: '{"scenes":[{},{},{}]}',
+    });
+    assert.equal(cDrift.ok, true);
+    const savedReady = await completeStudioReceipt(DB, envB, {
+      channelId: 'tamanina_space', episodeId: 'EP-DRIFT-SAVE', runId: '51400000001', runAttempt: 1,
+      deploySha: shaA, claimId: cDrift.studio_claim.claim_id,
+    }, {
+      status: 'rendered_artifact_ready',
+      qaJson: JSON.stringify({ verdict: 'PASS', score: 94, can_export_publish: true }),
+    });
+    assert.equal(savedReady.ok, true);
+    assert.equal(savedReady.deploy_sha_drifted, true);
+    assert.equal(sql.prepare(`SELECT publish_status FROM creator_episodes WHERE id = 'EP-DRIFT-SAVE'`).get().publish_status, 'rendered_artifact_ready');
+  } finally {
+    sql.close();
+  }
+});
