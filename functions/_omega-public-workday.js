@@ -1,6 +1,7 @@
 import {routeAssignment,routeStudio} from './_workday-delivery.js';
 import {outbound as fetch} from './_studio-transport.js';
 import { planVerdicts } from './_studio-remediation.js';
+import { extractStructuredWorkdayLessons } from './_omega-learning-verifier.js';
 import {countLessons,verifiedRefs} from './_studio-integrity.js';
 import { writerContext, literalReviews, verseChoice } from './_studio-remediation.js';
 import { readPublicYouTubeVideos } from './_audience-intelligence.js';
@@ -118,6 +119,19 @@ const validDependencies = (ordinals, before) => ordinals === undefined || ordina
 
 const MANDATORY_WORKDAY_ROLES = new Set(['AGT-01', 'AGT-04', 'AGT-07', 'AGT-11', 'AGT-13']);
 const SCRIPT_CONSUMER_ROLES = new Set(['AGT-01', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-11', 'AGT-13', 'AGT-15']);
+
+function extractVerifiedCouncilMetrics(decision = {}) {
+  const src = decision?.source;
+  if (!src || typeof src !== 'object') return null;
+  const out = {};
+  for (const k of ['views', 'engagedViews', 'avg_pct_viewed', 'ctr_percent']) {
+    if (src[k] !== null && src[k] !== undefined && Number.isFinite(Number(src[k]))) out[k] = Number(src[k]);
+  }
+  if (src.comments !== null && src.comments !== undefined && Number.isSafeInteger(Number(src.comments)) && Number(src.comments) >= 0) {
+    out.comments = Number(src.comments);
+  }
+  return Object.keys(out).length ? out : null;
+}
 
 /**
  * Deterministic Plan Sanitizer for CEO `follow_ups` (`sanitizeWorkdayFollowUpDependencies`, $0.00):
@@ -896,6 +910,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         if (decision.model_generated && decision.scope==='PUBLIC_YOUTUBE_AGGREGATES_ONLY' && decision.provenance?.response_id) {
           agenda=[decision.today_primary_slot,decision.today_secondary_slot].filter(Boolean).map(
             ({topic_ar,owner_role_id,next_action_ar})=>({topic_ar,owner_role_id,next_action_ar,...(record.founder_followup?{agenda_only:true}:{})}));
+          record.verified_council_metrics = extractVerifiedCouncilMetrics(decision);
         }
         if (record.scheduledMeeting && !agenda?.length) return fail('SCHEDULED_AGENDA_UNVERIFIED');
       }
@@ -919,7 +934,7 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         }).catch(() => null);
         if (councilRoleContext?._shared_raw) record.shared_operational_brief = councilRoleContext._shared_raw;
       }
-      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id,roleContext:councilRoleContext});
+      const result=record.reviewOf ? null : await executePublicWorkdayStage(db,env,{...stageArgs,stage,...source.counts,agenda,planningResumeId:record.planning_resume_id,roleContext:councilRoleContext,councilMetrics:record.verified_council_metrics||null});
       if(live && transient(result) && (stageArgs.busyRound||0)<5) {
         const payload={...record,plan_round:(record.plan_round||0)+1,...retryCheckpoint(record.plan_round||0,result),last_error:workdayError(result,stage)};
         const saved=await write(active,'QUEUED',JSON.stringify(payload),previous.response_json).run();
@@ -1084,8 +1099,15 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
         +(allowedRefs.length?'Choose verse_mode independently. For AYAH_ANCHORED include the authorized surah_ayah_ref.':
           'No reference was authorized by the council. Use verse_mode REFLECTION_ONLY, without quotation, recitation or reference.');
     }
+    if (live && !record.verified_council_metrics) {
+      const mRow = await db.prepare('SELECT decision_json FROM creator_meetings WHERE id=? AND channel_id=? AND meeting_date=?')
+        .bind(record.scheduledMeeting || `CMTG-PUB:${channel}:${date}`, channel, date).first().catch(() => null);
+      if (mRow?.decision_json) {
+        record.verified_council_metrics = extractVerifiedCouncilMetrics(extractJsonSafe(mRow.decision_json) || {});
+      }
+    }
     const workerArgs={writerBrief,
-      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?{...record.job,agenda_only:record.founder_followup===true,draft_json:drafting}:null,roleContext:workerRoleContext,
+      ...stageArgs,peers,agenda:record.agenda,observation,...record.public_source,workdayId:record.origin_workday_id || workdayId,stage,workKind:record.job.kind,assignment:live?{...record.job,agenda_only:record.founder_followup===true,draft_json:drafting}:null,roleContext:workerRoleContext,councilMetrics:record.verified_council_metrics||null,
     };
     const checkpoint=record.job.read_checkpoint;
     let result=checkpoint ? null : await executePublicWorkdayStage(db,env,workerArgs);
@@ -1374,6 +1396,12 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             WHERE channel_id=? AND correlation_id=? AND task_type='COUNCIL_ASSIGNMENT' AND status='WAITING_FOR_STUDIO'`)
             .bind(new Date().toISOString(),channel,previous.correlation_id).run();
         }
+        await extractStructuredWorkdayLessons(db, {
+          channelId: channel,
+          workdayDate: date,
+          workdayId: record.origin_workday_id || workdayId,
+          history: [...history, { job: record.job, artifact }],
+        }).catch(() => null);
         transparencyReportAr = await buildStructuredCouncilTransparencyReportAr(db, env, {
           channelId: channel,
           workdayId,

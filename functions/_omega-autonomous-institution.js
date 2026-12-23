@@ -1388,7 +1388,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
 
   // Relevance-driven cross-layer signal routing (never forces every tool into every employee!)
   const wantsRadar = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-13', 'AGT-15'].includes(employeeId);
-  const wantsShortsAndComments = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-08', 'AGT-12', 'AGT-13', 'AGT-16'].includes(employeeId);
+  const wantsShortsAndComments = ['AGT-01', 'AGT-02', 'AGT-03', 'AGT-04', 'AGT-07', 'AGT-08', 'AGT-12', 'AGT-13', 'AGT-16'].includes(employeeId);
   const wantsPsychology = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-12', 'AGT-15', 'AGT-16'].includes(employeeId);
   const wantsExperiments = ['AGT-01', 'AGT-03', 'AGT-04', 'AGT-11', 'AGT-13', 'AGT-16'].includes(employeeId);
   const wantsSynapse = ['AGT-01', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-11', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
@@ -3929,6 +3929,75 @@ export async function maybeRunAfternoonZeroOutputFastTrack(env, {
 }
 
 /**
+ * Phase 2 — Calm-window Evergreen Reserve Replenishment Guard (`maybeReplenishEvergreenReserve`):
+ * Runs strictly between 14:00 and 22:00 Cairo when today already has >= 1 active/published episode,
+ * zero Studio locks are running, and `evergreen_reserve` READY count < 2 (max 1 replenishment/day).
+ */
+export async function maybeReplenishEvergreenReserve(env, {
+  channelId = 'tamanina_space',
+  cairo = cairoNow(),
+  replenishReserveFn = null,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  const db = env?.DB;
+  if (!db || String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production' || channelId !== 'tamanina_space') {
+    return { triggered: false, reason: 'NOT_APPLICABLE' };
+  }
+  const hhmm = String(cairo?.hhmm || '');
+  if (hhmm < '14:00' || hhmm >= '22:00') {
+    return { triggered: false, reason: 'OUTSIDE_RESERVE_WINDOW' };
+  }
+  const allowed = await db.prepare(`SELECT 1 live FROM creator_channels c
+    JOIN omega_activation_state a ON a.id='global'
+    JOIN omega_control_state o ON o.id='global'
+    WHERE c.id=? AND c.auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE'
+      AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`).bind(channelId).first().catch(() => null);
+  if (!allowed?.live) return { triggered: false, reason: 'NOT_LIVE_OR_PROTECTED' };
+
+  const hasReserve = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evergreen_reserve'").first().catch(() => null);
+  if (!hasReserve) return { triggered: false, reason: 'EVERGREEN_TABLE_MISSING' };
+
+  const [todayEpRow, activeLock, readyReserveRow] = await Promise.all([
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
+            OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+                AND COALESCE(TRIM(youtube_video_id), '') <> ''
+                AND substr(created_at, 1, 10) = ?))`
+    ).bind(channelId, cairo.date).first().catch(() => ({ cnt: 0 })),
+    db.prepare(
+      `SELECT idempotency_key FROM omega_idempotency_keys
+        WHERE idempotency_key LIKE ? AND status = 'IN_PROGRESS' LIMIT 1`
+    ).bind(`studio-active:${channelId}:%`).first().catch(() => null),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt FROM evergreen_reserve WHERE channel_id = ? AND status = 'READY'`
+    ).bind(channelId).first().catch(() => ({ cnt: 2 })),
+  ]);
+
+  if (Number(todayEpRow?.cnt || 0) < 1) return { triggered: false, reason: 'PRIMARY_PRODUCTION_PRIORITY' };
+  if (activeLock?.idempotency_key) return { triggered: false, reason: 'ACTIVE_STUDIO_LOCK' };
+  if (Number(readyReserveRow?.cnt || 0) >= 2) return { triggered: false, reason: 'RESERVE_ALREADY_FULL', ready_count: Number(readyReserveRow.cnt) };
+
+  const claimed = await claimRecovery(db, `evergreen-replenish-sweep:${channelId}:${cairo.date}`, nowMs, {
+    maxAttempts: 2,
+    baseBackoffMs: 3600000,
+    maxBackoffMs: 7200000,
+  }).catch(() => false);
+  if (!claimed) return { triggered: false, reason: 'COOLDOWN_OR_CAP' };
+
+  const fn = typeof replenishReserveFn === 'function'
+    ? replenishReserveFn
+    : await import('./api/episodes.js').then((m) => m.replenishEvergreenReserveEpisode).catch(() => null);
+  if (typeof fn !== 'function') return { triggered: false, reason: 'REPLENISH_FN_UNAVAILABLE' };
+
+  const out = await fn(env, { channelId, targetDate: cairo.date, fetchImpl })
+    .catch((err) => ({ ok: false, status: 'RESERVE_SWEEP_ERROR', error: String(err?.message || err).slice(0, 140) }));
+  return { triggered: true, ...out };
+}
+
+/**
  * Independent 15-Minute Cloudflare Heartbeat (`runCloudflareHeartbeatSweep`, $0.00, 0 LLM calls):
  * Eliminates reliance on unreliable GitHub Actions `on: schedule:` by reliably checking every 15 minutes:
  *   (a) Reaps stale >25m IN_PROGRESS locks, orphaned OMG-TSK-DEL-* delegations, & stale RESERVED SandBase rows,
@@ -3942,6 +4011,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   conveneMeetingFn = null,
   qaRemediationSweepFn = null,
   fastTrackRescueFn = null,
+  replenishReserveFn = null,
   fetchImpl = fetch,
   nowMs = Date.now(),
 } = {}) {
@@ -4091,6 +4161,18 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }
   }
 
+  // (a.4) Phase 2 — Calm-window Evergreen Reserve auto-replenishment (keeps >= 2 READY approved Shorts)
+  let evergreenReplenish = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production' && !fastTrackRescue?.triggered) {
+    evergreenReplenish = await maybeReplenishEvergreenReserve(env, {
+      channelId,
+      cairo,
+      replenishReserveFn,
+      fetchImpl,
+      nowMs,
+    }).catch((err) => ({ triggered: false, reason: 'RESERVE_SWEEP_ERROR', error: String(err?.message || err).slice(0, 120) }));
+  }
+
   // (b) Retry any retry-safe FAILED_RETRYABLE outbox reports & recover missing workday report (deduplicated!)
   let outboxRetry = null;
   let missingWorkdayReportRecovery = null;
@@ -4162,6 +4244,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       morning_watch:morningWatch,
       studio_catchup_dispatch: studioCatchupDispatch?.reason || null,
       fast_track_zero_output_status: fastTrackRescue?.status || fastTrackRescue?.reason || null,
+      evergreen_replenish_status: evergreenReplenish?.status || evergreenReplenish?.reason || null,
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
@@ -4193,6 +4276,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     qa_auto_remediation: qaAutoRemediation,
     studio_catchup_dispatch: studioCatchupDispatch,
     fast_track_zero_output: fastTrackRescue,
+    evergreen_replenish: evergreenReplenish,
     forge_proposal_delivery: forgeProposalDelivery,
     arena_background_recovery: arenaBackgroundRecovery,
     telegram_recovery: telegramRecoveryDispatch,

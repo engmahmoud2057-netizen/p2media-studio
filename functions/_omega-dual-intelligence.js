@@ -1808,7 +1808,7 @@ export const PUBLIC_WORKDAY_READ_TOOLS = Object.freeze({
 });
 
 async function executePublicNumericTask(db, env = {}, {
-  task, founderFollowup = false, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, antiRepetitionContext = null,
+  task, founderFollowup = false, councilDate = null, recoveryReceiptId = null, resumeScheduledCouncil = false, resumeWorkdayPlanning = false, resumeWorkdayId = null, workKind = null, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, writerBrief = '', roleContext = null, councilMetrics = null, antiRepetitionContext = null,
   channelId, idempotencyKey, publicSubscribers, publicVideoCount, publicGoogleResultCount, publicYouTubeViews, correlationId,
   reserveBudget, fetchImpl, endpointsFixture,
 } = {}) {
@@ -2032,7 +2032,17 @@ async function executePublicNumericTask(db, env = {}, {
   const workerInstruction = workKind === 'DRAFT_HOOK' ? 'Invent an original, specific daily-life topic suitable for an educational video and write its short opening hook.'
     : workKind === 'DRAFT_OUTLINE' ? 'Invent an original daily-life topic and write an educational video outline with three actionable steps.' : null;
   if (isWorkdayWorker && !liveWorkday && !workerInstruction) return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
-  const publicSnapshot = `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
+  const verifiedMetricParts = [];
+  if (liveWorkday && councilMetrics && typeof councilMetrics === 'object') {
+    if (Number.isFinite(Number(councilMetrics.views)) && councilMetrics.views !== null) verifiedMetricParts.push(`views=${Number(councilMetrics.views)}`);
+    if (Number.isFinite(Number(councilMetrics.engagedViews)) && councilMetrics.engagedViews !== null) verifiedMetricParts.push(`engaged_views=${Number(councilMetrics.engagedViews)}`);
+    if (Number.isFinite(Number(councilMetrics.avg_pct_viewed)) && councilMetrics.avg_pct_viewed !== null) verifiedMetricParts.push(`avg_pct_viewed=${Number(councilMetrics.avg_pct_viewed)}%`);
+    if (Number.isFinite(Number(councilMetrics.ctr_percent)) && councilMetrics.ctr_percent !== null) verifiedMetricParts.push(`CTR=${Number(councilMetrics.ctr_percent)}%`);
+    if (Number.isSafeInteger(Number(councilMetrics.comments)) && Number(councilMetrics.comments) >= 0) verifiedMetricParts.push(`comments_sample=${Number(councilMetrics.comments)}`);
+  }
+  const publicSnapshot = verifiedMetricParts.length
+    ? `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos. Verified channel performance metrics: ${verifiedMetricParts.join(', ')}.`
+    : `Verified public channel snapshot: ${publicSubscribers} public subscribers and ${publicVideoCount} public videos.`;
   // Only the public catalogue supplies editorial context. Never interpolate a
   // private channel row, conversations, or credentials into the shared route.
   const channelBrief = (isCouncil || liveWorkday)
@@ -2070,7 +2080,7 @@ async function executePublicNumericTask(db, env = {}, {
     afterPublicRead ? 'A public read has already completed. Use the observations to produce the requested deliverable. No further tool turn is available.' : '',
     observation ? 'Verified public observations (not CTR, retention, or audience fit): '+JSON.stringify({tool:observation.tool,views:observation.views,ages_hours:observation.ages_hours})
       : Object.hasOwn(PUBLIC_WORKDAY_READ_TOOLS, assignment?.tool) ? 'Requested tool unavailable. Explicitly identify the evidence gap.' : '',
-    'Return usable work in Egyptian Arabic using only the verified public snapshot. Give the actual deliverable concisely.',
+    'Return usable work in Egyptian Arabic using only the verified channel snapshot and provided verified context. Give the actual deliverable concisely.',
     'If the task requires an external action or evidence you do not have, give the actionable analysis or preparation and identify the missing evidence.',
     'Never claim to have browsed, published, rendered or changed an account from this turn. Do not include URLs or private data.',
   ].join('\n');
@@ -2233,14 +2243,19 @@ async function executePublicNumericTask(db, env = {}, {
   const hasSpare = backupHealth?.cooldown_active===false;
   const backupProposal=async (reason,previousTrace)=>{
     const {protectedBackup}=await import('./_studio-backup.js');
+    // Workers AI (`protectedBackup`) remains strictly public-only (never receives channel memories / private role brief).
     const publicOnly=liveWorkday?[publicSnapshot,editorialContext,liveInstruction].filter(Boolean).join('\n'):prompt;
     const sanitized=sanitizeScopedReasoningContext(publicOnly,{channelId});
+    // Founder-authorized Paid SandBase (`P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED=true`) receives `compactRoleBrief`
+    // so workday employees never lose memories, CTR, retention, comments, or Salma guidance on failover.
+    const paidPromptRaw=liveWorkday?[publicSnapshot,editorialContext,compactRoleBrief,liveInstruction].filter(Boolean).join('\n'):prompt;
+    const paidSanitized=sanitizeScopedReasoningContext(paidPromptRaw,{channelId});
     const employeeId=isWorkdayWorker?assignment.owner_role_id:'AGT-01';
     if (!sanitized.text?.trim()) return null;
     const active=await db.prepare("SELECT a.operating_mode FROM omega_activation_state a JOIN omega_control_state o ON a.id=o.id JOIN creator_channels c ON c.id=? WHERE a.id='global' AND o.kill_switch_active=0 AND a.auto_protection_active=0 AND c.auto_pilot_enabled=1").bind(channelId).first();
     if (active?.operating_mode!=='LIVE_ADAPTIVE') return null;
     let other = null;
-    // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.10/day cap)
+    // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.20/day cap)
     // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b) on BOTH Morning Council & Live Workday
     // when SandBase :free + Gemini fail. Workers AI stays strictly LAST resort.
     const tryPaidCouncilOrWorkday = async () => {
@@ -2252,7 +2267,7 @@ async function executePublicNumericTask(db, env = {}, {
         const retryTag = `${assignment?.task_id || ''}:${Number(assignment?.retry || councilRetryCount || 0)}${councilRound ? `:round-${councilRound}` : ''}${timeoutPrior ? ':timeout-resume' : ''}${continuation ? ':cont' : ''}`;
         if (isEmergencyPaidEnabled(env, { capability: emergencyCap, channelId })) {
           const paid = await callEmergencyPaidSandBase(db, env, {
-            prompt: sanitized.text,
+            prompt: (paidSanitized.text?.trim() ? paidSanitized.text : sanitized.text),
             channelId,
             employeeId,
             capability: emergencyCap,
@@ -2416,7 +2431,7 @@ export function executePublicCouncilQaChallenge(db, env, { councilDate, publicSu
 }
 
 export function executePublicWorkdayStage(db, env, {
-  stage, workdayId, planningResumeId, writerBrief = '', busyRound=0, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null,
+  stage, workdayId, planningResumeId, writerBrief = '', busyRound=0, date, publicSubscribers, publicVideoCount, workKind, liveWorkday = false, assignment = null, agenda, peers, observation, afterPublicRead = false, roleContext = null, councilMetrics = null,
 } = {}) {
   if (!['council','worker'].includes(stage) || !/^WD-[a-f0-9]{8}-[0-9]{1,16}$/.test(workdayId || '')
       || (afterPublicRead && (stage !== 'worker' || !liveWorkday || assignment?.review || !observation))
@@ -2431,7 +2446,7 @@ export function executePublicWorkdayStage(db, env, {
   return executePublicNumericTask(db,env,{task:`workday-${stage}`,channelId:'tamanina_space',councilDate:date,
     resumeWorkdayPlanning:Boolean(planningResumeId),
     resumeWorkdayId: planningResumeId ? workdayId : null,
-    roleContext, writerBrief,
+    roleContext, councilMetrics, writerBrief,
     idempotencyKey:`public-workday:${stage}:${planningResumeId || workdayId}${liveWorkday && assignment ? ":" + assignment.owner_role_id + (assignment.ordinal ? ":"+assignment.ordinal : "") + (assignment.retry ? ":retry-" + assignment.retry : "") : ""}${afterPublicRead ? ':after-public-read' : ''}${busyRound ? ':defer-'+busyRound : ''}`, publicSubscribers, publicVideoCount, workKind, liveWorkday, assignment, agenda, peers, observation, afterPublicRead});
 }
 

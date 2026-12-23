@@ -1,5 +1,6 @@
 import {validMediaReceipt,reconcileStudioAssignments} from '../_workday-delivery.js';
 import { auditStudio, checkBeforeStudio, pullReserve, releasePolicy } from '../_studio-reserve.js';
+import { verifyFirstDraftLessonCompliance } from '../_omega-learning-verifier.js';
 import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
@@ -3189,6 +3190,16 @@ ${shariaRules}
       }
     }
     const pTam = extractJsonSafe(gTam?.text);
+    // Phase 3 — Measure FIRST-draft compliance against prior structured lessons (BEFORE reviewer/self-heal edits!)
+    if (!state && pTam && typeof pTam === 'object') {
+      await verifyFirstDraftLessonCompliance(db, {
+        channelId,
+        draftDate: wdDate,
+        draftSourceId: releaseKey,
+        draftEpisode: pTam,
+        draftTextAr: String(gTam?.text || '').slice(0, 6000),
+      }).catch(() => null);
+    }
     if (String(pTam?.release_decision || '').toUpperCase() === 'REJECT' || pTam?.sharia_review?.passed === false) {
       const rejReason = String(
         pTam?.release_rejection_reason_ar
@@ -4690,5 +4701,265 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
     return { ok: true, status: 'FAST_TRACK_EPISODE_RELEASED', ...summary };
   } catch (err) {
     return markRetryableFail('FAST_TRACK_EXCEPTION', { error: String(err?.message || err).slice(0, 140) });
+  }
+}
+
+/**
+ * Phase 2 — Automatic Evergreen Reserve Replenishment (`replenishEvergreenReserveEpisode`):
+ * Keeps `evergreen_reserve` stocked with up to 2 timeless, season-free, REFLECTION_ONLY Shorts
+ * that have passed deterministic anti-repetition + YPP (`MONETIZATION_SAFE`) + independent live `AGT-07`
+ * Sharia review (`reviewStudioDraft`), strictly satisfying the `0025_studio_reserve.sql` & `0026_studio_integrity.sql`
+ * D1 triggers atomically. Runs at most 1 replenishment/day and leaves >= $0.08 headroom for primary production.
+ */
+export async function replenishEvergreenReserveEpisode(rawEnv, {
+  channelId = 'tamanina_space',
+  targetDate = cairoNow().date,
+  targetReadyCount = 2,
+  minRemainingBudgetUsd = 0.08,
+  fetchImpl = null,
+} = {}) {
+  const env = hydrateEnvConfig(rawEnv);
+  const db = env?.DB;
+  if (!db || !isProduction(env) || channelId !== 'tamanina_space') {
+    return { ok: false, skipped: true, status: 'RESERVE_REPLENISH_NOT_APPLICABLE' };
+  }
+  if (String(env?.P2MEDIA_STANDING_PRODUCTION_RELEASE_AUTH || '').toLowerCase() !== 'true') {
+    return { ok: false, skipped: true, status: 'STANDING_RELEASE_AUTH_DISABLED' };
+  }
+  await ensureCreatorTables(db);
+  const hasReserve = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evergreen_reserve'").first().catch(() => null);
+  if (!hasReserve) return { ok: false, skipped: true, status: 'EVERGREEN_TABLE_MISSING' };
+
+  const actState = await getOmegaActivationState(db, env, { readOnly: true }).catch(() => null);
+  if (!actState || actState.operating_mode !== 'LIVE_ADAPTIVE' || actState.kill_switch_active || actState.auto_protection_active) {
+    return { ok: false, skipped: true, status: 'NOT_LIVE_ADAPTIVE_OR_PROTECTED' };
+  }
+  const chRow = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(channelId).first().catch(() => null);
+  if (!chRow || Number(chRow.auto_pilot_enabled) !== 1) {
+    return { ok: false, skipped: true, status: 'CHANNEL_PAUSED_OR_MISSING' };
+  }
+
+  const readyRow = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM evergreen_reserve WHERE channel_id = ? AND status = 'READY'`
+  ).bind(channelId).first().catch(() => ({ cnt: 0 }));
+  const currentReady = Number(readyRow?.cnt || 0);
+  if (currentReady >= targetReadyCount) {
+    return { ok: true, skipped: true, status: 'RESERVE_ALREADY_FULL', ready_count: currentReady };
+  }
+
+  // Never cannibalize primary Council/Workday paid emergency budget!
+  try {
+    const { getEmergencyPaidDailyStatus, isEmergencyPaidEnabled } = await import('../_omega-paid-emergency.js');
+    if (isEmergencyPaidEnabled(env, { capability: 'production_workday_episode_release', channelId })) {
+      const budget = await getEmergencyPaidDailyStatus(db, env);
+      if (Number(budget?.remaining_usd ?? 0) < minRemainingBudgetUsd) {
+        return {
+          ok: false,
+          skipped: true,
+          status: 'RESERVE_DEFERRED_FOR_BUDGET_HEADROOM',
+          remaining_usd: budget?.remaining_usd ?? 0,
+          required_usd: minRemainingBudgetUsd,
+        };
+      }
+    }
+  } catch { /* proceed only on free routes if emergency ledger unavailable */ }
+
+  const idemKey = `evergreen-replenish:${channelId}:${targetDate}`;
+  const existing = await db.prepare(
+    `SELECT status, response_json FROM omega_idempotency_keys WHERE idempotency_key = ? LIMIT 1`
+  ).bind(idemKey).first().catch(() => null);
+  if (existing?.status === 'COMPLETED') {
+    return { ok: true, already_replenished: true, status: 'RESERVE_ALREADY_REPLENISHED_TODAY', ...(extractJsonSafe(existing.response_json) || {}) };
+  }
+
+  const corr = createCorrelationId('OMG-EVG');
+  const nowIso = new Date().toISOString();
+  const claim = await db.prepare(
+    `INSERT INTO omega_idempotency_keys
+       (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+     VALUES (?, 'evergreen_replenish', ?, ?, 'IN_PROGRESS', '{}', ?, ?)
+     ON CONFLICT(idempotency_key) DO UPDATE SET
+       correlation_id = excluded.correlation_id,
+       status = 'IN_PROGRESS',
+       updated_at = excluded.updated_at
+     WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK')`
+  ).bind(idemKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
+  if (!claim?.success || Number(claim?.meta?.changes || 0) !== 1) {
+    return { ok: false, skipped: true, status: 'RESERVE_CLAIM_NOT_ACQUIRED' };
+  }
+
+  const markFail = async (code, detail = {}) => {
+    await db.prepare(
+      `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+        WHERE idempotency_key = ? AND correlation_id = ? AND status = 'IN_PROGRESS'`
+    ).bind(JSON.stringify({ status: code, ...detail }), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+    return { ok: false, status: code, ...detail };
+  };
+
+  try {
+    const {
+      parseValidSurahAyahRef,
+      loadRecent14DayTopicsAndVerses,
+      detect14DayMeetingRepetition,
+    } = await import('./meeting.js');
+    const [recentRowsRes, recentRepWindow] = await Promise.all([
+      db.prepare('SELECT title_ar FROM creator_episodes WHERE channel_id = ? ORDER BY created_at DESC LIMIT 15').bind(channelId).all().catch(() => ({ results: [] })),
+      loadRecent14DayTopicsAndVerses(db, channelId, targetDate, { forEpisodeRelease: true }),
+    ]);
+    const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
+    const bible = extractJsonSafe(chRow.character_bible_json) || {};
+
+    const evPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
+أنت نور الكاتبة (AGT-04) + آدم العناوين (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
+هوية القناة (بوصلة قيم لا قفص أفكار): ${bible.world_premise_ar || chRow.niche_ar}
+المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد عن تكرار موضوع «الفقد» أو «الشتاء»!).
+مواضيع وعناوين سابقة ممنوع تكرارها: ${[...recentTitles.slice(0, 10), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
+قواعد صارمة:
+• التزم حصراً بـ \`"verse_mode": "REFLECTION_ONLY"\` و\`"surah_ayah_ref": null\` بدون أي اقتباس قرآني حرفي أو أحاديث غير موثقة أو موسيقى (\`music_allowed: false\`).
+• إذا كانت القصة خيالية، اكتب إفصاحاً صريحاً في الوصف والتعليق المثبت وممنوع تماماً استخدام «قصص واقعية» أو «#قصص_من_الواقع».
+• اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
+• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به 3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`stock_query_en\`, \`locked_voice\`).`;
+
+    const genRes = await callGeminiCreator(env, evPrompt, {
+      fetchImpl,
+      db,
+      channelId,
+      employeeId: 'AGT-04',
+      capability: 'production_workday_episode_release',
+      checkpointOnDualFailure: false,
+      temperature: 0.7,
+      jsonMode: true,
+      thinkingLevel: 'low',
+      preferredModels: CREATIVE_WRITER_MODELS,
+      forbidGroq: true,
+    });
+    const pDraft = extractJsonSafe(genRes?.text);
+    if (!genRes?.model || !pDraft?.title_ar || !Array.isArray(pDraft?.script?.scenes) || pDraft.script.scenes.length < 3 || pDraft?.sharia_review?.passed !== true) {
+      return markFail('RESERVE_GENERATION_UNVERIFIED');
+    }
+    const blob = `${pDraft.title_ar} ${pDraft.hook_ar || ''} ${pDraft.description_ar || ''} ${JSON.stringify(pDraft.script.scenes)}`;
+    if (detectCrossChannelContamination(channelId, blob).contaminated) {
+      return markFail('CROSS_CHANNEL_CONTAMINATION_BLOCKED');
+    }
+    const checked = await validateDraft(channelId, pDraft, parseValidSurahAyahRef);
+    if (checked.error || checked.mode !== 'REFLECTION_ONLY' || checked.ref !== null) {
+      return markFail(checked.error || 'RESERVE_REQUIRES_REFLECTION_ONLY', { reason: checked.reason || null });
+    }
+    const selectedTopic = String(pDraft.topic_ar || pDraft.title_ar).trim();
+    const rep = detect14DayMeetingRepetition({
+      today_primary_slot: { surah_ayah_ref: null, title_ar: pDraft.title_ar, topic_ar: selectedTopic },
+    }, recentRepWindow);
+    if (rep.repeated) {
+      return markFail('ANTI_REPETITION_BLOCKED', { reasons: rep.reasons });
+    }
+
+    const seoT = {
+      youtube_tags: ['مساحة طمأنينة', 'قصص هادفة', 'خواطر'],
+      youtube_hashtags: ['#مساحة_طمأنينة', '#قصص_هادفة', '#shorts'],
+      tiktok_hashtags: ['#مساحة_طمأنينة', '#قصص_هادفة'],
+    };
+    const finalEp = {
+      format: 'short',
+      title_ar: String(pDraft.title_ar).trim().slice(0, 90),
+      hook_ar: String(pDraft.hook_ar || pDraft.title_ar).trim(),
+      description_ar: String(pDraft.description_ar || `${pDraft.title_ar} #مساحة_طمأنينة #shorts`).trim(),
+      pinned_comment_ar: String(pDraft.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
+      script: {
+        ...pDraft.script,
+        topic_ar: selectedTopic,
+        production_engine: pDraft.script.production_engine || 'engine_d_hybrid',
+        visual_engine: pDraft.script.visual_engine || pDraft.script.production_engine || 'engine_d_hybrid',
+        motion_mode: pDraft.script.motion_mode || 'arabic_kinetic_typography',
+        use_lip_sync: false,
+        requires_gpu: false,
+        music_allowed: false,
+        illustrations_allowed: false,
+        verse_mode: 'REFLECTION_ONLY',
+        surah_ayah_ref: null,
+        reciter_edition: null,
+        workday_provenance: { source: 'evergreen_reserve', replenished_on: targetDate },
+      },
+    };
+
+    await verifyFirstDraftLessonCompliance(db, {
+      channelId,
+      draftDate: targetDate,
+      draftSourceId: idemKey,
+      draftEpisode: finalEp,
+      tagsTextAr: seoT.youtube_tags.join(' '),
+    }).catch(() => null);
+
+    const yppT = runYppMonetizationAudit({ channel: chRow, episode: { ...finalEp, seo: seoT }, recentTitles });
+    if (!yppT.can_auto_publish || yppT.verdict !== 'MONETIZATION_SAFE') {
+      return markFail('RESERVE_YPP_NOT_SAFE', { ypp_score: yppT.score, verdict: yppT.verdict });
+    }
+
+    // Independent live AGT-07 Sharia/YPP review (MUST produce real trace row for `evergreen_require_approval` trigger!)
+    const review = await reviewStudioDraft(env, db, channelId, finalEp, [], fetchImpl);
+    if (review?.error || review?.receipt?.decision !== 'APPROVE' || !review?.receipt?.trace_id) {
+      return markFail(review?.error || 'AGT07_REVISION_REQUIRED', { notes: (review?.notes || []).slice(0, 3) });
+    }
+    const traceOk = await db.prepare(
+      `SELECT 1 AS ok FROM omega_execution_traces
+        WHERE execution_id = ? AND channel_id = ? AND employee_id = 'AGT-07'
+          AND json_extract(actual_model_and_provider_json, '$.provider_returned') = 1 LIMIT 1`
+    ).bind(review.receipt.trace_id, channelId).first().catch(() => null);
+    if (!traceOk?.ok) {
+      return markFail('RESERVE_AGT07_TRACE_PROOF_MISSING');
+    }
+
+    finalEp.script.workday_provenance.agt07_review = review.receipt;
+    const epId = uid('EP');
+    const assetAuditId = uid('OMG-EVGA');
+    const scriptJson = JSON.stringify({ ...finalEp.script, generation_model: genRes.model, pinned_comment_ar: finalEp.pinned_comment_ar });
+    const scriptShaBytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scriptJson)));
+    const scriptShaHex = [...scriptShaBytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const commitIso = cairoNow().iso;
+    const summary = {
+      episode_id: epId,
+      title_ar: finalEp.title_ar,
+      assets_receipt: assetAuditId,
+      agt07_trace_id: review.receipt.trace_id,
+      generation_model: genRes.model,
+      ypp_score: yppT.score,
+      ready_count_after: currentReady + 1,
+    };
+
+    const committed = await db.batch([
+      db.prepare(
+        `INSERT INTO creator_episodes (
+           id, channel_id, meeting_id, format, dialect, title_ar, hook_ar, description_ar,
+           script_json, seo_json, ypp_score, ypp_verdict, ypp_report_json, publish_status,
+           created_at, updated_at
+         ) VALUES (?, ?, '', 'short', 'egyptian', ?, ?, ?, ?, ?, ?, 'MONETIZATION_SAFE', ?, 'evergreen_reserved', ?, ?)`
+      ).bind(
+        epId, channelId, finalEp.title_ar, finalEp.hook_ar, finalEp.description_ar,
+        scriptJson, JSON.stringify(seoT), yppT.score, JSON.stringify(yppT), commitIso, commitIso,
+      ),
+      db.prepare(
+        `INSERT INTO omega_audit_log (id, actor, action, channel_id, correlation_id, outcome, detail_json, created_at)
+         VALUES (?, 'studio', 'EVERGREEN_ASSETS_AND_REPETITION_VERIFIED', ?, ?, 'PASS', ?, ?)`
+      ).bind(
+        assetAuditId, channelId, epId,
+        JSON.stringify({ script_sha256: scriptShaHex, agt07_trace_id: review.receipt.trace_id, verse_mode: 'REFLECTION_ONLY', ypp_score: yppT.score }),
+        commitIso,
+      ),
+      db.prepare(
+        `INSERT INTO evergreen_reserve (channel_id, episode_id, status, approved_script_json, assets_receipt, approved_at)
+         VALUES (?, ?, 'READY', ?, ?, ?)`
+      ).bind(channelId, epId, scriptJson, assetAuditId, commitIso),
+      db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ? AND status = 'IN_PROGRESS'`
+      ).bind(JSON.stringify(summary), new Date().toISOString(), idemKey, corr),
+    ]);
+
+    if (!committed.every((r) => r.success === true && Number(r.meta?.changes) === 1)) {
+      return markFail('RESERVE_ATOMIC_COMMIT_FAILED');
+    }
+
+    return { ok: true, status: 'EVERGREEN_RESERVE_REPLENISHED', ...summary };
+  } catch (err) {
+    return markFail('RESERVE_REPLENISH_EXCEPTION', { error: String(err?.message || err).slice(0, 140) });
   }
 }

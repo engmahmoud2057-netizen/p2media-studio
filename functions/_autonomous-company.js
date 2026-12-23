@@ -25,6 +25,7 @@ import {
   getOrUpdatePortfolioStrategy,
   loadLatestSalmaFeedbackForAgents,
 } from './_audience-intelligence.js';
+import { getVerifiedLearningScorecard } from './_omega-learning-verifier.js';
 import { probeLiveCapabilities } from './api/resources.js';
 import { sendPrivateFounderAcceptanceReport } from './_omega-telegram-acceptance-report.js';
 import { getOmegaActivationState } from './_omega-live-orchestrator.js';
@@ -512,10 +513,11 @@ ${factsJson}
   }
 
   // Reload today's full ledgers after reflection pass
-  const [finalDecsRes, finalInitsRes, finalEmpMems] = await Promise.all([
+  const [finalDecsRes, finalInitsRes, finalEmpMems, learningScorecard] = await Promise.all([
     db.prepare(`SELECT employee_id, decision_type, decision_summary_ar, rationale_ar, memory_ids_applied_json FROM company_decision_ledger WHERE channel_id = ? AND decision_date = ? ORDER BY created_at DESC LIMIT 8`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT proposed_by_agent_id, title_ar, rationale_ar, scope_category, status FROM company_initiatives WHERE channel_id = ? AND proposal_date = ? ORDER BY created_at DESC LIMIT 5`).bind(channelId, cairo.date).all().catch(() => ({ results: [] })),
     loadIndividualEmployeeMemories(db, { channelId, limit: 8 }).catch(() => []),
+    getVerifiedLearningScorecard(db, { channelId, lookbackDays: 14 }).catch(() => null),
   ]);
 
   const finalDecs = finalDecsRes.results || [];
@@ -538,11 +540,13 @@ ${factsJson}
     ? watchdog.incidents.slice(0, 4).map((inc) => `• [فحص آلي → مسؤول: ${inc.owner_agent_id} | ${inc.status}]: ${String(inc.problem_ar).slice(0, 100)}\n  الإجراء: ${String(inc.remediation_action_ar).slice(0, 100)}`).join('\n')
     : '• لم يتضمن نتيجة الفحص حوادث؛ لا يثبت ذلك سلامة كل المسارات.';
 
-  const lessonsBlock = production
-    ? '• سجلات الذاكرة وحدها لا تثبت التعلّم أو تحسّن الأداء؛ التقرير ده لا يجري تقييمًا مستقلًا.'
-    : finalEmpMems.length
-      ? finalEmpMems.slice(0, 4).map((m) => `• [${m.employee_id} | ذاكرة مسجلة]: ${String(m.lesson_ar).slice(0, 105)} (المصدر: ${m.evidence_source})`).join('\n')
-      : '• لا توجد سجلات ذاكرة في العينة.';
+  const lessonsBlock = (learningScorecard && learningScorecard.total_observations > 0)
+    ? `• التعلّم المثبت من أول مسودة (آخر 14 يوم): ${learningScorecard.verified_non_recurrence_count}/${learningScorecard.total_observations} ملاحظات لم تتكرر (${learningScorecard.non_recurrence_rate_pct}%) | دروس مهيكلة نشطة: ${learningScorecard.active_structured_lessons}`
+    : production
+      ? '• سجلات الذاكرة وحدها لا تثبت التعلّم أو تحسّن الأداء؛ بانتظار أول ملاحظات مسودة أولى مستقلة.'
+      : finalEmpMems.length
+        ? finalEmpMems.slice(0, 4).map((m) => `• [${m.employee_id} | ذاكرة مسجلة]: ${String(m.lesson_ar).slice(0, 105)} (المصدر: ${m.evidence_source})`).join('\n')
+        : '• لا توجد سجلات ذاكرة في العينة.';
 
 
   const ctrLine = ctrSummary.impression_weighted_ctr_pct !== null
