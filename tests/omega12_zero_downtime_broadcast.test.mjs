@@ -142,7 +142,7 @@ test('Pillar 2A: sanitizeWorkdayFollowUpDependencies remaps relative follow_ups 
 
 test('Pillar 2B: evaluateAutonomousWorkdayReleaseDecision & planVerdicts isolate per-slot APPROVE_SLOT from sibling REJECT_IDEA Sharia explanation while preserving global holds', () => {
   const ceoReviewJson = JSON.stringify({
-    decision_ar: 'اعتماد الخانة الأولى (قصة حارس المرمى والصبر) للتحرير، ورفض الخانة الثانية (حوار خيالي بين النبي وهاري بوتر) لوجود مخالفة شرعية صريحة ولا يصلح للنشر.',
+    decision_ar: 'اعتماد الخانة الأولى (قصة حارس المرمى والصبر) للتحرير، ومفيش HOLD_DAY ولا HARD_HOLD بسبب غياب MP4/WAV، ورفض الخانة الثانية (حوار خيالي بين النبي وهاري بوتر) لوجود مخالفة شرعية صريحة ولا يصلح للنشر.',
     follow_ups: [],
     slot_decisions: {
       primary: 'APPROVE_SLOT',

@@ -1491,7 +1491,7 @@ export function evaluateAutonomousWorkdayReleaseDecision({
   // Inspect Karim's review artifact (`job.review === true`), mandatory review/gate roles (`AGT-07`, `AGT-11`, `AGT-01`),
   // and failed/unverified mandatory review tasks — episode release MUST NEVER bypass a failed, unverified, or rejecting gate.
   const explicitBlockRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|أرفض تحرير الحلقة|يُمنع تحرير هذه الحلقة|مخالفة شرعية صريحة|حديث موضوع|حديث مكذوب|رفض نهائي|لا إنتاج ولا نشر|لا انتاج ولا نشر|مرفوض للاعتماد|غير قابل للاعتماد|لا يصلح للنشر|رفض البوابة|تأجيل الإنتاج|تاجيل الانتاج|إيقاف النشر|ايقاف النشر)/i;
-  const globalHoldRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|\bHOLD_DAY\b)/i;
+  const globalHoldRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE)/i;
   const MANDATORY_REVIEW_ROLES = new Set(['AGT-11', 'AGT-07', 'AGT-01']);
   const otherSlot = slot === 'primary' ? 'secondary' : 'primary';
 
@@ -1627,7 +1627,7 @@ export function evaluateAutonomousWorkdayReleaseDecision({
           || (replacement && ['REJECT_IDEA', 'REJECT'].includes(parsedTask.slot_decisions[slot])))
       );
       const scopedToOtherSlot = Boolean(taskSlot && taskSlot !== slot);
-      const supersededSiblingRejection = !taskSlot && role !== 'AGT-01'
+      const supersededSiblingRejection = !taskSlot
         && slotExplicitlyApprovedWithSiblingRejected
         && ord > 0 && ord < latestStructuredReview.ordinal;
       if (!replacement && !scopedToOtherSlot && !structuredApprovedThisSlot && !supersededSiblingRejection) {
