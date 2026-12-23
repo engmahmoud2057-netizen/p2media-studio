@@ -1,0 +1,387 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { sanitizeWorkdayFollowUpDependencies } from '../functions/_omega-public-workday.js';
+import {
+  evaluateAutonomousWorkdayReleaseDecision,
+  maybeDispatchLateStudioRender,
+  maybeRunAfternoonZeroOutputFastTrack,
+} from '../functions/_omega-autonomous-institution.js';
+import { callEmergencyPaidSandBase } from '../functions/_omega-paid-emergency.js';
+import { planVerdicts } from '../functions/_studio-remediation.js';
+import { measuredRequest, requestContext } from '../functions/_studio-transport.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
+
+function makeD1() {
+  const sql = new DatabaseSync(':memory:');
+  const DB = {
+    prepare(query) {
+      const wrap = (args = []) => ({
+        async first() {
+          return sql.prepare(query).get(...args) || null;
+        },
+        async all() {
+          return { results: sql.prepare(query).all(...args) };
+        },
+        async run() {
+          const info = sql.prepare(query).run(...args);
+          return { success: true, meta: { changes: Number(info.changes || 0) } };
+        },
+      });
+      return { ...wrap(), bind: (...args) => wrap(args) };
+    },
+    async batch(stmts) {
+      const out = [];
+      for (const s of stmts) out.push(await s.run());
+      return out;
+    },
+  };
+  return { sql, DB };
+}
+
+test('Pillar 1: wrangler.toml enables P2MEDIA_GEMINI_VISION_ONLY=true in production and ABORTED_PRE_FETCH never poisons paid emergency idempotency', async () => {
+  const wranglerRaw = fs.readFileSync(path.join(REPO_ROOT, 'wrangler.toml'), 'utf8');
+  assert.match(wranglerRaw, /"P2MEDIA_GEMINI_VISION_ONLY":"true"/, 'Production must reserve Gemini free tier for Voice TTS & Vision QA');
+  assert.match(wranglerRaw, /"P2MEDIA_EMERGENCY_DAILY_CAP_USD":"0\.20"/);
+
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INTEGER, omega_enabled INTEGER);
+      INSERT INTO omega_control_state VALUES ('global', 0, 1);
+    `);
+    const env = {
+      DB,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      P2MEDIA_PREVIEW_ISOLATED: 'false',
+      P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+      P2MEDIA_EMERGENCY_DAILY_CAP_USD: '0.20',
+      SANDBASE_API_KEY: 'sk-test-emergency',
+    };
+
+    // Simulate exhausted Worker clock (<6s left): must deny cleanly WITHOUT poisoning idempotency key!
+    const exhaustedRes = await measuredRequest(env, async () => {
+      requestContext().start -= 100000; // 4s remaining
+      return callEmergencyPaidSandBase(DB, env, {
+        prompt: 'اختبار مجلس الصباح',
+        channelId: 'tamanina_space',
+        employeeId: 'AGT-01',
+        capability: 'public_youtube_council_decision',
+        idempotencyKey: 'emg:council:OMG-TEST-1::0',
+        fetchImpl: async () => {
+          throw new Error('MUST_NOT_FETCH_WHEN_BUDGET_EXHAUSTED');
+        },
+      });
+    });
+    assert.equal(exhaustedRes.ok, false);
+    assert.equal(exhaustedRes.error_code, 'EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
+
+    // Subsequent retry on fresh turn with same idempotency key MUST succeed (not hit EMERGENCY_DUPLICATE_IDEMPOTENCY_BLOCKED)
+    const retryRes = await callEmergencyPaidSandBase(DB, env, {
+      prompt: 'اختبار مجلس الصباح',
+      channelId: 'tamanina_space',
+      employeeId: 'AGT-01',
+      capability: 'public_youtube_council_decision',
+      idempotencyKey: 'emg:council:OMG-TEST-1::0',
+      fetchImpl: async () => new Response(JSON.stringify({
+        id: 'sb-paid-ok-1',
+        model: 'deepseek/deepseek-v4.1-flash',
+        choices: [{ message: { content: '{"ok":true}' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 50, cost_usd: 0.0012 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    assert.equal(retryRes.ok, true);
+    assert.equal(retryRes.model, 'deepseek/deepseek-v4.1-flash');
+  } finally {
+    sql.close();
+  }
+});
+
+test('Pillar 2A: sanitizeWorkdayFollowUpDependencies remaps relative follow_ups [1, 2] -> [14, 15] and strips failed optional exploratory tasks (Dec 23 regression)', () => {
+  const history = Array.from({ length: 13 }, (_, idx) => {
+    const ordinal = idx + 1;
+    if (ordinal === 1) {
+      return {
+        job: { ordinal: 1, owner_role_id: 'AGT-02', task_ar: 'رصد ترندات يوتيوب' },
+        worker_failure: { status: 'SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED', outcome_unverified: true, optional_task: true },
+      };
+    }
+    return {
+      job: { ordinal, owner_role_id: ordinal === 4 ? 'AGT-04' : 'AGT-13', task_ar: `مهمة ${ordinal}` },
+      artifact: { employee_id: 'AGT-04', text_ar: 'مسودة مكتملة', receipt: { response_id: `r-${ordinal}` } },
+    };
+  });
+
+  const rawFollowUps = [
+    { owner_role_id: 'AGT-04', task_ar: 'كتابة النسخة النهائية لقصة حارس المرمى', reason_ar: 'اعتماد الخانة الأولى', depends_on: [] },
+    { owner_role_id: 'AGT-08', task_ar: 'صياغة العنوان النهائي للخانة الأولى', reason_ar: 'تغليف الحلقة', depends_on: [1] },
+    { owner_role_id: 'AGT-15', task_ar: 'ضبط الإخراج البصري', reason_ar: 'تجهيز المشاهد', depends_on: [1] },
+    { owner_role_id: 'AGT-05', task_ar: 'مراجعة الغلاف', reason_ar: 'جذب بصري', depends_on: [2] },
+    { owner_role_id: 'AGT-13', task_ar: 'مراجعة التحرير', reason_ar: 'ضبط الإيقاع', depends_on: [1, 2] },
+    { owner_role_id: 'AGT-07', task_ar: 'المراجعة الشرعية النهائية للحلقة المعتمدة', reason_ar: 'بوابة الحلال', depends_on: [1, 2] },
+  ];
+
+  const sanitized = sanitizeWorkdayFollowUpDependencies(rawFollowUps, 13, history);
+  assert.deepEqual(sanitized[0].depends_on, []);
+  assert.deepEqual(sanitized[1].depends_on, [14]);
+  assert.deepEqual(sanitized[5].depends_on, [14, 15], 'Task #19 (AGT-07) must depend on follow-ups [14, 15], NOT dead Task #1!');
+
+  // Also verify mixed absolute + failed optional exploratory reference drops ONLY failed optional AGT-02 (#1), keeping mandatory #4!
+  const mixed = sanitizeWorkdayFollowUpDependencies([
+    { owner_role_id: 'AGT-07', task_ar: 'مراجعة النص بعد التعديل', reason_ar: 'فحص شرعي', depends_on: [1, 4, 13] },
+  ], 13, history);
+  assert.deepEqual(mixed[0].depends_on, [4, 13]);
+});
+
+test('Pillar 2B: evaluateAutonomousWorkdayReleaseDecision & planVerdicts isolate per-slot APPROVE_SLOT from sibling REJECT_IDEA Sharia explanation while preserving global holds', () => {
+  const ceoReviewJson = JSON.stringify({
+    decision_ar: 'اعتماد الخانة الأولى (قصة حارس المرمى والصبر) للتحرير، ورفض الخانة الثانية (حوار خيالي بين النبي وهاري بوتر) لوجود مخالفة شرعية صريحة ولا يصلح للنشر.',
+    follow_ups: [],
+    slot_decisions: {
+      primary: 'APPROVE_SLOT',
+      secondary: 'REJECT_IDEA',
+    },
+  });
+  const wdJson = {
+    history: [
+      {
+        job: { ordinal: 6, owner_role_id: 'AGT-07' },
+        artifact: {
+          employee_id: 'AGT-07',
+          text_ar: 'الخانة الأولى سليمة شرعياً؛ أما الخانة الثانية ففيها مخالفة شرعية صريحة ولا يصلح للنشر.',
+          receipt: { response_id: 'r-6' },
+        },
+      },
+      {
+        job: { ordinal: 11, owner_role_id: 'AGT-11' },
+        artifact: {
+          employee_id: 'AGT-11',
+          text_ar: 'أتفق مع اعتماد الخانة الأولى ورفض الثانية.',
+          receipt: { response_id: 'r-11' },
+        },
+      },
+      {
+        job: { ordinal: 13, owner_role_id: 'AGT-01', review: true },
+        artifact: {
+          employee_id: 'AGT-01',
+          text_ar: ceoReviewJson,
+          receipt: { response_id: 'r-13' },
+        },
+      },
+    ],
+  };
+
+  // 1) Primary (explicitly APPROVE_SLOT) MUST be approved despite decision_ar explaining why secondary was rejected!
+  const primaryGate = evaluateAutonomousWorkdayReleaseDecision({
+    slot: 'primary',
+    proposedTopicAr: 'قصة حارس المرمى والصبر في اللحظة الحاسمة',
+    replacement: false,
+    workdayJson: wdJson,
+    completedTasks: [],
+    recentTitles: [],
+  });
+  assert.equal(primaryGate.decision, 'APPROVE', JSON.stringify(primaryGate));
+
+  // 2) Secondary WITHOUT replacement is rejected, WITH replacement=true is allowed to invent a brand-new topic for AGT-07 audit!
+  const secondaryRaw = evaluateAutonomousWorkdayReleaseDecision({
+    slot: 'secondary',
+    proposedTopicAr: 'حوار خيالي مرفوض',
+    replacement: false,
+    workdayJson: wdJson,
+    completedTasks: [],
+    recentTitles: [],
+  });
+  assert.equal(secondaryRaw.decision, 'REJECT');
+
+  const secondaryReplacement = evaluateAutonomousWorkdayReleaseDecision({
+    slot: 'secondary',
+    proposedTopicAr: '',
+    replacement: true,
+    workdayJson: wdJson,
+    completedTasks: [],
+    recentTitles: [],
+  });
+  assert.equal(secondaryReplacement.decision, 'APPROVE', JSON.stringify(secondaryReplacement));
+
+  // 3) planVerdicts keeps primary as APPROVE_SLOT and secondary as REJECT_IDEA
+  const verdicts = planVerdicts({}, wdJson.history);
+  assert.deepEqual(verdicts, { primary: 'APPROVE_SLOT', secondary: 'REJECT_IDEA' });
+
+  // 4) Global HOLD_STUDIO_RELEASE / approve_studio_release:false STILL rejects all slots even with replacement=true!
+  const globalHold = evaluateAutonomousWorkdayReleaseDecision({
+    slot: 'primary',
+    replacement: true,
+    workdayJson: {
+      job: { ordinal: 5, owner_role_id: 'AGT-01', review: true },
+      artifact: { employee_id: 'AGT-01', text_ar: JSON.stringify({ decision_ar: 'HOLD_STUDIO_RELEASE', approve_studio_release: false }) },
+    },
+  });
+  assert.equal(globalHold.decision, 'REJECT');
+  assert.equal(globalHold.code, 'CEO_ADJUDICATION_HELD_RELEASE');
+});
+
+test('Pillar 3 & Pillar 4: 15:30 Fast-Track Zero-Output Circuit Breaker & Rolling T+1 Buffer pre-scheduling work deterministically', async () => {
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+      CREATE TABLE omega_activation_state (id TEXT PRIMARY KEY, operating_mode TEXT, auto_protection_active INTEGER);
+      INSERT INTO omega_activation_state VALUES ('global', 'LIVE_ADAPTIVE', 0);
+      CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INTEGER, omega_enabled INTEGER);
+      INSERT INTO omega_control_state VALUES ('global', 0, 1);
+      CREATE TABLE creator_episodes (
+        id TEXT PRIMARY KEY, channel_id TEXT, meeting_id TEXT, title_ar TEXT, hook_ar TEXT, description_ar TEXT,
+        publish_status TEXT, youtube_video_id TEXT, script_json TEXT, created_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE creator_meetings (
+        id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT, decision_json TEXT, created_at TEXT
+      );
+      CREATE TABLE omega_idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT,
+        status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT
+      );
+    `);
+    sql.exec(fs.readFileSync(path.join(REPO_ROOT, 'migrations/0026_studio_integrity.sql'), 'utf8').split('INSERT OR IGNORE INTO omega_orphan_refs')[0]);
+    sql.exec(fs.readFileSync(path.join(REPO_ROOT, 'migrations/0026_studio_integrity.sql'), 'utf8').slice(
+      fs.readFileSync(path.join(REPO_ROOT, 'migrations/0026_studio_integrity.sql'), 'utf8').indexOf('CREATE TRIGGER IF NOT EXISTS studio_council_ayah_0'),
+    ));
+
+    const env = {
+      DB,
+      P2MEDIA_RUNTIME_ENV: 'production',
+      GITHUB_DISPATCH_TOKEN: 'ghp_test_token',
+    };
+    const date = '2026-12-23';
+    sql.prepare(`INSERT INTO omega_idempotency_keys VALUES (?, 'founder_live_workday', 'tamanina_space', 'c1', 'COMPLETED', '{}', ?, ?)`).run(
+      `founder-live-workday:tamanina_space:${date}`, `${date}T04:00:00Z`, `${date}T04:00:00Z`,
+    );
+    sql.prepare(`INSERT INTO omega_idempotency_keys VALUES (?, 'studio_workday_release', 'tamanina_space', 'c2', 'COMPLETED_REJECTED', '{}', ?, ?)`).run(
+      `studio-workday-release:tamanina_space:${date}:primary`, `${date}T04:10:00Z`, `${date}T04:10:00Z`,
+    );
+
+    // Before 15:30 Cairo -> does NOT trigger fast-track
+    const earlyCheck = await maybeRunAfternoonZeroOutputFastTrack(env, {
+      cairo: { date, hhmm: '14:20' },
+      fastTrackRescueFn: async () => ({ ok: true, episode_id: 'EP-SHOULD-NOT' }),
+    });
+    assert.equal(earlyCheck.triggered, false);
+    assert.equal(earlyCheck.reason, 'OUTSIDE_FAST_TRACK_WINDOW');
+
+    // At 16:00 Cairo with 0 episodes -> triggers fast-track rescue AND passes live studio_council_ayah_0 D1 trigger + checkBeforeStudio!
+    let rescueCalls = 0;
+    const afternoonRescue = await maybeRunAfternoonZeroOutputFastTrack(env, {
+      cairo: { date, hhmm: '16:00' },
+      nowMs: Date.parse(`${date}T14:00:00Z`),
+      fastTrackRescueFn: async () => {
+        rescueCalls += 1;
+        const rescueScript = JSON.stringify({
+          topic_ar: 'لحظة هدوء حقيقية وسط زحمة اليوم',
+          verse_mode: 'REFLECTION_ONLY',
+          surah_ayah_ref: null,
+          scenes: [
+            { voiceover: 'أوقات كتير بتحس إن اليوم بيجري بيك من غير نفس.' },
+            { voiceover: 'بس لحظة صدق واحدة كفيلة تهدي الدوشة اللي جواك.' },
+            { voiceover: 'سيب الحمل اللي مش بتاعك، وخد خطوة واحدة بهدوء.' },
+          ],
+          workday_provenance: {
+            slot: 'fast_track_rescue',
+            source: 'afternoon_zero_output_fast_track',
+            target_date: date,
+            agt07_review: { decision: 'APPROVE', model: 'deepseek/deepseek-v4.1-flash', trace_id: 'OMG-TRC-FT1' },
+          },
+        });
+        sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-RESCUE-1', 'tamanina_space', ?, 'لحظة هدوء وسط الزحمة', 'هوك صادق', 'وصف', 'ypp_approved_ready_to_render', '', ?, ?, ?)`).run(
+          `CMTG-PUB:tamanina_space:${date}`, rescueScript, `${date}T14:00:00Z`, `${date}T14:00:00Z`,
+        );
+        return { ok: true, status: 'FAST_TRACK_EPISODE_RELEASED', episode_id: 'EP-RESCUE-1' };
+      },
+    });
+    assert.equal(afternoonRescue.triggered, true);
+    assert.equal(afternoonRescue.episode_id, 'EP-RESCUE-1');
+    assert.equal(rescueCalls, 1);
+
+    const { checkBeforeStudio } = await import('../functions/_studio-reserve.js');
+    const rescueRow = sql.prepare(`SELECT * FROM creator_episodes WHERE id = 'EP-RESCUE-1'`).get();
+    assert.equal(await checkBeforeStudio(DB, rescueRow, date), null, 'Fast-track REFLECTION_ONLY episode must pass checkBeforeStudio cleanly');
+
+    // Once today has 1 episode -> subsequent check skips immediately with 0 calls
+    const afterHasEp = await maybeRunAfternoonZeroOutputFastTrack(env, {
+      cairo: { date, hhmm: '16:45' },
+      nowMs: Date.parse(`${date}T14:45:00Z`),
+      fastTrackRescueFn: async () => {
+        rescueCalls += 1;
+        return { ok: true };
+      },
+    });
+    assert.equal(afterHasEp.triggered, false);
+    assert.equal(afterHasEp.reason, 'TODAY_ALREADY_HAS_ACTIVE_OR_PUBLISHED_EPISODE');
+    assert.equal(rescueCalls, 1);
+
+    // Pillar 4: When 2 episodes are already uploaded today and 1 extra T+1 ready episode awaits at 14:30 Cairo -> dispatches Rolling T+1 Buffer!
+    sql.exec(`DELETE FROM creator_episodes`);
+    sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-DONE-1', 'tamanina_space', 'm1', 't1', 'h1', 'd1', 'published_youtube_verified', 'yt1', '{"scheduled_publish_at":"2026-12-23T16:30:00Z"}', '2026-12-23T09:00:00Z', '2026-12-23T09:10:00Z')`).run();
+    sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-DONE-2', 'tamanina_space', 'm1', 't2', 'h2', 'd2', 'youtube_upload_scheduled', 'yt2', '{"scheduled_publish_at":"2026-12-23T19:30:00Z"}', '2026-12-23T10:00:00Z', '2026-12-23T10:10:00Z')`).run();
+    sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-BUFFER-T1', 'tamanina_space', 'm1', 't3', 'h3', 'd3', 'ypp_approved_ready_to_render', '', '{"scheduled_publish_at":"2026-12-24T16:30:00Z"}', '2026-12-23T11:00:00Z', '2026-12-23T11:00:00Z')`).run();
+
+    const t1Dispatch = await maybeDispatchLateStudioRender(env, {
+      cairo: { date, hhmm: '14:30' },
+      nowMs: Date.parse(`${date}T12:30:00Z`),
+      fetchImpl: async (url) => {
+        if (String(url).includes('/runs')) {
+          return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    assert.equal(t1Dispatch.dispatched, true);
+    assert.equal(t1Dispatch.rolling_t_plus_1_buffer, true);
+    assert.equal(t1Dispatch.reason, 'DISPATCHED_ROLLING_T_PLUS_1_BUFFER');
+    assert.equal(t1Dispatch.episode_id, 'EP-BUFFER-T1');
+  } finally {
+    sql.close();
+  }
+});
+
+test('Pillar 5: Studio sync_subtitle_typos_to_spoken_line snaps 1-letter Arabic subtitle typos (EP-52E8836C regression) without touching distinct valid words', () => {
+  const pyCode = `
+import json, sys
+sys.path.insert(0, "studio")
+import render_episode as re_mod
+
+# 1) Exact EP-52E8836C 1-letter missing 'م' typo ('كان' -> 'كمان')
+fixed1 = re_mod.sync_subtitle_typos_to_spoken_line(
+    "لما الفقد يوجعك، قلبك كان محتاج يطمن",
+    "لما الفقد يوجعك، قلبك كمان محتاج يطمن"
+)
+assert fixed1 == "لما الفقد يوجعك، قلبك كمان محتاج يطمن", f"unexpected fixed1: {fixed1}"
+
+# 2) Intentionally concise summary subtitle with distinct words MUST stay untouched
+distinct = re_mod.sync_subtitle_typos_to_spoken_line(
+    "خطوة هادئة للقلب",
+    "تعال نهدي القلب خطوة خطوة النهاردة من غير استعجال"
+)
+assert distinct == "خطوة هادئة للقلب", f"unexpected distinct: {distinct}"
+
+# 3) T+1 publish schedule horizon supports up to 72h cleanly
+import datetime
+now_utc = datetime.datetime(2026, 12, 23, 9, 0, tzinfo=datetime.timezone.utc)
+sched = re_mod.resolve_youtube_publish_schedule(
+    {"script": {"scheduled_publish_at": "2026-12-24T19:30:00Z", "recommended_publish_time_cairo": "21:30"}},
+    now_utc=now_utc,
+)
+assert sched["publish_mode"] == "scheduled_publishAt", sched
+assert sched["privacy_status"] == "private", sched
+print(json.dumps({"ok": True, "fixed1": fixed1, "publish_at_utc": sched["publish_at_utc"]}))
+`;
+  const raw = execFileSync('python3', ['-c', pyCode], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const parsed = JSON.parse(raw.trim().split('\n').pop());
+  assert.equal(parsed.ok, true);
+});

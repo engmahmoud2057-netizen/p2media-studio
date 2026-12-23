@@ -155,6 +155,11 @@ export async function callEmergencyPaidSandBase(db, env, {
   }
 
   await ensureEmergencySpendTable(db);
+  const liveCtx = requestContext();
+  const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : null;
+  if (liveCtx && remMs < 6000) {
+    return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
+  }
   const dayUtc = new Date().toISOString().slice(0, 10);
   const capUsd = resolveEmergencyDailyCapUsd(env);
   const estUsd = hasMultimodal ? Number(Math.max(0.008, estimateWorstCaseEmergencyUsd(prompt || 'av_qa', maxTokens)).toFixed(6)) : estimateWorstCaseEmergencyUsd(prompt, maxTokens);
@@ -162,7 +167,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   const resId = `OMG-EMG-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
   const nowIso = new Date().toISOString();
 
-  // Atomic conditional insert: succeeds ONLY if key is fresh AND day total + estUsd <= daily cap.
+  // Atomic conditional insert: succeeds ONLY if key is fresh (or prior row aborted pre-fetch with $0 network call) AND day total + estUsd <= daily cap.
   const reserve = await db.prepare(`
     INSERT INTO omega_emergency_spend_ledger
       (id, day_utc, capability, channel_id, correlation_id, idempotency_key, model, estimated_usd, actual_usd, cost_source, status, created_at, updated_at)
@@ -172,7 +177,16 @@ export async function callEmergencyPaidSandBase(db, env, {
       FROM omega_emergency_spend_ledger
       WHERE day_utc = ? AND status IN ('RESERVED','SETTLED')
     ) + ? <= ?
-    ON CONFLICT(idempotency_key) DO NOTHING
+    ON CONFLICT(idempotency_key) DO UPDATE SET
+      id = excluded.id,
+      day_utc = excluded.day_utc,
+      estimated_usd = excluded.estimated_usd,
+      actual_usd = NULL,
+      cost_source = 'RESERVED_ESTIMATE',
+      status = 'RESERVED',
+      updated_at = excluded.updated_at
+    WHERE omega_emergency_spend_ledger.status = 'FAILED'
+      AND omega_emergency_spend_ledger.cost_source = 'ABORTED_PRE_FETCH'
   `).bind(resId, dayUtc, capability, channelId, correlationId || resId, idemKey, targetModel, estUsd, nowIso, nowIso, dayUtc, estUsd, capUsd).run().catch(() => null);
 
   if (!reserve?.success || Number(reserve?.meta?.changes || 0) !== 1) {
@@ -180,14 +194,6 @@ export async function callEmergencyPaidSandBase(db, env, {
     if (existing?.id) return deny('EMERGENCY_DUPLICATE_IDEMPOTENCY_BLOCKED', { existing_id: existing.id });
     const statusNow = await getEmergencyPaidDailyStatus(db, env, { dayUtc });
     return deny('EMERGENCY_DAILY_CAP_REACHED', statusNow);
-  }
-
-  const liveCtx = requestContext();
-  const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : null;
-  if (liveCtx && remMs < 6000) {
-    await db.prepare("UPDATE omega_emergency_spend_ledger SET status='FAILED', actual_usd=0, cost_source='ABORTED_PRE_FETCH', updated_at=? WHERE id=?")
-      .bind(new Date().toISOString(), resId).run().catch(() => {});
-    return deny('EMERGENCY_REQUEST_BUDGET_EXHAUSTED');
   }
   const isDeepSeekPaid = targetModel === EMERGENCY_PAID_SANDBASE_MODEL && !hasMultimodal;
   const rawThinking = String(thinkingLevel || 'low').trim().toLowerCase();

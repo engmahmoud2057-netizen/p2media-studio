@@ -212,11 +212,14 @@ export function planVerdicts(plan={},tasks=[]) {
       if ((parsed.slot||a.slot) && (parsed.slot||a.slot)!==slot) continue;
       const decision=parsed.slot_decisions?.[slot]||parsed.decision||text.trim();
       if (decision==='HOLD_DAY') return {primary:'HOLD_DAY',secondary:'HOLD_DAY'};
+      const hasExplicitSlotApprovalWithRejectedSibling = parsed.slot_decisions?.[slot]==='APPROVE_SLOT'
+        && Object.values(parsed.slot_decisions || {}).some(v=>['REJECT_IDEA','REJECT'].includes(v))
+        && !(Array.isArray(parsed.follow_ups) && parsed.follow_ups.length > 0);
       if (decision==='HOLD_FOR_PRODUCTION_RELEASE' || parsed.approve_studio_release===false ||
           /HOLD_STUDIO_RELEASE|REJECT_STUDIO_RELEASE/.test(text) ||
           (!parsed.slot_decisions && /HOLD_FOR_PRODUCTION_RELEASE/.test(text))) action='HARD_HOLD';
       else if (action!=='HARD_HOLD' && ['REJECT_IDEA','REJECT'].includes(decision)) action='REJECT_IDEA';
-      else if (action==='APPROVE_SLOT' && /REVISION_REQUIRED|REVISE|لا يُ?عتمد الإنتاج|تعديلات إلزامية/.test(text)) action='REVISE';
+      else if (action==='APPROVE_SLOT' && !hasExplicitSlotApprovalWithRejectedSibling && /REVISION_REQUIRED|REVISE|لا يُ?عتمد الإنتاج|تعديلات إلزامية/.test(text)) action='REVISE';
     }
     out[slot]=action;
   }

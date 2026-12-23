@@ -493,20 +493,46 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             print(f"[WARN] VoiceTut-TTS-GGUF explicit mode failed for {character_ar}, failing over to Gemini 3.8 Flash TTS: {_vte}")
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    backup_api_key = os.environ.get("GEMINI_API_KEY_BACKUP", "").strip()
+    api_keys = [k for k in dict.fromkeys([api_key, backup_api_key]) if k]
     bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
-    # Disk cache per (gemini-3.8-flash-tts, voice, character, clean_text) so retries NEVER waste duplicate TTS RPD!
+    # Persistent + per-episode disk WAV cache per (gemini-3.8-flash-tts, voice, character, clean_text)
+    # so retries & post-QA local caption re-burns NEVER waste duplicate TTS RPD!
     import hashlib as _hl
     import shutil as _sh
+    persistent_tts_dir = Path(os.environ.get("P2MEDIA_TTS_CACHE_DIR", "").strip() or "/tmp/p2media_tts_wav_cache")
+    try:
+        persistent_tts_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        persistent_tts_dir = tts_cache_dir
     cache_key = _hl.sha1(f"g38_strict|{voice_name}|{character_ar}|{clean_text}".encode("utf-8")).hexdigest()[:16]
     cached_wav = tts_cache_dir / f"{cache_key}.wav"
-    if cached_wav.exists() and cached_wav.stat().st_size > 4000:
-        _sh.copy2(cached_wav, out_wav)
-        return out_wav, f"gemini-3.8-flash-tts-cache:{voice_name}"
+    shared_cached_wav = persistent_tts_dir / f"{cache_key}.wav"
+    for cand_cache in (cached_wav, shared_cached_wav):
+        if cand_cache.exists() and cand_cache.stat().st_size > 4000:
+            _sh.copy2(cand_cache, out_wav)
+            if cand_cache != cached_wav:
+                try:
+                    _sh.copy2(cand_cache, cached_wav)
+                except Exception:
+                    pass
+            return out_wav, f"gemini-3.8-flash-tts-cache:{voice_name}"
 
-    if not api_key and bridge_url and bridge_key:
-        # Authenticated Cloudflare Pages /api/tts bridge locked to gemini-3.8-flash-tts ($0 Free Tier)
+    def _persist_synthesized_wav(raw_wav_bytes: bytes) -> None:
+        out_wav.write_bytes(raw_wav_bytes)
+        cached_wav.write_bytes(raw_wav_bytes)
+        if shared_cached_wav != cached_wav:
+            try:
+                shared_cached_wav.write_bytes(raw_wav_bytes)
+            except Exception:
+                pass
+        _save_voice_reference_clip(character_ar, raw_wav_bytes)
+
+    def _try_cloudflare_tts_bridge() -> tuple[Path, str] | None:
+        if not (bridge_url and bridge_key):
+            return None
         try:
             b_req = urllib.request.Request(
                 f"{bridge_url}/api/tts",
@@ -530,15 +556,17 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
                 raw_b = base64.b64decode(b_audio)
                 if not raw_b.startswith(b"RIFF"):
                     raw_b = wrap_pcm_to_wav(raw_b, 24000)
-                out_wav.write_bytes(raw_b)
-                cached_wav.write_bytes(raw_b)
-                _save_voice_reference_clip(character_ar, raw_b)
+                _persist_synthesized_wav(raw_b)
                 print(f"[VOICE LOCK 3.8 BRIDGE] {character_ar} -> gemini-3.8-flash-tts:{voice_name} ({len(raw_b)} bytes)")
                 return out_wav, f"gemini-3.8-flash-tts:{voice_name}"
         except Exception as _be:
             print(f"[WARN] Cloudflare /api/tts bridge unavailable for {character_ar}: {_be}")
+        return None
 
-    if not api_key:
+    if not api_keys:
+        bridge_hit = _try_cloudflare_tts_bridge()
+        if bridge_hit is not None:
+            return bridge_hit
         if allow_fallback:
             try:
                 import voicetut_engine as _vt  # type: ignore
@@ -560,133 +588,134 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
     int_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
     last_err: Exception | None = None
-    # Try each non-exhausted Gemini TTS model (3 separate Free-Tier RPD pools!)
-    candidate_models = [m for m in GEMINI_TTS_MODELS if m not in _EXHAUSTED_TTS_MODELS] or list(GEMINI_TTS_MODELS)
-
-    for tts_model in candidate_models:
-        is_38_model = tts_model.startswith("gemini-3.8-")
-        for attempt in range(2):
-            # 1) Modern /v1beta/interactions (supports speech_metadata.style + inline <gasp>/<sigh>/<short pause>!)
-            if is_38_model:
-                int_body = {
-                    "model": tts_model,
-                    "input": [{
-                        "type": "user_input",
-                        "content": [{
-                            "type": "text",
-                            "text": tagged_text,
-                            "annotations": [{
-                                "type": "speech_metadata",
-                                "style": style_desc,
+    # Try each configured Gemini API key (primary -> backup) across non-exhausted Gemini TTS model pools!
+    for key_idx, active_api_key in enumerate(api_keys):
+        is_last_key = (key_idx == len(api_keys) - 1)
+        candidate_models = [m for m in GEMINI_TTS_MODELS if m not in _EXHAUSTED_TTS_MODELS] or list(GEMINI_TTS_MODELS)
+        for tts_model in candidate_models:
+            is_38_model = tts_model.startswith("gemini-3.8-")
+            for attempt in range(2):
+                # 1) Modern /v1beta/interactions (supports speech_metadata.style + inline <gasp>/<sigh>/<short pause>!)
+                if is_38_model:
+                    int_body = {
+                        "model": tts_model,
+                        "input": [{
+                            "type": "user_input",
+                            "content": [{
+                                "type": "text",
+                                "text": tagged_text,
+                                "annotations": [{
+                                    "type": "speech_metadata",
+                                    "style": style_desc,
+                                }],
                             }],
                         }],
-                    }],
-                    "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
-                    "generation_config": {"speech_config": [{"voice": voice_name}]},
-                }
-                try:
-                    req = urllib.request.Request(
-                        int_url,
-                        data=json.dumps(int_body, ensure_ascii=False).encode("utf-8"),
-                        headers={
-                            "Content-Type": "application/json",
-                            "x-goog-api-key": api_key,
-                            "Api-Revision": "2026-05-20",
-                        },
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=55) as r:
-                        d = json.loads(r.read().decode("utf-8"))
-                    audio_b64, audio_mime = "", "audio/wav"
-                    for st in (d.get("steps") or []):
-                        if st.get("type") == "model_output":
-                            for blk in (st.get("content") or []):
-                                if blk.get("type") == "audio" and blk.get("data"):
-                                    audio_b64 = blk["data"]
-                                    audio_mime = str(blk.get("mime_type") or "audio/wav").lower()
+                        "response_format": {"type": "audio", "mime_type": "audio/wav", "sample_rate": 24000},
+                        "generation_config": {"speech_config": [{"voice": voice_name}]},
+                    }
+                    try:
+                        req = urllib.request.Request(
+                            int_url,
+                            data=json.dumps(int_body, ensure_ascii=False).encode("utf-8"),
+                            headers={
+                                "Content-Type": "application/json",
+                                "x-goog-api-key": active_api_key,
+                                "Api-Revision": "2026-05-20",
+                            },
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req, timeout=55) as r:
+                            d = json.loads(r.read().decode("utf-8"))
+                        audio_b64, audio_mime = "", "audio/wav"
+                        for st in (d.get("steps") or []):
+                            if st.get("type") == "model_output":
+                                for blk in (st.get("content") or []):
+                                    if blk.get("type") == "audio" and blk.get("data"):
+                                        audio_b64 = blk["data"]
+                                        audio_mime = str(blk.get("mime_type") or "audio/wav").lower()
+                                        break
+                            if audio_b64:
+                                break
+                        if not audio_b64:
+                            for out_item in (d.get("outputs") or []):
+                                if out_item.get("type") == "audio" and out_item.get("data"):
+                                    audio_b64 = out_item["data"]
+                                    audio_mime = str(out_item.get("mime_type") or "audio/wav").lower()
                                     break
                         if audio_b64:
+                            raw = base64.b64decode(audio_b64)
+                            if "pcm" in audio_mime or "l16" in audio_mime or not raw.startswith(b"RIFF"):
+                                raw = wrap_pcm_to_wav(raw, 24000)
+                            _persist_synthesized_wav(raw)
+                            print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(interactions,key#{key_idx+1}):{voice_name} ({len(raw)} bytes) | style={style_desc[:70]}")
+                            return out_wav, f"{tts_model}:{voice_name}"
+                    except urllib.error.HTTPError as he:
+                        last_err = he
+                        err_body = ""
+                        try:
+                            err_body = he.read().decode("utf-8", errors="ignore")[:180]
+                        except Exception:
+                            pass
+                        print(f"[WARN] {tts_model} interactions HTTP {he.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body}")
+                        if he.code in (429, 404):
+                            if is_last_key:
+                                _EXHAUSTED_TTS_MODELS.add(tts_model)
                             break
-                    if not audio_b64:
-                        for out_item in (d.get("outputs") or []):
-                            if out_item.get("type") == "audio" and out_item.get("data"):
-                                audio_b64 = out_item["data"]
-                                audio_mime = str(out_item.get("mime_type") or "audio/wav").lower()
-                                break
-                    if audio_b64:
-                        raw = base64.b64decode(audio_b64)
-                        if "pcm" in audio_mime or "l16" in audio_mime or not raw.startswith(b"RIFF"):
-                            raw = wrap_pcm_to_wav(raw, 24000)
-                        out_wav.write_bytes(raw)
-                        cached_wav.write_bytes(raw)
-                        _save_voice_reference_clip(character_ar, raw)
-                        print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(interactions):{voice_name} ({len(raw)} bytes) | style={style_desc[:70]}")
-                        return out_wav, f"{tts_model}:{voice_name}"
-                except urllib.error.HTTPError as he:
-                    last_err = he
-                    err_body = ""
+                    except Exception as e:
+                        last_err = e
+                        print(f"[WARN] {tts_model} interactions (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {e}")
+
+                # 2) Classic :generateContent transport (used directly for gemini-3.1-flash-tts-preview, or transport fallback on 3.8)
+                gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={active_api_key}"
+                gc_text = plain_tts_text if is_38_model else f"Say with {style_desc}:\n{plain_tts_text}"
+                gc_body = {
+                    "contents": [{"role": "user", "parts": [{"text": gc_text}]}],
+                    "generationConfig": {
+                        "responseModalities": ["AUDIO"],
+                        "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+                    },
+                }
+                try:
+                    req2 = urllib.request.Request(
+                        gc_url,
+                        data=json.dumps(gc_body, ensure_ascii=False).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req2, timeout=55) as r2:
+                        d2 = json.loads(r2.read().decode("utf-8"))
+                    inl = d2["candidates"][0]["content"]["parts"][0]["inlineData"]
+                    raw = base64.b64decode(inl["data"])
+                    mime = str(inl.get("mimeType", "")).lower()
+                    if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
+                        raw = wrap_pcm_to_wav(raw, 24000)
+                    _persist_synthesized_wav(raw)
+                    print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(gc,key#{key_idx+1}):{voice_name} ({len(raw)} bytes)")
+                    return out_wav, f"{tts_model}:{voice_name}"
+                except urllib.error.HTTPError as he2:
+                    last_err = he2
+                    err_body2 = ""
                     try:
-                        err_body = he.read().decode("utf-8", errors="ignore")[:180]
+                        err_body2 = he2.read().decode("utf-8", errors="ignore")[:180]
                     except Exception:
                         pass
-                    print(f"[WARN] {tts_model} interactions HTTP {he.code} (try {attempt+1}) for {character_ar}: {err_body}")
-                    if he.code == 429:
-                        # Daily RPD bucket exhausted -> immediately rotate to next Gemini TTS model pool!
-                        _EXHAUSTED_TTS_MODELS.add(tts_model)
+                    print(f"[WARN] {tts_model} gc HTTP {he2.code} (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {err_body2}")
+                    if he2.code in (429, 404):
+                        if is_last_key:
+                            _EXHAUSTED_TTS_MODELS.add(tts_model)
                         break
-                    if he.code == 404:
-                        _EXHAUSTED_TTS_MODELS.add(tts_model)
-                        break
-                except Exception as e:
-                    last_err = e
-                    print(f"[WARN] {tts_model} interactions (try {attempt+1}) for {character_ar}: {e}")
+                except Exception as e2:
+                    last_err = e2
+                    print(f"[WARN] {tts_model} gc (key#{key_idx+1}, try {attempt+1}) for {character_ar}: {e2}")
 
-            # 2) Classic :generateContent transport (used directly for gemini-3.1-flash-tts-preview, or transport fallback on 3.8)
-            gc_url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
-            gc_text = plain_tts_text if is_38_model else f"Say with {style_desc}:\n{plain_tts_text}"
-            gc_body = {
-                "contents": [{"role": "user", "parts": [{"text": gc_text}]}],
-                "generationConfig": {
-                    "responseModalities": ["AUDIO"],
-                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
-                },
-            }
-            try:
-                req2 = urllib.request.Request(
-                    gc_url,
-                    data=json.dumps(gc_body, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req2, timeout=55) as r2:
-                    d2 = json.loads(r2.read().decode("utf-8"))
-                inl = d2["candidates"][0]["content"]["parts"][0]["inlineData"]
-                raw = base64.b64decode(inl["data"])
-                mime = str(inl.get("mimeType", "")).lower()
-                if "pcm" in mime or "l16" in mime or not raw.startswith(b"RIFF"):
-                    raw = wrap_pcm_to_wav(raw, 24000)
-                out_wav.write_bytes(raw)
-                cached_wav.write_bytes(raw)
-                _save_voice_reference_clip(character_ar, raw)
-                print(f"[VOICE ACTING V3.1] {character_ar} -> {tts_model}(gc):{voice_name} ({len(raw)} bytes)")
-                return out_wav, f"{tts_model}:{voice_name}"
-            except urllib.error.HTTPError as he2:
-                last_err = he2
-                err_body2 = ""
-                try:
-                    err_body2 = he2.read().decode("utf-8", errors="ignore")[:180]
-                except Exception:
-                    pass
-                print(f"[WARN] {tts_model} gc HTTP {he2.code} (try {attempt+1}) for {character_ar}: {err_body2}")
-                if he2.code in (429, 404):
-                    _EXHAUSTED_TTS_MODELS.add(tts_model)
-                    break
-            except Exception as e2:
-                last_err = e2
-                print(f"[WARN] {tts_model} gc (try {attempt+1}) for {character_ar}: {e2}")
+                if attempt == 0:
+                    _tts_time.sleep(3.5)
 
-            if attempt == 0:
-                _tts_time.sleep(3.5)
+    # Pillar 5 — Fail over to authenticated Cloudflare /api/tts bridge (independent Pages secret pool, locked to gemini-3.8-flash-tts)
+    # BEFORE failing closed with PAUSED_QUOTA when direct runner Gemini key(s) hit 429/503!
+    bridge_rescue = _try_cloudflare_tts_bridge()
+    if bridge_rescue is not None:
+        return bridge_rescue
 
     # STRICT VOICE LOCK: Only fail over to VoiceTut if founder explicitly enables ALLOW_VOICE_FALLBACK=1;
     # otherwise fail closed (PAUSED_QUOTA) so canonical Gemini 3.8 Flash character voices never change!
@@ -704,6 +733,82 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             return os_backup
 
     raise RuntimeError(f"STRICT GEMINI-3.8-FLASH-TTS VOICE LOCK FAILED (PAUSED_QUOTA): {character_ar} ({voice_name}): {last_err}")
+
+
+def sync_subtitle_typos_to_spoken_line(subtitle_ar: str, spoken_ar: str) -> str:
+    """Pillar 5 — Pre-Render Spoken-to-Subtitle Near-Word Typo Alignment ($0.00, 0 API calls):
+    Snaps 1-letter Arabic typos in `on_screen_subtitle_ar` (e.g. `'قلبك كان'` vs spoken `'قلبك كمان'` in EP-52E8836C)
+    to the exact spoken `voiceover` token when context neighbors anchor the position, without altering distinct valid words."""
+    sub_s = str(subtitle_ar or "").strip()
+    spk_s = str(spoken_ar or "").strip()
+    if not sub_s or not spk_s or sub_s == spk_s:
+        return subtitle_ar
+
+    diac_re = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u0640]")
+    edge_punct_re = re.compile(r"^([^\w\u0600-\u06FF]*)(.*?)([^\w\u0600-\u06FF]*)$", re.UNICODE)
+
+    def _clean_stem(token: str) -> str:
+        m = edge_punct_re.match(token)
+        core = m.group(2) if m else token
+        return diac_re.sub("", core).strip()
+
+    def _is_edit_distance_one(a: str, b: str) -> bool:
+        if a == b or abs(len(a) - len(b)) > 1:
+            return False
+        if len(a) == len(b):
+            diffs = sum(1 for x, y in zip(a, b) if x != y)
+            return diffs == 1
+        short_w, long_w = (a, b) if len(a) < len(b) else (b, a)
+        i = 0
+        j = 0
+        skipped = False
+        while i < len(short_w) and j < len(long_w):
+            if short_w[i] == long_w[j]:
+                i += 1
+                j += 1
+            elif not skipped:
+                skipped = True
+                j += 1
+            else:
+                return False
+        return True
+
+    sub_tokens = sub_s.split()
+    spk_tokens = spk_s.split()
+    if not sub_tokens or not spk_tokens:
+        return subtitle_ar
+
+    sub_clean = [_clean_stem(t) for t in sub_tokens]
+    spk_clean = [_clean_stem(t) for t in spk_tokens]
+    spk_set = {w for w in spk_clean if w}
+    spk_cores = [edge_punct_re.match(t).group(2) if edge_punct_re.match(t) else t for t in spk_tokens]
+
+    out_tokens: list[str] = []
+    same_len = (len(sub_tokens) == len(spk_tokens))
+    for idx, tok in enumerate(sub_tokens):
+        stem = sub_clean[idx]
+        if len(stem) < 3 or stem in spk_set or not re.search(r"[\u0621-\u064A]", stem):
+            out_tokens.append(tok)
+            continue
+        replacement_core: str | None = None
+        for j, spk_stem in enumerate(spk_clean):
+            if len(spk_stem) < 3 or not _is_edit_distance_one(stem, spk_stem):
+                continue
+            prev_match = (idx > 0 and j > 0 and sub_clean[idx - 1] == spk_clean[j - 1] and bool(sub_clean[idx - 1]))
+            next_match = (idx + 1 < len(sub_tokens) and j + 1 < len(spk_tokens) and sub_clean[idx + 1] == spk_clean[j + 1] and bool(sub_clean[idx + 1]))
+            same_pos = (same_len and idx == j)
+            if prev_match or next_match or same_pos:
+                replacement_core = spk_cores[j]
+                break
+        if replacement_core:
+            m = edge_punct_re.match(tok)
+            if m:
+                out_tokens.append(f"{m.group(1)}{replacement_core}{m.group(3)}")
+            else:
+                out_tokens.append(replacement_core)
+        else:
+            out_tokens.append(tok)
+    return " ".join(out_tokens)
 
 
 def yara_vision_cast_character_clip(
@@ -1927,7 +2032,7 @@ def resolve_youtube_publish_schedule(
     now_utc: datetime.datetime | None = None,
     default_privacy: str = "public",
     min_lead_minutes: int = 10,
-    max_horizon_hours: int = 48,
+    max_horizon_hours: int = 72,
 ) -> dict[str, Any]:
     """Resolves autonomous agent-decided `publishAt` scheduling safely for YouTube Data API v3.
 
@@ -3512,8 +3617,14 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     str(s["eyebrow_ar"]) if "eyebrow_ar" in s else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ""),
                     fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "",
                 ),
-                "headline_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_title_ar") or line[:56]), fallback=line[:56]),
-                "body_ar": cinema_director.strip_internal_debug_brand_text(str(s.get("on_screen_subtitle_ar") or line), fallback=line),
+                "headline_ar": cinema_director.strip_internal_debug_brand_text(
+                    sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_title_ar") or line[:56]), line),
+                    fallback=line[:56],
+                ),
+                "body_ar": cinema_director.strip_internal_debug_brand_text(
+                    sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_subtitle_ar") or line), line),
+                    fallback=line,
+                ),
                 "spoken_caption_ar": line,
                 "caption_phrases": scene_caption_phrases,
                 "citation_ar": str(s.get("citation_ar") or ""),
@@ -4387,6 +4498,53 @@ def main() -> int:
                 verdict = audit_rendered_video_qa(mp4, episode, dur, OUT_DIR / "work",
                                                   render_meta=render_meta, qualified_model=claim.final_qa_model)
                 qa_report = {**qa_report, **verdict}
+                # Pillar 5 — Post-QA Zero-API Local Caption Re-Burn:
+                # When Vision QA catches ONLY an on-screen subtitle/caption typo (`NEEDS_POLISH`, score >= 80,
+                # religious_audit approved, spoken pronunciation & audio sync OK), re-burn exact spoken voiceover
+                # onto cached local WAVs (0 TTS calls, 0 LLM calls, $0.00) and re-verify via audit_rendered_video_qa!
+                issues_blob = " | ".join(str(x) for x in (qa_report.get("issues") or []))
+                caption_polish_only = (
+                    not reused_mp4
+                    and qa_report.get("verdict") == "NEEDS_POLISH"
+                    and int(qa_report.get("score") or 0) >= 80
+                    and bool((qa_report.get("religious_audit") or {}).get("can_autonomous_publish"))
+                    and qa_report.get("pronunciation_ok") is not False
+                    and qa_report.get("audio_sync_ok") is not False
+                    and (
+                        qa_report.get("captions_ok") is False
+                        or bool(re.search(r"خطأ إملائي|الترجمة النصية|ظهر النص|بدلاً من|subtitle|caption|typo", issues_blob, re.IGNORECASE))
+                    )
+                )
+                if caption_polish_only:
+                    try:
+                        import copy as _copy
+                        patched_ep = _copy.deepcopy(episode)
+                        patched_scenes = (patched_ep.get("script") or {}).get("scenes") or []
+                        rewritten_any = False
+                        for sc_obj in patched_scenes:
+                            if not isinstance(sc_obj, dict) or sc_obj.get("is_quran_recitation"):
+                                continue
+                            vo_exact = str(sc_obj.get("voiceover") or "").strip()
+                            if vo_exact and str(sc_obj.get("on_screen_subtitle_ar") or "").strip() != vo_exact:
+                                sc_obj["on_screen_subtitle_ar"] = vo_exact
+                                rewritten_any = True
+                            if vo_exact and sc_obj.get("on_screen_title_ar"):
+                                fixed_title = sync_subtitle_typos_to_spoken_line(str(sc_obj.get("on_screen_title_ar")), vo_exact)
+                                if fixed_title != sc_obj.get("on_screen_title_ar"):
+                                    sc_obj["on_screen_title_ar"] = fixed_title
+                                    rewritten_any = True
+                        if rewritten_any:
+                            print("[ZERO-API CAPTION REBURN] Re-muxing exact spoken subtitles onto cached scene WAVs (0 TTS calls)...")
+                            mp4_rb, thumb_rb, dur_rb, vid_ids_rb, meta_rb, pre_qa_rb = build_tamanina_motion_episode_mp4(patched_ep)
+                            verdict_rb = audit_rendered_video_qa(
+                                mp4_rb, patched_ep, dur_rb, OUT_DIR / "work",
+                                render_meta=meta_rb, qualified_model=claim.final_qa_model,
+                            )
+                            mp4, thumb, dur, vid_ids, render_meta = mp4_rb, thumb_rb, dur_rb, vid_ids_rb, meta_rb
+                            size_mb = mp4.stat().st_size / (1024 * 1024)
+                            qa_report = {**pre_qa_rb, **verdict_rb, "local_caption_reburn_applied": True}
+                    except Exception as _rb_exc:
+                        print(f"[WARN] Zero-API local caption reburn skipped: {_rb_exc}")
             else:
                 qa_report["issues"] = ["Studio Gemini key could not be matched to the production free-tier binding."]
             print(f"[TAMANINA FINAL QA] {qa_report['verdict']} | provider receipt: {qa_report.get('response_id', 'unavailable')}")

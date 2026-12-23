@@ -119,6 +119,61 @@ const validDependencies = (ordinals, before) => ordinals === undefined || ordina
 const MANDATORY_WORKDAY_ROLES = new Set(['AGT-01', 'AGT-04', 'AGT-07', 'AGT-11', 'AGT-13']);
 const SCRIPT_CONSUMER_ROLES = new Set(['AGT-01', 'AGT-05', 'AGT-06', 'AGT-07', 'AGT-08', 'AGT-11', 'AGT-13', 'AGT-15']);
 
+/**
+ * Deterministic Plan Sanitizer for CEO `follow_ups` (`sanitizeWorkdayFollowUpDependencies`, $0.00):
+ *   1. Auto-remaps 1-based relative follow-up indices (`depends_on: [1, 2]` emitted at `reviewOrdinal = 13`
+ *      intending follow-ups #1 & #2 -> `[14, 15]`) whenever all non-empty `depends_on` entries in `actions`
+ *      strictly reference earlier follow-up positions (`1 <= d <= actionIndex`) and point to either failed
+ *      tasks, non-mandatory exploratory tasks, or early ordinals far below a late review (`reviewOrdinal >= 5`).
+ *   2. Drops already-failed/unverified NON-mandatory exploratory ordinals (`!MANDATORY_WORKDAY_ROLES`, e.g. `AGT-02`)
+ *      from `follow_ups[].depends_on` so corrective `AGT-07` / `AGT-04` gates never deadlock on `BLOCKED_ON_UPSTREAM_DEPENDENCY`
+ *      for an optional exploratory task that already finished failing before the CEO's review.
+ */
+export function sanitizeWorkdayFollowUpDependencies(actions = [], reviewOrdinal = 0, history = []) {
+  if (!Array.isArray(actions) || actions.length === 0 || !Number.isSafeInteger(reviewOrdinal) || reviewOrdinal < 1) {
+    return Array.isArray(actions) ? actions : [];
+  }
+  const byOrdinal = new Map();
+  for (let i = 0; i < (Array.isArray(history) ? history.length : 0); i += 1) {
+    const entry = history[i];
+    const ord = Number.isSafeInteger(entry?.job?.ordinal) ? entry.job.ordinal : (i + 1);
+    byOrdinal.set(ord, entry);
+  }
+  const actionsWithDeps = actions
+    .map((a, idx) => ({ a, idx, deps: Array.isArray(a?.depends_on) ? a.depends_on : [] }))
+    .filter((x) => x.deps.length > 0);
+  const allRelativeToFollowUpBatch = actionsWithDeps.length > 0
+    && actionsWithDeps.every(({ idx, deps }) => idx > 0 && deps.every((d) => Number.isSafeInteger(d) && d >= 1 && d <= idx))
+    && (
+      reviewOrdinal >= 5
+      || actionsWithDeps.some(({ deps }) => deps.some((d) => {
+        const target = byOrdinal.get(d);
+        return Boolean(target?.worker_failure) || !MANDATORY_WORKDAY_ROLES.has(target?.job?.owner_role_id || '');
+      }))
+    );
+
+  return actions.map((action, idx) => {
+    if (!action || typeof action !== 'object' || !Array.isArray(action.depends_on)) return action;
+    const maxAllowed = reviewOrdinal + idx + 1;
+    let mapped = action.depends_on.map((d) => (
+      allRelativeToFollowUpBatch && Number.isSafeInteger(d) && d >= 1 && d <= idx
+        ? reviewOrdinal + d
+        : d
+    ));
+    mapped = [...new Set(mapped)].filter((d) => {
+      if (!Number.isSafeInteger(d) || d <= 0 || d >= maxAllowed) return true; // leave invalid numbers for validDependencies to reject
+      if (d <= reviewOrdinal) {
+        const histEntry = byOrdinal.get(d);
+        if (histEntry?.worker_failure && !MANDATORY_WORKDAY_ROLES.has(histEntry?.job?.owner_role_id || '')) {
+          return false;
+        }
+      }
+      return true;
+    });
+    return { ...action, depends_on: mapped };
+  });
+}
+
 async function computeArtifactSha256Hex(text) {
   const bytes = new TextEncoder().encode(String(text || ''));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -1082,7 +1137,10 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
     const conflictingFollowUpFields = hasFollowUpsArr && review.follow_ups.length > 0 && hasSingleFollowUp;
     const invalidFollowUpsType = Boolean(review && Object.hasOwn(review, 'follow_ups') && review.follow_ups !== null && review.follow_ups !== undefined && !hasFollowUpsArr);
     const invalidFollowUpType = Boolean(review && Object.hasOwn(review, 'follow_up') && review.follow_up !== null && review.follow_up !== undefined && typeof review.follow_up !== 'object');
-    actions = hasFollowUpsArr ? review.follow_ups : (hasSingleFollowUp ? [review.follow_up] : []);
+    const rawActions = hasFollowUpsArr ? review.follow_ups : (hasSingleFollowUp ? [review.follow_up] : []);
+    actions = (live && record.job.review && Array.isArray(rawActions) && rawActions.length > 0)
+      ? sanitizeWorkdayFollowUpDependencies(rawActions, Number(record.job.ordinal || 0), depCheck.hydratedHistory || history)
+      : rawActions;
     const normalize=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ');
     const seen=new Set(history.map(e=>normalize(e.job.task_ar)));
     const followupSlotDecisionsValid = !record.founder_followup || (

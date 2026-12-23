@@ -1461,6 +1461,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
 export function evaluateAutonomousWorkdayReleaseDecision({
   slot = 'primary',
   proposedTopicAr = '',
+  replacement = false,
   workdayJson = {},
   completedTasks = [],
   allWorkdayTasks = [],
@@ -1478,7 +1479,7 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     .toLowerCase();
 
   const normTopic = norm(proposedTopicAr);
-  if (normTopic && recentTitles.some((t) => norm(t) === normTopic)) {
+  if (!replacement && normTopic && recentTitles.some((t) => norm(t) === normTopic)) {
     return {
       decision: 'REJECT',
       decided_by: 'AGT-01+AGT-11',
@@ -1490,7 +1491,9 @@ export function evaluateAutonomousWorkdayReleaseDecision({
   // Inspect Karim's review artifact (`job.review === true`), mandatory review/gate roles (`AGT-07`, `AGT-11`, `AGT-01`),
   // and failed/unverified mandatory review tasks — episode release MUST NEVER bypass a failed, unverified, or rejecting gate.
   const explicitBlockRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|أرفض تحرير الحلقة|يُمنع تحرير هذه الحلقة|مخالفة شرعية صريحة|حديث موضوع|حديث مكذوب|رفض نهائي|لا إنتاج ولا نشر|لا انتاج ولا نشر|مرفوض للاعتماد|غير قابل للاعتماد|لا يصلح للنشر|رفض البوابة|تأجيل الإنتاج|تاجيل الانتاج|إيقاف النشر|ايقاف النشر)/i;
+  const globalHoldRe = /(?:REJECT_STUDIO_RELEASE|HOLD_STUDIO_RELEASE|\bHOLD_DAY\b)/i;
   const MANDATORY_REVIEW_ROLES = new Set(['AGT-11', 'AGT-07', 'AGT-01']);
+  const otherSlot = slot === 'primary' ? 'secondary' : 'primary';
 
   const allEntries = [
     ...(Array.isArray(workdayJson?.history) ? workdayJson.history : []),
@@ -1498,6 +1501,46 @@ export function evaluateAutonomousWorkdayReleaseDecision({
       ? [{ job: workdayJson.job, artifact: workdayJson.artifact, worker_failure: workdayJson.worker_failure }]
       : []),
   ];
+
+  // Collect the latest structured per-slot CEO adjudication (`slot_decisions`) so rejecting ONE slot (e.g. secondary Sharia reject)
+  // never cross-poisons an explicitly approved sibling slot (`primary: "APPROVE_SLOT"`) or blocks a fresh `replacement` topic rewrite.
+  let latestStructuredReview = null;
+  for (let idx = 0; idx < allEntries.length; idx += 1) {
+    const entry = allEntries[idx];
+    if (entry?.worker_failure || !entry?.job?.review) continue;
+    const parsedRev = extractJsonSafe(String(entry?.artifact?.text_ar || ''));
+    if (parsedRev?.slot_decisions && typeof parsedRev.slot_decisions === 'object') {
+      latestStructuredReview = {
+        ordinal: Number(entry?.job?.ordinal || idx + 1),
+        slot_decisions: parsedRev.slot_decisions,
+        approve_studio_release: parsedRev.approve_studio_release,
+        day_decision: parsedRev.day_decision,
+      };
+    }
+  }
+  for (const t of completedTasks) {
+    const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || '';
+    if (role !== 'AGT-01') continue;
+    const parsedRev = extractJsonSafe(String(t?.data?.artifact?.text_ar || ''));
+    if (parsedRev?.slot_decisions && typeof parsedRev.slot_decisions === 'object') {
+      const ord = Number(t?.data?.ordinal || 0);
+      if (!latestStructuredReview || ord >= latestStructuredReview.ordinal) {
+        latestStructuredReview = {
+          ordinal: ord,
+          slot_decisions: parsedRev.slot_decisions,
+          approve_studio_release: parsedRev.approve_studio_release,
+          day_decision: parsedRev.day_decision,
+        };
+      }
+    }
+  }
+  const slotExplicitlyApprovedWithSiblingRejected = Boolean(
+    latestStructuredReview
+    && latestStructuredReview.approve_studio_release !== false
+    && latestStructuredReview.day_decision !== 'HOLD_DAY'
+    && latestStructuredReview.slot_decisions?.[slot] === 'APPROVE_SLOT'
+    && ['REJECT_IDEA', 'REJECT'].includes(latestStructuredReview.slot_decisions?.[otherSlot])
+  );
 
   // Track the highest verified passing ordinal per mandatory reviewer so a later verified review can supersede an earlier retry,
   // while an unrecovered FAILED/OUTCOME_UNVERIFIED mandatory review ALWAYS blocks release.
@@ -1520,24 +1563,39 @@ export function evaluateAutonomousWorkdayReleaseDecision({
       continue;
     }
     const txt = String(entry?.artifact?.text_ar || '');
+    const entrySlot = entry?.job?.slot || null;
     if (entry?.job?.review) {
       const parsedRev = extractJsonSafe(txt);
-      if (parsedRev?.approve_studio_release === false || explicitBlockRe.test(String(parsedRev?.decision_ar || txt))) {
+      const revText = String(parsedRev?.decision_ar || txt);
+      const hasGlobalHold = parsedRev?.approve_studio_release === false
+        || parsedRev?.day_decision === 'HOLD_DAY'
+        || globalHoldRe.test(revText);
+      const hasStructuredSlotDecisions = Boolean(parsedRev?.slot_decisions && typeof parsedRev.slot_decisions === 'object');
+      const thisSlotDecision = hasStructuredSlotDecisions ? parsedRev.slot_decisions[slot] : null;
+      const slotHeldOrRejected = hasStructuredSlotDecisions
+        ? (['HOLD_DAY', 'HOLD_FOR_PRODUCTION_RELEASE', 'HARD_HOLD'].includes(thisSlotDecision)
+            || (!replacement && ['REJECT_IDEA', 'REJECT'].includes(thisSlotDecision)))
+        : (!replacement && explicitBlockRe.test(revText));
+      if (hasGlobalHold || slotHeldOrRejected) {
         return {
           decision: 'REJECT',
           decided_by: 'AGT-01',
           code: 'CEO_ADJUDICATION_HELD_RELEASE',
-          reason_ar: String(parsedRev?.decision_ar || txt).slice(0, 220),
+          reason_ar: revText.slice(0, 220),
         };
       }
     }
     if ((role === 'AGT-07' || role === 'AGT-11') && explicitBlockRe.test(txt)) {
-      return {
-        decision: 'REJECT',
-        decided_by: role,
-        code: 'SPECIALIST_COMPLIANCE_VETO',
-        reason_ar: txt.slice(0, 220),
-      };
+      const scopedToOtherSlot = Boolean(entrySlot && entrySlot !== slot);
+      const supersededSiblingRejection = !entrySlot && slotExplicitlyApprovedWithSiblingRejected && ord < latestStructuredReview.ordinal;
+      if (!replacement && !scopedToOtherSlot && !supersededSiblingRejection) {
+        return {
+          decision: 'REJECT',
+          decided_by: role,
+          code: 'SPECIALIST_COMPLIANCE_VETO',
+          reason_ar: txt.slice(0, 220),
+        };
+      }
     }
     if (MANDATORY_REVIEW_ROLES.has(role) && txt.trim()) {
       latestPassedOrdinalByRole.set(role, Math.max(latestPassedOrdinalByRole.get(role) || 0, ord));
@@ -1548,13 +1606,38 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || '';
     const txt = String(t?.data?.artifact?.text_ar || '');
     const ord = Number(t?.data?.ordinal || 0);
+    const taskSlot = t?.data?.slot || null;
     if ((role === 'AGT-07' || role === 'AGT-11' || role === 'AGT-01') && explicitBlockRe.test(txt)) {
-      return {
-        decision: 'REJECT',
-        decided_by: role,
-        code: 'WORKDAY_TASK_COMPLIANCE_VETO',
-        reason_ar: txt.slice(0, 220),
-      };
+      const parsedTask = role === 'AGT-01' ? extractJsonSafe(txt) : null;
+      const isGlobalHold = parsedTask?.approve_studio_release === false
+        || parsedTask?.day_decision === 'HOLD_DAY'
+        || globalHoldRe.test(String(parsedTask?.decision_ar || txt));
+      if (isGlobalHold) {
+        return {
+          decision: 'REJECT',
+          decided_by: role,
+          code: 'WORKDAY_TASK_COMPLIANCE_VETO',
+          reason_ar: txt.slice(0, 220),
+        };
+      }
+      const structuredApprovedThisSlot = Boolean(
+        role === 'AGT-01'
+        && parsedTask?.slot_decisions
+        && (parsedTask.slot_decisions[slot] === 'APPROVE_SLOT'
+          || (replacement && ['REJECT_IDEA', 'REJECT'].includes(parsedTask.slot_decisions[slot])))
+      );
+      const scopedToOtherSlot = Boolean(taskSlot && taskSlot !== slot);
+      const supersededSiblingRejection = !taskSlot && role !== 'AGT-01'
+        && slotExplicitlyApprovedWithSiblingRejected
+        && ord > 0 && ord < latestStructuredReview.ordinal;
+      if (!replacement && !scopedToOtherSlot && !structuredApprovedThisSlot && !supersededSiblingRejection) {
+        return {
+          decision: 'REJECT',
+          decided_by: role,
+          code: 'WORKDAY_TASK_COMPLIANCE_VETO',
+          reason_ar: txt.slice(0, 220),
+        };
+      }
     }
     if (MANDATORY_REVIEW_ROLES.has(role) && txt.trim() && ord > 0) {
       latestPassedOrdinalByRole.set(role, Math.max(latestPassedOrdinalByRole.get(role) || 0, ord));
@@ -3646,6 +3729,8 @@ export async function maybeDispatchLateStudioRender(env, {
       AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`).bind(channelId).first().catch(() => null);
   if (!allowed?.live) return { dispatched: false, reason: 'NOT_LIVE_OR_PROTECTED' };
 
+  const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
+    .format(new Date(Date.parse(`${cairo.date}T12:00:00+02:00`) + 86400000));
   const [readyEp, activeLock, todayDoneRow] = await Promise.all([
     db.prepare(`SELECT id, publish_status FROM creator_episodes
       WHERE channel_id = ?
@@ -3669,7 +3754,37 @@ export async function maybeDispatchLateStudioRender(env, {
   if (activeLock?.idempotency_key) return { dispatched: false, reason: 'ACTIVE_STUDIO_LOCK', lock: activeLock.idempotency_key };
   const dailyTarget = 2;
   const doneToday = Number(todayDoneRow?.cnt || 0);
-  if (doneToday >= dailyTarget) return { dispatched: false, reason: 'WINDOW_DAILY_TARGET_MET', done_today: doneToday, target: dailyTarget };
+  // Pillar 4 — Rolling T+1 Buffer: once today's 2 episodes are done and it is >= 13:00 Cairo,
+  // allow 1 extra pre-scheduled T+1 buffer upload onto YouTube (`Private` + tomorrow `publishAt`)
+  // ONLY when `readyEp` explicitly targets tomorrow's Cairo date and tomorrow has < 1 buffered video.
+  let readyTargetsTomorrow = false;
+  let tomorrowBuffered = 0;
+  if (doneToday >= dailyTarget && hhmm >= '13:00') {
+    const [epSchedRow, tomorrowBufferRow] = await Promise.all([
+      db.prepare(`SELECT substr(COALESCE(json_extract(script_json, '$.scheduled_publish_at'), ''), 1, 10) AS sched_date
+        FROM creator_episodes WHERE id = ? AND channel_id = ?`)
+        .bind(readyEp.id, channelId).first().catch(() => null),
+      db.prepare(`SELECT COUNT(*) AS cnt FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status = 'youtube_upload_scheduled'
+          AND COALESCE(TRIM(youtube_video_id), '') <> ''
+          AND substr(COALESCE(json_extract(script_json, '$.scheduled_publish_at'), ''), 1, 10) = ?`)
+        .bind(channelId, tomorrowCairoDate).first().catch(() => ({ cnt: 0 })),
+    ]);
+    readyTargetsTomorrow = epSchedRow?.sched_date === tomorrowCairoDate;
+    tomorrowBuffered = Number(tomorrowBufferRow?.cnt || 0);
+  }
+  const allowRollingTPlusOneBuffer = doneToday >= dailyTarget && hhmm >= '13:00' && readyTargetsTomorrow && tomorrowBuffered < 1;
+  const effectiveDailyTarget = allowRollingTPlusOneBuffer ? (dailyTarget + 1) : dailyTarget;
+  if (doneToday >= effectiveDailyTarget) {
+    return {
+      dispatched: false,
+      reason: 'WINDOW_DAILY_TARGET_MET',
+      done_today: doneToday,
+      tomorrow_buffered: tomorrowBuffered,
+      target: effectiveDailyTarget,
+    };
+  }
 
   // Fail-closed active GitHub run check on creator_os_studio.yml
   try {
@@ -3689,7 +3804,7 @@ export async function maybeDispatchLateStudioRender(env, {
   }
 
   const claimed = await claimRecovery(db, `studio-catchup:${channelId}:${cairo.date}`, nowMs, {
-    maxAttempts: 6,
+    maxAttempts: allowRollingTPlusOneBuffer ? 8 : 6,
     baseBackoffMs: 2400000,
     maxBackoffMs: 3600000,
   }).catch(() => false);
@@ -3721,12 +3836,96 @@ export async function maybeDispatchLateStudioRender(env, {
   const ok = Boolean(disp?.ok || disp?.status === 204);
   return {
     dispatched: ok,
-    reason: ok ? 'DISPATCHED_EARLY_STUDIO_RENDER' : `DISPATCH_HTTP_${disp?.status || 0}`,
+    reason: ok ? (allowRollingTPlusOneBuffer ? 'DISPATCHED_ROLLING_T_PLUS_1_BUFFER' : 'DISPATCHED_EARLY_STUDIO_RENDER') : `DISPATCH_HTTP_${disp?.status || 0}`,
     episode_id: readyEp.id,
     http_status: disp?.status || 0,
     done_today: doneToday,
-    target: dailyTarget,
+    tomorrow_buffered: tomorrowBuffered,
+    rolling_t_plus_1_buffer: allowRollingTPlusOneBuffer,
+    target: effectiveDailyTarget,
   };
+}
+
+/**
+ * Pillar 3 — 15:30 Cairo Zero-Output Fast-Track Circuit Breaker (`maybeRunAfternoonZeroOutputFastTrack`):
+ * Checks between 15:30 and 22:30 Cairo whether today still has ZERO ready/remediating/uploaded episodes
+ * after the morning workday finished with 0 released episodes or stalled >30m (excluding intentional `HOLD_DAY`).
+ * Fenced to max 2 attempts/day and max 1 rescue episode/day, then immediately eligible for Studio render.
+ */
+export async function maybeRunAfternoonZeroOutputFastTrack(env, {
+  channelId = 'tamanina_space',
+  cairo = cairoNow(),
+  wdRow = null,
+  fastTrackRescueFn = null,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  const db = env?.DB;
+  if (!db || String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() !== 'production' || channelId !== 'tamanina_space') {
+    return { triggered: false, reason: 'NOT_APPLICABLE' };
+  }
+  const hhmm = String(cairo?.hhmm || '');
+  if (hhmm < '15:30' || hhmm >= '22:30') {
+    return { triggered: false, reason: 'OUTSIDE_FAST_TRACK_WINDOW' };
+  }
+  const allowed = await db.prepare(`SELECT 1 live FROM creator_channels c
+    JOIN omega_activation_state a ON a.id='global'
+    JOIN omega_control_state o ON o.id='global'
+    WHERE c.id=? AND c.auto_pilot_enabled=1 AND a.operating_mode='LIVE_ADAPTIVE'
+      AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND o.omega_enabled=1`).bind(channelId).first().catch(() => null);
+  if (!allowed?.live) return { triggered: false, reason: 'NOT_LIVE_OR_PROTECTED' };
+
+  const activeOrDone = await db.prepare(
+    `SELECT COUNT(*) AS cnt FROM creator_episodes
+      WHERE channel_id = ?
+        AND (publish_status IN ('ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready', 'qa_recheck_pending', 'qa_blocked_needs_fix')
+          OR (publish_status IN ('published_youtube_verified', 'youtube_upload_scheduled', 'youtube_upload_not_public_verified')
+              AND COALESCE(TRIM(youtube_video_id), '') <> ''
+              AND (substr(created_at, 1, 10) = ? OR substr(updated_at, 1, 10) = ?)))`
+  ).bind(channelId, cairo.date, cairo.date).first().catch(() => ({ cnt: 1 }));
+  if (Number(activeOrDone?.cnt || 0) > 0) {
+    return { triggered: false, reason: 'TODAY_ALREADY_HAS_ACTIVE_OR_PUBLISHED_EPISODE', count: Number(activeOrDone.cnt) };
+  }
+
+  // If normal workday is still actively executing (<30m since last task step), let it finish naturally first.
+  const currentWd = wdRow || await db.prepare(
+    `SELECT idempotency_key, status, updated_at FROM omega_idempotency_keys
+      WHERE scope = 'founder_live_workday' AND channel_id = ? AND idempotency_key LIKE ?
+      ORDER BY updated_at DESC LIMIT 1`
+  ).bind(channelId, `founder-live-workday:${channelId}:${cairo.date}%`).first().catch(() => null);
+  if (currentWd && ['COUNCIL_CLAIMED', 'WORKER_CLAIMED', 'JOB_ASSIGNED', 'QUEUED'].includes(currentWd.status)) {
+    const ageMs = currentWd.updated_at ? (nowMs - Date.parse(currentWd.updated_at)) : Infinity;
+    if (ageMs < 30 * 60 * 1000) {
+      return { triggered: false, reason: 'NORMAL_WORKDAY_STILL_ACTIVE', workday_status: currentWd.status };
+    }
+  }
+  // If workday just completed and normal slot release hasn't been attempted at all yet, let normal release run first.
+  if (currentWd && ['COMPLETED', 'PARTIAL'].includes(currentWd.status)) {
+    const relAttempts = await db.prepare(
+      `SELECT COUNT(*) AS cnt FROM omega_idempotency_keys
+        WHERE scope = 'studio_workday_release' AND channel_id = ? AND idempotency_key LIKE ?`
+    ).bind(channelId, `studio-workday-release:${channelId}:${cairo.date}:%`).first().catch(() => ({ cnt: 0 }));
+    if (Number(relAttempts?.cnt || 0) === 0) {
+      return { triggered: false, reason: 'AWAITING_INITIAL_WORKDAY_RELEASE' };
+    }
+  }
+
+  const claimed = await claimRecovery(db, `fast-track-zero-output:${channelId}:${cairo.date}`, nowMs, {
+    maxAttempts: 2,
+    baseBackoffMs: 1800000,
+    maxBackoffMs: 3600000,
+  }).catch(() => false);
+  if (!claimed) return { triggered: false, reason: 'COOLDOWN_OR_CAP' };
+
+  const rescueFn = typeof fastTrackRescueFn === 'function'
+    ? fastTrackRescueFn
+    : await import('./api/episodes.js').then((m) => m.releaseFastTrackZeroOutputEpisode).catch(() => null);
+  if (typeof rescueFn !== 'function') {
+    return { triggered: false, reason: 'RESCUE_FN_UNAVAILABLE' };
+  }
+  const outcome = await rescueFn(env, { channelId, targetDate: cairo.date, fetchImpl })
+    .catch((err) => ({ ok: false, status: 'FAST_TRACK_CALL_ERROR', error: String(err?.message || err).slice(0, 140) }));
+  return { triggered: true, ...outcome };
 }
 
 /**
@@ -3742,6 +3941,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
   releaseWorkdayFn = null,
   conveneMeetingFn = null,
   qaRemediationSweepFn = null,
+  fastTrackRescueFn = null,
   fetchImpl = fetch,
   nowMs = Date.now(),
 } = {}) {
@@ -3850,7 +4050,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     }
   }
 
-  const studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
+  let studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
     channelId,
     cairo,
     fetchImpl,
@@ -3867,6 +4067,28 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       conveneMeetingFn,
       fetchImpl,
     }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 140) }));
+  }
+
+  // (a.3) Pillar 3 — 15:30 Cairo Fast-Track Zero-Output Circuit Breaker: if normal lifecycle still left 0 episodes
+  // on an active non-HOLD_DAY afternoon, produce 1 independent Hager-approved Short and immediately kick Studio render!
+  let fastTrackRescue = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    fastTrackRescue = await maybeRunAfternoonZeroOutputFastTrack(env, {
+      channelId,
+      cairo,
+      wdRow,
+      fastTrackRescueFn,
+      fetchImpl,
+      nowMs,
+    }).catch((err) => ({ triggered: false, reason: 'FAST_TRACK_SWEEP_ERROR', error: String(err?.message || err).slice(0, 120) }));
+    if (!studioCatchupDispatch?.dispatched && (fastTrackRescue?.episode_id || lifecycle?.studio_release?.released?.some((r) => r?.episode_id))) {
+      studioCatchupDispatch = await maybeDispatchLateStudioRender(env, {
+        channelId,
+        cairo,
+        fetchImpl,
+        nowMs,
+      }).catch(() => studioCatchupDispatch);
+    }
   }
 
   // (b) Retry any retry-safe FAILED_RETRYABLE outbox reports & recover missing workday report (deduplicated!)
@@ -3939,6 +4161,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       signal_types: [...new Set(signals.map((s) => s.signal_type))],
       morning_watch:morningWatch,
       studio_catchup_dispatch: studioCatchupDispatch?.reason || null,
+      fast_track_zero_output_status: fastTrackRescue?.status || fastTrackRescue?.reason || null,
       workday_lifecycle_triggered: needsWorkdayLifecycle,
       workday_recovery_status: lifecycle?.workday_recovery?.status || lifecycle?.workday_recovery?.reason || null,
       outbox_recovered_count: Number(outboxRetry?.recovered_count || 0),
@@ -3969,6 +4192,7 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
     missing_workday_report_recovery: missingWorkdayReportRecovery,
     qa_auto_remediation: qaAutoRemediation,
     studio_catchup_dispatch: studioCatchupDispatch,
+    fast_track_zero_output: fastTrackRescue,
     forge_proposal_delivery: forgeProposalDelivery,
     arena_background_recovery: arenaBackgroundRecovery,
     telegram_recovery: telegramRecoveryDispatch,
