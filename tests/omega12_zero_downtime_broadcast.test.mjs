@@ -619,3 +619,73 @@ test('Creative & SEO Bridge: extracts real AGT-08 tags/hashtags (stripping misle
   assert.match(pySrc, /s\.get\("text_position"\) or sc\.get\("text_position"\)/);
   assert.match(pySrc, /s\.get\("text_align"\) or sc\.get\("text_align"\)/);
 });
+
+test('Autonomous Publish Time: Council & Pod freely pick any 24h Cairo hour for channel interest and auto-avoid duplicate publishAt collisions', async () => {
+  const { parsePublicCouncilDecision } = await import('../functions/api/meeting.js');
+  const { resolveCollisionFreePublishSchedule } = await import('../functions/api/episodes.js');
+
+  const validCouncil = parsePublicCouncilDecision({
+    text: JSON.stringify({
+      meeting_summary_ar: 'مجلس مستقل يختار موضوعين وميعادين مختلفين حسب مصلحة القناة',
+      limitation_ar: 'هذه لقطة عامة لا تكفي لقياس الاحتفاظ الفعلي بعد النشر',
+      pre_release_check_ar: 'التحقق من الضوابط الشرعية وجودة الصوت قبل الاعتماد النهائي',
+      today_primary_slot: {
+        decision: 'APPROVE_SLOT',
+        topic_ar: 'حكاية دافئة عن معنى البركة في الوقت',
+        hook_ar: 'ليه اليوم ساعات بيخلص من غير ما نحس بيه؟',
+        why_chosen_ar: 'فكرة يومية قريبة من الجمهور وتفتح نقاشاً صادقاً',
+        owner_role_id: 'AGT-04',
+        next_action_ar: 'صياغة نص قصير من خمس مشاهد بلهجة مصرية',
+        acceptance_metric_ar: 'اجتياز مراجعة هاجر وفحص الجودة البصرية بالكامل',
+        recommended_publish_time_cairo: '6:15',
+        publish_time_rationale_ar: 'مناسب لجمهور الفجر والطريق للشغل في مصر',
+      },
+      today_secondary_slot: {
+        decision: 'APPROVE_SLOT',
+        topic_ar: 'تجربة عملية للهدوء قبل اتخاذ قرار مصيري',
+        hook_ar: 'إيه اللي بيحصل لما تستنى قبل ما ترد بغضب؟',
+        why_chosen_ar: 'تنوع سلوكي عملي يرفع الاحتفاظ ويجذب مشتركين جدد',
+        owner_role_id: 'AGT-13',
+        next_action_ar: 'بناء سيناريو قصصي قصير بمشهد حقيقي ملموس',
+        acceptance_metric_ar: 'مراجعة النص والتأكد من عدم تكرار العناوين السابقة',
+        recommended_publish_time_cairo: '22:45',
+        publish_time_rationale_ar: 'ذروة تصفح السهرة الهادئة للجمهور المصري',
+      },
+    }),
+  }, 'tamanina_space');
+  assert.ok(validCouncil, 'Council JSON with optional recommended_publish_time_cairo must parse cleanly');
+  assert.equal(validCouncil.today_primary_slot.recommended_publish_time_cairo, '06:15');
+  assert.equal(validCouncil.today_secondary_slot.recommended_publish_time_cairo, '22:45');
+
+  // Invalid HH:MM fails closed
+  const badTime = parsePublicCouncilDecision({
+    text: JSON.stringify({
+      ...validCouncil,
+      today_primary_slot: { ...validCouncil.today_primary_slot, recommended_publish_time_cairo: '25:99' },
+    }),
+  }, 'tamanina_space');
+  assert.equal(badTime, null);
+
+  // Resolver honors any free 24h Cairo hour chosen by team when unoccupied
+  const freeSlot = resolveCollisionFreePublishSchedule({
+    preferredHhmm: '14:15',
+    baseDateCairo: '2026-12-25',
+    occupiedUtcSlots: ['2026-12-25T16:30:00Z'],
+    slot: 'primary',
+    maxHorizonHours: 72,
+  });
+  assert.equal(freeSlot.chosen_hhmm_cairo, '14:15');
+  assert.equal(freeSlot.collision_shifted, false);
+
+  // Resolver auto-shifts cleanly when another episode already occupies that exact publish hour (Dec 24 18:30 double-booking regression!)
+  const shiftedSlot = resolveCollisionFreePublishSchedule({
+    preferredHhmm: '18:30',
+    baseDateCairo: '2026-12-25',
+    occupiedUtcSlots: ['2026-12-25T16:30:00Z'],
+    slot: 'primary',
+    maxHorizonHours: 72,
+  });
+  assert.equal(shiftedSlot.collision_shifted, true);
+  assert.notEqual(shiftedSlot.chosen_hhmm_cairo, '18:30');
+  assert.equal(shiftedSlot.chosen_hhmm_cairo, '21:30');
+});

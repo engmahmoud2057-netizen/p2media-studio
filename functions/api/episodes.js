@@ -964,6 +964,49 @@ export function extractAgt05DesignSpec(completedTasks = []) {
   };
 }
 
+/**
+ * Autonomous Publish-Time Resolver (`resolveCollisionFreePublishSchedule`):
+ * Honors ANY valid 24h Cairo `HH:MM` chosen independently by the Council or production pod
+ * (`00:00–23:59`, no fixed `18:30`/`21:30` cage), and only shifts cleanly to the next open slot
+ * if another scheduled episode ALREADY occupies that exact publish hour (`YYYY-MM-DDTHH:MM`).
+ */
+export function resolveCollisionFreePublishSchedule({
+  preferredHhmm = '',
+  baseDateCairo = '',
+  occupiedUtcSlots = [],
+  slot = 'primary',
+  maxHorizonHours = 48,
+} = {}) {
+  const occupied = new Set(
+    (Array.isArray(occupiedUtcSlots) ? occupiedUtcSlots : [])
+      .map((iso) => String(iso || '').trim().slice(0, 16))
+      .filter((s) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s))
+  );
+  const cleanHm = (raw) => {
+    const m = String(raw || '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+  };
+  const primaryChoice = cleanHm(preferredHhmm) || (slot === 'secondary' ? '21:30' : '18:30');
+  const [baseH, baseM] = primaryChoice.split(':').map(Number);
+  const shiftMinutes = [0, 180, 120, -120, 240, 360, -180];
+  let fallbackSched = null;
+  for (const delta of shiftMinutes) {
+    const totalMin = ((baseH * 60 + baseM + delta) % 1440 + 1440) % 1440;
+    const candHhmm = `${String(Math.floor(totalMin / 60)).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
+    const sched = buildScheduledPublishAtIso(candHhmm, {
+      baseDateCairo,
+      rollToNextDay: true,
+      maxHorizonHours,
+    });
+    if (!fallbackSched) fallbackSched = { ...sched, chosen_hhmm_cairo: candHhmm, collision_shifted: false };
+    const key = String(sched.scheduled_publish_at_utc || '').slice(0, 16);
+    if (key && !occupied.has(key)) {
+      return { ...sched, chosen_hhmm_cairo: candHhmm, collision_shifted: delta !== 0 };
+    }
+  }
+  return fallbackSched;
+}
+
 export function classifyAndBuildQaRejectionPayload(qa = {}, { artifactSha256 = null } = {}) {
   const issues = Array.isArray(qa?.issues) ? qa.issues.map((x) => String(x || '').trim()).filter(Boolean) : [];
   const summary = String(qa?.summary_ar || '').trim();
@@ -3309,6 +3352,21 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     const artDirectionDirectiveAr = agt05ArtSpec
       ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
       : '';
+    const occupiedSlotsRes = await db.prepare(
+      `SELECT json_extract(script_json, '$.scheduled_publish_at') AS sched_utc,
+              json_extract(script_json, '$.recommended_publish_time_cairo') AS sched_cairo
+        FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status IN ('youtube_upload_scheduled', 'ypp_approved_ready_to_render', 'remediated_ready_to_rerender', 'rendered_artifact_ready')
+          AND json_valid(script_json)
+          AND COALESCE(json_extract(script_json, '$.scheduled_publish_at'), '') >= ?
+        ORDER BY sched_utc ASC LIMIT 12`
+    ).bind(channelId, new Date(Date.now() - 3600000).toISOString()).all().catch(() => ({ results: [] }));
+    const occupiedUtcSlots = (occupiedSlotsRes?.results || []).map((r) => String(r?.sched_utc || '').trim()).filter(Boolean);
+    const occupiedCairoSummary = (occupiedSlotsRes?.results || [])
+      .map((r) => `${String(r?.sched_utc || '').slice(0, 10)} ${String(r?.sched_cairo || String(r?.sched_utc || '').slice(11, 16))}`)
+      .filter(Boolean);
+    const publishTimeDirectiveAr = `\nتوقيت النشر (حرية كاملة للفريق 24 ساعة — لا تلتزموا بساعة ثابتة): اختاروا أنسب ساعة نشر بتوقيت القاهرة (صيغة HH:MM في recommended_publish_time_cairo مع تعليل قصير في publish_time_rationale_ar) بناءً على مصلحة القناة ومزاج الحلقة والجمهور المصري.${occupiedCairoSummary.length ? ` المواعيد المحجوزة حالياً على يوتيوب (اختاروا ساعة مختلفة لتجنب التزاحم): ${occupiedCairoSummary.join(' | ')}` : ''}`;
     const seoDirectiveAr = (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
       ? `\nوسوم SEO المدروسة من AGT-08 (آدم) — أدرجها في حقل seo.youtube_tags بعد التأكد من مطابقتها للقصة وعدم التضليل: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
       : '';
@@ -3325,7 +3383,7 @@ ${state ? 'سجل الرفض والمراجع السابقة (بيانات فق�
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
 ${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
-توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}${artDirectionDirectiveAr}${seoDirectiveAr}
+توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}${artDirectionDirectiveAr}${seoDirectiveAr}${publishTimeDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
 ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
@@ -3359,6 +3417,8 @@ ${shariaRules}
     "viral_rationale_ar": "سبب اختيار الهوك والتصميم بناءً على مخرجات الفريق",
     "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | islamic_geometric_patterns | timelines | infographics | animated_diagrams",
     "directing_style_ar": "وصف أسلوب الإخراج",
+    "recommended_publish_time_cairo": "HH:MM (ساعة النشر الأنسب لمصلحة القناة بتوقيت القاهرة على مدار 24 ساعة)",
+    "publish_time_rationale_ar": "سبب اختيار هذه الساعة لجمهور القناة",
     "scene_theme": "${effMode}",
     ${isReligiousChannel ? '"verse_mode": "REFLECTION_ONLY | AYAH_ANCHORED", "surah_ayah_ref": null, "reciter_edition": null,' : ''}
     "palette": {"bg": "#RRGGBB_اصلي_مناسب_للحلقة", "accent": "#RRGGBB_تباين", "text": "#RRGGBB_نص"},
@@ -3497,6 +3557,11 @@ ${shariaRules}
       || mtgSlot?.recommended_publish_time_cairo
       || (slot === 'secondary' ? '21:30' : '18:30')
     );
+    const publishTimeRationaleAr = String(
+      pTam.script.publish_time_rationale_ar
+      || mtgSlot?.publish_time_rationale_ar
+      || ''
+    ).trim().slice(0, 220);
     const todayAlreadyScheduledRow = await db.prepare(
       `SELECT COUNT(*) AS cnt FROM creator_episodes
         WHERE channel_id = ?
@@ -3506,9 +3571,11 @@ ${shariaRules}
     const isRollingBufferSlot = Number(todayAlreadyScheduledRow?.cnt || 0) >= 2;
     const tomorrowCairoDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' })
       .format(new Date(Date.parse(`${wdDate}T12:00:00+02:00`) + 86400000));
-    const schedT = buildScheduledPublishAtIso(recHhmm, {
+    const schedT = resolveCollisionFreePublishSchedule({
+      preferredHhmm: recHhmm,
       baseDateCairo: isRollingBufferSlot ? tomorrowCairoDate : wdDate,
-      rollToNextDay: true,
+      occupiedUtcSlots,
+      slot,
       maxHorizonHours: isRollingBufferSlot ? 72 : 48,
     });
     const {ref:finalAyahRef,mode,error,reason} = await validateDraft(channelId,pTam,parseValidSurahAyahRef);
@@ -3605,9 +3672,11 @@ ${shariaRules}
         illustrations_allowed: false,
         verse_mode:mode, surah_ayah_ref:finalAyahRef,
         reciter_edition:finalAyahRef ? pTam.script.reciter_edition : null,
-        recommended_publish_time_cairo: recHhmm,
+        recommended_publish_time_cairo: schedT.chosen_hhmm_cairo || recHhmm,
+        ...(publishTimeRationaleAr ? { publish_time_rationale_ar: publishTimeRationaleAr } : {}),
         scheduled_publish_at: schedT.scheduled_publish_at_utc,
         publish_schedule_mode: schedT.mode,
+        publish_time_collision_shifted: Boolean(schedT.collision_shifted),
         workday_provenance: {
           slot, workday_id: wdJson.workday_id || null,
           workday_key: wdRow.idempotency_key,
@@ -4842,9 +4911,11 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
         verse_mode: checked.mode,
         surah_ayah_ref: checked.ref,
         reciter_edition: checked.ref ? pTam.script.reciter_edition : null,
-        recommended_publish_time_cairo: recHhmm,
+        recommended_publish_time_cairo: schedT.chosen_hhmm_cairo || recHhmm,
+        ...(publishTimeRationaleAr ? { publish_time_rationale_ar: publishTimeRationaleAr } : {}),
         scheduled_publish_at: schedT.scheduled_publish_at_utc,
         publish_schedule_mode: schedT.mode,
+        publish_time_collision_shifted: Boolean(schedT.collision_shifted),
         workday_provenance: {
           slot: 'fast_track_rescue',
           source: 'afternoon_zero_output_fast_track',
