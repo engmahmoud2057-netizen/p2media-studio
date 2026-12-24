@@ -767,6 +767,203 @@ export function resolveLockedEpisodeTitle({ agt08ApprovedTitle = '', agt04Genera
   return { title_ar: locked, title_locked_by_agt08: true };
 }
 
+/**
+ * Creative & SEO Bridge (AGT-08 آدم):
+ * Extracts researched, policy-safe YouTube tags & hashtags from:
+ *   1) Explicit structured `pTamSeo` (`youtube_tags`, `youtube_hashtags`, `tiktok_hashtags`),
+ *   2) Verbatim `AGT-08` workday deliverables (`تاغز:` / `الوسوم:` / `#hashtags`),
+ *   3) Hashtags in `descriptionAr`, plus canonical channel/Quran anchors when applicable.
+ * Automatically strips misleading reality tags (e.g. `قصص واقعية`) on fictional/illustrative stories
+ * and filters any cross-channel contamination while staying within YouTube's 15-tag / 450-char budget.
+ */
+export function extractAgt08SeoPackage(completedTasks = [], {
+  channelId = 'tamanina_space',
+  channelName = 'مساحة طمأنينة',
+  titleAr = '',
+  topicAr = '',
+  descriptionAr = '',
+  pTamSeo = null,
+  finalAyahRef = null,
+} = {}) {
+  const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية)/i.test(`${descriptionAr} ${titleAr}`);
+  const misleadingRealityRe = /(?:قصص\s+واقعية|قصة\s+حقيقية|قصص\s+من\s+الواقع|واقعية\s+مؤثرة|حقيقية\s+مؤثرة)/i;
+  const cleanTag = (raw) => String(raw || '')
+    .replace(/^[#•\-–—*0-9.)\s]+/, '')
+    .replace(/[*«»"'`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  const cleanHashtag = (raw) => {
+    const body = String(raw || '')
+      .replace(/^#+/, '')
+      .replace(/[^\p{L}\p{N}_]/gu, '')
+      .trim()
+      .slice(0, 38);
+    return body.length >= 2 ? `#${body}` : '';
+  };
+
+  const agt08Tasks = (Array.isArray(completedTasks) ? completedTasks : [])
+    .filter((t) => (t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || '') === 'AGT-08')
+    .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
+
+  const rawTags = [];
+  const rawHashtags = [];
+
+  if (Array.isArray(pTamSeo?.youtube_tags)) rawTags.push(...pTamSeo.youtube_tags);
+  if (Array.isArray(pTamSeo?.youtube_hashtags)) rawHashtags.push(...pTamSeo.youtube_hashtags);
+
+  for (const t of agt08Tasks) {
+    const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
+    const tagBlock = txt.match(/\*{0,2}(?:تاغز|التاغز|الوسوم|وسوم|الكلمات المفتاحية|كلمات مفتاحية|Tags)\s*[:：]\*{0,2}\s*([^\n]+(?:\n(?![#*]{1,3}\s|\*{2})[^\n]+){0,2})/i);
+    if (tagBlock && tagBlock[1]) {
+      for (const piece of tagBlock[1].split(/[,،|•\n]+/)) {
+        if (piece.trim()) rawTags.push(piece);
+      }
+    }
+    for (const m of txt.matchAll(/#[\p{L}\p{N}_]{2,36}/gu)) {
+      rawHashtags.push(m[0]);
+    }
+  }
+  for (const m of String(descriptionAr || '').matchAll(/#[\p{L}\p{N}_]{2,36}/gu)) {
+    rawHashtags.push(m[0]);
+  }
+
+  // Always preserve canonical brand anchor + Quran anchor (high priority) when AYAH_ANCHORED
+  if (channelName) rawTags.unshift(channelName);
+  const brandHash = cleanHashtag(String(channelName || '').replace(/\s+/g, '_'));
+  const priorityHashes = [];
+  if (brandHash) priorityHashes.push(brandHash);
+  if (finalAyahRef) {
+    rawTags.push('القرآن الكريم', 'تلاوة خاشعة');
+    priorityHashes.push('#القرآن_الكريم');
+  }
+  const orderedRawHashtags = [...priorityHashes, ...rawHashtags, '#shorts'];
+
+  // If topicAr has clean Arabic words and tags are still sparse, derive 2 concise topic phrases safely
+  if (rawTags.length < 4 && topicAr) {
+    const topicClean = cleanTag(topicAr.replace(/[…،.:!?]/g, ' '));
+    if (topicClean.length >= 4) rawTags.push(topicClean);
+  }
+
+  const seenTags = new Set();
+  const youtubeTags = [];
+  let totalChars = 0;
+  for (const r of rawTags) {
+    const tag = cleanTag(r);
+    if (!tag || tag.length < 2) continue;
+    if (isFictional && misleadingRealityRe.test(tag)) continue;
+    if (detectCrossChannelContamination(channelId, tag)?.contaminated) continue;
+    const key = tag.toLowerCase();
+    if (seenTags.has(key)) continue;
+    if (youtubeTags.length >= 15 || (totalChars + tag.length + 1) > 450) break;
+    seenTags.add(key);
+    youtubeTags.push(tag);
+    totalChars += tag.length + 1;
+  }
+
+  const seenHashes = new Set();
+  const youtubeHashtags = [];
+  for (const r of orderedRawHashtags) {
+    const h = cleanHashtag(r);
+    if (!h) continue;
+    if (isFictional && misleadingRealityRe.test(h.replace(/_/g, ' '))) continue;
+    if (detectCrossChannelContamination(channelId, h.replace(/_/g, ' '))?.contaminated) continue;
+    const key = h.toLowerCase();
+    if (seenHashes.has(key)) continue;
+    if (youtubeHashtags.length >= 5) break;
+    seenHashes.add(key);
+    youtubeHashtags.push(h);
+  }
+  if (!youtubeHashtags.some((h) => h.toLowerCase() === '#shorts')) {
+    if (youtubeHashtags.length >= 5) youtubeHashtags[4] = '#shorts';
+    else youtubeHashtags.push('#shorts');
+  }
+
+  const tiktokHashtags = youtubeHashtags.filter((h) => h.toLowerCase() !== '#shorts').slice(0, 5);
+  return {
+    youtube_tags: youtubeTags.length ? youtubeTags : [channelName || 'مساحة طمأنينة'],
+    youtube_hashtags: youtubeHashtags,
+    tiktok_hashtags: tiktokHashtags,
+    source: (Array.isArray(pTamSeo?.youtube_tags) && pTamSeo.youtube_tags.length > 0)
+      ? 'pod_structured_seo'
+      : (agt08Tasks.length > 0 ? 'agt08_workday_bridge' : 'channel_baseline'),
+  };
+}
+
+/**
+ * Creative Art-Direction Bridge (AGT-05 يارا + AGT-15 مالك):
+ * Extracts explicit hex palette (`bg`, `accent`, `text`) and layout/typography directives
+ * (`text_position`, `text_align`, `show_ornament`) authored by AGT-05 / AGT-15 during the workday
+ * so Studio rendering actually executes their visual direction instead of copying a fixed template.
+ */
+export function extractAgt05DesignSpec(completedTasks = []) {
+  const artTasks = (Array.isArray(completedTasks) ? completedTasks : [])
+    .filter((t) => ['AGT-05', 'AGT-15'].includes(t?.data?.owner_role_id || t?.data?.artifact?.employee_id || t?.owner_role_id || ''))
+    .sort((a, b) => Number(b?.data?.ordinal || b?.ordinal || 0) - Number(a?.data?.ordinal || a?.ordinal || 0));
+  if (!artTasks.length) return null;
+
+  let bg = null;
+  let accent = null;
+  let text = null;
+  let textPosition = null;
+  let textAlign = null;
+  let showOrnament = null;
+  const sourceIds = [];
+
+  for (const t of artTasks) {
+    const txt = String(t?.data?.artifact?.text_ar || t?.artifact?.text_ar || '');
+    if (!txt) continue;
+    if (t?.id) sourceIds.push(t.id);
+
+    // Prefer primary Version A section when AGT-05 writes an A/B spec so Version B doesn't overwrite A
+    const verASlice = txt.split(/###\s*3\)\s*النسخة\s*B|##\s*النسخة\s*B/i)[0] || txt;
+
+    if (!bg) {
+      const mBg = verASlice.match(/(?:خلفية|الخلفية|bg)[^\n#]{0,60}(#[0-9A-Fa-f]{6})/i);
+      if (mBg) bg = mBg[1].toUpperCase();
+    }
+    if (!text) {
+      const mText = verASlice.match(/(?:النص|الخط|العنوان|عاجي|فاتح|text)[^\n#]{0,60}(#[0-9A-Fa-f]{6})/i);
+      if (mText && mText[1].toUpperCase() !== bg) text = mText[1].toUpperCase();
+    }
+    if (!accent) {
+      const mAcc = verASlice.match(/(?:شريط|كتلة|accent|تباين|إبراز|طيني|ذهبي|لون ثانوي)[^\n#]{0,60}(#[0-9A-Fa-f]{6})/i);
+      if (mAcc && mAcc[1].toUpperCase() !== bg && mAcc[1].toUpperCase() !== text) accent = mAcc[1].toUpperCase();
+    }
+    if (!accent) {
+      // Fallback: pick any distinct non-bg, non-text hex mentioned in the full AGT-05 spec (e.g. accent swatch)
+      const allHex = [...txt.matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0].toUpperCase());
+      const distinct = allHex.find((h) => h !== bg && h !== text && h !== '#000000' && h !== '#FFFFFF');
+      if (distinct) accent = distinct;
+    }
+
+    if (!textPosition) {
+      if (/الثلث العلوي|أعلى الإطار|أعلى الشاشة/.test(verASlice)) textPosition = 'top';
+      else if (/الثلث السفلي|أسفل الإطار|أسفل الشاشة/.test(verASlice)) textPosition = 'bottom';
+    }
+    if (!textAlign) {
+      if (/محاذاة يمين|الثلث الأيمن/.test(verASlice)) textAlign = 'right';
+      else if (/المتمركز|توسيط/.test(verASlice)) textAlign = 'center';
+    }
+    if (showOrnament === null && /(?:بلا زخرفة|بدون زخرفة|بلا تفاصيل مشتّتة|بلا تفاصيل مشتتة)/.test(verASlice)) {
+      showOrnament = false;
+    }
+  }
+
+  if (!bg && !accent && !text && !textPosition && !textAlign && showOrnament === null) return null;
+  return {
+    palette: (bg || accent || text) ? {
+      ...(bg ? { bg } : {}),
+      ...(accent ? { accent } : {}),
+      ...(text ? { text } : {}),
+    } : null,
+    ...(textPosition ? { text_position: textPosition } : {}),
+    ...(textAlign ? { text_align: textAlign } : {}),
+    ...(showOrnament !== null ? { show_ornament: showOrnament } : {}),
+    source_task_ids: sourceIds.slice(0, 4),
+  };
+}
+
 export function classifyAndBuildQaRejectionPayload(qa = {}, { artifactSha256 = null } = {}) {
   const issues = Array.isArray(qa?.issues) ? qa.issues.map((x) => String(x || '').trim()).filter(Boolean) : [];
   const summary = String(qa?.summary_ar || '').trim();
@@ -3098,9 +3295,22 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       correlationId: corr,
     }).catch(() => ({ promptHintAr: '', prompt_hint_ar: '' }));
 
-    const agt08ApprovedTitle = replacement?'':extractApprovedAgt08Title(extra?completedTasks.filter(t=>t.data.slot===slot):completedTasks, mtgSlot);
+    const slotTasksForBridge = extra ? completedTasks.filter((t) => t.data.slot === slot) : completedTasks;
+    const agt08ApprovedTitle = replacement ? '' : extractApprovedAgt08Title(slotTasksForBridge, mtgSlot);
+    const agt05ArtSpec = replacement ? null : extractAgt05DesignSpec(slotTasksForBridge);
+    const agt08BridgePreview = replacement ? null : extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      topicAr: effTopic,
+    });
     const titleLockDirectiveAr = agt08ApprovedTitle
       ? `\nالعنوان المعتمد نهائياً من AGT-08 (آدم — مُقفَل وممنوع تغييره أو استبداله بسبب الفصل/الطقس): «${agt08ApprovedTitle}»`
+      : '';
+    const artDirectionDirectiveAr = agt05ArtSpec
+      ? `\nتوجيه التصميم المعتمد من AGT-05 (يارا) في وردية اليوم — التزم بألوانها وتكوينها فعلياً: ${JSON.stringify(agt05ArtSpec)}`
+      : '';
+    const seoDirectiveAr = (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
+      ? `\nوسوم SEO المدروسة من AGT-08 (آدم) — أدرجها في حقل seo.youtube_tags بعد التأكد من مطابقتها للقصة وعدم التضليل: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
       : '';
 
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
@@ -3115,13 +3325,13 @@ ${state ? 'سجل الرفض والمراجع السابقة (بيانات فق�
 أنت فريق الإنتاج المستقل بعد اكتمال وردية المجلس المعتمدة (نور الكاتبة AGT-04 + مروان AGT-02 + مالك المخرج AGT-15 + يارا AGT-05 + آدم AGT-08 + هاجر المراجعة الشرعية AGT-07) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة (بوصلة قيم لا قفص أفكار — شجّعوا الأفكار المبتكرة خارج الصندوق والقصص والزوايا غير التقليدية طالما تلتزم بالوقار والضوابط الشرعية وبدون خلط مع قنوات أخرى): ${bible.world_premise_ar || chRow.niche_ar}
 ${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مستقلة تماماً ولا تصقلي المقترح السابق.':((extra?'موضوع الخانة المعتمد حصراً، ارفضي إن تعذر الالتزام به ':'مقترح المجلس غير الملزم ')+slot+': '+effTopic)}
-توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}
+توجيه بصري/مزاجي موسمي فقط (للمشاهد والإضاءة فقط — ممنوع تعديل العنوان أو الموضوع بسببه): ${cairoSeasonT.season_ar}${titleLockDirectiveAr}${artDirectionDirectiveAr}${seoDirectiveAr}
 عناوين الحلقات السابقة الممنوع تكرارها: ${recentTitles.slice(0, 6).join(' | ') || 'لا يوجد'}
 مخرجات الزملاء الفعلية في وردية اليوم (${wdJson.workday_id || wdRow.idempotency_key}):
 ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
 
 1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
-2) اختاروا بحرية لكل مشهد \`visual_source\` (\`stock_footage | flux_ai_scenic | motion_board | archive_clip\`) مع \`graphic_style\` و\`thumbnail_style\` و\`thumbnail_hook_ar\` (3-6 كلمات). ولكم حرية كاملة في اختيار صوت الراوي الأنسب لمزاج الحلقة في مشاهد السرد غير القرآنية من أصوات Gemini الرسمية المعتمدة فقط (\`Charon\` عميق وهادئ، \`Orus\` رزين ودافئ، \`Enceladus\` ناعم وتأملي، \`Umbriel\` هادئ وقريب من القلب، \`Alnilam\` واثق ومتزن، \`Fenrir\` مؤثر وقوي، \`Achird\` ودود وطبيعي، \`Puck\` شاب وحيوي، \`Aoede\`، \`Kore\`، \`Leda\`، \`Zephyr\`) — واكتبوا اسمه بالضبط في \`locked_voice\` (ممنوع تأليف أسماء وهمية مثل \`verified_human\` أو \`human_calm\`).
+2) الإخراج البصري والابتكار (مسؤولية مالك AGT-15 ويارا AGT-05): **امزجوا بذكاء وإبداع** بين \`flux_ai_scenic\` (لقطات AI سينمائية مخصصة للقصة بـ \`flux_prompt_en\` إنجليزي دقيق مثل مشاهد القاهرة القديمة أو اللحظات الدرامية غير الموجودة في الستوك)، و\`motion_board\` (للحظات التايبوجرافي القوية أو الخاتمة)، و\`stock_footage\` (للقطات الطبيعة/الجو الحقيقية) — **ممنوع تكرار \`stock_footage\` في كل المشاهد الخمسة بشكل آلي** إذا كانت القصة تستفيد من مشاهد مخصصة! واختاروا ألوان \`palette\` أصلية تناسب روح الحلقة (أو ألوان يارا من الوردية) بدلاً من تكرار نفس الألوان، وحددوا \`text_position\` و\`text_align\` و\`show_ornament\` و\`eyebrow_ar\` بحرية لكل مشهد. ولكم حرية كاملة في اختيار صوت الراوي الأنسب لمزاج الحلقة في مشاهد السرد غير القرآنية من أصوات Gemini الرسمية المعتمدة فقط (\`Charon\` عميق وهادئ، \`Orus\` رزين ودافئ، \`Enceladus\` ناعم وتأملي، \`Umbriel\` هادئ وقريب من القلب، \`Alnilam\` واثق ومتزن، \`Fenrir\` مؤثر وقوي، \`Achird\` ودود وطبيعي، \`Puck\` شاب وحيوي، \`Aoede\`، \`Kore\`، \`Leda\`، \`Zephyr\`) — واكتبوا اسمه بالضبط في \`locked_voice\`.
 ${shariaRules}
 اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
 {
@@ -3133,24 +3343,31 @@ ${shariaRules}
   "hook_ar": "بداية قوية في أول ثانيتين",
   "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
+  "seo": {
+    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل"],
+    "youtube_hashtags": ["#مساحة_طمأنينة", "#وسم_الموضوع_1", "#وسم_الموضوع_2", "#shorts"]
+  },
   "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
   "script": {
-    "production_engine": "engine_b_stock_footage | engine_c_motion_board | engine_d_hybrid | flux_ai_scenic",
+    "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board | engine_b_stock_footage",
     "voice_acting_style_en": "calm warm spiritual reflection",
     "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "thumbnail_style": "curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow",
-    "thumbnail_hook_ar": "3-6 كلمات خاطفة للعين",
+    "thumbnail_hook_ar": "3 كلمات خاطفة للعين",
     "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
     "viral_rationale_ar": "سبب اختيار الهوك والتصميم بناءً على مخرجات الفريق",
-    "motion_mode": "islamic_geometric_patterns | arabic_kinetic_typography | infographics | timelines | animated_diagrams | whiteboard_animation | creative_cinematic_motion_graphics",
+    "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | islamic_geometric_patterns | timelines | infographics | animated_diagrams",
     "directing_style_ar": "وصف أسلوب الإخراج",
     "scene_theme": "${effMode}",
     ${isReligiousChannel ? '"verse_mode": "REFLECTION_ONLY | AYAH_ANCHORED", "surah_ayah_ref": null, "reciter_edition": null,' : ''}
-    "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
+    "palette": {"bg": "#RRGGBB_اصلي_مناسب_للحلقة", "accent": "#RRGGBB_تباين", "text": "#RRGGBB_نص"},
+    "text_position": "top | center | bottom",
+    "text_align": "right | center",
+    "show_ornament": true,
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"...","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"شريط علوي قصير أو فارغ","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -3304,11 +3521,15 @@ ${shariaRules}
       await reject({status:drift,code:drift,reasons:[finalAyahRef]});
       continue;
     }
-    const seoT = finalAyahRef ? {
-      youtube_tags: ['مساحة طمأنينة', 'القرآن الكريم'],
-      youtube_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة', '#shorts'],
-      tiktok_hashtags: ['#مساحة_طمأنينة', '#القرآن_الكريم', '#طمأنينة'],
-    } : {youtube_tags:[chRow.name],youtube_hashtags:[],tiktok_hashtags:[]};
+    const seoT = extractAgt08SeoPackage(slotTasksForBridge, {
+      channelId,
+      channelName: chRow.name,
+      titleAr: pTam.title_ar,
+      topicAr: pTam.topic_ar || effTopic,
+      descriptionAr: pTam.description_ar,
+      pTamSeo: pTam.seo,
+      finalAyahRef,
+    });
 
     const resolvedTitle = resolveLockedEpisodeTitle({
       agt08ApprovedTitle,
@@ -3339,11 +3560,32 @@ ${shariaRules}
       .split(/\s+/)
       .filter(Boolean).length;
     const normalizedFormat = (pTam.format === 'long' && spokenWords < 85) ? 'short' : pTam.format;
+    const rawPal = (pTam.script?.palette && typeof pTam.script.palette === 'object') ? pTam.script.palette : {};
+    const validHex = (v) => /^#[0-9A-Fa-f]{6}$/.test(String(v || '').trim()) ? String(v).trim().toUpperCase() : null;
+    const modelPalBg = validHex(rawPal.bg);
+    const modelPalAcc = validHex(rawPal.accent);
+    const modelPalTxt = validHex(rawPal.text);
+    const isGenericLegacyPalette = (!modelPalBg || modelPalBg === '#07141A') && (!modelPalAcc || modelPalAcc === '#E6C27A');
+    const resolvedPalette = (isGenericLegacyPalette && agt05ArtSpec?.palette)
+      ? {
+          bg: agt05ArtSpec.palette.bg || modelPalBg || '#132A3A',
+          accent: agt05ArtSpec.palette.accent || modelPalAcc || '#E6C27A',
+          text: agt05ArtSpec.palette.text || modelPalTxt || '#F8FAFC',
+        }
+      : {
+          ...(modelPalBg ? { bg: modelPalBg } : (agt05ArtSpec?.palette?.bg ? { bg: agt05ArtSpec.palette.bg } : {})),
+          ...(modelPalAcc ? { accent: modelPalAcc } : (agt05ArtSpec?.palette?.accent ? { accent: agt05ArtSpec.palette.accent } : {})),
+          ...(modelPalTxt ? { text: modelPalTxt } : (agt05ArtSpec?.palette?.text ? { text: agt05ArtSpec.palette.text } : {})),
+        };
+    const baseDesc = String(pTam.description_ar || resolvedTitle.title_ar).trim();
+    const missingHashes = (seoT.youtube_hashtags || []).filter((h) => !baseDesc.toLowerCase().includes(h.toLowerCase()));
+    const enrichedDesc = missingHashes.length ? `${baseDesc}\n${missingHashes.join(' ')}` : baseDesc;
+
     let finalEpData = {
       format: normalizedFormat,
       title_ar: resolvedTitle.title_ar,
       hook_ar: String(pTam.hook_ar || resolvedTitle.title_ar),
-      description_ar: String(pTam.description_ar || resolvedTitle.title_ar),
+      description_ar: enrichedDesc,
       pinned_comment_ar: String(pTam.pinned_comment_ar || ''),
       script: {
         ...pTam.script,
@@ -3353,6 +3595,10 @@ ${shariaRules}
         production_engine: pTam.script.production_engine || effEngine,
         visual_engine: pTam.script.visual_engine || pTam.script.production_engine || effEngine,
         motion_mode: pTam.script.motion_mode || effMode,
+        ...(Object.keys(resolvedPalette).length ? { palette: resolvedPalette } : {}),
+        ...(pTam.script.text_position || agt05ArtSpec?.text_position ? { text_position: pTam.script.text_position || agt05ArtSpec.text_position } : {}),
+        ...(pTam.script.text_align || agt05ArtSpec?.text_align ? { text_align: pTam.script.text_align || agt05ArtSpec.text_align } : {}),
+        ...(typeof pTam.script.show_ornament === 'boolean' ? { show_ornament: pTam.script.show_ornament } : (typeof agt05ArtSpec?.show_ornament === 'boolean' ? { show_ornament: agt05ArtSpec.show_ornament } : {})),
         use_lip_sync: false,
         requires_gpu: false,
         music_allowed: false,
@@ -3367,6 +3613,8 @@ ${shariaRules}
           workday_key: wdRow.idempotency_key,
           council_receipt_id: wdCouncilReceipt.response_id,
           specialist_task_ids: completedTasks.map((t) => t.id),
+          seo_source: seoT.source,
+          art_direction_from_agt05: Boolean(agt05ArtSpec),
         },
       },
     };
@@ -4498,25 +4746,31 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
   "release_decision": "APPROVE",
   "title_ar": "عنوان مصري جذاب وصادق أقل من 65 حرف",
   "hook_ar": "بداية قوية في أول ثانيتين",
-  "description_ar": "وصف قصير دافئ مع #مساحة_طمأنينة #طمأنينة #shorts",
+  "description_ar": "وصف قصير دافئ مع هاشتاجات الموضوع والقناة",
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات مع الصلاة على النبي ﷺ",
+  "seo": {
+    "youtube_tags": ["8 إلى 12 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل"],
+    "youtube_hashtags": ["#مساحة_طمأنينة", "#وسم_الموضوع_1", "#وسم_الموضوع_2", "#shorts"]
+  },
   "sharia_review": {"passed": true, "notes_ar": "مراجعة الضوابط الشرعية والحشمة وعدم التكرار"},
   "script": {
-    "production_engine": "engine_d_hybrid",
+    "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board",
     "voice_acting_style_en": "calm warm spiritual reflection",
-    "graphic_style": "editorial_luxury",
-    "layout_style": "editorial_luxury",
-    "thumbnail_style": "curiosity_spotlight",
-    "thumbnail_hook_ar": "3-5 كلمات خاطفة",
+    "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
+    "thumbnail_style": "curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow",
+    "thumbnail_hook_ar": "3 كلمات خاطفة",
     "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
-    "motion_mode": "arabic_kinetic_typography",
+    "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | timelines",
     "verse_mode": "REFLECTION_ONLY",
     "surah_ayah_ref": null,
     "reciter_edition": null,
-    "palette": {"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"},
-    "stock_nature_query": "cinematic night rain window warm lamp reflection",
+    "palette": {"bg": "#RRGGBB_اصلي_مناسب_للحلقة", "accent": "#RRGGBB_تباين", "text": "#RRGGBB_نص"},
+    "text_position": "top | center | bottom",
+    "text_align": "right | center",
+    "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon","visual_source":"stock_footage","stock_query_en":"lonely man looking out rainy window night","motion_mode":"arabic_kinetic_typography","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"hook","character_id":"tamanina_narrator","character":"الراوي الهادئ","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir","visual_source":"flux_ai_scenic | motion_board | stock_footage","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -4557,16 +4811,22 @@ export async function releaseFastTrackZeroOutputEpisode(rawEnv, {
       return markRetryableFail('ANTI_REPETITION_BLOCKED', { reasons: repCheck.reasons });
     }
 
-    const seoT = {
-      youtube_tags: ['مساحة طمأنينة', 'طمأنينة', 'خواطر'],
-      youtube_hashtags: ['#مساحة_طمأنينة', '#طمأنينة', '#shorts'],
-      tiktok_hashtags: ['#مساحة_طمأنينة', '#طمأنينة'],
-    };
+    const seoT = extractAgt08SeoPackage([], {
+      channelId,
+      channelName: chRow.name || 'مساحة طمأنينة',
+      titleAr: pTam.title_ar,
+      topicAr: selectedTopic,
+      descriptionAr: pTam.description_ar,
+      pTamSeo: pTam.seo,
+      finalAyahRef: null,
+    });
+    const baseFastDesc = String(pTam.description_ar || `${pTam.title_ar}`).trim();
+    const missingFastHashes = (seoT.youtube_hashtags || []).filter((h) => !baseFastDesc.toLowerCase().includes(h.toLowerCase()));
     let finalEpData = {
       format: 'short',
       title_ar: String(pTam.title_ar).trim().slice(0, 90),
       hook_ar: String(pTam.hook_ar || pTam.title_ar).trim(),
-      description_ar: String(pTam.description_ar || `${pTam.title_ar} #مساحة_طمأنينة #shorts`).trim(),
+      description_ar: missingFastHashes.length ? `${baseFastDesc}\n${missingFastHashes.join(' ')}` : baseFastDesc,
       pinned_comment_ar: String(pTam.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pTam.script,

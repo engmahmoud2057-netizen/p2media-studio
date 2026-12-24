@@ -537,3 +537,85 @@ test('Backup Gemini project key enables 24/7 continuous ready-episode retry whil
     sql.close();
   }
 });
+
+test('Creative & SEO Bridge: extracts real AGT-08 tags/hashtags (stripping misleading fiction tags) and AGT-05 palette/layout specs without fixed template bleed', async () => {
+  const { extractAgt08SeoPackage, extractAgt05DesignSpec } = await import('../functions/api/episodes.js');
+
+  const workdayTasks = [
+    {
+      id: 'OMG-TSK-WD-e92a726f-20261224-AGT-08-5',
+      data: {
+        owner_role_id: 'AGT-08',
+        ordinal: 5,
+        artifact: {
+          text_ar: `**العنوان الرئيسي:** «قبل ما ترد… التلات ثواني اللي بتغيّر نهاية الكلام»
+**تاغز:**
+الرد المتسرع, الصمت قبل الرد, التمهّل, ضبط النفس, قصص واقعية مؤثرة, إدارة الغضب, مهارات التواصل, علاقات أسرية, عائلة زوزو
+#الصمت_قبل_الرد #ضبط_النفس #قصص_واقعية`,
+        },
+      },
+    },
+    {
+      id: 'OMG-TSK-WD-e92a726f-20261224-AGT-05-6',
+      data: {
+        owner_role_id: 'AGT-05',
+        ordinal: 6,
+        artifact: {
+          text_ar: `### 2) النسخة A — «تباين عالٍ، توسيط»
+- **التركيب:** خلفية داكنة واحدة (كحلي مزرق \`#132A3A\` تقريبًا)، بلا تفاصيل مشتّتة.
+- **النص:** العنوان في **الثلث العلوي المتمركز**، لون أبيض مائل للعاجي \`#F7F3EA\`.
+### 3) النسخة B — «تباين هادئ، إزاحة لليمين»
+- **التركيب:** خلفية فاتحة دافئة \`#F1E9DC\` + كتلة لونية واحدة بلون طيني \`#B5643C\`.
+- **النص:** محاذاة يمين، لون \`#123A3B\`.`,
+        },
+      },
+    },
+  ];
+
+  // 1) AGT-08 bridge extracts real tags, strips misleading reality tags on fictional story, blocks cross-channel 'عائلة زوزو'
+  const seo = extractAgt08SeoPackage(workdayTasks, {
+    channelId: 'tamanina_space',
+    channelName: 'مساحة طمأنينة',
+    titleAr: 'قبل ما ترد… استنى تلات ثواني',
+    descriptionAr: 'قصة خيالية توضيحية عن التمهل قبل الكلام. #مساحة_طمأنينة',
+  });
+  assert.equal(seo.source, 'agt08_workday_bridge');
+  assert.ok(seo.youtube_tags.length >= 7, `Expected >=7 researched tags, got ${seo.youtube_tags.length}`);
+  assert.ok(seo.youtube_tags.includes('الصمت قبل الرد'));
+  assert.ok(seo.youtube_tags.includes('ضبط النفس'));
+  assert.ok(!seo.youtube_tags.some((t) => /قصص واقعية|عائلة زوزو/.test(t)), 'Must strip misleading fiction tags and cross-channel tags');
+  assert.ok(seo.youtube_hashtags.includes('#مساحة_طمأنينة'));
+  assert.ok(seo.youtube_hashtags.includes('#الصمت_قبل_الرد'));
+  assert.ok(seo.youtube_hashtags.includes('#shorts'));
+  assert.ok(!seo.youtube_hashtags.some((h) => /قصص_واقعية/.test(h)), 'Must strip misleading fiction hashtags');
+
+  // 2) Structured pTam.seo takes top priority when provided by pod
+  const podSeo = extractAgt08SeoPackage(workdayTasks, {
+    channelId: 'tamanina_space',
+    channelName: 'مساحة طمأنينة',
+    pTamSeo: { youtube_tags: ['الرزق الواسع', 'القناعة', 'حكايات مصرية'], youtube_hashtags: ['#الرزق', '#القناعة'] },
+    finalAyahRef: '65:3',
+  });
+  assert.equal(podSeo.source, 'pod_structured_seo');
+  assert.ok(podSeo.youtube_tags.includes('الرزق الواسع'));
+  assert.ok(podSeo.youtube_tags.includes('القرآن الكريم'));
+  assert.ok(podSeo.youtube_hashtags.includes('#القرآن_الكريم'));
+
+  // 3) AGT-05 Art Direction bridge extracts Version A colors & layout cleanly without Version B overwriting A
+  const art = extractAgt05DesignSpec(workdayTasks);
+  assert.ok(art, 'Must extract AGT-05 design spec');
+  assert.equal(art.palette.bg, '#132A3A');
+  assert.equal(art.palette.text, '#F7F3EA');
+  assert.ok(art.palette.accent && art.palette.accent !== '#132A3A', 'Must pick distinct accent swatch');
+  assert.equal(art.text_position, 'top');
+  assert.equal(art.text_align, 'center');
+  assert.equal(art.show_ornament, false);
+
+  // 4) Static guard: tamPrompt no longer hardcodes #07141A/#E6C27A example and render_episode.py inherits episode-level layout
+  const epSrc = fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8');
+  assert.doesNotMatch(epSrc, /"palette": \{"bg": "#07141A", "accent": "#E6C27A", "text": "#F8FAFC"\}/);
+  assert.match(epSrc, /flux_prompt_en/);
+  const pySrc = fs.readFileSync(path.resolve('studio/render_episode.py'), 'utf8');
+  assert.match(pySrc, /s\.get\("text_position"\) or sc\.get\("text_position"\)/);
+  assert.match(pySrc, /s\.get\("text_align"\) or sc\.get\("text_align"\)/);
+});

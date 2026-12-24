@@ -2152,11 +2152,27 @@ def assert_youtube_upload_channel_match(
 
 def youtube_payload(episode, status_block):
     seo = episode.get("seo") or {}
-    tags = [str(t)[:40] for t in (seo.get("youtube_tags") or [])[:15]]
+    tags: list[str] = []
+    tags_chars = 0
+    for raw_t in (seo.get("youtube_tags") or []):
+        t = str(raw_t or "").strip()[:40]
+        if not t or t in tags:
+            continue
+        if len(tags) >= 15 or (tags_chars + len(t) + 1) > 460:
+            break
+        tags.append(t)
+        tags_chars += len(t) + 1
+    desc = str(episode.get("description_ar") or "").strip()
+    missing_hashes = [
+        str(h).strip() for h in (seo.get("youtube_hashtags") or [])[:5]
+        if str(h).strip().startswith("#") and str(h).strip().lower() not in desc.lower()
+    ]
+    if missing_hashes:
+        desc = f"{desc}\n{' '.join(missing_hashes)}".strip()
     return {
         "snippet": {
             "title": str(episode.get("title_ar") or "عائلة زوزو")[:98],
-            "description": str(episode.get("description_ar") or "")[:4900],
+            "description": desc[:4900],
             "tags": tags,
             "categoryId": "23" if episode.get("channel_id") == "zozo_crew" else ("22" if episode.get("channel_id") == "tamanina_space" else "28"),  # 23=Comedy, 22=People & Blogs, 28=Science & Tech
             "defaultLanguage": "ar",
@@ -3629,7 +3645,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
                 "eyebrow_ar": cinema_director.strip_internal_debug_brand_text(
-                    str(s["eyebrow_ar"]) if "eyebrow_ar" in s else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ""),
+                    str(s["eyebrow_ar"]) if "eyebrow_ar" in s else (str(sc["eyebrow_ar"]) if "eyebrow_ar" in sc else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "")),
                     fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "",
                 ),
                 "headline_ar": cinema_director.strip_internal_debug_brand_text(
@@ -3652,14 +3668,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "scene_index": idx,
                 "scenes_total": len(raw_scenes),
                 "is_opening_hook": idx == 0,
-                "text_position": str(s.get("text_position") or "center"),
-                "text_align": str(s.get("text_align") or "center"),
-                "card_opacity": s.get("card_opacity"),
-                "scrim_opacity": s.get("scrim_opacity"),
-                "show_ornament": s.get("show_ornament", is_religious_channel),
-                "headline_size_px": s.get("headline_size_px"),
+                "text_position": str(s.get("text_position") or sc.get("text_position") or "center"),
+                "text_align": str(s.get("text_align") or sc.get("text_align") or "center"),
+                "card_opacity": s.get("card_opacity") if s.get("card_opacity") is not None else sc.get("card_opacity"),
+                "scrim_opacity": s.get("scrim_opacity") if s.get("scrim_opacity") is not None else sc.get("scrim_opacity"),
+                "show_ornament": s.get("show_ornament") if "show_ornament" in s else (sc.get("show_ornament") if "show_ornament" in sc else is_religious_channel),
+                "headline_size_px": s.get("headline_size_px") if s.get("headline_size_px") is not None else sc.get("headline_size_px"),
                 "bg_hex": str(s.get("bg_hex") or bg_hex),
                 "accent_hex": str(s.get("accent_hex") or accent_hex),
+                "text_hex": str(s.get("text_hex") or palette.get("text") or ""),
                 "is_quran_recitation": False,
             }
 
