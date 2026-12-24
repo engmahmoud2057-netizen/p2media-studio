@@ -159,7 +159,7 @@ export async function validateDraft(channel,episode,parse,fetchFn=fetch) {
   for (const part of [script,...scenes]) {
     if (!part || typeof part!=='object') return {error:'VERSE_MODE_CONFLICT'};
     for (const [key,value] of Object.entries(part)) {
-      if (typeof value==='string' && /voiceover|caption|notes?|text|_ar$|subtitle|quote/i.test(key)) body.push(value);
+      if (typeof value==='string' && !/^(?:publish_time_rationale_ar|recommended_publish_time_cairo)$/i.test(key) && /voiceover|caption|notes?|text|_ar$|subtitle|quote/i.test(key)) body.push(value);
       if (Array.isArray(value) && /notes?|claims?|captions?/i.test(key)) body.push(JSON.stringify(value));
       if (/^(?:exact_)?(?:ayah|quran|uthmani)(?:_uthmani)?(?:_text)?(?:_ar)?$/.test(key) && value) quotes.push(value);
     }

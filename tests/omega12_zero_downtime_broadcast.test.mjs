@@ -707,3 +707,35 @@ test('Egypt Public Trends Context: dawn Council & Workday receive optional Egypt
   const wdSrc = fs.readFileSync(path.resolve('functions/_omega-public-workday.js'), 'utf8');
   assert.match(wdSrc, /out\.egypt_trends_queries\s*=\s*q/);
 });
+
+test('Quran Compliance Validator: clock times like 18:30 in publish_time_rationale_ar do NOT trigger BODY_REFERENCE_CONFLICT, while real verse refs in voiceover still fail closed', async () => {
+  const { validateDraft } = await import('../functions/_studio-remediation.js');
+  const parseRef = (raw) => {
+    const m = /^(\d{1,3})\s*:\s*(\d{1,3})$/.exec(String(raw || '').trim());
+    return m ? { ref: `${Number(m[1])}:${Number(m[2])}` } : null;
+  };
+  const baseEpisode = {
+    title_ar: 'الشتاء اللي لمّ العيلة… من غير كلمة',
+    hook_ar: 'فيه بيوت الشتا بيدخّلها الدفا من الباب.',
+    description_ar: 'تأمل إنساني دافئ عن السكينة في البيت.',
+    pinned_comment_ar: 'إيه أكتر حاجة بتخلي بيتك دافي؟',
+    script: {
+      verse_mode: 'REFLECTION_ONLY',
+      surah_ayah_ref: null,
+      recommended_publish_time_cairo: '20:30',
+      publish_time_rationale_ar: 'ساعة مشاهدة هادئة، وبتتجنب التزاحم مع مواعيد 18:30 المحجوزة.',
+      scenes: [
+        { scene_role: 'hook', voiceover: 'البيت اللي فيه سكينة دفاه من القلب مش من الدفاية.' },
+      ],
+    },
+  };
+  const okRes = await validateDraft('tamanina_space', structuredClone(baseEpisode), parseRef);
+  assert.equal(okRes.error, undefined, `Clock time in publish_time_rationale_ar must not trigger BODY_REFERENCE_CONFLICT: ${JSON.stringify(okRes)}`);
+
+  // Guardrail intact: 18:30 inside actual spoken voiceover STILL fails closed!
+  const badEpisode = structuredClone(baseEpisode);
+  badEpisode.script.scenes[0].voiceover = 'كما في الآية 18:30 من سورة الكهف.';
+  const badRes = await validateDraft('tamanina_space', badEpisode, parseRef);
+  assert.equal(badRes.error, 'VERSE_MODE_CONFLICT');
+  assert.equal(badRes.reason, 'BODY_REFERENCE_CONFLICT');
+});
