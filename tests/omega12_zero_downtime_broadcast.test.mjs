@@ -739,3 +739,98 @@ test('Quran Compliance Validator: clock times like 18:30 in publish_time_rationa
   assert.equal(badRes.error, 'VERSE_MODE_CONFLICT');
   assert.equal(badRes.reason, 'BODY_REFERENCE_CONFLICT');
 });
+
+test('AGT-11 QA 0-10 Scale Guard & Decoupled Recheck vs Remediation Cycles (EP-B249C7BF regression)', async () => {
+  // 1) Python normalize_qa_score_0_100: normalizes 10/10 PASS w/ 0 issues -> 100, NEVER rescues real FAIL or non-empty issues!
+  const pyCode = `
+import json, sys
+sys.path.insert(0, "studio")
+import render_episode as re_mod
+
+assert re_mod.normalize_qa_score_0_100(10, raw_verdict="PASS", lip_sync_ok=True, pronunciation_ok=True, captions_ok=True, issues_ar=[]) == 100
+assert re_mod.normalize_qa_score_0_100(9.2, raw_verdict="PASS", lip_sync_ok=True, pronunciation_ok=True, captions_ok=True, issues_ar=[]) == 92
+assert re_mod.normalize_qa_score_0_100(94, raw_verdict="PASS", lip_sync_ok=True, pronunciation_ok=True, captions_ok=True, issues_ar=[]) == 94
+# Guardrail intact: real FAIL or any issue or any False gate stays 10 (hard FAIL)!
+assert re_mod.normalize_qa_score_0_100(10, raw_verdict="FAIL", lip_sync_ok=True, pronunciation_ok=True, captions_ok=True, issues_ar=[]) == 10
+assert re_mod.normalize_qa_score_0_100(10, raw_verdict="PASS", lip_sync_ok=True, pronunciation_ok=True, captions_ok=True, issues_ar=["audio glitch"]) == 10
+assert re_mod.normalize_qa_score_0_100(10, raw_verdict="PASS", lip_sync_ok=False, pronunciation_ok=True, captions_ok=True, issues_ar=[]) == 10
+print(json.dumps({"ok": True}))
+`;
+  const raw = execFileSync('python3', ['-c', pyCode], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(raw.trim().split('\n').pop()).ok, true);
+
+  // 2) _studio-atomic-claim.js: 2 prior qa_recheck_only (503) cycles MUST NOT lock out autonomous_remediation (cycle 1)!
+  const { claimStudioEpisode } = await import('../functions/_studio-atomic-claim.js');
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INTEGER);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 1);
+      CREATE TABLE omega_control_state (id TEXT PRIMARY KEY, kill_switch_active INTEGER, omega_enabled INTEGER, kill_epoch INTEGER);
+      INSERT INTO omega_control_state VALUES ('global', 0, 1, 0);
+      CREATE TABLE creator_production_state (episode_id TEXT PRIMARY KEY, channel_id TEXT, state TEXT, published_external_id TEXT);
+      CREATE TABLE omega_idempotency_keys (
+        idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT,
+        status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT
+      );
+      CREATE TABLE creator_episodes (
+        id TEXT PRIMARY KEY, channel_id TEXT, script_json TEXT, publish_status TEXT,
+        youtube_video_id TEXT, tiktok_publish_id TEXT, youtube_url TEXT, qa_report_json TEXT,
+        created_at TEXT, updated_at TEXT
+      );
+    `);
+    const newScript = JSON.stringify({ scenes: [{ voiceover: 's1' }, { voiceover: 's2' }, { voiceover: 's3' }] });
+    sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-CHAIR-REG', 'tamanina_space', ?, 'remediated_ready_to_rerender', '', '', '', '{}', '2026-12-24T14:00:00Z', '2026-12-24T21:00:00Z')`)
+      .run(newScript);
+    // Exact state of EP-B249C7BF after Run #102: 2 prior qa_recheck_only cycles, now qa_blocked_needs_fix!
+    sql.prepare(`INSERT INTO omega_idempotency_keys VALUES ('studio-active:tamanina_space:EP-CHAIR-REG', 'studio_atomic_claim', 'tamanina_space', 'CORR-102', 'COMPLETED', ?, '2026-12-24T18:46:00Z', '2026-12-24T18:52:00Z')`)
+      .run(JSON.stringify({
+        run_id: '51646609250',
+        run_attempt: 1,
+        deploy_sha: 'a'.repeat(40),
+        script_sha256: '0'.repeat(64),
+        final_qa_model: 'gemini-3.8-flash',
+        kill_epoch: 0,
+        qa_recovery: { mode: 'qa_recheck_only', cycle: 2, prior_run_id: '51644322560', prior_script_sha256: '0'.repeat(64) },
+        outcome: 'qa_blocked_needs_fix',
+        external_id: null,
+      }));
+    const env = { DB, P2MEDIA_RUNTIME_ENV: 'production', CF_PAGES_COMMIT_SHA: 'a'.repeat(40), GEMINI_API_KEY: 'dummy-test-key' };
+    const claim = await claimStudioEpisode(DB, env, {
+      channelId: 'tamanina_space',
+      episodeId: 'EP-CHAIR-REG',
+      expectedScriptJson: newScript,
+      runId: '51653298901',
+      runAttempt: 1,
+      deploySha: 'a'.repeat(40),
+    });
+    assert.equal(claim.ok, true, `Expected remediation claim to succeed after 2 qa_recheck_only cycles, got: ${JSON.stringify(claim)}`);
+    const row = sql.prepare(`SELECT response_json FROM omega_idempotency_keys WHERE idempotency_key = 'studio-active:tamanina_space:EP-CHAIR-REG'`).get();
+    const meta = JSON.parse(row.response_json);
+    assert.equal(meta.qa_recovery.mode, 'autonomous_remediation');
+    assert.equal(meta.qa_recovery.recheck_cycles, 2);
+    assert.equal(meta.qa_recovery.remediation_cycles, 1);
+
+    // Once remediation_cycles reaches 2, a 3rd remediation MUST still fail closed!
+    sql.prepare(`UPDATE omega_idempotency_keys SET status='COMPLETED', response_json=? WHERE idempotency_key='studio-active:tamanina_space:EP-CHAIR-REG'`)
+      .run(JSON.stringify({
+        ...meta,
+        qa_recovery: { ...meta.qa_recovery, cycle: 2, remediation_cycles: 2 },
+        outcome: 'qa_blocked_needs_fix',
+        external_id: null,
+      }));
+    const thirdScript = JSON.stringify({ scenes: [{ voiceover: 'r1' }, { voiceover: 'r2' }, { voiceover: 'r3' }] });
+    sql.prepare(`UPDATE creator_episodes SET script_json=? WHERE id='EP-CHAIR-REG'`).run(thirdScript);
+    const deniedClaim = await claimStudioEpisode(DB, env, {
+      channelId: 'tamanina_space',
+      episodeId: 'EP-CHAIR-REG',
+      expectedScriptJson: thirdScript,
+      runId: '51659999999',
+      runAttempt: 1,
+      deploySha: 'a'.repeat(40),
+    });
+    assert.equal(deniedClaim.ok, false, '3rd remediation must remain strictly capped');
+  } finally {
+    sql.close();
+  }
+});

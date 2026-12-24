@@ -112,14 +112,37 @@ export async function claimStudioEpisode(db, env, {
           && (old.outcome === 'qa_recheck_pending'
             || (old.outcome === 'rendered_artifact_ready' && old.script_sha256 === scriptHash)
             || old.script_sha256 !== scriptHash)
-          && Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) < (old.outcome === 'qa_recheck_pending' ? 3 : 2)) {
-        const nextCycle = Number(old.qa_recovery?.cycle || (old.qa_recovery ? 1 : 0)) + 1;
+          && (() => {
+            const priorRecheck = Number(
+              old.qa_recovery?.recheck_cycles
+              ?? (old.qa_recovery?.mode === 'qa_recheck_only' ? (old.qa_recovery?.cycle || 1) : 0)
+            );
+            const priorRemediation = Number(
+              old.qa_recovery?.remediation_cycles
+              ?? (old.qa_recovery && old.qa_recovery?.mode !== 'qa_recheck_only' ? (old.qa_recovery?.cycle || 1) : 0)
+            );
+            return old.outcome === 'qa_recheck_pending' ? priorRecheck < 3 : priorRemediation < 2;
+          })()) {
+        const priorRecheck = Number(
+          old.qa_recovery?.recheck_cycles
+          ?? (old.qa_recovery?.mode === 'qa_recheck_only' ? (old.qa_recovery?.cycle || 1) : 0)
+        );
+        const priorRemediation = Number(
+          old.qa_recovery?.remediation_cycles
+          ?? (old.qa_recovery && old.qa_recovery?.mode !== 'qa_recheck_only' ? (old.qa_recovery?.cycle || 1) : 0)
+        );
+        const isRecheckNext = old.outcome === 'qa_recheck_pending';
+        const nextRecheckCycles = isRecheckNext ? priorRecheck + 1 : priorRecheck;
+        const nextRemediationCycles = isRecheckNext ? priorRemediation : priorRemediation + 1;
+        const nextCycle = isRecheckNext ? nextRecheckCycles : nextRemediationCycles;
         const replacement = JSON.stringify({ ...JSON.parse(base), kill_epoch: old.kill_epoch,
           qa_recovery: {
-            mode: old.outcome === 'qa_recheck_pending'
+            mode: isRecheckNext
               ? 'qa_recheck_only'
               : (old.outcome === 'rendered_artifact_ready' ? 'publish_verified_artifact' : 'autonomous_remediation'),
             cycle: nextCycle,
+            recheck_cycles: nextRecheckCycles,
+            remediation_cycles: nextRemediationCycles,
             prior_run_id: old.run_id,
             prior_script_sha256: old.script_sha256,
           } });

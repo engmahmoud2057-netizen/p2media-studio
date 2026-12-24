@@ -193,6 +193,7 @@ async function handleFinalAvQaFallback(env, body) {
 
   const geminiKeys = [...new Set([
     String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
     String(env?.GEMINI_API_KEY || '').trim(),
   ].filter(Boolean))];
   const attempts = [];
@@ -373,7 +374,7 @@ export async function onRequestPost(context) {
   if (!(await isAuthorizedRequest(request, env))) {
     return jsonResponse(401, { status: 'PERMISSION_DENIED', error: 'Unauthorized bridge request' });
   }
-  const apiKey = String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY || '').trim();
+  const apiKey = String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || env?.GEMINI_API_KEY || '').trim();
   const hasWorkersAi = Boolean(env?.AI && typeof env.AI.run === 'function');
   const hasSandBase = Boolean(String(env?.SANDBASE_API_KEY || '').trim());
   if (!apiKey && !hasWorkersAi && !hasSandBase) {

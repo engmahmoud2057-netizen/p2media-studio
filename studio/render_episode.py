@@ -494,7 +494,8 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     backup_api_key = os.environ.get("GEMINI_API_KEY_BACKUP", "").strip()
-    api_keys = [k for k in dict.fromkeys([api_key, backup_api_key]) if k]
+    backup_api_key_2 = os.environ.get("GEMINI_API_KEY_BACKUP_2", "").strip()
+    api_keys = [k for k in dict.fromkeys([api_key, backup_api_key, backup_api_key_2]) if k]
     bridge_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
     bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
 
@@ -2535,6 +2536,33 @@ def _write_studio_run_status(
         pass
 
 
+def normalize_qa_score_0_100(
+    raw_score: int | float,
+    *,
+    raw_verdict: str,
+    lip_sync_ok: bool,
+    pronunciation_ok: bool,
+    captions_ok: bool,
+    issues_ar: list[Any],
+) -> int:
+    """Safely normalizes accidental 0-10 scale ratings (e.g. 10/10 or 9.5/10) ONLY when
+    the model explicitly returned PASS, zero issues, and all three boolean quality checks True.
+    A genuinely failing video with score <= 10 (verdict != PASS or non-empty issues or any False gate)
+    is NEVER scaled up and remains a hard FAIL.
+    """
+    val = float(raw_score)
+    if (
+        0.0 < val <= 10.0
+        and str(raw_verdict or "").strip().upper() == "PASS"
+        and lip_sync_ok is True
+        and pronunciation_ok is True
+        and captions_ok is True
+        and len(issues_ar or []) == 0
+    ):
+        return max(0, min(100, int(round(val * 10.0))))
+    return max(0, min(100, int(round(val))))
+
+
 def check_short_duration_bounds(dur: float, is_short: bool) -> dict[str, Any] | None:
     """Validate Short duration against YouTube's official 3-minute Shorts ceiling (8-175s)."""
     try:
@@ -2650,6 +2678,7 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     qa_api_keys = [k for k in dict.fromkeys([
         os.environ.get("GEMINI_API_KEY", "").strip(),
         os.environ.get("GEMINI_API_KEY_BACKUP", "").strip(),
+        os.environ.get("GEMINI_API_KEY_BACKUP_2", "").strip(),
     ]) if k]
     api_key = qa_api_keys[0] if qa_api_keys else ""
     if not api_key or (not qualified_model and not sheet_path.exists()):
@@ -2685,7 +2714,8 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
             "for voiceover or off-screen recitation. Do not infer licensing from the footage. Describe concrete "
             "problems and timestamps in issues_ar. Use NEEDS_POLISH or FAIL if any quality check fails. "
             "If you cannot see and hear the full clip, do not give PASS. "
-            'Return JSON only: {"score":0,"verdict":"PASS|NEEDS_POLISH|FAIL","lip_sync_ok":true,'
+            'Return JSON only (score MUST be an integer on a 0-100 scale, e.g. 92 for a clean pass, NEVER 0-10): '
+            '{"score":0,"verdict":"PASS|NEEDS_POLISH|FAIL","lip_sync_ok":true,'
             '"pronunciation_ok":true,"captions_ok":true,"issues_ar":[],"summary_ar":""}'
         )
 
@@ -2767,13 +2797,20 @@ def audit_rendered_video_qa(mp4_path: Path, episode: dict[str, Any], dur: float,
     provider_errors: list[dict[str, Any]] = []
 
     def _finalize_qa_verdict(parsed_obj: dict[str, Any], *, model_used: str, resp_id: str | None, usage_meta: Any = None, scope_label: str = "FULL_AUDIOVISUAL_MODEL_REVIEW") -> dict[str, Any]:
-        raw_score = int(parsed_obj["score"])
-        score_val = max(0, min(100, raw_score - hard_penalty))
         lip_val = parsed_obj["lip_sync_ok"]
         pron_val = parsed_obj["pronunciation_ok"]
+        raw_v = str(parsed_obj.get("verdict", "NEEDS_POLISH")).upper()
+        raw_score = normalize_qa_score_0_100(
+            parsed_obj["score"],
+            raw_verdict=raw_v,
+            lip_sync_ok=lip_val,
+            pronunciation_ok=pron_val,
+            captions_ok=parsed_obj["captions_ok"],
+            issues_ar=list(parsed_obj.get("issues_ar") or []),
+        )
+        score_val = max(0, min(100, raw_score - hard_penalty))
         if not lip_val or not pron_val:
             score_val = min(score_val, 68)
-        raw_v = str(parsed_obj.get("verdict", "NEEDS_POLISH")).upper()
         verdict_val = (
             "PASS"
             if (score_val >= 80 and raw_v == "PASS" and lip_val and pron_val and parsed_obj["captions_ok"] and full_video and not parsed_obj["issues_ar"] and not hard_issues)
