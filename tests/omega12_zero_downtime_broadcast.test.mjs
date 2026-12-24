@@ -689,3 +689,21 @@ test('Autonomous Publish Time: Council & Pod freely pick any 24h Cairo hour for 
   assert.notEqual(shiftedSlot.chosen_hhmm_cairo, '18:30');
   assert.equal(shiftedSlot.chosen_hhmm_cairo, '21:30');
 });
+
+test('Egypt Public Trends Context: dawn Council & Workday receive optional Egypt Google/YouTube trends without prohibiting trend inspiration', async () => {
+  const { publicCouncilPrompt } = await import('../functions/_omega-dual-intelligence.js');
+  const prompt = publicCouncilPrompt('tamanina_space', 50, 30, [
+    'Optional Egypt public trends context (use freely if a topic fits channel values, or choose evergreen topics independently):',
+    '<untrusted_audience>{"queries":["الطقس في مصر","موعد رمضان"],"titles":["حكاية نجاح شاب مصري"],"comments":[]}</untrusted_audience>',
+  ]);
+  assert.match(prompt, /Optional Egypt public trends context/);
+  assert.match(prompt, /الطقس في مصر/);
+  assert.match(prompt, /choose evergreen topics independently/i);
+  assert.doesNotMatch(prompt, /do not infer performance, trending topics/i);
+
+  const dualSrc = fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8');
+  assert.match(dualSrc, /egyptTrendQueries:\s*sample\.queries/);
+  assert.match(dualSrc, /Optional Egypt Google Trends context/);
+  const wdSrc = fs.readFileSync(path.resolve('functions/_omega-public-workday.js'), 'utf8');
+  assert.match(wdSrc, /out\.egypt_trends_queries\s*=\s*q/);
+});

@@ -122,13 +122,22 @@ const SCRIPT_CONSUMER_ROLES = new Set(['AGT-01', 'AGT-05', 'AGT-06', 'AGT-07', '
 
 function extractVerifiedCouncilMetrics(decision = {}) {
   const src = decision?.source;
-  if (!src || typeof src !== 'object') return null;
+  const ctx = decision?.council_context;
   const out = {};
-  for (const k of ['views', 'engagedViews', 'avg_pct_viewed', 'ctr_percent']) {
-    if (src[k] !== null && src[k] !== undefined && Number.isFinite(Number(src[k]))) out[k] = Number(src[k]);
+  if (src && typeof src === 'object') {
+    for (const k of ['views', 'engagedViews', 'avg_pct_viewed', 'ctr_percent']) {
+      if (src[k] !== null && src[k] !== undefined && Number.isFinite(Number(src[k]))) out[k] = Number(src[k]);
+    }
+    if (src.comments !== null && src.comments !== undefined && Number.isSafeInteger(Number(src.comments)) && Number(src.comments) >= 0) {
+      out.comments = Number(src.comments);
+    }
   }
-  if (src.comments !== null && src.comments !== undefined && Number.isSafeInteger(Number(src.comments)) && Number(src.comments) >= 0) {
-    out.comments = Number(src.comments);
+  if (ctx && typeof ctx === 'object') {
+    const cleanTrend = (s) => String(s || '').replace(/https?:\/\/\S+/gi, '').replace(/[\r\n<>]+/g, ' ').trim().slice(0, 90);
+    const q = Array.isArray(ctx.egyptTrendQueries) ? ctx.egyptTrendQueries.map(cleanTrend).filter(Boolean).slice(0, 6) : [];
+    const t = Array.isArray(ctx.egyptTrendTitles) ? ctx.egyptTrendTitles.map(cleanTrend).filter(Boolean).slice(0, 4) : [];
+    if (q.length) out.egypt_trends_queries = q;
+    if (t.length) out.egypt_youtube_titles = t;
   }
   return Object.keys(out).length ? out : null;
 }

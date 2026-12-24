@@ -614,7 +614,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     if (!recent14d) return blocked('REPETITION_WINDOW_UNVERIFIED');
     const scheduled = meetingSlot === '10:15_morning_briefing' && !recoveryReceiptId;
     const founderFollowup=isTelegramAdhocSlot && !recoveryReceiptId && env.P2MEDIA_RUNTIME_ENV==='production';
-    const inputs = scheduled ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
+    const inputs = (scheduled || founderFollowup) ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;
     const antiRepetitionContext = {
       google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
@@ -674,7 +674,7 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),
         ...(result.reconciled_previous_receipt ? { reconciled_previous_receipt: result.reconciled_previous_receipt } : {}) },
     };
-    if (scheduled) {
+    if (scheduled || founderFollowup) {
       const signals = result.councilSignals || {};
       if(signals.metrics) Object.assign(decision.source,signals.metrics,{comments:signals.commentSample,
         comments_status:signals.commentSample?'عينة منقحة':'غير متاح'});
