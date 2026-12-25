@@ -3441,6 +3441,7 @@ ${shariaRules}
     "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "thumbnail_style": "modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow | curiosity_spotlight",
     "thumbnail_hook_ar": "2 إلى 4 كلمات خاطفة للغلاف مختلفة عن العنوان الطويل",
+    "thumbnail_flux_prompt_en": "dedicated ultra-modern cinematic vertical poster scene in English designed by AGT-05 Yara specifically for a viral high-CTR cover (no text/letters, bold focal subject, clean negative space, honoring proven successful YouTube cover styles)",
     "thumbnail_show_badge": false,
     "thumbnail_cta_ar": "",
     "hero_scene_index": 0,
@@ -5214,7 +5215,7 @@ ${marwanEvBrief?.brief_ar || ''}
 • **إخراج وتصميم عصري حر (بدون قالب ثابت):** امزجوا بذكاء بين \`flux_ai_scenic\` (مع \`flux_prompt_en\`) و\`stock_footage\` و\`motion_board\`. اختاروا ألوان \`palette\` أصلية، خط عربي عصري (\`font_family\`: \`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai\`)، وتصميم غلاف عصري (\`thumbnail_style\`: \`modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow\`) مع \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) و\`show_ornament: false\`.
 • **SEO حقيقي من آدم AGT-08:** اكتبوا في \`seo.youtube_tags\` من 8 إلى 14 كلمة بحثية مصرية مرتبطة بالحلقة + 3–4 هاشتاجات في \`seo.youtube_hashtags\`.
 • اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
-• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, و3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`stock_query_en\`, \`locked_voice\`).`;
+• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_flux_prompt_en\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, و3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`stock_query_en\`, \`locked_voice\`).`;
 
     const genRes = await callGeminiCreator(env, evPrompt, {
       fetchImpl,

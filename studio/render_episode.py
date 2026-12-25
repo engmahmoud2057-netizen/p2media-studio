@@ -3706,7 +3706,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "spoken_caption_ar": line,
                 "caption_phrases": scene_caption_phrases,
                 "citation_ar": str(s.get("citation_ar") or ""),
-                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else (str(sc["cta_ar"]) if "cta_ar" in sc else ""),
+                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else (str(sc["cta_ar"]) if "cta_ar" in sc else "")),
                 "font_family": str(s.get("font_family") or ep_font_family or "Cairo"),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "graphic_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
@@ -3982,19 +3982,53 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     total_dur = _concat_segments(scene_segments, out_mp4)
 
     raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
-    hero_idx_raw = sc.get("hero_scene_index")
-    chosen_hero_jpg: Path | None = None
-    try:
-        if hero_idx_raw is not None and int(hero_idx_raw) in clean_hero_frames:
-            chosen_hero_jpg = clean_hero_frames[int(hero_idx_raw)]
-    except Exception:
-        pass
-    if chosen_hero_jpg is None and clean_hero_frames:
-        chosen_hero_jpg = clean_hero_frames[sorted(clean_hero_frames.keys())[0]]
-    if chosen_hero_jpg is not None and chosen_hero_jpg.exists():
-        shutil.copy2(chosen_hero_jpg, raw_frame_jpg)
-    else:
-        run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+    # Dedicated AI Thumbnail Poster (AGT-05 Yara `thumbnail_flux_prompt_en`) — `$0.00` via Cloudflare FLUX!
+    thumb_flux_prompt = str(sc.get("thumbnail_flux_prompt_en") or "").strip()
+    dedicated_thumb_bg_ok = False
+    if thumb_flux_prompt and len(thumb_flux_prompt) >= 12:
+        t_base_url = os.environ.get("CREATOR_OS_BASE_URL", "").strip().rstrip("/")
+        t_bridge_key = os.environ.get("STUDIO_BRIDGE_KEY", "").strip()
+        if t_base_url and t_bridge_key:
+            try:
+                safe_thumb_prompt = assert_tamanina_modesty_prompt_safe(thumb_flux_prompt, channel_id=ch_id)
+                tf_req = urllib.request.Request(
+                    f"{t_base_url}/api/scene-image",
+                    data=json.dumps({
+                        "channel_id": ch_id,
+                        "director_shot": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
+                        "width": 576,
+                        "height": 1024,
+                        "character_id": "thumbnail_poster",
+                        "allow_scenic_only": True,
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {t_bridge_key}", "User-Agent": CREATOR_UA},
+                    method="POST",
+                )
+                with urllib.request.urlopen(tf_req, timeout=45) as tfr:
+                    tfd = json.loads(tfr.read().decode("utf-8"))
+                t_b64 = str(tfd.get("image_base64") or "").strip()
+                if t_b64 and is_valid_image_base64(t_b64, min_bytes=1024):
+                    raw_frame_jpg.write_bytes(base64.b64decode(t_b64))
+                    if raw_frame_jpg.stat().st_size > 2000:
+                        dedicated_thumb_bg_ok = True
+                        print(f"[AGT-05 AI THUMBNAIL POSTER] Generated dedicated FLUX poster for {ep_clean}")
+            except Exception as tf_err:
+                print(f"[WARN] Dedicated FLUX thumbnail poster fallback to clean hero frame: {tf_err}")
+
+    if not dedicated_thumb_bg_ok:
+        hero_idx_raw = sc.get("hero_scene_index")
+        chosen_hero_jpg: Path | None = None
+        try:
+            if hero_idx_raw is not None and int(hero_idx_raw) in clean_hero_frames:
+                chosen_hero_jpg = clean_hero_frames[int(hero_idx_raw)]
+        except Exception:
+            pass
+        if chosen_hero_jpg is None and clean_hero_frames:
+            chosen_hero_jpg = clean_hero_frames[sorted(clean_hero_frames.keys())[0]]
+        if chosen_hero_jpg is not None and chosen_hero_jpg.exists():
+            shutil.copy2(chosen_hero_jpg, raw_frame_jpg)
+        else:
+            run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
     viral_headline = cinema_director.strip_internal_debug_brand_text(
         str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip(),
