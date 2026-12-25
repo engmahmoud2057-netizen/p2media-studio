@@ -3369,9 +3369,29 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       .map((r) => `${String(r?.sched_utc || '').slice(0, 10)} ${String(r?.sched_cairo || String(r?.sched_utc || '').slice(11, 16))}`)
       .filter(Boolean);
     const publishTimeDirectiveAr = `\nتوقيت النشر (حرية كاملة للفريق 24 ساعة — لا تلتزموا بساعة ثابتة): اختاروا أنسب ساعة نشر بتوقيت القاهرة (صيغة HH:MM في recommended_publish_time_cairo مع تعليل قصير في publish_time_rationale_ar) بناءً على مصلحة القناة ومزاج الحلقة والجمهور المصري.${occupiedCairoSummary.length ? ` المواعيد المحجوزة حالياً على يوتيوب (اختاروا ساعة مختلفة لتجنب التزاحم): ${occupiedCairoSummary.join(' | ')}` : ''}`;
-    const seoDirectiveAr = (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
-      ? `\nوسوم SEO المدروسة من AGT-08 (آدم) — أدرجها في حقل seo.youtube_tags بعد التأكد من مطابقتها للقصة وعدم التضليل: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
-      : '';
+    const [liveYtAutocomplete, marwanPodBrief] = await Promise.all([
+      researchLiveTagsAndHashtags(env, {
+        topicAr: effTopic,
+        titleAr: agt08ApprovedTitle || '',
+        channel: chRow,
+        dialect: 'egyptian',
+        format: 'short',
+        skipAiSeo: true,
+      }).catch(() => null),
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 650 }).catch(() => null),
+    ]);
+    const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
+    const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
+    const seoDirectiveAr = [
+      (agt08BridgePreview?.source === 'agt08_workday_bridge' && agt08BridgePreview.youtube_tags.length > 1)
+        ? `\nوسوم SEO المدروسة من AGT-08 (آدم) في الوردية: ${JSON.stringify(agt08BridgePreview.youtube_tags.slice(0, 12))}`
+        : '',
+      liveAutocompleteTags.length
+        ? `\nنتائج بحث YouTube Egypt Autocomplete الحية لهذا الموضوع (استخدم أنسبها لبناء تاجات Growth Hacking حقيقية بدون حشو): ${JSON.stringify(liveAutocompleteTags)}`
+        : '',
+      adamCraftBrief ? `\n${adamCraftBrief}` : '',
+      marwanPodBrief?.brief_ar ? `\n${marwanPodBrief.brief_ar}` : '',
+    ].filter(Boolean).join('');
 
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
    • في AYAH_ANCHORED فقط، اختر reciter_edition من ar.alafasy أو ar.husary أو ar.minshawi على مستوى script ومشهد التلاوة مع locked_voice=VERIFIED_HUMAN_RECITER_ONLY. ضع رقمها الدقيق فقط في \`surah_ayah_ref\` و\`is_quran_recitation: true\` و\`voiceover: ""\` (الاستوديو يجلب النص العثماني والتلاوة البشرية المعتمدة تلقائياً من api.alquran.cloud — ممنوع TTS للقرآن نهائياً!).
@@ -3607,7 +3627,13 @@ ${shariaRules}
       titleAr: pTam.title_ar,
       topicAr: pTam.topic_ar || effTopic,
       descriptionAr: pTam.description_ar,
-      pTamSeo: pTam.seo,
+      pTamSeo: {
+        ...(pTam.seo || {}),
+        youtube_tags: [
+          ...(Array.isArray(pTam.seo?.youtube_tags) ? pTam.seo.youtube_tags : []),
+          ...liveAutocompleteTags,
+        ],
+      },
       finalAyahRef,
     });
 
@@ -5159,12 +5185,25 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
 
-    const marwanEvBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null);
+    const [marwanEvBrief, evLiveAuto] = await Promise.all([
+      loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null),
+      researchLiveTagsAndHashtags(env, {
+        topicAr: 'قصة إنسانية قصيرة حكمة وراحة نفسية',
+        channel: chRow,
+        dialect: 'egyptian',
+        format: 'short',
+        skipAiSeo: true,
+      }).catch(() => null),
+    ]);
+    const evLiveAutoTags = Array.isArray(evLiveAuto?.youtube_tags) ? evLiveAuto.youtube_tags.slice(0, 8) : [];
     const yaraCraftBrief = getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || '';
+    const adamEvBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 300 })?.brief_ar || '';
     const evPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + مالك المخرج (AGT-15) + آدم التسويق والـ SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
+أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + مالك المخرج (AGT-15) + آدم التسويق والـ Growth Hacking SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة (بوصلة قيم لا قفص أفكار): ${bible.world_premise_ar || chRow.niche_ar}
 ${yaraCraftBrief}
+${adamEvBrief}
+${evLiveAutoTags.length ? `كلمات بحث YouTube Egypt Autocomplete الحية للاستلهام: ${JSON.stringify(evLiveAutoTags)}` : ''}
 ${marwanEvBrief?.brief_ar || ''}
 المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!).
 مواضيع وعناوين سابقة ممنوع تكرارها: ${[...recentTitles.slice(0, 10), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
@@ -5209,11 +5248,16 @@ ${marwanEvBrief?.brief_ar || ''}
       return markFail('ANTI_REPETITION_BLOCKED', { reasons: rep.reasons });
     }
 
-    const seoT = extractAgt08SeoPackage({
+    const seoT = extractAgt08SeoPackage([], {
       channelId,
       channelName: chRow.name || 'مساحة طمأنينة',
-      pTamSeo: pDraft.seo || null,
-      completedTasks: [],
+      pTamSeo: {
+        ...(pDraft.seo || {}),
+        youtube_tags: [
+          ...(Array.isArray(pDraft.seo?.youtube_tags) ? pDraft.seo.youtube_tags : []),
+          ...evLiveAutoTags,
+        ],
+      },
       descriptionAr: pDraft.description_ar || '',
       topicAr: selectedTopic,
       titleAr: pDraft.title_ar || '',

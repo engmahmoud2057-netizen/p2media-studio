@@ -853,6 +853,11 @@ test('16 Employee Personas & Book Playbooks Library (L02) + Marwan Competitor Vi
   const councilDigest = getCouncilCraftDigest({ maxChars: 950 });
   assert.match(councilDigest, /Growth Hacking/);
   assert.ok(councilDigest.length <= 950);
+  assert.match(EMPLOYEE_CRAFT_LIBRARY['AGT-05'].books.join(' '), /Arabic Typography/i);
+  assert.match(EMPLOYEE_CRAFT_LIBRARY['AGT-08'].books.join(' '), /Hacking Growth/i);
+  const epSrc = fs.readFileSync(path.resolve('functions/api/episodes.js'), 'utf8');
+  assert.match(epSrc, /liveYtAutocomplete/);
+  assert.match(epSrc, /YouTube Egypt Autocomplete/);
   const cPrompt = publicCouncilPrompt('tamanina_space', 51, 30, []);
   assert.match(cPrompt, /Growth Hacking/);
 
