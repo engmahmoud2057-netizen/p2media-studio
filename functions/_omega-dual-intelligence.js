@@ -19,6 +19,7 @@ import {
   selectComplexityRoutingTier,
 } from './_omega-cognitive-policy.js';
 import { arenaWorkClass, freeProviderFallback } from './_omega-free-providers.js';
+import { getCouncilCraftDigest } from './_omega-employee-craft-library.js';
 import { opensWeekPair, getQualifiedWorkersAiModels, WORKERS_AI_MODELS, executePinnedWorkersAiModel, executeWorkersAiArenaFallback } from './_omega-workers-ai.js';
 /**
  * P2Media OMEGA — Simplified Dual Intelligence Layer (Gemini Primary -> DeepSeek V4.1 Flash 1017 Secondary)
@@ -2129,11 +2130,17 @@ async function executePublicNumericTask(db, env = {}, {
             payload.forge_and_gaps = fg;
           }
         }
+        if (roleContext.craft_persona_and_books?.brief_ar) {
+          payload.craft_persona_and_books = String(roleContext.craft_persona_and_books.brief_ar).slice(0, 620);
+        }
+        if (roleContext.marwan_viral_market_brief?.brief_ar) {
+          payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 560);
+        }
         if (Array.isArray(roleContext.recent_creative_proposals) && roleContext.recent_creative_proposals.length) {
           payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
         }
         const sanitized = sanitizeScopedReasoningContext(JSON.stringify(payload), { channelId });
-        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 2600);
+        const txt = String(sanitized.text || '').replace(/https?:\/\/\S+/gi, '').slice(0, 3400);
         return txt ? `Institutional role context (internal verified cross-layer data, cite IDs if relevant, never invent): ${txt}` : '';
       } catch {
         return '';
@@ -2211,6 +2218,18 @@ async function executePublicNumericTask(db, env = {}, {
       }
       if (safeKeywords.length) {
         lines.push(`Recent dominant keywords (historical memory only): ${safeKeywords.join('، ')}`);
+      }
+      if (typeof antiRepetitionContext.marwanCompetitorBrief === 'string' && antiRepetitionContext.marwanCompetitorBrief.trim()) {
+        const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1100);
+        if (cleanMarwan && !containsCredentialPattern(cleanMarwan)) {
+          lines.push(cleanMarwan);
+        }
+      }
+      if (typeof antiRepetitionContext.khalidCriticFeedback === 'string' && antiRepetitionContext.khalidCriticFeedback.trim()) {
+        const cleanCritic = String(antiRepetitionContext.khalidCriticFeedback).replace(/https?:\/\/\S+/gi, '').slice(0, 420);
+        if (cleanCritic && !containsCredentialPattern(cleanCritic)) {
+          lines.push(`CRITICAL REVISION FROM AGT-14 KHALID (must fix editorial repetition or weak hook): ${cleanCritic}`);
+        }
       }
       return lines;
     })()
@@ -6054,7 +6073,8 @@ export function publicCouncilPrompt(channelId,publicSubscribers,publicVideoCount
     ...councilAntiRepetitionLines,
     'Choose two distinct ideas and their formats independently based on the channel brief, explain the editorial choice and testable pre-publication QA criterion, and give a hook, accountable role, distinct concrete next action and measurable acceptance criterion for each individual idea. Choose the owner role from the canonical roster on merit. Assigning a role is not evidence of participation.',
     'Canonical roster: ' + CREATOR_AGENTS_10.map(agent => agent.id + ' ' + agent.role_en).join('; '),
-    'Use any verified metrics, viewer comments, and optional Egypt public trends (Google queries / YouTube Egypt trending titles) provided above freely when relevant to channel values — or choose evergreen topics independently if no trend fits. Never invent unseen trends, metrics, or preferences; say clearly what remains unknown and what must be checked before production release.',
+    getCouncilCraftDigest({ maxChars: 950 }),
+    'Use any verified metrics, viewer comments, Marwan (AGT-02) competitor viral secrets, and optional Egypt public trends (Google queries / YouTube Egypt trending titles) provided above freely when relevant to channel values — or choose evergreen topics independently if no trend fits. Never copy competitors verbatim and never invent unseen trends, metrics, or preferences; say clearly what remains unknown and what must be checked before production release.',
     'Do not claim any real action or add dates, production instructions, external URLs, quotations or unverified facts. No queue, schedule, runtime commands, or publishing.',
     'Write EVERY Arabic text value, including topics, metrics and limitations, as 4 to 10 words, 12 to 180 characters. No line breaks inside values. Omit unused optional fields, never output empty strings. Owner IDs must exactly match AGT-NN from the roster. JSON must be complete and unwrapped.',
     versePolicy(channelId)==='OPTIONAL' ? choicePrompt : '',

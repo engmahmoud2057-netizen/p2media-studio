@@ -1,6 +1,8 @@
 import {validMediaReceipt,reconcileStudioAssignments} from '../_workday-delivery.js';
 import { auditStudio, checkBeforeStudio, pullReserve, releasePolicy } from '../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../_omega-learning-verifier.js';
+import { getEmployeeCraftBrief } from '../_omega-employee-craft-library.js';
+import { loadLatestMarwanCompetitorBrief } from '../_omega-competitor-scout.js';
 import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
@@ -785,7 +787,7 @@ export function extractAgt08SeoPackage(completedTasks = [], {
   pTamSeo = null,
   finalAyahRef = null,
 } = {}) {
-  const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية)/i.test(`${descriptionAr} ${titleAr}`);
+  const isFictional = /(?:قصة\s+خيالية|توضيحية|خيالية\s+توضيحية|غير\s+حقيقية|حكاية\s+جار|أبو\s+سيد|النجّار)/i.test(`${descriptionAr} ${titleAr} ${topicAr}`) || (channelId === 'tamanina_space' && !/(?:موثّق[ةه]|سيرة\s+الصحابي|تاريخ\s+موثق)/i.test(`${descriptionAr} ${titleAr}`));
   const misleadingRealityRe = /(?:قصص\s+واقعية|قصة\s+حقيقية|قصص\s+من\s+الواقع|واقعية\s+مؤثرة|حقيقية\s+مؤثرة)/i;
   const cleanTag = (raw) => String(raw || '')
     .replace(/^[#•\-–—*0-9.)\s]+/, '')
@@ -3389,7 +3391,12 @@ ${replacement?'المقترح مرفوض. ابتكري فكرة جديدة مس�
 ${specialistBriefAr}${freshMetricsBriefAr}${salmaBriefAr}${memBriefAr}${preHook?.promptHintAr ? `\n${preHook.promptHintAr}` : ''}
 
 1) لكم حرية إبداعية كاملة لتصميم الحلقة من 3 إلى 6 مشاهد بأسلوب مصري دافئ وصادق يوقف الإبهام من أول ثانيتين وينتهي بدعوة هادئة${isReligiousChannel ? ' والصلاة على النبي ﷺ في التعليقات' : ''}. ممنوع تماماً افتتاحيات الذكاء الاصطناعي المكررة («إزيك يا صديقي»، «إزيك يا صاحبي»، «أهلاً بكم في فيديو جديد»، «لو عجبك الفيديو اشترك وفعل الجرس»، «معلم روحاني»). ابدأ فوراً بموقف أو سؤال إنساني حقيقي يلمس القلب، واجعل لكل خانة (${slot}) فكرة وهوك مختلفين تماماً عن الخانة الأخرى في نفس اليوم. ولديكم أيضاً سلطة رفض التحرير (\`"release_decision": "REJECT"\`) إذا رأيتم تعارضاً شرعياً أو تكراراً تاماً لا يصلح للنشر.
-2) الإخراج البصري والابتكار (مسؤولية مالك AGT-15 ويارا AGT-05): **امزجوا بذكاء وإبداع** بين \`flux_ai_scenic\` (لقطات AI سينمائية مخصصة للقصة بـ \`flux_prompt_en\` إنجليزي دقيق مثل مشاهد القاهرة القديمة أو اللحظات الدرامية غير الموجودة في الستوك)، و\`motion_board\` (للحظات التايبوجرافي القوية أو الخاتمة)، و\`stock_footage\` (للقطات الطبيعة/الجو الحقيقية) — **ممنوع تكرار \`stock_footage\` في كل المشاهد الخمسة بشكل آلي** إذا كانت القصة تستفيد من مشاهد مخصصة! واختاروا ألوان \`palette\` أصلية تناسب روح الحلقة (أو ألوان يارا من الوردية) بدلاً من تكرار نفس الألوان، وحددوا \`text_position\` و\`text_align\` و\`show_ornament\` و\`eyebrow_ar\` بحرية لكل مشهد. ولكم حرية كاملة في اختيار صوت الراوي الأنسب لمزاج الحلقة في مشاهد السرد غير القرآنية من أصوات Gemini الرسمية المعتمدة فقط (\`Charon\` عميق وهادئ، \`Orus\` رزين ودافئ، \`Enceladus\` ناعم وتأملي، \`Umbriel\` هادئ وقريب من القلب، \`Alnilam\` واثق ومتزن، \`Fenrir\` مؤثر وقوي، \`Achird\` ودود وطبيعي، \`Puck\` شاب وحيوي، \`Aoede\`، \`Kore\`، \`Leda\`، \`Zephyr\`) — واكتبوا اسمه بالضبط في \`locked_voice\`.
+2) الإخراج البصري والغلاف والخط العصري (مسؤولية يارا AGT-05 ومالك AGT-15 وآدم AGT-08 — حرية إبداعية كاملة بدون أي قالب ثابت، مبنية على كتب التصميم والـ Growth Hacking ومذكرة مروان للمنافسين):
+   • **امزجوا بذكاء وإبداع** بين \`flux_ai_scenic\` (لقطات AI سينمائية مخصصة للقصة بـ \`flux_prompt_en\` إنجليزي دقيق)، و\`motion_board\` (للحظات التايبوجرافي القوية أو الخاتمة)، و\`stock_footage\` (للقطات الطبيعة/الجو الحقيقية) — **ممنوع تكرار \`stock_footage\` في كل المشاهد بشكل آلي**!
+   • **الخط العربي العصري (\`font_family\`):** اختاروا خطاً حديثاً يليق بمزاج الحلقة من (\`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri\`) — لا تلتزموا بخط تقليدي واحد كل يوم!
+   • **تصميم الغلاف العصري (\`thumbnail_style\` + \`thumbnail_hook_ar\`):** صمّموا غلافاً عصرياً نظيفاً يجذب النقرة على الموبايل (\`2–4\` كلمات خاطفة في \`thumbnail_hook_ar\` مختلفة عن العنوان الطويل + اختيار تخطيط عصري حر من \`modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow | curiosity_spotlight\` + \`hero_scene_index\` لأقوى لقطة نظيفة + \`thumbnail_show_badge\` و\`thumbnail_cta_ar\` اختيارية وفارغة للبساطة الحديثة + \`show_ornament: false\` للتصميم المودرن).
+   • اختاروا ألوان \`palette\` أصلية متباينة تناسب روح الحلقة، وحددوا \`text_position\` و\`text_align\` و\`eyebrow_ar\` (أو اتركوه فارغاً للنظافة البصرية) بحرية، واختاروا صوت الراوي الأنسب لمزاج الحلقة من أصوات Gemini الرسمية (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Aoede | Kore | Leda | Zephyr\`) في \`locked_voice\`.
+   • ${getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || ''}
 ${shariaRules}
 اختاروا الشكل بحرية. حددوا format تقنيًا حسب المدة، ويتطلب long ما لا يقل عن 85 كلمة منطوقة. أرجع JSON صالح فقط:
 {
@@ -3402,19 +3409,25 @@ ${shariaRules}
   "description_ar": "وصف قصير دافئ مع هاشتاجات القناة",
   "pinned_comment_ar": "سؤال هادئ يحفّز التعليقات${isReligiousChannel ? ' مع الصلاة على النبي ﷺ' : ''}",
   "seo": {
-    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل"],
+    "youtube_tags": ["8 إلى 14 كلمة بحثية مصرية مرتبطة بموضوع الحلقة بدون تضليل أو قصص واقعية على القصص الخيالية"],
     "youtube_hashtags": ["#مساحة_طمأنينة", "#وسم_الموضوع_1", "#وسم_الموضوع_2", "#shorts"]
   },
   "sharia_review": {"passed": null, "notes_ar": "استبدل null بقيمة منطقية حسب نتيجة فحص الضوابط والمصدر واذكر كل تعديل مطلوب"},
   "script": {
     "production_engine": "engine_d_hybrid | flux_ai_scenic | engine_c_motion_board | engine_b_stock_footage",
     "voice_acting_style_en": "calm warm spiritual reflection",
+    "font_family": "Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai | Amiri",
     "graphic_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
     "layout_style": "editorial_luxury | kinetic_spotlight | modern_bento_glass | split_cinematic",
-    "thumbnail_style": "curiosity_spotlight | editorial_poster | split_contrast_badge | cinematic_minimal_glow",
-    "thumbnail_hook_ar": "3 كلمات خاطفة للعين",
+    "thumbnail_style": "modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow | curiosity_spotlight",
+    "thumbnail_hook_ar": "2 إلى 4 كلمات خاطفة للغلاف مختلفة عن العنوان الطويل",
+    "thumbnail_show_badge": false,
+    "thumbnail_cta_ar": "",
+    "hero_scene_index": 0,
     "highlight_keywords_ar": ["كلمة_1", "كلمة_2"],
-    "viral_rationale_ar": "سبب اختيار الهوك والتصميم بناءً على مخرجات الفريق",
+    "craft_principles_applied": ["مبدأ كتاب أو نمط نجاح مطبّق في هذه الحلقة"],
+    "competitor_secret_id": "",
+    "viral_rationale_ar": "سبب اختيار الهوك والتصميم العصري والخط بناءً على الكتب والسوق",
     "motion_mode": "creative_cinematic_motion_graphics | arabic_kinetic_typography | islamic_geometric_patterns | timelines | infographics | animated_diagrams",
     "directing_style_ar": "وصف أسلوب الإخراج",
     "recommended_publish_time_cairo": "HH:MM (ساعة النشر الأنسب لمصلحة القناة بتوقيت القاهرة على مدار 24 ساعة)",
@@ -3424,10 +3437,10 @@ ${shariaRules}
     "palette": {"bg": "#RRGGBB_اصلي_مناسب_للحلقة", "accent": "#RRGGBB_تباين", "text": "#RRGGBB_نص"},
     "text_position": "top | center | bottom",
     "text_align": "right | center",
-    "show_ornament": true,
+    "show_ornament": false,
     "stock_nature_query": "...",
     "scenes": [
-      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"شريط علوي قصير أو فارغ","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
+      {"scene_role":"...","character_id":"${isReligiousChannel ? 'tamanina_narrator' : 'narrator'}","character":"${isReligiousChannel ? 'الراوي الهادئ' : 'الراوي'}","locked_voice":"Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr","visual_source":"flux_ai_scenic | motion_board | stock_footage | archive_clip","flux_prompt_en":"detailed cinematic English prompt when visual_source=flux_ai_scenic","stock_query_en":"...","motion_mode":"...","font_family":"Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria","text_position":"top | center | bottom","text_align":"right | center","eyebrow_ar":"","on_screen_title_ar":"...","on_screen_subtitle_ar":"...","voiceover":"..."}
     ]
   }
 }`;
@@ -5146,16 +5159,22 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
 
+    const marwanEvBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null);
+    const yaraCraftBrief = getEmployeeCraftBrief('AGT-05', { maxChars: 340 })?.brief_ar || '';
     const evPrompt = `${IMMUTABLE_HARD_RED_LINES_AR}
-أنت نور الكاتبة (AGT-04) + آدم العناوين (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
+أنت نور الكاتبة (AGT-04) + يارا المصممة (AGT-05) + مالك المخرج (AGT-15) + آدم التسويق والـ SEO (AGT-08) لقناة «${chRow.name}» (${chRow.handle}).
 هوية القناة (بوصلة قيم لا قفص أفكار): ${bible.world_premise_ar || chRow.niche_ar}
-المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد عن تكرار موضوع «الفقد» أو «الشتاء»!).
+${yaraCraftBrief}
+${marwanEvBrief?.brief_ar || ''}
+المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!).
 مواضيع وعناوين سابقة ممنوع تكرارها: ${[...recentTitles.slice(0, 10), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
 قواعد صارمة:
 • التزم حصراً بـ \`"verse_mode": "REFLECTION_ONLY"\` و\`"surah_ayah_ref": null\` بدون أي اقتباس قرآني حرفي أو أحاديث غير موثقة أو موسيقى (\`music_allowed: false\`).
 • إذا كانت القصة خيالية، اكتب إفصاحاً صريحاً في الوصف والتعليق المثبت وممنوع تماماً استخدام «قصص واقعية» أو «#قصص_من_الواقع».
+• **إخراج وتصميم عصري حر (بدون قالب ثابت):** امزجوا بذكاء بين \`flux_ai_scenic\` (مع \`flux_prompt_en\`) و\`stock_footage\` و\`motion_board\`. اختاروا ألوان \`palette\` أصلية، خط عربي عصري (\`font_family\`: \`Cairo | Tajawal | IBM Plex Sans Arabic | Readex Pro | Alexandria | Almarai\`)، وتصميم غلاف عصري (\`thumbnail_style\`: \`modern_minimal_clean | asymmetric_editorial | bold_contrast_card | split_contrast_badge | editorial_poster | cinematic_minimal_glow\`) مع \`thumbnail_hook_ar\` (2–4 كلمات خاطفة) و\`show_ornament: false\`.
+• **SEO حقيقي من آدم AGT-08:** اكتبوا في \`seo.youtube_tags\` من 8 إلى 14 كلمة بحثية مصرية مرتبطة بالحلقة + 3–4 هاشتاجات في \`seo.youtube_hashtags\`.
 • اختر صوتاً رسمياً من (\`Charon | Orus | Enceladus | Umbriel | Alnilam | Fenrir | Achird | Puck | Zephyr\`) واجعل \`on_screen_subtitle_ar\` مطابقاً حرفياً لـ \`voiceover\`.
-• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به 3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`stock_query_en\`, \`locked_voice\`).`;
+• أرجع JSON صالح فقط يحتوي: \`format:"short"\`, \`topic_ar\`, \`release_decision:"APPROVE"\`, \`title_ar\`, \`hook_ar\`, \`description_ar\`, \`pinned_comment_ar\`, \`seo:{"youtube_tags":[...],"youtube_hashtags":[...]}\`, \`sharia_review:{"passed":true,"notes_ar":"..."}\`, و\`script\` به \`production_engine:"engine_d_hybrid"\`, \`font_family\`, \`palette\`, \`thumbnail_style\`, \`thumbnail_hook_ar\`, \`thumbnail_show_badge:false\`, \`thumbnail_cta_ar:""\`, \`hero_scene_index:0\`, \`show_ornament:false\`, و3 إلى 5 \`scenes\` (مع \`voiceover\`, \`on_screen_title_ar\`, \`on_screen_subtitle_ar\`, \`visual_source\`, \`flux_prompt_en\`, \`stock_query_en\`, \`locked_voice\`).`;
 
     const genRes = await callGeminiCreator(env, evPrompt, {
       fetchImpl,
@@ -5190,16 +5209,23 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
       return markFail('ANTI_REPETITION_BLOCKED', { reasons: rep.reasons });
     }
 
-    const seoT = {
-      youtube_tags: ['مساحة طمأنينة', 'قصص هادفة', 'خواطر'],
-      youtube_hashtags: ['#مساحة_طمأنينة', '#قصص_هادفة', '#shorts'],
-      tiktok_hashtags: ['#مساحة_طمأنينة', '#قصص_هادفة'],
-    };
+    const seoT = extractAgt08SeoPackage({
+      channelId,
+      channelName: chRow.name || 'مساحة طمأنينة',
+      pTamSeo: pDraft.seo || null,
+      completedTasks: [],
+      descriptionAr: pDraft.description_ar || '',
+      topicAr: selectedTopic,
+      titleAr: pDraft.title_ar || '',
+      finalAyahRef: null,
+    });
+    const evBaseDesc = String(pDraft.description_ar || `${pDraft.title_ar} #مساحة_طمأنينة #shorts`).trim();
+    const evMissingHashes = (seoT.youtube_hashtags || []).filter((h) => !evBaseDesc.toLowerCase().includes(h.toLowerCase()));
     const finalEp = {
       format: 'short',
       title_ar: String(pDraft.title_ar).trim().slice(0, 90),
       hook_ar: String(pDraft.hook_ar || pDraft.title_ar).trim(),
-      description_ar: String(pDraft.description_ar || `${pDraft.title_ar} #مساحة_طمأنينة #shorts`).trim(),
+      description_ar: evMissingHashes.length ? `${evBaseDesc}\n${evMissingHashes.join(' ')}` : evBaseDesc,
       pinned_comment_ar: String(pDraft.pinned_comment_ar || 'صلِّ على النبي ﷺ في التعليقات 🤍').trim(),
       script: {
         ...pDraft.script,
@@ -5207,6 +5233,8 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
         production_engine: pDraft.script.production_engine || 'engine_d_hybrid',
         visual_engine: pDraft.script.visual_engine || pDraft.script.production_engine || 'engine_d_hybrid',
         motion_mode: pDraft.script.motion_mode || 'arabic_kinetic_typography',
+        font_family: pDraft.script.font_family || 'Cairo',
+        thumbnail_style: pDraft.script.thumbnail_style || 'modern_minimal_clean',
         use_lip_sync: false,
         requires_gpu: false,
         music_allowed: false,
@@ -5214,7 +5242,12 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
         verse_mode: 'REFLECTION_ONLY',
         surah_ayah_ref: null,
         reciter_edition: null,
-        workday_provenance: { source: 'evergreen_reserve', replenished_on: targetDate },
+        workday_provenance: {
+          source: 'evergreen_reserve',
+          replenished_on: targetDate,
+          seo_source: seoT.source,
+          ...(marwanEvBrief?.signal_ids?.length ? { marwan_competitor_signal_ids: marwanEvBrief.signal_ids } : {}),
+        },
       },
     };
 

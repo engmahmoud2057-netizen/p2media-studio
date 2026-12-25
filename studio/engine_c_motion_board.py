@@ -113,6 +113,7 @@ def validate_motion_board_spec(spec: dict[str, Any]) -> dict[str, Any]:
         clean_scenes.append({
             "mode": mode,
             "duration_sec": dur,
+            "font_family": str(sc.get("font_family") or "").strip()[:40],
             "eyebrow_ar": str(sc.get("eyebrow_ar") or "").strip()[:90],
             "headline_ar": str(sc.get("headline_ar") or "").strip()[:260],
             "body_ar": str(sc.get("body_ar") or "").strip()[:360],
@@ -301,6 +302,34 @@ def _active_caption_at(phrases: list[dict[str, Any]], t_sec: float) -> dict[str,
     return phrases[-1]
 
 
+MODERN_ARABIC_FONT_REGISTRY: dict[str, tuple[str, str]] = {
+    "cairo": ("Cairo", "https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800;900&display=swap"),
+    "tajawal": ("Tajawal", "https://fonts.googleapis.com/css2?family=Tajawal:wght@500;700;800;900&display=swap"),
+    "ibm plex sans arabic": ("IBM Plex Sans Arabic", "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@500;600;700&display=swap"),
+    "readex pro": ("Readex Pro", "https://fonts.googleapis.com/css2?family=Readex+Pro:wght@500;600;700&display=swap"),
+    "alexandria": ("Alexandria", "https://fonts.googleapis.com/css2?family=Alexandria:wght@500;700;800;900&display=swap"),
+    "almarai": ("Almarai", "https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&display=swap"),
+    "amiri": ("Amiri", "https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&display=swap"),
+}
+
+
+def resolve_modern_arabic_font(font_family: str | None = None, *, is_quran: bool = False) -> tuple[str, str, str]:
+    """Resolves a modern or editorial Arabic font freely chosen by AGT-05 Yara / AGT-15 Malek.
+    Returns `(canonical_name, google_fonts_link_tag, css_font_stack)`.
+    Quranic recitation defaults to classic `Amiri` unless overridden; modern stories default to `Cairo`.
+    """
+    raw = str(font_family or "").strip().lower()
+    default_key = "amiri" if is_quran else "cairo"
+    canonical, url = MODERN_ARABIC_FONT_REGISTRY.get(raw, MODERN_ARABIC_FONT_REGISTRY[default_key])
+    link_tag = f'<link rel="preconnect" href="https://fonts.googleapis.com"/><link href="{url}" rel="stylesheet"/>'
+    fallback_chain = (
+        '"Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif'
+        if canonical == "Amiri"
+        else f'"{canonical}", "Cairo", "Noto Sans Arabic", "Geeza Pro", "Arial", sans-serif'
+    )
+    return canonical, link_tag, fallback_chain
+
+
 def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress: float, rtl: bool = True, t_sec: float | None = None) -> str:
     """Generates trusted, static-template HTML/SVG frame for exact timestamp progress ∈ [0, 1]."""
     mode = scene["mode"]
@@ -415,17 +444,19 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
     ambient_bg = _svg_islamic_pattern(accent, progress, t_sec=t) if bool(scene.get("show_ornament", True)) else ""
     glow_x = round(50.0 + 18.0 * math.sin(t * 0.95), 1)
     glow_shift = round(18.0 + 26.0 * (0.5 + 0.5 * math.cos(t * 1.15)), 1)
+    _, font_link_tag, font_css_stack = resolve_modern_arabic_font(scene.get("font_family"), is_quran=is_quran)
 
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8"/>
+{font_link_tag}
 <style>
   * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
     background: radial-gradient(circle at {glow_x}% {glow_shift}%, rgba(230,194,122,0.28), {surface_bg} 64%);
     color:{text_color};
-    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", "Arial", sans-serif;
+    font-family: {font_css_stack};
     font-feature-settings: "liga" 1, "calt" 1;
   }}
 </style>
@@ -770,15 +801,17 @@ def render_transparent_arabic_overlay_png(
           {f'<div style="font-size:31px;font-weight:700;color:#FFFFFF;background:linear-gradient(90deg,{accent}44,rgba(16,185,129,0.34));border:2px solid {accent};border-radius:999px;padding:15px 36px;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{cta}</div>' if cta else ''}
         </div>"""
 
+    _, ov_font_link, ov_font_stack = resolve_modern_arabic_font(scene.get("font_family"), is_quran=is_quran)
     html_doc = f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8" />
+{ov_font_link}
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden;
     background: transparent !important;
-    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-family: {ov_font_stack};
     font-feature-settings: "liga" 1, "calt" 1;
     color: #F8FAFC;
   }}
@@ -823,13 +856,15 @@ def _build_overlay_html_for_scene(scene: dict[str, Any], *, width: int = 1080, h
     headline_html = html.escape(raw_headline) if is_quran else _highlight_arabic_keywords(raw_headline, keywords, accent, mode=pop_mode)
     progress_html = _modern_scene_progress_bar(scene_index, scenes_total, accent) if scenes_total >= 2 else ""
     phrase_pill = str(scene.get("_phrase_pill_html") or "")
+    _, b_font_link, b_font_stack = resolve_modern_arabic_font(scene.get("font_family"), is_quran=is_quran)
     return f"""<!doctype html>
 <html lang="ar" dir="{dir_attr}">
 <head><meta charset="utf-8" />
+{b_font_link}
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{ width: {width}px; height: {height}px; overflow: hidden; background: transparent !important;
-    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-family: {b_font_stack};
     font-feature-settings: "liga" 1, "calt" 1; color: #F8FAFC; }}
 </style></head>
 <body>
@@ -895,20 +930,27 @@ def render_tamanina_viral_thumbnail_jpg(
     *,
     headline_ar: str,
     citation_ar: str = "",
-    channel_name_ar: str = "مساحة طمأنينة 🌙",
+    channel_name_ar: str = "",
     accent_hex: str = "#E6C27A",
     bg_hex: str = "#07141A",
+    text_hex: str = "#FFFFFF",
     bg_image_path: Path | None = None,
     output_jpg: Path,
     width: int = 1080,
     height: int = 1920,
-    thumbnail_style: str = "curiosity_spotlight",
+    thumbnail_style: str = "modern_minimal_clean",
     highlight_keywords_ar: list[str] | str | None = None,
-    cta_badge_ar: str = "🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔",
-    show_ornament: bool = True,
+    cta_badge_ar: str = "",
+    show_ornament: bool = False,
+    show_channel_badge: bool = False,
+    font_family: str | None = None,
 ) -> Path:
-    """Renders a 2026 Expert High-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with 4 distinct
-    modern graphic compositions freely chosen by AGT-05 Yara (Art Director) & AGT-08 Adam (CTR/SEO):
+    """Renders a 2026 Modern High-CTR Viral Cover / Thumbnail (9:16 1080x1920 JPEG) with 7 distinct
+    modern graphic compositions + free modern Arabic typography freely chosen by AGT-05 Yara & AGT-08 Adam
+    (zero forced legacy badges, zero forced subscribe bars, zero fixed template lock!):
+      - `modern_minimal_clean`: Ultra-modern full-bleed photography + giant 2-4 word display typography + >=35% clean negative space
+      - `asymmetric_editorial`: Swiss-grid magazine asymmetric composition (right-aligned bold display + vertical accent rule)
+      - `bold_contrast_card`: High-contrast modern Shorts poster with sharp keyword highlight pill & clean focal framing
       - `curiosity_spotlight`: Giant focal headline + glowing keyword spotlight + radial light beam
       - `editorial_poster`: Luxury architectural magazine poster with minimal corner brackets & high contrast
       - `split_contrast_badge`: Split-tone visual top window + bold dark editorial lower stage & pill keyword
@@ -919,16 +961,18 @@ def render_tamanina_viral_thumbnail_jpg(
 
     accent = accent_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(accent_hex or "")) else "#E6C27A"
     bg = bg_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(bg_hex or "")) else "#07141A"
-    style_key = str(thumbnail_style or "curiosity_spotlight").strip().lower()
+    txt_color = text_hex if re.match(r"^#[0-9a-fA-F]{6}$", str(text_hex or "")) else "#FFFFFF"
+    style_key = str(thumbnail_style or "modern_minimal_clean").strip().lower()
     raw_h = str(headline_ar or "مساحة طمأنينة").strip()[:88]
     raw_cit = re.sub(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]", "", str(citation_ar or "")).strip()[:80]
     c_esc = html.escape(raw_cit)
-    ch_esc = html.escape(str(channel_name_ar or "مساحة طمأنينة 🌙").strip()[:48])
+    ch_esc = html.escape(str(channel_name_ar or "").strip()[:48]) if show_channel_badge else ""
     cta_esc = html.escape(str(cta_badge_ar or "").strip()[:80])
+    _, th_font_link, th_font_stack = resolve_modern_arabic_font(font_family, is_quran=False)
 
-    pop_mode = "pill" if style_key == "split_contrast_badge" else ("underline" if style_key == "editorial_poster" else "glow")
+    pop_mode = "pill" if style_key in ("split_contrast_badge", "bold_contrast_card") else ("underline" if style_key in ("editorial_poster", "asymmetric_editorial") else "glow")
     h_html = _highlight_arabic_keywords(raw_h, highlight_keywords_ar, accent, mode=pop_mode)
-    font_px = 96 if len(raw_h) <= 28 else (86 if len(raw_h) <= 46 else 74)
+    font_px = 112 if len(raw_h) <= 22 else (96 if len(raw_h) <= 34 else (84 if len(raw_h) <= 50 else 72))
 
     img_data_uri = ""
     if bg_image_path and Path(bg_image_path).exists() and Path(bg_image_path).stat().st_size > 5000:
@@ -937,7 +981,59 @@ def render_tamanina_viral_thumbnail_jpg(
 
     ornament = _svg_islamic_pattern(accent, 0.22) if show_ornament else ""
 
-    if style_key == "split_contrast_badge":
+    if style_key == "modern_minimal_clean":
+        bg_layer = (
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.72) contrast(1.12) saturate(1.10);"/><div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,9,16,0.18) 0%,rgba(4,9,16,0.06) 44%,rgba(4,9,16,0.84) 80%,{bg} 100%);"></div></div>'
+            if img_data_uri else f'<div style="position:absolute;inset:0;background:radial-gradient(circle at 30% 25%,{accent}28,{bg} 74%);"></div>'
+        )
+        inner_html = f"""
+        {bg_layer}
+        {ornament}
+        <div style="position:relative;z-index:3;height:100%;padding:130px 84px 210px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;text-align:right;">
+          {f'<div style="padding:10px 26px;border-radius:999px;background:rgba(5,12,20,0.58);backdrop-filter:blur(10px);border:1.5px solid {accent}99;color:{accent};font-size:30px;font-weight:700;">{ch_esc}</div>' if ch_esc else '<div></div>'}
+          <div style="width:100%;display:flex;flex-direction:column;align-items:flex-end;gap:26px;">
+            <div style="width:110px;height:8px;border-radius:99px;background:{accent};"></div>
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.24;color:{txt_color};text-shadow:0 12px 38px rgba(0,0,0,0.88);">{h_html}</div>
+            {f'<div style="font-size:34px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+            {f'<div style="margin-top:8px;font-size:28px;font-weight:700;color:{txt_color};opacity:0.88;">{cta_esc}</div>' if cta_esc else ''}
+          </div>
+        </div>"""
+    elif style_key == "asymmetric_editorial":
+        bg_layer = (
+            f'<div style="position:absolute;inset:0;"><img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.62) contrast(1.16) saturate(1.06);"/><div style="position:absolute;inset:0;background:linear-gradient(255deg,{bg}f2 0%,{bg}cc 42%,rgba(4,9,16,0.22) 100%);"></div></div>'
+            if img_data_uri else f'<div style="position:absolute;inset:0;background:linear-gradient(155deg,{bg} 0%,#0b1320 100%);"></div>'
+        )
+        inner_html = f"""
+        {bg_layer}
+        {ornament}
+        <div style="position:relative;z-index:3;height:100%;padding:160px 80px 220px 110px;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;text-align:right;gap:34px;">
+          {f'<div style="font-size:30px;font-weight:800;color:{accent};">{ch_esc}</div>' if ch_esc else ''}
+          <div style="border-right:10px solid {accent};padding-right:34px;max-width:92%;">
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.26;color:{txt_color};text-shadow:0 10px 32px rgba(0,0,0,0.82);">{h_html}</div>
+          </div>
+          {f'<div style="font-size:34px;font-weight:700;color:{accent};padding-right:44px;">{c_esc}</div>' if c_esc else ''}
+          {f'<div style="padding:12px 30px;border-radius:14px;background:{accent};color:#091118;font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
+        </div>"""
+    elif style_key == "bold_contrast_card":
+        top_visual = (
+            f'<img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.92) contrast(1.14) saturate(1.15);"/>'
+            if img_data_uri else f'<div style="width:100%;height:100%;background:radial-gradient(circle at 50% 45%,{accent}44,{bg} 78%);"></div>'
+        )
+        inner_html = f"""
+        <div style="position:absolute;top:0;left:0;right:0;height:56%;overflow:hidden;">
+          {top_visual}
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(4,10,16,0.12) 0%,rgba(4,10,16,0.02) 60%,{bg} 100%);"></div>
+        </div>
+        {ornament}
+        <div style="position:relative;z-index:3;height:100%;padding:120px 76px 190px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+          {f'<div style="padding:10px 28px;border-radius:999px;background:rgba(6,14,22,0.72);backdrop-filter:blur(10px);color:{accent};font-size:30px;font-weight:800;">{ch_esc}</div>' if ch_esc else '<div></div>'}
+          <div style="width:100%;margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:24px;">
+            <div style="font-size:{font_px}px;font-weight:900;line-height:1.26;color:{txt_color};text-shadow:0 8px 28px rgba(0,0,0,0.88);">{h_html}</div>
+            {f'<div style="font-size:34px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
+            {f'<div style="padding:12px 34px;border-radius:999px;background:{accent};color:#081018;font-size:30px;font-weight:900;">{cta_esc}</div>' if cta_esc else ''}
+          </div>
+        </div>"""
+    elif style_key == "split_contrast_badge":
         top_visual = (
             f'<img src="{img_data_uri}" style="width:100%;height:100%;object-fit:cover;filter:brightness(0.86) contrast(1.12) saturate(1.16);"/>'
             if img_data_uri else
@@ -1018,14 +1114,15 @@ def render_tamanina_viral_thumbnail_jpg(
     html_doc = f"""<!doctype html>
 <html lang="ar" dir="rtl">
 <head><meta charset="utf-8" />
+{th_font_link}
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; letter-spacing: 0 !important; }}
   html, body {{
     width: {width}px; height: {height}px; overflow: hidden; position: relative;
     background: radial-gradient(circle at 50% 25%, {accent}44, {bg} 66%);
-    font-family: "Amiri", "Noto Naskh Arabic", "Noto Sans Arabic", "Geeza Pro", sans-serif;
+    font-family: {th_font_stack};
     font-feature-settings: "liga" 1, "calt" 1;
-    color: #FFFFFF;
+    color: {txt_color};
   }}
 </style>
 </head>

@@ -834,3 +834,157 @@ print(json.dumps({"ok": True}))
     sql.close();
   }
 });
+
+test('16 Employee Personas & Book Playbooks Library (L02) + Marwan Competitor Video Scout (L03/L12) + Khalid Council Critic + Modern Fonts/Thumbnails', async () => {
+  const { EMPLOYEE_CRAFT_LIBRARY, getEmployeeCraftBrief, getCouncilCraftDigest, syncCraftLibraryToOmegaKnowledge } = await import('../functions/_omega-employee-craft-library.js');
+  const { CANONICAL_AGENT_BY_ID } = await import('../functions/_creator-core.js');
+  const { runDailyCompetitorVideoScout, loadLatestMarwanCompetitorBrief, runCouncilCriticPass, computeOutlierRank } = await import('../functions/_omega-competitor-scout.js');
+  const { publicCouncilPrompt } = await import('../functions/_omega-dual-intelligence.js');
+
+  // 1) All 16 canonical employees have distinct cognitive personas & book playbooks within strict token cap
+  const canonicalIds = Object.keys(CANONICAL_AGENT_BY_ID).sort();
+  const craftIds = Object.keys(EMPLOYEE_CRAFT_LIBRARY).sort();
+  assert.deepEqual(craftIds, canonicalIds, 'Craft library must cover all 16 canonical agents exactly');
+  for (const id of canonicalIds) {
+    const brief = getEmployeeCraftBrief(id, { maxChars: 900 });
+    assert.ok(brief && brief.brief_ar.length > 100 && brief.brief_ar.length <= 900, `${id} craft brief must stay compact`);
+    assert.ok(Array.isArray(brief.books) && brief.books.length >= 2, `${id} must have distilled books`);
+  }
+  const councilDigest = getCouncilCraftDigest({ maxChars: 950 });
+  assert.match(councilDigest, /Growth Hacking/);
+  assert.ok(councilDigest.length <= 950);
+  const cPrompt = publicCouncilPrompt('tamanina_space', 51, 30, []);
+  assert.match(cPrompt, /Growth Hacking/);
+
+  // 2) L02 omega_knowledge sync + Marwan AGT-02 autonomous search, multimodal viewing & secret storage
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE omega_knowledge (id TEXT PRIMARY KEY, channel_id TEXT, topic_key TEXT, title_ar TEXT, content_ar TEXT, source_type TEXT, confidence_score REAL, created_at TEXT, updated_at TEXT);
+      CREATE TABLE creator_channels (id TEXT PRIMARY KEY, youtube_channel_id TEXT);
+      INSERT INTO creator_channels VALUES ('tamanina_space', 'UCoB5AoiEPpWCSI0IWZ9b3IA');
+      CREATE TABLE omega_idempotency_keys (idempotency_key TEXT PRIMARY KEY, scope TEXT, channel_id TEXT, correlation_id TEXT, status TEXT, response_json TEXT, created_at TEXT, updated_at TEXT);
+      CREATE TABLE omega_forge_radar_signals (id TEXT PRIMARY KEY, radar_type TEXT, channel_id TEXT, source TEXT, signal_kind TEXT, observed_vs_predicted TEXT, score REAL, payload_json TEXT, created_at TEXT);
+    `);
+
+    const syncRes = await syncCraftLibraryToOmegaKnowledge(DB, { channelId: 'tamanina_space' });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.synced, 16);
+    assert.equal(sql.prepare(`SELECT COUNT(*) AS c FROM omega_knowledge`).get().c, 16);
+
+    const rank = computeOutlierRank({ views: 180000, subscribers: 12000, likes: 14000, comments: 650 });
+    assert.equal(rank.outlierRatio, 15);
+    assert.ok(rank.score > 50);
+
+    const mockFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/youtube/v3/search')) {
+        return Response.json({ items: [{ id: { videoId: 'VID_BREAKOUT_1' }, snippet: { channelId: 'UC_OTHER_CHANNEL', title: 'سر اللحظة الفارقة' } }] });
+      }
+      if (u.includes('/youtube/v3/videos') && u.includes('mostPopular')) {
+        return Response.json({ items: [{ snippet: { title: 'ترند مصري اليوم' } }] });
+      }
+      if (u.includes('/youtube/v3/videos')) {
+        return Response.json({ items: [{ id: 'VID_BREAKOUT_1', snippet: { channelId: 'UC_OTHER_CHANNEL', channelTitle: 'حكايات مصر', title: 'سر اللحظة الفارقة', publishedAt: '2026-12-20T10:00:00Z' }, statistics: { viewCount: '240000', likeCount: '18000', commentCount: '920' } }] });
+      }
+      if (u.includes('/youtube/v3/channels')) {
+        return Response.json({ items: [{ id: 'UC_OTHER_CHANNEL', statistics: { subscriberCount: '15000' } }] });
+      }
+      if (u.includes('/youtube/v3/commentThreads')) {
+        return Response.json({ items: [{ snippet: { topLevelComment: { snippet: { textOriginal: 'الجملة الأخيرة وجعت قلبي فعلاً' } } } }] });
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  hook_secret_ar: 'بدأ بسؤال إنساني حاد خلال 1.5 ثانية بلا مقدمات',
+                  visual_and_design_secret_ar: 'خط القاهرة العريض بتباين عالٍ وتغيير كادر كل 5 ثوانٍ',
+                  pacing_and_twist_ar: 'انقلاب غير متوقع عند الثانية 18 مع صمت نصف ثانية',
+                  psychological_trigger_ar: 'تعرّف فوري مع تجربة يومية يشعر بها كل مشاهد',
+                  why_it_succeeded_summary_ar: 'هوك بصري خاطف مع انقلاب عاطفي صادق رفع الإكمال والتعليقات',
+                  original_tamanina_angle_ar: 'قصة حرفة يدوية مصرية تبدأ بلحظة صراع صامت وتنتهي بسؤال للجمهور',
+                  recommended_modern_design_cue_ar: 'غلاف modern_minimal_clean بخط Alexandria و3 كلمات فقط',
+                }),
+              }],
+            },
+          }],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const scout = await runDailyCompetitorVideoScout(DB, {
+      YOUTUBE_API_KEY: 'yt-test-key',
+      GEMINI_API_KEY_BACKUP: 'gem-test-key',
+    }, { channelId: 'tamanina_space', date: '2026-12-25', fetchImpl: mockFetch, maxWatchCount: 1 });
+    assert.equal(scout.ok, true);
+    assert.equal(scout.secrets_persisted, 1);
+    assert.equal(scout.dissected[0].viewing_mode, 'FULL_YOUTUBE_VIDEO_MULTIMODAL');
+
+    const loadedBrief = await loadLatestMarwanCompetitorBrief(DB, { channelId: 'tamanina_space' });
+    assert.ok(loadedBrief && loadedBrief.signal_ids.length === 1);
+    assert.match(loadedBrief.brief_ar, /مذكرة مروان/);
+    assert.match(loadedBrief.brief_ar, /modern_minimal_clean/);
+
+    // 3) Khalid AGT-14 Council Critic flags repetition cleanly without hardcoded word bans
+    const criticRes = await runCouncilCriticPass({ GEMINI_API_KEY_BACKUP: 'gem-test-key' }, {
+      proposedDecision: {
+        today_primary_slot: { topic_ar: 'حكاية جار قديم علّمني إن الرزق في الوقت' },
+        today_secondary_slot: { topic_ar: 'تجربة الصمت عشر ثواني' },
+      },
+      recentTitles: ['جار قديم… علّمني معنى الرزق'],
+      marwanBriefAr: loadedBrief.brief_ar,
+      fetchImpl: async () => Response.json({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                approved: false,
+                primary_verdict: 'REVISE',
+                secondary_verdict: 'KEEP',
+                critique_ar: 'الخانة الأولى تعيد تدوير عالم الجار القديم من حلقة أمس',
+                revision_guidance_ar: 'اختر عالماً جديداً تماماً مثل قصة حرفي أو موقف أسري معاصر',
+              }),
+            }],
+          },
+        }],
+      }),
+    });
+    assert.equal(criticRes.approved, false);
+    assert.equal(criticRes.primary_verdict, 'REVISE');
+  } finally {
+    sql.close();
+  }
+
+  // 4) Python Modern Arabic Fonts + Clutter-Free Modern Thumbnails (zero forced legacy template!)
+  const pyCode = `
+import json, sys
+sys.path.insert(0, "studio")
+import engine_c_motion_board as mb
+
+for fname, expected in [("Cairo", "Cairo"), ("Tajawal", "Tajawal"), ("IBM Plex Sans Arabic", "IBM Plex Sans Arabic"), ("Readex Pro", "Readex Pro"), ("Alexandria", "Alexandria")]:
+    canon, link, stack = mb.resolve_modern_arabic_font(fname, is_quran=False)
+    assert canon == expected and expected.replace(" ", "+") in link and expected in stack, (fname, canon, link)
+
+q_canon, _, _ = mb.resolve_modern_arabic_font(None, is_quran=True)
+assert q_canon == "Amiri"
+m_canon, _, _ = mb.resolve_modern_arabic_font(None, is_quran=False)
+assert m_canon == "Cairo"
+
+# Motion board HTML honors chosen modern font
+html_out = mb._render_scene_html({
+    "mode": "arabic_kinetic_typography", "duration_sec": 4.0, "eyebrow_ar": "",
+    "headline_ar": "عشر ثواني صمت", "body_ar": "جرب تسكت", "spoken_caption_ar": "جرب تسكت",
+    "caption_phrases": [], "citation_ar": "", "cta_ar": "",
+    "accent_hex": "#E8B04B", "bg_hex": "#132A3A", "text_hex": "#F7F3EA",
+    "bg_image_data_uri": "", "font_family": "Alexandria",
+    "bars": [], "steps": [], "nodes": [], "show_ornament": False,
+}, 1080, 1920, 0.5)
+assert "Alexandria" in html_out and "fonts.googleapis.com" in html_out
+print(json.dumps({"ok": True}))
+`;
+  const pyRaw = execFileSync('python3', ['-c', pyCode], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(pyRaw.trim().split('\n').pop()).ok, true);
+});

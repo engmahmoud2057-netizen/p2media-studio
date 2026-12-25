@@ -3589,6 +3589,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
     pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
 
+    ep_font_family = str(sc.get("font_family") or "").strip()
+    clean_hero_frames: dict[int, Path] = {}
     scene_segments: list[Path] = []
     rendered_scene_records: list[dict[str, Any]] = []
     tts_engines_used: list[str] = []
@@ -3682,8 +3684,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "mode": _norm_mode(str(s.get("motion_mode") or default_mode)),
                 "duration_sec": dur_s,
                 "eyebrow_ar": cinema_director.strip_internal_debug_brand_text(
-                    str(s["eyebrow_ar"]) if "eyebrow_ar" in s else (str(sc["eyebrow_ar"]) if "eyebrow_ar" in sc else ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "")),
-                    fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else "",
+                    str(s["eyebrow_ar"]) if "eyebrow_ar" in s else (str(sc["eyebrow_ar"]) if "eyebrow_ar" in sc else ""),
+                    fallback="",
                 ),
                 "headline_ar": cinema_director.strip_internal_debug_brand_text(
                     sync_subtitle_typos_to_spoken_line(str(s.get("on_screen_title_ar") or line[:56]), line),
@@ -3696,7 +3698,8 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "spoken_caption_ar": line,
                 "caption_phrases": scene_caption_phrases,
                 "citation_ar": str(s.get("citation_ar") or ""),
-                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else ("🤍 صلِّ على النبي ﷺ في التعليقات  •  اشترك في مساحة طمأنينة 🔔" if (idx == len(raw_scenes) - 1 and ch_id == "tamanina_space") else ""),
+                "cta_ar": str(s["cta_ar"]) if "cta_ar" in s else (str(sc["cta_ar"]) if "cta_ar" in sc else ""),
+                "font_family": str(s.get("font_family") or ep_font_family or "Cairo"),
                 "layout_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "graphic_style": str(s.get("graphic_style") or s.get("layout_style") or ep_layout_style),
                 "highlight_keywords_ar": s.get("highlight_keywords_ar") or ep_highlight_keywords,
@@ -3770,6 +3773,13 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         fd = json.loads(fr.read().decode("utf-8"))
                     img_b64 = str(fd.get("image_base64") or "").strip()
                     if img_b64 and is_valid_image_base64(img_b64, min_bytes=1024):
+                        try:
+                            clean_fp = work / f"clean_hero_scene_{idx:02d}.jpg"
+                            clean_fp.write_bytes(base64.b64decode(img_b64))
+                            if clean_fp.stat().st_size > 2000:
+                                clean_hero_frames[idx] = clean_fp
+                        except Exception:
+                            pass
                         scene_spec["bg_image_data_uri"] = f"data:image/jpeg;base64,{img_b64}"
                         mb_flux = render_motion_board_mp4(
                             {
@@ -3885,6 +3895,13 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         if seg_mp4.exists() and seg_mp4.stat().st_size > 20_000:
                             rendered_stock = True
                             used_stock_video_path = cinema_raw
+                            try:
+                                clean_fp = work / f"clean_hero_scene_{idx:02d}.jpg"
+                                run_cmd(["ffmpeg", "-y", "-ss", "1.0", "-i", str(cinema_raw), "-vframes", "1", "-q:v", "2", str(clean_fp)])
+                                if clean_fp.exists() and clean_fp.stat().st_size > 2000:
+                                    clean_hero_frames[idx] = clean_fp
+                            except Exception:
+                                pass
                             stock_attributions.append({
                                 "scene_index": idx,
                                 "provider": c_stock.get("source"),
@@ -3957,17 +3974,33 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     total_dur = _concat_segments(scene_segments, out_mp4)
 
     raw_frame_jpg = work / f"{ep_clean}_hero_frame.jpg"
-    run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+    hero_idx_raw = sc.get("hero_scene_index")
+    chosen_hero_jpg: Path | None = None
+    try:
+        if hero_idx_raw is not None and int(hero_idx_raw) in clean_hero_frames:
+            chosen_hero_jpg = clean_hero_frames[int(hero_idx_raw)]
+    except Exception:
+        pass
+    if chosen_hero_jpg is None and clean_hero_frames:
+        chosen_hero_jpg = clean_hero_frames[sorted(clean_hero_frames.keys())[0]]
+    if chosen_hero_jpg is not None and chosen_hero_jpg.exists():
+        shutil.copy2(chosen_hero_jpg, raw_frame_jpg)
+    else:
+        run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
     thumb_jpg = OUT_DIR / f"{ep_clean}_viral_thumb.jpg"
     viral_headline = cinema_director.strip_internal_debug_brand_text(
         str(sc.get("thumbnail_hook_ar") or episode.get("title_ar") or episode.get("hook_ar") or "مساحة طمأنينة").strip(),
         fallback="مساحة طمأنينة",
     )
+    modern_style = str(sc.get("thumbnail_style") or ep_thumb_style or "modern_minimal_clean").strip().lower()
+    is_modern_minimal = modern_style in ("modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card")
+    show_badge = bool(sc.get("thumbnail_show_badge")) if "thumbnail_show_badge" in sc else (not is_modern_minimal)
     channel_badge_ar = cinema_director.strip_internal_debug_brand_text(
-        "مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id),
+        str(sc.get("thumbnail_badge_ar") or ("مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else str(episode.get("channel_name_ar") or ch_id))).strip(),
         fallback="مساحة طمأنينة 🌙" if ch_id == "tamanina_space" else ch_id,
-    )
-    thumb_cta_ar = "🤍 صلِّ على النبي ﷺ • اشترك في القناة 🔔" if ch_id == "tamanina_space" else ""
+    ) if show_badge else ""
+    thumb_cta_ar = str(sc["thumbnail_cta_ar"]).strip() if "thumbnail_cta_ar" in sc else ""
+    thumb_show_ornament = bool(sc["show_ornament"]) if "show_ornament" in sc else False
     try:
         render_tamanina_viral_thumbnail_jpg(
             headline_ar=viral_headline,
@@ -3975,12 +4008,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             channel_name_ar=channel_badge_ar,
             accent_hex=accent_hex,
             bg_hex=bg_hex,
+            text_hex=str(palette.get("text") or "#FFFFFF"),
             bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
             output_jpg=thumb_jpg,
-            thumbnail_style=ep_thumb_style,
+            thumbnail_style=modern_style,
             highlight_keywords_ar=ep_highlight_keywords,
             cta_badge_ar=thumb_cta_ar,
-            show_ornament=is_religious_channel,
+            show_ornament=thumb_show_ornament,
+            show_channel_badge=show_badge,
+            font_family=ep_font_family or "Cairo",
         )
     except Exception as thumb_err:
         print(f"[WARN] Tamanina viral thumbnail render fallback to video frame: {thumb_err}")

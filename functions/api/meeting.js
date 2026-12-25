@@ -43,6 +43,11 @@ import {
   loadIndividualEmployeeMemories,
 } from '../_autonomous-company.js';
 import {
+  loadLatestMarwanCompetitorBrief,
+  runCouncilCriticPass,
+  runDailyCompetitorVideoScout,
+} from '../_omega-competitor-scout.js';
+import {
   runPostMeetingIntelligenceRecording,
   runPreMeetingIntelligenceEnrichment,
 } from '../_omega-live-orchestrator.js';
@@ -616,6 +621,18 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
     const founderFollowup=isTelegramAdhocSlot && !recoveryReceiptId && env.P2MEDIA_RUNTIME_ENV==='production';
     const inputs = (scheduled || founderFollowup) ? await councilInputs(db,channelId,await fetchLiveArabicTrends(env,{channelId}).catch(()=>null))
       .catch(()=>null) : null;
+    let marwanBrief = (scheduled || founderFollowup)
+      ? await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null)
+      : null;
+    const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
+    if (scheduled && !marwanBrief && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini) {
+      await runDailyCompetitorVideoScout(db, env, {
+        channelId,
+        date: cairo.date,
+        trendQueries: inputs?.audience?.queries || [],
+      }).catch(() => null);
+      marwanBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null);
+    }
     const antiRepetitionContext = {
       google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
       recentTitles: Array.from(new Set([...(inputs?.rows || []).map(m=>m.published_title), ...(recent14d.last_5_published_titles || []), ...(recent14d.topics || [])])).filter(Boolean).slice(0, 15),
@@ -623,8 +640,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       blockedVerses30d: Array.isArray(recent14d.verses_30d) ? recent14d.verses_30d : [],
       blockedSurahs14d: Array.isArray(recent14d.surahs_14d) ? recent14d.surahs_14d : [],
       dominantCooldownKeywords: Array.from(DOMINANT_COOLDOWN_STEMS),
+      marwanCompetitorBrief: marwanBrief?.brief_ar || '',
+      marwanSignalIds: marwanBrief?.signal_ids || [],
     };
-    const result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
+    let result = await executePublicCouncilDecision(db, env, { councilDate: cairo.date, ...source.counts, recoveryReceiptId,
       founderFollowup, resumeScheduledCouncil: meetingSlot === '10:15_morning_briefing', antiRepetitionContext });
     if (!result?.ok) {
       const providerReason = result?.deepseek_failure?.error_code;
@@ -655,8 +674,36 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
         || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
-    const proposed = parsePublicCouncilDecision(result,channelId);
+    let proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
+    let khalidCriticReview = null;
+    if (scheduled && !recoveryReceiptId && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && (antiRepetitionContext.recentTitles?.length > 0)) {
+      khalidCriticReview = await runCouncilCriticPass(env, {
+        proposedDecision: proposed,
+        recentTitles: antiRepetitionContext.recentTitles,
+        marwanBriefAr: antiRepetitionContext.marwanCompetitorBrief,
+      }).catch(() => ({ approved: true, skipped: true }));
+      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar) {
+        const revResult = await executePublicCouncilDecision(db, env, {
+          councilDate: cairo.date,
+          ...source.counts,
+          recoveryReceiptId,
+          founderFollowup,
+          resumeScheduledCouncil: true,
+          councilRetryCount: 1,
+          antiRepetitionContext: {
+            ...antiRepetitionContext,
+            khalidCriticFeedback: `${khalidCriticReview.critique_ar} | التوجيه: ${khalidCriticReview.revision_guidance_ar}`,
+          },
+        }).catch(() => null);
+        const revProposed = revResult?.ok ? parsePublicCouncilDecision(revResult, channelId) : null;
+        if (revProposed && revResult?.provider_response?.response_id) {
+          result = revResult;
+          proposed = revProposed;
+          khalidCriticReview.revised_applied = true;
+        }
+      }
+    }
     if (cairoNow().date !== cairo.date) return blocked('COUNCIL_PUBLIC_SOURCE_DATE_UNVERIFIED');
 
     const decision = {
@@ -679,6 +726,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       if(signals.metrics) Object.assign(decision.source,signals.metrics,{comments:signals.commentSample,
         comments_status:signals.commentSample?'عينة منقحة':'غير متاح'});
       decision.council_context = { ...signals, pool: inputs?.rows[0]?.pool ?? null,
+        marwan_competitor_signal_ids: antiRepetitionContext.marwanSignalIds || [],
+        ...(khalidCriticReview && !khalidCriticReview.skipped ? { khalid_critic_review: khalidCriticReview } : {}),
         memories: (inputs?.rows || []).filter(m=>signals.titles?.includes(m.published_title))
           .map(m=>({id:m.id,title_ar:m.title_ar,injected:m.published_title})),
         warnings: await draftWarnings(db,channelId,cairo.date,decision).catch(()=>null) };
