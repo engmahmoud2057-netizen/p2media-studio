@@ -959,6 +959,34 @@ test('16 Employee Personas & Book Playbooks Library (L02) + Marwan Competitor Vi
     });
     assert.equal(criticRes.approved, false);
     assert.equal(criticRes.primary_verdict, 'REVISE');
+
+    // 3b) AGT-09 Jana automatic first comment on newly Public video (idempotent, zero double-post!)
+    const { postJanaFirstCommentsForPublicEpisodes } = await import('../functions/_omega-competitor-scout.js');
+    sql.exec(`CREATE TABLE creator_episodes (id TEXT PRIMARY KEY, channel_id TEXT, publish_status TEXT, youtube_video_id TEXT, script_json TEXT, created_at TEXT, updated_at TEXT)`);
+    sql.prepare(`INSERT INTO creator_episodes VALUES ('EP-PUB-CMT', 'tamanina_space', 'published_youtube_verified', 'VID_PUB_99', ?, datetime('now'), datetime('now'))`)
+      .run(JSON.stringify({ pinned_comment_ar: 'سؤال للقلب: إمتى آخر مرة سكتّ فيها عشر ثواني؟' }));
+    let commentCalls = 0;
+    const janaFetch = async (url) => {
+      if (String(url).includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'yt-tok-123' });
+      if (String(url).includes('/commentThreads')) {
+        commentCalls += 1;
+        return Response.json({ id: 'CMT-JANA-001' });
+      }
+      return new Response('err', { status: 404 });
+    };
+    const janaEnv = {
+      P2MEDIA_RUNTIME_ENV: 'production',
+      TAMANINA_YOUTUBE_CLIENT_ID: 'cid',
+      TAMANINA_YOUTUBE_CLIENT_SECRET: 'csec',
+      TAMANINA_YOUTUBE_REFRESH_TOKEN: 'rtok',
+    };
+    const j1 = await postJanaFirstCommentsForPublicEpisodes(DB, janaEnv, { channelId: 'tamanina_space', fetchImpl: janaFetch });
+    assert.equal(j1.ok, true);
+    assert.equal(j1.posted, 1);
+    assert.equal(commentCalls, 1);
+    const j2 = await postJanaFirstCommentsForPublicEpisodes(DB, janaEnv, { channelId: 'tamanina_space', fetchImpl: janaFetch });
+    assert.equal(j2.posted, 0, 'Must never double-comment on the same public video');
+    assert.equal(commentCalls, 1);
   } finally {
     sql.close();
   }
@@ -978,16 +1006,17 @@ assert q_canon == "Amiri"
 m_canon, _, _ = mb.resolve_modern_arabic_font(None, is_quran=False)
 assert m_canon == "Cairo"
 
-# Motion board HTML honors chosen modern font
+# Motion board HTML honors chosen modern font & ZERO hardcoded legacy gold/emerald bleed!
 html_out = mb._render_scene_html({
     "mode": "arabic_kinetic_typography", "duration_sec": 4.0, "eyebrow_ar": "",
     "headline_ar": "عشر ثواني صمت", "body_ar": "جرب تسكت", "spoken_caption_ar": "جرب تسكت",
     "caption_phrases": [], "citation_ar": "", "cta_ar": "",
-    "accent_hex": "#E8B04B", "bg_hex": "#132A3A", "text_hex": "#F7F3EA",
+    "accent_hex": "#B5643C", "bg_hex": "#132A3A", "text_hex": "#F7F3EA",
     "bg_image_data_uri": "", "font_family": "Alexandria",
     "bars": [], "steps": [], "nodes": [], "show_ornament": False,
 }, 1080, 1920, 0.5)
 assert "Alexandria" in html_out and "fonts.googleapis.com" in html_out
+assert "230,194,122" not in html_out and "#34d399" not in html_out, "No hardcoded legacy gold/emerald bleed!"
 print(json.dumps({"ok": True}))
 `;
   const pyRaw = execFileSync('python3', ['-c', pyCode], { cwd: REPO_ROOT, encoding: 'utf8' });

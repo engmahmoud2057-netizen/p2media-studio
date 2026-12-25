@@ -3711,6 +3711,7 @@ ${shariaRules}
         illustrations_allowed: false,
         verse_mode:mode, surah_ayah_ref:finalAyahRef,
         reciter_edition:finalAyahRef ? pTam.script.reciter_edition : null,
+        ...(String(pTam.pinned_comment_ar || '').trim() ? { pinned_comment_ar: String(pTam.pinned_comment_ar).trim() } : {}),
         recommended_publish_time_cairo: schedT.chosen_hhmm_cairo || recHhmm,
         ...(publishTimeRationaleAr ? { publish_time_rationale_ar: publishTimeRationaleAr } : {}),
         scheduled_publish_at: schedT.scheduled_publish_at_utc,
@@ -5286,6 +5287,7 @@ ${marwanEvBrief?.brief_ar || ''}
         verse_mode: 'REFLECTION_ONLY',
         surah_ayah_ref: null,
         reciter_edition: null,
+        pinned_comment_ar: String(pDraft.pinned_comment_ar || '').trim(),
         workday_provenance: {
           source: 'evergreen_reserve',
           replenished_on: targetDate,

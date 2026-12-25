@@ -22,7 +22,7 @@ import {
 } from './_creator-core.js';
 import { hydrateEnvConfig } from './_omega-env-config.js';
 import { getEmployeeCraftBrief, syncCraftLibraryToOmegaKnowledge } from './_omega-employee-craft-library.js';
-import { loadLatestMarwanCompetitorBrief, runDailyCompetitorVideoScout } from './_omega-competitor-scout.js';
+import { loadLatestMarwanCompetitorBrief, postJanaFirstCommentsForPublicEpisodes, runDailyCompetitorVideoScout } from './_omega-competitor-scout.js';
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, writeOmegaAuditLog } from './_omega-foundation.js';
 import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from './_omega-architecture-registry.js';
 import {
@@ -4221,6 +4221,16 @@ export async function runCloudflareHeartbeatSweep(rawEnv, {
       fetchImpl,
       nowMs,
     }).catch((err) => ({ triggered: false, reason: 'RESERVE_SWEEP_ERROR', error: String(err?.message || err).slice(0, 120) }));
+  }
+
+  // (a.5) AGT-09 (Jana) — Post employee-authored first engagement comment once scheduled videos flip Public (idempotent, $0.00)
+  let janaFirstComments = null;
+  if (String(env?.P2MEDIA_RUNTIME_ENV || '').toLowerCase() === 'production') {
+    janaFirstComments = await postJanaFirstCommentsForPublicEpisodes(db, env, {
+      channelId,
+      fetchImpl,
+      limit: 2,
+    }).catch(() => null);
   }
 
   // (b) Retry any retry-safe FAILED_RETRYABLE outbox reports & recover missing workday report (deduplicated!)

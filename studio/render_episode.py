@@ -2312,9 +2312,16 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
             thumb_status = f"skipped_api_error:{str(e)[:120]}"
             print(f"[WARN] Thumbnail set skipped (processing={proc_status}): {e}")
 
-    # Post Zozo's first engagement comment automatically!
-    pinned_comment = str((episode.get("script") or {}).get("pinned_comment_ar") or "").strip()
-    if vid_id and pinned_comment and studio_claim is None:
+    # Post AGT-09 (Jana) first engagement comment automatically when the video is live Public!
+    # (YouTube Data API v3 rejects commentThreads.insert on Private scheduled videos; scheduled
+    # videos receive Jana's first comment automatically from Cloudflare heartbeat as soon as they go Public.)
+    pinned_comment = str(
+        episode.get("pinned_comment_ar")
+        or (episode.get("script") or {}).get("pinned_comment_ar")
+        or ""
+    ).strip()
+    actual_privacy = str((actual_status.get("privacyStatus") if studio_claim is not None else sched["privacy_status"]) or "").lower()
+    if vid_id and pinned_comment and actual_privacy == "public":
         try:
             c_body = {"snippet": {"videoId": vid_id, "topLevelComment": {"snippet": {"textOriginal": pinned_comment}}}}
             c_req = urllib.request.Request(
@@ -2324,6 +2331,7 @@ def upload_to_youtube_resumable(mp4_path: Path, thumb_path: Path, episode: dict[
                 method="POST",
             )
             open_upload(c_req, timeout=20).read()
+            print(f"[YT COMMENT OK] AGT-09 Jana posted first engagement comment on public video {vid_id}")
         except Exception as e:
             print(f"[WARN] First comment skipped: {e}")
 

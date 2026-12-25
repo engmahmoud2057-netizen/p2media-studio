@@ -435,7 +435,7 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
         if mode == "whiteboard_animation"
         else ("transparent" if card_op <= 0.04 else f"rgba(7,18,26,{round(card_op, 2)})")
     )
-    card_border = "none" if card_op <= 0.04 else "1.6px solid rgba(230,194,122,0.34)"
+    card_border = "none" if card_op <= 0.04 else f"1.6px solid {accent}55"
     card_shadow = "none" if card_op <= 0.04 else "0 28px 72px rgba(0,0,0,0.55)"
     pos = str(scene.get("text_position") or "center")
     justify_css = "flex-start" if pos == "top" else ("flex-end" if pos == "bottom" else "center")
@@ -454,7 +454,7 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
   * {{ box-sizing:border-box; margin:0; padding:0; letter-spacing:0 !important; }}
   body {{
     width:{width}px; height:{height}px; overflow:hidden; position:relative;
-    background: radial-gradient(circle at {glow_x}% {glow_shift}%, rgba(230,194,122,0.28), {surface_bg} 64%);
+    background: radial-gradient(circle at {glow_x}% {glow_shift}%, {accent}44, {surface_bg} 64%);
     color:{text_color};
     font-family: {font_css_stack};
     font-feature-settings: "liga" 1, "calt" 1;
@@ -472,11 +472,11 @@ def _render_scene_html(scene: dict[str, Any], width: int, height: int, progress:
       {f'<div style="font-size:{36 if active_ph else 31}px;line-height:1.68;color:{"#0f172a" if mode == "whiteboard_animation" else "#ffffff" if active_ph else "#e2e8f0"};font-weight:{700 if active_ph else 500};text-shadow:0 3px 16px rgba(0,0,0,0.82);">{body}</div>{ph_badge}' if body else ''}
       {extra_block if mode != "islamic_geometric_patterns" else ""}
     </div>
-    {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid rgba(230,194,122,0.45);">{citation}</div>' if citation else ''}
-    {f'<div style="margin-top:8px;font-size:24px;font-weight:700;color:#ffffff;text-align:center;line-height:1.5;background:linear-gradient(90deg,rgba(230,194,122,0.28),rgba(16,185,129,0.28));padding:13px 28px;border-radius:999px;border:1.5px solid {accent};box-shadow:0 10px 28px rgba(0,0,0,0.4);">{cta}</div>' if cta else ''}
+    {f'<div style="font-size:27px;font-weight:700;color:{accent};background:rgba(7,20,26,0.78);padding:11px 28px;border-radius:999px;border:1.4px solid {accent}77;">{citation}</div>' if citation else ''}
+    {f'<div style="margin-top:8px;font-size:24px;font-weight:700;color:#ffffff;text-align:center;line-height:1.5;background:linear-gradient(90deg,{accent}44,{accent}22);padding:13px 28px;border-radius:999px;border:1.5px solid {accent};box-shadow:0 10px 28px rgba(0,0,0,0.4);">{cta}</div>' if cta else ''}
   </div>
   <div style="position:absolute;bottom:68px;inset-inline:68px;height:6px;border-radius:99px;background:rgba(255,255,255,0.12);overflow:hidden;z-index:3;">
-    <div style="height:100%;width:{round(progress * 100, 1)}%;background:linear-gradient(90deg,{accent},#34d399);"></div>
+    <div style="height:100%;width:{round(progress * 100, 1)}%;background:linear-gradient(90deg,{accent},{accent}cc);"></div>
   </div>
 </body></html>"""
 
@@ -1105,7 +1105,7 @@ def render_tamanina_viral_thumbnail_jpg(
           <div style="padding:15px 40px;border-radius:999px;background:rgba(6,16,24,0.82);backdrop-filter:blur(14px);border:2px solid {accent};color:{accent};font-size:38px;font-weight:700;box-shadow:0 14px 36px rgba(0,0,0,0.52);">{ch_esc}</div>
           <div style="width:100%;padding:60px 50px;border-radius:44px;background:rgba(6,15,24,0.70);backdrop-filter:blur(22px);border:2px solid {accent}88;box-shadow:0 34px 96px rgba(0,0,0,0.70),inset 0 1px 0 rgba(255,255,255,0.22);">
             <div style="font-size:{font_px}px;font-weight:700;line-height:1.42;color:#FFFFFF;text-shadow:0 10px 34px rgba(0,0,0,0.92);">{h_html}</div>
-            <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,{accent},#34d399);margin:34px auto 24px;box-shadow:0 0 18px {accent}77;"></div>
+            <div style="width:160px;height:6px;border-radius:99px;background:linear-gradient(90deg,transparent,{accent},transparent);margin:34px auto 24px;box-shadow:0 0 18px {accent}77;"></div>
             {f'<div style="font-size:40px;font-weight:700;color:{accent};">{c_esc}</div>' if c_esc else ''}
           </div>
           {f'<div style="padding:18px 42px;border-radius:999px;background:linear-gradient(90deg,{accent}40,rgba(16,185,129,0.34));border:2px solid {accent};font-size:34px;font-weight:700;color:#FFFFFF;box-shadow:0 14px 38px rgba(0,0,0,0.55);">{cta_esc}</div>' if cta_esc else '<div></div>'}

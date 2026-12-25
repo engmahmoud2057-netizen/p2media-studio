@@ -520,3 +520,111 @@ export async function runCouncilCriticPass(env, {
   }
   return { approved: true, skipped: true, reason: 'CRITIC_TIMEOUT_FAIL_OPEN' };
 }
+
+/**
+ * AGT-09 (Jana — Community & Publishing): Automatically posts the employee-authored
+ * first engagement comment (`pinned_comment_ar`) on newly Public (`published_youtube_verified`)
+ * videos once YouTube flips them from scheduled Private -> Public.
+ * Strictly idempotent (`first-comment-posted:${channelId}:${epId}`), $0.00, 0 LLM calls, Fail-Open.
+ */
+export async function postJanaFirstCommentsForPublicEpisodes(db, env, {
+  channelId = 'tamanina_space',
+  fetchImpl = fetch,
+  limit = 2,
+} = {}) {
+  if (!db || env?.P2MEDIA_RUNTIME_ENV !== 'production') {
+    return { ok: false, skipped: true, posted: 0, reason: 'NOT_PRODUCTION' };
+  }
+  const creds = await resolveYouTubeOAuthCredentialsAsync(env, channelId).catch(() => null);
+  if (!creds?.clientId || !creds?.clientSecret || !creds?.refreshToken) {
+    return { ok: false, skipped: true, posted: 0, reason: 'OAUTH_UNAVAILABLE' };
+  }
+  const rowsRes = await db.prepare(
+    `SELECT e.id, e.youtube_video_id, json_extract(e.script_json, '$.pinned_comment_ar') AS pinned_comment_ar
+       FROM creator_episodes e
+      WHERE e.channel_id = ?
+        AND e.publish_status = 'published_youtube_verified'
+        AND COALESCE(TRIM(e.youtube_video_id), '') <> ''
+        AND json_valid(e.script_json)
+        AND COALESCE(TRIM(json_extract(e.script_json, '$.pinned_comment_ar')), '') <> ''
+        AND datetime(e.created_at) >= datetime('now', '-4 days')
+        AND NOT EXISTS (
+          SELECT 1 FROM omega_idempotency_keys k
+           WHERE k.idempotency_key = 'first-comment-posted:' || e.channel_id || ':' || e.id
+             AND k.status = 'COMPLETED'
+        )
+      ORDER BY e.updated_at DESC LIMIT ?`
+  ).bind(channelId, limit).all().catch(() => ({ results: [] }));
+  const candidates = rowsRes?.results || [];
+  if (!candidates.length) return { ok: true, skipped: true, posted: 0, reason: 'NO_PENDING_PUBLIC_COMMENTS' };
+
+  let accessToken = '';
+  try {
+    const tokRes = await fetchImpl('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(8000),
+      body: new URLSearchParams({
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        refresh_token: creds.refreshToken,
+        grant_type: 'refresh_token',
+      }).toString(),
+    });
+    const tokData = tokRes?.ok ? await tokRes.json().catch(() => null) : null;
+    accessToken = String(tokData?.access_token || '').trim();
+  } catch { /* fail-open */ }
+  if (!accessToken) return { ok: false, skipped: true, posted: 0, reason: 'TOKEN_REFRESH_FAILED' };
+
+  const postedIds = [];
+  for (const ep of candidates) {
+    const commentText = String(ep.pinned_comment_ar || '').trim().slice(0, 500);
+    if (!commentText) continue;
+    const idemKey = `first-comment-posted:${channelId}:${ep.id}`;
+    const corr = uid('OMG-CMT');
+    const nowIso = new Date().toISOString();
+    const claim = await db.prepare(
+      `INSERT INTO omega_idempotency_keys
+         (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+       VALUES (?, 'jana_first_comment', ?, ?, 'IN_PROGRESS', '{}', ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET
+         correlation_id = excluded.correlation_id, status = 'IN_PROGRESS', updated_at = excluded.updated_at
+       WHERE omega_idempotency_keys.status IN ('FAILED_RETRYABLE', 'ABANDONED_STALE_LOCK')`
+    ).bind(idemKey, channelId, corr, nowIso, nowIso).run().catch(() => null);
+    if (!claim?.success || Number(claim?.meta?.changes || 0) !== 1) continue;
+
+    try {
+      const resp = await fetchImpl('https://www.googleapis.com/youtube/v3/commentThreads?part=snippet', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          snippet: {
+            videoId: ep.youtube_video_id,
+            topLevelComment: { snippet: { textOriginal: commentText } },
+          },
+        }),
+      });
+      const data = resp?.ok ? await resp.json().catch(() => null) : null;
+      const commentId = String(data?.id || '').trim();
+      if (resp?.ok && commentId) {
+        await db.prepare(
+          `UPDATE omega_idempotency_keys SET status = 'COMPLETED', response_json = ?, updated_at = ?
+            WHERE idempotency_key = ? AND correlation_id = ?`
+        ).bind(JSON.stringify({ video_id: ep.youtube_video_id, comment_id: commentId, agent_id: 'AGT-09' }), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+        postedIds.push({ episode_id: ep.id, video_id: ep.youtube_video_id, comment_id: commentId });
+      } else {
+        await db.prepare(
+          `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+            WHERE idempotency_key = ? AND correlation_id = ?`
+        ).bind(JSON.stringify({ http_status: resp?.status || 0 }), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+      }
+    } catch (err) {
+      await db.prepare(
+        `UPDATE omega_idempotency_keys SET status = 'FAILED_RETRYABLE', response_json = ?, updated_at = ?
+          WHERE idempotency_key = ? AND correlation_id = ?`
+      ).bind(JSON.stringify({ error: String(err?.message || err).slice(0, 120) }), new Date().toISOString(), idemKey, corr).run().catch(() => {});
+    }
+  }
+  return { ok: true, posted: postedIds.length, items: postedIds };
+}
