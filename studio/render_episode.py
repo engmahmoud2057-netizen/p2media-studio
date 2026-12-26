@@ -3732,6 +3732,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "bg_hex": str(s.get("bg_hex") or bg_hex),
                 "accent_hex": str(s.get("accent_hex") or accent_hex),
                 "text_hex": str(s.get("text_hex") or palette.get("text") or ""),
+                "metrics": s.get("metrics") if isinstance(s.get("metrics"), list) else (sc.get("metrics") if isinstance(sc.get("metrics"), list) else []),
+                "steps": s.get("steps") if isinstance(s.get("steps"), list) else (sc.get("steps") if isinstance(sc.get("steps"), list) else []),
+                "nodes": s.get("nodes") if isinstance(s.get("nodes"), list) else (sc.get("nodes") if isinstance(sc.get("nodes"), list) else []),
                 "is_quran_recitation": False,
             }
 
