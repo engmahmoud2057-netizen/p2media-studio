@@ -341,7 +341,14 @@ def build_acting_performance(tts_text: str, clean_text: str, character_ar: str, 
             elif ".." in tagged:
                 tagged = tagged.replace("..", " <short pause> ", 1)
         tagged = re.sub(r"\s+", " ", tagged).strip()
-        return tagged, acting_style_override.strip()[:260]
+        style_str = acting_style_override.strip()
+        # Enforce authentic Cairo Egyptian Arabic accent unless Classical/Quran/Egyptian is already explicitly specified!
+        if not re.search(r"(egypt|cairo|classical|quran|fusha|msa|مصري|قاهري|فصحى)", style_str, re.I):
+            style_str = (
+                "Speak strictly in natural everyday Cairo Egyptian Arabic (عامية مصرية قاهرية طبيعية، نطق الجيم جيم مصرية والقاف همزة عامية حيث يناسب، بدون تشكيل فصحى أو تنوين); "
+                + style_str
+            )
+        return tagged, style_str[:320]
     if character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث") or "راوي" in character_ar:
         tagged = tts_text
         if "<short pause>" not in tagged:
@@ -3470,7 +3477,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             "cinematic_motion_graphics": "creative_cinematic_motion_graphics",
         }
         m = aliases.get(m, m)
-        return m if m in SUPPORTED_MOTION_MODES else "islamic_geometric_patterns"
+        return m if m in SUPPORTED_MOTION_MODES else "arabic_kinetic_typography"
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     work = OUT_DIR / "work_tamanina"
@@ -3579,7 +3586,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
         "desert dunes sunset soft wind golden light",
     ]
     layout_styles_pool = ["editorial_luxury", "kinetic_spotlight", "modern_bento_glass", "split_cinematic"]
-    thumbnail_styles_pool = ["curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"]
+    thumbnail_styles_pool = ["modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "cinematic_minimal_glow", "editorial_poster", "split_contrast_badge", "curiosity_spotlight"]
     palette = sc.get("palette") if isinstance(sc.get("palette"), dict) else {}
     default_bg, default_acc = palettes_pool[ep_seed % len(palettes_pool)]
     raw_bg = str(palette.get("bg") or "").strip()
@@ -3593,7 +3600,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     ep_layout_style = str(sc.get("graphic_style") or sc.get("layout_style") or layout_styles_pool[ep_seed % len(layout_styles_pool)]).strip().lower()
     ep_thumb_style = str(sc.get("thumbnail_style") or thumbnail_styles_pool[ep_seed % len(thumbnail_styles_pool)]).strip().lower()
     ep_highlight_keywords = sc.get("highlight_keywords_ar")
-    default_mode = _norm_mode(str(sc.get("motion_mode") or "islamic_geometric_patterns"))
+    default_mode = _norm_mode(str(sc.get("motion_mode") or "arabic_kinetic_typography"))
     pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
     pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
 
@@ -3720,7 +3727,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 "text_align": str(s.get("text_align") or sc.get("text_align") or "center"),
                 "card_opacity": s.get("card_opacity") if s.get("card_opacity") is not None else sc.get("card_opacity"),
                 "scrim_opacity": s.get("scrim_opacity") if s.get("scrim_opacity") is not None else sc.get("scrim_opacity"),
-                "show_ornament": s.get("show_ornament") if "show_ornament" in s else (sc.get("show_ornament") if "show_ornament" in sc else is_religious_channel),
+                "show_ornament": bool(s["show_ornament"]) if "show_ornament" in s else (bool(sc["show_ornament"]) if "show_ornament" in sc else False),
                 "headline_size_px": s.get("headline_size_px") if s.get("headline_size_px") is not None else sc.get("headline_size_px"),
                 "bg_hex": str(s.get("bg_hex") or bg_hex),
                 "accent_hex": str(s.get("accent_hex") or accent_hex),
@@ -4128,8 +4135,9 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         bg_hex = new_bg
                     if new_gstyle in ("editorial_luxury", "modern_bento_glass", "kinetic_spotlight", "split_cinematic", "centered_card"):
                         ep_layout_style = new_gstyle
-                    if new_tstyle in ("curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"):
+                    if new_tstyle in ("modern_minimal_clean", "asymmetric_editorial", "bold_contrast_card", "curiosity_spotlight", "editorial_poster", "split_contrast_badge", "cinematic_minimal_glow"):
                         ep_thumb_style = new_tstyle
+                        modern_style = new_tstyle
                     if new_thook and len(new_thook) >= 6:
                         viral_headline = new_thook[:88]
                     if new_kws:
@@ -4171,19 +4179,23 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                             upgraded_any = True
                     if upgraded_any:
                         total_dur = _concat_segments(scene_segments, out_mp4)
-                        run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+                        if not dedicated_thumb_bg_ok and not clean_hero_frames:
+                            run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
                     render_tamanina_viral_thumbnail_jpg(
                         headline_ar=viral_headline,
                         citation_ar=str(verified_ayah.get("citation") or "") if is_religious_channel else "",
                         channel_name_ar=channel_badge_ar,
                         accent_hex=accent_hex,
                         bg_hex=bg_hex,
+                        text_hex=str(palette.get("text") or "#FFFFFF"),
                         bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                         output_jpg=thumb_jpg,
-                        thumbnail_style=ep_thumb_style,
+                        thumbnail_style=modern_style,
                         highlight_keywords_ar=ep_highlight_keywords,
                         cta_badge_ar=thumb_cta_ar,
-                        show_ornament=is_religious_channel,
+                        show_ornament=thumb_show_ornament,
+                        show_channel_badge=show_badge,
+                        font_family=ep_font_family or "Cairo",
                     )
                     art_review["upgraded"] = True
                     print(f"[AGT-05 YARA AUTO-UPGRADE DONE] style={ep_layout_style} | thumb={ep_thumb_style} | accent={accent_hex}")
@@ -4244,15 +4256,15 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
             print("[CINEMA VISION SELF-REPAIR] Candidate repairs below threshold -> restored qualified Production champion.")
 
         def _repair_cinema_candidate(iter_num: int, strategy: str, defects: list[Any], _champ: dict[str, Any]) -> dict[str, Any] | None:
-            nonlocal ep_layout_style, ep_thumb_style, accent_hex, total_dur
+            nonlocal ep_layout_style, ep_thumb_style, modern_style, accent_hex, total_dur
             cand_segments: list[Path] = []
             if strategy == "layout_and_contrast_swap":
                 ep_layout_style = "editorial_luxury" if ep_layout_style != "editorial_luxury" else "kinetic_spotlight"
-                ep_thumb_style = "curiosity_spotlight" if ep_thumb_style != "curiosity_spotlight" else "editorial_poster"
-                accent_hex = genome_highlight_hex
+                # Stay strictly within ultra-modern clutter-free styles (NEVER revert to legacy dark box or gold!)
+                modern_style = "modern_minimal_clean" if modern_style != "modern_minimal_clean" else "asymmetric_editorial"
+                ep_thumb_style = modern_style
             elif strategy == "effect_genome_typography_refinement":
-                ep_layout_style = "modern_bento_glass"
-                accent_hex = "#F6C967"
+                ep_layout_style = "split_cinematic" if ep_layout_style != "split_cinematic" else "modern_bento_glass"
 
             for rec in rendered_scene_records:
                 spec = dict(rec["scene_spec"])
@@ -4306,19 +4318,24 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 cand_segments.append(cand_seg)
 
             total_dur = _concat_segments(cand_segments, out_mp4)
-            run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
+            # NEVER overwrite Yara's dedicated FLUX AI poster or clean pre-caption hero frame with a text-covered video frame!
+            if not dedicated_thumb_bg_ok and not clean_hero_frames:
+                run_cmd(["ffmpeg", "-y", "-ss", str(min(2.0, max(0.5, total_dur * 0.15))), "-i", str(out_mp4), "-vframes", "1", "-q:v", "2", str(raw_frame_jpg)])
             render_tamanina_viral_thumbnail_jpg(
                 headline_ar=viral_headline,
                 citation_ar=str(verified_ayah.get("citation") or "") if is_religious_channel else "",
                 channel_name_ar=channel_badge_ar,
                 accent_hex=accent_hex,
                 bg_hex=bg_hex,
+                text_hex=str(palette.get("text") or "#FFFFFF"),
                 bg_image_path=raw_frame_jpg if raw_frame_jpg.exists() else None,
                 output_jpg=thumb_jpg,
-                thumbnail_style=ep_thumb_style,
+                thumbnail_style=modern_style,
                 highlight_keywords_ar=ep_highlight_keywords,
                 cta_badge_ar=thumb_cta_ar,
-                show_ornament=is_religious_channel,
+                show_ornament=thumb_show_ornament,
+                show_channel_badge=show_badge,
+                font_family=ep_font_family or "Cairo",
             )
             cs_png = _build_4frame_contact_sheet_png(out_mp4, work / f"{ep_clean}_cinema_cs_{iter_num}.png")
             return {"mp4": out_mp4, "thumb_jpg": thumb_jpg, "contact_sheet_png": cs_png}
