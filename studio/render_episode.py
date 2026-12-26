@@ -330,33 +330,60 @@ GEMINI_TTS_MODELS: list[str] = [
 _EXHAUSTED_TTS_MODELS: set[str] = set()
 
 
-def build_acting_performance(tts_text: str, clean_text: str, character_ar: str, acting_style_override: str = "") -> tuple[str, str]:
-    """AGT-06 (فارس): Builds dynamic per-line theatrical Cairo voice-acting direction + official Gemini 3.8 inline tags
-    (<gasp>, <sigh>, <laugh>, <short pause>) tailored to each channel's genre & scene emotion!"""
+def build_acting_performance(
+    tts_text: str,
+    clean_text: str,
+    character_ar: str,
+    acting_style_override: str = "",
+    dialect: str = "egyptian",
+) -> tuple[str, str]:
+    """AGT-06 (فارس): Builds dynamic per-line voice-acting direction + official Gemini 3.8 inline tags
+    (<gasp>, <sigh>, <laugh>, <short pause>) dynamically matched to the channel's language/dialect (Egyptian, English, Gulf, Fusha, etc.)!"""
+    d_norm = str(dialect or "egyptian").strip().lower()
+    has_arabic = bool(re.search(r"[\u0600-\u06FF]", str(clean_text or "")))
+    is_english = (not has_arabic) or d_norm in ("english", "en", "en-us", "en-gb", "american", "british")
+    is_gulf = has_arabic and d_norm in ("saudi", "gulf", "khaleeji", "ar-sa", "ar-ae")
+    is_fusha = has_arabic and d_norm in ("fusha", "msa", "classical", "ar")
+
+    def _inject_pause_tags(raw_t: str) -> str:
+        t = raw_t
+        if "<short pause>" not in t:
+            if "…" in t:
+                t = t.replace("…", " <short pause> ", 1)
+            elif ".." in t:
+                t = t.replace("..", " <short pause> ", 1)
+        return re.sub(r"\s+", " ", t).strip()
+
     if acting_style_override and acting_style_override.strip():
-        tagged = tts_text
-        if "<short pause>" not in tagged:
-            if "…" in tagged:
-                tagged = tagged.replace("…", " <short pause> ", 1)
-            elif ".." in tagged:
-                tagged = tagged.replace("..", " <short pause> ", 1)
-        tagged = re.sub(r"\s+", " ", tagged).strip()
+        tagged = _inject_pause_tags(tts_text)
         style_str = acting_style_override.strip()
-        # Enforce authentic Cairo Egyptian Arabic accent unless Classical/Quran/Egyptian is already explicitly specified!
-        if not re.search(r"(egypt|cairo|classical|quran|fusha|msa|مصري|قاهري|فصحى)", style_str, re.I):
+        if is_english:
+            if not re.search(r"(english|american|british)", style_str, re.I):
+                style_str = f"Speak in natural, clear, engaging human English; {style_str}"
+        elif is_gulf:
+            if not re.search(r"(saudi|gulf|khaleeji|خليجي|سعودي)", style_str, re.I):
+                style_str = f"Speak in natural everyday Gulf/Saudi Arabic without formal Fusha tanween; {style_str}"
+        elif is_fusha:
+            if not re.search(r"(classical|fusha|msa|standard arabic|فصحى)", style_str, re.I):
+                style_str = f"Speak in clear, warm Modern Standard Arabic (فصحى معاصرة واضحة); {style_str}"
+        elif not re.search(r"(egypt|cairo|classical|quran|fusha|msa|saudi|gulf|english|مصري|قاهري|فصحى)", style_str, re.I):
             style_str = (
                 "Speak strictly in natural everyday Cairo Egyptian Arabic (عامية مصرية قاهرية طبيعية، نطق الجيم جيم مصرية والقاف همزة عامية حيث يناسب، بدون تشكيل فصحى أو تنوين); "
                 + style_str
             )
         return tagged, style_str[:320]
+
+    if is_english:
+        return _inject_pause_tags(tts_text), (
+            "warm, natural, engaging human English storytelling voice; crisp articulation, natural breath pauses, zero robotic monotone"
+        )
+
     if character_ar in ("الراوي الهادئ", "الراوي", "المقدم", "المُقدِّم", "المتحدث") or "راوي" in character_ar:
-        tagged = tts_text
-        if "<short pause>" not in tagged:
-            if "…" in tagged:
-                tagged = tagged.replace("…", " <short pause> ", 1)
-            elif ".." in tagged:
-                tagged = tagged.replace("..", " <short pause> ", 1)
-        tagged = re.sub(r"\s+", " ", tagged).strip()
+        tagged = _inject_pause_tags(tts_text)
+        if is_gulf:
+            return tagged, "warm, calm, compassionate Gulf/Saudi Arabic reflection voice; natural everyday Gulf pronunciation without formal tanween"
+        if is_fusha:
+            return tagged, "warm, calm, clear Modern Standard Arabic reflection voice; measured pacing, natural pauses, zero shouting"
         calm_style = (
             "warm, calm, serene, deeply compassionate Cairo Egyptian spiritual reflection voice; "
             "speak natural everyday Egyptian Arabic without Classical Arabic tanween or formal case endings; "
@@ -587,8 +614,13 @@ def synthesize_character_voice(text: str, voice_name: str, character_ar: str, di
             "silent fallback to other voice engines is disabled to preserve canonical character voices!"
         )
 
-    tts_text = prepare_egyptian_tts_text(clean_text, character_ar)
-    tagged_text, style_desc = build_acting_performance(tts_text, clean_text, character_ar, acting_style_override=acting_style_override)
+    d_norm_tts = str(dialect or "egyptian").strip().lower()
+    has_ar_tts = bool(re.search(r"[\u0600-\u06FF]", clean_text))
+    is_eg_tts = has_ar_tts and d_norm_tts in ("egyptian", "ar-eg", "cairo", "")
+    tts_text = prepare_egyptian_tts_text(clean_text, character_ar) if is_eg_tts else clean_text
+    tagged_text, style_desc = build_acting_performance(
+        tts_text, clean_text, character_ar, acting_style_override=acting_style_override, dialect=d_norm_tts
+    )
     plain_tts_text = re.sub(r"<[^>]+>", " ", tts_text).strip()
     plain_tts_text = re.sub(r"\s+", " ", plain_tts_text)
 
@@ -3657,8 +3689,18 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                 scene_char = "الراوي الهادئ"
             else:
                 scene_char = raw_char_in or "الراوي التمثيلي"
+            scene_dialect = str(s.get("dialect") or sc.get("dialect") or episode.get("dialect") or "egyptian").strip().lower()
+            line_has_ar = bool(re.search(r"[\u0600-\u06FF]", line))
+            if not line_has_ar or scene_dialect in ("english", "en", "en-us", "en-gb", "american", "british"):
+                scene_dialect = "english"
             scene_acting = str(s.get("voice_acting_style_en") or sc.get("voice_acting_style_en") or "").strip()
-            if ch_id == "tamanina_space" or is_religious_channel:
+            if scene_dialect == "english":
+                if not scene_acting:
+                    scene_acting = (
+                        "natural, warm, engaging English documentary and storytelling narration; "
+                        "crisp articulation, dynamic human pacing, zero robotic monotone"
+                    )
+            elif ch_id == "tamanina_space" or is_religious_channel:
                 # Preserve warm, serene Egyptian spiritual narration — never let generic sitcom style leak in
                 if not scene_acting or "sitcom" in scene_acting.lower() or "comedy" in scene_acting.lower():
                     scene_acting = (
@@ -3668,16 +3710,16 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     )
             elif not scene_acting:
                 scene_acting = (
-                    "expressive theatrical Cairo Egyptian documentary and storytelling voice acting; "
+                    "expressive documentary and storytelling voice acting; "
                     "engaging dynamic pacing, clear dramatic emphasis matching the scene emotion, natural human energy"
                 )
             # Keep strict Gemini 3.8 TTS voice lock on tamanina_space (never silently drop to VoiceTut/Zozo!);
             # only allow VoiceTut fallback if ALLOW_VOICE_FALLBACK=1 was explicitly configured in the environment.
             prev_fb = os.environ.get("ALLOW_VOICE_FALLBACK", "0")
             try:
-                if ch_id != "tamanina_space":
+                if ch_id != "tamanina_space" and scene_dialect == "egyptian":
                     os.environ["ALLOW_VOICE_FALLBACK"] = "1"
-                _, eng = synthesize_character_voice(line, scene_voice, scene_char, "egyptian", raw_wav, acting_style_override=scene_acting)
+                _, eng = synthesize_character_voice(line, scene_voice, scene_char, scene_dialect, raw_wav, acting_style_override=scene_acting)
             finally:
                 os.environ["ALLOW_VOICE_FALLBACK"] = prev_fb
             wav_p = work / f"seg_{idx}_narration.wav"
