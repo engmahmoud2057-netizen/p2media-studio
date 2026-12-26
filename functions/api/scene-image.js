@@ -66,16 +66,22 @@ export async function onRequestPost({ request, env }) {
     }
   }
   const rawChar = String(body.character_id || 'zozo').toLowerCase().trim();
+  const isScenicOnly = Boolean(body.allow_scenic_only)
+    || reqChannelId === 'tamanina_space'
+    || ['scenic_backdrop', 'thumbnail_poster'].includes(rawChar);
   const primaryChar = ALLOWED_CHARS.has(rawChar) ? rawChar : 'zozo';
 
-  // Support multi-character scenes (up to 4 canonical references: input_image_0..3!)
-  const requestedIds = Array.isArray(body.character_ids) && body.character_ids.length
-    ? [...new Set(body.character_ids.map((c) => String(c || '').toLowerCase().trim()).filter((c) => ALLOWED_CHARS.has(c)))].slice(0, 4)
-    : [primaryChar];
-  if (!requestedIds.length) requestedIds.push(primaryChar);
+  // Support multi-character scenes (up to 4 canonical references: input_image_0..3!) — skipped for scenic-only channels!
+  const requestedIds = isScenicOnly
+    ? []
+    : (Array.isArray(body.character_ids) && body.character_ids.length
+      ? [...new Set(body.character_ids.map((c) => String(c || '').toLowerCase().trim()).filter((c) => ALLOWED_CHARS.has(c)))].slice(0, 4)
+      : [primaryChar]);
+  if (!isScenicOnly && !requestedIds.length) requestedIds.push(primaryChar);
 
   const sceneTheme = String(body.scene_theme || '').trim();
-  const customPrompt = String(body.scene_image_prompt_en || '').trim();
+  const directorShotStr = typeof body.director_shot === 'string' ? body.director_shot.trim() : '';
+  const customPrompt = String(body.scene_image_prompt_en || directorShotStr || '').trim();
   const directorShot = body.director_shot && typeof body.director_shot === 'object' ? body.director_shot : {};
   const isVertical = body.is_vertical !== false;
   const outW = Number(body.width) || (isVertical ? 576 : 1024);
@@ -158,15 +164,21 @@ export async function onRequestPost({ request, env }) {
   const creativeDirection = [customPrompt, shotDirectives].filter(Boolean).join(' | ')
     || (sceneTheme ? `Cinematic setting matching '${sceneTheme.replace(/_/g, ' ')}'` : 'Expressive cinematic Egyptian story scene');
 
-  const unifiedPrompt = [
-    `Raw unedited candid real-life iPhone home photograph (${isVertical ? 'vertical 9:16' : 'widescreen 16:9'}) of the EXACT SAME real domestic house cat shown in input_image_0`,
-    `(${charManifestDesc}).`,
-    `STRICT 1:1 IDENTITY & NATURAL ANATOMY LOCK: copy the exact face shape, fur patch geometry, nose color/freckles, ear shape, whiskers, and natural eye color directly from input_image_0 (ignore any neighboring cat ears at the edges of the reference crop).`,
-    `Natural ordinary real pet posture (sitting, lying, or standing on all four paws like a real house cat — NEVER standing upright like a human, NEVER anthropomorphic eyebrows or human smirk, NEVER holding spoons/food/objects in paws, NEVER wearing clothes/hats/glasses).`,
-    `Ordinary realistic Cairo home ambient light, authentic imperfect natural fur texture, zero CGI gloss, zero overly dramatic movie lighting, zero cartoon/3D look.`,
-    `Scene setting & natural feline moment (AGT-15 Director): ${creativeDirection}.`,
-    `Clear unobstructed natural cat face with both eyes open, relaxed natural closed mouth, clean lower 22% space for Arabic subtitles. NO TEXT, NO LOGOS, NO WATERMARKS, NO EXTRA RANDOM CATS.`,
-  ].join(' ');
+  const unifiedPrompt = isScenicOnly
+    ? [
+        creativeDirection,
+        `Photorealistic ultra-clean ${isVertical ? 'vertical 9:16' : 'widescreen 16:9'} cinema photography, rich natural texture, atmospheric lighting, clean negative space for typography.`,
+        `NO TEXT, NO LETTERS, NO ARABIC OR ENGLISH WORDS, NO LOGOS, NO WATERMARKS.`,
+      ].join(' ')
+    : [
+        `Raw unedited candid real-life iPhone home photograph (${isVertical ? 'vertical 9:16' : 'widescreen 16:9'}) of the EXACT SAME real domestic house cat shown in input_image_0`,
+        `(${charManifestDesc}).`,
+        `STRICT 1:1 IDENTITY & NATURAL ANATOMY LOCK: copy the exact face shape, fur patch geometry, nose color/freckles, ear shape, whiskers, and natural eye color directly from input_image_0 (ignore any neighboring cat ears at the edges of the reference crop).`,
+        `Natural ordinary real pet posture (sitting, lying, or standing on all four paws like a real house cat — NEVER standing upright like a human, NEVER anthropomorphic eyebrows or human smirk, NEVER holding spoons/food/objects in paws, NEVER wearing clothes/hats/glasses).`,
+        `Ordinary realistic Cairo home ambient light, authentic imperfect natural fur texture, zero CGI gloss, zero overly dramatic movie lighting, zero cartoon/3D look.`,
+        `Scene setting & natural feline moment (AGT-15 Director): ${creativeDirection}.`,
+        `Clear unobstructed natural cat face with both eyes open, relaxed natural closed mouth, clean lower 22% space for Arabic subtitles. NO TEXT, NO LOGOS, NO WATERMARKS, NO EXTRA RANDOM CATS.`,
+      ].join(' ');
   const promptTrimmed = unifiedPrompt.slice(0, 1900);
   const promptDigestBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(promptTrimmed));
   const promptSha256 = [...new Uint8Array(promptDigestBuf)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);

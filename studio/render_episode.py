@@ -3775,6 +3775,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         f"{base_url}/api/scene-image",
                         data=json.dumps({
                             "channel_id": ch_id,
+                            "scene_image_prompt_en": safe_flux_prompt,
                             "director_shot": safe_flux_prompt,
                             "width": 576,
                             "height": 1024,
@@ -4002,6 +4003,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     f"{t_base_url}/api/scene-image",
                     data=json.dumps({
                         "channel_id": ch_id,
+                        "scene_image_prompt_en": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
                         "director_shot": f"{safe_thumb_prompt}, no text, no letters, no watermark, ultra clean modern poster composition",
                         "width": 576,
                         "height": 1024,

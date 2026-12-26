@@ -1155,3 +1155,40 @@ test('Scalable Khalid Archive Anti-Repetition (unlimited history, zero 20-cap), 
     sql.close();
   }
 });
+
+test('Scene Image API (/api/scene-image) scenic-only FLUX.2 Klein path accepts string director_shot for tamanina_space without Zozo cat injection while keeping modesty guard', async () => {
+  const { onRequestPost } = await import('../functions/api/scene-image.js');
+  let capturedPrompt = '';
+  let capturedHasInputImage = false;
+  const fakeEnv = {
+    STUDIO_BRIDGE_KEY: 'test-bridge-secret',
+    AI: {
+      run: async (_model, opts) => {
+        const rawText = await new Response(opts.multipart.body, { headers: { 'content-type': opts.multipart.contentType } }).text();
+        capturedPrompt = rawText;
+        capturedHasInputImage = rawText.includes('input_image_0');
+        return { image: Buffer.alloc(1600, 0x41).toString('base64') };
+      },
+    },
+  };
+  const req = new Request('https://p2media-studio.pages.dev/api/scene-image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-bridge-secret' },
+    body: JSON.stringify({
+      channel_id: 'tamanina_space',
+      director_shot: 'close-up of a steaming cup of tea on a worn wooden kitchen table, warm dim light',
+      width: 576,
+      height: 1024,
+      character_id: 'thumbnail_poster',
+      allow_scenic_only: true,
+    }),
+  });
+  const res = await onRequestPost({ request: req, env: fakeEnv });
+  assert.equal(res.status, 200, 'Scenic FLUX.2 Klein request with string director_shot must return 200 (not 400 MISSING_DIRECTOR_PROMPT)');
+  const data = await res.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.reference_used, false, 'tamanina_space scenic poster must NOT attach Zozo cat reference');
+  assert.equal(capturedHasInputImage, false);
+  assert.match(capturedPrompt, /steaming cup of tea/);
+  assert.doesNotMatch(capturedPrompt, /domestic house cat/i);
+});
