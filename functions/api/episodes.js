@@ -2,7 +2,7 @@ import {validMediaReceipt,reconcileStudioAssignments} from '../_workday-delivery
 import { auditStudio, checkBeforeStudio, pullReserve, releasePolicy } from '../_studio-reserve.js';
 import { verifyFirstDraftLessonCompliance } from '../_omega-learning-verifier.js';
 import { getEmployeeCraftBrief } from '../_omega-employee-craft-library.js';
-import { loadLatestMarwanCompetitorBrief } from '../_omega-competitor-scout.js';
+import { loadLatestMarwanCompetitorBrief, loadLatestSalmaSelfAuditBrief } from '../_omega-competitor-scout.js';
 import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
@@ -3369,7 +3369,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       .map((r) => `${String(r?.sched_utc || '').slice(0, 10)} ${String(r?.sched_cairo || String(r?.sched_utc || '').slice(11, 16))}`)
       .filter(Boolean);
     const publishTimeDirectiveAr = `\nتوقيت النشر (حرية كاملة للفريق 24 ساعة — لا تلتزموا بساعة ثابتة): اختاروا أنسب ساعة نشر بتوقيت القاهرة (صيغة HH:MM في recommended_publish_time_cairo مع تعليل قصير في publish_time_rationale_ar) بناءً على مصلحة القناة ومزاج الحلقة والجمهور المصري.${occupiedCairoSummary.length ? ` المواعيد المحجوزة حالياً على يوتيوب (اختاروا ساعة مختلفة لتجنب التزاحم): ${occupiedCairoSummary.join(' | ')}` : ''}`;
-    const [liveYtAutocomplete, marwanPodBrief] = await Promise.all([
+    const [liveYtAutocomplete, marwanPodBrief, salmaSelfPodBrief] = await Promise.all([
       researchLiveTagsAndHashtags(env, {
         topicAr: effTopic,
         titleAr: agt08ApprovedTitle || '',
@@ -3379,6 +3379,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         skipAiSeo: true,
       }).catch(() => null),
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 650 }).catch(() => null),
+      loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 550 }).catch(() => null),
     ]);
     const liveAutocompleteTags = Array.isArray(liveYtAutocomplete?.youtube_tags) ? liveYtAutocomplete.youtube_tags.slice(0, 10) : [];
     const adamCraftBrief = getEmployeeCraftBrief('AGT-08', { maxChars: 340 })?.brief_ar || '';
@@ -3391,6 +3392,7 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
         : '',
       adamCraftBrief ? `\n${adamCraftBrief}` : '',
       marwanPodBrief?.brief_ar ? `\n${marwanPodBrief.brief_ar}` : '',
+      salmaSelfPodBrief?.brief_ar ? `\n${salmaSelfPodBrief.brief_ar}` : '',
     ].filter(Boolean).join('');
 
     const shariaRules = `3) مراجعة الضوابط الشرعية ومنع الشبهات (مسؤولية هاجر AGT-07 وليلى AGT-11 — إلزامية):
@@ -5187,8 +5189,9 @@ export async function replenishEvergreenReserveEpisode(rawEnv, {
     const recentTitles = (recentRowsRes?.results || []).map((r) => r.title_ar).filter(Boolean);
     const bible = extractJsonSafe(chRow.character_bible_json) || {};
 
-    const [marwanEvBrief, evLiveAuto] = await Promise.all([
+    const [marwanEvBrief, salmaSelfEvBrief, evLiveAuto] = await Promise.all([
       loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 600 }).catch(() => null),
+      loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 500 }).catch(() => null),
       researchLiveTagsAndHashtags(env, {
         topicAr: 'قصة إنسانية قصيرة حكمة وراحة نفسية',
         channel: chRow,
@@ -5207,6 +5210,7 @@ ${yaraCraftBrief}
 ${adamEvBrief}
 ${evLiveAutoTags.length ? `كلمات بحث YouTube Egypt Autocomplete الحية للاستلهام: ${JSON.stringify(evLiveAutoTags)}` : ''}
 ${marwanEvBrief?.brief_ar || ''}
+${salmaSelfEvBrief?.brief_ar || ''}
 المطلوب: ابتكار حلقة شورت (short) **احتياطية دائمة الصلاحية (evergreen)** صالحة للنشر في أي يوم وأي فصل بدون إشارة للشتاء أو الصيف أو تاريخ معين، ومبتكرة خارج الصندوق (قصة إنسانية/حرفية/موقف يومي/علم نفس عن الأمانة، إتقان العمل، الكلمة الطيبة، جبر الخواطر، أو الحكمة الهادئة — ابتعد تماماً عن تكرار موضوع «الفقد» أو «الشتاء» أو أي عنوان سابق!).
 مواضيع وعناوين سابقة ممنوع تكرارها: ${[...recentTitles.slice(0, 10), ...(recentRepWindow?.topics || []).slice(0, 6)].join(' | ') || 'لا يوجد'}
 قواعد صارمة:

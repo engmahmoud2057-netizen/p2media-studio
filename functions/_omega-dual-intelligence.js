@@ -2136,6 +2136,9 @@ async function executePublicNumericTask(db, env = {}, {
         if (roleContext.marwan_viral_market_brief?.brief_ar) {
           payload.marwan_viral_market_brief = String(roleContext.marwan_viral_market_brief.brief_ar).slice(0, 560);
         }
+        if (roleContext.salma_channel_self_audit_brief?.brief_ar) {
+          payload.salma_channel_self_audit_brief = String(roleContext.salma_channel_self_audit_brief.brief_ar).slice(0, 520);
+        }
         if (Array.isArray(roleContext.recent_creative_proposals) && roleContext.recent_creative_proposals.length) {
           payload.creative_proposals = roleContext.recent_creative_proposals.slice(0, 2);
         }
@@ -2223,6 +2226,12 @@ async function executePublicNumericTask(db, env = {}, {
         const cleanMarwan = String(antiRepetitionContext.marwanCompetitorBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 1100);
         if (cleanMarwan && !containsCredentialPattern(cleanMarwan)) {
           lines.push(cleanMarwan);
+        }
+      }
+      if (typeof antiRepetitionContext.salmaSelfAuditBrief === 'string' && antiRepetitionContext.salmaSelfAuditBrief.trim()) {
+        const cleanSalmaSelf = String(antiRepetitionContext.salmaSelfAuditBrief).replace(/https?:\/\/\S+/gi, '').slice(0, 750);
+        if (cleanSalmaSelf && !containsCredentialPattern(cleanSalmaSelf)) {
+          lines.push(cleanSalmaSelf);
         }
       }
       if (typeof antiRepetitionContext.khalidCriticFeedback === 'string' && antiRepetitionContext.khalidCriticFeedback.trim()) {
@@ -2458,9 +2467,10 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null, khalidRevisionRound = 0 } = {}) {
+  const revSuffix = Number(khalidRevisionRound) > 0 ? `:khalid-rev-${Math.floor(Number(khalidRevisionRound))}` : '';
   return executePublicNumericTask(db, env, {
-    task: 'council', founderFollowup, councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}`,
+    task: 'council', founderFollowup, councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}${revSuffix}`,
     publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext,
   });
 }

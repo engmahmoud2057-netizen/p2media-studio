@@ -22,7 +22,13 @@ import {
 } from './_creator-core.js';
 import { hydrateEnvConfig } from './_omega-env-config.js';
 import { getEmployeeCraftBrief, syncCraftLibraryToOmegaKnowledge } from './_omega-employee-craft-library.js';
-import { loadLatestMarwanCompetitorBrief, postJanaFirstCommentsForPublicEpisodes, runDailyCompetitorVideoScout } from './_omega-competitor-scout.js';
+import {
+  loadLatestMarwanCompetitorBrief,
+  loadLatestSalmaSelfAuditBrief,
+  postJanaFirstCommentsForPublicEpisodes,
+  runDailyCompetitorVideoScout,
+  runSalmaChannelSelfVideoAudit,
+} from './_omega-competitor-scout.js';
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, writeOmegaAuditLog } from './_omega-foundation.js';
 import { ARCHITECTURE_KNOWLEDGE_ID, buildCompactArchitectureDigest } from './_omega-architecture-registry.js';
 import {
@@ -693,12 +699,17 @@ export async function syncInstitutionalRadarsAndCompetitiveSensors(db, env = {},
     }
   }
 
-  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Autonomous Daily YouTube Competitor Scout ($0.00, 1/day, Fail-Open)
+  // 3) Sync L02 Employee Book Playbooks & Run Marwan (AGT-02) Competitor Scout + Salma (AGT-03) Own-Channel Visual Self-Audit ($0.00, Fail-Open)
   const craftSync = await syncCraftLibraryToOmegaKnowledge(db, { channelId }).catch(() => null);
   const marwanScout = await runDailyCompetitorVideoScout(db, env, {
     channelId,
     date: cairo.date,
     trendQueries: (filteredTrends?.kept || []).map((t) => t?.topic || t?.title || '').filter(Boolean).slice(0, 4),
+    fetchImpl,
+  }).catch(() => null);
+  const salmaSelfAudit = await runSalmaChannelSelfVideoAudit(db, env, {
+    channelId,
+    date: cairo.date,
     fetchImpl,
   }).catch(() => null);
 
@@ -1418,9 +1429,12 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const wantsMarwanMarketBrief = ['AGT-01', 'AGT-02', 'AGT-04', 'AGT-05', 'AGT-08', 'AGT-13', 'AGT-14', 'AGT-15', 'AGT-16'].includes(employeeId);
 
   const craftBrief = getEmployeeCraftBrief(employeeId, { maxChars: 850 });
-  const marwanMarketBrief = wantsMarwanMarketBrief
-    ? await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 750 }).catch(() => null)
-    : null;
+  const [marwanMarketBrief, salmaSelfAuditBrief] = wantsMarwanMarketBrief
+    ? await Promise.all([
+        loadLatestMarwanCompetitorBrief(db, { channelId, limit: 2, maxChars: 750 }).catch(() => null),
+        loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 600 }).catch(() => null),
+      ])
+    : [null, null];
   const relevantRadar = wantsRadar ? (shared?.institutional_radar_signals || []).slice(0, employeeId === 'AGT-01' ? 4 : 3) : [];
   const relevantShorts = wantsShortsAndComments ? (shared?.shorts_intelligence_rows || []).slice(0, 4) : [];
   const relevantComments = wantsShortsAndComments ? (shared?.recent_audience_comments || []).slice(0, 4) : [];
@@ -1433,8 +1447,8 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
   const archDigest = buildCompactArchitectureDigest(env);
   const retrievedIds = [
     `arch:${ARCHITECTURE_KNOWLEDGE_ID}`,
-    ...(craftBrief ? [`craft:${craftBrief.knowledge_id}`] : []),
-    ...(marwanMarketBrief?.signal_ids || []).map((id) => `marwan:${id}`),
+    ...(marwanMarketBrief?.signal_ids || []).map((id) => `radar:${id}`),
+    ...(salmaSelfAuditBrief?.signal_ids || []).map((id) => `radar:${id}`),
     ...roleMemories.map((m) => `mem:${m.id}`),
     ...roleDecisions.map((d) => `dec:${d.id}`),
     ...roleSalma.map((f) => `salma:${f.id}`),
@@ -1453,6 +1467,7 @@ export async function buildRoleSpecificEmployeeContext(db, env, {
     role_focus: ROLE_FOCUS_MAP[employeeId] || ['operations'],
     craft_persona_and_books: craftBrief,
     marwan_viral_market_brief: marwanMarketBrief,
+    salma_channel_self_audit_brief: salmaSelfAuditBrief,
     architecture_knowledge: archDigest,
     shared_channel_snapshot: shared ? {
       subscribers: shared.subscribers?.value ?? null,

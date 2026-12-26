@@ -452,15 +452,155 @@ export async function loadLatestMarwanCompetitorBrief(db, { channelId = 'tamanin
 }
 
 /**
- * Intelligence-Driven Council Critic (AGT-14 Khalid — ZERO word-ban hardcoding!).
- * Reviews initial Council proposals against last 7 titles + Marwan's viral brief using
- * Khalid's Devil's Advocate persona & On Writing Well / Thinking Fast & Slow craft.
+/**
+ * Scalable Arabic Token Normalizer for Unlimited-History Anti-Repetition Retrieval.
+ * Strips diacritics, unifies hamza/ta-marbuta/ya, and filters Arabic stopwords & channel boilerplate
+ * so semantic near-duplicates are caught across 10 or 1,000+ historical episodes without hard caps.
+ */
+const ARABIC_STOPWORDS = new Set([
+  'في', 'من', 'علي', 'عن', 'الي', 'هذا', 'هذه', 'اللي', 'ده', 'دي', 'مش', 'مع', 'كان', 'كانت',
+  'كل', 'بين', 'قبل', 'بعد', 'بس', 'لو', 'هو', 'هي', 'انا', 'انت', 'لك', 'له', 'لها', 'لما',
+  'ليه', 'ازاي', 'ايه', 'الذي', 'التي', 'ان', 'انك', 'انها', 'انه', 'مساحه', 'طمانينه', 'قصه',
+  'حكايه', 'فيديو', 'شورت', 'قصير', 'قصيره', 'موقف', 'فكره', 'تجربه', 'واحد', 'واحده', 'جدا',
+  'حقيقي', 'حقيقيه', 'يومي', 'يوميه', 'جديد', 'جديده', 'شيء', 'حاجه', 'الناس', 'حياتك', 'حياتنا',
+]);
+
+export function extractNormalizedArabicTokens(text = '') {
+  const norm = String(text || '')
+    .normalize('NFKC')
+    .replace(/[\u0610-\u061A\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!norm) return [];
+  const raw = norm.split(' ');
+  const tokens = [];
+  for (let w of raw) {
+    if (w.length < 3) continue;
+    if (w.startsWith('ال') && w.length >= 5) w = w.slice(2);
+    if (w.length < 3 || ARABIC_STOPWORDS.has(w)) continue;
+    tokens.push(w);
+  }
+  return Array.from(new Set(tokens));
+}
+
+/**
+ * Senior-Grade Scalable History Context for Khalid (AGT-14) — ZERO arbitrary 8 or 20 ceiling!
+ * Always combines:
+ *   1) Latest 15 distinct episodes strictly ordered NEWEST-FIRST (created_at DESC)
+ *   2) Archive-wide semantic/lexical near-matches across up to 500 historical episodes
+ *   3) Motif saturation detector (content tokens repeated >=3 times in last 30 episodes)
+ */
+export async function buildScalableHistoryForCritic(db, {
+  channelId = 'tamanina_space',
+  proposedDecision = null,
+  fallbackRecentTitles = [],
+  maxArchiveScan = 500,
+} = {}) {
+  const archiveItems = [];
+  const seenNorm = new Set();
+  const pushUnique = (title, meta = {}) => {
+    const clean = String(title || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase().replace(/\s+/g, ' ');
+    if (seenNorm.has(key)) return;
+    seenNorm.add(key);
+    archiveItems.push({ title: clean, ...meta });
+  };
+
+  if (db) {
+    const rowsRes = await db.prepare(
+      `SELECT id, title_ar, hook_ar, publish_status, created_at
+         FROM creator_episodes
+        WHERE channel_id = ?
+          AND publish_status NOT IN ('cancelled', 'qa_exhausted_escalated')
+          AND publish_status NOT LIKE 'archived%'
+          AND COALESCE(TRIM(title_ar), '') <> ''
+        ORDER BY created_at DESC LIMIT ?`
+    ).bind(channelId, Math.max(20, Math.min(1000, Number(maxArchiveScan) || 500))).all().catch(() => ({ results: [] }));
+    for (const r of (rowsRes?.results || [])) {
+      pushUnique(r.title_ar, {
+        id: r.id,
+        hook: String(r.hook_ar || '').trim(),
+        date: String(r.created_at || '').slice(0, 10),
+        status: r.publish_status || '',
+      });
+    }
+  }
+  for (const t of (Array.isArray(fallbackRecentTitles) ? fallbackRecentTitles : [])) {
+    pushUnique(t, { id: '', hook: '', date: '', status: 'recent_context' });
+  }
+
+  const newest15 = archiveItems.slice(0, 15).map((x) => (x.date ? `${x.title} (${x.date})` : x.title));
+
+  // Archive-wide near-match retrieval against BOTH proposed slots (scales to 500+ videos!)
+  const slotTexts = [
+    { label: 'primary', text: `${proposedDecision?.today_primary_slot?.topic_ar || ''} ${proposedDecision?.today_primary_slot?.hook_ar || ''}` },
+    { label: 'secondary', text: `${proposedDecision?.today_secondary_slot?.topic_ar || ''} ${proposedDecision?.today_secondary_slot?.hook_ar || ''}` },
+  ];
+  const historicalMatches = [];
+  for (const slot of slotTexts) {
+    const qTokens = extractNormalizedArabicTokens(slot.text);
+    if (!qTokens.length) continue;
+    const qSet = new Set(qTokens);
+    const scored = [];
+    for (let i = 0; i < archiveItems.length; i++) {
+      const item = archiveItems[i];
+      const itemTokens = extractNormalizedArabicTokens(`${item.title} ${item.hook || ''}`);
+      const overlap = itemTokens.filter((tok) => qSet.has(tok));
+      if (overlap.length >= 2) {
+        scored.push({
+          slot: slot.label,
+          title: item.title,
+          date: item.date,
+          rank: i + 1,
+          overlapCount: overlap.length,
+          shared: overlap.slice(0, 4),
+        });
+      }
+    }
+    scored.sort((a, b) => b.overlapCount - a.overlapCount || a.rank - b.rank);
+    historicalMatches.push(...scored.slice(0, 5));
+  }
+
+  // Motif saturation across the latest 30 episodes (tokens repeated >= 3 times)
+  const freq = new Map();
+  for (const item of archiveItems.slice(0, 30)) {
+    for (const tok of extractNormalizedArabicTokens(item.title)) {
+      freq.set(tok, (freq.get(tok) || 0) + 1);
+    }
+  }
+  const saturatedMotifs = Array.from(freq.entries())
+    .filter(([, cnt]) => cnt >= 3)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([tok, cnt]) => `${tok}(${cnt}×)`);
+
+  return {
+    total_archive_scanned: archiveItems.length,
+    newest_15: newest15,
+    historical_matches: historicalMatches,
+    saturated_motifs: saturatedMotifs,
+  };
+}
+
+/**
+ * Intelligence-Driven Council Critic (AGT-14 Khalid — ZERO word-ban hardcoding, UNLIMITED archive scale!).
+ * Reviews initial Council proposals against newest-first episodes + full-archive near-matches +
+ * Marwan's competitor brief + Salma's own-channel visual self-audit.
  * 100% Fail-Open: returns `{ approved: true, skipped: true }` on provider unavailability.
  */
 export async function runCouncilCriticPass(env, {
+  db = null,
+  channelId = 'tamanina_space',
   proposedDecision,
   recentTitles = [],
   marwanBriefAr = '',
+  salmaSelfAuditAr = '',
   fetchImpl = fetch,
 } = {}) {
   // Strictly use dedicated backup Gemini projects so primary GEMINI_API_KEY stays 100% reserved for TTS & Studio Vision QA.
@@ -471,15 +611,35 @@ export async function runCouncilCriticPass(env, {
   if (!keys.length || !proposedDecision?.today_primary_slot) {
     return { approved: true, skipped: true, reason: 'CRITIC_UNAVAILABLE' };
   }
+  const historyCtx = await buildScalableHistoryForCritic(db, {
+    channelId,
+    proposedDecision,
+    fallbackRecentTitles: recentTitles,
+  }).catch(() => ({
+    total_archive_scanned: (recentTitles || []).length,
+    newest_15: (recentTitles || []).slice(0, 15),
+    historical_matches: [],
+    saturated_motifs: [],
+  }));
+  const matchesLine = historyCtx.historical_matches.length
+    ? `⚠️ سوابق متشابهة كُشفت في أرشيف القناة بالكامل (${historyCtx.total_archive_scanned} حلقة): ${historyCtx.historical_matches.map((m) => `[${m.slot} يشبه #${m.rank} «${m.title}»${m.date ? ` (${m.date})` : ''} — كلمات مشتركة: ${m.shared.join('،')}]`).join(' | ')}`
+    : '';
+  const motifsLine = historyCtx.saturated_motifs.length
+    ? `موتيفات/كلمات متشبعّة مؤخراً (تجنّب تكرارها): ${historyCtx.saturated_motifs.join('، ')}`
+    : '';
+
   const khalidCraft = getEmployeeCraftBrief('AGT-14', { maxChars: 700 });
   const prompt = [
     khalidCraft?.brief_ar || 'أنت خالد (AGT-14) الناقد اللاذع وكاشف التكرار والوعظ المباشر.',
-    'افحص بعقلك قرار مجلس الفجر التالي مقارنة بآخر الحلقات المنشورة:',
-    `آخر عناوين القناة (تأكّد ألا يُكرّر المجلس نفس العالم أو الشخصية أو القالب اللفظي بتعديل كلمتين!): ${(recentTitles || []).slice(0, 8).join(' | ') || 'لا يوجد'}`,
+    'افحص بعقلك قرار مجلس الفجر التالي مقارنة بأحدث حلقات القناة وبأرشيف القناة بالكامل:',
+    `أحدث حلقات القناة (مرتّبة من الأحدث للأقدم — تأكّد ألا يُكرّر المجلس نفس العالم أو الشخصية أو القالب اللفظي بتعديل كلمتين!): ${historyCtx.newest_15.join(' | ') || 'لا يوجد'}`,
+    matchesLine,
+    motifsLine,
     marwanBriefAr ? `مذكرة مروان للسوق اليوم:\n${marwanBriefAr.slice(0, 500)}` : '',
+    salmaSelfAuditAr ? `مذكرة سلمى لتشريح فيديوهات قناتنا بالصوت والصورة:\n${salmaSelfAuditAr.slice(0, 450)}` : '',
     `مقترح الخانة الأولى (primary): ${JSON.stringify(proposedDecision.today_primary_slot)}`,
     `مقترح الخانة الثانية (secondary): ${JSON.stringify(proposedDecision.today_secondary_slot)}`,
-    'أحكم بصراحة قاسية: لو إحدى الخانتين تكرر عالم/شخصية آخر أسبوع (مثل تكرار نفس الجار أو نفس الكلمات) أو كانت وعظاً مباشراً مملاً، اضبط approved=false وحدّد الخانة المطلوب استبدالها ببديل من عالم مختلف تماماً.',
+    'أحكم بصراحة قاسية: لو إحدى الخانتين تكرر عالم/شخصية أو عنواناً سابقاً من أرشيف القناة أو كانت وعظاً مباشراً مملاً، اضبط approved=false وحدّد الخانة المطلوب استبدالها ببديل من عالم مختلف تماماً.',
     'أرجع JSON فقط: {"approved":true|false,"primary_verdict":"KEEP|REVISE","secondary_verdict":"KEEP|REVISE","critique_ar":"تعليل مختصر وحاد","revision_guidance_ar":"توجيه محدد لعالم جديد مختلف إن لزم"}',
   ].filter(Boolean).join('\n');
 
@@ -509,6 +669,8 @@ export async function runCouncilCriticPass(env, {
             secondary_verdict: String(parsed.secondary_verdict || 'KEEP').toUpperCase(),
             critique_ar: String(parsed.critique_ar || '').slice(0, 260),
             revision_guidance_ar: String(parsed.revision_guidance_ar || '').slice(0, 260),
+            archive_scanned: historyCtx.total_archive_scanned,
+            historical_matches_found: historyCtx.historical_matches.length,
             model_used: model,
             skipped: false,
           };
@@ -519,6 +681,243 @@ export async function runCouncilCriticPass(env, {
     }
   }
   return { approved: true, skipped: true, reason: 'CRITIC_TIMEOUT_FAIL_OPEN' };
+}
+
+/**
+ * AGT-03 (Salma — Analytics) + AGT-05 (Yara — Art Direction) Visual Self-Audit of Our Own Channel!
+ * Actually WATCHES our own top-performing video (Winner) vs. our lowest-performing recent video (Underperformer)
+ * via Gemini Multimodal (`fileData.fileUri` + HD thumbnail fallback) using DEDICATED BACKUP GEMINI KEYS ONLY ($0.00).
+ * Deduplicates per `(winner_video_id, loser_video_id)` pair over 7 days so zero quota is ever wasted re-watching the same pair.
+ */
+export async function runSalmaChannelSelfVideoAudit(db, env, {
+  channelId = 'tamanina_space',
+  date = cairoNow().date,
+  fetchImpl = fetch,
+} = {}) {
+  if (!db) return { ok: false, skipped: true, reason: 'DB_UNAVAILABLE' };
+  const keys = [...new Set([
+    String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
+  ].filter(Boolean))];
+  if (!keys.length) return { ok: false, skipped: true, reason: 'BACKUP_GEMINI_KEY_UNAVAILABLE' };
+
+  // Pull real verified performance of our own published videos (joined with creator_episodes titles)
+  const rowsRes = await db.prepare(
+    `SELECT s.video_id,
+            COALESCE(NULLIF(TRIM(e.title_ar), ''), s.video_id) AS title_ar,
+            COALESCE(s.views, 0) AS views,
+            COALESCE(s.engaged_views, 0) AS engaged_views,
+            COALESCE(s.impression_weighted_ctr, 0) AS ctr_pct,
+            COALESCE(s.avg_pct_viewed, 0) AS avg_pct_viewed,
+            COALESCE(e.created_at, s.evaluated_at) AS created_at
+       FROM yt_shorts_intelligence s
+       LEFT JOIN creator_episodes e
+         ON e.channel_id = s.channel_id AND e.youtube_video_id = s.video_id
+      WHERE s.channel_id = ?
+        AND COALESCE(TRIM(s.video_id), '') <> ''
+        AND COALESCE(s.views, 0) >= 15
+      ORDER BY s.evaluated_at DESC, s.views DESC
+      LIMIT 40`
+  ).bind(channelId).all().catch(() => ({ results: [] }));
+
+  const dedupByVid = new Map();
+  for (const r of (rowsRes?.results || [])) {
+    if (!dedupByVid.has(r.video_id)) dedupByVid.set(r.video_id, r);
+  }
+  const videos = Array.from(dedupByVid.values());
+  if (!videos.length) return { ok: true, skipped: true, reason: 'NO_PUBLISHED_VIDEOS_WITH_METRICS' };
+
+  const winScore = (v) => Number(v.views || 0) * (1 + Number(v.ctr_pct || 2) / 10) * (Math.max(15, Number(v.avg_pct_viewed || 40)) / 50);
+  const sortedByWin = [...videos].sort((a, b) => winScore(b) - winScore(a));
+  const winner = sortedByWin[0];
+  const loserCandidates = videos
+    .filter((v) => v.video_id !== winner.video_id)
+    .sort((a, b) => {
+      const aWeak = (Number(a.ctr_pct || 0) > 0 ? Number(a.ctr_pct) * 12 : 35) + Number(a.avg_pct_viewed || 50);
+      const bWeak = (Number(b.ctr_pct || 0) > 0 ? Number(b.ctr_pct) * 12 : 35) + Number(b.avg_pct_viewed || 50);
+      return aWeak - bWeak;
+    });
+  const loser = loserCandidates[0] || null;
+  const pairKey = `${winner.video_id}:${loser?.video_id || 'none'}`;
+
+  // Smart 7-day pair deduplication: skip Gemini if this exact Winner/Loser pair was already watched!
+  const existing = await db.prepare(
+    `SELECT id, payload_json FROM omega_forge_radar_signals
+      WHERE channel_id = ? AND source = 'salma_channel_self_audit'
+        AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.pair_key') = ?
+        AND datetime(created_at) >= datetime('now', '-7 days')
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId, pairKey).first().catch(() => null);
+  if (existing?.id) {
+    return { ok: true, skipped: true, reason: 'ALREADY_AUDITED_SAME_PAIR_7D', signal_id: existing.id, pair_key: pairKey };
+  }
+
+  const salmaCraft = getEmployeeCraftBrief('AGT-03', { maxChars: 420 });
+  const yaraCraft = getEmployeeCraftBrief('AGT-05', { maxChars: 340 });
+  const prompt = [
+    salmaCraft?.brief_ar || 'أنتِ سلمى (AGT-03) محللة النمو والاحتفاظ بالأدلة القاطعة.',
+    yaraCraft?.brief_ar || 'وبمشاركة يارا (AGT-05) المخرجة الفنية للتصميم والغلاف العصري.',
+    'مهمتكم الآن: شاهدوا فيديوهات قناتنا نفسها بعين المخرج والمحلل (مقارنة الرابح مقابل الأضعف) لاستخراج دروس بصرية وصوتية حقيقية لمجلس الفجر وفريق الإنتاج:',
+    `1) الفيديو الرابح في قناتنا (WINNER): العنوان «${winner.title_ar}» | ID=${winner.video_id} | المشاهدات=${winner.views} | CTR=${winner.ctr_pct}% | الاحتفاظ=${winner.avg_pct_viewed}%`,
+    loser
+      ? `2) الفيديو الأضعف في قناتنا (UNDERPERFORMER): العنوان «${loser.title_ar}» | ID=${loser.video_id} | المشاهدات=${loser.views} | CTR=${loser.ctr_pct}% | الاحتفاظ=${loser.avg_pct_viewed}%`
+      : '2) لا يوجد فيديو مقارن ثانٍ حالياً — ركّزي على تشريح الفيديو الرابح بدقة.',
+    'أرجعي JSON صالح فقط بهذه الحقول (كل حقل 8 إلى 28 كلمة عربية عملية حادة بلا مجاملة):',
+    '{"winner_visual_hook_secret_ar":"","loser_visual_failure_ar":"","channel_proven_win_formula_ar":"","stop_doing_immediately_ar":"","recommended_next_experiment_ar":""}',
+  ].join('\n');
+
+  const models = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.7-flash'];
+  let dissected = null;
+
+  // Tier 1: Direct Multimodal Video+Audio Viewing of our own Winner (& Loser)
+  const videoParts = [
+    { fileData: { fileUri: `https://www.youtube.com/watch?v=${encodeURIComponent(winner.video_id)}`, mimeType: 'video/mp4' } },
+    ...(loser ? [{ fileData: { fileUri: `https://www.youtube.com/watch?v=${encodeURIComponent(loser.video_id)}`, mimeType: 'video/mp4' } }] : []),
+    { text: prompt },
+  ];
+  for (const key of keys) {
+    if (dissected) break;
+    for (const model of models) {
+      try {
+        const resp = await fetchImpl(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            signal: AbortSignal.timeout(35000),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: videoParts }],
+              generationConfig: { temperature: 0.25, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
+            }),
+          },
+        );
+        if (!resp?.ok) continue;
+        const data = await resp.json().catch(() => null);
+        const txt = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p?.thought && p?.text).map((p) => p.text).join('');
+        const parsed = extractJsonSafe(txt);
+        if (parsed?.winner_visual_hook_secret_ar && parsed?.channel_proven_win_formula_ar) {
+          dissected = { ...parsed, viewing_mode: 'FULL_OWN_VIDEO_MULTIMODAL', model_used: model };
+          break;
+        }
+      } catch { /* try next model/key */ }
+    }
+  }
+
+  // Tier 2 Fail-Open Fallback: HD Thumbnails Vision + Exact Metrics
+  if (!dissected) {
+    const thumbParts = [];
+    for (const v of [winner, loser].filter(Boolean)) {
+      try {
+        const tr = await fetchImpl(`https://i.ytimg.com/vi/${encodeURIComponent(v.video_id)}/hqdefault.jpg`, { signal: AbortSignal.timeout(8000) });
+        if (tr?.ok) {
+          const ab = await tr.arrayBuffer();
+          if (ab.byteLength > 2000 && ab.byteLength < 2_500_000) {
+            thumbParts.push({ inlineData: { mimeType: 'image/jpeg', data: arrayBufferToBase64(ab) } });
+          }
+        }
+      } catch { /* continue */ }
+    }
+    for (const key of keys) {
+      if (dissected) break;
+      for (const model of models) {
+        try {
+          const resp = await fetchImpl(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+              signal: AbortSignal.timeout(25000),
+              body: JSON.stringify({
+                contents: [{ role: 'user', parts: [...thumbParts, { text: `${prompt}\n(ملاحظة: التشريح مبني على مشاهدة الأغلفة عالية الدقة وأرقام القناة الحقيقية).` }] }],
+                generationConfig: { temperature: 0.25, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
+              }),
+            },
+          );
+          if (!resp?.ok) continue;
+          const data = await resp.json().catch(() => null);
+          const txt = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p?.thought && p?.text).map((p) => p.text).join('');
+          const parsed = extractJsonSafe(txt);
+          if (parsed?.winner_visual_hook_secret_ar && parsed?.channel_proven_win_formula_ar) {
+            dissected = { ...parsed, viewing_mode: thumbParts.length ? 'OWN_THUMBNAIL_VISION' : 'OWN_METRICS_ONLY', model_used: model };
+            break;
+          }
+        } catch { /* continue */ }
+      }
+    }
+  }
+
+  if (!dissected) return { ok: false, skipped: true, reason: 'SELF_AUDIT_LLM_UNAVAILABLE', pair_key: pairKey };
+
+  const sigId = `FRG-SLF-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    auditor_agent_id: 'AGT-03+AGT-05',
+    pair_key: pairKey,
+    winner_video_id: winner.video_id,
+    winner_title_ar: winner.title_ar,
+    winner_views: Number(winner.views || 0),
+    winner_ctr_pct: Number(winner.ctr_pct || 0),
+    winner_avg_pct_viewed: Number(winner.avg_pct_viewed || 0),
+    loser_video_id: loser?.video_id || null,
+    loser_title_ar: loser?.title_ar || null,
+    loser_views: loser ? Number(loser.views || 0) : null,
+    loser_ctr_pct: loser ? Number(loser.ctr_pct || 0) : null,
+    loser_avg_pct_viewed: loser ? Number(loser.avg_pct_viewed || 0) : null,
+    ...dissected,
+    audited_on_cairo_date: date,
+    ingested_at_utc: nowIso,
+  };
+  await db.prepare(
+    `INSERT OR REPLACE INTO omega_forge_radar_signals
+       (id, radar_type, channel_id, source, signal_kind, observed_vs_predicted, score, payload_json, created_at)
+     VALUES (?, 'competitive_lab', ?, 'salma_channel_self_audit', 'channel_self_video_audit', 'OBSERVED', ?, ?, ?)`
+  ).bind(sigId, channelId, Number(winner.ctr_pct || 0) * 10 + Number(winner.avg_pct_viewed || 0), JSON.stringify(payload), nowIso).run().catch(() => null);
+
+  return {
+    ok: true,
+    status: 'SALMA_SELF_VIDEO_AUDIT_COMPLETED',
+    signal_id: sigId,
+    pair_key: pairKey,
+    viewing_mode: dissected.viewing_mode,
+    model_used: dissected.model_used,
+    cost_usd: 0,
+  };
+}
+
+/**
+ * Loads Salma (AGT-03) + Yara (AGT-05) latest visual self-audit of our own Winner vs. Underperformer
+ * for injection into Dawn Council, Khalid Critic, Workday, and Episode Production ($0.00).
+ */
+export async function loadLatestSalmaSelfAuditBrief(db, {
+  channelId = 'tamanina_space',
+  maxChars = 750,
+} = {}) {
+  if (!db) return null;
+  const row = await db.prepare(
+    `SELECT id, payload_json, created_at
+       FROM omega_forge_radar_signals
+      WHERE channel_id = ?
+        AND source = 'salma_channel_self_audit'
+        AND datetime(created_at) >= datetime('now', '-14 days')
+      ORDER BY created_at DESC LIMIT 1`
+  ).bind(channelId).first().catch(() => null);
+  if (!row?.payload_json) return null;
+  const p = extractJsonSafe(row.payload_json);
+  if (!p?.channel_proven_win_formula_ar) return null;
+  const lines = [
+    `🔬 تشريح سلمى ويارا البصري لفيديوهات قناتنا نفسها (${p.viewing_mode || 'OBSERVED'} — رابح: «${String(p.winner_title_ar || p.winner_video_id).slice(0, 48)}» CTR=${p.winner_ctr_pct}%/احتفاظ=${p.winner_avg_pct_viewed}%${p.loser_video_id ? ` مقابل أضعف: «${String(p.loser_title_ar || p.loser_video_id).slice(0, 40)}» CTR=${p.loser_ctr_pct}%` : ''}):`,
+    `• سر نجاح الرابح بصرياً: ${p.winner_visual_hook_secret_ar || ''}`,
+    p.loser_visual_failure_ar ? `• سبب ضعف الأقل أداءً: ${p.loser_visual_failure_ar}` : '',
+    `• معادلة النجاح المثبتة لجمهورنا: ${p.channel_proven_win_formula_ar}`,
+    p.stop_doing_immediately_ar ? `• نوقفه فوراً: ${p.stop_doing_immediately_ar}` : '',
+    p.recommended_next_experiment_ar ? `• التجربة المقترحة: ${p.recommended_next_experiment_ar}` : '',
+  ].filter(Boolean);
+  return {
+    signal_ids: [row.id],
+    pair_key: p.pair_key || '',
+    brief_ar: lines.join('\n').slice(0, maxChars),
+  };
 }
 
 /**

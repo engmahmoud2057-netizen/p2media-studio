@@ -666,11 +666,12 @@ test('Autonomous Publish Time: Council & Pod freely pick any 24h Cairo hour for 
   }, 'tamanina_space');
   assert.equal(badTime, null);
 
+  const tomorrowCairo = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
   // Resolver honors any free 24h Cairo hour chosen by team when unoccupied
   const freeSlot = resolveCollisionFreePublishSchedule({
     preferredHhmm: '14:15',
-    baseDateCairo: '2026-12-25',
-    occupiedUtcSlots: ['2026-12-25T16:30:00Z'],
+    baseDateCairo: tomorrowCairo,
+    occupiedUtcSlots: [`${tomorrowCairo}T16:30:00Z`],
     slot: 'primary',
     maxHorizonHours: 72,
   });
@@ -680,8 +681,8 @@ test('Autonomous Publish Time: Council & Pod freely pick any 24h Cairo hour for 
   // Resolver auto-shifts cleanly when another episode already occupies that exact publish hour (Dec 24 18:30 double-booking regression!)
   const shiftedSlot = resolveCollisionFreePublishSchedule({
     preferredHhmm: '18:30',
-    baseDateCairo: '2026-12-25',
-    occupiedUtcSlots: ['2026-12-25T16:30:00Z'],
+    baseDateCairo: tomorrowCairo,
+    occupiedUtcSlots: [`${tomorrowCairo}T16:30:00Z`],
     slot: 'primary',
     maxHorizonHours: 72,
   });
@@ -1021,4 +1022,136 @@ print(json.dumps({"ok": True}))
 `;
   const pyRaw = execFileSync('python3', ['-c', pyCode], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(pyRaw.trim().split('\n').pop()).ok, true);
+});
+
+test('Scalable Khalid Archive Anti-Repetition (unlimited history, zero 20-cap), Khalid Revision Idempotency, and Salma Visual Self-Audit of Own Winner vs Underperformer', async () => {
+  const {
+    buildScalableHistoryForCritic,
+    runSalmaChannelSelfVideoAudit,
+    loadLatestSalmaSelfAuditBrief,
+  } = await import('../functions/_omega-competitor-scout.js');
+
+  const { sql, DB } = makeD1();
+  try {
+    sql.exec(`
+      CREATE TABLE creator_episodes (
+        id TEXT PRIMARY KEY, channel_id TEXT, title_ar TEXT, hook_ar TEXT,
+        publish_status TEXT, youtube_video_id TEXT, created_at TEXT
+      );
+      CREATE TABLE yt_shorts_intelligence (
+        video_id TEXT PRIMARY KEY, channel_id TEXT, views INTEGER, engaged_views INTEGER,
+        impression_weighted_ctr REAL, avg_pct_viewed REAL, evaluated_at TEXT
+      );
+      CREATE TABLE omega_forge_radar_signals (
+        id TEXT PRIMARY KEY, radar_type TEXT, channel_id TEXT, source TEXT,
+        signal_kind TEXT, observed_vs_predicted TEXT, score REAL, payload_json TEXT, created_at TEXT
+      );
+    `);
+
+    // 1) Seed 35 historical episodes: put an old "حارس المرمى" episode at rank #32 (far beyond 8 or 20!)
+    // and put "عشر ثواني صمت… رجّعت أخويا" as the newest episode (#1)!
+    for (let i = 1; i <= 35; i++) {
+      const created = new Date(Date.parse('2026-11-01T10:00:00Z') + i * 86400000).toISOString().slice(0, 19);
+      let title = `حلقة تاريخية رقم ${i} عن السعي والبركة`;
+      let hook = `موقف مختلف رقم ${i}`;
+      if (i === 4) {
+        // Older episode -> rank #32 when sorted DESC!
+        title = 'حارس المرمى اللي فقد ابنه… وفضل واقف في مرماه';
+        hook = 'المرمى فاضي والراجل لسه واقف مكانه';
+      } else if (i === 35) {
+        // Newest episode -> rank #1!
+        title = 'عشر ثواني صمت… رجّعت أخويا';
+        hook = 'لو سكت عشر ثواني قبل ما ترد';
+      }
+      sql.prepare(`INSERT INTO creator_episodes VALUES (?, 'tamanina_space', ?, ?, 'published_youtube_verified', ?, ?)`)
+        .run(`EP-HIST-${i}`, title, hook, `VID_${i}`, created);
+    }
+
+    const hist = await buildScalableHistoryForCritic(DB, {
+      channelId: 'tamanina_space',
+      proposedDecision: {
+        today_primary_slot: { topic_ar: 'قصة صمت عشر ثواني قبل الرد مع أخويا', hook_ar: 'لو سكت عشر ثواني' },
+        today_secondary_slot: { topic_ar: 'حارس المرمى اللي فقد ابنه وفضل واقف', hook_ar: 'مرماه كان فاضي' },
+      },
+    });
+    assert.equal(hist.total_archive_scanned, 35, 'Must scan entire 35-episode archive (not capped at 8 or 20)');
+    assert.match(hist.newest_15[0], /عشر ثواني صمت/, 'Newest episode MUST appear at index 0');
+    assert.ok(
+      hist.historical_matches.some((m) => m.slot === 'secondary' && m.title.includes('حارس المرمى') && m.rank > 20),
+      `Archive-wide retriever MUST catch historical duplicate beyond rank 20: ${JSON.stringify(hist.historical_matches)}`,
+    );
+    assert.ok(
+      hist.historical_matches.some((m) => m.slot === 'primary' && m.title.includes('عشر ثواني صمت')),
+      'Must catch yesterday silence episode on primary slot',
+    );
+
+    // 2) Verify Khalid revision round uses distinct idempotency key (`:khalid-rev-1`)
+    const dualSrc = fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8');
+    assert.match(dualSrc, /:khalid-rev-\$\{/);
+    assert.match(dualSrc, /salmaSelfAuditBrief/);
+    const meetingSrc = fs.readFileSync(path.resolve('functions/api/meeting.js'), 'utf8');
+    assert.match(meetingSrc, /khalidRevisionRound:\s*1/);
+    assert.match(meetingSrc, /runSalmaChannelSelfVideoAudit/);
+
+    // 3) Salma (AGT-03) + Yara (AGT-05) Visual Self-Audit of our own Winner vs Underperformer ($0.00, backup key ONLY!)
+    sql.prepare(`INSERT INTO yt_shorts_intelligence VALUES ('VID_35', 'tamanina_space', 1420, 480, 5.1, 58.4, '2026-12-25T20:00:00')`).run();
+    sql.prepare(`INSERT INTO yt_shorts_intelligence VALUES ('VID_4', 'tamanina_space', 95, 22, 1.4, 31.2, '2026-12-25T20:00:00')`).run();
+
+    let geminiCalls = 0;
+    let sawPrimaryKey = false;
+    let sawTwoYouTubeUris = false;
+    const salmaFetch = async (url, init) => {
+      const hdrs = init?.headers || {};
+      if (hdrs['x-goog-api-key'] === 'PRIMARY_MUST_NOT_BE_USED') sawPrimaryKey = true;
+      if (String(url).includes(':generateContent')) {
+        geminiCalls += 1;
+        const body = JSON.parse(init?.body || '{}');
+        const uris = (body?.contents?.[0]?.parts || []).filter((p) => p?.fileData?.fileUri).map((p) => p.fileData.fileUri);
+        if (uris.length === 2 && uris.some((u) => u.includes('VID_35')) && uris.some((u) => u.includes('VID_4'))) {
+          sawTwoYouTubeUris = true;
+        }
+        return Response.json({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  winner_visual_hook_secret_ar: 'غلاف داكن نظيف بعبارة 3 كلمات وهوك فوري في أول ثانية.',
+                  loser_visual_failure_ar: 'بداية بطيئة وصورة مزدحمة أضعفت النقر.',
+                  channel_proven_win_formula_ar: 'تباين لوني حاد + سؤال مصري مباشر في أول ثانيتين.',
+                  stop_doing_immediately_ar: 'وقف المقدمات الهادئة البطيئة والزخرفة المزدحمة.',
+                  recommended_next_experiment_ar: 'اختبار مقارنة بصرية بشاشة مقسّمة في أول 3 ثوانٍ.',
+                }),
+              }],
+            },
+          }],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const envSalma = {
+      GEMINI_API_KEY: 'PRIMARY_MUST_NOT_BE_USED',
+      GEMINI_API_KEY_BACKUP: 'BACKUP_KEY_OK',
+    };
+    const s1 = await runSalmaChannelSelfVideoAudit(DB, envSalma, { channelId: 'tamanina_space', date: '2026-12-26', fetchImpl: salmaFetch });
+    assert.equal(s1.ok, true);
+    assert.equal(s1.status, 'SALMA_SELF_VIDEO_AUDIT_COMPLETED');
+    assert.equal(s1.viewing_mode, 'FULL_OWN_VIDEO_MULTIMODAL');
+    assert.equal(sawPrimaryKey, false, 'Self-audit MUST NEVER consume primary GEMINI_API_KEY');
+    assert.equal(sawTwoYouTubeUris, true, 'Self-audit MUST send BOTH Winner and Underperformer YouTube URLs');
+    assert.equal(geminiCalls, 1);
+
+    // Deduplication check: same pair within 7 days -> 0 extra Gemini calls!
+    const s2 = await runSalmaChannelSelfVideoAudit(DB, envSalma, { channelId: 'tamanina_space', date: '2026-12-26', fetchImpl: salmaFetch });
+    assert.equal(s2.skipped, true);
+    assert.equal(s2.reason, 'ALREADY_AUDITED_SAME_PAIR_7D');
+    assert.equal(geminiCalls, 1);
+
+    // Brief loader check
+    const brief = await loadLatestSalmaSelfAuditBrief(DB, { channelId: 'tamanina_space' });
+    assert.ok(brief?.brief_ar && brief.brief_ar.includes('تباين لوني حاد'), 'Brief must include proven channel win formula');
+    assert.equal(brief.signal_ids.length, 1);
+  } finally {
+    sql.close();
+  }
 });
