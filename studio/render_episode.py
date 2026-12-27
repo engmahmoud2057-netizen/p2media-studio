@@ -3845,6 +3845,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
     work.mkdir(parents=True, exist_ok=True)
 
     sc = episode.get("script") or {}
+    visual_routes = []
     raw_scenes = sc.get("scenes") or []
     ch_id = str(episode.get("channel_id") or os.environ.get("CREATOR_CHANNEL_ID") or "tamanina_space").strip()
     is_religious_channel = ch_id == "tamanina_space"
@@ -4190,6 +4191,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                         mood_hint=str(sc.get("directing_style_ar") or ""),
                     )
                     if ai_route.get("reroute_to_stock"):
+                        visual_routes.append("REROUTE_TO_REAL_STOCK")
                         print(
                             f"[SMART AI VISUAL ROUTER] Scene {idx+1}: living-being detected in AI prompt "
                             f"({', '.join(ai_route.get('matched_terms') or [])[:60]}) -> rerouted seamlessly "
@@ -4492,6 +4494,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
                     episode_script=sc,
                 )
                 if thumb_route.get("reframed"):
+                    visual_routes.append("REFRAME_AI_SYMBOLIC")
                     print(
                         f"[SMART AI VISUAL ROUTER] Thumbnail {ep_clean}: living-being detected "
                         f"({', '.join(thumb_route.get('matched_terms') or [])[:60]}) -> reframed to symbolic cinematic poster"
@@ -4942,6 +4945,7 @@ def build_tamanina_motion_episode_mp4(episode: dict[str, Any]) -> tuple[Path, Pa
 
     religious_ok = rel_audit.get("can_autonomous_publish") is True
     qa_report = {
+        "visual_routes": visual_routes,
         "agent": "Religious Content Guard (deterministic) + Cinema Lab Vision Scorecard + Art Director",
         "score": cinema_vision_repair.get("total_score"),
         "verdict": "QA_UNVERIFIED" if religious_ok else "RELIGIOUS_REVIEW_REQUIRED",

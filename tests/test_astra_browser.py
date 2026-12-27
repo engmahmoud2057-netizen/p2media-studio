@@ -70,3 +70,54 @@ class AstraBrowser(unittest.TestCase):
                 self.assertEqual(remote+errors,[])
             finally:
                 browser.close()
+
+    def test_stage8_confirmation_revocation_and_partial_panels(self):
+        import json
+        from urllib.parse import parse_qs
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(locale='ar-EG')
+            page.set_default_timeout(3500)
+            posts = []
+            scope = ['p2media','alpha']
+            revoked = []
+            def local(route):
+                req=route.request
+                u=urlparse(req.url)
+                if u.netloc != 'astra.test':
+                    return route.abort()
+                if req.method == 'POST':
+                    x=req.post_data_json
+                    posts.append(x)
+                    return route.fulfill(json={'code':'CONFIRMED','receipt':{
+                        'action':x['action'],'business_id':'alpha','revision':'v1','key':x['idempotency_key']}})
+                if u.path == '/api/r003-read':
+                    q=parse_qs(u.query)
+                    if q['view']==['astra_channels']:
+                        return route.fulfill(json={'channels':[] if revoked else [{'id':'alpha','name':'حساب التجربة'}]})
+                    return route.fulfill(json={'contract_version':'2.0.0-draft.1',
+                        'contract_digest':'74efe91ae49eba2a036258a313b6e5d5448afa78d8ecddc3c49d2b793e476051',
+                        'request_generation':int(q['generation'][0]),'availability':'ready',
+                        'requested_scope':scope,'snapshot':{'scope':scope,'paused':False},
+                        'astra':{'version':1,'name':'حساب التجربة','control':{'revision':'v1'},
+                                 'history':[{'subscribers':326}],'lessons':[None],'goals':[]}})
+                return route.fulfill(path=str(PUBLIC / ('index.html' if u.path.endswith('/') else Path(u.path).name)))
+            page.route('**/*',local)
+            page.goto('https://astra.test/astra/?business_id=alpha')
+            page.get_by_text('326').wait_for()
+            page.get_by_text('مصدر البيانات غير متاح.').wait_for()
+            page.locator('summary').click()
+            page.locator('[data-act=toggle_autopilot]').click()
+            page.locator('[data-review]').click()
+            self.assertEqual(posts,[])
+            page.locator('[data-confirm]').click()
+            page.get_by_text('إيصال مؤكّد').wait_for()
+            self.assertEqual(len(posts),1)
+            self.assertIs(posts[0]['enabled'],False)
+            page.keyboard.press('Escape')
+            revoked.append(True)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.get_by_text('لا تملك صلاحية عرض القناة.').wait_for()
+            self.assertEqual(page.locator('[data-act]').count(),0)
+            self.assertNotIn('326',page.locator('body').inner_text())
+            browser.close()

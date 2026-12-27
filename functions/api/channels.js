@@ -133,17 +133,17 @@ export async function onRequest({ request, env }) {
       ],
     };
     await db.prepare(
-      `INSERT OR REPLACE INTO creator_channels (
+      `INSERT INTO creator_channels (
         id, name, handle, youtube_channel_id, tiktok_handle, niche_ar, default_dialect,
         audience_mode, country_code, subscribers, views_28d, watch_hours_28d,
         ctr_percent, avg_pct_viewed, ypp_status, auto_pilot_enabled, character_bible_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'NOT_MADE_FOR_KIDS', 'EG', ?, ?, ?, ?, ?, 'growing_to_1000', 1, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'NOT_MADE_FOR_KIDS', 'EG', ?, ?, ?, ?, ?, 'growing_to_1000', ?, ?, ?)`
     ).bind(
       slug, name, handle, ytId, String(body.tiktok_handle || ''), niche,
       String(body.default_dialect || 'egyptian'),
       Number(body.subscribers || 0), Number(body.views_28d || 0), Number(body.watch_hours_28d || 0),
       Number(body.ctr_percent || 0), Number(body.avg_pct_viewed || 0),
-      JSON.stringify(bible), now
+      request.headers.get('x-astra')==='1'?0:1, JSON.stringify(bible), now
     ).run();
     const row = await db.prepare('SELECT * FROM creator_channels WHERE id = ?').bind(slug).first();
     return jsonResponse(201, { status: 'channel_created', channel: hydrateChannel(row) });

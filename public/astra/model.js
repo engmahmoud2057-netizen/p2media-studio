@@ -8,9 +8,10 @@ export function validate(data,id,generation,tenant='p2media') {
       data.request_generation!==generation || !match(data.requested_scope) ||
       !match(s?.scope) || !['ready','empty','partial','stale'].includes(data.availability) ||
       data.astra?.version!==1 || typeof s.paused!=='boolean') throw Error('INCOMPATIBLE');
+  const panels={...data.astra};
   for (const key of ['history','goals','lessons']) {
     const list=data.astra[key];
-    if (list!==null && (!Array.isArray(list)||list.some(v=>!v||typeof v!=='object'))) throw Error('INCOMPATIBLE');
+    if (list!==null && (!Array.isArray(list)||list.some(v=>!v||typeof v!=='object'))) panels[key]=null;
   }
   const r=s.receipt;
   const evidence=r?.verified===true &&
@@ -21,25 +22,8 @@ export function validate(data,id,generation,tenant='p2media') {
   const status=published?'نُشرت على يوتيوب':s.effect==='publish_unknown' || s.effect==='publish_confirmed'?
     'النشر قيد التحقق':data.astra.formatHold===true?'بانتظار اختيار الصيغة':String(s.reason).startsWith('HOLD_FOR_PRODUCTION_RELEASE')?'بانتظار قرار الإنتاج':
     rendered?'تم الرندر':s.effect==='render_pending'?'بانتظار الرندر':'لا يوجد إثبات نشر';
-  return {...data.astra,paused:s.paused,status,proof:published?r.id:null,
+  return {...panels,paused:s.paused,status,proof:published?r.id:null,
     stale:data.availability==='stale'||data.freshness?.status!=='fresh',partial:data.availability==='partial'};
-}
-export function reader(load,show) {
-  let current=0, inflight;
-  return async id=>{
-    const generation=++current;
-    inflight?.abort();
-    inflight=new AbortController();
-    const controller=inflight;
-    const timer=setTimeout(()=>controller.abort(),15000);
-    show({loading:true});
-    try {
-      const data=await load(id,generation,inflight.signal);
-      if (current===generation) show({model:validate(data,id,generation)});
-    } catch(e) {
-      if (current===generation) show({error:e.message||'READ_ERROR'});
-    } finally { clearTimeout(timer); }
-  };
 }
 export async function readLive(id,generation,signal) {
   const url=new URL('/api/r003-read',location.origin);
@@ -47,4 +31,17 @@ export async function readLive(id,generation,signal) {
   const res=await fetch(url,{signal,cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-P2Media-Dashboard':'1'}});
   if (!res.ok) throw Error(String(res.status));
   return res.json();
+}
+export async function request(route,values){
+ const method=route==='session'?'DELETE':values?'POST':'GET';
+ if(method!=='GET'&&new URLSearchParams(location.search).has('demo'))throw Error('BLOCKED');
+ const headers={'X-P2media-Dashboard':'1','X-Astra':'1'};
+ const init={method,redirect:'error',cache:'no-store',credentials:'same-origin',headers};
+ if(method==='POST'&&values!==undefined){
+   headers['Content-Type']='application/json';
+   init.body=JSON.stringify(values);
+ }
+ const result=await fetch('/api/'+route,init);
+ if(!result.ok)throw Error(String(result.status));
+ return result.status===204?null:result.json();
 }

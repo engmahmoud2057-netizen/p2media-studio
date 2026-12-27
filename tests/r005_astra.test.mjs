@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { createIsolatedD1 } from './helpers/r003_isolated_harness.mjs';
 import { onRequestGet } from '../functions/api/r003-read.js';
 import { finishDraft, prayer } from '../functions/_short-closing.js';
-import { reader, validate, digest } from '../public/astra/model.js';
+import {reader} from '../public/astra/race-guard.js';
+import { validate, digest } from '../public/astra/model.js';
 import { preview } from '../public/astra/preview.js';
 
 test('R005 session → scoped Astra read → browser model, rollback and isolation',async t=>{

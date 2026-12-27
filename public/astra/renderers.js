@@ -1,0 +1,31 @@
+import {actions} from './commands.js';
+const labels={name:'اسم القناة',id:'معرّف القناة الجديدة',handle:'اسم المستخدم',youtube_channel_id:'معرّف يوتيوب',
+ character_bible:'دليل الشخصيات كاملًا بصيغة JSON مع channel_slug',founder_approval_ref:'مرجع موافقة المؤسس',
+ omega_enabled:'تفعيل التشغيل',operating_mode:'الوضع',replay_of_meeting_id:'معرّف الاجتماع',workday_id:'معرّف الوردية',
+ next_state:'الحالة المطلوبة',split:'آخر مشهد في الجزء الأول'};
+const options={omega_enabled:['false','true'],next_state:['CANCELLED','QUALITY_REJECTED'],operating_mode:['SHADOW','LEGACY','LIVE_CANARY']};
+export function form(a,m,e){
+ const [,label,...fields]=actions[a];
+ return '<h2>'+label+'</h2><p>'+e(m.name)+' · '+e(m.control.episode_id)+'</p>'+
+ fields.map(k=>'<label>'+labels[k]+(options[k]?'<select name="'+k+'">'+options[k].map(v=>'<option>'+v+'</option>').join('')+'</select>':
+ k==='character_bible'?'<textarea name="character_bible" required></textarea>':
+ '<input required name="'+k+'" '+(k==='split'?'type="number" min="1" max="'+(m.control.sceneCount-1)+'"':'')+'>')+'</label>').join('')+
+ '<button class="row" data-review>معاينة الأمر</button>';
+}
+export function evidence(m,e){
+ const states={REMEDIATION_DISPATCHED:'أُرسلت جولة إصلاح',HOLD_REMEDIATION_ZERO_PROGRESS:'لا يوجد تقدّم',HOLD_REMEDIATION_EXHAUSTED:'استُنفدت الجولات'};
+ const notes=(m.holds||[]).map(h=>'<p>'+e(states[h.stop||h.status]||h.status)+' · '+e(h.rounds)+'/2 <bdi>'+e(h.held)+' → '+e(h.revision||'—')+'</bdi></p>').join('');
+ const routes=(m.routes||[]).map(v=>'<p>'+e(v==='REROUTE_TO_REAL_STOCK'?'توجيه للقطات حقيقية':'إعادة صياغة رمزية')+' · <bdi>'+e(v)+'</bdi></p>').join('');
+ return '<section><details><summary>أدلة الإصلاح والإخراج</summary>'+(notes+routes||'لا توجد إيصالات متاحة')+'</details></section>';
+}
+export function controls(m,id){
+ return '<section><details><summary>أوامر التحكم</summary>'+Object.entries(actions).filter(([a,[r]])=>{
+   if(r==='omega-control'&&a!=='replay_morning_council'&&!m.control.global)return false;
+   if((m.paused||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return false;
+   if(a==='toggle_autopilot'&&id==='zozo_crew'&&m.paused)return false;
+   if(a==='convert_long')return m.formatHold;
+   if(a==='clip_long_to_shorts')return (m.formatHold||m.control.format==='long')&&m.control.sceneCount>1;
+   if(a==='release_from_completed_workday')return id==='tamanina_space';
+   return r!=='episodes'||m.control.episode_id;
+ }).map(([a,[,name]])=>'<button class="row" data-act="'+a+'">'+name+'</button>').join('')+'</details></section>';
+}

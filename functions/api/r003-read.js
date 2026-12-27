@@ -11,6 +11,7 @@
  *   5. `publish_confirmed` is emitted ONLY with a verified matching scoped publish receipt (G04).
  */
 
+import { allowed,version } from '../_astra-command.js';
 import { astraRead } from '../_astra-read.js';
 import { isAuthorizedRequest, isStrictFounderAuthorized } from '../_creator-core.js';
 import { hydrateEnvConfig } from '../_omega-env-config.js';
@@ -124,6 +125,12 @@ export async function onRequestGet({ request, env: rawEnv }) {
     businessId: businessId || null,
   });
 
+  if(view==='astra_channels'){
+    if(flags.forced_off||!db)return jsonResp({channels:[]},403);
+    const rows=await db.prepare('SELECT id,name FROM creator_channels ORDER BY name').all().catch(()=>({results:[]}));
+    const list=(rows?.results||[]).filter(c=>allowed(env,c.id));
+    return jsonResp({channels:list});
+  }
   if (view === 'capabilities') {
     const v2Any = isR003FlagEnabled(env, 'R003_READ_CONTRACT_V2', { killSwitchActive: ctrl.killSwitchActive })
       || (Boolean(businessId) && flags.backend.R003_READ_CONTRACT_V2)
@@ -239,7 +246,7 @@ export async function onRequestGet({ request, env: rawEnv }) {
 
     const [latestDecision, latestEpisode, latestClaim, latestProdState] = await Promise.all([
       db.prepare(`SELECT id, new_value_json, created_at FROM omega_dynamic_publish_decisions WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1`).bind(businessId).first().catch(() => null),
-      db.prepare(`SELECT id, title_ar, publish_status, youtube_video_id, updated_at FROM creator_episodes WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1`).bind(businessId).first().catch(() => null),
+      db.prepare(`SELECT id, title_ar, publish_status, youtube_video_id, updated_at FROM creator_episodes WHERE channel_id = ? ORDER BY updated_at DESC,id DESC LIMIT 1`).bind(businessId).first().catch(() => null),
       db.prepare(`SELECT idempotency_key, status, response_json, updated_at FROM omega_idempotency_keys WHERE scope = 'studio_atomic_claim' AND channel_id = ? ORDER BY updated_at DESC LIMIT 1`).bind(businessId).first().catch(() => null),
       db.prepare(`SELECT episode_id, state, published_external_id, updated_at FROM creator_production_state WHERE channel_id = ? ORDER BY updated_at DESC LIMIT 1`).bind(businessId).first().catch(() => null),
     ]);
@@ -310,6 +317,10 @@ export async function onRequestGet({ request, env: rawEnv }) {
     const isStale = ageSeconds !== null && ageSeconds > STALE_AFTER_SECONDS;
     const availability = effect === 'publish_unknown' ? 'partial' : (isStale ? 'stale' : 'ready');
     const canInitiateWork = !paused && !isHeld && effect !== 'publish_unknown';
+    const control=view==='astra'&&String(env.P2MEDIA_FF_R003_UI_COMMANDS_V2)==='true'?
+      await version(db,businessId).catch(()=>null):null;
+    let sceneCount=0;
+    try {sceneCount=JSON.parse(control?.ep?.script_json).scenes.length}catch{}
     const entityRevision = String(latestEpisode?.id || decObj.workday_id || 'baseline-v1');
 
     return jsonResp({
@@ -317,7 +328,10 @@ export async function onRequestGet({ request, env: rawEnv }) {
       contract_digest: R003_READ_CONTRACT_CANONICAL_SHA256,
       request_generation: requestGeneration,
       requested_scope: requestedScope,
-      ...(view === 'astra' ? { astra: await astraRead(db, ch, latestEpisode) } : {}),
+      ...(view === 'astra' ? { astra: {...await astraRead(db,ch,latestEpisode),control:control?{
+        revision:control.revision,episode_id:control.ep?.id,format:control.ep?.format,sceneCount,
+        global:String(env.P2MEDIA_R003_AUTHORIZED_SCOPES||'').split(',').some(k=>k.trim()==='p2media:global')
+      }:null} } : {}),
       availability,
       as_of: nowIso,
       time_zone: 'Africa/Cairo',

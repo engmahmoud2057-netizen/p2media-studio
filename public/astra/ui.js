@@ -17,7 +17,10 @@ const icons={
  art:'M3 4h18v16H3ZM3 16l6-6 5 5 3-3 4 4M15 8h.2',pen:'M4 16 16 4l4 4L8 20l-5 1Zm9-9 4 4',pause:'M8 5v14m8-14v14'
 };
 const icon=(name,size=20)=>`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
-import {reader,readLive} from './model.js';
+import {readLive,request} from './model.js';
+import {reader} from './race-guard.js';
+import {actions,sender} from './commands.js';
+import {form,evidence,controls} from './renderers.js';
 Object.assign(icons,{
  team:'M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Zm4-3a3.5 3.5 0 0 1 0 7m2 3q4 1 4 6',
  learn:'M12 6Q6 2 2 5v14q5-2 10 1 5-3 10-1V5q-4-3-10 1v14',
@@ -27,10 +30,11 @@ Object.assign(icons,{
 });
 const nav={home:'الرئيسية',stats:'القناة',team:'الفريق',learn:'التعلّم',production:'الإنتاج'};
 const metrics=[['views_28d','المشاهدات','eye'],['subscribers','المشتركون','team'],['watch_hours_28d','ساعات المشاهدة','time'],['avg_pct_viewed','متوسط المشاهدة','play']];
-const channels={tamanina_space:'مساحة طمأنينة',zozo_crew:'عائلة زوزو',p2tech_yt:'P2Tech'};
+const channels=qDemo()?{tamanina_space:'مساحة طمأنينة',zozo_crew:'عائلة زوزو',p2tech_yt:'P2Tech'}:Object.create(null);
+function qDemo(){return new URLSearchParams(location.search).has('demo')}
 const e=text=>String(text??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const q=new URLSearchParams(location.search);
-const demo=q.get('demo')==='1';
+const demo=qDemo();
 let id=q.get('business_id')||(demo?'tamanina_space':''),state={},page='home',metric=0;
 const main=$('main'),dialog=document.querySelector('dialog');
 const empty=msg=>'<p class="empty">'+e(msg)+'</p>';
@@ -86,17 +90,27 @@ function draw(){
       (state.error==='401'?'<a href="/login">تسجيل الدخول</a>':'')+'</section>';
     return;
   }
-  const views={home:()=>stats(m)+'<div class="columns">'+list(m,'team')+list(m,'learn')+'</div>'+production(m),
+  const safe=fn=>{try{return fn()}catch{return empty('تعذّر عرض هذه اللوحة')}};
+  const views={home:()=>safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
     team:()=>list(m,'team'),learn:()=>list(m,'learn'),stats:()=>stats(m),production:()=>production(m)};
   main.innerHTML=title+(m.stale?empty('تحديث القناة قديم أو غير معروف.'):'')+
-    (m.partial?empty('البيانات جزئية. راجع حالة الإنتاج قبل اتخاذ قرار.'):'')+views[page]();
+    (m.partial?empty('البيانات جزئية. راجع حالة الإنتاج قبل اتخاذ قرار.'):'') +safe(views[page])+(page==='production'?safe(()=>evidence(m,e)):'')+
+    (!demo&&m.control&&['home','production'].includes(page)?safe(()=>controls(m,id)):'');
 }
 const refresh=reader(demo?async (...args)=>(await import('./preview.js')).preview(...args):readLive,s=>{
-  state=s;dialog.close();
+  state=s;dialog.close();dialog.querySelector("article").replaceChildren();
   try{draw()}catch{state={error:'INCOMPATIBLE'};draw()}
 });
-function choose(){
-  openBox('<h2>اختر القناة</h2>'+Object.entries(channels).filter(([k])=>!demo||k!=='p2tech_yt').map(([k,label])=>`<button class="row" data-id="${k}">${label}${icon('left')}</button>`).join(''));
+async function choose(){
+  if(!demo){
+    try{
+      const result=await request('r003-read?view=astra_channels');
+      for(const k of Object.keys(channels))delete channels[k];
+      for(const ch of result.channels)channels[ch.id]=ch.name;
+      if(id&&!Object.hasOwn(channels,id))revoke();
+    }catch{revoke();return}
+  }
+  openBox('<h2>اختر القناة</h2>'+Object.entries(channels).filter(([k])=>!demo||k!=='p2tech_yt').map(([k,label])=>`<button class="row" data-id="${e(k)}">${e(label)}${icon('left')}</button>`).join(''));
 }
 $('close').onclick=()=>dialog.close();
 $('demo').hidden=!demo;
@@ -107,6 +121,8 @@ document.addEventListener('click',event=>{
   if(!b)return;
   const d=b.dataset;
   if('choose' in d)choose();
+  if(d.act&&!demo&&state.model?.control)startCommand(d.act);
+
   if(d.id){
     id=d.id;page='home';metric=0;
     if(!demo){
@@ -127,6 +143,64 @@ document.addEventListener('click',event=>{
       <bdi>${e(team?item.id:item.artifact_id||item.event_id)}</bdi><p>${e(item.created_at)}</p>`);
   }
 });
+const send=sender(request,demo);
+function revoke(){
+  for(const k of Object.keys(channels))delete channels[k];
+  dialog.close();dialog.querySelector('article').replaceChildren();
+  state={error:'403'};draw();
+}
+function startCommand(a){
+  const m=state.model,scope=id;
+  openBox(form(a,m,e));
+  dialog.querySelector('[data-review]').onclick=()=>{
+    const fields={};
+    for(const input of dialog.querySelectorAll('[name]')){
+      if(!input.reportValidity())return;
+      fields[input.name]=input.value.trim();
+    }
+    if(a==='toggle_autopilot')fields.enabled=m.paused;
+    if(fields.omega_enabled)fields.omega_enabled=fields.omega_enabled==='true';
+    if(fields.split)fields.split=Number(fields.split);
+    if(fields.character_bible){
+      try{fields.character_bible=JSON.parse(fields.character_bible)}catch{return alert('راجع صيغة JSON')}
+    }
+    const note=fields.split?'المشاهد 1–'+fields.split+' ثم '+(fields.split+1)+'–'+m.control.sceneCount+' · مسودتان فقط':
+      a==='convert_long'?'حفظ حلقة كاملة كمسودة بدون تعديل الأصل':a==='toggle_autopilot'?(fields.enabled?'تشغيل':'إيقاف'):'';
+    openBox('<h2>'+actions[a][1]+'</h2><p>'+e(m.name)+' · '+e(m.episode)+'</p><p>'+e(note)+'</p><pre>'+e(JSON.stringify(fields,null,2))+'</pre><button data-confirm>تأكيد التنفيذ</button>');
+    const confirm=dialog.querySelector('[data-confirm]');
+    confirm.onclick=async()=>{
+      if(confirm.disabled||m!==state.model||scope!==id)return;
+      confirm.disabled=true;
+      try{
+        const t=await send(scope,m,a,fields);
+        if(scope!==id||m!==state.model)return;
+        await refresh(scope);
+        if(scope===id&&state.model)openBox('<h2>إيصال مؤكّد</h2><pre>'+e(JSON.stringify(t,null,2))+'</pre>');
+      }catch(err){
+        if(scope!==id||m!==state.model)return;
+        if(['401','403'].includes(err.message))return revoke();
+        openBox(empty(err.message==='409'?'تعارض نسخة أو طلب مكرّر. حدّث البيانات.':'لم يصل تأكيد. راجع السجل قبل أي محاولة أخرى.'));
+      }
+    };
+  };
+}
+if(!demo){
+ const logout=document.createElement('button');
+ logout.textContent='خروج';logout.onclick=async()=>{
+   try{await request('session');location.replace('/login')}catch{revoke()}
+ };
+ document.querySelector('.actions').append(logout);
+ const check=async()=>{
+   const scope=id,model=state.model;
+   if(!scope||!model)return;
+   try{
+     const data=await request('r003-read?view=astra_channels');
+     if(model===state.model&&!data.channels.some(ch=>ch.id===scope))revoke();
+   }catch{if(model===state.model)revoke()}
+ };
+ setInterval(check,60000);
+ window.addEventListener('focus',check);
+}
 if(q.has('tenant_id') && q.get('tenant_id')!=='p2media'){
   id=''; main.textContent='نطاق الحساب غير مدعوم.'; $('refresh').disabled=true;
 } else if(id)refresh(id);else draw();
