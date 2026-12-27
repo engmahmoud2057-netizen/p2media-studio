@@ -317,6 +317,216 @@ export function computePaidProbeTimeoutMs(liveCtx, {
   return Math.min(desiredCap, Math.max(10000, remMs - reserveForBackupMs));
 }
 
+export const PRIVATE_TELEGRAM_CAPABILITIES = Object.freeze([
+  'private_telegram_conversation',
+  'telegram_executive_reasoning',
+]);
+const PRIVATE_TELEGRAM_CAPABILITY_SET = new Set(PRIVATE_TELEGRAM_CAPABILITIES);
+const FAST_BACKUP_GEMINI_MODELS = Object.freeze([
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+  'gemini-4-hydrogen',
+]);
+
+/**
+ * Pure domain strategy for Google Gemini Emergency Backup pacing.
+ * Preserves the exact 45-second Studio emergency window and non-strict Council 1-timeout fast break,
+ * while pacing interactive Telegram replies across multiple Flash models and backup project keys (k1/k2)
+ * so one slow model can NEVER starve the rest of the cascade.
+ */
+export function planBackupGeminiEmergencyAttempts({
+  capability = '',
+  budgetLeftMs = 50000,
+  strictStrongOnly = false,
+  backupKeyCount = 1,
+} = {}) {
+  const cap = String(capability || '').trim();
+  const keyCount = Math.max(1, Math.min(4, Number(backupKeyCount) || 1));
+  const isStudioReleaseCap = cap === 'production_workday_episode_release' || cap === 'production_workday_episode_review';
+  const isPrivateTelegramCap = PRIVATE_TELEGRAM_CAPABILITY_SET.has(cap);
+
+  if (isPrivateTelegramCap) {
+    const attempts = [];
+    if (keyCount >= 2) {
+      attempts.push(
+        { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+        { keyIndex: 1, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+        { keyIndex: 1, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+        { keyIndex: 1, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+        { keyIndex: 1, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+      );
+      for (let k = 2; k < keyCount; k += 1) {
+        for (const m of FAST_BACKUP_GEMINI_MODELS) {
+          attempts.push({ keyIndex: k, model: m, minBudgetMs: m === 'gemini-4-hydrogen' ? 20000 : 4500 });
+        }
+      }
+    } else {
+      attempts.push(
+        { keyIndex: 0, model: 'gemini-3.8-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-3.7-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-3.6-flash', minBudgetMs: 4500 },
+        { keyIndex: 0, model: 'gemini-4-hydrogen', minBudgetMs: 20000 },
+      );
+    }
+
+    return {
+      mode: 'interactive_telegram_paced',
+      attempts,
+      maxTimeouts: strictStrongOnly ? 3 : 1,
+      minRemAfterTimeoutMs: strictStrongOnly ? 8500 : 14000,
+      computeAttemptTimeoutMs(remMs, model) {
+        const safeRem = Math.max(4500, Number(remMs) || 4500);
+        if (model === 'gemini-4-hydrogen') return Math.min(24000, Math.max(8000, safeRem));
+        if (safeRem >= 45000) return 16000;
+        if (safeRem >= 22000) return Math.min(15000, Math.max(9500, Math.floor(safeRem / 2)));
+        if (safeRem >= 10000) return Math.max(8000, safeRem - 1500);
+        return safeRem;
+      },
+      shouldUseThinking(model) {
+        // Tier-3 interactive Telegram emergency backup on Flash ALWAYS omits slow thinkingConfig
+        // so 3.8/3.7/3.6 respond in 2-6s even during provider congestion (Dec 27 20:46 & 20:50 incidents).
+        return model === 'gemini-4-hydrogen';
+      },
+    };
+  }
+
+  // Non-Telegram (Studio Release/Review + Council + Workday): preserve exact 45-second window & order!
+  const orderedModels = (isStudioReleaseCap || Number(budgetLeftMs) < 55000)
+    ? [...FAST_BACKUP_GEMINI_MODELS]
+    : [...BACKUP_GEMINI_EMERGENCY_MODELS];
+  const attempts = [];
+  for (let keyIndex = 0; keyIndex < keyCount; keyIndex += 1) {
+    for (const model of orderedModels) {
+      attempts.push({ keyIndex, model, minBudgetMs: 4500 });
+    }
+  }
+  return {
+    mode: isStudioReleaseCap ? 'studio_45s_window' : 'standard_emergency',
+    attempts,
+    maxTimeouts: strictStrongOnly ? 2 : 1,
+    minRemAfterTimeoutMs: 14000,
+    computeAttemptTimeoutMs(remMs) {
+      return Math.min(45000, Math.max(6000, Number(remMs) || 6000));
+    },
+    shouldUseThinking(model, remMs) {
+      if (String(model || '').startsWith('gemini-2.5')) return false;
+      return !((isStudioReleaseCap || Number(remMs) < 30000) && model !== 'gemini-4-hydrogen');
+    },
+  };
+}
+
+/**
+ * Pure domain decision for SandBase Free on interactive Telegram turns.
+ * Prevents wasting 24s on a recently degraded SandBase Free pool after heavy live tools,
+ * while still allowing fast 12s self-healing probes on fresh requests (>=62s remaining).
+ */
+export function shouldSkipDegradedSandBaseFreeForTelegram({
+  remMs = null,
+  dsHealth = null,
+  hasBackup = false,
+  nowMs = Date.now(),
+  degradedWindowMs = 10 * 60 * 1000,
+} = {}) {
+  if (!hasBackup) return { skip: false, reason: null, timeoutCapMs: null };
+  const hasFiniteRem = remMs !== null && Number.isFinite(Number(remMs));
+  const remaining = hasFiniteRem ? Number(remMs) : null;
+  if (remaining !== null && remaining < 42000) {
+    return { skip: true, reason: 'SANDBASE_SKIPPED_RESERVE_BUDGET', timeoutCapMs: null };
+  }
+  const status = String(dsHealth?.status || '').trim().toUpperCase();
+  const failures = Number(dsHealth?.consecutive_failures || 0);
+  const updatedMs = dsHealth?.updated_at ? Date.parse(String(dsHealth.updated_at)) : NaN;
+  const isRecent = !Number.isFinite(updatedMs) || ((nowMs - updatedMs) <= degradedWindowMs && (nowMs - updatedMs) >= -60000);
+  const isRecentlyDegraded = status === 'DEGRADED' && failures >= 2 && isRecent;
+  if (!isRecentlyDegraded) return { skip: false, reason: null, timeoutCapMs: null };
+  if (remaining !== null && remaining < 62000) {
+    return { skip: true, reason: 'SANDBASE_DEGRADED_SKIPPED_FOR_BACKUP', timeoutCapMs: null };
+  }
+  return { skip: false, reason: null, timeoutCapMs: 12000 };
+}
+
+/**
+ * Pure domain policy for Paid SandBase Emergency on interactive Telegram turns.
+ * Uses `thinkingLevel='none'` + tighter probe cap + >=28s Gemini Backup reserve when SandBase
+ * just timed out/degraded or Worker headroom is tight, avoiding Paid reasoning stalls.
+ */
+export function resolveTelegramPaidEmergencyPlan({
+  liveCtx = null,
+  hasBackupGemini = false,
+  strictStrongOnly = false,
+  deepseekFirstReason = '',
+  nowMs = Date.now(),
+} = {}) {
+  const sandbaseCongested = /(?:TIMEOUT|ABORT|SANDBASE_REQUEST_ERROR|SANDBASE_DEGRADED|SANDBASE_HTTP_50[234]|SANDBASE_SKIPPED_RESERVE_BUDGET)/i
+    .test(String(deepseekFirstReason || ''));
+  const remMs = (liveCtx && Number.isFinite(liveCtx.start)) ? (104000 - (nowMs - liveCtx.start)) : null;
+  const thinkingLevel = (sandbaseCongested || (remMs !== null && remMs < 58000)) ? 'none' : 'low';
+  const reserveForBackupMs = 28000;
+  const baseCapMs = sandbaseCongested ? 14000 : 18000;
+  const nonStrictCapMs = 12000;
+  let paidCapMs = null;
+  if (hasBackupGemini) {
+    const desiredCap = strictStrongOnly ? baseCapMs : nonStrictCapMs;
+    if (remMs === null) {
+      paidCapMs = desiredCap;
+    } else if (remMs < (reserveForBackupMs + 2000)) {
+      paidCapMs = 0;
+    } else {
+      paidCapMs = Math.min(desiredCap, Math.max(10000, remMs - reserveForBackupMs));
+    }
+  }
+  return {
+    paidCapMs,
+    thinkingLevel,
+    singleAttempt: Boolean(hasBackupGemini),
+    reserveForBackupMs,
+  };
+}
+
+/**
+ * Pure domain classifier producing truthful, structured failure codes for Telegram provider exhaustion.
+ * Never masks real HTTP 503 / TimeoutError / kill-switch causes behind a misleading generic code.
+ */
+export function classifyPrivateTelegramExhaustionReason({
+  deepseekReason = '',
+  paidErrorCode = '',
+  backupGeminiDiag = null,
+} = {}) {
+  const paidCode = String(paidErrorCode || '').trim();
+  const skipReason = String(backupGeminiDiag?.skipped_reason || '').trim();
+  if (paidCode === 'OMEGA_KILL_SWITCH_OR_DISABLED' || skipReason === 'KILL_SWITCH_ACTIVE') {
+    return 'OMEGA_KILL_SWITCH_ACTIVE';
+  }
+  if (skipReason === 'CONTROL_STATE_UNVERIFIED' || paidCode === 'EMERGENCY_CONTROL_STATE_UNVERIFIED') {
+    return 'EMERGENCY_CONTROL_STATE_UNVERIFIED';
+  }
+  const attempts = Array.isArray(backupGeminiDiag?.attempts) ? backupGeminiDiag.attempts.map(String) : [];
+  if (attempts.length > 0) {
+    const has503 = attempts.some((a) => /HTTP_50[234]/.test(a));
+    const hasTimeout = attempts.some((a) => /Timeout|Abort/i.test(a));
+    const has429 = attempts.some((a) => /HTTP_429/.test(a));
+    if (has503 && hasTimeout) return 'TELEGRAM_PROVIDERS_HTTP_503_AND_TIMEOUT';
+    if (hasTimeout) return 'TELEGRAM_BACKUP_GEMINI_TIMEOUT';
+    if (has503) return 'TELEGRAM_BACKUP_GEMINI_HTTP_503';
+    if (has429) return 'TELEGRAM_BACKUP_GEMINI_HTTP_429';
+    return 'TELEGRAM_PROVIDERS_TRANSIENT_EXHAUSTED';
+  }
+  if (skipReason === 'REQUEST_BUDGET_EXHAUSTED') {
+    return 'GEMINI_REQUEST_BUDGET_EXHAUSTED';
+  }
+  if (backupGeminiDiag?.exhausted) {
+    return 'TELEGRAM_PROVIDERS_TRANSIENT_EXHAUSTED';
+  }
+  if (deepseekReason && deepseekReason !== 'SANDBASE_SKIPPED_RESERVE_BUDGET' && deepseekReason !== 'SANDBASE_DEGRADED_SKIPPED_FOR_BACKUP') {
+    return String(deepseekReason);
+  }
+  return 'DEEPSEEK_TEXT_POOL_UNAVAILABLE';
+}
+
 
 export function extractPriorCouncilTimeoutInfo(respObj, depth = 0) {
   if (!respObj || typeof respObj !== 'object' || depth > 14) return null;

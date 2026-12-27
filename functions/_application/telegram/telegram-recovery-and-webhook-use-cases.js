@@ -332,9 +332,14 @@ async function resumePrivateReply(request, env, body) {
   if (result.retry_reason) {
     const provider = await readPrivateTelegramProviderCooldown(db, env);
     const next = Date.parse(provider?.cooldown_until || '');
+    const isTransientTelegramOutage = /^(?:TELEGRAM_|DEEPSEEK_TEXT_POOL_UNAVAILABLE|SANDBASE_|GEMINI_REQUEST_BUDGET_EXHAUSTED)/.test(String(result.retry_reason || ''));
+    const hasSavedToolsForSynthesis = Array.isArray(result.retryTools) && result.retryTools.length > 0;
+    const defaultRetryMs = (isTransientTelegramOutage && hasSavedToolsForSynthesis)
+      ? (attempt <= 1 ? 15000 : 25000)
+      : 30000;
     const delay = result.retry_reason === 'SYNTHESIS_RETRY_REQUIRED'
       ? 5
-      : Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now()+30000)-Date.now())/1000)));
+      : Math.max(1, Math.min(1200, Math.ceil(((Number.isFinite(next) ? next : Date.now() + defaultRetryMs) - Date.now()) / 1000)));
     const retryTools = Array.isArray(result.retryTools) && result.retryTools.length
       ? result.retryTools
       : (Array.isArray(latestCtx.initialTools) ? latestCtx.initialTools : []);

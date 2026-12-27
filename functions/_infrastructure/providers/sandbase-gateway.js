@@ -568,6 +568,7 @@ export async function callDeepSeekProvider(env, prompt, {
   publicCairoDate = null,
   authorizedSharedRoute = false,
   skipUsageLedger = false,
+  privateTimeoutCapMs = null,
 } = {}) {
   const t0 = Date.now();
   const founderAuthorizedSandBase = Boolean(authorizedSharedRoute) || isFounderAuthorizedSandBaseFallback(env);
@@ -754,12 +755,16 @@ export async function callDeepSeekProvider(env, prompt, {
           || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase()==='true'
           || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase()==='true'
           || hasGeminiBackupKey);
+    const privateTgBaseMs = ctx ? Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now())) : 24000;
+    const privateTgCapMs = (Number.isFinite(Number(privateTimeoutCapMs)) && Number(privateTimeoutCapMs) >= 6000)
+      ? Math.min(privateTgBaseMs, Number(privateTimeoutCapMs))
+      : privateTgBaseMs;
     const resp = await fetchFn(chatUrl, {
       method: 'POST',
       headers,
       redirect: 'manual',
       ...(reserveForStudioRelease ? { signal: AbortSignal.timeout(Math.min(16000, Math.max(6000, ctx.start + 62000 - Date.now()))) }
-        : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(Math.min(24000, Math.max(8000, ctx.start + 66000 - Date.now()))) }
+        : reserveForPrivateTelegram ? { signal: AbortSignal.timeout(privateTgCapMs) }
         : reserveForBackup ? {signal:AbortSignal.timeout(Math.min(28000,Math.max(1,ctx.start+65000-Date.now())))}
         : hostedInference ? {} : { signal: arena ? AbortSignal.timeout(45000) : inferenceSignal(deadline) }),
       body: JSON.stringify(body),

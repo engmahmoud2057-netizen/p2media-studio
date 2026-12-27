@@ -16,6 +16,7 @@ import {
 import { containsCredentialPattern } from "../../_domain/security/credential-policy.js";
 import {
   BACKUP_GEMINI_EMERGENCY_MODELS,
+  planBackupGeminiEmergencyAttempts,
   matchesQualifiedGeminiModel,
   isDbAvailable,
   utcDateKey,
@@ -40,12 +41,21 @@ export async function callBackupGeminiEmergency(db, env, {
   transformTextFn = null,
   validateTextFn = null,
   fetchImpl = null,
+  diagnosticsOut = null,
 } = {}) {
+  const setDiag = (patch) => {
+    if (diagnosticsOut && typeof diagnosticsOut === 'object') {
+      Object.assign(diagnosticsOut, patch);
+    }
+  };
   const backupKeys = [...new Set([
     String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
     String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
   ].filter(Boolean))];
-  if (!backupKeys.length || !String(prompt || '').trim()) return null;
+  if (!backupKeys.length || !String(prompt || '').trim()) {
+    setDiag({ attempts: [], exhausted: false, skipped_reason: !backupKeys.length ? 'NO_BACKUP_KEYS' : 'EMPTY_PROMPT' });
+    return null;
+  }
   if (isDbAvailable(db)) {
     let ctrl;
     try {
@@ -54,182 +64,202 @@ export async function callBackupGeminiEmergency(db, env, {
       // Fail closed on D1 control-state read failure in production or any non-schema DB outage (R003 P02 / C24).
       const isProd = String(env?.P2MEDIA_RUNTIME_ENV || '').trim().toLowerCase() === 'production';
       if (isProd || !/no such table/i.test(String(ctrlErr?.message || ''))) {
+        setDiag({ attempts: [], exhausted: false, skipped_reason: 'CONTROL_STATE_UNVERIFIED' });
         return null;
       }
       ctrl = null;
     }
-    if (ctrl && Number(ctrl.kill_switch_active) !== 0) return null;
+    if (ctrl && Number(ctrl.kill_switch_active) !== 0) {
+      setDiag({ attempts: [], exhausted: false, skipped_reason: 'KILL_SWITCH_ACTIVE' });
+      return null;
+    }
   }
   const liveCtx = requestContext();
-  if (liveCtx && (104000 - (Date.now() - liveCtx.start)) < 5000) return null;
+  if (liveCtx && (104000 - (Date.now() - liveCtx.start)) < 5000) {
+    setDiag({ attempts: [], exhausted: false, skipped_reason: 'REQUEST_BUDGET_EXHAUSTED' });
+    return null;
+  }
   const fetchFn = (fetchImpl && !fetchImpl.__isStudioFreeTransport) ? fetchImpl : globalThis.fetch;
   const fullPrompt = [String(systemPrompt || '').trim(), String(prompt || '').trim()].filter(Boolean).join('\n\n');
   const attemptNotes = [];
 
   const strictStrongOnly = String(env?.P2MEDIA_STRICT_STRONG_LLM_PROVIDERS_ONLY || '').trim().toLowerCase() === 'true';
-  const initialBudgetLeftMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - (Date.now() - liveCtx.start)) : 50000;
-  const isStudioReleaseCap = capability === 'production_workday_episode_release' || capability === 'production_workday_episode_review';
-  // For large Studio episode JSON or tight Worker budgets (<55s), lead with fast gemini-3.8-flash and give
-  // each model a real 45s window (never chop at 18s while generating 4096-token episode JSON!).
-  const orderedModels = (isStudioReleaseCap || initialBudgetLeftMs < 55000)
-    ? ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen']
-    : BACKUP_GEMINI_EMERGENCY_MODELS;
+  const budgetCeilingMs = strictStrongOnly ? 101500 : 78000;
+  const initialBudgetLeftMs = liveCtx ? (budgetCeilingMs - (Date.now() - liveCtx.start)) : 50000;
+  const strategy = planBackupGeminiEmergencyAttempts({
+    capability,
+    budgetLeftMs: initialBudgetLeftMs,
+    strictStrongOnly,
+    backupKeyCount: backupKeys.length,
+  });
+
+  const exhaustedKeys = new Set();
   let timedOut = false;
   let timeoutCount = 0;
-  for (let kIdx = 0; kIdx < backupKeys.length && !timedOut; kIdx += 1) {
+
+  for (const step of strategy.attempts) {
+    if (timedOut) break;
+    const kIdx = step.keyIndex;
+    if (exhaustedKeys.has(kIdx) || kIdx >= backupKeys.length) continue;
     const gKey = backupKeys[kIdx];
-    for (let mIdx = 0; mIdx < orderedModels.length; mIdx += 1) {
-      const model = orderedModels[mIdx];
-      const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
-      // In strict strong-provider mode (no Workers AI fallback), use up to 101.5s (leaving 2.5s for D1 trace);
-      // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
-      const budgetLeftMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - elapsedMs) : 50000;
-      if (budgetLeftMs < 4500) {
-        timedOut = true;
-        break;
-      }
-      const attemptTimeoutMs = Math.min(45000, Math.max(6000, budgetLeftMs));
-      const useThinkingFirst = !model.startsWith('gemini-2.5')
-        && !((isStudioReleaseCap || budgetLeftMs < 30000) && model !== 'gemini-4-hydrogen');
-      const t0 = Date.now();
-      const buildBody = (withThinking) => JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-        generationConfig: {
-          temperature,
-          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-          ...(withThinking && !model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+    const model = step.model;
+    const elapsedMs = liveCtx ? (Date.now() - liveCtx.start) : 0;
+    // In strict strong-provider mode (no Workers AI fallback), use up to 101.5s (leaving 2.5s for D1 trace);
+    // otherwise preserve >=22s before protectedBackup's 84s Workers AI cutoff.
+    const budgetLeftMs = liveCtx ? (budgetCeilingMs - elapsedMs) : 50000;
+    if (budgetLeftMs < 4500) {
+      timedOut = true;
+      break;
+    }
+    if (step.minBudgetMs && budgetLeftMs < step.minBudgetMs) {
+      continue;
+    }
+    const attemptTimeoutMs = strategy.computeAttemptTimeoutMs(budgetLeftMs, model);
+    const useThinkingFirst = strategy.shouldUseThinking(model, budgetLeftMs);
+    const t0 = Date.now();
+    const buildBody = (withThinking) => JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+      generationConfig: {
+        temperature,
+        ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+        ...(withThinking && !model.startsWith('gemini-2.5') ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+      },
+    });
+    try {
+      let resp = await fetchFn(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(attemptTimeoutMs),
+          body: buildBody(useThinkingFirst),
         },
-      });
-      try {
-        let resp = await fetchFn(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(attemptTimeoutMs),
-            body: buildBody(useThinkingFirst),
-          },
-        );
-        if (resp.status === 429 || resp.status === 403 || resp.status === 401) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
-          // Key quota/auth exhausted -> immediately roll over to second backup Gemini project key!
-          break;
-        }
-        if (resp.status === 400) {
-          const errTxt = await resp.text().catch(() => '');
-          if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) {
-            attemptNotes.push(`k${kIdx + 1}:${model}:KEY_INVALID`);
-            break;
-          }
-          if (!model.startsWith('gemini-2.5')) {
-            resp = await fetchFn(
-              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
-                redirect: 'manual',
-                signal: AbortSignal.timeout(Math.min(16000, attemptTimeoutMs)),
-                body: buildBody(false),
-              },
-            );
-          }
-        }
-        if (!resp.ok) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
-          continue;
-        }
-        const data = await resp.json().catch(() => null);
-        const finishReason = String(data?.candidates?.[0]?.finishReason || 'STOP');
-        if (['MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(finishReason)) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:FINISH_${finishReason}`);
-          continue;
-        }
-        const rawJoined = (data?.candidates?.[0]?.content?.parts || [])
-          .filter((p) => !p?.thought && p?.text)
-          .map((p) => String(p.text))
-          .join('')
-          .trim();
-        let rawText = jsonMode
-          ? rawJoined.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim()
-          : rawJoined;
-        if (!rawText) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:EMPTY_TEXT`);
-          continue;
-        }
-        if (typeof transformTextFn === 'function') {
-          rawText = transformTextFn(rawText);
-        }
-        if (jsonMode && !extractJsonSafe(rawText)) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:INVALID_JSON`);
-          continue;
-        }
-        if (typeof validateTextFn === 'function' && !validateTextFn(rawText)) {
-          attemptNotes.push(`k${kIdx + 1}:${model}:SCHEMA_REJECTED`);
-          continue;
-        }
-        let responseId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
-        if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
-            || containsCredentialPattern(responseId)
-            || responseId === gKey
-            || responseId === env?.SANDBASE_API_KEY
-            || responseId === env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) {
-          responseId = `gem-bkp-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-        }
-        const usageMeta = data?.usageMetadata || {};
-        const inTok = Number(usageMeta.promptTokenCount || 0);
-        const outTok = Number(usageMeta.candidatesTokenCount || 0);
-        const thoughtTok = Number(usageMeta.thoughtsTokenCount || 0);
-        const totalTok = Number(usageMeta.totalTokenCount || (inTok + outTok + thoughtTok));
-        await recordAuthorizedTransportReceipt({
-          provider: 'google_gemini_backup_free',
-          model,
-          status: resp.status,
-          elapsedMs: Date.now() - t0,
-          error: null,
-          cost: 'REPORTED_ZERO',
-          quota: 'ACCEPTED',
-        });
-        return {
-          ok: true,
-          provider: 'google_gemini_backup_free',
-          model,
-          text: rawText,
-          latency_ms: Date.now() - t0,
-          cost_usd: 0,
-          provider_response: {
-            provider: 'google_gemini_backup_free',
-            model,
-            response_id: responseId,
-            finish_reason: 'STOP',
-            provider_returned: true,
-            usage: {
-              input_tokens: inTok,
-              output_tokens: outTok,
-              reasoning_tokens: thoughtTok,
-              total_tokens: totalTok,
-              cost_usd: 0,
-              cost_evidence_source: 'GOOGLE_GEMINI_BACKUP_FREE_TIER',
-            },
-          },
-        };
-      } catch (err) {
-        const errTag = String(err?.name || 'ERR').slice(0, 24);
-        attemptNotes.push(`k${kIdx + 1}:${model}:${errTag}`);
-        if (/Timeout|Abort/i.test(`${err?.name || ''} ${err?.message || ''}`)) {
-          timeoutCount += 1;
-          const remAfterTimeoutMs = liveCtx ? ((strictStrongOnly ? 101500 : 78000) - (Date.now() - liveCtx.start)) : 30000;
-          // Non-strict mode breaks after 1 timeout to preserve Tier-3 Workers AI;
-          // strict strong-provider mode allows rolling over (e.g. hydrogen -> 3.8-flash) while >=14s remain.
-          if (!strictStrongOnly || timeoutCount >= 2 || remAfterTimeoutMs < 14000) {
-            timedOut = true;
-            break;
-          }
-        }
+      );
+      if (resp.status === 429 || resp.status === 403 || resp.status === 401) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
+        // Key quota/auth exhausted -> immediately retire this backup project key and roll over to remaining keys!
+        exhaustedKeys.add(kIdx);
         continue;
       }
+      if (resp.status === 400) {
+        const errTxt = await resp.text().catch(() => '');
+        if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) {
+          attemptNotes.push(`k${kIdx + 1}:${model}:KEY_INVALID`);
+          exhaustedKeys.add(kIdx);
+          continue;
+        }
+        if (!model.startsWith('gemini-2.5')) {
+          resp = await fetchFn(
+            `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+              redirect: 'manual',
+              signal: AbortSignal.timeout(Math.min(16000, attemptTimeoutMs)),
+              body: buildBody(false),
+            },
+          );
+        }
+      }
+      if (!resp.ok) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:HTTP_${resp.status}`);
+        continue;
+      }
+      const data = await resp.json().catch(() => null);
+      const finishReason = String(data?.candidates?.[0]?.finishReason || 'STOP');
+      if (['MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(finishReason)) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:FINISH_${finishReason}`);
+        continue;
+      }
+      const rawJoined = (data?.candidates?.[0]?.content?.parts || [])
+        .filter((p) => !p?.thought && p?.text)
+        .map((p) => String(p.text))
+        .join('')
+        .trim();
+      let rawText = jsonMode
+        ? rawJoined.replace(/^```(?:json|JSON)?\s*/i, '').replace(/\s*```$/i, '').trim()
+        : rawJoined;
+      if (!rawText) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:EMPTY_TEXT`);
+        continue;
+      }
+      if (typeof transformTextFn === 'function') {
+        rawText = transformTextFn(rawText);
+      }
+      if (jsonMode && !extractJsonSafe(rawText)) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:INVALID_JSON`);
+        continue;
+      }
+      if (typeof validateTextFn === 'function' && !validateTextFn(rawText)) {
+        attemptNotes.push(`k${kIdx + 1}:${model}:SCHEMA_REJECTED`);
+        continue;
+      }
+      let responseId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
+      if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
+          || containsCredentialPattern(responseId)
+          || responseId === gKey
+          || responseId === env?.SANDBASE_API_KEY
+          || responseId === env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) {
+        responseId = `gem-bkp-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      }
+      const usageMeta = data?.usageMetadata || {};
+      const inTok = Number(usageMeta.promptTokenCount || 0);
+      const outTok = Number(usageMeta.candidatesTokenCount || 0);
+      const thoughtTok = Number(usageMeta.thoughtsTokenCount || 0);
+      const totalTok = Number(usageMeta.totalTokenCount || (inTok + outTok + thoughtTok));
+      await recordAuthorizedTransportReceipt({
+        provider: 'google_gemini_backup_free',
+        model,
+        status: resp.status,
+        elapsedMs: Date.now() - t0,
+        error: null,
+        cost: 'REPORTED_ZERO',
+        quota: 'ACCEPTED',
+      });
+      setDiag({ attempts: attemptNotes.slice(0, 12), exhausted: false, skipped_reason: null, succeeded_model: model, succeeded_key_index: kIdx + 1 });
+      return {
+        ok: true,
+        provider: 'google_gemini_backup_free',
+        model,
+        text: rawText,
+        latency_ms: Date.now() - t0,
+        cost_usd: 0,
+        provider_response: {
+          provider: 'google_gemini_backup_free',
+          model,
+          response_id: responseId,
+          finish_reason: 'STOP',
+          provider_returned: true,
+          usage: {
+            input_tokens: inTok,
+            output_tokens: outTok,
+            reasoning_tokens: thoughtTok,
+            total_tokens: totalTok,
+            cost_usd: 0,
+            cost_evidence_source: 'GOOGLE_GEMINI_BACKUP_FREE_TIER',
+          },
+        },
+      };
+    } catch (err) {
+      const errTag = String(err?.name || 'ERR').slice(0, 24);
+      attemptNotes.push(`k${kIdx + 1}:${model}:${errTag}`);
+      if (/Timeout|Abort/i.test(`${err?.name || ''} ${err?.message || ''}`)) {
+        timeoutCount += 1;
+        const remAfterTimeoutMs = liveCtx ? (budgetCeilingMs - (Date.now() - liveCtx.start)) : 30000;
+        if (!strictStrongOnly || timeoutCount >= strategy.maxTimeouts || remAfterTimeoutMs < strategy.minRemAfterTimeoutMs) {
+          timedOut = true;
+          break;
+        }
+      }
+      continue;
     }
   }
+  setDiag({
+    attempts: attemptNotes.slice(0, 12),
+    exhausted: attemptNotes.length > 0,
+    skipped_reason: attemptNotes.length === 0 ? (timedOut ? 'REQUEST_BUDGET_EXHAUSTED' : 'NO_ELIGIBLE_ATTEMPTS') : null,
+  });
   if (isDbAvailable(db) && attemptNotes.length) {
     await writeOmegaAuditLog(db, {
       actor: employeeId || 'AGT-01',

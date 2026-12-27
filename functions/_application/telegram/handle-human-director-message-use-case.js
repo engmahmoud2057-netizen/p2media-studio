@@ -999,7 +999,9 @@ export async function handleHumanDirectorMessage(env, { channelId = 'zozo_crew',
         initialTools: Array.isArray(resume?.initialTools) ? resume.initialTools : [],
         initialSubtasks: completedSubtasks,
         onStageCheckpoint: typeof resume?.onStageCheckpoint === 'function' ? resume.onStageCheckpoint : null,
-        shouldDeferBeforeNextRound: null,
+        shouldDeferBeforeNextRound: (!resume && canDefer)
+          ? ({ executedTools: doneTools }) => Array.isArray(doneTools) && doneTools.some((t) => t?.ok) && (Date.now() - reqStartMs) >= 42000
+          : null,
         invokeModel: (turnPrompt, { round }) => runTelegramReasoning(env, turnPrompt, {
           channelId,
           employeeId: specialist.id,

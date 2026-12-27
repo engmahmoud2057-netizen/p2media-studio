@@ -37,6 +37,9 @@ import {
   privateTelegramHealthKey,
   isFounderAuthorizedSandBaseFallback,
   computePaidProbeTimeoutMs,
+  shouldSkipDegradedSandBaseFreeForTelegram,
+  resolveTelegramPaidEmergencyPlan,
+  classifyPrivateTelegramExhaustionReason,
 } from "../../_domain/provider/dual-routing-policies.js";
 import { parseQualifiedGeminiModels } from "../../_infrastructure/providers/provider-runtime-helpers.js";
 import {
@@ -80,6 +83,13 @@ export async function runPrivateTelegramGemini(env, prompt, {
       const dsHealth = await getProviderHealth(env.DB, 'deepseek_free').catch(() => ({ cooldown_active: true }));
       if (!dsHealth.cooldown_active) {
         const liveCtx = requestContext();
+        const remDsMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : null;
+        const dsSkipPlan = allowTimeoutFailover
+          ? shouldSkipDegradedSandBaseFreeForTelegram({ remMs: remDsMs, dsHealth, hasBackup: true })
+          : { skip: false, reason: null, timeoutCapMs: null };
+        if (dsSkipPlan.skip) {
+          return { skipped_for_fallback: true, calls: priorCalls, reason: dsSkipPlan.reason };
+        }
         const dsEffort = (liveCtx && resolvedThinking === 'high') ? 'medium' : (resolvedThinking || 'medium');
         const dsRes = await callDeepSeekProvider(env, clean.text, {
           provider: 'sandbase',
@@ -94,6 +104,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
           fetchImpl,
           deadline,
           db: env.DB,
+          privateTimeoutCapMs: dsSkipPlan.timeoutCapMs,
         }).catch(() => null);
         if (allowTimeoutFailover && dsRes?.timed_out && liveCtx) {
           return { skipped_for_fallback: true, calls: priorCalls + 1, reason: dsRes.error_code || 'SANDBASE_TIMEOUT' };
@@ -251,18 +262,25 @@ export async function runPrivateTelegramGemini(env, prompt, {
     } catch {}
     return null;
   };
+  let lastPaidErrorCode = null;
+  let lastPaidAttempted = false;
+  const lastBackupGeminiDiag = {};
   const tryEmergencyPaidPrivateBackup = async (reasonCode, priorCalls) => {
     try {
       const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import("../../_omega-paid-emergency.js");
       if (isEmergencyPaidEnabled(env, { capability: 'private_telegram_conversation', channelId })) {
-        const paidCapMs = computePaidProbeTimeoutMs(requestContext(), {
+        const paidPlan = resolveTelegramPaidEmergencyPlan({
+          liveCtx: requestContext(),
           hasBackupGemini: hasBackupGeminiPrivate,
           strictStrongOnly: strictStrongPrivate,
-          baseCapMs: 20000,
-          nonStrictCapMs: 14000,
-          reserveForBackupMs: 24000,
+          deepseekFirstReason: deepseekFirstReason || reasonCode,
         });
-        if (paidCapMs === 0) return null;
+        if (paidPlan.paidCapMs === 0) {
+          lastPaidErrorCode = 'PAID_SKIPPED_FOR_GEMINI_RESERVE';
+          lastPaidAttempted = false;
+          return null;
+        }
+        lastPaidAttempted = true;
         const paidRes = await callEmergencyPaidSandBase(env.DB, env, {
           prompt: clean.text,
           channelId,
@@ -272,9 +290,10 @@ export async function runPrivateTelegramGemini(env, prompt, {
           idempotencyKey: `emg-tg:${correlationId || 'tg'}:${crypto.randomUUID().slice(0, 8)}`,
           maxTokens: 3072,
           jsonMode: true,
-          thinkingLevel: 'low',
+          thinkingLevel: paidPlan.thinkingLevel,
           fetchImpl,
-          maxTimeoutMs: paidCapMs,
+          maxTimeoutMs: paidPlan.paidCapMs,
+          singleAttempt: paidPlan.singleAttempt,
         });
         if (paidRes?.ok && paidRes.text) {
           return {
@@ -290,6 +309,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
             },
           };
         }
+        lastPaidErrorCode = paidRes?.error_code || 'EMERGENCY_PAID_FAILED';
       }
     } catch {}
     return null;
@@ -305,6 +325,7 @@ export async function runPrivateTelegramGemini(env, prompt, {
         maxTokens: 3072,
         jsonMode: true,
         fetchImpl,
+        diagnosticsOut: lastBackupGeminiDiag,
       });
       if (gemRes?.ok && gemRes.text) {
         return {
@@ -346,18 +367,40 @@ export async function runPrivateTelegramGemini(env, prompt, {
     if (fb && !fb.skipped_for_fallback) return fb;
     const dsVoCalls = Number(fb?.calls || 0);
     deepseekFirstReason = fb?.reason || 'DEEPSEEK_TEXT_POOL_UNAVAILABLE';
+    let totalVoCalls = dsVoCalls;
     if (hasVoBackup) {
-      const paidVo = await tryEmergencyPaidPrivateBackup(deepseekFirstReason, dsVoCalls);
+      const paidVo = await tryEmergencyPaidPrivateBackup(deepseekFirstReason, totalVoCalls);
       if (paidVo) return paidVo;
-      const callsAfterPaidVo = emergencyPaidReady ? dsVoCalls + 1 : dsVoCalls;
-      const gemVo = await tryBackupGeminiPrivateBackup(deepseekFirstReason, callsAfterPaidVo);
+      if (lastPaidAttempted && lastPaidErrorCode !== 'OMEGA_KILL_SWITCH_OR_DISABLED' && lastPaidErrorCode !== 'EMERGENCY_CONTROL_STATE_UNVERIFIED') {
+        totalVoCalls += 1;
+      }
+      const gemVo = await tryBackupGeminiPrivateBackup(deepseekFirstReason, totalVoCalls);
       if (gemVo) return gemVo;
+      totalVoCalls += Array.isArray(lastBackupGeminiDiag.attempts) ? lastBackupGeminiDiag.attempts.length : 0;
       if (!strictStrongPrivate) {
-        const wVo = await tryWorkersAiPrivateBackup(deepseekFirstReason, callsAfterPaidVo + (hasBackupGeminiPrivate ? 1 : 0));
+        const wVo = await tryWorkersAiPrivateBackup(deepseekFirstReason, totalVoCalls);
         if (wVo) return wVo;
       }
     }
-    return deny('DEEPSEEK_TEXT_POOL_UNAVAILABLE');
+    const finalReason = classifyPrivateTelegramExhaustionReason({
+      deepseekReason: deepseekFirstReason,
+      paidErrorCode: lastPaidErrorCode,
+      backupGeminiDiag: lastBackupGeminiDiag,
+    });
+    return {
+      calls: totalVoCalls,
+      reason: finalReason,
+      executionKind: 'BLOCKED',
+      metadata: {
+        deepseek_primary_reason: deepseekFirstReason,
+        ...(lastPaidErrorCode ? { paid_error_code: lastPaidErrorCode } : {}),
+        ...(Array.isArray(lastBackupGeminiDiag.attempts) && lastBackupGeminiDiag.attempts.length
+          ? { backup_gemini_attempts: lastBackupGeminiDiag.attempts.slice(0, 12) }
+          : {}),
+        ...(lastBackupGeminiDiag.skipped_reason ? { backup_gemini_skipped_reason: lastBackupGeminiDiag.skipped_reason } : {}),
+        latency_ms: Date.now() - start,
+      },
+    };
   }
   if (deepseekFirst) {
     deepseekAttempted = true;
