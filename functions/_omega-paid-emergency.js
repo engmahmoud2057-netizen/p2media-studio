@@ -152,6 +152,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   thinkingLevel = 'medium',
   fetchImpl = null,
   maxTimeoutMs = null,
+  singleAttempt = false,
 } = {}) {
   const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
   const targetModel = EMERGENCY_ALLOWED_MODELS.has(String(modelOverride || '').trim())
@@ -221,9 +222,9 @@ export async function callEmergencyPaidSandBase(db, env, {
   // Use 'none' directly when request headroom is tight (<26s), otherwise cap Attempt 1 ('low') to 18s
   // and auto-rescue with 1 inline 'none' retry (~4s) on BOTH empty content AND TimeoutError.
   const hasFastCap = Number.isFinite(Number(maxTimeoutMs)) && Number(maxTimeoutMs) >= 4000;
-  // Any bounded probe <=24s means an independent provider (Google Gemini Backup) is queued right behind Paid;
-  // never run a second Paid timeout retry that would starve Gemini Backup of its reserved window!
-  const skipSecondTimeoutRetry = hasFastCap && Number(maxTimeoutMs) <= 24000;
+  // When singleAttempt is requested or a bounded probe <=24s is used, an independent provider (Google Gemini Backup)
+  // is queued right behind Paid — never run a second Paid timeout retry that would starve Gemini Backup!
+  const skipSecondTimeoutRetry = Boolean(singleAttempt) || (hasFastCap && Number(maxTimeoutMs) <= 24000);
   const forceNoneThinking = hasFastCap && Number(maxTimeoutMs) <= 12000;
   const effThinking = isDeepSeekPaid
     ? ((rawThinking === 'none' || forceNoneThinking || (liveCtx && remMs < 26000)) ? 'none' : 'low')
@@ -231,7 +232,11 @@ export async function callEmergencyPaidSandBase(db, env, {
   const baseTimeoutMs = (isDeepSeekPaid && effThinking !== 'none')
     ? (liveCtx ? Math.min(18000, Math.max(8000, remMs - 14000)) : 30000)
     : (liveCtx ? Math.min(24000, Math.max(8000, remMs - 4000)) : 45000);
-  const timeoutMs = hasFastCap ? Math.min(baseTimeoutMs, Number(maxTimeoutMs)) : baseTimeoutMs;
+  // Honor explicit caller-allocated maxTimeoutMs (e.g. 45s for Studio Release when 95s headroom exists)
+  // without chopping it back down to 18s/24s, while always staying safely inside the Cloudflare Worker budget.
+  const timeoutMs = hasFastCap
+    ? (liveCtx ? Math.min(Number(maxTimeoutMs), Math.max(8000, remMs - 4000)) : Number(maxTimeoutMs))
+    : baseTimeoutMs;
   const requestMaxTokens = isDeepSeekPaid
     ? Math.max(8192, Number(maxTokens) || 4096)
     : (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null);

@@ -2192,6 +2192,11 @@ test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Eme
     'When 84s remain, Paid gets full 20s cap',
   );
   assert.equal(
+    computePaidProbeTimeoutMs({ start: now - 9000 }, { hasBackupGemini: true, strictStrongOnly: true, baseCapMs: 45000, reserveForBackupMs: 42000 }),
+    45000,
+    'With 95s headroom after DDL fix, Studio Paid gets full 45s while leaving >=45s for gemini-3.8-flash',
+  );
+  assert.equal(
     computePaidProbeTimeoutMs({ start: now - 90000 }, { hasBackupGemini: false, strictStrongOnly: true }),
     null,
     'Without Gemini Backup keys, Paid is not artificially capped',
