@@ -1475,6 +1475,9 @@ test('review validator allows omitted follow_ups or empty follow_ups with null f
     readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
   ].join('\n');
   assert.match(diSrc, /never issue HOLD_DAY or HARD_HOLD solely because media files are not rendered yet/);
-  const ctrlSrc = readFileSync(new URL('../functions/api/omega-control.js', import.meta.url), 'utf8');
+  const ctrlSrc = [
+    readFileSync(new URL('../functions/api/omega-control.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/control/control-ops-actions.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(ctrlSrc, /reason !== 'BLOCKED_ON_UPSTREAM_DEPENDENCY'/);
 });
