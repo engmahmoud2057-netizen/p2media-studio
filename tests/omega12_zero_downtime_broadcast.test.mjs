@@ -2298,7 +2298,10 @@ test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Eme
   //    reserveForStudioRelease never drops its timeout cap past 55s, and 15:30 Fast-Track checks created_at only (not updated_at).
   assert.match(dualSrc, /const skipSlowFreeForStudioReserve = Boolean\(isStudioTierFirst && hasStudioReserveBackup && liveCtxFirst && remStudioFirstMs < 46000\);/);
   assert.match(dualSrc, /const reserveForStudioRelease = Boolean\(ctx && hasAnyProdBackup && isStudioReleaseCap && !arena\);/);
-  const autoSrc = fs.readFileSync(new URL('../functions/_omega-autonomous-institution.js', import.meta.url), 'utf8');
+  const autoSrc = [
+    fs.readFileSync(new URL('../functions/_omega-autonomous-institution.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/institution/heartbeat-and-lifecycle-recovery-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.doesNotMatch(autoSrc, /substr\(created_at, 1, 10\) = \? OR substr\(updated_at, 1, 10\) = \?/, 'Fast-Track must not be fooled by daily view-sync updated_at on yesterday episodes');
   sql.close();
 });

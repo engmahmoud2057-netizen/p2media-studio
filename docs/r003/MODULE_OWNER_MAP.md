@@ -112,3 +112,27 @@ node --test --test-concurrency=4 tests/*.test.mjs
 # 7. Full Offline Python Regression Suite (requires PIL, cv2, numpy, wasmtime, playwright/chromium)
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
+
+---
+
+## 7. Clean Architecture, SOLID & Canonical State Management Refactor (`r003/neon-clean-architecture`)
+
+All 4 backend monoliths (`19,422` combined lines) plus controller-coupled helpers in `meeting.js` and `channels.js` have been decomposed into strict inward-pointing layers enforced mechanically by `tests/r003_clean_architecture_fitness.test.mjs` (`Fitness #1..#5` + `State Management #1..#2`):
+
+| Legacy Monolith / Controller | Before (Lines) | After (Facade / Thin Controller) | Extracted Layers |
+|---|---|---|---|
+| `functions/api/episodes.js` | `5,498` | `774` (thin HTTP controller + facade) | `_domain/media/episode-pure-policies.js`, `_domain/media/episode-state-machine.js`, `_domain/media/repetition-and-scripture-policy.js`, `_infrastructure/d1/episode-state-repository.js`, `_infrastructure/d1/repetition-repository.js`, `_application/media/{episode-metadata-and-guards,creative-polish-use-cases,generate-episode-use-case,remediation-and-analytics-use-cases,release-workday-episodes,fast-track-and-reserve}.js` |
+| `functions/_omega-public-workday.js` | `2,657` | `44` (thin facade) | `_domain/security/credential-policy.js`, `_domain/workday/workday-state-machine.js`, `_domain/workday/workday-policies.js`, `_infrastructure/d1/workday-state-repository.js`, `_infrastructure/d1/workday-evidence-and-receipts.js`, `_application/workday/{execute-workday-use-cases,workday-recovery-and-reporting,council-decision-parser}.js` |
+| `functions/_omega-dual-intelligence.js` | `6,722` | `122` (thin facade) | `_domain/provider/dual-routing-policies.js`, `_infrastructure/d1/dual-state-and-quota-repository.js`, `_infrastructure/providers/{provider-runtime-helpers,sandbase-gateway,gemini-emergency-and-arena-gateway}.js`, `_application/provider/{dual-prompt-and-context-helpers,private-telegram-reasoning-use-case,execute-dual-reasoning-use-case,public-workday-council-use-cases,dual-router-and-verification-use-cases}.js` |
+| `functions/_omega-autonomous-institution.js` | `4,545` | `55` (thin facade) | `_domain/institution/institution-policies.js`, `_infrastructure/d1/institution-health-and-alerts-repository.js`, `_infrastructure/youtube/channel-stats-sync.js`, `_application/institution/{freshness-and-sensors-use-cases,operational-context-and-adjudication,problem-ownership-use-cases,heartbeat-and-lifecycle-recovery-use-cases}.js` |
+| `functions/api/channels.js` | `839` | `365` (thin controller) | Extracted `syncLiveYouTubeChannelStats` -> `_infrastructure/youtube/channel-stats-sync.js` |
+| `functions/api/meeting.js` | `1,462` | `1,156` (decoupled controller) | Extracted pure scripture/repetition domain + D1 repository + `parsePublicCouncilDecision` -> zero controller-to-controller imports from use cases |
+
+### Automated Architecture Fitness Invariants (`tests/r003_clean_architecture_fitness.test.mjs`)
+1. **Cloudflare Pages Routing Safety (`Fitness #1`):** ZERO `onRequest*` exports anywhere under `_domain/**`, `_application/**`, `_infrastructure/**`.
+2. **Strict DIP Onion Rule (`Fitness #2`):** `_domain/**` is 100% pure zero-I/O (zero `db.prepare`, zero `fetch`, zero raw SQL, zero imports outside `_domain/**` or pure zero-I/O `_r003-*` domain rules).
+3. **Application Boundary (`Fitness #3`):** `_application/**` NEVER imports upward into `api/*` controllers and NEVER embeds DDL (`CREATE TABLE`).
+4. **Static + Dynamic Relative Import Integrity (`Fitness #4`):** Every relative `import` / `import()` across internal layers resolves to an existing file on disk.
+5. **Anti-Monolith Ceiling Gate (`Fitness #5`):** Permanent line ceilings on `episodes.js` (`<=850`), `channels.js` (`<=450`), `_omega-public-workday.js` (`<=120`), `_omega-dual-intelligence.js` (`<=180`), and `_omega-autonomous-institution.js` (`<=120`).
+6. **Canonical State Machines & Scoped D1 CAS (`State Management #1 & #2`):** `episode-state-machine.js` + `episode-state-repository.js` and `workday-state-machine.js` + `workday-state-repository.js` enforce legal transitions, prevent terminal regression, enforce tenant/channel scoping, and explicitly distinguish `NOT_FOUND` vs `CAS_CONFLICT` vs `DB_UNAVAILABLE`.
+

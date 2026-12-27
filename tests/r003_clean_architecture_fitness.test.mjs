@@ -124,6 +124,48 @@ test('Architecture Fitness #3 (Application Layer Boundary): _application/** NEVE
   }
 });
 
+test('Architecture Fitness #4 (Relative Import Integrity): every static and dynamic relative import in _domain/_application/_infrastructure resolves to an existing file', () => {
+  const roots = [
+    path.join(REPO_ROOT, 'functions', '_domain'),
+    path.join(REPO_ROOT, 'functions', '_application'),
+    path.join(REPO_ROOT, 'functions', '_infrastructure'),
+  ];
+  const files = roots.flatMap(walkJs);
+  assert.ok(files.length >= 20, `Expected >=20 layered Clean Architecture modules, got ${files.length}`);
+
+  for (const fp of files) {
+    const src = fs.readFileSync(fp, 'utf8');
+    const rel = path.relative(REPO_ROOT, fp);
+    for (const spec of extractImports(src)) {
+      if (!spec.startsWith('.')) continue;
+      const resolved = path.normalize(path.join(path.dirname(fp), spec));
+      assert.equal(
+        fs.existsSync(resolved),
+        true,
+        `Broken relative import in ${rel}: "${spec}" -> ${path.relative(REPO_ROOT, resolved)} does not exist`,
+      );
+    }
+  }
+});
+
+test('Architecture Fitness #5 (Anti-Monolith Ceiling Gate): refactored controllers & facades stay strictly thin and never regress into God Files', () => {
+  const ceilings = [
+    ['functions/api/episodes.js', 850],
+    ['functions/api/channels.js', 450],
+    ['functions/_omega-public-workday.js', 120],
+    ['functions/_omega-dual-intelligence.js', 180],
+    ['functions/_omega-autonomous-institution.js', 120],
+  ];
+  for (const [relPath, maxLines] of ceilings) {
+    const abs = path.join(REPO_ROOT, relPath);
+    const count = fs.readFileSync(abs, 'utf8').split('\n').length;
+    assert.ok(
+      count <= maxLines,
+      `Monolith regression in ${relPath}: ${count} lines exceeds Clean Architecture ceiling of ${maxLines} lines`,
+    );
+  }
+});
+
 test('State Management #1 (Episode State Machine + Scoped D1 CAS Repository): enforces legal transitions, blocks illegal jumps, and distinguishes NOT_FOUND vs CAS_CONFLICT vs DB_UNAVAILABLE', async () => {
   assert.ok(EPISODE_PUBLISH_STATES.includes('published_youtube_verified'));
   assert.equal(isValidEpisodeTransition('ypp_approved_ready_to_render', 'rendered_artifact_ready'), true);
