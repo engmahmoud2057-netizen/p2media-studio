@@ -1106,7 +1106,10 @@ test('Scalable Khalid Archive Anti-Repetition (unlimited history, zero 20-cap), 
   ].join('\n');
     assert.match(dualSrc, /:khalid-rev-\$\{/);
     assert.match(dualSrc, /salmaSelfAuditBrief/);
-    const meetingSrc = fs.readFileSync(path.resolve('functions/api/meeting.js'), 'utf8');
+    const meetingSrc = [
+      fs.readFileSync(path.resolve('functions/api/meeting.js'), 'utf8'),
+      fs.readFileSync(path.resolve('functions/_application/workday/convene-executive-meeting-use-case.js'), 'utf8'),
+    ].join('\n');
     assert.match(meetingSrc, /khalidRevisionRound:\s*1/);
     assert.match(meetingSrc, /runSalmaChannelSelfVideoAudit/);
 
@@ -2035,7 +2038,10 @@ test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.0
   assert.equal(bounded503.llm_calls, 2);
 
   // Verify Khalid critic in meeting.js is enabled on Paid/Backup failover whenever >=34s remain
-  const meetingSrcCheck = fs.readFileSync(path.join(REPO_ROOT, 'functions/api/meeting.js'), 'utf8');
+  const meetingSrcCheck = [
+    fs.readFileSync(path.join(REPO_ROOT, 'functions/api/meeting.js'), 'utf8'),
+    fs.readFileSync(path.join(REPO_ROOT, 'functions/_application/workday/convene-executive-meeting-use-case.js'), 'utf8'),
+  ].join('\n');
   assert.match(meetingSrcCheck, /remBeforeCriticMs >= 34000/);
   assert.ok(!meetingSrcCheck.includes('!result.failover_triggered && env?.P2MEDIA_RUNTIME_ENV === \'production\' && hasBackupGemini'), 'Khalid Critic MUST NOT be bypassed on DeepSeek Paid failover');
 

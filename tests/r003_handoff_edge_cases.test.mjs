@@ -310,6 +310,9 @@ test('Handoff Architecture Guard-08: _r003-handoff-bridge.js imports only pure z
   assert.equal(episodesSrc.includes("String(t.data.artifact?.text_ar || '').slice(0, 320)"), false, 'Legacy 320-char blind artifact clipping must remain retired');
   assert.equal(episodesSrc.includes('من 3 إلى 6 مشاهد'), false, 'Rigid 3-to-6 scene ceiling in episodes.js prompt must remain retired');
 
-  const meetingSrc = fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8');
+  const meetingSrc = [
+    fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/workday/convene-executive-meeting-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.equal(meetingSrc.includes('3 إلى 6 مشاهد'), false, 'Rigid 3-to-6 scene ceiling in meeting.js prompt must remain retired');
 });

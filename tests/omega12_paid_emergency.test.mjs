@@ -250,7 +250,10 @@ test('Telegram 4-tier ladder guarantees Tier-4 reserve headroom and never leaves
     fs.readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
     fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
   ].join('\n');
-  const tg = fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8');
+  const tg = [
+    fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_domain/telegram/telegram-policies.js', import.meta.url), 'utf8'),
+  ].join('\n');
   // 1) Tier-1 SandBase :free MUST ALWAYS be bounded inside private_telegram_conversation (no Date.now()-ctx.start<65000 cliff)
   assert.match(dual, /const reserveForPrivateTelegram = Boolean\(ctx && capability === 'private_telegram_conversation' && !arena\);/);
   assert.match(dual, /Math\.min\(24000, Math\.max\(8000, ctx\.start \+ 66000 - Date\.now\(\)\)\)/);
@@ -313,7 +316,10 @@ test('Dec 21 P0 regression: paid emergency covers Council & Workday tasks inside
     fs.readFileSync(new URL('../functions/_omega-public-workday.js', import.meta.url), 'utf8'),
     fs.readFileSync(new URL('../functions/_infrastructure/d1/workday-evidence-and-receipts.js', import.meta.url), 'utf8'),
   ].join('\n');
-  const mtg = fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8');
+  const mtg = [
+    fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/workday/convene-executive-meeting-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(wd, /const approvedEmergencyPaid = p\?\.provider === 'sandbase_deepseek_paid_emergency'/);
   assert.match(wd, /p\.usage\.cost_usd <= 0\.05/);
   assert.match(mtg, /const emergencyPaidCouncil=\(scheduled \|\| founderFollowup\)/);

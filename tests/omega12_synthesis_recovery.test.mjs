@@ -237,7 +237,10 @@ test('Case 7 (Transport Drop Partial Delivery + Tool Compaction): surfaces verif
 
   // Verify telegram.js delivers partial verified results whenever inference will NOT actually retry
   const fs = await import('node:fs');
-  const tgSrc = fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8');
+  const tgSrc = [
+    fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/telegram/handle-human-director-message-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(tgSrc, /const willRetryInference = Boolean\(resume\?\.canRetry && PRIVATE_RETRYABLE_REJECTION\.has\(inference\.reason\)\);/);
   assert.match(tgSrc, /if \(resume && !willRetryInference && \(okToolsOnErr\.length > 0 \|\| completedSubtasks\.length > 0\)\)/);
 

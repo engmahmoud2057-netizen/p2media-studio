@@ -347,7 +347,10 @@ test('P0-3 Cloudflare 15m Heartbeat cron preserves OMEGA_AUDIT_CRON, resolves cl
 });
 
 test('P0-4 Scheduled 10:15 Council scope separated from pre-10:15 Telegram meeting + Arena fail-closed key isolation', () => {
-  const mtgSrc = fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8');
+  const mtgSrc = [
+    fs.readFileSync(new URL('../functions/api/meeting.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/workday/convene-executive-meeting-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(mtgSrc, /const isTelegramAdhocSlot = meetingSlot === 'telegram_founder_request';/);
   assert.match(mtgSrc, /CMTG-TG:\$\{channelId\}:\$\{cairo\.date\}/);
   assert.match(mtgSrc, /WHERE id = \? AND channel_id = \? LIMIT 1/);
@@ -374,7 +377,11 @@ test('P0-5 Arabic Fast-Path (0 LLM), Telegram latency/timestamp fixes, Progress 
   assert.equal(isDirectOperationalShiftQuestion('اجمعهم في نقاش مشترك من جولتين وانتقد التحليل'), false);
   assert.equal(getSimpleTelegramAnswer('كام عدد المشتركين', { name_ar: 'طارق' }, { subscribers: 50, updated_at: '2026-12-17' })?.includes('50'), true);
 
-  const tgSrc = fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8');
+  const tgSrc = [
+    fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/telegram/handle-human-director-message-use-case.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/telegram/telegram-recovery-and-webhook-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(tgSrc, /latency_ms:\s*Math\.max\(0,\s*Date\.now\(\)\s*-\s*msgExecStartMs\)/);
   assert.match(tgSrc, /const replyCompletedCairoIso = cairoNow\(\)\.iso;/);
   assert.match(tgSrc, /progressNoticeCount < 2/);
