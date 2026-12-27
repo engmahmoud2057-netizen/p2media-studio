@@ -10,6 +10,7 @@ import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recor
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { isTransientText,retryCheckpoint,publicAlternates,executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
 import { WORKDAY_TASK_CONTRACT, sanitizeArtifactR003 } from './_r003-validation-contracts.js';
+import { compactWorkdayPeerIfCritical } from './_r003-handoff-bridge.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { deliverInstitutionalTelegramReport } from './_omega-telegram-executive.js';
 
@@ -349,6 +350,18 @@ export function workdayPeerContext(history, job) {
     }
     const serializedLength = JSON.stringify(text).length;
     if (serializedLength > remaining) {
+      const compacted = compactWorkdayPeerIfCritical(entry, text, remaining);
+      if (compacted && compacted.serializedLength <= remaining) {
+        results.set(entry.taskNumber,{
+          status:'COMPLETE',
+          compacted: true,
+          ...(product.sha256 ? { sha256: product.sha256 } : {}),
+          transitive: hasExplicitDeps && !direct.has(entry.taskNumber),
+          output: compacted.text,
+        });
+        remaining -= compacted.serializedLength;
+        continue;
+      }
       results.set(entry.taskNumber,{status:'OMITTED_CONTEXT_LIMIT'});
       continue;
     }

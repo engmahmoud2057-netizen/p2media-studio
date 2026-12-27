@@ -1,4 +1,5 @@
 import { eligibleStudioRevision } from './_studio-remediation.js';
+import { classifyWorkdayVerdictSignal } from './_r003-handoff-bridge.js';
 /**
  * P2Media OMEGA 11 — 30-Day Zero-Founder-Intervention Institutional Autonomy Engine ($0.00)
  * =========================================================================================
@@ -1627,18 +1628,25 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     }
     const txt = String(entry?.artifact?.text_ar || '');
     const entrySlot = entry?.job?.slot || null;
+    const entryVerdict = MANDATORY_REVIEW_ROLES.has(role)
+      ? classifyWorkdayVerdictSignal(txt, { role, slot, isReview: Boolean(entry?.job?.review) })
+      : null;
     if (entry?.job?.review) {
       const parsedRev = extractJsonSafe(txt);
       const revText = String(parsedRev?.decision_ar || txt);
       const hasGlobalHold = parsedRev?.approve_studio_release === false
         || parsedRev?.day_decision === 'HOLD_DAY'
+        || entryVerdict?.isGlobalHold === true
+        || entryVerdict?.action === 'HOLD_DAY'
         || globalHoldRe.test(revText);
       const hasStructuredSlotDecisions = Boolean(parsedRev?.slot_decisions && typeof parsedRev.slot_decisions === 'object');
       const thisSlotDecision = hasStructuredSlotDecisions ? parsedRev.slot_decisions[slot] : null;
       const slotHeldOrRejected = hasStructuredSlotDecisions
         ? (['HOLD_DAY', 'HOLD_FOR_PRODUCTION_RELEASE', 'HARD_HOLD'].includes(thisSlotDecision)
+            || entryVerdict?.action === 'HARD_HOLD'
             || (!replacement && ['REJECT_IDEA', 'REJECT'].includes(thisSlotDecision)))
-        : (!replacement && explicitBlockRe.test(revText));
+        : (entryVerdict?.action === 'HARD_HOLD'
+            || (!replacement && (entryVerdict?.action === 'REJECT_IDEA' || explicitBlockRe.test(revText))));
       if (hasGlobalHold || slotHeldOrRejected) {
         return {
           decision: 'REJECT',
@@ -1648,10 +1656,11 @@ export function evaluateAutonomousWorkdayReleaseDecision({
         };
       }
     }
-    if ((role === 'AGT-07' || role === 'AGT-11') && explicitBlockRe.test(txt)) {
+    if ((role === 'AGT-07' || role === 'AGT-11') && (explicitBlockRe.test(txt) || ['HARD_HOLD', 'HOLD_DAY', 'REJECT_IDEA'].includes(entryVerdict?.action))) {
       const scopedToOtherSlot = Boolean(entrySlot && entrySlot !== slot);
-      const supersededSiblingRejection = !entrySlot && slotExplicitlyApprovedWithSiblingRejected && ord < latestStructuredReview.ordinal;
-      if (!replacement && !scopedToOtherSlot && !supersededSiblingRejection) {
+      const isHardGateHold = entryVerdict?.action === 'HARD_HOLD' || entryVerdict?.action === 'HOLD_DAY' || entryVerdict?.isGlobalHold === true;
+      const supersededSiblingRejection = !entrySlot && !isHardGateHold && slotExplicitlyApprovedWithSiblingRejected && ord < latestStructuredReview.ordinal;
+      if ((isHardGateHold || !replacement) && !scopedToOtherSlot && !supersededSiblingRejection) {
         return {
           decision: 'REJECT',
           decided_by: role,
@@ -1670,10 +1679,15 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     const txt = String(t?.data?.artifact?.text_ar || '');
     const ord = Number(t?.data?.ordinal || 0);
     const taskSlot = t?.data?.slot || null;
-    if ((role === 'AGT-07' || role === 'AGT-11' || role === 'AGT-01') && explicitBlockRe.test(txt)) {
+    const taskVerdict = MANDATORY_REVIEW_ROLES.has(role)
+      ? classifyWorkdayVerdictSignal(txt, { role, slot, isReview: Boolean(t?.data?.review) })
+      : null;
+    if ((role === 'AGT-07' || role === 'AGT-11' || role === 'AGT-01') && (explicitBlockRe.test(txt) || ['HARD_HOLD', 'HOLD_DAY', 'REJECT_IDEA'].includes(taskVerdict?.action))) {
       const parsedTask = role === 'AGT-01' ? extractJsonSafe(txt) : null;
       const isGlobalHold = parsedTask?.approve_studio_release === false
         || parsedTask?.day_decision === 'HOLD_DAY'
+        || taskVerdict?.isGlobalHold === true
+        || taskVerdict?.action === 'HOLD_DAY'
         || globalHoldRe.test(String(parsedTask?.decision_ar || txt));
       if (isGlobalHold) {
         return {
@@ -1683,17 +1697,20 @@ export function evaluateAutonomousWorkdayReleaseDecision({
           reason_ar: txt.slice(0, 220),
         };
       }
+      const isHardGateHold = taskVerdict?.action === 'HARD_HOLD';
       const structuredApprovedThisSlot = Boolean(
         role === 'AGT-01'
         && parsedTask?.slot_decisions
+        && !isHardGateHold
         && (parsedTask.slot_decisions[slot] === 'APPROVE_SLOT'
           || (replacement && ['REJECT_IDEA', 'REJECT'].includes(parsedTask.slot_decisions[slot])))
       );
       const scopedToOtherSlot = Boolean(taskSlot && taskSlot !== slot);
       const supersededSiblingRejection = !taskSlot
+        && !isHardGateHold
         && slotExplicitlyApprovedWithSiblingRejected
         && ord > 0 && ord < latestStructuredReview.ordinal;
-      if (!replacement && !scopedToOtherSlot && !structuredApprovedThisSlot && !supersededSiblingRejection) {
+      if ((isHardGateHold || !replacement) && !scopedToOtherSlot && !structuredApprovedThisSlot && !supersededSiblingRejection) {
         return {
           decision: 'REJECT',
           decided_by: role,

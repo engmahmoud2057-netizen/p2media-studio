@@ -1,4 +1,5 @@
 import {outbound as fetch} from './_studio-transport.js';
+import { classifyWorkdayVerdictSignal } from './_r003-handoff-bridge.js';
 const CHANNEL_CONFIG = new Map([['tamanina_space', {verse_policy:'OPTIONAL'}]]);
 export const versePolicy = channel => CHANNEL_CONFIG.get(channel)?.verse_policy ?? 'DISABLED';
 export const choicePrompt = 'Choose verse_mode independently per item based on channel identity and audience: REFLECTION_ONLY (no quotation or recitation, omit surah_ayah_ref or set null) or AYAH_ANCHORED (valid unused surah_ayah_ref as digits:digits only). Neither is preferred.';
@@ -196,30 +197,87 @@ export async function validateDraft(channel,episode,parse,fetchFn=fetch) {
 
 export function planVerdicts(plan={},tasks=[]) {
   const out={};
+  const indexedTasks = (Array.isArray(tasks) ? tasks : []).map((t, idx) => {
+    const a = t?.data || t?.job || t || {};
+    const ord = Number(a.ordinal ?? t?.ordinal ?? 0);
+    return { t, idx, ord: Number.isInteger(ord) && ord > 0 ? ord : 0 };
+  }).sort((x, y) => {
+    if (x.ord > 0 && y.ord > 0 && x.ord !== y.ord) return x.ord - y.ord;
+    return x.idx - y.idx;
+  });
+
+  // Track highest-ordinal structured CEO slot_decisions so an earlier unscoped sibling explanation
+  // does not poison an explicitly approved sibling slot, while any LATER gate verdict (e.g. Layla #14
+  // after Kareem #9) ALWAYS takes effect.
+  let latestStructuredCeo = null;
+  for (const { t, ord } of indexedTasks) {
+    const a = t?.data || t?.job || t || {};
+    const artifact = t?.artifact || a.artifact;
+    const role = a.owner_role_id || artifact?.employee_id;
+    if (role !== 'AGT-01') continue;
+    const sig = classifyWorkdayVerdictSignal(artifact?.text_ar || '', { role, isReview: Boolean(a.review) });
+    if (sig.hasStructuredSlotDecisions && sig.slotDecisions && !sig.isGlobalHold && sig.action !== 'HOLD_DAY') {
+      if (!latestStructuredCeo || ord >= latestStructuredCeo.ord) {
+        latestStructuredCeo = { ord, slotDecisions: sig.slotDecisions, followUps: sig.parsed?.follow_ups };
+      }
+    }
+  }
+
   for (const slot of ['primary','secondary']) {
+    const otherSlot = slot === 'primary' ? 'secondary' : 'primary';
     const initial=plan['today_'+slot+'_slot'] || {};
     let action=initial.decision || plan.slot_decisions?.[slot] || 'APPROVE_SLOT';
     if (action==='HOLD_FOR_PRODUCTION_RELEASE'||plan.agt07_verdict==='HOLD_FOR_PRODUCTION_RELEASE') action='HARD_HOLD';
     if (action==='REJECT'||(action==='APPROVE_SLOT' && initial.approved===false)) action='REJECT_IDEA';
-    for (const t of tasks) {
+    const slotExplicitlyApprovedWithSiblingRejected = Boolean(
+      latestStructuredCeo
+      && latestStructuredCeo.slotDecisions?.[slot] === 'APPROVE_SLOT'
+      && ['REJECT_IDEA', 'REJECT'].includes(latestStructuredCeo.slotDecisions?.[otherSlot])
+    );
+
+    for (const { t, ord } of indexedTasks) {
       const a=t.data||t.job||t, artifact=t.artifact||a.artifact;
       const role=a.owner_role_id||artifact?.employee_id;
       if (!['AGT-01','AGT-07','AGT-11'].includes(role)) continue;
       const text=artifact?.text_ar||'';
-      let parsed={};
-      try {parsed=JSON.parse(text)||{};} catch {}
-      if (parsed.day_decision==='HOLD_DAY' || text.trim()==='HOLD_DAY') return {primary:'HOLD_DAY',secondary:'HOLD_DAY'};
-      if ((parsed.slot||a.slot) && (parsed.slot||a.slot)!==slot) continue;
-      const decision=parsed.slot_decisions?.[slot]||parsed.decision||text.trim();
-      if (decision==='HOLD_DAY') return {primary:'HOLD_DAY',secondary:'HOLD_DAY'};
+      const sig = classifyWorkdayVerdictSignal(text, { role, slot, isReview: Boolean(a.review) });
+      const parsed = sig.parsed || {};
+      if (sig.action === 'HOLD_DAY' || parsed.day_decision==='HOLD_DAY' || text.trim()==='HOLD_DAY') {
+        return {primary:'HOLD_DAY',secondary:'HOLD_DAY'};
+      }
+      const taskSlot = parsed.slot || a.slot || null;
+      if (taskSlot && taskSlot!==slot) continue;
+
+      if (sig.isGlobalHold) {
+        action = 'HARD_HOLD';
+        continue;
+      }
+
+      if (sig.hasStructuredSlotDecisions && sig.slotDecisions && Object.hasOwn(sig.slotDecisions, slot)) {
+        if (sig.action === 'HARD_HOLD') action = 'HARD_HOLD';
+        else if (action !== 'HARD_HOLD' && sig.action === 'REJECT_IDEA') action = 'REJECT_IDEA';
+        else if (action === 'APPROVE_SLOT' && sig.action === 'REVISE') action = 'REVISE';
+        continue;
+      }
+
+      const supersededSiblingNote = !taskSlot
+        && slotExplicitlyApprovedWithSiblingRejected
+        && ord > 0
+        && ord < latestStructuredCeo.ord
+        && sig.action !== 'HARD_HOLD';
+      if (supersededSiblingNote) continue;
+
       const hasExplicitSlotApprovalWithRejectedSibling = parsed.slot_decisions?.[slot]==='APPROVE_SLOT'
         && Object.values(parsed.slot_decisions || {}).some(v=>['REJECT_IDEA','REJECT'].includes(v))
         && !(Array.isArray(parsed.follow_ups) && parsed.follow_ups.length > 0);
-      if (decision==='HOLD_FOR_PRODUCTION_RELEASE' || parsed.approve_studio_release===false ||
-          /HOLD_STUDIO_RELEASE|REJECT_STUDIO_RELEASE/.test(text) ||
-          (!parsed.slot_decisions && /HOLD_FOR_PRODUCTION_RELEASE/.test(text))) action='HARD_HOLD';
-      else if (action!=='HARD_HOLD' && ['REJECT_IDEA','REJECT'].includes(decision)) action='REJECT_IDEA';
-      else if (action==='APPROVE_SLOT' && !hasExplicitSlotApprovalWithRejectedSibling && /REVISION_REQUIRED|REVISE|لا يُ?عتمد الإنتاج|تعديلات إلزامية/.test(text)) action='REVISE';
+
+      if (sig.action === 'HARD_HOLD' || parsed.approve_studio_release===false) {
+        action = 'HARD_HOLD';
+      } else if (action !== 'HARD_HOLD' && sig.action === 'REJECT_IDEA') {
+        action = 'REJECT_IDEA';
+      } else if (action === 'APPROVE_SLOT' && !hasExplicitSlotApprovalWithRejectedSibling && sig.action === 'REVISE') {
+        action = 'REVISE';
+      }
     }
     out[slot]=action;
   }
