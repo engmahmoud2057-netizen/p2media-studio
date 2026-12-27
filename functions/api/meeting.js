@@ -1,6 +1,7 @@
 import { normalizeRef } from '../_studio-remediation.js';
 import { requestContext } from '../_studio-transport.js';
 import { choicePrompt, verseChoice, versePolicy } from '../_studio-remediation.js';
+import { validateCouncilField } from '../_r003-validation-contracts.js';
 import { councilInputs, readMinutes, draftWarnings } from '../_council-minutes.js';
 import { ensureOmegaTables } from '../_omega-foundation.js';
 import { queueVerifiedFounderPublicWorkday } from '../_omega-public-workday.js';
@@ -492,8 +493,7 @@ function alreadySavedCouncil(row) {
 export function parsePublicCouncilDecision(result, channelId='tamanina_space') {
   let raw;
   try { raw = JSON.parse(result?.text); } catch { return null; }
-  const field = value => typeof value === 'string' && value.trim().length >= 8 && value.length <= 220 && value.trim().split(/\s+/u).length <= 16
-    && !containsCredentialPattern(value) && !/https?:|[\u0000-\u001f]/i.test(value);
+  const field = value => typeof value === 'string' && !containsCredentialPattern(value) && validateCouncilField(value).ok;
   const textFields = ['meeting_summary_ar', 'limitation_ar', 'pre_release_check_ar'];
   const plans = ['today_primary_slot', 'today_secondary_slot'];
   const planFields = ['topic_ar', 'hook_ar', 'why_chosen_ar', 'next_action_ar', 'acceptance_metric_ar'];

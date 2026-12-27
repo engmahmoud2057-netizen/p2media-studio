@@ -9,6 +9,7 @@ import { fetchLiveArabicTrends, cairoNow, CANONICAL_AGENT_BY_ID, extractJsonSafe
 import { createCorrelationId, getOmegaControlState, OMEGA_CONTRACT_POLICY, recordOmegaEvidence, writeOmegaAuditLog } from './_omega-foundation.js';
 import { fetchPublicAudienceCountsDetailed } from './_omega-telegram-public-report.js';
 import { isTransientText,retryCheckpoint,publicAlternates,executePublicWorkdayStage, DEEPSEEK_SANDBASE_FREE_MODEL_ID, PUBLIC_WORKDAY_READ_TOOLS, matchesQualifiedGeminiModel, parseQualifiedGeminiModels } from './_omega-dual-intelligence.js';
+import { WORKDAY_TASK_CONTRACT, sanitizeArtifactR003 } from './_r003-validation-contracts.js';
 import { containsCredentialPattern } from './_omega-collective-brain.js';
 import { deliverInstitutionalTelegramReport } from './_omega-telegram-executive.js';
 
@@ -71,29 +72,17 @@ const safeText = (text,max) => typeof text === 'string' && text.trim().length > 
   && !containsCredentialPattern(text) && !/https?:\/\//i.test(text);
 
 export function sanitizeWorkdayArtifactText(rawText, { maxChars = 16384 } = {}) {
-  if (typeof rawText !== 'string' || !rawText.trim()) {
-    return { safe: false, reason: 'TEXT_EMPTY', text: '', urls_redacted: 0 };
-  }
-  if (containsCredentialPattern(rawText)) {
+  if (typeof rawText === 'string' && containsCredentialPattern(rawText)) {
     return { safe: false, reason: 'CREDENTIAL_PATTERN_DETECTED', text: '', urls_redacted: 0 };
   }
-  let urlsRedacted = 0;
-  const strippedWithoutLinks = rawText.replace(/https?:\/\/[^\s)>\]"']+/gi, '').trim();
-  const cleaned = rawText.replace(/https?:\/\/[^\s)>\]"']+/gi, () => {
-    urlsRedacted += 1;
-    return '[LINK_REDACTED]';
-  }).trim();
-  if (!cleaned) {
-    return { safe: false, reason: 'TEXT_EMPTY', text: '', urls_redacted: urlsRedacted };
-  }
-  // Reject bare-URL-only or link-spam responses (must retain genuine substantive text outside any URL)
-  if (urlsRedacted > 0 && strippedWithoutLinks.length < 40) {
-    return { safe: false, reason: 'URL_ONLY_OR_INSUFFICIENT_CONTENT', text: '', urls_redacted: urlsRedacted };
-  }
-  if (cleaned.length > maxChars) {
-    return { safe: false, reason: 'TEXT_TOO_LONG', text: '', urls_redacted: urlsRedacted };
-  }
-  return { safe: true, reason: null, text: cleaned, urls_redacted: urlsRedacted };
+  const r = sanitizeArtifactR003(rawText, { softMaxChars: maxChars });
+  return {
+    safe: r.safe,
+    reason: r.reason,
+    text: r.text,
+    urls_redacted: r.urls_redacted,
+    ...(r.over_soft_limit ? { over_soft_limit: true, advisories: r.advisories } : {}),
+  };
 }
 
 export function classifyWorkdayArtifactFailure({
@@ -978,11 +967,11 @@ export async function executePublicWorkdayCloudStage(env,{workdayId,commitSha,st
             return routeAssignment({...norm,deliverable:item.deliverable,slot:item.slot});
           })
         : rawEntries;
-      const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,260) && (live
+      const valid=entries.length && entries.every((item,index)=>item && safeText(item.reason_ar,WORKDAY_TASK_CONTRACT.max_reason_chars) && (live
         ? validDependencies(item.depends_on,index+1)
           && validToolHint(item.tool)
           && typeof item.owner_role_id==='string' && Object.hasOwn(CANONICAL_AGENT_BY_ID,item.owner_role_id)
-          && safeText(item.task_ar,320)
+          && safeText(item.task_ar,WORKDAY_TASK_CONTRACT.max_task_chars)
         : Object.keys(item).sort().join(',')==='job,reason_ar' && ['DRAFT_HOOK','DRAFT_OUTLINE'].includes(item.job)))
         && new Set(entries.map(item=>item.task_ar?.normalize('NFKC').trim().replace(/\s+/g,' '))).size===entries.length;
       if (!record.reviewOf && (!receipt || !valid)) {

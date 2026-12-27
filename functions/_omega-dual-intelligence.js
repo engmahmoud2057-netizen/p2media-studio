@@ -1,6 +1,7 @@
 import {deliveryInstructions} from './_workday-delivery.js';
 import {outbound as fetch, recordAuthorizedTransportReceipt, requestContext} from './_studio-transport.js';
 import { choicePrompt, versePolicy } from './_studio-remediation.js';
+import { WORKDAY_TASK_CONTRACT, validateCouncilField } from './_r003-validation-contracts.js';
 import { inferenceDeadline, inferenceSignal } from './_omega-inference-window.js';
 import {
   APPROVED_DEEPSEEK_FLOOR_MODEL,
@@ -2628,7 +2629,7 @@ export function executePublicWorkdayStage(db, env, {
       || (stage === 'worker' && (liveWorkday
         ? !Object.hasOwn(CANONICAL_AGENT_BY_ID, assignment?.owner_role_id || '')
           || typeof assignment?.task_ar !== 'string' || assignment.task_ar.trim().length === 0
-          || assignment.task_ar.length > 240 || containsCredentialPattern(assignment.task_ar) || /https?:\/\//i.test(assignment.task_ar)
+          || assignment.task_ar.length > WORKDAY_TASK_CONTRACT.max_task_chars || containsCredentialPattern(assignment.task_ar) || /https?:\/\//i.test(assignment.task_ar)
         : !['DRAFT_HOOK','DRAFT_OUTLINE'].includes(workKind)))) {
     return {ok:false,status:'PUBLIC_WORKDAY_TASK_UNVERIFIED',llm_calls:0};
   }
@@ -2812,6 +2813,8 @@ export function normalizeBackupCouncilJson(rawText, { councilParser = null, chan
   const toAsciiDigits = (s) => String(s || '').replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
   const cleanField = (val) => {
     if (typeof val !== 'string') return '';
+    // C03: Preserve original Arabic meaning without blind 15-word clipping; strip only control chars & raw URLs,
+    // and cap only extreme runaway payloads past the hard safety limit.
     let s = val
       .replace(/[\u0000-\u001f]+/g, ' ')
       .replace(/https?:\/\/\S+/gi, '')
@@ -2819,26 +2822,10 @@ export function normalizeBackupCouncilJson(rawText, { councilParser = null, chan
       .replace(/\s+/gu, ' ')
       .trim();
     if (!s) return '';
-    let words = s.split(/\s+/u);
-    if (words.length > 16) {
-      words = words.slice(0, 15);
-      s = words.join(' ').replace(/[،,:؛.\-–—]+$/u, '').trim();
-    }
-    while (s.length > 210 && words.length > 2) {
-      words.pop();
-      s = words.join(' ').replace(/[،,:؛.\-–—]+$/u, '').trim();
-    }
-    if (s.length > 210) s = s.slice(0, 210).trim();
+    if (s.length > 600) s = s.slice(0, 600).trim();
     return s;
   };
-  const isValidField = (v) => (
-    typeof v === 'string'
-    && v.trim().length >= 8
-    && v.length <= 220
-    && v.trim().split(/\s+/u).length <= 16
-    && !containsCredentialPattern(v)
-    && !/https?:|[\u0000-\u001f]/i.test(v)
-  );
+  const isValidField = (v) => validateCouncilField(v).ok && !containsCredentialPattern(v);
   const out = {
     meeting_summary_ar: cleanField(parsed.meeting_summary_ar),
     limitation_ar: cleanField(parsed.limitation_ar),
