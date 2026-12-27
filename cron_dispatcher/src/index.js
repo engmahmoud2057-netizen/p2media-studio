@@ -316,22 +316,42 @@ export default {
       console.log(`[P2MEDIA-CRON] ${baseJob.label} status=${res.status} ok=${res.ok} arena_reaped=${arenaReap?.reaped_locks || 0} arena_healed=${arenaReap?.healed_cooldowns || 0} arena_resumed=${Boolean(arenaReap?.resume_dispatched)}${res.error ? ` err=${res.error}` : ''}`);
       return;
     }
-    // Dynamic Multi-Channel Discovery: read all channels with auto_pilot_enabled=1 directly from D1!
-    let activeChannelIds = [baseJob.inputs?.channel_id || baseJob.body?.channel_id || 'tamanina_space'];
+    // Dynamic Multi-Channel Discovery (R003 C33/C34):
+    // - Zero active businesses => zero dispatches (NEVER silently fall back to a hardcoded channel).
+    // - Discovery HTTP/network error => observable log and zero dispatches (fail closed).
+    // - >5 active businesses => fair bounded batching (default up to 25 per tick; configurable via P2MEDIA_CRON_BATCH_LIMIT).
+    let activeChannelIds = [];
+    let discoveryOk = false;
     try {
       const baseUrl = String(env?.CREATOR_OS_BASE_URL || 'https://p2media-studio.pages.dev').replace(/\/+$/, '');
+      const headers = { 'User-Agent': 'P2Media-Cloudflare-Cron-Dispatcher/1.0' };
+      const bridgeKey = String(env?.STUDIO_BRIDGE_KEY || '').trim();
+      if (bridgeKey) headers.Authorization = `Bearer ${bridgeKey}`;
       const chResp = await fetch(`${baseUrl}/api/channels`, {
-        headers: { 'User-Agent': 'P2Media-Cloudflare-Cron-Dispatcher/1.0' },
+        headers,
         signal: AbortSignal.timeout(8000),
       });
-      if (chResp.ok) {
-        const chData = await chResp.json();
-        const enabled = (chData?.channels || [])
-          .filter((c) => Number(c?.auto_pilot_enabled) === 1 && String(c?.id || '').trim())
-          .map((c) => String(c.id).trim());
-        if (enabled.length > 0) activeChannelIds = enabled.slice(0, 5);
+      if (!chResp.ok) {
+        console.error(`[P2MEDIA-CRON] CHANNEL_DISCOVERY_HTTP_${chResp.status} label=${baseJob.label} — skipping dispatch (fail-closed)`);
+        return;
       }
-    } catch (_) {}
+      const chData = await chResp.json();
+      const enabled = (chData?.channels || [])
+        .filter((c) => Number(c?.auto_pilot_enabled) === 1 && String(c?.id || '').trim())
+        .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')) || String(a.id).localeCompare(String(b.id)))
+        .map((c) => String(c.id).trim());
+      const maxBatch = Math.max(1, Math.min(50, Number(env?.P2MEDIA_CRON_BATCH_LIMIT || 25)));
+      activeChannelIds = enabled.slice(0, maxBatch);
+      discoveryOk = true;
+    } catch (discErr) {
+      console.error(`[P2MEDIA-CRON] CHANNEL_DISCOVERY_ERROR label=${baseJob.label} err=${String(discErr?.message || discErr).slice(0, 140)} — skipping dispatch`);
+      return;
+    }
+
+    if (!discoveryOk || activeChannelIds.length === 0) {
+      console.log(`[P2MEDIA-CRON] NO_ACTIVE_CHANNELS label=${baseJob.label} — 0 jobs dispatched`);
+      return;
+    }
 
     for (const chId of activeChannelIds) {
       const job = baseJob.type === 'pages_api'
