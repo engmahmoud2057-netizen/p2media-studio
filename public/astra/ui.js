@@ -21,6 +21,7 @@ import {readLive,request} from './model.js';
 import {reader} from './race-guard.js';
 import {actions,sender} from './commands.js';
 import {form,evidence,controls} from './renderers.js';
+import {councilPanel,competitorsPanel,studyNotesPanel,recentEpisodesPanel,providerHealthPanel} from './council-views.js';
 Object.assign(icons,{
  team:'M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Zm4-3a3.5 3.5 0 0 1 0 7m2 3q4 1 4 6',
  learn:'M12 6Q6 2 2 5v14q5-2 10 1 5-3 10-1V5q-4-3-10 1v14',
@@ -91,8 +92,13 @@ function draw(){
     return;
   }
   const safe=fn=>{try{return fn()}catch{return empty('تعذّر عرض هذه اللوحة')}};
-  const views={home:()=>safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
-    team:()=>list(m,'team'),learn:()=>list(m,'learn'),stats:()=>stats(m),production:()=>production(m)};
+  const views={
+    home:()=>safe(()=>councilPanel(m,e,icon,{compact:true}))+safe(()=>stats(m))+'<div class="columns">'+safe(()=>list(m,'team'))+safe(()=>list(m,'learn'))+'</div>'+production(m),
+    team:()=>safe(()=>councilPanel(m,e,icon,{compact:false}))+list(m,'team'),
+    learn:()=>list(m,'learn')+safe(()=>competitorsPanel(m,e,icon))+safe(()=>studyNotesPanel(m,e,icon)),
+    stats:()=>stats(m),
+    production:()=>production(m)+safe(()=>recentEpisodesPanel(m,e,icon))+safe(()=>providerHealthPanel(m,e,icon))
+  };
   main.innerHTML=title+(m.stale?empty('تحديث القناة قديم أو غير معروف.'):'')+
     (m.partial?empty('البيانات جزئية. راجع حالة الإنتاج قبل اتخاذ قرار.'):'') +safe(views[page])+(page==='production'?safe(()=>evidence(m,e)):'')+
     (!demo&&m.control&&['home','production'].includes(page)?safe(()=>controls(m,id)):'');
@@ -141,6 +147,14 @@ document.addEventListener('click',event=>{
       applied(item)?'تطبيق موثّق في مخرج مقبول':'لا يوجد دليل تطبيق في هذا السجل.'}</p>
       ${team?'':'<p>الأثر على أداء القناة غير مقاس في هذا السجل.</p>'}
       <bdi>${e(team?item.id:item.artifact_id||item.event_id)}</bdi><p>${e(item.created_at)}</p>`);
+  }
+  if(d.study!==undefined){
+    const item=state.model?.study?.items?.[Number(d.study)];
+    if(item){
+      openBox(`<small>${e(item.kind)} · ${e(item.owner)}</small><h2>${e(item.title)}</h2><p>${e(item.detail)}</p>
+        <p class="tag">${e(item.status)}</p><p>هذه الملاحظة مسجّلة في ذاكرة الفريق ومنفصلة عن إثبات الأثر السببي.</p>
+        <bdi>${e(item.id)}</bdi>${item.created_at?`<p>${e(item.created_at)}</p>`:''}`);
+    }
   }
 });
 const send=sender(request,demo);

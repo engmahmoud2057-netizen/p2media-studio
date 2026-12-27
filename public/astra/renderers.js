@@ -19,7 +19,7 @@ export function evidence(m,e){
  return '<section><details><summary>أدلة الإصلاح والإخراج</summary>'+(notes+routes||'لا توجد إيصالات متاحة')+'</details></section>';
 }
 export function controls(m,id){
- return '<section><details><summary>أوامر التحكم</summary>'+Object.entries(actions).filter(([a,[r]])=>{
+ const visible=Object.entries(actions).filter(([a,[r]])=>{
    if(r==='omega-control'&&a!=='replay_morning_council'&&!m.control.global)return false;
    if((m.paused||id==='zozo_crew')&&!['sync_youtube_stats','toggle_autopilot','audit_ypp','emergency_kill_switch'].includes(a))return false;
    if(a==='toggle_autopilot'&&id==='zozo_crew'&&m.paused)return false;
@@ -27,5 +27,17 @@ export function controls(m,id){
    if(a==='clip_long_to_shorts')return (m.formatHold||m.control.format==='long')&&m.control.sceneCount>1;
    if(a==='release_from_completed_workday')return id==='tamanina_space';
    return r!=='episodes'||m.control.episode_id;
- }).map(([a,[,name]])=>'<button class="row" data-act="'+a+'">'+name+'</button>').join('')+'</details></section>';
+ });
+ const buckets=[
+   ['الإنتاج والحلقات',a=>['episodes'].includes(actions[a][0])||a==='release_from_completed_workday'],
+   ['المجلس والوردية',a=>['telegram','omega-control'].includes(actions[a][0])&&!['emergency_kill_switch','set_operating_mode','reconcile_control_state'].includes(a)],
+   ['القناة والطوارئ',a=>['channels'].includes(actions[a][0])||['emergency_kill_switch','set_operating_mode','reconcile_control_state'].includes(a)],
+ ];
+ const danger=new Set(['emergency_kill_switch','transition_state']);
+ const html=buckets.map(([title,match])=>{
+   const list=visible.filter(([a])=>match(a));
+   if(!list.length)return '';
+   return '<h3 class="cmd-group">'+title+'</h3>'+list.map(([a,[,name]])=>'<button class="row'+(danger.has(a)?' danger':'')+'" data-act="'+a+'">'+name+'</button>').join('');
+ }).join('');
+ return '<section><details><summary>أوامر التحكم</summary>'+html+'</details></section>';
 }

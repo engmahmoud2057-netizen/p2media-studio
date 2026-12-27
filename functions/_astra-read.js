@@ -1,4 +1,11 @@
 import { CANONICAL_AGENT_BY_ID } from './_creator-core.js';
+import {
+  buildAstraCouncilBrief,
+  buildAstraCompetitorInsights,
+  buildAstraStudyNotes,
+  buildAstraRecentEpisodes,
+  buildAstraProviderHealth,
+} from './_domain/astra/astra-council-projection-policy.js';
 
 // Optional read projection. No bootstrap, no raw prompts, private notes or task artifacts.
 export async function astraRead(db, channel, latestEpisode) {
@@ -9,7 +16,35 @@ export async function astraRead(db, channel, latestEpisode) {
       return result.success === false || !Array.isArray(result.results) ? null : result.results;
     } catch { return null; }
   };
-  const [history, goals, lessons, formatCheck, holds] = await Promise.all([
+  const first = async (sql, ...args) => {
+    try {
+      const result = await db.prepare(sql).bind(...args).first();
+      return result || null;
+    } catch { return null; }
+  };
+
+  const [
+    history,
+    goals,
+    lessons,
+    formatCheck,
+    holds,
+    latestMeeting,
+    latestWorkday,
+    recentEpisodes,
+    indivMemories,
+    memoriesCountRow,
+    discoveries,
+    discoveriesCountRow,
+    experiments,
+    experimentsCountRow,
+    synapseRows,
+    synapseCountRow,
+    futureRadar,
+    forgeRadar,
+    healthRows,
+    emergencySpendRow,
+  ] = await Promise.all([
     rows(`SELECT snapshot_date, views_28d, subscribers, watch_hours_28d, avg_pct_viewed, created_at
       FROM creator_analytics_snapshots WHERE channel_id=? AND source='youtube_analytics_v2_live'
       ORDER BY created_at DESC, id DESC LIMIT 90`, id),
@@ -18,28 +53,109 @@ export async function astraRead(db, channel, latestEpisode) {
       FROM omega_tasks WHERE channel_id=? AND task_type='COUNCIL_ASSIGNMENT'
       AND correlation_id=(SELECT correlation_id FROM omega_tasks WHERE channel_id=?
         AND task_type='COUNCIL_ASSIGNMENT' ORDER BY created_at DESC,id DESC LIMIT 1)
-      ORDER BY json_extract(checkpoint_json,'$.ordinal'),id`, id,id),
+      ORDER BY json_extract(checkpoint_json,'$.ordinal'),id`, id, id),
     rows(`SELECT e.event_id,e.created_at,e.event_type,e.artifact_id,m.title_full AS title,m.author_agent_id AS owner
       FROM r003_memory_application_events e JOIN r003_memory_versions m
       ON m.tenant_id=e.tenant_id AND m.business_id=e.business_id AND m.memory_id=e.memory_id AND m.version=e.memory_version
       WHERE e.tenant_id='p2media' AND e.business_id=? AND (e.event_type='CITED'
         OR (e.event_type='VERIFIED_APPLIED' AND e.artifact_accepted=1 AND length(trim(e.artifact_id))>0))
-      ORDER BY e.created_at DESC,e.event_id DESC LIMIT 30`,id),
+      ORDER BY e.created_at DESC,e.event_id DESC LIMIT 30`, id),
     latestEpisode ? rows(`SELECT json_extract(qa_report_json,'$.requires_format_review') AS held,
       json_extract(qa_report_json,'$.visual_routes') AS routes
-      FROM creator_episodes WHERE channel_id=? AND id=? AND json_valid(qa_report_json)`,id,latestEpisode.id) : [],
+      FROM creator_episodes WHERE channel_id=? AND id=? AND json_valid(qa_report_json)`, id, latestEpisode.id) : [],
     rows(`SELECT status,json_extract(response_json,'$.rounds') AS rounds,
       json_extract(response_json,'$.held_revision') AS held,
       json_extract(response_json,'$.remediation_revision') AS revision,
       json_extract(response_json,'$.stop_code') AS stop FROM omega_idempotency_keys
-      WHERE scope='workday_hold_remediation' AND channel_id=? ORDER BY updated_at DESC LIMIT 2`,id)
+      WHERE scope='workday_hold_remediation' AND channel_id=? ORDER BY updated_at DESC LIMIT 2`, id),
+    first(`SELECT id, meeting_date, meeting_slot, decision_json, model_used, created_at
+      FROM creator_meetings WHERE channel_id=? ORDER BY created_at DESC, id DESC LIMIT 1`, id),
+    first(`SELECT status, updated_at FROM omega_idempotency_keys
+      WHERE scope='founder_live_workday' AND channel_id=? ORDER BY updated_at DESC LIMIT 1`, id),
+    rows(`SELECT id, title_ar, format, publish_status, youtube_video_id, ypp_score, created_at
+      FROM creator_episodes WHERE channel_id=? ORDER BY created_at DESC, id DESC LIMIT 6`, id),
+    rows(`SELECT id, employee_id, lesson_date, lesson_ar, evidence_source, times_applied, created_at
+      FROM employee_individual_memory WHERE channel_id=? ORDER BY created_at DESC LIMIT 6`, id),
+    first(`SELECT COUNT(*) AS cnt FROM employee_individual_memory WHERE channel_id=?`, id),
+    rows(`SELECT id, discovered_by_agent_id, discovery_type, observation_ar, prediction_ar, confidence, limitations_ar, created_at
+      FROM omega_curiosity_discoveries WHERE channel_id=? ORDER BY created_at DESC LIMIT 4`, id),
+    first(`SELECT COUNT(*) AS cnt FROM omega_curiosity_discoveries WHERE channel_id=?`, id),
+    rows(`SELECT id, proposer_agent_id, question_ar, hypothesis_ar, verdict, limitations_ar, created_at, updated_at
+      FROM omega_scientific_experiments WHERE channel_id=? ORDER BY updated_at DESC LIMIT 4`, id),
+    first(`SELECT COUNT(*) AS cnt FROM omega_scientific_experiments WHERE channel_id=?`, id),
+    rows(`SELECT id, source_agent_id, status, problem_context_ar, successful_solution_ar, compressed_summary_ar, created_at
+      FROM omega_synapse_experiences WHERE channel_scope=? ORDER BY created_at DESC LIMIT 4`, id),
+    first(`SELECT COUNT(*) AS cnt FROM omega_synapse_experiences WHERE channel_scope=?`, id),
+    rows(`SELECT id, detected_by_agent_id, topic_ar, views_per_hour, early_evidence_ar, speculation_ar, created_at
+      FROM omega_future_radar_signals WHERE channel_id=? ORDER BY created_at DESC LIMIT 4`, id),
+    rows(`SELECT id, radar_type, source, signal_kind, observed_vs_predicted, score, payload_json, created_at
+      FROM omega_forge_radar_signals WHERE channel_id=? AND radar_type IN ('competitive_lab', 'trend_radar')
+      ORDER BY created_at DESC LIMIT 4`, id),
+    rows(`SELECT provider, status, updated_at FROM omega_provider_health
+      WHERE provider IN ('sandbase','deepseek_free','gemini','gemini_model:gemini-3.8-flash','gemini_public_audience')`),
+    first(`SELECT ROUND(COALESCE(SUM(COALESCE(actual_usd, estimated_usd)), 0), 6) AS used_usd
+      FROM omega_emergency_spend_ledger
+      WHERE day_utc = date('now') AND channel_id = ?
+        AND status IN ('RESERVED','SETTLED','RECONCILED_STALE_RESERVED','UNKNOWN_OUTCOME')`, id),
   ]);
-  let routes=[];
-  try {routes=JSON.parse(formatCheck?.[0]?.routes).filter(x=>['REROUTE_TO_REAL_STOCK','REFRAME_AI_SYMBOLIC'].includes(x))}catch{}
-  const withOwner = item => ({...item, name: CANONICAL_AGENT_BY_ID[item.owner]?.name_ar || item.owner});
+
+  let routes = [];
+  try { routes = JSON.parse(formatCheck?.[0]?.routes).filter((x) => ['REROUTE_TO_REAL_STOCK', 'REFRAME_AI_SYMBOLIC'].includes(x)); } catch {}
+  const employeeNames = Object.fromEntries(
+    Object.entries(CANONICAL_AGENT_BY_ID).map(([k, v]) => [k, v?.name_ar || k])
+  );
+  const withOwner = (item) => ({ ...item, name: employeeNames[item.owner] || item.owner });
+
+  let councilDecisionObj = null;
+  try { councilDecisionObj = latestMeeting?.decision_json ? JSON.parse(latestMeeting.decision_json) : null; } catch {}
+
+  const council = buildAstraCouncilBrief({
+    meetingRow: latestMeeting,
+    workdayRow: latestWorkday,
+    tasks: goals || [],
+    episodes: recentEpisodes || [],
+    employeeNames,
+  });
+  const competitors = buildAstraCompetitorInsights({
+    futureRadar: futureRadar || [],
+    forgeRadar: forgeRadar || [],
+    discoveries: discoveries || [],
+    councilDecision: councilDecisionObj,
+    employeeNames,
+  });
+  const study = buildAstraStudyNotes({
+    memories: indivMemories || [],
+    discoveries: discoveries || [],
+    experiments: experiments || [],
+    synapse: synapseRows || [],
+    counts: {
+      memories: memoriesCountRow?.cnt,
+      discoveries: discoveriesCountRow?.cnt,
+      experiments: experimentsCountRow?.cnt,
+      synapse: synapseCountRow?.cnt,
+    },
+    employeeNames,
+  });
+  const episodes = buildAstraRecentEpisodes(recentEpisodes || []);
+  const health = buildAstraProviderHealth({
+    healthRows: healthRows || [],
+    emergencySpend: emergencySpendRow,
+  });
+
   return {
-    routes, holds, version: 1, formatHold: formatCheck?.[0]?.held === 1, name: channel.name, episode: latestEpisode?.title_ar || null,
-    history: history && history.filter((v,i) => history.findIndex(h=>h.snapshot_date===v.snapshot_date)===i).slice(0,28),
-    goals: goals && goals.map(withOwner), lessons: lessons && lessons.map(withOwner)
+    routes,
+    holds,
+    version: 1,
+    formatHold: formatCheck?.[0]?.held === 1,
+    name: channel.name,
+    episode: latestEpisode?.title_ar || null,
+    history: history && history.filter((v, i) => history.findIndex((h) => h.snapshot_date === v.snapshot_date) === i).slice(0, 28),
+    goals: goals && goals.map(withOwner),
+    lessons: lessons && lessons.map(withOwner),
+    council,
+    competitors,
+    study,
+    episodes,
+    health,
   };
 }

@@ -20,5 +20,32 @@ export function preview(id,generation) {
         {name:'نور',title:'ابدأ بموقف يومي قبل طرح الفكرة',event_type:'VERIFIED_APPLIED',artifact_id:'DEMO-1'},
         {name:'يارا',title:'اترك مساحة للترجمة أسفل الكادر',event_type:'CITED'},
         {name:'آدم',title:'استخدم سؤالًا واحدًا في العنوان',event_type:'CITED'}
-      ]}};
+      ],
+      council:paused?null:{
+        meeting_id:'CMTG-DEMO',meeting_date:'2026-12-28',meeting_time_cairo:'02:15',approved:false,
+        summary:'اختار الفريق زاويتين إنسانيتين بعيدتين عن التكرار بناءً على أداء آخر 28 يومًا (بيانات تجريبية).',
+        primary:{topic:'حين يهدأ قلبك قبل أن تتغيّر الظروف',why:'تجمع بين الهوك الإنساني القصير والتباين البصري العالي.',owner:'كريم',next_action:'كتابة سيناريو 90 ثانية',acceptance:'احتفاظ أعلى من 48%'},
+        secondary:{topic:'ثانيتين صمت قبل الرد',why:'اختبار صيغة قصيرة بسؤال مفتوح للجمهور.',owner:'يارا',next_action:'غلاف بتباين عالٍ بدون زحام بصري',acceptance:'CTR أعلى من 4.5%'},
+        rejected:[{topic:'موضوع مكرّر من الشتاء',reason:'تكرّر خلال آخر 14 يومًا.'}],
+        dissent:'اقترح خالد تقصير المقدمة لتبدأ مباشرة من الموقف.',
+        stages:[
+          {key:'council',label:'المجلس (02:15)',state:'done',detail:'انعقد'},
+          {key:'deliberation',label:'مداولات الفريق',state:'active',detail:'1/5'},
+          {key:'decision',label:'الاعتماد والمراجعة',state:'hold',detail:'قيد المراجعة'},
+          {key:'render',label:'تجهيز الفيديو',state:'waiting',detail:'لم يبدأ'},
+          {key:'publish',label:'النشر على يوتيوب',state:'waiting',detail:'بانتظار النشر'}
+        ],
+        evidence:{subscribers:1284,avg_pct_viewed:55.2,ctr_percent:4.6,comments:12,memories_reviewed:11,memories_pool:47,youtube_trends_count:8}
+      },
+      competitors:paused?[]:[
+        {kind:'تحليل المنافسين',title:'الهوك القصير في أول ثانيتين يرفع الاحتفاظ',takeaway:'تجنّب المقدمات الطويلة والبدء بمشهد يومي مباشر.',metric:'عيّنة تجريبية',owner:'مروان'}
+      ],
+      study:paused?{counts:{memories:0,synapse:0,discoveries:0,experiments:0},items:[]}:{
+        counts:{memories:12,synapse:24,discoveries:4,experiments:3},
+        items:[{id:'STD-1',kind:'درس فردي',status:'مسجّل للقياس',owner:'سلمى',title:'لا نحكم على حلقة قبل مرور 24–72 ساعة من النشر.',detail:'عينة تجريبية للتوضيح.',created_at:'2026-12-28'}]
+      },
+      episodes:paused?[]:[
+        {id:'EP-DEMO-1',title:'حين يهدأ قلبك قبل أن تتغيّر الظروف',format:'شورت',status_label:'جاهزة للرندر',tone:'blue',ypp_score:98,youtube_url:null,created_at:'2026-12-28'}
+      ],
+      health:paused?null:{sandbase:{label:'سليم',tone:'green'},gemini:{label:'سليم',tone:'green'},emergency_spent_usd:0,emergency_cap_usd:0.20}}};
 }
