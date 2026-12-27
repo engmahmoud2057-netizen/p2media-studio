@@ -1470,7 +1470,10 @@ test('review validator allows omitted follow_ups or empty follow_ups with null f
   assert.match(src, /conflictingFollowUpFields/);
   assert.match(src, /followupSlotDecisionsValid/);
   assert.match(src, /priorRetries < OMEGA_CONTRACT_POLICY\.max_task_retries/);
-  const diSrc = readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const diSrc = [
+    readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(diSrc, /never issue HOLD_DAY or HARD_HOLD solely because media files are not rendered yet/);
   const ctrlSrc = readFileSync(new URL('../functions/api/omega-control.js', import.meta.url), 'utf8');
   assert.match(ctrlSrc, /reason !== 'BLOCKED_ON_UPSTREAM_DEPENDENCY'/);

@@ -352,7 +352,10 @@ test('P0-4 Scheduled 10:15 Council scope separated from pre-10:15 Telegram meeti
   assert.match(mtgSrc, /CMTG-TG:\$\{channelId\}:\$\{cairo\.date\}/);
   assert.match(mtgSrc, /WHERE id = \? AND channel_id = \? LIMIT 1/);
 
-  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dualSrc = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/providers/gemini-emergency-and-arena-gateway.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(dualSrc, /env\?\.GEMINI_ARENA_API_KEY \|\| env\?\.ARENA_CONFIRMED_FREE_GEMINI_KEY \|\| ''/);
 });
 

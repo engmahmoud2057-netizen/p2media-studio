@@ -227,7 +227,13 @@ test('emergency paid refuses spend immediately when kill switch is active', asyn
 test('studio-flight allows only capped sandbase_deepseek_paid_emergency while keeping all other non-zero costs BILLING_BLOCKED', async () => {
   const fs = await import('node:fs');
   const src = fs.readFileSync(new URL('../functions/_studio-flight.js', import.meta.url), 'utf8');
-  const dual = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dual = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/providers/sandbase-gateway.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/private-telegram-reasoning-use-case.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(src, /const approvedEmergencyPaid = result\?\.provider==='sandbase_deepseek_paid_emergency'/);
   assert.match(src, /cost<=0\.05/);
   assert.match(src, /if \(cost!==null && cost!==0 && !approvedEmergencyPaid\) throw Error\('BILLING_BLOCKED'\);/);
@@ -237,7 +243,13 @@ test('studio-flight allows only capped sandbase_deepseek_paid_emergency while ke
 
 test('Telegram 4-tier ladder guarantees Tier-4 reserve headroom and never leaves Tier-1 unbounded past 65s (OMG-TRC-26223A23 regression)', async () => {
   const fs = await import('node:fs');
-  const dual = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dual = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/providers/sandbase-gateway.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/private-telegram-reasoning-use-case.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   const tg = fs.readFileSync(new URL('../functions/api/telegram.js', import.meta.url), 'utf8');
   // 1) Tier-1 SandBase :free MUST ALWAYS be bounded inside private_telegram_conversation (no Date.now()-ctx.start<65000 cliff)
   assert.match(dual, /const reserveForPrivateTelegram = Boolean\(ctx && capability === 'private_telegram_conversation' && !arena\);/);
@@ -285,7 +297,13 @@ test('Dec 21 P0 regression: paid emergency covers Council & Workday tasks inside
   assert.equal(backupTarget('GEMINI_NETWORK_OR_TIMEOUT', qual, true), null);
 
   // 3) _omega-dual-intelligence.js wires paid emergency to BOTH council & liveWorkday (with matching jsonMode) and handles GEMINI_OUTCOME_UNCERTAIN
-  const dual = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dual = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/providers/sandbase-gateway.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/private-telegram-reasoning-use-case.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/public-workday-council-use-cases.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(dual, /if \(!other && \(isCouncil \|\| liveWorkday\)\)/);
   assert.match(dual, /const emergencyJsonMode = !isWorkdayWorker \|\| draftJson \|\| assignment\?\.review === true;/);
   assert.match(dual, /const geminiTransportUncertain = result\?\.status === 'GEMINI_OUTCOME_UNCERTAIN'/);
@@ -766,7 +784,10 @@ test('Dec 22 studio-release regression: cooldown SANDBASE_HTTP_503 triggers stud
   const { studioCall } = await import('../functions/_studio-flight.js');
 
   // 1) studioFallback recognizes string SANDBASE_HTTP_503/429/504 when dsHealth.cooldown_active leaves dsResult.status undefined
-  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dualSrc = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(dualSrc, /\^?\(\?:SANDBASE\|GEMINI\)_HTTP_\(\?:429\|503\|504\)/);
 
   // 2) studioCall classifies dual-cooldown null response (0 HTTP calls) as retryable PROVIDER_HTTP_503, while real empty payload stays INVALID_PROVIDER_PAYLOAD

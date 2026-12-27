@@ -706,7 +706,10 @@ test('Egypt Public Trends Context: dawn Council & Workday receive optional Egypt
   assert.match(prompt, /choose evergreen topics independently/i);
   assert.doesNotMatch(prompt, /do not infer performance, trending topics/i);
 
-  const dualSrc = fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8');
+  const dualSrc = [
+    fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/provider/public-workday-council-use-cases.js'), 'utf8'),
+  ].join('\n');
   assert.match(dualSrc, /egyptTrendQueries:\s*sample\.queries/);
   assert.match(dualSrc, /Optional Egypt Google Trends context/);
   const wdSrc = [
@@ -1097,7 +1100,10 @@ test('Scalable Khalid Archive Anti-Repetition (unlimited history, zero 20-cap), 
     );
 
     // 2) Verify Khalid revision round uses distinct idempotency key (`:khalid-rev-1`)
-    const dualSrc = fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8');
+    const dualSrc = [
+    fs.readFileSync(path.resolve('functions/_omega-dual-intelligence.js'), 'utf8'),
+    fs.readFileSync(path.resolve('functions/_application/provider/public-workday-council-use-cases.js'), 'utf8'),
+  ].join('\n');
     assert.match(dualSrc, /:khalid-rev-\$\{/);
     assert.match(dualSrc, /salmaSelfAuditBrief/);
     const meetingSrc = fs.readFileSync(path.resolve('functions/api/meeting.js'), 'utf8');
@@ -2251,7 +2257,12 @@ test('Dec 27 Studio Failover Budget, Fast 8m Studio Stale-Lock Reaper, Stale Eme
   // 3) Verify sibling guards in source: Paid skipSecondTimeoutRetry covers <=24000, Telegram has Gemini Backup + strictStrongPrivate
   const paidSrc = fs.readFileSync(new URL('../functions/_omega-paid-emergency.js', import.meta.url), 'utf8');
   assert.match(paidSrc, /Number\(maxTimeoutMs\)\s*<=\s*24000/, 'skipSecondTimeoutRetry must cover 22s strict Paid probes');
-  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dualSrc = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_infrastructure/providers/sandbase-gateway.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/private-telegram-reasoning-use-case.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/execute-dual-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(dualSrc, /tryBackupGeminiPrivateBackup/, 'Telegram private path must include $0.00 Google Gemini Backup after Paid');
   assert.match(dualSrc, /if \(!workersAiEmergencyOn \|\| strictStrongPrivate\) return null;/, 'Telegram private path must honor strict strong-provider-only mode');
   // 4) Under tight Worker budget (<40s left), callBackupGeminiEmergency leads with fast gemini-3.8-flash

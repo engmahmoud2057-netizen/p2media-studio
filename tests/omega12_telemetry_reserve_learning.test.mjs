@@ -81,7 +81,10 @@ test('Phase 1: councilMetrics flow into workday publicSnapshot without leaking p
     }
 
     // Confirm executePublicWorkdayStage keeps Workers AI backup isolated (publicOnly) and passes councilMetrics cleanly to primary / paid
-    const dualSrc = fs.readFileSync(path.join(REPO_ROOT, 'functions/_omega-dual-intelligence.js'), 'utf8');
+    const dualSrc = [
+      fs.readFileSync(path.join(REPO_ROOT, 'functions/_omega-dual-intelligence.js'), 'utf8'),
+      fs.readFileSync(path.join(REPO_ROOT, 'functions/_application/provider/public-workday-council-use-cases.js'), 'utf8'),
+    ].join('\n');
     assert.match(dualSrc, /Verified channel performance metrics: \$\{verifiedMetricParts\.join\(', '\)\}\./);
     assert.match(dualSrc, /const publicOnly=liveWorkday\?\[publicSnapshot,editorialContext,liveInstruction\]/);
     assert.match(dualSrc, /const paidPromptRaw=liveWorkday\?\[publicSnapshot,editorialContext,compactRoleBrief,liveInstruction\]/);

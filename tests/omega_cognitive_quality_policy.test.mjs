@@ -460,7 +460,10 @@ test('live measuredRequest caps Telegram thinkingLevel high->medium and guards e
   assert.deepEqual(hitModels, ['gemini-3.8-flash', 'gemini-3.7-flash']);
   assert.deepEqual(capturedThinking, ['medium', 'medium']);
 
-  const dualSrc = fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8');
+  const dualSrc = [
+    fs.readFileSync(new URL('../functions/_omega-dual-intelligence.js', import.meta.url), 'utf8'),
+    fs.readFileSync(new URL('../functions/_application/provider/private-telegram-reasoning-use-case.js', import.meta.url), 'utf8'),
+  ].join('\n');
   assert.match(dualSrc, /const perAttemptCapMs = deepseekFirst \? 18000 : 28000;/);
   assert.match(dualSrc, /Math\.min\(perAttemptCapMs, Math\.max\(8000, remBudgetMs - paidReserveMs\)\)/);
   assert.match(dualSrc, /if \(!attemptTimedOut && \(transportError \|\| \(attemptCalls && !failure\?\.status && !answer\?\.text\)\)\)/);

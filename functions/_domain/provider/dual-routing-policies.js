@@ -1,0 +1,446 @@
+/**
+ * P2Media Clean Architecture — Dual Intelligence Pure Routing & Cost Policies (Domain)
+ * ====================================================================================
+ * 100% pure zero-I/O domain constants, model qualification rules, budget timeout math
+ * (preserving the dad65aa 45-second Studio window), and recovery classifiers.
+ */
+
+export const DUAL_INTELLIGENCE_MODES = Object.freeze({
+  DISABLED: 'disabled',
+  SHADOW_PREFLIGHT: 'shadow_preflight',
+  ACTIVE: 'active',
+});
+
+export const DEEPSEEK_FREE_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1017:free';
+export const DEEPSEEK_PAID_MODEL_ID = 'deepseek/deepseek-v4.1-flash-1017';
+export const DEEPSEEK_OPENROUTER_ENDPOINTS_URL =
+  'https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1017:free/endpoints';
+export const DEEPSEEK_OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
+
+export const DEEPSEEK_SANDBASE_FREE_MODEL_ID = 'deepseek/deepseek-v4.1-flash:free';
+export const DEEPSEEK_SANDBASE_PAID_MODEL_ID = 'deepseek/deepseek-v4.1-flash';
+export const DEEPSEEK_SANDBASE_ECONOMY_MODEL_ID = 'deepseek/deepseek-v4.1-flash-economy';
+export const DEEPSEEK_SANDBASE_MODELS_URL = 'https://api.sandbase.ai/v1/models';
+export const DEEPSEEK_SANDBASE_CHAT_URL = 'https://api.sandbase.ai/v1/chat/completions';
+
+export const SANDBASE_ACCOUNT_HISTORY_URL = 'https://api.sandbase.ai/v1/account/history';
+export const SANDBASE_ACCOUNT_BALANCE_URL = 'https://api.sandbase.ai/v1/account/balance';
+export const SANDBASE_VERIFIED_FREE_MODEL_CACHE = new Map();
+export const SANDBASE_MODEL_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function parseExactZeroCost(value) {
+  if (typeof value === 'number') return value === 0 ? 'ZERO' : 'NONZERO_OR_INVALID';
+  if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value)) return 'UNVERIFIED';
+  return /^0+(?:\.0+)?$/.test(value) ? 'ZERO' : 'NONZERO_OR_INVALID';
+}
+
+
+export const DEEPSEEK_ORCAROUTER_PUBLIC_PACKAGE_URL = 'https://www.orcarouter.ai/api/free-package/public';
+export const DEEPSEEK_ORCAROUTER_ENDPOINTS_URL = 'https://www.orcarouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-free/endpoints';
+export const DEEPSEEK_OFFICIAL_RELEASES_URL = 'https://api-docs.deepseek.com/updates';
+
+export const publicAlternates=Object.freeze(['deepseek/deepseek-v4.1-flash-1214:free','z-ai/glm-5.3-flash:free']);
+export const alternateModel=Symbol('public free route');
+export const ALLOWED_FREE_DEEPSEEK_MODEL_IDS = Object.freeze([
+  DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  DEEPSEEK_FREE_MODEL_ID,...publicAlternates,
+]);
+export const ALLOWED_FREE_DEEPSEEK_SET = new Set(ALLOWED_FREE_DEEPSEEK_MODEL_IDS);
+
+export const DEEPSEEK_SANDBASE_ACCOUNT_POLICY = Object.freeze({
+  provider: 'sandbase',
+  operator: 'AXIOMCLOUD PTE. LTD., Singapore',
+  tier: 'silver',
+  model_id: DEEPSEEK_SANDBASE_FREE_MODEL_ID,
+  paid_model_id_blocked: DEEPSEEK_SANDBASE_PAID_MODEL_ID,
+  license: 'MIT',
+  commercial_use_allowed: true,
+  default_prompt_logging: null,
+  live_console_note: 'Retention depends on the exact route and agreement.',
+  upstream_zdr_guarantee: false,
+  requires_client_context_scoping: true,
+  no_credit_card_required: true,
+  api_key_spend_cap_usd: 0.000001,
+  daily_free_limit_bronze: 200,
+  daily_free_limit_silver: 2000,
+  production_emergency_reserve_silver: 40,
+  arena_daily_free_allocation_silver: 1960,
+  rate_limit_rpm_free_console: 60,
+  rate_limit_rpm_free_docs: 60,
+  rate_limit_rpm_free_silver: 60,
+  safe_rpm_guard_silver: 55,
+  max_concurrency_bronze: 2,
+  max_concurrency_silver: 10,
+  context_length: 1048576,
+  max_completion_tokens: 384000,
+});
+
+export function isSandBaseSilverTier(env = {}) {
+  const raw = String(env?.P2MEDIA_SANDBASE_ACCOUNT_TIER || '').trim().toLowerCase();
+  if (raw === 'bronze') return false;
+  return raw === 'silver' || env?.P2MEDIA_SANDBASE_SILVER_VERIFIED === 'true';
+}
+
+export function resolveSandBaseDailyFreeLimit(env = {}) {
+  return isSandBaseSilverTier(env)
+    ? DEEPSEEK_SANDBASE_ACCOUNT_POLICY.daily_free_limit_silver
+    : DEEPSEEK_SANDBASE_ACCOUNT_POLICY.daily_free_limit_bronze;
+}
+
+export function matchesQualifiedGeminiModel(returnedModel, allowedModels) {
+  const clean = String(returnedModel || '').trim().replace(/^models\//i, '');
+  if (!clean) return false;
+  const list = Array.isArray(allowedModels) ? allowedModels : [allowedModels];
+  return list.some((allowed) => {
+    const base = String(allowed || '').trim().replace(/^models\//i, '');
+    if (!base) return false;
+    if (clean === base) return true;
+    if (!clean.startsWith(`${base}-`)) return false;
+    const suffix = clean.slice(base.length + 1);
+    return /^(?:\d{3,}|preview(?:-[0-9-]+)?|exp(?:-[0-9-]+)?)$/.test(suffix);
+  });
+}
+
+export const DEEPSEEK_OPENROUTER_ACCOUNT_POLICY = Object.freeze({
+  provider: 'openrouter',
+  model_id: DEEPSEEK_FREE_MODEL_ID,
+  paid_model_id_blocked: DEEPSEEK_PAID_MODEL_ID,
+  license: 'MIT',
+  commercial_use_allowed: true,
+  default_prompt_logging: false,
+  daily_free_limit_under_10_usd_balance: 50,
+  daily_free_limit_at_least_10_usd_balance: 1000,
+  rate_limit_rpm_free: 20,
+  privacy_enforced_payload: Object.freeze({
+    allow_fallbacks: false,
+    data_collection: 'deny',
+    require_parameters: true,
+  }),
+});
+
+export const FREE_DEEPSEEK_PROVIDER_ADAPTERS = Object.freeze({
+  sandbase: DEEPSEEK_SANDBASE_ACCOUNT_POLICY,
+  openrouter: DEEPSEEK_OPENROUTER_ACCOUNT_POLICY,
+});
+
+export const DUAL_FORBIDDEN_FALLBACK_PROVIDERS = Object.freeze([
+  'groq',
+  'workers_ai',
+  'openrouter_llama_free',
+  'deepseek_paid',
+]);
+
+export const EXTRA_SECRET_PATTERNS = [
+  /sk-or-v1-[0-9a-zA-Z]{20,}/g,
+  /gsk_[0-9a-zA-Z]{20,}/g,
+  /AIza[0-9A-Za-z_-]{20,}/g,
+  /ya29\.[0-9A-Za-z_-]{15,}/g,
+  /1\/\/[0-9A-Za-z_-]{20,}/g,
+  /GOCSPX-[0-9A-Za-z_-]{10,}/g,
+  /ghp_[0-9A-Za-z]{20,}/g,
+  /hf_[0-9A-Za-z]{20,}/g,
+  /sk-[0-9A-Za-z]{20,}/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b(?:client_secret|refresh_token|access_token|api_key|sandbase_api_key|orcarouter_api_key|openrouter_api_key|gemini_api_key|groq_api_key|studio_bridge_key|password)\s*[:=]\s*['"]?[A-Za-z0-9_./-]{6,}/gi,
+];
+
+export function isDbAvailable(db) {
+  return Boolean(db && typeof db.prepare === 'function');
+}
+
+export async function sha256ShortHex(input) {
+  const bytes = new TextEncoder().encode(String(input || ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+// Match the qualified Telegram account exactly, without inheriting unrelated
+// channel credentials or an unconfirmed company-wide billing account.
+export function resolveTelegramFreeGeminiApiKey(env = {}) {
+  const dedicated = String(env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY || '').trim();
+  if (dedicated) return dedicated;
+  return String(env?.P2MEDIA_GEMINI_CONFIRMED_FREE_TIER || '').trim().toLowerCase() === 'true'
+    ? String(env?.GEMINI_API_KEY || '').trim() : '';
+}
+
+// Studio uses this production key on the confirmed free project. Reserve one
+// actual request, not a fictional balance. Only Google determines availability.
+
+export const PRIVATE_TELEGRAM_MAX_OUTPUT_TOKENS = 8192;
+export const privateTelegramHealthKey = env => (env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY?.trim()
+  && (env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_TRUST || env.P2MEDIA_TELEGRAM_GEMINI_BUDGET_SNAPSHOT))
+  ? 'gemini_private_telegram' : 'gemini_public_audience';
+
+
+export function isFounderAuthorizedSandBaseFallback(env = {}) {
+  return sharedSandBaseOpsEnabled(env)
+    && String(env?.P2MEDIA_SANDBASE_FOUNDER_PRIVATE_AUTHORIZED || '').trim().toLowerCase() === 'true';
+}
+
+// Institution-Wide Cognitive Quality Policy:
+// 1. gemini-3.8-flash -> 2. gemini-3.7-flash -> 3. gemini-3.6-flash -> 4. SandBase DeepSeek V4.1 Flash Free.
+// Separates model-specific cooldowns from shared provider quota, uses independent atomic
+// 1-unit reservations per attempt, and never downgrades below DeepSeek.
+
+export function resolveDualIntelligenceMode(env = {}) {
+  const raw = String(env?.P2MEDIA_DUAL_INTELLIGENCE_MODE || '').trim().toLowerCase();
+  if (raw === DUAL_INTELLIGENCE_MODES.ACTIVE) return DUAL_INTELLIGENCE_MODES.ACTIVE;
+  if (raw === DUAL_INTELLIGENCE_MODES.SHADOW_PREFLIGHT) return DUAL_INTELLIGENCE_MODES.SHADOW_PREFLIGHT;
+  return DUAL_INTELLIGENCE_MODES.DISABLED;
+}
+
+/**
+ * Resolves which qualified free DeepSeek provider adapter to inspect/call.
+ * Preserves `'openrouter'` when only `OPENROUTER_API_KEY` (or legacy `{}` test env) is supplied,
+ * and selects `'sandbase'` when configured via `P2MEDIA_DEEPSEEK_PROVIDER='sandbase'` or `SANDBASE_API_KEY`.
+ */
+export function resolveDeepSeekProvider(env = {}, { provider = null } = {}) {
+  const explicit = String(provider || env?.P2MEDIA_DEEPSEEK_PROVIDER || '').trim().toLowerCase();
+  if (explicit === 'sandbase' || explicit === 'openrouter') return explicit;
+  if (String(env?.SANDBASE_API_KEY || '').trim()) return 'sandbase';
+  return 'openrouter';
+}
+
+/**
+ * Hard zero-spend verifier: ONLY whitelisted `:free` IDs with $0.00 prompt/completion/request pricing are permitted.
+ */
+export function assertZeroCostDeepSeekModel(modelId = '', pricing = null) {
+  const cleanId = String(modelId || '').trim();
+  if (!cleanId || !ALLOWED_FREE_DEEPSEEK_SET.has(cleanId) || !cleanId.endsWith(':free')) {
+    throw new Error(`DEEPSEEK_PAID_ROUTE_BLOCKED: disallowed model identifier "${cleanId}"`);
+  }
+  if (pricing && typeof pricing === 'object') {
+    for (const [field, val] of Object.entries(pricing)) {
+      if (val === null || val === undefined || val === '') continue;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num > 0) {
+        throw new Error(`DEEPSEEK_PAID_ROUTE_BLOCKED: non-zero pricing ${field}=${val}`);
+      }
+    }
+  }
+  return true;
+}
+
+
+export function utcDateKey(nowMs = Date.now()) {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Reads today's UTC DeepSeek free usage metrics for quota-exhaustion and latency monitoring.
+ */
+
+export const sharedPublicOperationsToken = Object.freeze({});
+export const sharedSandBaseOpsEnabled = env =>
+  env?.P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS === 'verified-no-charge-429'
+  && resolveDeepSeekProvider(env) === 'sandbase';
+
+
+export const COUNCIL_RECOVERY_SCOPE = 'public_youtube_council_decision';
+// Only the observed 11 December incident is enabled by default. Store a
+// digest, not the account's raw receipt identifier, in public source.
+export const OBSERVED_COUNCIL_INCIDENT = Object.freeze({
+  day: '2026-12-11', receiptSha256: 'c3329a25d856083667f7b426bd8ac0d28418010da73fa2c536542dab34241c07',
+  promptTokens: 356,
+});
+export const OBSERVED_COUNCIL_FOLLOWUP = Object.freeze({
+  day: '2026-12-11', receiptSha256: 'edcf909efb5701267c6419d23efaddf5666c2434a16790d9fc02938ca52d6426',
+  promptTokens: 356, completionTokens: 3534,
+});
+export const COUNCIL_RECEIPT_UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+export async function classifyAuthorizedCouncilRecovery(env, councilDate, receiptId) {
+  if (!COUNCIL_RECEIPT_UUID.test(receiptId || '')) return null;
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(receiptId.toLowerCase())))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  if (digest === OBSERVED_COUNCIL_FOLLOWUP.receiptSha256) {
+    return councilDate === OBSERVED_COUNCIL_FOLLOWUP.day ? 'followup' : null;
+  }
+  const override = String(env.P2MEDIA_COUNCIL_RECOVERY_RECEIPT_SHA256 || '').trim();
+  const allowedHash = /^[a-f0-9]{64}$/.test(override) ? override
+    : councilDate === OBSERVED_COUNCIL_INCIDENT.day ? OBSERVED_COUNCIL_INCIDENT.receiptSha256 : null;
+  return allowedHash === digest ? 'first' : null;
+}
+
+export async function isAuthorizedCouncilRecoveryReceipt(env, councilDate, receiptId) {
+  return Boolean(await classifyAuthorizedCouncilRecovery(env, councilDate, receiptId));
+}
+
+/** Server-only entry: no arbitrary text, Telegram context, tools, or private facts. */
+export const PUBLIC_WORKDAY_READ_TOOLS = Object.freeze({
+  public_trends: 'Current Egypt YouTube sample of cumulative public views. No titles, audience segments or trend velocity.',
+  public_channel_views: 'Latest public cumulative views and publication ages for this channel. No private analytics, CTR or retention.',
+});
+
+
+export function rejectedRequestReason(raw) {
+  let err;
+  try { const data = JSON.parse(raw); err = data?.error ?? data; } catch { err = raw; }
+  const msg = String(err?.message ?? (typeof err === 'string' ? err : '')).toLowerCase();
+  const fields = ['reasoning_effort', 'response_format', 'temperature', 'max_tokens', 'tool_choice',
+    'tools', 'messages', 'model', 'thinking', 'reasoning', 'role', 'schema'];
+  const path=String(err?.param || err?.path || '').toLowerCase();
+  const safePath=/^(messages|tools)\[\d{1,3}\]\.(role|content|function|type)$/.test(path)?path:null;
+  const field = safePath || fields.find(k => k === err?.param) || fields.find(k => new RegExp('\\b' + k + '\\b').test(msg));
+  const kind = /context.length|context.window|too many tokens/.test(msg) ? 'CONTEXT_LIMIT'
+    : /unsupported|not supported|not allowed|unknown parameter/.test(msg) ? 'UNSUPPORTED'
+    : /invalid|must be|expected/.test(msg) ? 'INVALID' : 'REJECTED';
+  return kind + '_' + (field || 'request').toUpperCase();
+}
+
+export function isTransientText(result){
+  const f=result?.deepseek_failure;
+  return !result?.ok && result?.status==='DUAL_PROVIDERS_UNAVAILABLE' && f && !result.provider_response
+    && !f.rejected_provider_receipt && !f.reconcile_before_retry &&
+    (/^SANDBASE_HTTP_(429|408|5\d\d)$/.test(f.error_code) || ['SANDBASE_OVERLOADED','SANDBASE_TIMEOUT'].includes(f.error_code));
+}
+export const BACKUP_GEMINI_EMERGENCY_MODELS = Object.freeze([
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+]);
+
+
+export function computePaidProbeTimeoutMs(liveCtx, {
+  hasBackupGemini = false,
+  strictStrongOnly = false,
+  baseCapMs = 22000,
+  nonStrictCapMs = 14000,
+  reserveForBackupMs = 24000,
+} = {}) {
+  if (!hasBackupGemini) return null;
+  const desiredCap = strictStrongOnly ? baseCapMs : nonStrictCapMs;
+  if (!liveCtx || !Number.isFinite(liveCtx.start)) return desiredCap;
+  const remMs = 104000 - (Date.now() - liveCtx.start);
+  if (remMs < (reserveForBackupMs + 2000)) return 0;
+  return Math.min(desiredCap, Math.max(10000, remMs - reserveForBackupMs));
+}
+
+
+export function extractPriorCouncilTimeoutInfo(respObj, depth = 0) {
+  if (!respObj || typeof respObj !== 'object' || depth > 14) return null;
+  const maxNestedAttempts = Math.max(
+    Number(respObj.timeout_backup_attempts || 0),
+    Number(respObj.prior_timeout?.timeout_backup_attempts || 0),
+    Number(respObj.prior_failure?.timeout_backup_attempts || 0),
+    Number(respObj.primary_uncertain?.timeout_backup_attempts || 0),
+  );
+  if (respObj.error?.classification === 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' && typeof respObj.trace_id === 'string' && respObj.trace_id) {
+    return {
+      trace_id: respObj.trace_id,
+      classification: 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
+      timeout_backup_attempts: maxNestedAttempts,
+    };
+  }
+  for (const key of ['prior_timeout', 'prior_failure', 'primary_uncertain', 'prior_dual_unavailable']) {
+    if (respObj[key] && typeof respObj[key] === 'object') {
+      const found = extractPriorCouncilTimeoutInfo(respObj[key], depth + 1);
+      if (found) {
+        return {
+          ...found,
+          timeout_backup_attempts: Math.max(
+            maxNestedAttempts,
+            found.timeout_backup_attempts,
+            key === 'prior_timeout' ? 1 : 0,
+          ),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+
+export function retryCheckpoint(round,result){
+  const delay=Math.min(3500000,120000*2**Math.min(round,5))+Math.floor(Math.random()*30000);
+  const at=Date.now()+Math.max(delay,result?.deepseek_failure?.retry_after_ms||0);
+  return {state:'WAITING_RETRY',retry_after_ms:at,next_retry_at:new Date(at).toISOString(),resume_after:new Date(at).toISOString()};
+}
+export function buildSandBaseTextPayload({model,messages,effort,jsonMode,tools,toolChoice}) {
+  if(!Array.isArray(messages)||!messages.length||messages.some(m=>typeof m?.content!=='string'||!m.content.trim()))
+    throw new Error('EMPTY_MESSAGES');
+  const body={model,messages:messages.map(({role,content})=>({role,content})),
+    reasoning_effort:effort==='low'||effort==='minimal'?'low':'high'};
+  if(publicAlternates.includes(model)) delete body.reasoning_effort;
+  if(jsonMode) body.response_format={type:'json_object'};
+  if(Array.isArray(tools)&&tools.length) {
+    body.tools=tools;
+    if(toolChoice) body.tool_choice=toolChoice;
+  }
+  return body;
+}
+
+export function evaluateDualQualificationResults(trials = []) {
+  const valid = trials.filter((t) => t && t.gemini && t.deepseek);
+  if (valid.length === 0) {
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      trials_total: trials.length,
+      paired_trials: 0,
+      qualified: false,
+      gemini_completion_rate: null,
+      deepseek_completion_rate: null,
+      equivalence_claim_allowed: false,
+    };
+  }
+  const summarize = (arr) => {
+    const ok = arr.filter((r) => r.ok);
+    const avgLatency = ok.length ? Math.round(ok.reduce((s, r) => s + Number(r.latency_ms || 0), 0) / ok.length) : null;
+    const avgScore = ok.length ? Number((ok.reduce((s, r) => s + Number(r.score || 0), 0) / ok.length).toFixed(3)) : null;
+    const totalTokens = ok.reduce((s, r) => s + Number(r.total_tokens || 0), 0);
+    return {
+      ok_count: ok.length,
+      completion_rate: Number((ok.length / arr.length).toFixed(3)),
+      avg_latency_ms: avgLatency,
+      avg_quality_score: avgScore,
+      total_tokens: totalTokens,
+    };
+  };
+  const gStats = summarize(valid.map((t) => t.gemini));
+  const dStats = summarize(valid.map((t) => t.deepseek));
+  const qualified = Boolean(
+    valid.length >= 5
+    && dStats.completion_rate >= 0.8
+    && (dStats.avg_quality_score ?? 0) >= 0.75
+  );
+  return {
+    status: qualified ? 'QUALIFIED' : (dStats.ok_count === 0 ? 'BLOCKED_NO_DEEPSEEK_EXECUTION' : 'NOT_YET_QUALIFIED'),
+    trials_total: trials.length,
+    paired_trials: valid.length,
+    qualified,
+    gemini: gStats,
+    deepseek: dStats,
+    equivalence_claim_allowed: Boolean(
+      qualified
+      && gStats.ok_count >= 5
+      && gStats.avg_quality_score !== null
+      && dStats.avg_quality_score !== null
+      && dStats.avg_quality_score >= (gStats.avg_quality_score - 0.05)
+    ),
+  };
+}
+
+/**
+ * Full runtime status snapshot for Dashboard & Telegram (`omega-control.js` / `resources.js`).
+ */
+
+export const DUAL_INTELLIGENCE_CAPABILITIES = Object.freeze([
+  'telegram_executive_reasoning',
+  'collective_brain',
+  'autonomous_curiosity',
+  'creative_evolution',
+  'artificial_scientist',
+  'recursive_meta_learning',
+  'synapse_knowledge_fusion',
+  'fractal_skill_composition',
+  'continuous_assurance',
+  'morning_council',
+  'episode_production',
+]);
+export const DUAL_CAPABILITY_SET = new Set(DUAL_INTELLIGENCE_CAPABILITIES);
+
+/**
+ * Shared typed entry point for all Phases 1-11 capabilities (Collective Brain, Curiosity,
+ * Creative Evolution, Artificial Scientist, Recursive Meta-Learning, SYNAPSE, FRACTAL, Continuous Assurance).
+ */
