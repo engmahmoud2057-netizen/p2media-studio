@@ -1627,10 +1627,10 @@ export function evaluateAutonomousWorkdayReleaseDecision({
       continue;
     }
     const txt = String(entry?.artifact?.text_ar || '');
-    const entrySlot = entry?.job?.slot || null;
     const entryVerdict = MANDATORY_REVIEW_ROLES.has(role)
       ? classifyWorkdayVerdictSignal(txt, { role, slot, isReview: Boolean(entry?.job?.review) })
       : null;
+    const entrySlot = entry?.job?.slot || entryVerdict?.parsed?.slot || null;
     if (entry?.job?.review) {
       const parsedRev = extractJsonSafe(txt);
       const revText = String(parsedRev?.decision_ar || txt);
@@ -1678,10 +1678,10 @@ export function evaluateAutonomousWorkdayReleaseDecision({
     const role = t?.data?.owner_role_id || t?.data?.artifact?.employee_id || '';
     const txt = String(t?.data?.artifact?.text_ar || '');
     const ord = Number(t?.data?.ordinal || 0);
-    const taskSlot = t?.data?.slot || null;
     const taskVerdict = MANDATORY_REVIEW_ROLES.has(role)
       ? classifyWorkdayVerdictSignal(txt, { role, slot, isReview: Boolean(t?.data?.review) })
       : null;
+    const taskSlot = t?.data?.slot || taskVerdict?.parsed?.slot || null;
     if ((role === 'AGT-07' || role === 'AGT-11' || role === 'AGT-01') && (explicitBlockRe.test(txt) || ['HARD_HOLD', 'HOLD_DAY', 'REJECT_IDEA'].includes(taskVerdict?.action))) {
       const parsedTask = role === 'AGT-01' ? extractJsonSafe(txt) : null;
       const isGlobalHold = parsedTask?.approve_studio_release === false

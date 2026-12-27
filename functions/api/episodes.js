@@ -7,7 +7,7 @@ import {councilLock,countLessons,rejectedDraft} from '../_studio-integrity.js';
 import { studioCall, checkpoint, deferStudioStep } from '../_studio-flight.js';
 import { requestContext } from '../_studio-transport.js';
 import { validateDraft, planVerdicts, resumeData } from '../_studio-remediation.js';
-import { compileWorkdayStudioHandoff, classifyWorkdayVerdictSignal } from '../_r003-handoff-bridge.js';
+import { compileWorkdayStudioHandoff, classifyWorkdayVerdictSignal, extractSlotHoldDetails } from '../_r003-handoff-bridge.js';
 import { revisionCode, eligibleStudioRevision, renewStudioLock, literalReviews, writerContext, lessonStatement, versePolicy, verseChoice, MAX_REVISIONS, TRANSIENT_PERSISTENT_CODES, PERSISTENT_TRANSIENT_MAX_ATTEMPTS } from '../_studio-remediation.js';
 import {
   AI_COMEDY_CLICHE_BANLIST,
@@ -3169,7 +3169,19 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
     if (Date.now()>=deadline-10000) break;
     let replacement=decisions[slot]==='REJECT_IDEA';
     if (decisions[slot]==='HARD_HOLD') {
-      released.push({slot,rejected:true,status:'HOLD_FOR_PRODUCTION_RELEASE'}); continue;
+      const holdInfo = extractSlotHoldDetails([...(wdJson.history || []), ...completedTasks], slot, { workdayId: wdJson.workday_id || null });
+      released.push({
+        slot,
+        rejected: true,
+        status: 'HOLD_FOR_PRODUCTION_RELEASE',
+        decided_by: holdInfo.decided_by,
+        blocking_ordinal: holdInfo.blocking_ordinal,
+        reason_code: holdInfo.reason_code,
+        reason_ar: holdInfo.reason_ar,
+        workday_id: holdInfo.workday_id,
+        revision: holdInfo.revision,
+      });
+      continue;
     }
     const releaseKey = `studio-workday-release:${channelId}:${wdDate}:${slot}`;
     const existingClaim = await db.prepare(
@@ -3298,7 +3310,27 @@ export async function releaseEpisodesFromCompletedWorkday(rawEnv, {
       mtgDec,
       slot,
       replacement,
+      tenantId: 'p2media',
+      channelId,
+      memoryCandidates: indivMems,
+      ...(Number.isFinite(Number(env?.R003_MAX_BINDING_CHARS)) && Number(env.R003_MAX_BINDING_CHARS) > 0
+        ? { maxBindingChars: Number(env.R003_MAX_BINDING_CHARS) }
+        : {}),
     });
+    if (handoff.binding_overflow_hold?.held) {
+      await reject({
+        slot,
+        rejected: true,
+        status: 'HOLD_FOR_PRODUCTION_RELEASE',
+        code: handoff.binding_overflow_hold.code,
+        decided_by: 'R003_CONTEXT_COMPILER',
+        reason_ar: handoff.binding_overflow_hold.reason_ar,
+        required_remediation_ar: handoff.binding_overflow_hold.required_remediation_ar,
+        binding_chars: handoff.binding_overflow_hold.binding_chars,
+        max_binding_chars: handoff.binding_overflow_hold.max_binding_chars,
+      });
+      continue;
+    }
     if (!replacement && handoff.topic_resolution.effective_replacement) {
       replacement = true;
     }

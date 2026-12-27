@@ -15,7 +15,9 @@
  *   - Produces an auditable `exposure_manifest` proving `critical_tasks_dropped === 0`.
  */
 
-export const R003_HANDOFF_BRIDGE_VERSION = '2026.12.27-r003-handoff-v1';
+import { compileScopedPromptContext } from './_r003-context-compiler.js';
+
+export const R003_HANDOFF_BRIDGE_VERSION = '2026.12.27-r003-handoff-v2';
 
 const SECRET_RE = /(?:sk-or-v1-[A-Za-z0-9_-]{12,}|AIzaSy[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._-]{24,})/i;
 
@@ -84,6 +86,10 @@ const EXPLICIT_IDEA_REJECT_RE = new RegExp(
 );
 
 const EXPLICIT_REVISION_RE = /(?:REVISION_REQUIRED|\bREVISE\b|\bNEEDS_REVISION\b|لا\s+يُ?عتمد\s+الإنتاج|يحتاج\s+(?:إلى\s+)?تعديل|مطلوب\s+تعديل|تعديلات\s+إلزامية|تعديلات\s+الزامية|شرط\s+تنفيذ\s+التعديلات|إلا\s+بعد\s+تنفيذ\s+التعديلات|من\s+غير\s+التعديلات)/iu;
+
+// Quoted or negated approval phrases MUST NEVER grant approval via bare keyword match
+const QUOTED_TEXT_RE = /(?:«[^»]{1,180}»|"[^"\n]{1,180}"|'[^'\n]{1,180}')/gu;
+const NEGATED_APPROVAL_RE = /(?:ليس\s+APPROVE|غير\s+معتمد|غير\s+موافق|لا\s+نعتمد|لا\s+أعتمد|لا\s+اعتماد|ممنوع\s+الاعتماد|not\s+approved|cannot\s+approve|do\s+not\s+approve|without\s+approval)/giu;
 
 const EXPLICIT_APPROVE_VERDICT_RE = /(?:^|[\n\r*«"\s])(?:verdict|decision|gate_verdict|قرار(?:\s+البوابة|\s+الجودة|\s+المراجعة)?|الحكم)\s*[:：\-]\s*\*{0,2}\s*(?:APPROVE_SLOT|APPROVE|APPROVED|PASS|اعتماد|موافقة|معتمد)\b/iu;
 
@@ -234,8 +240,13 @@ function classifyProseVerdict(text, { role = '', isReview = false } = {}) {
   if (EXPLICIT_GATE_HOLD_RE.test(sanitized)) {
     return { action: 'HARD_HOLD', isGlobalHold: false, reason: 'PROSE_GATE_HOLD_OR_REJECT_HOLD' };
   }
-  // If artifact explicitly declares APPROVE verdict and does not declare a gate hold, don't false-positive on historical discussion
-  if (EXPLICIT_APPROVE_VERDICT_RE.test(sanitized) && !EXPLICIT_REVISION_RE.test(sanitized)) {
+  // Never grant approval from a quoted or negated approval keyword (e.g. 'قال "APPROVE"' or 'ليس APPROVE')
+  const approvalScanText = sanitized.replace(QUOTED_TEXT_RE, ' ');
+  if (NEGATED_APPROVAL_RE.test(approvalScanText)) {
+    return { action: 'REVISE', isGlobalHold: false, reason: 'NEGATED_APPROVAL_REQUIRES_REVIEW' };
+  }
+  // If artifact explicitly declares APPROVE verdict and does not declare a gate hold or revision, don't false-positive on historical discussion
+  if (EXPLICIT_APPROVE_VERDICT_RE.test(approvalScanText) && !EXPLICIT_REVISION_RE.test(approvalScanText)) {
     return { action: 'APPROVE_SLOT', isGlobalHold: false, reason: 'PROSE_EXPLICIT_APPROVE' };
   }
   if (EXPLICIT_IDEA_REJECT_RE.test(sanitized)) {
@@ -245,6 +256,142 @@ function classifyProseVerdict(text, { role = '', isReview = false } = {}) {
     return { action: 'REVISE', isGlobalHold: false, reason: 'PROSE_REVISION_REQUIRED' };
   }
   return { action: null, isGlobalHold: false, reason: null };
+}
+
+/**
+ * Validates a structured reviewer verdict bound to (tenant, channel/business, run/workday, slot, exact revision).
+ * Normalizes supported legacy variants in one adapter and treats unknown, malformed, contradictory,
+ * quoted/negated, missing, foreign-scope, and stale approvals as REVIEW_REQUIRED (never grants release).
+ */
+export function validateStructuredReviewerDecision(rawText, {
+  role = '',
+  expectedTenant = null,
+  expectedChannel = null,
+  expectedWorkdayId = null,
+  expectedSlot = null,
+  expectedRevision = null,
+  authorizedRoles = ['AGT-01', 'AGT-07', 'AGT-11'],
+} = {}) {
+  const deny = (code, action = 'REVIEW_REQUIRED', extra = {}) => ({
+    ok: false,
+    approved: false,
+    action,
+    code,
+    role,
+    ...extra,
+  });
+
+  if (!authorizedRoles.includes(String(role || '').trim())) {
+    return deny('UNAUTHORIZED_REVIEWER_ROLE');
+  }
+  const cleanText = String(rawText || '').trim();
+  if (!cleanText) return deny('MISSING_VERDICT');
+
+  const sig = classifyWorkdayVerdictSignal(cleanText, { role, slot: expectedSlot });
+  const parsed = sig.parsed;
+
+  // Reject contradictory structured payloads immediately
+  if (parsed && typeof parsed === 'object') {
+    if (expectedTenant && parsed.tenant_id && String(parsed.tenant_id) !== String(expectedTenant)) {
+      return deny('FOREIGN_TENANT_APPROVAL', 'REVIEW_REQUIRED');
+    }
+    const verdictBiz = parsed.business_id || parsed.channel_id || null;
+    if (expectedChannel && verdictBiz && String(verdictBiz) !== String(expectedChannel)) {
+      return deny('FOREIGN_SCOPE_APPROVAL', 'REVIEW_REQUIRED');
+    }
+    const verdictRun = parsed.workday_id || parsed.run_id || null;
+    if (expectedWorkdayId && verdictRun && String(verdictRun) !== String(expectedWorkdayId)) {
+      return deny('STALE_RUN_APPROVAL', 'REVIEW_REQUIRED');
+    }
+    if (expectedRevision && parsed.revision && String(parsed.revision) !== String(expectedRevision)) {
+      return deny('STALE_REVISION_APPROVAL', 'REVIEW_REQUIRED');
+    }
+    if (expectedSlot && parsed.slot && String(parsed.slot) !== String(expectedSlot)) {
+      return deny('SLOT_MISMATCH_APPROVAL', 'REVIEW_REQUIRED');
+    }
+    const hasRevItems = Array.isArray(parsed.revision_items) && parsed.revision_items.length > 0;
+    const isContradictory = sig.action === 'APPROVE_SLOT' && (
+      parsed.passed === false
+      || parsed.revision_required === true
+      || parsed.approve_studio_release === false
+      || hasRevItems
+      || (parsed.slot_decisions && expectedSlot && ['REJECT', 'REJECT_IDEA', 'HARD_HOLD', 'HOLD_DAY', 'REVISE'].includes(String(parsed.slot_decisions[expectedSlot] || '').toUpperCase()))
+    );
+    if (isContradictory) {
+      return deny('CONTRADICTORY_VERDICT', 'REVIEW_REQUIRED');
+    }
+  }
+
+  if (sig.action === 'HOLD_DAY') return deny('HOLD_DAY', 'HOLD_DAY');
+  if (sig.action === 'HARD_HOLD') return deny('HARD_HOLD', 'HARD_HOLD', { reason: sig.reason });
+  if (sig.action === 'REJECT_IDEA') return deny('REJECT_IDEA', 'REJECT_IDEA', { reason: sig.reason });
+  if (sig.action === 'REVISE') return deny('REVISION_REQUIRED', 'REVIEW_REQUIRED', { reason: sig.reason });
+
+  // Approval MUST be an explicit validated structured decision — NEVER a bare prose keyword alone
+  if (sig.action === 'APPROVE_SLOT') {
+    if (!parsed || typeof parsed !== 'object') {
+      return deny('UNSTRUCTURED_APPROVAL_REQUIRES_STRUCTURED_VERDICT', 'REVIEW_REQUIRED');
+    }
+    if (expectedRevision && !parsed.revision) {
+      return deny('MISSING_REVISION_BINDING', 'REVIEW_REQUIRED');
+    }
+    return {
+      ok: true,
+      approved: true,
+      action: 'APPROVE_SLOT',
+      code: 'STRUCTURED_APPROVAL_VERIFIED',
+      role,
+      revision: parsed.revision || null,
+      resolves_ordinal: Number.isInteger(Number(parsed.resolves_ordinal)) ? Number(parsed.resolves_ordinal) : null,
+      resolves_revision: parsed.resolves_revision || null,
+    };
+  }
+
+  return deny('UNKNOWN_OR_MALFORMED_VERDICT', 'REVIEW_REQUIRED');
+}
+
+/**
+ * Extracts explicit slot-bound hold metadata (`decided_by`, `blocking_ordinal`, `reason_ar`, `revision`)
+ * so any held slot reports a visible human-readable reason tied directly to that slot.
+ */
+export function extractSlotHoldDetails(tasks = [], slot = 'primary', { workdayId = null } = {}) {
+  const normalized = normalizeWorkdayTasks(tasks);
+  let match = null;
+  for (const t of normalized) {
+    if (!CRITICAL_GATE_ROLES.has(t.role)) continue;
+    const sig = classifyWorkdayVerdictSignal(t.text_ar, { role: t.role, slot, isReview: t.review });
+    const parsedSlot = t.slot || sig.parsed?.slot || null;
+    if (parsedSlot && parsedSlot !== slot) continue;
+    if (sig.action === 'HARD_HOLD' || sig.action === 'HOLD_DAY') {
+      match = {
+        held: true,
+        action: sig.action,
+        slot,
+        decided_by: t.role,
+        blocking_ordinal: t.ordinal || null,
+        blocking_task_id: t.id,
+        workday_id: sig.parsed?.workday_id || workdayId || null,
+        revision: sig.parsed?.revision || null,
+        reason_code: sig.reason || sig.action,
+        reason_ar: extractKeySignalClauses(
+          String(sig.parsed?.reason_ar || sig.parsed?.notes_ar || sig.parsed?.decision_ar || t.text_ar),
+          { maxChars: 360, minCriticalFloor: 360 }
+        ).text,
+      };
+    }
+  }
+  return match || {
+    held: true,
+    action: 'HARD_HOLD',
+    slot,
+    decided_by: 'AGT-01+AGT-07+AGT-11',
+    blocking_ordinal: null,
+    blocking_task_id: null,
+    workday_id: workdayId || null,
+    revision: null,
+    reason_code: 'POLICY_SLOT_HARD_HOLD',
+    reason_ar: `تم تعليق الخانة (${slot}) بناءً على قرار بوابة المراجعة الإلزامية قبل دخول الاستوديو.`,
+  };
 }
 
 /**
@@ -572,10 +719,19 @@ export function compileWorkdayStudioHandoff({
   mtgDec = {},
   slot = 'primary',
   replacement = false,
+  tenantId = 'p2media',
+  channelId = 'tamanina_space',
+  memoryCandidates = [],
   maxBriefChars = 11000,
+  maxBindingChars = 24000,
   maxReviewNotesChars = 7000,
 } = {}) {
-  const tasks = normalizeWorkdayTasks(completedTasks, workdayHistory, workdayJson);
+  const tasks = normalizeWorkdayTasks(completedTasks, workdayHistory, workdayJson)
+    .filter((t) => {
+      const parsed = extractJsonObjectSafe(t.text_ar);
+      const taskSlot = t.slot || parsed?.slot || null;
+      return !taskSlot || taskSlot === slot;
+    });
   const mtgSlot = mtgDec?.['today_' + slot + '_slot'] || workdayJson?.agenda?.[slot === 'secondary' ? 1 : 0] || null;
   const morningTopicAr = String(mtgSlot?.topic_ar || '').trim();
 
@@ -584,6 +740,25 @@ export function compileWorkdayStudioHandoff({
     normalizedTasks: tasks,
     slot,
     replacement,
+  });
+
+  // Wire pure R003 Stage 5 Context Compiler on optional memory candidates so foreign/unscoped or
+  // secret-bearing memory rows are dropped & audited without logging raw text!
+  const scopedMemoryCompilation = compileScopedPromptContext({
+    tenantId,
+    businessId: channelId,
+    queryText: topicResolution.effective_topic_ar || morningTopicAr || slot,
+    mandatorySections: [{ id: `workday:${workdayJson?.workday_id || 'active'}:${slot}`, text: topicResolution.effective_topic_ar || morningTopicAr || '' }],
+    memoryCandidates: (Array.isArray(memoryCandidates) ? memoryCandidates : []).map((m, idx) => ({
+      memory_id: m?.memory_id || m?.id || `mem-${idx}`,
+      tenant_id: m?.tenant_id || tenantId,
+      business_id: m?.business_id || m?.channel_id || '',
+      title_full: m?.title_full || m?.employee_id || '',
+      lesson_ar: m?.lesson_ar || m?.summary_text || m?.original_content || '',
+      importance: m?.importance ?? 5,
+      version: m?.version ?? 1,
+    })),
+    maxChars: 3500,
   });
 
   // Classify every task into priority tiers so ZERO critical decisions/warnings are ever dropped
@@ -637,6 +812,22 @@ export function compileWorkdayStudioHandoff({
     usedChars += line.length + 1;
     includedEntries.push({ id: t.id, ordinal: t.ordinal, role: t.role, tier: 1, compacted: compacted.compacted, chars: compacted.text.length });
   }
+
+  // If binding/critical instructions ALONE exceed the real provider prompt budget (`maxBindingChars`),
+  // NEVER silently truncate binding instructions — emit a visible HOLD with required remediation!
+  const bindingChars = criticalLines.join('\n').length;
+  const bindingOverflowHold = bindingChars > maxBindingChars
+    ? {
+        held: true,
+        code: 'BINDING_CONTEXT_EXCEEDS_PROVIDER_LIMIT',
+        slot,
+        binding_chars: bindingChars,
+        max_binding_chars: maxBindingChars,
+        estimated_tokens: Math.ceil(bindingChars / 3.5),
+        reason_ar: `تعليمات وتحذيرات الوردية الإلزامية للخانة (${slot}) تجاوزت حد المزود الآمن (${bindingChars} حرف > ${maxBindingChars}) — تم تعليق التسليم بدلاً من قصّ التعليمات الإلزامية.`,
+        required_remediation_ar: 'دمج أو تلخيص قرارات الوردية الإلزامية رسمياً عبر AGT-01 قبل إعادة التسليم للاستوديو.',
+      }
+    : { held: false, code: null, binding_chars: bindingChars, max_binding_chars: maxBindingChars };
 
   // Pass 2: Tier 2 (Analytics/SEO/Design/Viral) then Tier 3 (remaining specialists), favoring latest ordinals if tight
   const orderedRest = [...nonCriticalTasks].sort((a, b) => (a.tier - b.tier) || (b.ordinal - a.ordinal));
@@ -696,6 +887,8 @@ export function compileWorkdayStudioHandoff({
     specialist_brief_ar: specialistBriefAr,
     reviewer_handoff_notes: reviewerNotes,
     topic_resolution: topicResolution,
+    binding_overflow_hold: bindingOverflowHold,
+    scoped_memory_manifest: scopedMemoryCompilation.ok ? scopedMemoryCompilation.manifest : null,
     normalized_tasks: tasks,
     exposure_manifest: {
       compiler_version: R003_HANDOFF_BRIDGE_VERSION,
@@ -710,6 +903,10 @@ export function compileWorkdayStudioHandoff({
       warnings_preserved_count: warningsPreservedCount,
       topic_source: topicResolution.topic_source,
       morning_topic_rejected_by_workday: topicResolution.morning_topic_rejected_by_workday,
+      binding_chars: bindingChars,
+      estimated_tokens: Math.ceil(specialistBriefAr.length / 3.5),
+      binding_overflow_held: bindingOverflowHold.held,
+      scoped_memory_quarantined_count: scopedMemoryCompilation.ok ? scopedMemoryCompilation.manifest.quarantined.length : 0,
       brief_chars: specialistBriefAr.length,
     },
   };

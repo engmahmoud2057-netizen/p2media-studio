@@ -296,9 +296,10 @@ test('Handoff Edge-07 (Seam 3): reviewStudioDraft bounds huge notes under 36k ch
   assert.equal(res.error, 'HARD_HOLD', `REJECT / HOLD from Hajar must map to HARD_HOLD, got ${JSON.stringify(res)}`);
 });
 
-test('Handoff Architecture Guard-08: _r003-handoff-bridge.js is pure zero-import domain and legacy slice(0, 6)/slice(0, 320) & 3-6 scene cap are retired', () => {
+test('Handoff Architecture Guard-08: _r003-handoff-bridge.js imports only pure zero-I/O _r003-* domain modules and legacy slice(0, 6)/slice(0, 320) & 3-6 scene cap are retired', () => {
   const bridgeSrc = fs.readFileSync(new URL('../functions/_r003-handoff-bridge.js', import.meta.url), 'utf8');
-  assert.equal(/^import\s+/m.test(bridgeSrc), false, '_r003-handoff-bridge.js must remain a pure zero-import domain module');
+  const imports = [...bridgeSrc.matchAll(/^import\s+.*?from\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+  assert.ok(imports.every((spec) => /^\.\/_r003-[a-z0-9-]+\.js$/.test(spec)), `_r003-handoff-bridge.js may only import pure _r003-* domain modules, got ${JSON.stringify(imports)}`);
 
   const episodesSrc = fs.readFileSync(new URL('../functions/api/episodes.js', import.meta.url), 'utf8');
   assert.equal(episodesSrc.includes('completedTasks.slice(0, 6)'), false, 'Legacy completedTasks.slice(0, 6) must remain retired');
