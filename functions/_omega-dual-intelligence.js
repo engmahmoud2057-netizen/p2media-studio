@@ -1861,7 +1861,10 @@ async function executePublicNumericTask(db, env = {}, {
             AND json_extract(m.decision_json,'$.provenance.cost_usd')<=0.05))`)
       .bind('council-public:'+channelId+':'+councilDate,'CMTG-PUB:'+channelId+':'+councilDate,channelId,councilDate).first();
   if (followup) idempotencyKey+=':founder-followup';
-  const auditKey = followup ? 'council-followup:'+channelId+':'+councilDate : arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
+  const khalidRevSuffix = isCouncil && String(idempotencyKey || '').includes(':khalid-rev-')
+    ? ':' + String(idempotencyKey).split(':').slice(2).join(':')
+    : '';
+  const auditKey = followup ? 'council-followup:'+channelId+':'+councilDate : arena ? idempotencyKey : recovery?.auditKey || (isCouncil ? `council-public:${channelId}:${councilDate}${khalidRevSuffix}` : `${isTrends ? 'public-trends' : 'public-audience'}:${idempotencyKey}`);
   let claim = recovery ? { claimed: true, correlation_id: recovery.correlationId }
     : await claimIdempotencyKey(db, { idempotencyKey: auditKey, scope: capability, channelId, correlationId }).catch(() => null);
   let resumedPrimary = null;
@@ -1871,23 +1874,34 @@ async function executePublicNumericTask(db, env = {}, {
   // Only the text proposal can be regenerated. Preserve the unknown outcome and
   // its debited quota, never repeat the original provider request or a tool call.
   let timeoutPrior=null;
+  const hasBackupGeminiKeys = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
   const prodEmergencyResilience = env.P2MEDIA_RUNTIME_ENV === 'production' && (
     env.P2MEDIA_GEMINI_VISION_ONLY === 'true'
+    || hasBackupGeminiKeys
     || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
+  const canExecuteCouncilBackup = Boolean(
+    (env.AI && env.ARENA_DB && env.ARENA_DB !== db)
+    || hasBackupGeminiKeys
+    || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
+  );
+  let councilRound=0;
+  let councilRetryCount=0;
   if (isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate &&
-      prodEmergencyResilience &&
-      env.AI && env.ARENA_DB && env.ARENA_DB!==db &&
-      claim.response?.error?.classification==='SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED') {
+      prodEmergencyResilience && canExecuteCouncilBackup) {
     const resumed=await claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim});
     if (resumed) {
-      timeoutPrior=claim.response;
+      timeoutPrior={
+        error:{classification:'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED'},
+        trace_id:resumed.root_trace_id,
+        timeout_backup_attempts:resumed.timeout_backup_attempts,
+        previous:claim.response,
+      };
+      councilRetryCount=Math.max(Number(claim.response?.council_retry_count || 0), resumed.timeout_backup_attempts);
       claim={claimed:true,correlation_id:resumed.correlation_id};
     }
   }
-  let councilRound=0;
-  let councilRetryCount=0;
   if(isCouncil && resumeScheduledCouncil && !arena && !recovery && claim?.duplicate
       && prodEmergencyResilience
       && claim.response?.busy_round>=0 && claim.response?.busy_round<3 && claim.response?.retry_after_ms<=Date.now() && Number.isSafeInteger(claim.response?.busy_round)) {
@@ -1981,7 +1995,8 @@ async function executePublicNumericTask(db, env = {}, {
     'SANDBASE_SHARED_OPERATIONS_RESERVATION_NOT_ACQUIRED',
   ]);
   const persistentCouncilRetryEnabled = env.P2MEDIA_RUNTIME_ENV === 'production' && (
-    String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
+    hasBackupGeminiKeys
+    || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
     || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
   );
   if (claim?.claimed !== true && claim?.duplicate && isCouncil && resumeScheduledCouncil && !arena && !recovery
@@ -1991,24 +2006,43 @@ async function executePublicNumericTask(db, env = {}, {
       && claim.response?.error?.http_status !== 400
       && !(claim.response?.state === 'WAITING_RETRY' && Number(claim.response?.retry_after_ms || 0) > Date.now())
       && Number(claim.response?.council_retry_count || 0) < 12) {
-    const nextRetryCount = Number(claim.response?.council_retry_count || 0) + 1;
-    const previous = claim.response;
-    const reopened = await db.prepare(`UPDATE omega_idempotency_keys
-      SET status='IN_PROGRESS',
-          response_json=json_object('council_retry_count', ?, 'prior_failure', json(response_json)),
-          updated_at=?
-      WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
-        AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
-        AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
-        AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
-      RETURNING correlation_id`)
-      .bind(nextRetryCount, cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, channelId, councilDate, channelId)
-      .first().catch(() => null);
-    if (reopened?.correlation_id) {
-      councilRetryCount = nextRetryCount;
-      resumedPrimary = { correlationId: reopened.correlation_id, previous };
-      resumedDualUnavailable = true;
-      claim = { claimed: true, correlation_id: reopened.correlation_id };
+    const priorTimeoutCheck = extractPriorCouncilTimeoutInfo(claim.response);
+    // Respect the 2-minute uncertain-debit grace window right after an initial SandBase timeout!
+    const recentInitialTimeout = priorTimeoutCheck && priorTimeoutCheck.timeout_backup_attempts === 0
+      && !(await db.prepare(
+        `SELECT 1 ok FROM omega_execution_traces
+          WHERE channel_id=? AND correlation_id=? AND execution_id=?
+            AND datetime(created_at)<=datetime('now','-2 minutes')`
+      ).bind(channelId, claim.correlation_id, priorTimeoutCheck.trace_id).first().catch(() => null))?.ok;
+    if (!recentInitialTimeout) {
+      const nextRetryCount = Number(claim.response?.council_retry_count || 0) + 1;
+      const previous = claim.response;
+      const reopened = await db.prepare(`UPDATE omega_idempotency_keys
+        SET status='IN_PROGRESS',
+            response_json=json_object('council_retry_count', ?, 'prior_failure', json(response_json)),
+            updated_at=?
+        WHERE idempotency_key=? AND channel_id=? AND scope=? AND correlation_id=? AND status='FAILED'
+          AND NOT EXISTS (SELECT 1 FROM creator_meetings WHERE channel_id=? AND meeting_date=?)
+          AND EXISTS (SELECT 1 FROM omega_control_state WHERE id='global' AND kill_switch_active=0)
+          AND EXISTS (SELECT 1 FROM creator_channels WHERE id=? AND auto_pilot_enabled=1)
+        RETURNING correlation_id`)
+        .bind(nextRetryCount, cairoNow().iso, auditKey, channelId, capability, claim.correlation_id, channelId, councilDate, channelId)
+        .first().catch(() => null);
+      if (reopened?.correlation_id) {
+        councilRetryCount = nextRetryCount;
+        // If SandBase :free ALREADY timed out earlier today, skip another 95s SandBase :free hang and go straight to multi-provider backupProposal!
+        if (priorTimeoutCheck?.trace_id && canExecuteCouncilBackup) {
+          timeoutPrior = {
+            error: { classification: 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' },
+            trace_id: priorTimeoutCheck.trace_id,
+            timeout_backup_attempts: Math.min(10, (priorTimeoutCheck.timeout_backup_attempts || 0) + 1),
+            previous,
+          };
+        }
+        resumedPrimary = { correlationId: reopened.correlation_id, previous };
+        resumedDualUnavailable = true;
+        claim = { claimed: true, correlation_id: reopened.correlation_id };
+      }
     }
   }
   if (claim?.claimed !== true) {
@@ -2284,7 +2318,8 @@ async function executePublicNumericTask(db, env = {}, {
       (liveWorkday || isCouncil) && !recovery && !arena &&
       env.P2MEDIA_RUNTIME_ENV === 'production' &&
       resolveDeepSeekProvider(env) === 'sandbase' &&
-      (String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
+      (hasBackupGeminiKeys
+        || String(env.P2MEDIA_WORKERS_AI_EMERGENCY_ENABLED || '').trim().toLowerCase() === 'true'
         || String(env.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true')
     )
   );
@@ -2326,6 +2361,9 @@ async function executePublicNumericTask(db, env = {}, {
             jsonMode: emergencyJsonMode,
             thinkingLevel: 'low',
             fetchImpl,
+            // When independent $0.00 Google Gemini Backup keys exist, cap Paid SandBase probe to 14s
+            // so a degraded/hung SandBase server NEVER starves Google Gemini Backup!
+            maxTimeoutMs: hasBackupGeminiKeys ? 14000 : null,
           });
           if (paid?.ok && paid.text) return paid;
         }
@@ -2334,6 +2372,19 @@ async function executePublicNumericTask(db, env = {}, {
     };
     if (!other && (isCouncil || liveWorkday)) {
       other = await tryPaidCouncilOrWorkday();
+    }
+    // Tier 2 Independent Provider Failover ($0.00): Direct Google Gemini Backup projects (GEMINI_API_KEY_BACKUP / BACKUP_2)
+    // Completely breaks single-provider SandBase SPOF at $0.00 without touching primary Vision/TTS GEMINI_API_KEY!
+    if (!other && hasBackupGeminiKeys && (isCouncil || liveWorkday)) {
+      other = await callBackupGeminiEmergency(db, env, {
+        prompt: sanitized.text,
+        channelId,
+        employeeId,
+        capability,
+        maxTokens: isCouncil ? 4096 : 3072,
+        jsonMode: !isWorkdayWorker || draftJson || assignment?.review === true,
+        fetchImpl,
+      }).catch(() => null);
     }
     if (!other) {
       other = await protectedBackup(env,reason,{
@@ -2436,7 +2487,7 @@ async function executePublicNumericTask(db, env = {}, {
   const done = await db.prepare(`UPDATE omega_idempotency_keys SET status = ?, response_json = ?, updated_at = ?
     WHERE idempotency_key = ? AND status = 'IN_PROGRESS' AND correlation_id = ?`)
     .bind(result.ok ? 'COMPLETED' : 'FAILED', JSON.stringify({ status: result.status || null, trace_id: result.trace_id || null,
-      ...(timeoutPrior?{prior_timeout:timeoutPrior}:{}),
+      ...(timeoutPrior?{prior_timeout:timeoutPrior.previous||timeoutPrior,...(timeoutPrior.timeout_backup_attempts?{timeout_backup_attempts:timeoutPrior.timeout_backup_attempts}:{})}:{}),
       ...(result.workday_backup?{prior_trace_id:result.prior_trace_id}:{}),
       ...(result.uncertain_prior_trace?{uncertain_prior_trace:result.uncertain_prior_trace}:{}),
       ...(result.backup_attempted ? {sandbase_backup_attempted:true, backup_verified:result.backup_verified??(result.ok===true),backup_rejection:result.backup_rejection||null} : {}),
@@ -2467,11 +2518,11 @@ export function executePublicTrendAnalysis(db, env = {}, { publicGoogleResultCou
     idempotencyKey: `telegram-public-trends:${updateId}`, publicGoogleResultCount, publicYouTubeViews, councilDate: hostedCairoDate });
 }
 
-export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null, khalidRevisionRound = 0 } = {}) {
+export function executePublicCouncilDecision(db, env = {}, { councilDate, publicSubscribers, publicVideoCount, recoveryReceiptId, founderFollowup = false, resumeScheduledCouncil = false, antiRepetitionContext = null, khalidRevisionRound = 0, fetchImpl = undefined } = {}) {
   const revSuffix = Number(khalidRevisionRound) > 0 ? `:khalid-rev-${Math.floor(Number(khalidRevisionRound))}` : '';
   return executePublicNumericTask(db, env, {
     task: 'council', founderFollowup, councilDate, channelId: 'tamanina_space', idempotencyKey: `council-public:${councilDate}${revSuffix}`,
-    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext,
+    publicSubscribers, publicVideoCount, recoveryReceiptId, resumeScheduledCouncil, antiRepetitionContext, fetchImpl,
   });
 }
 
@@ -2656,19 +2707,178 @@ export function isTransientText(result){
     && !f.rejected_provider_receipt && !f.reconcile_before_retry &&
     (/^SANDBASE_HTTP_(429|408|5\d\d)$/.test(f.error_code) || ['SANDBASE_OVERLOADED','SANDBASE_TIMEOUT'].includes(f.error_code));
 }
+export const BACKUP_GEMINI_EMERGENCY_MODELS = Object.freeze([
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
+]);
+
+export async function callBackupGeminiEmergency(db, env, {
+  prompt,
+  systemPrompt = '',
+  channelId = 'tamanina_space',
+  employeeId = 'AGT-01',
+  capability = '',
+  maxTokens = 4096,
+  temperature = 0.35,
+  jsonMode = false,
+  fetchImpl = null,
+} = {}) {
+  const backupKeys = [...new Set([
+    String(env?.GEMINI_API_KEY_BACKUP || '').trim(),
+    String(env?.GEMINI_API_KEY_BACKUP_2 || '').trim(),
+  ].filter(Boolean))];
+  if (!backupKeys.length || !String(prompt || '').trim()) return null;
+  if (isDbAvailable(db)) {
+    const ctrl = await db.prepare("SELECT kill_switch_active FROM omega_control_state WHERE id='global'").first().catch(() => null);
+    if (ctrl && Number(ctrl.kill_switch_active) !== 0) return null;
+  }
+  const liveCtx = requestContext();
+  if (liveCtx && (104000 - (Date.now() - liveCtx.start)) < 5000) return null;
+  const fetchFn = (fetchImpl && !fetchImpl.__isStudioFreeTransport) ? fetchImpl : globalThis.fetch;
+  const fullPrompt = [String(systemPrompt || '').trim(), String(prompt || '').trim()].filter(Boolean).join('\n\n');
+
+  for (const gKey of backupKeys) {
+    for (const model of BACKUP_GEMINI_EMERGENCY_MODELS) {
+      const remMs = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
+      if (remMs < 4500) return null;
+      const attemptTimeoutMs = Math.min(20000, Math.max(4000, remMs - 2000));
+      const t0 = Date.now();
+      try {
+        const resp = await fetchFn(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': gKey },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(attemptTimeoutMs),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+              generationConfig: {
+                temperature,
+                maxOutputTokens: Math.max(1024, Math.min(8192, Number(maxTokens) || 4096)),
+                ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+                thinkingConfig: { thinkingLevel: 'low' },
+              },
+            }),
+          },
+        );
+        if (resp.status === 429 || resp.status === 403 || resp.status === 401) {
+          // Key quota/auth exhausted -> immediately roll over to second backup Gemini project key!
+          break;
+        }
+        if (resp.status === 400) {
+          const errTxt = await resp.text().catch(() => '');
+          if (/API_KEY_INVALID|API key not valid/i.test(errTxt)) break;
+          continue;
+        }
+        if (!resp.ok) continue;
+        const data = await resp.json().catch(() => null);
+        const finishReason = String(data?.candidates?.[0]?.finishReason || 'STOP');
+        if (['MAX_TOKENS', 'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT'].includes(finishReason)) {
+          continue;
+        }
+        const rawText = (data?.candidates?.[0]?.content?.parts || [])
+          .filter((p) => !p?.thought && p?.text)
+          .map((p) => String(p.text))
+          .join('')
+          .trim();
+        if (!rawText) continue;
+        if (jsonMode && !extractJsonSafe(rawText)) continue;
+        let responseId = String(data?.responseId || resp.headers?.get?.('x-request-id') || '').trim();
+        if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(responseId)
+            || containsCredentialPattern(responseId)
+            || responseId === gKey
+            || responseId === env?.SANDBASE_API_KEY
+            || responseId === env?.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) {
+          responseId = `gem-bkp-${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        }
+        const usageMeta = data?.usageMetadata || {};
+        const inTok = Number(usageMeta.promptTokenCount || 0);
+        const outTok = Number(usageMeta.candidatesTokenCount || 0);
+        const thoughtTok = Number(usageMeta.thoughtsTokenCount || 0);
+        const totalTok = Number(usageMeta.totalTokenCount || (inTok + outTok + thoughtTok));
+        return {
+          ok: true,
+          provider: 'google_gemini_backup_free',
+          model,
+          text: rawText,
+          latency_ms: Date.now() - t0,
+          cost_usd: 0,
+          provider_response: {
+            provider: 'google_gemini_backup_free',
+            model,
+            response_id: responseId,
+            finish_reason: 'STOP',
+            provider_returned: true,
+            usage: {
+              input_tokens: inTok,
+              output_tokens: outTok,
+              reasoning_tokens: thoughtTok,
+              total_tokens: totalTok,
+              cost_usd: 0,
+              cost_evidence_source: 'GOOGLE_GEMINI_BACKUP_FREE_TIER',
+            },
+          },
+        };
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+export function extractPriorCouncilTimeoutInfo(respObj, depth = 0) {
+  if (!respObj || typeof respObj !== 'object' || depth > 14) return null;
+  const maxNestedAttempts = Math.max(
+    Number(respObj.timeout_backup_attempts || 0),
+    Number(respObj.prior_timeout?.timeout_backup_attempts || 0),
+    Number(respObj.prior_failure?.timeout_backup_attempts || 0),
+    Number(respObj.primary_uncertain?.timeout_backup_attempts || 0),
+  );
+  if (respObj.error?.classification === 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' && typeof respObj.trace_id === 'string' && respObj.trace_id) {
+    return {
+      trace_id: respObj.trace_id,
+      classification: 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED',
+      timeout_backup_attempts: maxNestedAttempts,
+    };
+  }
+  for (const key of ['prior_timeout', 'prior_failure', 'primary_uncertain', 'prior_dual_unavailable']) {
+    if (respObj[key] && typeof respObj[key] === 'object') {
+      const found = extractPriorCouncilTimeoutInfo(respObj[key], depth + 1);
+      if (found) {
+        return {
+          ...found,
+          timeout_backup_attempts: Math.max(
+            maxNestedAttempts,
+            found.timeout_backup_attempts,
+            key === 'prior_timeout' ? 1 : 0,
+          ),
+        };
+      }
+    }
+  }
+  return null;
+}
+
 export async function claimTimedOutCouncil(db,{auditKey,channelId,councilDate,claim}) {
-  if (channelId!=='tamanina_space'||councilDate!==cairoNow().date||claim.status!=='FAILED'
-      || !claim.response?.trace_id || claim.response.prior_timeout) return null;
+  if (channelId!=='tamanina_space'||councilDate!==cairoNow().date||claim.status!=='FAILED') return null;
+  const timeoutInfo = extractPriorCouncilTimeoutInfo(claim.response);
+  if (!timeoutInfo?.trace_id) return null;
+  const attemptsDone = Number(timeoutInfo.timeout_backup_attempts || 0);
+  if (attemptsDone >= 10) return null;
+  const nextAttempt = attemptsDone + 1;
   const now=cairoNow();
-  return db.prepare(`UPDATE omega_idempotency_keys AS k SET status='IN_PROGRESS',
-    response_json=json_object('prior_timeout',json(response_json)),updated_at=?
+  const minPrevUpdatedCairo = cairoNow(new Date(Date.now() - 60000)).iso;
+  const res = await db.prepare(`UPDATE omega_idempotency_keys AS k SET status='IN_PROGRESS',
+    response_json=json_object('timeout_backup_attempts', ?, 'prior_timeout', json(response_json)), updated_at=?
     WHERE idempotency_key=? AND channel_id=? AND correlation_id=? AND status='FAILED'
     AND scope='public_youtube_council_decision'
-    AND json_extract(response_json,'$.error.classification')='SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED'
-    AND json_extract(response_json,'$.trace_id')=?
-    AND json_extract(response_json,'$.prior_timeout') IS NULL
+    AND (?=1 OR k.updated_at<=?)
     AND EXISTS(SELECT 1 FROM omega_execution_traces t WHERE t.channel_id=k.channel_id AND t.correlation_id=k.correlation_id
-      AND t.execution_id=json_extract(k.response_json,'$.trace_id')
+      AND t.execution_id=?
       AND json_extract(t.actual_model_and_provider_json,'$.provider_returned')=0
       AND datetime(t.created_at)<=datetime('now','-2 minutes'))
     AND EXISTS(SELECT 1 FROM omega_resource_reservations r WHERE r.channel_id=k.channel_id AND r.correlation_id=k.correlation_id
@@ -2679,9 +2889,13 @@ export async function claimTimedOutCouncil(db,{auditKey,channelId,councilDate,cl
     AND EXISTS(SELECT 1 FROM omega_activation_state a JOIN omega_control_state o ON o.id=a.id
       JOIN creator_channels c ON c.id=k.channel_id WHERE a.id='global' AND a.operating_mode='LIVE_ADAPTIVE'
       AND a.auto_protection_active=0 AND o.kill_switch_active=0 AND c.auto_pilot_enabled=1)
-    RETURNING correlation_id`).bind(now.iso,auditKey,channelId,claim.correlation_id,claim.response.trace_id,
+    RETURNING correlation_id`).bind(nextAttempt,now.iso,auditKey,channelId,claim.correlation_id,
+      nextAttempt===1?1:0,minPrevUpdatedCairo,timeoutInfo.trace_id,
       'shared-sandbase:council-public:'+councilDate+'%','CMTG-PUB:'+channelId+':'+councilDate,
-      'founder-live-workday:'+channelId+':'+councilDate).first();
+      'founder-live-workday:'+channelId+':'+councilDate).first().catch(() => null);
+  return res?.correlation_id
+    ? { correlation_id: res.correlation_id, root_trace_id: timeoutInfo.trace_id, timeout_backup_attempts: nextAttempt }
+    : null;
 }
 
 export function retryCheckpoint(round,result){
@@ -3608,6 +3822,7 @@ export async function executeDualReasoning(db, env = {}, {
       // Founder-mandated ordering: SandBase DeepSeek V4.1 Paid (~$0.002-$0.004, hard $0.10/day D1 cap)
       // ALWAYS runs BEFORE Cloudflare Workers AI (gpt-oss-120b / gemma-4-26b) on BOTH episode release
       // and episode review when free SandBase/Gemini are down. Workers AI is strictly LAST resort.
+      const hasStudioBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
       const tryPaidStudio = async () => {
         try {
           const { callEmergencyPaidSandBase, isEmergencyPaidEnabled } = await import('./_omega-paid-emergency.js');
@@ -3626,6 +3841,7 @@ export async function executeDualReasoning(db, env = {}, {
               // Never pass studioCall's free-only outbound() wrapper into the Founder-approved capped paid path;
               // keep _studio-transport.js freeRoute() 100% locked to $0.00 while allowing mock fetchImpl in tests.
               fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
+              maxTimeoutMs: hasStudioBackupGemini ? 14000 : null,
             });
             if (paid?.ok && paid.text) {
               const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
@@ -3645,6 +3861,30 @@ export async function executeDualReasoning(db, env = {}, {
       };
       const paidFirst = await tryPaidStudio();
       if (paidFirst) return paidFirst;
+      if (hasStudioBackupGemini) {
+        const gemBackup = await callBackupGeminiEmergency(db, env, {
+          prompt: cleanPrompt.text,
+          systemPrompt: cleanSystem?.text || '',
+          channelId: cleanChannel,
+          employeeId: canonEmp.id,
+          capability,
+          maxTokens: capability === 'production_workday_episode_release' ? 4096 : 3072,
+          jsonMode,
+          fetchImpl: fetchImpl?.__isStudioFreeTransport ? null : fetchImpl,
+        }).catch(() => null);
+        if (gemBackup?.ok && gemBackup.text) {
+          const reason = typeof statusOrReason === 'number' ? 'SANDBASE_HTTP_' + statusOrReason : statusOrReason;
+          const persisted = await writeDualTrace(db, {
+            executionId: traceId, employeeId: canonEmp.id, channelId: cleanChannel,
+            capability, provider: gemBackup.provider, model: gemBackup.model, responseId: gemBackup.provider_response.response_id,
+            latencyMs: gemBackup.latency_ms, usage: gemBackup.provider_response.usage, failoverTriggered: true,
+            provenanceClass: 'PARTIAL_OMEGA', fallbackReason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`,
+            operatingMode: ctrl.operating_mode, correlationId: corr, llmCalls: attempts() + 1, executed: true,
+          });
+          if (!persisted) return { ok: false, status: 'DUAL_TRACE_PERSISTENCE_REQUIRED' };
+          return { ...gemBackup, failover_triggered: true, failover_reason: `EMERGENCY_BACKUP_GEMINI_AFTER:${reason}`, trace_id: traceId, correlation_id: corr, llm_calls: attempts() + 1 };
+        }
+      }
       const {protectedBackup}=await import('./_studio-backup.js');
       const backup=await protectedBackup(env,statusOrReason,{
         prompt:[cleanSystem?.text,cleanPrompt.text].filter(Boolean).join('\n'),channelId:cleanChannel,

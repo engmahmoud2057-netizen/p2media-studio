@@ -1625,3 +1625,202 @@ print(json.dumps({"ok": True}))
   const out = execFileSync('python3', ['-c', pyStudioCheck], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(out.trim()).ok, true);
 });
+
+test('Dec 27 P0 SPOF Fix: 10-attempt Council timeout recovery + independent $0.00 Google Gemini Backup failover when BOTH SandBase :free and SandBase Paid time out', async () => {
+  const {
+    callBackupGeminiEmergency,
+    claimTimedOutCouncil,
+    executePublicCouncilDecision,
+    extractPriorCouncilTimeoutInfo,
+  } = await import('../functions/_omega-dual-intelligence.js');
+  const { recoveryRoute } = await import('../functions/_council-watch.js');
+  const { ensureOmegaTables } = await import('../functions/_omega-foundation.js');
+  const { ensureLiveActivationTables } = await import('../functions/_omega-live-orchestrator.js');
+  const { cairoNow } = await import('../functions/_creator-core.js');
+
+  // 1) Verify extractPriorCouncilTimeoutInfo & recoveryRoute handle Dec 27 exact nested D1 failure JSON up to 10 attempts!
+  const dec27NestedShape = {
+    status: 'DUAL_PROVIDERS_UNAVAILABLE',
+    trace_id: 'OMG-TRC-6E65210C',
+    error: { stage: 'public_youtube_council_decision', classification: 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED', http_status: null, trace_id: 'OMG-TRC-6E65210C' },
+    council_retry_count: 1,
+    primary_uncertain: {
+      status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',
+      trace_id: null,
+      prior_timeout: {
+        status: 'DUAL_PROVIDERS_UNAVAILABLE',
+        trace_id: 'OMG-TRC-2EF307E9',
+        error: { stage: 'public_youtube_council_decision', classification: 'SANDBASE_COUNCIL_TIMEOUT_OUTCOME_UNVERIFIED' },
+      },
+    },
+  };
+  const info0 = extractPriorCouncilTimeoutInfo(dec27NestedShape);
+  assert.equal(info0?.trace_id, 'OMG-TRC-6E65210C');
+  assert.equal(recoveryRoute({ status: 'FAILED', response_json: JSON.stringify(dec27NestedShape) }), 'BACKUP_ONLY');
+  assert.equal(
+    recoveryRoute({ status: 'FAILED', response_json: JSON.stringify({ status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED', timeout_backup_attempts: 9, prior_timeout: dec27NestedShape }) }),
+    'TRANSIENT_RETRY',
+  );
+
+  // 2) Verify claimTimedOutCouncil allows attempts 1 through 10 and stops cleanly after 10!
+  const { sql, DB } = makeD1();
+  sql.exec(`
+    CREATE TABLE creator_channels (id TEXT PRIMARY KEY, auto_pilot_enabled INT DEFAULT 1, youtube_channel_id TEXT DEFAULT 'UC_TEST');
+    INSERT INTO creator_channels VALUES ('tamanina_space', 1, 'UC_TEST');
+    CREATE TABLE creator_meetings (id TEXT PRIMARY KEY, channel_id TEXT, meeting_date TEXT, meeting_slot TEXT, decision_json TEXT);
+  `);
+  const { ensureDualIntelligenceTables } = await import('../functions/_omega-dual-intelligence.js');
+  await ensureOmegaTables(DB);
+  await ensureDualIntelligenceTables(DB);
+  await ensureLiveActivationTables(DB);
+  const today = cairoNow().date;
+  const auditKey = `council-public:tamanina_space:${today}`;
+  const corrId = 'OMG-CORR-DEC27';
+  const twoMinAgoCairo = cairoNow(new Date(Date.now() - 180000)).iso;
+
+  sql.prepare(`INSERT OR REPLACE INTO omega_activation_state (id, operating_mode, auto_protection_active, updated_at) VALUES ('global', 'LIVE_ADAPTIVE', 0, datetime('now'))`).run();
+  sql.prepare(`UPDATE omega_control_state SET kill_switch_active = 0, omega_enabled = 1 WHERE id = 'global'`).run();
+  sql.prepare(`INSERT INTO omega_execution_traces
+               (execution_id, employee_id, intelligence_architecture_version, activated_intelligence_modules_json, actual_model_and_provider_json, retrieved_knowledge_ids_json, applied_skill_ids_json, evidence_references_json, original_decision_json, final_decision_json, intelligence_changed_decision, decision_actually_executed, resource_consumption_json, observed_outcome, active_production_mode, provenance_class, channel_id, correlation_id, created_at)
+               VALUES ('OMG-TRC-6E65210C', 'AGT-01', 'OMEGA_11.0_DUAL_GEMINI_DEEPSEEK', '[]', '{"provider_returned":0}', '[]', '[]', '[]', '{}', '{}', 0, 0, '{}', 'NOT_EXECUTED', 'LIVE_ADAPTIVE', 'PARTIAL_OMEGA', 'tamanina_space', ?, datetime('now','-5 minutes'))`).run(corrId);
+  sql.prepare(`INSERT INTO omega_resource_reservations (id, idempotency_key, day_key, channel_id, call_category, units_reserved, units_actual, estimated_cost_usd, status, correlation_id, created_at, updated_at)
+               VALUES ('RES-DEC27', ?, ?, 'tamanina_space', 'shared_sandbase', 1, 1, 0, 'RECONCILED', ?, datetime('now','-5 minutes'), datetime('now','-5 minutes'))`).run(`shared-sandbase:council-public:${today}`, today, corrId);
+  sql.prepare(`INSERT INTO omega_idempotency_keys (idempotency_key, scope, channel_id, correlation_id, status, response_json, created_at, updated_at)
+               VALUES (?, 'public_youtube_council_decision', 'tamanina_space', ?, 'FAILED', ?, ?, ?)`).run(auditKey, corrId, JSON.stringify(dec27NestedShape), twoMinAgoCairo, twoMinAgoCairo);
+
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    const rowNow = sql.prepare(`SELECT status, correlation_id, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?`).get(auditKey);
+    const claimed = await claimTimedOutCouncil(DB, {
+      auditKey,
+      channelId: 'tamanina_space',
+      councilDate: today,
+      claim: { status: rowNow.status, correlation_id: rowNow.correlation_id, response: JSON.parse(rowNow.response_json) },
+    });
+    assert.ok(claimed?.correlation_id, `Timeout backup attempt #${attempt} of 10 MUST be admitted`);
+    assert.equal(claimed.timeout_backup_attempts, attempt);
+    // Simulate backup failure after 2 minutes to test the next attempt up to 10
+    const failedPayload = {
+      status: 'COUNCIL_PROTECTED_BACKUP_UNVERIFIED',
+      trace_id: null,
+      timeout_backup_attempts: attempt,
+      prior_timeout: JSON.parse(rowNow.response_json),
+    };
+    sql.prepare(`UPDATE omega_idempotency_keys SET status = 'FAILED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`)
+      .run(JSON.stringify(failedPayload), twoMinAgoCairo, auditKey);
+  }
+  // Attempt #11 MUST be blocked (10-attempt cap enforced!)
+  const row11 = sql.prepare(`SELECT status, correlation_id, response_json FROM omega_idempotency_keys WHERE idempotency_key = ?`).get(auditKey);
+  const claimed11 = await claimTimedOutCouncil(DB, {
+    auditKey,
+    channelId: 'tamanina_space',
+    councilDate: today,
+    claim: { status: row11.status, correlation_id: row11.correlation_id, response: JSON.parse(row11.response_json) },
+  });
+  assert.equal(claimed11, null, 'Attempt #11 MUST return null after reaching 10-attempt cap');
+
+  // 3) End-to-End Council Failover: SandBase :free timed out + SandBase Paid times out -> Direct Google Gemini Backup ($0.00) rescues Council!
+  // Reset row to attempt 1 ready state
+  sql.prepare(`UPDATE omega_idempotency_keys SET status = 'FAILED', response_json = ?, updated_at = ? WHERE idempotency_key = ?`)
+    .run(JSON.stringify(dec27NestedShape), twoMinAgoCairo, auditKey);
+
+  let sandbaseCalls = 0;
+  let primaryGeminiUsed = false;
+  let backup1Calls = 0;
+  let backup2Calls = 0;
+  const validCouncilJson = JSON.stringify({
+    meeting_summary_ar: 'اخترنا حلقتين جديدتين بأسلوب بصري حديث.',
+    limitation_ar: 'البيانات العامة لا تقيس الإكمال الفعلي قبل النشر.',
+    pre_release_check_ar: 'مراجعة الضوابط الشرعية ووضوح التصميم على الموبايل.',
+    today_primary_slot: {
+      topic_ar: 'حرفة قديمة في سوق النحاسين علّمتني معنى الإتقان بدون استعجال',
+      hook_ar: 'صوت المطرقة في دكان عم حسن كان أهدى من دوشة التليفون.',
+      why_chosen_ar: 'عالم حرفي بصري جديد تماماً على القناة.',
+      next_action_ar: 'كتابة سيناريو من ٤ مشاهد مع مؤثر صوتي حلال.',
+      acceptance_metric_ar: 'وضوح الرسالة من أول ٣ ثوانٍ بدون وعظ.',
+      owner_role_id: 'AGT-15',
+      decision: 'APPROVE_SLOT',
+    },
+    today_secondary_slot: {
+      topic_ar: 'دفتر حسابات البقال القديم ومعنى جبر الخاطر في الخفاء',
+      hook_ar: 'لقيت صفحة مشطوبة في دفتر جدي مكتوب جنبها: مسامح لوجه الله.',
+      why_chosen_ar: 'قصة مصرية دافئة بعيدة عن قوالب الصمت والشتاء.',
+      next_action_ar: 'تصميم مقارنة بصرية متحركة.',
+      acceptance_metric_ar: 'اجتياز فحص خالد للتكرار وفحص هاجر الشرعي.',
+      owner_role_id: 'AGT-05',
+      decision: 'APPROVE_SLOT',
+    },
+  });
+
+  const multiOutageFetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes('api.sandbase.ai')) {
+      sandbaseCalls += 1;
+      const err = new Error('SandBase upstream gateway timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    if (u.includes('generativelanguage.googleapis.com')) {
+      const k = init?.headers?.['x-goog-api-key'];
+      if (k === 'PRIMARY_VISION_KEY_FORBIDDEN') primaryGeminiUsed = true;
+      if (k === 'BACKUP_KEY_1_429') {
+        backup1Calls += 1;
+        return new Response('quota exceeded', { status: 429 });
+      }
+      if (k === 'BACKUP_KEY_2_HEALTHY') {
+        backup2Calls += 1;
+        return Response.json({
+          responseId: 'gem-bkp-council-20261227',
+          candidates: [{
+            finishReason: 'STOP',
+            content: { parts: [{ text: validCouncilJson }] },
+          }],
+          usageMetadata: { promptTokenCount: 410, candidatesTokenCount: 320, totalTokenCount: 730 },
+        });
+      }
+    }
+    return new Response('unexpected url', { status: 500 });
+  };
+
+  const councilEnv = {
+    DB,
+    P2MEDIA_RUNTIME_ENV: 'production',
+    P2MEDIA_GEMINI_VISION_ONLY: 'true',
+    P2MEDIA_DEEPSEEK_PROVIDER: 'sandbase',
+    P2MEDIA_DEEPSEEK_QUALIFIED: 'true',
+    P2MEDIA_SANDBASE_SHARED_FREE_OPERATIONS: 'verified-no-charge-429',
+    P2MEDIA_SANDBASE_PUBLIC_NUMERIC_PRIVACY_APPROVED: 'true',
+    P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED: 'true',
+    SANDBASE_API_KEY: 'sb_hung_key',
+    GEMINI_API_KEY: 'PRIMARY_VISION_KEY_FORBIDDEN',
+    GEMINI_API_KEY_BACKUP: 'BACKUP_KEY_1_429',
+    GEMINI_API_KEY_BACKUP_2: 'BACKUP_KEY_2_HEALTHY',
+  };
+
+  const rescued = await measuredRequest(councilEnv, () =>
+    executePublicCouncilDecision(DB, councilEnv, {
+      councilDate: today,
+      publicSubscribers: 51,
+      publicVideoCount: 32,
+      resumeScheduledCouncil: true,
+      fetchImpl: multiOutageFetch,
+    }),
+  );
+  assert.equal(rescued.ok, true, `Council MUST recover via Google Gemini Backup when SandBase free+paid both time out: ${JSON.stringify(rescued)}`);
+  assert.equal(rescued.provider, 'google_gemini_backup_free');
+  assert.equal(rescued.provider_response?.usage?.cost_usd, 0);
+  assert.equal(rescued.scheduled_backup, true);
+  assert.equal(rescued.prior_trace_id, 'OMG-TRC-6E65210C');
+  assert.equal(primaryGeminiUsed, false, 'Primary Vision/TTS GEMINI_API_KEY MUST NEVER be touched');
+  assert.equal(sandbaseCalls, 1, 'Paid SandBase fast-probe MUST NOT double-retry when backup Gemini keys exist (zero SandBase :free replay)');
+  assert.equal(backup1Calls, 1, 'Backup Key 1 429 MUST break immediately after 1 call');
+  assert.equal(backup2Calls, 1, 'Backup Key 2 MUST rescue Council at $0.00');
+
+  // Verify standalone callBackupGeminiEmergency rejects malformed JSON in jsonMode
+  const badJsonRes = await callBackupGeminiEmergency(DB, { GEMINI_API_KEY_BACKUP: 'K1' }, {
+    prompt: 'test',
+    jsonMode: true,
+    fetchImpl: async () => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not json at all' }] } }] }),
+  });
+  assert.equal(badJsonRes, null);
+  sql.close();
+});

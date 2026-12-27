@@ -133,6 +133,7 @@ export async function callEmergencyPaidSandBase(db, env, {
   jsonMode = true,
   thinkingLevel = 'medium',
   fetchImpl = null,
+  maxTimeoutMs = null,
 } = {}) {
   const deny = (code, extra = {}) => ({ ok: false, error_code: code, cost_usd: 0, ...extra });
   const targetModel = EMERGENCY_ALLOWED_MODELS.has(String(modelOverride || '').trim())
@@ -201,12 +202,15 @@ export async function callEmergencyPaidSandBase(db, env, {
   // on large Arabic workday prompts (OMG-EMG-D69B3590-D0F / OMG-EMG-F9A2AA19-6AE).
   // Use 'none' directly when request headroom is tight (<26s), otherwise cap Attempt 1 ('low') to 18s
   // and auto-rescue with 1 inline 'none' retry (~4s) on BOTH empty content AND TimeoutError.
+  const hasFastCap = Number.isFinite(Number(maxTimeoutMs)) && Number(maxTimeoutMs) >= 4000;
+  const fastProbeOnly = hasFastCap && Number(maxTimeoutMs) <= 16000;
   const effThinking = isDeepSeekPaid
-    ? ((rawThinking === 'none' || (liveCtx && remMs < 26000)) ? 'none' : 'low')
+    ? ((rawThinking === 'none' || fastProbeOnly || (liveCtx && remMs < 26000)) ? 'none' : 'low')
     : (liveCtx && rawThinking === 'high' ? 'medium' : (['none', 'low', 'medium', 'high'].includes(rawThinking) ? rawThinking : 'medium'));
-  const timeoutMs = (isDeepSeekPaid && effThinking !== 'none')
+  const baseTimeoutMs = (isDeepSeekPaid && effThinking !== 'none')
     ? (liveCtx ? Math.min(18000, Math.max(8000, remMs - 14000)) : 30000)
     : (liveCtx ? Math.min(24000, Math.max(8000, remMs - 4000)) : 45000);
+  const timeoutMs = hasFastCap ? Math.min(baseTimeoutMs, Number(maxTimeoutMs)) : baseTimeoutMs;
   const requestMaxTokens = isDeepSeekPaid
     ? Math.max(8192, Number(maxTokens) || 4096)
     : (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : null);
@@ -266,7 +270,7 @@ export async function callEmergencyPaidSandBase(db, env, {
         || firstErr?.name === 'AbortError'
         || /timeout|abort/i.test(String(firstErr?.message || ''));
       const remAfterTimeout = liveCtx ? (104000 - (Date.now() - liveCtx.start)) : 45000;
-      if (isTimeoutLike && isDeepSeekPaid && effThinking !== 'none' && remAfterTimeout >= 9000) {
+      if (!fastProbeOnly && isTimeoutLike && isDeepSeekPaid && effThinking !== 'none' && remAfterTimeout >= 9000) {
         const rescueTimeoutMs = liveCtx ? Math.min(20000, Math.max(7000, remAfterTimeout - 3000)) : 30000;
         attempt = await runPaidAttempt('none', rescueTimeoutMs);
         retriedWithoutReasoning = true;

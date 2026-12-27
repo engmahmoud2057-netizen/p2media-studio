@@ -20,7 +20,11 @@ export function recoveryRoute(row,now=Date.now()) {
   if (!row) return 'MISSING';
   if(row.status!=='FAILED') return null;
   const data=JSON.parse(row.response_json||'{}');
-  if(data.error?.classification===timeout && data.trace_id && !data.prior_timeout) return 'BACKUP_ONLY';
+  const timeoutAttempts = Number(data.timeout_backup_attempts || 0);
+  if((data.error?.classification===timeout || data.status==='COUNCIL_PROTECTED_BACKUP_UNVERIFIED')
+      && timeoutAttempts < 10 && (data.trace_id || data.prior_timeout)) {
+    return timeoutAttempts === 0 && !data.prior_timeout ? 'BACKUP_ONLY' : 'TRANSIENT_RETRY';
+  }
   if(data.state==='WAITING_RETRY') {
     if(Number.isInteger(data.busy_round) && data.busy_round>=0 &&
         data.busy_round<3 && data.retry_after_ms>0 && data.retry_after_ms<=now) return 'DEFERRED';

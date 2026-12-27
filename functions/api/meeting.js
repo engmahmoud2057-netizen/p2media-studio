@@ -1,4 +1,5 @@
 import { normalizeRef } from '../_studio-remediation.js';
+import { requestContext } from '../_studio-transport.js';
 import { choicePrompt, verseChoice, versePolicy } from '../_studio-remediation.js';
 import { councilInputs, readMinutes, draftWarnings } from '../_council-minutes.js';
 import { ensureOmegaTables } from '../_omega-foundation.js';
@@ -630,22 +631,33 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         ])
       : [null, null];
     const hasBackupGemini = Boolean(String(env?.GEMINI_API_KEY_BACKUP || env?.GEMINI_API_KEY_BACKUP_2 || '').trim());
-    if (scheduled && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini) {
-      if (!marwanBrief) {
-        await runDailyCompetitorVideoScout(db, env, {
-          channelId,
-          date: cairo.date,
-          trendQueries: inputs?.audience?.queries || [],
-        }).catch(() => null);
-        marwanBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null);
-      }
-      if (!salmaSelfBrief) {
-        await runSalmaChannelSelfVideoAudit(db, env, {
-          channelId,
-          date: cairo.date,
-        }).catch(() => null);
-        salmaSelfBrief = await loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null);
-      }
+    const priorFailedCouncilRow = scheduled
+      ? await db.prepare("SELECT status FROM omega_idempotency_keys WHERE idempotency_key = ? AND scope = 'public_youtube_council_decision' AND status = 'FAILED' LIMIT 1")
+          .bind(`council-public:${channelId}:${cairo.date}`).first().catch(() => null)
+      : null;
+    // Bound optional pre-Council scouts to <=18s on initial attempt, and skip them on Council recovery retries
+    // so 100% of the 104s Cloudflare request budget goes to convening the Council without starving backup failover!
+    if (scheduled && env?.P2MEDIA_RUNTIME_ENV === 'production' && hasBackupGemini && !priorFailedCouncilRow) {
+      await Promise.race([
+        (async () => {
+          if (!marwanBrief) {
+            await runDailyCompetitorVideoScout(db, env, {
+              channelId,
+              date: cairo.date,
+              trendQueries: inputs?.audience?.queries || [],
+            }).catch(() => null);
+            marwanBrief = await loadLatestMarwanCompetitorBrief(db, { channelId, limit: 3, maxChars: 1100 }).catch(() => null);
+          }
+          if (!salmaSelfBrief) {
+            await runSalmaChannelSelfVideoAudit(db, env, {
+              channelId,
+              date: cairo.date,
+            }).catch(() => null);
+            salmaSelfBrief = await loadLatestSalmaSelfAuditBrief(db, { channelId, maxChars: 750 }).catch(() => null);
+          }
+        })(),
+        new Promise((resolve) => setTimeout(resolve, 18000)),
+      ]);
     }
     const antiRepetitionContext = {
       google: inputs?.google, youtube: inputs?.youtube, audience:inputs?.audience,metrics:inputs?.metrics,channelFallback:inputs?.channelFallback,
@@ -685,11 +697,20 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       && ['PROVIDER_REPORTED','TOKEN_ESTIMATED'].includes(receipt.usage?.cost_evidence_source)
       && typeof receipt.usage?.cost_usd==='number' && receipt.usage.cost_usd>=0 && receipt.usage.cost_usd<=0.05
       && result.prior_trace_id;
-    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil) || result.provider !== receipt.provider
+    const geminiBackupCouncil=(scheduled || founderFollowup) && result.scheduled_backup===true && result.failover_triggered===true
+      && receipt?.provider==='google_gemini_backup_free'
+      && ['gemini-3.8-flash','gemini-4-hydrogen','gemini-3.7-flash','gemini-3.6-flash'].includes(receipt.model)
+      && receipt.provider_returned===true
+      && receipt.usage?.cost_usd===0
+      && receipt.usage?.cost_evidence_source==='GOOGLE_GEMINI_BACKUP_FREE_TIER'
+      && result.prior_trace_id;
+    if ((!geminiPrimary && !deepseekSecondary && !protectedCouncil && !emergencyPaidCouncil && !geminiBackupCouncil) || result.provider !== receipt.provider
         || result.model !== receipt.model || (!emergencyPaidCouncil && receipt.usage?.cost_usd !== 0) || !result.trace_id
         || !/^[A-Za-z0-9_.:-]{1,128}$/.test(receipt.response_id || '') || containsCredentialPattern(receipt.response_id)
         || receipt.response_id === env.SANDBASE_API_KEY
-        || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
+        || receipt.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
+        || receipt.response_id === env.GEMINI_API_KEY_BACKUP
+        || receipt.response_id === env.GEMINI_API_KEY_BACKUP_2) return blocked('COUNCIL_PUBLIC_RECEIPT_UNVERIFIED');
     let proposed = parsePublicCouncilDecision(result,channelId);
     if (!proposed) return blocked('COUNCIL_PUBLIC_DECISION_INCOMPLETE');
     let khalidCriticReview = null;
@@ -702,7 +723,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         marwanBriefAr: antiRepetitionContext.marwanCompetitorBrief,
         salmaSelfAuditAr: antiRepetitionContext.salmaSelfAuditBrief,
       }).catch(() => ({ approved: true, skipped: true }));
-      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar) {
+      const remAfterCriticMs = requestContext() ? (104000 - (Date.now() - requestContext().start)) : 60000;
+      if (khalidCriticReview && khalidCriticReview.approved === false && khalidCriticReview.revision_guidance_ar && !result.failover_triggered && remAfterCriticMs >= 32000) {
         const revResult = await executePublicCouncilDecision(db, env, {
           councilDate: cairo.date,
           ...source.counts,
@@ -717,9 +739,10 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
         }).catch(() => null);
         const revProposed = revResult?.ok ? parsePublicCouncilDecision(revResult, channelId) : null;
         if (revProposed && revResult?.provider_response?.response_id) {
-          result = revResult;
+          // Adopt Khalid's revised editorial proposal while keeping canonical primary Council provenance trace_id synced
           proposed = revProposed;
           khalidCriticReview.revised_applied = true;
+          khalidCriticReview.revision_trace_id = revResult.trace_id || null;
         }
       }
     }
@@ -733,8 +756,8 @@ async function runPublicCouncilOnExistingPath(env, { channelId, cairo, meetingSl
       provenance: { model: result.model, provider: receipt.provider, response_id: receipt.response_id,
         trace_id: result.trace_id, cost_usd: emergencyPaidCouncil ? receipt.usage.cost_usd : 0, llm_calls: result.llm_calls,
         ...(result.resumed_public_council ? { source_snapshot_refreshed: true } : {}),
-        ...(protectedCouncil || emergencyPaidCouncil ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
-        routing: emergencyPaidCouncil ? 'EMERGENCY_PAID_SANDBASE' : protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
+        ...(protectedCouncil || emergencyPaidCouncil || geminiBackupCouncil ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
+        routing: emergencyPaidCouncil ? 'EMERGENCY_PAID_SANDBASE' : geminiBackupCouncil ? 'EMERGENCY_BACKUP_GEMINI_FREE' : protectedCouncil?'PROTECTED_WORKERS_AI':receipt.provider==='runcrate'?'RUNCRATE_FREE':result.resumed_public_council ? 'RESUMED_WITH_DEEPSEEK' : geminiPrimary ? 'GEMINI_PRIMARY'
           : result.gemini_skipped_cooldown ? 'DEEPSEEK_AFTER_GEMINI_COOLDOWN'
             : result.gemini_skipped_reason ? 'DEEPSEEK_WITHOUT_GEMINI_ATTEMPT' : 'GEMINI_TO_DEEPSEEK',
         ...(result.gemini_skipped_reason ? { gemini_skipped_reason: result.gemini_skipped_reason } : {}),

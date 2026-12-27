@@ -38,12 +38,21 @@ function proof(result, env) {
     && String(env?.P2MEDIA_EMERGENCY_PAID_SANDBASE_ENABLED || '').trim().toLowerCase() === 'true'
     && ['PROVIDER_REPORTED', 'TOKEN_ESTIMATED'].includes(p?.usage?.cost_evidence_source)
     && typeof p?.usage?.cost_usd === 'number' && p.usage.cost_usd >= 0 && p.usage.cost_usd <= 0.05;
+  const approvedGeminiBackupFree = p?.provider === 'google_gemini_backup_free'
+    && result?.failover_triggered === true
+    && Boolean(result?.workday_backup || result?.scheduled_backup)
+    && Boolean(result?.prior_trace_id)
+    && ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash', 'gemini-3.6-flash'].includes(p?.model)
+    && p?.usage?.cost_usd === 0
+    && p?.usage?.cost_evidence_source === 'GOOGLE_GEMINI_BACKUP_FREE_TIER';
   if (!result?.ok || (!approvedEmergencyPaid && p?.usage?.cost_usd !== 0) || p.provider_returned !== true
       || p.model !== result.model || p.provider !== result.provider
       || !/^[A-Za-z0-9_.:-]{1,128}$/.test(p.response_id || '') || containsCredentialPattern(p.response_id)
       || p.response_id === env.SANDBASE_API_KEY || p.response_id === env.P2MEDIA_TELEGRAM_FREE_GEMINI_API_KEY
+      || p.response_id === env.GEMINI_API_KEY_BACKUP || p.response_id === env.GEMINI_API_KEY_BACKUP_2
       || !result.trace_id || !((p.provider === 'sandbase_deepseek_free' && [DEEPSEEK_SANDBASE_FREE_MODEL_ID,...publicAlternates].includes(p.model)) || p.provider==='runcrate'
         || approvedEmergencyPaid
+        || approvedGeminiBackupFree
         || (p.provider==='cloudflare_workers_ai' && result.workday_backup===true && result.failover_triggered===true
           && result.prior_trace_id && (p.model==='@cf/openai/gpt-oss-120b' ||
             (p.model==='@cf/google/gemma-4-26b-a4b-it' && result.failover_reason==='SANDBASE_WORKDAY_TIMEOUT_OUTCOME_UNVERIFIED'))
@@ -52,7 +61,7 @@ function proof(result, env) {
   return { provider:p.provider,model:p.model,response_id:p.response_id,trace_id:result.trace_id,
     cost_usd: approvedEmergencyPaid ? p.usage.cost_usd : 0,
     total_tokens: Number.isSafeInteger(p.usage.total_tokens) ? p.usage.total_tokens : null,
-    ...(result.workday_backup || approvedEmergencyPaid ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
+    ...(result.workday_backup || approvedEmergencyPaid || approvedGeminiBackupFree ? { prior_trace_id: result.prior_trace_id, failover_reason: result.failover_reason } : {}),
     failover_triggered: result.failover_triggered === true,
     gemini_skip_reason: result.gemini_skipped_reason || null,
   };
